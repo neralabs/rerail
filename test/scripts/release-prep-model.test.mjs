@@ -11,8 +11,8 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
-import { entriesComplete, exportInputs, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
-import { capped, changelogBullets, commitList, entriesTotal, entryHistory, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
+import { entriesComplete, exportInputs, listedEntries, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
+import { capped, changelogBullets, commitList, entriesTotal, entryHistory, entryList, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
 import { readChangelogEntries, releaseChangelog } from "../../scripts/release/core.mjs";
 import { releasedPackChangelog } from "../../scripts/release/pack-changelog.mjs";
 import { changesetNotes, readChangesets } from "../../scripts/release/packs.mjs";
@@ -435,6 +435,9 @@ describe("toolRefusal", () => {
       expect(refusal("Write", { file_path: `/t/out/${path}` }), path).not.toBeNull();
     }
     expect(refusal("Write", { file_path: "/w/repo/CHANGELOG.md" })).not.toBeNull();
+    // context/entries.md is the list the export step checks the baseline against: nothing the model runs writes it.
+    for (const tool of ["Write", "Edit", "MultiEdit"]) expect(refusal(tool, { file_path: "/t/out/context/entries.md" }), tool).not.toBeNull();
+    for (const target of ["/t/out/context/entries.md", "/t/out/context/entries.json"]) expect(bash(`node /t/trusted/scripts/release/prep/apply.mjs /t/out/edits/a.json ${target}`), target).not.toBeNull();
     // The trusted copy is a working directory of the session, so the guard is what keeps it as it was checked out.
     for (const path of ["/t/trusted/scripts/release/prep/apply.mjs", "/t/trusted/scripts/release/prep/tool-guard-hook.mjs", "/t/trusted/node_modules/semver/index.js", "/t/trusted/new.mjs"]) {
       expect(refusal("Edit", { file_path: path }), path).not.toBeNull();
@@ -520,31 +523,68 @@ describe("entriesTotal", () => {
   });
 });
 
+describe("entryList", () => {
+  it("numbers the entries entriesTotal counts, in its order, each by its changelog, version, type and opening words", () => {
+    const core = "# Changelog\n\n## 0.3.0 (2026-12-01)\n\nThe lead.\n\n- Under no heading.\n\n### Fixed\n\n- One.\n  Two.\n\n## 0.3.0-next.1 (2026-11-20)\n\n### Added\n\n- `rerail x` now takes one, two, three, four, five, six, seven, eight, nine and ten flags.\n\n## 0.2.1 (2026-11-01)\n\n- Old.\n";
+    const pack = "# @neralabs/php\n\n## 0.2.0 (2026-12-01)\n\n- New.\n\n## 0.1.0 (2026-01-01)\n\n- Old.\n";
+    const changelogs = [
+      { path: "CHANGELOG.md", pack: null, until: "0.2.1", text: core, edited: core },
+      { path: "packs/php/CHANGELOG.md", pack: "@neralabs/php", until: "0.1.0", text: pack, edited: pack },
+    ];
+    expect(entryList(changelogs)).toEqual([
+      "1. CHANGELOG.md 0.3.0 (no type): Under no heading.",
+      "2. CHANGELOG.md 0.3.0 Fixed: One. Two.",
+      "3. CHANGELOG.md 0.3.0-next.1 Added: `rerail x` now takes one, two, three, four, five, six, seven, eight…",
+      "4. packs/php/CHANGELOG.md 0.2.0 (no type): New.",
+    ]);
+    expect(entryList(changelogs)).toHaveLength(entriesTotal(changelogs));
+  });
+});
+
+describe("listedEntries", () => {
+  it("reads the numbered lines of the plan step's context/entries.md", () => {
+    expect(listedEntries("# The entries\n\n1. CHANGELOG.md 0.3.0 Fixed: One.\n2. CHANGELOG.md 0.3.0 Fixed: Two.\n")).toEqual(["1. CHANGELOG.md 0.3.0 Fixed: One.", "2. CHANGELOG.md 0.3.0 Fixed: Two."]);
+    expect(listedEntries("")).toEqual([]);
+  });
+});
+
 describe("entriesComplete", () => {
   const CHECKS = ["true-for-upgrader", "shipped-before", "type", "duplicate", "internal-testing", "wording", "scrub"];
   const finding = (item, status = "ok", evidence = "checked") => ({ item, status, evidence });
   const file = (name, findings) => ({ name, text: JSON.stringify({ findings }) });
   const all = (numbers) => numbers.flatMap((n) => CHECKS.map((check) => finding(`entry ${n}: ${check}`)));
   const done = [file("entry-1-2.json", all([1, 2])), file("entry-3-3.json", all([3])), file("pr-12-12.json", [finding("#12: entry")])];
+  const entries = ["1. CHANGELOG.md 0.3.0 Fixed: One.", "2. CHANGELOG.md 0.3.0 Fixed: Two.", "3. CHANGELOG.md 0.3.0 Added: Three."];
+  const baseline = `# Baseline\n\n## Entries since stable\n\n${entries.join("\n")}\n\n## Paths\n`;
+  const complete = (rest) => entriesComplete({ total: 3, entries, baseline, findings: done, ...rest });
 
-  it("is true when every entry the plan step counted has a finding for every check", () => {
-    expect(entriesComplete({ total: 3, findings: done })).toBe(true);
-    expect(entriesComplete({ total: 3, findings: [...done, file("entry-stale-1.json", [finding("stale 1: not reached", "needs-you")])] })).toBe(true);
+  it("is true when the baseline lists the plan step's entries and each one has a finding for every check", () => {
+    expect(complete({})).toBe(true);
+    expect(complete({ findings: [...done, file("entry-stale-1.json", [finding("stale 1: not reached", "needs-you")])] })).toBe(true);
   });
 
-  it("is false when the baseline listed fewer entries than the plan step counted, so no agent was given the rest", () => {
-    expect(entriesComplete({ total: 4, findings: done })).toBe(false);
+  it("is false when the baseline numbered another list, of the same length: each number names another entry than the plan step's", () => {
+    const other = entries.map((line) => line.replace("Two.", "One, again."));
+    expect(complete({ baseline: `# Baseline\n\n${other.join("\n")}\n` })).toBe(false);
+    expect(complete({ baseline: `# Baseline\n\n${[entries[0], entries[2], entries[1]].join("\n")}\n` })).toBe(false);
+    expect(complete({ baseline: "" })).toBe(false);
+  });
+
+  it("is false when the plan step's list does not hold the entries it counted, so no agent was given the rest", () => {
+    expect(complete({ total: 4 })).toBe(false);
+    expect(complete({ entries: entries.slice(0, 2), baseline: entries.slice(0, 2).join("\n") })).toBe(false);
+    expect(complete({ entries: [entries[1], entries[0], entries[2]] })).toBe(false);
   });
 
   it("is false when an entry was not reached, has a check missing, or its batch never answered", () => {
-    expect(entriesComplete({ total: 3, findings: [file("entry-1-2.json", [...all([1]), finding("entry 2: not reached", "needs-you"), ...all([2])]), done[1]] })).toBe(false);
-    expect(entriesComplete({ total: 3, findings: [file("entry-1-2.json", all([1, 2]).slice(1)), done[1]] })).toBe(false);
-    expect(entriesComplete({ total: 3, findings: [done[0]] })).toBe(false);
+    expect(complete({ findings: [file("entry-1-2.json", [...all([1]), finding("entry 2: not reached", "needs-you"), ...all([2])]), done[1]] })).toBe(false);
+    expect(complete({ findings: [file("entry-1-2.json", all([1, 2]).slice(1)), done[1]] })).toBe(false);
+    expect(complete({ findings: [done[0]] })).toBe(false);
   });
 
   it("is false when the orchestrator wrote a not-checked finding for an entry batch, or a findings file cannot be read", () => {
-    expect(entriesComplete({ total: 3, findings: [...done, file("entry-3-3-not-checked.json", [finding("entry 3", "needs-you", "not checked: cut short")])] })).toBe(false);
-    expect(entriesComplete({ total: 3, findings: [...done, { name: "entry-4-4.json", text: "{" }] })).toBe(false);
+    expect(complete({ findings: [...done, file("entry-3-3-not-checked.json", [finding("entry 3", "needs-you", "not checked: cut short")])] })).toBe(false);
+    expect(complete({ findings: [...done, { name: "entry-4-4.json", text: "{" }] })).toBe(false);
   });
 });
 
@@ -615,6 +655,14 @@ describe("release-prep subagents", () => {
     }
   });
 
+  it("has the lead say a version since stable was never published, as docs/release.md asks, and no other internal event", () => {
+    const lead = readFileSync(join(agents, "release-prep-lead.md"), "utf8");
+    const docs = readFileSync(join(agents, "..", "..", "docs", "release.md"), "utf8");
+    expect(docs).toContain("say in its lead that this one was never published");
+    expect(lead).toContain("the lead of the next version says so in one plain clause");
+    expect(lead).not.toContain("a release that never reached npm");
+  });
+
   it("gives an entry agent a batch of up to six entries, the skill and the agent alike", () => {
     const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
     expect(skill).toContain("the entries since stable in batches of up to six consecutive ones");
@@ -626,10 +674,11 @@ describe("release-prep subagents", () => {
     expect(skill).toContain("Commit not found among the commits since the stable release");
   });
 
-  it("numbers the baseline's entries as the plan step counts them, whose count it gives in plan.json", () => {
+  it("copies the plan step's numbered list of entries into the baseline verbatim, which the export step checks it against", () => {
     const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
     expect(skill).toContain("`entriesTotal`");
-    expect(skill).toContain("the export step takes that count, not yours");
+    expect(skill).toContain("`context/entries.md`");
+    expect(skill).toContain("copy its numbered lines into the baseline verbatim");
   });
 
   it("checks every entry on an entries run with the pull requests merged since the last run, the lead and no docs or checklist agents", () => {

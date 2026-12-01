@@ -4,18 +4,19 @@
 // set and the stable release, decides what kind of run this is, and checks the Release commit out detached with the
 // previous edit set applied to the work tree, so the model starts from the agent's last commit made again. It writes
 // <out-dir>/plan.json, which the model step reads, and the GitHub outputs `kind`, `head`, `release`, `stable`,
-// `watermark`, `reason` (why a full pass is due: `no-previous`) and `entries-behind` (on a run that keeps an edit set,
-// the relevant pull requests merged since the status comment's entries-checked marker, which the push step shows) and
-// `entries-total` (on a model run, how many entries since the stable release the work tree holds, entriesTotal, which
-// the export step checks the findings against), each empty when there is none. plan.json's `stableMoved` says the
-// stable release moved since the last run, so the model checks the lead again. For a model run ("incremental",
-// "entries" or "full") it also writes what the model would otherwise fetch, since the model runs no git, gh or npm
-// (context.mjs): <out-dir>/context/ holds commits.md (every commit on main since the stable release), shipping-prs.md,
-// diffs/<sha>.diff for each of those commits, prs/<n>.json for the pull requests the run checks (every one since stable
-// on a full pass or an entries run), overlap/<n>.md for each pull request in `prs`, found by its commit on main's first
-// parent (the entries since stable whose pull requests changed a file it changed later, no Markdown or lockfile, docs
-// and tests only when they ship, which it may have made false) and unmatched.md (the bullets since stable tied to no
-// pull request), checklist.md, npm.json (core's and each pack's dist-tags, keywords, repository and readme) and
+// `watermark`, `reason` (why a full pass is due: `no-previous` or `no-watermark`) and `entries-behind` (on a run that
+// keeps an edit set, the relevant pull requests merged since the status comment's entries-checked marker, which the
+// push step shows) and `entries-total` (on a model run, how many entries since the stable release the work tree holds,
+// entriesTotal, which the export step checks the findings against), each empty when there is none. plan.json's
+// `stableMoved` says the stable release moved since the last run, so the model checks the lead again. For a model run
+// ("incremental", "entries" or "full") it also writes what the model would otherwise fetch, since the model runs no
+// git, gh or npm (context.mjs): <out-dir>/context/ holds commits.md (every commit on main since the stable release),
+// shipping-prs.md, diffs/<sha>.diff for each of those commits, prs/<n>.json for the pull requests the run checks (every
+// one since stable on a full pass or an entries run), overlap/<n>.md for each pull request in `prs`, found by its
+// commit on main's first parent (the entries since stable whose pull requests changed a file it changed later, no
+// Markdown or lockfile, docs and tests only when they ship, which it may have made false) and unmatched.md (the bullets
+// since stable tied to no pull request), entries.md (the entries since stable, numbered: entryList, which the baseline
+// copies), checklist.md, npm.json (core's and each pack's dist-tags, keywords, repository and readme) and
 // release-changes.md; and, when RELEASE_PREP_STABLE_TREE names a folder, it checks the stable release's tag out there
 // (a detached worktree). plan.json's `paths` name the work tree, the run's folder, the stable tree and the trusted copy
 // the model runs scripts from (RELEASE_PREP_TRUSTED; the work tree in a local run). The push job never reads this plan:
@@ -27,22 +28,24 @@
 // Kinds (rules.mjs, planKind): "skip" (no open Release pull request); "foreign" (a commit by someone else is on top of
 // the Release commit; the push step says so in the status comment); "needs-full" (a full pass is due, with no previous
 // edit set or watermark to start from, and was not asked for: the push step pushes nothing and the status comment names
-// the command); "reproduce" (nothing relevant merged since the last run, no previous edit stale and the stable release
-// unchanged: the previous edit set is the output, without a model call); "incremental" (otherwise); "entries"
-// (workflow_dispatch's `entries`, with a previous edit set: an incremental run that also checks every entry since the
-// stable release, before the Release pull request is merged); and "full" (workflow_dispatch's `full`, which wins over
-// `entries`: a full pass runs only by hand).
+// the command); "reproduce" (nothing relevant merged since the last run, no previous edit stale, the stable release
+// unchanged, no fresh start after a merge and no version to promote: the previous edit set is the output, without a
+// model call); "incremental" (otherwise); "entries" (workflow_dispatch's `entries`, with a previous edit set: an
+// incremental run that also checks every entry since the stable release, before the Release pull request is merged);
+// and "full" (workflow_dispatch's `full`, which wins over `entries`: a full pass runs only by hand).
 //
 // RELEASE_PREP_PREVIOUS and RELEASE_PREP_PREVIOUS_STATUS name the previous run's edit set and status.md as the workflow
 // downloaded them (absent or unreadable: none). Neither is used unless the digest of both is the status comment's: then
 // the edit set is applied and the status is copied to <out-dir>/previous-status.md, which the model and export.mjs
-// read. An edit of a path release prep does not edit, or one the work tree cannot take (a symbolic link on the way, an
-// ancestor that is not a directory), is dropped rather than stopping the run, and plan.json's `refusedPrevious` names
-// each, for the status to report. A full pass (RELEASE_PREP_FULL) reads no previous edit set or status at all.
-// RELEASE_PREP_FULL=true asks for a full pass (workflow_dispatch's `full`), RELEASE_PREP_ENTRIES=true for an entries
-// run (workflow_dispatch's `entries`), and RELEASE_PREP_PROMOTE names a version being promoted whose lead the model
-// checks too (workflow_dispatch's `promote`; plan.json's `promote`). It needs the history of main back to the last
-// watermark (no shallow clone), origin/main and the core tags fetched, and gh and npm.
+// read. Nor is either used when the status comment's set was made for another Release pull request, one that merged
+// (runStart): the run then starts afresh from an empty set, already on main, and the model writes the new lead. An edit
+// of a path release prep does not edit, or one the work tree cannot take (a symbolic link on the way, an ancestor that
+// is not a directory), is dropped rather than stopping the run, and plan.json's `refusedPrevious` names each, for the
+// status to report. A full pass (RELEASE_PREP_FULL) reads no previous edit set or status at all. RELEASE_PREP_FULL=true
+// asks for a full pass (workflow_dispatch's `full`), RELEASE_PREP_ENTRIES=true for an entries run (workflow_dispatch's
+// `entries`), and RELEASE_PREP_PROMOTE names a version being promoted whose lead the model checks too
+// (workflow_dispatch's `promote`; plan.json's `promote`). It needs the history of main back to the last watermark (no
+// shallow clone), origin/main and the core tags fetched, and gh and npm.
 //
 //   node scripts/release/prep/plan.mjs <out-dir>
 import { execFileSync } from "node:child_process";
@@ -51,9 +54,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyEdits, editPath, runDigest } from "./edits.mjs";
 import { headCommits, mergedSince, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
-import { carriedEntriesMark, planKind, prepPathRefusal, readDigest, readStableMark, readWatermark, relevantPullRequests, shown } from "./rules.mjs";
+import { carriedEntriesMark, planKind, prepPathRefusal, readDigest, readPullMark, readStableMark, readWatermark, relevantPullRequests, shown } from "./rules.mjs";
 import { BEFORE_MERGING } from "./before-merging.mjs";
-import { capped, commitList, entriesTotal, firstParentCommits, overlapContext, prContext, shippingLines } from "./context.mjs";
+import { capped, commitList, entryList, firstParentCommits, overlapContext, prContext, shippingLines } from "./context.mjs";
 
 /**
  * The previous run's `{ edits, status }` from the text of the two files the workflow downloaded (null: none), when the
@@ -64,6 +67,22 @@ export function previousRun({ edits: text, status, digest, full = false }) {
   if (full) return null;
   const edits = jsonArray(text);
   return edits !== null && status !== null && runDigest({ edits, status }) === digest ? { edits, status } : null;
+}
+
+/**
+ * What a run starts from (`{ previous, status, fresh }`), from the status comment `body` it reads its markers from
+ * (null: none) on Release pull request `bodyPull`, the open Release pull request `openPull`, and the text of the two
+ * files the workflow downloaded (`previousRun`). The comment's pull request marker (readPullMark; none: `bodyPull`, the
+ * comment's own) names the pull request its digest's edit set was made for. When that is not the open one, the set is
+ * the merged one's, already on main, which applying again would add a second time (a pure insertion never goes stale,
+ * nor a lead made against none, which would lead the new section with the merged one's): the run starts `fresh` from an
+ * empty edit set, verified, and no previous status, keeping the comment's watermark, stable mark and entries-checked
+ * marker. A full pass reads none of it.
+ */
+export function runStart({ body, bodyPull, openPull, edits, status, full }) {
+  if (!full && body !== null && (readPullMark(body) ?? bodyPull) !== openPull) return { previous: [], status: null, fresh: true };
+  const verified = previousRun({ edits, status, digest: readDigest(body ?? ""), full });
+  return { previous: verified?.edits ?? null, status: verified?.status ?? null, fresh: false };
 }
 
 /** The JSON array `text` holds, or null when it holds none (null text included). */
@@ -81,23 +100,28 @@ function jsonArray(text) {
  * open), the `since` watermark and `lastStable` version the status comment recorded (null without), npm's `stable`,
  * whether a `full` pass or an `entries` check was asked for, the `previous` edit set (null: none) and its
  * `previousDigest`, the pull requests `merged` on main since the watermark (each with its commit on main's first
- * parent, head branch and changed files), and the previous edits `stale` on the Release commit. A `since` of null (none
- * recorded, or not an ancestor of the watermark) counts as no previous edit set: the merges since the last run are
- * unknown, so a full pass is due. `reason` says why one is due ("needs-full" only). `prCommits` names the commit on
- * main of each pull request in `prs`, by its number.
+ * parent, head branch and changed files), the previous edits `stale` on the Release commit, whether the run starts
+ * `fresh` after a Release pull request merged (runStart) and the version a dispatch asks to `promote` ("" for none).
+ * A `since` of null (none recorded, or not an ancestor of the watermark) counts as no previous edit set: the merges
+ * since the last run are unknown, so a full pass is due. `reason` says why one is due ("needs-full" only):
+ * "no-previous" with no previous edit set, else "no-watermark". `prCommits` names the commit on main of each pull
+ * request in `prs`, by its number.
  */
-export function planRun({ commits, since, lastStable, stable, full, entries = false, previous, previousDigest, merged, stale }) {
+export function planRun({ commits, since, lastStable, stable, full, entries = false, previous, previousDigest, merged, stale, fresh = false, promote = "" }) {
   if (commits === null) return { kind: "skip", reason: "" };
   if (commits.kind === "foreign") return { kind: "foreign", head: commits.head, reason: "" };
   const relevant = relevantPullRequests(merged);
   const prs = relevant.map(({ number }) => number);
   const stableMoved = lastStable !== stable;
-  const kind = planKind({ full, entries, previous: previous !== null && since !== null, stableMoved, prs, stale });
+  const kind = planKind({ full, entries, previous: previous !== null && since !== null, stableMoved, prs, stale, fresh, promote });
   const { head, release, watermark } = commits;
-  const reason = kind === "needs-full" ? "no-previous" : "";
+  const reason = dueReason(kind, previous);
   const prCommits = Object.fromEntries(relevant.map(({ number, sha }) => [number, sha]));
   return { kind, reason, since: since ?? "", watermark, head, release, prs, prCommits, stable, stableMoved, stale, previousDigest: previous === null ? "" : previousDigest };
 }
+
+/** Why a full pass is due on a run of `kind` (planRun): none unless it is "needs-full". */
+const dueReason = (kind, previous) => (kind !== "needs-full" ? "" : previous === null ? "no-previous" : "no-watermark");
 
 /** The kinds of run that keep an edit set, whose push writes the entries line. */
 const KEEPING = ["reproduce", "incremental", "entries", "full"];
@@ -217,21 +241,22 @@ const downloaded = (name) => (process.env[name] ? readable(process.env[name]) : 
 const workTreeStat = (path) => lstatSync(path, { throwIfNoEntry: false }) ?? null;
 
 /**
- * The plan of a run with an open Release pull request `pull` whose commits are `commits`; checks the Release commit out
- * with the previous edit set applied, less the edits `previousRefusals` drops (plan.json's `refusedPrevious`), and
- * leaves the previous run's status in <out-dir>/previous-status.md when it was verified with that edit set. A full
- * pass starts from the Release commit alone: it reads no previous edit set or status.
+ * The plan of a run with an open Release pull request `pull` whose commits are `commits`, with the version a dispatch
+ * asks to `promote` ("" for none); checks the Release commit out with the previous edit set applied (runStart: an
+ * empty one after a Release pull request merged), less the edits `previousRefusals` drops (plan.json's
+ * `refusedPrevious`), and leaves the previous run's status in <out-dir>/previous-status.md when it was verified with
+ * that edit set. A full pass starts from the Release commit alone: it reads no previous edit set or status.
  */
-function releasePlan(outDir, pull, commits) {
-  const { markers } = statusComments(gh, pull);
+function releasePlan(outDir, pull, commits, promote) {
+  const { markers, markersPull } = statusComments(gh, pull);
   const body = markers?.body ?? "";
   const since = usableSince(readWatermark(body), commits.watermark);
-  const previousDigest = readDigest(body);
   const full = process.env.RELEASE_PREP_FULL === "true";
   const entries = process.env.RELEASE_PREP_ENTRIES === "true";
-  const verified = previousRun({ edits: downloaded("RELEASE_PREP_PREVIOUS"), status: downloaded("RELEASE_PREP_PREVIOUS_STATUS"), digest: previousDigest, full });
-  const previous = verified?.edits ?? null;
-  if (verified !== null) writeFileSync(join(outDir, "previous-status.md"), verified.status);
+  const start = runStart({ body: markers?.body ?? null, bodyPull: markersPull, openPull: pull.number, edits: downloaded("RELEASE_PREP_PREVIOUS"), status: downloaded("RELEASE_PREP_PREVIOUS_STATUS"), full });
+  const { previous, fresh } = start;
+  const previousDigest = fresh ? "" : readDigest(body);
+  if (start.status !== null) writeFileSync(join(outDir, "previous-status.md"), start.status);
   git(["checkout", "--quiet", "--detach", commits.release]);
   const { kept, refused } = previousRefusals(previous ?? [], workTreeStat);
   const { files, stale } = applyEdits(textIn(commits.release), kept);
@@ -239,7 +264,7 @@ function releasePlan(outDir, pull, commits) {
   const viewed = memoized(gh);
   const merged = since === null ? [] : mergedSince({ git, gh: viewed }, since, commits.watermark);
   const stable = npmStable(run);
-  const planned = planRun({ commits, since, lastStable: readStableMark(body), stable, full, entries, previous, previousDigest, merged, stale });
+  const planned = planRun({ commits, since, lastStable: readStableMark(body), stable, full, entries, previous, previousDigest, merged, stale, fresh, promote });
   const checked = carriedEntriesMark(body, { stable, watermark: commits.watermark, isAncestor: (a, b) => gitOk(["merge-base", "--is-ancestor", a, b]) });
   const count = () => relevantPullRequests(mergedSince({ git, gh: viewed }, checked, commits.watermark)).length;
   const warn = (message) => console.log(process.env.GITHUB_ACTIONS === "true" ? `::warning::${message}` : message);
@@ -323,7 +348,7 @@ function writeOverlap(context, plan, commits, changelogs) {
 /**
  * Writes <out-dir>/context/ for a model run (plan.mjs's header), the folders the skill writes into, and the stable
  * release's tree at `stableTree` when one is named; returns how many entries since the stable release the work tree
- * holds (entriesTotal), plan.json's `entriesTotal`.
+ * holds (entriesTotal: the lines of context/entries.md, entryList), plan.json's `entriesTotal`.
  */
 function writeContext(outDir, plan, stableTree) {
   const context = join(outDir, "context");
@@ -340,8 +365,10 @@ function writeContext(outDir, plan, stableTree) {
   writeFileSync(join(context, "release-changes.md"), `# Files the Release commit changed on main\n\n${releaseChanges.map((path) => `- ${path}`).join("\n")}\n`);
   const changelogs = sinceStable(plan, releaseChanges, npm);
   writeOverlap(context, plan, commits, changelogs);
+  const entries = entryList(changelogs);
+  writeFileSync(join(context, "entries.md"), `# The entries since the stable release, numbered as the baseline lists them\n\n${entries.map((line) => `${line}\n`).join("")}`);
   if (stableTree !== "") git(["worktree", "add", "--quiet", "--detach", stableTree, `v${plan.stable}`]);
-  return entriesTotal(changelogs);
+  return entries.length;
 }
 
 /** Whether a run of `kind` starts the model. */
@@ -381,8 +408,9 @@ function main(outDir) {
   const pull = openReleasePull(gh);
   const commits = pull === null ? null : headCommits({ git, gitOk, fetch: (head) => git(["fetch", "--quiet", "--no-tags", "origin", head]) }, pull.headRefOid);
   mkdirSync(outDir, { recursive: true });
-  const planned = commits?.kind === "release" ? releasePlan(outDir, pull, commits) : planRun({ commits });
-  const plan = { ...planned, promote: promoted(), paths: planPaths(planned.kind, outDir) };
+  const promote = promoted();
+  const planned = commits?.kind === "release" ? releasePlan(outDir, pull, commits, promote) : planRun({ commits });
+  const plan = { ...planned, promote, paths: planPaths(planned.kind, outDir) };
   if (MODEL_RUNS.has(plan.kind)) plan.entriesTotal = writeContext(outDir, plan, plan.paths.stable);
   writeFileSync(join(outDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
   writeOutputs(plan);

@@ -15,7 +15,7 @@
 import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deriveEdits } from "./edits.mjs";
+import { deriveEdits, leadOf } from "./edits.mjs";
 import { knownEdit, pushEdits } from "./push.mjs";
 import { within } from "./tool-guard.mjs";
 
@@ -29,7 +29,17 @@ function parsed(text) {
 }
 
 const NOT_A_SET = 'the file is not a JSON object `{ "edits": [...] }`';
-const SHAPELESS = "has no known shape: `{ path, old, new }`, `{ path, create }`, `{ path, delete: true }` or `{ lead }`";
+const SHAPELESS = "has no known shape: `{ path, old, new }`, `{ path, create }`, `{ path, delete: true }`, `{ lead }` or `{ lead, was }`";
+
+/**
+ * `edits` with each `{ lead }` given the lead of CHANGELOG.md's first section that `read` gives now as its `was`: the
+ * lead agent decides on the work tree as it is, so its lead replaces that one. With no section it stays as it is,
+ * stale.
+ */
+function withCurrentLead(edits, read) {
+  const current = leadOf(read("CHANGELOG.md"));
+  return edits.map((edit) => (current !== null && typeof edit.lead === "string" && !Object.hasOwn(edit, "was") ? { ...edit, was: current } : edit));
+}
 
 /** The edits of a set's `text`, or the reasons it is refused before any edit is read: not a set, or edits of no known shape. */
 function readSet(text) {
@@ -44,13 +54,14 @@ function readSet(text) {
  * (null where absent), whose types `typeAt` gives ("blob" for a regular file, "tree" for a directory, null where
  * absent, anything else refused): `files` to write (path to text, null: delete) and `applied`, the number of edits
  * applied, only when nothing is `stale` (`applyEdits`) or `refused` (`{ path, reason }`, or `{ edit, reason }` with the
- * 1-based number of an edit of no known shape); else no files and 0. `undo` is the edit set that turns the files
- * written back into what `read` gives, empty when nothing is written.
+ * 1-based number of an edit of no known shape); else no files and 0. A `{ lead }` with no `was` sets the lead the
+ * work tree holds now (withCurrentLead). `undo` is the edit set that turns the files written back into what `read`
+ * gives, empty when nothing is written.
  */
 export function applySet({ text, read, typeAt }) {
   const { edits, refused: unread } = readSet(text);
   if (unread !== undefined) return { files: new Map(), applied: 0, stale: [], refused: unread, undo: [] };
-  const result = pushEdits({ edits, read, typeAt });
+  const result = pushEdits({ edits: withCurrentLead(edits, read), read, typeAt });
   const refused = [...result.refused].map(([path, reason]) => ({ path, reason }));
   if (result.stale.length > 0 || refused.length > 0) return { files: new Map(), applied: 0, stale: result.stale, refused, undo: [] };
   const written = (path) => (result.files.has(path) ? result.files.get(path) : read(path));

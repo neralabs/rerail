@@ -16,7 +16,9 @@
 // On a full pass or an entries run it also writes the GitHub output `entries-complete` (entriesComplete): "true" when
 // the findings show every entry since the stable release checked, else "false"; the push step advances the
 // entries-checked marker only on "true". How many entries there are is the plan step's count (its `entries-total`
-// output, in RELEASE_PREP_ENTRIES_TOTAL), never the model's baseline. It is empty on any other run.
+// output, in RELEASE_PREP_ENTRIES_TOTAL), never the model's baseline; which entry each number is, the plan step's
+// numbered list (<out-dir>/context/entries.md, which the model's tool guard lets it read but not write), which the
+// baseline (<out-dir>/baseline.md) must hold verbatim. It is empty on any other run.
 //
 //   node scripts/release/prep/export.mjs <out-dir>
 import { execFileSync } from "node:child_process";
@@ -63,17 +65,24 @@ function findingsIn(text) {
 /** A findings file of an entry batch, `entry-<first>-<last>.json`, or the orchestrator's `-not-checked` file for one. */
 const ENTRY_BATCH = /^entry-\d+-\d+(?:-not-checked)?\.json$/u;
 
+/** The numbered lines (`<n>. ...`) of `text`, the plan step's context/entries.md (context.mjs, entryList). */
+export const listedEntries = (text) => text.split("\n").filter((line) => /^\d+\. /u.test(line));
+
 /**
  * Whether a full pass or an entries run checked every entry since the stable release, from `total`, how many the plan
- * step counted (entriesTotal; never the model's baseline, which could list fewer), and the run's `findings` files (`{
- * name, text }` each): every entry 1 to `total` has a finding for each check, item `entry <n>: <check>`; and no entry
- * batch's file, the orchestrator's `-not-checked` included, fails to read or holds a finding that an entry was not
- * reached or not checked. The push step advances the entries-checked marker only when it holds, so anything less
- * carries it.
+ * step counted (entriesTotal; never the model's baseline, which could list fewer), `entries`, the plan step's numbered
+ * list of them (listedEntries), the model's `baseline` text, and the run's `findings` files (`{ name, text }` each):
+ * the list numbers exactly `total` entries, 1 to `total` in order, and the baseline holds it verbatim, so each number
+ * an entry agent was given names the plan step's entry and not another; every entry 1 to `total` has a finding for
+ * each check, item `entry <n>: <check>`; and no entry batch's file, the orchestrator's `-not-checked` included, fails
+ * to read or holds a finding that an entry was not reached or not checked. The push step advances the entries-checked
+ * marker only when it holds, so anything less carries it.
  */
-export function entriesComplete({ total, findings }) {
-  const items = entryItems(findings);
-  return items !== null && Array.from({ length: total }, (_, index) => index + 1).every((number) => ENTRY_CHECKS.every((check) => items.has(`entry ${number}: ${check}`)));
+export function entriesComplete({ total, entries, baseline, findings }) {
+  const numbers = Array.from({ length: total }, (_, index) => index + 1);
+  const listed = entries.length === total && numbers.every((number) => entries[number - 1].startsWith(`${number}. `)) && baseline.includes(entries.join("\n"));
+  const items = listed ? entryItems(findings) : null;
+  return items !== null && numbers.every((number) => ENTRY_CHECKS.every((check) => items.has(`entry ${number}: ${check}`)));
 }
 
 /** Whether a finding says an entry was not reached or not checked. */
@@ -179,9 +188,19 @@ function findingFiles(outDir) {
     .map(({ name }) => ({ name, text: readable(join(folder, name)) ?? "" }));
 }
 
-/** The output `entries-complete` of a run of `kind` with `total` entries: "true" or "false" on a full pass or an entries run, else empty. */
+/**
+ * The output `entries-complete` of a run of `kind` with `total` entries: "true" or "false" on a full pass or an entries
+ * run, from the plan step's context/entries.md, the model's baseline.md and the findings (entriesComplete), else empty.
+ * A warning says so when the baseline does not hold the plan step's list verbatim, the one cause the findings never show.
+ */
 function writeComplete(outDir, kind, total) {
-  const complete = total === null ? "" : String(entriesComplete({ total, findings: findingFiles(outDir) }));
+  const read = (path) => readable(join(outDir, path)) ?? "";
+  const [entries, baseline] = [listedEntries(read("context/entries.md")), read("baseline.md")];
+  if (total !== null && !baseline.includes(entries.join("\n"))) {
+    const message = "release prep: baseline.md does not hold context/entries.md's numbered list verbatim, so no entry counts as checked";
+    console.log(process.env.GITHUB_ACTIONS === "true" ? `::warning::${message}` : message);
+  }
+  const complete = total === null ? "" : String(entriesComplete({ total, entries, baseline, findings: findingFiles(outDir) }));
   const line = `entries-complete=${complete}\n`;
   if (process.env.GITHUB_OUTPUT === undefined) process.stdout.write(line);
   else appendFileSync(process.env.GITHUB_OUTPUT, line);

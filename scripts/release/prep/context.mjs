@@ -160,12 +160,29 @@ export function noteKey(bullet) {
 /** The parts of `text` split before each line that opens with `marker` (`## `, `### `). */
 const headed = (text, marker) => text.split(new RegExp(`^(?=${marker})`, "mu"));
 
+/** The most words of a bullet an entry's line in entryList shows. */
+const OPENING_WORDS = 12;
+
+/** A bullet's opening words, whitespace collapsed: its first OPENING_WORDS, then `…` when it has more. */
+function openingWords(text) {
+  const words = text.replace(/^- /u, "").split(/\s+/u).filter((word) => word !== "");
+  return words.length <= OPENING_WORDS ? words.join(" ") : `${words.slice(0, OPENING_WORDS).join(" ").replace(/[,;:]$/u, "")}…`;
+}
+
 /**
- * How many entries since the stable release the `changelogs` (sinceStable's, in its order) hold: the work tree's
- * bullets (`edited`, as the skill's baseline reads them) in each one's sections above its `until`, changelogBullets'.
- * The release-prep skill numbers the baseline's entries in this same order, so this many, 1 to N, is every entry.
+ * The entries since the stable release the `changelogs` (sinceStable's, in its order) hold, numbered from 1: the work
+ * tree's bullets (`edited`, as agents read them) in each one's sections above its `until` (changelogBullets), each as
+ * `<n>. <path> <version> <type>: <opening words>`, `(no type)` above a section's first `### ` heading. The plan step
+ * writes it to context/entries.md; the release-prep skill copies it into the baseline verbatim, and the export step
+ * checks the baseline against it (export.mjs, entriesComplete).
  */
-export const entriesTotal = (changelogs) => changelogs.reduce((total, changelog) => total + changelogBullets({ ...changelog, text: changelog.edited }).length, 0);
+export const entryList = (changelogs) =>
+  changelogs
+    .flatMap((changelog) => changelogBullets({ ...changelog, text: changelog.edited }))
+    .map(({ path, section, type, text }, index) => `${index + 1}. ${path} ${section.split(" ")[0]} ${type ?? "(no type)"}: ${openingWords(text)}`);
+
+/** How many entries since the stable release the `changelogs` hold: entryList's length, so 1 to N is every entry. */
+export const entriesTotal = (changelogs) => entryList(changelogs).length;
 
 /** The heading a part of `headed` opens with, less its `marker`, or null when it opens with none. */
 const heading = (part, marker) => (part.startsWith(marker) ? part.split("\n", 1)[0].slice(marker.length).trim() : null);

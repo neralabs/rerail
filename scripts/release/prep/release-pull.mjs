@@ -25,13 +25,16 @@ function comments(gh, number) {
 
 /**
  * The status comment the run reads its markers from: `open`, the one on the open Release pull request `pull` (null with
- * none), and `markers`, that one or, with none, the last merged Release pull request's (null with neither).
+ * none), and `markers`, that one or, with none, the last merged Release pull request's (null with neither), with
+ * `markersPull`, the number of the pull request `markers` is on (null with none). A merged one's edit set is already
+ * on main: plan.mjs's runStart reads it so.
  */
 export function statusComments(gh, pull) {
   const open = statusComment(comments(gh, pull.number), RELEASE_BOT);
-  if (open !== null) return { open, markers: open };
+  if (open !== null) return { open, markers: open, markersPull: pull.number };
   const merged = ownPull(releasePulls(gh, "merged"));
-  return { open: null, markers: merged === null ? null : statusComment(comments(gh, merged.number), RELEASE_BOT) };
+  const markers = merged === null ? null : statusComment(comments(gh, merged.number), RELEASE_BOT);
+  return { open: null, markers, markersPull: markers === null ? null : merged.number };
 }
 
 /**

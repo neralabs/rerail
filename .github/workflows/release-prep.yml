@@ -28,7 +28,9 @@ name: Release prep
 # workflow's commit is on top (scripts/release/prep/guard.mjs), so a failed run holds the release until it is re-run.
 #
 # Every run works from main: a rebuild counts only when release-pr.yml itself ran on a push to main in this repository
-# (a fork's pull request from a branch named main does not), and a dispatch runs only on main. The push job checks out
+# (a fork's pull request from a branch named main does not), and a dispatch runs only on main. A rebuild counts when
+# release-pr.yml failed too: it may fail after it rebuilt the branch (in tag-core), and the plan works from the branch
+# as it is, so an unchanged branch is only reproduced. The push job checks out
 # the commit the agent job did, so it never runs push.mjs with the app's token from a ref its caller picked.
 #
 # The model has no shell and no network (docs/release.md, "Release pull request"). The plan step, before it, writes
@@ -41,7 +43,11 @@ name: Release prep
 # step pushes nothing but keeps the run's edit set and records it in the status comment, so the next run starts from it
 # and checks only what merged after. GitHub keeps one pending run per group and cancels the older pending one, so in a
 # burst of rebuilds only the newest waits; nothing kept is lost, but a queued dispatch (`full=true` among them) can be
-# replaced by a later rebuild's run and must be started again.
+# replaced by a later rebuild's run and must be started again. A run whose jobs are all skipped (a cancelled rebuild, a
+# fork's) gets a group of its own, so it never takes that place.
+#
+# The model's turn cap is 800 on a full pass or an entries run, which start some 45 agents (each spawned, its answer
+# read, its edits applied, maybe sent back), and 200 on an incremental run.
 
 on:
   workflow_run:
@@ -69,8 +75,17 @@ on:
 permissions:
   contents: read
 
+# One group for the runs whose jobs run, its condition the agent job's `if` (the push job's adds its own to it): a run
+# that would do nothing, such as one started by a cancelled rebuild or by a fork's pull request, gets a group of its
+# own, so it never takes the one pending place from a real run or a dispatch.
 concurrency:
-  group: release-prep
+  group: >-
+    ${{ ((github.event_name != 'workflow_run' ||
+    ((github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') &&
+    github.event.workflow_run.head_branch == 'main' &&
+    github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository &&
+    github.event.workflow_run.path == '.github/workflows/release-pr.yml')) &&
+    (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')) && 'release-prep' || format('release-prep-noop-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -79,7 +94,8 @@ jobs:
     name: Check and edit the release notes
     if: >-
       (github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' &&
+      ((github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') &&
+      github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.path == '.github/workflows/release-pr.yml')) &&
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
@@ -211,7 +227,7 @@ jobs:
           prompt: /release-prep ${{ runner.temp }}/release-prep
           claude_args: >-
             --model ${{ vars.RELEASE_PREP_MODEL }}
-            --max-turns 200
+            --max-turns ${{ (steps.plan.outputs.kind == 'full' || steps.plan.outputs.kind == 'entries') && '800' || '200' }}
             --permission-mode dontAsk
             --tools "Read,Glob,Grep,Edit,Write,Agent,SendMessage,Bash"
             --add-dir ${{ runner.temp }}/release-prep
@@ -267,7 +283,8 @@ jobs:
     if: >-
       needs.agent.outputs.kind != 'skip' &&
       (github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' &&
+      ((github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') &&
+      github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.path == '.github/workflows/release-pr.yml')) &&
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')

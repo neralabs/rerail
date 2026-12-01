@@ -309,7 +309,8 @@ describe("release-prep.yml", () => {
   it("counts a rebuild only when release-pr.yml ran on a push to main in this repository, in both jobs, so a fork's pull request from a branch named main starts nothing", () => {
     for (const job of [agent, push]) {
       expect(job.if).toContain("github.event_name != 'workflow_run'");
-      expect(job.if).toContain("github.event.workflow_run.conclusion == 'success'");
+      // A failure too: release-pr.yml may fail after it rebuilt the branch (in tag-core), and the plan works from the branch.
+      expect(job.if).toContain("(github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')");
       expect(job.if).toContain("github.event.workflow_run.head_branch == 'main'");
       expect(job.if).toContain("github.event.workflow_run.event == 'push'");
       expect(job.if).toContain("github.event.workflow_run.head_repository.full_name == github.repository");
@@ -324,7 +325,13 @@ describe("release-prep.yml", () => {
   });
 
   it("never runs two at once and never cancels one that started, so a push's lease is the only race", () => {
-    expect(prep.concurrency).toEqual({ group: "release-prep", "cancel-in-progress": false });
+    expect(prep.concurrency["cancel-in-progress"]).toBe(false);
+  });
+
+  it("puts only a run whose jobs run in the shared group, so a run that does nothing never takes the one pending place from a real run or a dispatch", () => {
+    // The group's condition is the agent job's, which the push job adds its own to: a run they skip gets a group of its own.
+    expect(prep.concurrency.group).toBe(`\${{ (${agent.if}) && 'release-prep' || format('release-prep-noop-{0}', github.run_id) }}`);
+    expect(push.if).toBe(`needs.agent.outputs.kind != 'skip' && ${agent.if}`);
   });
 
   it("reads with the workflow's token, and only the push job holds the app's write token", () => {
@@ -396,7 +403,8 @@ describe("release-prep.yml", () => {
     expect(model.uses).toMatch(/^anthropics\/claude-code-action\/base-action@[0-9a-f]{40}$/u);
     expect(readFileSync(join(WORKFLOWS, "release-prep.yml"), "utf8")).toContain(`uses: ${model.uses} # v`);
     expect(model.with).toMatchObject({ use_bedrock: "true", prompt: `/release-prep ${OUT}` });
-    expect(model.with.claude_args).toMatch(/--max-turns \d+/u);
+    // A full pass or an entries run starts some 45 agents, each spawned, its answer read, its edits applied and maybe retried.
+    expect(model.with.claude_args).toContain("--max-turns ${{ (steps.plan.outputs.kind == 'full' || steps.plan.outputs.kind == 'entries') && '800' || '200' }}");
     expect(model.with.claude_args).toContain("--model ${{ vars.RELEASE_PREP_MODEL }}");
     expect(model.with.claude_args).toContain("--permission-mode dontAsk");
     // Glob and Grep exist only when --tools names them; Bash runs the three scripts alone (the allow rules and the guard).

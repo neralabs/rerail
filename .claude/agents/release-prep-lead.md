@@ -38,8 +38,12 @@ checks through.
   The orchestrator's notes check counts them too, and sends a longer lead back.
 - It describes the change from `stable`, so it covers every release candidate above `stable` too: a 0.2.3 lead
   written while `latest` is 0.2.1 covers 0.2.2's entries.
-- Only what is in the release. No internal events (a failed publish, an incident, a release that never reached npm),
-  no ticket id, PR number or commit hash.
+- Only what is in the release. No internal events (an incident, a failed run, a retried publish), no ticket id, PR
+  number or commit hash. One exception, which `docs/release.md` asks for ("Manual runs and put-back", "A publish that
+  stops between packages"): when a version since `stable` was never published (npm refused it, or its publish could
+  not be completed), the lead of the next version says so in one plain clause, such as "0.2.0 was never published", so
+  people updating past it know why its notes never reached them. Say it only of a version `CHANGELOG.md`, the
+  commits or the pull requests since `stable` say was never published.
 - Command names, flags and variables in backticks, as the entries write them.
 
 The shape to match is 0.2.2's lead: the paragraph under `## 0.2.2 (2026-11-25)` in the work tree's `CHANGELOG.md`. A

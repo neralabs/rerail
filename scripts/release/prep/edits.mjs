@@ -1,10 +1,13 @@
 // The edit set of a release-prep run (docs/release.md, "Release pull request"): the agent's commit on the Release
 // pull request kept as exact text edits against the Release commit's tree, so it is made again after release-pr.yml
 // rebuilds the branch from main, without a model call when nothing relevant merged. An edit is `{ path, old, new }`
-// (`old` occurs exactly once), `{ path, create }`, `{ path, delete: true }`, or `{ lead }`, which sets the lead of
-// CHANGELOG.md's first section whatever its dated heading says. deriveEdits turns the agent's final tree into edits,
-// applyEdits applies them to a fresh Release commit, skipping and reporting each stale one, and runDigest names a set
-// with the status that came with it in the status comment. Pure: callers pass file readers.
+// (`old` occurs exactly once), `{ path, create }`, `{ path, delete: true }`, or `{ lead, was }`, which sets the lead of
+// CHANGELOG.md's first section whatever its dated heading says, while that lead is still `was`, the Release commit's
+// lead the edit was made against: a lead written on main since (docs/release.md, "Release notes") makes it stale, so
+// the lead agent decides again rather than the stored lead replacing it. An older set's `{ lead }`, with no `was`, is
+// stale too. deriveEdits turns the agent's final tree into edits, applyEdits applies them to a fresh Release commit,
+// skipping and reporting each stale one, and runDigest names a set with the status that came with it in the status
+// comment. Pure: callers pass file readers.
 import { createHash } from "node:crypto";
 import { changelogLead, firstChangelogSection } from "../core.mjs";
 
@@ -17,8 +20,9 @@ function occursOnce(text, part) {
   return first !== -1 && text.indexOf(part, first + 1) === -1;
 }
 
-/** The lead of `text`'s first changelog section as CI reads it (core.mjs), or null with no section. */
-function leadOf(text) {
+/** The lead of `text`'s first changelog section as CI reads it (core.mjs), or null with no section (or no text). */
+export function leadOf(text) {
+  if (text === null) return null;
   const section = firstChangelogSection(text);
   return section === null ? null : changelogLead(section.body);
 }
@@ -56,12 +60,13 @@ function replaced(now, edit) {
   return now.slice(0, at) + edit.new + now.slice(at + edit.old.length);
 }
 
-const led = (now, lead) => (now === null ? STALE : (withLead(now, lead) ?? STALE));
+/** `now` with its first section's lead set to `edit.lead`, or STALE unless that lead is `edit.was` now. */
+const led = (now, edit) => (typeof edit.was === "string" && leadOf(now) === edit.was ? withLead(now, edit.lead) : STALE);
 const created = (now, content) => (now === null && typeof content === "string" ? content : STALE);
 
 /** The content `edit` leaves of a file whose content is `now` (null: no file), null for none, or STALE. */
 function applyEdit(now, edit) {
-  if (typeof edit.lead === "string") return led(now, edit.lead);
+  if (typeof edit.lead === "string") return led(now, edit);
   if (edit.create !== undefined) return created(now, edit.create);
   if (now === null) return STALE;
   return edit.delete === true ? null : replaced(now, edit);
@@ -76,7 +81,8 @@ function changedOnly(files, read) {
 /**
  * Applies `edits` in order, each to the content the edits before it left, to the files `read(path)` returns (null for
  * none). An edit that does not apply is stale: an `old` occurring other than exactly once, a `create` of a file that
- * exists, an edit or `delete` of one that does not, a lead with no CHANGELOG.md section, or an edit of no known shape.
+ * exists, an edit or `delete` of one that does not, a lead with no CHANGELOG.md section or whose section's lead is not
+ * its `was` (none counting as no match), or an edit of no known shape.
  * Returns `files`, each file whose content ends other than `read` gives (null: deleted), and the `applied` and `stale`
  * edits.
  */
@@ -176,11 +182,11 @@ function lineEdits(path, before, after) {
   return edits;
 }
 
-/** The `{ lead }` edit when `path` is CHANGELOG.md and its first section's lead changed, else null. */
+/** The `{ lead, was }` edit when `path` is CHANGELOG.md and its first section's lead changed from `was`, else null. */
 function leadEdit(path, before, after) {
   if (path !== CHANGELOG) return null;
   const [was, now] = [leadOf(before), leadOf(after)];
-  return was === null || now === null || was === now ? null : { lead: now };
+  return was === null || now === null || was === now ? null : { lead: now, was };
 }
 
 /** The edits that turn one file's `before` content into its `after` content (null: no file). */
@@ -197,8 +203,9 @@ function fileEdits(path, before, after) {
  * The edits that turn the files `before(path)` returns into those `after(path)` returns, for each of `paths` (the
  * changed files), so that `applyEdits(before, deriveEdits(before, after, paths))` gives `after`. Each hunk of a line diff
  * is one `{ path, old, new }`, anchored on text unique where it applies; a file absent before is `{ create }`, absent
- * after `{ delete: true }`. A change to the lead of CHANGELOG.md's first section is one `{ lead }` edit, and the file's
- * other hunks are taken against the text it leaves, so a later heading date never makes the lead stale.
+ * after `{ delete: true }`. A change to the lead of CHANGELOG.md's first section is one `{ lead, was }` edit, `was` the
+ * lead `before` holds, and the file's other hunks are taken against the text it leaves, so a later heading date never
+ * makes the lead stale, and a lead written on main since does.
  */
 export const deriveEdits = (before, after, paths) => [...new Set(paths)].flatMap((path) => fileEdits(path, before(path), after(path)));
 

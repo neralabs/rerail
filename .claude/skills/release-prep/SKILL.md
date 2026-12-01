@@ -58,6 +58,8 @@ The context the plan step wrote, in `<out>/context/`:
   stable release" when the plan step could not look.
 - `unmatched.md`: the bullets since stable in the Release commit that no entry file added since then reads as
   (written by hand, generated from a pack's rules, or from a changeset older than the stable release), each in full.
+- `entries.md`: the entries since stable, numbered from 1, one per line, each with its changelog, version, type and
+  opening words.
 - `shipping-prs.md`: each pull request merged since the stable release and what it ships.
 - `checklist.md`: the items of the Release pull request's "Before merging" checklist.
 - `npm.json`: for core and each pack, what npm's registry has (`dist-tags`, `keywords`, `repository`, `readme`), null when it
@@ -72,14 +74,13 @@ Write `<out>/baseline.md`, which every subagent reads:
   instead"), and `<out>/context/` with the list above.
 - The **release candidates rolled in**: each dated section of `CHANGELOG.md` below the first and above
   `## <stable> (`.
-- The **entries since stable**, one per line, in order, numbered from 1: each bullet of `CHANGELOG.md`'s first section
-  and of the release candidates' sections, as `<n>. CHANGELOG.md <version> <type>: <opening words>`. Then, for each
-  pack changelog `release-changes.md` lists, each bullet of its sections above the version npm's `latest` has for that
-  pack (`npm.json`, the name from its `package.json`), the same way with its path, the numbers running on. A bullet is
-  each `- ` line with the indented lines under it, under a `### ` heading or above the first one. This is the plan
-  step's list, in its order: plan.json's `entriesTotal` is how many it counted, and the list has exactly that many.
-  When yours differs, count again; the export step takes that count, not yours, and on a full pass or an entries run
-  calls every entry checked only when each of 1 to `entriesTotal` has its entry agent's findings.
+- The **entries since stable**: read `context/entries.md` and copy its numbered lines into the baseline verbatim, in
+  order, every line as it is. It numbers each bullet of `CHANGELOG.md`'s first section and of the release candidates'
+  sections, then of each pack changelog `release-changes.md` lists, down to the version npm's `latest` has for that
+  pack; a bullet is each `- ` line with the indented lines under it, under a `### ` heading or above the first one.
+  plan.json's `entriesTotal` is how many it holds. On a full pass or an entries run the export step calls every entry
+  checked only when the baseline holds that list verbatim and each of 1 to `entriesTotal` has its entry agent's
+  findings: a number names the entry the list gives it, never one you counted yourself.
 
 Also note, for yourself:
 

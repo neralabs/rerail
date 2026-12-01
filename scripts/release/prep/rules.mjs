@@ -68,6 +68,21 @@ export function carriedEntriesMark(body, { stable, watermark, isAncestor }) {
   return marker !== null && readStableMark(body ?? "") === stable && isAncestor(marker, watermark) ? marker : null;
 }
 
+const PULL = marker("pr", "[1-9][0-9]{0,8}");
+
+/**
+ * The number of the Release pull request the status comment `body`'s edit set and digest were made for, or null with no
+ * marker (a comment from before it, which is the pull request's own it sits on). After a Release pull request merges,
+ * the next one reads the merged one's comment (`statusComments`), whose set is already on main: the plan step then
+ * starts from an empty set (plan.mjs, runStart).
+ */
+export const readPullMark = (body) => {
+  const number = PULL.read(body);
+  return number === null ? null : Number(number);
+};
+/** `body` with its pull request marker set to `number`. */
+export const withPullMark = (body, number) => PULL.write(body, String(number));
+
 const PUSH_LINES = marker("needs-you", "[A-Za-z0-9_-]+");
 
 /** The push step's "Needs you" lines the status comment keeps, as written (base64url JSON, push.mjs reads it), or null with none. */
@@ -150,8 +165,9 @@ export const relevantPullRequests = (merged) => merged.filter(({ head, files }) 
  * "needs-full", pushing nothing, when a full pass is due but was not asked for: there is no previous edit set to start
  * from (`previous` false); "entries" when a dispatch asks to check every entry since the stable release again
  * (`entries`), with what an incremental run checks; "incremental" when a relevant pull request merged (`prs`), a
- * previous edit is `stale`, or the stable release moved (`stableMoved`: the model checks the lead again); else
- * "reproduce", without a model call.
+ * previous edit is `stale`, the stable release moved (`stableMoved`: the model checks the lead again), the run starts
+ * afresh after a Release pull request merged (`fresh`: the new one's section has no lead yet), or a dispatch names a
+ * version being promoted (`promote`, its lead to check); else "reproduce", without a model call.
  */
 export function planKind({ full, entries, previous, ...work }) {
   if (full) return "full";
@@ -160,7 +176,7 @@ export function planKind({ full, entries, previous, ...work }) {
 }
 
 /** A routine run's kind: "incremental" when there is work for the model (`planKind`), else "reproduce". */
-const routineKind = ({ stableMoved, prs, stale }) => (prs.length > 0 || stale.length > 0 || stableMoved ? "incremental" : "reproduce");
+const routineKind = ({ stableMoved, prs, stale, fresh = false, promote = "" }) => (prs.length > 0 || stale.length > 0 || stableMoved || fresh || promote !== "" ? "incremental" : "reproduce");
 
 /**
  * `name` (a path, or a package.json key, from the agent's untrusted edit set) as a reason shows it in backticks on one
