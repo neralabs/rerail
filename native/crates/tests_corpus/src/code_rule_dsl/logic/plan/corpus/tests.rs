@@ -5809,7 +5809,9 @@ fn field_captures_read_from_the_tape_are_ws() {
 /// are W's rows (`RERAIL_AST_DIRECT_CAPTURES=off`): an `inside` to a neighbor and through a field, a chain of
 /// relations, a `stopBy` rule among nested functions (a return's nearest function), an `any` whose arms bind the
 /// capture by different paths, a `has` to a field child where it is absent, a regex group beside a node capture, and
-/// sibling walks: a `not` of a `follows`, and a capture its nearest earlier sibling.
+/// sibling walks: a `not` of a `follows`, and a capture its nearest earlier sibling. `classed` is `raw_module_name`'s
+/// shape: an `any` of `inside … end` arms that bind the capture, one testing a nested `inside … end` at each ancestor
+/// (read from the root's ancestors, read once: `bind::At`).
 #[test]
 fn captures_read_by_their_paths_are_ws() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("path-captures");
@@ -5828,7 +5830,8 @@ fn captures_read_by_their_paths_are_ws() {
 .decl from(base: symbol, module: node)
 .decl positional(p: symbol)
 .decl before(p: symbol, q: symbol)
-.output decorated, annotated, returns, param, base, from, positional, before
+.decl classed(t: symbol, c: symbol)
+.output decorated, annotated, returns, param, base, from, positional, before, classed
 decorated(r, x) :- ast(d, r, {"language":"python","rule":{"kind":"decorator","inside":{"kind":"decorated_definition","stopBy":"neighbor","has":{"pattern":"$D","any":[{"kind":"function_definition"},{"kind":"class_definition"}],"stopBy":"neighbor"}}}}, D: x).
 annotated(r, o) :- ast(d, r, {"language":"python","rule":{"kind":"type","any":[{"inside":{"field":"return_type","kind":"function_definition","stopBy":"end","has":{"field":"name","pattern":"$O","stopBy":"neighbor"}}},{"inside":{"field":"type","kind":"typed_parameter","stopBy":"end","inside":{"kind":"function_definition","stopBy":"end","has":{"field":"name","pattern":"$O","stopBy":"neighbor"}}}}]}}, O: x), text(x, o).
 returns(r, o) :- ast(d, r, {"language":"python","rule":{"kind":"return_statement","inside":{"kind":"function_definition","stopBy":{"kind":"function_definition"},"has":{"field":"name","pattern":"$F","stopBy":"neighbor"}}}}, F: x), text(x, o).
@@ -5837,9 +5840,10 @@ base(b, c) :- ast(d, r, {"language":"python","rule":{"kind":"identifier","inside
 from(b, x) :- ast(d, r, {"language":"python","rule":{"kind":"import_from_statement","regex":"^from (?P<BASE>\\.+)","has":{"field":"module_name","pattern":"$M","stopBy":"neighbor"}}}, BASE: b, M: x).
 positional(t) :- ast(d, r, {"language":"python","rule":{"kind":"identifier","pattern":"$P","inside":{"kind":"parameters","stopBy":"neighbor","has":{"kind":"positional_separator","stopBy":"neighbor"}},"not":{"follows":{"kind":"positional_separator","stopBy":"end"}}}}, P: x), text(x, t).
 before(t, u) :- ast(d, r, {"language":"python","rule":{"kind":"identifier","inside":{"kind":"parameters","stopBy":"neighbor","inside":{"kind":"function_definition","stopBy":"neighbor","has":{"field":"name","regex":"^h$","stopBy":"neighbor"}}},"follows":{"kind":"identifier","pattern":"$Q","stopBy":"end"}}}, Q: x), text(r, t), text(x, u).
+classed(t, c) :- ast(d, r, {"language":"python","rule":{"kind":"identifier","any":[{"inside":{"all":[{"kind":"class_definition"},{"has":{"field":"name","pattern":"$C","stopBy":"neighbor"}},{"not":{"inside":{"kind":"function_definition","stopBy":"end"}}}],"stopBy":"end"}},{"inside":{"kind":"function_definition","stopBy":"end","has":{"field":"name","pattern":"$C","stopBy":"neighbor"}}}]}}, C: x), text(r, t), text(x, c).
 "#;
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
-    let rels = ["decorated", "annotated", "returns", "param", "base", "from", "positional", "before"];
+    let rels = ["decorated", "annotated", "returns", "param", "base", "from", "positional", "before", "classed"];
     let run = |out: &str| {
         let out = dir.join(out);
         super::run_all(&[program], &dir, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap_or_else(|e| panic!("{e}"));
