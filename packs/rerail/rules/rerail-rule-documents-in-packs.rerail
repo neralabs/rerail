@@ -1,9 +1,11 @@
-.policy "rerail-rule-documents-in-packs" revision 2
+.policy "rerail-rule-documents-in-packs" revision 3
 .description "Keep code and conversation rules in a pack's rules or candidates folder and rule drafts out of the repository; engine test inputs belong under fixtures."
 .mode steer
 .scope include "**/*.json"
 .scope text "**/*.json"
-.scope exclude "packs/*/rules/*.json", "packs/*/candidates/rules/*.json", "packs/*/candidates/**/rules/*.json", "fixtures/packs/**", "fixtures/*/compile/examples/*.json", "fixtures/host/benchmark/resolves/*.json", "fixtures/host/benchmark/usage/*.json", "fixtures/host/code-rule-dsl/*.json", "fixtures/host/constraint-code-rules/*.json", "**/node_modules/**", "**/target/**", "**/*.expected.json", "native/grammars/**"
+.scope exclude "packs/*/rules/*.json", "packs/*/candidates/rules/*.json", "packs/*/candidates/**/rules/*.json", "docs/rule-syntax/packs/*/originals/*.json", "fixtures/packs/**", "fixtures/*/compile/examples/*.json", "fixtures/host/benchmark/resolves/*.json", "fixtures/host/benchmark/usage/*.json", "fixtures/host/code-rule-dsl/*.json", "fixtures/host/constraint-code-rules/*.json", "**/node_modules/**", "**/target/**", "**/*.expected.json", "native/grammars/**"
+// The packs' JSON originals (docs/rule-syntax/packs/<pack>/originals/) are the pinned rules each shipped translation
+// is proven against (decision 0723), not rules to move into a pack: the JSON original predates them and reports each.
 // A code or conversation rule lives in a pack's rules/ or candidates/ folder; a rule draft (the rule wrapped with its
 // kind, folder and cases) stays outside the repository. Three text searches from the start of each JSON file, as
 // the JSON's regex clauses, which read its top-level object's leading keys:
@@ -78,6 +80,9 @@ CONVERSATION_RULE_OUTSIDE_PACK(g) :- source(_, sp),
         { "format": "rerail.policy/v1", "id": "no-print", "clauses": [] }
         ```
     .fixture "fixtures/packs/python/no-print.json" ```
+        { "format": "rerail.policy/v1", "id": "no-print", "clauses": [] }
+        ```
+    .fixture "docs/rule-syntax/packs/python/originals/no-print.json" ```
         { "format": "rerail.policy/v1", "id": "no-print", "clauses": [] }
         ```
     .fixture "docs/api/response.json" ```
