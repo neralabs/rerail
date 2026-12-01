@@ -885,6 +885,19 @@ describe("release-prep subagents", () => {
     }
   });
 
+  it("has the entry and pull request agents remove an entry only on the stable tree's code, and rewrite one keeping every fact", () => {
+    for (const name of ["release-prep-entry", "release-prep-pr"]) {
+      const text = readFileSync(join(agents, `${name}.md`), "utf8").replace(/\s+/gu, " ");
+      for (const rule of [
+        "Never remove an entry, or say no release had it, because a name (a helper, a flag) is absent from the stable tree: that needs the stable tree's code for the behaviour, read, showing it already behaved as the entry says. When unsure, `needs-you`, never a removal.",
+        "A bullet about internals the upgrader never meets (an engine's data structures, the repository's maintenance) breaks `.changelog/README.md`'s \"what changed for the person upgrading\"",
+        'A rewrite keeps every fact (each case, number and condition) and reads as plain sentences: never join sentences with a semicolon or ", and" to meet the count. When a bullet cannot be shortened without losing a fact, leave it and report `needs-you`.',
+      ]) {
+        expect(text, name).toContain(rule);
+      }
+    }
+  });
+
   it("tells every subagent that its Read, Grep and Glob paths are absolute, as the guard requires", () => {
     for (const name of ["release-prep-lead", "release-prep-docs", "release-prep-entry", "release-prep-pr", "release-prep-checklist"]) {
       expect(readFileSync(join(agents, `${name}.md`), "utf8"), name).toContain("every `file_path` and `path` absolute (the\nrun's guard refuses a relative one)");

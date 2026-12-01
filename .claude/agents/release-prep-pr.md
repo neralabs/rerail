@@ -40,17 +40,24 @@ settle, item `stale <n>: not reached`.
    pack with `"private": true` takes none)? Then it needs one entry; a change to neither needs none, and neither does
    repository-internal maintenance. Find its bullet among the entries since stable. For the entry it has or needs:
    - True for someone upgrading from `stable`: did the old behaviour ship in `v<stable>` (the stable tree)?
-   - A fix for something no release had: find the commit that brought the bug: Grep `context/diffs/` for the lines
-     the fix changed or removed, as added lines. When a commit since stable added them, `commits.md` names the first
-     release that has it: "In no release yet" means no release had it, so remove the bullet; a release candidate
-     above `stable` means keep it. When none did, look for them in the stable tree.
+   - A fix for something no release had: find the commit that brought the bug: Grep `context/diffs/` for the lines the
+     fix changed or removed, as added lines. When a commit since stable added them, `commits.md` names the first release
+     that has it: "In no release yet" means no release had it, so remove the bullet; a release candidate above `stable`
+     means keep it. When none did, look for them in the stable tree. Never remove an entry, or say no release had it,
+     because a name (a helper, a flag) is absent from the stable tree: that needs the stable tree's code for the
+     behaviour, read, showing it already behaved as the entry says. When unsure, `needs-you`, never a removal.
    - Under the right `### <Type>` heading: the change type that matters most to the person upgrading
      (`.changelog/README.md`).
    - Not a duplicate of another entry since stable: fold the two into the one that fits best.
    - About a feature in internal testing (`docs/internal-testing.md`): it names the feature with `(internal testing)`,
      as 0.2.2's Merge Assist entry does.
    - One or two plain sentences for the upgrader, at most 60 words, no ticket id, PR number, commit hash or internal
-     maintenance. A pack bullet under Added, Removed or Fixed opens with its rule id in backticks.
+     maintenance. A pack bullet under Added, Removed or Fixed opens with its rule id in backticks. A bullet about
+     internals the upgrader never meets (an engine's data structures, the repository's maintenance) breaks
+     `.changelog/README.md`'s "what changed for the person upgrading": rewrite it as what the upgrader sees, or
+     `needs-you`. A rewrite keeps every fact (each case, number and condition) and reads as plain sentences: never join
+     sentences with a semicolon or ", and" to meet the count. When a bullet cannot be shortened without losing a fact,
+     leave it and report `needs-you`.
 
    A missing core entry you can write from the diff: add a bullet `- <text>` under its `### <Type>` heading in
    `CHANGELOG.md`'s first section, adding the heading in the order Added, Changed, Deprecated, Removed, Fixed,
