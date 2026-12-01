@@ -85,9 +85,9 @@ pub struct ClassPart {
     /// (`killed`); 0: its own.
     pub kills: u64,
     pub topnd: [[u32; 4]; 3],
-    /// A function's (`Func`): its form (`CPF_*`); a text test's table, its offset in the automata block, its states,
-    /// classes and start, the verdict that keeps a row, and its id in the store's one rolling cache and 1 (0: its
-    /// verdicts not kept).
+    /// A function's (`Func`): its form (`CPF_*`); a text test's table, its offset in the automata block (its first
+    /// part's header) and its parts (`tstates`), the verdict that keeps a row, and its id in the store's one rolling
+    /// cache and 1 (0: its verdicts not kept).
     pub tab: u64,
     pub tfn: u32,
     pub tstates: u32,
@@ -392,16 +392,20 @@ impl ClassPart {
     }
 
     /// A text test (`Func`, setfix's `TextPart::Test`) of X by its table (`text::table::Table`), at `tab` in the
-    /// automata block its run binds (`RuleRun::automata`), of `states` states and `classes` classes from `start`:
-    /// rows whose verdict is `want` kept. A symbol's verdict is read from and kept in the store's one rolling cache
+    /// automata block its run binds (`RuleRun::automata`), of `parts` parts, each its header (its states, classes,
+    /// start and size) and its automaton, walked in turn (`tstates` their count): rows whose verdict (any part's
+    /// accepting) is `want` kept. A symbol's verdict is read from and kept in the store's one rolling cache
     /// (`RuleRun::kept`) by `test` (`text::table::test_id`), where it has one.
-    pub fn text_test(x: Opnd, tab: u64, states: u32, classes: u32, start: u32, want: bool, test: Option<u32>) -> Result<ClassPart, &'static str> {
+    pub fn text_test(x: Opnd, tab: u64, parts: u32, want: bool, test: Option<u32>) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
         let mut n = 0;
         p.opnd(&mut n, 0, Some(x))?;
         p.opnd(&mut n, 1, None)?;
         p.opnd(&mut n, 2, None)?;
-        (p.tfn, p.tab, p.tstates, p.tclasses, p.tstart, p.twant) = (CPF_TEST, tab, states, classes, start, u32::from(want));
+        if parts == 0 {
+            return Err("a text test of no part");
+        }
+        (p.tfn, p.tab, p.tstates, p.twant) = (CPF_TEST, tab, parts, u32::from(want));
         p.ttest = test.map_or(Ok(0), |t| t.checked_add(1).ok_or("a test id past a word"))?;
         Ok(p)
     }
@@ -2515,7 +2519,7 @@ mod tests {
 
     /// A text test on the device (`Func`, setfix's `TextPart::Test`): its table walked where its block holds it, a
     /// lane a text, of a symbol (none where no atom is) and of a made text, each verdict wanted; the rows those whose
-    /// texts the table's language holds (here, texts with an `a`), as the CPU's walk of the table finds them.
+    /// texts the table's language holds (here, texts with an `a` or an `x`, a part each), as the CPU's walk finds them.
     #[test]
     fn a_text_test_on_the_device_walks_its_table() {
         if !gpu() {
@@ -2529,12 +2533,20 @@ mod tests {
         let run = w.run_from(1);
         let dev = Atoms::new(vec![(run, w.block().clone())]).expect("an atoms directory");
         let text = |v: i64| if (1..=words.len() as i64).contains(&v) { words[v as usize - 1].to_owned() } else { String::new() };
-        // The table of texts holding an `a`: two states of two classes (an `a`, any other byte), from state 0.
-        let mut table = vec![0u8; 256];
-        table[b'a' as usize] = 1;
-        table.extend([0, 1, 1, 1]);
-        table.extend([0, 1]);
-        table.extend([0, 1]);
+        // The table of texts holding an `a` or an `x`, in two parts (`text::table::Table`): each its header (two
+        // states, two classes, start 0, its size) and the automaton of texts holding its byte (it, any other byte).
+        let mut table = Vec::new();
+        for b in [b'a', b'x'] {
+            let mut part = vec![0u8; 256];
+            part[b as usize] = 1;
+            part.extend([0, 1, 1, 1]);
+            part.extend([0, 1]);
+            part.extend([0, 1]);
+            for w in [2u32, 2, 0, 16 + part.len() as u32] {
+                table.extend(w.to_le_bytes());
+            }
+            table.extend(part);
+        }
         let tb = Block::anon(kind::SCRATCH, 1 << 20);
         let tab = tb.alloc(table.len(), 64);
         // SAFETY: `tab` is `table.len()` bytes just allocated in `tb`, which no one reads yet.
@@ -2546,12 +2558,12 @@ mod tests {
         let a = relation(&ab, 3, &rows, false);
         let binds = RowProg { binds: (0..3).map(|i| (Bind::Read(Read { src: Src::Col(i), doc: false }), i)).collect(), ..RowProg::default() };
         let (x, y) = (Val::Slot(1), Val::Slot(2));
-        for (what, made, want) in [("a symbol with an a", false, true), ("a dotted cat with no a", true, false)] {
+        for (what, made, want) in [("a symbol with an a or an x", false, true), ("a dotted cat with neither", true, false)] {
             let mut want_rows: Vec<Vec<i64>> = (0..n)
                 .filter(|i| {
                     let (tx, ty) = (text(1 + i % 8), text(1 + (i / 8) % 8));
                     let t = if made { if tx.is_empty() { ty } else { format!("{tx}.{ty}") } } else { tx };
-                    t.contains('a') == want
+                    (t.contains('a') || t.contains('x')) == want
                 })
                 .map(|i| vec![i])
                 .collect();
@@ -2563,10 +2575,11 @@ mod tests {
                 parts.push(ClassPart::made_text(Opnd::Sym(x), Make::Cat { dot: true, y: Opnd::Sym(y) }, 4, false).unwrap());
             }
             let subject = if made { Opnd::Made(Val::Slot(4)) } else { Opnd::Sym(x) };
-            parts.push(ClassPart::text_test(subject, tab as u64, 2, 2, 0, want, None).unwrap());
+            parts.push(ClassPart::text_test(subject, tab as u64, 2, want, None).unwrap());
             parts.push(ClassPart::emit(offset(&hb, h), &[0]).unwrap());
             let chain: &[&str] = if made { &["Scan", "MadeText", "Func"] } else { &["Scan", "Func"] };
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None, indexes: &[], screens: Vec::new(), views: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
+            // The test binds its chain's first block, unread (`reads_block`: a function's block is its string join's).
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab, &ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None, indexes: &[], screens: Vec::new(), views: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want_rows.len(), ran.counts);
             assert_eq!(device_rows(h, 1), want_rows, "{what}");
             let kept = ran.counts[0][chain.len() - 1];

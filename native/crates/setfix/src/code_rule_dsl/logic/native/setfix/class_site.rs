@@ -3438,15 +3438,9 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     (k, _) => (Opnd::Sym(val(k)), crate::code_rule_dsl::text::table::test_id(m.plans())),
                 };
                 (c.texts, c.automata) = (true, true);
-                // One automaton, its part's header read (its states, classes, start: `text::table::Table`): the part walks
-                // its classes, `next`, end and accepts after it. A test in parts (past one automaton's states) has no
-                // form of the part's.
-                if table.parts != 1 {
-                    return Err("a text test in parts (past one automaton's states)");
-                }
-                let bytes = table.bytes();
-                let word = |i: usize| u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().expect("a header word"));
-                ClassPart::text_test(x, table.automaton.at as u64 + 16, word(0), word(1), word(2), *want, test)?
+                // Its parts (`text::table::Table`, one where its plans fit one automaton's states), each walked from its
+                // header in the automata block, the test any part's.
+                ClassPart::text_test(x, table.automaton.at as u64, table.parts, *want, test)?
             }
             // Any other function (`TextPart::Func`): its device form (`caps::device_fn`), of the row's values, a made
             // text's its place in the arena.

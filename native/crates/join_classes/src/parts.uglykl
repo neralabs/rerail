@@ -2579,13 +2579,22 @@ UKL_INLINE bool cp_func(CPP p, CPB b, bool live, UKL_PRIVATE int64_t* s CPT_PARA
     if (got != 0u) return (got == 2u) == (p->twant != 0u);
     bool held = true;
     CpTxt x = cp_txt(p, 0u, s, &held CPT_ARGS);
-    CPB cls = autos + p->tab;
-    CPB next = cls + 256;
-    uint32_t c = p->tclasses, st = p->tstart, n = cp_txt_len(x);
-    for (uint32_t i = 0u; i < n; i++) st = next[st * c + cls[cp_txt_byte(x, i)]];
-    CPB eoi = next + p->tstates * c;
-    CPB acc = eoi + p->tstates;
-    bool ok = acc[eoi[st]] != 0u;
+    // Its parts in turn (`text::table::Table`), each from its header (its states, classes, start and size): the text
+    // passes where any part accepts it.
+    uint32_t n = cp_txt_len(x);
+    bool ok = false;
+    CPB part = autos + p->tab;
+    for (uint32_t k = 0u; k < p->tstates && !ok; k++) {
+        CLIF_BLOCK_SPACE const uint32_t* h = (CLIF_BLOCK_SPACE const uint32_t*)part;
+        uint32_t ns = h[0], c = h[1], st = h[2];
+        CPB cls = part + 16;
+        CPB next = cls + 256;
+        for (uint32_t i = 0u; i < n; i++) st = next[st * c + cls[cp_txt_byte(x, i)]];
+        CPB eoi = next + ns * c;
+        CPB acc = eoi + ns;
+        ok = acc[eoi[st]] != 0u;
+        part += h[3];
+    }
     if (sym && held) clif_verdict_put(vc, 0ul, test, (uint32_t)v, ok ? 2u : 1u);
     return ok == (p->twant != 0u);
 }
