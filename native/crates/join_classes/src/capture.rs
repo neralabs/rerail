@@ -25,8 +25,9 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 // Its format: 3 since an emit's record holds its head's dedup (`ClassPart::dedup`, decision 0747); 4 since it holds
-// its head's codec and packed key too (`ClassPart::keyed`).
-const MAGIC: &[u8; 8] = b"RRCLS\0\0\x04";
+// its head's codec and packed key too (`ClassPart::keyed`); 5 since a record holds its lattice, its screen and the
+// blocks it reads by descriptor (`ClassPart::lattice`, `screened`, `blk`: the last set by the run, `named_blocks`).
+const MAGIC: &[u8; 8] = b"RRCLS\0\0\x05";
 const NONE: u32 = u32::MAX;
 
 /// A head column: a slot's value, or a constant.

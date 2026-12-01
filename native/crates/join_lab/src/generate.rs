@@ -204,18 +204,9 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
         // head's merge, where the control words have a phase for it (8: `device::LATTICE_PROBES` probes at most).
         let lattice = c.iter().filter(|p| *p == "Probe").count() <= rerail_join_classes::device::LATTICE_PROBES;
         let phases = 2 + c.iter().filter(|p| *p == "Probe").count() + usize::from(lattice);
-        // Metal gives a kernel 31 buffers: its relations' blocks, its 12 own, and the atoms blocks' 8 slots and their
-        // descriptors' row.
-        let blocks = c.iter().filter(|p| reads_block(p)).count();
-        assert!(blocks + 12 + 9 <= 31, "chain {i} ({}) reads {blocks} blocks: past a kernel's 31 buffers", c.join(", "));
+        // Metal gives a kernel 31 buffers: its 7 own, and its blocks' 20 slots and their descriptors' row (`UKL_BLOCKS`,
+        // decision 0749: every block it reads, each named by its descriptor in its records).
         f.push_str(&format!("\n#ifdef CLASS_{i}\n// {}, Emit: {phases} phases.\nUKL_DEFINE_KERNEL(classes, class_{i},\n", c.join(", ")));
-        for (j, p) in c.iter().enumerate() {
-            if reads_block(p) {
-                f.push_str(&format!("               ROBUFFER, uint8_t,   b{j},    \"[its relation's block]\",\n"));
-            }
-        }
-        f.push_str("               RWBUFFER, uint8_t,   h,     \"[the head's block]\",\n");
-        f.push_str("               ROBUFFER, uint8_t,   held,  \"[the block of the rows the head holds]\",\n");
         f.push_str(&format!("               ROBUFFER, ClassPart, parts, \"[{}]\",\n", n + 1));
         f.push_str("               RWBUFFER, int64_t,   q,     \"[queues]\",\n");
         f.push_str("               RWBUFFER, uint32_t,  tab,   \"[the distinct rows' table]\",\n");
@@ -223,11 +214,9 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
         f.push_str("               RWBUFFER, uint32_t,  maps,  \"[the heads' maps]\",\n");
         f.push_str("               RWBUFFER, uint32_t,  rnd,   \"[the component's words]\",\n");
         f.push_str("               RWBUFFER, uint32_t,  tx,    \"[the texts made]\",\n");
-        f.push_str("               ROBUFFER, uint8_t,   atoms, \"[the atoms' directory]\",\n");
-        // The atoms blocks its runs are in, and their descriptors (`ukl/blocks.h`, decision 0749).
-        f.push_str("               UKL_BLOCKS8,\n");
-        f.push_str("               ROBUFFER, uint8_t,   autos, \"[the automata]\",\n");
-        f.push_str("               RWBUFFER, uint8_t,   vc,    \"[the store's one rolling cache]\",\n");
+        // Its blocks (its relations', its head's, its held rows', its atoms', its automata's, its rolling cache's, its
+        // screens'), and their descriptors (`ukl/blocks.h`, decision 0749).
+        f.push_str("               UKL_BLOCKS,\n");
         f.push_str("               SHARED,   uint32_t,  part,  JOIN_SGS,\n");
         // A function's capture groups' scratch, a SIMD group's (`cp_func`): only where the chain has a function.
         if c.iter().any(|p| p == "Func") {
@@ -237,26 +226,35 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
         f.push_str("               TGID0,    uint32_t,  g,     ,\n");
         f.push_str("               LID0,     uint32_t,  l,     )\n{\n");
         f.push_str("    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;\n");
+        // Each block it reads, by its descriptor or reference in its records (`device::named_blocks`).
+        f.push_str("    UklBlocks AB = UKL_BLOCKS_BOUND;\n");
+        for (j, p) in c.iter().enumerate() {
+            if reads_block(p) {
+                f.push_str(&format!("    CPB b{j} = cp_blk(&AB, parts[{j}].blk);\n"));
+            }
+        }
+        f.push_str(&format!("    CPB h = cp_blk(&AB, parts[{n}].hblk), held = cp_blk(&AB, parts[{n}].hheld);\n"));
+        f.push_str(&format!("    CPB atoms = cp_at(AB, parts[{n}].atoms_ref), autos = cp_at(AB, parts[{n}].autos_ref), vc = cp_at(AB, parts[{n}].kept_ref);\n"));
         f.push_str("    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);\n");
         f.push_str("    int64_t s[CP_SLOTS];\n    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;\n    bool live = false;\n    CPPass pr;\n");
         let mut phase = 0;
         f.push_str("    if (phase == 0u) {\n");
         for (j, p) in c.iter().enumerate() {
-            let b = format!("(CPB)b{j}");
+            let b = format!("b{j}");
             match p.as_str() {
                 "Scan" => f.push_str(&format!("        live = cp_scan(&parts[{j}], {b}, t, s, &pr CPX_ARGS);\n        cp_passed(&parts[{j}], ctl, &pr, lane __UKL_ARGS);\n")),
                 "Filter" => f.push_str(&format!("        live = cp_filter(&parts[{j}], live, s, &pr);\n        cp_passed(&parts[{j}], ctl, &pr, lane __UKL_ARGS);\n")),
                 "Map" => f.push_str(&format!("        if (live) cp_map(&parts[{j}], s);\n")),
                 "Pass" => {}
-                "Semi" => f.push_str(&format!("        live = live && cp_screen(&parts[{j}], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[{j}], {b}, s CPX_ARGS);\n")),
-                "Anti" => f.push_str(&format!("        live = live && (!cp_screen(&parts[{j}], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[{j}], {b}, s CPX_ARGS));\n")),
-                "Agg" => f.push_str(&format!("        live = live && cp_agg(&parts[{j}], {b}, s, ctl, cp_screen(&parts[{j}], s, UKL_BLOCKS8_BOUND) CPX_ARGS);\n")),
-                "MadeText" => f.push_str(&format!("        live = live && cp_made_text(&parts[{j}], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);\n")),
-                "TextIs" | "TextOp" => f.push_str(&format!("        live = live && cp_text_op(&parts[{j}], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);\n")),
-                "Func" => f.push_str(&format!("        live = cp_func(&parts[{j}], {b}, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);\n")),
+                "Semi" => f.push_str(&format!("        live = live && cp_screen(&parts[{j}], s, AB) && cp_exists(&parts[{j}], {b}, s CPX_ARGS);\n")),
+                "Anti" => f.push_str(&format!("        live = live && (!cp_screen(&parts[{j}], s, AB) || !cp_exists(&parts[{j}], {b}, s CPX_ARGS));\n")),
+                "Agg" => f.push_str(&format!("        live = live && cp_agg(&parts[{j}], {b}, s, ctl, cp_screen(&parts[{j}], s, AB) CPX_ARGS);\n")),
+                "MadeText" => f.push_str(&format!("        live = live && cp_made_text(&parts[{j}], s, tx, atoms, AB);\n")),
+                "TextIs" | "TextOp" => f.push_str(&format!("        live = live && cp_text_op(&parts[{j}], s, tx, atoms, AB);\n")),
+                "Func" => f.push_str(&format!("        live = cp_func(&parts[{j}], {b}, live, s, tx, atoms, AB, autos, vc, l, lane, rxs CPX_ARGS __UKL_ARGS);\n")),
                 "Probe" => {
                     phase += 1;
-                    f.push_str(&format!("        cp_probe_out(&parts[{j}], {b}, live && cp_screen(&parts[{j}], s, UKL_BLOCKS8_BOUND), s, q, ctl, {phase}u, l, lane, part, base CPX_ARGS);\n"));
+                    f.push_str(&format!("        cp_probe_out(&parts[{j}], {b}, live && cp_screen(&parts[{j}], s, AB), s, q, ctl, {phase}u, l, lane, part, base CPX_ARGS);\n"));
                     f.push_str(&format!("    }} else if (phase == {phase}u) {{\n"));
                     f.push_str(&format!("        live = cp_probe_in(&parts[{j}], {b}, q, ctl, {phase}u, t, s, &pr CPX_ARGS);\n"));
                     f.push_str(&format!("        cp_passed(&parts[{j}], ctl, &pr, lane __UKL_ARGS);\n"));
@@ -265,22 +263,22 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
             }
             f.push_str(&format!("        cp_count(ctl, {j}u, live, lane __UKL_ARGS);\n"));
         }
-        f.push_str(&format!("        live = cp_head_texts(&parts[{n}], live, s, tx, (CPB)atoms);\n"));
+        f.push_str(&format!("        live = cp_head_texts(&parts[{n}], live, s, tx, atoms, AB);\n"));
         f.push_str(&format!("        cp_count(ctl, {n}u, live, lane __UKL_ARGS);\n"));
         phase += 1;
         f.push_str(&format!("        cp_rows_out(&parts[{n}], live, s, q, ctl, {phase}u, l, lane, part, base);\n"));
         f.push_str(&format!("    }} else if (phase == {phase}u) {{\n"));
         f.push_str(&format!("        if ({}parts[{n}].lat != 0u) {{\n", if lattice { "" } else { "false && " }));
-        f.push_str(&format!("            uint32_t slot = cp_lat_group(&parts[{n}], q, ctl, {phase}u, t, tab, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);\n"));
+        f.push_str(&format!("            uint32_t slot = cp_lat_group(&parts[{n}], q, ctl, {phase}u, t, tab, tx, atoms, AB);\n"));
         f.push_str(&format!("            cp_lat_out(slot, q, ctl, {}u, l, lane, part, base __UKL_ARGS);\n", phase + 1));
         f.push_str("        } else {\n");
-        f.push_str(&format!("            live = cp_distinct(&parts[{n}], (CPB)held, q, ctl, {phase}u, t, tab, s, lane CPX_ARGS __UKL_ARGS);\n"));
+        f.push_str(&format!("            live = cp_distinct(&parts[{n}], held, q, ctl, {phase}u, t, tab, s, lane CPX_ARGS __UKL_ARGS);\n"));
         f.push_str(&format!("            cp_count(ctl, {}u, live, lane __UKL_ARGS);\n", n + 1));
-        f.push_str(&format!("            cp_emit(&parts[{n}], (CPB)h, live, s, l, lane, part, base CPX_ARGS);\n        }}\n"));
+        f.push_str(&format!("            cp_emit(&parts[{n}], h, live, s, l, lane, part, base CPX_ARGS);\n        }}\n"));
         if lattice {
             phase += 1;
             f.push_str(&format!("    }} else if (phase == {phase}u) {{\n"));
-            f.push_str(&format!("        cp_lat_merge(&parts[{n}], (CPB)h, q, ctl, {phase}u, t, tab, tx, (CPB)atoms, UKL_BLOCKS8_BOUND CPX_ARGS);\n"));
+            f.push_str(&format!("        cp_lat_merge(&parts[{n}], h, q, ctl, {phase}u, t, tab, tx, atoms, AB CPX_ARGS);\n"));
         }
         f.push_str("    }\n");
         f.push_str(&format!("    cp_finish(ctl, q, phase, {phases}u, l);\n}}\n#endif\n"));

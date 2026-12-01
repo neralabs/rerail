@@ -127,8 +127,19 @@ pub struct ClassPart {
     pub screen: u32,
     pub screen_pad: u32,
     pub screen_ref: u64,
+    /// The blocks it reads, named among the launch's bound blocks (`UKL_BLOCKS`, decision 0749; `Slots`): a part's
+    /// relation's block's descriptor (`blk`); the emit's head's block's (`hblk`) and its held rows' (`hheld`), and the
+    /// references of the atoms' directory's root, the automata's block and the rolling cache (0 none). Set by the run
+    /// (`named_blocks`), not its caller.
+    pub blk: u32,
+    pub hblk: u32,
+    pub hheld: u32,
+    pub blk_pad: u32,
+    pub atoms_ref: u64,
+    pub autos_ref: u64,
+    pub kept_ref: u64,
 }
-const _: () = assert!(std::mem::size_of::<ClassPart>() == 2560);
+const _: () = assert!(std::mem::size_of::<ClassPart>() == 2600);
 
 /// A capture group's scratch a SIMD group has, in words (`parts.uglykl`'s `CP_RX_WORDS`): a program needing more is
 /// not the device's.
@@ -780,8 +791,8 @@ pub struct RuleRun<'a> {
     /// The hashed indexes its probes read that the launch builds before its rules (`parts.uglykl`'s `class_index`,
     /// the fixes' "index builds in the classes"): each in room its caller reserved in one of its blocks.
     pub indexes: &'a [IndexBuild],
-    /// The blocks its parts' screens lie in (`ClassPart::screened`), bound among its slots beside its atoms' blocks
-    /// (`UKL_BLOCKS8`, decision 0749).
+    /// The blocks its parts' screens lie in (`ClassPart::screened`), bound among its slots with every other block it
+    /// reads (`Slots`, `UKL_BLOCKS`, decision 0749).
     pub screens: Vec<&'a Block>,
 }
 
@@ -899,25 +910,23 @@ fn encode_indexes(rules: &[&RuleRun<'_>], bufs: &[Vec<rerail_device::device::Buf
     Ok(held)
 }
 
-/// An atoms' directory for the device (decision 0478 step 2b): the directory's block's buffer and its root's offset
-/// there (its runs named by reference, decision 0740), the atoms blocks its runs are in, each bound as a buffer of
-/// the launch's slots (`UKL_BLOCKS8`, with the rule's other referenced blocks: `Slots`), which a kernel resolves a
-/// run's reference against in registers (`ukl/blocks.h`, decision 0749: no address in device memory, no table of
-/// bases). It holds the atoms below `end`, and its blocks while it is.
+/// An atoms' directory for the device (decision 0478 step 2b): the directory's block's buffer and its root's
+/// reference (its runs named by reference too, decision 0740), and the atoms blocks its runs are in: each bound among
+/// the launch's slots (`UKL_BLOCKS`, with the rule's other blocks: `Slots`), which a kernel resolves a reference against
+/// in registers (`ukl/blocks.h`, decision 0749: no address in device memory, no table of bases). It holds the atoms
+/// below `end`, and its blocks while it is.
 #[cfg(feature = "device")]
 pub struct Atoms {
     dir: rerail_device::device::Buffer,
-    at: u64,
+    root: u64,
     slots: Vec<rerail_device::device::Buffer>,
     end: u32,
     _keep: (rerail_blocks::atoms::AtomsDir, Vec<std::sync::Arc<Block>>),
 }
 
-/// The atoms blocks a class kernel binds (`UKL_BLOCKS8`), and the slots of its descriptors' row (`UKL_BLOCK_SLOTS`).
+/// The blocks a class kernel binds (`UKL_BLOCKS`), its descriptors' row's slots (`UKL_BLOCK_SLOTS`).
 #[cfg(feature = "device")]
-const ATOMS_SLOTS: usize = 8;
-#[cfg(feature = "device")]
-const BLOCK_SLOTS: usize = 20;
+const BLOCK_SLOTS: usize = rerail_blocks::descriptor::BLOCK_SLOTS;
 
 #[cfg(feature = "device")]
 impl Atoms {
@@ -932,15 +941,15 @@ impl Atoms {
                 blocks.push(b.clone());
             }
         }
-        if blocks.len() > ATOMS_SLOTS {
-            return Err(format!("an atoms directory over {} blocks: a class launch binds at most {ATOMS_SLOTS}", blocks.len()));
+        if blocks.len() > BLOCK_SLOTS {
+            return Err(format!("an atoms directory over {} blocks: a class launch binds at most {BLOCK_SLOTS}", blocks.len()));
         }
         let slots: Vec<rerail_device::device::Buffer> = blocks.iter().map(|b| b.device_buffer(device)).collect::<Result<_, _>>()?;
         let only: Vec<rerail_blocks::atoms::Run> = runs.iter().map(|(r, _)| *r).collect();
         let dir = rerail_blocks::atoms::AtomsDir::new(&only);
         let buf = dir.block().device_buffer(device)?;
-        let at = dir.root_at() as u64;
-        Ok(Atoms { dir: buf, at, slots, end, _keep: (dir, blocks) })
+        let root = rerail_blocks::descriptor::of_address(dir.block().ptr::<u8>(dir.root_at()) as usize).ok_or("an atoms directory's block of no descriptor (decision 0740)")?;
+        Ok(Atoms { dir: buf, root, slots, end, _keep: (dir, blocks) })
     }
 
     /// The atoms below which it holds every one.
@@ -1051,73 +1060,92 @@ fn arena_wanted(tx: &rerail_accel_gpu::gpu::join::Held) -> usize {
     unsafe { *tx.buffer.contents().cast::<u32>() as usize }
 }
 
-/// Each of `rules`' automata block's buffer, where it has one (its text tests' tables, read where the block holds
-/// them).
-#[cfg(feature = "device")]
-fn automata_of(rules: &[&RuleRun<'_>]) -> Result<Vec<Option<rerail_device::device::Buffer>>, String> {
-    let device = rerail_accel_gpu::gpu::join::device()?;
-    rules.iter().map(|r| r.automata.map(|b| b.device_buffer(device)).transpose().map_err(|e| format!("{e}: the automata block"))).collect()
-}
-
-/// Each of `rules`' rolling cache's buffer and the cache's offset there, where it keeps verdicts (`RuleRun::kept`).
-#[cfg(feature = "device")]
-fn kept_of(rules: &[&RuleRun<'_>]) -> Result<Vec<Option<(rerail_device::device::Buffer, u64)>>, String> {
-    let device = rerail_accel_gpu::gpu::join::device()?;
-    rules.iter().map(|r| r.kept.map(|(b, at)| b.device_buffer(device).map(|d| (d, at as u64))).transpose().map_err(|e| format!("{e}: the rolling cache's block"))).collect()
-}
-
-/// A rule's bound blocks (`UKL_BLOCKS8`, decision 0749): its atoms' directory (the block's buffer and the root's offset),
-/// and the blocks its references name, each a slot: its atoms' blocks, then its screens' (`RuleRun::screens`); with
-/// their descriptors' row (`blkd`: each slot's descriptor and its buffer's offset from its block's first byte).
+/// A rule's bound blocks (`UKL_BLOCKS`, decision 0749): every block its kernel reaches, each a slot, and their
+/// descriptors' row (`blkd`: each slot's descriptor and its buffer's offset from its block's first byte). A kernel names
+/// each by its descriptor (`ClassPart::blk` and the emit's, `named_blocks`) or by a reference into it: its relations'
+/// blocks, its head's and its held rows', its atoms' directory's and its runs', its automata's, its rolling cache's,
+/// its screens' (`RuleRun::screens`).
 #[cfg(feature = "device")]
 struct Slots {
-    dir: Option<(rerail_device::device::Buffer, u64)>,
     bufs: Vec<rerail_device::device::Buffer>,
     descs: rerail_accel_gpu::gpu::join::Held,
 }
 
 #[cfg(feature = "device")]
 impl Slots {
-    /// Its binding as a kernel takes it (`atoms`, then `UKL_BLOCKS8`): the dummy `none` where it has no directory and
-    /// in each slot it does not use.
-    fn bound<'b>(&'b self, none: &'b rerail_device::device::Buffer) -> Vec<(&'b rerail_device::device::Buffer, u64)> {
-        let mut bound = vec![self.dir.as_ref().map_or((none, 0), |(b, at)| (b, *at))];
-        bound.extend((0..ATOMS_SLOTS).map(|k| (self.bufs.get(k).unwrap_or(none), 0)));
+    /// Its binding as a kernel takes it (`UKL_BLOCKS`): each slot's buffer, its first's again in each it does not use
+    /// (descriptor 0, which no reference names), then the row.
+    fn bound(&self) -> Vec<(&rerail_device::device::Buffer, u64)> {
+        let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = (0..BLOCK_SLOTS).map(|k| (self.bufs.get(k).unwrap_or(&self.bufs[0]), 0)).collect();
         bound.push((&self.descs.buffer, 0));
         bound
     }
 }
 
-/// Each of `rules`' bound blocks (`Slots`), made resident for `pass`. A rule whose blocks are more than its slots
-/// keeps its atoms' and as many screens' as fit; a screen whose block is not bound lets every key by (`cp_screen`).
+/// The descriptor of `b` (decision 0740): the reference of its first byte's high word.
 #[cfg(feature = "device")]
-fn slots_of(rules: &[&RuleRun<'_>], pass: &rerail_accel_gpu::gpu::join::Pass) -> Result<Vec<Slots>, String> {
+fn desc_of(b: &Block) -> Result<u32, String> {
+    rerail_blocks::descriptor::of_address(b.ptr::<u8>(0) as usize).map(|r| (r >> 32) as u32).ok_or_else(|| "a block of no descriptor (decision 0740)".to_owned())
+}
+
+/// The reference of byte `at` of `b` (decision 0740).
+#[cfg(feature = "device")]
+fn ref_of(b: &Block, at: usize) -> Result<u64, String> {
+    rerail_blocks::descriptor::of_address(b.ptr::<u8>(at) as usize).ok_or_else(|| "a block of no descriptor (decision 0740)".to_owned())
+}
+
+/// `parts` of rule `r` (its records, the emit's last), each block it reads named by its descriptor or a reference
+/// (`ClassPart::blk` and the emit's): its kernel finds each among its bound blocks (`Slots`). `held`: the block of the
+/// rows its head holds.
+#[cfg(feature = "device")]
+fn named_blocks(parts: &mut [ClassPart], r: &RuleRun<'_>, head: &Block, held: &Block) -> Result<(), String> {
+    let mut blocks = r.blocks.iter();
+    for (p, n) in parts.iter_mut().zip(r.chain) {
+        if reads_block(n) {
+            p.blk = desc_of(blocks.next().ok_or("a part that reads a block of no block")?)?;
+        }
+    }
+    let emit = parts.last_mut().ok_or("a rule of no emit")?;
+    (emit.hblk, emit.hheld) = (desc_of(head)?, desc_of(held)?);
+    emit.atoms_ref = r.atoms.map_or(0, |a| a.root);
+    emit.autos_ref = r.automata.map(|b| ref_of(b, 0)).transpose()?.unwrap_or(0);
+    emit.kept_ref = r.kept.map(|(b, at)| ref_of(b, at)).transpose()?.unwrap_or(0);
+    Ok(())
+}
+
+/// Each of `rules`' bound blocks (`Slots`), made resident for `pass`: of `heads`, its head's block and its held rows'
+/// (`HeadRun::held`, its head's where none are held). A rule reaching more blocks than a launch binds is refused: its
+/// stratum runs on the CPU.
+#[cfg(feature = "device")]
+fn slots_of(rules: &[&RuleRun<'_>], heads: &[HeadRun<'_>], pass: &rerail_accel_gpu::gpu::join::Pass) -> Result<Vec<Slots>, String> {
     let device = rerail_accel_gpu::gpu::join::device()?;
     rules.iter().map(|r| {
-        let mut bufs: Vec<rerail_device::device::Buffer> = r.atoms.map(|a| a.slots.clone()).unwrap_or_default();
-        let mut descs: Vec<u32> = Vec::new();
-        let mut row = [0u32; 2 * BLOCK_SLOTS];
-        for (k, b) in bufs.iter().enumerate() {
-            let at = rerail_blocks::descriptor::of_address(b.contents() as usize).ok_or("a bound block of no descriptor (decision 0740)")?;
-            (row[2 * k], row[2 * k + 1]) = ((at >> 32) as u32, at as u32);
-            descs.push((at >> 32) as u32);
+        let h = heads.get(r.head).ok_or("a rule of no head")?;
+        let mut all: Vec<rerail_device::device::Buffer> = Vec::new();
+        for b in r.blocks.iter().copied().chain([h.block, h.held.unwrap_or(h.block)]).chain(r.automata).chain(r.kept.map(|k| k.0)).chain(r.screens.iter().copied()) {
+            all.push(b.device_buffer(device)?);
         }
-        for b in &r.screens {
-            if bufs.len() == ATOMS_SLOTS {
-                break;
-            }
-            let buf = b.device_buffer(device)?;
-            let at = rerail_blocks::descriptor::of_address(buf.contents() as usize).ok_or("a screen's block of no descriptor (decision 0740)")?;
-            if descs.contains(&((at >> 32) as u32)) {
+        if let Some(a) = r.atoms {
+            all.push(a.dir.clone());
+            all.extend(a.slots.iter().cloned());
+        }
+        let mut bufs: Vec<rerail_device::device::Buffer> = Vec::new();
+        let mut row = [0u32; 2 * BLOCK_SLOTS];
+        for b in all {
+            let at = rerail_blocks::descriptor::of_address(b.contents() as usize).ok_or("a bound block of no descriptor (decision 0740)")?;
+            let d = (at >> 32) as u32;
+            if (0..bufs.len()).any(|k| row[2 * k] == d) {
                 continue;
             }
+            if bufs.len() == BLOCK_SLOTS {
+                return Err(format!("a rule reaching more than the {BLOCK_SLOTS} blocks a launch binds (decision 0749)"));
+            }
             let k = bufs.len();
-            (row[2 * k], row[2 * k + 1]) = ((at >> 32) as u32, at as u32);
-            descs.push((at >> 32) as u32);
-            bufs.push(buf);
+            (row[2 * k], row[2 * k + 1]) = (d, at as u32);
+            bufs.push(b);
         }
         pass.use_read(&bufs.iter().collect::<Vec<_>>());
-        Ok(Slots { dir: r.atoms.map(|a| (a.dir.clone(), a.at)), bufs, descs: rerail_accel_gpu::gpu::join::Held::of(row.into_iter())? })
+        Ok(Slots { bufs, descs: rerail_accel_gpu::gpu::join::Held::of(row.into_iter())? })
     }).collect()
 }
 
@@ -1325,7 +1353,8 @@ impl Launch {
             }
             let first = chain.iter().position(|n| reads_block(n)).filter(|&j| chain[j] == "Scan").ok_or("a chain whose first part is no scan")?;
             let pipe = pipeline(&format!("class{i}"), &format!("class_{i}"), || source(i))?;
-            let parts = number_passed(chain, parts)?;
+            let mut parts = number_passed(chain, parts)?;
+            named_blocks(&mut parts, r, head.block, head.held.unwrap_or(head.block))?;
             // SAFETY: `ClassPart` is plain integers, `repr(C)`.
             let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts.as_slice())) };
             let records = Held::of(bytes.iter().copied())?;
@@ -1430,10 +1459,7 @@ impl Launch {
             Some(x) if self.arena == 0 => x,
             _ => arena(self.arena)?,
         };
-        let slots = slots_of(&rules.iter().collect::<Vec<_>>(), pass)?;
-        let atoms: Vec<Vec<(&rerail_device::device::Buffer, u64)>> = slots.iter().map(|s| s.bound(&none.buffer)).collect();
-        let autos = automata_of(&rules.iter().collect::<Vec<_>>())?;
-        let kept = kept_of(&rules.iter().collect::<Vec<_>>())?;
+        let slots = slots_of(&rules.iter().collect::<Vec<_>>(), heads, pass)?;
         // The indexes its rules probe that the launch builds, first.
         let mut started = false;
         let mut go = |pipe: &rerail_accel_gpu::gpu::join::Pipe, bound: &[(&rerail_device::device::Buffer, u64)], counts: &rerail_device::device::Buffer, offsets: &[u64]| {
@@ -1467,10 +1493,9 @@ impl Launch {
         }
         for (k, r) in rules.iter().enumerate() {
             let at = (k * CTL_WORDS * 4) as u64;
-            let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs[k].iter().map(|b| (b, 0)).collect();
-            bound.extend([(&preps[k].records.buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[r.head] * 4) as u64), (&ctl.buffer, at), (&none.buffer, 0), (&none.buffer, 0), (&tx.buffer, 0)]);
-            bound.extend(atoms[k].iter().copied());
-            bound.extend([autos[k].as_ref().map_or((&none.buffer, 0), |b| (b, 0)), kept[k].as_ref().map_or((&none.buffer, 0), |(b, at)| (b, *at))]);
+            // Its own buffers, then its blocks (`UKL_BLOCKS`), each named in its records (`named_blocks`).
+            let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = vec![(&preps[k].records.buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[r.head] * 4) as u64), (&ctl.buffer, at), (&none.buffer, 0), (&none.buffer, 0), (&tx.buffer, 0)];
+            bound.extend(slots[k].bound());
             let offsets: Vec<u64> = (0..preps[k].phases).map(|p| at + 4 * (CTL_GRID + 4 * p) as u64).collect();
             go(&preps[k].pipe, &bound, &ctl.buffer, &offsets);
         }
@@ -1855,6 +1880,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
                 *emit = emit.lattice(lat);
             }
             emit.held = emit.rel;
+            named_blocks(&mut parts, r, heads[r.head].block, heads[r.head].block)?;
             // SAFETY: `ClassPart` is plain integers, `repr(C)`.
             let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts.as_slice())) };
             records.push(Held::of(bytes.iter().copied())?);
@@ -2009,10 +2035,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         let pass = Pass::new()?;
         let tx = arena(tx_room)?;
         let none = Held::zeroed(64)?;
-        let slots = slots_of(&all, &pass)?;
-        let atoms: Vec<Vec<(&rerail_device::device::Buffer, u64)>> = slots.iter().map(|s| s.bound(&none.buffer)).collect();
-        let autos = automata_of(&all)?;
-        let kept = kept_of(&all)?;
+        let slots = slots_of(&all, heads, &pass)?;
         let mut started = false;
         let mut go = |pipe: &rerail_accel_gpu::gpu::join::Pipe, bound: &[(&rerail_device::device::Buffer, u64)], counts: &rerail_device::device::Buffer, offsets: &[u64]| {
             if started {
@@ -2036,10 +2059,8 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         for (i, rs) in regions.iter().enumerate() {
             for &(k, reg) in rs {
                 let at = (reg * CTL_WORDS * 4) as u64;
-                let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs[k].iter().map(|b| (b, 0)).collect();
-                bound.extend([(&records[k].buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[all[k].head] * 4) as u64), (&ctl.buffer, at), (&mapsb.buffer, 0), (&rndb.buffer, 0), (&tx.buffer, 0)]);
-                bound.extend(atoms[k].iter().copied());
-                bound.extend([autos[k].as_ref().map_or((&none.buffer, 0), |b| (b, 0)), kept[k].as_ref().map_or((&none.buffer, 0), |(b, at)| (b, *at))]);
+                let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = vec![(&records[k].buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[all[k].head] * 4) as u64), (&ctl.buffer, at), (&mapsb.buffer, 0), (&rndb.buffer, 0), (&tx.buffer, 0)];
+                bound.extend(slots[k].bound());
                 let offsets: Vec<u64> = (0..preps[k].phases + usize::from(preps[k].merge)).map(|p| at + 4 * (CTL_GRID + 4 * p) as u64).collect();
                 go(&preps[k].pipe, &bound, &ctl.buffer, &offsets);
             }

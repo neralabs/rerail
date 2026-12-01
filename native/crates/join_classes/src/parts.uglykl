@@ -160,8 +160,14 @@ typedef struct ClassPart {
     // (its block's descriptor, the filter's offset there) resolved against the launch's bound blocks; 0: none.
     uint32_t screen, screen_pad;
     uint64_t screen_ref;
+    // The blocks it reads, each among the launch's bound blocks (`UKL_BLOCKS`, decision 0749: a kernel reaches its
+    // blocks through its bound buffers alone, each named by its descriptor): a part's relation's block (`blk`); and
+    // the emit's, the head's block (`hblk`), the block of the rows it holds (`hheld`), the atoms' directory's root
+    // (`atoms_ref`), the automata's block (`autos_ref`) and the rolling cache (`kept_ref`), each a reference (0 none).
+    uint32_t blk, hblk, hheld, blk_pad;
+    uint64_t atoms_ref, autos_ref, kept_ref;
 } ClassPart;
-UKL_STATIC_ASSERT(sizeof(ClassPart) == 2560, "ClassPart: size");
+UKL_STATIC_ASSERT(sizeof(ClassPart) == 2600, "ClassPart: size");
 
 // A lattice head's fold (`ClassPart::lat`, the program's `LatCode` plus one): min, max, flat, shortlex_min (its values
 // texts, decision 0307).
@@ -1313,7 +1319,7 @@ UKL_DEFINE_KERNEL(classes, class_sort,
 #define CPO_MADE 3u
 #define CPO_NONE 4u
 
-#define CPT_PARAMS , UKL_GLOBAL uint32_t* tx, CPB atoms, UklBlocks8 AB
+#define CPT_PARAMS , UKL_GLOBAL uint32_t* tx, CPB atoms, UklBlocks AB
 #define CPT_ARGS , tx, atoms, AB
 
 // A text operand's bytes: `a`'s, then "." where `dot`, then `b`'s.
@@ -1335,16 +1341,16 @@ UKL_INLINE bool cp_txt_same(CpTxt x, uint32_t xs, CpTxt y, uint32_t ys, uint32_t
 }
 
 // A run's root, from its reference `r` in the atoms' directory, as the launch bound its block: none (0) for none.
-UKL_INLINE CPB cp_run(UklBlocks8 AB, uint64_t r) {
+UKL_INLINE CPB cp_run(UklBlocks AB, uint64_t r) {
     if (r == 0ul) return (CPB)0;
-    CLIF_BLOCK_SPACE uint8_t* b = ukl_block8_in(&AB, (uint32_t)(r >> 32));
+    CLIF_BLOCK_SPACE uint8_t* b = ukl_block_in(&AB, (uint32_t)(r >> 32));
     return b == (CLIF_BLOCK_SPACE uint8_t*)0 ? (CPB)0 : (CPB)b + (uint32_t)r;
 }
 
 // Symbol `v`'s bytes (`text.rs`'s `atom`): its run's reference (`clif_atoms_run`) resolved against the launch's
 // blocks, its length and bytes read at the run's root; `held` false, and none, for a value no atom of the directory
 // is. Id 0 is the empty string.
-UKL_INLINE CPB cp_sym(CPB atoms, UklBlocks8 AB, int64_t v, UKL_PRIVATE uint32_t* len, UKL_PRIVATE bool* held) {
+UKL_INLINE CPB cp_sym(CPB atoms, UklBlocks AB, int64_t v, UKL_PRIVATE uint32_t* len, UKL_PRIVATE bool* held) {
     *len = 0u;
     if (v == 0) return atoms;
     CPB run = v > 0 && v <= (int64_t)0xffffffffu ? cp_run(AB, clif_atoms_run(atoms, 0ul, (uint32_t)v)) : (CPB)0;
@@ -1356,12 +1362,17 @@ UKL_INLINE CPB cp_sym(CPB atoms, UklBlocks8 AB, int64_t v, UKL_PRIVATE uint32_t*
     return run + clif_atoms_at(run, 0ul, (uint32_t)v);
 }
 
+// Block `d` of the launch's bound blocks (`UKL_BLOCKS`, decision 0749): its first byte; 0 for none bound.
+UKL_INLINE CPB cp_blk(UKL_PRIVATE const UklBlocks* B, uint32_t d) { return (CPB)ukl_block_in(B, d); }
+// Where reference `r` refers to among the launch's bound blocks; 0 for none.
+UKL_INLINE CPB cp_at(UklBlocks B, uint64_t r) { return (CPB)ukl_ref(B, r); }
+
 // Whether a probe's screen (decision 0488, `ClassPart::screen`) lets the binding's key by: its column's kept filter,
 // in a block the launch bound (`AB`), may hold it. False is certain: the key is in none of the relation's rows, and its
 // bucket is not read. A part of no screen, or a filter's block not bound, lets every key by.
-UKL_INLINE bool cp_screen(CPP p, UKL_PRIVATE const int64_t* s, UklBlocks8 AB) {
+UKL_INLINE bool cp_screen(CPP p, UKL_PRIVATE const int64_t* s, UklBlocks AB) {
     if (p->screen == 0u || p->screen > p->nkeys) return true;
-    CPB f = (CPB)ukl_block8_in(&AB, (uint32_t)(p->screen_ref >> 32));
+    CPB f = (CPB)ukl_block_in(&AB, (uint32_t)(p->screen_ref >> 32));
     if (f == (CPB)0) return true;
     uint32_t at = (uint32_t)p->screen_ref;
     return clif_bloom_may(f, at, clif_bloom_hash(f, 0u, (uint64_t)cp_key(p, s, p->screen - 1u))) != 0u;
@@ -1377,7 +1388,7 @@ UKL_INLINE int64_t cp_made_value(uint32_t off, uint32_t len) { return (int64_t)(
 
 // A value read as a text: a symbol's (`cp_sym`), or a made text's where the value is one (a recursive head's rows
 // name the arena's texts across its rounds, `RND_KEEP`); none past the arena.
-UKL_INLINE CPB cp_val_text(UKL_GLOBAL uint32_t* tx, CPB atoms, UklBlocks8 AB, int64_t v, UKL_PRIVATE uint32_t* len, UKL_PRIVATE bool* held) {
+UKL_INLINE CPB cp_val_text(UKL_GLOBAL uint32_t* tx, CPB atoms, UklBlocks AB, int64_t v, UKL_PRIVATE uint32_t* len, UKL_PRIVATE bool* held) {
     if (v < 0 && v != -1) {
         uint64_t off = ((uint64_t)v >> 24) & ((1ul << 39) - 1ul);
         uint32_t l = (uint32_t)(v & 0xffffff);
@@ -1507,7 +1518,7 @@ UKL_INLINE uint64_t cp_store_hash(CPB v, uint32_t len) {
 // The atom whose string is `len` bytes at `t` (`rerail_blocks::atoms::find_through`, decision 0666): its id, found by
 // the store's hash in the tables of the directory's runs (each run's root resolved against the launch's blocks, of the
 // run's own ids), each candidate's bytes compared; -1 where none is.
-UKL_INLINE int64_t cp_atom_of(CPB atoms, UklBlocks8 AB, CPB t, uint32_t len) {
+UKL_INLINE int64_t cp_atom_of(CPB atoms, UklBlocks AB, CPB t, uint32_t len) {
     uint64_t h = cp_store_hash(t, len);
     uint32_t runs = clif_atoms_runs(atoms, 0ul);
     for (uint32_t r = 0u; r < runs; r++) {
