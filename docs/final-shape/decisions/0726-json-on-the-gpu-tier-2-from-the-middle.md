@@ -1104,6 +1104,32 @@ waits (its rooms are in threadgroup memory, its source bytes gone), so its 10,80
 lane's records' ops in a loop of up to 12 steps, each branching on the op (a close, a node, a token and its content,
 the rare list), the group taking every branch any lane takes.
 
+### 33. Part 2b is Part 2a's walk again, writing: count, then write (2026-12-01)
+
+A node's cells are local to its record but for its link (to its parent if its rank among the parent's children is a
+multiple of `CLIF_W_K`, else to its previous sibling) and an open node's size and length (at its close). That context
+is a stack, and Part 2a's walk holds it for every run from its true place (the top frame's node, children, last child
+and start). Part 2b v2 rebuilt it in parallel (lane level states, a scan of the levels, walks back, frames carried
+between turns): 1,070 lines that re-derived what Part 2a had. Part 2a cannot write the cells itself: a child's rank
+counts the children its parent had before the run, known only once every run before it is counted, and in a flat
+array that is nearly every node. So Part 2b walks each run once more, a thread a run, from its first node and the
+start before it (Part 2a's run words) and the frames open at its start (the frame walk), and writes every cell through
+the writer's own frame stack as it makes the node. A record's step is its stored place and byte classes' table entry,
+its token the token pass's word; it reads no source and searches no level. A token of more than its node and content
+is the rare list's, as before. `part2_walk.h` is 262 lines; v2 and the old rows (2,135 lines with their tests and the
+generated walk) are removed.
+
+Part 2b at 200 MB:
+
+| GPU | ordinary: walk / v2 / old | short strings: walk / v2 / old |
+|---|---|---|
+| M5 Max | 11.3 / 35.8 / 45.9 ms | 5.2 / 24.8 / 7.9 ms |
+| M3 Max | 21.3 / 60.0 / 72.0 | 11.7 / 41.8 / 15.4 |
+| GB10 (spark2, a big core pinned) | 20.0 / 18.5 / — | 14.1 / 12.0 / — |
+
+Part 1's phases on the GB10 at 200 MB (ordinary, short strings): its walk 9.85 and 6.25 ms, its sum (Part 2a's walk,
+counting) 9.52 and 7.38 ms.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
