@@ -3116,9 +3116,10 @@ pairs(x, y) :- defs(_, x), calls(_, y), both(x, y).
     let staging: Vec<String> = deciding.close().into_iter().map(|d| format!("{d:?}")).filter(|d| d.contains("staging") && d.contains("probes")).collect();
     let pairs = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("pairs").map(|r| r.shown()).unwrap_or_default().len();
     assert_eq!(pairs, names.len() * (names.len() - 1), "every def with every other call");
-    // The three per-file readers' probes, located by their calls and definitions; `pairs`' three reads, each of whose
-    // other reads are exports, are read whole.
-    assert!(staging.iter().any(|d| d.contains("3 staged") && d.contains("3 probes, 3 exports read whole")), "{staging:?}");
+    // The three per-file readers' probes, located by their calls and definitions. `pairs`, declared `cross_file`, is
+    // the cross part's: it is probed not at all (`phases::stage`, the `cross` readers), and reads the exports as its
+    // inputs, so none of its reads is a probe of the others' product.
+    assert!(staging.iter().any(|d| d.contains("3 staged") && d.contains("3 probes, 0 exports read whole")), "{staging:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5678,10 +5679,10 @@ const STAGED_PROGRAM: &str = r##"
 fn_def(f, d, x) :- ast(d, f, {"language": "python", "rule": {"all": [{"kind": "function_definition"}, {"has": {"pattern": "$NAME", "field": "name"}}]}}, NAME: n), text(n, x).
 .decl call_of(c: node, d: doc, name: symbol)
 call_of(c, d, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
-.decl called(name: symbol) cross_file staged
-called(x) :- call_of(_, _, x).
+.decl called(d: doc, name: symbol) cross_file staged  // by the calling document (RR326)
+called(d, x) :- call_of(_, d, x).
 .decl unused(f: node)
-unused(f) :- fn_def(f, _, x), !called(x).
+unused(f) :- fn_def(f, _, x), !called(_, x).
 .output unused
 "##;
 

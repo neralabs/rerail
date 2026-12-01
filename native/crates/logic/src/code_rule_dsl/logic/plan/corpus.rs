@@ -3068,8 +3068,12 @@ fn run_observed_within(
             prepared
         }
     };
-    // A preparation ahead (decision 0734) ends here: its phase's run takes the program (`Ahead::take`).
-    if phases::Ahead::only() {
+    // A preparation ahead (decision 0734) ends here: its phase's run takes the program (`Ahead::take`). Not the
+    // constants' run its preparation folds (`constants::derive`, under the preparation's binding): its rows are the
+    // facts the program is prepared with. Ended here too, it wrote none, and the stage was prepared, and its constants
+    // kept, with none: a stage reading `py_names`' exports (so prepared ahead) held `lscope` empty, no scope climbed
+    // from a class, and `subclass` was empty.
+    if phases::Ahead::only() && options.get(constants::OWN).is_none() {
         phases::Ahead::prepared(prepared_key, Arc::clone(&prepared), if reused { from } else { "prepared" });
         return Ok(Report::default());
     }
