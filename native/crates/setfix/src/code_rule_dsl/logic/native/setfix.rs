@@ -11970,7 +11970,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             use rerail_join_classes::class::{UNBUILT, UNFIT};
             crate::code_rule_dsl::prof::count_named_args(format_args!("{UNFIT}{UNBUILT}{}", names.join(",")), 1);
         }
-        if mode == class_site::Mode::Check && crate::code_rule_dsl::prof::on() {
+        // Profiled, on or checked: why a shape walks, and the steps of one with no class.
+        if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks with no class: {why}"), 1);
             if matches!(j.class.get(), Some(Err(_))) {
                 let steps: Vec<String> = j.steps.iter().map(shape_token).collect();
