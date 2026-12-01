@@ -293,3 +293,10 @@ repository's were, and the check has no exemption.
     red at HEAD too).
   - The data layer over 50 files under `RERAIL_SQL_STRICT=1`: exit 0, its output identical to HEAD's, 546.33 G
     instructions (HEAD 547.09 G).
+  - The plp stage's rise (its rows' making 0.32 G to 2.10 G, once the stages came in layers): every stage's
+    projection took the program's AST patterns and regex spans (`Projection::of_parts`), read by `versioned-table-names`
+    alone. Each stage scanned every file for each span (1.1 G a stage) and matched each pattern over each document,
+    and the plp stage, holding no tape of its documents, parsed every file again for it (`CoreRows::patterns`,
+    `pattern_doc`: 50 parses). A projection now keeps its spans only where it reads `rx_span`, its patterns only where
+    it reads `ast_match` (a match's id and a pattern's node are found only in those). The data layer: 541.76 G
+    instructions, output identical.

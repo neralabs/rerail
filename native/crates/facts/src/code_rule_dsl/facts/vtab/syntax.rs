@@ -220,6 +220,12 @@ impl Projection {
             .map(|(_, n)| n.to_owned())
             .collect();
         reads.extend(counterparts);
+        // The program's spans and patterns, where it reads their rows: a match's id and a pattern's node are found
+        // only in `rx_span`'s and `ast_match`'s. A stage cut from the program reads neither unless its rules do; given
+        // the program's, every stage scanned the files for each span (the prefilter's 1.1 G each, the data layer's)
+        // and matched each pattern over each document, the plp stage parsing every file again for it (no tape kept).
+        let rx_spans = if reads.contains("rx_span") { rx_spans } else { Vec::new() };
+        let ast_patterns = if reads.contains("ast_match") { ast_patterns } else { Vec::new() };
         Projection { shape, reads: Some(reads), rx_spans, ast_patterns, text_spans: Some(spans), token_text, node_anchors: None, long_text: BTreeSet::new(), long_text_any: false, text_nodes: None, partial, verdict, derived, compiled_rx: CompiledSpans::default() }
     }
 
