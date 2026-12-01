@@ -22,6 +22,12 @@ Two clones of one remote are one repository and share its configuration. A fork 
 The remote address is normalised: lower-case, without scheme, user, port, trailing `/` or `.git`. The https, ssh and scp forms of one address give one key.
 
 The clone id lives in `rerail-repository-id` in Git's common directory, or `.rerail/repository-id` for a folder outside Git.
+Rerail refuses that file when it is empty, holds anything but one id, holds an id Rerail made cut short, is no regular
+file (a folder, a link) or cannot be read. `rerail status` and the dashboard then name the file and why; the checkout
+recorded at its path stays the clone's, so its rules go on being checked in the sessions open there, while a session
+started there and `rerail start` fail with the same words and record nothing, until the file holds the clone's
+id again. Status and the dashboard also give the id the checkout was recorded with; that id, put back in the file, heals
+it. A clone with no id file yet gets one when it is first recorded.
 
 A person links an alias with `repository_link`. An address that already belongs to another set-up repository is refused.
 
