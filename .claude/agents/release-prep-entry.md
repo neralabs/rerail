@@ -42,12 +42,15 @@ left, and for a stale edit file you did not settle, item `stale <n>: not reached
 1. **`true-for-upgrader`.** Every claim holds for someone upgrading from `stable` to the code at `watermark`. Check
    the work tree, and the stable tree for what the entry says used to happen. A later PR that changed the
    same code may have made it false.
-2. **`shipped-before`.** For a fix: find the commit that brought the bug: Grep `context/diffs/` for the lines the fix changed or removed, as added
-   lines (`^\+` and their text). When a commit since stable added them, `commits.md` names the first release that has
-   it: "In no release yet" means no release had the bug, so remove the bullet; a release candidate above `stable`
-   means keep it. When none did, look for them in the stable tree: there, `stable` had the bug. For a change or removal: did the old behaviour ship in
-   `v<stable>` or a release candidate above it? If none did, the entry describes a change nobody saw: remove it or
-   fold it into the entry that brought the feature.
+2. **`shipped-before`.** For a fix: find the commit that brought the bug: Grep `context/diffs/` for the lines the fix
+   changed or removed, as added lines (`^\+` and their text). When a commit since stable added them, `commits.md` names
+   the first release that has it: "In no release yet" means no release had the bug, so remove the bullet; a release
+   candidate above `stable` means keep it. When none did, look for them in the stable tree: there, `stable` had the bug.
+   For a change or removal: did the old behaviour ship in `v<stable>` or a release candidate above it? If none did, the
+   entry describes a change nobody saw: remove it or fold it into the entry that brought the feature. Never remove an
+   entry, or say no release had it, because a name (a helper, a flag) is absent from the stable tree: that needs the
+   stable tree's code for the behaviour, read, showing it already behaved as the entry says. When unsure, `needs-you`,
+   never a removal.
 3. **`type`.** It sits under the `### <Type>` heading that matters most to the person upgrading (Added, Changed,
    Deprecated, Removed, Fixed, Security). A wrong type moves the bullet under the right heading of the same section,
    adding the heading in that order when the section has none, and removing a heading left empty.
@@ -58,7 +61,11 @@ left, and for a stale edit file you did not settle, item `stale <n>: not reached
    `(internal testing)`, as 0.2.2's Merge Assist entry does.
 6. **`wording`.** One or two plain sentences for the upgrader, at most 60 words (count them), no ticket id, PR number,
    commit hash or repository-internal maintenance. A pack bullet under Added, Removed or Fixed opens with the id, in
-   backticks, of a rule the pack ships.
+   backticks, of a rule the pack ships. A bullet about internals the upgrader never meets (an engine's data structures,
+   the repository's maintenance) breaks `.changelog/README.md`'s "what changed for the person upgrading": rewrite it as
+   what the upgrader sees, or `needs-you`. A rewrite keeps every fact (each case, number and condition) and reads as
+   plain sentences: never join sentences with a semicolon or ", and" to meet the count. When a bullet cannot be
+   shortened without losing a fact, leave it and report `needs-you`.
 7. **`scrub`.** No internal ticket id (the `TICKET` pattern in `scripts/check/check-internal-refs.mjs`) and no old
    product name ("Tempo") in the entry. Report a hit by file and line, never quoted.
 8. **`lead-impact`.** Status `ok`, evidence `none` when your fix changes nothing an upgrader needs to know at a
@@ -78,12 +85,15 @@ file and what is wrong.
 
 ## What you can use
 
-Read, Grep and Glob, on the work tree, the run's folder and the stable tree: no commands and no network. The baseline
-names the three. What history, GitHub and npm's registry would tell you, the plan step wrote to the run's `context/` folder:
-`commits.md` (each commit on `main` since stable, newest first, with the first release that has it, whether it merged
-since the last run, and its files), `diffs/<sha>.diff` (each one's message and diff against its first parent),
-`prs/<n>.json` (a pull request's title, body, files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json`
-(what npm's registry has for core and each pack) and `release-changes.md`. The stable tree is the repository at `v<stable>`; with
+Read, Grep and Glob, on the work tree, the run's folder and the stable tree, every `file_path` and `path` absolute (the
+run's guard refuses a relative one): no commands and no network. The baseline names the three. What history, GitHub and
+npm's registry would tell you, the plan step wrote to the run's `context/` folder: `commits.md` (each commit on `main`
+since stable, newest first, with the first release that has it, whether it merged since the last run, and its files),
+`diffs/<sha>.diff` (each one's message and diff against its first parent), `prs/<n>.json` (a pull request's title, body,
+files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json` (what npm's registry has for core and each pack)
+and `release-changes.md`. A pack's previous release is its `latest` in `npm.json` (tag `<name>@<version>`), and
+`release-version.mjs` writes its notes against that release's commit: never report a first release, or Added bullets
+owed for every rule, for a pack `npm.json` gives a `latest`. The stable tree is the repository at `v<stable>`; with
 none, say the comparison could not be made.
 
 ## Return
@@ -103,9 +113,11 @@ The findings file holds `{ "findings": [...] }`, each finding on two lines, `ite
 ] }
 ```
 
-At least one finding per check per entry. `status` is `ok` when nothing needs changing, `fixed` when your edits fix
-it, `needs-you` when you cannot or may not fix it. `evidence` is one line, and public: plain words, no quoted scrub
-hit. An `ok` whose evidence names nothing you checked counts as not checked.
+At least one finding per check per entry. `status` is `ok` when nothing needs changing, `fixed` when your edits fix it,
+`needs-you` when you cannot or may not fix it. `evidence` is one line, and public: plain words, no quoted scrub hit. A
+`fixed` finding's evidence is the exact change ("removed the second paragraph", "replaced `X` with `Y`"), never a
+summary such as "shortened from three sentences to two" unless that is literally the change: the status copies it. A
+scrub fix names the location only. An `ok` whose evidence names nothing you checked counts as not checked.
 
 The edits file holds every edit you propose, `{ "edits": [...] }`, an empty array when there are none:
 

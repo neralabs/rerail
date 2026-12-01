@@ -21,10 +21,8 @@ reply), and read the answer files with Grep, not whole: a full pass does not fit
 ## 1. Plan
 
 1. The run's folder is the absolute path this skill was started with: `$ARGUMENTS`. When it is empty, or
-   `<folder>/plan.json` does not exist, write nothing and stop with: "No plan. For a local run, make a throwaway clone
-   of the repository, run `node scripts/release/prep/plan.mjs <out-dir>` there (it checks out the Release commit and
-   writes the context), with `<out-dir>` an absolute path outside the clone, then run `/release-prep <out-dir>` in
-   that clone."
+   `<folder>/plan.json` does not exist, write nothing and stop with: "No plan. For a local run, see 'Run
+   release prep locally' in docs/release.md."
 2. Read `plan.json`: `kind`, `since`, `watermark`, `release`, `prs`, `stable`, `stableMoved` (the stable release moved
    since the last run), `stale`, `refusedPrevious` (the previous run's edits the plan step dropped, each with its path
    and reason), and `paths`: `workspace` (the work tree, where you are), `out` (the run's folder), `stable` (the
@@ -192,18 +190,18 @@ node <trusted>/scripts/release/core-changelog-check.mjs <watermark> <workspace>
 node <trusted>/scripts/release/prep/notes-check.mjs <release>
 ```
 
-The first fails while the first section has no lead, or when the lead names a ticket, pull request or commit. The
-second prints `{ "ok", "refusals", "lead", "changed" }`: each bullet the run wrote that a release note may not say, by
-file and line, and a lead over `lead.limit` words; and `changed`, the files the work tree differs from the Release
-commit in. Send a failure back once to the agent whose edit wrote that text (for a lead over the limit, the lead
-agent, with the count), naming `<out>/edits/<name>-check.json` for its new edits; apply them as in step 4, as
-`<name>-check`, and run the checks again. When the failure stays, revert that agent's sets, newest first
-(`undo/<name>-check.json`, `undo/<name>-retry.json`, then `undo/<name>.json`, each that exists), each with
-`node <trusted>/scripts/release/prep/apply.mjs <out>/undo/<file>` and no second argument. Write each of its `fixed`
-findings again, same item, as `needs-you` to `<out>/findings/<name>-not-applied.json` and put the failure under "Needs
-you"; when a revert is stale, say the text could not be reverted. A check that cannot run is not a pass: say under
-"Needs you" that it did not run, and why. Never quote a scrub hit from check output: say the file "names an internal
-ticket id".
+The first fails while the first section has no lead, or when the lead names a ticket, pull request or commit. The second
+prints `{ "ok", "refusals", "lead", "changed" }`: each bullet the run wrote that a release note may not say, by file and
+line, a lead over `lead.limit` words, and a changed `context7.json` outside its schema's limits; and `changed`, the
+files the work tree differs from the Release commit in. Send a failure back once to the agent whose edit wrote that text
+(for a lead over the limit, the lead agent, with the count; for `context7.json`, each agent whose edits file names it:
+Grep `context7.json` in `<out>/edits/`), naming `<out>/edits/<name>-check.json` for its new edits; apply them as in step
+4, as `<name>-check`, and run the checks again. When the failure stays, revert that agent's sets, newest first
+(`undo/<name>-check.json`, `undo/<name>-retry.json`, then `undo/<name>.json`, each that exists), each with `node
+<trusted>/scripts/release/prep/apply.mjs <out>/undo/<file>` and no second argument. Write each of its `fixed` findings
+again, same item, as `needs-you` to `<out>/findings/<name>-not-applied.json` and put the failure under "Needs you"; when
+a revert is stale, say the text could not be reverted. A check that cannot run is not a pass: say under "Needs you" that
+it did not run, and why. Never quote a scrub hit from check output: say the file "names an internal ticket id".
 
 ## 7. Status
 
@@ -232,7 +230,8 @@ counts as none: build the status afresh.
   remove one this run fixed. A scrub hit outside the editable files is named by location only: commit hash, PR number
   and field, or file and line. With none, write `- Nothing from the run's checks.`
 - **Changes this run:** one line per path in the last notes check's `changed`, ``- `<path>`: <what changed and why>``.
-  Say when an entry or doc a PR author wrote was corrected, retyped, shortened, merged or deleted. With none, write
-  `- Nothing.`
+  What changed is the evidence of the `fixed` findings whose edits changed that path, copied, not paraphrased or
+  summed up. Say when an entry or doc a PR author wrote was corrected, retyped, shortened, merged or deleted. With
+  none, write `- Nothing.`
 
 Then stop. Say in two lines what changed and what needs a person.

@@ -458,6 +458,14 @@ describe("release-prep.yml", () => {
     expect(settings.hooks).toEqual({ PreToolUse: [{ matcher: "*", hooks: [guard] }] });
   });
 
+  it("gives a local run the model step's flags and guard settings (docs/release.md, \"Run release prep locally\")", () => {
+    const docs = readFileSync(join(WORKFLOWS, "..", "..", "docs", "release.md"), "utf8");
+    const local = docs.slice(docs.indexOf("#### Run release prep locally"), docs.indexOf("### Before merging"));
+    const flags = [...model.with.claude_args.matchAll(/(--[A-Za-z-]+)/gu)].map(([flag]) => flag);
+    expect(new Set(flags)).toEqual(new Set(["--model", "--max-turns", "--permission-mode", "--tools", "--add-dir", "--allowedTools"]));
+    for (const flag of [...flags, "--settings", "dontAsk", "RELEASE_PREP_WORKSPACE", "RELEASE_PREP_OUT", "RELEASE_PREP_STABLE_TREE", "RELEASE_PREP_TRUSTED"]) expect(local, flag).toContain(flag);
+  });
+
   it("keeps the user settings source, where base-action writes the settings input with the guard", () => {
     // base-action writes `settings` to the runner's ~/.claude/settings.json (setup-claude-code-settings.ts) and loads
     // the user, project and local sources unless --setting-sources names others: `--setting-sources project` would

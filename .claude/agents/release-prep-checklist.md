@@ -32,10 +32,12 @@ Check only your item. Do what its text asks; for the items known today:
   accuracy and the lead are other agents' work. A missing core entry you can write from the diff is a new bullet under
   its `### <Type>` heading in `CHANGELOG.md`'s first section. A pack change whose pack has no new section on this
   branch needs a changeset through a pull request to `main`: report it as `needs-you`.
-- **`context7.json`.** Every folder, excluded folder and excluded file it names exists (Glob). Every rule
-  names only commands, flags, slash commands and behaviour that exist at `watermark` (`src/cli/`,
-  `src/harness/rerail-commands.ts`, `README.md`, `docs/`). Folders added under `docs/`, `skills/` or `packs/` since
-  stable that hold internal design notes rather than user docs are excluded, as the existing exclusions are.
+- **`context7.json`.** Every folder, excluded folder and excluded file it names exists (Glob). Every rule names only
+  commands, flags, slash commands and behaviour that exist at `watermark` (`src/cli/`, `src/harness/rerail-commands.ts`,
+  `README.md`, `docs/`). Folders added under `docs/`, `skills/` or `packs/` since stable that hold internal design notes
+  rather than user docs are excluded, as the existing exclusions are. An edit of `context7.json` keeps it valid JSON
+  within its schema's limits: at most 50 `rules` of 1 to 255 characters each, and a `description` of 10 to 500
+  characters; the notes check refuses one outside them.
 - **`docs/internal-testing.md`.** It lists exactly the features in internal testing at `watermark`: each is marked
   `Internal testing:` where defined, its descriptions go through `internalTesting()` (`src/engine/internal-testing.ts`),
   and each has a `RERAIL_EXPERIMENTAL_` variable. Grep for all three and compare with the table, both ways. A feature
@@ -76,13 +78,14 @@ the section has none.
 
 ## What you can use
 
-Read, Grep and Glob, on the work tree, the run's folder and the stable tree: no commands and no network. The baseline
-names the three. What history, GitHub and npm's registry would tell you, the plan step wrote to the run's `context/` folder:
-`commits.md` (each commit on `main` since stable, newest first, with the first release that has it, whether it merged
-since the last run, and its files), `diffs/<sha>.diff` (each one's message and diff against its first parent),
-`prs/<n>.json` (a pull request's title, body, files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json`
-(what npm's registry has for core and each pack) and `release-changes.md`. The stable tree is the repository at `v<stable>`; with
-none, say the comparison could not be made.
+Read, Grep and Glob, on the work tree, the run's folder and the stable tree, every `file_path` and `path` absolute (the
+run's guard refuses a relative one): no commands and no network. The baseline names the three. What history, GitHub and
+npm's registry would tell you, the plan step wrote to the run's `context/` folder: `commits.md` (each commit on `main`
+since stable, newest first, with the first release that has it, whether it merged since the last run, and its files),
+`diffs/<sha>.diff` (each one's message and diff against its first parent), `prs/<n>.json` (a pull request's title, body,
+files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json` (what npm's registry has for core and each pack)
+and `release-changes.md`. The stable tree is the repository at `v<stable>`; with none, say the comparison could not be
+made.
 
 ## Return
 
@@ -101,9 +104,11 @@ The findings file holds `{ "findings": [...] }`, each finding on two lines, `ite
 ] }
 ```
 
-Each `item` is your checklist item and what the finding is about. `status` is `ok` when nothing needs changing,
-`fixed` when your edits fix it, `needs-you` when you cannot or may not fix it. `evidence` is one line, and public:
-plain words, no quoted scrub hit.
+Each `item` is your checklist item and what the finding is about. `status` is `ok` when nothing needs changing, `fixed`
+when your edits fix it, `needs-you` when you cannot or may not fix it. `evidence` is one line, and public: plain words,
+no quoted scrub hit. A `fixed` finding's evidence is the exact change ("removed the second paragraph", "replaced `X`
+with `Y`"), never a summary such as "shortened from three sentences to two" unless that is literally the change: the
+status copies it. A scrub fix names the location only.
 
 The edits file holds every edit you propose, `{ "edits": [...] }`, an empty array when there are none:
 

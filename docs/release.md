@@ -200,6 +200,30 @@ hit is named by location only.
 
 </details>
 
+#### Run release prep locally
+
+A local run checks the open Release pull request as the workflow's agent job does, and pushes nothing: its edits stay
+in the clone's work tree (`git diff`) and its status in `$OUT/status.md`. It needs `gh` signed in, `npm`, and Claude
+Code 2.1.295 or later (the guard hook's `onFailure`). Give every folder as its real absolute path (no symbolic link,
+such as macOS's `/tmp`; the guard compares real paths), none inside another but the stable tree, inside `$OUT`.
+
+1. Make a throwaway full clone, `$CLONE`. The plan step checks the Release commit out there.
+2. Add a second worktree, `$TRUSTED`, at the commit whose scripts and guard you trust:
+   `git -C "$CLONE" worktree add --detach "$TRUSTED" <commit>`, then `npm ci --ignore-scripts` in it. Until the pull
+   request that adds release prep merges, that is its head, and the Release commit has no skill, agents or scripts:
+   copy `$TRUSTED/.claude/` into `$CLONE/.claude/` and add `.claude/` to `$CLONE/.git/info/exclude`, or the notes
+   check counts the copy as the run's edits. Once it has merged, use `origin/main` and skip the copy.
+3. Export `RELEASE_PREP_WORKSPACE="$CLONE"`, `RELEASE_PREP_OUT="$OUT"` (the run's folder, outside both),
+   `RELEASE_PREP_STABLE_TREE="$OUT/stable"` and `RELEASE_PREP_TRUSTED="$TRUSTED"`: the plan step and the guard read
+   them. With no previous edit set to start from, only a full pass runs: add `RELEASE_PREP_FULL=true`.
+4. In `$CLONE`, run `node "$TRUSTED/scripts/release/prep/plan.mjs" "$OUT"`.
+5. In `$CLONE`, run `claude -p "/release-prep $OUT"` with the same flags and settings as the workflow's model step:
+   `--model` (an Opus model), `--max-turns 800`, `--permission-mode dontAsk`, `--tools`, `--add-dir "$OUT"`,
+   `--add-dir "$TRUSTED"` and `--allowedTools` as in `release-prep.yml`, its paths read as `$CLONE`, `$OUT` and
+   `$TRUSTED`; and `--settings <file>`, a file outside those folders holding the step's `settings` (the deny rules and
+   the guard hook) with `$TRUSTED` in its paths. Add `--setting-sources project`, which the workflow does not pass: it
+   leaves out your own user settings, which the runner does not have, while `--settings` still loads.
+
 ### Before merging
 
 The Release pull request's description ends with a checklist of what the merged commit holds. Whoever merges it ticks

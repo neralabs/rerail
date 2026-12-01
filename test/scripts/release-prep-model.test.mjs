@@ -803,6 +803,18 @@ describe("release-prep subagents", () => {
     }
   });
 
+  it("tells every subagent that its Read, Grep and Glob paths are absolute, as the guard requires", () => {
+    for (const name of ["release-prep-lead", "release-prep-docs", "release-prep-entry", "release-prep-pr", "release-prep-checklist"]) {
+      expect(readFileSync(join(agents, `${name}.md`), "utf8"), name).toContain("every `file_path` and `path` absolute (the\nrun's guard refuses a relative one)");
+    }
+  });
+
+  it("points a run with no plan at docs/release.md's local-run steps, which exist", () => {
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
+    expect(skill).toContain("'Run\n   release prep locally' in docs/release.md");
+    expect(readFileSync(join(agents, "..", "..", "docs", "release.md"), "utf8")).toContain("\n#### Run release prep locally\n");
+  });
+
   it("lets each subagent write its own findings and edits files, and nothing that runs a command or reaches the network", () => {
     for (const name of ["release-prep-lead", "release-prep-docs", "release-prep-entry", "release-prep-pr", "release-prep-checklist"]) {
       expect(frontmatter(name).tools.split(", "), name).toEqual(["Read", "Grep", "Glob", "Write"]);

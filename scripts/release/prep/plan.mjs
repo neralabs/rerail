@@ -22,7 +22,7 @@
 // for a package npm says it does not have, while any other npm failure stops the step, npmViewResult) and
 // release-changes.md; and, when RELEASE_PREP_STABLE_TREE names a folder, it checks the stable release's tag out there
 // (a detached worktree). plan.json's `paths` name the work tree, the run's folder, the stable tree and the trusted copy
-// the model runs scripts from (RELEASE_PREP_TRUSTED; the work tree in a local run). The push job never reads this plan:
+// the model runs scripts from (RELEASE_PREP_TRUSTED; the work tree when it is unset). The push job never reads this plan:
 // push.mjs reads the Release pull request itself, pushes nothing when its head is not this plan's `head` (it then keeps
 // the edit set for the next run), records this plan's `stable` (RELEASE_PREP_AGENT_STABLE), so a promotion during the
 // run is still seen as one at the next run, and checks this plan's `kind`, `reason` and `watermark`

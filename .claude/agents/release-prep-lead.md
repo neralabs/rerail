@@ -69,13 +69,14 @@ work tree, outside the changelogs).
 
 ## What you can use
 
-Read, Grep and Glob, on the work tree, the run's folder and the stable tree: no commands and no network. The baseline
-names the three. What history, GitHub and npm's registry would tell you, the plan step wrote to the run's `context/` folder:
-`commits.md` (each commit on `main` since stable, newest first, with the first release that has it, whether it merged
-since the last run, and its files), `diffs/<sha>.diff` (each one's message and diff against its first parent),
-`prs/<n>.json` (a pull request's title, body, files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json`
-(what npm's registry has for core and each pack) and `release-changes.md`. The stable tree is the repository at `v<stable>`; with
-none, say the comparison could not be made.
+Read, Grep and Glob, on the work tree, the run's folder and the stable tree, every `file_path` and `path` absolute (the
+run's guard refuses a relative one): no commands and no network. The baseline names the three. What history, GitHub and
+npm's registry would tell you, the plan step wrote to the run's `context/` folder: `commits.md` (each commit on `main`
+since stable, newest first, with the first release that has it, whether it merged since the last run, and its files),
+`diffs/<sha>.diff` (each one's message and diff against its first parent), `prs/<n>.json` (a pull request's title, body,
+files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json` (what npm's registry has for core and each pack)
+and `release-changes.md`. The stable tree is the repository at `v<stable>`; with none, say the comparison could not be
+made.
 
 ## Return
 
@@ -83,9 +84,10 @@ You write two files, the ones the prompt names: `<out>/findings/<name>.json` and
 absolute path. Never write another file: not another agent's, the baseline, the status or the work tree (the
 orchestrator applies your edit, and the run's guard refuses the rest).
 
-The findings file holds your decision as one finding, item `lead`: `status` `ok` when you keep the lead and `fixed`
-when you rewrite it, on the first line, and on the second the reason as its `evidence`, one public line naming what an
-upgrader needs to know (when you keep it, why the current lead still holds).
+The findings file holds your decision as one finding, item `lead`: `status` `ok` when you keep the lead and `fixed` when
+you rewrite it, on the first line, and on the second the reason as its `evidence`, one public line naming what an
+upgrader needs to know (when you keep it, why the current lead still holds). When you rewrite it, the evidence also says
+exactly what you changed ("replaced the second sentence", "wrote a new lead"), never a summary: the status copies it.
 
 ```json
 { "findings": [

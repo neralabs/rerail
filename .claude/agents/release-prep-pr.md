@@ -70,8 +70,10 @@ settle, item `stale <n>: not reached`.
      request, so no overlap names them), for one this PR made false or repeats. Give the scan one finding, item
      exactly `#<n>: earlier-entries`.
 3. **`docs`.** Did it leave `README.md`, `docs/`, `context7.json` or `docs/internal-testing.md` behind? Grep them for
-   each command, flag, environment variable, output, file path and behaviour the diff changed. A feature that
-   entered, graduated from or left internal testing is in, marked, or out of `docs/internal-testing.md`.
+   each command, flag, environment variable, output, file path and behaviour the diff changed. A feature that entered,
+   graduated from or left internal testing is in, marked, or out of `docs/internal-testing.md`. An edit of
+   `context7.json` keeps it valid JSON within its schema's limits: at most 50 `rules` of 1 to 255 characters each, and a
+   `description` of 10 to 500 characters; the notes check refuses one outside them.
 4. **`skills-and-slash-commands`.** Run this whether or not the release checklist has the box. If the PR changed a
    `rerail` command (`src/cli/`: arguments, flags, output, exit codes) or the engine (the rule format, what a rule can
    match, the languages it parses), do `skills/**/*.md`, `plugins/*/skills/**/*.md` and the `/rerail-*` commands in
@@ -105,15 +107,17 @@ PR's entry already says it.
 
 ## What you can use
 
-Read, Grep and Glob, on the work tree, the run's folder and the stable tree: no commands and no network. The baseline
-names the three. What history, GitHub and npm's registry would tell you, the plan step wrote to the run's `context/` folder:
-`commits.md` (each commit on `main` since stable, newest first, with the first release that has it, whether it merged
-since the last run, and its files), `diffs/<sha>.diff` (each one's message and diff against its first parent),
-`prs/<n>.json` (a pull request's title, body, files and merge commit), `overlap/<n>.md` (for each of your PRs, the
-earlier entries it may have made false), `unmatched.md` (the bullets since stable tied to no pull request),
-`shipping-prs.md`, `checklist.md`, `npm.json` (what npm's registry has for core and each pack) and
-`release-changes.md`. The stable tree is the repository at `v<stable>`; with
-none, say the comparison could not be made.
+Read, Grep and Glob, on the work tree, the run's folder and the stable tree, every `file_path` and `path` absolute (the
+run's guard refuses a relative one): no commands and no network. The baseline names the three. What history, GitHub and
+npm's registry would tell you, the plan step wrote to the run's `context/` folder: `commits.md` (each commit on `main`
+since stable, newest first, with the first release that has it, whether it merged since the last run, and its files),
+`diffs/<sha>.diff` (each one's message and diff against its first parent), `prs/<n>.json` (a pull request's title, body,
+files and merge commit), `overlap/<n>.md` (for each of your PRs, the earlier entries it may have made false),
+`unmatched.md` (the bullets since stable tied to no pull request), `shipping-prs.md`, `checklist.md`, `npm.json` (what
+npm's registry has for core and each pack) and `release-changes.md`. A pack's previous release is its `latest` in
+`npm.json` (tag `<name>@<version>`), and `release-version.mjs` writes its notes against that release's commit: never
+report a first release, or Added bullets owed for every rule, for a pack `npm.json` gives a `latest`. The stable tree is
+the repository at `v<stable>`; with none, say the comparison could not be made.
 
 ## Return
 
@@ -133,8 +137,10 @@ The findings file holds `{ "findings": [...] }`, each finding on two lines, `ite
 ```
 
 At least one finding per check per PR. `status` is `ok` when nothing needs changing, `fixed` when your edits fix it,
-`needs-you` when you cannot or may not fix it. `evidence` is one line, and public: plain words, no quoted scrub hit.
-An `ok` whose evidence names nothing you checked counts as not checked.
+`needs-you` when you cannot or may not fix it. `evidence` is one line, and public: plain words, no quoted scrub hit. A
+`fixed` finding's evidence is the exact change ("removed the second paragraph", "replaced `X` with `Y`"), never a
+summary such as "shortened from three sentences to two" unless that is literally the change: the status copies it. A
+scrub fix names the location only. An `ok` whose evidence names nothing you checked counts as not checked.
 
 The edits file holds every edit you propose, `{ "edits": [...] }`, an empty array when there are none:
 
