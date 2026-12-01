@@ -3,7 +3,8 @@
  * asks for it, runs the daemon over it and stops every daemon when the worker ends; `rerail` (test-scoped) hands the
  * test's browser each daemon's access capability in that origin's storage, as opening the printed link once would, and
  * reads the daemon's API with it (`rerail.get`); `page` runs at the seed clock, so Today / 7 days / 30 days read the same
- * on every run. Import `test` and `expect` from here, not from `@playwright/test`.
+ * on every run, and its routes come off before it closes, so a request still in a test's route cannot fail the test.
+ * Import `test` and `expect` from here, not from `@playwright/test`.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -101,5 +102,10 @@ export const test = base.extend<TestOptions & { rerail: RerailScenarios }, { sce
   page: async ({ page, freezeClock }, use) => {
     if (freezeClock) await page.clock.setFixedTime(SEED_NOW);
     await use(page);
+    // The page polls on its own schedule, so a request can still be in a test's route handler as the test ends. Closing
+    // the page under it makes the handler throw ("Response has been disposed", "Test ended"), and Playwright reports that
+    // in the test's teardown or outside any test. Routes taken off with ignoreErrors drop what their handlers throw from
+    // then on. unrouteAll is a call to the page, which a page the test closed itself refuses.
+    if (!page.isClosed()) await page.unrouteAll({ behavior: "ignoreErrors" });
   },
 });
