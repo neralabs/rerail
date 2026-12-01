@@ -5,7 +5,7 @@
  * home. Elsewhere Claude Code starts `claude-hook.js` through a shell; the launcher, handed the node it runs on,
  * imports the hook into its own process, so the hook runs there as `node claude-hook.js` runs it.
  *
- * The repository runs the complexity pack from this checkout, approved, so a Python function above the cyclomatic
+ * The repository runs the complexity pack from this checkout, so a Python function above the cyclomatic
  * ceiling breaks `complexity-cyclomatic-python`. Each session edits such a function in the session's checkout, through
  * a subagent (whose tool calls Claude Code sends under the parent's session id) and in a linked worktree outside the
  * checkout, and the test reads back what a person reads: the steer in the hook's answer, the session's rule count from
@@ -39,7 +39,6 @@ const PACKAGE_ROOT = resolve(".");
 const CLI = join(PACKAGE_ROOT, "dist", "cli", "cli.js");
 const HOOK = [join(PACKAGE_ROOT, "dist", "harness", "hook-launcher.js"), process.execPath, join(PACKAGE_ROOT, "dist", "hosts", "claude", "claude-hook.js")];
 const RULE = "complexity-cyclomatic-python";
-const PACK = "@neralabs/rerail-pack-complexity";
 
 let root: string;
 let repo: string;
@@ -349,7 +348,6 @@ beforeAll(async () => {
   await git(["commit", "-q", "-m", "base"], repo);
   await git(["worktree", "add", "-q", "-b", "lane", worktree], repo);
   await rerail(["packs", "add", join(PACKAGE_ROOT, "packs", "complexity")], root);
-  await rerail(["rules", "approve", PACK], root);
   setUpTestRepository(repo, { packs: ["complexity"] });
   await startDaemon();
 }, 120_000);

@@ -5,7 +5,7 @@
  * tag takes the mode's own outcome colours and icon, as History shows them.
  */
 import { h, icon, setAttr } from "../dom.js";
-import { awaitingApproval, notRunningReason, ruleMode } from "../derive.js";
+import { notRunningReason, ruleMode } from "../derive.js";
 
 /** Why the tag is not a control, in its hover and under it in the sheet. */
 export const MODE_READ_ONLY = "Use Edit with coding agent to change this.";
@@ -20,12 +20,9 @@ export function enforcementOf(stored) {
   return modeEnforcementOf(stored);
 }
 
-/**
- * What a rule does once it runs: a rule that waits for approval runs in Log whatever its mode; Block steers until
- * blocking ships.
- */
+/** What a rule does once it runs, by its mode: Block steers until blocking ships. */
 export function modeEnforcementOf(stored) {
-  if (awaitingApproval(stored) || ruleMode(stored) === "log") {
+  if (ruleMode(stored) === "log") {
     return { kind: "log", glyph: "logged", label: "Log only", tip: "Log only: Rerail records its violations; your coding agent isn’t told." };
   }
   return { kind: "steer", glyph: "steered", label: "Steer",
