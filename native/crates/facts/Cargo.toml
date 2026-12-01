@@ -52,7 +52,7 @@ cranelift-module = "=0.125.4"
 foldhash = "=0.2.0"
 hashbrown = { version = "=0.16.1", default-features = false }
 gix = { version = "=0.91.0", default-features = false, features = ["status", "parallel", "sha1", "sha256", "revision"] }
-globset = "=0.4.21"
+globset = "=0.4.22"
 aho-corasick = "=1.1.5"
 model2vec-rs = { version = "0.4.0", default-features = false, features = ["fancy-regex", "local-only"] }
 napi = { version = "3.0", default-features = false, features = ["napi8", "dyn-symbols"] }
@@ -67,7 +67,7 @@ rayon = "=1.12.0"
 serde = { version = "1.0", features = ["derive"] }
 fancy-regex = "=0.17.0"
 regex = "=1.13.1"
-regex-automata = "=0.4.18"
+regex-automata = "=0.4.19"
 regex-syntax = "=0.8.12"
 rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab"] }
 fallible-iterator = "0.3"
