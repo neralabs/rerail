@@ -11,6 +11,7 @@ import {
   defaultRerailDatabasePath,
   openRerailDatabase,
   addAttachment,
+  lookupCheckout,
   recordCheckout,
   removeAttachment,
   listRepositoryRules,
@@ -1398,24 +1399,38 @@ describe("rerail rules add", () => {
       expect(rulesOf(repo).library.filter(rule => rule.startsWith(`${id}-copy`))).toEqual([]);
     });
 
-    it("refuses rules add to another repository, which a person in a terminal of their own can run", async () => {
+    it("refuses rules add to another repository, recording nothing of it, which a person in a terminal of their own can run", async () => {
       const id = "acme:agent-elsewhere";
       const own = await repository();
       const other = await repository();
-      setUpEmpty(other);
       const file = writeDraft(other, { kind: "code", rule: policy(id) });
       vi.stubEnv("CLAUDECODE", "1");
-      workIn(own);
-
-      const refused = await run("add", [file, "--repo", other]);
-
-      expect(refused.exit).toBe(1);
-      expect(refused.stderr).toMatch(new RegExp(
+      const refusal = new RegExp(
         "^● The rule was not added: rules add to rerail-rule-draft-\\w+, another repository, is a person's, and Claude Code runs this command "
           + "\\(CLAUDECODE is set\\): a coding agent changes rules only in the repository it works in\\. Run it in a terminal of your own\\.\\n$",
-      ));
+      );
+      const recorded = (path: string): boolean => {
+        const database = openRerailDatabase(defaultRerailDatabasePath());
+        try {
+          return lookupCheckout(database, path) !== undefined;
+        } finally {
+          database.$client.close();
+        }
+      };
+
+      workIn(own);
+      const refused = await run("add", [file, "--repo", other]);
+      expect(refused.exit).toBe(1);
+      expect(refused.stderr).toMatch(refusal);
+      expect(recorded(other)).toBe(false);
+      // A folder outside Git that holds the repository is no checkout the repository nests in.
+      cwd?.mockRestore();
+      workIn(dirname(other));
+      expect(await run("add", [file, "--repo", other])).toMatchObject({ exit: 1, stderr: expect.stringMatching(refusal) });
       expect(rulesOf(other).library).not.toContain(id);
       // A checkout inside the agent's own is its work, as the API allows.
+      cwd?.mockRestore();
+      workIn(own);
       expect((await run("add", [writeDraft(own, { kind: "code", rule: policy(`${id}-own`) }), "--repo", own])).exit).toBe(0);
 
       vi.unstubAllEnvs();

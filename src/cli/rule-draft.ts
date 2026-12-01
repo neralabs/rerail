@@ -1064,19 +1064,28 @@ function attachLibraryRule(database: RerailDatabase, checkout: CheckoutContext, 
 }
 
 /**
- * The checkout at `repo` that `rules add` adds to, recorded. In a coding agent's session (`session`), only the repository
- * the agent works in (`cwd`'s) or a checkout inside the agent's own, as the API allows a coding agent
- * (`guardAgentRepository`): a rule added elsewhere would steer at once in a repository the agent does not work in.
+ * The checkout at `repo` that `rules add` adds to, recorded. In a coding agent's session (`session`), only once
+ * {@link refuseOtherRepository} lets it: nothing of a repository the agent may not add to is recorded.
  */
 function addTarget(database: RerailDatabase, repo: string, session: AgentSession | undefined, cwd: string): CheckoutContext {
-  const checkout = recordCheckout(database, repo);
-  if (session === undefined) return checkout;
-  const ownRoot = physicalPath(repositoryIdentityLocation(cwd).workspaceRoot);
-  if (withinCheckout(ownRoot, checkout.checkoutPath)) return checkout;
-  const own = lookupCheckout(database, ownRoot);
-  if (own?.repositoryKey === checkout.repositoryKey) return checkout;
-  throw new RuleDraftError(`${agentRunsText(`rules add to ${repositoryName(checkout.checkoutPath)}, another repository,`, session)}: `
-    + `a coding agent changes rules only in the repository it works in${own === undefined ? "" : `, ${own.repositoryKey}`}. Run it in a terminal of your own.`);
+  if (session !== undefined) refuseOtherRepository(database, repo, session, cwd);
+  return recordCheckout(database, repo);
+}
+
+/**
+ * Refuse a coding agent's (`session`) `rules add` to `repo` unless `repo` is in the repository the agent works in
+ * (`cwd`'s) or a checkout inside the agent's own, as the API allows a coding agent (`guardAgentRepository`): a rule
+ * added elsewhere would steer at once in a repository the agent does not work in. A folder outside Git bounds no
+ * checkout, so an agent working in one (a home folder) has no checkout to nest in. Read without recording anything.
+ */
+function refuseOtherRepository(database: RerailDatabase, repo: string, session: AgentSession, cwd: string): void {
+  const own = repositoryIdentityLocation(cwd);
+  const target = repositoryIdentityLocation(repo);
+  if (own.git && withinCheckout(physicalPath(own.workspaceRoot), physicalPath(target.workspaceRoot))) return;
+  const ownKey = own.git ? lookupCheckout(database, own.workspaceRoot)?.repositoryKey : undefined;
+  if (ownKey !== undefined && ownKey === lookupCheckout(database, target.workspaceRoot)?.repositoryKey) return;
+  throw new RuleDraftError(`${agentRunsText(`rules add to ${repositoryName(target.workspaceRoot)}, another repository,`, session)}: `
+    + `a coding agent changes rules only in the repository it works in${ownKey === undefined ? "" : `, ${ownKey}`}. Run it in a terminal of your own.`);
 }
 
 /**

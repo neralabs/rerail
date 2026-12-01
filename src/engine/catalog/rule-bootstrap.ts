@@ -287,10 +287,11 @@ function importRepository(
     const folder = normalizeFolder(attachment.folder);
     const set = repository.settings.find(setting => setting.targetKind === "rule" && setting.targetId === original && normalizeFolder(setting.folder) === folder);
     if (set?.on != null) continue;
-    tx.insert(ruleSettings).values({ ownerKind: "repository", ownerId: key, folder, targetKind: "rule", targetId: original, on: false, mode: null, updatedAt: now })
+    // A person's setting (no origin), so calibrating the repository's lint config never turns the original back on.
+    tx.insert(ruleSettings).values({ ownerKind: "repository", ownerId: key, folder, targetKind: "rule", targetId: original, on: false, mode: null, origin: null, updatedAt: now })
       .onConflictDoUpdate({
         target: [ruleSettings.ownerKind, ruleSettings.ownerId, ruleSettings.folder, ruleSettings.targetKind, ruleSettings.targetId],
-        set: { on: false, updatedAt: now },
+        set: { on: false, origin: null, updatedAt: now },
       }).run();
   }
 }
