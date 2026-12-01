@@ -36,7 +36,7 @@ read_in(f, x) :- asg(f, x, _, _), look(n, x, f), expr_ctx(n, c), c != "store".
 // Ruff checks every unused binding whose statement is `… = <task call>` (one target) or `…: T = <task call>`, and a
 // comprehension variable's statement is the one around the comprehension: an unread `for` target of a
 // comprehension anywhere in that statement reports the task, whatever happens to the name assigned.
-RUF006(c, cat(cat("The comprehension variable `", x), "` is never read, so Ruff takes this task as unreferenced. Read the variable, or add the task to a set and discard it in `add_done_callback`.")) :-
+RUF006(c, "Keep a reference to this task until it finishes: await it, or add it to a set and discard it in `add_done_callback`. Leave it if the variable it is assigned to is already awaited.") :-
     asgstmt(a, _), field(a, "right", r), unparen(r, c), task_call(c), within(k, a), kind(k, ck), comp_scope(ck),
     tscope(t, k), kind(t, "identifier"), text(t, x), !comp_read(k, x).
 .decl comp_read(k: node, x: symbol)

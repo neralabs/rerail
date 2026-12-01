@@ -14,9 +14,9 @@
 #include "python/simplify.rerail"
 //   plain_str(e, v) from python/pyflakes; ruff_arg(c, i, a), call_kwarg(c, x, v), ruff_int(e, v) from python/ruff
 
-.violation SIM905(at: node, method: symbol) code "SIM905" "Consider using a list literal instead of `str.{method}`"
+.violation SIM905(at: node) code "SIM905" "Consider using a list literal instead of `str.split`"
     suppress ruff "SIM905"
-SIM905(c, m) :- kind(c, "call"), field(c, "function", f), attr_of(f, o, m), (m = "split" ; m = "rsplit"),
+SIM905(c) :- kind(c, "call"), field(c, "function", f), attr_of(f, o, m), (m = "split" ; m = "rsplit"),
     unparen(o, s), kind(s, k), (k = "string" ; k = "concatenated_string"), plain_str(s, _), !fstring(s), !string_form(s, "bytes"),
     !tstring_lit(s), !bad_arg(c, "sep", 0), !bad_arg(c, "maxsplit", 1).
 // bad_arg(c, x, i): the argument for parameter x (keyword x, else positional i) is not one Ruff can read.

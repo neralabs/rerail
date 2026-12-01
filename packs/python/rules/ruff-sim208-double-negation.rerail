@@ -12,7 +12,7 @@
 #include "python/simplify.rerail"
 //   sim_bool_test(e); c4_builtin_here(n, x) from python/comprehensions
 
-.violation SIM208(at: node, operand: node) code "SIM208" "Use `{operand}` instead of `not (not {operand})`."
+.violation SIM208(at: node, operand: node) code "SIM208" "Use the operand instead of `not (not ...)`"
     suppress ruff "SIM208"
     fix safe drop_negations "Replace with `{operand}` (`bool({operand})` outside a boolean test)"
 SIM208(e, x) :- kind(e, "not_operator"), field(e, "argument", a), unparen(a, i), kind(i, "not_operator"),

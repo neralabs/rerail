@@ -14,7 +14,7 @@
 #include "python/pathlib.rerail"
 //   single_arg(c, q, x, f, a)   c calls q with one argument a, for parameter x; f the callee (python/pathlib)
 
-.violation PTH120(at: node, s: node) code "PTH120"
-    "Use `Path({s}).parent` instead of `os.path.dirname({s})`. It returns a `Path`, not a `str`, and normalizes the path; keep `dirname` where the exact string matters or the path is bytes."
+.violation PTH120(at: node) code "PTH120"
+    "Use `Path(...).parent` instead of `os.path.dirname(...)`. It returns a `Path`, not a `str`, and normalizes the path; keep `dirname` where the exact string matters or the path is bytes."
     suppress ruff "PTH120"
-PTH120(f, a) :- single_arg(_, "os.path.dirname", "p", f, a).
+PTH120(f) :- single_arg(_, "os.path.dirname", "p", f, _).

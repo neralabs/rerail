@@ -16,10 +16,10 @@
 #include "python/simplify.rerail"
 //   sim_operand(t, o, i, v), sim_nops(t, n), sim_truth(e, b), side_effect(e), sim_bool_test(e), in_string_ann(e)
 
-.violation SIM223(at: node, v: node) code "SIM223"
-    "Drop the operands after `{v}` in this `and`; it is always false, so they never run and the result is `{v}`."
+.violation SIM223(at: node) code "SIM223"
+    "Drop the operands after the always-falsy value in this `and`; they never run, so the result is that value."
     suppress ruff "SIM223"
-SIM223(at, v) :- short_circuit(t, i, v), !in_string_ann(t), from(t, i, at).   // Ruff skips string annotations
+SIM223(at) :- short_circuit(t, i, _), !in_string_ann(t), from(t, i, at).   // Ruff skips string annotations
 
 // pass_over(t, i): operand i is of unknown truth and may not be dropped: the finding starts after it.
 .decl pass_over(t: node, i: number)

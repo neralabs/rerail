@@ -13,7 +13,7 @@
 
 .violation PT023(at: node, id: symbol) code "PT023" "{id}"
     suppress ruff "PT023"
-PT023(d, cat("Remove the empty `()` after this `pytest.mark.", m, "` decorator; a marker without arguments is written bare. Keep any comments that sat inside the parentheses.")) :-
-    !option("mark-parentheses", "true"), pytest_mark(_, d, e, m), exc_no_args(e).
-PT023(d, cat("Add `()` after this `pytest.mark.", m, "` decorator, as the project's mark-parentheses setting asks.")) :-
-    option("mark-parentheses", "true"), pytest_mark(_, d, e, m), !kind(e, "call").
+PT023(d, "Remove the empty `()` after this `pytest.mark` decorator; a marker without arguments is written bare. Keep any comments that sat inside the parentheses.") :-
+    !option("mark-parentheses", "true"), pytest_mark(_, d, e, _), exc_no_args(e).
+PT023(d, "Add `()` after this `pytest.mark` decorator, as the project's mark-parentheses setting asks.") :-
+    option("mark-parentheses", "true"), pytest_mark(_, d, e, _), !kind(e, "call").

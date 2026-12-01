@@ -18,7 +18,7 @@
 PGH005(e, cat(cat("Call `", m), "(...)` with the expected arguments; written as a bare attribute it only reads the method and asserts nothing.")) :-
     kind(st, "expression_statement"), child(st, v, 0), !child(st, _, 1), unparen(v, e), attr_of(e, _, m),
     pgh005_assert_method(m).
-PGH005(t, cat(cat(cat(cat("`", m), "` is not a mock method, so on a mock this assert always passes; call `assert_"), m), "(...)` as a plain statement. Leave it if the object is not a mock and defines it.")) :-
+PGH005(t, cat("`", m, "` is not a mock method, so on a mock this assert always passes; call `assert_", m, "(...)` as a plain statement. Leave it if the object is not a mock and defines `", m, "`.")) :-
     pgh005_assert_value(a, x), unparen(x, t), pgh005_attr(t, m), pgh005_missing(m).
 .decl pgh005_assert_value(a: node, x: node)
 pgh005_assert_value(a, x) :- kind(a, "assert_statement"), child(a, x, i), !kind(x, "comment"),

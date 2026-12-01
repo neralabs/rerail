@@ -21,14 +21,17 @@
 .violation C416(at: node, kind: symbol, id: symbol, msg: symbol) code "C416" "{msg}"
     suppress ruff "C416"
 C416(e, "list", "list-comprehension",
-    "Replace this comprehension with `list(<iterable>)`, which copies the same items; keep it inside `__len__`, where `list()` can recurse.") :-
-    unchanged(e, "list").
+    cat("Replace this comprehension with `list(", it, ")`, which copies the same items; keep it inside `__len__`, where `list()` can recurse.")) :-
+    unchanged(e, "list"), iterable(e, it).
 C416(e, "set", "set-comprehension",
-    "Replace this comprehension with `set(<iterable>)`, which copies the same items; keep it inside `__len__`, where `set()` can recurse.") :-
-    unchanged(e, "set").
+    cat("Replace this comprehension with `set(", it, ")`, which copies the same items; keep it inside `__len__`, where `set()` can recurse.")) :-
+    unchanged(e, "set"), iterable(e, it).
 C416(e, "dict", "dict-comprehension",
-    "Replace this comprehension with `dict(<iterable>)`; if the iterable is a mapping whose keys are pairs, use `dict(<iterable>.keys())`; keep it inside `__len__`, where `dict()` can recurse.") :-
-    unchanged(e, "dict").
+    cat("Replace this comprehension with `dict(", it, ")`; if `", it, "` is a mapping whose keys are pairs, use `dict(", it, ".keys())`; keep it inside `__len__`, where `dict()` can recurse.")) :-
+    unchanged(e, "dict"), iterable(e, it).
+// iterable(e, s): the text of e's iterable, as written.
+.decl iterable(e: node, s: symbol)
+iterable(e, s) :- lookup_simple(e, fc), field(fc, "right", i), text(i, s).
 
 // unchanged(e, k): e rebuilds its iterable, and k is the builtin at e.
 .decl unchanged(e: node, k: symbol)

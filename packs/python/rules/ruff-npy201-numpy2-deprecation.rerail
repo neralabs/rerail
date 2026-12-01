@@ -20,5 +20,8 @@
 
 .violation NPY201(at: node, msg: symbol) code "NPY201" "{msg}"
     suppress ruff "NPY201"
-NPY201(e, @replace_all(m, "\\$NAME", x)) :- npy_ref(e, q), npy201_member(q, g), npy201_advice(g, m), text(e, x),
-    !npy_guarded(e, _).
+NPY201(e, @replace_all(m, "\\$NAME", x)) :- npy_ref(e, q), !case_value_name(e, _), npy201_member(q, g),
+    npy201_advice(g, m), text(e, x), !npy_guarded(e, _).
+// A value pattern `case np.NaN:` gets the original's one message for patterns, not the member's.
+NPY201(e, cat("NumPy 2.0 removes `", x, "`; switch to the replacement NumPy's 2.0 migration guide gives for it (e.g. `np.float64` for `float_`, `np.inf` for `Inf`), or drop it if there is none.")) :-
+    case_value_name(e, q), npy_ref(e, q), npy201_member(q, _), text(e, x), !npy_guarded(e, _).

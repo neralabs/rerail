@@ -14,12 +14,12 @@
 #include "python/simplify.rerail"
 //   dict_ref(n) from python/comprehensions; cmp(c, op, l, r), site_only(site) from python/names
 
-.violation SIM118(at: node, op: symbol, call: node) code "SIM118"
-    "Use `key {op} dict` instead of `key {op} dict.keys()`"
+.violation SIM118(at: node, call: node) code "SIM118"
+    "Use `key in dict` instead of `key in dict.keys()`"
     suppress ruff "SIM118"
     fix safe drop_keys "Remove `.keys()`"
-SIM118(l, o, k) :- cmp(c, o, l, r), (o = "in" ; o = "not in"), keys_call(r, k, _).
-SIM118(t, "in", k) :- (kind(f, "for_statement") ; kind(f, "for_in_clause")), field(f, "left", t), field(f, "right", r),
+SIM118(l, k) :- cmp(c, o, l, r), (o = "in" ; o = "not in"), keys_call(r, k, _).
+SIM118(t, k) :- (kind(f, "for_statement") ; kind(f, "for_in_clause")), field(f, "left", t), field(f, "right", r),
     keys_call(r, k, _).
 // keys_call(r, k, o): r, parentheses off, is the call k, `o.keys()`, o not the name self.
 .decl keys_call(r: node, k: node, o: node)
@@ -28,5 +28,5 @@ keys_call(r, k, o) :- unparen(r, k), kind(k, "call"), call_nargs(k, 0), call_nkw
 .decl self_name(o: node)
 self_name(o) :- unparen(o, m), kind(m, "identifier"), text(m, "self").
 // The receiver as written: `(d).keys()` becomes `(d)`, as in Ruff.
-drop_keys(_, _, k) :- keys_call(_, k, o), unparen(o, m), kind(m, "identifier"), dict_ref(m), ast_name(m, x),
+drop_keys(_, k) :- keys_call(_, k, o), unparen(o, m), kind(m, "identifier"), dict_ref(m), ast_name(m, x),
     look(m, x, s), count : { binding(s, x, _, _) } = 1 => replace(k, `$o`).

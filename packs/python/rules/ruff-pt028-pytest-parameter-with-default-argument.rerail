@@ -14,11 +14,10 @@
 #include "python/pytest.rerail"
 //   ast: sig_param(f, p, nm, i, kind, ann, dflt); names: scope_node(n, s), def_name(f, x)
 
-.violation PT028(at: node, x: symbol) code "PT028"
-    "Remove the default of `{x}`: pytest never fills a parameter that has a default from a fixture or parametrize. Set fixed values in the test body, or keep it if pytest does not collect this function."
+.violation PT028(at: node) code "PT028"
+    "Remove this default: pytest never fills a parameter that has a default from a fixture or parametrize. Set fixed values in the test body, or keep it if pytest does not collect this function."
     suppress ruff "PT028"
-PT028(m, x) :- likely_test(f), sig_param(f, _, nm, _, k, _, v), k != "vararg", k != "kwarg", !unset(v), text(nm, x),
-    unparen(v, m).
+PT028(m) :- likely_test(f), sig_param(f, _, _, _, k, _, v), k != "vararg", k != "kwarg", !unset(v), unparen(v, m).
 .decl likely_test(f: node)
 likely_test(f) :- kind(f, "function_definition"), def_name(f, t), prefix("test", t), scope_node(f, s),
     (kind(s, "module") ; kind(s, "class_definition"), def_name(s, c), prefix("Test", c), !has_init(s)).

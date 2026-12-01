@@ -16,7 +16,7 @@
 //   cmp(c, op, l, r) from python/names; unparen(e, m) from python/ruff; ruff_literal(e) from python/bugbear
 
 .violation SIM300(at: node, l: node, op: symbol, r: node, p: symbol) code "SIM300"
-    "Put the variable first: write `{r} {p} {l}`; reverse `<`/`>` and `<=`/`>=` when swapping operands, and keep equality operators unchanged."
+    "Put the variable first; reverse `<`/`>` and `<=`/`>=` when swapping operands, and keep equality operators unchanged."
     suppress ruff "SIM300"
     fix safe swap "Swap the operands"
 SIM300(c, l, o, r, p) :- cmp(c, o, l, r), flipped(o, p), rank(l, a), rank(r, b), a > b.

@@ -29,7 +29,7 @@
     suppress ruff "PT030"
 PT030(w, cat("Give `pytest.warns(", x, ")` a non-empty `match=` regex, or expect a more specific warning, so an unrelated warning cannot satisfy it.")) :-
     broad_warn(c, w), form(c, "with"), text(w, x).
-PT030(w, cat("`pytest.warns(", x, ", func)` checks no message; call the function inside `with pytest.warns(", x,
+PT030(w, cat("`pytest.warns(", x, ", func)` ignores `match=`; call the function inside `with pytest.warns(", x,
         ", match=...):` instead, or expect a more specific warning class.")) :- broad_warn(c, w), form(c, "func"), text(w, x).
 
 .decl broad_warn(c: node, w: node)

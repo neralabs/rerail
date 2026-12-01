@@ -22,15 +22,20 @@
 
 .violation C417(at: node, id: symbol, msg: symbol) code "C417" "{msg}"
     suppress ruff "C417"
-C417(m, "generator", "Replace this `map()` of a lambda with a generator expression `(<body> for <param> in <iterable>)`; keep `map` if code resumes the iterator after the lambda raises.") :-
-    rewritable(m), !in_collection_call(m).
-C417(c, "list", "Replace this `list(map(...))` of a lambda with the list comprehension `[<body> for <param> in <iterable>]`, which avoids a function call per item.") :-
-    outer(c, "list", m), rewritable(m).
-C417(c, "set", "Replace this `set(map(...))` of a lambda with the set comprehension `{<body> for <param> in <iterable>}`, which avoids a function call per item.") :-
-    outer(c, "set", m), rewritable(m).
-C417(c, "dict", "Replace this `dict(map(...))` of a lambda with a dict comprehension `{key: value for <param> in <iterable>}`, using the lambda's two items as key and value.") :-
+C417(m, "generator", cat("Replace this `map()` of a lambda with the generator expression `(", b, " for ", p, " in <iterable>)`; keep `map` if code resumes the iterator after the lambda raises.")) :-
+    rewritable(m), !in_collection_call(m), parts(m, p, b).
+C417(c, "list", cat("Replace this `list(map(...))` of a lambda with the list comprehension `[", b, " for ", p, " in <iterable>]`, which avoids a function call per item.")) :-
+    outer(c, "list", m), rewritable(m), parts(m, p, b).
+C417(c, "set", cat("Replace this `set(map(...))` of a lambda with the set comprehension `{", b, " for ", p, " in <iterable>}`, which avoids a function call per item.")) :-
+    outer(c, "set", m), rewritable(m), parts(m, p, b).
+C417(c, "dict", cat("Replace this `dict(map(...))` of a lambda with a dict comprehension `{key: value for ", x, " in <iterable>}`, using the lambda's two items as key and value.")) :-
     outer(c, "dict", m), rewritable(m), map_lambda(m, l), field(l, "body", b), unparen(b, p),
-    (list_like(p, "tuple") ; list_like(p, "list")), count : { child(p, i, _), !kind(i, "comment") } = 2.
+    (list_like(p, "tuple") ; list_like(p, "list")), count : { child(p, i, _), !kind(i, "comment") } = 2,
+    parts(m, x, _).
+// parts(m, p, b): the texts of the lambda's parameter and body, as written.
+.decl parts(m: node, p: symbol, b: symbol)
+parts(m, p, b) :- map_lambda(m, l), field(l, "parameters", ps), child(ps, x, _), kind(x, "identifier"), text(x, p),
+    field(l, "body", y), text(y, b).
 
 // map_lambda(m, l): m is `map(lambda …, …)` of the builtin map, with no keywords.
 .decl map_lambda(m: node, l: node)

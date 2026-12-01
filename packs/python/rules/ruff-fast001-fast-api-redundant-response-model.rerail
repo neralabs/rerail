@@ -17,10 +17,10 @@
 #include "python/misc2-fastapi.rerail"
 //   fast_route(f, dc), fast_strip(e, m); call_kwarg (python/ruff)
 
-.violation FAST001(at: node) code "FAST001"
-    "Remove `{at}`: FastAPI 0.89 and newer already use the route's return annotation, which names the same type. Keep it on older versions."
+.violation FAST001(at: node, rm: node) code "FAST001"
+    "Remove `response_model={rm}`: FastAPI 0.89 and newer already use the route's return annotation, which names the same type. Keep it on older versions."
     suppress ruff "FAST001"
-FAST001(k) :- fast_route(f, dc), call_kwarg(dc, "response_model", v0), ast_up(v0, k), kind(k, "keyword_argument"),
+FAST001(k, v0) :- fast_route(f, dc), call_kwarg(dc, "response_model", v0), ast_up(v0, k), kind(k, "keyword_argument"),
     fast_strip(v0, v), field(f, "return_type", r0), fast_strip(r0, r),
     plain_type(v), plain_type(r), flat(v, x), flat(r, x), docof(f, d), !future_annotations(d), !targets(14).
 // plain_type(e): e is a name, or a subscript of names, each resolving to a binding made before it (or a

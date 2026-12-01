@@ -24,7 +24,8 @@
 //   tc_runtime_typedef(e), tc_union(u), tc_union_member(u, m), up_typing_sub(s, x), type_arg(s, i, a),
 //   tc_typing_call(c, x); call_kw, call_nargs, ruff_arg, targets
 
-.violation TC010(at: node) code "TC010" "Invalid string member in `X | Y`-style union type"
+.violation TC010(at: node) code "TC010"
+    "Quote the whole union instead of this member (`\"A | None\"`), or drop the quotes if the name already exists at runtime; a string cannot be an operand of `|`."
     suppress ruff "TC010"
 TC010(m) :- tc_runtime_typedef(e), !td_value(e), tc_union(u), (u = e ; within(u, e), !not_typedef(u, e)),
     tc_union_member(u, m), (kind(m, "string") ; kind(m, "concatenated_string")), !fstring(m).

@@ -19,7 +19,7 @@
     suppress ruff "PYI054"
 PYI054(n, "Replace this long numeric literal with `...` in the stub; the exact value is an implementation detail that stubs should not pin.") :-
     long_number(n), stub_node(n), !unplaced(n).
-PYI054(s, "A number in this string annotation is measured by the whole string, which is longer than ten characters: write it as one plain string without escapes, or replace the number with `...`; stubs should not pin exact values.") :-
+PYI054(s, "Write this string annotation as one plain string without escapes, and replace any numeric literal in it longer than ten characters with `...`; stubs should not pin exact values.") :-
     str_node(s), stub_node(s), !simple_string(s), !unplaced(s), under(s, n), number_lit(n), text(s, t), strlen(t) > 10.
 .decl long_number(n: node)
 long_number(n) :- number_lit(n), text(n, t), strlen(t) > 10.

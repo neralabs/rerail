@@ -13,9 +13,9 @@
 //       __slots__ = ("a2", "a10")                    not reported: natural order
 #include "python/ruff-sorting.rerail"
 
-.violation RUF023(at: node, c: symbol) code "RUF023"
-    "Sort the entries of this `{c}.__slots__` in natural order (digit runs by number). Reordering is safe unless other code iterates `__slots__` and relies on the order."
+.violation RUF023(at: node) code "RUF023"
+    "Sort the entries of this `__slots__` in natural order (digit runs by number). Reordering is safe unless other code iterates `__slots__` and relies on the order."
     suppress ruff "RUF023"
-RUF023(v, c) :- slots_seq(v, k), unsorted(v, "natural"), def_name(k, c).
+RUF023(v) :- slots_seq(v, k), unsorted(v, "natural"), def_name(k, _).
 
 sort_ask(v, "natural") :- slots_seq(v, _).

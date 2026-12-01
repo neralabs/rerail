@@ -14,7 +14,7 @@
 #include "python/pathlib.rerail"
 //   single_arg(c, q, x, f, a)   c calls q with one argument a, for parameter x; f the callee (python/pathlib)
 
-.violation PTH119(at: node, s: node) code "PTH119"
-    "Use `Path({s}).name` instead of `os.path.basename({s})`. Path normalizes the path first (trailing slashes, `.`) and rejects bytes, so keep `basename` where the exact result matters."
+.violation PTH119(at: node) code "PTH119"
+    "Use `Path(...).name` instead of `os.path.basename(...)`. Path normalizes the path first (trailing slashes, `.`) and rejects bytes, so keep `basename` where the exact result matters."
     suppress ruff "PTH119"
-PTH119(f, a) :- single_arg(_, "os.path.basename", "p", f, a).
+PTH119(f) :- single_arg(_, "os.path.basename", "p", f, _).

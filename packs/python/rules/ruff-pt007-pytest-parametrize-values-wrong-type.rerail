@@ -16,10 +16,17 @@
 
 .violation PT007(at: node, id: symbol) code "PT007" "{id}"
     suppress ruff "PT007"
-PT007(v, cat("Pass the parametrize values as a ", t, ", not a ", k, ".")) :- values(_, v), shape(v, k),
-    values_type(t), t != k.
-PT007(r, cat("Write each row of parametrize values as a ", t, ", not a ", k, "; leave it if the names are one parameter and the row is that parameter's value.")) :-
-    values(n, v), shape(v, _), !one_name(n), child(v, r0, _), unparen(r0, r), shape(r, k), row_type(t), t != k.
+PT007(v, msg) :- values(_, v), shape(v, k), values_type(t), values_msg(t, k, msg).
+PT007(r, msg) :- values(n, v), shape(v, _), !one_name(n), child(v, r0, _), unparen(r0, r), shape(r, k), row_type(t),
+    row_msg(t, k, msg).
+// values_msg(t, k, msg), row_msg(t, k, msg): the message for values or a row of shape k when t is asked; the
+// non-default options reuse the original's wording turned around.
+.decl values_msg(t: symbol, k: symbol, msg: symbol)
+values_msg("list", "tuple", "Pass the parametrize values as a list, `[...]`, instead of a tuple.").
+values_msg("tuple", "list", "Pass the parametrize values as a tuple, `(...)`, instead of a list.").
+.decl row_msg(t: symbol, k: symbol, msg: symbol)
+row_msg("tuple", "list", "Write each row of parametrize values as a tuple, `(a, b)`, instead of a list; leave it if the names are one parameter and the list is that parameter's value.").
+row_msg("list", "tuple", "Write each row of parametrize values as a list, `[a, b]`, instead of a tuple; leave it if the names are one parameter and the tuple is that parameter's value.").
 
 .decl values(n: node, v: node)  // names and values of a parametrize call
 values(n, v) :- exc_call(c, "pytest.mark.parametrize"), exc_argument(c, "argnames", 0, n),

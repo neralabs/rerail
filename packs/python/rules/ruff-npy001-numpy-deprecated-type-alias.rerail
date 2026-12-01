@@ -13,16 +13,21 @@
 #include "python/misc2-numpy.rerail"
 //   npy_ref(e, q)
 
-.violation NPY001(at: node, b: symbol) code "NPY001"
-    "Replace `{at}`, a removed NumPy alias, with the builtin `{b}` and drop its NumPy import if nothing else uses it."
+.violation NPY001(at: node, b: symbol, what: symbol) code "NPY001"
+    "Replace `{at}`, {what} and drop its NumPy import."
     suppress ruff "NPY001"
     fix safe to_builtin "Replace with the builtin"
-NPY001(e, b) :- npy_ref(e, q), split_dot(q, "numpy", x), npy_builtin_alias(x, b).
+NPY001(e, b, w) :- npy_ref(e, q), split_dot(q, "numpy", x), npy_builtin_alias(x, b), npy_alias_what(x, w).
 .decl npy_builtin_alias(x: symbol, b: symbol)
 npy_builtin_alias("int", "int"). npy_builtin_alias("float", "float"). npy_builtin_alias("complex", "complex").
 npy_builtin_alias("object", "object"). npy_builtin_alias("str", "str"). npy_builtin_alias("unicode", "str").
+// npy_alias_what(x, w): how the message names alias x and its builtin; `unicode` alone gets its own wording.
+.decl npy_alias_what(x: symbol, w: symbol)
+npy_alias_what("unicode", "NumPy's removed alias `numpy.unicode`, with the builtin `str`").
+npy_alias_what(x, "a removed NumPy alias of a builtin, with that builtin (`numpy.int` is `int`; likewise `float`, `complex`, `object`, `str`)") :-
+    npy_builtin_alias(x, _), x != "unicode".
 // Safe only where the builtin is not shadowed; Ruff then imports it from builtins, which this fix does not.
-to_builtin(e, b) :- !npy_shadowed(e, b) => replace(e, `$b`).
+to_builtin(e, b, _) :- !npy_shadowed(e, b) => replace(e, `$b`).
 .decl npy_shadowed(e: node, b: symbol)
 // Any scope around e that binds the builtin's name shadows it (Ruff's is_available).
-npy_shadowed(e, b) :- NPY001(e, b), within(e, s), kind(s, k), lscope(k), bound_in(s, b).
+npy_shadowed(e, b) :- NPY001(e, b, _), within(e, s), kind(s, k), lscope(k), bound_in(s, b).

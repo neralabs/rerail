@@ -13,7 +13,7 @@
 #include "python/simplify.rerail"
 //   dict_ref(n) from python/comprehensions; call_item, pos_item, call_nkwargs from python/ruff
 
-.violation SIM910(at: node, f: node, key: node) code "SIM910" "Use `{f}({key})` instead of `{f}({key}, None)`"
+.violation SIM910(at: node, f: node, key: node) code "SIM910" "Use `.get(key)` instead of `.get(key, None)`"
     suppress ruff "SIM910"
     fix safe drop_none "Replace with `{f}({key})`"
 SIM910(c, f, k) :- kind(c, "call"), call_nkwargs(c, 0), field(c, "function", f), attr_of(f, o, "get"),

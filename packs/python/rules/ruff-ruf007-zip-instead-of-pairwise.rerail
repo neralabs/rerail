@@ -15,10 +15,10 @@
 //   zip(xs, xs[1::2])             not reported: a step
 #include "python/ruff.rerail"
 
-.violation RUF007(at: node) code "RUF007"
-    "Replace this `zip` with `itertools.pairwise(...)` over the sequence, or over the common slice when both arguments are slices; keep `zip` if the upper bounds differ or the argument is not a plain sequence."
+.violation RUF007(at: node, x: symbol) code "RUF007"
+    "Replace this `zip` with `itertools.pairwise({x})`, or pairwise over the common slice when both arguments are slices; keep `zip` if the upper bounds differ or `{x}` is not a plain sequence."
     suppress ruff "RUF007"
-RUF007(c) :- call_q(c, "builtins.zip"), call_nargs(c, 2), ruff_arg(c, 0, a), ruff_arg(c, 1, b),
+RUF007(c, x) :- call_q(c, "builtins.zip"), call_nargs(c, 2), ruff_arg(c, 0, a), ruff_arg(c, 1, b),
     start(a, x, i), unparen(b, sb), kind(sb, "subscript"), start(b, x, j), j - i = 1, targets(10).
 
 // start(e, x, i): e is the name x (start 0), or `x[i:…]` with an int literal or no lower bound and a step of 1.

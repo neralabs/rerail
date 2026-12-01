@@ -13,11 +13,18 @@
 //       def visit_Constant(self, n): …  not reported
 #include "python/naming.rerail"
 
-.violation N802(at: node, x: symbol) code "N802"
-    "Rename function `{x}` to lowercase snake_case and update its callers; keep the name if it overrides a method you do not control."
+.violation N802(at: node, msg: symbol) code "N802" "{msg}"
     suppress ruff "N802"
-N802(nm, x) :- kind(f, "function_definition"), field(f, "name", nm), text(nm, x), !lower_name(nm, x),
+N802(nm, cat(cat("Rename method `", x), "` to lowercase snake_case and update its callers; if it overrides a superclass method, decorate it with `@typing.override` instead.")) :-
+    bad_def(f, nm, x), direct_method(f).
+N802(nm, cat(cat("Rename function `", x), "` to lowercase snake_case, such as `my_function`, and update its callers; keep the name if code outside this project calls it.")) :-
+    bad_def(f, nm, x), !direct_method(f).
+.decl bad_def(f: node, nm: node, x: symbol)
+bad_def(f, nm, x) :- kind(f, "function_definition"), field(f, "name", nm), text(nm, x), !lower_name(nm, x),
     !typing_dec(f, "override"), !typing_dec(f, "overload"), !naming_ignored(nm, x), !dispatched(f, x).
+// direct_method(f): f sits directly in a class body (decorated or not), which Ruff's message calls a method.
+.decl direct_method(f: node)
+direct_method(f) :- ast_parent(f, c), kind(c, "class_definition").
 // dispatched(f, x): a callback by naming convention, directly in the body of a class (not under an `if` there)
 // whose bases (resolved, transitively) say so.
 .decl dispatched(f: node, x: symbol)

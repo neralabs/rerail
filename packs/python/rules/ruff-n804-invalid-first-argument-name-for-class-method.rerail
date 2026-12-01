@@ -18,7 +18,7 @@
 //       def m(self): ...             ← N804 at `self`
 #include "python/python-19.rerail"
 
-.violation N804(at: node, x: symbol) code "N804"
-    "Rename this class method's first parameter `{x}` to `cls` and update its uses in the body, unless another parameter already has that name; keep it if the project follows another convention."
+.violation N804(at: node) code "N804"
+    "Rename this class method's first parameter to `cls` and update its uses in the body, unless another parameter already has that name; keep it if the project follows another convention."
     suppress ruff "N804"
-N804(nm, x) :- pep8_method_kind(f, "classmethod"), pep8_first_param(f, nm, x), x != "cls", !pep8_ignored(nm, x).
+N804(nm) :- pep8_method_kind(f, "classmethod"), pep8_first_param(f, nm, x), x != "cls", !pep8_ignored(nm, x).

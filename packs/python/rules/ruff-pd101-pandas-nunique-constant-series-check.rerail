@@ -15,13 +15,28 @@
 //   {"hello": "world"}.nunique() == 1    not reported: not a series
 #include "python/type-string-names.rerail"
 //   seen_module_or_star(d, m), seen_ask(m); python/ruff and python/names through it
+#include "python/upgrade.rerail"
+//   future_annotations(d)
 
-.violation PD101(at: node, alt: symbol) code "PD101"
-    "Check a NumPy array, not `nunique()`, which scans every value: `a = s.to_numpy()`, then `{alt}`. Keep nunique if NaN handling matters or `s` isn't a pandas Series."
+.violation PD101(at: node, msg: symbol) code "PD101" "{msg}"
     suppress ruff "PD101"
-PD101(e, alt) :- kind(e, "comparison_operator"), op_at(e, 0, o), !op_at(e, 1, _), nunique_alt(o, alt),
+PD101(e, cat(cat("Check a NumPy array, not `nunique()`, which scans every value: `a = s.to_numpy()`, then `", alt),
+    "`. Keep nunique if NaN handling matters or `s` isn't a pandas Series.")) :-
+    nunique_cmp(e, o), nunique_alt(o, alt), !stub_late(e).
+PD101(e, "Check a NumPy array, not `nunique()`, which scans every value: with `a = s.to_numpy()`, `a.shape[0] == 0` tests empty and `(a[0] == a).all()` tests constant. Keep nunique if NaN handling matters.") :-
+    nunique_cmp(e, _), stub_late(e).
+.decl nunique_cmp(e: node, o: symbol)
+nunique_cmp(e, o) :- kind(e, "comparison_operator"), op_at(e, 0, o), !op_at(e, 1, _), nunique_alt(o, _),
     child(e, l, 0), unparen(l, c), field(c, "function", f), unparen(f, g), attr_of(g, v, "nunique"),
     child(e, r, 1), ruff_int(r, "1"), series_like(v), docof(e, d), seen_module_or_star(d, "pandas").
+// stub_late(e): e is in a parameter, return or variable annotation of a stub without `from __future__ import
+// annotations`, and no pandas import comes before it; that case gets a message without the operator's test.
+.decl stub_late(e: node)
+stub_late(e) :- nunique_cmp(e, _), ann_root(t), within(e, t), docof(e, d), stub_file(d), !future_annotations(d),
+    !pandas_before(e).
+.decl pandas_before(e: node)
+pandas_before(e) :- nunique_cmp(e, _), docof(e, d), import_alias(i, _, q, _, _), (q = "pandas" ; prefix("pandas.", q)),
+    docof(i, d), earlier(i, e).
 seen_ask("pandas").
 .decl nunique_alt(o: symbol, alt: symbol)
 nunique_alt("<=", "a.shape[0] == 0 or (a[0] == a).all()"). nunique_alt("==", "a.shape[0] > 0 and (a[0] == a).all()").

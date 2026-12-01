@@ -12,10 +12,10 @@
 #include "python/simplify.rerail"
 //   sim_operand(t, o, i, v); c4_builtin(c, x), call_nargs(c, n), call_nkwargs(c, 0) (comprehensions); cmp_same(a, b) (compare)
 
-.violation SIM101(at: node, target: symbol) code "SIM101" "Multiple `isinstance` calls for {target}, merge into a single call"
+.violation SIM101(at: node, target: symbol) code "SIM101" "Multiple `isinstance` calls for `{target}`, merge into a single call"
     suppress ruff "SIM101"
-SIM101(t, w) :- run(t, x, _), (unparen(x, n), kind(n, "identifier"), text(n, y), w = cat("`", y, "`") ;
-    unparen(x, n), !kind(n, "identifier"), w = "expression").
+// The target as written, parentheses off, of the first call of each run.
+SIM101(t, y) :- run(t, x, _), !run(t, _, x), unparen(x, n), text(n, y).
 // run(t, x, y): operands i and i + 1 of the `or` t are isinstance calls on x and on y, the same object.
 .decl run(t: node, x: node, y: node)
 run(t, x, y) :- pair(t, x, y), cmp_same(x, y).

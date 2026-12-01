@@ -11,9 +11,9 @@
 #include "python/ruff.rerail"
 //   unparen(e, m)
 
-.violation SIM212(at: node, a: node, b: symbol) code "SIM212"
-    "Swap the arms to read `{b} if {b} else {a}`, dropping the `not` from `{a} if not {b} else {b}`."
+.violation SIM212(at: node, b: symbol) code "SIM212"
+    "Swap the arms to read `{b} if {b} else ...`, dropping the `not` from `... if not {b} else {b}`."
     suppress ruff "SIM212"
-SIM212(e, a, x) :- kind(e, "conditional_expression"), child(e, a, 0), child(e, t, 1), unparen(t, n),
+SIM212(e, x) :- kind(e, "conditional_expression"), child(e, _, 0), child(e, t, 1), unparen(t, n),
     kind(n, "not_operator"), field(n, "argument", v), unparen(v, tv), kind(tv, "identifier"), text(tv, x),
     child(e, o, 2), unparen(o, ov), kind(ov, "identifier"), text(ov, x).
