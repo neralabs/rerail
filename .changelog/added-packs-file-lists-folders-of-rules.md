@@ -1,0 +1,1 @@
+Internal testing: `.rerail/packs.json` can list any folder in the repository as a pack, a nested `.rerail` without `pack.json` included: its rule documents, in `rules/` or directly in it, run as a pack named for its path. Sessions now run the packs the file keeps in the repository.

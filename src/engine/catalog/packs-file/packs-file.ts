@@ -13,6 +13,7 @@ import { z } from "zod";
 import { parseJsonWithoutDuplicateKeys } from "../../json-duplicate-keys.js";
 import type { RuleCatalog, RuleConfig } from "../repository-model.js";
 import { readRuleCatalog } from "../rule-catalog.js";
+import { folderPackCatalog, WORKTREE_PACK_ID, type FolderPackIdentity } from "../worktree-pack.js";
 import { packIdOfPackage, rulePackPackageOf, type RulePackLocalSource } from "../rule-packs.js";
 
 /** Where a repository declares its packs, relative to its top level. */
@@ -43,10 +44,25 @@ export interface PublishedPack extends DeclaredPackFields {
   readonly version: string;
 }
 
-/** A pack kept in the repository: `path` is its folder, relative to the repository's top level, with `/` separators. */
+/**
+ * A pack kept in the repository: `path` is its folder, relative to the repository's top level, with `/` separators. A
+ * folder with `pack.json` is the pack that file says; a folder without one is its rule documents, in its `rules/` or
+ * directly in it, as the pack `folderPackId(path)`.
+ */
 export interface RepositoryPack extends DeclaredPackFields {
   readonly kind: "repository";
   readonly path: string;
+}
+
+/**
+ * The id a folder of rules without `pack.json` takes as a pack: its path in lowercase, each run of characters other
+ * than letters and digits a dash, and `pack-` before one that would not start with a letter
+ * (`platform-clients-react/.rerail` → `platform-clients-react-rerail`). Never `worktree`, a checkout's own rules.
+ */
+export function folderPackId(path: string): string {
+  const slug = path.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "");
+  const id = /^[a-z]/u.test(slug) ? slug : slug === "" ? "pack" : `pack-${slug}`;
+  return id === WORKTREE_PACK_ID ? `folder-${id}` : id;
 }
 
 export type DeclaredPack = PublishedPack | RepositoryPack;
@@ -234,13 +250,33 @@ export function checkPackFolders(root: string, pack: DeclaredPack): void {
 }
 
 /**
+ * How a repository pack's folder `directory` holds its rules: `pack`, a `pack.json` (and maybe `package.json`) beside
+ * `rules/`; else `rules`, the rule documents in `rules` (its `rules/`, or the folder itself when it has none).
+ */
+export type RepositoryPackLayout = { readonly kind: "pack" } | { readonly kind: "rules"; readonly rules: string };
+
+/** {@link RepositoryPackLayout} of the folder `directory`. A symbolic link counts as nothing there. */
+export function repositoryPackLayout(directory: string): RepositoryPackLayout {
+  if (lstatOrMissing(join(directory, "pack.json"))?.isFile() === true) return { kind: "pack" };
+  const rules = join(directory, "rules");
+  return { kind: "rules", rules: lstatOrMissing(rules)?.isDirectory() === true ? rules : directory };
+}
+
+/** The first symbolic link among the rule documents directly in `directory` (`.json`, `.rerail`) and its `lib/`. */
+function documentLinkAt(directory: string): string | undefined {
+  const names = readdirSync(directory).filter(name => name.endsWith(".json") || name.endsWith(".rerail") || name === "lib").sort();
+  return names.map(name => linkAt(directory, name)).find(found => found !== undefined);
+}
+
+/**
  * The folder of the repository pack `pack` in the working tree at `root`. Throws `PacksFileError` when a part of its
- * path, or what a pack is read from inside it (`pack.json`, `package.json`, `rules/`), is a symbolic link, so a pack is
- * always files inside the checkout, as a scan of the same commit with `--rules-ref` reads it; or when it is not a folder.
+ * path, or what a pack is read from inside it (`pack.json`, `package.json`, `rules/`, or the rule documents directly
+ * in a folder without either), is a symbolic link, so a pack is always files inside the checkout, as a scan of the
+ * same commit with `--rules-ref` reads it; or when it is not a folder.
  */
 export function repositoryPackDirectory(root: string, pack: RepositoryPack): string {
   const at = checkoutFolder(root, pack.path, pack.path);
-  const link = ["pack.json", "package.json", "rules"].map(inside => linkAt(at, inside)).find(found => found !== undefined);
+  const link = ["pack.json", "package.json", "rules"].map(inside => linkAt(at, inside)).find(found => found !== undefined) ?? documentLinkAt(at);
   if (link !== undefined) throw new PacksFileError(`${PACKS_FILE} lists ${pack.path}, which holds a symbolic link at ${link}`);
   return at;
 }
@@ -253,14 +289,39 @@ export interface DeclaredPackDirectory {
   readonly checkoutPath?: string;
 }
 
+/** The publisher of a folder of rules `.rerail/packs.json` lists: no npm package can have it (`rulePackPublisher`). */
+export const FOLDER_PACK_PUBLISHER = "folder";
+
+/** What the repository pack `pack`, a folder of rules without `pack.json`, is called as a pack. */
+export function folderPackIdentity(pack: RepositoryPack, checkoutPath: string): FolderPackIdentity {
+  return {
+    id: folderPackId(pack.path),
+    name: pack.path,
+    publisher: FOLDER_PACK_PUBLISHER,
+    group: pack.path,
+    covers: `The rules in ${pack.path}, which ${PACKS_FILE} lists.`,
+    reason: `listed in ${PACKS_FILE}`,
+    folder: pack.path,
+    localSource: { kind: "folder", path: checkoutPath },
+  };
+}
+
 /**
  * The catalog of the declared packs in `directories`, read and checked as installed packs are (`readRuleCatalog`). A
  * repository pack counts as installed from a folder, whatever its `package.json` names, so it never passes as
  * Rerail's own and runs in Log until a person approves its content. A pack that fails a check is in `skipped`, with
- * its folder as `path`.
+ * its folder as `path`. A repository pack without `pack.json` is its rule documents (`repositoryPackLayout`), read as
+ * a checkout's own rules are, as the pack `folderPackId(path)`: a document that fails is in `skipped` with its own path.
  */
 export function declaredPackCatalog(directories: readonly DeclaredPackDirectory[], options: { coreVersion?: string; compile?: boolean } = {}): RuleCatalog {
-  const localSources = new Map<string, RulePackLocalSource>(directories.flatMap(({ pack, directory, checkoutPath }) =>
+  const layouts = directories.map(entry => ({ entry, layout: entry.pack.kind === "repository" ? repositoryPackLayout(entry.directory) : { kind: "pack" as const } }));
+  const packs = layouts.filter(({ layout }) => layout.kind === "pack").map(({ entry }) => entry);
+  const localSources = new Map<string, RulePackLocalSource>(packs.flatMap(({ pack, directory, checkoutPath }) =>
     pack.kind === "repository" ? [[directory, { kind: "folder", path: checkoutPath ?? directory }] as const] : []));
-  return readRuleCatalog(directories.map(({ directory }) => directory), { ...options, localSources });
+  let catalog = readRuleCatalog(packs.map(({ directory }) => directory), { ...options, localSources });
+  for (const { entry, layout } of layouts) {
+    if (layout.kind !== "rules" || entry.pack.kind !== "repository") continue;
+    catalog = folderPackCatalog(catalog, layout.rules, folderPackIdentity(entry.pack, entry.checkoutPath ?? entry.directory));
+  }
+  return catalog;
 }

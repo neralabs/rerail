@@ -223,11 +223,17 @@ function libraryEntry(row: StoredLibraryRow, named: StoredRowLog): LibraryEntry 
   return { ruleId: row.ruleId, revision: row.revision, payloadHash: row.payloadHash, rule: read.ok ? read.rule : undefined };
 }
 
-/** A checkout's own rules (`worktree-pack.ts`): in its catalog alone, and present in it for the whole checkout. */
+/**
+ * A checkout's own rules (`worktree-pack.ts`): in its catalog alone, and present in it for the whole checkout. And the
+ * packs its `.rerail/packs.json` keeps in the repository (`checkout-packs.ts`), each at the folders the file gives it.
+ */
 function worktreeAttachments(ruleCatalog: RuleCatalog, repositoryKey: RepositoryKey): AttachmentRow[] {
-  return isWorktreePack(ruleCatalog.packs.get(WORKTREE_PACK_ID))
+  const own: AttachmentRow[] = isWorktreePack(ruleCatalog.packs.get(WORKTREE_PACK_ID))
     ? [{ repositoryKey, folder: "", sourceKind: "pack", sourceId: WORKTREE_PACK_ID, createdAt: 0 }]
     : [];
+  const listed = [...ruleCatalog.packs.values()].flatMap(pack => (pack.checkoutFolders ?? [])
+    .map((folder): AttachmentRow => ({ repositoryKey, folder, sourceKind: "pack", sourceId: pack.id, createdAt: 0 })));
+  return [...own, ...listed];
 }
 
 /** Attached library rules, and library rules that shadow a present By Rerail rule, pack members included. */

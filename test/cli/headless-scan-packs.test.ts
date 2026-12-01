@@ -302,6 +302,101 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
   });
 });
 
+/** Writes each rule (id → code) as a JSON rule document into `directory`. */
+function writeRules(directory: string, rules: Record<string, string>): void {
+  mkdirSync(directory, { recursive: true });
+  for (const [rule, code] of Object.entries(rules)) writeFileSync(join(directory, `${rule}.json`), JSON.stringify(needle(rule, code)));
+}
+
+/**
+ * A committed monorepo whose top-level `.rerail/packs.json` lists three folders: `platform/.rerail`, a pack with
+ * `pack.json`; `design/.rerail`, rules in `rules/` and no `pack.json`; and `shared/rules`, rule documents directly in
+ * it. `ignored/.rerail` holds rules and a `packs.json` of its own, and no file lists it. `a.py` breaks every rule.
+ */
+function monorepo(): string {
+  const root = folder("rerail-nested-packs-");
+  git(root, "init", "--quiet", "--initial-branch=main");
+  writePack(join(root, "platform", ".rerail"), "@acme/rerail-pack-platform", "0.1.0", { "platform-rule": "PLATFORM" });
+  writeRules(join(root, "design", ".rerail", "rules"), { "design-rule": "DESIGN" });
+  writeRules(join(root, "shared", "rules"), { "shared-rule": "SHARED" });
+  writeRules(join(root, "ignored", ".rerail", "rules"), { "ignored-rule": "IGNORED" });
+  writePacksFile(join(root, "ignored"), [{ id: "needles", version: "1.0.0" }]);
+  writePacksFile(root, [{ path: "platform/.rerail" }, { path: "design/.rerail" }, { path: "shared/rules" }]);
+  writeFileSync(join(root, "a.py"), "a = PLATFORM\nb = DESIGN\nc = SHARED\nd = IGNORED\ne = ALPHA\n");
+  git(root, "add", ".");
+  git(root, "commit", "--quiet", "-m", "seed");
+  return root;
+}
+
+describe("folders of rules that .rerail/packs.json lists", () => {
+  it("runs a folder with pack.json as its pack, and one without as a pack named for its path, in Log until approved; an unlisted .rerail is left alone", async () => {
+    const root = monorepo();
+    const home = freshHome();
+    const report = await scanIn(home, root);
+
+    expect(report.status).toBe("completed");
+    expect(report.packs).toEqual([
+      { id: "platform", packageName: "@acme/rerail-pack-platform", version: "0.1.0", from: "repository", path: "platform/.rerail" },
+      { id: "design-rerail", packageName: null, version: null, from: "repository", path: "design/.rerail" },
+      { id: "shared-rules", packageName: null, version: null, from: "repository", path: "shared/rules" },
+    ]);
+    expect(report.rules.map(rule => [rule.ruleId, rule.source.packId, rule.mode]).sort()).toEqual([
+      ["design-rule", "design-rerail", "log"],
+      ["platform-rule", "platform", "log"],
+      ["shared-rule", "shared-rules", "log"],
+    ]);
+    // Neither ignored/.rerail's rules nor the pack its own packs.json lists run: only the top level's file chooses.
+    expect(report.violations.map(violation => violation.ruleId).sort()).toEqual(["design-rule", "platform-rule", "shared-rule"]);
+
+    let listed = "";
+    expect(runRuleApproveCommand(["--repo", root], () => "usage", { stdout: { write: (text: string) => { listed += text; } } }, home.databasePath)).toBe(0);
+    expect(listed).toContain(`pack design-rerail  (from the folder ${join(root, "design", ".rerail")})`);
+    expect(runRuleApproveCommand(["design-rerail", "shared-rules", "--repo", root], () => "usage", { stdout: { write: () => true } }, home.databasePath)).toBe(0);
+    const approved = await scanIn(home, root);
+    expect(approved.rules.map(rule => [rule.ruleId, rule.mode]).sort()).toEqual([["design-rule", "steer"], ["platform-rule", "log"], ["shared-rule", "steer"]]);
+  });
+
+  it("reads the folders as they are at --rules-ref, and an edit to one is new content that waits for approval again", async () => {
+    const root = monorepo();
+    const home = freshHome();
+    expect(runRuleApproveCommand(["design-rerail", "--repo", root], () => "usage", { stdout: { write: () => true } }, home.databasePath)).toBe(0);
+    writeRules(join(root, "design", ".rerail", "rules"), { "design-rule": "DESIGN", "design-extra": "EXTRA" });
+
+    const edited = await scanIn(home, root);
+    expect(edited.rules.filter(rule => rule.source.packId === "design-rerail").map(rule => [rule.ruleId, rule.mode]).sort()).toEqual([["design-extra", "log"], ["design-rule", "log"]]);
+
+    const atRef = await scanIn(home, root, { rulesRef: "HEAD" });
+    expect(atRef.packs.map(pack => [pack.id, pack.from, pack.path])).toEqual([
+      ["platform", "repository", "platform/.rerail"],
+      ["design-rerail", "repository", "design/.rerail"],
+      ["shared-rules", "repository", "shared/rules"],
+    ]);
+    expect(atRef.rules.filter(rule => rule.source.packId === "design-rerail").map(rule => [rule.ruleId, rule.mode])).toEqual([["design-rule", "steer"]]);
+  });
+
+  it("fails the scan for a rule document a listed folder cannot load, naming the folder and the file", async () => {
+    const root = monorepo();
+    writeFileSync(join(root, "shared", "rules", "broken.json"), "{ not json");
+    await expect(scanIn(freshHome(), root)).rejects.toThrow(/\.rerail\/packs\.json lists packs that do not run: shared\/rules: broken\.json: /u);
+  });
+
+  it("runs none of the listed folders when --pack sets the file aside", async () => {
+    const root = monorepo();
+    const home = freshHome();
+    installPackDirectory(writePack(folder("rerail-extra-pack-"), "@acme/rerail-pack-extra", "1.0.0", { "extra-own": "OWN" }), "@acme/rerail-pack-extra", home.home);
+    const report = await scanIn(home, root, { packs: ["extra"] });
+    expect(report.packs.map(pack => pack.id)).toEqual(["extra"]);
+    expect(report.rules.map(rule => rule.ruleId)).toEqual(["extra-own"]);
+  });
+
+  it("fails the scan for a listed folder that holds no rule document", async () => {
+    const root = monorepo();
+    mkdirSync(join(root, "empty"));
+    writePacksFile(root, [{ path: "empty" }]);
+    await expect(scanIn(freshHome(), root)).rejects.toThrow(".rerail/packs.json lists packs that do not run: empty: it did not load");
+  });
+});
+
 /** `count` copies of `line(index)`, one per line. */
 const lines = (count: number, line: (index: number) => string): string => Array.from({ length: count }, (_, index) => line(index + 1)).join("\n");
 

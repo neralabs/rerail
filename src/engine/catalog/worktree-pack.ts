@@ -15,7 +15,7 @@ import type { RrDescription } from "../rr/rr-runner.js";
 import type { RuleCatalog, SkippedRulePack } from "./repository-model.js";
 import { catalogDigest } from "./rule-catalog.js";
 import { parseRuleDocument, readJsonDocument } from "./rule-documents.js";
-import { compareRulePacks, type LoadedRulePack, type RulePack, type RulePackRule } from "./rule-packs.js";
+import { compareRulePacks, type LoadedRulePack, type RulePack, type RulePackLocalSource, type RulePackRule } from "./rule-packs.js";
 import { createdRerailRuleOf, describeKept } from "./rerail-rules/created-rerail-rule.js";
 import { RERAIL_DOCUMENT_EXTENSION, type RerailDescriber } from "./rerail-rules/rerail-rule.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
@@ -42,7 +42,7 @@ export function worktreeRulesDirectory(checkoutRoot: string): string {
   return join(checkoutRoot, WORKTREE_RULES_FOLDER);
 }
 
-interface RuleFile {
+export interface RuleFile {
   readonly name: string;
   readonly path: string;
   readonly regular: boolean;
@@ -50,7 +50,7 @@ interface RuleFile {
 }
 
 /** A file's stamp: it changes when the file is edited, replaced or becomes something other than a regular file. */
-const fileStamp = (info: Stats): string => `${info.mtimeMs}:${info.size}:${info.mode}`;
+export const fileStamp = (info: Stats): string => `${info.mtimeMs}:${info.size}:${info.mode}`;
 
 /** The names in the rules folder that the catalog reads, the `.json` and `.rerail` entries, in the order it reads them. */
 const ruleNames = (names: readonly string[]): string[] =>
@@ -61,10 +61,21 @@ const ruleNames = (names: readonly string[]): string[] =>
  * folder. A symbolic link is never followed, for the folder or a file, so the rules a checkout runs are files inside it.
  */
 function ruleFiles(checkoutRoot: string): readonly RuleFile[] | undefined {
-  const parent = join(checkoutRoot, ".rerail");
-  const directory = worktreeRulesDirectory(checkoutRoot);
   try {
-    if (!lstatSync(parent).isDirectory() || !lstatSync(directory).isDirectory()) return undefined;
+    if (!lstatSync(join(checkoutRoot, ".rerail")).isDirectory()) return undefined;
+  } catch {
+    return undefined;
+  }
+  return ruleFilesIn(worktreeRulesDirectory(checkoutRoot));
+}
+
+/**
+ * The `.json` and `.rerail` entries directly in `directory`, by name; undefined when it is not a folder. A symbolic
+ * link is never followed, for the folder or a file.
+ */
+export function ruleFilesIn(directory: string): readonly RuleFile[] | undefined {
+  try {
+    if (!lstatSync(directory).isDirectory()) return undefined;
     return ruleNames(readdirSync(directory)).map(name => {
       const path = join(directory, name);
       const info = lstatSync(path);
@@ -81,7 +92,7 @@ function ruleFiles(checkoutRoot: string): readonly RuleFile[] | undefined {
  * that is missing leaves it out without naming the file, so every entry is stamped, not only the rule files: adding,
  * changing or removing any of them reads the rules again. A symbolic link is stamped, never followed.
  */
-function folderStamps(directory: string, folder = ""): string[] {
+export function folderStamps(directory: string, folder = ""): string[] {
   let entries: Dirent[];
   try {
     entries = readdirSync(join(directory, folder), { withFileTypes: true });
@@ -144,11 +155,11 @@ function documentProblem(error: unknown): string {
 }
 
 /** The pack's entry for one of its rules: titled by its title, else its description, else its id; on, in its document's mode. */
-function packRuleOf(document: RuleDocument): RulePackRule {
+function packRuleOf(document: RuleDocument, group: string): RulePackRule {
   const described = document.kind === "conversation" ? undefined : document.rule.description?.trim();
   const titled = document.kind === "rerail" ? undefined : document.rule.title?.trim();
   const title = titled || described || document.rule.id;
-  return { id: document.rule.id, kind: ruleKindOf(document), title, group: "This worktree", mode: document.rule.mode, on: true };
+  return { id: document.rule.id, kind: ruleKindOf(document), title, group, mode: document.rule.mode, on: true };
 }
 
 /** Whether `file` is written in `.rerail`. */
@@ -220,7 +231,7 @@ function readProblem(read: ReadFile, installed: RuleCatalog, fileOf: ReadonlyMap
 }
 
 /**
- * The documents of `files`, each read and checked on its own (`readWorktreePack`), in file name order, with a JSON code
+ * The documents of `files`, each read and checked on its own (`readFolderPack`), in file name order, with a JSON code
  * rule's document as written by its id; each that fails is given to `leaveOut` with why. `described`: the engine's
  * reading of each `.rerail` file among them that is read.
  */
@@ -252,56 +263,96 @@ function readDocuments(
 }
 
 /**
- * The checkout's rules folder read as a pack, beside the installed packs of `installed`. Each document is checked on
- * its own and one that fails is left out with why, while the others load: it must be a regular file of at most 1 MiB
- * holding a code or conversation rule, or a `.rerail` rule the engine reads and checks (`describe`) and that does
- * nothing a pack's `.rerail` rule cannot do yet; its id no other document in the folder (the first by file name keeps
- * it) and no installed pack has, and a JSON code rule must compile, unless the engine refuses it only as
- * `language-not-supported`. No pack when no rule loads, or when an installed pack holds the id `worktree`.
+ * What a folder of rule documents is called as a pack, and where it came from: the checkout's own rules
+ * (`WORKTREE_IDENTITY`), or a folder `.rerail/packs.json` lists that has no `pack.json` (`packs-file.ts`).
  */
-function readWorktreePack(installed: RuleCatalog, directory: string, files: readonly RuleFile[], describe: RerailDescriber): { loaded: LoadedRulePack | undefined; skipped: SkippedRulePack[] } {
+export interface FolderPackIdentity {
+  readonly id: string;
+  readonly name: string;
+  readonly publisher: string;
+  /** The group each of its rules is listed in. */
+  readonly group: string;
+  readonly covers: string;
+  readonly reason: string;
+  /** The folder, relative to the checkout, that the pack's match names. */
+  readonly folder: string;
+  readonly localSource?: RulePackLocalSource;
+}
+
+/** The checkout's own rules, as a pack. */
+const WORKTREE_IDENTITY: FolderPackIdentity = {
+  id: WORKTREE_PACK_ID,
+  name: "This worktree",
+  publisher: WORKTREE_PUBLISHER,
+  group: "This worktree",
+  covers: `The rules in ${WORKTREE_RULES_FOLDER} of this worktree, which run here only.`,
+  reason: `has rules in ${WORKTREE_RULES_FOLDER}`,
+  folder: WORKTREE_RULES_FOLDER,
+};
+
+/**
+ * The rule documents `files` of the folder `directory` read as a pack, `identity`, beside the packs of `installed`.
+ * Each document is checked on its own and one that fails is left out with why, while the others load: it must be a
+ * regular file of at most 1 MiB holding a code or conversation rule, or a `.rerail` rule the engine reads and checks
+ * (`describe`) and that does nothing a pack's `.rerail` rule cannot do yet; its id no other document in the folder
+ * (the first by file name keeps it) and no installed pack has, and a JSON code rule must compile, unless the engine
+ * refuses it only as `language-not-supported`. No pack when no rule loads, or when an installed pack holds its id.
+ */
+function readFolderPack(installed: RuleCatalog, directory: string, files: readonly RuleFile[], describe: RerailDescriber, identity: FolderPackIdentity): { loaded: LoadedRulePack | undefined; skipped: SkippedRulePack[] } {
   const skipped: SkippedRulePack[] = [];
   const leaveOut = (path: string, reason: string): void => {
     skipped.push({ path, packageName: null, version: null, reason });
   };
   if (files.length === 0) return { loaded: undefined, skipped };
-  const holder = installed.packs.get(WORKTREE_PACK_ID);
+  const holder = installed.packs.get(identity.id);
   if (holder !== undefined) {
-    leaveOut(directory, `pack id ${WORKTREE_PACK_ID} is taken by ${holder.packageName ?? holder.id}`);
+    leaveOut(directory, `pack id ${identity.id} is taken by ${holder.packageName ?? holder.localSource?.path ?? holder.id}`);
     return { loaded: undefined, skipped };
   }
   const described = describedRerailFiles(files.filter(file => fileProblem(file) === undefined), describe);
   const { documents, sources } = readDocuments(installed, files, described, leaveOut);
   if (documents.length === 0) return { loaded: undefined, skipped };
   const pack: RulePack = {
-    id: WORKTREE_PACK_ID,
-    name: "This worktree",
+    id: identity.id,
+    name: identity.name,
     version: null,
     packageName: null,
-    publisher: WORKTREE_PUBLISHER,
+    publisher: identity.publisher,
+    ...(identity.localSource === undefined ? {} : { localSource: identity.localSource }),
     category: "repository",
-    covers: `The rules in ${WORKTREE_RULES_FOLDER} of this worktree, which run here only.`,
-    reason: `has rules in ${WORKTREE_RULES_FOLDER}`,
-    match: { any: [{ files: [`${WORKTREE_RULES_FOLDER}/*.json`, `${WORKTREE_RULES_FOLDER}/*${RERAIL_DOCUMENT_EXTENSION}`], label: WORKTREE_RULES_FOLDER }] },
+    covers: identity.covers,
+    reason: identity.reason,
+    match: { any: [{ files: [`${identity.folder}/*.json`, `${identity.folder}/*${RERAIL_DOCUMENT_EXTENSION}`], label: identity.folder }] },
     honourSuppressionComments: true,
-    rules: documents.map(packRuleOf),
+    rules: documents.map(document => packRuleOf(document, identity.group)),
   };
-  return { loaded: { pack, packageJson: undefined, documents, sources, packJson: { ...pack, rules: [...pack.rules] } }, skipped };
+  const { localSource: _, ...packJson } = pack;
+  return { loaded: { pack, packageJson: undefined, documents, sources, packJson: { ...packJson, rules: [...pack.rules] } }, skipped };
 }
 
-/** `installed` with the checkout's own pack added and the rule documents it left out reported in `skipped`. */
-function withWorktreePack(installed: RuleCatalog, loaded: LoadedRulePack | undefined, skipped: readonly SkippedRulePack[]): RuleCatalog {
+/** `installed` with the folder's pack added and the rule documents it left out reported in `skipped`. */
+function withFolderPack(installed: RuleCatalog, loaded: LoadedRulePack | undefined, skipped: readonly SkippedRulePack[]): RuleCatalog {
   if (loaded === undefined) return skipped.length === 0 ? installed : { ...installed, skipped: [...installed.skipped, ...skipped] };
   const ids = loaded.documents.map(document => document.rule.id);
   return {
     documents: new Map([...installed.documents, ...loaded.documents.map(document => [document.rule.id, document] as const)]),
     packs: new Map([...installed.packs.values(), loaded.pack].sort(compareRulePacks).map(pack => [pack.id, pack] as const)),
-    packOf: new Map([...installed.packOf, ...ids.map(id => [id, WORKTREE_PACK_ID] as const)]),
+    packOf: new Map([...installed.packOf, ...ids.map(id => [id, loaded.pack.id] as const)]),
     sources: new Map([...installed.sources, ...loaded.sources]),
     digest: `sha256:${createHash("sha256").update(`${installed.digest}\0${catalogDigest([loaded])}`).digest("hex")}`,
     skipped: [...installed.skipped, ...skipped],
     notRun: installed.notRun,
   };
+}
+
+/**
+ * `installed` with the rule documents directly in `directory` added as the pack `identity` (`readFolderPack`); a file
+ * left out, or the whole pack, is in `skipped` with why. `installed` itself when the folder holds no rule document.
+ */
+export function folderPackCatalog(installed: RuleCatalog, directory: string, identity: FolderPackIdentity, describe: RerailDescriber = describeKept): RuleCatalog {
+  const files = ruleFilesIn(directory) ?? [];
+  const { loaded, skipped } = readFolderPack(installed, directory, files, describe, identity);
+  return withFolderPack(installed, loaded, skipped);
 }
 
 /** Each checkout's catalog as last built, with the installed catalog and the folder stamp it was built from. */
@@ -342,8 +393,8 @@ export function worktreeRuleCatalog(installed: RuleCatalog, checkoutRoot: string
   const folderStamp = folderStamps(directory).join("\n");
   const cached = worktreeCatalogs.get(checkoutRoot);
   if (cached !== undefined && cached.installed === installed && cached.stamp === `${folderStamp}\n${includesStamp(cached.catalog)}`) return cached.catalog;
-  const { loaded, skipped } = readWorktreePack(installed, directory, files, describe);
-  const catalog = withWorktreePack(installed, loaded, skipped);
+  const { loaded, skipped } = readFolderPack(installed, directory, files, describe, WORKTREE_IDENTITY);
+  const catalog = withFolderPack(installed, loaded, skipped);
   worktreeCatalogs.set(checkoutRoot, { installed, stamp: `${folderStamp}\n${includesStamp(catalog)}`, catalog });
   return catalog;
 }

@@ -533,7 +533,8 @@ async function runScanAudits(
     progress(auditId, result) { audits[Number(auditId)]!.result = { status: "interrupted", ...result }; },
     interrupt() {},
   };
-  const catalogs = new CheckoutCatalogs(databasePath, ruleCatalog === undefined ? {} : { ruleCatalog });
+  // The scan's packs are its own (`scan-packs.ts`, `--pack`): the working tree's packs.json never adds to them.
+  const catalogs = new CheckoutCatalogs(databasePath, { listedPacks: false, ...ruleCatalog === undefined ? {} : { ruleCatalog } });
   const owners = new CheckoutOwners();
   const start = startingCheckout(owners, root).checkoutRoot;
   const router = new CheckoutCodeRuleRouter({

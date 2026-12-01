@@ -52,6 +52,8 @@ import {
   noRepoQuestion,
   READ_REPO_ANSWERS,
   readRepoQuestion,
+  REPO_CONFIG_ANSWERS,
+  repoConfigQuestion,
   SESSIONS_ANSWERS,
   sessionsQuestion,
   SETUP_FLAGS,
@@ -76,9 +78,14 @@ import {
   type DashboardLink,
   type QuestionForm,
   type QuestionStep,
+  type ConfiguredPackLine,
   type RecommendedPacksInput,
   type SetupCommand,
 } from "../harness/setup-screens.js";
+import { configurationProblems, repositoryConfiguration, type ConfiguredPack, type RepositoryConfiguration } from "../setup/repository-configuration.js";
+import { declaredPackRuleConfigs, type DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-config.js";
+import { packAttachmentFolders, PACKS_FILE, PacksFileError } from "../engine/catalog/packs-file/packs-file.js";
+import { listedPackCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
 import type { SetupQuestion, SetupQuestionId, SetupStep } from "../harness/setup-step.js";
 
 /**
@@ -228,7 +235,7 @@ export interface RepositoryStartReport {
 
 const DEFAULT_NEXT_ARGS: readonly string[] = ["setup", "--json"];
 
-const ANSWERS: readonly string[] = [...new Set<string>([...SESSIONS_ANSWERS, ...READ_REPO_ANSWERS, ...CONFIRM_PACKS_ANSWERS, ...NO_REPO_ANSWERS])];
+const ANSWERS: readonly string[] = [...new Set<string>([...SESSIONS_ANSWERS, ...REPO_CONFIG_ANSWERS, ...READ_REPO_ANSWERS, ...CONFIRM_PACKS_ANSWERS, ...NO_REPO_ANSWERS])];
 
 interface Repository {
   root: string;
@@ -244,12 +251,14 @@ interface Run {
 }
 
 /**
- * The main flow's questions: whether Rerail may see sessions (asked once), whether to scan the repo (or, without one,
- * which project), and the confirm question, which a repository set up already never gets.
+ * The main flow's questions: whether Rerail may see sessions (asked once), whether to use the repo's own `.rerail`
+ * configuration (when it has one), whether to scan the repo (or, without one, which project), and the confirm
+ * question, which a repository set up already never gets.
  */
-function mainSteps(environment: SetupEnvironment, readRepo: boolean, confirmPacks = true): SetupQuestionId[] {
+function mainSteps(environment: SetupEnvironment, readRepo: boolean, confirmPacks = true, repoConfig = false): SetupQuestionId[] {
   return [
     ...(environment.sessionsApproved() ? [] : ["sessions" as const]),
+    ...(repoConfig ? ["repo-config" as const] : []),
     ...(readRepo ? ["read-repo" as const] : []),
     ...(confirmPacks ? ["confirm-packs" as const] : []),
   ];
@@ -264,7 +273,7 @@ function stepsFor(environment: SetupEnvironment, databasePath: string, repositor
   if (repository === undefined || isHomeFolder(repository.root)) return mainSteps(environment, true);
   const state = setUpState(repository.root, databasePath);
   if (state === "set-up") return mainSteps(environment, false, false);
-  return mainSteps(environment, !chosen && state === "not-set-up");
+  return mainSteps(environment, !chosen && state === "not-set-up", true, repositoryConfiguration(repository.root) !== undefined);
 }
 
 /** The Rerail home set-up installs packs into, and so reads them back from: its pack store's. */
@@ -471,10 +480,11 @@ function attachedPacks(database: RerailDatabase, repositoryKey: RepositoryKey): 
 }
 
 /** Each added pack once, by name, with the folders it is added in: "TSLint", "Python in api". */
-function packLabels(packs: readonly { packId: string; folder: string }[]): string[] {
+function packLabels(packs: readonly { packId: string; folder: string }[], listed: readonly RulePack[] = []): string[] {
   const folders = new Map<string, string[]>();
   for (const { packId, folder } of packs) folders.set(packId, [...(folders.get(packId) ?? []), folder]);
-  const names = new Map(loadRulePacks().map(pack => [pack.id, pack.name]));
+  for (const pack of listed) for (const folder of pack.checkoutFolders ?? []) folders.set(pack.id, [...(folders.get(pack.id) ?? []), folder]);
+  const names = new Map([...loadRulePacks(), ...listed].map(pack => [pack.id, pack.name]));
   return [...folders].map(([packId, at]) => {
     const name = names.get(packId) ?? packId;
     return at.includes("") ? name : `${name} in ${at.join(", ")}`;
@@ -496,6 +506,11 @@ function lintConfigSettings(database: RerailDatabase, home: string, root: string
   return readRepositoryLintConfig(root, loadRuleCatalog(home), packIds).settings
     .filter(setting => !own.has(`${setting.folder}\0${setting.ruleId}`))
     .map(({ ruleId, folder, on, config }) => ({ owner: { kind: "repository", repositoryKey }, folder, targetKind: "rule", targetId: ruleId, on, mode: null, config, origin: "lint-config" }));
+}
+
+/** The packs `.rerail/packs.json` at `root` keeps in the repository, as its sessions run them. */
+function listedPacks(root: string): RulePack[] {
+  return [...listedPackCatalog(loadRuleCatalog(), root).packs.values()].filter(pack => pack.checkoutFolders !== undefined);
 }
 
 /** Names of the other set-up repositories Rerail is on in: as a whole, or in one of their checkouts. */
@@ -542,7 +557,8 @@ async function summary(run: Run, repository: Repository, firstStart: boolean, ag
   const { packNames, ruleCount, others, notRun } = readDatabase(run, database => {
     const checkout = lookupCheckout(database, repository.root);
     return {
-      packNames: packLabels(attachedPacks(database, scope.repositoryKey)),
+      // The packs the repository's `.rerail/packs.json` keeps in it run without an attachment row (`checkout-packs.ts`).
+      packNames: packLabels(attachedPacks(database, scope.repositoryKey), listedPacks(repository.root)),
       ruleCount: checkout === undefined ? 0 : onRuleCount(database, checkout),
       others: otherStartedRepositories(database, scope.repositoryKey),
       // Set-up keeps a pack at the version installed, so it says which rules on here those versions have that this
@@ -604,7 +620,12 @@ type StartWith =
    * Exactly the packs the person chose. `readRepository`: whether the repository's lint config may be read for them;
    * not when the person said Rerail may not read the repository.
    */
-  | { readonly kind: "chosen"; readonly packs: readonly RulePackRecommendation[]; readonly readRepository: boolean };
+  | { readonly kind: "chosen"; readonly packs: readonly RulePackRecommendation[]; readonly readRepository: boolean }
+  /**
+   * The repository's own `.rerail/packs.json`: each published pack it lists at its folders, with the option values it
+   * sets for their rules. The repository is not read for them; its packs kept in the repository need no attachment.
+   */
+  | { readonly kind: "configured"; readonly attachments: readonly { packId: string; folder: string }[]; readonly configs: readonly DeclaredRuleConfig[] };
 
 const recommended = (packs: readonly RulePackRecommendation[]): StartWith => ({ kind: "recommended", packs });
 const chosenPacks = (packs: readonly RulePackRecommendation[], readRepository: boolean): StartWith => ({ kind: "chosen", packs, readRepository });
@@ -616,14 +637,16 @@ const chosenPacks = (packs: readonly RulePackRecommendation[], readRepository: b
  * up already (another set-up run, the dashboard, `rerail rules add`) and so is left as it is.
  */
 function turnOn(run: Run, repository: Repository, startWith: StartWith): number | undefined {
-  const readRepository = startWith.kind === "recommended" || startWith.readRepository;
-  const adding = startWith.packs.map(({ pack, folder }) => ({ packId: pack.id, folder }));
+  const readRepository = startWith.kind === "recommended" || (startWith.kind === "chosen" && startWith.readRepository);
+  const adding = startWith.kind === "configured" ? startWith.attachments : startWith.packs.map(({ pack, folder }) => ({ packId: pack.id, folder }));
   return withCheckout(run, repository, (database, checkout) => {
     const { repositoryKey } = checkout;
     if (checkoutStatus(database, checkout).setUp) return undefined;
+    const configured = startWith.kind !== "configured" ? [] : startWith.configs.map(({ ruleId, config }): RuleSetting =>
+      ({ owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: ruleId, on: null, mode: null, config }));
     recordSetUp(database, repositoryKey, {
       packs: adding,
-      settings: readRepository ? lintConfigSettings(database, packsHome(run), repository.root, repositoryKey, adding.map(({ packId }) => packId)) : [],
+      settings: readRepository ? lintConfigSettings(database, packsHome(run), repository.root, repositoryKey, adding.map(({ packId }) => packId)) : configured,
     });
     startSetUpRepository(database, checkout, run.request.repository === true);
     return new Set(attachedPacks(database, repositoryKey).map(({ packId }) => packId)).size;
@@ -916,9 +939,10 @@ async function confirmLoop(run: Run, repository: Repository, offering: Offering,
 
 /**
  * Steps 3 to 6 for one repository. `chosen`: the person named it, which is the go-ahead to read it. The home folder,
- * named or typed, is no repository: set-up says so and asks which project instead.
+ * named or typed, is no repository: set-up says so and asks which project instead. A repository with its own `.rerail`
+ * configuration is first offered that (`askToUseConfiguration`); `pastConfiguration`: the person chose to scan instead.
  */
-async function setUpOneRepository(run: Run, repository: Repository, chosen: boolean, answer: string | undefined): Promise<SetupOutcome> {
+async function setUpOneRepository(run: Run, repository: Repository, chosen: boolean, answer: string | undefined, pastConfiguration = false): Promise<SetupOutcome> {
   if (isHomeFolder(repository.root)) {
     say(run.io, HOME_FOLDER_REFUSED);
     return noRepository(run);
@@ -929,6 +953,13 @@ async function setUpOneRepository(run: Run, repository: Repository, chosen: bool
   // An earlier set-up offered the dashboard's review here, so it had the go-ahead to read: never back to the read-repo question.
   const reviewOffered = state === "review-offered";
   const { agentsError, ...request } = run.request;
+  if (answer === "use-config") return useConfiguration(run, repository, chosen);
+  // The repository's own configuration is offered before set-up asks to scan it; "scan" goes on past it.
+  if (answer === undefined && agentsError === undefined && !pastConfiguration) {
+    const configuration = repositoryConfiguration(repository.root);
+    if (configuration !== undefined) return askToUseConfiguration(run, repository, chosen, configuration);
+  }
+  if (answer === "scan") return setUpOneRepository(run, repository, chosen, undefined, true);
   if (answer === "pick-myself") {
     if (agentsError === undefined) return pickPacksMyself(run, repository);
     // "Rerail reads no code": a bad list asks again the question that offers it, and leaves the repository unread.
@@ -938,6 +969,65 @@ async function setUpOneRepository(run: Run, repository: Repository, chosen: bool
   if (agentsError !== undefined) return confirm(run, repository, undefined);
   if (chosen || reviewOffered || answer === "yes" || answer === "start" || answer === "choose") return confirm(run, repository, answer);
   return askToRead(run, repository);
+}
+
+/**
+ * Whether an answer run's `--repo` is the person's naming of the repository, the go-ahead to read it: not the allow
+ * answer's, which carries the folder the run was for, nor "scan instead", which goes on to ask before reading.
+ */
+const namedByAnswer = (answer: string | undefined): boolean => answer !== "allow" && answer !== "scan";
+
+/** How the question shows a pack the configuration lists. */
+function configuredPackLine(configured: ConfiguredPack): ConfiguredPackLine {
+  const folders = configured.pack.folders === undefined ? {} : { folders: configured.pack.folders };
+  if (configured.kind === "published") {
+    const options = configured.pack.config === undefined ? "" : ` · ${Object.entries(configured.pack.config).map(([option, value]) => `${option} ${JSON.stringify(value)}`).join(", ")}`;
+    return { label: `${rulePackShortName(configured.pack.packageName)}@${configured.pack.version}`, detail: `from npm${options}`, ...folders };
+  }
+  const rules = configured.ruleCount === undefined ? "can’t be read" : configured.ruleCount === 1 ? "1 rule" : `${configured.ruleCount} rules`;
+  return { label: configured.pack.path, detail: `${configured.id === undefined ? "" : `pack ${configured.id} · `}${rules}`, ...folders };
+}
+
+/** Step 3a: the repository keeps its own configuration in `.rerail`; use it, or scan for packs to suggest? */
+async function askToUseConfiguration(run: Run, repository: Repository, chosen: boolean, configuration: RepositoryConfiguration, problem?: string): Promise<SetupOutcome> {
+  const problems = configurationProblems(configuration);
+  if (problem !== undefined) say(run.io, problem);
+  const picked = await choose(run, repoConfigQuestion({
+    repoName: repository.name,
+    repoPath: repository.root,
+    ownRules: configuration.ownRules,
+    packs: configuration.packs.map(configuredPackLine),
+    problems,
+    ...(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }),
+  }), problems.length === 0 ? REPO_CONFIG_ANSWERS : (["scan"] as const));
+  if (picked === undefined) return halted(run.io);
+  if (picked === "use-config") return useConfiguration(run, repository, chosen);
+  return setUpOneRepository(run, repository, chosen, undefined, true);
+}
+
+/**
+ * "Yes, use this configuration": the published packs `.rerail/packs.json` lists are installed at their versions and
+ * added at their folders, with the option values it sets; the packs it keeps in the repository and `.rerail/rules/`
+ * run without being added. Nothing else is suggested, and the repository's code and lint config are not read. A pack
+ * that cannot be installed, or an option its rules refuse, changes nothing: the question again, with why.
+ */
+async function useConfiguration(run: Run, repository: Repository, chosen: boolean): Promise<SetupOutcome> {
+  const configuration = repositoryConfiguration(repository.root);
+  if (configuration === undefined) return setUpOneRepository(run, repository, chosen, undefined, true);
+  if (configurationProblems(configuration).length > 0) return askToUseConfiguration(run, repository, chosen, configuration);
+  const published = configuration.packs.flatMap(configured => configured.kind === "published" ? [configured.pack] : []);
+  const problem = published.length === 0 ? undefined : await installAnswered(run, published.map(({ packageName, id, version }) => ({ packageName, id, version })));
+  if (problem !== undefined) return askToUseConfiguration(run, repository, chosen, configuration, problem);
+  const catalog = loadRuleCatalog(packsHome(run));
+  let configs: DeclaredRuleConfig[];
+  try {
+    configs = published.flatMap(pack => declaredPackRuleConfigs(catalog, pack, pack.id, PACKS_FILE));
+  } catch (error) {
+    if (!(error instanceof PacksFileError)) throw error;
+    return askToUseConfiguration(run, repository, chosen, configuration, error.message);
+  }
+  const attachments = published.flatMap(pack => packAttachmentFolders(pack).map(folder => ({ packId: pack.id, folder })));
+  return start(run, repository, { kind: "configured", attachments, configs });
 }
 
 /** Step 3: may Rerail read the repository? Each answer goes on as `--answer` would. */
@@ -974,7 +1064,7 @@ export async function runSetup(io: RepositorySetupIo, request: SetupRequest): Pr
   // The allow answer's `--repo` is not the person's naming of it (below).
   const steps = request.repo === undefined
     ? stepsFor(request.environment, databasePath, repositoryHere(request.cwd), false)
-    : stepsFor(request.environment, databasePath, repositoryAt(request.repo), request.answer !== "allow");
+    : stepsFor(request.environment, databasePath, repositoryAt(request.repo), namedByAnswer(request.answer));
   const run: Run = { io, request, databasePath, steps };
   const approval = await approveSessions(run, checkSetupAnswer(request.answer), request.repo);
   if ("status" in approval) return approval;
@@ -985,7 +1075,7 @@ export async function runSetup(io: RepositorySetupIo, request: SetupRequest): Pr
     const named = repositoryAt(request.repo);
     // The allow answer's `--repo` is the folder the run was for, which `rerail start` may have found itself: set-up
     // still asks before reading it. Only a folder the person named in this run is the go-ahead.
-    if (named !== undefined) return setUpOneRepository(run, named, request.answer !== "allow", answer);
+    if (named !== undefined) return setUpOneRepository(run, named, namedByAnswer(request.answer), answer);
     say(io, renderFolderNotFound({ folder: request.repo }, io.lane));
     return noRepository(run);
   }

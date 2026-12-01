@@ -56,7 +56,7 @@ import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js
 import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
-import { worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
+import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
 import { approve, currentSubject, ruleSubject } from "../engine/catalog/rule-approval.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, RULE_KINDS } from "../engine/storage/schema.js";
 import { ruleKindOf, type RuleDocument } from "../engine/catalog/rule-store.js";
@@ -197,9 +197,9 @@ function guardAgentRepository(
     `a coding agent ${does} only in the repository it works in${own === undefined ? "" : `, ${own}`}; a person can see ${repository.displayName} in the dashboard`);
 }
 
-/** The catalog an operation on `checkout` reads: the installed packs, plus the checkout's own rules when it names one. */
+/** The catalog an operation on `checkout` reads: the installed packs, plus, when it names one, the packs its `.rerail/packs.json` keeps in the repository and its own rules (`sessionRuleCatalog`). */
 export function checkoutRuleCatalog(stores: RerailApiStores, checkout: CheckoutContext | undefined): RuleCatalog {
-  return checkout === undefined ? stores.ruleCatalog() : worktreeRuleCatalog(stores.ruleCatalog(), checkout.checkoutPath);
+  return checkout === undefined ? stores.ruleCatalog() : sessionRuleCatalog(stores.ruleCatalog(), checkout.checkoutPath);
 }
 
 /**

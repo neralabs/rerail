@@ -6,7 +6,7 @@
 import { z } from "zod";
 
 /** The questions set-up asks; each is also the step a run that stops there reports. */
-export type SetupQuestionId = "sessions" | "read-repo" | "confirm-packs" | "pick-packs" | "no-repo";
+export type SetupQuestionId = "sessions" | "repo-config" | "read-repo" | "confirm-packs" | "pick-packs" | "no-repo";
 
 /** `done`: set-up finished (started, picked packs, skipped, or already on). `stopped`: set up here and stopped. */
 export type SetupStepName = SetupQuestionId | "done" | "stopped" | "error";

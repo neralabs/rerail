@@ -296,6 +296,11 @@ export interface RulePack {
    * whatever the folder says, published by no one.
    */
   readonly localSource?: RulePackLocalSource;
+  /**
+   * For a pack a checkout's `.rerail/packs.json` keeps in the repository (`checkout-packs.ts`): the folders it is attached
+   * at there without an attachment row, as a checkout's own rules are, `""` for the whole checkout.
+   */
+  readonly checkoutFolders?: readonly string[];
   readonly category: RulePackCategory;
   /** What the pack covers, in one sentence. */
   readonly covers: string;

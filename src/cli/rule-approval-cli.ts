@@ -10,7 +10,7 @@ import { parseArguments } from "../daemon/daemon.js";
 import { repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
 import { approvalKey, approve, currentSubject, packSubject, readApprovals, ruleSubject, type RuleApprovalSubject } from "../engine/catalog/rule-approval.js";
 import { activeCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
-import { declaredPackCatalog, PacksFileError, readPacksFile, repositoryPackDirectory } from "../engine/catalog/packs-file/packs-file.js";
+import { declaredPackCatalog, FOLDER_PACK_PUBLISHER, PacksFileError, readPacksFile, repositoryPackDirectory } from "../engine/catalog/packs-file/packs-file.js";
 import { RERAIL_PUBLISHER } from "../engine/catalog/rule-packs.js";
 import { isWorktreePack, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
 import { experimentEnabled } from "../engine/experimental-features.js";
@@ -47,9 +47,11 @@ function waiting(db: RerailDatabase, catalog: RuleCatalog, declared: RuleCatalog
   const packs = [catalog, ...declared === undefined ? [] : [declared]].flatMap(owner => [...owner.packs.values()].map(pack => ({ owner, pack }))).flatMap(({ owner, pack }) => {
     const subject = packSubject(owner, pack);
     if (subject === undefined) return [];
-    const by = pack.publisher === RERAIL_PUBLISHER ? "" : `by ${pack.publisher}`;
+    // A folder of rules a repository lists has no publisher and no version: where it is says which it is.
+    const by = pack.publisher === RERAIL_PUBLISHER || pack.publisher === FOLDER_PACK_PUBLISHER ? "" : `by ${pack.publisher}`;
     const from = pack.localSource === undefined ? by : [by, `from the ${pack.localSource.kind} ${pack.localSource.path}`].filter(Boolean).join(", ");
-    return [{ subject: { ...subject, id: `${subject.id}@${pack.version ?? "?"}` }, approvalSubject: subject, from }];
+    const version = pack.version ?? (pack.publisher === FOLDER_PACK_PUBLISHER ? undefined : "?");
+    return [{ subject: { ...subject, id: version === undefined ? subject.id : `${subject.id}@${version}` }, approvalSubject: subject, from }];
   });
   return [
     ...[...library, ...own].filter(entry => !approvals.has(approvalKey(entry.subject))),
