@@ -49,7 +49,10 @@ measured or scored at all.
    and `observed`, the run's own account of it. A check fails on a difference not listed, one listed as anything but
    `right: translation`, one whose observation changed, and an entry the run no longer finds; `--record` writes the
    run's observations in, new ones `right: unknown`. No upstream fixed output is recorded in the test data (expected
-   findings only), so fixes are judged by parsing and by the finding going, not against upstream's text.
+   findings only), so fixes are judged by parsing and by the finding going, not against upstream's text. A
+   tool-call rule is compared on calls by the translation suite, not run here, and a corpus the pack has none of (no
+   examples, no upstream recording) is not compared: each is a note in the report, not a problem. An original with no
+   translation, or a corpus the run should have and finds not prepared, fails the checks.
 
 ## Consequences
 

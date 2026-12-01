@@ -31,6 +31,10 @@
 // in the product) unless set: a pack of hundreds of rules takes longer than that to read on a small machine, which the
 // checks do not judge (the time is the product's to bound).
 //
+// A tool-call rule matches a coding agent's calls, not files: the translation suite compares it on calls, so no check
+// here runs it. It and a corpus the pack has none of (no examples, no upstream recording, a recording the lock does not
+// pin) are the report's notes, not problems; an original with no translation and a corpus not prepared are problems.
+//
 // Each check's differences are gated by the pack's parity record, docs/rule-syntax/packs/<pack>/parity.json
 // (parity-model.ts `gateCheck`): every one listed, `right: translation`, with the observation the run made. --record
 // rewrites each check that ran into the record, a new entry `right: unknown`. Writes <out>/<pack>.parity.json and
