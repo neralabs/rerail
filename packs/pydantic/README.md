@@ -90,6 +90,12 @@ the single rule had here were all deprecated uses, now `pydantic-practice-deprec
 code: an edit that brings v1 code into a v2 project, and the silently ignored `Config` keys, which no test run
 reports.
 
+**On this branch's engine (benchmark repositories).** 10 matches, all in smolynets/siema_tech_fastapi
+(`backend/items/schemas.py`), where #1120's run found none: `orm_mode = True` in a nested `class Config` of models in a
+project pinned to `pydantic==2.5.3` in its root `requirements.txt`. All 10 real: checked against Pydantic 2, the key is
+ignored (`model_config` has no `from_attributes`, and `model_validate(obj)` fails). One app, so under the bar's floor,
+with no false match known.
+
 ### `pydantic-practice-dump-mode-json`
 
 `model_dump()` defaults to `mode="python"`: a `datetime`, `UUID`, `Decimal`, `set`, plain `Enum`, `HttpUrl` or
@@ -616,7 +622,7 @@ A project pinned to Pydantic 2 still calls Pydantic 1's API where Pydantic 2 kee
 warning; Pydantic 3 removes it (pydantic's `main` branch already has). Nothing breaks today, so the rule logs: it is
 the upgrade list for a team planning the move to Pydantic 3. Since 2026-11-30 it starts on: it meets the release
 gate's bar (more than 90% of judged matches real on repositories it was not tuned on, with at least 5 judged in at
-least 2 of them), with 28 of 30 judged matches real (93%) in 12 of the benchmark's unseen repositories, and 53 of 53
+least 2 of them), with 43 of 45 judged matches real (96%) in 14 of the benchmark's unseen repositories, and 53 of 53
 read real on the corpus below. The project's major is read from its manifests as for `pydantic-practice-v1-api-in-v2`,
 which reports what Pydantic 2 already broke; a line gets one message when both run.
 
@@ -683,4 +689,6 @@ calls); `src/dispatch/incident/views.py:200` `IncidentRead.from_orm(current_inci
 rule logs: dispatch, a v2 codebase that kept the v1 names, carries 161 of them in 74 files.
 
 **On #1120's engine (benchmark).** 38 matches on 12 repositories outside the corpus above, 30 judged (in all 12): 28
-real deprecated uses (93%), 2 not.
+real deprecated uses (93%), 2 not. This branch's engine finds 15 more in 2 other unseen repositories, where #1120's
+run found none, all judged real: smolynets/siema_tech_fastapi's ten nested `class Config` and voxos-ai/bolna's five
+`@validator` (`bolna/models.py`). Both pin `pydantic==2.5.3` in a root `requirements.txt`. With them, 43 of 45 (96%).
