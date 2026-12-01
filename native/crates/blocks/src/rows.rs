@@ -603,8 +603,10 @@ impl Rows {
         if lo >= hi {
             return lo;
         }
-        if self.col(c).has_runs() && (0..1 << 63).contains(&key) {
-            return self.lower_bound_in_runs(c, lo, hi, key);
+        if self.col(c).has_runs() && key >= 0 {
+            if let Some(at) = self.lower_bound_in_runs(c, lo, hi, key) {
+                return at;
+            }
         }
         let ml = self.min_log;
         let r = self.reader(c);
@@ -646,13 +648,18 @@ impl Rows {
     /// `lower_bound` of a column under key runs (its values' high bits its runs', a document's key under a node id):
     /// the runs searched for `key`'s high bits once, then the low bits of that run's rows alone. A search by `get`
     /// searched the runs again for every row it read: `text(n, s)` by `n` at about 230 ns a probe of 17 k rows.
-    fn lower_bound_in_runs(&self, c: usize, lo: u32, hi: u32, key: i64) -> u32 {
+    /// The runs' high bits are compared as they lie (unsigned), the column's order `i64`'s: the same order only where
+    /// every value is not negative, so a column whose last run's high bits reach bit 31 is not searched so (`None`).
+    fn lower_bound_in_runs(&self, c: usize, lo: u32, hi: u32, key: i64) -> Option<u32> {
         let d = self.col(c);
         let (kh, kl) = ((key >> 32) as u32, key as u32);
         // SAFETY: the column has runs; run `m`'s first row is at `2 + 2m`, its high bits at `3 + 2m`.
         let (t, count) = unsafe { d.runs_table() };
         let first = |m: u32| unsafe { *t.add(2 + 2 * m as usize) };
         let high = |m: u32| unsafe { *t.add(3 + 2 * m as usize) };
+        if count == 0 || high(count - 1) > i32::MAX as u32 {
+            return None;
+        }
         // The column sorted over `lo..hi`: its runs' high bits nondecreasing there. The first run of `key`'s high bits
         // or above, and the first above them.
         let (mut a, mut b) = (0u32, count);
@@ -662,7 +669,7 @@ impl Rows {
         }
         let start = if a < count { first(a).max(lo) } else { hi };
         if a == count || high(a) > kh || start >= hi {
-            return start.min(hi);
+            return Some(start.min(hi));
         }
         let mut e = a + 1;
         while e < count && high(e) == kh {
@@ -670,7 +677,7 @@ impl Rows {
         }
         let end = if e < count { first(e).min(hi) } else { hi };
         // Rows `start..end` share `key`'s high bits: their low bits ordered, read as they lie.
-        self.lower_bound_low(c, start, end, kl, key)
+        Some(self.lower_bound_low(c, start, end, kl, key))
     }
 
     /// The first row in `lo..hi` (rows of one high bits' run) whose low bits are not below `kl` (`key`'s): the chunks'
@@ -884,15 +891,23 @@ mod tests {
     /// A column under key runs (an axis's node ids: each document's key over its nodes' low bits) reads as its
     /// values through every read: a row's, a column resolved once, a chunk at a time and the searches; a value whose
     /// high bits are not its row's run's is refused.
+    /// The last document's key: a column searched by its runs (every value not negative), and one whose last
+    /// values are negative as `i64`s, searched by its values (`lower_bound_in_runs` declines).
     #[test]
     fn a_columns_key_runs_read_as_its_values() {
+        for top in [i32::MAX as u32, u32::MAX] {
+            key_runs_read_as_values(top);
+        }
+    }
+
+    fn key_runs_read_as_values(top: u32) {
         let block = Block::anon(kind::FACTS, 64 << 20).with_free_list();
         let lock = Mutex::new(());
         let rows: &Rows = unsafe { &*block.alloc_t::<Rows>(1) };
         unsafe { Rows::init(rows as *const Rows as *mut Rows, &block, &[4, 4], MIN_LOG) };
         // Documents of uneven rows (one of a single row), keys ascending, past a u32 once shifted.
         let firsts = [0u32, 1, 2_900, 2_901, 7_000, 19_999];
-        let keys = [3u32, 9, 10, 4_000_000, 4_000_001, u32::MAX];
+        let keys = [3u32, 9, 10, 4_000_000, 4_000_001, top];
         let t = alloc_runs(&block, firsts.len());
         for (k, (&f, &key)) in firsts.iter().zip(&keys).enumerate() {
             unsafe { put_run(t, k, f, key) };
@@ -923,7 +938,7 @@ mod tests {
             for key in keys {
                 for (lo, hi) in [(0, n), (17, n - 5), (4_000, 4_100), (2_899, 2_902), (2_901, 2_901)] {
                     let want_lo = lo + vals[lo as usize..hi as usize].partition_point(|&v| v < key) as u32;
-                    assert_eq!(rows.lower_bound(0, lo, hi, key), want_lo, "{what}: lower {key:#x} in {lo}..{hi}");
+                    assert_eq!(rows.lower_bound(0, lo, hi, key), want_lo, "{what}, last key {top:#x}: lower {key:#x} in {lo}..{hi}");
                     let want_hi = lo.max(want_lo) + vals[want_lo as usize..hi as usize].partition_point(|&v| v <= key) as u32;
                     assert_eq!(rows.upper_from(0, want_lo, hi, key), want_hi, "{what}: upper {key:#x} in {lo}..{hi}");
                 }
