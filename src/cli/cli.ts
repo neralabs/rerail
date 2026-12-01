@@ -22,7 +22,7 @@ import {
 } from "./activation-cli.js";
 import { CustomerActivationManager, CustomerProfileStore } from "../activation/customer-profile.js";
 import {
-  checkoutRuleCounts, readOnlyStartState, stopRerail, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
+  checkoutRuleCounts, idRefusedStatus, readOnlyStartState, stopRerail, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
 } from "../runtime/repository-start.js";
 import { repositoryFolderName, repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import { gitExecutable, GitUnavailableError } from "../engine/git.js";
@@ -417,6 +417,8 @@ function workspaceStatus(workspace: string): string {
   const state = workspaceStartState(workspace);
   const location = repositoryIdentityLocation(workspace);
   const name = repositoryFolderName(location);
+  const refused = idRefusedStatus(location, name, state);
+  if (refused !== undefined) return refused;
   // Without a Git Rerail can run, every folder reads as no repo; say what is actually missing.
   if (!location.git && state === "stopped") return noRepoStatus(workspace);
   if (state === "stopped") return `Rerail is stopped in ${name}. Start it with rerail start.\n`;
