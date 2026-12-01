@@ -598,6 +598,31 @@ describe("Rerail tool results waiting for their edit's check", () => {
     }
   }, 30_000);
 
+  // The stop's wait for the turn's edit checks and its wait for the checks no boundary waited for share one budget: an
+  // edit check that takes 10 s leaves 5 s, not another 15, so the stop answers well inside the hook's 30 s.
+  it("answers a hook's stop within one 15 s budget for its edit checks and the checks no boundary waited for together", async () => {
+    const { runtime, check, checking, edit, turnEnd, settles, unwaitedAsked, unwaitedChecks } = await hookSession();
+    unwaitedChecks.push(new Promise<void>(() => undefined));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { answering } = await edit("t1", BAD);
+      await checking.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await answering).toEqual([]);
+      const ending = turnEnd("stop");
+      await vi.waitFor(() => expect(settles).toContain(undefined), { timeout: 10_000 });
+      await vi.advanceTimersByTimeAsync(10_000);
+      check.resolve();
+      await unwaitedAsked.promise;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await ending).map(delivery => delivery.content)).toContain(STEER);
+    } finally {
+      vi.useRealTimers();
+      check.resolve();
+      await runtime.dispose();
+    }
+  }, 30_000);
+
   // A check no boundary waited for that outlasts the stop's wait for it (behind a cold first run, or the Python pack's)
   // must not hold the stop until the hook gives up, which would lose the steers of the checks it did wait for.
   it("answers a hook's stop within its wait for the checks no boundary waited for, with the steers of those it waited for", async () => {

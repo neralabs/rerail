@@ -110,6 +110,26 @@ describe("a checkout's resident .rerail session", () => {
     expect(shared.quickWithin(1_000)).toBe(false);
   });
 
+  it("is neither ready nor waited for while the first run of rules just changed goes on, whatever the last ones took", async () => {
+    const fake = fakeSession();
+    const { shared } = checkout(fake);
+    shared.warm(RULES);
+    await settle();
+    fake.runs[0]!.end(completed([]));
+    const kept = shared.check(RULES);
+    await settle();
+    fake.runs[1]!.end(completed([], 300));
+    await kept;
+    expect(shared.quickWithin(1_000)).toBe(true);
+    // An edit made now waits behind the cold run of the new rules: no boundary waits for it, a turn's end included.
+    shared.warm(OTHER_RULES);
+    await settle();
+    expect([shared.ready, shared.quickWithin(10_000)]).toEqual([false, false]);
+    fake.runs[2]!.end(completed([], 40_000));
+    await settle();
+    expect([shared.ready, shared.quickWithin(1_000)]).toEqual([true, true]);
+  });
+
   it("forgets how long its checks took once the rules change, their first run being cold", async () => {
     const fake = fakeSession();
     const { shared } = checkout(fake);

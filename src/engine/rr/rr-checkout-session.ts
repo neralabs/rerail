@@ -127,9 +127,13 @@ export class CheckoutRrSession {
     return this.#lost ?? this.#session?.lost;
   }
 
-  /** Whether the session has completed a run and is not lost: a check now reruns only what changed since. */
+  /**
+   * Whether the session has completed a run of the rules asked for now and is not lost: a check now reruns only what
+   * changed since. While a run of rules it has not completed one of goes on (its first, or the first after the rules
+   * changed), it is not: a check waits behind that cold run, which no boundary waits out.
+   */
   get ready(): boolean {
-    return this.#last !== undefined && this.lost === undefined;
+    return this.#last !== undefined && this.#last.rules === this.#asked && this.lost === undefined;
   }
 
   /**
