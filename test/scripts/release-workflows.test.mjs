@@ -445,8 +445,9 @@ describe("release-prep.yml", () => {
       blockReadsOutsideWorkingDirectories: true,
       blockWritesOutsideWorkingDirectories: true,
     });
-    // A guard that times out or fails blocks the call: on PreToolUse a timed-out hook otherwise lets it through.
-    const guard = { type: "command", command: `node ${TRUSTED}/scripts/release/prep/tool-guard-hook.mjs || exit 2`, timeout: 10, onFailure: "block" };
+    // A guard that times out or fails blocks the call: on PreToolUse a timed-out hook otherwise lets it through. 30
+    // seconds leaves room for a cold Node.js start, so a slow runner blocks no call the guard would allow.
+    const guard = { type: "command", command: `node ${TRUSTED}/scripts/release/prep/tool-guard-hook.mjs || exit 2`, timeout: 30, onFailure: "block" };
     expect(settings.hooks).toEqual({ PreToolUse: [{ matcher: "*", hooks: [guard] }] });
   });
 
