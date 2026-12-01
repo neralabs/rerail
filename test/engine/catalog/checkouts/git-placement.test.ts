@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   closeSync,
   cpSync,
@@ -18,15 +18,12 @@ import {
 import { chmod, mkdtemp, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkoutRealpath, physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import { CheckoutOwners } from "../../../../src/engine/catalog/checkout-owner.js";
-import { placeWorktrees, placingWorktrees } from "../../../../src/engine/catalog/checkouts/checkout-placement.js";
 import { declaredSubmodulePaths } from "../../../../src/engine/catalog/checkouts/declared-submodules.js";
 import {
   learnRemoteAddress,
-  learnWorktreeList,
   learnWorktreeRegistry,
   placeWithoutBlocking,
   readRemoteAddress,
@@ -38,8 +35,7 @@ import {
 } from "../../../../src/engine/catalog/repository-identity.js";
 import { CheckoutCodeRuleRouter } from "../../../../src/engine/code-rule/checkout-code-rule-router.js";
 import { CheckoutCatalogs, startingCheckout } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
-import { storedRegistry, WorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
-import { GitReads, gitText, runGit, runGitAsync } from "../../../../src/engine/git.js";
+import { gitText, runGit, runGitAsync } from "../../../../src/engine/git.js";
 import { pathsOwnedByCurrentUser } from "../../../../src/engine/native/native.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
 import { linkFolder, symlinkOrSkip } from "../../../support/platform/links.js";
@@ -84,11 +80,6 @@ const GIT_SETTINGS = ["-c", "user.name=Rerail", "-c", "user.email=rerail@local",
 
 function git(cwd: string, ...args: string[]): void {
   execFileSync("git", [...GIT_SETTINGS, ...args], { cwd, stdio: "ignore" });
-}
-
-/** {@link git} as a process the caller awaits, as another program changes the repository while Rerail waits. */
-async function gitMeanwhile(cwd: string, ...args: string[]): Promise<void> {
-  await promisify(execFile)("git", [...GIT_SETTINGS, ...args], { cwd });
 }
 
 /** A repository at `path` with one commit; returns its real path. */
@@ -631,162 +622,6 @@ describe("a placement asked without blocking the caller's thread", () => {
     signal = stoppedAsItStarts();
     const [, listed] = await Promise.all([learnWorktreeRegistry(main, { signal }), learnWorktreeRegistry(main, { signal: live })]);
     expect({ placed, listed: listed?.worktrees }).toEqual({ placed: gitsAnswer(main), listed: gitsRegistry(main) });
-  });
-});
-
-describe("a walk's learn step of Git's list of the worktrees", () => {
-  /** How many Git processes have started on the caller's thread and as processes no thread waits on. */
-  const gitRuns = () => ({ blocking: vi.mocked(runGit).mock.calls.length, waiting: vi.mocked(runGitAsync).mock.calls.length });
-
-  it("gives the list stored for the registry's contents, with no Git started, while those contents stand", async () => {
-    const root = await temporaryRoot();
-    const main = repository(join(root, "main"));
-    git(main, "worktree", "add", "--quiet", "-b", "linked", join(root, "linked"));
-    expect(worktreeRegistry(main)?.worktrees).toEqual(gitsRegistry(main));
-    const before = gitRuns();
-
-    expect(learnWorktreeList(main, new GitReads())).toEqual({ kind: "stored", registry: expect.objectContaining({ worktrees: gitsRegistry(main) }) });
-    expect(gitRuns()).toEqual(before);
-  });
-
-  it("learns nothing, and starts no Git, for a checkout placed by a kept acceptance, whose list the registry reads as before", async () => {
-    const root = await temporaryRoot();
-    // A folder its files cannot describe: Git's acceptance places it, kept for the registry.
-    const folder = join(repository(join(root, "main")), "src");
-    expect(worktreeRegistry(folder)?.worktrees).toEqual(gitsRegistry(folder));
-    const before = gitRuns();
-
-    expect(learnWorktreeList(folder, new GitReads())).toBeUndefined();
-    expect(gitRuns()).toEqual(before);
-  });
-
-  it("learns nothing, and throws nothing, where the checkout's placement cannot be read", async () => {
-    const root = await temporaryRoot();
-    const main = repository(join(root, "main"));
-    expect(worktreeRegistry(main)?.worktrees).toEqual(gitsRegistry(main));
-    const common = join(main, ".git").toLowerCase();
-    const real = vi.mocked(physicalPath).getMockImplementation()!;
-    // As the system fails a real path for a reason other than a refusal, which the placement throws.
-    vi.mocked(physicalPath).mockImplementation((path, platform) => {
-      if (resolve(path).toLowerCase() === common) throw Object.assign(new Error(`EIO: i/o error, realpath '${path}'`), { code: "EIO" });
-      return real(path, platform);
-    });
-    try {
-      expect(learnWorktreeList(main, new GitReads())).toBeUndefined();
-    } finally {
-      vi.mocked(physicalPath).mockImplementation(real);
-    }
-  });
-
-  /**
-   * A started repository in `root` with one worktree Git added, `first`, and a router opened in its main checkout whose
-   * worktrees' list is stored.
-   */
-  async function routerWithStoredList(root: string): Promise<{ main: string; first: string; auditor: CheckoutCodeRuleRouter }> {
-    const databasePath = join(root, "rerail.sqlite");
-    const main = repository(join(root, "main"));
-    setUpTestRepository(main, {}, databasePath);
-    const first = join(root, "first");
-    git(main, "worktree", "add", "--quiet", "-b", "first", first);
-    const catalogs = new CheckoutCatalogs(databasePath);
-    const owners = new CheckoutOwners(() => catalogs.recordedCheckoutsVersion());
-    const auditor = new CheckoutCodeRuleRouter({
-      sessionRoot: main,
-      startingCheckout: startingCheckout(owners, main).checkoutRoot,
-      owners,
-      catalogs,
-      steerDelivery: { requestSteer: async () => undefined },
-      audits: { start: () => "0", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
-    });
-    cleanups.push(async () => {
-      await auditor.close();
-      catalogs.close();
-    });
-    await auditor.openWorkspace("start");
-    expect(auditor.worktreeRoots()).toEqual([first]);
-    return { main, first, auditor };
-  }
-
-  // A started repository, a router opened in it and two worktrees Git adds: under half a second on a quiet machine, past
-  // the default 5 s on one busy with other runs. The same holds for the two cases after it.
-  it("has the router take the list its learn step handed over, and read the registry again at an ask given none", { timeout: 30_000 }, async () => {
-    const root = await temporaryRoot();
-    const { main, first, auditor } = await routerWithStoredList(root);
-    const later = join(root, "later");
-    const learnt = auditor.learnWorktreeRoots(new GitReads());
-    expect(learnt?.kind).toBe("stored");
-    expect(auditor.worktreeRoots(storedRegistry(learnt))).toEqual([first]);
-
-    // A worktree added after the list the learn step read was taken: an ask given no list reads the registry again.
-    git(main, "worktree", "add", "--quiet", "-b", "later", later);
-    expect(auditor.worktreeRoots().toSorted()).toEqual([first, later].toSorted());
-  });
-
-  it("has the router read the registry again at an ask after an await, so a worktree Git added meanwhile is listed", { timeout: 30_000 }, async () => {
-    const root = await temporaryRoot();
-    const { main, first, auditor } = await routerWithStoredList(root);
-    const later = join(root, "later");
-    expect(auditor.learnWorktreeRoots(new GitReads())?.kind).toBe("stored");
-
-    // Git adds a worktree while the caller awaits, as a walk's start waits for another session's learn step.
-    await gitMeanwhile(main, "worktree", "add", "--quiet", "-b", "later", later);
-    expect(auditor.worktreeRoots().toSorted()).toEqual([first, later].toSorted());
-  });
-
-  it("has a session's walk list a worktree Git adds while another session of the repository learns Git's list", { timeout: 30_000 }, async () => {
-    const root = await temporaryRoot();
-    const { main, first, auditor } = await routerWithStoredList(root);
-    const later = join(root, "later");
-    const [entered, learning, listed] = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<string[]>()];
-    let stood: boolean | undefined;
-    const walks = new WorktreeWalks({ gapMs: 0 });
-    // The session whose list stands lists the worktrees as its part in the walk begins, as its bridge's start does.
-    const standing = walks.watch({
-      clock: async () => Date.now(),
-      prepare: git => {
-        const learnt = auditor.learnWorktreeRoots(git);
-        stood = learnt?.kind === "stored";
-        return learnt;
-      },
-      start: registry => {
-        listed.resolve(auditor.worktreeRoots(registry));
-        return undefined;
-      },
-    });
-    // A session in another checkout of the repository, still learning Git's list as the walk begins.
-    const learner = walks.watch({
-      clock: async () => Date.now(),
-      prepare: () => {
-        entered.resolve();
-        return { kind: "learning", done: learning.promise };
-      },
-      start: () => undefined,
-    });
-    cleanups.push(async () => {
-      learning.resolve();
-      await Promise.all([standing.close(), learner.close()]);
-    });
-    standing.request();
-    await entered.promise;
-
-    await gitMeanwhile(main, "worktree", "add", "--quiet", "-b", "later", later);
-    learning.resolve();
-    expect({ stood, listed: (await listed.promise).toSorted() }).toEqual({ stood: true, listed: [first, later].toSorted() });
-  });
-
-  it("has the router's learn step join a pass placing the listed worktrees under way, so a walk waits for that pass", { timeout: 30_000 }, async () => {
-    const root = await temporaryRoot();
-    const { main, auditor } = await routerWithStoredList(root);
-    const registry = worktreeRegistry(main)!;
-    // A session opening in the repository places the other worktrees after its open.
-    const passing = placeWorktrees(registry);
-    const learnt = auditor.learnWorktreeRoots(new GitReads());
-    expect(learnt?.kind).toBe("learning");
-    await (learnt?.kind === "learning" ? learnt.done : undefined);
-    expect(placingWorktrees(registry)).toBe(false);
-    await passing;
-    // With no pass under way, the stored list stands and nothing is waited for.
-    expect(auditor.learnWorktreeRoots(new GitReads())?.kind).toBe("stored");
   });
 });
 
@@ -2453,7 +2288,7 @@ describe("each caller gets an answer of its own", () => {
 });
 
 describe("a repository start", () => {
-  it("places every registered worktree with no Git process per worktree", async () => {
+  it("places every worktree a session works in with no Git process per worktree", async () => {
     const root = await temporaryRoot();
     const databasePath = join(root, "rerail.sqlite");
     const main = repository(join(root, "main"));
@@ -2482,8 +2317,9 @@ describe("a repository start", () => {
     const textBefore = vi.mocked(gitText).mock.calls.length;
 
     // Each worktree gets recorded on the way, and each record makes every kept answer of the owners go.
-    expect(auditor.worktreeRoots().toSorted()).toEqual(worktrees.toSorted());
-    expect(auditor.worktreeRoots().toSorted()).toEqual(worktrees.toSorted());
+    for (let ask = 0; ask < 2; ask += 1) {
+      expect(worktrees.map(worktree => auditor.workingCheckout(join(worktree, ".rerail-call-folder")))).toEqual(worktrees);
+    }
 
     const started = vi.mocked(runGit).mock.calls.slice(gitBefore).map(([, args]) => args[0]);
     expect({ started, configReads: vi.mocked(gitText).mock.calls.length - textBefore }).toEqual({ started: ["worktree"], configReads: 0 });

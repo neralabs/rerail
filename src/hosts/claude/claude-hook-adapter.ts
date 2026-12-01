@@ -1,7 +1,10 @@
-import { rm } from "node:fs/promises";
+import { appendFile, rm } from "node:fs/promises";
+import { dirname } from "node:path";
 import {
-  answeredFacts, hookText, type AdapterDelivery, type AdapterSession, type EventAnswerFacts, type RerailEventLoop,
+  answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts, type RerailEventLoop,
 } from "../../engine/adapter-contract.js";
+import { shellWord } from "../../engine/command-line.js";
+import { readLedgerFile, writeLedgerFile } from "../../engine/storage/ledger-paths.js";
 import { claudeHookEvents, claudeWorkspace } from "./claude-event-adapter.js";
 import {
   deliveryConflicts,
@@ -31,6 +34,8 @@ const CLAUDE_EVENTS: EventTable = {
   PostToolUseFailure: true,
   Stop: true,
   StopFailure: true,
+  SubagentStart: true,
+  SubagentStop: true,
 };
 
 /**
@@ -39,7 +44,9 @@ const CLAUDE_EVENTS: EventTable = {
  * `Stop` context from 2.1.163 (2.1.162 reports a Stop hook error and drops it), and its `Stop` input carries the
  * `prompt_id` the turn end needs only from 2.1.196, so a `Stop` this hook answers always reaches the agent; an older
  * one fails before it touches the held steers or records a receipt.
- * `UserPromptSubmit`'s lands inside the person's own turn, so a steer held then waits for the next tool call or `Stop`.
+ * `SubagentStop`'s reaches the subagent as `Stop`'s reaches the session's agent, and keeps it working.
+ * `UserPromptSubmit`'s lands inside the person's own turn, so a steer held then waits for the next tool call or `Stop`;
+ * `SubagentStart`'s would reach the subagent before it has done anything, so a steer waits for its first tool call.
  */
 const CONTEXT_EVENTS: EventTable = {
   SessionStart: true,
@@ -47,9 +54,10 @@ const CONTEXT_EVENTS: EventTable = {
   PostToolUse: true,
   PostToolUseFailure: true,
   Stop: true,
+  SubagentStop: true,
 };
 
-const { required: requiredText } = hookText("Claude");
+const { required: requiredText, optional: optionalText } = hookText("Claude");
 
 export function supportsClaudeHook(input: HookInput): boolean {
   return CLAUDE_EVENTS[requiredText(input, "hook_event_name")] === true;
@@ -105,17 +113,56 @@ export async function handleClaudeEvent(
 ): Promise<HookOutput> {
   const hook = requiredText(input, "hook_event_name");
   const sessionId = requiredText(input, "session_id");
+  const events = await withBackgroundKnown(claudeHookEvents(input), backgroundPath(storageRoot, sessionId));
   const deliveries: AdapterDelivery[] = [];
-  for (const event of claudeHookEvents(input)) deliveries.push(...await eventLoop.ingest(event));
+  for (const event of events) deliveries.push(...await eventLoop.ingest(event));
+  if (hook === "SessionStart") await passLineage(env, sessionId);
   // No later hook of the session reads its held steers, whether the daemon took its end or it was left untaken.
   if (hook === "SessionEnd") {
     await rm(pendingPath(storageRoot, "claude-code", sessionId), { force: true });
+    await rm(backgroundPath(storageRoot, sessionId), { force: true });
     return {};
   }
   // Left for a daemon that is not reading: the session's held steers wait in their file for the next hook it answers.
   if (eventLoop.untaken === true) return {};
   // The daemon's answer carries the note's link and rules and the steers' links; an older daemon's is read after it.
   return await answerClaudeHook(input, { hook, sessionId, storageRoot, env, answered: answeredFacts(eventLoop) }, deliveries);
+}
+
+/**
+ * The file beside the session's held steers that says a command of the session may still run in the background: made
+ * when one of its calls asks for the background, gone once a `background-ended` is sent for it or the session ends.
+ */
+function backgroundPath(storageRoot: string, sessionId: string): string {
+  return `${pendingPath(storageRoot, "claude-code", sessionId)}.background`;
+}
+
+/**
+ * `events` as the daemon is sent them. Claude Code's adapter reads every `Stop` that lists no shell task as the end of
+ * the session's background commands (`background-ended`), and the session's record kept one such row per turn. The
+ * hook knows which sessions started one (the file at `path`), so the others' `Stop` sends none: a call that runs in the
+ * background makes the file, and the `background-ended` that ends it removes it, before it is sent, so a command a
+ * subagent leaves running meanwhile makes it again.
+ */
+async function withBackgroundKnown(events: readonly AdapterEvent[], path: string): Promise<readonly AdapterEvent[]> {
+  if (events.some(event => event.kind === "call" && event.effect?.kind === "command" && event.effect.background)) {
+    await writeLedgerFile(path, dirname(path), "");
+  }
+  if (!events.some(event => event.kind === "background-ended")) return events;
+  if (await readLedgerFile(path, dirname(path)) === undefined) return events.filter(event => event.kind !== "background-ended");
+  await rm(path, { force: true });
+  return events;
+}
+
+/**
+ * Names the session in the environment of every command its agent runs from now on (`CLAUDE_ENV_FILE`), so an agent
+ * that command starts inherits `RERAIL_SESSION_ID` and its own session start names this one as its lineage
+ * (`AdapterSession.dispatchedBy`). A file that cannot be written leaves the lineage untold, nothing else.
+ */
+async function passLineage(env: NodeJS.ProcessEnv, sessionId: string): Promise<void> {
+  const file = env.CLAUDE_ENV_FILE;
+  if (file === undefined || file.trim() === "") return;
+  await appendFile(file, `export RERAIL_SESSION_ID=${shellWord("posix", sessionId)}\n`).catch(() => undefined);
 }
 
 /** What a hook's answer is made for: its event, its session, where its steers wait, and what the daemon's answers told. */
@@ -127,16 +174,20 @@ interface ClaudeAnswerAt {
   answered: EventAnswerFacts;
 }
 
-/** The answer of a hook the daemon answered with `deliveries`: the session's held steers routed through its file. */
+/**
+ * The answer of a hook the daemon answered with `deliveries`: the steers held for the agent the hook runs in (`agent_id`
+ * for a subagent's), routed through the session's file, which keeps every other agent's for that agent.
+ */
 async function answerClaudeHook(
   input: HookInput, { hook, sessionId, storageRoot, env, answered }: ClaudeAnswerAt, deliveries: readonly AdapterDelivery[],
 ): Promise<HookOutput> {
   const path = pendingPath(storageRoot, "claude-code", sessionId);
   // A steer held for a later event keeps this answer's links, so that event's answer need carry none.
   const found = linkedByAnswer(deliveries, answered);
-  // Rerail keeps a turn going at most once: a Stop that follows a Stop hook's continuation (`stop_hook_active`) holds
-  // its steers, line and all, for the next context event, so writes the turn-end walk keeps finding cannot loop it.
-  if (hook === "Stop" && input.stop_hook_active === true) {
+  // Rerail keeps a turn (or a subagent) going at most once: a Stop or SubagentStop that follows such a hook's
+  // continuation (`stop_hook_active`) holds its steers, line and all, for the next context event, so writes the
+  // turn-end walk keeps finding cannot loop it.
+  if ((hook === "Stop" || hook === "SubagentStop") && input.stop_hook_active === true) {
     await holdStopSteers(path, found);
     return {};
   }
@@ -145,7 +196,7 @@ async function answerClaudeHook(
   const links = terminalDrawsHyperlinks(env) ? "hyperlink" : "plain";
   const mark = rerailMark(colourDepth(env));
   const note = await sessionNote(hook, { host: "claude-code", sessionId, cwd }, answered);
-  const routed = await routeDeliveries(path, hook, found, CONTEXT_EVENTS);
+  const routed = await routeDeliveries(path, hook, found, CONTEXT_EVENTS, optionalText(input, "agent_id"));
   // `linkDeliveries` copies each delivery, so a steer the 0.1.2 hook held at `Stop` keeps its `late` mark.
   return claudeHookOutput(hook, await linkDeliveries(routed, cwd, answered), { note, links, mark });
 }

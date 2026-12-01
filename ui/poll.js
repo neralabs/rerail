@@ -16,7 +16,7 @@
 import { ACCESS_KEY, follow, get, madeButUnconfirmed, send } from "./api.js";
 import { data, ui, sinceFor, setScope, pagedList, panelRuleId } from "./state.js";
 import { toStoredRules } from "./derive.js";
-import { historyRuleId } from "./history-model.js";
+import { findingsOwner, historyRuleId } from "./history-model.js";
 import { promptText } from "./sessions-model.js";
 import { failed } from "./format.js";
 
@@ -749,7 +749,8 @@ function pumpTitles() {
  * - `packs`: every rule pack installed on this machine, and the scoped checkout's own rules (`data.packs`).
  * - `activity`: each rule's activity in the range and since install (`data.activity`, `activityAll`, their sessions).
  * - `recentSessions`: the range's five newest sessions and how many started in it (`data.recentSessions`).
- * - `findings`: History's shown rule's violations in the range (`data.findings`, owner = rule id); nothing without one.
+ * - `findings`: History's shown rule's violations in the range, only its unattributed ones under that filter
+ *   (`data.findings`, owner `findingsOwner`); nothing without a rule.
  * - `ruleFindings`: the open rule sheet's violations in the range (`data.ruleFindings`); nothing without one.
  * - `sessions`: the first page of the sessions list (`data.sessions`).
  * - `selectedSession`: the selected session's head, new transcript events and violations; nothing without one.
@@ -765,8 +766,9 @@ const NEEDS = {
   recentSessions: since => loadRecentSessions(since),
   findings: since => {
     const ruleId = historyRuleId();
+    const only = ui.histAttribution === null ? "" : `&attribution=${encodeURIComponent(ui.histAttribution)}`;
     return ruleId === null ? [] : loadFirstPage("findings", "violations",
-      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}&limit=${FINDINGS_PAGE}${repositoryFilter()}`, ruleId);
+      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}&limit=${FINDINGS_PAGE}${repositoryFilter()}`, findingsOwner(ruleId));
   },
   ruleFindings: since => {
     const ruleId = panelRuleId();

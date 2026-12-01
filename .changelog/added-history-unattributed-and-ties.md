@@ -1,0 +1,1 @@
+History by rule shows how many of a rule's violations no agent claimed beside its figures, with a link to just those. Their rows read "No session · unattributed", and a violation several agents may have made lists each agent it steered.

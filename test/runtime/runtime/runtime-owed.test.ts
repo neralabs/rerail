@@ -261,7 +261,7 @@ describe("what a session owes its agent while it is closed", () => {
     try {
       await owing.runtime.ingest({
         kind: "call", eventId: "call", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write",
-        input: { file_path: join(owing.root, "a.ts"), content: BAD },
+        input: { file_path: join(owing.root, "a.ts"), content: BAD }, effect: { kind: "edit", files: [join(owing.root, "a.ts")] },
       });
       // Left at the permission prompt past the day, then allowed: the write lands, and its result opens the session again.
       expect(await owing.runtime.closeIdleSession(session.sessionId, { evenIfOwing: true })).toMatchObject({ kind: "suspended" });
@@ -284,6 +284,7 @@ describe("what a session owes its agent while it is closed", () => {
     const tool = (toolCallId: string) => ({ sessionId: session.sessionId, session, toolCallId, toolName: "Write" }) as const;
     const call = (toolCallId: string) => owing.runtime.ingest({
       kind: "call", eventId: `${toolCallId}:call`, ...tool(toolCallId), input: { file_path: join(owing.root, "a.ts"), content: "" },
+      effect: { kind: "edit", files: [join(owing.root, "a.ts")] },
     });
     const result = (toolCallId: string) => owing.runtime.ingest({ kind: "result", eventId: `${toolCallId}:result`, ...tool(toolCallId), output: "ok" });
     let begins: ReturnType<typeof beginAfterFirstWalk> | undefined;
@@ -321,7 +322,7 @@ describe("what a session owes its agent while it is closed", () => {
       expect((await owing.prompt("back")).map(delivery => delivery.content)).toEqual(["Fix a.py."]);
       await owing.runtime.ingest({
         kind: "call", eventId: "call", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write",
-        input: { file_path: join(owing.root, "a.ts"), content: BAD },
+        input: { file_path: join(owing.root, "a.ts"), content: BAD }, effect: { kind: "edit", files: [join(owing.root, "a.ts")] },
       });
       await writeFile(join(owing.root, "a.ts"), BAD);
       const result = await owing.runtime.ingest({ kind: "result", eventId: "result", sessionId: session.sessionId, session, toolCallId: "t1", toolName: "Write", output: "ok" });

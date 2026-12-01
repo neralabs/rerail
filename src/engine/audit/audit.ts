@@ -1,6 +1,7 @@
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
 import { folderContains, type Decider, type RepositoryKey, type RuleSourceKind, type RuleSuppressions } from "../catalog/repository-model.js";
 import type { RuleMode } from "../catalog/rule-mode.js";
+import type { AgentRef } from "../adapter-contract.js";
 
 export const AUDIT_SCOPES = ["repository", "touched-files", "ai-output"] as const;
 export const AUDIT_MODES = ["steer", "log"] as const;
@@ -15,6 +16,20 @@ export type AuditStatus = (typeof AUDIT_STATUSES)[number];
  */
 export const AUDIT_ORIGINS = ["ongoing", "scan"] as const;
 export type AuditOrigin = (typeof AUDIT_ORIGINS)[number];
+/**
+ * Who an ongoing audit's change is attributed to (docs/attribution-registry.md). `writer`: one agent's change, its
+ * claimant. `tie`: two or more agents claimed it; the audit is owned by no session and steers each claimant.
+ * `unattributed`: no agent claimed it; the audit is the repository's, steers no one, and stays out of the rule's
+ * figures. Audits recorded before attribution have none (null), and count as before.
+ */
+export const AUDIT_ATTRIBUTIONS = ["writer", "tie", "unattributed"] as const;
+export type AuditAttribution = (typeof AUDIT_ATTRIBUTIONS)[number];
+/**
+ * Why an audit ran in Log mode: its rules' mode (`rule`), a rule waiting for approval (`approval`), a change no agent
+ * claimed (`unattributed`), or a change rewound (`rewind`). Null for a Steer audit and for audits recorded before it.
+ */
+export const LOG_REASONS = ["rule", "approval", "unattributed", "rewind"] as const;
+export type LogReason = (typeof LOG_REASONS)[number];
 
 /** Audits recorded before repository-owned rules: the rule's project-catalog applicability. */
 export interface LegacyAuditRuleProvenance {
@@ -202,10 +217,23 @@ export interface ClauseCoverage {
  */
 export type AuditOwner = "session" | "repository";
 
+/**
+ * Who the change an audit checks is attributed to, decided once as its reader handed it and carried with the edit to
+ * the audit's start (`AuditInput.attribution`, `AuditInput.claimants`), with why it runs in Log where attribution says
+ * (`unattributed`).
+ */
+export type AuditAttributed = Pick<AuditInput, "attribution" | "claimants" | "logReason">;
+
 export interface AuditInput {
-  /** The session whose evaluator runs the audit, and with owner `session` the session it belongs to. */
+  /**
+   * The session whose evaluator runs the audit, and with owner `session` the session it belongs to, unless a `writer`
+   * attribution names another session's agent (`claimants`).
+   */
   sessionId: string;
-  /** `session` when absent. With `repository`, the repository of `workspaceRoot` owns the audit (`AuditRecord`). */
+  /**
+   * `session` when absent. With `repository`, the repository of `workspaceRoot` owns the audit (`AuditRecord`). A `tie`
+   * or `unattributed` attribution makes the repository the owner whatever this says.
+   */
   owner?: AuditOwner;
   workspaceRoot: string;
   scope: AuditScope;
@@ -219,6 +247,15 @@ export interface AuditInput {
   ruleRevisions: Array<{ ruleId: string; revision: number }>;
   paths: string[];
   ruleProvenance?: AuditRuleProvenance[];
+  /** Who the change is attributed to; absent for an audit attribution did not decide, recorded as null. */
+  attribution?: AuditAttribution;
+  /** Why the audit ran in Log mode; absent for a Steer audit or an unknown reason. */
+  logReason?: LogReason;
+  /**
+   * The agents the audit steers: the writer for `writer`, which then owns the audit with its session, and each tied
+   * agent for `tie`. Ignored for `unattributed`. A `writer` audit without them claims for `sessionId`'s own agent.
+   */
+  claimants?: readonly AgentRef[];
 }
 
 export interface AuditResult {
@@ -229,13 +266,18 @@ export interface AuditResult {
   unlistedFailureCount?: number;
 }
 
-export interface AuditRecord extends Omit<AuditInput, "ruleProvenance" | "origin" | "sessionId" | "owner"> {
+export interface AuditRecord extends Omit<AuditInput, "ruleProvenance" | "origin" | "sessionId" | "owner" | "attribution" | "logReason" | "claimants"> {
   /** The session the audit belongs to; null for one the repository owns. */
   sessionId: string | null;
   /** Of an audit the repository owns, the repository's key (`checkouts.repository_key`); null for a session's. */
   repositoryId: string | null;
-  /** Of an audit the repository owns, the session whose evaluator ran it; null for a session's. */
+  /** The session whose evaluator ran the audit, where that is not the session it belongs to; null otherwise. */
   recordedBy: string | null;
+  /** Null for an audit recorded before attribution, or one it did not decide. */
+  attribution: AuditAttribution | null;
+  logReason: LogReason | null;
+  /** The agents the audit steered, in the order recorded; empty for an unattributed or older audit. */
+  claimants: AgentRef[];
   origin: AuditOrigin;
   ruleProvenance: AuditRuleProvenance[];
   auditId: string;
@@ -281,6 +323,6 @@ export interface AuditRecorder {
   progress(auditId: string, result: Pick<AuditResult, "violations" | "failures" | "unlistedFailureCount">): void;
   appendResultPage?(auditId: string, pageIndex: number, result: Pick<AuditResult, "violations" | "failures">): void;
   finishResultPages?(auditId: string, status: AuditStatus, unlistedFailureCount?: number): void;
-  /** Marks interrupted the audits left running that `sessionId` ran: its own, and those it ran for the repository. */
+  /** Marks interrupted the audits left running that `sessionId` ran: its own, and those it ran for the repository or another session. */
   interrupt(sessionId: string): void;
 }

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { deserialize, serialize } from "node:v8";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import type { AdapterSession } from "../engine/adapter-contract.js";
+import type { AdapterSession, AgentRef } from "../engine/adapter-contract.js";
 import type { DiscoveryGap, DiscoveryPendingBoundary, IgnoredEdit } from "../engine/code-rule/code-rule-bridge.js";
 import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
@@ -47,6 +47,20 @@ export interface StoredSessionSummary {
   startedAt: number;
   endedAt: number | null;
   eventCount: number;
+  /** The agent whose command started the session (its lineage, `AdapterSession.dispatchedBy`); null where none was told. */
+  dispatchedBy: AgentRef | null;
+}
+
+/** The `sessions` columns of `session`'s lineage; none where its adapter did not tell it, so a write keeps the row's. */
+function dispatchedColumns(session: AdapterSession): Pick<typeof sessions.$inferInsert, "dispatchedBySessionId" | "dispatchedByAgentId"> {
+  const by = session.dispatchedBy;
+  return by === undefined ? {} : { dispatchedBySessionId: by.sessionId, dispatchedByAgentId: by.agentId ?? null };
+}
+
+/** A session row's lineage columns as the agent they name; null for none. */
+function dispatchedRef(sessionId: string | null, agentId: string | null): AgentRef | null {
+  if (sessionId === null) return null;
+  return agentId === null ? { sessionId } : { sessionId, agentId };
 }
 
 /** A session as a surface drawn ahead of time reads it (`SqliteSessionReader.drawnSessions`). */
@@ -104,6 +118,8 @@ const MORE_DISCOVERY_GAPS_EVENT = "source-discovery-gap:more";
 /** A record of lost events (`recordLostEvents`): its kind, and its id, the start of one before its stretch's last event. */
 const LOST_EVENTS_KIND = "events-lost";
 const LOST_EVENTS_ID = `${LOST_EVENTS_KIND}:`;
+/** How long before it was made a declared claim reaches (`declaredWriters`): a program declares what it has just written. */
+const DECLARED_LOOKBACK_MS = 60_000;
 
 const NO_GAPS: SessionGaps = {
   droppedEvents: 0, lostEvents: 0, uncheckedBoundaries: 0, codeRulesPendingBoundaries: 0, ignoredEdits: 0, ignoreRuleChanges: 0, discoveryGaps: 0, discoveryGapsMore: false,
@@ -273,10 +289,11 @@ function sessionsMatching(since: number | undefined, repositoryIds: string | rea
  * counted after: sorting every session with its counts attached would count them all.
  */
 function sessionPageRows(database: RerailDatabase, where: SQL | undefined, limit: number): SessionPageRow[] {
-  return database.all<SessionPageRow>(sql`
+  return database.all<Omit<SessionPageRow, "dispatchedBy"> & { dispatchedBySessionId: string | null; dispatchedByAgentId: string | null }>(sql`
         SELECT
           page.session_id AS sessionId, page.host AS host, page.cwd AS cwd, page.repository_id AS repositoryId,
           page.started_at AS startedAt, page.ended_at AS endedAt,
+          page.dispatched_by_session_id AS dispatchedBySessionId, page.dispatched_by_agent_id AS dispatchedByAgentId,
           (SELECT count(*) FROM ${events} WHERE ${events.sessionId} = page.session_id) AS eventCount,
           (SELECT ${events.observedAt} FROM ${events} WHERE ${events.sessionId} = page.session_id
             ORDER BY ${events.sequence} DESC LIMIT 1) AS lastEventAt,
@@ -294,7 +311,7 @@ function sessionPageRows(database: RerailDatabase, where: SQL | undefined, limit
           LIMIT ${limit}
         ) page
         ORDER BY page.started_at DESC, page.session_id
-      `);
+      `).map(({ dispatchedBySessionId, dispatchedByAgentId, ...row }) => ({ ...row, dispatchedBy: dispatchedRef(dispatchedBySessionId, dispatchedByAgentId) }));
 }
 
 /** The cursor to the page after `rows`, read with one row past `limit`; null when that row is not there. */
@@ -320,6 +337,8 @@ function listSessions(
       startedAt: sessions.startedAt,
       endedAt: sessions.endedAt,
       eventCount: count(events.sequence),
+      dispatchedBySessionId: sessions.dispatchedBySessionId,
+      dispatchedByAgentId: sessions.dispatchedByAgentId,
     })
     .from(sessions)
     .leftJoin(events, eq(events.sessionId, sessions.sessionId))
@@ -330,7 +349,8 @@ function listSessions(
     ))
     .groupBy(sessions.sessionId)
     .orderBy(asc(sessions.startedAt), asc(sessions.sessionId))
-    .all();
+    .all()
+    .map(({ dispatchedBySessionId, dispatchedByAgentId, ...row }) => ({ ...row, dispatchedBy: dispatchedRef(dispatchedBySessionId, dispatchedByAgentId) }));
 }
 
 function listWorkLinks(database: RerailDatabase, sessionId: string): WorkLinkRecord[] {
@@ -600,7 +620,7 @@ export class SqliteSessionStore {
     this.#sessionRepositories.set(session.sessionId, repositoryKey);
     this.#records.write(database => database
       .insert(sessions)
-      .values({ ...session, repositoryId: repositoryKey, startedAt, endedAt: null })
+      .values({ ...session, repositoryId: repositoryKey, startedAt, endedAt: null, ...dispatchedColumns(session) })
       .onConflictDoUpdate({
         target: sessions.sessionId,
         set: {
@@ -608,6 +628,7 @@ export class SqliteSessionStore {
           cwd: session.cwd,
           endedAt: null,
           ...(repositoryKey === null ? {} : { repositoryId: repositoryKey }),
+          ...dispatchedColumns(session),
         },
       })
       .run());
@@ -800,12 +821,26 @@ export class SqliteSessionStore {
       repositoryId: attribution?.repositoryKey ?? this.#sessionRepositories.get(session.sessionId) ?? this.#repositoryId,
       startedAt: attribution?.startedAt ?? Date.now(),
       endedAt: attribution?.endedAt ?? null,
+      ...dispatchedColumns(session),
     };
   }
 
   closeSession(sessionId: string, endedAt = Date.now()): void {
     this.#sessionRepositories.delete(sessionId);
     this.#records.write(database => database.update(sessions).set({ endedAt }).where(eq(sessions.sessionId, sessionId)).run());
+  }
+
+  /**
+   * The agents programs declared wrote `path` (absolute) as of `stamp` (`provenance_claims`, `rerail provenance claim`):
+   * a claim covers the minute before it was made, as a program declares what it has just written, and runs until its
+   * `until_at`, with none until the session's record goes.
+   */
+  declaredWriters(path: string, stamp: number): AgentRef[] {
+    const rows = this.#database.all<{ sessionId: string; agentId: string }>(sql`
+      SELECT DISTINCT session_id AS sessionId, agent_id AS agentId FROM provenance_claims
+      WHERE path = ${path} AND from_at - ${DECLARED_LOOKBACK_MS} <= ${stamp} AND (until_at IS NULL OR until_at >= ${stamp})
+    `);
+    return rows.map(row => ({ sessionId: row.sessionId, ...(row.agentId === "" ? {} : { agentId: row.agentId }) }));
   }
 
   sessions(): readonly StoredSessionSummary[] {
@@ -1131,8 +1166,9 @@ export class SqliteSessionReader {
   /**
    * Per rule, its violations in range whose steer the coding agent declined (`declined`), counted as `rules_activity`
    * counts the rule's violations: each distinct violation key once, whichever sessions reported it. A declined steer
-   * is in range when its audit started in it. `alsoLogged` is how many of them an audit in range also recorded in Log
-   * mode, so are in `loggedViolations` too: a declined violation counts as declined, never also as Log only.
+   * is in range when its audit started in it. `alsoLogged` is how many of them `rules_activity` counts in
+   * `loggedViolations`: logged in range by some owner in scope (a session, or the repository), and steered by none. A
+   * declined violation counts as declined, never also as Log only.
    *
    * Notes are few, so they drive the read: each note's steer (`DECLINED_AUDIT`), then that audit's violations of the
    * rule, an `audit_violations_audit_key` probe. `CROSS JOIN` keeps that order, and the `+` keeps SQLite off
@@ -1143,6 +1179,9 @@ export class SqliteSessionReader {
     if (database === undefined) return new Map();
     const scope = repositoryIds ?? this.#repositoryIds;
     const scoped = (column: SQL) => (scope === undefined ? sql`1 = 1` : sql`${column} IN (${sessionsOfRepository(scope)})`);
+    // The rollup's rows of the sessions in scope and of the repository's own audits, as `rules_activity` scopes them.
+    const ownedInScope = scope === undefined ? sql`1 = 1` : sql`(${scoped(sql`${ruleViolationRollup.sessionId}`)}
+      OR (${ruleViolationRollup.sessionId} IS NULL AND ${scope.length === 0 ? sql`0` : inArray(ruleViolationRollup.repositoryId, [...scope])}))`;
     const rows = database.all<DeclinedViolations & { ruleId: string }>(sql`
       WITH declined_steers AS (
         SELECT DISTINCT ${DECLINED_AUDIT} AS auditId, note.rule_id AS ruleId
@@ -1155,10 +1194,13 @@ export class SqliteSessionReader {
         WHERE sighting.logged = 0 AND +sighting.started_at >= ${since}
       ),
       logged_keys AS (
-        SELECT DISTINCT ${ruleViolationRollup.ruleId} AS ruleId, ${ruleViolationRollup.violationKey} AS violationKey
+        SELECT ${ruleViolationRollup.ruleId} AS ruleId, ${ruleViolationRollup.violationKey} AS violationKey
         FROM ${ruleViolationRollup}
-        WHERE ${ruleViolationRollup.lastSeenAt} >= ${since} AND ${ruleViolationRollup.lastLoggedAt} >= ${since}
-          AND ${ruleViolationRollup.ruleId} IN (SELECT ruleId FROM declined_keys) AND ${scoped(sql`${ruleViolationRollup.sessionId}`)}
+        WHERE ${ruleViolationRollup.lastSeenAt} >= ${since}
+          AND ${ruleViolationRollup.ruleId} IN (SELECT ruleId FROM declined_keys) AND ${ownedInScope}
+        GROUP BY ${ruleViolationRollup.ruleId}, ${ruleViolationRollup.violationKey}
+        HAVING max(coalesce(${ruleViolationRollup.lastLoggedAt} >= ${since}, 0)) = 1
+          AND max(coalesce(${ruleViolationRollup.lastSteeredAt} >= ${since}, 0)) = 0
       )
       SELECT declined.ruleId AS ruleId, count(*) AS declined, count(logged.ruleId) AS alsoLogged
       FROM declined_keys declined

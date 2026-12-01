@@ -1,5 +1,8 @@
 import { z } from "zod/v4";
-import { RERAIL_HOSTS, STEER_STRATEGIES, type AdapterDelivery, type AdapterEvent, type SessionNoteRules } from "../engine/adapter-contract.js";
+import {
+  RERAIL_HOSTS, STEER_STRATEGIES, type AdapterDelivery, type AdapterEvent, type CallEffect, type SessionNoteRules,
+} from "../engine/adapter-contract.js";
+import type { ReportedPreimage } from "../engine/code-rule/tool-result/reported-preimage.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 
 export const RERAIL_EVENT_PROTOCOL_PREFACE = "RERAIL-EVENTS/1";
@@ -40,7 +43,27 @@ const SessionSchema = z.object({
   host: z.enum(RERAIL_HOSTS),
   sessionId: z.string().min(1),
   cwd: z.string().min(1),
+  dispatchedBy: z.object({ sessionId: z.string().min(1), agentId: z.string().min(1).optional() }).strict().optional(),
 }).strict();
+
+/** What a call does (`CallEffect`), as its adapter read it; the session ledger keeps it too. */
+export const CallEffectSchema: z.ZodType<CallEffect> = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("edit"), files: z.array(z.string().min(1)) }).strict(),
+  z.object({ kind: z.literal("command"), command: z.string(), shell: z.enum(["posix", "powershell"]), background: z.boolean() }).strict(),
+  z.object({ kind: z.literal("dispatch"), agentId: z.string().min(1).optional() }).strict(),
+  z.object({ kind: z.literal("read") }).strict(),
+  z.object({ kind: z.literal("other") }).strict(),
+]);
+
+/** What a tool's result says a file it wrote held before (`ReportedPreimage`). */
+const ReportedPreimageSchema: z.ZodType<ReportedPreimage> = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("created"), path: z.string().min(1), content: z.string().exactOptional() }).strict(),
+  z.object({ kind: z.literal("text"), path: z.string().min(1), text: z.string() }).strict(),
+  z.object({
+    kind: z.literal("diff"), path: z.string().min(1), text: z.string().exactOptional(),
+    hunks: z.array(z.object({ newStart: z.number().int(), oldStart: z.number().int().exactOptional(), lines: z.array(z.string()) }).strict()),
+  }).strict(),
+]);
 
 export const AdapterEventSchema: z.ZodType<AdapterEvent> = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("session-start"), eventId: z.string().min(1), session: SessionSchema }).strict(),
@@ -49,9 +72,12 @@ export const AdapterEventSchema: z.ZodType<AdapterEvent> = z.discriminatedUnion(
   z.object({ kind: z.literal("assistant-delta"), eventId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), messageId: z.string().min(1), delta: z.string(), final: z.boolean() }).strict(),
   z.object({ kind: z.literal("assistant-message"), eventId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), messageId: z.string().min(1), text: z.string() }).strict(),
   z.object({ kind: z.literal("assistant-abort"), eventId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), messageId: z.string().min(1) }).strict(),
-  z.object({ kind: z.literal("call"), eventId: z.string().min(1), toolCallId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), toolName: z.string().min(1), input: z.unknown(), agentId: z.string().min(1).optional(), cwd: z.string().min(1).optional() }).strict(),
-  z.object({ kind: z.literal("result"), eventId: z.string().min(1), toolCallId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), toolName: z.string().min(1), output: z.unknown(), failed: z.boolean().optional() }).strict(),
+  z.object({ kind: z.literal("call"), eventId: z.string().min(1), toolCallId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), toolName: z.string().min(1), input: z.unknown(), agentId: z.string().min(1).optional(), cwd: z.string().min(1).optional(), effect: CallEffectSchema.optional() }).strict(),
+  z.object({ kind: z.literal("result"), eventId: z.string().min(1), toolCallId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), toolName: z.string().min(1), output: z.unknown(), failed: z.boolean().optional(), reported: z.array(ReportedPreimageSchema).optional() }).strict(),
   z.object({ kind: z.literal("turn-end"), eventId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), text: z.string() }).strict(),
+  z.object({ kind: z.literal("agent-start"), eventId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), agentId: z.string().min(1), cwd: z.string().min(1).optional() }).strict(),
+  z.object({ kind: z.literal("agent-stop"), eventId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), agentId: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal("background-ended"), eventId: z.string().min(1), toolCallId: z.string().min(1).exactOptional(), sessionId: z.string().min(1), session: SessionSchema.optional() }).strict(),
 ]);
 
 /**
@@ -83,6 +109,7 @@ export const ConflictNoticeSchema = z.object({
 
 const DeliverySchema: z.ZodType<AdapterDelivery> = z.object({
   sessionId: z.string().min(1),
+  agentId: z.string().min(1).exactOptional(),
   requested: z.enum(RULE_MODES),
   mechanism: z.enum(["observe", "native-queue", "additional-context", "deferred-context"]),
   content: z.string(),

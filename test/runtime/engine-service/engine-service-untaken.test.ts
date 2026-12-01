@@ -11,6 +11,7 @@ import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
 import { testEmbedder } from "../../support/hook-events.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { startTestRepository } from "../../support/started-repository.js";
+import { effectOf } from "../../support/engine/tool-effects.js";
 
 type EditBatch = Parameters<CodeRuleAuditor["auditGeneratedEdits"]>[1];
 
@@ -68,9 +69,10 @@ async function serviceWithUntaken(opening: Promise<void> = Promise.resolve()) {
         opened.resolve();
         await opening;
       },
-      acceptsPath: () => {
+      // Rerail's own files, kept in the repository here, are none of the session's: a change there would be no agent's.
+      acceptsPath: (path: string) => {
         walking.resolve();
-        return true;
+        return !path.startsWith("state/") && !path.startsWith(`${UNTAKEN_EVENTS_DIR}/`);
       },
       auditGeneratedEdits: async (_sessionId, batch) => {
         batches.push(batch);
@@ -115,14 +117,17 @@ type HeldService = Awaited<ReturnType<typeof serviceWithUntaken>>;
 /** The events hooks left for a call of `toolName` that ran at `ran`: the call a minute before, the result a minute after. */
 async function leftCall(held: HeldService, toolCallId: string, toolName: "Write" | "Edit", input: unknown, ran: number): Promise<void> {
   const tool = { sessionId: SESSION, toolCallId, toolName } as const;
-  await held.leave({ kind: "call", eventId: `${toolCallId}:call`, ...tool, input }, ran - 60_000);
+  await held.leave({ kind: "call", eventId: `${toolCallId}:call`, ...tool, input, effect: effectOf(toolName, input) }, ran - 60_000);
   await held.leave({ kind: "result", eventId: `${toolCallId}:result`, ...tool, output: "ok" }, ran + 60_000);
 }
 
 /** An Edit of a.py the session's hooks met live: its call, the tool leaving `written`, then its result. */
 async function liveEdit(held: HeldService, oldString: string, newString: string, written: string): Promise<void> {
   const edit = { sessionId: SESSION, toolCallId: "live", toolName: "Edit" } as const;
-  await held.send({ kind: "call", eventId: "live:call", ...edit, input: { file_path: "a.py", old_string: oldString, new_string: newString } });
+  await held.send({
+    kind: "call", eventId: "live:call", ...edit, input: { file_path: "a.py", old_string: oldString, new_string: newString },
+    effect: { kind: "edit", files: ["a.py"] },
+  });
   writeFileSync(join(held.root, "a.py"), written);
   await held.send({ kind: "result", eventId: "live:result", ...edit, output: "ok" });
 }
@@ -243,7 +248,10 @@ describe("an engine service beside the events hooks left while its daemon did no
     const tool = { sessionId: SESSION, toolCallId: "edit-1", toolName: "Edit" } as const;
     // The hook left the call and gave the agent its answer; the tool ran; then the hook left the result.
     const ran = Date.now();
-    await held.leave({ kind: "call", eventId: "edit-1:call", ...tool, input: { file_path: "a.py", old_string: "1", new_string: "2" } }, ran - 60_000);
+    await held.leave({
+      kind: "call", eventId: "edit-1:call", ...tool, input: { file_path: "a.py", old_string: "1", new_string: "2" },
+      effect: { kind: "edit", files: ["a.py"] },
+    }, ran - 60_000);
     writeFileSync(join(held.root, "a.py"), "def a():\n    return 2\n");
     await held.leave({ kind: "result", eventId: "edit-1:result", ...tool, output: "ok" }, ran + 60_000);
     await held.send(prompt("next"));
@@ -292,7 +300,10 @@ describe("an engine service beside the events hooks left while its daemon did no
     await firstView(held);
     const live = "def a():\n    print(1)\n    return 1\n";
     const edit = { sessionId: SESSION, toolCallId: "live", toolName: "Edit" } as const;
-    await held.send({ kind: "call", eventId: "live:call", ...edit, input: { file_path: "a.py", old_string: "    return 1", new_string: "    print(1)\n    return 1" } });
+    await held.send({
+      kind: "call", eventId: "live:call", ...edit, input: { file_path: "a.py", old_string: "    return 1", new_string: "    print(1)\n    return 1" },
+      effect: { kind: "edit", files: ["a.py"] },
+    });
     writeFileSync(join(held.root, "a.py"), live);
     await held.send({ kind: "result", eventId: "live:result", ...edit, output: "ok" });
     // The next Edit's hooks left it while the daemon did not read, and the tool wrote the file.
@@ -405,7 +416,10 @@ describe("an engine service beside the events hooks left while its daemon did no
     const held = await serviceWithUntaken();
     await firstView(held);
     const edit = { sessionId: SESSION, toolCallId: "live", toolName: "Edit" } as const;
-    await held.send({ kind: "call", eventId: "live:call", ...edit, input: { file_path: "a.py", old_string: "    return 1", new_string: "    print(1)\n    return 1" } });
+    await held.send({
+      kind: "call", eventId: "live:call", ...edit, input: { file_path: "a.py", old_string: "    return 1", new_string: "    print(1)\n    return 1" },
+      effect: { kind: "edit", files: ["a.py"] },
+    });
     // The tool writes its edit, and another writer adds a line before the call's result.
     const after = "def a():\n    print(1)\n    return 1\n\nprint(7)\n";
     writeFileSync(join(held.root, "a.py"), after);
@@ -429,7 +443,10 @@ describe("an engine service beside the events hooks left while its daemon did no
     const tool = { sessionId: SESSION, toolCallId: "shell-1", toolName: "Bash" } as const;
     // The hooks met the call and its result around the command's run, a minute apart; the check comes after both.
     const ran = Date.now();
-    await held.leave({ kind: "call", eventId: "shell-1:call", ...tool, input: { command: "python generate.py" } }, ran - 60_000);
+    await held.leave({
+      kind: "call", eventId: "shell-1:call", ...tool, input: { command: "python generate.py" },
+      effect: { kind: "command", command: "python generate.py", shell: "posix", background: false },
+    }, ran - 60_000);
     writeFileSync(join(held.root, "b.py"), "def b():\n    return 3\n");
     await held.leave({ kind: "result", eventId: "shell-1:result", ...tool, output: "ok" }, ran + 60_000);
     await held.send(prompt("next"));
@@ -463,7 +480,10 @@ describe("an engine service beside the events hooks left while its daemon did no
     const opening = Promise.withResolvers<void>();
     const held = await serviceWithUntaken(opening.promise);
     try {
-      const call = { kind: "call", eventId: "early:call", sessionId: SESSION, toolCallId: "early", toolName: "Bash", input: { command: "ls" } } as const;
+      const call = {
+        kind: "call", eventId: "early:call", sessionId: SESSION, toolCallId: "early", toolName: "Bash", input: { command: "ls" },
+        effect: { kind: "command", command: "ls", shell: "posix", background: false },
+      } as const;
       await held.leave(call, 1_000);
       await held.service.untaken.taken();
       await vi.waitFor(() => expect(held.passes).toHaveLength(1));

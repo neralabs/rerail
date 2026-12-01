@@ -49,7 +49,7 @@ export const data = {
   /** `{ started, withViolations }`: sessions in the range, and since install, from the activity answers. */
   activitySessions: null,
   activityAllSessions: null,
-  /** History: the shown rule's violations in range, newest first, the pages loaded so far (`owner`: the rule id). */
+  /** History: the shown rule's violations in range, newest first, the pages loaded so far (`owner`: `findingsOwner`). */
   findings: pagedList(),
   /** The open rule panel's violations in range (`owner`: the rule id). */
   ruleFindings: pagedList(),
@@ -143,6 +143,8 @@ export const ui = {
   actRule: null,
   /** History by rule's chip ("all", "logged" read Log only, "steered", "declined"): what it counts (`?outcome=`). */
   histOutcome: "all",
+  /** History: "unattributed" lists only the shown rule's violations no agent claimed (`?attribution=`); null lists them all. */
+  histAttribution: null,
   /** Rule packs page: list or cards, and the pack whose Remove waits for its second click. */
   catView: "list",
   removeAsk: null,
@@ -193,7 +195,7 @@ export const rangeLabel = () => RANGE_LABEL[ui.range] ?? "since install";
 const RANGE_CAPTION = { 0: "today", 7: "last 7 days", 30: "last 30 days" };
 export const rangeCaption = () => RANGE_CAPTION[ui.range] ?? "since install";
 
-const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, rerails: 0 };
+const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
 export const activityOf = id => data.activity[id] ?? NONE;
 export const activityAllOf = id => data.activityAll[id] ?? NONE;
 export const isMeasured = id => activityOf(id).measured !== false;

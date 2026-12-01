@@ -506,8 +506,10 @@ The first request is the `/healthz` probe in `probeDaemon` (`src/runtime/daemon-
 the same capability across restarts.
 
 **Mitigated.** Before any probe, `lookupDaemon`, the MCP bridge's `DaemonLocator` and the session presentation check the
-recorded daemon with `recordedDaemonAlive`. A pid owned by another OS user (`EPERM`) cannot be this user's daemon: the
-state is stale and no capability is sent. On Windows the state's engine pipe must also exist, since a live daemon always
+recorded daemon with `recordedDaemonAlive`. On macOS and Linux a pid this user may not signal (`EPERM`) is another OS
+user's process, or this user's daemon seen from a sandbox that denies signals (macOS Seatbelt): it counts as the daemon
+only once its engine proves the capability as below, and otherwise the state is stale and no capability is sent. On
+Windows the state's engine pipe must also exist, since a live daemon always
 holds it, and the engine on that pipe must answer a random challenge with an HMAC keyed by the capability
 (`engineCapabilityProof` in `src/runtime/daemon/engine-proof.ts`), which never shows it the capability. That holds for a pid
 this user may signal as for one it may not (this user's elevated daemon), so on Windows a reused pid of the person's

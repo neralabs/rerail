@@ -239,8 +239,10 @@ function agentSeesEdit(stored, message) {
       h("button.btn.sm.solid", { "data-act": "promptcopy" }, icon("copy"), "Copy prompt"))));
 }
 
+/** The violation's session button; for a tie, one per agent it steered. */
 function ownerButton(owner) {
-  return h("button.open", { "data-act": "session", "data-i": owner.session, title: owner.title, disabled: owner.session === null }, owner.label);
+  const button = o => h("button.open", { "data-act": "session", "data-i": o.session, title: o.title, disabled: o.session === null }, o.label);
+  return owner.claimants.length === 0 ? button(owner) : h("span.owners", { title: owner.title }, owner.claimants.map(button));
 }
 
 /** One violation: what the agent was told (when it differs from the rule's text), the file and its folder, when, and its session. */

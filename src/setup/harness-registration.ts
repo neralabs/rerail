@@ -149,6 +149,8 @@ export const CLAUDE_HOOK_EVENTS: readonly string[] = [
   "PostToolUseFailure",
   "Stop",
   "StopFailure",
+  "SubagentStart",
+  "SubagentStop",
 ];
 const CLAUDE_TOOL_EVENTS: readonly string[] = ["PreToolUse", "PostToolUse", "PostToolUseFailure"];
 

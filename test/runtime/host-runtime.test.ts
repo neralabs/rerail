@@ -212,6 +212,7 @@ describe("RerailHostRuntime tool samples", () => {
     await runtime.ingest({
       kind: "call", eventId: "call", sessionId: session.sessionId, toolCallId: "t1", toolName: "Bash",
       input: { command: "git push --force", description: "push" },
+      effect: { kind: "command", command: "git push --force", shell: "posix", background: false },
     });
     await runtime.ingest({
       kind: "result", eventId: "result", sessionId: session.sessionId, toolCallId: "t1", toolName: "Bash",

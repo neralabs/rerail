@@ -1514,19 +1514,19 @@ describe("mechanical code rule regressions", () => {
     } finally { await enforcer.close(); }
   });
 
-  // A change no session made is recorded once, for the repository, in Log: a `.rerail` run's audit and steer would be
-  // the recording session's own, as if it had made the change.
-  it.each([["session", 1], ["repository", 0]] as const)("gathers a %s-owned write for the checkout's .rerail runs %i times", async (owner, gathered) => {
+  // A change no agent made steers no one: a `.rerail` run's audit and steer would be the recording session's own, as if
+  // it had made the change.
+  it.each([["writer", 1], ["unattributed", 0]] as const)("gathers a write attributed %s for the checkout's .rerail runs %i times", async (attribution, gathered) => {
     const { recorder } = recordingAudits();
     const enforcer = await rerailOnlyFixture(recorder, "touched-files");
     const gather = vi.spyOn(CheckoutRerailRuns.prototype, "gather").mockImplementation(() => undefined);
     try {
-      await enforcer.openWorkspace(`rerail-${owner}`);
-      await enforcer.auditGeneratedEdits(`rerail-${owner}`, {
+      await enforcer.openWorkspace(`rerail-${attribution}`);
+      await enforcer.auditGeneratedEdits(`rerail-${attribution}`, {
         revision: 1,
         checkpoints: ["edit"],
-        mode: owner === "repository" ? "log" : "steer",
-        owner,
+        mode: attribution === "unattributed" ? "log" : "steer",
+        attributed: { attribution },
         edits: [{ path: "lib/report.py", language: "python", generatedText: "assert True\n" }],
       });
       await enforcer.settleGeneratedEdits();

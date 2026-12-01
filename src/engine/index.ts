@@ -12,8 +12,11 @@ export {
   type AdapterEvent,
   type AdapterSample,
   type AdapterSession,
+  type AgentRef,
+  type CallEffect,
   type EventAnswerFacts,
   type HeldSession,
+  type ProvenanceCapabilities,
   type RerailEventLoop,
   type RerailHost,
   RULE_MESSAGE_TYPE,
@@ -22,11 +25,16 @@ export {
   STEER_STRATEGIES,
   type SteerRule,
   type SteerStrategy,
+  UNKNOWN_EFFECT,
+  writtenFiles,
 } from "./adapter-contract.js";
 export { auditRequestSchema } from "./audit/audit-control-schema.js";
 export { SqliteAuditControlStore } from "./audit/audit-control.js";
 export { SqliteAuditReader, SqliteAuditStore } from "./audit/audit-store.js";
-export { type AuditInput, type AuditRecord, type AuditRecorder, type AuditResult, isUnreadFailure, UNREAD_FAILURE_HEAD } from "./audit/audit.js";
+export {
+  AUDIT_ATTRIBUTIONS, type AuditAttribution, type AuditInput, type AuditRecord, type AuditRecorder, type AuditResult, isUnreadFailure,
+  LOG_REASONS, type LogReason, UNREAD_FAILURE_HEAD,
+} from "./audit/audit.js";
 export { loadPackRuleDocuments } from "./catalog/rule-documents.js";
 export { INSTALLED_PACKS_DIR, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, notRunReason, readRuleCatalog } from "./catalog/rule-catalog.js";
 export { WORKTREE_PACK_ID, WORKTREE_PUBLISHER, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "./catalog/worktree-pack.js";
@@ -154,6 +162,7 @@ export {
   auditRuleSetUses,
   auditUnlistedFailures,
   audits,
+  auditClaimants,
   auditViolations,
   auditViolationsStaging,
   auditSettings,
@@ -161,6 +170,7 @@ export {
   events,
   libraryRules,
   mergeAssistState,
+  provenanceClaims,
   policySessionOwners,
   presentationPreferences,
   repositories,

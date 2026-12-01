@@ -59,12 +59,12 @@ export function overviewBody({ ruleCount, sessionsEver, topCount }) {
 }
 
 /**
- * Violations steered X of Y (a design decision of #196): Y every distinct violation in range, X those recorded by an audit in
- * Steer mode while their rule was on Steer or Block (distinct less the ones recorded in Log mode, the audit's or the
- * rule's), less those whose steer the coding agent declined: the tile opens History by rule's Steered chip, which
- * counts a declined violation under Declined only. `rerails` counts steer deliveries, which can
- * exceed Y, so it is not used. Unmeasured rules (conversation rules, inactive code rules) record none.
- * @param {Record<string, { measured?: boolean, distinctViolations: number, loggedViolations?: number, declinedViolations?: number, declinedLoggedViolations?: number }>} activity
+ * Violations steered X of Y (a design decision of #196): Y every distinct violation in range, X those some audit
+ * steered (sent to the coding agent, though another audit logged the same one), less those whose steer the coding
+ * agent declined: the tile opens History by rule's Steered chip, which counts a declined violation under Declined only.
+ * Unattributed violations are in neither. `rerails` counts steer deliveries, which can exceed Y, so it is not used.
+ * Unmeasured rules (conversation rules, inactive code rules) record none.
+ * @param {Record<string, { measured?: boolean, distinctViolations: number, loggedViolations?: number, declinedViolations?: number }>} activity
  * @returns {{ steered: number, total: number }}
  */
 export function steeredTally(activity) {

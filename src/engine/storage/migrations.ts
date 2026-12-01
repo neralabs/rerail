@@ -218,6 +218,38 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       for (const [table, ddl] of OWNED_HISTORY_TABLES) rebuildTable(database, table, ddl);
     },
   },
+  {
+    // Attribution (docs/attribution-registry.md): an audit's `attribution` and `log_reason`, the derived violations'
+    // copy of the attribution, the rollup's `last_steered_at` (a violation steered anywhere counts as steered, #1031),
+    // and a session's lineage (`dispatched_by_*`). `audit_claimants` and `provenance_claims` are new tables, which the
+    // DDL creates. `audits` is not rebuilt (see `audits-repository-owner`): its columns are added in place. The history
+    // triggers are dropped, and the DDL right after creates them again carrying the attribution and leaving
+    // unattributed violations out of the rollup. The ongoing audits no session owns are the changes the walk of other
+    // worktrees found no session made: they become `unattributed`, and what was derived from them is repaired
+    // (`UNATTRIBUTED_REPAIR`). A session's Log audit of another writer's change cannot be told apart, and stays null. No
+    // floor: an older build never reads the new columns or tables, its audits take a null attribution, which counts as
+    // before, and it creates a trigger only when the trigger is missing, so it keeps these.
+    id: "audit-attribution",
+    up(database) {
+      for (const trigger of AUDIT_HISTORY_TRIGGERS) database.run(sql.raw(`DROP TRIGGER IF EXISTS \`${trigger}\``));
+      addColumn(database, "audits", "attribution",
+        `text CONSTRAINT "audits_attribution" CHECK("audits"."attribution" IN ('writer', 'tie', 'unattributed'))`);
+      addColumn(database, "audits", "log_reason",
+        `text CONSTRAINT "audits_log_reason" CHECK("audits"."log_reason" IN ('rule', 'approval', 'unattributed', 'rewind'))`);
+      addColumn(database, "audit_violations", "attribution", "text");
+      addColumn(database, "audit_violations_staging", "attribution", "text");
+      addColumn(database, "rule_violation_rollup", "last_steered_at", "integer");
+      addColumn(database, "sessions", "dispatched_by_session_id", "text");
+      addColumn(database, "sessions", "dispatched_by_agent_id", "text");
+      const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
+      if (!tables.has("audits")) return;
+      // Only the new column changes, and its value meets its CHECK: the rows' own CHECKs, which a damaged row fails,
+      // have nothing to say about it.
+      withoutRowChecks(database, () => database.run(sql.raw(MARK_UNATTRIBUTED_AUDITS)));
+      if (!["audit_violations", "audit_rule_set_uses", "rule_violation_rollup"].every(table => tables.has(table))) return;
+      for (const statement of UNATTRIBUTED_REPAIR) database.run(sql.raw(statement));
+    },
+  },
 ];
 
 /**
@@ -323,6 +355,45 @@ const SCAN_HISTORY_REPAIR: readonly string[] = [
       ON kept.session_id = scanned.session_id AND kept.rule_id = scanned.rule_id AND kept.violation_key = scanned.violation_key
     GROUP BY kept.session_id, kept.rule_id, kept.violation_key`,
   "DROP TABLE temp.scan_violation_keys",
+];
+
+/** `audit-attribution`: the ongoing audits no session owns are unattributed. */
+const MARK_UNATTRIBUTED_AUDITS = `UPDATE audits SET attribution = 'unattributed'
+    WHERE session_id IS NULL AND origin = 'ongoing' AND attribution IS NULL`;
+
+/**
+ * `audit-attribution`'s repair: the derived violations of the audits it marked take their attribution, their rule sets'
+ * uses go, and each repository rollup row of their keys is recomputed from the sightings that count (or dropped); then
+ * every rollup row takes its latest steered sighting. It does the rollup's work itself: the triggers are dropped.
+ */
+const UNATTRIBUTED_REPAIR: readonly string[] = [
+  `UPDATE audit_violations SET attribution = 'unattributed'
+    WHERE session_id IS NULL AND audit_id IN (SELECT audit_id FROM audits WHERE attribution = 'unattributed')`,
+  "DELETE FROM audit_rule_set_uses WHERE audit_id IN (SELECT audit_id FROM audits WHERE attribution = 'unattributed')",
+  `CREATE TEMP TABLE unattributed_violation_keys AS
+    SELECT DISTINCT repository_id, rule_id, violation_key FROM audit_violations
+    WHERE attribution = 'unattributed' AND rule_id IS NOT NULL`,
+  `DELETE FROM rule_violation_rollup WHERE session_id IS NULL
+    AND (repository_id, rule_id, violation_key) IN (SELECT repository_id, rule_id, violation_key FROM temp.unattributed_violation_keys)`,
+  `INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at, repository_id)
+    SELECT NULL, kept.rule_id, kept.violation_key, max(kept.started_at), max(CASE WHEN kept.logged = 1 THEN kept.started_at END), kept.repository_id
+    FROM temp.unattributed_violation_keys unattributed
+    JOIN audit_violations kept
+      ON kept.session_id IS NULL AND kept.repository_id = unattributed.repository_id AND kept.rule_id = unattributed.rule_id
+        AND kept.violation_key = unattributed.violation_key AND kept.attribution IS NOT 'unattributed'
+    GROUP BY kept.repository_id, kept.rule_id, kept.violation_key`,
+  "DROP TABLE temp.unattributed_violation_keys",
+  `UPDATE rule_violation_rollup SET last_steered_at = (
+      SELECT max(steered.started_at) FROM audit_violations steered
+      WHERE steered.session_id = rule_violation_rollup.session_id AND steered.rule_id = rule_violation_rollup.rule_id
+        AND steered.violation_key = rule_violation_rollup.violation_key AND steered.logged = 0)
+    WHERE session_id IS NOT NULL`,
+  `UPDATE rule_violation_rollup SET last_steered_at = (
+      SELECT max(steered.started_at) FROM audit_violations steered
+      WHERE steered.session_id IS NULL AND steered.repository_id = rule_violation_rollup.repository_id
+        AND steered.rule_id = rule_violation_rollup.rule_id AND steered.violation_key = rule_violation_rollup.violation_key
+        AND steered.logged = 0 AND steered.attribution IS NOT 'unattributed')
+    WHERE session_id IS NULL`,
 ];
 
 /**

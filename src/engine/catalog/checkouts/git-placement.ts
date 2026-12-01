@@ -304,15 +304,26 @@ export function worktreeGitFolderGone(folder: string): boolean {
 /**
  * The Git folder Git reaches for the path `written` that the `.git` file in `folder` holds, only where that path is in
  * one of the two forms Git itself writes there ({@link writtenForm}) and its text is that folder: a clean absolute
- * path, as written; a relative one, joined to `folder`'s real path, as Git joins it, which climbs through no link. The
- * placement ({@link gitFolderOf}) and the gone check ({@link worktreeGitFolderGone}) take it. Undefined for any other
- * spelling, and where that real path cannot be read: the folder is then left to Git.
+ * path, as written; a relative one, joined to `folder`'s real path spelled as the disk stores each name, as Git joins
+ * it to the folder it changed into, which climbs through no link. One spelling for each Git folder, whatever letter
+ * case reached `folder` on macOS, so what is kept by a file in it (its `config.worktree`) is kept once. The placement
+ * ({@link gitFolderOf}) and the gone check ({@link worktreeGitFolderGone}) take it. Undefined for any other spelling,
+ * and where that real path cannot be read: the folder is then left to Git.
  */
 export function gitFolderReached(folder: string, written: string): string | undefined {
   const form = writtenForm(written);
   if (form === "absolute") return resolve(written);
-  const real = form === "relative" ? realOf(folder) : undefined;
+  const real = form === "relative" ? storedRealOf(folder) : undefined;
   return real === undefined ? undefined : resolve(real, written);
+}
+
+/** `path`'s real path through every link, each name spelled as stored ({@link storedPath}); undefined when it cannot be read. */
+function storedRealOf(path: string): string | undefined {
+  try {
+    return storedPath(path);
+  } catch {
+    return undefined;
+  }
 }
 
 /** How a system splits a path a `.git` file holds into names, and which names Git writes there. */

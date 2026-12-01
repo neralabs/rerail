@@ -328,7 +328,7 @@ describe("Rerail daemon", () => {
       body: {
         sessions: [{
           sessionId: "s1", host: "claude-code", cwd: "/workspace", repositoryId: "test-repository", startedAt: 1_000, endedAt: 2_000,
-          eventCount: 3, violationCount: 0, steeredViolations: 0, declinedViolations: 0, lastEventAt: 1_003,
+          eventCount: 3, violationCount: 0, steeredViolations: 0, declinedViolations: 0, lastEventAt: 1_003, dispatchedBy: null,
         }],
         total: 1,
         nextCursor: null,

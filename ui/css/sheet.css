@@ -82,6 +82,7 @@
 .ract .dir{font-family:var(--font-mono);font-size:11.5px;color:var(--muted-foreground);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ract .when{font-size:11.5px;color:var(--muted-foreground);white-space:nowrap;justify-self:end}
 .ract .open{font-family:var(--font-mono);font-size:11.5px;color:var(--brand-foreground);justify-self:end;white-space:nowrap}
+.ract .owners{display:flex;flex-wrap:wrap;gap:2px 10px;justify-self:end}
 /* Delete: a footer pinned to the sheet's bottom while the content runs past it, resting at the end when it does not. */
 .pbody:has(> .pfoot:not([hidden])){display:flex;flex-direction:column;padding-bottom:0}
 .pbody:has(> .pfoot:not([hidden])) > *{flex:none}

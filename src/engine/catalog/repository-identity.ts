@@ -42,7 +42,7 @@ import {
 } from "./checkouts/kept-remote.js";
 import { type GitCouldNotAnswerError, LEGACY_ID_ARGS, LOCATE_ARGS, legacyIdAnswer, locateAnswer } from "./checkouts/git-locate.js";
 import { openNoFollowSync } from "../no-follow.js";
-import { GitUnavailableError, runGit, runGitAsync, sharedRead, type GitReadOptions, type GitReads, type GitResult, type SharedRead } from "../git.js";
+import { GitUnavailableError, runGit, runGitAsync, sharedRead, type GitReadOptions, type GitResult, type SharedRead } from "../git.js";
 import type { RepositoryKey } from "./repository-model.js";
 
 /** Where a checkout keeps its clone id, and which checkout it is. */
@@ -851,49 +851,6 @@ export async function learnWorktreeRegistry(checkout: string, options: GitReadOp
   const place = registryPlace(checkout);
   if (place === undefined) return undefined;
   return await sharedRead(listingWithoutBlocking, place.commonDirectory, options, async () => await listedWithoutBlocking(checkout, place, options));
-}
-
-/**
- * What {@link learnWorktreeList} found: the list stored for the registry's contents as they are now, read with the
- * checkout's placement and no Git, or Git's list being learnt as a process no thread waits on.
- */
-export type WorktreeListLearning =
-  | { readonly kind: "stored"; readonly registry: WorktreeRegistry }
-  | { readonly kind: "learning"; readonly done: Promise<void> };
-
-/**
- * {@link learnWorktreeRegistry} of `checkout` through `git`, where the registry's next ask would start Git and would take
- * what it learns. While the list stored for the registry's contents stands, that list, with nothing started
- * ({@link storedRegistry}): the caller takes it in place of placing the checkout and reading the registry again.
- * Undefined, with nothing started, for a checkout placed by a kept acceptance, whose list the registry reads as before,
- * and where the checkout's placement cannot be read, which the registry then meets as before. Never throws, and what it
- * gives to wait on never rejects.
- */
-export function learnWorktreeList(checkout: string, git: GitReads): WorktreeListLearning | undefined {
-  if (gitAcceptances.has(resolve(checkout))) return undefined;
-  let registry: WorktreeRegistry | undefined;
-  try {
-    registry = storedRegistry(checkout);
-  } catch {
-    return undefined;
-  }
-  if (registry !== undefined) return { kind: "stored", registry };
-  return { kind: "learning", done: git.run(async signal => {
-    await learnWorktreeRegistry(checkout, { signal }).catch(() => undefined);
-  }) };
-}
-
-/**
- * The list stored for the registry of `checkout` while it stands for that registry's contents now, told with no Git:
- * undefined where the checkout's placement is not known from its files or a kept answer ({@link keptOrFromFiles}).
- */
-function storedRegistry(checkout: string): WorktreeRegistry | undefined {
-  const requested = resolve(checkout);
-  const inputs = placementInputs(requested);
-  const location = inputs === undefined ? undefined : keptOrFromFiles(requested, inputs, false);
-  if (location?.git !== true) return undefined;
-  const commonDirectory = physicalPath(dirname(location.identityPath));
-  return storedList({ commonDirectory, unstamped: false }, registryContents(commonDirectory));
 }
 
 /** The lists of a registry read without blocking, by common directory: sessions opening together share one Git process ({@link sharedRead}). */

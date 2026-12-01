@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, watc
 import { mkdtemp, readdir, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   leaveUntaken,
@@ -202,6 +202,49 @@ describe("the home's untaken events", () => {
       // Within a bound of its own, under the case's: a watch that tells nothing fails here, not at the case's timeout.
       const none = new Promise(resolve => setTimeout(resolve, 4_000, "not taken within 4 s"));
       expect(await Promise.race([taken.promise, none])).toEqual({ body: "left later", arrivedAt: 5_000 });
+    } finally {
+      taker.close();
+    }
+  });
+
+  // macOS reported the folder's making, just before the watch opened on it, as a change named for the folder itself: the
+  // watch followed the folder it already watched, marked it with a new id, and the daemon wrote its state file again
+  // right after it started, so a hook could read an id the folder no longer held.
+  it("keep the id of the folder they make and watch, though the watch hears of its making", async () => {
+    for (let trial = 0; trial < 3; trial += 1) {
+      const rerailHome = await home();
+      const followed: Array<string | undefined> = [];
+      const taker = untakenEventTaker(rerailHome, keeper());
+      try {
+        const watched = taker.watch(folder => followed.push(folder));
+        expect(watched).toBe(untakenFolderId(rerailHome));
+        // The notice comes from macOS on its own clock, and only its absence shows the fix: no fake clock can stand in.
+        await delay(500);
+        expect(followed).toEqual([]);
+        expect(untakenFolderId(rerailHome)).toBe(watched);
+      } finally {
+        taker.close();
+      }
+    }
+  });
+
+  // macOS hands the watch of a folder removed and made again by another process one notice, named for the folder.
+  it.runIf(process.platform === "darwin")("follow a folder another process made again in place of theirs with the watch alone", async () => {
+    const rerailHome = await home();
+    const followed: Array<string | undefined> = [];
+    const taker = untakenEventTaker(rerailHome, keeper());
+    try {
+      const next = Promise.withResolvers<string | undefined>();
+      const watched = taker.watch(folder => {
+        followed.push(folder);
+        next.resolve(folder);
+      });
+      removeFolderSync(join(rerailHome, UNTAKEN_EVENTS_DIR));
+      mkdirSync(join(rerailHome, UNTAKEN_EVENTS_DIR));
+      // Within a bound of its own, under the case's: a watch that follows nothing fails here, not at the case's timeout.
+      expect(await Promise.race([next.promise, delay(4_000, "not followed within 4 s")])).toBe(untakenFolderId(rerailHome));
+      expect(followed).toEqual([untakenFolderId(rerailHome)]);
+      expect(followed[0]).not.toBe(watched);
     } finally {
       taker.close();
     }

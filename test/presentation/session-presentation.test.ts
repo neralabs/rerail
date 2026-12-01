@@ -47,7 +47,7 @@ beforeEach(async () => {
     databasePath: database, kernelSocketPath, ui: "bundled", startedAt: 1, packageRoot: home };
   await writeFile(join(home, "daemon.json"), JSON.stringify(state));
   requested = [];
-  sessionContext = { session: { sessionId, host: "claude-code", cwd, repositoryId: "repository-under-test", startedAt: 1, endedAt: null, eventCount: 0 },
+  sessionContext = { session: { sessionId, host: "claude-code", cwd, repositoryId: "repository-under-test", startedAt: 1, endedAt: null, eventCount: 0, dispatchedBy: null },
     hud: { activeRuleCount: 3, steeringCount: 2 }, audit: null };
   response = { presence: "compact", repositoryState: "started", context: {
     daemon: { pid: process.pid, database: { path: database, exists: true }, native: { ok: true } },

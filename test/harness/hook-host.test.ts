@@ -317,6 +317,24 @@ describe("hook host durable state", () => {
     expect(await readPending(path)).toEqual([delivery("steer"), { ...delivery("block"), requested: "block" }]);
   });
 
+  it("hands each agent only its own held steers, keeps every other agent's held, and reads a steer naming no agent as the session's own", async () => {
+    const path = pendingPath(await temporaryDirectory(), "claude-code", "session-1");
+    const subagent = { ...delivery("for the subagent"), agentId: "agent-1" };
+    await mkdir(join(path, ".."), { recursive: true });
+    // A file the hook wrote before deliveries named their agent holds the session's own steers.
+    await writeFile(path, JSON.stringify([delivery("held before agents"), subagent, { ...delivery("unnamed"), agentId: 7 }]));
+    expect(await readPending(path)).toEqual([delivery("held before agents"), subagent]);
+
+    const contextEvents = { PreToolUse: true, SubagentStop: true } as const;
+    expect(await routeDeliveries(path, "PreToolUse", [delivery("found now")], contextEvents)).toEqual([delivery("held before agents"), delivery("found now")]);
+    expect(await readPending(path)).toEqual([subagent]);
+    // Another subagent's event, or one that carries no context, takes nothing.
+    expect(await routeDeliveries(path, "PreToolUse", [], contextEvents, "agent-2")).toEqual([]);
+    expect(await routeDeliveries(path, "SubagentStart", [], contextEvents, "agent-1")).toEqual([]);
+    expect(await routeDeliveries(path, "SubagentStop", [], contextEvents, "agent-1")).toEqual([subagent]);
+    expect(await readPending(path)).toEqual([]);
+  });
+
   it.skipIf(process.platform === "win32")("refuses held steers through a symlink under .rerail, says so, and writes nothing where it leads", async () => {
     const root = await temporaryDirectory();
     const storageRoot = join(root, ".rerail", "sessions");

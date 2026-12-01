@@ -3,7 +3,6 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import {
   assistantCompletionEvent,
   assistantDeltaEvent,
-  callEvent,
   resultEvent,
   turnEndEvent,
   userPromptEvent,
@@ -12,6 +11,7 @@ import {
   type AdapterEvent,
   type AdapterSession,
 } from "../../engine/adapter-contract.js";
+import { piCallEvent } from "./pi-events.js";
 import { AttachRetry, type AttachRetryHost } from "../../harness/attach-retry.js";
 import type { NativeSemanticToolRuntime } from "../../harness/native-semantic-tools.js";
 import { registerPiSemanticTools } from "./pi-semantic-tools.js";
@@ -250,14 +250,10 @@ export function registerPiHostAdapter(pi: ExtensionAPI, runtime: PiHostAdapterRu
     await runtime.ingest(completion(session.sessionId, streamedMessages.delete(messageId)));
   });
   // A tool hook must never block the tool: Pi fails a `tool_call` handler that throws closed.
-  pi.on("tool_call", event => contained("tool_call", (async () => {
-    await ingestEvent(sessionId => callEvent(
-      sessionId,
-      `tool-call:${event.toolCallId}`,
-      event.toolCallId,
-      event.toolName,
-      event.input,
-    ));
+  pi.on("tool_call", (event, context) => contained("tool_call", (async () => {
+    // Pi's calls name no folder: a relative path is the session's, and a dropped call counts with its context's.
+    const session = await sessionOrDrop(sessionId => piCallEvent(sessionId, event, context.cwd));
+    if (session !== undefined) await runtime.ingest(piCallEvent(session.sessionId, event, session.cwd));
   })()));
   pi.on("tool_result", async event => {
     const close = runtime.openToolResult(event.toolCallId);

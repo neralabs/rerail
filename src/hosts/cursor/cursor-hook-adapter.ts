@@ -2,8 +2,10 @@ import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod/v4";
 import {
-  answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts, type RerailEventLoop, type SteerRule,
+  answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type CallEffect, type EventAnswerFacts, type RerailEventLoop,
+  type SteerRule,
 } from "../../engine/adapter-contract.js";
+import { commandEffect, editEffect, hostShell, namedPaths } from "../../harness/tool-inputs.js";
 import { missedSteerDigestEnabled } from "../../engine/experimental-features.js";
 import { ingestCursorTranscript, transcriptCarriesText } from "./cursor-transcript.js";
 import {
@@ -82,6 +84,40 @@ export function cursorSession(input: CursorHookInput): AdapterSession {
   };
 }
 
+/**
+ * Cursor's tools by what they do: its edit tools write the files their input names, its shell tools run a command, its
+ * search and read tools only read. Any other tool (an MCP tool's, a subagent's) may write anything.
+ */
+const CURSOR_TOOLS: Readonly<Record<string, "edit" | "command" | "read">> = {
+  Write: "edit",
+  Edit: "edit",
+  MultiEdit: "edit",
+  StrReplace: "edit",
+  Delete: "edit",
+  ApplyPatch: "edit",
+  Shell: "command",
+  Terminal: "command",
+  Read: "read",
+  Grep: "read",
+  Glob: "read",
+  LS: "read",
+  Search: "read",
+  codebase_search: "read",
+};
+
+/**
+ * What a Cursor tool call does, read from its tool's name and its input. The paths an edit names may be `file:` URIs or
+ * any of Windows' drive forms, so each is read as a path on this machine first; a relative one is read from `folder`.
+ */
+export function cursorCallEffect(toolName: string, input: unknown, folder: string, platform: NodeJS.Platform = process.platform): CallEffect {
+  switch (Object.hasOwn(CURSOR_TOOLS, toolName) ? CURSOR_TOOLS[toolName] : undefined) {
+    case "edit": return editEffect({ paths: namedPaths(input).map(path => cursorPath(path, platform)) }, folder);
+    case "command": return commandEffect(input, hostShell("cursor", platform));
+    case "read": return { kind: "read" };
+    default: return { kind: "other" };
+  }
+}
+
 function eventId(input: CursorHookInput, suffix: string): string {
   const descriptor = cursorSession(input);
   const generation = optionalText(input, "generation_id");
@@ -132,6 +168,8 @@ export function cursorHookEvent(input: CursorHookInput): AdapterEvent {
         input: input.tool_input,
         // Without its own `cwd`, the session's folder falls back to the workspace root, which says nothing of the call.
         ...(optionalText(input, "cwd") === undefined ? {} : { cwd: descriptor.cwd }),
+        // A relative path is read from the call's folder, or without one from the workspace root.
+        effect: cursorCallEffect(toolName, input.tool_input, descriptor.cwd),
       };
     }
     case "postToolUse":

@@ -1,7 +1,7 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -10,7 +10,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { type AdapterDelivery, codeRuleSchema, conflictNote, defaultRerailDatabasePath, type RerailEventLoop, sessionStartNote } from "../../../src/engine/index.js";
-import { SqliteSessionReader } from "../../../src/runtime/index.js";
+import { RerailRuntime, SqliteSessionReader } from "../../../src/runtime/index.js";
 import { claudeHookOutput, handleClaudeEvent } from "../../../src/hosts/claude/claude-hook-adapter.js";
 import { runClaudeHook } from "../../../src/hosts/claude/claude-hook.js";
 import { bindSteerReceipt, type HookInput, type HookOptions } from "../../../src/harness/index.js";
@@ -475,6 +475,51 @@ describe("Claude Code hook with a running daemon", () => {
     expect(paths.filter(path => path.startsWith("/api/"))).toEqual(["/api/presentation"]);
   });
 
+  // Claude Code cancels a SessionEnd hook past 1.5 s and tells the person it failed. A parent session's end waited 2 to
+  // 6 s for the daemon to record and close it; it is the daemon's to finish, and nothing comes back to deliver.
+  it("hands a session's end to a daemon that takes long over it, ending the hook, and the daemon still ends the session", { timeout: 60_000 }, async () => {
+    const root = await temporaryDirectory();
+    startTestRepository(root);
+    vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
+    await startNativeTestDaemon(root);
+    const options = daemonHookOptions(root, { keepDatabase: false });
+    const common = { session_id: "ending-session", cwd: root };
+    await runClaudeHook({ ...common, hook_event_name: "SessionStart", source: "startup" }, options);
+    const held = Promise.withResolvers<void>();
+    const ingest = RerailRuntime.prototype.ingest;
+    const holding = vi.spyOn(RerailRuntime.prototype, "ingest").mockImplementation(async function (this: RerailRuntime, ...args) {
+      if (args[0].kind === "session-end") await held.promise;
+      return await ingest.apply(this, args);
+    });
+    const query = <Row>(sql: string): Row[] => {
+      const database = new Database(defaultRerailDatabasePath(), { readonly: true });
+      try {
+        return database.prepare<[], Row>(sql).all();
+      } finally {
+        database.close();
+      }
+    };
+    const ended = () => query<{ ended: number | null }>("SELECT ended_at AS ended FROM sessions WHERE session_id = 'ending-session'")[0]?.ended ?? null;
+    try {
+      // The hook process as Claude Code runs it, so its end is its process's.
+      const hook = spawn(process.execPath, ["--import", "tsx", join(process.cwd(), "src", "hosts", "claude", "claude-hook.ts")], {
+        env: { ...process.env, CLAUDE_PROJECT_DIR: root, RERAIL_STORAGE_ROOT: options.storageRoot }, stdio: ["pipe", "pipe", "inherit"], windowsHide: true,
+      });
+      const stdout: Buffer[] = [];
+      hook.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+      hook.stdin.end(JSON.stringify({ ...common, hook_event_name: "SessionEnd", reason: "exit" }));
+      const [code] = await once(hook, "close") as [number | null];
+      // The hook ended while the daemon still held its end.
+      expect({ code, stdout: Buffer.concat(stdout).toString("utf8") }).toEqual({ code: 0, stdout: "{}\n" });
+      expect(ended()).toBeNull();
+    } finally {
+      held.resolve();
+      holding.mockRestore();
+    }
+    await vi.waitFor(() => expect(ended()).not.toBeNull(), { timeout: 10_000, interval: 20 });
+    expect(query("SELECT event_id AS eventId FROM events WHERE session_id = 'ending-session' AND kind = 'session-end'")).toEqual([{ eventId: "ending-session:SessionEnd" }]);
+  });
+
   it("ends a reply at its empty last batch and stores the whole reply, blank line kept, as one message", { timeout: 60_000 }, async () => {
     const root = await temporaryDirectory();
     startTestRepository(root);
@@ -626,9 +671,13 @@ describe("Claude Code hook with a running daemon", () => {
       await restoreAccess(scratch);
       return holds;
     }
-    /** Why a folder the user is denied is a place: EACCES on POSIX; on Windows EPERM, whose look again finds it still there. */
-    function deniedReason(folder: string, place: string): unknown {
-      if (process.platform !== "win32") return `EACCES: permission denied, opendir '${folder}'`;
+    /**
+     * Why `place` in `repository` is a place when the user is denied it: EACCES on POSIX; on Windows EPERM, whose look
+     * again finds it still there. The error names the folder the walk opened, below the session folder's real path
+     * (macOS's /tmp is /private/tmp).
+     */
+    async function deniedReason(repository: string, place: string): Promise<unknown> {
+      if (process.platform !== "win32") return `EACCES: permission denied, opendir '${join(await realpath(repository), place)}'`;
       return expect.stringMatching(new RegExp(`^EPERM: operation not permitted, opendir '.+[\\\\/]${place.replaceAll("/", "[\\\\/]")}'$`));
     }
 
@@ -650,7 +699,7 @@ describe("Claude Code hook with a running daemon", () => {
       if (denies) for (const place of places) expect(await deny(join(repository, place))).toBe(true);
       for (let turn = 0; turn < 20; turn += 1) expect(await session.turn()).toEqual({});
 
-      const reasons = places.map(place => (denies ? deniedReason(join(repository, place), place) : "Source exceeds 1000000 byte policy limit"));
+      const reasons = await Promise.all(places.map(async place => (denies ? await deniedReason(repository, place) : "Source exceeds 1000000 byte policy limit")));
       expect(gapRows("places-session")).toHaveLength(10);
       expect(gapPlaces("places-session")).toEqual(places.map((place, index) => ({ path: denies ? place : `${place}/big.py`, reason: reasons[index] })));
     });
@@ -687,12 +736,8 @@ describe("Claude Code hook with a running daemon", () => {
       if (!await deny(locked)) skip("this process reads a folder its user is denied: root, or a Windows token holding the backup privilege");
       for (let turn = 0; turn < 2; turn += 1) await session.turn();
       const recorded = gapRows("restart-session");
-      // The parent lists the folder and the folder refuses its own listing: with EACCES on POSIX, with EPERM on Windows,
-      // whose look again finds the folder still there, as a folder the user is denied stays.
-      const reason = process.platform === "win32"
-        ? expect.stringMatching(/^EPERM: operation not permitted, opendir '.+[\\/]src[\\/]locked'$/)
-        : `EACCES: permission denied, opendir '${locked}'`;
-      expect(recorded).toEqual([{ path: "src/locked", reason }]);
+      // The parent lists the folder and the folder refuses its own listing.
+      expect(recorded).toEqual([{ path: "src/locked", reason: await deniedReason(repository, "src/locked") }]);
 
       await closeNativeTestDaemons();
       await startNativeTestDaemon(repository);
@@ -728,6 +773,7 @@ describe("Claude Code one-shot hook", () => {
       prompt_id: "p1",
       stop_hook_active: false,
       last_assistant_message: "Done.",
+      background_tasks: [],
     }, options)).toEqual({});
 
     expect(eventRows(root, ["session-start", "user-prompt", "call", "turn-end"])).toEqual([
@@ -736,6 +782,8 @@ describe("Claude Code one-shot hook", () => {
       ["claude-session:tool-call:tool-1", "call"],
       ["claude-session:turn:p1", "turn-end"],
     ]);
+    // The session left no command running, so its Stop ends none.
+    expect(eventRows(root, ["background-ended"])).toEqual([]);
   });
 
   it("records each Stop of a turn other Stop hooks keep going as a turn end of its own, and one Stop delivered twice once", async () => {
@@ -976,6 +1024,58 @@ describe("Claude Code one-shot hook", () => {
     expect(receipts).toEqual([["a"]]);
   });
 
+  it("carries a subagent's held steer at its own SubagentStop, keeping it working, and never at the session's Stop", async () => {
+    const root = await temporaryDirectory();
+    const common = { session_id: "claude-session", cwd: root };
+    const { receipts, serve } = receiptServer(join(root, "sessions"));
+    const forSubagent = { ...delivery("steer", editSteer("a", "Fix a."), ["a"]), agentId: "agent-1" };
+
+    // Found at the session's own call, it is the subagent's: the call that found it does not carry it, nor its Stop.
+    expect(await serve({ ...common, hook_event_name: "PreToolUse", tool_name: "Read", tool_use_id: "tool-1", tool_input: {} }, scriptedLoop({ call: [forSubagent] })))
+      .toEqual({});
+    expect(await serve({ ...common, hook_event_name: "Stop", prompt_id: "p1", stop_hook_active: false, last_assistant_message: "Done." }, scriptedLoop({})))
+      .toEqual({});
+    // Starting, the subagent has done nothing yet: its steer waits on.
+    expect(await serve({ ...common, hook_event_name: "SubagentStart", agent_id: "agent-1", agent_type: "Explore" }, scriptedLoop({}))).toEqual({});
+    expect(receipts).toEqual([]);
+
+    const subagentStop = { ...common, hook_event_name: "SubagentStop", agent_id: "agent-1", agent_type: "Explore", last_assistant_message: "Done." };
+    expect(await serve({ ...subagentStop, stop_hook_active: false }, scriptedLoop({}))).toEqual({
+      systemMessage: "◆ R E R A I L · a  steered",
+      hookSpecificOutput: { hookEventName: "SubagentStop", additionalContext: editSteer("a", "Fix a.") },
+    });
+    expect(receipts).toEqual([["a"]]);
+    expect(await serve({ ...common, hook_event_name: "PreToolUse", tool_name: "Read", tool_use_id: "tool-2", tool_input: {} }, scriptedLoop({}))).toEqual({});
+  });
+
+  it("keeps a subagent going once, its steer held for its own next call, which the session's own call does not take", async () => {
+    const root = await temporaryDirectory();
+    const common = { session_id: "claude-session", cwd: root };
+    const { receipts, serve } = receiptServer(join(root, "sessions"));
+    const forSubagent = { ...delivery("steer", editSteer("a", "Fix a."), ["a"]), agentId: "agent-1" };
+    const subagentStop = { ...common, hook_event_name: "SubagentStop", agent_id: "agent-1", agent_type: "Explore", last_assistant_message: "Fixed." };
+
+    expect(await serve({ ...subagentStop, stop_hook_active: true }, scriptedLoop({ "agent-stop": [forSubagent] }))).toEqual({});
+    // The session's own agent holds a steer of its own meanwhile.
+    expect(await serve({ ...common, hook_event_name: "UserPromptSubmit", prompt_id: "p2", prompt: "next" }, scriptedLoop({ "user-prompt": [delivery("steer", editSteer("b", "Fix b."), ["b"])] })))
+      .toEqual({});
+    expect(receipts).toEqual([]);
+
+    const call = { ...common, hook_event_name: "PreToolUse", tool_name: "Read", tool_input: {} };
+    expect(await serve({ ...call, tool_use_id: "tool-1" }, scriptedLoop({}))).toEqual({
+      systemMessage: "◆ R E R A I L · b  steered",
+      hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: editSteer("b", "Fix b.") },
+    });
+    expect(await serve({ ...call, tool_use_id: "tool-2", agent_id: "agent-1", agent_type: "Explore" }, scriptedLoop({}))).toEqual({
+      systemMessage: "◆ R E R A I L · a  steered",
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        additionalContext: editSteer("a", "Fix a.").replace("Rerail found 1 problem in your last edit:", "Rerail finished checking your earlier edits after you moved on:"),
+      },
+    });
+    expect(receipts).toEqual([["b"], ["a"]]);
+  });
+
   it("leaves held steers held and counts nothing at a Stop without prompt_id, as Claude Code before 2.1.196 sends it", async () => {
     const root = await temporaryDirectory();
     const common = { session_id: "claude-session", cwd: root };
@@ -1101,6 +1201,34 @@ describe("Claude Code one-shot hook", () => {
       scriptedLoop({}),
       storageRoot,
     )).toEqual({});
+  });
+
+  // Every Stop that listed no shell task sent `background-ended`, one event row per turn, in sessions that never left a
+  // command running.
+  it("ends background commands at a Stop only in a session that started one, once each", async () => {
+    const root = await temporaryDirectory();
+    const storageRoot = join(root, "sessions");
+    const common = { session_id: "claude-session", cwd: root };
+    const kinds = async (input: HookInput): Promise<string[]> => {
+      const loop = scriptedLoop({});
+      await handleClaudeEvent({ ...common, ...input }, loop, storageRoot);
+      return loop.events.map(event => event.kind);
+    };
+    const stop = (prompt: string, tasks: unknown[]) => kinds({ hook_event_name: "Stop", prompt_id: prompt, last_assistant_message: "Done.", background_tasks: tasks });
+    const call = (id: string, background: boolean) => kinds({
+      hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: id, tool_input: { command: "npm run dev", run_in_background: background },
+    });
+
+    expect(await call("t1", false)).toEqual(["call"]);
+    expect(await stop("p1", [])).toEqual(["turn-end"]);
+    expect(await call("t2", true)).toEqual(["call"]);
+    expect(await stop("p2", [{ id: "b", type: "shell", status: "running" }])).toEqual(["turn-end"]);
+    expect(await stop("p3", [{ id: "a", type: "subagent", status: "running" }])).toEqual(["background-ended", "turn-end"]);
+    expect(await stop("p4", [])).toEqual(["turn-end"]);
+    // A session that ends forgets its command: one resumed under the same id starts none.
+    expect(await call("t3", true)).toEqual(["call"]);
+    expect(await kinds({ hook_event_name: "SessionEnd", reason: "exit" })).toEqual(["session-end"]);
+    expect(await stop("p5", [])).toEqual(["turn-end"]);
   });
 });
 

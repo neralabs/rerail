@@ -1,10 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import type { CallEffect } from "../../../src/engine/index.js";
 import { type AdapterDelivery, conflictNote, type RerailEventLoop, sessionStartNote } from "../../../src/engine/index.js";
+import { codexCallEffect, codexHookEvents } from "../../../src/hosts/codex/codex-event-adapter.js";
 import { codexHookOutput, handleCodexEvent } from "../../../src/hosts/codex/codex-hook-adapter.js";
 import { runCodexHook } from "../../../src/hosts/codex/codex-hook.js";
-import { bindSteerReceipt, type HookInput, type HookOptions } from "../../../src/harness/index.js";
+import { bindSteerReceipt, hostShell, type HookInput, type HookOptions } from "../../../src/harness/index.js";
 import { dashboardOrigin, presentedSessionNoteRules } from "../../../src/presentation/index.js";
 import { answering, countingDaemon, hookOptions, scriptedLoop, serveText, temporaryDirectories, sessionDatabaseQuery, eventRows } from "../../support/hook-events.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
@@ -275,5 +277,52 @@ describe("a Codex hook while the daemon is not reading", () => {
     expect(left.events.map(event => event.kind)).toEqual(["user-prompt"]);
     expect(await handleCodexEvent({ ...common, hook_event_name: "UserPromptSubmit", turn_id: "t3", prompt: "later" }, scriptedLoop({}), storageRoot))
       .toEqual({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "Deferred steer." } });
+  });
+});
+
+describe("Codex's call effects", () => {
+  const cwd = join("/", "repo", "w1");
+  const command = (line: string): CallEffect => ({ kind: "command", command: line, shell: hostShell("codex"), background: false });
+
+  it.each<[string, unknown, CallEffect]>([
+    ["apply_patch", { command: "*** Begin Patch\n*** Update File: src/a.py\n@@\n-x = 0\n+x = 1\n*** Add File: /abs/b.py\n+y\n*** End Patch\n" },
+      { kind: "edit", files: [join(cwd, "src", "a.py"), "/abs/b.py"] }],
+    ["apply_patch", { command: "" }, { kind: "other" }],
+    ["Bash", { command: "make test" }, command("make test")],
+    ["shell", { command: ["bash", "-lc", "make"] }, command("bash -lc make")],
+    ["exec_command", { cmd: "make", workdir: "src" }, command("make")],
+    ["Bash", { description: "no command" }, { kind: "other" }],
+    ["local_shell", { command: "ls" }, command("ls")],
+    ["container.exec", { command: ["ls", "-la"] }, command("ls -la")],
+    ["Read", { file_path: "src/a.py" }, { kind: "read" }],
+    ["mcp__acme__deploy", { path: "src/a.py" }, { kind: "other" }],
+    ["toString", {}, { kind: "other" }],
+  ])("reads %s with %j", (toolName, input, effect) => {
+    expect(codexCallEffect(toolName, input, cwd)).toEqual(effect);
+  });
+
+  it("gives a PreToolUse call its effect beside its tool and input", () => {
+    const [event] = codexHookEvents({
+      session_id: "s", cwd, hook_event_name: "PreToolUse", tool_use_id: "t", tool_name: "Bash", tool_input: { command: "make" },
+    });
+    expect(event).toEqual({
+      kind: "call", eventId: "s:tool-call:t", toolCallId: "t", sessionId: "s", session: { host: "codex", sessionId: "s", cwd },
+      toolName: "Bash", input: { command: "make" }, cwd, effect: command("make"),
+    });
+  });
+
+  it("names the session that started this one from the RERAIL_SESSION_ID it inherited, on its start only", () => {
+    const start = (sessionId: string, environment: NodeJS.ProcessEnv) =>
+      codexHookEvents({ session_id: sessionId, cwd, hook_event_name: "SessionStart", source: "startup" }, environment);
+    expect(start("worker", { RERAIL_SESSION_ID: "orchestrator" })).toEqual([{
+      kind: "session-start", eventId: "worker:session-start:startup",
+      session: { host: "codex", sessionId: "worker", cwd, dispatchedBy: { sessionId: "orchestrator" } },
+    }]);
+    for (const environment of [{}, { RERAIL_SESSION_ID: " " }, { RERAIL_SESSION_ID: "worker" }]) {
+      expect(start("worker", environment)).toEqual([{ kind: "session-start", eventId: "worker:session-start:startup", session: { host: "codex", sessionId: "worker", cwd } }]);
+    }
+    const [prompt] = codexHookEvents({ session_id: "worker", cwd, hook_event_name: "UserPromptSubmit", turn_id: "t1", prompt: "Go" }, { RERAIL_SESSION_ID: "orchestrator" });
+    expect(prompt).toMatchObject({ session: { host: "codex", sessionId: "worker", cwd } });
+    expect(prompt).not.toHaveProperty("session.dispatchedBy");
   });
 });
