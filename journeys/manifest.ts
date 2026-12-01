@@ -44,4 +44,14 @@ export const JOURNEYS: JourneyDeclaration[] = [
       hosts: ["claude-code"],
     },
   },
+  {
+    id: "packs",
+    file: "generated/packs.journey.ts",
+    tier: "scripted",
+    covers: {
+      commands: ["packs add", "packs list"],
+      routes: ["GET /api/repository/rules", "PUT /api/repository/settings", "GET /api/violations", "GET /api/rules/activity", "GET /api/sessions/{sessionId}"],
+      hosts: ["claude-code", "codex", "cursor"],
+    },
+  },
 ];

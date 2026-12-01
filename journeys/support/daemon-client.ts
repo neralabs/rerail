@@ -51,6 +51,7 @@ export function accessLink(state: Pick<DaemonFile, "url" | "accessToken">, page:
 export interface DaemonClient {
   get<T>(path: string, query?: Record<string, string>): Promise<T>;
   post<T>(path: string, body: unknown): Promise<T>;
+  put<T>(path: string, body: unknown): Promise<T>;
 }
 
 /** `path` with `query` on the daemon `state` records, which must serve http: one over https pins its own certificate. */
@@ -77,6 +78,7 @@ export function daemonClient(sandbox: Pick<Sandbox, "rerailHome">): DaemonClient
   return {
     get: (path, query = {}) => send("GET", path, query),
     post: (path, body) => send("POST", path, {}, body),
+    put: (path, body) => send("PUT", path, {}, body),
   };
 }
 
