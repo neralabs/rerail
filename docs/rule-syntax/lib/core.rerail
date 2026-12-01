@@ -130,15 +130,15 @@
 // do in a file of no language.
 // source(d, sp): the whole file as one span. match_all over it gives spans with lines.
 .decl source(d: number, sp: span)
-// src_line(d, 12, sp): physical line 12, without its terminator. Python and text-only documents split as
-// str.splitlines() does (\r, \v, \f, \x1c-\x1e, \x85 and the Unicode separators also end a line), as the linter's
-// `lines` regexes do; others split at \n only.
+// src_line(d, 12, sp): physical line 12, without its terminator, as line(n, l) numbers lines: a Python document's
+// end at \r\n, \r and \n (Ruff's), an ECMAScript document's at those, U+2028 and U+2029 too (ESLint's), others at
+// \n only. An empty file has one line, empty.
 // A Datalog version over match_all would be exact for \n only, so it is native.
 .decl src_line(d: number, l: number, sp: span)
 // src_line_lf(d, 12, sp): line 12 split at \n only, a \r kept (a regex rule's `terminators: "lf"`).
 .decl src_line_lf(d: number, l: number, sp: span)
-// tape_line(d, 12, sp): line 12 as line(n, l) numbers lines (\r\n, \r and \n for Python, the linter's), the empty
-// line after a final terminator included: the lines a `layout` rule reads.
+// tape_line(d, 12, sp): line 12 as line(n, l) numbers lines (\r\n, \r and \n for Python, those, U+2028 and U+2029
+// for ECMAScript: the linter's), the empty line after a final terminator included: the lines a `layout` rule reads.
 .decl tape_line(d: number, l: number, sp: span)
 // split_line follows Python str.splitlines(), for text scanners: CRLF is one boundary;
 // LF, CR, VT, FF, FS, GS, RS, NEL, U+2028 and U+2029 also split. Empty input has no rows.
@@ -571,6 +571,11 @@
 // option_item("memberSyntaxSortOrder", 0, "none"): element i of a list-valued option, from 0, so its order
 // is kept. A boolean option is "true" or "false"; a list option has no `option` row.
 .decl option_item(name: symbol, i: number, v: symbol) extensible
+// option_takes("ceiling", "[1-9][0-9]*", "a whole number of at least 1"): a rule states, as facts, the values an
+// option of it takes: those whose JSON text the regex matches whole (10 is `10`, "10" is `"10"`), the last column
+// saying which in words. The engine runs nothing on them; describeRr lists them, and Rerail refuses a setting, or a
+// pack's config, that gives the option another value. An option with none takes any value an `option` fact holds.
+.decl option_takes(name: symbol, pattern: symbol, what: symbol) extensible
 // signed_list("allow/exec.txt", "scripts/build.py"): approved exceptions; the signature check is native so a
 // rule cannot accept an edited list. A list whose signature fails has no rows, and an input_error row instead.
 .decl signed_list(path: symbol, entry: symbol)  // entries of a signed allowlist; refused if the signature fails

@@ -1,17 +1,19 @@
 //! Lossless public findings, lowered through the same relational planner as the rule. The existing
 //! five-column `violation` output is an index, not the full diagnostic. Each `.violation` (and each error
 //! directive) has its own relation of typed columns (decision 0249 §6, `diagnostic_name`): a row describes itself
-//! (policy, clause, code, path, line, at, message, its tag and each parameter's name beside its value), so tabs,
-//! newlines, numeric parameters, tags and distinct witnesses are kept as values, and no reader parses a text.
+//! (policy, clause, code, path, line, at, message, the at's column, its tag and each parameter's name beside its
+//! value), so tabs, newlines, numeric parameters, tags and distinct witnesses are kept as values, and no reader parses
+//! a text.
 use super::*;
 
 /// The relations' name's start: `rr_diagnostic_<digest>`, one relation for each finding and form (a node's or a
 /// place's).
 pub const PREFIX: &str = "rr_diagnostic_";
 
-/// The columns before a finding's parameters: its policy, clause, code, path, line, place (`at`), message, and
+/// The columns before a finding's parameters: its policy, clause, code, path, line, place (`at`), message, the `at`'s
+/// 0-based byte column in its line (`col`, as the `violation` index gives it; 0 for a place or a tool call), and
 /// whether it has a tag (`tagged`, then `tag`).
-pub const HEAD: [&str; 8] = ["policy", "clause", "code", "path", "line", "at", "message", "tagged"];
+pub const HEAD: [&str; 9] = ["policy", "clause", "code", "path", "line", "at", "message", "col", "tagged"];
 
 /// The start of a hole column's name (`hole0`, …): a message placeholder's value, last in a finding's relation. The
 /// writer composes `message` from them and the template and writes the row without them (decision 0225 §3).
@@ -126,7 +128,7 @@ impl Lowerer {
             name: clause.to_owned(), arity: 1, code: FindingCode::Constant(code.to_owned()), node: false,
             places: true, columns: vec![("at".to_owned(), "span".to_owned())], message: String::new(), tag: None,
         };
-        self.diagnostic_rule(policy, &finding, &[Term::Int(0)], Term::Int(0), body, true)
+        self.diagnostic_rule(policy, &finding, &[Term::Int(0)], (Term::Int(0), Term::Int(0)), body, true)
     }
 
     pub(super) fn diagnostics(&mut self, policy: &str, finding: &Violation) -> Result<(), Error> {
@@ -139,78 +141,28 @@ impl Lowerer {
         }
         body.push(atom("doc", vec![v("rr_d"), v("rr_p"), Term::Wild]));
         body.push(atom("line", vec![cols[0].clone(), v("rr_l")]));
-        self.diagnostic_rule(policy, finding, &cols, cols[0].clone(), body, false)?;
+        body.push(atom("col", vec![cols[0].clone(), v("rr_c")]));
+        self.diagnostic_rule(policy, finding, &cols, (cols[0].clone(), v("rr_c")), body, false)?;
         if finding.places {
             let mut args = vec![v("rr_p"), v("rr_l")];
             args.extend(cols.iter().skip(1).cloned());
             let body = vec![atom(&place_relation(&finding.name), args)];
-            self.diagnostic_rule(policy, finding, &cols, Term::Int(0), body, true)?;
+            self.diagnostic_rule(policy, finding, &cols, (Term::Int(0), Term::Int(0)), body, true)?;
         }
         Ok(())
     }
 
-    fn diagnostic_rule(&mut self, policy: &str, finding: &Violation, cols: &[Term], at: Term, mut body: Vec<Literal>, place: bool) -> Result<(), Error> {
-        let column = |key: &str| finding.columns.iter().position(|(name, _)| name == key)
-            .ok_or_else(|| Error::Syntax(format!(".violation {} message: no column {key}", finding.name)));
-        let string_column = |i: usize| if matches!(finding.columns[i].1.as_str(), "symbol" | "sym") {
-            cols[i].clone()
-        } else { number(if i == 0 && place { at.clone() } else { cols[i].clone() }) };
-        // The message's placeholders' values, in order; its texts are not the program's (decision 0225 §3): the
-        // writer puts them in from the template (`message_of`), so a message's edit is no edit of the rules.
-        let (_, keys) = message_parts(&finding.message).map_err(|e| Error::Syntax(format!(".violation {} message: {e}", finding.name)))?;
-        let mut holes = Vec::new();
-        for key in &keys {
-            let value = self.fresh("message");
-            let term = if let Some((node, property)) = key.split_once('.') {
-                let i = column(node)?;
-                match property {
-                    "line" if i == 0 => number(v("rr_l")),
-                    "line" => { body.push(atom("line", vec![cols[i].clone(), v(&value)])); number(v(&value)) }
-                    "name" => {
-                        if i == 0 && place { return Err(Error::Syntax(format!(".violation {} message: a place has no name", finding.name))); }
-                        let child = self.fresh("message_name");
-                        body.push(atom("field", vec![cols[i].clone(), s("name"), v(&child)]));
-                        body.push(atom("text", vec![v(&child), v(&value)]));
-                        v(&value)
-                    }
-                    _ => return Err(Error::Syntax(format!(".violation {} message: unsupported property {key}", finding.name))),
-                }
-            } else if let Some((relation, argument)) = key.strip_suffix(')').and_then(|key| key.split_once('(')) {
-                let i = column(argument)?;
-                if !self.prog.decls.contains_key(relation) {
-                    return Err(Error::Syntax(format!(".violation {} message: no relation {relation}", finding.name)));
-                }
-                body.push(atom(relation, vec![cols[i].clone(), v(&value)]));
-                v(&value)
-            } else {
-                let i = column(key)?;
-                if matches!(finding.columns[i].1.as_str(), "node" | "span" | "loc") {
-                    if i == 0 && place { s("") } else {
-                        body.push(atom("text", vec![cols[i].clone(), v(&value)]));
-                        v(&value)
-                    }
-                } else { string_column(i) }
-            };
-            holes.push(term);
-        }
-        // The template beside the program, for `rr::print` and the writer (`MESSAGE`).
-        let setting = (MESSAGE.to_owned(), format!("{} {}", finding.name, rerail_rr_syntax::syntax::quote(&finding.message)));
-        if !finding.message.is_empty() && !self.prog.settings.contains(&setting) {
-            self.prog.settings.push(setting);
-        }
-        // A code from a column of another type than text: its text, as a code is.
-        let code = match &finding.code {
-            FindingCode::Name => s(&finding.name),
-            FindingCode::Constant(code) => s(code),
-            FindingCode::Column(i) if matches!(finding.columns[*i].1.as_str(), "symbol" | "sym") => cols[*i].clone(),
-            FindingCode::Column(i) => number(cols[*i].clone()),
-        };
+    /// The rule of `finding`'s relation (`HEAD`): its row of the `.violation`'s columns `cols`, at `at` in column `col`
+    /// of its line (its own row's, so a reader pairs each message with its own column), `place` where `at` is a place's.
+    fn diagnostic_rule(&mut self, policy: &str, finding: &Violation, cols: &[Term], (at, col): (Term, Term), mut body: Vec<Literal>, place: bool) -> Result<(), Error> {
+        let row = DiagnosticRow { finding, cols, at: &at, place };
+        let holes = self.message_holes(&row, &mut body)?;
         // The row: the head (`HEAD`), the tag when there is one, each parameter's name beside its value, then the
         // message's placeholders' values (`HOLE`), a text each. The rule leaves `message` empty: the writer makes it
         // from the template and the holes, and writes the row without them (`compose_message`, decision 0225 §3).
         let at_type = if place { "int" } else { column_type(&finding.columns[0].1) };
-        let mut decl: Vec<(String, String)> = HEAD.iter().zip(["sym", "sym", "sym", "sym", "int", at_type, "sym", "int"]).map(|(c, t)| ((*c).to_owned(), t.to_owned())).collect();
-        let mut args = vec![s(policy), s(&finding.name), code, v("rr_p"), v("rr_l"), at, s(""), Term::Int(i64::from(finding.tag.is_some()))];
+        let mut decl: Vec<(String, String)> = HEAD.iter().zip(["sym", "sym", "sym", "sym", "int", at_type, "sym", "int", "int"]).map(|(c, t)| ((*c).to_owned(), t.to_owned())).collect();
+        let mut args = vec![s(policy), s(&finding.name), row.code(), v("rr_p"), v("rr_l"), at, s(""), col, Term::Int(i64::from(finding.tag.is_some()))];
         if let Some(i) = finding.tag {
             decl.push(("tag".to_owned(), column_type(&finding.columns[i].1).to_owned()));
             args.push(cols[i].clone());
@@ -232,6 +184,105 @@ impl Lowerer {
         }
         self.prog.rules.push(Rule { head: Atom { rel: rel.into(), args: args.into(), neg: false, gated: false }, body: body.into() });
         Ok(())
+    }
+
+    /// The values of the placeholders of `row`'s finding's message, in order, each read in `body`; its texts are not the
+    /// program's (decision 0225 §3): the writer puts them in from the template (`message_of`), kept beside the program
+    /// (`MESSAGE`) for `rr::print` and the writer, so a message's edit is no edit of the rules.
+    fn message_holes(&mut self, row: &DiagnosticRow<'_>, body: &mut Vec<Literal>) -> Result<Vec<Term>, Error> {
+        let finding = row.finding;
+        let (_, keys) = message_parts(&finding.message).map_err(|e| Error::Syntax(format!(".violation {} message: {e}", finding.name)))?;
+        let holes = keys.iter().map(|key| self.message_hole(row, key, body)).collect::<Result<Vec<_>, _>>()?;
+        let setting = (MESSAGE.to_owned(), format!("{} {}", finding.name, rerail_rr_syntax::syntax::quote(&finding.message)));
+        if !finding.message.is_empty() && !self.prog.settings.contains(&setting) {
+            self.prog.settings.push(setting);
+        }
+        Ok(holes)
+    }
+
+    /// The value of the message placeholder `key` of `row`'s finding, as a text, read in `body`: a column's, a node's
+    /// text, its line or name, or a relation's value of it.
+    fn message_hole(&mut self, row: &DiagnosticRow<'_>, key: &str, body: &mut Vec<Literal>) -> Result<Term, Error> {
+        let value = self.fresh("message");
+        if let Some((node, property)) = key.split_once('.') {
+            return self.property_hole(row, (row.column(node)?, property), key, &value, body);
+        }
+        if let Some((relation, argument)) = key.strip_suffix(')').and_then(|key| key.split_once('(')) {
+            let i = row.column(argument)?;
+            if !self.prog.decls.contains_key(relation) {
+                return Err(Error::Syntax(format!(".violation {} message: no relation {relation}", row.finding.name)));
+            }
+            body.push(atom(relation, vec![row.cols[i].clone(), v(&value)]));
+            return Ok(v(&value));
+        }
+        Ok(row.column_hole(row.column(key)?, &value, body))
+    }
+
+    /// The value of the message placeholder `key`, property `property` of `row`'s column `i` (`{a.line}`, `{a.name}`),
+    /// read in `body` into `value`.
+    fn property_hole(&mut self, row: &DiagnosticRow<'_>, (i, property): (usize, &str), key: &str, value: &str, body: &mut Vec<Literal>) -> Result<Term, Error> {
+        match property {
+            "line" if i == 0 => Ok(number(v("rr_l"))),
+            "line" => {
+                body.push(atom("line", vec![row.cols[i].clone(), v(value)]));
+                Ok(number(v(value)))
+            }
+            "name" if i == 0 && row.place => Err(Error::Syntax(format!(".violation {} message: a place has no name", row.finding.name))),
+            "name" => {
+                let child = self.fresh("message_name");
+                body.push(atom("field", vec![row.cols[i].clone(), s("name"), v(&child)]));
+                body.push(atom("text", vec![v(&child), v(value)]));
+                Ok(v(value))
+            }
+            _ => Err(Error::Syntax(format!(".violation {} message: unsupported property {key}", row.finding.name))),
+        }
+    }
+}
+
+/// What a finding's row is made of (`diagnostic_rule`): its `.violation`, the terms of its columns, the term of its
+/// `at`, and whether that is a place's (an integer, no node).
+struct DiagnosticRow<'f> {
+    finding: &'f Violation,
+    cols: &'f [Term],
+    at: &'f Term,
+    place: bool,
+}
+
+impl DiagnosticRow<'_> {
+    /// The index of the finding's column named `key`.
+    fn column(&self, key: &str) -> Result<usize, Error> {
+        self.finding.columns.iter().position(|(name, _)| name == key).ok_or_else(|| Error::Syntax(format!(".violation {} message: no column {key}", self.finding.name)))
+    }
+
+    /// Column `i`'s value as a text: a symbol's own, else its number's (the place's, where `at` is one).
+    fn text(&self, i: usize) -> Term {
+        if matches!(self.finding.columns[i].1.as_str(), "symbol" | "sym") {
+            return self.cols[i].clone();
+        }
+        number(if i == 0 && self.place { self.at.clone() } else { self.cols[i].clone() })
+    }
+
+    /// The value of the message placeholder naming column `i`, as a text: a node's text, read in `body` into `value`
+    /// (none for a place's `at`), or the column's own value.
+    fn column_hole(&self, i: usize, value: &str, body: &mut Vec<Literal>) -> Term {
+        if !matches!(self.finding.columns[i].1.as_str(), "node" | "span" | "loc") {
+            return self.text(i);
+        }
+        if i == 0 && self.place {
+            return s("");
+        }
+        body.push(atom("text", vec![self.cols[i].clone(), v(value)]));
+        v(value)
+    }
+
+    /// The finding's code: the violation's name, a constant, or a column's value as a text (a code is a text).
+    fn code(&self) -> Term {
+        match &self.finding.code {
+            FindingCode::Name => s(&self.finding.name),
+            FindingCode::Constant(code) => s(code),
+            FindingCode::Column(i) if matches!(self.finding.columns[*i].1.as_str(), "symbol" | "sym") => self.cols[*i].clone(),
+            FindingCode::Column(i) => number(self.cols[*i].clone()),
+        }
     }
 }
 
@@ -278,7 +329,7 @@ impl Lowerer {
         let at_call = atom(TOOL_CALLS[0], vec![cols[0].clone(), Term::Wild]);
         let place = [Literal::Cmp { l: v("rr_p"), op: "=", r: s("") }, Literal::Cmp { l: v("rr_l"), op: "=", r: Term::Int(0) }];
         let body = [atom(&f.name, cols.clone()), at_call.clone()].into_iter().chain(place).collect();
-        self.diagnostic_rule(policy, f, &cols, cols[0].clone(), body, false)?;
+        self.diagnostic_rule(policy, f, &cols, (cols[0].clone(), Term::Int(0)), body, false)?;
         self.declare_violation_index();
         let args = [s(policy), s(&f.name), finding_code(f), s(""), Term::Int(0), Term::Int(0)];
         self.prog.rules.push(Rule { head: Atom { rel: "violation".into(), args: args.into(), neg: false, gated: false }, body: [atom(&f.name, cols), at_call].into() });

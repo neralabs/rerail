@@ -9,43 +9,15 @@
  *
  * Each case below is one loop; the test asserts exactly which lines the rule reports.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../src/engine/native/native.js";
-import { readRuleDocument } from "../../../../src/engine/catalog/rule-documents.js";
-import { repositoryPath } from "../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
 const RULE_ID = "phpcs-squiz-php-disallow-size-functions-in-loops";
-const RULE_PATH = repositoryPath("packs", "php", "rules", `${RULE_ID}.json`);
-
-const evaluationSchema = z.object({
-  violations: z.array(z.object({ path: z.string(), message: z.string(), span: z.object({ startLine: z.number().int().nonnegative() }) })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-function compile(): NativeCompiledCodeRuleDsl {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  const document = readRuleDocument(RULE_PATH);
-  return runtime.compile(JSON.stringify(document.rule), "json", capabilities);
-}
 
 /** The 1-based lines the rule reports in `source`, each with its message. */
-function findings(compiled: NativeCompiledCodeRuleDsl, source: string): { line: number; message: string }[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "php", path: "src/loop.php", source }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(compiled.evaluate(input, "report")));
-  expect(result.failures).toEqual([]);
-  return result.violations.map(violation => ({ line: violation.span.startLine + 1, message: violation.message })).sort((a, b) => a.line - b.line);
+async function findings(source: string): Promise<{ line: number; message: string }[]> {
+  const reported = await packRuleFindings("php", RULE_ID, [{ path: "src/loop.php", source }]);
+  return reported.map(finding => ({ line: startOf(finding)[0], message: finding.message })).sort((a, b) => a.line - b.line);
 }
 
 const php = (...lines: string[]) => ["<?php", ...lines, ""].join("\n");
@@ -97,36 +69,36 @@ const SILENT: ReadonlyArray<[string, string]> = [
   ["a list changed through array_push with a comment before its argument", php("for ($i = 0; $i < count($list); $i++) {", "    array_push(/* grow */ $list, ...expand($list[$i]));", "}")],
 ];
 
-describe(RULE_ID, () => {
-  it.each(REPORTED)("reports %s", (_name, source) => {
-    const reported = findings(compile(), source);
+describe(RULE_ID, { timeout: PACK_RULE_TIMEOUT }, () => {
+  it.each(REPORTED)("reports %s", async (_name, source) => {
+    const reported = await findings(source);
     expect(reported.map(finding => finding.line)).toEqual([2]);
   });
 
-  it.each(SILENT)("stays silent on %s", (_name, source) => {
-    expect(findings(compile(), source)).toEqual([]);
+  it.each(SILENT)("stays silent on %s", async (_name, source) => {
+    expect(await findings(source)).toEqual([]);
   });
 
-  it("judges each size call by its own loop, not by the loops around it", () => {
-    expect(findings(compile(), NESTED).map(finding => finding.line)).toEqual([3]);
+  it("judges each size call by its own loop, not by the loops around it", async () => {
+    expect((await findings(NESTED)).map(finding => finding.line)).toEqual([3]);
   });
 
-  it("reports only the sizes the loop leaves alone when one condition measures several values", () => {
+  it("reports only the sizes the loop leaves alone when one condition measures several values", async () => {
     const source = php("while (count($values) && count($temp) < count($subarray)) {", "    $temp[] = array_shift($values);", "}");
-    const reported = findings(compile(), source);
+    const reported = await findings(source);
     expect(reported).toHaveLength(1);
     expect(reported[0]?.message).toContain("$subarray");
   });
 
-  it("names the measured value and the safe rewrite in its message", () => {
-    const [finding] = findings(compile(), REPORTED[0]![1]);
+  it("names the measured value and the safe rewrite in its message", async () => {
+    const [finding] = await findings(REPORTED[0]![1]);
     expect(finding?.message).toBe(
       "Assign the size of $items to a variable before the loop and use that in the condition; as written it is recomputed on every pass.",
     );
   });
 
-  it("names the value, not the label, of a named argument", () => {
-    const [finding] = findings(compile(), php("while (strlen(string: $text) > $pos) {", "    $pos++;", "}"));
+  it("names the value, not the label, of a named argument", async () => {
+    const [finding] = await findings(php("while (strlen(string: $text) > $pos) {", "    $pos++;", "}"));
     expect(finding?.message).toContain("Assign the size of $text to a variable");
   });
 });

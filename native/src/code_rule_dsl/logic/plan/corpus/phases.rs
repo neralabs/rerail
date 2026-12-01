@@ -142,12 +142,29 @@ pub fn declared(prog: &Program) -> Option<Declared> {
     Some(Declared { name, exports: list("export") })
 }
 
-/// The phase program `name`, with its `#include`s read in: the first of `candidates` that exists.
+/// The phase program `name`, with its `#include`s read in: the first of `candidates` that exists (`parsed`'s text).
 fn source(name: &str, dir: Option<&Path>) -> Result<Option<String>> {
+    Ok(parsed(name, dir)?.map(|read| read.0.clone()))
+}
+
+/// The phase program `name`'s text (`source`) and program (`rr::parse`), kept by the thread's session while its file
+/// and every file its text includes read as they did (`session::kept_phase`, decision 0729): each program of a check
+/// read and lowered every phase program it reads again, and so did each check of them (`checked`).
+fn parsed(name: &str, dir: Option<&Path>) -> Result<Option<super::session::PhaseProgram>> {
     let Some(path) = locate(name, dir) else {
         return Ok(None);
     };
-    crate::code_rule_dsl::logic::settings::program_text(&path).map(Some).map_err(Error::Plan)
+    if let Some(kept) = super::session::kept_phase(&path) {
+        return Ok(Some(kept));
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|e| Error::Plan(format!("{}: {e}", path.display())))?;
+    let read = std::iter::once(path.clone()).chain(crate::code_rule_dsl::logic::rr::included_files(&raw)?);
+    let files: Vec<crate::code_rule_dsl::logic::rr::LibraryFile> = read.map(|p| crate::code_rule_dsl::logic::rr::LibraryFile::now(&p)).collect();
+    let src = crate::code_rule_dsl::logic::settings::program_text(&path).map_err(Error::Plan)?;
+    let program = crate::code_rule_dsl::logic::rr::parse(&src)?;
+    let kept = std::sync::Arc::new((src, program));
+    super::session::keep_phase(path, files, std::sync::Arc::clone(&kept));
+    Ok(Some(kept))
 }
 
 /// The engine's own phase programs' directory: where a phase is found when no `phase_dir` is given (`locate`), and
@@ -237,7 +254,7 @@ pub(super) fn wanted(prog: &Program, dir: Option<&Path>) -> Result<BTreeMap<Stri
     let mut out: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     let candidates = read.into_iter().filter(|r| !made.contains(r) && prog.decls.contains_key(*r) && reached.as_ref().is_none_or(|s| s.contains(r)));
     for (rel, (phase, export)) in candidates.filter_map(|rel| Some((rel, other_phases_export(rel, own)?))) {
-        if source(phase, dir)?.is_some() {
+        if parsed(phase, dir)?.is_some() {
             out.entry(phase.to_owned()).or_default().push((rel.to_owned(), export.to_owned()));
         }
     }
@@ -274,8 +291,8 @@ pub fn is_phased(rel: &str) -> bool {
 }
 
 /// A batch of policies run one after another over one tree (`tools::run_policies`): while it is held, phase 1's runs
-/// are kept by their inputs and taken again by a policy whose run has the same ones. Nothing is kept past it, so an
-/// edit between batches is never missed.
+/// are kept by their inputs and taken again by a policy whose run has the same ones, and so is every later phase's
+/// (`run_phase`). Nothing is kept past it, so an edit between batches is never missed.
 ///
 /// The batch is one run of the frames' spaces too (O-store-single-program): its policies share one run token, as a
 /// run's nested programs do. Each policy counted as its own run of the root's cross-file space, so a policy's kept
@@ -290,6 +307,8 @@ static BATCH: std::sync::Mutex<Option<BatchRuns>> = std::sync::Mutex::new(None);
 impl Batch {
     pub fn enter() -> Batch {
         *BATCH.lock().expect("the batch's phase runs") = Some(BatchRuns::new());
+        *BATCH_PHASES.lock().expect("the batch's phase runs") = Some(Default::default());
+        super::session::batch_begins();
         Batch(super::UnderWay::enter(), Reading::enter())
     }
 
@@ -311,6 +330,7 @@ impl Batch {
 impl Drop for Batch {
     fn drop(&mut self) {
         *BATCH.lock().expect("the batch's phase runs") = None;
+        *BATCH_PHASES.lock().expect("the batch's phase runs") = None;
         *BATCH_PLANS.lock().expect("the batch's plans") = None;
     }
 }
@@ -389,7 +409,7 @@ pub(super) fn batch_plans(root: &str, plan: [u8; 32], also: &[[u8; 32]]) -> Opti
 pub struct PhaseRun {
     pub name: String,
     pub report: Report,
-    /// The rows of each export its reader read (the run made no other).
+    /// The rows of each export its reader read (a run a batch shares makes the others' too, `run_phase`).
     pub exports: Vec<(String, usize)>,
 }
 
@@ -399,9 +419,7 @@ pub(crate) type Facts = BTreeMap<String, Vec<Vec<Value>>>;
 /// phases' runs, in the order they ran.
 pub(crate) fn facts(prog: &Program, root: &Path, scratch: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<(Facts, Vec<PhaseRun>)> {
     // A phase's own run: its upstream facts were worked out by the run that started it.
-    if let Some(me) = declared(prog)
-        && let Some(f) = HANDED_DOWN.with(|h| h.borrow().last().filter(|(n, _)| *n == me.name).map(|(_, f)| Facts::clone(f)))
-    {
+    if let Some(f) = handed_down_to(prog) {
         return Ok((f, Vec::new()));
     }
     let (mut facts, mut runs) = (Facts::new(), Vec::new());
@@ -412,83 +430,260 @@ pub(crate) fn facts(prog: &Program, root: &Path, scratch: &Path, modes: &str, bi
         return Ok((facts, runs));
     }
     let dir = options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from);
+    let site = Site { root, scratch, modes, binding, chunk_nodes, typing, options, dir: dir.as_deref() };
     for (name, reads) in wanted(prog, dir.as_deref())? {
         // Phase 1 ran before any phase, for the run (`PhaseOne`): its exports are handed on as it left them. A run
         // that did not run it (given its files, or with `RERAIL_SOURCES_PHASE=off`) reads none.
         if name == SOURCES {
-            let src = source(&name, dir.as_deref())?.expect("sources.rerail, a builtin phase program");
-            let program = crate::code_rule_dsl::logic::rr::parse(&src)?;
-            let rows = PHASE_ONE.with(|p| p.borrow().as_ref().map(|o| o.rows.clone())).unwrap_or_default();
-            hand_on(&name, &program, &reads, &rows, &mut facts)?;
+            hand_on(&reads, &PHASE_ONE.with(|p| p.borrow().as_ref().map(|o| o.rows.clone())).unwrap_or_default(), &mut facts);
             continue;
         }
-        // An earlier phase that reads a phase of its own runs that one first, inside its run (struct, then types).
-        let _running = Running::enter(&name)?;
-        let src = source(&name, dir.as_deref())?.expect("a phase program");
-        let program = crate::code_rule_dsl::logic::rr::parse(&src)?;
-        // A later phase sees the libraries only through what earlier ones hand on (0083 §1: P3 loads nothing).
-        if derives_load(prog) && loads_documents(&program, dir.as_deref(), &mut BTreeSet::new())? {
-            return Err(Error::Plan(format!("a program reading phase {name}, whose fixed point loaded documents, loads documents itself: it reads the libraries through {name}'s exports")));
-        }
-        let declared = declared(&program).ok_or_else(|| Error::Plan(format!("{name}.rerail: no `.phase {name}`")))?;
-        if declared.name != name {
-            return Err(Error::Plan(format!("{name}.rerail says `.phase {}`", declared.name)));
-        }
-        for export in &declared.exports {
-            let cols = program.decls.get(export.as_str()).ok_or_else(|| Error::Plan(format!("{name}.rerail exports {export}, which it does not declare")))?;
-            if let Some((c, _)) = cols.iter().find(|(_, t)| t == "node") {
-                return Err(Error::Plan(format!("{name}.rerail exports {export}, whose column {c} is a node: an export names symbols, which an edit does not renumber")));
-            }
-            if cols.first().is_none_or(|(_, t)| t != "symbol" && t != "sym") {
-                return Err(Error::Plan(format!("{name}.rerail exports {export}: its first column, the row's granule, must be a symbol")));
-            }
-        }
-        for (rel, export) in &reads {
-            if !declared.exports.contains(export) {
-                return Err(Error::Plan(format!("{rel}: phase {name} does not export {export} (a phase's other relations are its own)")));
-            }
-            let (want, have) = (&program.decls[export.as_str()], &prog.decls[rel.as_str()]);
-            let ty = |t: &str| if t == "sym" { "symbol".to_owned() } else if t == "int" { "number".to_owned() } else { t.to_owned() };
-            if want.len() != have.len() || want.iter().zip(have).any(|((_, a), (_, b))| ty(a) != ty(b)) {
-                return Err(Error::Plan(format!("{rel}: {} columns, where phase {name}'s {export} has {}", have.len(), want.len())));
-            }
-        }
-        // The phase's run: its own program, its own scratch, the exports its reader reads written as its outputs
-        // (decision 0702). An export no rule of the reader reads is no output, so preparation drops it and every rule
-        // only it reached, and an earlier phase only it read does not run. The earlier phases it reads run first
-        // (struct, then types), and are listed with the reader's, in the order they ran, each once.
-        let wanted_exports: Vec<String> = reads.iter().map(|(_, e)| e.clone()).collect::<BTreeSet<String>>().into_iter().collect();
-        let out = scratch.join(format!("phase-{name}"));
-        // Its exports are its outputs: the program read, given them (decision 0249), not its text with an `.output`
-        // after it read again. A phase naming no language runs in its reader's (as phase 1 does): a library read by
-        // programs of several languages (tsx/names.rerail, by TypeScript's and Vue's) resolves over the reader's
-        // documents (decision 0665). The reader's dialect is in the options both runs share.
-        let mut handed = program.clone();
-        if !handed.settings.iter().any(|(k, _)| k == "language")
-            && let Some(language) = prog.settings.iter().find(|(k, _)| k == "language")
-        {
-            handed.settings.push(language.clone());
-        }
-        handed.outputs.extend(wanted_exports.iter().cloned());
-        // The phases it reads, as far as its wanted exports reach.
-        let (upstream, upstream_runs) = self::facts(&handed, root, scratch, modes, binding, chunk_nodes, typing, options)?;
-        for r in upstream_runs {
-            if !runs.iter().any(|x: &PhaseRun| x.name == r.name) {
-                runs.push(r);
-            }
-        }
-        let _down = HandedDown::enter(&name, upstream);
-        let report = {
-            // The phase's own run, its jobs' spans under it (`profile::span_at`).
-            let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: run"));
-            super::run_read(&handed, root, &out, modes, binding, chunk_nodes, typing, options)?
-        };
-        let rows = { let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: its exports read")); read_exports(&name, &program, &wanted_exports, &out)? };
-        { let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: handed on")); hand_on(&name, &program, &reads, &rows, &mut facts)?; }
-        let exports = wanted_exports.iter().map(|e| (e.clone(), rows.get(e).map_or(0, Vec::len))).collect();
-        runs.push(PhaseRun { name, report, exports });
+        let (rows, upstream, own) = run_phase(prog, &name, &reads, &site)?;
+        list_once(&mut runs, upstream);
+        { let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: handed on")); hand_on(&reads, &rows, &mut facts); }
+        runs.push(own);
     }
     Ok((facts, runs))
+}
+
+/// The facts handed down to `prog`'s run where it is the phase whose run is under way: its upstream phases' exports.
+fn handed_down_to(prog: &Program) -> Option<Facts> {
+    let me = declared(prog)?;
+    HANDED_DOWN.with(|h| h.borrow().last().filter(|(n, _)| *n == me.name).map(|(_, f)| Facts::clone(f)))
+}
+
+/// `more`'s runs added to `runs`, each phase listed once (its first run).
+fn list_once(runs: &mut Vec<PhaseRun>, more: Vec<PhaseRun>) {
+    for r in more {
+        if !runs.iter().any(|x| x.name == r.name) {
+            runs.push(r);
+        }
+    }
+}
+
+/// Where a reader's phases run: its tree, its scratch, its run's settings, and where phase programs are found.
+struct Site<'a> {
+    root: &'a Path,
+    scratch: &'a Path,
+    modes: &'a str,
+    binding: Binding,
+    chunk_nodes: usize,
+    typing: &'a Typing,
+    options: &'a serde_json::Value,
+    dir: Option<&'a Path>,
+}
+
+/// A phase's exports' rows, by export.
+type Rows = BTreeMap<String, Vec<Vec<Value>>>;
+
+/// A phase's run for a reader (`run_phase`): its exports' rows, the runs of the phases it read, and its own run.
+type PhaseExports = (std::sync::Arc<Rows>, Vec<PhaseRun>, PhaseRun);
+
+/// Phase `name`'s run for `prog`, which reads `reads` of its exports: the exports' rows, the runs of the phases it read
+/// (they ran first, inside its run: struct, then types), and its own run.
+///
+/// Within a batch (`Batch`, decision 0728), a phase runs once for all the batch's programs that read it over the same
+/// documents and settings: a run that made every export `prog` reads is taken again; else the phase runs with those and
+/// every export the batch's and the session's readers of it read before (`Shared::exports`), so the next reader takes
+/// it. An export's rows are the same whichever others the run makes: the rules an export reaches are the same.
+fn run_phase(prog: &Program, name: &str, reads: &[(String, String)], site: &Site<'_>) -> Result<PhaseExports> {
+    // An earlier phase that reads a phase of its own runs that one first, inside its run (struct, then types).
+    let _running = Running::enter(name)?;
+    let (src, program, mut handed) = phase_program(prog, name, reads, site.dir)?;
+    let wanted: BTreeSet<String> = reads.iter().map(|(_, e)| e.clone()).collect();
+    let shared = Shared::of(name, &src, &handed, site);
+    if let Some(found) = shared.as_ref().and_then(|s| s.taken(&wanted)) {
+        crate::code_rule_dsl::logic::profile::decision("a phase a batch's programs share (decision 0728)", || format!("{name}: the batch's run with {} exports, taken again", found.exports.len()));
+        return Ok(found.again(&wanted));
+    }
+    // The phase's run: its own program, its own scratch, the exports it makes written as its outputs (decision 0702).
+    // An export no reader reads is no output, so preparation drops it and every rule only it reached, and an earlier
+    // phase only it read does not run.
+    let exports: Vec<String> = shared.as_ref().map_or_else(|| wanted.clone(), |s| s.exports(&wanted)).into_iter().collect();
+    handed.outputs.extend(exports.iter().cloned());
+    let (rows, upstream_runs, report) = phase_run(name, &program, &handed, &exports, site)?;
+    let own = PhaseRun { name: name.to_owned(), report, exports: counted(&wanted, &rows) };
+    if let Some(shared) = &shared {
+        shared.keep(SharedRun { exports: exports.into_iter().collect(), rows: rows.clone(), upstream: upstream_runs.iter().map(Ran::of).collect(), own: Ran::of(&own) });
+    }
+    Ok((rows, upstream_runs, own))
+}
+
+/// Phase `name`'s program for reader `prog` (which reads `reads` of its exports), checked (`checked`): its text, the
+/// program, and the program as its run is given it, in the reader's language where it names none. Its exports are its
+/// outputs: the program read, given them (decision 0249), not its text with an `.output` after it read again. A phase
+/// naming no language runs in its reader's (as phase 1 does): a library read by programs of several languages
+/// (tsx/names.rerail, by TypeScript's and Vue's) resolves over the reader's documents (decision 0665). The reader's
+/// dialect is in the options both runs share.
+fn phase_program(prog: &Program, name: &str, reads: &[(String, String)], dir: Option<&Path>) -> Result<(String, Program, Program)> {
+    let read = parsed(name, dir)?.expect("a phase program");
+    let (src, program) = (read.0.clone(), read.1.clone());
+    checked(prog, name, &program, reads, dir)?;
+    let mut handed = program.clone();
+    if !handed.settings.iter().any(|(k, _)| k == "language")
+        && let Some(language) = prog.settings.iter().find(|(k, _)| k == "language")
+    {
+        handed.settings.push(language.clone());
+    }
+    Ok((src, program, handed))
+}
+
+/// Phase `name`'s run of `handed` (`program` with its outputs, `exports`): the phases it reads run first, as far as
+/// its exports reach, and handed down to it; then its exports' rows as it wrote them, the phases' runs, and its report.
+fn phase_run(name: &str, program: &Program, handed: &Program, exports: &[String], site: &Site<'_>) -> Result<(std::sync::Arc<Rows>, Vec<PhaseRun>, Report)> {
+    let (upstream, upstream_runs) = self::facts(handed, site.root, site.scratch, site.modes, site.binding, site.chunk_nodes, site.typing, site.options)?;
+    let _down = HandedDown::enter(name, upstream);
+    let out = site.scratch.join(format!("phase-{name}"));
+    let report = {
+        // The phase's own run, its jobs' spans under it (`profile::span_at`).
+        let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: run"));
+        super::run_read(handed, site.root, &out, site.modes, site.binding, site.chunk_nodes, site.typing, site.options)?
+    };
+    let _s = crate::code_rule_dsl::logic::profile::span(|| format!("phase {name}: its exports read"));
+    Ok((std::sync::Arc::new(read_exports(name, program, exports, &out)?), upstream_runs, report))
+}
+
+/// Each of `exports` with its rows' count in `rows`.
+fn counted(exports: &BTreeSet<String>, rows: &Rows) -> Vec<(String, usize)> {
+    exports.iter().map(|e| (e.clone(), rows.get(e).map_or(0, Vec::len))).collect()
+}
+
+/// Refuses phase program `program` (phase `name`) for reader `prog`, which reads `reads` of its exports, where it is no
+/// phase of that name, an export names a node or is keyed by no symbol, the reader reads no export of it or reads one
+/// with other columns, or it loads documents where its reader does.
+fn checked(prog: &Program, name: &str, program: &Program, reads: &[(String, String)], dir: Option<&Path>) -> Result<()> {
+    // A later phase sees the libraries only through what earlier ones hand on (0083 §1: P3 loads nothing).
+    if derives_load(prog) && loads_documents(program, dir, &mut BTreeSet::new())? {
+        return Err(Error::Plan(format!("a program reading phase {name}, whose fixed point loaded documents, loads documents itself: it reads the libraries through {name}'s exports")));
+    }
+    let declared = declared(program).ok_or_else(|| Error::Plan(format!("{name}.rerail: no `.phase {name}`")))?;
+    if declared.name != name {
+        return Err(Error::Plan(format!("{name}.rerail says `.phase {}`", declared.name)));
+    }
+    for export in &declared.exports {
+        checked_export(name, program, export)?;
+    }
+    reads.iter().try_for_each(|(rel, export)| checked_read(name, prog, program, &declared, rel, export))
+}
+
+/// Refuses export `export` of phase program `program` where it names a node or is keyed by no symbol.
+fn checked_export(name: &str, program: &Program, export: &str) -> Result<()> {
+    let cols = program.decls.get(export).ok_or_else(|| Error::Plan(format!("{name}.rerail exports {export}, which it does not declare")))?;
+    if let Some((c, _)) = cols.iter().find(|(_, t)| t == "node") {
+        return Err(Error::Plan(format!("{name}.rerail exports {export}, whose column {c} is a node: an export names symbols, which an edit does not renumber")));
+    }
+    if cols.first().is_none_or(|(_, t)| t != "symbol" && t != "sym") {
+        return Err(Error::Plan(format!("{name}.rerail exports {export}: its first column, the row's granule, must be a symbol")));
+    }
+    Ok(())
+}
+
+/// Refuses the reader's relation `rel`, read as phase `name`'s export `export`, where the phase does not export it or
+/// its columns are not the export's.
+fn checked_read(name: &str, prog: &Program, program: &Program, declared: &Declared, rel: &str, export: &str) -> Result<()> {
+    if !declared.exports.iter().any(|e| e == export) {
+        return Err(Error::Plan(format!("{rel}: phase {name} does not export {export} (a phase's other relations are its own)")));
+    }
+    let (want, have) = (&program.decls[export], &prog.decls[rel]);
+    let ty = |t: &str| if t == "sym" { "symbol".to_owned() } else if t == "int" { "number".to_owned() } else { t.to_owned() };
+    if want.len() != have.len() || want.iter().zip(have).any(|((_, a), (_, b))| ty(a) != ty(b)) {
+        return Err(Error::Plan(format!("{rel}: {} columns, where phase {name}'s {export} has {}", have.len(), want.len())));
+    }
+    Ok(())
+}
+
+/// A phase's run as its batch keeps it (`run_phase`): the exports it made and their rows, and the runs it reported (the
+/// phases it read, then its own).
+#[derive(Clone)]
+struct SharedRun {
+    exports: BTreeSet<String>,
+    rows: std::sync::Arc<Rows>,
+    upstream: Vec<Ran>,
+    own: Ran,
+}
+
+impl SharedRun {
+    /// The run, taken again by a reader of `wanted`: its rows, and its runs as the reader reports them.
+    fn again(self, wanted: &BTreeSet<String>) -> PhaseExports {
+        let own = PhaseRun { exports: counted(wanted, &self.rows), ..self.own.again() };
+        (self.rows, self.upstream.iter().map(Ran::again).collect(), own)
+    }
+}
+
+/// What a reader's report keeps of a phase's run it takes again: its name and exports, and what its record names (the
+/// plans its runs used, decision 0183, and what they consulted).
+#[derive(Clone)]
+struct Ran {
+    name: String,
+    exports: Vec<(String, usize)>,
+    plans: Vec<[u8; 32]>,
+    consulted: Vec<(String, String, String)>,
+}
+
+impl Ran {
+    fn of(run: &PhaseRun) -> Ran {
+        Ran { name: run.name.clone(), exports: run.exports.clone(), plans: run.report.plans.clone(), consulted: run.report.consulted.clone() }
+    }
+
+    fn again(&self) -> PhaseRun {
+        PhaseRun { name: self.name.clone(), report: Report { plans: self.plans.clone(), consulted: self.consulted.clone(), ..Report::default() }, exports: self.exports.clone() }
+    }
+}
+
+/// The batch's phase runs, by `Shared::run`: `None` outside a batch.
+static BATCH_PHASES: std::sync::Mutex<Option<std::collections::HashMap<[u8; 32], SharedRun>>> = std::sync::Mutex::new(None);
+
+/// A phase's run under a batch (`run_phase`): its key among the batch's runs (the phase's, the documents phase 1 gave and
+/// what was handed down to the run that reads it), and the phase's key among the session's (its program, settings, tree
+/// and options).
+struct Shared {
+    run: [u8; 32],
+    phase: [u8; 32],
+}
+
+impl Shared {
+    /// Phase `name`'s (its text `src`, run as `handed`) at `site`; `None` outside a batch.
+    fn of(name: &str, src: &str, handed: &Program, site: &Site<'_>) -> Option<Shared> {
+        use sha2::Digest as _;
+        if !Batch::active() {
+            return None;
+        }
+        let mut hash = sha2::Sha256::new();
+        for part in [name, src, &format!("{:?}", handed.settings), &site.root.display().to_string(), site.modes, &format!("{:?}", site.binding), &site.chunk_nodes.to_string(), &format!("{:?}", site.typing), &site.options.to_string()] {
+            hash.update(part.as_bytes());
+            hash.update(b"\0");
+        }
+        let phase: [u8; 32] = hash.finalize().into();
+        let mut hash = sha2::Sha256::new();
+        hash.update(phase);
+        hash.update(handed_down_text().as_bytes());
+        hash.update(b"\0");
+        if let Some(one) = PHASE_ONE.with(|p| p.borrow().clone()) {
+            hash.update(format!("{:?}\0{}\0{:?}\0{:?}", one.root, one.label, one.documents, one.libraries).as_bytes());
+        }
+        Some(Shared { run: hash.finalize().into(), phase })
+    }
+
+    /// The batch's run of the phase, where it made every export of `wanted`.
+    fn taken(&self, wanted: &BTreeSet<String>) -> Option<SharedRun> {
+        BATCH_PHASES.lock().expect("the batch's phase runs").as_ref()?.get(&self.run).filter(|s| wanted.is_subset(&s.exports)).cloned()
+    }
+
+    /// The exports the phase runs with for a reader of `wanted`: those, and those the batch's run of it made and the
+    /// session's readers of it read (`session::phase_exports`).
+    fn exports(&self, wanted: &BTreeSet<String>) -> BTreeSet<String> {
+        let mut exports = super::session::phase_exports(self.phase, wanted);
+        if let Some(had) = BATCH_PHASES.lock().expect("the batch's phase runs").as_ref().and_then(|runs| runs.get(&self.run)) {
+            exports.extend(had.exports.iter().cloned());
+        }
+        exports
+    }
+
+    fn keep(&self, run: SharedRun) {
+        if let Some(runs) = BATCH_PHASES.lock().expect("the batch's phase runs").as_mut() {
+            runs.insert(self.run, run);
+        }
+    }
 }
 
 /// The facts handed down to the innermost phase under way on this thread (phase 1's `observer__source_file`), as text:
@@ -618,8 +813,8 @@ fn loads_documents(program: &Program, dir: Option<&Path>, seen: &mut BTreeSet<St
         if !seen.insert(name.clone()) {
             continue;
         }
-        let src = source(&name, dir)?.expect("a phase program");
-        if loads_documents(&crate::code_rule_dsl::logic::rr::parse(&src)?, dir, seen)? {
+        let read = parsed(&name, dir)?.expect("a phase program");
+        if loads_documents(&read.1, dir, seen)? {
             return Ok(true);
         }
     }
@@ -659,11 +854,10 @@ fn read_exports(name: &str, program: &Program, exports: &[String], out: &Path) -
 }
 
 /// The rows of the exports `reads` names, as the reader's relations' values.
-fn hand_on(_name: &str, _program: &Program, reads: &[(String, String)], rows: &BTreeMap<String, Vec<Vec<Value>>>, facts: &mut Facts) -> Result<()> {
+fn hand_on(reads: &[(String, String)], rows: &Rows, facts: &mut Facts) {
     for (rel, export) in reads {
         facts.entry(rel.clone()).or_default().extend(rows.get(export).into_iter().flatten().cloned());
     }
-    Ok(())
 }
 
 // Its tests run in the engine's test binary (its facade of this module mounts `tests.rs`): they read what the

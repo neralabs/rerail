@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, extname, join, matchesGlob, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { isPackFixture, packFixtureAbsence, requirePackFixture, samplesTree } from "../../scripts/s3/pack-fixtures.mjs";
 import { LABELS_SUFFIX, SAMPLE_ID, sampleLabelsSchema } from "../../scripts/samples/format.js";
@@ -17,6 +17,9 @@ import {
   compareDeterministicStrings,
   isUnreadFailure,
   UNREAD_FAILURE_HEAD,
+  runRerailPolicies,
+  type RrDescription,
+  type RrFinding,
 } from "../../src/engine/index.js";
 import { capabilitiesJson, INFORMATIONAL_FAILURE_CODES } from "../engine.js";
 import {
@@ -54,6 +57,8 @@ export interface SourceFile {
   source: string;
 }
 
+const pageSpanSchema = z.object({ startByte: z.number().int().nonnegative(), endByte: z.number().int().nonnegative(), startLine: z.number().int().nonnegative(), startColumn: z.number().int().nonnegative() });
+
 const pageSchema = z.object({
   cursor: z.number().int().nonnegative(),
   done: z.boolean(),
@@ -62,7 +67,10 @@ const pageSchema = z.object({
       ruleId: z.string(),
       code: z.string(),
       path: z.string().optional(),
-      span: z.object({ startByte: z.number().int().nonnegative(), startLine: z.number().int().nonnegative(), startColumn: z.number().int().nonnegative() }).optional(),
+      span: pageSpanSchema.optional(),
+      /** The rendered message and the fix, which the parity checks compare (scripts/ship/parity/parity.ts); scoring reads neither. */
+      message: z.string().nullish(),
+      fix: z.object({ span: pageSpanSchema, text: z.string() }).nullish(),
     }),
   ),
   failures: z.array(z.object({ ruleId: z.string().optional(), code: z.string(), message: z.string(), path: z.string().optional() })),
@@ -92,8 +100,12 @@ export interface Job {
 export interface JobResult {
   /** The errors its evaluation records, which the report lists where the job is (`ErrorLog`). */
   errors: string[];
-  /** Each workspace it evaluated: the pack rules in it (by id), what they reported, and the probed syntax errors. */
-  workspaces: { rules: string[]; evaluation: Evaluation; syntaxErrors: Map<string, SyntaxErrorLocation> }[];
+  /**
+   * Each workspace it evaluated: the pack rules in it (by id), what they reported, and the probed syntax errors. A job
+   * that runs several fixture units' `.rerail` rules at once (`planRerailBatches`) gives each unit's share as a
+   * workspace of its own, `unit` its key.
+   */
+  workspaces: { rules: string[]; evaluation: Evaluation; syntaxErrors: Map<string, SyntaxErrorLocation>; unit?: string }[];
   /** A sample rule's clean samples its applicability probe admits (`admittedPaths`); none where it has no clean one. */
   admitted?: ReadonlySet<string>;
 }
@@ -146,6 +158,42 @@ export async function evaluateWorkspace(codeRules: readonly NativeCompiledCodeRu
   }
 }
 
+/** The failure each `.rerail` rule of a run that gave no findings has: killed past a budget, or failed (`runRerailPolicies`). */
+function stoppedRun(outcome: { status: "killed"; reason: string; budgets: { deadlineMs: number; memoryBytes: number } } | { status: "failed"; message: string }): { code: string; message: string } {
+  if (outcome.status === "failed") return { code: "adapter-error", message: `The .rerail run failed: ${outcome.message}` };
+  return { code: "budget-exceeded", message: `The .rerail run was stopped (${outcome.reason}): deadline ${outcome.budgets.deadlineMs} ms, memory ${outcome.budgets.memoryBytes} bytes` };
+}
+
+/** A `.rerail` finding as a workspace's violation; a finding in no file, or with no span, is none. */
+function rerailViolation(finding: RrFinding): Page["violations"] {
+  if (finding.path === "" || finding.span === null) return [];
+  const { startByte, endByte, startLine, startColumn } = finding.span;
+  const fix = finding.fix === null ? undefined : { span: { startByte: finding.fix.span.startByte, endByte: finding.fix.span.endByte, startLine: finding.fix.span.startLine, startColumn: finding.fix.span.startColumn }, text: finding.fix.text };
+  return [{ ruleId: finding.policy, code: finding.code, path: finding.path, span: { startByte, endByte, startLine, startColumn }, message: finding.message, fix }];
+}
+
+/**
+ * The `.rerail` rules of `rules` run by the product's `.rerail` runner (`runRerailPolicies`: a child process with the
+ * runner's budgets) over `inputFiles` of the folder `root`, every document given the option values `options`, as an
+ * evaluation: each finding a violation of its policy, each policy the run could not run a failure of it naming no
+ * file, and every rule's failure when the run gave nothing.
+ */
+async function evaluateRerail(rules: readonly CompiledRule[], root: string, inputFiles: readonly string[], options: Readonly<Record<string, unknown>> = {}): Promise<Evaluation> {
+  const started = performance.now();
+  const policyOf = new Map(rules.flatMap(entry => entry.rerail!.documents.map(path => [resolve(path), entry.policyId] as const)));
+  const runOptions = Object.keys(options).length === 0 ? {} : { options: Object.fromEntries([...policyOf.keys()].map(path => [path, options])) };
+  const outcome = await runRerailPolicies({ root, policies: [...policyOf.keys()], inputFiles: [...inputFiles], ...runOptions });
+  if (outcome.status !== "completed") {
+    const failure = stoppedRun(outcome);
+    return { violations: [], failures: rules.map(entry => ({ ruleId: entry.policyId, ...failure })), ms: performance.now() - started };
+  }
+  return {
+    violations: outcome.findings.flatMap(rerailViolation),
+    failures: outcome.failures.map(failure => ({ ...(failure.policy === null ? {} : { ruleId: policyOf.get(resolve(failure.policy)) ?? failure.policy }), code: "adapter-error", message: `The .rerail engine could not run this rule: ${failure.message}` })),
+    ms: performance.now() - started,
+  };
+}
+
 /**
  * How a clause that is unsound under syntax errors (an error region could hide a binding it reads) skips a file the
  * grammar reads with errors. Those errors are T1's to classify, so such a failure is attributed to T1, not counted
@@ -195,24 +243,14 @@ function isParseIncomplete(failure: Page["failures"][number]): boolean {
 }
 
 /**
- * The first syntax error the grammar reports in each of `files` that skipped a clause with `SYNTAX_ERROR_FAILURE`.
- * A probe clause sound under errors (it matches `ERROR` nodes, which are never witnesses, so it reports nothing) is
- * evaluated over those files through the same workspace path; its `source-partial` failure confirms the syntax error
- * and locates it. A language whose files embed a program probes each document (`ast.embedded`): each has its own
- * syntax errors.
+ * Probe rules that locate the grammar's syntax errors in files of `families` and report nothing: a clause sound under
+ * errors (it matches `ERROR` nodes, which are never witnesses) per AST language, and per document a file of it embeds
+ * (`ast.embedded`). Evaluated over a file, a probe's `source-partial` failure confirms a syntax error and locates it.
  */
-async function syntaxErrorLocations(loaded: LoadedPack, evaluation: Evaluation, files: readonly SourceFile[]): Promise<Map<string, SyntaxErrorLocation>> {
-  const failed = new Set(
-    evaluation.failures.flatMap(failure =>
-      failure.code === SYNTAX_ERROR_FAILURE.code && failure.message === SYNTAX_ERROR_FAILURE.message && failure.path !== undefined ? [failure.path] : [],
-    ),
-  );
-  const locations = new Map<string, SyntaxErrorLocation>();
-  if (failed.size === 0) return locations;
+export function syntaxProbes(families: readonly string[]): NativeCompiledCodeRuleDsl[] {
   const runtime = loadNativeBinding().CodeRuleDslRuntime;
   const violation = { anchor: "witness.span", code: "SYNTAX-PROBE", message: "syntax probe" };
-  const families: readonly string[] = packFamilies(loaded.pack);
-  const probes = CODE_RULE_AST_LANGUAGES.filter(language => families.includes(codeRuleLanguageFamily(language))).map(language =>
+  return CODE_RULE_AST_LANGUAGES.filter(language => families.includes(codeRuleLanguageFamily(language))).map(language =>
     runtime.compile(
       JSON.stringify({
         format: "rerail.policy/v1",
@@ -234,7 +272,13 @@ async function syntaxErrorLocations(loaded: LoadedPack, evaluation: Evaluation, 
       capabilitiesJson(),
     ),
   );
-  const probed = await evaluateWorkspace(probes, files.filter(file => failed.has(file.path)));
+}
+
+/** The first syntax error the probes (`syntaxProbes`) find in each of `files` that has one, by path. */
+export async function syntaxErrors(families: readonly string[], files: readonly SourceFile[]): Promise<Map<string, SyntaxErrorLocation>> {
+  const locations = new Map<string, SyntaxErrorLocation>();
+  if (files.length === 0) return locations;
+  const probed = await evaluateWorkspace(syntaxProbes(families), files);
   for (const failure of probed.failures) {
     const match = failure.code === "source-partial" && failure.path !== undefined ? FIRST_SYNTAX_ERROR.exec(failure.message) : null;
     if (match !== null && !locations.has(failure.path!)) locations.set(failure.path!, { path: failure.path!, line: Number(match[1]), column: Number(match[2]) });
@@ -242,12 +286,36 @@ async function syntaxErrorLocations(loaded: LoadedPack, evaluation: Evaluation, 
   return locations;
 }
 
+/**
+ * The first syntax error the grammar reports in each of `files` that skipped a clause with `SYNTAX_ERROR_FAILURE`,
+ * located by the syntax probes (`syntaxErrors`) evaluated over those files through the same workspace path.
+ */
+async function syntaxErrorLocations(loaded: LoadedPack, evaluation: Evaluation, files: readonly SourceFile[]): Promise<Map<string, SyntaxErrorLocation>> {
+  const failed = new Set(
+    evaluation.failures.flatMap(failure =>
+      failure.code === SYNTAX_ERROR_FAILURE.code && failure.message === SYNTAX_ERROR_FAILURE.message && failure.path !== undefined ? [failure.path] : [],
+    ),
+  );
+  return syntaxErrors(packFamilies(loaded.pack), files.filter(file => failed.has(file.path)));
+}
+
+/** A rule written in `.rerail` as the runner runs it: its documents, and what the engine reads of each. */
+interface RerailEntry {
+  /** Its documents (absolute paths): its file, then its parts (decision 0721). */
+  documents: readonly string[];
+  /** The engine's reading of each document (`describeRr`), in order. */
+  readings: readonly RerailReading[];
+}
+
 interface CompiledRule {
   rule: PackRule;
   /** The code rule document's `id`, which every violation and failure of the rule carries as `ruleId`. */
   policyId: string;
-  /** The code rule document's text, for its applicability probe (`applicabilityProbe`). */
+  /** The code rule document's text (a `.rerail` rule's: its first document's), for its applicability probe (`applicabilityProbe`) and its jobs' weight. */
   document: string;
+  /** A rule written in `.rerail`, which the `.rerail` runner runs (`evaluateRerail`); undefined for a JSON document. */
+  rerail?: RerailEntry;
+  /** A JSON document's executable; a `.rerail` rule has none. */
   readonly compiled: NativeCompiledCodeRuleDsl;
 }
 
@@ -256,31 +324,71 @@ const codeRuleDocumentSchema = z.object({
   clauses: z.array(z.object({ id: z.string(), violation: z.object({ code: z.string() }).optional() })).min(1),
 });
 
-/**
- * Compiles each rule's code rule; a code rule whose clauses report another code than the upstream rule is an error.
- * With `compiles`, the rules another plan of the pack compiled, the rules are those, each compiled when first evaluated.
- */
-function compileRules(loaded: LoadedPack, rules: readonly PackRule[], errors: string[], compiles?: ReadonlySet<string>): CompiledRule[] {
+/** Records `id` as `rule`'s policy id; throws when another rule already has it. */
+function claimPolicyId(seen: Map<string, string>, id: string, rule: PackRule): void {
+  const other = seen.get(id);
+  if (other !== undefined) throw new Error(`policy id ${id} is also ${other}'s`);
+  seen.set(id, rule.id);
+}
+
+/** A JSON document's rule; with `compiles`, compiled when first evaluated, and none when another plan did not compile it. */
+function jsonRule(rule: PackRule, path: string, seen: Map<string, string>, compiles: ReadonlySet<string> | undefined): CompiledRule[] {
   const runtime = loadNativeBinding().CodeRuleDslRuntime;
+  const text = readFileSync(path, "utf8");
+  const document = codeRuleDocumentSchema.parse(JSON.parse(text));
+  claimPolicyId(seen, document.id, rule);
+  for (const clause of document.clauses) {
+    if (clause.violation !== undefined && clause.violation.code !== rule.upstream.rule)
+      throw new Error(`clause ${clause.id} reports code ${clause.violation.code}, not the upstream rule ${rule.upstream.rule}`);
+  }
+  if (compiles === undefined) return [{ rule, policyId: document.id, document: text, compiled: runtime.compile(text, "json", capabilitiesJson()) }];
+  if (!compiles.has(rule.id)) return [];
+  let compiled: NativeCompiledCodeRuleDsl | undefined;
+  return [{ rule, policyId: document.id, document: text, get compiled() { return (compiled ??= runtime.compile(text, "json", capabilitiesJson())); } }];
+}
+
+/**
+ * A `.rerail` rule of `documents`, read and checked by the engine (`describeRr`), as the catalog reads a pack's: each
+ * document carries one id, and its violations report the upstream rule's code alone. None when another plan did not read it.
+ */
+function rerailRule(rule: PackRule, documents: readonly string[], seen: Map<string, string>, compiles: ReadonlySet<string> | undefined): CompiledRule[] {
+  if (compiles !== undefined && !compiles.has(rule.id)) return [];
+  const described = JSON.parse(loadNativeBinding().CodeRuleDslRuntime.describeRr(JSON.stringify(documents))) as RrDescription[];
+  const read = described.map(row => {
+    if (!row.ok) throw new Error(`${relative(RERAIL_ROOT, row.path)}: ${row.error}`);
+    return row;
+  });
+  const first = read[0]!;
+  const stray = read.find(row => row.id !== first.id);
+  if (stray !== undefined) throw new Error(`${relative(RERAIL_ROOT, stray.path)} has id ${stray.id}, not the rule's ${first.id}`);
+  claimPolicyId(seen, first.id, rule);
+  const code = read.flatMap(row => row.codes).find(other => other !== rule.upstream.rule);
+  if (code !== undefined) throw new Error(`it reports code ${code}, not the upstream rule ${rule.upstream.rule}`);
+  const rerail = { documents, readings: read.map(({ scope, language }) => ({ scope, language })) };
+  return [{ rule, policyId: first.id, document: readFileSync(first.path, "utf8"), rerail, get compiled(): NativeCompiledCodeRuleDsl { throw new Error(`${rule.id} is written in .rerail: it is run, not compiled`); } }];
+}
+
+/** A rule's documents (absolute paths): those `documents` gives it, else its `policy` with the parts pack.json lists for it. */
+function documentsOf(loaded: LoadedPack, rule: PackRule, documents: RunOptions["documents"]): readonly string[] {
+  const given = documents?.[rule.id];
+  if (given !== undefined) return given;
+  const policy = documentPath(rule.policy);
+  return [policy, ...(loaded.parts.get(policy) ?? [])].map(path => join(loaded.directory, path));
+}
+
+/**
+ * Compiles each rule's code rule, or reads its `.rerail` documents; a rule whose violations report another code than
+ * the upstream rule is an error. With `compiles`, the rules another plan of the pack compiled, the rules are those,
+ * each compiled when first evaluated.
+ */
+function compileRules(loaded: LoadedPack, rules: readonly PackRule[], errors: string[], documents: RunOptions["documents"], compiles?: ReadonlySet<string>): CompiledRule[] {
   const seen = new Map<string, string>();
   return rules.flatMap(rule => {
-    const path = join(loaded.directory, rule.policy);
+    const paths = documentsOf(loaded, rule, documents);
     try {
-      const text = readFileSync(path, "utf8");
-      const document = codeRuleDocumentSchema.parse(JSON.parse(text));
-      const other = seen.get(document.id);
-      if (other !== undefined) throw new Error(`policy id ${document.id} is also ${other}'s`);
-      seen.set(document.id, rule.id);
-      for (const clause of document.clauses) {
-        if (clause.violation !== undefined && clause.violation.code !== rule.upstream.rule)
-          throw new Error(`clause ${clause.id} reports code ${clause.violation.code}, not the upstream rule ${rule.upstream.rule}`);
-      }
-      if (compiles === undefined) return [{ rule, policyId: document.id, document: text, compiled: runtime.compile(text, "json", capabilitiesJson()) }];
-      if (!compiles.has(rule.id)) return [];
-      let compiled: NativeCompiledCodeRuleDsl | undefined;
-      return [{ rule, policyId: document.id, document: text, get compiled() { return (compiled ??= runtime.compile(text, "json", capabilitiesJson())); } }];
+      return extname(paths[0]!) === ".rerail" ? rerailRule(rule, paths, seen, compiles) : jsonRule(rule, paths[0]!, seen, compiles);
     } catch (error) {
-      errors.push(`${rule.id}: ${relative(RERAIL_ROOT, path)}: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(`${rule.id}: ${relative(RERAIL_ROOT, paths[0]!)}: ${error instanceof Error ? error.message : String(error)}`);
       return [];
     }
   });
@@ -306,6 +414,19 @@ export function queryLanguageOptions(language: UnitLanguage): JsonObject {
   if (Object.keys(ecmaFeatures).length > 0) options.parserOptions = { ecmaFeatures };
   for (const key of ["jsxPragma", "jsxFragmentName", "lib"]) if (parserOptions[key] !== undefined) options[key] = parserOptions[key];
   return options;
+}
+
+/**
+ * The option values a `.rerail` run takes of a unit's language (none without one): of what an AST query takes of it
+ * (`queryLanguageOptions`), `sourceType`, `ecmaVersion`, `globalReturn` and `impliedStrict`, which the ECMA rules read
+ * as `option("sourceType", t)` and so on (tsx/modules.rerail `source_type`) where a JSON document's query reads its
+ * `languageOptions`.
+ */
+export function rerailLanguageOptions(language: UnitLanguage | undefined): Record<string, unknown> {
+  if (language === undefined) return {};
+  const { ecmaVersion, sourceType, parserOptions } = queryLanguageOptions(language);
+  const features = isJsonObject(parserOptions) && isJsonObject(parserOptions.ecmaFeatures) ? parserOptions.ecmaFeatures : {};
+  return Object.fromEntries(Object.entries({ sourceType, ecmaVersion, ...features }).filter(([, value]) => value !== undefined));
 }
 
 /**
@@ -419,6 +540,9 @@ export function inUnitLanguage(documentText: string, language: UnitLanguage): st
   return JSON.stringify(document);
 }
 
+/** The rules as a unit with `language` (its test case's, or none) is evaluated with; a copy that does not compile is an error in `errors`. */
+type InUnitLanguage = (rules: readonly CompiledRule[], language: UnitLanguage | undefined, unit: string, errors: string[]) => CompiledRule[];
+
 /**
  * The rules as a unit with a recorded language (`source.units[key].languageOptions`) is evaluated with: each rule's code
  * rule recompiled with that language in its AST clauses (`inUnitLanguage`), once per rule and distinct language. The
@@ -427,7 +551,7 @@ export function inUnitLanguage(documentText: string, language: UnitLanguage): st
  * `oneLanguage` keeps only the last language's copies, for a process given its units grouped by language (`Job.group`):
  * a pack's copies in every language take gigabytes.
  */
-function unitLanguageRules(oneLanguage: boolean): (rules: readonly CompiledRule[], language: UnitLanguage | undefined, unit: string, errors: string[]) => CompiledRule[] {
+function unitLanguageRules(oneLanguage: boolean): InUnitLanguage {
   const cache = new Map<string, CompiledRule | string>();
   let last: string | undefined;
   return (rules, language, unit, errors) => {
@@ -658,104 +782,228 @@ function pinnedExpectedFindings(loaded: LoadedPack, tool: string, path: string):
   return findingsFile;
 }
 
+/** `rules` as the groups evaluated apart: shipped ports, then candidates (`evaluateApart`); an empty group is none. */
+function shippedApart(rules: readonly CompiledRule[]): CompiledRule[][] {
+  return [rules.filter(entry => !isCandidate(entry.rule)), rules.filter(entry => isCandidate(entry.rule))].filter(group => group.length > 0);
+}
+
 /**
  * Shipped ports and candidates, each evaluated in a workspace of their own: a file's AST work budget is shared by every
  * code rule in a workspace, so candidates evaluated beside the shipped ports would spend the shipped ports' budget and
  * change their verdicts, which a candidate must never do. Production never runs candidates beside shipped rules either.
  */
 async function evaluateApart(rules: readonly CompiledRule[], files: readonly SourceFile[], root?: string): Promise<[CompiledRule[], Evaluation][]> {
-  const groups = [rules.filter(entry => !isCandidate(entry.rule)), rules.filter(entry => isCandidate(entry.rule))].filter(group => group.length > 0);
   const evaluations: [CompiledRule[], Evaluation][] = [];
-  for (const group of groups) evaluations.push([group, await evaluateWorkspace(group.map(entry => entry.compiled), files, root)]);
+  for (const group of shippedApart(rules)) evaluations.push([group, await evaluateWorkspace(group.map(entry => entry.compiled), files, root)]);
   return evaluations;
 }
 
+/** A fixture unit as the plan reads it: its sources, and the files that ride along with them (`ridesAlong`). */
+interface UnitFiles {
+  files: SourceFile[];
+  manifests: SourceFile[];
+}
+
+/** The files of a unit of `tool`; a path that is no source of the pack's languages by the host's routing is logged and left out. */
+function readUnitFiles(loaded: LoadedPack, tool: string, paths: readonly string[], languages: ReadonlySet<string>, log: ErrorLog): UnitFiles {
+  const read: UnitFiles = { files: [], manifests: [] };
+  for (const path of paths) {
+    const language = languageFor(path);
+    // A unit's package.json and module configurations are no sources: they ride along so the engine reads the
+    // sources' manifest facts and import aliases.
+    const into = language === undefined ? undefined : ridesAlong(path) ? read.manifests : languages.has(language) ? read.files : undefined;
+    if (into === undefined) log.push(`fixtures ${tool}: ${path} is not a ${packFamilies(loaded.pack).join(" or ")} source by the host's routing`);
+    else into.push({ path, language: language!, source: readCaseSource(join(fixturesDirectory(loaded, tool), path)) });
+  }
+  return read;
+}
+
+/** The bytes of `files`' sources. */
+const sourceBytes = (files: readonly SourceFile[]): number => files.reduce((bytes, file) => bytes + file.source.length, 0);
+
+/** The weight of evaluating `rules` over a unit's files: the rules' documents stand for their clauses' work; the unit's own bytes add a little to each. */
+const unitWeight = (rules: readonly CompiledRule[], unit: UnitFiles): number =>
+  rules.reduce((size, entry) => size + entry.document.length, 0) * (1 + sourceBytes([...unit.manifests, ...unit.files]) / 1024);
+
+/** A unit to plan: its tool, its key and upstream origin, and its files. */
+interface FixtureUnit extends UnitFiles {
+  tool: string;
+  key: string;
+  origin: UnitOrigin | undefined;
+}
+
+/** The JSON documents' job of one unit: the rules covering it, in its test case's language when it has one, evaluated apart. */
+function jsonUnitJob(loaded: LoadedPack, unit: FixtureUnit, covering: readonly CompiledRule[], inLanguage: InUnitLanguage): Job {
+  const { tool, key, origin, files, manifests } = unit;
+  return {
+    source: "fixtures",
+    weight: unitWeight(covering, unit),
+    group: origin?.languageOptions === undefined ? "" : JSON.stringify(origin.languageOptions),
+    run: async () => {
+      const errors: string[] = [];
+      // A unit linted under its test case's own language is evaluated under it too.
+      const unitRules = inLanguage(covering, origin?.languageOptions, key, errors);
+      const workspaces: JobResult["workspaces"] = [];
+      for (const [group, evaluation] of await evaluateApart(unitRules, [...manifests, ...files], fixturesDirectory(loaded, tool))) {
+        workspaces.push({ rules: group.map(entry => entry.rule.id), evaluation, syntaxErrors: await syntaxErrorLocations(loaded, evaluation, files) });
+      }
+      return { errors, workspaces };
+    },
+  };
+}
+
 /**
- * The fixture tier as evaluations (`Job`), one per unit, and the run their results make. Every unit is read, and the
- * errors its reading records go into `log`, in order; a unit's own errors (a rule that does not compile in its
- * language) are its job's, logged where the unit is.
+ * The most fixture units one `.rerail` run reads. A run reads its policies once, which is most of a small unit's cost,
+ * so the units a set of `.rerail` rules covers are run together, this many at a time.
+ */
+const RERAIL_BATCH_UNITS = 500;
+
+/**
+ * Fixture units whose `.rerail` rules run together: the rules (one group of `shippedApart`), the option values their
+ * language gives every rule (`rerailLanguageOptions`, the same for each unit), and the units.
+ */
+interface RerailBatch {
+  tool: string;
+  rules: readonly CompiledRule[];
+  options: Readonly<Record<string, unknown>>;
+  units: FixtureUnit[];
+}
+
+/**
+ * One batch's evaluation as each unit's workspace: a unit's share is the findings and failures in its sources, and the
+ * failures naming no file, which are every unit's. A finding in a file that is no unit's source (a manifest riding
+ * along) is an error of the job, as a JSON document's finding there fails its unit's scoring.
+ */
+function batchWorkspaces(batch: RerailBatch, evaluation: Evaluation, errors: string[]): JobResult["workspaces"] {
+  const owner = new Map(batch.units.flatMap(unit => unit.files.map(file => [file.path, unit.key] as const)));
+  const shares = new Map(batch.units.map(unit => [unit.key, { violations: [] as Evaluation["violations"], failures: [] as Evaluation["failures"], ms: evaluation.ms / batch.units.length }]));
+  for (const violation of evaluation.violations) {
+    const share = shares.get(owner.get(violation.path ?? "") ?? "");
+    if (share === undefined) errors.push(`${violation.ruleId} (fixtures): a finding in ${violation.path}, which is no unit's source`);
+    else share.violations.push(violation);
+  }
+  for (const failure of evaluation.failures) {
+    const key = failure.path === undefined ? undefined : owner.get(failure.path);
+    for (const [unit, share] of shares) if (failure.path === undefined || key === unit) share.failures.push(failure);
+  }
+  const rules = batch.rules.map(entry => entry.rule.id);
+  return [...shares].map(([unit, share]) => ({ rules, evaluation: share, syntaxErrors: new Map(), unit }));
+}
+
+/** A batch's job: its rules run once by the `.rerail` runner over every file of its units, then shared out by unit. */
+function rerailBatchJob(loaded: LoadedPack, batch: RerailBatch): Job {
+  return {
+    source: "fixtures",
+    weight: 0,
+    group: "",
+    run: async () => {
+      const errors: string[] = [];
+      const inputFiles = [...new Set(batch.units.flatMap(unit => [...unit.manifests, ...unit.files].map(file => file.path)))];
+      const evaluation = await evaluateRerail(batch.rules, fixturesDirectory(loaded, batch.tool), inputFiles, batch.options);
+      return { errors, workspaces: batchWorkspaces(batch, evaluation, errors) };
+    },
+  };
+}
+
+/**
+ * The plan's `.rerail` batches: the function puts a unit's covering `.rerail` rules (shipped and candidates apart) into
+ * the open batch of the same tool, rules and language options (a run's options are per rule, not per file), a new one
+ * once that holds `RERAIL_BATCH_UNITS`, and gives the jobs it is in.
+ */
+function rerailBatches(loaded: LoadedPack, log: ErrorLog, jobs: Job[]): (unit: FixtureUnit, rules: readonly CompiledRule[]) => number[] {
+  const open = new Map<string, { batch: RerailBatch; index: number }>();
+  return (unit, rules) =>
+    shippedApart(rules).map(group => {
+      const options = rerailLanguageOptions(unit.origin?.languageOptions);
+      const id = [unit.tool, JSON.stringify(options), ...group.map(entry => entry.rule.id)].join("\0");
+      let entry = open.get(id);
+      if (entry === undefined || entry.batch.units.length >= RERAIL_BATCH_UNITS) {
+        entry = { batch: { tool: unit.tool, rules: group, options, units: [] }, index: jobs.length };
+        log.push({ job: entry.index });
+        jobs.push(rerailBatchJob(loaded, entry.batch));
+        open.set(id, entry);
+      }
+      entry.batch.units.push(unit);
+      jobs[entry.index]!.weight += unitWeight(group, unit);
+      return entry.index;
+    });
+}
+
+/** A unit as planned: its files and origin, and the jobs that evaluate it. */
+interface PlannedUnit extends FixtureUnit {
+  jobs: number[];
+}
+
+/** The tool's expected findings, recorded in `expectedByTool`; their fixtures source, or undefined when there are none to use. */
+function fixturesSource(loaded: LoadedPack, tool: string, expectedByTool: FixturesRun["expectedByTool"]): FixtureExpectedFindings["source"] | undefined {
+  const toolExpected = pinnedExpectedFindings(loaded, tool, fixturesExpectedPath(loaded, tool));
+  expectedByTool.set(tool, toolExpected);
+  return typeof toolExpected === "string" ? undefined : (toolExpected as FixtureExpectedFindings).source;
+}
+
+/** What a planned unit's jobs found for it, added to the fixture run: each workspace of its jobs that is its own. */
+function addUnitResults(run: FixturesRun & { scored: Set<string> }, unit: PlannedUnit, results: readonly JobResult[], byId: ReadonlyMap<string, CompiledRule>): void {
+  const { tool, key, origin, files } = unit;
+  // A rename variant's findings are scored apart from the originals' (`renamed` on the row).
+  const into = origin?.renamedFrom === undefined ? run.actual : run.renamedActual;
+  const sources = new Map(files.map(file => [file.path, Buffer.from(file.source, "utf8")]));
+  for (const job of unit.jobs) {
+    for (const { rules, evaluation, syntaxErrors, unit: share } of results[job]!.workspaces) {
+      if (share !== undefined && share !== key) continue;
+      collectActual(rules.map(id => byId.get(id)!), evaluation, sources, syntaxErrors, into, key);
+      run.summary.evaluationMs += evaluation.ms;
+    }
+  }
+  for (const file of files) run.scored.add(`${tool}\0${file.path}`);
+  run.units.get(tool)!.push({ key, paths: files.map(file => file.path), origin });
+  run.summary.units += 1;
+  run.summary.files += files.length;
+  run.summary.bytes += [...sources.values()].reduce((total, bytes) => total + bytes.length, 0);
+}
+
+/**
+ * The fixture tier as evaluations (`Job`), and the run their results make. A unit's JSON documents are one job of its
+ * own; its `.rerail` rules run in a batch of units (`rerailBatches`). Every unit is read, and the errors its reading
+ * records go into `log`, in order; a unit's own errors (a rule that does not compile in its language) are its job's,
+ * logged where the unit is.
  */
 function planFixtures(loaded: LoadedPack, compiled: readonly CompiledRule[], log: ErrorLog, jobs: Job[], oneLanguage: boolean): (results: readonly JobResult[]) => FixturesRun {
   const languages = familyLanguages(loaded);
   const expectedByTool: FixturesRun["expectedByTool"] = new Map();
   const tools: string[] = [];
   const inLanguage = unitLanguageRules(oneLanguage);
-  const planned: { tool: string; key: string; origin: UnitOrigin | undefined; files: SourceFile[]; job: number }[] = [];
+  const batch = rerailBatches(loaded, log, jobs);
+  const planned: PlannedUnit[] = [];
   for (const tool of toolsOf(compiled)) {
-    const toolExpected = pinnedExpectedFindings(loaded, tool, fixturesExpectedPath(loaded, tool));
-    expectedByTool.set(tool, toolExpected);
-    if (typeof toolExpected === "string") continue;
-    const source = (toolExpected as FixtureExpectedFindings).source;
+    const source = fixturesSource(loaded, tool, expectedByTool);
+    if (source === undefined) continue;
     const rules = compiled.filter(entry => entry.rule.upstream.tool === tool);
     tools.push(tool);
-    for (const unit of source.files) {
-      const paths = typeof unit === "string" ? [unit] : unit;
-      const covering = rules.filter(entry => paths.some(path => coversFixture(entry.rule, path)));
+    for (const entry of source.files) {
+      const paths = typeof entry === "string" ? [entry] : entry;
+      const covering = rules.filter(rule => paths.some(path => coversFixture(rule.rule, path)));
       if (covering.length === 0) continue;
-      const files: SourceFile[] = [];
-      // A unit's package.json and module configurations are no sources: they ride along so the engine reads the
-      // sources' manifest facts and import aliases.
-      const manifests: SourceFile[] = [];
-      for (const path of paths) {
-        const language = languageFor(path);
-        if (language !== undefined && ridesAlong(path)) {
-          manifests.push({ path, language, source: readCaseSource(join(fixturesDirectory(loaded, tool), path)) });
-          continue;
-        }
-        if (language === undefined || !languages.has(language)) {
-          log.push(`fixtures ${tool}: ${path} is not a ${packFamilies(loaded.pack).join(" or ")} source by the host's routing`);
-          continue;
-        }
-        files.push({ path, language, source: readCaseSource(join(fixturesDirectory(loaded, tool), path)) });
+      const key = unitKey(entry);
+      const unit: PlannedUnit = { tool, key, origin: source.units?.[key], ...readUnitFiles(loaded, tool, paths, languages, log), jobs: [] };
+      if (unit.files.length === 0) continue;
+      const json = covering.filter(rule => rule.rerail === undefined);
+      if (json.length > 0) {
+        unit.jobs.push(jobs.length);
+        log.push({ job: jobs.length });
+        jobs.push(jsonUnitJob(loaded, unit, json, inLanguage));
       }
-      if (files.length === 0) continue;
-      const key = unitKey(unit);
-      const origin = source.units?.[key];
-      const job = jobs.length;
-      log.push({ job });
-      jobs.push({
-        source: "fixtures",
-        // The covering rules' documents stand for their clauses' work; the unit's own bytes add a little to each.
-        weight: covering.reduce((size, entry) => size + entry.document.length, 0) * (1 + [...manifests, ...files].reduce((bytes, file) => bytes + file.source.length, 0) / 1024),
-        group: origin?.languageOptions === undefined ? "" : JSON.stringify(origin.languageOptions),
-        run: async () => {
-          const errors: string[] = [];
-          // A unit linted under its test case's own language is evaluated under it too.
-          const unitRules = inLanguage(covering, origin?.languageOptions, key, errors);
-          const workspaces: JobResult["workspaces"] = [];
-          for (const [group, evaluation] of await evaluateApart(unitRules, [...manifests, ...files], fixturesDirectory(loaded, tool))) {
-            workspaces.push({ rules: group.map(entry => entry.rule.id), evaluation, syntaxErrors: await syntaxErrorLocations(loaded, evaluation, files) });
-          }
-          return { errors, workspaces };
-        },
-      });
-      planned.push({ tool, key, origin, files, job });
+      unit.jobs.push(...batch(unit, covering.filter(rule => rule.rerail !== undefined)));
+      planned.push(unit);
     }
   }
   return results => {
     const byId = new Map(compiled.map(entry => [entry.rule.id, entry]));
-    const actual: FixturesRun["actual"] = new Map();
-    const renamedActual: FixturesRun["renamedActual"] = new Map();
-    const scored = new Set<string>();
-    const units: FixturesRun["units"] = new Map(tools.map(tool => [tool, []]));
     const summary: SourceSummary = { source: "fixtures", units: 0, files: 0, bytes: 0, syntaxErrorFiles: { count: 0, files: [] }, evaluationMs: 0 };
-    for (const { tool, key, origin, files, job } of planned) {
-      // A rename variant's findings are scored apart from the originals' (`renamed` on the row).
-      const into = origin?.renamedFrom === undefined ? actual : renamedActual;
-      const sources = new Map(files.map(file => [file.path, Buffer.from(file.source, "utf8")]));
-      for (const { rules, evaluation, syntaxErrors } of results[job]!.workspaces) {
-        collectActual(rules.map(id => byId.get(id)!), evaluation, sources, syntaxErrors, into, key);
-        summary.evaluationMs += evaluation.ms;
-      }
-      for (const file of files) scored.add(`${tool}\0${file.path}`);
-      units.get(tool)!.push({ key, paths: files.map(file => file.path), origin });
-      summary.units += 1;
-      summary.files += files.length;
-      summary.bytes += [...sources.values()].reduce((total, bytes) => total + bytes.length, 0);
-    }
+    const run: FixturesRun & { scored: Set<string> } = { actual: new Map(), renamedActual: new Map(), expectedByTool, scored: new Set(), units: new Map(tools.map(tool => [tool, []])), summary };
+    for (const unit of planned) addUnitResults(run, unit, results, byId);
     summary.evaluationMs = Math.round(summary.evaluationMs);
-    summary.syntaxErrorFiles = syntaxErrorSummary(actual);
-    return { actual, renamedActual, expectedByTool, scored, units, summary };
+    summary.syntaxErrorFiles = syntaxErrorSummary(run.actual);
+    return run;
   };
 }
 
@@ -842,12 +1090,155 @@ function readSamples(loaded: LoadedPack, tool: string, directory: string, errors
 }
 
 /**
+ * The family of the AST language or dialect `language` names (a `.tsx` path's `tsx` is TypeScript's dialect, read with
+ * the ecma family), or the name itself where it names none the JSON rules know.
+ */
+function familyOf(language: string): string {
+  const dialect = (CODE_RULE_DIALECTS as Readonly<Record<string, { family: string } | undefined>>)[language];
+  if (dialect !== undefined) return dialect.family;
+  return (CODE_RULE_AST_LANGUAGES as readonly string[]).includes(language) ? codeRuleLanguageFamily(language as (typeof CODE_RULE_AST_LANGUAGES)[number]) : language;
+}
+
+/** What the engine reads of one `.rerail` document (`describeRr`): the files its run selects, and its language. */
+export interface RerailReading {
+  scope: { include: readonly string[]; exclude: readonly string[]; text: readonly string[] };
+  language: string | null;
+}
+
+/**
+ * Whether a `.rerail` rule's run reads `path`, as some document of it selects files (`describeRr`): some `include` glob
+ * matches (any path when it has none), no `exclude` glob does, and the file is of the document's language family or one
+ * a `text` glob matches. A `.rerail` rule has no `file` condition apart from its scope, so this is its applicability.
+ */
+export function rerailSelects(readings: readonly RerailReading[], path: string): boolean {
+  const matches = (globs: readonly string[]): boolean => globs.some(glob => matchesGlob(path, glob));
+  const pathLanguage = languageFor(path);
+  return readings.some(({ scope, language }) => {
+    const ofLanguage = language !== null && pathLanguage !== undefined && familyOf(pathLanguage) === familyOf(language);
+    return (scope.include.length === 0 || matches(scope.include)) && !matches(scope.exclude) && (matches(scope.text) || ofLanguage);
+  });
+}
+
+/** A rule's evaluation over its samples' files (in the samples tree `tree`), and the clean samples it applies to. */
+async function evaluateSamples(loaded: LoadedPack, entry: CompiledRule, tree: string, all: readonly SourceFile[], clean: readonly string[], errors: string[]): Promise<{ evaluation: Evaluation; syntaxErrors: Map<string, SyntaxErrorLocation>; admitted?: ReadonlySet<string> }> {
+  if (entry.rerail !== undefined) {
+    const evaluation = await evaluateRerail([entry], tree, all.map(file => file.path));
+    return { evaluation, syntaxErrors: new Map(), ...(clean.length === 0 ? {} : { admitted: new Set(clean.filter(path => rerailSelects(entry.rerail!.readings, path))) }) };
+  }
+  const evaluation = await evaluateWorkspace([entry.compiled], all);
+  const syntaxErrors = await syntaxErrorLocations(loaded, evaluation, all);
+  return { evaluation, syntaxErrors, ...(clean.length === 0 ? {} : { admitted: await admittedPaths(entry, all, clean, errors) }) };
+}
+
+/** A sample rule as planned: its judged files, every file it reads (context first), and its job. */
+interface PlannedSampleRule {
+  entry: CompiledRule;
+  files: SourceFile[];
+  all: SourceFile[];
+  job: number;
+}
+
+/** The samples tree of `tool`, or undefined when it has none; one that cannot be had fails the tool's rules alone (`unscored`). */
+function samplesTreeOf(tool: string, rules: readonly CompiledRule[], directoryOf: (tool: string) => string | undefined, log: ErrorLog, unscored: Set<string>): string | undefined {
+  try {
+    const directory = directoryOf(tool);
+    if (directory !== undefined && !existsSync(directory)) throw new Error(`no samples tree at ${directory}`);
+    return directory;
+  } catch (error) {
+    for (const entry of rules) {
+      log.push(`${entry.rule.id} (${SAMPLES_SOURCE}): ${error instanceof Error ? error.message : String(error)}`);
+      unscored.add(entry.rule.id);
+    }
+    return undefined;
+  }
+}
+
+/** The samples of `tool` in `tree` whose judged file is a source of the pack's languages; any other is logged. */
+function packSamples(loaded: LoadedPack, tool: string, tree: string, log: ErrorLog): Sample[] {
+  const languages = familyLanguages(loaded);
+  const readErrors: string[] = [];
+  const read = readSamples(loaded, tool, tree, readErrors);
+  log.push(...readErrors);
+  return read.filter(sample => {
+    const language = languageFor(sample.path);
+    if (language !== undefined && languages.has(language)) return true;
+    log.push(`${SAMPLES_SOURCE} ${tool}: ${sample.path} is not a ${packFamilies(loaded.pack).join(" or ")} source by the host's routing`);
+    return false;
+  });
+}
+
+/** Each rule of `rules` with samples labelled for it in `tree`, planned as one job: the rule alone over those samples, their context files first. */
+function planToolSamples(loaded: LoadedPack, rules: readonly CompiledRule[], tree: string, samples: readonly Sample[], judged: SamplesRun["judged"], log: ErrorLog, jobs: Job[]): PlannedSampleRule[] {
+  const texts = new Map<string, string>();
+  const fileOf = (path: string, language: CodeRuleSourceLanguage): SourceFile => {
+    let source = texts.get(path);
+    if (source === undefined) texts.set(path, (source = readFileSync(join(tree, path), "utf8")));
+    return { path, language, source };
+  };
+  return rules.flatMap(entry => {
+    const labelled = samples.filter(sample => sample.expected[entry.rule.id] !== undefined);
+    if (labelled.length === 0) return [];
+    judged.set(entry.rule.id, labelled.map(sample => ({ path: sample.path, lines: sample.expected[entry.rule.id]! })));
+    const context = labelled.flatMap(sample => sample.context.flatMap(path => {
+      const language = languageFor(path);
+      return language === undefined ? [] : [fileOf(path, language)];
+    }));
+    const files = labelled.map(sample => fileOf(sample.path, languageFor(sample.path)!));
+    const all = [...context, ...files];
+    const clean = labelled.filter(sample => sample.expected[entry.rule.id]!.length === 0).map(sample => sample.path);
+    const job = jobs.length;
+    log.push({ job });
+    jobs.push({
+      source: SAMPLES_SOURCE,
+      // The rule's document stands for its clauses' work over the files; its applicability probe reads them again.
+      weight: (clean.length > 0 ? 2 : 1) * entry.document.length * sourceBytes(all),
+      group: "",
+      run: async () => {
+        const errors: string[] = [];
+        const { evaluation, syntaxErrors, admitted } = await evaluateSamples(loaded, entry, tree, all, clean, errors);
+        return { errors, workspaces: [{ rules: [entry.rule.id], evaluation, syntaxErrors }], ...(admitted === undefined ? {} : { admitted }) };
+      },
+    });
+    return [{ entry, files, all, job }];
+  });
+}
+
+/** The samples run the planned rules' job results make. */
+function samplesRun(planned: readonly PlannedSampleRule[], results: readonly JobResult[], judged: SamplesRun["judged"], unscored: ReadonlySet<string>): SamplesRun {
+  const actual: SamplesRun["actual"] = new Map();
+  const admitted: SamplesRun["admitted"] = new Map();
+  const evaluated = new Map<string, number>();
+  const judgedPaths = new Set<string>();
+  let evaluationMs = 0;
+  for (const { entry, files, all, job } of planned) {
+    const result = results[job]!;
+    const { evaluation, syntaxErrors } = result.workspaces[0]!;
+    const sources = new Map(all.map(file => [file.path, Buffer.from(file.source, "utf8")]));
+    collectActual([entry], evaluation, sources, syntaxErrors, actual);
+    evaluationMs += evaluation.ms;
+    for (const [path, bytes] of sources) evaluated.set(path, bytes.length);
+    for (const file of files) judgedPaths.add(file.path);
+    if (result.admitted !== undefined) admitted.set(entry.rule.id, result.admitted);
+  }
+  const summary: SourceSummary = {
+    source: SAMPLES_SOURCE,
+    units: judgedPaths.size,
+    files: evaluated.size,
+    bytes: [...evaluated.values()].reduce((total, bytes) => total + bytes, 0),
+    syntaxErrorFiles: syntaxErrorSummary(actual),
+    evaluationMs: Math.round(evaluationMs),
+  };
+  return { actual, judged, admitted, unscored, summary };
+}
+
+/**
  * The pack's real-code samples, per tool-pack from its samples tree (`directoryOf`; undefined when it has none), as
  * evaluations (`Job`), one per rule, and the run their results make. Each rule is evaluated alone over the samples
  * labelled for it, their context files riding along first as a fixture unit's manifests do: a file's AST work budget is
- * shared by the rules beside it, so a rule's verdict never depends on which other rules a sample is labelled for. A tree
- * that cannot be had fails the rules of its tool alone, since a conformance leg restores only its own tool-pack's data.
- * Errors go into `log` as `planFixtures` records them.
+ * shared by the rules beside it, so a rule's verdict never depends on which other rules a sample is labelled for. A
+ * `.rerail` rule runs through the `.rerail` runner over the same files of the samples tree. A tree that cannot be had
+ * fails the rules of its tool alone, since a conformance leg restores only its own tool-pack's data. Errors go into
+ * `log` as `planFixtures` records them.
  */
 function planSamples(
   loaded: LoadedPack,
@@ -856,97 +1247,15 @@ function planSamples(
   log: ErrorLog,
   jobs: Job[],
 ): (results: readonly JobResult[]) => SamplesRun {
-  const languages = familyLanguages(loaded);
   const judged: SamplesRun["judged"] = new Map();
   const unscored = new Set<string>();
-  const planned: { entry: CompiledRule; files: SourceFile[]; all: SourceFile[]; job: number }[] = [];
+  const planned: PlannedSampleRule[] = [];
   for (const tool of toolsOf(compiled)) {
     const rules = compiled.filter(entry => entry.rule.upstream.tool === tool);
-    let directory: string | undefined;
-    try {
-      directory = directoryOf(tool);
-      if (directory !== undefined && !existsSync(directory)) throw new Error(`no samples tree at ${directory}`);
-    } catch (error) {
-      for (const entry of rules) {
-        log.push(`${entry.rule.id} (${SAMPLES_SOURCE}): ${error instanceof Error ? error.message : String(error)}`);
-        unscored.add(entry.rule.id);
-      }
-      continue;
-    }
-    if (directory === undefined) continue;
-    const tree = directory;
-    const readErrors: string[] = [];
-    const read = readSamples(loaded, tool, tree, readErrors);
-    log.push(...readErrors);
-    const samples = read.filter(sample => {
-      const language = languageFor(sample.path);
-      if (language !== undefined && languages.has(language)) return true;
-      log.push(`${SAMPLES_SOURCE} ${tool}: ${sample.path} is not a ${packFamilies(loaded.pack).join(" or ")} source by the host's routing`);
-      return false;
-    });
-    const texts = new Map<string, string>();
-    const fileOf = (path: string, language: CodeRuleSourceLanguage): SourceFile => {
-      let source = texts.get(path);
-      if (source === undefined) texts.set(path, (source = readFileSync(join(tree, path), "utf8")));
-      return { path, language, source };
-    };
-    for (const entry of rules) {
-      const labelled = samples.filter(sample => sample.expected[entry.rule.id] !== undefined);
-      if (labelled.length === 0) continue;
-      judged.set(entry.rule.id, labelled.map(sample => ({ path: sample.path, lines: sample.expected[entry.rule.id]! })));
-      const context = labelled.flatMap(sample =>
-        sample.context.flatMap(path => {
-          const language = languageFor(path);
-          return language === undefined ? [] : [fileOf(path, language)];
-        }),
-      );
-      const files = labelled.map(sample => fileOf(sample.path, languageFor(sample.path)!));
-      const all = [...context, ...files];
-      const clean = labelled.filter(sample => sample.expected[entry.rule.id]!.length === 0).map(sample => sample.path);
-      const job = jobs.length;
-      log.push({ job });
-      jobs.push({
-        source: SAMPLES_SOURCE,
-        // The rule's document stands for its clauses' work over the files; its applicability probe reads them again.
-        weight: (clean.length > 0 ? 2 : 1) * entry.document.length * all.reduce((bytes, file) => bytes + file.source.length, 0),
-        group: "",
-        run: async () => {
-          const errors: string[] = [];
-          const evaluation = await evaluateWorkspace([entry.compiled], all);
-          const syntaxErrors = await syntaxErrorLocations(loaded, evaluation, all);
-          const admitted = clean.length > 0 ? await admittedPaths(entry, all, clean, errors) : undefined;
-          return { errors, workspaces: [{ rules: [entry.rule.id], evaluation, syntaxErrors }], ...(admitted === undefined ? {} : { admitted }) };
-        },
-      });
-      planned.push({ entry, files, all, job });
-    }
+    const tree = samplesTreeOf(tool, rules, directoryOf, log, unscored);
+    if (tree !== undefined) planned.push(...planToolSamples(loaded, rules, tree, packSamples(loaded, tool, tree, log), judged, log, jobs));
   }
-  return results => {
-    const actual: SamplesRun["actual"] = new Map();
-    const admitted: SamplesRun["admitted"] = new Map();
-    const evaluated = new Map<string, number>();
-    const judgedPaths = new Set<string>();
-    let evaluationMs = 0;
-    for (const { entry, files, all, job } of planned) {
-      const result = results[job]!;
-      const { evaluation, syntaxErrors } = result.workspaces[0]!;
-      const sources = new Map(all.map(file => [file.path, Buffer.from(file.source, "utf8")]));
-      collectActual([entry], evaluation, sources, syntaxErrors, actual);
-      evaluationMs += evaluation.ms;
-      for (const [path, bytes] of sources) evaluated.set(path, bytes.length);
-      for (const file of files) judgedPaths.add(file.path);
-      if (result.admitted !== undefined) admitted.set(entry.rule.id, result.admitted);
-    }
-    const summary: SourceSummary = {
-      source: SAMPLES_SOURCE,
-      units: judgedPaths.size,
-      files: evaluated.size,
-      bytes: [...evaluated.values()].reduce((total, bytes) => total + bytes, 0),
-      syntaxErrorFiles: syntaxErrorSummary(actual),
-      evaluationMs: Math.round(evaluationMs),
-    };
-    return { actual, judged, admitted, unscored, summary };
-  };
+  return results => samplesRun(planned, results, judged, unscored);
 }
 
 /**
@@ -967,6 +1276,14 @@ export interface RunOptions {
   /** Test seam: a tool's samples tree; default samplesTree() from pack-fixtures.mjs, the locked set overlaid with the staged one. */
   samplesDirectory?: (tool: string) => string | undefined;
   date: string;
+  /**
+   * The documents (absolute paths) a rule is scored with, by its id, in place of its conformance.json `policy`: a JSON
+   * document, or a `.rerail` rule's file then its parts. The parity checks score a pack's originals and its
+   * translations this way (scripts/ship/parity/parity.ts).
+   */
+  documents?: Readonly<Record<string, readonly string[]>>;
+  /** Give each row its cases (`RuleRow["cases"]`): which fixture units and judged samples the rule fails. */
+  cases?: boolean;
 }
 
 function engineInfo(): { path: string; version: string } {
@@ -995,6 +1312,7 @@ interface Scored {
   contextFailures: number;
   partialFiles: number;
   syntaxErrorFiles: readonly SyntaxErrorLocation[];
+  cases?: RuleRow["cases"];
 }
 
 function rowOf({ rule }: CompiledRule, loaded: LoadedPack, source: string, scored: Scored, used: Set<Divergence>): RuleRow {
@@ -1030,11 +1348,12 @@ function rowOf({ rule }: CompiledRule, loaded: LoadedPack, source: string, score
     divergences: score.explained.map(({ side, point, divergence }) => ({ kind: divergence.kind, side, ...point, evidence: divergence.evidence })),
     falsePositives: score.falsePositives.slice(0, EXAMPLE_LIMIT),
     falseNegatives: score.falseNegatives.slice(0, EXAMPLE_LIMIT),
+    ...(scored.cases === undefined ? {} : { cases: scored.cases }),
   };
 }
 
-function fixturesRow(entry: CompiledRule, run: FixturesRun, loaded: LoadedPack, used: Set<Divergence>, errors: string[]): RuleRow | undefined {
-  const { rule } = entry;
+/** The tool's expected findings for `rule`, or undefined, with an error where they cannot be used for it. */
+function ruleExpectations(rule: PackRule, run: FixturesRun, errors: string[]): FixtureExpectedFindings | undefined {
   const { tool } = rule.upstream;
   const toolExpected = run.expectedByTool.get(tool);
   if (toolExpected === undefined) return undefined;
@@ -1046,9 +1365,14 @@ function fixturesRow(entry: CompiledRule, run: FixturesRun, loaded: LoadedPack, 
     errors.push(`${rule.id} (fixtures): the ${tool} expected findings do not cover ${rule.upstream.rule}`);
     return undefined;
   }
+  return toolExpected as FixtureExpectedFindings;
+}
+
+/** Upstream's findings of `rule` as points to score, on the original units and on the rename variants apart; a finding that cannot be scored is an error. */
+function expectedPoints(rule: PackRule, toolExpected: FixtureExpectedFindings, run: FixturesRun, units: readonly ScoredUnit[], errors: string[]) {
+  const { tool } = rule.upstream;
   // A rule scoped to part of the fixtures (`fixtures`) is scored only there; other units ran another configuration.
   const findings = toolExpected.findings.filter(finding => finding.rule === rule.upstream.rule && coversFixture(rule, finding.path));
-  const units = run.units.get(tool) ?? [];
   const variantPaths = new Set(units.filter(unit => unit.origin?.renamedFrom !== undefined).flatMap(unit => unit.paths));
   const expected: Point[] = [];
   const expectedRenamed: Point[] = [];
@@ -1063,27 +1387,52 @@ function fixturesRow(entry: CompiledRule, run: FixturesRun, loaded: LoadedPack, 
     }
     (variantPaths.has(finding.path) ? expectedRenamed : expected).push({ path: finding.path, line: finding.line, ...(rule.match === "line+column" ? { column: finding.column! } : {}) });
   }
+  return { findings, variantPaths, expected, expectedRenamed };
+}
+
+/**
+ * The rule's cases on the fixtures: the units it is scored on, originals and rename variants, and those it fails, by
+ * key: an unexplained FP or FN in a file of the unit (`scores`), an engine failure in one, or a failure naming no file
+ * in the unit's evaluation.
+ */
+function fixtureCases(rule: PackRule, units: readonly ScoredUnit[], scores: readonly SourceScore[], actuals: readonly RuleActual[]): NonNullable<RuleRow["cases"]> {
+  const failingPaths = new Set([
+    ...scores.flatMap(score => [...score.falsePositives, ...score.falseNegatives].map(point => point.path)),
+    ...actuals.flatMap(actual => [...actual.engineFailurePaths.keys(), ...actual.incompletePaths.keys()]),
+  ]);
+  const pathless = new Set(actuals.flatMap(actual => [...actual.pathlessUnits]));
+  const scored = units.filter(unit => unit.paths.some(path => coversFixture(rule, path)));
+  return { scored: scored.length, failing: scored.filter(unit => pathless.has(unit.key) || unit.paths.some(path => failingPaths.has(path))).map(unit => unit.key) };
+}
+
+function fixturesRow(entry: CompiledRule, run: FixturesRun, loaded: LoadedPack, used: Set<Divergence>, errors: string[], cases: boolean): RuleRow | undefined {
+  const { rule } = entry;
+  const toolExpected = ruleExpectations(rule, run, errors);
+  if (toolExpected === undefined) return undefined;
+  const units = run.units.get(rule.upstream.tool) ?? [];
+  const { findings, variantPaths, expected, expectedRenamed } = expectedPoints(rule, toolExpected, run, units, errors);
   const pointsOf = (rerail: RuleActual): Point[] => rerail.points.map(point => (rule.match === "line" ? { path: point.path, line: point.line } : point));
   const rerail = run.actual.get(rule.id) ?? noActual();
+  const renamedActual = run.renamedActual.get(rule.id) ?? noActual();
   const applicable = loaded.divergences.filter(divergence => divergence.rule === rule.id && (divergence.source === undefined || divergence.source === "fixtures"));
+  const score = scoreSource(expected, pointsOf(rerail), rule.match, applicable);
+  const renamed = variantPaths.size === 0 ? undefined : renamedScore(rule, units, findings, expectedRenamed, renamedActual, pointsOf, applicable, used);
   return rowOf(entry, loaded, "fixtures", {
-    score: scoreSource(expected, pointsOf(rerail), rule.match, applicable),
+    score,
     reviewed: [],
     cleanSamples: 0,
     silentCleanSamples: 0,
     judgedSamples: 0,
     ...ownUnits(rule, units, findings, rerail),
     upstreamFindings: expected.length,
-    renamed: variantPaths.size === 0 ? null : {
-      ...renamedScore(rule, units, findings, expectedRenamed, run.renamedActual.get(rule.id) ?? noActual(), pointsOf, applicable, used),
-      ...renameExemption(loaded, tool, rule.upstream.rule),
-    },
+    renamed: renamed === undefined ? null : { ...renamed.row, ...renameExemption(loaded, rule.upstream.tool, rule.upstream.rule) },
     // On the fixtures, which the port must read as upstream does, every failure but `source-partial` and the T1
     // syntax-error skips is an engine failure, parse-induced `source-incomplete` included.
     engineFailures: total(rerail.engineFailurePaths) + rerail.pathlessEngineFailures + total(rerail.incompletePaths) + rerail.pathlessIncomplete,
     contextFailures: 0,
     partialFiles: rerail.partialPaths.size,
     syntaxErrorFiles: [...rerail.syntaxErrorFiles.values()],
+    ...(cases ? { cases: fixtureCases(rule, units, renamed === undefined ? [score] : [score, renamed.score], [rerail, renamedActual]) } : {}),
   }, used);
 }
 
@@ -1143,13 +1492,13 @@ function renamedScore(
   pointsOf: (rerail: RuleActual) => Point[],
   applicable: readonly Divergence[],
   used: Set<Divergence>,
-): NonNullable<RuleRow["renamed"]> {
+): { row: NonNullable<RuleRow["renamed"]>; score: SourceScore } {
   const score = scoreSource([...expected], pointsOf(rerail), rule.match, [...applicable]);
   for (const entry of score.explained) used.add(entry.divergence);
   const variants = units.filter(unit => unit.origin?.renamedFrom !== undefined && unit.paths.some(path => coversFixture(rule, path)));
   const pathsOf = new Map(units.map(unit => [unit.key, unit.paths]));
   const reported = new Set(findings.map(finding => finding.path));
-  return {
+  const row = {
     units: variants.length,
     tp: score.tp,
     fp: score.falsePositives.length,
@@ -1160,6 +1509,17 @@ function renamedScore(
     incomplete: total(rerail.incompletePaths) + rerail.pathlessIncomplete,
     renamedAway: variants.filter(unit => (pathsOf.get(unit.origin!.renamedFrom!) ?? []).some(path => reported.has(path)) && !unit.paths.some(path => reported.has(path))).length,
   };
+  return { row, score };
+}
+
+/**
+ * The rule's cases on the samples: the samples judged for it, and those it fails, by path: an unexplained FP or FN in
+ * one, an engine failure there, or any failure naming no file.
+ */
+function sampleCases(samples: readonly JudgedSample[], score: SourceScore, rerail: RuleActual): NonNullable<RuleRow["cases"]> {
+  const failingPaths = new Set([...score.falsePositives, ...score.falseNegatives].map(point => point.path));
+  const failed = (path: string): boolean => rerail.pathlessEngineFailures > 0 || failingPaths.has(path) || rerail.engineFailurePaths.has(path);
+  return { scored: samples.length, failing: samples.filter(sample => failed(sample.path)).map(sample => sample.path) };
 }
 
 /**
@@ -1168,7 +1528,7 @@ function renamedScore(
  * (`contextFailures`) and fail nothing. A file read in part (a T1 syntax error, `source-partial`, a parse-induced
  * `source-incomplete`) is no engine failure: the sample stays judged, and its labels decide.
  */
-function samplesRow(entry: CompiledRule, run: SamplesRun, loaded: LoadedPack, used: Set<Divergence>): RuleRow | undefined {
+function samplesRow(entry: CompiledRule, run: SamplesRun, loaded: LoadedPack, used: Set<Divergence>, cases: boolean): RuleRow | undefined {
   const { rule } = entry;
   const samples = run.judged.get(rule.id);
   if (samples === undefined) return undefined;
@@ -1202,6 +1562,7 @@ function samplesRow(entry: CompiledRule, run: SamplesRun, loaded: LoadedPack, us
     contextFailures: total(rerail.engineFailurePaths, path => !judged.has(path)),
     partialFiles: readInPart.size + rerail.pathlessIncomplete,
     syntaxErrorFiles: [...rerail.syntaxErrorFiles.values()].filter(file => judged.has(file.path)),
+    ...(cases ? { cases: sampleCases(samples, score, rerail) } : {}),
   }, used);
 }
 
@@ -1217,6 +1578,21 @@ export interface PackPlan {
   finish(results: readonly JobResult[]): T4Report;
 }
 
+/** The rules of the pack `options.rules` names, each refused unless the pack has it; every rule without it. */
+function selectedRules(pack: LoadedPack["pack"], options: RunOptions): LoadedPack["pack"]["rules"] {
+  const unknown = (options.rules ?? []).filter(id => !pack.rules.some(rule => rule.id === id));
+  if (unknown.length > 0) throw new Error(`unknown rule(s) in ${pack.pack}: ${unknown.join(", ")}`);
+  return options.rules === undefined ? pack.rules : pack.rules.filter(rule => options.rules!.includes(rule.id));
+}
+
+/** The report's rows: each rule's on the fixtures, then each rule's on the samples, for the sources that ran. */
+function reportRows(compiled: readonly CompiledRule[], fixtures: FixturesRun | undefined, samples: SamplesRun | undefined, loaded: LoadedPack, used: Set<Divergence>, errors: string[], cases: boolean): RuleRow[] {
+  return [
+    ...(fixtures === undefined ? [] : compiled.flatMap(entry => fixturesRow(entry, fixtures, loaded, used, errors, cases) ?? [])),
+    ...(samples === undefined ? [] : compiled.flatMap(entry => samplesRow(entry, samples, loaded, used, cases) ?? [])),
+  ];
+}
+
 /**
  * T4: the plan of scoring the pack's rules over its upstream fixtures and/or its real-code samples. Making it reads the
  * pack's data and compiles its rules; the evaluations are its jobs. The same pack and options make the same plan.
@@ -1225,11 +1601,9 @@ export interface PackPlan {
  */
 export function planPack(loaded: LoadedPack, options: RunOptions, compiles?: readonly string[]): PackPlan {
   const { pack } = loaded;
-  const unknown = (options.rules ?? []).filter(id => !pack.rules.some(rule => rule.id === id));
-  if (unknown.length > 0) throw new Error(`unknown rule(s) in ${pack.pack}: ${unknown.join(", ")}`);
-  const selected = options.rules === undefined ? pack.rules : pack.rules.filter(rule => options.rules!.includes(rule.id));
+  const selected = selectedRules(pack, options);
   const compileErrors: string[] = [];
-  const compiled = compileRules(loaded, selected, compileErrors, compiles === undefined ? undefined : new Set(compiles));
+  const compiled = compileRules(loaded, selected, compileErrors, options.documents, compiles === undefined ? undefined : new Set(compiles));
   const log: ErrorLog = [...compileErrors];
   const jobs: Job[] = [];
   // A plan given the rules that compile runs jobs a parent shared out grouped by language (shards.ts).
@@ -1244,10 +1618,7 @@ export function planPack(loaded: LoadedPack, options: RunOptions, compiles?: rea
     const fixtures = finishFixtures?.(results);
     const samples = finishSamples?.(results);
     const used = new Set<Divergence>();
-    const rows = [
-      ...(fixtures === undefined ? [] : compiled.flatMap(entry => fixturesRow(entry, fixtures, loaded, used, errors) ?? [])),
-      ...(samples === undefined ? [] : compiled.flatMap(entry => samplesRow(entry, samples, loaded, used) ?? [])),
-    ];
+    const rows = reportRows(compiled, fixtures, samples, loaded, used, errors, options.cases === true);
     // A source scored a rule when it ran and had the rule's data. A divergence naming any other source applies to
     // nothing and is never stale.
     const scored = (source: string, rule: string): boolean =>

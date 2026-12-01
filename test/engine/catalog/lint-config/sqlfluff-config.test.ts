@@ -35,10 +35,11 @@ async function repository(files: Readonly<Record<string, string>>): Promise<stri
 
 let ruleCatalog: RuleCatalog;
 let ports: Map<string, Port>;
+// Reading the pack's .rerail rules starts the engine's describe child, which takes many seconds on a loaded machine.
 beforeAll(() => {
   ruleCatalog = readRuleCatalog([fileURLToPath(new URL("../../../../packs/sql", import.meta.url))]);
   ports = new Map(portsOf(ruleCatalog, ["sql"]).map(port => [port.ruleId, port]));
-});
+}, 300_000);
 
 /** The decisions on `ruleIds` of the SQLFluff config at `root`, with the notes reading it gave; undefined with no config. */
 function read(root: string, ...ruleIds: string[]): { decisions: (PortDecision | undefined)[]; notes: string[] } | undefined {

@@ -1,0 +1,22 @@
+{
+  "format": "rerail.translation-parity/v1",
+  "pack": "sql",
+  "differences": {
+    "fixes": {
+      "sqlfluff-cv02-convention-coalesce": {
+        "right": "translation",
+        "reason": "SQLFluff 4.4.0's CV02 (convention.coalesce) is fix compatible (the rules reference marks it auto-fixable: https://docs.sqlfluff.com/en/stable/reference/rules/convention.html, CV02 'Auto-fixable Yes'), and its fix renames IFNULL/NVL to COALESCE, as the translation's `use_coalesce` does; the JSON original offers no fix. On the fixtures both of the translation's fixes parse and remove the finding (the parity run's fix check).",
+        "observed": {
+          "fixtures translationOnly": 2
+        }
+      },
+      "sqlfluff-cv04-convention-count-rows": {
+        "right": "translation",
+        "reason": "SQLFluff 4.4.0's CV04 (convention.count_rows) is fix compatible (https://docs.sqlfluff.com/en/stable/reference/rules/convention.html, CV04 'Auto-fixable Yes'); with its defaults (prefer_count_1 and prefer_count_0 off) it rewrites COUNT(0) and COUNT(1) to COUNT(*), as the translation's `star` fix does, and the fixtures' file names say so (changes_count_0_to_count_star.sql, changes_count_1_to_count_star.sql). The JSON original offers no fix. All three of the translation's fixes parse and remove the finding (the parity run's fix check).",
+        "observed": {
+          "fixtures translationOnly": 3
+        }
+      }
+    }
+  }
+}

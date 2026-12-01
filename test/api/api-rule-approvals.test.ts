@@ -10,7 +10,7 @@ import { ApiError, invokeOperation } from "../../src/api/operation.js";
 import { operations } from "../../src/api/operations.js";
 import { DatabaseApiStores } from "../../src/api/stores.js";
 import { type RuleCatalog, PACKAGE_ROOT, readRuleCatalog, recordCheckout, setUpRepository } from "../../src/engine/index.js";
-import { thirdPartyPack } from "../support/installed-packs.js";
+import { thirdPartyPack, withJsonRules } from "../support/installed-packs.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 type Json = Record<string, unknown>;
@@ -28,8 +28,11 @@ describe("rule approvals", () => {
     checkout = join(root, "app");
     mkdirSync(checkout, { recursive: true });
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: checkout, stdio: "ignore" });
-    // Rerail's own TypeScript pack, and a third party's pack, as the registry installed them.
-    const catalog = readRuleCatalog([join(PACKAGE_ROOT, "packs", "typescript"), thirdPartyPack(join(root, "copies"), "@acme/rerail-pack-lint", "lint")]);
+    // Rerail's own TypeScript pack, and a third party's pack, as the registry installed them. A rule created by you
+    // cannot be a copy of a `.rerail` rule, so the rule copied below is the JSON rule the pack shipped before it was
+    // written in `.rerail`.
+    const typescript = withJsonRules(join(PACKAGE_ROOT, "packs", "typescript"), join(root, "typescript"), ["typescript-eslint-consistent-type-definitions"]);
+    const catalog = readRuleCatalog([typescript, thirdPartyPack(join(root, "copies"), "@acme/rerail-pack-lint", "lint")]);
     const databasePath = join(root, "rerail.sqlite");
     stores = new (class extends DatabaseApiStores {
       override ruleCatalog(): RuleCatalog {

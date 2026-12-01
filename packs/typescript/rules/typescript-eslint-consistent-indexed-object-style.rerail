@@ -1,0 +1,213 @@
+.policy "typescript-eslint-consistent-indexed-object-style" revision 4
+.description "Use a Record type instead of an interface or object type whose only member is an index signature, or a mapped type that ignores its keys."
+.language typescript
+.mode steer
+.scope include "**/*"
+
+#include "tsx/ts-b-scope.rerail"
+//   variable, resolves, declares, scope_up (the scope manager's variables); through it ts-a (ts_member,
+//   type_literal, mapped_type, type_parent)
+
+// typescript-eslint's consistent-indexed-object-style: an object type that is only an index signature is a Record.
+//   "record" (the default):   interface A { [k: string]: T }  type B = { [k: string]: T }  { [K in X]: T }
+//                             → type A = Record<string, T>;   Record<string, T>           Record<X, T>
+//   "index-signature":        Record<string, T>   → { [key: string]: T }
+// A type that refers to itself through the index signature stays (a Record cannot be circular), and so does a
+// mapped type over `keyof T` (it keeps T's modifiers) or whose value uses its key.
+.violation consistent_indexed_object_style(at: node, id: symbol, msg: symbol) code "@typescript-eslint/consistent-indexed-object-style"
+    "{msg}"
+    suppress eslint "@typescript-eslint/consistent-indexed-object-style"
+    fix safe to_record "Use a Record type"
+    fix safe to_signature "Use an index signature"
+consistent_indexed_object_style(n, "preferRecord", "Use a `Record` type here instead of an object type whose only member is an index signature.") :-
+    !option("option", "index-signature"), (lone_signature(n, _), !circular(n) ; free_mapped(n)).
+consistent_indexed_object_style(g, "preferIndexSignature", "An index signature is preferred over a record.") :-
+    option("option", "index-signature"), record_ref(g, _, _).
+
+// lone_signature(n, s): an interface or type literal n whose one member is `[k: K]: V`.
+.decl lone_signature(n: node, s: node)
+lone_signature(n, s) :- kind(n, "interface_declaration"), field(n, "body", b), only_signature(b, s).
+lone_signature(b, s) :- type_literal(b), only_signature(b, s).
+.decl only_signature(b: node, s: node)
+only_signature(b, s) :- ts_member(b, s, 0), !ts_member(b, _, 1), kind(s, "index_signature"),
+    field(s, "name", k), kind(k, "identifier"), field(s, "index_type", _), field(s, "type", _).
+// owner(n, s, x): the variable n's circularity is asked against (the plugin's superVar): an interface's own, or the
+// alias findParentDeclaration reaches from a type literal or mapped type, x declared in scope s.
+.decl owner(n: node, s: node, x: symbol)
+owner(n, s, x) :- lone_signature(n, _), kind(n, "interface_declaration"), field(n, "name", i), variable(s, x, i, _).
+owner(b, s, x) :- climb(b, a), kind(a, "type_alias_declaration"), field(a, "name", i), variable(s, x, i, _).
+// climb(b, c): findParentDeclaration's climb from b through its ESTree parents to the first alias, stopped by a
+// TSTypeAnnotation: a property's, parameter's or index signature's `: T`, and the return type of a function or
+// constructor type (tree-sitter wraps neither; a mapped type's `: V` is no TSTypeAnnotation). A type parameter's
+// constraint is none: `type F = <T extends { [k: string]: F }>() => void` climbs to F.
+.decl climb(b: node, c: node)
+climb(b, b) :- lone_signature(b, _), type_literal(b).
+climb(b, b) :- mapped_type(b, _).
+climb(b, p) :- climb(b, c), !kind(c, "type_alias_declaration"), child(p, c, _), !annotation(p), !returned(c).
+.decl annotation(a: node)
+annotation(a) :- kind(a, k), (k = "type_annotation" ; k = "opting_type_annotation" ; k = "omitting_type_annotation" ;
+    k = "adding_type_annotation"), child(s, a, _), !mapped_signature(s).
+.decl mapped_signature(s: node)
+mapped_signature(s) :- kind(s, "index_signature"), child(s, c, _), kind(c, "mapped_type_clause").
+.decl returned(c: node)
+returned(c) :- (kind(f, "function_type") ; kind(f, "constructor_type")), field(f, "return_type", c).
+
+// circular(n): isDeeplyReferencingType. From n (a mapped type: from its parent) through unions, intersections,
+// conditionals, indexed access, generic arguments and index signatures' values, a type name is reached that is the
+// owner's name while the owner has some reference (the plugin compares identifiers by name with any of its
+// references). Another name is followed to its declarations as findVariable finds them from the owner's scope
+// outwards, the first scope with a variable of that name: its aliases and interfaces are walked on. A property,
+// array or function type stops the search.
+//   type Bar = number; type Foo = { [k: string]: Bar }; function f() { type Bar = Foo; }   not circular
+.decl circular(n: node)
+circular(n) :- reach(n, t), kind(t, "type_identifier"), text(t, x), owner(n, s, x), referenced(s, x).
+.decl referenced(s: node, x: symbol)
+referenced(s, x) :- owner(_, s, x), resolves(_, s, x).
+.decl reach(n: node, c: node)
+reach(n, n) :- owner(n, _, _), !mapped_type(n, _).
+reach(n, p) :- owner(n, _, _), mapped_type(n, _), type_parent(n, p).
+reach(n, c) :- reach(n, m), walk(m, c).
+reach(n, d) :- reach(n, t), kind(t, "type_identifier"), text(t, y), owner(n, s, _), found(s, y, f),
+    variable(f, y, i, k), (k = "type" ; k = "interface"), field(d, "name", i).
+.decl walk(p: node, c: node)
+walk(p, s) :- (kind(p, "object_type") ; kind(p, "interface_body")), child(p, s, _), kind(s, "index_signature").
+walk(p, b) :- kind(p, "interface_declaration"), field(p, "body", b).
+walk(p, c) :- kind(p, "index_signature"), field(p, "type", a), child(a, c, _), !kind(c, "comment").
+walk(p, c) :- kind(p, "type_alias_declaration"), field(p, "value", c).
+walk(p, c) :- kind(p, k), deep_kind(k), child(p, c, _), !kind(c, "comment").
+.decl deep_kind(k: symbol)
+deep_kind("union_type"). deep_kind("intersection_type"). deep_kind("conditional_type"). deep_kind("lookup_type").
+deep_kind("parenthesized_type"). deep_kind("generic_type"). deep_kind("type_arguments"). deep_kind("type_annotation").
+// found(s, y, f): findVariable(s, y): f is the first scope from s outwards with a variable named y, of any kind.
+.decl look_from(s: node, y: symbol, c: node)
+look_from(s, y, s) :- reach(n, t), kind(t, "type_identifier"), text(t, y), owner(n, s, _).
+look_from(s, y, p) :- look_from(s, y, c), !declares(c, y, "both"), scope_up(c, p).
+.decl found(s: node, y: symbol, f: node)
+found(s, y, f) :- look_from(s, y, f), declares(f, y, "both").
+
+// free_mapped(b): `{ [K in X]: V }` that a Record can say: no type reference resolves to K, X is no bare `keyof T`,
+// and the type is not circular. `{ [K in X]: <K>(x: K) => K }` is free: those K are the function type's.
+.decl free_mapped(b: node)
+free_mapped(b) :- mapped_type(b, c), !uses_key(b), field(c, "type", t), !kind(t, "index_type_query"), !circular(b).
+.decl uses_key(b: node)
+uses_key(b) :- mapped_type(b, c), child(s, c, _), field(c, "name", k), text(k, x), resolves(_, s, x).
+
+// The fixes. A Record drops a mapped type's `-readonly` (there is no Mutable), so that one is not fixed. A comment
+// in the type outside the kept key and value would be lost: the plugin then only suggests, so no fix.
+to_record(n, _, _) :- lone_signature(n, s), !circular(n), type_literal(n), !unpreserved(n), record_text(s, r)
+    => replace(n, `$r`).
+to_record(n, _, _) :- lone_signature(n, s), !circular(n), kind(n, "interface_declaration"), !unpreserved(n),
+    record_text(s, r), !extends_clause(n), !default_export(n), field(n, "name", i), text(i, x),
+    generics(n, g) => replace(n, `type $x$g = $r;`).
+to_record(b, _, _) :- mapped_record(b, r), !unpreserved(b) => replace(b, `$r`).
+// kept(n, p): a part of type n the fix keeps: the key type (a mapped type's constraint without its parentheses, as
+// ESTree has it) and the value type.
+.decl kept(n: node, p: node)
+kept(n, k) :- lone_signature(n, s), field(s, "index_type", k).
+kept(n, v) :- lone_signature(n, s), field(s, "type", a), child(a, v, _), !kind(v, "comment").
+kept(b, t) :- mapped_type(b, c), field(c, "type", w), type_child(w, t).
+kept(b, v) :- mapped_type(b, _), child(b, s, _), kind(s, "index_signature"), field(s, "type", a), child(a, v, _),
+    !kind(v, "comment").
+kept(g, k) :- record_ref(g, k, _).
+kept(g, v) :- record_ref(g, _, v).
+.decl unpreserved(n: node)  // the plugin's hasUnpreservedComments
+unpreserved(n) :- kept(n, _), has(n, k, "comment"), count : { kept(n, p), within(k, p) } = 0.
+.decl record_text(s: node, r: symbol)
+record_text(s, r) :- field(s, "index_type", k), text(k, kt), field(s, "type", a), child(a, v, _), !kind(v, "comment"),
+    text(v, vt), r0 = cat("Record<", cat(kt, cat(", ", cat(vt, ">")))),
+    (ro(s), r = cat("Readonly<", cat(r0, ">")) ; !ro(s), r = r0).
+.decl ro(s: node)
+ro(s) :- kind(s, "index_signature"), op(s, "readonly").
+.decl extends_clause(n: node)
+extends_clause(n) :- kind(n, "interface_declaration"), child(n, e, _), kind(e, "extends_type_clause").
+.decl default_export(n: node)
+default_export(n) :- child(e, n, _), kind(e, "export_statement"), op(e, "default").
+.decl generics(n: node, g: symbol)
+generics(n, g) :- field(n, "type_parameters", p), text(p, g).
+generics(n, "") :- kind(n, "interface_declaration"), !field(n, "type_parameters", _).
+.decl mapped_value(s: node, v: symbol)
+mapped_value(s, v) :- field(s, "type", a), child(a, t, _), !kind(t, "comment"), text(t, v).
+mapped_value(s, "any") :- kind(s, "index_signature"), !field(s, "type", _).
+.decl mapped_record(b: node, r: symbol)
+mapped_record(b, r) :- free_mapped(b), mapped_type(b, c), child(b, s, _), kind(s, "index_signature"), !op(s, "-"),
+    field(c, "type", ct), type_child(ct, t), text(t, kt), mapped_value(s, v), r0 = cat("Record<", cat(kt, cat(", ", cat(v, ">")))),
+    optional(s, w), (w = "", r1 = r0 ; w != "", r1 = cat(w, cat("<", cat(r0, ">")))),
+    (op(s, "readonly"), r = cat("Readonly<", cat(r1, ">")) ; !op(s, "readonly"), r = r1).
+// optional(s, w): `?:` and `+?:` make it Partial, `-?:` Required.
+.decl optional(s: node, w: symbol)
+optional(s, "Partial") :- field(s, "type", a), (kind(a, "opting_type_annotation") ; kind(a, "adding_type_annotation")).
+optional(s, "Required") :- field(s, "type", a), kind(a, "omitting_type_annotation").
+optional(s, "") :- field(s, "type", a), kind(a, "type_annotation").
+optional(s, "") :- kind(s, "index_signature"), !field(s, "type", _).
+
+// record_ref(g, k, v): `Record<K, V>`, the plain name with two arguments, as a type (not an `extends` or
+// `implements` entry, which TSESTree holds as heritage). Fixed when K is string, number or symbol and no comment
+// is lost; otherwise the plugin only suggests (`{ [key: K]: V }` only holds for those keys), so no fix.
+.decl record_ref(g: node, k: node, v: node)
+record_ref(g, k, v) :- kind(g, "generic_type"), !heritage(g), field(g, "name", n), kind(n, "type_identifier"),
+    text(n, "Record"),
+    field(g, "type_arguments", a), ts_arg(a, k, 0), ts_arg(a, v, 1), !ts_arg(a, _, 2).
+.decl ts_arg(a: node, t: node, i: number)
+ts_arg(a, t, i) :- child(a, t, _), !kind(t, "comment"), i = count : { child(a, o, _), o < t, !kind(o, "comment") }.
+.decl key_keyword(k: node)
+key_keyword(k) :- kind(k, "predefined_type"), (text(k, "string") ; text(k, "number") ; text(k, "symbol")).
+to_signature(g, _, _) :- record_ref(g, k, v), key_keyword(k), !unpreserved(g), text(k, x), text(v, y)
+    => replace(g, `{ [key: $x]: $y }`).
+
+// ---- tests: the review's counterexamples (typescript-eslint 8.74.0) -------------------------------------------
+
+// Names are followed as findVariable finds them from the owner's scope: an inner `type Bar` is not the Bar Foo
+// names, and a type parameter Foo is not Foo (unless Foo has a reference: the plugin then compares by name).
+.test names_resolve_from_the_owners_scope exactly
+    .fixture "i1.ts" ```
+        export type Bar = number;
+        export type Foo = { [k: string]: Bar };
+        export function f() {
+          type Bar = Foo;
+          return 0 as unknown as Bar;
+        }
+        ```
+    .fixture "i5.ts" ```
+        export type Foo = { [k: string]: Bar<string> };
+        type Bar<Foo> = Foo;
+        ```
+    .fixture "i6.ts" ```
+        export type Foo = { [k: string]: Bar<string> };
+        type Bar<Foo> = Foo;
+        export let x: Foo;
+        ```
+    .fixture "i8.ts" ```
+        export function g() {
+          type Bar = Foo;
+          type Foo = { [k: string]: Bar };
+          return 0 as unknown as Foo;
+        }
+        ```
+    .expect "@typescript-eslint/consistent-indexed-object-style" at "i1.ts":2
+    .expect "@typescript-eslint/consistent-indexed-object-style" at "i5.ts":1
+.end
+
+// A type parameter's constraint is no annotation: the literal belongs to the alias around the function type. A
+// function type's return type is one.
+.test a_constraint_climbs_to_the_alias exactly
+    .fixture "i2.ts" ```
+        export type Foo = <T extends { [k: string]: Foo }>(a: T) => void;
+        export type Foo2 = new <T extends { [k: string]: Foo2 }>(a: T) => void;
+        ```
+    .fixture "i7.ts" ```
+        export type F = (a: number) => { [k: string]: F };
+        export type G = { [k: string]: G };
+        export interface I { [k: string]: I }
+        export type H = { [K in string]: H };
+        ```
+    .expect "@typescript-eslint/consistent-indexed-object-style" at "i7.ts":1
+.end
+
+// A mapped type's key is used only by references that resolve to it, not by an inner type parameter's.
+.test a_shadowed_key_is_no_use exactly
+    .fixture "i3.ts" ```
+        export type M = { [K in "a" | "b"]: <K>(x: K) => K };
+        export type N = { [K in "a"]: K };
+        ```
+    .expect "@typescript-eslint/consistent-indexed-object-style" at "i3.ts":1
+.end

@@ -1,0 +1,51 @@
+.policy "ruff-icn001-unconventional-import-alias" revision 3
+.description "Import well-known libraries under their community aliases, such as pandas as pd, numpy as np and matplotlib.pyplot as plt, so readers recognize them at a glance."
+.language python
+.mode steer
+.scope include "**/*"
+
+// Ruff ICN001 (flake8-import-conventions): an import of a module that has a conventional alias, bound under any
+// other name. The module is the import's qualified name, so `from m import x` imports "m.x". Relative imports
+// are never matched. Ruff's defaults are the table (no options in the JSON).
+//   import numpy                 ← ICN001: `numpy` should be imported as `np`
+//   import pandas as pdas        ← ICN001, at `pdas`
+//   import matplotlib.pyplot     ← ICN001: it binds `matplotlib`, not `plt`
+//   from numpy import typing     ← ICN001: numpy.typing should be `npt`
+//   import numpy as np           not reported
+#include "python/names.rerail"
+#include "lib/ruff-icn001-unconventional-import-alias.aliases.rerail"   // icn_alias(m, a)
+
+.violation ICN001(at: node, msg: symbol) code "ICN001" "{msg}"
+    suppress ruff "ICN001"
+// The module is named as written: the dotted name of `import m`, or `from p import y`'s p and y.
+ICN001(at, cat("Write `import ", t, " as ", a, "` and rename its uses to match; keep the current name only if `", a, "` already means something else in this module.")) :-
+    icn_import(at, m, local, n), icn_alias(m, a), local != a, !icn_foreign(n), !icn_pkg(n, _), text(n, t).
+ICN001(at, cat("Write `from ", p, " import ", t, " as ", a, "` and rename its uses to match; keep the current name only if `", a, "` already means something else in this module.")) :-
+    icn_import(at, m, local, n), icn_alias(m, a), local != a, !icn_foreign(n), icn_pkg(n, mn), text(mn, p), text(n, t).
+ICN001(at, cat("Spell `", t, "` in plain ASCII, import it under its conventional alias (such as `import pandas as pd`) and rename its uses to match.")) :-
+    icn_import(at, m, local, n), icn_alias(m, a), local != a, icn_foreign(n), text(n, t).
+
+// icn_import(at, m, local, n): an import of dotted name n binds `local` to module m; at is what Ruff reports, the
+// alias or the name. Python NFKC-normalises identifiers before Ruff sees them, including every component of a
+// dotted module name.
+.decl icn_import(at: node, m: symbol, local: symbol, n: node)
+icn_import(n, @nfkc(raw), @head(@nfkc(raw)), n) :- kind(i, "import_statement"), child(i, n, _),
+    kind(n, "dotted_name"), name(n, raw).
+icn_import(al, @nfkc(raw), @nfkc(local), n) :- kind(i, "import_statement"), child(i, x, _),
+    kind(x, "aliased_import"), field(x, "name", n), name(n, raw), field(x, "alias", al), text(al, local).
+icn_import(n, @dot(@nfkc(p), @nfkc(y)), @nfkc(y), n) :- kind(i, "import_from_statement"),
+    field(i, "module_name", mn), kind(mn, "dotted_name"), name(mn, p), field(i, "name", n),
+    kind(n, "dotted_name"), name(n, y).
+icn_import(al, @dot(@nfkc(p), @nfkc(y)), @nfkc(local), n) :- kind(i, "import_from_statement"),
+    field(i, "module_name", mn), kind(mn, "dotted_name"), name(mn, p), field(i, "name", x),
+    kind(x, "aliased_import"), field(x, "name", n), name(n, y), field(x, "alias", al), text(al, local).
+// icn_pkg(n, mn): dotted name n is imported from module mn (`from mn import n`).
+.decl icn_pkg(n: node, mn: node)
+icn_pkg(n, mn) :- kind(i, "import_from_statement"), field(i, "module_name", mn), kind(mn, "dotted_name"),
+    field(i, "name", n), kind(n, "dotted_name").
+icn_pkg(n, mn) :- kind(i, "import_from_statement"), field(i, "module_name", mn), kind(mn, "dotted_name"),
+    field(i, "name", x), kind(x, "aliased_import"), field(x, "name", n).
+// icn_foreign(n): n, or the module it is imported from, is spelled with a character outside ASCII.
+.decl icn_foreign(n: node)
+icn_foreign(n) :- icn_import(_, _, _, n), text(n, t), !match("[\\x00-\\x7f]*", t).
+icn_foreign(n) :- icn_import(_, _, _, n), icn_pkg(n, mn), text(mn, p), !match("[\\x00-\\x7f]*", p).

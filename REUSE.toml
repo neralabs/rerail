@@ -392,6 +392,14 @@ precedence = "override"
 SPDX-FileCopyrightText = "OpenJS Foundation and other contributors, <www.openjsf.org>"
 SPDX-License-Identifier = "MIT"
 
+# A copy of packs/javascript/rules/eslint-curly.rerail, the .rerail translation of ESLint's curly, in the
+# fixture pack that proves a .rerail rule's options, fixes and suppress lines (fixtures/packs/rr-curly/README.md)
+[[annotations]]
+path = "fixtures/packs/rr-curly/rules/eslint-curly.rerail"
+precedence = "override"
+SPDX-FileCopyrightText = ["OpenJS Foundation and other contributors, <www.openjsf.org>", "2026 Nera Software Inc."]
+SPDX-License-Identifier = "Apache-2.0 AND MIT"
+
 # typescript-eslint v8.71.2 and v8.72.0's no-extraneous-class test, recorded verbatim for the nightly report's case diff test
 [[annotations]]
 path = "fixtures/host/upstream-watch/typescript-eslint-*.txt"
@@ -541,11 +549,12 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 Nera Software Inc."
 SPDX-License-Identifier = "Apache-2.0"
 
-# Rule documents: Rerail's re-implementations of eslint-plugin-vue's rules, annotated with the licence the pack publishes
-# them under (its package.json); whether adapted rule documents need the upstream licence is an open legal question
+# Rules: Rerail's re-implementations of eslint-plugin-vue's rules (the shipped .rerail rules, the candidates and the
+# JSON originals the translation suite compares them with), annotated with the licence the pack publishes them under
+# (its package.json); whether adapted rule documents need the upstream licence is an open legal question
 # (docs/pack-format.md#licensing).
 [[annotations]]
-path = ["packs/vue/rules/**", "packs/vue/candidates/rules/**"]
+path = ["packs/vue/rules/**", "packs/vue/candidates/rules/**", "docs/rule-syntax/packs/vue/originals/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2017 Toru Nagashima", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
@@ -553,19 +562,22 @@ SPDX-License-Identifier = "Apache-2.0 AND MIT"
 # Rule packs under packs/ (see packs/README.md): the tools' copied tests, one entry per
 
 # packs/python
-# Rule documents: Rerail's re-implementations of Bandit's and Ruff's rules, annotated with the licence the pack
-# publishes them under (its package.json); whether adapted rule documents need the upstream licence is an open legal
-# question (docs/pack-format.md#licensing).
+# Rules: Rerail's re-implementations of Bandit's and Ruff's rules (the shipped .rerail rules and their tables, the
+# candidates and the JSON originals), annotated with the licence the pack publishes them under (its package.json);
+# whether adapted rule documents need the upstream licence is an open legal question (docs/pack-format.md#licensing).
+# Override, as ruff-era001-commented-out-code.rerail (and its original) quotes `SPDX-License-Identifier:` in Ruff's
+# pragma regex, which REUSE would read as the file's tag.
 [[annotations]]
-path = ["packs/python/rules/**", "packs/python/candidates/rules/**"]
+path = ["packs/python/rules/**", "packs/python/candidates/rules/**", "docs/rule-syntax/packs/python/originals/**", "fixtures/python/findings/json-rules/**", "fixtures/python/matcher/json-rules/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2014 Hewlett-Packard Development Company, L.P.", "2022 Charles Marsh", "2005-2011 Divmod, Inc.", "2013-2014 Florent Xicluna", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
 
 # packs/rust
-# Rule documents are Rerail's ports, published under the pack's Apache-2.0 AND MIT licence expression.
+# Rules are Rerail's ports (the shipped .rerail rules, the candidates and the JSON originals), published under the
+# pack's Apache-2.0 AND MIT licence expression.
 [[annotations]]
-path = ["packs/rust/rules/**", "packs/rust/candidates/rules/**"]
+path = ["packs/rust/rules/**", "packs/rust/candidates/rules/**", "docs/rule-syntax/packs/rust/originals/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["The Rust Project Contributors", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
@@ -602,11 +614,12 @@ SPDX-License-Identifier = "Apache-2.0"
 
 # packs/php
 
-# Rule documents: Rerail's re-implementations of PHP_CodeSniffer's, PHPStan's and Psalm's rules, annotated with the
-# licence the pack publishes them under (its package.json); whether adapted rule documents need the upstream licence
-# is an open legal question (docs/pack-format.md#licensing).
+# Rules: Rerail's re-implementations of PHP_CodeSniffer's, PHPStan's and Psalm's rules (the shipped .rerail rules and
+# their table, the candidates and the JSON originals), annotated with the licence the pack publishes them under (its
+# package.json); whether adapted rule documents need the upstream licence is an open legal question
+# (docs/pack-format.md#licensing).
 [[annotations]]
-path = ["packs/php/rules/**", "packs/php/candidates/rules/**"]
+path = ["packs/php/rules/**", "packs/php/candidates/rules/**", "docs/rule-syntax/packs/php/originals/**", "fixtures/php/php_view/json-rules/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2012 Squiz Pty Ltd (ABN 77 084 670 600)", "2023 PHPCSStandards and contributors", "2016 Ondřej Mirtes", "2025 PHPStan s.r.o.", "2016 Vimeo", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND BSD-3-Clause AND MIT"
@@ -634,11 +647,11 @@ SPDX-License-Identifier = "MIT"
 
 # packs/sql
 
-# Rule documents: Rerail's re-implementations of SQLFluff's rules, annotated with the licence the pack publishes them
-# under (its package.json); whether adapted rule documents need the upstream licence is an open legal question
-# (docs/pack-format.md#licensing).
+# Rules: Rerail's re-implementations of SQLFluff's rules (the shipped .rerail rules and their tables, the candidates and
+# the JSON originals), annotated with the licence the pack publishes them under (its package.json); whether adapted
+# rule documents need the upstream licence is an open legal question (docs/pack-format.md#licensing).
 [[annotations]]
-path = ["packs/sql/rules/**", "packs/sql/candidates/rules/**"]
+path = ["packs/sql/rules/**", "packs/sql/candidates/rules/**", "docs/rule-syntax/packs/sql/originals/**", "fixtures/sql/value/json-rules/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2018-2026 Alan Cruickshank", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
@@ -658,11 +671,12 @@ SPDX-FileCopyrightText = "2026 Nera Software Inc."
 SPDX-License-Identifier = "Apache-2.0"
 
 # packs/blade
-# Rule documents: Rerail's re-implementations of stillat/blade-parser's validators and Bladestan's and tlint's rules,
-# annotated with the licence the pack publishes them under (its package.json); whether adapted rule documents need the
-# upstream licence is an open legal question (docs/pack-format.md#licensing).
+# Rules: Rerail's re-implementations of stillat/blade-parser's validators and Bladestan's and tlint's rules (the shipped
+# .rerail rules, the candidates and the JSON originals), annotated with the licence the pack publishes them under (its
+# package.json); whether adapted rule documents need the upstream licence is an open legal question
+# (docs/pack-format.md#licensing).
 [[annotations]]
-path = ["packs/blade/rules/**", "packs/blade/candidates/rules/**"]
+path = ["packs/blade/rules/**", "packs/blade/candidates/rules/**", "docs/rule-syntax/packs/blade/originals/**", "fixtures/blade/blade/json-rules/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["Johnathon Koster", "2023-present Tomas Votruba", "Tighten Co. <hello@tighten.co>", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
@@ -690,19 +704,20 @@ SPDX-License-Identifier = "MIT"
 
 # packs/typescript
 
-# Rule documents and candidate rule documents: Rerail's re-implementations of typescript-eslint's rules, annotated with
-# the licence the pack publishes them under (its package.json); whether adapted rule documents need the upstream licence
-# is an open legal question (docs/pack-format.md#licensing).
+# Rules and candidate rule documents: Rerail's re-implementations of typescript-eslint's rules (the shipped .rerail
+# rules, the candidates and the JSON originals), annotated with the licence the pack publishes them under (its
+# package.json); whether adapted rule documents need the upstream licence is an open legal question
+# (docs/pack-format.md#licensing).
 [[annotations]]
-path = ["packs/typescript/rules/**", "packs/typescript/candidates/rules/typescript-eslint-*.json"]
+path = ["packs/typescript/rules/**", "packs/typescript/candidates/rules/typescript-eslint-*.json", "docs/rule-syntax/packs/typescript/originals/**", "fixtures/host/code-rule-dsl/typescript-eslint-consistent-type-definitions.json"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2019 typescript-eslint and other contributors", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
 
-# Rule documents: Rerail's re-implementations of @vitest/eslint-plugin 1.6.27's rules (MIT), annotated with the
-# pack's licence expression like the documents above.
+# Rules: Rerail's re-implementations of @vitest/eslint-plugin 1.6.27's rules (MIT), the shipped .rerail rules and their
+# JSON originals, annotated with the pack's licence expression like the rules above.
 [[annotations]]
-path = "packs/typescript/rules/vitest-*.json"
+path = ["packs/typescript/rules/vitest-*.rerail", "docs/rule-syntax/packs/typescript/originals/vitest-*.json"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2022 - PRESENT Verité Mugabo Makuza", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
@@ -730,18 +745,25 @@ SPDX-License-Identifier = "MIT AND Apache-2.0"
 
 # packs/javascript
 
-# Rule documents and candidate rule documents: Rerail's re-implementations of ESLint's rules, annotated with the
-# licence the pack publishes them under (its package.json); whether adapted rule documents need the upstream licence is
-# an open legal question (docs/pack-format.md#licensing).
+# Rules and candidate rule documents: Rerail's re-implementations of ESLint's rules (the shipped .rerail rules and their
+# tables, the candidates and the JSON originals), annotated with the licence the pack publishes them under (its
+# package.json); whether adapted rule documents need the upstream licence is an open legal question
+# (docs/pack-format.md#licensing).
 [[annotations]]
-path = ["packs/javascript/rules/**", "packs/javascript/candidates/rules/**"]
+path = ["packs/javascript/rules/**", "packs/javascript/candidates/rules/**", "docs/rule-syntax/packs/javascript/originals/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["OpenJS Foundation and other contributors, <www.openjsf.org>", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
 
-# Rule documents and candidate rule documents re-implementing eslint-plugin-unicorn's rules.
+# Rules, their table and candidate rule documents re-implementing eslint-plugin-unicorn's rules, and their JSON
+# originals.
 [[annotations]]
-path = ["packs/javascript/rules/unicorn-*.json", "packs/javascript/candidates/rules/unicorn-*.json"]
+path = [
+  "packs/javascript/rules/unicorn-*.rerail",
+  "packs/javascript/rules/lib/unicorn-*.rerail",
+  "packs/javascript/candidates/rules/unicorn-*.json",
+  "docs/rule-syntax/packs/javascript/originals/unicorn-*.json",
+]
 precedence = "override"
 SPDX-FileCopyrightText = ["Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
@@ -762,12 +784,12 @@ SPDX-License-Identifier = "MIT AND Apache-2.0"
 
 # packs/react
 
-# Rule documents and candidate rule documents: Rerail's re-implementations of eslint-plugin-react's and
-# eslint-plugin-react-hooks' rules, annotated with the licence the pack publishes them under (its package.json);
-# whether adapted rule documents need the upstream licence is an open legal question (docs/pack-format.md#licensing).
-# The candidates' probes are Rerail's own and stay under the catch-all.
+# Rules and candidate rule documents: Rerail's re-implementations of eslint-plugin-react's and eslint-plugin-react-hooks'
+# rules (the shipped .rerail rules and their table, the candidates and the JSON originals), annotated with the licence
+# the pack publishes them under (its package.json); whether adapted rule documents need the upstream licence is an open
+# legal question (docs/pack-format.md#licensing). The candidates' probes are Rerail's own and stay under the catch-all.
 [[annotations]]
-path = ["packs/react/rules/**", "packs/react/candidates/rules/**"]
+path = ["packs/react/rules/**", "packs/react/candidates/rules/**", "docs/rule-syntax/packs/react/originals/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2014 Yannick Croissant", "Meta Platforms, Inc. and affiliates.", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
@@ -815,12 +837,12 @@ SPDX-License-Identifier = "Apache-2.0"
 
 # packs/node
 
-# Rule documents and candidate rule documents: Rerail's re-implementations of eslint-plugin-n's rules, annotated with
-# the licence the pack publishes them under (its package.json); whether adapted rule documents need the upstream
-# licence is an open legal question (docs/pack-format.md#licensing). The candidates' probes are Rerail's own and stay
-# under the catch-all.
+# Rules and candidate rule documents: Rerail's re-implementations of eslint-plugin-n's rules (the shipped .rerail rules
+# and their tables, the candidates and the JSON originals), annotated with the licence the pack publishes them under
+# (its package.json); whether adapted rule documents need the upstream licence is an open legal question
+# (docs/pack-format.md#licensing). The candidates' probes are Rerail's own and stay under the catch-all.
 [[annotations]]
-path = ["packs/node/rules/**", "packs/node/candidates/rules/**"]
+path = ["packs/node/rules/**", "packs/node/candidates/rules/**", "docs/rule-syntax/packs/node/originals/**", "fixtures/host/code-rule-dsl/n-no-missing-import.json"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2015 Toru Nagashima", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
@@ -884,12 +906,12 @@ SPDX-FileCopyrightText = "2026 Nera Software Inc."
 SPDX-License-Identifier = "Apache-2.0"
 
 # packs/next
-# Rule documents and candidate rule documents: Rerail's re-implementations of @next/eslint-plugin-next's rules,
-# annotated with the licence the pack publishes them under (its package.json); whether adapted rule documents need the
-# upstream licence is an open legal question (docs/pack-format.md#licensing). The candidates' probes are Rerail's own
-# and stay under the catch-all.
+# Rules and candidate rule documents: Rerail's re-implementations of @next/eslint-plugin-next's rules (the shipped
+# .rerail rules and their table, the candidates and the JSON originals), annotated with the licence the pack publishes
+# them under (its package.json); whether adapted rule documents need the upstream licence is an open legal question
+# (docs/pack-format.md#licensing). The candidates' probes are Rerail's own and stay under the catch-all.
 [[annotations]]
-path = ["packs/next/rules/**", "packs/next/candidates/rules/**"]
+path = ["packs/next/rules/**", "packs/next/candidates/rules/**", "docs/rule-syntax/packs/next/originals/**"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2025 Vercel, Inc.", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
@@ -938,16 +960,15 @@ path = "forest/src/mldb/**"
 precedence = "override"
 SPDX-FileCopyrightText = ["2015-2022 mldb.ai inc.", "2021-2022 Jeremy Barnes", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0"
-# docs/rule-syntax/packs/<pack>/: the .rerail ports of the upstream tools' rules, with the tables generated beside them
-# (and under lib/) from the packs' rule documents, annotated as their pack's rule documents above; python-main's are
-# main's Python rule documents (source/rules/) and their translations, annotated likewise. The rest of
-# docs/rule-syntax/ (the complexity and rr rules, the libraries, the scripts, the notes) is Rerail's own and stays
-# under the catch-all. Override, as ruff-era001-commented-out-code.rerail (and python-main's .json and .rerail of it) quotes
-# `SPDX-License-Identifier:` in Ruff's pragma regex, which REUSE would read as the file's tag.
+# docs/rule-syntax/: python-main's files are main's Python rule documents (source/rules/) and their translations, and
+# the Python and Vue libraries' tables are generated from the packs' rules, annotated as their pack's rules above. The
+# shipped packs' .rerail rules live in packs/<pack>/rules/ and their JSON originals in
+# docs/rule-syntax/packs/<pack>/originals/, both annotated with their pack's rules above. The rest of docs/rule-syntax/
+# (the rr rules, the libraries, the scripts, the notes) is Rerail's own and stays under the catch-all. Override, as
+# python-main's .json and .rerail of ruff-era001-commented-out-code quote `SPDX-License-Identifier:` in Ruff's pragma
+# regex, which REUSE would read as the file's tag.
 [[annotations]]
 path = [
-  "docs/rule-syntax/packs/python/bandit-*.rerail",
-  "docs/rule-syntax/packs/python/ruff-*.rerail",
   "docs/rule-syntax/packs/python-main/bandit-*.rerail",
   "docs/rule-syntax/packs/python-main/ruff-*.rerail",
   "docs/rule-syntax/packs/python-main/source/rules/**",
@@ -958,75 +979,17 @@ SPDX-FileCopyrightText = ["2014 Hewlett-Packard Development Company, L.P.", "202
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
 
 [[annotations]]
-path = ["docs/rule-syntax/packs/vue/eslint-plugin-vue-*.rerail", "docs/rule-syntax/lib/vue/elements.rerail"]
+path = "docs/rule-syntax/lib/vue/elements.rerail"
 precedence = "override"
 SPDX-FileCopyrightText = ["2017 Toru Nagashima", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
 
+# The JavaScript pack's reference table of ESLint's irregular whitespace, generated from the rule's JSON original and
+# kept beside its scripts (no rule includes it), annotated as the JavaScript pack's rules.
 [[annotations]]
-path = "docs/rule-syntax/packs/rust/clippy-*.rerail"
-precedence = "override"
-SPDX-FileCopyrightText = ["The Rust Project Contributors", "2026 Nera Software Inc."]
-SPDX-License-Identifier = "Apache-2.0 AND MIT"
-
-[[annotations]]
-path = ["docs/rule-syntax/packs/php/phpcs-*.rerail", "docs/rule-syntax/packs/php/phpstan-*.rerail", "docs/rule-syntax/packs/php/psalm-*.rerail"]
-precedence = "override"
-SPDX-FileCopyrightText = ["2012 Squiz Pty Ltd (ABN 77 084 670 600)", "2023 PHPCSStandards and contributors", "2016 Ondřej Mirtes", "2025 PHPStan s.r.o.", "2016 Vimeo", "2026 Nera Software Inc."]
-SPDX-License-Identifier = "Apache-2.0 AND BSD-3-Clause AND MIT"
-
-[[annotations]]
-path = "docs/rule-syntax/packs/sql/sqlfluff-*.rerail"
-precedence = "override"
-SPDX-FileCopyrightText = ["2018-2026 Alan Cruickshank", "2026 Nera Software Inc."]
-SPDX-License-Identifier = "Apache-2.0 AND MIT"
-
-[[annotations]]
-path = ["docs/rule-syntax/packs/blade/blade-parser-*.rerail", "docs/rule-syntax/packs/blade/bladestan-*.rerail", "docs/rule-syntax/packs/blade/tlint-*.rerail"]
-precedence = "override"
-SPDX-FileCopyrightText = ["Johnathon Koster", "2023-present Tomas Votruba", "Tighten Co. <hello@tighten.co>", "2026 Nera Software Inc."]
-SPDX-License-Identifier = "Apache-2.0 AND MIT"
-
-[[annotations]]
-path = "docs/rule-syntax/packs/typescript/typescript-eslint-*.rerail"
-precedence = "override"
-SPDX-FileCopyrightText = ["2019 typescript-eslint and other contributors", "2026 Nera Software Inc."]
-SPDX-License-Identifier = "Apache-2.0 AND MIT"
-
-[[annotations]]
-path = "docs/rule-syntax/packs/typescript/vitest-*.rerail"
-precedence = "override"
-SPDX-FileCopyrightText = ["2022 - PRESENT Verité Mugabo Makuza", "2026 Nera Software Inc."]
-SPDX-License-Identifier = "Apache-2.0 AND MIT"
-
-[[annotations]]
-path = "docs/rule-syntax/packs/javascript/eslint-*.rerail"
+path = "docs/rule-syntax/packs/javascript/eslint-no-irregular-whitespace.chars.rerail"
 precedence = "override"
 SPDX-FileCopyrightText = ["OpenJS Foundation and other contributors, <www.openjsf.org>", "2026 Nera Software Inc."]
-SPDX-License-Identifier = "Apache-2.0 AND MIT"
-
-[[annotations]]
-path = "docs/rule-syntax/packs/javascript/unicorn-*.rerail"
-precedence = "override"
-SPDX-FileCopyrightText = ["Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)", "2026 Nera Software Inc."]
-SPDX-License-Identifier = "Apache-2.0 AND MIT"
-
-[[annotations]]
-path = "docs/rule-syntax/packs/react/react-*.rerail"
-precedence = "override"
-SPDX-FileCopyrightText = ["2014 Yannick Croissant", "Meta Platforms, Inc. and affiliates.", "2026 Nera Software Inc."]
-SPDX-License-Identifier = "Apache-2.0 AND MIT"
-
-[[annotations]]
-path = "docs/rule-syntax/packs/node/n-*.rerail"
-precedence = "override"
-SPDX-FileCopyrightText = ["2015 Toru Nagashima", "2026 Nera Software Inc."]
-SPDX-License-Identifier = "Apache-2.0 AND MIT"
-
-[[annotations]]
-path = "docs/rule-syntax/packs/next/next-*.rerail"
-precedence = "override"
-SPDX-FileCopyrightText = ["2025 Vercel, Inc.", "2026 Nera Software Inc."]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
 
 # The coding agents' logos in the README's "Works with" badges: LobeHub's icons for Claude Code, Codex, Cursor and Pi,

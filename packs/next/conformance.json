@@ -20,7 +20,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-img-element"
       },
-      "policy": "rules/next-no-img-element.json",
+      "policy": "rules/next-no-img-element.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -33,7 +33,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-head-element"
       },
-      "policy": "rules/next-no-head-element.json",
+      "policy": "rules/next-no-head-element.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -46,7 +46,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-sync-scripts"
       },
-      "policy": "rules/next-no-sync-scripts.json",
+      "policy": "rules/next-no-sync-scripts.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -59,7 +59,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-css-tags"
       },
-      "policy": "rules/next-no-css-tags.json",
+      "policy": "rules/next-no-css-tags.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -73,7 +73,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/google-font-display"
       },
-      "policy": "rules/next-google-font-display.json",
+      "policy": "rules/next-google-font-display.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -87,7 +87,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/google-font-preconnect"
       },
-      "policy": "rules/next-google-font-preconnect.json",
+      "policy": "rules/next-google-font-preconnect.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -101,7 +101,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/next-script-for-ga"
       },
-      "policy": "rules/next-next-script-for-ga.json",
+      "policy": "rules/next-next-script-for-ga.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -115,7 +115,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-unwanted-polyfillio"
       },
-      "policy": "rules/next-no-unwanted-polyfillio.json",
+      "policy": "rules/next-no-unwanted-polyfillio.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -129,7 +129,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-assign-module-variable"
       },
-      "policy": "rules/next-no-assign-module-variable.json",
+      "policy": "rules/next-no-assign-module-variable.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -142,7 +142,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-document-import-in-page"
       },
-      "policy": "rules/next-no-document-import-in-page.json",
+      "policy": "rules/next-no-document-import-in-page.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -156,7 +156,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-head-import-in-document"
       },
-      "policy": "rules/next-no-head-import-in-document.json",
+      "policy": "rules/next-no-head-import-in-document.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -170,7 +170,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-styled-jsx-in-document"
       },
-      "policy": "rules/next-no-styled-jsx-in-document.json",
+      "policy": "rules/next-no-styled-jsx-in-document.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -183,7 +183,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-title-in-document-head"
       },
-      "policy": "rules/next-no-title-in-document-head.json",
+      "policy": "rules/next-no-title-in-document-head.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -197,7 +197,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-script-component-in-head"
       },
-      "policy": "rules/next-no-script-component-in-head.json",
+      "policy": "rules/next-no-script-component-in-head.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -211,7 +211,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/inline-script-id"
       },
-      "policy": "rules/next-inline-script-id.json",
+      "policy": "rules/next-inline-script-id.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -225,7 +225,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-async-client-component"
       },
-      "policy": "rules/next-no-async-client-component.json",
+      "policy": "rules/next-no-async-client-component.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -239,7 +239,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-before-interactive-script-outside-document"
       },
-      "policy": "rules/next-no-before-interactive-script-outside-document.json",
+      "policy": "rules/next-no-before-interactive-script-outside-document.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -253,7 +253,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-duplicate-head"
       },
-      "policy": "rules/next-no-duplicate-head.json",
+      "policy": "rules/next-no-duplicate-head.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -267,7 +267,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-typos"
       },
-      "policy": "rules/next-no-typos.json",
+      "policy": "rules/next-no-typos.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -280,7 +280,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-page-custom-font"
       },
-      "policy": "rules/next-no-page-custom-font.json",
+      "policy": "rules/next-no-page-custom-font.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -294,7 +294,7 @@
         "tool": "eslint-plugin-next",
         "rule": "@next/next/no-location-assign-relative-destination"
       },
-      "policy": "rules/next-no-location-assign-relative-destination.json",
+      "policy": "rules/next-no-location-assign-relative-destination.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -303,5 +303,9 @@
       ],
       "match": "line+column"
     }
+  ],
+  "own": [
+    "next-practice-redirect-in-try",
+    "next-practice-revalidate-unknown-target"
   ]
 }
