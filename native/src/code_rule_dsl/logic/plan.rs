@@ -9710,14 +9710,32 @@ pub fn identities_of(prog: &Program, sccs: &[BTreeSet<String>], by_stratum: &[Ve
 }
 
 /// The identity of a relation no rule of `prog` derives (an input, the program's facts): its name, its declaration
-/// and its facts (`identities`).
+/// and its facts (`identities`). A relation the transducer makes over a kind set (`nearest`'s and the tree axes',
+/// `front::is_transduced`) also by the set's kinds: its name keeps the set's name, which an edit of the facts that list
+/// the kinds leaves, so without them a store read back the rows of the set as it was, and a rule edited under the same
+/// id and revision was tested as it read before.
 pub fn leaf_identity(f: Fields<'_>, rel: &str) -> [u8; 32] {
     use sha2::{Digest as _, Sha256};
     let mut h = Sha256::new();
     h.update(b"rerail.relation/v1\0leaf\0");
     h.update(rel.as_bytes());
     h.update(tree_text::leaf(&f, rel).as_bytes());
+    if let Some(kinds) = transduced_kinds(&f, rel) {
+        h.update(b"\0kinds\0");
+        for kind in kinds {
+            h.update(f.text(*kind).as_bytes());
+            h.update(b"\0");
+        }
+    }
     h.finalize().into()
+}
+
+/// The kinds of the set a relation the transducer makes is over (`rr_nearest_<set>`, `rr_inside_<set>`,
+/// `rr_has_<set>`), in the set's order; `None` for any other relation, or a set the program does not hold.
+fn transduced_kinds<'v>(f: &Fields<'v>, rel: &str) -> Option<&'v [super::program_image::AtomId]> {
+    use crate::code_rule_dsl::logic::front::{AXIS, DESCENDANTS, NEAREST};
+    let set = [NEAREST, AXIS, DESCENDANTS].iter().find_map(|prefix| rel.strip_prefix(prefix))?;
+    f.kindset(set)
 }
 
 /// `leaf_identity` of the relations of a program a caller holds as a tree, read from its version, made at the first

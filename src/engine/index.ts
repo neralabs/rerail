@@ -58,7 +58,8 @@ export {
   setRuleSetting,
   setUpRepository,
 } from "./catalog/rule-configuration.js";
-export { getLibraryRule, listLibraryRules, upsertLibraryRule, writeLibraryRule } from "./catalog/rule-library.js";
+export { getLibraryRule, listLibraryRules, storeLibraryRule, upsertLibraryRule, writeLibraryRule } from "./catalog/rule-library.js";
+export { createdRulesDirectory, readCreatedRerailRule } from "./catalog/rerail-rules/created-rerail-rule.js";
 export { BLOCK_STEERS_NOTE, RULE_MODES, type RuleMode } from "./catalog/rule-mode.js";
 export {
   listedDocumentPaths,
@@ -77,7 +78,7 @@ export { portsOf } from "./catalog/lint-config/linter-config.js";
 export { readRepositoryLintConfig } from "./catalog/lint-config/repository-lint-config.js";
 export { type ConversationRule, parseConversationRule } from "./catalog/rule-schema.js";
 export { engineRegexIssues, type RegexIssue } from "./catalog/rule-regexes.js";
-export { type JsonRuleDocument, type RuleDocument, ruleKindOf, SqliteRuleStore } from "./catalog/rule-store.js";
+export { type JsonRuleDocument, type RuleDocument, ruleKindOf, type StoredLibraryDocument, SqliteRuleStore } from "./catalog/rule-store.js";
 export {
   describeRerailRules,
   RERAIL_DOCUMENT_EXTENSION,
@@ -108,7 +109,7 @@ export {
   codeRuleLanguageFamily,
   LANGUAGE_REGISTRY,
 } from "./code-rule/code-rule-languages.js";
-export { CODE_RULE_FORMAT, type CodeRule, codeRuleSchema, type CodeRuleScope } from "./code-rule/code-rule-schema.js";
+export { CLAUSE_KINDS, CODE_RULE_FORMAT, type CodeRule, codeRuleSchema, type CodeRuleScope } from "./code-rule/code-rule-schema.js";
 export { type CodeRuleAuditor, type CodeRuleSourceLanguage, type CodeRuleViolation, renderSteer, type RuleSteerDelivery } from "./code-rule/code-rule.js";
 export {
   asLateSteer, headlineText, messageSteer, SESSION_NOTE_MESSAGE_TYPE, sessionStartNote, steerBlock, steerHeadlines,

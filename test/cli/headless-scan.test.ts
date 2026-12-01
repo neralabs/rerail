@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("node:fs", { spy: true });
 import { runAuditCommand, SCAN_VIOLATIONS_EXIT } from "../../src/cli/audit-cli.js";
 import { runRuleApproveCommand } from "../../src/cli/rule-approval-cli.js";
-import { describeScan, runHeadlessScan, type ScanReport } from "../../src/cli/headless-scan.js";
+import { describeScan, runHeadlessScan, staysInRulesFolder, type ScanReport } from "../../src/cli/headless-scan.js";
 import { installPackDirectory, removeInstalledPacks, withOlderTokenRule } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
 import { honoursNoLazyFetch, partialCloneLacks } from "../support/partial-clone.js";
@@ -174,6 +174,60 @@ describe("headless rerail scan", () => {
       expect.objectContaining({ code: "rule-left-out", path: "HEAD:.rerail/rules/z-again.json", message: expect.stringContaining("rule needle is already in needle.json") }),
     ]));
     expect(report.status).toBe("completed");
+  });
+
+  it("runs a .rerail rule at --rules-ref with the files it includes from beside it, as a checkout's own", { timeout: 120_000 }, async () => {
+    const root = checkout();
+    mkdirSync(join(root, ".rerail", "rules", "lib"), { recursive: true });
+    writeFileSync(join(root, ".rerail", "rules", "lib", "calls.rerail"), '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n');
+    writeFileSync(join(root, ".rerail", "rules", "no-print.rerail"), [
+      '.policy "ref-no-print" revision 1', '.description "Use logging, not print."', ".language python", ".mode steer",
+      '.scope include "**/*.py"', '#include "lib/calls.rerail"', '.violation P(at: node) code "P1" "no print"', 'P(c) :- named_call(c, "print").', "",
+    ].join("\n"));
+    writeFileSync(join(root, "b.py"), "print(1)\n");
+    git(root, "add", ".");
+    git(root, "commit", "--quiet", "-m", "a .rerail rule");
+
+    const report = await scan(root, { rulesRef: "HEAD" });
+
+    expect(report.rules.map(rule => rule.ruleId).sort()).toEqual(["needle", "ref-no-print"]);
+    expect(report.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "ref-no-print", code: "P1", path: "b.py" })]));
+    expect(report.failures).toEqual([]);
+
+    // Approved as the worktree's own rule, the same content steers at the ref, at the digest the worktree reports.
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "rerail-headless-home-")));
+    roots.push(home);
+    const databasePath = join(home, "rerail.sqlite");
+    runRuleApproveCommand(["ref-no-print", "--repo", root], () => "usage", { stdout: { write: () => true } }, databasePath);
+    const inTree = (await scan(root, { databasePath })).rules.find(rule => rule.ruleId === "ref-no-print");
+    const approved = await scan(root, { rulesRef: "HEAD", databasePath });
+    expect(approved.rules.find(rule => rule.ruleId === "ref-no-print")).toMatchObject({ mode: "steer", payloadHash: inTree!.payloadHash });
+    expect(approved.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "ref-no-print", mode: "steer", path: "b.py" })]));
+  });
+
+  it.each(["x.json", "lib/x.rerail", "lib/deeper/x.rerail"])("keeps the entry %s at --rules-ref, which stays in the rules folder", name => {
+    expect(staysInRulesFolder(name)).toBe(true);
+  });
+
+  // Tested by name, on every platform: a `\` is a separator and `c:` a drive only on Windows.
+  it.each(["..\\x.json", "c:x.json", "lib/..\\x.rerail", "lib/c:x.rerail", "../x.json", "lib/../../x.json", "./x.json", "lib//x.rerail"])(
+    "leaves out the entry %s at --rules-ref, which would leave the rules folder on some platform or is no plain path",
+    name => {
+      expect(staysInRulesFolder(name)).toBe(false);
+    },
+  );
+
+  // Git for Windows refuses such a name in its index ("Invalid path"), so this end-to-end case runs elsewhere only.
+  it.skipIf(process.platform === "win32")("writes no entry at --rules-ref whose name holds a \\ or a :, which on Windows would leave the rules folder", async () => {
+    const root = checkout();
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: "escaped", encoding: "utf8" }).trim();
+    for (const name of ["..\\..\\escaped.json", "c:escaped.json"]) git(root, "update-index", "--add", "--cacheinfo", `100644,${blob},.rerail/rules/${name}`);
+    git(root, "commit", "--quiet", "-m", "names that leave the folder on Windows");
+
+    const report = await scan(root, { rulesRef: "HEAD" });
+
+    expect(report.rules.map(rule => rule.ruleId)).toEqual(["needle"]);
+    expect(report.failures).toEqual([]);
   });
 
   it("leaves out a symlink entry at --rules-ref, as a checkout's loader does, on a Windows that makes no symlinks", async () => {

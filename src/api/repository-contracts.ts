@@ -128,7 +128,7 @@ const rerailDocumentBodyShape = {
 };
 const rerailDocumentBodySchema = z.object(rerailDocumentBodyShape).strict();
 
-/** A pack's rule written in `.rerail`, as the API returns it: what the engine reads from its files, and their text. */
+/** A rule written in `.rerail`, as the API returns it: what the engine reads from its files, and their text. */
 export const rerailRuleBodySchema = z.object({
   id: z.string(),
   revision: z.number().int(),
@@ -136,9 +136,9 @@ export const rerailRuleBodySchema = z.object({
   description: z.string().nullable(),
   ...rerailDocumentBodyShape,
   codes: z.array(z.string()).describe("The violation codes the rule reports."),
-  options: z.array(z.string()).describe("The options the rule reads, by name: a setting's config gives them values."),
+  options: z.array(z.string()).describe("The options the rule reads, by name: a setting's config gives a pack rule's values."),
   parts: z.array(rerailDocumentBodySchema).describe("The rule's other .rerail files, each in a language of its own: one rule."),
-}).strict().describe("A rule written in .rerail, which a rule pack ships. Only its pack holds it.");
+}).strict().describe("A rule written in .rerail: a rule pack's, one created by you (rerail rules add <file>.rerail), or one in a checkout's .rerail/rules.");
 
 /** A `.rerail` file of a rule as the API returns it: everything but where it and its includes are on this computer. */
 function rerailDocumentBody({ language, scope, source }: RerailRuleDocument): z.infer<typeof rerailDocumentBodySchema> {
@@ -146,7 +146,7 @@ function rerailDocumentBody({ language, scope, source }: RerailRuleDocument): z.
 }
 
 /** `rule` as the API returns it: everything but where its files and their includes are on this computer. */
-function rerailRuleBody(rule: RerailRule): z.infer<typeof rerailRuleBodySchema> {
+export function rerailRuleBody(rule: RerailRule): z.infer<typeof rerailRuleBodySchema> {
   const { id, revision, mode, description, codes, options, parts } = rule;
   return { id, revision, mode, description, ...rerailDocumentBody(rule), codes: [...codes], options: [...options], parts: parts.map(rerailDocumentBody) };
 }
@@ -281,6 +281,8 @@ const libraryRuleBase = {
 export const libraryRuleRecordSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("code"), rule: codeRuleSchema, ...libraryRuleBase, ...inactiveField }).strict(),
   z.object({ kind: z.literal("conversation"), rule: conversationRuleSchema, ...libraryRuleBase, ...inactiveField }).strict(),
+  z.object({ kind: z.literal("rerail"), rule: rerailRuleBodySchema, ...libraryRuleBase }).strict()
+    .describe("A rule created by you written in .rerail (rerail rules add <file>.rerail); a code rule. It is changed by adding its file again."),
 ]);
 
 export const quarantinedRuleSchema = z.object({

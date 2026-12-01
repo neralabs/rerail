@@ -8,7 +8,7 @@
  */
 import { existsSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z, ZodError } from "zod";
 import { resetRepositoryHistoryIn, type RerailDatabase } from "../engine/storage/database.js";
 import { CodeRuleCompileError, EngineUnavailableError } from "../engine/code-rule/code-rule-compile.js";
@@ -73,6 +73,7 @@ import {
   libraryUpsertResultSchema,
   linkBodySchema,
   quarantinedRuleSchema,
+  rerailRuleBody,
   repositoryContextSchema,
   repositoryRulesSchema,
   repositorySummarySchema,
@@ -396,9 +397,11 @@ function libraryRecord(rule: LibraryRule): z.infer<typeof libraryRuleRecordSchem
     createdAt: rule.createdAt,
     updatedAt: rule.updatedAt,
   };
-  return rule.document.kind === "code"
-    ? { kind: "code", rule: rule.document.rule, ...shared, ...inactiveOf("code", rule.document.rule) }
-    : { kind: "conversation", rule: rule.document.rule, ...shared, ...inactiveOf("conversation", rule.document.rule) };
+  switch (rule.document.kind) {
+    case "code": return { kind: "code", rule: rule.document.rule, ...shared, ...inactiveOf("code", rule.document.rule) };
+    case "conversation": return { kind: "conversation", rule: rule.document.rule, ...shared, ...inactiveOf("conversation", rule.document.rule) };
+    case "rerail": return { kind: "rerail", rule: rerailRuleBody(rule.document.rule), ...shared };
+  }
 }
 
 interface SettingChange {
@@ -433,6 +436,12 @@ function foldedChanges(changes: readonly SettingChange[]): SettingChange[] {
   return [...folded.values()];
 }
 
+/** Why options for `id` do not apply where it is your library rule, JSON or `.rerail`, which takes none; undefined where it is not one. */
+function libraryOptionsRefusal(stores: RerailApiStores, id: string): string | undefined {
+  const library = stores.database().select({ ruleId: libraryRules.ruleId }).from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
+  return library === undefined ? undefined : `config applies to rules by Rerail; ${id} is your library rule`;
+}
+
 /**
  * Rejects a `config` that can't apply: it is for one code rule by Rerail over the whole repository, and each option
  * must be one the rule's document declares, with a value its declaration allows.
@@ -442,21 +451,29 @@ function checkConfig(stores: RerailApiStores, catalog: RuleCatalog, change: Sett
   const id = change.targetId;
   if (change.targetKind !== "rule") throw new ApiError(400, "invalid-setting", `config applies to one rule, not to pack ${id}`);
   if (change.folder !== "") throw new ApiError(400, "invalid-setting", "config applies to a rule over the whole repository; set it with folder \"\"");
-  const library = stores.database().select({ id: libraryRules.ruleId }).from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
-  if (library !== undefined) throw new ApiError(400, "invalid-setting", `config applies to rules by Rerail; ${id} is your library rule`);
+  const library = libraryOptionsRefusal(stores, id);
+  if (library !== undefined) throw new ApiError(400, "invalid-setting", library);
   const configured = configureBundledCodeRule(catalog, id, change.config);
   if (!configured.ok) throw new ApiError(400, "invalid-setting", configured.reason);
 }
 
-/** The `.rerail` rules a setting's target holds: the rule it names, or each such rule of the pack it names. */
-function rerailRulesOf(catalog: RuleCatalog, change: SettingChange): string[] {
+/**
+ * The `.rerail` rules a setting's target holds: the rule it names, or each such rule of the pack it names. A rule of
+ * yours is one when the library stores it as written in `.rerail`, read or not.
+ */
+function rerailRulesOf(stores: RerailApiStores, catalog: RuleCatalog, change: SettingChange): string[] {
+  if (change.targetKind === "rule") {
+    const library = stores.database().select({ kind: sql<unknown>`json_extract(${libraryRules.document}, '$.kind')` })
+      .from(libraryRules).where(eq(libraryRules.ruleId, change.targetId)).get();
+    if (library !== undefined) return library.kind === "rerail" ? [change.targetId] : [];
+  }
   const ids = change.targetKind === "rule" ? [change.targetId] : (catalog.packs.get(change.targetId)?.rules ?? []).map(rule => rule.id);
   return ids.filter(id => catalog.documents.get(id)?.kind === "rerail");
 }
 
 /** Rejects a setting that cannot apply (`checkConfig`), or that puts a rule written in `.rerail` on block, which is not supported yet. */
 function checkSetting(stores: RerailApiStores, catalog: RuleCatalog, change: SettingChange): void {
-  const rerail = change.mode === "block" ? rerailRulesOf(catalog, change) : [];
+  const rerail = change.mode === "block" ? rerailRulesOf(stores, catalog, change) : [];
   if (rerail.length > 0) throw new ApiError(400, "invalid-setting", `block mode is not supported yet for a rule written in .rerail (${rerail.join(", ")}); use steer`);
   checkConfig(stores, catalog, change);
 }
@@ -838,7 +855,7 @@ export const repositoryOperations: readonly Operation[] = [
     id: "rule_packs_published",
     method: "GET",
     path: "/api/rule-packs/published",
-    summary: "List the rule packs rerail packs recommend offers, installed or not: each pack published on npm that fits this Rerail, at npm's version, or at the installed version where that stands in (npm cannot give the pack, or the one installed is newer). Each comes with its version, rule count, the version installed if any, and why it is suggested for a checkout when it fits (matched locally, as for the recommendations). A person's read asks npm when no list is held or the one held is a day old, and the first waits for it, but not within five minutes of a read that failed; a coding agent's read only returns what is held. Installs nothing: rerail packs add <id>@<version> installs a pack, then repository_attachments_set adds it.",
+    summary: "List the rule packs rerail packs recommend offers, installed or not: each pack published on npm that fits this Rerail, at npm's version, or at the installed version where that stands in (npm cannot give the pack, or the one installed is newer). Each comes with its version, rule count, the version installed if any, and why it is suggested for a checkout when it fits (matched locally, as for the recommendations). A person's read asks npm when no list is held or the one held is a day old, and the first waits for it, but not within five minutes of a read that failed; a coding agent's read only returns what is held. Installs nothing: rerail packs add <id>@<version> installs a pack and adds it to the repository of the checkout it runs in, and repository_attachments_set adds it to a repository.",
     query: z.object({ ...targetShape }).strict(),
     output: publishedRulePacksSchema,
     handler: async (stores, input, caller) => {

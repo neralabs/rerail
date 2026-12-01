@@ -10,7 +10,9 @@ import {
   loadRuleCatalog,
   defaultRerailDatabasePath,
   openRerailDatabase,
+  addAttachment,
   recordCheckout,
+  removeAttachment,
   listRepositoryRules,
   setRuleSetting,
   setUpRepository,
@@ -139,6 +141,18 @@ function getLibraryRuleMode(id: string): string | undefined {
     database.$client.close();
   }
 }
+/** Moves library rule `id`, added to the whole of `repo`'s repository, to `folder`. */
+function setRuleFolder(repo: string, id: string, folder: string): void {
+  const database = openRerailDatabase(defaultRerailDatabasePath());
+  try {
+    const { repositoryKey } = recordCheckout(database, repo);
+    removeAttachment(database, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: id });
+    addAttachment(database, { repositoryKey, folder, sourceKind: "library_rule", sourceId: id });
+  } finally {
+    database.$client.close();
+  }
+}
+
 /** Set `repo`'s repository up with nothing in it. */
 function setUpEmpty(repo: string): void {
   const database = openRerailDatabase(defaultRerailDatabasePath());
@@ -736,6 +750,7 @@ describe("rerail rules test", () => {
 const RR_WITH_TESTS = [
   '.policy "local:no-print" revision 1',
   ".language python",
+  ".mode steer",
   '.scope include "**/*.py"',
   '.violation P(at: node) code "P1" "no print"',
   'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").',
@@ -754,47 +769,142 @@ const RR_WITH_TESTS = [
   "",
 ].join("\n");
 
-describe("rerail rules test on a .rerail file", () => {
+/** {@link RR_WITH_TESTS} with a `.description` and its passing test alone, which `rules add` would add. */
+const RR_PASSING = RR_WITH_TESTS.slice(0, RR_WITH_TESTS.indexOf(".test wrong_line"))
+  .replace(".language python", '.description "Use logging, not print."\n.language python');
+
+/** Reading and running a `.rerail` rule starts the engine's child processes; on a loaded machine that takes seconds. */
+const RR_TIMEOUT = 120_000;
+
+describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
   it("runs the tests the file carries, in the Engine, and fails when one fails", async () => {
     const repo = await repository();
     const file = join(repo, "no-print.rerail");
     writeFileSync(file, RR_WITH_TESTS);
 
-    const json = await run("test", [file, "--json"]);
-    const text = await run("test", [file]);
+    const { exit, report } = await testReport(file, repo);
+    const text = await run("test", [file, "--repo", repo]);
 
-    expect(json.exit).toBe(1);
-    expect(JSON.parse(json.stdout)).toMatchObject([
-      { test: "print_is_reported", line: 6, status: "pass", failures: [] },
-      { test: "wrong_line", line: 12, status: "fail", failures: ['line 16: .expect P1 at "a.py":2: reported P1 at "a.py":1'] },
+    expect(exit).toBe(1);
+    expect(report).toMatchObject({ ok: false, valid: true, cases: [] });
+    expect(report.tests).toMatchObject([
+      { test: "print_is_reported", line: 7, status: "pass", failures: [] },
+      { test: "wrong_line", line: 13, status: "fail", failures: ['line 17: .expect P1 at "a.py":2: reported P1 at "a.py":1'] },
     ]);
-    expect(text.stdout).toContain("pass print_is_reported (line 6)");
-    expect(text.stdout).toContain("1 passed, 1 failed");
+    // rules add refuses it on both counts; its words name the first.
+    expect(report.refusal).toBe(`${file} has no .description, and rules add needs one: the rule in plain words, as a person reads it in the dashboard`);
+    expect(text.exit).toBe(1);
+    expect(text.stdout).toContain("  ✓ print_is_reported (line 7)");
+    expect(text.stdout).toContain('  ✗ wrong_line (line 13)\n      line 17: .expect P1 at "a.py":2: reported P1 at "a.py":1');
+    expect(text.stdout).toContain("● 1 of 2 .test blocks failed.");
   });
 
-  it("fails on a .rerail path that is not there, with --json too, instead of passing with no tests", async () => {
+  it("runs the rule over the repository as a JSON draft's pass does: the files it takes, under the same boundary, in the same report", async () => {
+    const repo = await repository({
+      "a.py": "print(1)\n",
+      "src/b.py": "x = 1\n    print(2)\n",
+      "src/c.js": "print(3);\n",
+      "generated/d.py": "print(4)\n",
+      ".hidden/e.py": "print(5)\n",
+      ".gitignore": "generated/\n",
+    });
+    const file = join(repo, "no-print.rerail");
+    writeFileSync(file, RR_PASSING);
+    const draft = writeDraft(repo, { kind: "code", rule: noConsolePolicy(), cases: { caught: [], passed: [] } });
+
+    const { exit, report } = await testReport(file, repo);
+    const { report: json } = await testReport(draft, repo);
+    const text = await run("test", [file, "--repo", repo]);
+
+    expect(exit).toBe(0);
+    expect(report).toMatchObject({ ok: true, valid: true, cases: [], tests: [{ test: "print_is_reported", status: "pass" }] });
+    expect(report.refusal).toBeUndefined();
+    // Only the Python files the boundary lets it read: not src/c.js, generated/ (ignored by Git) or .hidden/.
+    expect(report.repository).toEqual({
+      folders: [""],
+      matches: [{ path: "a.py", line: 1, column: 1, text: "print(1)" }, { path: "src/b.py", line: 2, column: 5, text: "print(2)" }],
+      unchecked: { files: [], unattributed: [] },
+      binary: 0,
+      leftOut: 2,
+    });
+    // A JSON draft's report has the same fields.
+    expect(Object.keys(report.repository!).sort()).toEqual(Object.keys(json.repository!).sort());
+    expect(Object.keys(report).filter(key => key !== "tests").sort()).toEqual(Object.keys(json).sort());
+    expect(text.stdout).toContain("  Repo: 2 places match.\n    a.py:1:1  print(1)\n    src/b.py:2:5  print(2)");
+    expect(text.stdout).toContain("2 files or folders were left out unread: hidden, sensitive by name, or ignored by Git.");
+    expect(text.stdout).toContain("● Every .test block passed.");
+  });
+
+  it("covers the folders rules add of the file would have the rule run at", async () => {
+    const repo = await repository({ "a.py": "print(1)\n", "api/b.py": "print(2)\n" });
+    const file = join(repo, "no-print.rerail");
+    writeFileSync(file, RR_PASSING);
+    const added = await run("add", [file, "--repo", repo]);
+    expect(added.exit).toBe(0);
+    setRuleFolder(repo, "local:no-print", "api");
+
+    const { report } = await testReport(file, repo);
+
+    expect(report.repository).toMatchObject({ folders: ["api"], matches: [{ path: "api/b.py", line: 1 }] });
+  });
+
+  it("reports a run past its deadline as not completed, never as a pass that matched nothing", async () => {
+    const repo = await repository({ "a.py": "print(1)\n" });
+    const file = join(repo, "no-print.rerail");
+    writeFileSync(file, RR_PASSING);
+    vi.stubEnv("RERAIL_RR_DEADLINE_MS", "1");
+    try {
+      const { exit, report } = await testReport(file, repo);
+      const text = await run("test", [file, "--repo", repo]);
+
+      expect(exit).toBe(1);
+      expect(report.ok).toBe(false);
+      expect(report.repository).toMatchObject({ matches: [], notCompleted: "the .rerail run was stopped past its deadline of 1 ms (RERAIL_RR_DEADLINE_MS raises it)" });
+      expect(text.stdout).toContain("  Repo: not checked, so the rule may match places there: the .rerail run was stopped past its deadline of 1 ms");
+      expect(text.stdout).not.toContain("0 places match");
+      expect(text.stdout).toContain("● Every .test block passed, but the repo was not checked.");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("reports a .rerail path that is not there, with --json too, as no pass", async () => {
     const repo = await repository();
     const file = join(repo, "nonexist.rerail");
 
-    await expect(run("test", [file])).rejects.toThrow("nonexist.rerail: cannot read the file");
-    await expect(run("test", [file, "--json"])).rejects.toThrow("nonexist.rerail: cannot read the file");
+    const { exit, report } = await testReport(file, repo);
+    const text = await run("test", [file, "--repo", repo]);
+
+    expect(exit).toBe(1);
+    expect(report).toMatchObject({ ok: false, valid: false, repository: null });
+    // In the words rules add gives a file it cannot read.
+    expect(report.error).toContain(`${file} cannot be read: `);
+    expect(text.stdout).toContain(`● The rule is not valid: ${file} cannot be read: `);
   });
 
-  it("fails on a .rerail file that does not parse, though it holds no test", async () => {
+  it("reports a .rerail file that does not parse, though it holds no test, as no pass", async () => {
     const repo = await repository();
     const file = join(repo, "junk.rerail");
     writeFileSync(file, "garbage here (\n");
 
-    await expect(run("test", [file])).rejects.toThrow("junk.rerail: line 1:");
+    const { exit, report } = await testReport(file, repo);
+
+    expect(exit).toBe(1);
+    expect(report).toMatchObject({ ok: false, valid: false });
+    expect(report.error).toContain("line 1");
   });
 
-  it("fails on a .rerail file that holds no tests, saying so, as it runs nothing", async () => {
-    const repo = await repository();
+  it("checks the repository for a .rerail file that holds no tests, but never passes it, as its tests run nothing", async () => {
+    const repo = await repository({ "a.py": "print(1)\n" });
     const file = join(repo, "no-tests.rerail");
-    writeFileSync(file, RR_WITH_TESTS.slice(0, RR_WITH_TESTS.indexOf(".test ")));
+    writeFileSync(file, RR_PASSING.slice(0, RR_PASSING.indexOf(".test ")));
 
-    await expect(run("test", [file])).rejects.toThrow("no-tests.rerail holds no tests (.test ... .end)");
-    await expect(run("test", [file, "--json"])).rejects.toThrow("no-tests.rerail holds no tests (.test ... .end)");
+    const { exit, report } = await testReport(file, repo);
+    const text = await run("test", [file, "--repo", repo]);
+
+    expect(exit).toBe(1);
+    expect(report).toMatchObject({ ok: false, valid: true, tests: [], repository: { matches: [{ path: "a.py" }] } });
+    expect(text.stdout).toContain("● No .test blocks to run, so this is no pass");
   });
 
   it("names the engine's file that is missing, as under a broken install, instead of running the tests without it", async () => {
@@ -805,7 +915,10 @@ describe("rerail rules test on a .rerail file", () => {
     const root = process.env.RERAIL_SOURCE_ROOT;
     process.env.RERAIL_SOURCE_ROOT = repo;
     try {
-      await expect(run("test", [file])).rejects.toThrow(
+      const { exit, report } = await testReport(file, repo);
+      expect(exit).toBe(1);
+      expect(report).toMatchObject({ ok: false, valid: false, repository: null });
+      expect(report.error).toContain(
         "sources.rerail is missing: a .rerail file's tests read the engine's .rerail programs and rule library, which Rerail's package ships beside the engine: reinstall Rerail",
       );
     } finally {

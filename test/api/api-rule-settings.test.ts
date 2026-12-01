@@ -25,7 +25,7 @@ import {
 } from "../../src/engine/index.js";
 import { withJsonRules } from "../support/installed-packs.js";
 import { fixturesPath } from "../support/oracles.js";
-import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
+import { BLOCK_STEERS_NOTE, createdRulesDirectory, readCreatedRerailRule, storeLibraryRule } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
 
@@ -98,6 +98,31 @@ describe("rule settings: suppressions and config", () => {
     expect(await setting({ mode: "log" }, { kind: "pack", id: "typescript" })).toMatchObject({ body: { settings: [{ mode: "log", suppressions: "ignore" }] } });
     expect(await setting({ suppressions: null }, { kind: "pack", id: "typescript" })).toMatchObject({ body: { settings: [{ mode: "log", suppressions: null }] } });
     expect(await ruleView()).toMatchObject({ suppressions: "honour", suppressionsSource: { by: "pack-start", packId: "typescript" } });
+  });
+
+  it("lists your rule written in .rerail, and refuses Block and options for it, as it refuses them for a pack's", { timeout: 120_000 }, async () => {
+    const read = readCreatedRerailRule(createdRulesDirectory(stores.database().$client.name), {
+      id: "mine-no-print",
+      source: [
+        '.policy "mine-no-print" revision 1', '.description "Use logging, not print."', ".language python", ".mode steer",
+        '.scope include "**/*.py"', '.violation P(at: node) code "P1" "no print"', 'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").', "",
+      ].join("\n"),
+      files: {},
+    });
+    if (!read.ok) throw new Error(read.reason);
+    storeLibraryRule(stores.database(), typescriptPack, { kind: "rerail", rule: read.rule });
+
+    const listed = await (await app.request("/api/library-rules")).json() as { rules: unknown[] };
+    expect(listed.rules).toEqual([expect.objectContaining({ kind: "rerail", rule: expect.objectContaining({ id: "mine-no-print", description: "Use logging, not print.", codes: ["P1"] }) })]);
+    expect(await setting({ mode: "block" }, { kind: "rule", id: "mine-no-print" })).toMatchObject({
+      status: 400,
+      body: { message: "block mode is not supported yet for a rule written in .rerail (mine-no-print); use steer" },
+    });
+    expect(await setting({ config: { ceiling: 3 } }, { kind: "rule", id: "mine-no-print" })).toMatchObject({
+      status: 400,
+      body: { message: "config applies to rules by Rerail; mine-no-print is your library rule" },
+    });
+    expect(await setting({ mode: "log" }, { kind: "rule", id: "mine-no-print" })).toMatchObject({ status: 200 });
   });
 
   it("stores a rule's option values and lists the resolved rule with them", async () => {

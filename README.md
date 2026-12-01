@@ -65,9 +65,18 @@ The agent drafts the rule from your description, tests it against the repository
 
 A session in OMP: Rerail steers the agent on `eslint-eqeqeq` from the `javascript` pack, and the line under the edit says so, with `why?` opening the rule on your local dashboard. The agent fixes its edit in the same turn, and the footer counts the steer; `R E R A I L`, the rule count and the steer count link to the session and the rules on the dashboard.
 
+In short:
+
+- **No model judges your code.** Code rules are regex and syntax-tree patterns that Rerail's engine matches.
+- **A fix is checked like any edit.** If it breaks another rule, the agent is steered again. By default a steer is advice, and the edit stays on disk.
+- **Your linters are not run.** Packs port their rules into Rerail's engine, and set-up can read your lint config to turn on the same ones.
+- **Architecture rules work** when the code shows the decision, such as layer boundaries or calls that must go through a service.
+
+[How Rerail checks your agent](docs/how-rerail-checks.md) answers each of these in full.
+
 ## Capabilities
 
-- **Code rules.** A rule you write is a JSON `rerail.policy/v1` document, which `/rerail-create`, `rerail rules add` and a worktree's `.rerail/rules/` take. Rule packs can also ship rules in Rerail's new rule language, `.rerail`, as the Django pack does ([rules written in .rerail](docs/pack-format.md#rules-written-in-rerail)). Each JSON clause is `forbid`, `require_each` or `budget`, built from regex, syntax-tree and relational queries; the [code-rule DSL reference](https://neralabs.github.io/rerail/code-rule-dsl-reference.html) documents every construct. The native engine runs both kinds the same way every time, within set limits on time and size.
+- **Code rules.** A rule you write is a file in Rerail's rule language, `.rerail`, or a JSON `rerail.policy/v1` document; `/rerail-create`, `rerail rules add` and a worktree's `.rerail/rules/` take either. Every rule pack ships its rules in `.rerail` ([rules written in .rerail](docs/pack-format.md#rules-written-in-rerail)). Each JSON clause is `forbid`, `require_each` or `budget`, built from regex, syntax-tree and relational queries; the [code-rule DSL reference](https://neralabs.github.io/rerail/code-rule-dsl-reference.html) documents every construct. The native engine runs both kinds the same way every time. A JSON rule's limits count work and file size, not time; a `.rerail` run also has a time budget, and a run that hits it records a gap instead of findings ([how Rerail checks](docs/how-rerail-checks.md#is-it-a-model-or-deterministic-checks)).
 - **Only the agent's new work is judged.** Code rules report only the lines the agent changed in the session, so existing code does not bury the signal.
 - **Runtime steering.** Violations go back into the live session while the change is still being made, not later in review.
 - **Rules belong to the repository.** Every clone and worktree of a remote shares its rules. Turn a rule or pack on, off or to log-only per repository, folder or checkout, and choose whether linters' suppression comments (`eslint-disable`, `noqa`, ...) silence it; changes apply on the next tool call. See [Rule scoping](docs/rule-scoping.md).
@@ -86,19 +95,13 @@ To add a pack after set-up, first see the packs that fit this repository, and wh
 rerail packs recommend
 ```
 
-Install one into `~/.rerail/packs`:
+Install one into `~/.rerail/packs` and add it to this repository:
 
 ```sh
 rerail packs add complexity
 ```
 
-Then open the dashboard and add it to this repository on the **Rule packs** page:
-
-```sh
-rerail manage
-```
-
-`rerail packs add` installs a pack but turns it on nowhere; it runs only in the repositories you add it to.
+Run in a repository Rerail is set up or started in, `rerail packs add` adds the pack to that repository, for the whole repository, setting it up if it is not yet. Run in a folder Rerail does not know, a pack from a folder or tarball inside such a repository is added to that repository: `rerail packs add ./web-client/.rerail`, run in the folder holding the `web-client` repository, adds it there. Run anywhere else, it only installs the pack. A pack runs only in the repositories it is added to; add it to another one from that repository, or on the dashboard's **Rule packs** page (`rerail manage`).
 
 Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equivalent) to it.
 

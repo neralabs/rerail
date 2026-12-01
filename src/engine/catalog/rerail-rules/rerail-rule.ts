@@ -1,11 +1,12 @@
 /**
- * A pack rule written in `.rerail` (docs/pack-format.md, "Rules written in .rerail"): the file is the rule, or the
- * files are, one a language, when a rule is several documents of one `.policy` id (`parts`, decision 0721). The engine
- * reads each with every file it includes and states what it says (`describeRerailRules`): its id and revision, mode,
- * description, language, scope, violation codes, the options its rules read and each violation's `suppress` and `fix`
- * lines, none of which `pack.json` restates. Such a rule runs through the `.rerail` runner (`src/engine/rr/`), never
- * through the JSON engine; a repository's values for its options reach the run as `option` facts (decision 0720). One
- * that reads the coding agent's tool calls (`.scope tool_calls`) is a conversation rule, run at each call.
+ * A rule written in `.rerail` (docs/pack-format.md, "Rules written in .rerail"): a pack's, one created by you
+ * (`created-rerail-rule.ts`) or a worktree's own (`worktree-pack.ts`). The file is the rule, or the files are, one a
+ * language, when a pack's rule is several documents of one `.policy` id (`parts`, decision 0721). The engine reads each
+ * with every file it includes and states what it says (`describeRerailRules`): its id and revision, mode, description,
+ * language, scope, violation codes, the options its rules read and each violation's `suppress` and `fix` lines, none of
+ * which `pack.json` restates. Such a rule runs through the `.rerail` runner (`src/engine/rr/`), never through the JSON
+ * engine; a repository's values for a pack rule's options reach the run as `option` facts (decision 0720). One that
+ * reads the coding agent's tool calls (`.scope tool_calls`) is a conversation rule, run at each call.
  */
 import { describeRerailPoliciesSync, type RrDescription } from "../../rr/rr-runner.js";
 import type { RuleMode } from "../rule-mode.js";
@@ -63,7 +64,7 @@ export interface RerailRuleDocument {
   readonly scope: RerailScope;
   /** The file's text. */
   readonly source: string;
-  /** The absolute path of the installed file. */
+  /** The absolute path of the file the engine read: in an installed pack, under `created-rules/`, or in a worktree's `.rerail/rules/`. */
   readonly path: string;
   /** The SHA-256 (hex) of the file's bytes as the engine read them. */
   readonly sha256: string;
@@ -73,7 +74,7 @@ export interface RerailRuleDocument {
 
 /** A `.rerail` rule: its first document's file (`rules/<id>.rerail`), and its other documents (`parts`), one rule. */
 export interface RerailRule extends RerailRuleDocument {
-  /** The `.policy` id every document of it carries, which is also its file name in the pack. */
+  /** The `.policy` id every document of it carries, which is also its file name in a pack. */
   readonly id: string;
   readonly revision: number;
   /** The mode its documents' `.mode` names; an effective rule carries the mode its settings give it instead. */
@@ -126,7 +127,7 @@ export type RerailDescriber = (paths: readonly string[]) => readonly RrDescripti
 export const describeRerailRules: RerailDescriber = paths => (paths.length === 0 ? [] : describeRerailPoliciesSync([...paths]));
 
 /**
- * Why a `.rerail` rule cannot be one of a pack's rules yet, or undefined: what a finding of it carries or where it
+ * Why a `.rerail` rule cannot run yet, in a pack or outside one, or undefined: what a finding of it carries or where it
  * reads must be something the product runs. `entryMode` is the mode `pack.json` starts it in, when it names one.
  */
 export function unsupportedRerailRule(described: RerailDescription, entryMode: RuleMode | undefined): string | undefined {

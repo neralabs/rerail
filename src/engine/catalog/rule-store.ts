@@ -4,6 +4,7 @@ import { readStoredCodeRule, reportQuarantinedRule, type QuarantinedRule } from 
 import { storableCodeRule } from "../code-rule/code-rule-compile.js";
 import type { CodeRule } from "../code-rule/code-rule-schema.js";
 import type { RerailRule } from "./rerail-rules/rerail-rule.js";
+import type { StoredRerailRule } from "./rerail-rules/created-rerail-rule.js";
 import { RULE_MODES, type RuleMode } from "./rule-mode.js";
 import { assertEngineRegexes } from "./rule-regexes.js";
 import { parseConversationRule, type ConversationRule, type SampleBoundary } from "./rule-schema.js";
@@ -32,9 +33,10 @@ export interface StoredConversationRule extends StoredRuleBase {
 export type StoredRule = StoredCodeRule | StoredConversationRule;
 
 /**
- * A rule body with its kind, as a pack ships it or `rerail rules export` dumps it. A `rerail` rule is a pack's rule
- * written in `.rerail` (`rerail-rule.ts`); it checks source files, so its rule kind is `code`, or it reads the coding
- * agent's tool calls (`.scope tool_calls`), so its rule kind is `conversation` (`ruleKindOf`).
+ * A rule body with its kind, as a pack ships it or `rerail rules export` dumps it. A `rerail` rule is a rule written in
+ * `.rerail` (`rerail-rule.ts`), in a pack, created by you or in a worktree's `.rerail/rules/`, as the engine read it; it
+ * checks source files, so its rule kind is `code`, or it reads the coding agent's tool calls (`.scope tool_calls`), so
+ * its rule kind is `conversation` (`ruleKindOf`).
  */
 export type RuleDocument =
   | { kind: "code"; rule: CodeRule }
@@ -47,11 +49,14 @@ export function ruleKindOf(document: RuleDocument): RuleKind {
   return document.kind;
 }
 
-/**
- * A rule document written in JSON, the only kind a rule created by you, a worktree's own rule or a rules dump holds:
- * a `.rerail` rule exists only in a pack.
- */
+/** A rule document written in JSON, the only kind a rules dump holds. */
 export type JsonRuleDocument = Exclude<RuleDocument, { kind: "rerail" }>;
+
+/**
+ * A library row's document (`library_rules.document_json`): a JSON rule, or a rule written in `.rerail` as its file's
+ * text and the files it includes from beside it, which the reader writes out for the engine (`created-rerail-rule.ts`).
+ */
+export type StoredLibraryDocument = JsonRuleDocument | { kind: "rerail"; rule: StoredRerailRule };
 
 export interface RuleWriteOptions {
   enabled?: boolean;
