@@ -502,16 +502,11 @@ impl Kept {
         unsafe { &*self.cache().add(at as usize).cast::<std::sync::atomic::AtomicU32>() }
     }
 
-    /// Keeps the cache's statistics too (hits, waits, duplicates), for a test or a tuning run.
-    pub fn count_statistics(&self) {
-        self.header(rerail_clif::view::cache::STATS).store(1, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// The cache's counts, named: lookups with no room, misses, entries promoted, generations turned, and (with
-    /// `count_statistics`) hits, waits and duplicates.
+    /// The cache's counts, named (`view::cache::Counts`, always kept): lookups with no room, misses, entries
+    /// promoted, generations turned, waits, duplicates, and the sampled lookups and hits.
     pub fn counts(&self) -> String {
         use rerail_clif::view::cache as c;
-        [("failed", c::FAILED), ("misses", c::MISSES), ("promoted", c::PROMOTED), ("rotated", c::ROTATED), ("hits", c::HITS), ("waited", c::WAITED), ("duplicates", c::DUPLICATES)]
+        [("failed", c::FAILED), ("misses", c::MISSES), ("promoted", c::PROMOTED), ("rotated", c::ROTATED), ("waited", c::WAITED), ("duplicates", c::DUPLICATES), ("sampled lookups", c::LOOKUPS), ("sampled hits", c::HITS)]
             .map(|(name, at)| format!("{name} {}", self.header(at).load(std::sync::atomic::Ordering::Relaxed)))
             .join(", ")
     }
@@ -960,6 +955,14 @@ impl Atoms {
     /// 0111 §2): it no longer means "not interned".
     pub fn get(&self, value: &str) -> Option<Sym> {
         self.lookup(value).ok().flatten()
+    }
+
+    /// `f` of a read of each atom's text's hash (`hash_str`, kept with the atom: no string is read), under one read
+    /// of the arena: `None` for an id this process does not hold. A statistic of a column of symbols hashed by its
+    /// texts is the same whatever order the run interned them in (`RERAIL_SKETCH_TEXT_HASH`, decision 0742).
+    pub fn with_hashes<R>(&self, f: impl FnOnce(&dyn Fn(Sym) -> Option<u64>) -> R) -> R {
+        let state = self.state.read();
+        f(&|s| state.atoms.hash_of(s))
     }
 
     /// The atom `intern` would give `value` without making one: in memory, or found where interning finds a stored

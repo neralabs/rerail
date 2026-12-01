@@ -1162,7 +1162,7 @@ impl<'v> Program<'v> {
         // document rules' lints refuse at load (RR320–RR322).
         // A request (`load`, a lowering's `rr_file_req`, a language's) is asked in the cross part's fixpoint (decision
         // 0065 §2a), as core declares `load` `cross_file`: the lowering's requests are placed so too.
-        let request = |rel: &str| crate::code_rule_dsl::logic::rr::WORLD.iter().any(|&(_, q)| rel == q || rel.strip_suffix(q).is_some_and(|p| p.ends_with('_')));
+        let request = crate::code_rule_dsl::logic::rr::is_request;
         let declared = |rel: &str| self.f.qualified(rel, super::CROSS_FILE) || self.f.qualified(rel, super::READ_LOCATED) || request(rel);
         // A relation the lowering of a `cross_file` relation made is the cross part's, unless it is keyed by its document
         // (`_rr_dk`, decision 0729 rule 2): each row one document's, as the per-file relation it is made from. Taken as

@@ -43,24 +43,37 @@ pub struct KeyMap {
     slots: rerail_blocks::vector::Vector<u32>,
     /// Keys held.
     keys: usize,
+    /// Words a slot: a lattice's `SLOT`; a set head's map's, its codec's (the device's `set_slot`, decision 0747), whose
+    /// slots only the device reads and writes.
+    slot: usize,
 }
 
 impl KeyMap {
     /// An empty map of room for `keys` keys (twice as many slots, a power of two), near `home`.
     pub fn new(home: Option<&Home>, keys: usize) -> KeyMap {
         let places = (2 * keys).next_power_of_two().max(LEAST);
-        KeyMap { slots: crate::code_rule_dsl::facts::rows::collect_in(home, std::iter::repeat_n(EMPTY, places * SLOT)), keys: 0 }
+        KeyMap { slots: crate::code_rule_dsl::facts::rows::collect_in(home, std::iter::repeat_n(EMPTY, places * SLOT)), keys: 0, slot: SLOT }
     }
 
     /// A map of the slots `slots` (another writer's to fill, `held`), holding `keys` keys.
     pub fn of(slots: rerail_blocks::vector::Vector<u32>, keys: usize) -> KeyMap {
-        debug_assert!((slots.len() / SLOT).is_power_of_two() && slots.len().is_multiple_of(SLOT), "a map of {} words", slots.len());
-        KeyMap { slots, keys }
+        KeyMap::of_slots(slots, keys, SLOT)
+    }
+
+    /// A map of the slots `slots` of `slot` words each (a set head's, the device's to fill), holding `keys` keys.
+    pub fn of_slots(slots: rerail_blocks::vector::Vector<u32>, keys: usize, slot: usize) -> KeyMap {
+        debug_assert!((slots.len() / slot).is_power_of_two() && slots.len().is_multiple_of(slot), "a map of {} words", slots.len());
+        KeyMap { slots, keys, slot }
+    }
+
+    /// Words a slot.
+    pub fn slot(&self) -> usize {
+        self.slot
     }
 
     /// Its slots.
     pub fn places(&self) -> usize {
-        self.slots.len() / SLOT
+        self.slots.len() / self.slot
     }
 
     /// Keys held.
@@ -264,7 +277,7 @@ impl RowSet {
             if id == EMPTY {
                 return None;
             }
-            if self.slots[s * ROW_SLOT + 1] == tag && !skip(id) && *data.row(id, k) == *row {
+            if self.slots[s * ROW_SLOT + 1] == tag && !skip(id) && rerail_blocks::col::reads::within(1, || *data.row(id, k) == *row) {
                 return Some(id);
             }
             s = (s + 1) & mask;

@@ -17,6 +17,8 @@ pub mod hand;
 pub use rerail_ukl_rust::label_parents_w8;
 pub use rerail_ukl_rust::{Kernel, Launch, launch};
 #[cfg(target_arch = "aarch64")]
+pub mod exits_lanes_w8;
+#[cfg(target_arch = "aarch64")]
 pub mod mix_lanes_w8;
 #[cfg(target_arch = "aarch64")]
 pub mod nearest_jump_w8;
@@ -32,6 +34,8 @@ pub mod parent_step_w8;
 pub mod wide_lanes_w8;
 /// The same kernels at 32 lanes (rerail-ukl-vec's `the_kernels_rust_at_32_lanes_is_the_checked_in_one`): its Rust of more
 /// than two registers, which its tests run as they run those of 8.
+#[cfg(target_arch = "aarch64")]
+pub mod exits_lanes_w32;
 #[cfg(target_arch = "aarch64")]
 pub mod label_leaves_w32;
 #[cfg(target_arch = "aarch64")]
@@ -164,6 +168,51 @@ pub unsafe fn mix_run(k: Kernel, input: &[u32], rounds: u32, block: u32) -> Vec<
     let argv = [(&raw const ip).cast::<u8>(), (&raw const op).cast::<u8>(), (&raw const args).cast::<u8>(), (&raw const counts).cast::<u8>(), (&raw const first).cast::<u8>()];
     unsafe { launch(k, &argv, args.n.div_ceil(block), block) };
     out
+}
+
+/// `exits_lanes`'s arguments' struct (`ExitsArgs`, `kernels/exits.uglykl`), as its kernel reads its bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ExitsArgs {
+    pub n: u32,
+    pub m: u32,
+    pub pad1: u32,
+    pub pad2: u32,
+}
+
+/// What `exits_lanes` leaves: each thread's four answers, its bytes (16 a thread) and the pairs each group takes a
+/// count from (`2 * m` words a group, at its index).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exits {
+    pub out: Vec<u32>,
+    pub bytes: Vec<u8>,
+    pub pairs: Vec<u32>,
+}
+
+/// `exits_lanes` (its Rust `k`) over `input`, `table` the entries it finds values in and `pairs` each group's
+/// (key, count) pairs, in groups of `block` threads.
+///
+/// # Safety
+///
+/// `k` is a kernel of `exits_lanes`'s arguments; `pairs` holds `2 * table.len()` words a value.
+pub unsafe fn exits_run(k: Kernel, input: &[u32], table: &[u32], pairs: &[u32], block: u32) -> Exits {
+    let n = input.len();
+    let mut r = Exits { out: vec![0u32; 4 * n], bytes: vec![0u8; 16 * n], pairs: pairs.to_vec() };
+    let (ip, tp, pp, bp, op) = (input.as_ptr(), table.as_ptr(), r.pairs.as_mut_ptr(), r.bytes.as_mut_ptr(), r.out.as_mut_ptr());
+    let args = ExitsArgs { n: n as u32, m: table.len() as u32, pad1: 0, pad2: 0 };
+    let (counts, first): (*const u32, u32) = (std::ptr::null(), 0);
+    let argv = [
+        (&raw const ip).cast::<u8>(),
+        (&raw const tp).cast::<u8>(),
+        (&raw const pp).cast::<u8>(),
+        (&raw const bp).cast::<u8>(),
+        (&raw const op).cast::<u8>(),
+        (&raw const args).cast::<u8>(),
+        (&raw const counts).cast::<u8>(),
+        (&raw const first).cast::<u8>(),
+    ];
+    unsafe { launch(k, &argv, args.n.div_ceil(block), block) };
+    r
 }
 
 /// `wide_lanes`'s arguments' struct (`WideArgs`, `kernels/wide.uglykl`), as its kernel reads its bytes.

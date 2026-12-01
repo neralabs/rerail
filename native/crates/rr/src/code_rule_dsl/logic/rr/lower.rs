@@ -3999,6 +3999,7 @@ impl Lowerer {
                 L::Atom { rel, args, neg: false } => {
                     let decl = self.prog.columns_of(rel.as_str());
                     let doc = crate::code_rule_dsl::logic::front::document_column(&rel);
+                    // A document's key, or a node (`true`), whose document the request is keyed by (below).
                     args.iter().enumerate().find_map(|(c, a)| match self.tv(a) {
                         T::Var(v) if Some(c) == doc => Some((v, false)),
                         T::Var(v) if decl.as_ref().and_then(|d| d.get(c)).is_some_and(|(_, t)| t == "node") => Some((v, true)),
@@ -6618,6 +6619,12 @@ pub const ENGINE_ANSWERS: [(&str, &str); 8] = [
 /// Every answer of a file and its request: the file system's (`FILE_SYSTEM`), the engine's others (`ENGINE_ANSWERS`),
 /// then each language's (`answerers`), one row an answer's relation. A request of several relations has a row for each.
 pub static WORLD: World = World;
+
+/// Whether `rel` is a request of `WORLD`'s (`load`'s, a lowering's `rr_file_req`, a language's), under a policy's prefix
+/// too: asked in the cross part's fixpoint (decision 0065 §2a), as core declares `load` `cross_file`.
+pub fn is_request(rel: &str) -> bool {
+    WORLD.iter().any(|&(_, q)| rel == q || rel.strip_suffix(q).is_some_and(|p| p.ends_with('_')))
+}
 
 /// `WORLD`'s rows. Made once the languages are installed, and not before: a process whose languages install after
 /// its first program is lowered (a test runner with no load hook, where the first store opened installs them) kept

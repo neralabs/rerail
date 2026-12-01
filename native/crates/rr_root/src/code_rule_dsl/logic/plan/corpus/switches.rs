@@ -100,13 +100,15 @@ const SCOPED: &[&str] = &[
     "RERAIL_AGAIN_THETA", "RERAIL_WAVE0", "RERAIL_COPY_VIEWS", "RERAIL_ANCHORS", "RERAIL_SETS", "RERAIL_INLINE_ONLY", "RERAIL_AST_PARTS",
     "RERAIL_ASOF", "RERAIL_NODE_SOURCES", "RERAIL_NODE_IDS", "RERAIL_RACY_MS",
     "RERAIL_PROGRAM_BUDGET", "RERAIL_SCAN_OWN_TILES", "RERAIL_DEVICE_NARROW", "RERAIL_ONE_LAUNCH_CHECK", "RERAIL_PROGRAM_ARENA", "RERAIL_ROOMS_MAPPED",
-    "RERAIL_AST_DIRECT_CAPTURES", "RERAIL_CHUNK_COUNTS", "RERAIL_DEVICE_JOINS", "RERAIL_CPU_JOINS", "RERAIL_NO_ROW_PROGRAMS",
+    "RERAIL_AST_DIRECT_CAPTURES", "RERAIL_CHUNK_COUNTS", "RERAIL_DEVICE_JOINS", "RERAIL_NO_ROW_PROGRAMS", "RERAIL_CLASSES_SORT",
     "RERAIL_STAGE_SHARED", "RERAIL_JOIN_FRAMES",
 ];
 
 /// The switches read off a run's context too (the store's path; the profile's and the heap sampler's, which their own
 /// threads read): set in the process's environment, once no run on another thread reads the switches (`reading`).
 const PROCESS: &[&str] = &[
+    // Read by the class site inside the run's jobs (`class_site::mode`), off the context a test binds.
+    "RERAIL_SETFIX_CLASS",
     "RERAIL_TAPE_CACHE", "RERAIL_HEAP_SAMPLE", "RERAIL_HEAP_AT", "RERAIL_HEAP_FRAMES", "RERAIL_PROF_MEMORY_MS", "RERAIL_TIMELINE",
     "RERAIL_COSTS", "RERAIL_IMAGE_STORE", "RERAIL_FRAMES_TRACE",
 ];

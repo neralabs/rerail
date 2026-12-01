@@ -1,9 +1,9 @@
 //! A block's descriptor (decision 0740): the stable number by which anything names a block, on every launch and every
 //! executor. A block never stores an address (0260 §4): a reference from one block (or a program's record) to another
-//! is the target's descriptor and an offset from its base (`Ref`). Each executor resolves a descriptor through its own
-//! table of bases: the host's here (`host_table`, written when the ledger is made), a device's in each launch's table,
-//! which holds the wraps that launch makes resident. A GPU binds a few buffers (about 31) per launch; a launch binds
-//! that one table and reaches every block through it.
+//! is the target's descriptor and an offset from its base (`Ref`). The host resolves a descriptor through its own table
+//! (`host_base`, written when the ledger is made), in host memory. A device never reads a table of addresses (decision
+//! 0749): a launch binds the blocks it reaches as its buffers, each with its descriptor, and a kernel resolves a
+//! reference against them (`<ukl/blocks.h>`).
 //!
 //! Every ledger takes one (`Ledger::new`) and gives it back when its memory goes (`Ledger::let_go`'s release, after
 //! the last GPU use, R5): a descriptor is never reused while work that read it is queued.
@@ -14,6 +14,10 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 /// The most descriptors live at once: the host's table reserves a word each (address space; a page is touched only
 /// when a descriptor in it is taken).
 pub const MAX: u32 = 1 << 24;
+
+/// The blocks a launch binds (`<ukl/blocks.h>`'s `UKL_BLOCK_SLOTS`, decision 0749): its buffers `blk0` ..., each a
+/// block, and their row of descriptors and offsets (`blkd`). One count for every executor and every replay of a launch.
+pub const BLOCK_SLOTS: usize = 20;
 
 /// A reference: a descriptor (high 32 bits) and an offset from its block's base (low 32). 0 is none: descriptor 0 is
 /// never taken.
@@ -43,7 +47,8 @@ fn table() -> *mut AtomicU64 {
 }
 
 /// The host's table of bases: word `d` is descriptor `d`'s block's host address, for every live descriptor. What the
-/// host's readers (the CPU device's join program among them) resolve a reference through.
+/// host's readers (the views' directory reads, `rerail_reads::dir_reads`) resolve a reference through, in host memory;
+/// no device reads it (decision 0749).
 pub fn host_table() -> *const u64 {
     table() as *const u64
 }
@@ -73,11 +78,12 @@ pub fn host_base(d: u32) -> u64 {
     unsafe { (*table().add(d.min(MAX - 1) as usize)).load(Relaxed) }
 }
 
-/// The reference of host address `addr`: the live block whose memory holds it (the innermost, `ledger::of_address`),
-/// its descriptor and `addr`'s offset from its base. `None` where no block holds it, or the offset is past 32 bits.
+/// The reference of host address `addr`: the live block whose memory holds it, named as a kernel binds it
+/// (`Ledger::named`: the outermost memory holding that block, decision 0749), and `addr`'s offset from that memory's
+/// base. `None` where no block holds it, or the offset is past 32 bits.
 pub fn of_address(addr: usize) -> Option<Ref> {
-    let l = crate::ledger::of_address(addr)?;
-    refer(l.descriptor(), (addr - l.base()) as u64)
+    let (d, base) = crate::ledger::of_address(addr)?.named();
+    refer(d, (addr - base) as u64)
 }
 
 /// Memory that lives as long as the process and is no block's (the binary's own, such as the codes' directory,

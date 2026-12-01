@@ -3,13 +3,13 @@
 #pragma once
 #include <ukl/memory.h>
 #include <ukl/clif.h>
-UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint32_t a1,uint32_t a2);
-UKL_COLD uint32_t clif_lines_line(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint32_t a1);
-UKL_INLINE uint32_t clif_lines_start(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint32_t a1);
-UKL_INLINE uint32_t clif_lines_count(UKL_GLOBAL const uint8_t* t,uint64_t a0);
-UKL_COLD uint32_t clif_lines_terminator_length(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint32_t a1);
-UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint32_t a1,uint32_t a2){
- uint64_t v0=0;
+UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint32_t a0,uint32_t a1,uint32_t a2);
+UKL_COLD uint32_t clif_lines_line(UKL_GLOBAL const uint8_t* t,uint32_t a0,uint32_t a1);
+UKL_INLINE uint32_t clif_lines_start(UKL_GLOBAL const uint8_t* t,uint32_t a0,uint32_t a1);
+UKL_INLINE uint32_t clif_lines_count(UKL_GLOBAL const uint8_t* t,uint32_t a0);
+UKL_COLD uint32_t clif_lines_terminator_length(UKL_GLOBAL const uint8_t* t,uint32_t a0,uint32_t a1);
+UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint32_t a0,uint32_t a1,uint32_t a2){
+ uint32_t v0=0;
  uint32_t v1=0;
  uint32_t v2=0;
  uint32_t v41=0;
@@ -24,17 +24,17 @@ UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint
  v2=a2;
  uint32_t v3=((uint32_t)(0ul));
  uint32_t v4=((uint32_t)(8ul));
- uint64_t v5=((uint64_t)(v3));
- uint64_t v6=((uint64_t)(v4));
- uint64_t v7=v0+v5;
- uint64_t v8=v7+v6;
+ uint32_t v5=((uint32_t)(v3));
+ uint32_t v6=((uint32_t)(v4));
+ uint32_t v7=v0+v5;
+ uint32_t v8=v7+v6;
  uint32_t v9=((uint32_t)(ukl_ld_u32(t,v8)));
  uint32_t v10=((uint32_t)(0ul));
  uint32_t v11=((uint32_t)(12ul));
- uint64_t v12=((uint64_t)(v10));
- uint64_t v13=((uint64_t)(v11));
- uint64_t v14=v0+v12;
- uint64_t v15=v14+v13;
+ uint32_t v12=((uint32_t)(v10));
+ uint32_t v13=((uint32_t)(v11));
+ uint32_t v14=v0+v12;
+ uint32_t v15=v14+v13;
  uint32_t v16=((uint32_t)(ukl_ld_u32(t,v15)));
  uint32_t v17=v9*((uint32_t)(8ul));
  uint32_t v18=((uint32_t)(0ul));
@@ -45,16 +45,16 @@ UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint
  uint32_t v23=((uint32_t)(0ul));
  uint32_t v24=v23+v22;
  uint32_t v25=v24+((uint32_t)(20ul));
- uint64_t v26=((uint64_t)(v25));
- uint64_t v27=((uint64_t)(v18));
- uint64_t v28=v0+v26;
- uint64_t v29=v28+v27;
+ uint32_t v26=((uint32_t)(v25));
+ uint32_t v27=((uint32_t)(v18));
+ uint32_t v28=v0+v26;
+ uint32_t v29=v28+v27;
  uint32_t v30=((uint32_t)(ukl_ld_u32(t,v29)));
  uint32_t v31=((uint32_t)(4ul));
- uint64_t v32=((uint64_t)(v25));
- uint64_t v33=((uint64_t)(v31));
- uint64_t v34=v0+v32;
- uint64_t v35=v34+v33;
+ uint32_t v32=((uint32_t)(v25));
+ uint32_t v33=((uint32_t)(v31));
+ uint32_t v34=v0+v32;
+ uint32_t v35=v34+v33;
  uint32_t v36=((uint32_t)(ukl_ld_u32(t,v35)));
  uint32_t v37=v9+v16;
  uint32_t v38=v37*((uint32_t)(8ul));
@@ -63,10 +63,10 @@ UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint
  v41=v40+((uint32_t)(20ul));
  uint32_t v42=((uint32_t)(0ul));
  uint32_t v43=((uint32_t)(16ul));
- uint64_t v44=((uint64_t)(v42));
- uint64_t v45=((uint64_t)(v43));
- uint64_t v46=v0+v44;
- uint64_t v47=v46+v45;
+ uint32_t v44=((uint32_t)(v42));
+ uint32_t v45=((uint32_t)(v43));
+ uint32_t v46=v0+v44;
+ uint32_t v47=v46+v45;
  v48=((uint32_t)(ukl_ld_u32(t,v47)));
  {uint32_t t0=v30;uint32_t t1=v36;v49=t0;v50=t1;}
  uint32_t e1=0u;
@@ -75,14 +75,14 @@ UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint
   uint32_t v53=v48*((uint32_t)(64ul));
   if(v52!=0){
    uint32_t v54=v49*((uint32_t)(8ul));
-   uint64_t v55=((uint64_t)(v41));
-   uint64_t v56=((uint64_t)(v54));
-   uint64_t v57=v0+v55;
-   uint64_t v58=v57+v56;
+   uint32_t v55=((uint32_t)(v41));
+   uint32_t v56=((uint32_t)(v54));
+   uint32_t v57=v0+v55;
+   uint32_t v58=v57+v56;
    uint64_t v59=((uint64_t)(ukl_ld_u64(t,v58)));
    uint64_t v60=~v59;
    v61=v1!=0?v59:v60;
-   uint64_t v62=((uint64_t)(ukl_popcount64(v61)));
+   uint32_t v62=((uint32_t)(ukl_popcount64(v61)));
    uint32_t v63=((uint32_t)(v62));
    v64=v50+v63;
    uint8_t v65=((uint8_t)((uint32_t)(v64)>(uint32_t)(v2)));
@@ -104,7 +104,7 @@ UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint
   uint32_t v67=v2-v50;
   uint32_t v68=((uint32_t)(0ul));
   uint64_t v69=v61&((uint64_t)(4294967295ul));
-  uint64_t v70=((uint64_t)(ukl_popcount64(v69)));
+  uint32_t v70=((uint32_t)(ukl_popcount64(v69)));
   uint32_t v71=((uint32_t)(v70));
   uint8_t v72=((uint8_t)((uint32_t)(v67)>=(uint32_t)(v71)));
   uint32_t v73=v67-v71;
@@ -114,7 +114,7 @@ UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint
   uint32_t v77=v68+((uint32_t)(32ul));
   uint32_t v78=v72!=0?v77:v68;
   uint64_t v79=v76&((uint64_t)(65535ul));
-  uint64_t v80=((uint64_t)(ukl_popcount64(v79)));
+  uint32_t v80=((uint32_t)(ukl_popcount64(v79)));
   uint32_t v81=((uint32_t)(v80));
   uint8_t v82=((uint8_t)((uint32_t)(v74)>=(uint32_t)(v81)));
   uint32_t v83=v74-v81;
@@ -124,7 +124,7 @@ UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint
   uint32_t v87=v78+((uint32_t)(16ul));
   uint32_t v88=v82!=0?v87:v78;
   uint64_t v89=v86&((uint64_t)(255ul));
-  uint64_t v90=((uint64_t)(ukl_popcount64(v89)));
+  uint32_t v90=((uint32_t)(ukl_popcount64(v89)));
   uint32_t v91=((uint32_t)(v90));
   uint8_t v92=((uint8_t)((uint32_t)(v84)>=(uint32_t)(v91)));
   uint32_t v93=v84-v91;
@@ -134,7 +134,7 @@ UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint
   uint32_t v97=v88+((uint32_t)(8ul));
   uint32_t v98=v92!=0?v97:v88;
   uint64_t v99=v96&((uint64_t)(15ul));
-  uint64_t v100=((uint64_t)(ukl_popcount64(v99)));
+  uint32_t v100=((uint32_t)(ukl_popcount64(v99)));
   uint32_t v101=((uint32_t)(v100));
   uint8_t v102=((uint8_t)((uint32_t)(v94)>=(uint32_t)(v101)));
   uint32_t v103=v94-v101;
@@ -144,7 +144,7 @@ UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint
   uint32_t v107=v98+((uint32_t)(4ul));
   uint32_t v108=v102!=0?v107:v98;
   uint64_t v109=v106&((uint64_t)(3ul));
-  uint64_t v110=((uint64_t)(ukl_popcount64(v109)));
+  uint32_t v110=((uint32_t)(ukl_popcount64(v109)));
   uint32_t v111=((uint32_t)(v110));
   uint8_t v112=((uint8_t)((uint32_t)(v104)>=(uint32_t)(v111)));
   uint32_t v113=v104-v111;
@@ -154,13 +154,13 @@ UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint
   uint32_t v117=v108+((uint32_t)(2ul));
   uint32_t v118=v112!=0?v117:v108;
   uint64_t v119=v116&((uint64_t)(1ul));
-  uint64_t v120=((uint64_t)(ukl_popcount64(v119)));
+  uint32_t v120=((uint32_t)(ukl_popcount64(v119)));
   uint32_t v121=((uint32_t)(v120));
   uint8_t v122=((uint8_t)((uint32_t)(v114)>=(uint32_t)(v121)));
   uint32_t v123=v114-v121;
   uint32_t v124=v122!=0?v123:v114;
-  uint64_t v125=((uint64_t)((uint64_t)(v116)>>(((uint32_t)(1))&63u)));
-  uint64_t v126=v122!=0?v125:v116;
+  uint32_t v125=((uint32_t)((uint64_t)(v116)>>1u));
+  uint32_t v126=v122!=0?v125:((uint32_t)(v116));
   uint32_t v127=v118+((uint32_t)(1ul));
   uint32_t v128=v122!=0?v127:v118;
   uint32_t v129=v49*((uint32_t)(64ul));
@@ -169,8 +169,8 @@ UKL_COLD uint32_t clif_lines_select(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint
  }
  return v51;
 }
-UKL_COLD uint32_t clif_lines_line(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint32_t a1){
- uint64_t v0=0;
+UKL_COLD uint32_t clif_lines_line(UKL_GLOBAL const uint8_t* t,uint32_t a0,uint32_t a1){
+ uint32_t v0=0;
  uint32_t v1=0;
  uint32_t v10=0;
  uint32_t v18=0;
@@ -185,10 +185,10 @@ UKL_COLD uint32_t clif_lines_line(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint32
  v1=a1;
  uint32_t v2=((uint32_t)(0ul));
  uint32_t v3=((uint32_t)(0ul));
- uint64_t v4=((uint64_t)(v2));
- uint64_t v5=((uint64_t)(v3));
- uint64_t v6=v0+v4;
- uint64_t v7=v6+v5;
+ uint32_t v4=((uint32_t)(v2));
+ uint32_t v5=((uint32_t)(v3));
+ uint32_t v6=v0+v4;
+ uint32_t v7=v6+v5;
  uint32_t v8=((uint32_t)(ukl_ld_u32(t,v7)));
  uint8_t v9=((uint8_t)((uint32_t)(v8)==(uint32_t)(((uint32_t)(0ul)))));
  if(v9!=0){
@@ -197,10 +197,10 @@ UKL_COLD uint32_t clif_lines_line(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint32
  }else{
   uint32_t v12=((uint32_t)(0ul));
   uint32_t v13=((uint32_t)(4ul));
-  uint64_t v14=((uint64_t)(v12));
-  uint64_t v15=((uint64_t)(v13));
-  uint64_t v16=v0+v14;
-  uint64_t v17=v16+v15;
+  uint32_t v14=((uint32_t)(v12));
+  uint32_t v15=((uint32_t)(v13));
+  uint32_t v16=v0+v14;
+  uint32_t v17=v16+v15;
   v18=((uint32_t)(ukl_ld_u32(t,v17)));
   v19=((uint32_t)((uint32_t)(v1)>>(((uint32_t)(v18))&31u)));
   uint32_t v20=((uint32_t)(1ul));
@@ -229,24 +229,24 @@ UKL_COLD uint32_t clif_lines_line(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint32
     uint32_t v39=((uint32_t)((uint32_t)(v38)>>(((uint32_t)(1))&31u)));
     uint32_t v40=((uint32_t)(0ul));
     uint32_t v41=((uint32_t)(8ul));
-    uint64_t v42=((uint64_t)(v40));
-    uint64_t v43=((uint64_t)(v41));
-    uint64_t v44=v0+v42;
-    uint64_t v45=v44+v43;
+    uint32_t v42=((uint32_t)(v40));
+    uint32_t v43=((uint32_t)(v41));
+    uint32_t v44=v0+v42;
+    uint32_t v45=v44+v43;
     uint32_t v46=((uint32_t)(ukl_ld_u32(t,v45)));
     uint32_t v47=((uint32_t)(0ul));
     uint32_t v48=((uint32_t)(12ul));
-    uint64_t v49=((uint64_t)(v47));
-    uint64_t v50=((uint64_t)(v48));
-    uint64_t v51=v0+v49;
-    uint64_t v52=v51+v50;
+    uint32_t v49=((uint32_t)(v47));
+    uint32_t v50=((uint32_t)(v48));
+    uint32_t v51=v0+v49;
+    uint32_t v52=v51+v50;
     uint32_t v53=((uint32_t)(ukl_ld_u32(t,v52)));
     uint32_t v54=((uint32_t)(0ul));
     uint32_t v55=((uint32_t)(16ul));
-    uint64_t v56=((uint64_t)(v54));
-    uint64_t v57=((uint64_t)(v55));
-    uint64_t v58=v0+v56;
-    uint64_t v59=v58+v57;
+    uint32_t v56=((uint32_t)(v54));
+    uint32_t v57=((uint32_t)(v55));
+    uint32_t v58=v0+v56;
+    uint32_t v59=v58+v57;
     uint32_t v60=((uint32_t)(ukl_ld_u32(t,v59)));
     uint32_t v61=v46+v53;
     uint32_t v62=v61+v60;
@@ -257,14 +257,14 @@ UKL_COLD uint32_t clif_lines_line(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint32
     uint64_t v67=((uint64_t)(v39));
     uint64_t v68=((uint64_t)(v18));
     uint64_t v69=v67*v68;
-    uint64_t v70=((uint64_t)((uint64_t)(v69)>>(((uint32_t)(3))&63u)));
+    uint32_t v70=((uint32_t)((uint64_t)(v69)>>3u));
     uint32_t v71=((uint32_t)(v70));
-    uint64_t v72=((uint64_t)(v66));
-    uint64_t v73=((uint64_t)(v71));
-    uint64_t v74=v0+v72;
-    uint64_t v75=v74+v73;
+    uint32_t v72=((uint32_t)(v66));
+    uint32_t v73=((uint32_t)(v71));
+    uint32_t v74=v0+v72;
+    uint32_t v75=v74+v73;
     uint64_t v76=((uint64_t)(ukl_ld_u64(t,v75)));
-    uint64_t v77=v69&((uint64_t)(7ul));
+    uint32_t v77=((uint32_t)(v69))&((uint32_t)(7ul));
     uint64_t v78=((uint64_t)((uint64_t)(v76)>>(((uint32_t)(v77))&63u)));
     uint64_t v79=((uint64_t)(1ul));
     uint64_t v80=((uint64_t)((uint64_t)(v79)<<(((uint32_t)(v68))&63u)));
@@ -286,8 +286,8 @@ UKL_COLD uint32_t clif_lines_line(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint32
  uint32_t v87=v10+((uint32_t)(1ul));
  return v87;
 }
-UKL_INLINE uint32_t clif_lines_start(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint32_t a1){
- uint64_t v0=0;
+UKL_INLINE uint32_t clif_lines_start(UKL_GLOBAL const uint8_t* t,uint32_t a0,uint32_t a1){
+ uint32_t v0=0;
  uint32_t v1=0;
  uint32_t v3=0;
  v0=a0;
@@ -303,32 +303,32 @@ UKL_INLINE uint32_t clif_lines_start(UKL_GLOBAL const uint8_t* t,uint64_t a0,uin
   uint32_t v8=v7-v5;
   uint32_t v9=((uint32_t)(0ul));
   uint32_t v10=((uint32_t)(4ul));
-  uint64_t v11=((uint64_t)(v9));
-  uint64_t v12=((uint64_t)(v10));
-  uint64_t v13=v0+v11;
-  uint64_t v14=v13+v12;
+  uint32_t v11=((uint32_t)(v9));
+  uint32_t v12=((uint32_t)(v10));
+  uint32_t v13=v0+v11;
+  uint32_t v14=v13+v12;
   uint32_t v15=((uint32_t)(ukl_ld_u32(t,v14)));
   uint32_t v16=((uint32_t)((uint32_t)(v8)<<(((uint32_t)(v15))&31u)));
   uint32_t v17=((uint32_t)(0ul));
   uint32_t v18=((uint32_t)(8ul));
-  uint64_t v19=((uint64_t)(v17));
-  uint64_t v20=((uint64_t)(v18));
-  uint64_t v21=v0+v19;
-  uint64_t v22=v21+v20;
+  uint32_t v19=((uint32_t)(v17));
+  uint32_t v20=((uint32_t)(v18));
+  uint32_t v21=v0+v19;
+  uint32_t v22=v21+v20;
   uint32_t v23=((uint32_t)(ukl_ld_u32(t,v22)));
   uint32_t v24=((uint32_t)(0ul));
   uint32_t v25=((uint32_t)(12ul));
-  uint64_t v26=((uint64_t)(v24));
-  uint64_t v27=((uint64_t)(v25));
-  uint64_t v28=v0+v26;
-  uint64_t v29=v28+v27;
+  uint32_t v26=((uint32_t)(v24));
+  uint32_t v27=((uint32_t)(v25));
+  uint32_t v28=v0+v26;
+  uint32_t v29=v28+v27;
   uint32_t v30=((uint32_t)(ukl_ld_u32(t,v29)));
   uint32_t v31=((uint32_t)(0ul));
   uint32_t v32=((uint32_t)(16ul));
-  uint64_t v33=((uint64_t)(v31));
-  uint64_t v34=((uint64_t)(v32));
-  uint64_t v35=v0+v33;
-  uint64_t v36=v35+v34;
+  uint32_t v33=((uint32_t)(v31));
+  uint32_t v34=((uint32_t)(v32));
+  uint32_t v35=v0+v33;
+  uint32_t v36=v35+v34;
   uint32_t v37=((uint32_t)(ukl_ld_u32(t,v36)));
   uint32_t v38=v23+v30;
   uint32_t v39=v38+v37;
@@ -339,19 +339,19 @@ UKL_INLINE uint32_t clif_lines_start(UKL_GLOBAL const uint8_t* t,uint64_t a0,uin
   uint64_t v44=((uint64_t)(v5));
   uint64_t v45=((uint64_t)(v15));
   uint64_t v46=v44*v45;
-  uint64_t v47=((uint64_t)((uint64_t)(v46)>>(((uint32_t)(3))&63u)));
+  uint32_t v47=((uint32_t)((uint64_t)(v46)>>3u));
   uint32_t v48=((uint32_t)(v47));
-  uint64_t v49=((uint64_t)(v43));
-  uint64_t v50=((uint64_t)(v48));
-  uint64_t v51=v0+v49;
-  uint64_t v52=v51+v50;
+  uint32_t v49=((uint32_t)(v43));
+  uint32_t v50=((uint32_t)(v48));
+  uint32_t v51=v0+v49;
+  uint32_t v52=v51+v50;
   uint64_t v53=((uint64_t)(ukl_ld_u64(t,v52)));
-  uint64_t v54=v46&((uint64_t)(7ul));
-  uint64_t v55=((uint64_t)((uint64_t)(v53)>>(((uint32_t)(v54))&63u)));
-  uint64_t v56=((uint64_t)(1ul));
-  uint64_t v57=((uint64_t)((uint64_t)(v56)<<(((uint32_t)(v45))&63u)));
-  uint64_t v58=v57+((uint64_t)(18446744073709551615ul));
-  uint64_t v59=v55&v58;
+  uint32_t v54=((uint32_t)(v46))&((uint32_t)(7ul));
+  uint32_t v55=((uint32_t)((uint64_t)(v53)>>(((uint32_t)(v54))&63u)));
+  uint32_t v56=((uint32_t)(1ul));
+  uint32_t v57=((((uint32_t)(((uint32_t)(v45))))&63u)<32u?((uint32_t)(v56))<<(((uint32_t)(((uint32_t)(v45))))&31u):0u);
+  uint32_t v58=v57+((uint32_t)(18446744073709551615ul));
+  uint32_t v59=v55&v58;
   uint32_t v60=((uint32_t)(v59));
   uint32_t v61=v16|v60;
   uint32_t v62=v61+((uint32_t)(1ul));
@@ -359,21 +359,21 @@ UKL_INLINE uint32_t clif_lines_start(UKL_GLOBAL const uint8_t* t,uint64_t a0,uin
  }
  return v3;
 }
-UKL_INLINE uint32_t clif_lines_count(UKL_GLOBAL const uint8_t* t,uint64_t a0){
- uint64_t v0=0;
+UKL_INLINE uint32_t clif_lines_count(UKL_GLOBAL const uint8_t* t,uint32_t a0){
+ uint32_t v0=0;
  v0=a0;
  uint32_t v1=((uint32_t)(0ul));
  uint32_t v2=((uint32_t)(0ul));
- uint64_t v3=((uint64_t)(v1));
- uint64_t v4=((uint64_t)(v2));
- uint64_t v5=v0+v3;
- uint64_t v6=v5+v4;
+ uint32_t v3=((uint32_t)(v1));
+ uint32_t v4=((uint32_t)(v2));
+ uint32_t v5=v0+v3;
+ uint32_t v6=v5+v4;
  uint32_t v7=((uint32_t)(ukl_ld_u32(t,v6)));
  uint32_t v8=v7+((uint32_t)(1ul));
  return v8;
 }
-UKL_COLD uint32_t clif_lines_terminator_length(UKL_GLOBAL const uint8_t* t,uint64_t a0,uint32_t a1){
- uint64_t v0=0;
+UKL_COLD uint32_t clif_lines_terminator_length(UKL_GLOBAL const uint8_t* t,uint32_t a0,uint32_t a1){
+ uint32_t v0=0;
  uint32_t v1=0;
  uint32_t v7=0;
  uint32_t v8=0;
@@ -383,20 +383,20 @@ UKL_COLD uint32_t clif_lines_terminator_length(UKL_GLOBAL const uint8_t* t,uint6
  v0=a0;
  v1=a1;
  uint32_t v2=((uint32_t)(0ul));
- uint64_t v3=((uint64_t)(v2));
- uint64_t v4=((uint64_t)(v1));
- uint64_t v5=v0+v3;
- uint64_t v6=v5+v4;
+ uint32_t v3=((uint32_t)(v2));
+ uint32_t v4=((uint32_t)(v1));
+ uint32_t v5=v0+v3;
+ uint32_t v6=v5+v4;
  v7=((uint32_t)(ukl_ld_u8(t,v6)));
  v8=((uint32_t)(1ul));
  uint8_t v9=((uint8_t)((uint32_t)(v1)>=(uint32_t)(((uint32_t)(1ul)))));
  if(v9!=0){
   uint32_t v11=v1+((uint32_t)(18446744073709551615ul));
   uint32_t v12=((uint32_t)(0ul));
-  uint64_t v13=((uint64_t)(v12));
-  uint64_t v14=((uint64_t)(v11));
-  uint64_t v15=v0+v13;
-  uint64_t v16=v15+v14;
+  uint32_t v13=((uint32_t)(v12));
+  uint32_t v14=((uint32_t)(v11));
+  uint32_t v15=v0+v13;
+  uint32_t v16=v15+v14;
   uint32_t v17=((uint32_t)(ukl_ld_u8(t,v16)));
   uint8_t v18=((uint8_t)((uint32_t)(v7)==(uint32_t)(((uint32_t)(10ul)))));
   uint8_t v19=((uint8_t)((uint32_t)(v17)==(uint32_t)(((uint32_t)(13ul)))));
@@ -415,10 +415,10 @@ UKL_COLD uint32_t clif_lines_terminator_length(UKL_GLOBAL const uint8_t* t,uint6
   if(v31!=0){
    uint32_t v33=v1+((uint32_t)(18446744073709551614ul));
    uint32_t v34=((uint32_t)(0ul));
-   uint64_t v35=((uint64_t)(v34));
-   uint64_t v36=((uint64_t)(v33));
-   uint64_t v37=v0+v35;
-   uint64_t v38=v37+v36;
+   uint32_t v35=((uint32_t)(v34));
+   uint32_t v36=((uint32_t)(v33));
+   uint32_t v37=v0+v35;
+   uint32_t v38=v37+v36;
    uint32_t v39=((uint32_t)(ukl_ld_u8(t,v38)));
    uint8_t v40=((uint8_t)((uint32_t)(v39)==(uint32_t)(((uint32_t)(226ul)))));
    uint32_t v41=((uint32_t)(3ul));

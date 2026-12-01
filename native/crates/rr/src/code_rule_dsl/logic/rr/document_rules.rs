@@ -101,9 +101,10 @@ fn keyed() -> &'static BTreeSet<String> {
 
 /// The run's relations of no document (the lints' `dc_run`): the repository's facts and a load's answers (the file
 /// system's, the engine's, each language's, `loaded`), but the options, the keyed settings and the functions of
-/// strings, which are read beside every file.
-fn the_runs(r: &str) -> bool {
-    let answer = r == "loaded" || super::lower::WORLD.iter().any(|&(a, _)| a == r);
+/// strings, which are read beside every file. W's reference graph (`w_reference_edge`, `w_reference_open`, the
+/// logic crate's `w_references::RELATIONS`) is made over every file's tape: the run's too.
+pub fn the_runs(r: &str) -> bool {
+    let answer = r == "loaded" || matches!(r, "w_reference_edge" | "w_reference_open") || super::lower::WORLD.iter().any(|&(a, _)| a == r);
     answer || (THE_RUNS.contains(&r) && !matches!(r, "option" | "option_item") && !keyed().contains(r) && !FUNCTIONS.contains(&r))
 }
 
@@ -212,13 +213,15 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
     let derived: BTreeSet<&str> = clauses.iter().flat_map(|c| c.heads.iter().map(String::as_str)).collect();
     // A helper the lowering lifts out of a cross-file rule (an aggregate's body, `rr_h_agg_…`, and the demand that
     // bounds it, `rr_demand_agg_…`) is part of that rule: made in the cross part, its reads checked as its reader's,
-    // and itself no per-file relation it reads.
+    // and itself no per-file relation it reads. A request's rules are asked in the cross part's fixpoint (`is_request`,
+    // as the split places them): the context a request's rule reads (`rr_h_ctx_…`, of a `cross_file` reader's
+    // `c_include`) is lifted with it.
     let mut lifted: BTreeSet<&str> = BTreeSet::new();
     loop {
         let before = lifted.len();
         let more: Vec<&str> = clauses
             .iter()
-            .filter(|c| c.heads.iter().any(|h| cross(h) || lifted.contains(h.as_str())))
+            .filter(|c| c.heads.iter().any(|h| cross(h) || super::lower::is_request(h) || lifted.contains(h.as_str())))
             .flat_map(|c| c.read.iter().chain(c.named.iter()).map(String::as_str))
             .filter(|r| (r.starts_with("rr_h_") || r.starts_with("rr_demand_")) && derived.contains(r))
             .collect();
@@ -279,7 +282,12 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
     let run = |r: &str| the_runs(r) && !derived.contains(r);
     // A read of a document's rows in a file: a base relation's, or a per-file relation's that holds them.
     let doc_rows = |r: &str| (base().contains(r) && !derived.contains(r)) || (rows.contains(r) && !routed(r));
-    let typed = |r: &str, i: usize| cols.get(r).and_then(|c| c.get(i)).map(String::as_str);
+    // A read the program does not declare is core.rerail's as written: a print writes an engine read by its typed name
+    // (`place_document` for `docof`, `place_type::printed_name`), and declares the engine's.
+    let typed = |r: &str, i: usize| match cols.get(r) {
+        Some(c) => c.get(i).map(String::as_str),
+        None => super::place_type::core_column_type(r, i),
+    };
     // The documents the body's reads name: each binding read's place and `doc` variables are one document's,
     // and so are two variables an equality joins (`k = x`), in a group too. A read of a document's rows that
     // names one by a `doc` column is in the document of its variables, or of its own where it has none
@@ -376,7 +384,9 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
         // one whose group reads a document's relation at `_` beside its own read (`known(x) :- named(_, x), n = count :
         // { named(_, x) }, n = 1`: every file's rows), as `phases::stage`'s `one_document` places them.
         let every_doc = c.atoms.iter().filter(|a| !a.top && doc_rows(&a.rel) && has_doc(&a.rel) && places(a).is_empty()).count();
-        let stage_cross = c.named.iter().any(|r| every_file(r)) || c.read.iter().any(|r| run(r)) || named_documents(c).len() + every_doc > 1;
+        // The run's relation read at `_` alone (`w_reference_edge(_, _, _)`: is there any edge) is the run's rows too,
+        // which lie in the cross part alone.
+        let stage_cross = c.named.iter().any(|r| every_file(r) || run(r)) || named_documents(c).len() + every_doc > 1;
         let per_document = c.atoms.iter().any(|a| a.binds && doc_rows(&a.rel)) || c.eqs.iter().any(|(x, _)| x == PATTERN);
         // A `.callable` relation is answered per call from its file's own relations: it reads no `docof`.
         for h in c.heads.iter().filter(|h| has(h, "staged") && !lifted.contains(h.as_str()) && !callable.contains(h.as_str()) && !has_doc(h)) {

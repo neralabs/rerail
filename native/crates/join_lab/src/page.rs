@@ -1,13 +1,11 @@
 //! The page of a profile's results (`join-lab page`), in the form of the join program's shape profile:
 //!
-//! - the run table: each engine's time, CPU, instructions and cycles over the replayed launches, and against the
-//!   program's over the same launches;
+//! - the run table: each engine's time, CPU, instructions and cycles over the replayed launches;
 //! - the shapes by work on each engine (a launch's time shared among its shapes by the rows into them), each with its
 //!   class or the part it lacks (the catalogue's, `--shapes`);
 //! - a card a shape: its stages as chips in their inputs' colours, each stage's rows in and out, its ms by engine, the
 //!   joins it ran for, the indexes it probes;
-//! - the program's time by item kind (`join_run_timed`), its cycles in that share, and the parts by the work of the
-//!   shapes that need them (no class runs yet: the work queue the parts' library takes);
+//! - the parts by the work of the shapes that need them (no class runs yet: the work queue the parts' library takes);
 //! - a flame graph for each engine sampled (`profile --sample`'s folded stacks);
 //! - the launches, slowest first.
 
@@ -30,27 +28,21 @@ struct Row {
     bytes: u64,
     same: bool,
     shapes: Vec<(String, String, u64)>,
-    /// Its items' time by kind: name, nanoseconds, items.
-    kinds: Vec<(String, u64, u64)>,
 }
 
 fn rows(tsv: &str) -> Result<Vec<Row>, String> {
     let mut out = Vec::new();
     for (n, line) in tsv.lines().enumerate().skip(1).filter(|(_, l)| !l.is_empty() && !l.starts_with('#')) {
         let f: Vec<&str> = line.split('\t').collect();
-        if f.len() != 14 {
-            return Err(format!("line {}: {} fields, not 14", n + 1, f.len()));
+        if f.len() != 13 {
+            return Err(format!("line {}: {} fields, not 13", n + 1, f.len()));
         }
         let num = |i: usize| f[i].parse::<f64>().map_err(|e| format!("line {}: {}: {e}", n + 1, f[i]));
         let shapes = f[12].split(',').filter(|s| !s.is_empty()).map(|s| {
             let p: Vec<&str> = s.splitn(3, '|').collect();
             (p[0].to_owned(), p.get(1).copied().unwrap_or("").to_owned(), p.get(2).and_then(|w| w.parse().ok()).unwrap_or(0))
         }).collect();
-        let kinds = f[13].split(',').filter(|s| !s.is_empty()).map(|s| {
-            let p: Vec<&str> = s.splitn(3, '|').collect();
-            (p[0].to_owned(), p.get(1).and_then(|w| w.parse().ok()).unwrap_or(0), p.get(2).and_then(|w| w.parse().ok()).unwrap_or(0))
-        }).collect();
-        out.push(Row { launch: f[0].into(), engine: f[1].into(), dispatches: num(2)? as u64, groups: num(3)? as u64, repeat: num(4)? as u64, best: num(5)?, median: num(6)?, cpu: num(7)?, instructions: num(8)? as u64, cycles: num(9)? as u64, bytes: num(10)? as u64, same: f[11] == "true", shapes, kinds });
+        out.push(Row { launch: f[0].into(), engine: f[1].into(), dispatches: num(2)? as u64, groups: num(3)? as u64, repeat: num(4)? as u64, best: num(5)?, median: num(6)?, cpu: num(7)?, instructions: num(8)? as u64, cycles: num(9)? as u64, bytes: num(10)? as u64, same: f[11] == "true", shapes });
     }
     Ok(out)
 }
@@ -128,18 +120,14 @@ pub fn write(tsv: &str, catalogue: Option<&BTreeMap<String, Entry>>, folded: &dy
     let engines: Vec<String> = rows.iter().map(|r| r.engine.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     let launches: std::collections::BTreeSet<&str> = rows.iter().map(|r| r.launch.as_str()).collect();
     let same = rows.iter().filter(|r| r.same).count();
-    let _ = write!(h, "<header style=\"display:flex;flex-direction:column;gap:10px\"><div class=\"eyebrow\">rerail · join lab · {} launches · {}</div><h1>Captured join launches, replayed apart from the engine</h1><p>Each launch the engine captured (<code>RERAIL_JOIN_CAPTURE</code>) is placed again in the lab, its addresses bound where its regions lie now, and run warm on each engine: <code>program</code> is the join program's Rust as the CPU device runs it, <code>metal</code> its kernel on the device, <code>class</code> the shapes' generated classes. A replay is <b>same</b> when every region it writes is byte for byte what the engine's launch left. {same} of {} replays are.</p></header>", launches.len(), esc(&engines.join(", ")), rows.len());
+    let _ = write!(h, "<header style=\"display:flex;flex-direction:column;gap:10px\"><div class=\"eyebrow\">rerail · join lab · {} launches · {}</div><h1>Captured join launches, replayed apart from the engine</h1><p>Each launch the engine captured (<code>RERAIL_JOIN_CAPTURE</code>) is placed again in the lab, its addresses bound where its regions lie now, and run warm on each engine: <code>metal</code> is the join program's kernel on the device, <code>scalar</code> setfix's run of the capture's strata again. A replay is <b>same</b> when every region it writes is byte for byte what the engine's launch left. {same} of {} replays are.</p></header>", launches.len(), esc(&engines.join(", ")), rows.len());
 
-    // The run table, by engine, and each against the program over the launches both ran.
-    let program: BTreeMap<&str, &Row> = rows.iter().filter(|r| r.engine == "program").map(|r| (r.launch.as_str(), r)).collect();
-    let _ = write!(h, "<section><h2>The run</h2><p class=muted>Times summed over the launches. A <code>metal</code> time is the device's (its command buffer's GPU time); its CPU is the host thread's, which waits. Instructions and cycles are the replaying thread's own counters (the process's on macOS, which runs it alone). Against the program: the engine's best time over the program's on the launches both ran.</p><div class=\"scroll\"><table><thead><tr><th>Engine</th><th>Launches</th><th>Same</th><th>Best ms</th><th>Median ms</th><th>CPU ms</th><th>M instr</th><th>M cycles</th><th>IPC</th><th>Groups</th><th>vs program</th></tr></thead><tbody>");
+    // The run table, by engine.
+    let _ = write!(h, "<section><h2>The run</h2><p class=muted>Times summed over the launches. A <code>metal</code> time is the device's (its command buffer's GPU time); its CPU is the host thread's, which waits. Instructions and cycles are the replaying thread's own counters (the process's on macOS, which runs it alone).</p><div class=\"scroll\"><table><thead><tr><th>Engine</th><th>Launches</th><th>Same</th><th>Best ms</th><th>Median ms</th><th>CPU ms</th><th>M instr</th><th>M cycles</th><th>IPC</th><th>Groups</th></tr></thead><tbody>");
     for e in &engines {
         let of: Vec<&Row> = rows.iter().filter(|r| &r.engine == e).collect();
         let (ins, cyc) = (of.iter().map(|r| r.instructions).sum::<u64>(), of.iter().map(|r| r.cycles).sum::<u64>());
-        let both: Vec<(&Row, &Row)> = of.iter().filter_map(|r| program.get(r.launch.as_str()).map(|p| (*r, *p))).collect();
-        let (eb, pb) = (both.iter().map(|(r, _)| r.best).sum::<f64>(), both.iter().map(|(_, p)| p.best).sum::<f64>());
-        let vs = if e == "program" { "1.00×".to_owned() } else if pb > 0.0 && !both.is_empty() { format!("{:.2}× ({} launches)", eb / pb, both.len()) } else { "—".into() };
-        let _ = write!(h, "<tr><td><code>{}</code></td><td class=n>{}</td><td class=n>{}</td><td class=n>{:.2}</td><td class=n>{:.2}</td><td class=n>{:.2}</td><td class=n>{:.1}</td><td class=n>{:.1}</td><td class=n>{}</td><td class=n>{}</td><td class=n>{vs}</td></tr>", esc(e), of.len(), of.iter().filter(|r| r.same).count(), of.iter().map(|r| r.best).sum::<f64>(), of.iter().map(|r| r.median).sum::<f64>(), of.iter().map(|r| r.cpu).sum::<f64>(), ins as f64 / 1e6, cyc as f64 / 1e6, if cyc > 0 { format!("{:.2}", ins as f64 / cyc as f64) } else { "—".into() }, of.iter().map(|r| r.groups).sum::<u64>());
+        let _ = write!(h, "<tr><td><code>{}</code></td><td class=n>{}</td><td class=n>{}</td><td class=n>{:.2}</td><td class=n>{:.2}</td><td class=n>{:.2}</td><td class=n>{:.1}</td><td class=n>{:.1}</td><td class=n>{}</td><td class=n>{}</td></tr>", esc(e), of.len(), of.iter().filter(|r| r.same).count(), of.iter().map(|r| r.best).sum::<f64>(), of.iter().map(|r| r.median).sum::<f64>(), of.iter().map(|r| r.cpu).sum::<f64>(), ins as f64 / 1e6, cyc as f64 / 1e6, if cyc > 0 { format!("{:.2}", ins as f64 / cyc as f64) } else { "—".into() }, of.iter().map(|r| r.groups).sum::<u64>());
     }
     let _ = write!(h, "</tbody></table></div>");
     if let Some(p) = peak {
@@ -163,7 +151,7 @@ pub fn write(tsv: &str, catalogue: Option<&BTreeMap<String, Entry>>, folded: &dy
             }
         }
     }
-    let lead = if engines.iter().any(|e| e == "program") { "program".to_owned() } else { engines[0].clone() };
+    let lead = engines[0].clone();
     let mut shapes: Vec<_> = by_shape.iter().collect();
     shapes.sort_by(|a, b| b.1.0.get(&lead).copied().unwrap_or(0.0).total_cmp(&a.1.0.get(&lead).copied().unwrap_or(0.0)));
     let top = shapes.iter().flat_map(|s| s.1.0.values()).fold(1e-9f64, |a, &b| a.max(b));
@@ -207,28 +195,6 @@ pub fn write(tsv: &str, catalogue: Option<&BTreeMap<String, Entry>>, folded: &dy
             let _ = write!(h, "<p class=muted style=\"font-size:.82rem\">Joins: <code>{}</code>{}. Captured: <code>{}</code>. Indexes probed: {}. Parts: <code>{}</code>.</p></div>", esc(&heads.join(", ")), if e.instances.len() > 6 { format!(" and {} more", e.instances.len() - 6) } else { String::new() }, esc(&captured.join(", ")), if indexes.is_empty() { "none".to_owned() } else { esc(&indexes.join(", ")) }, esc(&e.parts().join(" ")));
         }
         let _ = write!(h, "</div></section>");
-    }
-
-    // The program's time by item kind, and its cycles in that share.
-    let mut kinds: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
-    for r in rows.iter().filter(|r| r.engine == "program") {
-        for (k, ns, n) in &r.kinds {
-            let e = kinds.entry(k.as_str()).or_default();
-            e.0 += ns;
-            e.1 += n;
-        }
-    }
-    if !kinds.is_empty() {
-        let total: u64 = kinds.values().map(|v| v.0).sum::<u64>().max(1);
-        let cycles: u64 = rows.iter().filter(|r| r.engine == "program").map(|r| r.cycles).sum();
-        let mut ks: Vec<_> = kinds.into_iter().collect();
-        ks.sort_by_key(|k| std::cmp::Reverse(k.1.0));
-        let _ = write!(h, "<section><h2>The program by item kind</h2><p class=muted>Each item's time in a run of its own (<code>join_run_timed</code>: a clock read before and after each item), summed over the launches; its cycles are the median runs' in that share.</p><div class=\"scroll\"><table><thead><tr><th>Item kind</th><th>ms</th><th>Share</th><th style=\"width:30%\"></th><th>M cycles</th><th>Items</th><th>µs an item</th></tr></thead><tbody>");
-        for (k, (ns, n)) in &ks {
-            let share = *ns as f64 / total as f64;
-            let _ = write!(h, "<tr><td><code>{}</code></td><td class=n>{:.3}</td><td class=n>{:.1}%</td><td><div class=bar style=\"width:{:.1}%\"></div></td><td class=n>{:.2}</td><td class=n>{n}</td><td class=n>{:.2}</td></tr>", esc(k), *ns as f64 / 1e6, 100.0 * share, 100.0 * *ns as f64 / ks[0].1.0.max(1) as f64, share * cycles as f64 / 1e6, *ns as f64 / 1e3 / (*n).max(1) as f64);
-        }
-        let _ = write!(h, "</tbody></table></div></section>");
     }
 
     // The parts by the work of the shapes that need them.
@@ -339,11 +305,11 @@ mod tests {
     }
 
     #[test]
-    fn a_results_row_reads_its_kinds() {
-        let tsv = format!("{}\nw1\tprogram\t3\t9\t5\t1.0\t1.2\t1.1\t100\t50\t4096\ttrue\ts-1|rule 1|7\tstage_count|1500|3,size|20|2\n# peak_rss 1048576\n", crate::Profile::header());
+    fn a_results_row_reads_its_shapes() {
+        let tsv = format!("{}\nw1\tmetal\t3\t9\t5\t1.0\t1.2\t1.1\t100\t50\t4096\ttrue\ts-1|rule 1|7\n# peak_rss 1048576\n", crate::Profile::header());
         let rows = super::rows(&tsv).unwrap();
-        assert_eq!(rows[0].kinds, vec![("stage_count".to_owned(), 1500, 3), ("size".to_owned(), 20, 2)]);
+        assert_eq!(rows[0].shapes, vec![("s-1".to_owned(), "rule 1".to_owned(), 7)]);
         let page = super::write(&tsv, None, &|_| None).unwrap();
-        assert!(page.contains("The program by item kind") && page.contains("peaked at 1 MB resident"), "{page}");
+        assert!(page.contains("peaked at 1 MB resident"), "{page}");
     }
 }

@@ -3313,8 +3313,6 @@ fn run_observed_within(
         let keyed = preparation::doc_key::keyed_name(r);
         if local_v.columns_of(&keyed).is_some() { keyed } else { r.to_owned() }
     };
-    // The relations the program's chunks take: those the stage held that its own split puts per file, where the stage's
-    // run left every file's entry. None otherwise: the program derives them, as without a stage.
     // The relations this run takes from each share it reads (the first share naming one gives it): those the stage
     // held that this run's split puts per file, where the stage's run left every file's entry. None otherwise: the
     // run derives them, as without a stage.
@@ -3331,21 +3329,21 @@ fn run_observed_within(
         }).collect()
     };
     let shared_taken: BTreeSet<String> = taken_from.iter().flatten().cloned().collect();
-    // Every relation a stage held is this run's to take: one left to derive again is the second build of every
-    // document 0734 exists to remove, so it is a failure, never a quiet fallback (880ee1827b).
+    // Every relation a stage held is the reading run's to take (the first share naming one gives it): one left to
+    // derive again is the second build of every document 0734 exists to remove, so it is a failure, never a quiet
+    // fallback. Derived by a rule of either part: one neither derives (a context's relation the program's demand
+    // dropped) is not derived again.
     {
-        // Derived by a rule of either part: one neither derives (a context's relation the program's demand dropped) is
-        // not derived again.
         let derives = |r: &str| [&local_version, &cross_version].iter().any(|v| v.rules().any(|q| v.rel_name(q.head().rel()) == r));
         let mut left: Vec<String> = Vec::new();
         for sh in &read_shared {
             let inner = sh.inner.lock();
             left.extend(inner.held.iter().filter(|(r, _)| !shared_taken.contains(*r) && derives(r)).map(|(r, cols)| {
                 let why = if !split.file_local.contains(r) { "not file-local here".to_owned() } else if !per_file(r) { "no location here".to_owned() } else if !same_ids(r) { "ids of its run".to_owned() } else if projection_of(cols.as_deref(), local_v.columns_of(r).as_deref()).is_none() { format!("columns not the stage's: the stage's {cols:?}, here {:?}", local_v.columns_of(r)) } else { format!("the stage's run left files without their entries: {}", inner.why.iter().cloned().collect::<Vec<_>>().join("; ")) };
-                format!("{} {r} ({why})", sh.stage)
+                format!("{r} ({}: {why})", sh.stage)
             }));
         }
-        assert!(left.is_empty(), "decision 0734: the run refuses a stage's held relations, so it would derive them and build their documents again: {}", left.join(", "));
+        assert!(left.is_empty(), "decision 0734: the run refuses its stages' held relations, so it would derive them and build their documents again: {}", left.join(", "));
     }
     // As a stage's run: only what its part still derives and takes from no earlier stage. Its preparation's demand may
     // cut a relation the program reads (the data layer's `pt_callee`), which the stage's run then never holds, and the
@@ -7029,8 +7027,8 @@ fn run_observed_within(
                         .iter()
                         .map(|rel| (rel.as_str(), local_v.columns_of(rel).iter().flatten().map(|(_, t)| t == "node").collect()))
                         .collect();
-                    // Each relation's columns among its stage's (`projection_of`): this run's preparation may keep fewer
-                    // of them under the relation's name; None where they are the stage's own.
+                    // Each relation's columns among its stage's (`projection_of`): this run's preparation may keep
+                    // fewer of them under the relation's name; None where they are the stage's own.
                     let picks: BTreeMap<&str, Option<Vec<usize>>> = read_shared
                         .iter()
                         .zip(&taken_from)
@@ -11868,7 +11866,7 @@ struct ValTotals {
     sketch: u64,
 }
 // SAFETY: `repr(C)`, integers only, no padding (two u32s, three i64s, two u32s, an i64, a u64).
-unsafe impl rerail_blocks::Pod for ValTotals {}
+rerail_blocks::pod_struct!(ValTotals { rel, col, sqd, few, few_sq, many, born, last, sketch });
 
 impl Totals {
     /// Totals that count `tested`'s values exactly (`ValTotals`).

@@ -5,7 +5,9 @@
 use super::*;
 use rerail_simd::{LaneCount, SupportedLaneCount};
 use rerail_blocks::block::{Block, kind};
-use rerail_blocks::relation::{RelW, Relation, Spec, freeze};
+use rerail_blocks::bloom::BloomW;
+use rerail_blocks::rows::RowsW;
+use rerail_blocks::relation::{RelW, Relation, RelationW, Spec, freeze};
 use std::sync::Mutex;
 
 #[test]
@@ -35,7 +37,7 @@ fn the_lane_reads_are_the_compiled_reads() {
         )
     };
 
-    let spec = Spec { widths: vec![8, 4], order: vec![0], indexes: vec![vec![1]], min_log: 4 };
+    let spec = Spec { widths: vec![8, 4], sort: Some(0), indexes: vec![vec![1]], min_log: 4 };
     let lock = Mutex::new(());
     let base_block = Block::anon(kind::FACTS, 16 << 20);
     let base = Relation::create(&base_block, &spec, None);
@@ -117,6 +119,46 @@ fn the_lane_reads_are_the_compiled_reads() {
     relation_lanes::<4>(d, std::ptr::null(), 0, frozen.rows.len(), frozen.rows.len(), &one, false);
     relation_lanes::<8>(d, std::ptr::null(), 0, frozen.rows.len(), frozen.rows.len(), &one, false);
     relation_lanes::<16>(d, std::ptr::null(), 0, frozen.rows.len(), frozen.rows.len(), &one, false);
+
+    // Sealed chunks of every encoding (decision 0622): a frozen relation's full chunks, each column shaped for one of
+    // them (a constant, sorted runs, a line, a small range, a few large values, groups of mixed widths, and scattered
+    // values), every row read at 4, 8 and 16 lanes against the compiled read.
+    let wide_block = Block::anon(kind::FACTS, 64 << 20).with_free_list();
+    let wide = Spec { widths: vec![8, 8, 8, 4, 8, 8, 8], sort: None, indexes: vec![], min_log: 6 };
+    let sealed = Relation::create(&wide_block, &wide, None);
+    let col = |c: usize, i: i64| match c {
+        0 => 7,
+        1 => i / 300 * 5,
+        2 => i * 3 + (i * 2_654_435_761) % 4,
+        3 => (i * 2_654_435_761) % 1000,
+        4 => [1i64 << 40, -3, 1 << 50, 99][(i % 4) as usize] + (i / 1000 % 2),
+        5 => if i % 2_000 < 1_000 { i % 3 } else { (i * 7919) % 100_000 },
+        _ => (i * 2_654_435_761) ^ (i << 40),
+    };
+    let n = 20_000i64;
+    RelW { block: &wide_block, rel: sealed, lock: &lock }.extend(&(0..n).flat_map(|i| (0..7).map(move |c| col(c, i))).collect::<Vec<_>>());
+    freeze(&wide_block, sealed, &wide, None);
+    // SAFETY: the relation is frozen, no writer holds its rows.
+    let (raw, packed) = unsafe { sealed.rows.seal(&wide_block) };
+    assert!(packed < raw && (0..6).all(|c| sealed.rows.is_sealed(c)), "sealed: {packed} bytes for {raw}");
+    let mut tags = std::collections::BTreeSet::new();
+    for c in 0..7 {
+        let dir = sealed.rows.col(c);
+        (0..sealed.rows.nchunks.load(std::sync::atomic::Ordering::Relaxed) as usize).filter_map(|k| dir.sealed(k)).for_each(|ic| {
+            tags.insert(ic.tag);
+        });
+    }
+    assert!(tags.len() >= 5, "the encodings sealed: {tags:?}");
+    let d = std::ptr::from_ref(sealed).cast::<u8>();
+    for i in (0..sealed.rows.len()).step_by(97).chain([63, 64, sealed.rows.len() - 1]) {
+        for c in 0..7u32 {
+            // The host's read of the sealed chunk (its rows as `freeze` ordered them).
+            assert_eq!((one.rel_get)(d, i, c, 0) as i64, sealed.rows.get(i, c as usize), "the compiled read of row {i} column {c}");
+        }
+    }
+    relation_lanes::<4>(d, std::ptr::null(), 0, sealed.rows.len(), sealed.rows.len(), &one, false);
+    relation_lanes::<8>(d, std::ptr::null(), 0, sealed.rows.len(), sealed.rows.len(), &one, false);
+    relation_lanes::<16>(d, std::ptr::null(), 0, sealed.rows.len(), sealed.rows.len(), &one, false);
 
     // A bloom filter's hashes and verdicts, for keys it holds and keys it does not.
     use rerail_blocks::bloom::{self, Bloom};
@@ -221,12 +263,10 @@ fn a_rows_chunk_is_col_ats() {
     }
 }
 
-/// The layouts the scalar reads take (`ROWS_*`, `INDEX_MARKS`, `KEY_SEED`, the atoms directory's with its table) are
+/// The layouts the scalar reads take (`ROWS_*`, `INDEX_MARKS`, `KEY_SEED`) are
 /// `rerail_blocks`' own.
 #[test]
 fn the_scalar_reads_layouts_are_the_blocks() {
-    use crate::join_program::reads::atoms_at as a;
-    use rerail_blocks::atoms::{AtomsDirRoot, AtomsRoot, DirEntry};
     use rerail_blocks::relation::Index;
     use rerail_blocks::rows::Rows;
     use std::mem::{offset_of, size_of};
@@ -237,22 +277,14 @@ fn the_scalar_reads_layouts_are_the_blocks() {
         (offset_of!(Relation, flags) as u64, offset_of!(Relation, base_rows) as u64, offset_of!(Relation, base_off) as u64, offset_of!(Relation, jump_off) as u64, offset_of!(Relation, jump_rows) as u64, rerail_blocks::relation::FAR_BASE)
     );
     assert_eq!(KEY_SEED, rerail_blocks::SEED);
-    assert_eq!((a::DIR_N, a::DIR_ENTRIES), (offset_of!(AtomsDirRoot, n), offset_of!(AtomsDirRoot, entries)));
-    assert_eq!((a::E_FIRST, a::E_END, a::E_RUN, a::E_SIZE), (offset_of!(DirEntry, first), offset_of!(DirEntry, end), offset_of!(DirEntry, run), size_of::<DirEntry>()));
-    assert_eq!(
-        (a::R_FIRST, a::R_MASK, a::R_ENDS, a::R_TABLE, a::R_STRINGS),
-        (offset_of!(AtomsRoot, first), offset_of!(AtomsRoot, mask), offset_of!(AtomsRoot, ends), offset_of!(AtomsRoot, table), offset_of!(AtomsRoot, strings))
-    );
 }
 
-/// The scalar reads the join program makes outside its lanes (`one`, `rows_len`, `rows_put`, `rel_group_mark`, and
-/// the atoms' `join_program::reads::atoms_run`, `atoms_len_in`, `atoms_at_in`, `atoms_find` and the directory's) answer as the compiled reads: every row of a relation with
-/// an index and a delta over it, every place of its index's rows and marks, keys in a bloom filter and not; a write
-/// of every row and column and some past them into two relations alike, one by each, leaving the same rows and the
-/// same overflow count; every id of an atoms directory of two runs with a gap, id 0 and ids past them.
+/// The scalar reads outside the lanes (`one`, `rows_len`, `rows_put`, `rel_group_mark`) answer as the compiled
+/// reads: every row of a relation with an index and a delta over it, every place of its index's rows and marks, keys
+/// in a bloom filter and not; a write of every row and column and some past them into two relations alike, one by
+/// each, leaving the same rows and the same overflow count.
 #[test]
 fn the_scalar_reads_are_the_compiled_reads() {
-    use rerail_blocks::atoms::{AtomsDir, AtomsW};
     use rerail_blocks::bloom::{self, Bloom};
     let reads = rerail_clif::jit::Reads::new();
     let f = |name: &str| reads.function(name);
@@ -266,12 +298,8 @@ fn the_scalar_reads_are_the_compiled_reads() {
     let (row, mark) = (jit!("rel_group_row": fn(u32, u32) -> u32), jit!("rel_group_mark": fn(u32, u32) -> u32));
     let (len, put, rows_get) = (jit!("rows_len": fn() -> u32), jit!("rows_put": fn(u32, u32, u64) -> u32), jit!("rows_get": fn(u32, u32) -> u64));
     let (mix, hash, may) = (jit!("rel_key_mix": fn(u64, u64) -> u64), jit!("bloom_hash": fn(u64) -> u64), jit!("bloom_may": fn(u64) -> u32));
-    let (atoms_at, atoms_len) = (jit!("atoms_at": fn(u32) -> u64), jit!("atoms_len": fn(u32) -> u32));
-    let atoms_find = jit!("atoms_find": fn(u64, u32, u32, u64) -> u32);
-    let (atoms_run, atoms_run_at, atoms_run_ids) = (jit!("atoms_run": fn(u32) -> u64), jit!("atoms_run_at": fn(u32) -> u64), jit!("atoms_run_ids": fn(u32) -> u64));
-    let atoms_runs = jit!("atoms_runs": fn() -> u32);
 
-    let spec = Spec { widths: vec![8, 4], order: vec![0], indexes: vec![vec![1]], min_log: 4 };
+    let spec = Spec { widths: vec![8, 4], sort: Some(0), indexes: vec![vec![1]], min_log: 4 };
     let lock = Mutex::new(());
     let base_block = Block::anon(kind::FACTS, 16 << 20);
     let base = Relation::create(&base_block, &spec, None);
@@ -349,79 +377,6 @@ fn the_scalar_reads_are_the_compiled_reads() {
         // SAFETY: the filter, held here.
         assert_eq!(unsafe { one::bloom_may(std::ptr::from_ref(fl).cast(), h) }, may(std::ptr::from_ref(fl).cast(), h) != 0, "bloom_may {k}");
     }
-    // An atoms directory of two runs, a gap between them.
-    let k_hash = |s: &str| s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ u64::from(c)).wrapping_mul(0x100_0000_01b3));
-    let words: Vec<String> = (0..20).map(|k| format!("w{k}{}", "z".repeat(k))).collect();
-    let mut a = AtomsW::anon(1, 8, 256);
-    for w in &words[..8] {
-        a.append(w, k_hash(w)).unwrap();
-    }
-    let mut b = AtomsW::anon(9, 16, 1024);
-    for w in &words[8..] {
-        b.append(w, k_hash(w)).unwrap();
-    }
-    let runs = [a.run_from(1), b.run_from(12)];
-    let dir = AtomsDir::new(&runs);
-    let root = dir.root();
-    use crate::join_program::reads as jr;
-    // The host's table of bases (decision 0740): where a run's reference resolves here.
-    let hb = rerail_blocks::descriptor::host_table().cast::<*mut u8>();
-    // SAFETY: a host directory over blocks that live here, its references resolved through the host's table.
-    unsafe {
-        assert_eq!(jr::atoms_runs(root), atoms_runs(root), "atoms_runs");
-        for k in 0..jr::atoms_runs(root) {
-            assert_eq!(jr::atoms_run_at(root, k), atoms_run_at(root, k), "atoms_run_at {k}");
-            assert_eq!(jr::atoms_run_ids(root, k), atoms_run_ids(root, k), "atoms_run_ids {k}");
-        }
-    }
-    for id in 0..=22u32 {
-        // SAFETY: as above.
-        unsafe {
-            let r = jr::atoms_run(root, id);
-            assert_eq!(r, atoms_run(root, id), "atoms_run {id}");
-            if r != 0 {
-                let run = jr::resolve(hb, r);
-                assert_eq!(jr::atoms_len_in(run, id), atoms_len(run, id), "atoms_len {id}");
-                assert_eq!(jr::atoms_at_in(run, id) as u64, atoms_at(run, id), "atoms_at {id}");
-                assert_eq!(jr::atoms_len(hb, root, id), atoms_len(run, id), "atoms_len through the directory {id}");
-            } else {
-                assert_eq!(jr::atoms_len(hb, root, id), if id == 0 { 0 } else { u32::MAX }, "an id no run holds {id}");
-            }
-        }
-    }
-    // Every run's `k`th candidate of a hash and length, by the mirror and the CLIF.
-    let find = |h: u64, len: u32, k: u32| -> Vec<(u32, u32)> {
-        // SAFETY: as above.
-        unsafe {
-            (0..jr::atoms_runs(root))
-                .map(|r| {
-                    let (run, ids) = (jr::resolve(hb, jr::atoms_run_at(root, r)), jr::atoms_run_ids(root, r));
-                    (jr::atoms_find(run, h, len, k, ids), atoms_find(run, h, len, k, ids))
-                })
-                .collect()
-        }
-    };
-    // Each word's atom by its hash and length (decision 0666), the `k`th of a hash's slots of its length, and words of
-    // none: the CLIF's answers.
-    for w in words.iter().map(String::as_str).chain(["absent", "w3", "w3zzz", ""]) {
-        let (h, len) = (k_hash(w), w.len() as u32);
-        for k in 0..3 {
-            for (got, want) in find(h, len, k) {
-                assert_eq!(got, want, "atoms_find {w:?} {k}");
-            }
-        }
-        tried += 1;
-    }
-    // Each word's atoms by its hash (decision 0666's tables), the k-th of them and past them; a hash none has, a
-    // length none has.
-    let finds = words.iter().map(|w| (k_hash(w), w.len() as u32)).chain([(0x1234_5678_9abc_def0, 3), (k_hash(&words[3]), 99)]);
-    for (h, len) in finds {
-        for k in 0..3 {
-            for (got, want) in find(h, len, k) {
-                assert_eq!(got, want, "atoms_find {h:#x} {len} {k}");
-            }
-        }
-    }
     assert!(tried > 3_000);
 }
 
@@ -430,7 +385,7 @@ fn the_scalar_reads_are_the_compiled_reads() {
 #[test]
 fn col_sealed_reads_each_encoding_as_the_blocks() {
     use int_col::*;
-    use rerail_blocks::col::{self, IntCol};
+    use rerail_blocks::col::{self, IntCol, IntColW};
     use std::mem::offset_of;
     let at = [offset_of!(IntCol, tag), offset_of!(IntCol, bits), offset_of!(IntCol, rbits), offset_of!(IntCol, nruns), offset_of!(IntCol, base), offset_of!(IntCol, slope), offset_of!(IntCol, rmin), offset_of!(IntCol, data), offset_of!(IntCol, runs)];
     assert_eq!([AT_TAG, AT_BITS, AT_RBITS, AT_NRUNS, AT_BASE, AT_SLOPE, AT_RMIN, AT_DATA, AT_RUNS], at.map(|o| o as u64));
@@ -451,18 +406,19 @@ fn col_sealed_reads_each_encoding_as_the_blocks() {
         .iter()
         .map(|v| {
             let p: *mut IntCol = block.alloc_t(1);
-            // SAFETY: zeroed memory in the open block.
+            // SAFETY: a fresh anonymous block's room, never written, in the open block.
             unsafe { IntCol::place(p, &block, &col::encode(v)) };
             (p.cast_const(), v.as_slice())
         })
         .collect();
     // A column of few values spread wide, for reads at random: `DICT`.
-    let c = col::choose_for_reads(&few);
     let p: *mut IntCol = block.alloc_t(1);
-    let words: *mut u64 = block.alloc_t(c.data_words + c.runs_words);
-    // SAFETY: zeroed memory in the open block, written by this writer alone.
-    let (data, runs) = unsafe { IntCol::lay_out_at(p, words, &c) };
-    col::write(&c, &few, data, runs);
+    col::for_reads(few.as_slice(), |c, v, dict| {
+        let words: *mut u64 = block.alloc_t(c.data_words + c.runs_words);
+        // SAFETY: a fresh anonymous block's room, never written, written by this writer alone.
+        let (data, runs) = unsafe { IntCol::lay_out_at(p, &block, words, c) };
+        col::write(c, v, data, runs, dict);
+    });
     cols.push((p.cast_const(), few.as_slice()));
     let mut tags = Vec::new();
     for (p, v) in cols {
@@ -476,19 +432,4 @@ fn col_sealed_reads_each_encoding_as_the_blocks() {
         }
     }
     assert_eq!(tags, [CONST, PACK, RUNS, LINE, GROUPS, DICT], "every encoding read");
-}
-
-/// The store's hash of a text, as the join program computes it to find a made text's atom (`store_hash`, decision
-/// 0666), is `rerail_atoms::hash_str`'s: foldhash's quality hasher at its seed, for every length to past its widest
-/// loop's (256 bytes) and its branches' bounds.
-#[test]
-fn the_store_hash_is_the_stores() {
-    use std::hash::BuildHasher;
-    let state = foldhash::quality::FixedState::with_seed(0x005E_ED71);
-    let text: String = (0..700u32).map(|i| char::from(b'!' + (i.wrapping_mul(2_654_435_761) >> 25) as u8 % 90)).collect();
-    for len in (0..=300).chain([383, 384, 385, 511, 512, 513, 700]) {
-        let s = &text[..len];
-        // SAFETY: the text's bytes, held here.
-        assert_eq!(unsafe { crate::join_program::store_hash(s.as_ptr(), len as u32) }, state.hash_one(s), "store_hash of {len} bytes");
-    }
 }

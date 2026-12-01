@@ -154,7 +154,7 @@ impl<'a> Bytes<'a> {
         Bytes { sigil_found, classes, defs, locals, written: Vec::new(), cls: Vec::new(), code: String::new(), block: Vec::new(), class_code, in_region: false, pairs: Vec::new(), escapes: HashMap::new(), escape_bytes: HashMap::new(), rare: None, lean: false, fence: false, named: Default::default(), scalar: Default::default(), row_firsts: HashMap::new(), row: None, row_start: HashMap::new(), kind_assumed, run_row: None, partial: false, failed: Default::default(), wmemo: HashMap::new(), amemo: Default::default(), code_fn: false, tag: "", fwd: None, fwd_stops: Vec::new(), found: None, found_close: None, fwd_used: false, fwd_seen: Vec::new(), fwd_fills: Vec::new(), fwd_fill_sets: Vec::new(), fwd_terms: Vec::new(), fwd_graph: Vec::new(), fwd_id: None, fwd_jumps: Vec::new(), smemo: Default::default(), share: false, edges: Default::default() }
     }
 
-    /// `code` with each read of the masks it has (`locals`) in the windows' form, no block's words (decision 0703): a
+    /// `code` with each read of the masks it has (`locals`) in the windows' form, no block's words (decision 0721): a
     /// read of another mask, or one with no such form, stays as it is, the mask then in `failed`.
     /// Reads with no form of the bytes stay as they are (`partial_line`), and each mask's test is written once.
     pub(super) fn set_partial(&mut self) {
@@ -1954,6 +1954,9 @@ impl<'a> Bytes<'a> {
         self.fwd_jumps = jumped;
         let marker = format!("{SEEN}{}\u{0}\n", self.fwd_seen.len() - 1);
         let pre = format!("{SEEN}pre{}\u{0}\n", self.fwd_seen.len() - 1);
+        // The run's notes and their stores (`end_seen`, `end_fills`), where a test after it reads them (`seen_tests`).
+        let decl = format!("{SEEN}decl{}\u{0}\n", self.fwd_seen.len() - 1);
+        let store = format!("{SEEN}store{}\u{0}\n", self.fwd_seen.len() - 1);
         self.fwd_stops = parts
             .iter()
             .map(|(_, stop)| match stop {
@@ -1967,7 +1970,7 @@ impl<'a> Bytes<'a> {
             return Some(code);
         }
         let step = if jumps.is_empty() { "            q += 1;\n".to_owned() } else { format!("{jump_why}            q = {jumps}{{\n                q + 1\n            }};\n") };
-        Some(format!("{{\n        // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).\n        let mut q = {s0};\n        let mut last = 0u32;\n        let mut seen = 0u32;\n        let mut fills = 0u32;\n{pre}{firsts}        while now != 0 {{\n{marker}            last = now;\n{step}            if q >= n {{\n                break;\n            }}\n            now = 0;\n{tests}        }}\n        end_last = last;\n        end_seen = seen;\n        end_fills = fills;\n        q.saturating_sub(1)\n    }}"))
+        Some(format!("{{\n        // The run read forward from its first byte (in it, as `run_last` takes it), a term a bit (`now`: those at `q`, `last`: those at the byte before).\n        let mut q = {s0};\n        let mut last = 0u32;\n{decl}{pre}{firsts}        while now != 0 {{\n{marker}            last = now;\n{step}            if q >= n {{\n                break;\n            }}\n            now = 0;\n{tests}        }}\n        end_last = last;\n{store}        q.saturating_sub(1)\n    }}"))
     }
 
     /// The window function of the local `m` for a test of bytes `..=b` from the window's first (`l_m`), written once:
@@ -2479,7 +2482,19 @@ impl<'a> Bytes<'a> {
                 t.replace_range(at..at + len, &notes);
                 from = at + notes.len();
             }
-            t = t.replace(&marker, &notes).replace(&format!("{SEEN}pre{id}\u{0}\n"), &pre);
+            // Each of the run's notes kept where a test after the run reads it: a run no test asks of has none.
+            let (mut decl, mut store) = (String::new(), String::new());
+            for (name, read) in [("seen", !es.is_empty()), ("fills", !self.fwd_fills[id].is_empty())] {
+                if read {
+                    let _ = writeln!(decl, "        let mut {name} = 0u32;");
+                    let _ = writeln!(store, "        end_{name} = {name};");
+                }
+            }
+            t = t
+                .replace(&marker, &notes)
+                .replace(&format!("{SEEN}pre{id}\u{0}\n"), &pre)
+                .replace(&format!("{SEEN}decl{id}\u{0}\n"), &decl)
+                .replace(&format!("{SEEN}store{id}\u{0}\n"), &store);
         }
         t
     }
@@ -2610,7 +2625,14 @@ impl<'a> Bytes<'a> {
     pub(super) fn block_decls(&self) -> String {
         let mut out: String = self.block.iter().map(|m| format!("        let k_{m} = unsafe {{ w_{m}(src, n, base as isize, &mut 0) }};\n")).collect();
         if self.fwd_used {
-            out.push_str("        // The terms a run read forward ended in (`forward_run`), at its token's last byte, and those it read after its first.\n        #[allow(unused_assignments)]\n        let mut end_last = 0u32;\n        #[allow(unused_assignments)]\n        let mut end_seen = 0u32;\n        // The fills a run read forward kept as it read (`run_fill`), at its token's last byte.\n        #[allow(unused_assignments)]\n        let mut end_fills = 0u32;\n");
+            out.push_str("        // The terms a run read forward ended in (`forward_run`), at its token's last byte, and those it read after its first.\n        #[allow(unused_assignments)]\n        let mut end_last = 0u32;\n");
+            // The notes, where a test after a run reads them (`seen_tests`).
+            if self.fwd_seen.iter().any(|(_, es)| !es.is_empty()) {
+                out.push_str("        #[allow(unused_assignments)]\n        let mut end_seen = 0u32;\n");
+            }
+            if self.fwd_fills.iter().any(|f| !f.is_empty()) {
+                out.push_str("        // The fills a run read forward kept as it read (`run_fill`), at its token's last byte.\n        #[allow(unused_assignments)]\n        let mut end_fills = 0u32;\n");
+            }
         }
         out
     }
@@ -2844,7 +2866,9 @@ impl<'a> Bytes<'a> {
         let mut nodes = 0;
         let body = chain.write(k0, 32, !skip, "        ", &mut nodes, &mut Vec::new())?;
         let first = if skip { "        // No term holds at the first byte, as its row's start tells it: the run is read from the byte after.\n        q += 1;\n" } else { "" };
-        Some(format!("{{\n        // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:\n        // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).\n        let mut q = {s0};\n        #[allow(unused_assignments)]\n        let mut last: u32;\n        let mut seen = 0u32;\n        let mut fills = 0u32;\n{pre}{first}{body}        end_last = last;\n        end_seen = seen;\n        end_fills = fills;\n        q.saturating_sub(1)\n    }}"))
+        // Its notes and their stores, where a test after it reads them (`seen_tests`).
+        let (decl, store) = (format!("{SEEN}decl{id}\u{0}\n"), format!("{SEEN}store{id}\u{0}\n"));
+        Some(format!("{{\n        // The run read forward from its first byte (in it, as `run_last` takes it), as the lean lexer reads a number:\n        // each term in turn, its run jumped, then the one its next byte starts, or none (`straight_run`).\n        let mut q = {s0};\n        #[allow(unused_assignments)]\n        let mut last: u32;\n{decl}{pre}{first}{body}        end_last = last;\n{store}        q.saturating_sub(1)\n    }}"))
     }
 
     /// What holds at a row's token's first byte (`run_row`): its row's start (the row is chosen where it holds) and

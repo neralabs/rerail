@@ -724,14 +724,14 @@ mod tests {
         let mut far = 0;
         for i in 0..r.len() {
             let want = place(&r, &x, i as u32);
-            assert_eq!(jit.one("tape_place", &home, &v, i), want, "node {i}'s place");
+            assert_eq!(jit.one("tape_place", &home, &v, std::ptr::null(), i), want, "node {i}'s place");
             far += usize::from(want >= 2 * K);
         }
         assert!(far > 100, "places past the every-8th: {far}");
         let bare = crate::f16::write_from(&lang, &d, &number, &d.source, crate::newlines::Terminators::Lf, 0, false).unwrap();
         let crate::f16::Written::F16(bare) = bare else { panic!("format 16") };
         let v = crate::f16::placement(bare.as_bytes()).unwrap().view(&lang, 0).unwrap();
-        assert_eq!(jit.one("tape_place", bare.as_bytes(), &v, 5), NONE, "no presence");
+        assert_eq!(jit.one("tape_place", bare.as_bytes(), &v, std::ptr::null(), 5), NONE, "no presence");
     }
 
     /// Sections are chosen: one made without others reads `NONE` for theirs; names bring their vocabulary and leaves.

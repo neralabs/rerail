@@ -95,13 +95,11 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
                 let mut cols: Vec<u16> = ix.cols.iter().map(|&c| c as u16).collect();
                 cols.sort_unstable();
                 let a = Access { rel: name.clone(), kind: Kind::Order(cols) };
-                {
-                    let r = crate::code_rule_dsl::logic::run::local::<Readers>();
-                    let mut r = r.0.lock().unwrap();
-                    let e = r.entry(a.clone()).or_default();
+                rerail_prof::code_rule_dsl::logic::profile::filed::write(|r: &mut Readers| {
+                    let e = r.0.entry(a.clone()).or_default();
                     e.0.insert(j.spec);
                     e.1 = rel.len() as u64;
-                }
+                });
                 seen.push((a, Use { tests, found: 0 }));
                 continue;
             }
@@ -133,27 +131,54 @@ pub fn order_prices() -> bool {
 }
 
 /// The plans (by their spec's digest) that probed each order over the run, and the rows its input held when last
-/// probed (E5): an order's readers and its size.
-#[derive(Default)]
-struct Readers(Mutex<BTreeMap<Access, (BTreeSet<u64>, u64)>>);
+/// probed (E5): an order's readers and its size. A record filed in the chunks' order (decision 0742): a chunk's search
+/// prices by the orders probed in the chunks filed when it began, and in its own, never by a chunk's beside it.
+#[derive(Clone, Default)]
+struct Readers(BTreeMap<Access, (BTreeSet<u64>, u64)>);
+
+impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Readers {
+    /// A later chunk's readers join an order's; its size is the later's.
+    fn absorb(&mut self, later: &Self) {
+        for (a, (plans, rows)) in &later.0 {
+            let e = self.0.entry(a.clone()).or_default();
+            e.0.extend(plans.iter().copied());
+            e.1 = *rows;
+        }
+    }
+}
 
 /// Decision 0706 §3: the orders the search prices with, of one relation, `rel`. Each order the run's readers have
 /// probed is scheduled: built ahead of its level (`orders_ahead`) at its build over the rows its input held, shared by
 /// the plans that read it. One not listed is absent, its whole build the price of the plan that would read it first.
 /// Each is given by its columns as a mask, with the share of its build a reader pays. The search asks them a join at a time; every order the run had probed, copied for each search, grew
 /// with the run (2,337 of the plan search's 4,762 busy samples over the data layer's 50 files). An order sorts first
-/// among an access's kinds, and the empty one first among orders, so a relation's orders are one range.
+/// among an access's kinds, and the empty one first among orders, so a relation's orders are one range. Its readers are
+/// a filed record (decision 0742): those of the chunks filed when this one began (`base`), joined by its own.
 pub fn orders_of(rel: &str) -> Vec<(u64, f64)> {
-    let Some(r) = crate::code_rule_dsl::logic::run::local_if_any::<Readers>() else { return Vec::new() };
-    let held = r.0.lock().unwrap();
     let from = Access { rel: rel.to_owned(), kind: Kind::Order(Vec::new()) };
-    held.range(from..)
-        .take_while(|(k, _)| k.rel == rel)
-        .map_while(|(k, (plans, rows))| match &k.kind {
-            Kind::Order(cols) => Some((cols.iter().fold(0u64, |m, &c| m | 1 << c.min(63)), access::build_ns(&k.kind, *rows) / f64::from((plans.len() as u32).max(1)))),
+    /// `rel`'s orders in `r`: a range from `from`.
+    fn orders<'r>(r: Option<&'r Readers>, from: &Access, rel: &'r str) -> impl Iterator<Item = (&'r Access, &'r Vec<u16>, &'r (BTreeSet<u64>, u64))> {
+        r.into_iter().flat_map(move |r| r.0.range(from.clone()..)).take_while(move |(k, _)| k.rel == rel).map_while(|(k, e)| match &k.kind {
+            Kind::Order(cols) => Some((k, cols, e)),
             _ => None,
         })
-        .collect()
+    }
+    let price = |k: &Access, cols: &[u16], readers: usize, rows: u64| (cols.iter().fold(0u64, |m, &c| m | 1 << c.min(63)), access::build_ns(&k.kind, rows) / f64::from((readers as u32).max(1)));
+    let mut out = Vec::new();
+    rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Readers>, own: Option<&Readers>| {
+        for (k, cols, (plans, rows)) in orders(base, &from, rel) {
+            out.push(match own.and_then(|o| o.0.get(k)) {
+                Some((more, rows)) => price(k, cols, plans.union(more).count(), *rows),
+                None => price(k, cols, plans.len(), *rows),
+            });
+        }
+        for (k, cols, (plans, rows)) in orders(own, &from, rel) {
+            if !base.is_some_and(|b| b.0.contains_key(k)) {
+                out.push(price(k, cols, plans.len(), *rows));
+            }
+        }
+    });
+    out
 }
 
 /// The sources whose walks the run has counted, by index: a chunk's view is counted once (`Use::found`).

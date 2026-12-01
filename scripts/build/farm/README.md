@@ -63,6 +63,7 @@ instead, and only that run's output is shown.
 | `dashboard` | a live page of every host and this Mac: CPU (farm, fleet, the machine's own, idle), GPU, memory, disk, jobs, reachability, round trip, traffic ("Dashboard") |
 | `sampler` | the dashboard's end on each machine: one JSON line of its state every 3 seconds |
 | `free-local` | this Mac's disk floor: the trash, then Rerail's least recently built builds go under `local_min_free_gb` |
+| `host-sccache` | installs the patched sccache on the hosts for their own compile cache, a Linux architecture's built once on a host of it ("A host's compile cache") |
 | `host-privacy` | keeps the farm's files on the hosts out of Time Machine, and (`--spotlight`, with sudo) Spotlight |
 | `setup` | installs all of it here, the machine's cargo configuration, a configuration to fill in, and the toolchain on each host |
 | `cargo-config` | writes the farm's part of `~/.cargo/config.toml` (`--check` reports) |
@@ -603,6 +604,38 @@ whenever its own sources are older than that build: on 2026-11-29 the M3 linked 
 the command's PATH (`CARGO_SHIM`), which builds any other workspace in `ws-<key of its root>` inside
 the command's target directory: under its lock, cleaned with it. A `CARGO_TARGET_DIR` the command
 sets itself is left as it is.
+
+### A host's compile cache
+
+A `test-remote` command builds on the host itself, not through this Mac's cache. Until farm 68 it
+built with no cache at all (`RUSTC_WRAPPER=""`, since this Mac's wrapper is this Mac's): a checkout's
+first command on a host, a new worktree's, or one after the cleaner pruned its target directory,
+compiled the whole tree there, about 400 s for the engine's tests on the M3, though another
+checkout had built the same crates there an hour before.
+
+Now each host has a shared cache of its own: the farm's patched sccache (`host-sccache` installs it,
+`setup` runs that), its server on port 4229 apart from any sccache of the host's owner, its cache in
+the farm's directory there (`sccache-cache`), at most 30 GB or a tenth of the host's disk, whichever is
+less, least recently used entries going first. The job carries the wrapper (`farm.host_wrapper` and
+the functions it uses, sent as they are, written to `bin/rustc-wrapper`) and this Mac's worktrees;
+the agent makes their copies under the root the server's basedirs, and restarts the server when a
+worktree is new to it. The wrapper keeps a crate's outputs the same in every checkout as this Mac's
+does (`same_in_every_checkout`, the basedirs' remaps), so a crate one checkout compiled is a hit in
+every other. A crate being edited compiles as here: a miss compiles incrementally, the crate is
+then hot for 2 hours, and a hot crate compiles incrementally outside the cache, with the remaps
+sccache would pass, so its incremental state stays valid. A host without the installed sccache
+builds as before, without a cache; a guest stopped at `setup` gets it at the next `setup` that finds
+it running.
+
+A Mac host takes this Mac's sccache. A Linux host takes one built from the same commit and patches
+without sccache's default features (a local disk cache needs no cloud backend), once per
+architecture on a host of it, kept here in the installed farm's `host-sccache/linux-<arch>`, and sent
+to the others. An install is stamped with the source's key, and a host is sent another only when
+the patches or the commit change.
+
+The agent and a job's large texts (the cleaner, the GPU watchdog, the wrapper) go compressed: a
+Linux host's shell takes the command as one argument of at most 128 KB, and with the wrapper the
+command came to 117 KB.
 
 ### The hosts' backups and indexing
 

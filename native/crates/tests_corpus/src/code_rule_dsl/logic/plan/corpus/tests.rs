@@ -4312,11 +4312,11 @@ fn a_files_programs_are_kept_with_its_tape() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A place relation read where a chunk's tape values are admitted, on the CPU (the host's join programs): `line` is
+/// A place relation read where a chunk's tape values are admitted, on the CPU (setfix): `line` is
 /// the `Loc` view's rows then `Extra`'s spans' (a match's, `places::Places`), and a string annotation's tree is a value
 /// whose rows the chunk layers over it (`values::Layered`). The layered view kept the placed view's kind with the
-/// values' directory, which the program read as a `PlacedDir`: its directory pointer was the directory's offset in its
-/// block, and the run faulted (the 57 data-layer rules over 50 files, every cold run). The lines of the annotation's
+/// values' directory, which the host's join program read as a `PlacedDir`: its directory pointer was the directory's
+/// offset in its block, and the run faulted (the 57 data-layer rules over 50 files, every cold run). The lines of the annotation's
 /// tree's nodes, the host file's names and the match are each read.
 #[test]
 fn a_place_relation_with_spans_and_tape_values_is_read_on_the_cpu() {

@@ -1,0 +1,30 @@
+[package]
+name = "rerail-delta-device"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The delta executor's device (decision 0736, E3): its UKL versions' kernels run on the process's device, any backend, through each launch's device descriptor table."
+
+[features]
+default = []
+test-hooks = ["rerail-blocks/test-hooks", "rerail-delta-exec/test-hooks"]
+
+[dependencies]
+# The blocks a launch pins, their device descriptor tables (E2) and their copies in a device's memory.
+rerail-blocks = { path = "../blocks" }
+# The executor whose `Kernels` this is: it pins the launch and drives the phases; this crate launches the kernels.
+rerail-delta-exec = { path = "../delta_exec" }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dependencies]
+# The device layer: a UKL program compiled once for the process's device (or run on the CPU's vector path).
+rerail-gpu = { path = "../../../gpu" }
+# The CPU's group on this processor (`cpu_group`): the width of the delta programs' Rust it has (decision 0743).
+rerail-ukl-rust = { path = "../ukl_rust" }
+
+[dev-dependencies]
+rerail-delta-device = { path = ".", features = ["test-hooks"] }
+# The CPU device's Rust of the programs (`the_cpu_programs_rust_is_the_checked_in_one`): written by the vector path's
+# Rust (`group_rust`), checked in to `rerail-ukl-rust`'s `delta`, by the digest its device finds them by.
+rerail-ukl-vec = { path = "../ukl_vec", features = ["test-hooks"] }
+# The sample operations' twins: the references the UKL versions are checked against.
+rerail-delta-twins = { path = "../delta_twins", features = ["test-hooks"] }

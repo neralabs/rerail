@@ -51,9 +51,9 @@ impl Family {
     /// The pointers a read of this family takes before its own parameters.
     pub fn pointers(self) -> usize {
         match self {
-            Family::Tape => 2,
+            Family::Tape => 3,
             Family::Relation | Family::Lines | Family::Codes => 1,
-            Family::View => 5,
+            Family::View => 6,
         }
     }
 }
@@ -67,6 +67,19 @@ pub struct Read {
     pub ret: ir::Type,
     pub hot: bool,
     body: fn(&mut B<'_, '_>) -> Value,
+}
+
+/// The reads of a block's family whose result is an address in their block (an offset from its base), which their
+/// UKL returns as a `uint32_t` (a block is at most 4 GiB): the others' 64-bit results are values, or a pair or flags
+/// packed in 64 bits (`rel_group`, the caches' entries).
+pub const OFFSET_RESULTS: &[&str] = &["rows_col", "col_at", "rows_at"];
+
+/// Whether `read` reads one block only (its offsets below 4 GiB of its base, computed in 32 bits in its UKL): every
+/// read of a block's family but those that reach other blocks: the atoms' (a launch's blocks, by their addresses,
+/// decision 0478) and the caches' (`verdict_*`, `text_*`, `cache_*`: a cache may lie anywhere from its base, decision
+/// 0353 step 4b).
+pub fn one_block(read: &Read) -> bool {
+    read.family != Family::Tape && !["atoms_", "verdict_", "text_", "cache_"].iter().any(|p| read.name.starts_with(p))
 }
 
 /// Every read.
@@ -105,6 +118,7 @@ pub const READS: &[Read] = &[
     Read { family: Family::Relation, name: "rel_get", params: &[I32, I32, I64], ret: I64, hot: true, body: crate::relation::rel_get },
     Read { family: Family::Relation, name: "rel_dead", params: &[I32], ret: I32, hot: true, body: crate::relation::rel_dead },
     Read { family: Family::Relation, name: "rel_len", params: &[], ret: I32, hot: true, body: crate::relation::rel_len },
+    Read { family: Family::Relation, name: "rel_lower_bound", params: &[I32, I64, I32, I32, I64], ret: I32, hot: false, body: crate::relation::rel_lower_bound },
     Read { family: Family::Relation, name: "rel_group", params: &[I32, I64], ret: I64, hot: true, body: crate::relation::rel_group },
     Read { family: Family::Relation, name: "rel_group_row", params: &[I32, I32], ret: I32, hot: true, body: crate::relation::rel_group_row },
     Read { family: Family::Relation, name: "rel_key_mix", params: &[I64, I64], ret: I64, hot: true, body: crate::relation::rel_key_mix },
@@ -305,12 +319,12 @@ pub fn build_formats(read: &Read, call_conv: CallConv, name: UserFuncName, calle
     f.switch_to_block(entry);
     let params = f.block_params(entry).to_vec();
     let pointers = read.family.pointers();
-    let (view, doc_tape, lines, codes) = match read.family {
-        Family::Tape => (Some(params[1]), None, None, None),
-        Family::Relation | Family::Lines | Family::Codes => (None, None, None, None),
-        Family::View => (None, Some((params[1], params[2])), Some(params[3]), Some(params[4])),
+    let (view, zc, doc_tape, lines, codes) = match read.family {
+        Family::Tape => (Some(params[1]), Some(params[2]), None, None, None),
+        Family::Relation | Family::Lines | Family::Codes => (None, None, None, None, None),
+        Family::View => (None, None, Some((params[1], params[2], params[3])), Some(params[4]), Some(params[5])),
     };
-    let mut b = B { f, tape: params[0], view, doc_tape, lines, codes, args: params[pointers..].to_vec(), call_conv, callee, format, z, slot: None };
+    let mut b = B { f, tape: params[0], view, zc, doc_tape, lines, codes, args: params[pointers..].to_vec(), call_conv, callee, format, z, slot: None };
     let value = (read.body)(&mut b);
     b.f.ins().return_(&[value]);
     b.f.seal_all_blocks();
@@ -546,8 +560,11 @@ pub struct B<'a, 'c> {
     pub(crate) tape: Value,
     /// The tape's view (the tape's family alone).
     view: Option<Value>,
-    /// A view read's tape: its base and its view (the view's family alone).
-    pub(crate) doc_tape: Option<(Value, Value)>,
+    /// The 16z cache's first byte (the tape's family alone): its batch's (decision 0749), every word and entry of it
+    /// an offset from there; the view names no cache.
+    zc: Option<Value>,
+    /// A view read's tape: its base, its view and its batch's 16z cache (the view's family alone).
+    doc_tape: Option<(Value, Value, Value)>,
     /// A view read's lines' base (the view's family alone).
     lines: Option<Value>,
     /// A view read's codes' directory (the view's family alone).
@@ -799,22 +816,16 @@ impl B<'_, '_> {
         self.f.switch_to_block(done);
         self.f.block_params(done)[0]
     }
-    /// The dead entry of the cache the view names: what a read with no entry of its own reads (its zeros).
+    /// The dead entry of the batch's cache: what a read with no entry of its own reads (its zeros).
     fn dead_entry(&mut self) -> Value {
-        let lo = self.view(at::SIDE);
-        let hi = self.view(at::SIDE + 4);
-        let rel = wide(self, lo, hi);
-        let cache = self.f.ins().iadd(self.tape, rel);
+        let cache = self.zc.expect("a read of the tape's family");
         let dead = cache_load(self, cache, crate::view::cache::DEAD);
         let dead = self.f.ins().uextend(I64, dead);
         self.f.ins().iadd(cache, dead)
     }
-    /// One failure more in the cache the view names (`view::cache::FAILED`).
+    /// One failure more in the batch's cache (`view::cache::FAILED`).
     fn count_failed(&mut self) {
-        let lo = self.view(at::SIDE);
-        let hi = self.view(at::SIDE + 4);
-        let rel = wide(self, lo, hi);
-        let cache = self.f.ins().iadd(self.tape, rel);
+        let cache = self.zc.expect("a read of the tape's family");
         let one = self.c32(1);
         cache_add(self, cache, crate::view::cache::FAILED, one);
     }
@@ -855,18 +866,21 @@ impl B<'_, '_> {
         let callee = self.callee.func_ref(name, &signature, self.f.func);
         let mut all = vec![self.tape];
         all.extend(self.view);
+        if read.family == Family::Tape {
+            all.extend(self.zc);
+        }
         all.extend_from_slice(args);
         let call = self.f.ins().call(callee, &all);
         self.f.inst_results(call)[0]
     }
     /// The tape's read `name` called by a view read, with its tape's base and view.
     pub(crate) fn call_tape(&mut self, name: &str, args: &[Value]) -> Value {
-        let (base, view) = self.doc_tape.expect("a view read");
+        let (base, view, zc) = self.doc_tape.expect("a view read");
         let tape = std::mem::replace(&mut self.tape, base);
-        let held = self.view.replace(view);
+        let held = (self.view.replace(view), self.zc.replace(zc));
         let value = self.call(name, args);
         self.tape = tape;
-        self.view = held;
+        (self.view, self.zc) = held;
         value
     }
     /// The lines' read `name` called by a view read, with its lines' base.
@@ -1319,13 +1333,11 @@ fn slot(b: &mut B<'_, '_>) -> Value {
 }
 
 /// A 16z tape's block `block` (decision 0353 step 4b): the address of the cache entry that holds it decoded, found
-/// in the cache the view names (`view::cache`) or decoded into its head; the dead entry where the cache had no room.
+/// in its batch's cache (`view::cache`, its first byte the read's third pointer) or decoded into its head; the dead
+/// entry where the cache had no room.
 fn z_block(b: &mut B<'_, '_>) -> Value {
     let block = b.arg(0);
-    let lo = b.view(at::SIDE);
-    let hi = b.view(at::SIDE + 4);
-    let rel = wide(b, lo, hi);
-    let cache = b.f.ins().iadd(b.tape, rel);
+    let cache = b.zc.expect("a read of the tape's family");
     let lo = b.view(at::SIDE + 8);
     let hi = b.view(at::SIDE + 12);
     let id = wide(b, lo, hi);
@@ -1378,15 +1390,43 @@ fn cache_add(b: &mut B<'_, '_>, p: Value, offset: i32, value: Value) -> Value {
     let p = b.f.ins().iadd_imm(p, i64::from(offset));
     b.f.ins().atomic_rmw(I32, MemFlags::trusted(), ir::AtomicRmwOp::Add, p, value)
 }
-/// The statistics mode's count at `at` (`view::cache::STATS`), added to where the cache keeps them.
-fn cache_stat(b: &mut B<'_, '_>, cache: Value, at: i32) {
-    let on = cache_load(b, cache, crate::view::cache::STATS);
-    let (count, after) = (b.f.create_block(), b.f.create_block());
-    b.f.ins().brif(on, count, &[], after, &[]);
-    b.f.switch_to_block(count);
-    cache_count(b, cache, at);
+/// `f` where `cond` holds, then on.
+fn cache_when(b: &mut B<'_, '_>, cond: Value, f: impl FnOnce(&mut B<'_, '_>)) {
+    let (then, after) = (b.f.create_block(), b.f.create_block());
+    b.f.ins().brif(cond, then, &[], after, &[]);
+    b.f.switch_to_block(then);
+    f(b);
     b.f.ins().jump(after, &[]);
     b.f.switch_to_block(after);
+}
+
+/// Whether a lookup of slot hash `h` is one of the sampled (`view::cache::SAMPLE`).
+fn cache_sampled(b: &mut B<'_, '_>, h: Value) -> Value {
+    let low = b.f.ins().band_imm(h, i64::from(crate::view::cache::SAMPLE));
+    b.f.ins().icmp_imm(IntCC::Equal, low, 0)
+}
+
+/// A sampled lookup's hit on a complete entry of the generation stamped `stamp`: carried where it is older than the
+/// batch's first (`view::cache::FIRST`).
+fn cache_hit(b: &mut B<'_, '_>, cache: Value, h: Value, stamp: Value) {
+    use crate::view::cache as c;
+    let sampled = cache_sampled(b, h);
+    cache_when(b, sampled, |b| {
+        cache_count(b, cache, c::HITS);
+        let first = cache_load(b, cache, c::FIRST);
+        let carried = b.f.ins().icmp(IntCC::UnsignedLessThan, stamp, first);
+        cache_when(b, carried, |b| cache_count(b, cache, c::CARRIED));
+    });
+}
+
+/// A miss's entry of `size` bytes taken: a block decoded, its bytes added to a u64 over two words.
+fn cache_decoded(b: &mut B<'_, '_>, cache: Value, size: Value) {
+    use crate::view::cache as c;
+    cache_count(b, cache, c::MISSES);
+    let low = cache_add(b, cache, c::BYTES, size);
+    let sum = b.f.ins().iadd(low, size);
+    let carry = b.f.ins().icmp(IntCC::UnsignedLessThan, sum, low);
+    cache_when(b, carry, |b| cache_count(b, cache, c::BYTES + 4));
 }
 
 fn cache_count(b: &mut B<'_, '_>, cache: Value, offset: i32) {
@@ -1429,6 +1469,8 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
     let t = b.f.ins().ireduce(I32, t);
     let t = b.f.ins().bor_imm(t, 1);
     let tag = b.f.ins().ishl_imm(t, i64::from(c::TAG_SHIFT));
+    let sampled = cache_sampled(b, h);
+    cache_when(b, sampled, |b| cache_count(b, cache, c::LOOKUPS));
     // Bounded by the most slots too, so a slot's offset has a bound the compiler sees (`cache::SLOTS_MAX`).
     let slot_mask = b.f.ins().iadd_imm(slots, -1);
     let slot_mask = b.f.ins().band_imm(slot_mask, i64::from(c::SLOTS_MAX - 1));
@@ -1525,7 +1567,7 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
     let spin = b.f.ins().iadd_imm(spin, 1);
     b.f.ins().brif(moved, read_slot, &[], slot_wait, &[spin.into()]);
     b.f.switch_to_block(slot_out);
-    cache_stat(b, cache, c::DUPLICATES);
+    cache_count(b, cache, c::DUPLICATES);
     let own = b.c32(1);
     b.f.ins().jump(miss, &[own.into()]);
     // A fence between the slot's number and its entry's offset, key and completion: the writer's fence before it put
@@ -1548,7 +1590,7 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
     let (counted_hit, not_complete) = (b.f.create_block(), b.f.create_block());
     b.f.ins().brif(hit, counted_hit, &[], not_complete, &[]);
     b.f.switch_to_block(counted_hit);
-    cache_stat(b, cache, c::HITS);
+    cache_hit(b, cache, h, stamp);
     b.f.ins().jump(found, &[e.into(), k.into(), stamp.into()]);
     // Its block being written by another thread (claimed first, indexed before it is decoded): waited for, a
     // bounded number of times, else decoded here too (a duplicate).
@@ -1578,10 +1620,10 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
     b.f.switch_to_block(again);
     b.f.ins().brif(still, wait, &[spin.into()], probe_on, &[]);
     b.f.switch_to_block(waited);
-    cache_stat(b, cache, c::WAITED);
+    cache_count(b, cache, c::WAITED);
     b.f.ins().jump(found, &[e.into(), k.into(), stamp.into()]);
     b.f.switch_to_block(run_out);
-    cache_stat(b, cache, c::DUPLICATES);
+    cache_count(b, cache, c::DUPLICATES);
     let own = b.c32(1);
     b.f.ins().jump(miss, &[own.into()]);
     b.f.switch_to_block(probe_on);
@@ -1649,7 +1691,7 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
     let (hit_miss, retry, fail) = (b.f.create_block(), b.f.create_block(), b.f.create_block());
     b.f.ins().brif(got, hit_miss, &[], retry, &[]);
     b.f.switch_to_block(hit_miss);
-    cache_count(b, cache, c::MISSES);
+    cache_decoded(b, cache, size);
     let taken = if open { b.f.ins().bor_imm(taken, TAKEN) } else { taken };
     b.f.ins().jump(done, &[taken.into()]);
     b.f.switch_to_block(retry);
@@ -3115,10 +3157,14 @@ mod ukl_header {
             ("C_MISSES", off(c::MISSES)),
             ("C_PROMOTED", off(c::PROMOTED)),
             ("C_ROTATED", off(c::ROTATED)),
-            ("C_STATS", off(c::STATS)),
+            ("C_LOOKUPS", off(c::LOOKUPS)),
             ("C_HITS", off(c::HITS)),
             ("C_WAITED", off(c::WAITED)),
             ("C_DUPLICATES", off(c::DUPLICATES)),
+            ("C_CARRIED", off(c::CARRIED)),
+            ("C_BYTES", off(c::BYTES)),
+            ("C_FIRST", off(c::FIRST)),
+            ("C_SAMPLE", c::SAMPLE.into()),
             ("C_HEAD", c::HEAD as u64),
             ("G_STAMP", off(c::STAMP)),
             ("G_USED", off(c::USED)),

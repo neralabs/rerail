@@ -1211,6 +1211,12 @@ fn jsonc_refusals_by_reason() {
     }
 }
 
+/// Tier 2's serial walk: its text before its chunked form (decision 0726), which walks the same loop from any place.
+fn serial_walk(tier2: &str) -> String {
+    assert!(tier2.contains("pub unsafe fn run_step<D: Out>(") && !tier2.contains("pub unsafe fn run_range<"), "tier 2 has its form a record at a time, and no other walk from a place");
+    tier2.split("\n// Parsing from the middle").next().expect("the tier").to_owned()
+}
+
 /// JSON's parser as Rust in simdjson's structure (`rerail_json_aot`): tier 1 and tier 2 as the Bitlex compiler writes
 /// them from the grammar, tier 1 from the lexer's statements (`bitlex_lex_rust`, stage 1) and tier 2 from the tree
 /// rules in one loop (`bitlex_rust::tier2_loop`), never from tier 2's native IR (decision 0551).
@@ -1252,10 +1258,7 @@ fn json_rust_is_current() {
         }
         assert!(std::fs::read_to_string(&path).is_ok_and(|have| have == rust), "json_aot's {file} is not the compiler's: RERAIL_BLESS=1");
     }
-    let whole = json_rust().1;
-    assert!(whole.contains("pub unsafe fn run_step<D: Out>(") && !whole.contains("pub unsafe fn run_range<"), "tier 2 has its form a record at a time, and no other walk from a place");
-    // The serial walk's text: before its chunked form (decision 0726), which walks the same loop from any place.
-    let tier2 = whole.split("\n// Parsing from the middle").next().expect("the tier").to_owned();
+    let tier2 = serial_walk(&json_rust().1);
     // An empty object or array one leaf, at its call (decision 0553): at every call of each, a value's arm.
     for (opener, kind) in [("0x7b", "object"), ("0x5b", "array")] {
         // A call's arm: the depth's test, or first the root's closer's.
@@ -1369,9 +1372,7 @@ fn json_utf8_is_simdjsons_lookup() {
 /// place, a string with no escape written as its node and its content at once.
 #[test]
 fn json_tier2_is_walks_shape() {
-    let (_, whole) = json_rust();
-    // The serial walk's text: before the walk from a place (its form a record at a time, the phases').
-    let tier2 = whole.split("\n// Parsing from the middle").next().expect("the tier").to_owned();
+    let tier2 = serial_walk(&json_rust().1);
     // Each container's list one labeled loop, its separator back to the element inside it.
     // The serial walk's shape: the form from the middle (decision 0726, after it) has its own copy of the walk.
     let tier2 = tier2.split("\n// Parsing from the middle (decision 0726)").next().expect("the serial walk");
@@ -1444,6 +1445,7 @@ fn json_tier2_is_walks_shape() {
 #[test]
 fn json_escape_checks_are_tier2s() {
     let (tier1, tier2) = json_rust();
+    let tier2 = serial_walk(&tier2);
     // Its code's names, not its comments (whose prose may say "alone") nor other words (`Clone`): a name has `m` where
     // a run of its `_`-separated parts is `m`'s.
     let names: Vec<&str> = tier1.lines().map(|l| l.split("//").next().unwrap_or("")).flat_map(|l| l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).filter(|w| !w.is_empty()).collect();

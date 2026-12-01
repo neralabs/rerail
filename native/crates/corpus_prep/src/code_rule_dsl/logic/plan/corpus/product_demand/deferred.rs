@@ -404,7 +404,9 @@ pub fn rewrite(p: &mut Program<'_>, input: &Arc<Version>, adaptive: bool, cache_
                     plans.constants.push(rel.clone());
                     return false;
                 }
-                let cross = split.local.contains(rel) && readers[rel.as_str()].iter().any(|&(i, _)| !split.local.contains(p.head_rel(rules[i])));
+                // A constant (facts and settings alone, decision 0665) is the same rows in every part: a cross-file
+                // reader's request asks nothing a chunk's rows alone would miss.
+                let cross = split.local.contains(rel) && !split.constants.contains(rel) && readers[rel.as_str()].iter().any(|&(i, _)| !split.local.contains(p.head_rel(rules[i])));
                 if cross {
                     plans.cross.push(rel.clone());
                     return false;
@@ -414,7 +416,8 @@ pub fn rewrite(p: &mut Program<'_>, input: &Arc<Version>, adaptive: bool, cache_
                 // (read back from their located form), and the relation they guard with them, its nodes in the
                 // cross-file part (decision 0677). RUF057 alone asked `call_q(c, q)` by `q` from `param_slot`, and
                 // `call_q`, `call_param`, `typed_as` and three more crossed. Left as written, it is made in each file.
-                let unlocated = split.local.contains(rel) && cols.iter().all(|c| !split.locations.get(rel.as_str()).is_some_and(|locs| locs.contains(c)));
+                // A constant holds no file's nodes: asked at any column, its rows are the run's.
+                let unlocated = split.local.contains(rel) && !split.constants.contains(rel) && cols.iter().all(|c| !split.locations.get(rel.as_str()).is_some_and(|locs| locs.contains(c)));
                 if unlocated {
                     plans.unlocated.push(rel.clone());
                 }

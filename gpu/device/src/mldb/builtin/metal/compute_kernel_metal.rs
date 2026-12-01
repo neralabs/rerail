@@ -176,8 +176,7 @@ fn get_kernel_type_from_data_type(data_type: MTLDataType) -> Result<KernelBaseTy
         ULong2 => basic("u64", 8, &[2]),
         ULong3 => basic("u64", 8, &[3]),
         ULong4 => basic("u64", 8, &[4]),
-        // A device pointer a structure holds (a directory's tape): its address, which the host writes
-        // (`Buffer::device_address`), as the CUDA and CPU shims' rows give it.
+        // A pointer a structure holds: 8 bytes in its layout. None is written to device memory (decision 0749).
         Pointer => basic("u64", 8, &[1]),
         other => return Err(format!("getKernelTypeFromDataType: unknown type {other:?}")),
     })
@@ -484,7 +483,7 @@ pub struct MetalComputeQueue {
     /// The command buffer's staging memory for `enqueue_copy_from_host` (filled up, then another), and how much is
     /// used: one allocation a command buffer, not one a copy. The command buffer keeps it until it completes.
     staging: std::cell::RefCell<Option<(metal::Buffer, u64)>>,
-    /// Whether its compute encoders are concurrent (`set_concurrent`): launches between two `barrier`s may run at
+    /// Whether its compute encoders are concurrent (`set_concurrent`): launches between two `memory_barrier`s may run at
     /// once, each seeing the writes of those before the last barrier.
     concurrent: std::cell::Cell<bool>,
     /// The compute encoders it opened: what a launch made resident (`use_buffer`) stays so for the open one's life.
@@ -592,23 +591,11 @@ impl MetalComputeQueue {
         e
     }
 
-    /// Launches from now on in concurrent compute encoders (`true`), where only a `barrier` orders them, or serial
+    /// Launches from now on in concurrent compute encoders (`true`), where only a `memory_barrier` orders them, or serial
     /// ones (`false`, the default: each launch sees the last's writes). The open encoder ends where it changes.
     pub fn set_concurrent(&self, on: bool) {
         if self.concurrent.replace(on) != on {
             Self::end(&mut self.open.borrow_mut());
-        }
-    }
-
-    /// The launches after this see the buffer writes of every launch before it (a concurrent encoder's
-    /// `memoryBarrierWithScope:`; a serial encoder orders its launches already).
-    pub fn barrier(&self) {
-        if let Open::Compute(e) = &*self.open.borrow()
-            && self.concurrent.get()
-        {
-            let e: &metal::ComputeCommandEncoderRef = e;
-            // MTLBarrierScopeBuffers.
-            unsafe { objc::msg_send![e, memoryBarrierWithScope: 1u64] }
         }
     }
 
@@ -728,6 +715,43 @@ pub fn alloc_uninitialized_array_sync<T>(device: &DeviceRef, length: usize) -> m
         eprintln!("RERAIL_DEVICE_TRACE an array of {} MB (driver {} MB):\n{}", (length * std::mem::size_of::<T>()) >> 20, device.current_allocated_size() >> 20, std::backtrace::Backtrace::force_capture());
     }
     pooled(|| device.new_buffer((length * std::mem::size_of::<T>()).max(16) as u64, metal::MTLResourceOptions::StorageModeShared))
+}
+
+/// `len` bytes of the GPU's own memory, which the host reads none of (private storage): a block's replica in the
+/// device's domain (0440 §7.2), on a Mac whose GPU has memory of its own, or where the replicas are forced.
+pub fn alloc_private(device: &DeviceRef, len: usize) -> metal::Buffer {
+    device.new_buffer(len.max(16) as u64, metal::MTLResourceOptions::StorageModePrivate)
+}
+
+/// `dst.len()` bytes of `buffer` from `offset` into `dst`, now: the work that wrote them has completed. Private
+/// storage is blitted into a shared buffer of that range's size on `queue` (the memory hierarchy between domains,
+/// 0440 §7.2), then read; any other buffer is read where it lies. A ranged read: only these bytes move.
+pub fn copy_to_host_sync(queue: &metal::CommandQueueRef, buffer: &metal::BufferRef, offset: u64, dst: &mut [u8]) -> Result<(), String> {
+    let n = dst.len() as u64;
+    if offset + n > buffer.length() {
+        return Err(format!("a read of {n} bytes at {offset} past a buffer of {}", buffer.length()));
+    }
+    if n == 0 {
+        return Ok(());
+    }
+    if buffer.storage_mode() != metal::MTLStorageMode::Private {
+        // SAFETY: the range lies in the buffer, and its writers completed.
+        unsafe { std::ptr::copy_nonoverlapping(buffer.contents().cast::<u8>().add(offset as usize), dst.as_mut_ptr(), dst.len()) };
+        return Ok(());
+    }
+    let staging = buffer.device().new_buffer(n, metal::MTLResourceOptions::StorageModeShared); // copy: memory hierarchy (a device's range on its way to the host's bytes, 0440 §7.2)
+    let cb = queue.new_command_buffer();
+    let blit = cb.new_blit_command_encoder();
+    blit.copy_from_buffer(buffer, offset, &staging, 0, n);
+    blit.end_encoding();
+    cb.commit();
+    cb.wait_until_completed();
+    if cb.status() != metal::MTLCommandBufferStatus::Completed {
+        return Err(format!("a read of {n} bytes from a private buffer: its command buffer ended {:?}", cb.status()));
+    }
+    // SAFETY: the staging buffer holds `n` bytes, written by the completed blit.
+    unsafe { std::ptr::copy_nonoverlapping(staging.contents().cast::<u8>(), dst.as_mut_ptr(), dst.len()) };
+    Ok(())
 }
 
 /// A buffer over `len` bytes of the host's memory at `ptr`, read in place (decision 0353): a no-copy buffer, whose

@@ -289,7 +289,7 @@ struct DeclAt {
 }
 
 // SAFETY: plain numbers.
-unsafe impl rerail_blocks::Pod for DeclAt {}
+rerail_blocks::pod_struct!(DeclAt { at, len, hash });
 
 /// A fact relation of a builder's parts: its rows' ends in `Parts::ends` (from `cells`, its first cell in
 /// `Parts::cells`), and its hash.
@@ -304,7 +304,7 @@ struct FactAt {
 }
 
 // SAFETY: plain numbers.
-unsafe impl rerail_blocks::Pod for FactAt {}
+rerail_blocks::pod_struct!(FactAt { ends, rows, cells, _pad, hash });
 
 /// The parts an image holds besides its rules, by ids, as a builder states them (a delta's are what it replaces), in
 /// blocks: each declaration and fact relation found by its atom, its columns and cells in arenas a replacement

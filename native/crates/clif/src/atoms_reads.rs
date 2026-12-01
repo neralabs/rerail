@@ -23,7 +23,7 @@ use cranelift_codegen::ir::{
     types::{I32, I64},
 };
 use rerail_blocks::atoms::{AtomsDirRoot, AtomsRoot, DirEntry};
-use rerail_blocks::refs::Span;
+use rerail_blocks::RelSpan;
 use std::mem::{offset_of, size_of};
 
 const DIR_N: i32 = offset_of!(AtomsDirRoot, n) as i32;
@@ -37,7 +37,8 @@ const R_MASK: i32 = offset_of!(AtomsRoot, mask) as i32;
 const R_ENDS: i32 = offset_of!(AtomsRoot, ends) as i32;
 const R_TABLE: i32 = offset_of!(AtomsRoot, table) as i32;
 const R_STRINGS: i32 = offset_of!(AtomsRoot, strings) as i32;
-const _: () = assert!(size_of::<Span<u8>>() == 16 && size_of::<DirEntry>() == 16);
+// The floor's `RelSpan` (decision 0686 flat 9): a 32-bit offset in its target's alignment, then a 32-bit length.
+const _: () = assert!(size_of::<RelSpan<u8>>() == 8 && size_of::<DirEntry>() == 16);
 
 /// No string: an id no run holds.
 const NONE: i64 = u32::MAX as i64;
@@ -46,9 +47,8 @@ impl B<'_, '_> {
     /// The entry of the run holding `id` (a u32), and whether one does: the last whose first id is at most `id`, if
     /// `id` is below its end.
     fn atoms_entry(&mut self, id: Value) -> (Value, Value) {
-        let n = self.word_at(I64, self.tape, DIR_N);
-        let n = self.f.ins().ireduce(I32, n);
-        let entries = self.follow(self.tape, DIR_ENTRIES);
+        let n = self.word_at(I32, self.tape, DIR_N);
+        let entries = self.follow_rel::<DirEntry>(self.tape, DIR_ENTRIES);
         let k = self.bisect(n, &mut |b, t| {
             let e = b.item(entries, t, E_SIZE);
             let first = b.word_at(I32, e, E_FIRST);
@@ -69,7 +69,7 @@ impl B<'_, '_> {
 
     /// Entry `k` of the directory.
     fn atoms_entry_at(&mut self, k: Value) -> Value {
-        let entries = self.follow(self.tape, DIR_ENTRIES);
+        let entries = self.follow_rel::<DirEntry>(self.tape, DIR_ENTRIES);
         self.item(entries, k, E_SIZE)
     }
 
@@ -78,7 +78,7 @@ impl B<'_, '_> {
         let from = self.word_at(I64, self.tape, R_FIRST);
         let from = self.f.ins().ireduce(I32, from);
         let i = self.f.ins().isub(id, from);
-        let ends = self.follow(self.tape, R_ENDS);
+        let ends = self.follow_rel::<u64>(self.tape, R_ENDS);
         let at = self.item(ends, i, 8);
         let end = self.word_at(I64, at, 0);
         let first = self.f.ins().icmp_imm(IntCC::Equal, i, 0);
@@ -97,8 +97,7 @@ pub fn atoms_run(b: &mut B<'_, '_>) -> Value {
 
 /// `atoms_runs(dir)`: how many runs the directory lists.
 pub fn atoms_runs(b: &mut B<'_, '_>) -> Value {
-    let n = b.word_at(I64, b.tape, DIR_N);
-    b.f.ins().ireduce(I32, n)
+    b.word_at(I32, b.tape, DIR_N)
 }
 
 /// `atoms_run_at(dir, k)`: run `k`'s reference (its root's).
@@ -129,7 +128,7 @@ pub fn atoms_len(b: &mut B<'_, '_>) -> Value {
 pub fn atoms_at(b: &mut B<'_, '_>) -> Value {
     let id = b.arg(0);
     let (start, _) = b.atoms_bounds(id);
-    let strings = b.follow(b.tape, R_STRINGS);
+    let strings = b.follow_rel::<u8>(b.tape, R_STRINGS);
     b.f.ins().iadd(strings, start)
 }
 
@@ -144,7 +143,7 @@ pub fn atoms_find(b: &mut B<'_, '_>) -> Value {
     let end = b.f.ins().ushr_imm(ids, 32);
     let end = b.f.ins().ireduce(I32, end);
     let tag = b.f.ins().band_imm(h, 0xFFFF_FFFF_0000_0000_u64 as i64);
-    let table = b.follow(b.tape, R_TABLE);
+    let table = b.follow_rel::<u64>(b.tape, R_TABLE);
     let mask = b.word_at(I64, b.tape, R_MASK);
     let slots = b.f.ins().iadd_imm(mask, 1);
     let start = b.f.ins().band(h, mask);

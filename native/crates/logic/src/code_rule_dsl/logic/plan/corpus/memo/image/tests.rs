@@ -20,13 +20,12 @@
         entry.outputs.insert("violation".into(), (rerail_blocks::vector![1], rows_of(&[col::TEXT, col::NODE, col::TEXT], &[&[Cell::Text("r"), Cell::Int(21474836480), Cell::Text("x")], &[Cell::Text("a"), Cell::Int(3), Cell::Text("r")]])));
         entry.outputs.insert("a name longer than one row of text holds, which is fifty-six bytes".into(), (rerail_blocks::vector![], rows_of(&[col::TEXT, col::INT], &[&[Cell::Text(""), Cell::Int(-3)], &[Cell::Text("ünïcode"), Cell::Int(i64::MAX)]])));
         entry.outputs.insert("bare".into(), (rerail_blocks::vector![], rows_of(&[], &[&[], &[]])));
-        let made = encode(&entry, &syms, &atoms).unwrap();
-        let bytes = SegmentBytes::of(&made);
+        let bytes = encode(&entry, &syms, &atoms).unwrap();
         assert_eq!(decode(&bytes, &|_| true, &atoms).map(|e| Entry { key: 5, ..e }).unwrap(), entry);
         let some = decode(&bytes, &|k| k == "named", &atoms).unwrap();
         assert_eq!(some.rows.keys().collect::<Vec<_>>(), ["named"]);
         assert_eq!(some.outputs, entry.outputs, "outputs are read whatever relations are taken");
-        assert!(decode(&SegmentBytes::of(&made[..made.len() - 1]), &|_| true, &atoms).is_err(), "cut short");
+        assert!(decode(&bytes.range(0, bytes.len() - 1).unwrap(), &|_| true, &atoms).is_err(), "cut short");
         let other = Atoms::for_connection(&db2);
         other.intern("w").unwrap();
         let z = other.intern("z").unwrap();
@@ -74,7 +73,7 @@
         store.flush_atoms().unwrap();
         assert!(atoms.held_below().is_some_and(|h| h > 2), "the stored atoms held");
         let (pending, pending_bytes) = entry_of(&["c"]);
-        let (s, p) = (SegmentBytes::of(&stored_bytes), SegmentBytes::of(&pending_bytes));
+        let (s, p) = (stored_bytes, pending_bytes);
         assert_eq!(hold(&[&s], &atoms).unwrap(), 0, "its atoms stored and held: nothing read");
         assert_eq!(hold(&[&s, &p], &atoms).unwrap(), 1, "an atom not stored yet: that entry read");
         store.flush_atoms().unwrap();

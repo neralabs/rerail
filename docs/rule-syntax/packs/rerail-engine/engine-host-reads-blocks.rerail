@@ -1,0 +1,82 @@
+.policy "engine-host-reads-blocks" revision 1
+.description "Read what a launch wrote in the next operation, where it lies: the host reads no block, but bytes leaving the engine, a message's text and the run's answer."
+.language rust
+.mode log
+.scope include "native/crates/delta_exec/src/**/*.rs", "native/crates/delta_device/src/**/*.rs"
+#include "rust/rerail-engine.rerail"
+// The user (2026-11-30): "all computation should be happening in operations", and "the memory is already on the GPU
+// so the next step should stay there; getting GPU memory onto the host can be terribly expensive". A host read of a
+// block is a host point: the queue drains, and on a device with its own memory the bytes cross the bus. What a launch
+// wrote is read by the next operation, on the device it lies on; a decision on it is a gate, a rerun or a room
+// (0731), not a host branch. The host reads a block only for:
+//   // host point: leaves the engine   its bytes go out (the store's disk, the caller)
+//   // host point: a message           text for an error or a log line
+//   // host point: the run's answer    the run's end: its pins and its refusal, once
+//   // host point: launch              the runner binding a launch (its descriptor table, its slots' pins)
+// Test code is left out.
+//   let l = dir.read("commit", &[runs])?                       HOST_READ (the directory's read)
+//   pin_block(&b, "head", false)                              HOST_READ (a read pin)
+//   Layer::new(b.bytes(0, b.used()))                          HOST_READ (a block's bytes, unpinned)
+//   t.now(dir, &key)  t.probe(…)  t.digest(dir, h)            HOST_READ (a trace's state, read on the host)
+//   dir.check_after(check)                                    HOST_READ (a check of what launches wrote)
+
+.violation HOST_READ(at: node) code "HOST_READ" "The host reads this block's bytes: read it in the next operation, on the device it lies on (a decision on it is a gate, a rerun or a room), or mark the line // host point: leaves the engine | a message | the run's answer | launch."
+engine_mark("//[/!]?(?s:.*)\\bhost point: (?:leaves the engine|a message|the run's answer|launch)\\b(?s:.*)").
+.decl host_read(at: node)
+// The directory's read of blocks: `dir.read("why", &[…])`.
+host_read(at) :- method_call(c, "read", at), call_arg(c, 0, a), kind(a, "string_literal").
+// A read pin: `pin_block(&b, "why", false)`, `pin_block_queued(&b, op, false)`.
+host_read(at) :- call_name(c, x, at), (x = "pin_block" ; x = "pin_block_queued"), call_arg(c, 2, w), text(w, "false").
+// A block's bytes taken with no pin: `b.bytes(start, end)`.
+host_read(at) :- method_call(c, "bytes", at), call_arg(c, 1, _), !call_arg(c, 2, _).
+// A trace's state read on the host: `t.now(dir, key)`, `t.probe(…)`, `t.reading(…)`, `t.digest(…)`, `t.written_diff(dir)`.
+host_read(at) :- method_call(c, x, at), state_read(x), call_arg(c, 0, _).
+.decl state_read(x: symbol)
+state_read("now"). state_read("probe"). state_read("reading"). state_read("digest"). state_read("written_diff").
+// A check the host makes of what queued launches wrote (AD-002's): the decision is the next operation's.
+host_read(at) :- method_call(_, "check_after", at).
+HOST_READ(at) :- host_read(at), docof(at, d), !engine_test_doc(d), !in_engine_test(at), !in_operation(at), engine_mark(re), !marked_by(at, re).
+
+.test host_reads exactly
+    .fixture "native/crates/delta_exec/src/trace.rs" ```
+        fn commit(dir: &Directory, t: &Trace, runs: BlockId, b: &Block) -> Result<(), String> {
+            let l = dir.read("commit", &[runs])?;
+            let p = pin_block(&b, "head", false)?;
+            let w = pin_block(&b, "head", true)?;
+            let h = Layer::new(b.bytes(0, b.used()));
+            let r = t.now(dir, &[1]);
+            let d = t.digest(dir, Some(runs));
+            let n = std::time::Instant::now();
+            dir.check_after(Box::new(|_| Ok(())));
+            Ok(())
+        }
+        #[cfg(test)]
+        fn t(dir: &Directory, runs: BlockId) { dir.read("t", &[runs]).unwrap(); }
+        ```
+    .expect HOST_READ at "native/crates/delta_exec/src/trace.rs":2
+    .expect HOST_READ at "native/crates/delta_exec/src/trace.rs":3
+    .expect HOST_READ at "native/crates/delta_exec/src/trace.rs":5
+    .expect HOST_READ at "native/crates/delta_exec/src/trace.rs":6
+    .expect HOST_READ at "native/crates/delta_exec/src/trace.rs":7
+    .expect HOST_READ at "native/crates/delta_exec/src/trace.rs":9
+.end
+
+// The four marks pass; another reason, a file read and a test file do not count.
+.test marked_reads_pass exactly
+    .fixture "native/crates/delta_exec/src/files.rs" ```
+        fn put(dir: &Directory, s: BlockId) -> Result<(), String> {
+            // host point: leaves the engine (the store's disk)
+            let l = dir.read("a document put in the store", &[s])?;
+            let m = dir.read("atoms", &[s])?; // host point: a message
+            let a = dir.read("pins", &[s])?; // host point: the run's answer
+            let t = pin_block(&table, op, false)?; // host point: launch
+            let f = std::fs::read(path)?;
+            let x = dir.read("x", &[s])?; // host point: convenience
+            Ok(())
+        }
+        ```
+    .fixture "native/crates/delta_exec/src/files_tests.rs" ```
+        fn t(dir: &Directory, s: BlockId) { dir.read("t", &[s]).unwrap(); }
+        ```
+    .expect HOST_READ at "native/crates/delta_exec/src/files.rs":8
+.end

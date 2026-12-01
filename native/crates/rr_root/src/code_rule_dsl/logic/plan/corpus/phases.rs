@@ -1053,6 +1053,11 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
                         }
                         at.iter().filter_map(|&c| args.get(c).copied().flatten()).collect()
                     } else {
+                        // The run's relation of no document (`w_reference_edge`, `dir_entry`): its rows lie in the cross part
+                        // alone, so the rule is the stage's cross part, as `rr::document_rules` counts it (RR326).
+                        if rerail_rr::code_rule_dsl::logic::rr::document_rules::the_runs(name) {
+                            return false;
+                        }
                         let nodes = v.columns_of(name).into_iter().flatten().zip(&args).filter(|((_, t), _)| t == "node").filter_map(|(_, x)| *x);
                         crate::code_rule_dsl::logic::front::document_column(name).and_then(|c| args.get(c).copied().flatten()).into_iter().chain(nodes).collect()
                     };
