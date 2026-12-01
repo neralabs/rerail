@@ -2242,9 +2242,9 @@ whole(x, k) :- document_line(d, sp), line_number(sp, k), match("x = (?<v>\\d+).*
 .decl sv(s: symbol)
 sv("a=1 b=22 c=x").
 sv("none here").
-.decl kv(k: symbol, v: symbol)
+.decl kv(k: symbol, v: symbol) cross_file
 kv(k, v) :- sv(s), match_all("(?<k>[a-z]+)=(?<v>[0-9]+)", s).
-.decl hasb(s: symbol)
+.decl hasb(s: symbol) cross_file
 hasb(s) :- sv(s), match_all("b=", s).
 .decl nob(s: symbol)
 nob(s) :- sv(s), !match_all("b=", s).
@@ -2518,8 +2518,8 @@ fn a_staged_relation_no_output_reads_runs_no_stage() {
     std::fs::write(&rule, r#"
 .decl fname(n: node, x: symbol)
 fname(n, x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
-.decl unread(x: symbol) cross_file staged
-unread(x) :- fname(_, x).
+.decl unread(d: doc, x: symbol) cross_file staged  // by the function's document (RR326)
+unread(d, x) :- fname(n, x), docof(n, d).
 .violation FIRST(at: node, x: symbol) "the first file's function {x}"
 FIRST(n, x) :- fname(n, x), x = "f0".
 "#).unwrap();
@@ -2551,12 +2551,12 @@ fn outputs_do_not_depend_on_the_chunk_size() {
     // `defined` is every file's names (decision 0729 rule 3): a call in one file of a function another defines is
     // called, at every chunking. Per file, it would be the call's own file's alone.
     std::fs::write(&rule, r#"
-.decl defined(x: symbol) cross_file staged
-defined(x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
+.decl defined(d: doc, x: symbol) cross_file staged  // by the definition's document (RR326)
+defined(d, x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x), docof(n, d).
 .decl called(x: symbol, p: symbol)
-called(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), defined(x), docof(c, d), doc(d, p, _).
+called(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), defined(_, x), docof(c, d), doc(d, p, _).
 .violation UNKNOWN(at: node, x: symbol) "call of {x}"
-UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(x).
+UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(_, x).
 .output called
 "#).unwrap();
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
@@ -2640,9 +2640,9 @@ e(1, 2). e(2, 3). e(3, 2). e(4, 2).
 own(1, "a"). own(2, "b"). own(3, "c"). own(4, "a").
 .decl comp(d: number, c: number, k: symbol)
 comp(d, c, k) :- components(d, c, k, e, own).
-.decl same(a: number, b: number)
+.decl same(a: number, b: number) cross_file
 same(a, b) :- comp(a, _, k), comp(b, _, k), a < b.
-.decl named(d: number, c: number)
+.decl named(d: number, c: number) cross_file
 named(d, c) :- comp(d, c, _).
 .output named, same
 "#;

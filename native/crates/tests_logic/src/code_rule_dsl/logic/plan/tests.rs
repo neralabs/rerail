@@ -1361,15 +1361,15 @@ e(a, b, o) :- e0(a, b, o), a > 0.
 t(x) :- e0(_, x, _), x = 30.
 .decl roots(r: number, k: symbol)
 roots(r, k) :- e0(r, _, _), (r = 40, k = "a" ; r = 10, k = "b" ; r = 50, k = "c").
-.decl hit(r: number, h: number, f: number)
+.decl hit(r: number, h: number, f: number) cross_file
 hit(r, h, f) :- dfs_first(r, h, f, e, t).
-.decl hm(r: number, h: number, f: number)
+.decl hm(r: number, h: number, f: number) cross_file
 hm(r, h, f) :- dfs_first_memo(r, h, f, e, t, roots).
 .decl s0(s: symbol)
 s0("é xx xx"). s0("x"). s0("none").
 .decl s(s: symbol)
 s(x) :- s0(x), x != "".
-.decl found(s: symbol, i: number, a: number, b: number, c: symbol)
+.decl found(s: symbol, i: number, a: number, b: number, c: symbol) cross_file
 found(x, i, a, b, c) :- s(x), match_all("(?<c>x+)", x, i, a, b).
 .output hit, hm, found
 "#;

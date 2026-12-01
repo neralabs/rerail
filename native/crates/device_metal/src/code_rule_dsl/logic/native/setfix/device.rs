@@ -6636,7 +6636,7 @@ fn release_beside<T: Send + 'static>(what: T) {
     let what = std::sync::Mutex::new(Some(what));
     let what = std::sync::Arc::new(what);
     let theirs = what.clone();
-    if std::thread::Builder::new().name("rerail-release".into()).spawn(move || drop(theirs.lock().map(|mut w| w.take()))).is_err() {
+    if rerail_accel::exec::service("rerail-release", None, move || drop(theirs.lock().map(|mut w| w.take()))).is_err() {
         drop(what.lock().map(|mut w| w.take()));
     }
 }
