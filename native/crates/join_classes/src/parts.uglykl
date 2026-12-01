@@ -408,10 +408,11 @@ UKL_INLINE void cp_range(CPP p, CPB b, UKL_GLOBAL uint32_t* rnd, UKL_PRIVATE uin
     *to = w[RND_N];
 }
 
-// A lattice head `h`'s changed list, half `half` (`RND_LIST`): its count, then its rows.
-UKL_INLINE UKL_GLOBAL uint32_t* cp_lat_list(UKL_GLOBAL uint32_t* rnd, uint32_t h, uint32_t half) {
+// A lattice head `h`'s changed list, of parity `par` (`RND_LIST`): its count, then its rows. (Not `half`: a type
+// in Metal.)
+UKL_INLINE UKL_GLOBAL uint32_t* cp_lat_list(UKL_GLOBAL uint32_t* rnd, uint32_t h, uint32_t par) {
     UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * h;
-    return rnd + w[RND_LIST] + half * (w[RND_LROOM] + 1u);
+    return rnd + w[RND_LIST] + par * (w[RND_LROOM] + 1u);
 }
 
 // The rows a part over a lattice head's delta reads past `cp_range`'s: those it holds from before the round before

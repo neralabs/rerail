@@ -785,9 +785,11 @@ pub fn reads_block(name: &str) -> bool {
 pub fn source(i: usize, views: Option<&ViewBinds>) -> String {
     // A rule that reads views in place: the views' reads, and the program's walks of them (`<ukl/view_walks.h>`),
     // compiled for their tape format (`ViewBinds::prelude`).
-    let viewed = views.map_or(String::new(), |v| format!("#define CP_VIEWS 1\n#define CLIF_VIEW_SPACE UKL_GLOBAL\n{}#include <ukl/reads/view.h>\n#include <ukl/view_walks.h>\n", v.prelude));
+    // Its defines first: `<ukl/clif.h>` (through the common part) defines the view's space and `clif_view` where
+    // nothing has.
+    let (defines, reads) = views.map_or((String::new(), ""), |v| (format!("#define CP_VIEWS 1\n#define CLIF_VIEW_SPACE UKL_GLOBAL\n{}", v.prelude), "#include <ukl/reads/view.h>\n#include <ukl/view_walks.h>\n"));
     format!(
-        "#define CLASS_{i} 1\n{}{}{viewed}{}{}",
+        "#define CLASS_{i} 1\n{defines}{}{}{reads}{}{}",
         rerail_accel_gpu::gpu::join::COMMON,
         rerail_blocks::RELATION_READS,
         include_str!("parts.uglykl"),
