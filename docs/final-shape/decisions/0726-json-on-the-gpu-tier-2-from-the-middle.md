@@ -930,6 +930,48 @@ The scattered stores are not what bounds Part 2b: on the M5 the stage costs more
 a quarter of the rows (its test at every store, the threadgroup memory a group holds), and on the GB10 it saves 3%.
 Not taken.
 
+### 28. Part 2b as map, prefix sum, write: built, measured, slower than the walk (2026-12-01)
+
+Part 2b design v2 (`<ukl/part2_scan_run.h>`): a SIMD group a chunk, in turns of whole runs, 4 records a lane at runs
+of 32. Each lane maps its records into a stack of its levels (`UklFsLane`); the group scans the lanes' frame
+summaries (`ukl_fs_scan`), and each lane finds each level's nodes before it by a walk back over the scan's rounds
+(`ukl_fs_base`), and the frames Part 2a left open at the turn's start, a lane a level; then each lane writes its
+nodes' cells. Strings with escapes and long tokens go on a rare list in the scratch, walked a thread an entry after.
+The tapes are the serial walk's byte for byte (45 tapes, runs of 32, 3 and 7) on the M5, M3, M1 Max, mini and GB10.
+
+Part 2b, the old rows (`RERAIL_P2_OLD_ROWS`, a lane a run) against the new, by GPU time:
+
+| Part 2b | ordinary 200 MB, new | old | short strings 200 MB, new | old |
+|---|---|---|---|---|
+| GB10 (a big core) | 43.6 ms | 73.5 | 35.6 | 15.5 |
+| M5 (load 19) | 47.6 | 44.7 | 39.8 | 17.2 |
+| M3 | 87.5 | 75.4 | 70.1 | 14.4 |
+
+At 2 MB the new kernel was faster on ordinary JSON on every GPU (M5 2.2x, M1 Max 2.1x, mini 1.9x, M3 1.3x, GB10
+1.1x) and slower on short strings (1.7x to 2.8x). A string with escapes is one thread's walk either way: 1 MB of them
+285 ms new, 548 old on the GB10.
+
+ncu on the GB10, 2 MB:
+
+| | warp instructions | thread instructions | threads active a warp | registers |
+|---|---|---|---|---|
+| short strings, new | 26.6 M | 535 M | 20 | 144 |
+| short strings, old | 7.8 M | 218 M | 28 | 125 |
+| ordinary, new | 44.8 M | 679 M | 15 | 144 |
+| ordinary, old | 44.1 M | 240 M | 5.4 | 125 |
+
+The new kernel does 2.5 to 2.8 times the old one's work, about 950 thread instructions a record: each turn's scan,
+its walk back a level at a time, the frames' round and the stack's shifts cost about 2,600 instructions a lane, over
+4 records. It gains that back only where the old walk diverges (ordinary JSON on the GB10, 5 of 32 lanes active); on
+the Apple GPUs and wherever the old walk's lanes agree (short strings), it loses. Occupancy is not the bound: moving
+the bases and the frames' round into threadgroup memory took the registers from 184 to 144 and the active warps from
+7.2 to 10.4 a SM, and the time did not move.
+
+On the way: Part 2c's place and F1 read each block's side area after the size phase failed the state (its scratch
+past its room) and laid out none; on CUDA a fault (error 700), on Metal stray reads. Both now stop on a failed state.
+
+Step 6 (removing the old Part 2b) is not done: the new kernel is not yet the faster one.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
