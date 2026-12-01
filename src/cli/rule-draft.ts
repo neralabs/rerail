@@ -917,7 +917,7 @@ function readingEdit(file: RerailFile, base: RuleDocument | undefined, directory
 function readRerailTest(file: string, directory: string): { rerail: RerailFile; rule: RerailRule; tests: AddedRuleTests; binding: NativeBinding } | RuleDraftReport {
   try {
     const rerail = readRerailFile(file);
-    const rule = rerail.described.ok ? rerailRuleOf(rerail.described, rerail.source) : editedRule(rerail, directory);
+    const rule = rerail.described.ok ? rerailRuleOf([{ described: rerail.described, source: rerail.source }]) : editedRule(rerail, directory);
     return { rerail, rule, tests: engineTests(rerail, rule), binding: loadNativeBinding() };
   } catch (error) {
     if (!(error instanceof RuleDraftError)) throw error;
