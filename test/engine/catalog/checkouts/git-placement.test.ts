@@ -454,6 +454,23 @@ describe("a folder below a checkout's top level keeps Git's answer while what Gi
     expect(expectGitsAnswers(web)).toBe(1);
   });
 
+  // NTFS gives a file a 64-bit id; past 2^53 a number rounds it, so two Git folders made one after the other could read
+  // as one, as they did on a Windows runner where the case above failed.
+  it("asks Git again once another checkout whose Git folder's file ids a number reads as the first's is moved into its place", async () => {
+    const root = await temporaryRoot();
+    const top = repository(join(root, "top"));
+    const other = repository(join(root, "other"));
+    const web = join(top, "packages", "web");
+    for (const checkout of [top, other]) mkdirSync(join(checkout, "packages", "web"), { recursive: true });
+    idsPastANumbersPrecision([join(top, ".git"), join(top, ".git", "objects"), join(other, ".git"), join(other, ".git", "objects")]);
+    expect(expectGitsAnswers(top)).toBe(1);
+    expect(expectGitsAnswers(web, web)).toBe(1);
+
+    await rename(top, join(root, "moved"));
+    await rename(other, top);
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
   it("asks Git again once a link the folder is reached through is pointed at another checkout", async () => {
     const root = await temporaryRoot();
     const first = repository(join(root, "first"));
@@ -877,6 +894,25 @@ function searchReadsFrom(before: number, folder: string): string[] {
   return vi.mocked(lstatSync).mock.calls.slice(before).map(([path]) => resolve(String(path))).filter(path => {
     const down = relative(dirname(path), folder);
     return [".git", "HEAD"].includes(basename(path)) && !down.startsWith("..") && !isAbsolute(down);
+  });
+}
+
+/**
+ * Has the lstat of each of `paths`, wherever it is moved, give a file id of its own past 2^53 (2^60 and its place among
+ * `paths`): each is exact as a bigint, and every one reads as the same number.
+ */
+function idsPastANumbersPrecision(paths: readonly string[]): void {
+  const ids = new Map(paths.map((path, index) => [String(lstatSync(path).ino), 2n ** 60n + BigInt(index)]));
+  expect(new Set([...ids.values()].map(Number)).size).toBe(1);
+  const actual = vi.mocked(lstatSync).getMockImplementation()!;
+  vi.mocked(lstatSync).mockImplementation(((path: PathLike, options?: StatSyncOptions) => {
+    const stats = actual(path, options);
+    const id = stats === undefined ? undefined : ids.get(String(stats.ino));
+    if (stats === undefined || id === undefined) return stats;
+    return Object.assign(Object.create(Object.getPrototypeOf(stats) as object) as typeof stats, stats, { ino: typeof stats.ino === "bigint" ? id : Number(id) });
+  }) as typeof lstatSync);
+  cleanups.push(async () => {
+    vi.mocked(lstatSync).mockImplementation(actual);
   });
 }
 
