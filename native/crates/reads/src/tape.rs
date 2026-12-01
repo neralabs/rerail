@@ -681,6 +681,24 @@ pub mod f17 {
         k: usize,
     }
 
+    /// The values of a piece of `count` cells into `out` (`count` long): the bytes widened where none escapes.
+    fn cells_into(b: &[u8], out: &mut [u64]) -> Option<usize> {
+        let count = out.len();
+        let fixed = b.get(..count)?;
+        let escapes = fixed.iter().filter(|&&x| x == 255).count();
+        if escapes == 0 {
+            for (o, &x) in out.iter_mut().zip(fixed) {
+                *o = u64::from(x);
+            }
+        } else {
+            let (mut c, _) = Cells::of(b, count)?;
+            for o in out.iter_mut() {
+                *o = c.next()?;
+            }
+        }
+        Some(count + 4 * escapes)
+    }
+
     impl<'a> Cells<'a> {
         /// `count` cells at the start of `b`, and the bytes after them.
         fn of(b: &'a [u8], count: usize) -> Option<(Cells<'a>, &'a [u8])> {
@@ -730,17 +748,14 @@ pub mod f17 {
         if nb == 0 || nb > BLOCK as usize {
             return None;
         }
-        let (mut shape_c, frame) = Cells::of(shape, nb)?;
-        let (mut lead_c, _) = Cells::of(lead, nb)?;
+        // The shape and the lead gaps widened, the shape's frame record after its cells.
+        let mut closes = [0u64; BLOCK as usize];
+        let mut leads = [0u64; BLOCK as usize];
+        let frame = shape.get(cells_into(shape, &mut closes[..nb])?..)?;
+        cells_into(lead, &mut leads[..nb])?;
         // The lengths' count: one a closing node, and one more a node it closes.
-        let mut m = 0usize;
-        {
-            let (mut c, _) = Cells::of(shape, nb)?;
-            for _ in 0..nb {
-                m += c.next()? as usize;
-            }
-        }
-        let (mut lens_c, _) = Cells::of(lens, m)?;
+        let m: u64 = closes[..nb].iter().sum();
+        let (mut lens_c, _) = Cells::of(lens, usize::try_from(m).ok()?)?;
         let mut at = 0;
         let gap0 = varint(frame, &mut at)?;
         let mut bd = varint(frame, &mut at)?;
@@ -763,9 +778,9 @@ pub mod f17 {
                 f.1 = f.1.wrapping_add(1);
                 f.2 = k;
             }
-            let start = bd.wrapping_add(lead_c.next()?);
+            let start = bd.wrapping_add(leads[x]);
             starts[x] = start;
-            let c = shape_c.next()?;
+            let c = closes[x];
             if c == 0 {
                 stack.push((k, 0, 0, start));
                 bd = start;
@@ -816,53 +831,74 @@ pub mod f17 {
         }
         // Each array's cells, then its side part (`part_into`'s layout: the entries' running counts by sub-block, their
         // rows' low bytes, their values).
-        let gap = |x: usize| if x == 0 { gap0 } else { starts[x].wrapping_sub(starts[x - 1]) };
-        for a in 0..3 {
-            let value = |x: usize| match a {
-                0 => slots[x],
-                1 => gap(x),
-                _ => lengths[x],
-            };
-            let (wa, esc) = (w[a], mask(w[a]));
-            let nsub = nb.div_ceil(SUB_BLOCK as usize);
-            let mut counts = [0u16; BLOCK as usize / SUB_BLOCK as usize];
-            for x in 0..nb {
-                let v = value(x);
-                let cell = if v >= esc {
-                    counts[x / SUB_BLOCK as usize] += 1;
-                    esc
-                } else {
-                    v
-                };
-                let at = o.column[a] + x * wa;
-                dst.get_mut(at..at + wa)?.copy_from_slice(&cell.to_le_bytes()[..wa]);
-            }
-            let total: usize = counts[..nsub].iter().map(|&c| usize::from(c)).sum();
-            let len = if total == 0 { 0 } else { 2 * nsub + total * (1 + vw[a]) };
-            if len != o.side_len[a] {
-                return None;
-            }
-            if total == 0 {
-                continue;
-            }
-            let side = dst.get_mut(o.side[a]..o.side[a] + len)?;
-            let mut run = 0u16;
-            for (b, &c) in counts[..nsub].iter().enumerate() {
-                run += c;
-                side[2 * b..2 * b + 2].copy_from_slice(&run.to_le_bytes());
-            }
-            let (mut low, mut val) = (2 * nsub, 2 * nsub + total);
-            for x in 0..nb {
-                let v = value(x);
-                if v >= esc {
-                    side[low] = (x % SUB_BLOCK as usize) as u8;
-                    low += 1;
-                    side[val..val + vw[a]].copy_from_slice(&v.to_le_bytes()[..vw[a]]);
-                    val += vw[a];
-                }
+        // The gaps in place of the starts (the checkpoints were taken from them).
+        for x in (1..nb).rev() {
+            starts[x] = starts[x].wrapping_sub(starts[x - 1]);
+        }
+        starts[0] = gap0;
+        emit(dst, o, 0, w[0], vw[0], &slots[..nb])?;
+        emit(dst, o, 1, w[1], vw[1], &starts[..nb])?;
+        emit(dst, o, 2, w[2], vw[2], &lengths[..nb])?;
+        Some(())
+    }
+
+    /// Array `a`'s `nb` values (`value`) as format 16's cells of `w` bytes at its column, then its side part.
+    #[inline(always)]
+    fn emit(dst: &mut [u8], o: &Out, a: usize, w: usize, vw: usize, values: &[u64]) -> Option<()> {
+        let nb = values.len();
+        let esc = mask(w);
+        let col = dst.get_mut(o.column[a]..o.column[a] + nb * w)?;
+        let mut counts = [0u16; BLOCK as usize / SUB_BLOCK as usize];
+        match w {
+            1 => cells_out::<1>(col, esc, values, &mut counts),
+            2 => cells_out::<2>(col, esc, values, &mut counts),
+            3 => cells_out::<3>(col, esc, values, &mut counts),
+            4 => cells_out::<4>(col, esc, values, &mut counts),
+            5 => cells_out::<5>(col, esc, values, &mut counts),
+            6 => cells_out::<6>(col, esc, values, &mut counts),
+            7 => cells_out::<7>(col, esc, values, &mut counts),
+            8 => cells_out::<8>(col, esc, values, &mut counts),
+            _ => return None,
+        }
+        let nsub = nb.div_ceil(SUB_BLOCK as usize);
+        let total: usize = counts[..nsub].iter().map(|&c| usize::from(c)).sum();
+        let len = if total == 0 { 0 } else { 2 * nsub + total * (1 + vw) };
+        if len != o.side_len[a] {
+            return None;
+        }
+        if total == 0 {
+            return Some(());
+        }
+        let side = dst.get_mut(o.side[a]..o.side[a] + len)?;
+        let mut run = 0u16;
+        for (b, &c) in counts[..nsub].iter().enumerate() {
+            run += c;
+            side[2 * b..2 * b + 2].copy_from_slice(&run.to_le_bytes());
+        }
+        let (mut low, mut val) = (2 * nsub, 2 * nsub + total);
+        for (x, &v) in values.iter().enumerate() {
+            if v >= esc {
+                side[low] = (x % SUB_BLOCK as usize) as u8;
+                low += 1;
+                side[val..val + vw].copy_from_slice(&v.to_le_bytes()[..vw]);
+                val += vw;
             }
         }
         Some(())
+    }
+
+    /// The cells of `W` bytes, each value or (at `esc` or past it) `esc`, the escapes counted by sub-block.
+    #[inline(always)]
+    fn cells_out<const W: usize>(col: &mut [u8], esc: u64, values: &[u64], counts: &mut [u16; BLOCK as usize / SUB_BLOCK as usize]) {
+        // A sub-block at a time, its escapes counted apart: a loop with no store but the cells'.
+        for ((cs, vs), count) in col.chunks_mut(W * SUB_BLOCK as usize).zip(values.chunks(SUB_BLOCK as usize)).zip(counts.iter_mut()) {
+            let mut n = 0u16;
+            for (c, &v) in cs.chunks_exact_mut(W).zip(vs) {
+                n += u16::from(v >= esc);
+                c.copy_from_slice(&v.min(esc).to_le_bytes()[..W]);
+            }
+            *count = n;
+        }
     }
 }
 

@@ -104,9 +104,20 @@ fn over_view(files: &[File], format: &str, accessor: &access::ViewAccessor) -> (
                 let n = t.len() as u32;
                 let random: Vec<u32> = (0..n).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % u64::from(n.max(1))) as u32 }).collect();
                 let c = VCtx { t: rerail_reads::view_reads::Tape::new(tb, &v, cache.at()), n, random: &random };
+                // Each block decoded before the clock starts, as the tape's own reads' are (`Ctx::new` reads every
+                // node): a row is reads of decoded blocks; `block_decode` is the decode.
+                for b in (0..n).step_by(f16::Z) {
+                    std::hint::black_box(c.t.number(b));
+                }
                 let t0 = Instant::now();
                 let out = (accessor.run)(&c);
-                (out, t0.elapsed())
+                let took = t0.elapsed();
+                if std::env::var_os("TAPE_LAB_COUNTS").is_some() {
+                    // SAFETY: the cache's header, which no read uses now.
+                    let k = unsafe { rerail_reads::view::cache::Counts::read(cache.at()) };
+                    eprintln!("{format} {}: {} blocks, misses {}, failed {}, rotated {}", accessor.name, t.block_count(), k.misses, k.failed, k.rotated);
+                }
+                (out, took)
             }
             _ => unreachable!(),
         };
@@ -129,6 +140,23 @@ fn cache_for(t: &Tape16Z) -> ZCache {
 /// Each block decoded once into a fresh cache (a read of its first node): ns a block, by format (16 reads in place).
 fn decode_row(files: &[File]) {
     let mut row = Vec::new();
+    // `TAPE_LAB_DECODE=FORMAT:N`: that format's decodes N times over (a profile's run), no row.
+    if let Some((f, times)) = std::env::var("TAPE_LAB_DECODE").ok().and_then(|v| v.split_once(':').map(|(f, n)| (f.to_owned(), n.parse::<usize>().unwrap()))) {
+        for _ in 0..times {
+            for file in files {
+                let Some((_, home)) = file.homes.iter().find(|h| h.0 == f) else { continue };
+                let lang = f16::lang(home[f16::head::LANGUAGE]).expect("a language's table");
+                let t = Tape16Z::from_bytes(rerail_tape_format::Vector::from(&home[..])).unwrap();
+                let cache = ZCache::of(std::iter::once(&t));
+                let r = t.reader(lang, Some(&cache)).unwrap();
+                use rerail_tape_format::tape::Tape;
+                for b in 0..t.block_count() {
+                    std::hint::black_box(r.code_and_end(b * f16::Z));
+                }
+            }
+        }
+        return;
+    }
     for format in FORMATS {
         let (mut sum, mut units, mut took) = (0u64, 0u64, Duration::ZERO);
         for file in files {
