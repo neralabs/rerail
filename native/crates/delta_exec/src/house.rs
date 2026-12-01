@@ -26,8 +26,8 @@ pub static HOUSE: Signature = Signature::of(&crate::op::interfaces::HOUSE, Param
 /// The written slots' facts: the rows' runs, their `(row, diff)`s; the names, a row of four words each.
 pub fn house_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     if slot == twin::NAMES {
-        let n = (bytes.len().saturating_sub(BODY_AT)) / 32;
-        return (0..n).map(|i| twin::words(&twin::name(bytes, i)).to_vec()).collect(); // copy: derived (a check's reading of facts)
+        let n = (bytes.len().saturating_sub(BODY_AT)) / twin::STRIDE;
+        return (0..n).map(|i| twin::words(&twin::name(bytes, i)).into_iter().chain([i64::from(twin::added(bytes, i))]).collect()).collect(); // copy: derived (a check's reading of facts)
     }
     let r = Runs::new(bytes);
     (0..r.len()).map(|i| (0..twin::ARITY).map(|c| r.get(i, c)).chain([i64::from(r.diff(i))]).collect()).collect() // copy: derived (a check's reading of facts)
@@ -45,8 +45,9 @@ pub fn places_shape() -> Shape {
 }
 
 /// One launch of `house` over `places` (at most `MAX_BLOCKS` blocks among them): the rows' open runs `runs`, the blobs'
-/// rows at `head`. The names, in the places' order, read once the launch is done (host point: the run's answer).
-pub fn launch(ops: &Runner, dir: &mut Directory, places: &[Placed], head: Option<BlockId>, runs: BlockId) -> Result<Vec<BlobId>, String> {
+/// rows at `head`. The names, in the places' order, each with whether it added its row, read once the launch is done
+/// (host point: the run's answer).
+pub fn launch(ops: &Runner, dir: &mut Directory, places: &[Placed], head: Option<BlockId>, runs: BlockId) -> Result<Vec<(BlobId, bool)>, String> {
     let mut blocks: Vec<(u32, u32)> = Vec::new(); // copy: not block data (the blocks the blobs lie in)
     for p in places {
         // Referred to at its furthest blob's place.
@@ -59,7 +60,7 @@ pub fn launch(ops: &Runner, dir: &mut Directory, places: &[Placed], head: Option
     let rows: Vec<(Vec<i64>, i32)> = places.iter().map(|p| (vec![i64::from(p.block.0), p.at as i64, p.len as i64], 1)).collect(); // copy: not block data (the host's own places)
     let plan = Plan::write(ops, dir, &[Section { tag: Tag::Places, shape: places_shape().encode()?, rows: &rows }])?;
     let (pb, at) = plan.at(Tag::Places).expect("the places' section");
-    let names = dir.make(kind::CONTROL, twin::names_bytes(places.len()));
+    let names = dir.make(kind::CONTROL, twin::names_bytes(places.len())); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
     let placeholder = head.is_none().then(|| dir.make(kind::FACTS, 8));
     let ran = (|| {
         for &(b, end) in &blocks {
@@ -68,7 +69,7 @@ pub fn launch(ops: &Runner, dir: &mut Directory, places: &[Placed], head: Option
         let p = HouseP::of(at as u64, head.map_or(rerail_blocks::layer::NONE, |h| h.0), &blocks).ok_or_else(|| format!("a house of blobs in {} blocks, past {}", blocks.len(), twin::MAX_BLOCKS))?;
         ops.run(dir, &HOUSE, &[pb, head.or(placeholder).expect("a head"), runs, names], &p, Tiling::WHOLE)?;
         let l = dir.read("the blobs' names", &[names])?; // host point: the run's answer (AD-003 B4)
-        Ok::<_, String>((0..places.len()).map(|i| BlobId(twin::name(l.block(0), i))).collect())
+        Ok::<_, String>((0..places.len()).map(|i| (BlobId(twin::name(l.block(0), i)), twin::added(l.block(0), i))).collect()) // host point: the run's answer (AD-003 B4)
     })();
     plan.release(dir);
     dir.release(names);

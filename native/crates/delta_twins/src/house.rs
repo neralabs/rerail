@@ -5,7 +5,7 @@
 
 use crate::{Ctx, Tile, TwinPhase};
 use rerail_blocks::bistate::{ColumnIndex, Read};
-use rerail_blocks::gens::{BODY_AT, Table};
+use rerail_blocks::gens::{BODY_AT, Table, set_word, word};
 use rerail_blocks::layer::{NONE, Runs, runs_claim_in, runs_set_in};
 use rerail_blocks::relation::View;
 
@@ -87,13 +87,13 @@ pub const ARITY: usize = 7;
 
 /// The names block's bytes for `n` blobs.
 pub fn names_bytes(n: usize) -> usize {
-    32 * n.max(1)
+    STRIDE * n.max(1)
 }
 
 /// Item `i`'s name, in the names block.
 pub fn name(names: &[u8], i: usize) -> [u8; 32] {
     let mut out = [0u8; 32];
-    out.copy_from_slice(&names[BODY_AT + 32 * i..BODY_AT + 32 * i + 32]); // copy: memory hierarchy (a name's 32 bytes into registers)
+    out.copy_from_slice(&names[BODY_AT + STRIDE * i..BODY_AT + STRIDE * i + 32]); // copy: memory hierarchy (a name's 32 bytes into registers)
     out
 }
 
@@ -159,6 +159,16 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     out
 }
 
+/// An item's place in the names block: its name's 32 bytes, then whether it added its row (a word), then a word unused.
+pub const STRIDE: usize = 40;
+/// Where in an item's place its added word lies.
+pub const ADDED_AT: usize = 32;
+
+/// Whether item `i` added its row (its place is the one the rows now name for its bytes).
+pub fn added(names: &[u8], i: usize) -> bool {
+    word::<u32>(names, BODY_AT + STRIDE * i + ADDED_AT) != 0
+}
+
 /// A name's four words, as the blobs' rows hold it (`BlobId::words`: little-endian).
 pub fn words(name: &[u8; 32]) -> [i64; 4] {
     core::array::from_fn(|k| i64::from_le_bytes(name[8 * k..8 * k + 8].try_into().expect("8 bytes")))
@@ -183,7 +193,7 @@ fn hash(c: &mut Ctx<'_, '_, '_>, t: Tile) {
         };
         let name = sha256(&table.block(block).expect("a blob's block, reached through the table")[at..at + len]);
         let ([], [names]) = c.views([], [NAMES]);
-        names[BODY_AT + 32 * i..BODY_AT + 32 * i + 32].copy_from_slice(&name); // copy: derived (a blob's name, written where it is computed)
+        names[BODY_AT + STRIDE * i..BODY_AT + STRIDE * i + 32].copy_from_slice(&name); // copy: derived (a blob's name, written where it is computed)
     }
 }
 
@@ -221,12 +231,18 @@ fn probe(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             let add = !earlier && !known(table, p.head, &w) && !open_adds(c.read(RUNS), len0, &w);
             ([w[0], w[1], w[2], w[3], r.get(i, 0), r.get(i, 1), r.get(i, 2)], add)
         };
-        if !add {
-            continue;
-        }
-        let ([], [runs]) = c.views([], [RUNS]);
-        let Some(at) = runs_claim_in(runs, 1) else { continue };
-        runs_set_in(runs, at, &row, 1);
+        let placed = add && {
+            let ([], [runs]) = c.views([], [RUNS]);
+            match runs_claim_in(runs, 1) {
+                Some(at) => {
+                    runs_set_in(runs, at, &row, 1);
+                    true
+                }
+                None => false,
+            }
+        };
+        let ([], [names]) = c.views([], [NAMES]);
+        set_word::<u32>(names, BODY_AT + STRIDE * i + ADDED_AT, u32::from(placed));
     }
 }
 

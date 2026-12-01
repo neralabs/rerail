@@ -1527,6 +1527,9 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
         .collect(); // copy: not block data (the instances' meters)
     let ids: Vec<Vec<u32>> = q.wide.iter().map(|(slots, _)| slots.iter().map(|s| s.0).collect()).collect(); // copy: not block data (the slots' ids, an argument)
     let insts: Vec<Instance<'_>> = ids.iter().zip(&q.wide).map(|(ids, (_, params))| Instance { slots: ids, params }).collect(); // copy: not block data (the launch's arguments)
+    // The blocks it reaches, the batch's once it is queued: `place` may have flushed the batch (room in a device
+    // domain), which forgets the blocks its launches touched, this one's among them.
+    let reached: Vec<BlockId> = launch.ids().to_vec(); // copy: not block data (the blocks the launch reaches, ids)
     let fence = Fence::new();
     let fail = |e: String| {
         fence.mark_committed();
@@ -1547,7 +1550,7 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
         drop(bound);
         return fail(e);
     }
-    dir.queue(Queued { what: q, rooms, bound, fence, held });
+    dir.queue(Queued { what: q, rooms, bound, fence, held }, &reached);
     Ok(())
 }
 

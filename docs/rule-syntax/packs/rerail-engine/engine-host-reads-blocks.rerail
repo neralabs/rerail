@@ -12,6 +12,7 @@
 //   // host point: leaves the engine   its bytes go out (the store's disk, the caller)
 //   // host point: a message           text for an error or a log line
 //   // host point: the run's answer    the run's end: its pins and its refusal, once
+//   // host point: enters the engine  kept state loaded into a process: its exact bytes, then its one answer read (AD-003 A6)
 //   // host point: launch              the runner binding a launch (its descriptor table, its slots' pins)
 // Test code is left out.
 //   let l = dir.read("commit", &[runs])?                       HOST_READ (the directory's read)
@@ -20,8 +21,8 @@
 //   t.now(dir, &key)  t.probe(…)  t.digest(dir, h)            HOST_READ (a trace's state, read on the host)
 //   dir.check_after(check)                                    HOST_READ (a check of what launches wrote)
 
-.violation HOST_READ(at: node) code "HOST_READ" "The host reads this block's bytes: read it in the next operation, on the device it lies on (a decision on it is a gate, a rerun or a room), or mark the line // host point: leaves the engine | a message | the run's answer | launch."
-engine_mark("//[/!]?(?s:.*)\\bhost point: (?:leaves the engine|a message|the run's answer|launch)\\b(?s:.*)").
+.violation HOST_READ(at: node) code "HOST_READ" "The host reads this block's bytes: read it in the next operation, on the device it lies on (a decision on it is a gate, a rerun or a room), or mark the line // host point: leaves the engine | enters the engine | a message | the run's answer | launch."
+engine_mark("//[/!]?(?s:.*)\\bhost point: (?:leaves the engine|enters the engine|a message|the run's answer|launch)\\b(?s:.*)").
 .decl host_read(at: node)
 // The directory's read of blocks: `dir.read("why", &[…])`.
 host_read(at) :- method_call(c, "read", at), call_arg(c, 0, a), kind(a, "string_literal").

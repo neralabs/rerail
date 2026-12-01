@@ -19,7 +19,7 @@ fn the_live_rows_of_the_listed_partitions_through_every_layer() {
     // Listed out of order and twice: sealed, each once.
     let parts = Parts::write(&mut dir, 3, |put| [3, 1, 3].into_iter().for_each(put)).unwrap();
     assert_eq!(parts.len(), 2);
-    assert_eq!(drop_parts(&reg, &mut dir, head, &parts, -1, runs).unwrap(), 3);
+    drop_parts(&reg, &mut dir, head, &parts, -1, runs).unwrap();
     parts.release(&mut dir);
     let l = dir.read("t", &[runs]).unwrap();
     let got = crate::op::Facts::of(drop_facts(&l.table(), 2, l.block(0), None));

@@ -29,9 +29,9 @@ comment's mark on a line or the line above.
 | `engine-no-git-processes` | Decision 0497: gix, never a git process | Steer | 0 |
 | `engine-no-machine-paths` | AGENTS.md: no machine's details in the tree: no home directory in a literal, tests included | Steer | 0 |
 | `engine-no-language-labels` | No language knowledge in the generic layers (the user, 2026-11-26; REVIEW.md) | Steer | 0 |
-| `engine-host-reads-blocks` | The user, 2026-11-30: "the memory is already on the GPU so the next step should stay there": no host read of a block (`dir.read`, a read pin, a block's bytes, a trace's state, a check of what launches wrote), but `// host point: leaves the engine \| a message \| the run's answer \| launch` | Log | 74 |
+| `engine-host-reads-blocks` | The user, 2026-11-30: "the memory is already on the GPU so the next step should stay there": no host read of a block (`dir.read`, a read pin, a block's bytes, a trace's state, a check of what launches wrote), but `// host point: leaves the engine \| enters the engine \| a message \| the run's answer \| launch` | Log | 74 |
 | `engine-host-writes-blocks` | The user, 2026-11-30: "all computation should be happening in operations": no host write of a block (a write pin, `bytes_mut`, `set_word`, `RunsW`), but the runner binding a launch (`// host point: launch`) | Log | 54 |
-| `engine-host-computes-over-blocks` | The same: no host walk of a layout (`Runs`, `Layer`, `View`, `State`, `Read`, a header's words) and no direct call of an operation's twin code; the runner places every computation | Log | 111 |
+| `engine-host-computes-over-blocks` | The same: no host walk of a layout (`Runs`, `Layer`, `View`, `State`, `Read`, a header's words) and no direct call of an operation's twin code; the runner places every computation, but the five marks the reads rule takes (AD-003) | Log | 111 |
 | `engine-host-hashes` | The user, 2026-11-30: "The SHAs should be calculated in parallel in an operation": no host hash | Log | 2 |
 | `engine-no-device-readback` | The user, 2026-11-30: "getting GPU memory onto the host can be terribly expensive": no `sync_host` when a launch or a flush ends; a move the runner placed is marked `// host point: a move` (AD-003's residency) | Steer | 0 |
 

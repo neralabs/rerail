@@ -28,7 +28,7 @@
 //! (`Out`) and committed by `consolidate`. One harness (`harness`) checks every law of any `DeltaOp` over a chain of
 //! edits.
 
-use crate::cache::OpCache;
+use crate::cache::{CacheKey, OpCache};
 #[cfg(any(test, feature = "test-hooks"))]
 use crate::cache::cache_facts;
 use std::marker::PhantomData;
@@ -202,12 +202,19 @@ pub struct Cx<'c> {
 pub struct In<'t, P> {
     ports: Vec<Bistate<View<'t>>>,
     heads: Vec<(Option<BlockId>, Option<BlockId>)>,
+    /// Each port's bound on its rows after (`Trace::bound`: the host's own record, AD-003 B1).
+    bounds: Vec<usize>,
     globals: Vec<GlobalIn>,
     want: WantIn,
     of: PhantomData<fn() -> P>,
 }
 
 impl<'t, P> In<'t, P> {
+    /// Input port `p`'s bound on its rows after: the host's record of its trace (AD-003 B1), no read.
+    pub fn bound(&self, p: PortIn<P>) -> usize {
+        self.bounds[p.0]
+    }
+
     /// The heads the want's bistate is between (`None`: every output wanted).
     pub fn want_heads(&self) -> WantIn {
         self.want
@@ -238,11 +245,18 @@ impl<'t, P> In<'t, P> {
 pub struct At<'t, P> {
     ports: Vec<View<'t>>,
     heads: Vec<Option<BlockId>>,
+    /// Each port's bound on its rows (`Trace::bound`, AD-003 B1).
+    bounds: Vec<usize>,
     globals: Vec<Global>,
     of: PhantomData<fn() -> P>,
 }
 
 impl<'t, P> At<'t, P> {
+    /// Input port `p`'s bound on its rows: the host's record of its trace (AD-003 B1), no read.
+    pub fn bound(&self, p: PortIn<P>) -> usize {
+        self.bounds[p.0]
+    }
+
     /// Input port `p`'s state.
     pub fn port(&self, p: PortIn<P>) -> &View<'t> {
         &self.ports[p.0]
@@ -267,6 +281,8 @@ pub struct Out<P> {
     /// Each port's rows' shape: its trace's.
     shapes: Vec<ShapeW>,
     kept: Vec<Option<BlockId>>,
+    /// Each port's bound on its kept rows (`Trace::bound`, AD-003 B1).
+    kept_rows: Vec<usize>,
     of: PhantomData<fn() -> P>,
 }
 
@@ -383,6 +399,11 @@ impl<P> Out<P> {
         self.kept[port.0]
     }
 
+    /// Port `port`'s bound on its kept rows: the host's record of its trace (AD-003 B1), no read.
+    pub fn kept_rows(&self, port: PortOut<P>) -> usize {
+        self.kept_rows[port.0]
+    }
+
     /// Port `port`'s runs with room for `cap` rows: opened again at that room when it has less and nothing is pushed
     /// yet. An operator that knows the room its run needs (its cache's) asks for it before its first write, and the
     /// run does not outgrow its runs and run again.
@@ -426,19 +447,20 @@ impl Writer {
 /// header marked open before the run's first write.
 pub struct CacheW<C> {
     cache: OpCache,
-    from: u64,
+    from: CacheKey,
     begun: bool,
     of: PhantomData<fn() -> C>,
 }
 
 impl<C: CacheBody> CacheW<C> {
     /// The cache `cache` for a run from state `from`.
-    pub(crate) fn new(cache: OpCache, from: u64) -> CacheW<C> {
+    pub(crate) fn new(cache: OpCache, from: CacheKey) -> CacheW<C> {
         CacheW { cache, from, begun: false, of: PhantomData }
     }
 
     /// `f` of its body, read where it lies, when it holds the run's before (or this run has begun writing it):
-    /// `None` when it reads as ∅.
+    /// `None` when it reads as ∅ (a test operator's reading).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn body<R>(&self, cx: &Cx<'_>, f: impl FnOnce(C::Read<'_>) -> R) -> Result<Option<R>, String> {
         let Some(c) = self.read(cx)? else { return Ok(None) };
         let l = cx.dir.read("an operator's cache", &[c])?;
@@ -446,12 +468,13 @@ impl<C: CacheBody> CacheW<C> {
     }
 
     /// The cache block to read, when it holds the run's before (or this run has begun writing it): `None` when it
-    /// reads as ∅, open or naming another state.
+    /// reads as ∅, open or naming another state (a test operator's reading).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn read(&self, cx: &Cx<'_>) -> Result<Option<BlockId>, String> {
         if self.begun {
             return Ok(Some(self.cache.0));
         }
-        let holds = cache_twin::holds(cx.dir.read("cache", &[self.cache.0])?.block(0), self.from);
+        let holds = cache_twin::holds(cx.dir.read("cache", &[self.cache.0])?.block(0), self.from.digest(cx.dir)?);
         Ok(holds.then_some(self.cache.0))
     }
 
@@ -459,7 +482,7 @@ impl<C: CacheBody> CacheW<C> {
     /// not hold the run's before.
     pub fn write(&mut self, cx: &mut Cx<'_>) -> Result<BlockId, String> {
         if !self.begun {
-            self.cache.begin(cx.ops, cx.dir, self.from)?;
+            self.cache.begin(cx.ops, cx.dir, &self.from)?;
             self.begun = true;
         }
         Ok(self.cache.0)
@@ -513,17 +536,16 @@ fn ports_of<O: DeltaOp>() -> Result<Ports, String> {
 /// An input port's trace and the heads of the run's two states.
 pub type InPort<'a> = (&'a Trace, Option<BlockId>, Option<BlockId>);
 
-/// The digest a cache names: its operator's inputs' states, by content, port by port, then each global's count (an
-/// append-only block's content to its count is fixed).
-fn inputs_digest(dir: &Directory, ports: &[(&Trace, Option<BlockId>)], globals: &[Global]) -> Result<u64, String> {
+/// The state a cache names (AD-003 B3): its operator's inputs' states, by content, port by port (their heads, whose
+/// digest words the cache's operations read where they lie), then its want's (a cache made under one want reads as ∅
+/// under another); and each global's count, the host's own part (an append-only block's content to its count is
+/// fixed).
+fn inputs_key(ports: &[Option<BlockId>], globals: &[Global], want: Option<Option<BlockId>>) -> CacheKey {
     let mut d = 0u64;
-    for (i, (t, h)) in ports.iter().enumerate() {
-        d = rerail_blocks::layer::mix(d ^ t.digest(dir, *h)?.wrapping_add(i as u64));
-    }
     for (i, g) in globals.iter().enumerate() {
         d = rerail_blocks::layer::mix(d ^ g.count.wrapping_add((ports.len() + i) as u64));
     }
-    Ok(d)
+    CacheKey { state: d, heads: ports.iter().copied().chain(want).collect() }
 }
 
 /// The room a port's runs block is first opened with; a run past it runs again at the size it needed.
@@ -659,7 +681,7 @@ impl Instance {
         // a want resumed from a kept run has its rows counted where they lie).
         let held = match self.want_rows {
             Some(n) => n,
-            None => self.want.reading(cx.dir, before, |s| Read::end(s).get() as usize)?,
+            None => self.want.bound(cx.dir),
         };
         let runs = self.want.open(cx.dir, (plan.rows(Tag::Want) + held).max(1));
         let arity = self.want.shape().arity();
@@ -694,15 +716,11 @@ impl Instance {
     /// cache committed with the state the run made when the run wrote it. A run whose runs outgrew their room runs
     /// again at the size they needed, from a cache read as ∅ (its first attempt's writes may be half done).
     pub fn step<O: DeltaOp>(&mut self, op: &O, cx: &mut Cx<'_>, ins: &[InPort<'_>], globals: &[GlobalIn], want: WantIn) -> Result<Work, String> {
-        let befores: Vec<(&Trace, Option<BlockId>)> = ins.iter().map(|p| (p.0, p.1)).collect();
-        let afters: Vec<(&Trace, Option<BlockId>)> = ins.iter().map(|p| (p.0, p.2)).collect();
+        let befores: Vec<Option<BlockId>> = ins.iter().map(|p| p.1).collect(); // copy: not block data (the heads' ids)
+        let afters: Vec<Option<BlockId>> = ins.iter().map(|p| p.2).collect(); // copy: not block data (the heads' ids)
         let (gb, ga): (Vec<Global>, Vec<Global>) = (globals.iter().map(|g| g.side(false)).collect(), globals.iter().map(|g| g.side(true)).collect());
-        let (mut from, mut to) = (inputs_digest(cx.dir, &befores, &gb)?, inputs_digest(cx.dir, &afters, &ga)?);
-        // The state a cache names is its inputs' and its want's: a cache made under one want reads as ∅ under another.
-        if let Some((wb, wa)) = want {
-            from = rerail_blocks::layer::mix(from ^ self.want.digest(cx.dir, wb)?.rotate_left(17));
-            to = rerail_blocks::layer::mix(to ^ self.want.digest(cx.dir, wa)?.rotate_left(17));
-        }
+        let from = inputs_key(&befores, &gb, want.map(|w| w.0));
+        let to = inputs_key(&afters, &ga, want.map(|w| w.1));
         let mut cap = vec![FIRST_RUNS; self.outs.len()];
         let mut ask_cap = vec![FIRST_RUNS; self.asks.len()];
         let mut again = 0;
@@ -713,12 +731,12 @@ impl Instance {
         let _held: Vec<_> = if l9 { outs_before.iter().flatten().filter_map(|&h| cx.dir.block(h)).collect() } else { Vec::new() }; // copy: not block data (handles held)
         loop {
             let runs: Vec<BlockId> = self.outs.iter().zip(&cap).map(|(t, &c)| t.open(cx.dir, c)).collect();
-            let mut out = Out::<O::Ports> { runs, shapes: self.outs.iter().map(|t| *t.shape()).collect(), kept: self.heads(), of: PhantomData };
+            let mut out = Out::<O::Ports> { runs, shapes: self.outs.iter().map(|t| *t.shape()).collect(), kept: self.heads(), kept_rows: self.outs.iter().map(|t| t.bound(cx.dir)).collect(), of: PhantomData };
             let mut asks = Asks::<O::Ports> { runs: self.asks.iter().zip(&ask_cap).map(|(t, &c)| t.as_ref().map(|t| t.open(cx.dir, c))).collect(), of: PhantomData };
             let release = |dir: &mut Directory, out: &Out<O::Ports>, asks: &Asks<O::Ports>| out.runs.iter().chain(asks.runs.iter().flatten()).for_each(|&r| dir.release(r));
             // After an attempt that outgrew its runs, a cache it wrote is open: it reads as ∅, and its first write
             // resets it.
-            let mut cache = CacheW::<O::Cache>::new(self.cache, from);
+            let mut cache = CacheW::<O::Cache>::new(self.cache, from.clone());
             // The validation mode: the operator's own reads of its ports' states and its want's (the host's), counted
             // apart from its launches' (each launch accounts its own).
             let host_reads = std::sync::atomic::AtomicU64::new(0);
@@ -726,7 +744,7 @@ impl Instance {
             let work = {
                 let wanted = want.map_or(Vec::new(), |(b, a)| [b, a].into_iter().flatten().collect());
                 let heads: Vec<BlockId> = ins.iter().flat_map(|p| [p.1, p.2]).flatten().chain(wanted).collect();
-                let l = cx.dir.read("an operator's inputs", &heads)?;
+                let l = cx.dir.read("an operator's inputs", &heads)?; // host point: launch (the operator's inputs pinned, its descriptor table)
                 let table = if validating { l.table().counting(&host_reads) } else { l.table() };
                 let mut ports = Vec::with_capacity(ins.len());
                 for (t, b, a) in ins {
@@ -741,7 +759,7 @@ impl Instance {
                     Some((None, a)) => Some(Bistate::cold(self.want.state(&table, a)?)),
                     Some((b, a)) => Some(Bistate::new(self.want.state(&table, b)?, self.want.state(&table, a)?)),
                 };
-                let input = In { ports, heads: ins.iter().map(|p| (p.1, p.2)).collect(), globals: globals.to_vec(), want, of: PhantomData };
+                let input = In { ports, heads: ins.iter().map(|p| (p.1, p.2)).collect(), bounds: ins.iter().map(|p| p.0.bound(cx.dir)).collect(), globals: globals.to_vec(), want, of: PhantomData };
                 op.delta(cx, &input, w.as_ref(), &mut cache, &mut out, &mut asks)
             };
             let work = match work {
@@ -754,56 +772,51 @@ impl Instance {
             if validating {
                 cx.dir.account(op_name::<O>(), "host", again == 0, 1, host_reads.load(std::sync::atomic::Ordering::Relaxed));
             }
-            let mut over = false;
-            // A runs block nothing began holds no pair (AD-003 A4), and is not read.
-            for (k, &r) in out.runs.iter().enumerate().filter(|(_, r)| cx.dir.begun(**r)) {
-                let l = cx.dir.read("an operator's output", &[r])?;
-                let rr = Runs::new(l.block(0));
-                if rr.needed() > 0 {
-                    cap[k] = rr.len() + rr.needed();
-                    over = true;
-                }
-            }
-            for (p, r) in asks.runs.iter().enumerate() {
-                let Some(r) = r.filter(|r| cx.dir.begun(*r)) else { continue };
-                let l = cx.dir.read("an operator's asks", &[r])?;
-                let rr = Runs::new(l.block(0));
-                if rr.needed() > 0 {
-                    ask_cap[p] = rr.len() + rr.needed();
-                    over = true;
-                }
-            }
-            // The rows its launches' checks counted once they were done (AD-002): the outputs' reads above waited for
-            // them. An attempt run again counts none of its own.
+            // The rows its launches' checks counted once they were done (AD-002). An attempt run again counts none of
+            // its own.
             let (late_read, late_written) = cx.dir.take_late();
-            if over {
-                release(cx.dir, &out, &asks);
+            // Every output and ask committed as its runs lie, in one launch (AD-003 B1: no room check on the host); a
+            // runs block that outgrew its room comes back from the commit's answer with the room its writers needed,
+            // and the step runs again at that room.
+            let answered: u64 = self.outs.iter().map(Trace::answered).sum();
+            enum Port {
+                Out(usize),
+                Ask(usize),
+            }
+            let mut ports: Vec<Port> = Vec::new(); // copy: not block data (which port each commit is)
+            let mut items = Vec::new(); // copy: not block data (the traces to commit)
+            for (k, (t, &r)) in self.outs.iter_mut().zip(&out.runs).enumerate() {
+                items.push((t, r));
+                ports.push(Port::Out(k));
+            }
+            for (p, (t, r)) in self.asks.iter_mut().zip(&asks.runs).enumerate() {
+                if let (Some(t), Some(r)) = (t.as_mut(), *r) {
+                    items.push((t, r));
+                    ports.push(Port::Ask(p));
+                }
+            }
+            if let Err(rooms) = Trace::commit_wide_rooms(cx.ops, cx.dir, &mut items, Tiling::WHOLE)? {
+                for (i, room) in rooms {
+                    match ports[i] {
+                        Port::Out(k) => cap[k] = room,
+                        Port::Ask(p) => ask_cap[p] = room,
+                    }
+                }
                 again += 1;
                 continue;
             }
-            // Every output and ask that got rows committed in one launch, the empty ones let go.
-            let commits = self.outs.iter_mut().zip(out.runs.iter().copied().map(Some)).chain(self.asks.iter_mut().flatten().zip(asks.runs.iter().copied().filter(Option::is_some)));
-            let mut items = Vec::new(); // copy: not block data (the traces to commit)
-            for (t, r) in commits {
-                let r = r.expect("an asked port's runs");
-                if crate::trace::holds_rows(cx.dir, r)? {
-                    items.push((t, r));
-                } else {
-                    cx.dir.release(r);
-                }
-            }
-            if !items.is_empty() {
-                Trace::commit_wide(cx.ops, cx.dir, &mut items, Tiling::WHOLE)?;
-            }
             if cache.begun() {
-                self.cache.commit(cx.ops, cx.dir, to)?;
+                self.cache.commit(cx.ops, cx.dir, &to)?;
             }
             if l9 {
-                self.changed_within(cx.dir, ins, want, &outs_before)?;
+                self.changed_within(cx, ins, want, &outs_before)?;
             }
             let mut work = work;
             work.rows_read += late_read;
             work.rows_written += late_written;
+            // The rows its outputs' commits changed, their answers' (AD-003 B1: the producing operation's count, not
+            // the host's); a commit whose answer waits for an open batch is counted by the run it is taken in.
+            work.rows_written += self.outs.iter().map(Trace::answered).sum::<u64>() - answered;
             if again > 0 {
                 work.excess.push((OUTGROWN, again));
             }
@@ -822,44 +835,28 @@ impl Instance {
     /// L9, checked in the validation mode: a per-partition operator's step changed, in every output, only partitions
     /// its inputs' change or its demand's change names (the want's rows' keys, column 1). A cold input changes every
     /// partition: nothing to check. Refused, naming the output and the partitions, where it breaks.
-    fn changed_within(&self, dir: &Directory, ins: &[InPort<'_>], want: WantIn, outs_before: &[Option<BlockId>]) -> Result<(), String> {
+    fn changed_within(&self, cx: &mut Cx<'_>, ins: &[InPort<'_>], want: WantIn, outs_before: &[Option<BlockId>]) -> Result<(), String> {
         if ins.iter().any(|p| p.1.is_none()) {
             return Ok(());
         }
-        let mut parts = BTreeSet::new(); // copy: derived (the changed partitions, the check's answer)
-        {
-            let wanted = want.map_or(Vec::new(), |(b, a)| [b, a].into_iter().flatten().collect());
-            let heads: Vec<BlockId> = ins.iter().flat_map(|p| [p.1, p.2]).flatten().chain(wanted).collect();
-            let l = dir.read("L9's inputs", &heads)?;
-            let table = l.table();
-            for (t, b, a) in ins {
-                Bistate::new(t.state(&table, *b)?, t.state(&table, *a)?).changed_parts(&mut |p| {
-                    parts.insert(p);
-                });
-            }
-            if let Some((b, a)) = want {
-                let w = match b {
-                    None => Bistate::cold(self.want.state(&table, a)?),
-                    Some(_) => Bistate::new(self.want.state(&table, b)?, self.want.state(&table, a)?),
-                };
-                let key = ColumnIndex::new(1);
-                parts.extend(w.added().map(|id| Read::get(w.after(), id, key)));
-                if let Some(s) = w.before() {
-                    parts.extend(w.gone().map(|id| Read::get(s, id, key)));
-                }
-            }
+        // Each side its trace's two heads and the column its partition lies in (AD-003 C2: one launch an output reads
+        // every change where its layers lie, an anti step on the partition column; the host compares nothing).
+        let side = |t: &Trace, before: Option<BlockId>, after: Option<BlockId>, col: Option<usize>| -> Result<crate::semi::Side, String> {
+            let col = col.or(t.shape().partition()).ok_or("L9: a port with no partition column")?;
+            Ok(crate::semi::Side { before, after, arity: t.shape().arity(), col })
+        };
+        let mut others = Vec::with_capacity(ins.len() + 1); // copy: not block data (the sides' heads)
+        for (t, b, a) in ins {
+            others.push(side(t, *b, *a, None)?);
+        }
+        if let Some((b, a)) = want {
+            others.push(side(&self.want, b, a, Some(1))?);
         }
         for (k, (t, before)) in self.outs.iter().zip(outs_before).enumerate() {
-            let l = t.read(dir, &[*before, t.head()])?;
-            let table = l.table();
-            let mut beyond = Vec::new(); // copy: derived (the breach, named)
-            t.change(&table, *before, t.head())?.changed_parts(&mut |p| {
-                if !parts.contains(&p) {
-                    beyond.push(p);
-                }
-            });
-            if !beyond.is_empty() {
-                return Err(format!("L9: output {k} changed in partitions {beyond:?}, which neither its inputs' change nor its demand's names ({parts:?})"));
+            let mut sides = vec![side(t, *before, t.head(), None)?]; // copy: not block data (the sides' heads)
+            sides.extend(others.iter().copied());
+            if let Some(p) = crate::semi::l9_check(cx.ops, cx.dir, &sides)? {
+                return Err(format!("L9: output {k} changed in partitions [{p}], which neither its inputs' change nor its demand's names"));
             }
         }
         Ok(())
@@ -890,13 +887,13 @@ pub fn apply<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId
     let mut cap = vec![FIRST_RUNS; outs.len()];
     loop {
         let runs: Vec<BlockId> = outs.iter().zip(&cap).map(|(t, &c)| t.open(cx.dir, c)).collect();
-        let mut out = Out::<O::Ports> { runs, shapes: outs.iter().map(|t| *t.shape()).collect(), kept: vec![None; outs.len()], of: PhantomData };
+        let mut out = Out::<O::Ports> { runs, shapes: outs.iter().map(|t| *t.shape()).collect(), kept: vec![None; outs.len()], kept_rows: vec![0; outs.len()], of: PhantomData };
         {
             let heads: Vec<BlockId> = ins.iter().filter_map(|p| p.1).collect();
             let l = cx.dir.read("the reference's inputs", &heads)?;
             let table = l.table();
             let views = ins.iter().map(|(t, h)| t.state(&table, *h)).collect::<Result<Vec<_>, _>>()?;
-            op.run(cx, &At { ports: views, heads: ins.iter().map(|p| p.1).collect(), globals: globals.to_vec(), of: PhantomData }, &mut out)?;
+            op.run(cx, &At { ports: views, heads: ins.iter().map(|p| p.1).collect(), bounds: ins.iter().map(|p| p.0.bound(cx.dir)).collect(), globals: globals.to_vec(), of: PhantomData }, &mut out)?;
         }
         let mut over = false;
         // A port's runs nothing began hold no pair (AD-003 A4).
@@ -1215,8 +1212,9 @@ impl Bench {
         // letting it go), released, its file removed.
         if let Some((id, _)) = &pins {
             let mut keep = bench.dir.reach(&[*id]);
-            // The blocks the blobs' rows name, read where the rows lie.
-            bench.blobs.rows_trace().reading(&bench.dir, bench.blobs.head(), |s| keep.extend(s.live_ids().map(|r| BlockId(Read::get(s, r, ColumnIndex::new(4)) as u32))))?;
+            // The blocks the blobs' rows name beyond them: B4's anti step of the rows against them (AD-003 A6).
+            let named = bench.blobs.named_beyond(&bench.ops, &mut bench.dir, &keep)?;
+            keep.extend(named);
             for b in bench.dir.owned() {
                 if !keep.contains(&b) {
                     bench.dir.release(b);

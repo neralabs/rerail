@@ -88,7 +88,6 @@ impl DeltaOp for Toy {
                 let a = cell(b, id, 0);
                 if keep(a) {
                     w.push(&[cell(b, id, 1), a], -1);
-                    work.rows_written += 1;
                 }
             }
         }
@@ -132,8 +131,7 @@ impl DeltaOp for Toy {
                     work.probes += 1;
                     if keep(cell(a, id, 0)) {
                         w.push(&[cell(a, id, 1), cell(a, id, 0)], 1);
-                        work.rows_written += 1;
-                    }
+                        }
                 }
                 Ok(())
             })?;

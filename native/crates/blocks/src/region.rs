@@ -667,9 +667,10 @@ impl Region {
     }
 
     /// `pin_in`, refused rather than failed. With `handoff` (an operation's slot's CPU use: a write, or a read by its
-    /// id), that use ends as the GPU's begins, under one lock, so nothing else can begin between them (E1: a launch's
-    /// pins held until its fence completes). When the GPU use is refused, the CPU use stays as it was.
-    fn try_pin_in(self: &Arc<Region>, fence: &Arc<Fence>, op: &'static str, write: bool, domain: u32, handoff: Option<(bool, u64)>) -> Result<usize, String> {
+    /// id, and whether the host wrote its bytes), that use ends as the GPU's begins, under one lock, so nothing else
+    /// can begin between them (E1: a launch's pins held until its fence completes). When the GPU use is refused, the
+    /// CPU use stays as it was.
+    fn try_pin_in(self: &Arc<Region>, fence: &Arc<Fence>, op: &'static str, write: bool, domain: u32, handoff: Option<(bool, u64, bool)>) -> Result<usize, String> {
         let mirror = if domain == 0 {
             None
         } else {
@@ -678,8 +679,8 @@ impl Region {
         {
             let mut a = self.lock();
             // The slot's own CPU use is not a conflict: it is the one ending.
-            let mine_w = handoff.is_some_and(|(w, _)| w);
-            let mine_r = handoff.and_then(|(w, id)| (!w).then_some(id));
+            let mine_w = handoff.is_some_and(|(w, _, _)| w);
+            let mine_r = handoff.and_then(|(w, id, _)| (!w).then_some(id));
             let cpu_write = a.write.is_some() && !mine_w;
             let cpu_reads = a.reads.iter().any(|(i, _)| Some(*i) != mine_r);
             let bad = if write {
@@ -703,13 +704,16 @@ impl Region {
             }
             match handoff {
                 // A CPU write's end (`end_write`): the host's bytes are the latest.
-                Some((true, _)) => {
+                Some((true, _, true)) => {
                     a.write = None;
                     a.host = self.top().version.fetch_add(1, AcqRel) + 1;
                     a.host_ranges.clear();
                     self.host_now(&a);
                 }
-                Some((false, rid)) => a.reads.retain(|(i, _)| *i != rid),
+                // A queued write's pin (`pin_block_queued`): the host wrote nothing, so its bytes are no newer than
+                // they were (a device copy that holds the latest keeps it, and is not overwritten by the host's).
+                Some((true, _, false)) => a.write = None,
+                Some((false, rid, _)) => a.reads.retain(|(i, _)| *i != rid),
                 None => {}
             }
             let id = a.id();
@@ -1013,7 +1017,7 @@ impl BlockPin {
     /// first. Refused, the pin given back as it was, when the GPU use cannot begin: no copy in `domain`, or another
     /// domain's write queued.
     pub fn to_fence(mut self, fence: &Arc<Fence>, op: &'static str, domain: u32) -> Result<(), (BlockPin, String)> {
-        match self.r.try_pin_in(fence, op, self.write, domain, Some((self.write, self.id))) {
+        match self.r.try_pin_in(fence, op, self.write, domain, Some((self.write, self.id, !self.queued))) {
             Ok(_) => {
                 self.handed = true;
                 Ok(())

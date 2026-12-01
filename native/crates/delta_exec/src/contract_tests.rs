@@ -106,12 +106,12 @@ fn a_runs_cache_left_open_or_of_another_state_reads_as_empty() {
     let mut dir = Directory::default();
     let c = OpCache::new(&mut dir);
     let cx = Cx { ops: &reg, dir: &mut dir, blobs: &crate::files::BlobRows::new() };
-    c.open(cx.ops, cx.dir, 0).unwrap();
-    c.commit(cx.ops, cx.dir, 7).unwrap();
-    assert_eq!(CacheW::<()>::new(c, 7).read(&cx).unwrap(), Some(c.0));
-    assert_eq!(CacheW::<()>::new(c, 8).read(&cx).unwrap(), None, "another state");
-    c.open(cx.ops, cx.dir, 7).unwrap();
-    assert_eq!(CacheW::<()>::new(c, 7).read(&cx).unwrap(), None, "left open");
+    c.open(cx.ops, cx.dir, &CacheKey::state(0)).unwrap();
+    c.commit(cx.ops, cx.dir, &CacheKey::state(7)).unwrap();
+    assert_eq!(CacheW::<()>::new(c, CacheKey::state(7)).read(&cx).unwrap(), Some(c.0));
+    assert_eq!(CacheW::<()>::new(c, CacheKey::state(8)).read(&cx).unwrap(), None, "another state");
+    c.open(cx.ops, cx.dir, &CacheKey::state(7)).unwrap();
+    assert_eq!(CacheW::<()>::new(c, CacheKey::state(7)).read(&cx).unwrap(), None, "left open");
 }
 
 /// A port set whose declared ports are not its counts (P§12's `type Ports`): its operator's instance is refused.
@@ -278,7 +278,9 @@ fn a_toy_that_writes_past_its_want_fails_d1() {
 fn a_per_partition_step_changing_another_partition_is_refused_in_the_validation_mode() {
     l9_as_it_runs(&mut Bench::new().unwrap(), false).unwrap();
     let e = l9_as_it_runs(&mut Bench::new().unwrap(), true).unwrap_err();
-    assert!(e.contains("L9") && e.contains("[99]") && e.contains("{2}"), "{e}");
+    // The partition beyond, as the check's own answer gives it (AD-003 A3: the partitions the inputs named are no longer
+    // gathered on the host to print).
+    assert!(e.contains("L9") && e.contains("[99]"), "{e}");
 }
 
 /// The harness passes the per-partition toy, L9 by meaning among its laws, and fails the one whose plain function

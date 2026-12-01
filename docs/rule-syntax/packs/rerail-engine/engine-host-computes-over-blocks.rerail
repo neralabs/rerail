@@ -32,7 +32,10 @@ host_compute(at) :- call_name(c, x, at), header_word(x, k), call_arg(c, k, _), !
 header_word("word", 1). header_word("words", 1). header_word("body_len", 0). header_word("refs", 0).
 host_compute(at) :- twin_call(_, at).
 host_compute(at) :- call_name(c, "reads", at), kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier").
-HOST_COMPUTE(at) :- host_compute(at), docof(at, d), !engine_test_doc(d), !in_engine_test(at), !in_operation(at).
+// The five marks every host rule takes (AD-003, "marks are few and fixed"): bytes leaving the engine, kept state
+// entering it (A6: its words read once, as it is loaded), a message's text, the run's answer, the runner's launch.
+engine_mark("//[/!]?(?s:.*)\\bhost point: (?:leaves the engine|enters the engine|a message|the run's answer|launch)\\b(?s:.*)").
+HOST_COMPUTE(at) :- host_compute(at), docof(at, d), !engine_test_doc(d), !in_engine_test(at), !in_operation(at), engine_mark(re), !marked_by(at, re).
 
 .test host_computes exactly
     .fixture "native/crates/delta_exec/src/l1.rs" ```

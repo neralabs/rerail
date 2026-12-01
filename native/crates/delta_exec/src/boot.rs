@@ -43,7 +43,7 @@
 use crate::contract::{Bench, Global, GlobalIn, Instance, Work};
 use crate::dir::{BlockId, Directory};
 use crate::drop::{Parts, drop_parts};
-use crate::files::{Answer, Answerer, Doc, DocIds, Intern, Load, Load1, LeavesW, Parse, Reach, World, key_of, probe};
+use crate::files::{Answer, Answerer, Doc, DocIds, Intern, Load, Load1, LeavesW, Parse, Reach, World};
 use crate::kform::RELATIONS;
 use crate::contract::asks_shape;
 use crate::k0::named_blocks;
@@ -52,7 +52,6 @@ use crate::semi::{self, How, Side};
 use crate::op::{Runner, Tiling};
 use crate::sym::Atoms;
 use crate::trace::{RollUp, Row, Trace, open_runs};
-use rerail_blocks::bistate::{ColumnIndex, Read};
 use rerail_blocks::block::kind;
 use rerail_blocks::gens::BODY_AT;
 
@@ -86,19 +85,37 @@ impl DocSet {
         Ok(DocSet { world, tape, kept, covered: None, resident_at: None, asked_at: None })
     }
 
-    /// The row of the document at `path`, by its path's symbol (the set's index on its path), when it has one.
+    /// The document at `path` (decision 0052 §3: its key from its path's hash, the next one on a collision): its key
+    /// and its row, when the set has one, else the key it takes. Each key looked up in the set by `Trace::lookup`
+    /// (AD-003 B6: the host's record, else one step on the device), from the path's hash, until a key holds no row
+    /// or the path's own.
+    fn walk(&mut self, bench: &mut Bench, atoms: Atoms, path: &str) -> Result<(i64, Option<Row>), String> {
+        let p = match self.tape.head() {
+            Some(_) => self.world.names.symbol(&bench.ops, &mut bench.dir, atoms, path)?,
+            None => None,
+        };
+        let mut k = rerail_blocks::blob::doc_key(path);
+        loop {
+            let row = match self.tape.head() {
+                Some(_) => self.tape.lookup(&bench.ops, &mut bench.dir, &[&[k]])?[0],
+                None => None,
+            };
+            match row {
+                None => return Ok((k, None)),
+                Some(r) if Some(r[TAPE_PATH]) == p => return Ok((k, Some(r))),
+                Some(_) => k = rerail_blocks::blob::next_key(k),
+            }
+        }
+    }
+
+    /// The row of the document at `path`, when the set has one.
     fn row_at(&mut self, bench: &mut Bench, atoms: Atoms, path: &str) -> Result<Option<Row>, String> {
-        let Some(h) = self.tape.head() else { return Ok(None) };
-        let Some(p) = self.world.names.symbol(&bench.ops, &mut bench.dir, atoms, path)? else { return Ok(None) };
-        self.tape.reading(&bench.dir, Some(h), |s| Read::matching(s, &[ColumnIndex::new(TAPE_PATH as u16)], &[p]).next().map(|r| Row::of(s, r)))
+        Ok(self.walk(bench, atoms, path)?.1)
     }
 
     /// The key of the document at `path` (decision 0052 §3, from its path's hash): its row's, when the set has one.
     pub fn key(&mut self, bench: &mut Bench, atoms: Atoms, path: &str) -> Result<i64, String> {
-        Ok(match self.row_at(bench, atoms, path)? {
-            Some(r) => r[0],
-            None => key_of(path, |k| probe(&bench.dir, &self.tape, &[k]).ok().flatten().is_some()),
-        })
+        Ok(self.walk(bench, atoms, path)?.0)
     }
 
     /// The documents nothing asks for any more let go (P§7, "a file goes as X → ∅ when nothing asks for it"): one
@@ -123,11 +140,11 @@ impl DocSet {
             (Some((ca, cs)), Some(t)) if chained(&self.tape, cs) && chained(t, ca) => Some((ca, cs)),
             _ => None,
         };
-        let n = self.tape.reading(&bench.dir, Some(h), |s| Read::end(s).get() as usize)?;
+        let n = self.tape.bound(&bench.dir);
         let a = Side { before: since.and_then(|s| s.1), after: Some(h), arity: TAPE_ARITY, col: 0 };
         let b = asks.map(|t| Side { before: since.and_then(|s| s.0), after: t.head(), arity: 1, col: 0 });
         let nk = match asks {
-            Some(t) => t.reading(&bench.dir, t.head(), |s| Read::end(s).get() as usize)?,
+            Some(t) => t.bound(&bench.dir),
             None => 0,
         };
         let (rows, keys) = (self.tape.open(&mut bench.dir, n), open_runs(&mut bench.dir, &asks_shape().encode()?, nk));
@@ -139,7 +156,7 @@ impl DocSet {
                 return Err(e);
             }
         };
-        let chosen = semi::select(&bench.ops, &mut bench.dir, &a, b.as_ref().map(|b| (b, keys)), How::UNMATCHED, rows, parts).and_then(|l| semi::parts_of(&bench.dir, l, parts));
+        let chosen = semi::select(&bench.ops, &mut bench.dir, &a, b.as_ref().map(|b| (b, keys)), How::UNMATCHED, rows, parts).map(|l| semi::parts_of(l, parts, n));
         release(&mut bench.dir);
         let parts = match chosen {
             Ok(p) => p,
@@ -158,10 +175,14 @@ impl DocSet {
 
     /// The set's tape and L1's tape port's asks rolled up at a run's end (`Trace::roll_up_run`, each since its head at
     /// the run's start), the tape from `tape_was` and the asks from `asks_was` to `asks_now`: where the set was last
-    /// read against the asks at both heads, it is so still at the rolled-up ones (a roll-up changes no state).
+    /// read against the asks at both heads, it is so still at the rolled-up ones (a roll-up changes no state); and the
+    /// asks' answer against the names the run named, at the asks' head.
     pub fn rolled_up(&mut self, tape_was: Option<BlockId>, asks_was: Option<BlockId>, asks_now: Option<BlockId>) {
         if self.covered == Some((asks_was, tape_was)) {
             self.covered = Some((asks_now, self.tape.head()));
+        }
+        if let Some(a) = self.asked_at.as_mut().filter(|a| a.0 == asks_was) {
+            a.0 = asks_now;
         }
     }
 
@@ -307,7 +328,7 @@ impl DocSet {
             return Ok(());
         }
         bench.blobs.forget_dead(&bench.ops, &mut bench.dir)?;
-        let n = self.tape.reading(&bench.dir, Some(h), |s| Read::end(s).get() as usize)?;
+        let n = self.tape.bound(&bench.dir);
         let (blocks, missing) = match bench.blobs.head() {
             Some(b) => named_blocks(&bench.ops, &mut bench.dir, h, TAPE_ARITY, n, b, DOC_COLS)?,
             // No blob at all: every document is to load (`change_rows` from ∅, the keys of the rows it adds).
@@ -316,12 +337,16 @@ impl DocSet {
             }
         };
         let loaded = (|| {
-            for i in 0..missing.len() {
-                let d = nth(&bench.dir, &missing, i)?;
-                let row = probe(&bench.dir, &self.tape, &[d])?.ok_or("a document the set names, its row")?;
+            // The documents to load from disk: the host reads files, outside the engine, so it reads which (one read
+            // of the launch's answer, no count before it).
+            for d in answered(&bench.dir, &missing)? {
+                let row = crate::files::lookup(&bench.ops, &mut bench.dir, &mut self.tape, &[d])?.ok_or("a document the set names, its row")?;
                 self.world.resident(&bench.ops, &mut bench.dir, &mut bench.blobs, d, row_blobs(&row).0)?;
             }
-            blocks.each(&bench.dir, &mut |b| bench.dir.touch(BlockId(b as u32)))?;
+            // The blocks the set names, kept resident: the residency's own record (its answer).
+            for b in answered(&bench.dir, &blocks)? {
+                bench.dir.touch(BlockId(b as u32));
+            }
             // The blobs loaded, housed, committed before a launch reads their rows.
             bench.blobs.commit(&bench.ops, &mut bench.dir)
         })();
@@ -344,7 +369,7 @@ impl DocSet {
             }
         };
         let a = Side { before: None, after: Some(h), arity: TAPE_ARITY, col: 0 };
-        let ran = semi::select(&bench.ops, &mut bench.dir, &a, None, How { neg: false, parts_sign: 1 }, rows, parts).and_then(|l| semi::parts_of(&bench.dir, l, parts));
+        let ran = semi::select(&bench.ops, &mut bench.dir, &a, None, How { neg: false, parts_sign: 1 }, rows, parts).map(|l| semi::parts_of(l, parts, n));
         bench.dir.release(rows);
         if ran.is_err() {
             bench.dir.release(parts);
@@ -353,17 +378,14 @@ impl DocSet {
     }
 }
 
-/// The `i`th partition a sealed parts block lists, read where it lies.
-fn nth(dir: &Directory, parts: &Parts, i: usize) -> Result<i64, String> {
-    let mut v = None;
-    let mut k = 0;
-    parts.each(dir, &mut |p| {
-        if k == i {
-            v = Some(p);
-        }
-        k += 1;
-    })?;
-    v.ok_or_else(|| format!("a parts block's place {i}"))
+/// The partitions a sealed parts block lists, read once as the run's answer: what the host acts on outside the engine
+/// (files to load, the residency's record).
+fn answered(dir: &Directory, parts: &Parts) -> Result<Vec<i64>, String> {
+    if parts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let l = dir.read("a parts block's answer", &[parts.id()])?; // host point: the run's answer (what the host acts on outside the engine)
+    Ok(rerail_delta_twins::drop::parts(l.block(0)).collect()) // copy: derived (the run's answer) host point: the run's answer
 }
 
 /// Where a run left each trace it read or wrote (B§8's `Pins`): the document set's head, L1's outputs' heads, its
@@ -420,17 +442,17 @@ impl Pins {
     /// between keeping one and letting the last go): `None` when none was kept. The atoms' block is the store's own,
     /// opened by its path: its count is the pins'.
     pub fn open(dir: &Directory) -> Result<Option<(BlockId, Pins)>, String> {
-        let word = |b: &[u8], i: usize| b.get(BODY_AT + 8 * i..BODY_AT + 8 * i + 8).map(|_| rerail_blocks::gens::word::<i64>(b, BODY_AT + 8 * i));
+        let word = |b: &[u8], i: usize| b.get(BODY_AT + 8 * i..BODY_AT + 8 * i + 8).map(|_| rerail_blocks::gens::word::<i64>(b, BODY_AT + 8 * i)); // host point: enters the engine
         let mut best = None;
         // Kept state enters the engine as a load of its exact bytes (AD-003 A6): the run's answer a kept run left.
         for id in dir.unreferred() {
             let l = dir.read("the run's pins", &[id])?; // host point: enters the engine
             let b = l.block(0);
-            if word(b, 0) != Some(PINS_MAGIC) {
+            if word(b, 0) != Some(PINS_MAGIC) { // host point: enters the engine
                 continue;
             }
-            let n = word(b, 2).unwrap_or(0) as usize + word(b, 3).unwrap_or(0) as usize;
-            if word(b, HEAD + n - 1).is_none() {
+            let n = word(b, 2).unwrap_or(0) as usize + word(b, 3).unwrap_or(0) as usize; // host point: enters the engine
+            if word(b, HEAD + n - 1).is_none() { // host point: enters the engine
                 return Err("a kept pins block, short".to_string());
             }
             best = Some(id);
@@ -439,7 +461,7 @@ impl Pins {
         // Its words read where the block holds them.
         let l = dir.read("the run's pins", &[id])?; // host point: enters the engine
         let b = l.block(0);
-        let w = |i: usize| word(b, i).expect("a kept pins block's word");
+        let w = |i: usize| word(b, i).expect("a kept pins block's word"); // host point: enters the engine
         let head = |x: i64| (x >= 0).then_some(BlockId(x as u32));
         let (outs, asks) = (w(2) as usize, w(3) as usize);
         Ok(Some((id, Pins {
@@ -485,7 +507,7 @@ impl Asked {
         let plan = crate::plan::Plan::write(&bench.ops, &mut bench.dir, &[crate::plan::Section { tag: crate::plan::Tag::Asked, shape, rows: &rows }])?;
         let head = asks.and_then(Trace::head);
         let held = match (asks, head) {
-            (Some(t), Some(_)) => t.reading(&bench.dir, head, |s| Read::end(s).get() as usize)?,
+            (Some(t), Some(_)) => t.bound(&bench.dir),
             _ => 0,
         };
         let runs = crate::trace::open_runs(&mut bench.dir, &shape, held + named.len());

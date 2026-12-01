@@ -206,14 +206,14 @@ UKL_INLINE bool same_cols(CBlk t, uint32_t s, uint32_t id, CBlk g, uint32_t k, u
 
 // Given row `k`'s change of the state `s`, by key: a row the state holds as it is changes nothing; else the state's
 // rows of its key go (−1) and it comes (+1). Written at `at..` of `r` when set; how many. The state's rows are found
-// by a probe on the first column (every row for a key of none).
+// by a probe of the key (every row for a key of none).
 UKL_INLINE uint32_t replaced_one(CBlk t, uint32_t s, CBlk g, uint32_t k, uint32_t arity, uint32_t key, Blk r, uint32_t at) {
     if (runs_sign(g, k) == 0) return 0u;
     if (runs_sign(g, k) < 0) {
         // A key taken out: the state's rows of its key go, and none comes.
         if (s == NONE || key == 0u) return 0u;
         uint32_t n = 0u;
-        Probe p = probe_of(t, s, 0u, runs_get(g, k, 0u));
+        Probe p = probe_of_key(t, s, g, k, key);
         for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p))
             if (same_cols(t, s, id, g, k, key)) {
                 if (r != (Blk)0) {
@@ -232,12 +232,12 @@ UKL_INLINE uint32_t replaced_one(CBlk t, uint32_t s, CBlk g, uint32_t k, uint32_
         }
         return 1u;
     }
-    Probe p = probe_of(t, s, 0u, runs_get(g, k, 0u));
+    Probe p = probe_of_key(t, s, g, k, key);
     for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p))
         if (same_cols(t, s, id, g, k, arity)) return 0u;
     uint32_t n = 0u;
     if (key > 0u) {
-        p = probe_of(t, s, 0u, runs_get(g, k, 0u));
+        p = probe_of_key(t, s, g, k, key);
         for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p))
             if (same_cols(t, s, id, g, k, key)) {
                 if (r != (Blk)0) {
@@ -348,4 +348,80 @@ DELTA_GROUPS(anti_rows_anti)
     DELTA_GROUP_ITEM(one);
     ReplaceP q = PARAMS(ReplaceP);
     replace_group(t, q, SLOT(1) + q.given_at, SLOT(2), lid, lsz, scratch, sh __UKL_ARGS);
+}
+
+// `l9_check` (AD-003 C2, L9 in the validation mode): whether a per-partition operator's output's change (side 0) has a
+// row whose partition no other side's change (its inputs', its demand's) has a row of. One threadgroup: a lane an
+// output candidate, each changed row's partition sought among every other side's candidates where their layers lie
+// (the key block's references reach every head). Its answer, one word, into control.
+// Side `k`'s before head, after head and column.
+UKL_INLINE uint32_t l9_before(UKL_GLOBAL const L9P* q, uint32_t k) { return k == 0u ? q->b0 : k == 1u ? q->b1 : k == 2u ? q->b2 : k == 3u ? q->b3 : k == 4u ? q->b4 : q->b5; }
+UKL_INLINE uint32_t l9_after(UKL_GLOBAL const L9P* q, uint32_t k) { return k == 0u ? q->a0 : k == 1u ? q->a1 : k == 2u ? q->a2 : k == 3u ? q->a3 : k == 4u ? q->a4 : q->a5; }
+UKL_INLINE uint32_t l9_col(UKL_GLOBAL const L9P* q, uint32_t k) { return k == 0u ? q->c0 : k == 1u ? q->c1 : k == 2u ? q->c2 : k == 3u ? q->c3 : k == 4u ? q->c4 : q->c5; }
+
+// Row `id`'s sign in the change from `before` to `after` (`semi_row` with no `B`): −1 gone (its values read from the
+// before state), +1 added (from the after state), 0 neither.
+UKL_INLINE int32_t l9_sign(CBlk t, uint32_t before, uint32_t after, uint32_t id) {
+    bool b = state_live(t, before, id), a = state_live(t, after, id);
+    return b && !a ? -1 : a && !b ? 1 : 0;
+}
+
+// Whether side `k`'s change has a row whose value in its column is `v`.
+UKL_INLINE bool l9_names(CBlk t, UKL_GLOBAL const L9P* q, uint32_t k, int64_t v) {
+    Bi s = {l9_before(q, k), l9_after(q, k)};
+    uint32_t col = l9_col(q, k);
+    Cands c = cands_of(t, s);
+    for (uint32_t i = 0u; i < c.n; i++) {
+        uint32_t id = cand_id(t, c, i);
+        int32_t g = id != NONE ? l9_sign(t, s.before, s.after, id) : 0;
+        if (g != 0 && state_get(t, g < 0 ? s.before : s.after, id, col) == v) return true;
+    }
+    return false;
+}
+
+DELTA_COUNT(l9_check_l9_items) { return 1u; }
+DELTA_GROUPS(l9_check_l9)
+{
+    DELTA_GROUP_ITEM(one);
+    UKL_GLOBAL const L9P* q = &PARAMS(L9P);
+    uint32_t n = q->n < 6u ? q->n : 6u, beyond = 0u;
+    if (n > 0u) {
+        Bi o = {l9_before(q, 0u), l9_after(q, 0u)};
+        uint32_t col = l9_col(q, 0u);
+        Cands c = cands_of(t, o);
+        for (uint32_t i = lid; i < c.n; i += lsz) {
+            uint32_t id = cand_id(t, c, i);
+            int32_t g = id != NONE ? l9_sign(t, o.before, o.after, id) : 0;
+            if (g == 0) continue;
+            int64_t v = state_get(t, g < 0 ? o.before : o.after, id, col);
+            bool named = false;
+            for (uint32_t k = 1u; k < n && !named; k++) named = l9_names(t, q, k, v);
+            beyond += named ? 0u : 1u;
+        }
+    }
+    beyond = ukl_tg_sum(beyond, lid, lsz, scratch __UKL_ARGS);
+    if (lid == 0u) {
+        // The least partition beyond, sought again by one lane (the validation mode's: no hurry).
+        int64_t first = 0;
+        if (beyond != 0u) {
+            Bi o = {l9_before(q, 0u), l9_after(q, 0u)};
+            uint32_t col = l9_col(q, 0u);
+            Cands c = cands_of(t, o);
+            bool any = false;
+            for (uint32_t i = 0u; i < c.n; i++) {
+                uint32_t id = cand_id(t, c, i);
+                int32_t g = id != NONE ? l9_sign(t, o.before, o.after, id) : 0;
+                if (g == 0) continue;
+                int64_t v = state_get(t, g < 0 ? o.before : o.after, id, col);
+                bool named = false;
+                for (uint32_t k = 1u; k < n && !named; k++) named = l9_names(t, q, k, v);
+                if (!named && (!any || v < first)) first = v;
+                any = any || !named;
+            }
+        }
+        Blk ctl = SLOT(0);
+        U64(ctl, BODY_AT) = 24u;
+        U32(ctl, BODY_AT + 8u) = beyond != 0u ? 1u : 0u;
+        I64(ctl, BODY_AT + 16u) = first;
+    }
 }

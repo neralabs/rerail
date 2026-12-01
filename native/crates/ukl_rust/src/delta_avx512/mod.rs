@@ -60,6 +60,8 @@ mod semi_replace_rows_replace_items;
 mod semi_replace_rows_replace;
 mod semi_anti_rows_anti_items;
 mod semi_anti_rows_anti;
+mod semi_l9_check_l9_items;
+mod semi_l9_check_l9;
 mod semi_semi_change_header_items;
 mod semi_semi_change_header;
 mod semi_change_rows_header_items;
@@ -195,13 +197,13 @@ mod cube_square_map;
 
 /// Each program's digest (`crate::digest` of its text, no defines).
 pub const PROGRAMS: [u64; 10] = [
-    0x3d2779048bf6b577, // cache
+    0x2e5d6a539fd08ba9, // cache
     0x5e183e2ec9807eca, // drop
-    0x2f50673a09258beb, // semi
+    0x7875b935e8a879b3, // semi
     0x5e7d46e917ad6307, // k0
     0xc8af893e48553ebc, // intern
-    0x9ccdc4f07d1aa92a, // trace
-    0x107c09f3047c64c7, // house
+    0xd7a9f608d8ad1780, // trace
+    0x9f52891ef642906c, // house
     0xd934636f8bbbe1b1, // refs
     0x789ccb777571dcb3, // square
     0xa815dec1e4e9206f, // cube
@@ -210,7 +212,7 @@ pub const PROGRAMS: [u64; 10] = [
 /// The kernels of the program of digest `d`, each its name and Rust; none for another.
 pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
     match d {
-        0x3d2779048bf6b577 => vec![
+        0x2e5d6a539fd08ba9 => vec![
             ("delta_batch_in", cache_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", cache_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("cache_open_open_items", cache_cache_open_open_items::cache_open_open_items_w16 as Kernel),
@@ -237,7 +239,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("drop_parts_header_items", drop_drop_parts_header_items::drop_parts_header_items_w16 as Kernel),
             ("drop_parts_header", drop_drop_parts_header::drop_parts_header_w16 as Kernel),
         ],
-        0x2f50673a09258beb => vec![
+        0x7875b935e8a879b3 => vec![
             ("delta_batch_in", semi_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", semi_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("semi_change_semi_items", semi_semi_change_semi_items::semi_change_semi_items_w16 as Kernel),
@@ -248,6 +250,8 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("replace_rows_replace", semi_replace_rows_replace::replace_rows_replace_w16 as Kernel),
             ("anti_rows_anti_items", semi_anti_rows_anti_items::anti_rows_anti_items_w16 as Kernel),
             ("anti_rows_anti", semi_anti_rows_anti::anti_rows_anti_w16 as Kernel),
+            ("l9_check_l9_items", semi_l9_check_l9_items::l9_check_l9_items_w16 as Kernel),
+            ("l9_check_l9", semi_l9_check_l9::l9_check_l9_w16 as Kernel),
             ("semi_change_header_items", semi_semi_change_header_items::semi_change_header_items_w16 as Kernel),
             ("semi_change_header", semi_semi_change_header::semi_change_header_w16 as Kernel),
             ("change_rows_header_items", semi_change_rows_header_items::change_rows_header_items_w16 as Kernel),
@@ -291,7 +295,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("names_find_items", intern_names_find_items::names_find_items_w16 as Kernel),
             ("names_find", intern_names_find::names_find_w16 as Kernel),
         ],
-        0x9ccdc4f07d1aa92a => vec![
+        0xd7a9f608d8ad1780 => vec![
             ("delta_batch_in", trace_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", trace_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("consolidate_sort_items", trace_consolidate_sort_items::consolidate_sort_items_w16 as Kernel),
@@ -367,7 +371,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("merge_header_items", trace_merge_header_items::merge_header_items_w16 as Kernel),
             ("merge_header", trace_merge_header::merge_header_w16 as Kernel),
         ],
-        0x107c09f3047c64c7 => vec![
+        0x9f52891ef642906c => vec![
             ("delta_batch_in", house_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", house_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("house_hash_items", house_house_hash_items::house_hash_items_w16 as Kernel),

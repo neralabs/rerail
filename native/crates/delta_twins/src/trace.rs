@@ -100,8 +100,11 @@ pub const HEAD_BELOW: u64 = 1;
 pub const HEAD_MADE: u64 = 2;
 pub const HEAD_MERGED: u64 = 3;
 
-/// Control's words: the refusal, the new layer's rows, its rows added and gone, and the newest layers due to merge.
-pub const CONTROL_BYTES: usize = 64;
+/// Control's words: the refusal, the new layer's rows, its rows added and gone, the newest layers due to merge, the
+/// layer below them, the head word, and the pairs the commit took in.
+pub const CONTROL_BYTES: usize = 72;
+/// The pairs a commit took in: its runs' (AD-003 B1: the count of what its writers pushed, the commit's answer).
+pub const PAIRS_AT: usize = BODY_AT + 64;
 
 // ---- the source ---------------------------------------------------------------------------------------------------
 
@@ -1098,6 +1101,7 @@ fn seal<O: Op>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     } else {
         HEAD_MADE
     };
+    let pairs = if cons { Runs::new(c.read(0)).len() as u64 } else { 0 };
     let ([], [ctl]) = c.views([], [O::CTL_SLOT]);
     if !gated {
         set_word::<u64>(ctl, BODY_AT, CONTROL_BYTES as u64);
@@ -1107,6 +1111,7 @@ fn seal<O: Op>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         set_word::<u64>(ctl, BODY_AT + 32, gone);
         set_word::<u64>(ctl, BODY_AT + 40, due);
         set_word::<u64>(ctl, DUE_BELOW_AT, u64::from(due_below));
+        set_word::<u64>(ctl, PAIRS_AT, pairs);
     }
     set_word::<u64>(ctl, HEAD_AT, head);
     if refused != 0 {
@@ -1147,6 +1152,12 @@ pub fn due_range(table: &Table<'_>, below: u32, size: u64) -> (u64, u32) {
 /// Control's head word (AD-003 B2): `HEAD_BELOW`, `HEAD_MADE` or `HEAD_MERGED`; 0 for a refused change.
 pub fn head_word(control: &[u8]) -> u64 {
     word::<u64>(control, HEAD_AT)
+}
+
+/// The pairs a commit took in (AD-003 B1: the count is the writers' own, answered by `consolidate`): what the run's
+/// writes pushed into its runs.
+pub fn pairs_taken(control: &[u8]) -> u64 {
+    word::<u64>(control, PAIRS_AT)
 }
 
 /// Control's layer below the range due to merge.

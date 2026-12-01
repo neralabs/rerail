@@ -5,11 +5,35 @@
 #include <ukl/delta/trace.h>
 #include <ukl/delta/par.h>
 
+// `rerail_blocks::layer::mix`.
+UKL_INLINE uint64_t cache_mix(uint64_t z) {
+    z = (z ^ (z >> 30u)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27u)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31u);
+}
+
+// The key's head `i`.
+UKL_INLINE uint32_t cache_head(CacheP q, uint32_t i) {
+    return i == 0u ? q.h0 : i == 1u ? q.h1 : i == 2u ? q.h2 : i == 3u ? q.h3 : i == 4u ? q.h4 : i == 5u ? q.h5 : i == 6u ? q.h6 : q.h7;
+}
+
+// The state's key (AD-003 B3, the twin's `key`): the host's part mixed with each head's state digest word, read where
+// the head lies (the key block's references reach it).
+UKL_INLINE uint64_t cache_key(CacheP q, CLIF_BLOCK_SPACE const uint8_t* t) {
+    uint64_t d = q.state;
+    for (uint32_t i = 0u; i < q.n && i < 8u; i++) {
+        uint32_t h = cache_head(q, i);
+        uint64_t g = h == NONE ? 0ull : U64(blk(t, h), LAYER_STATE_DIGEST_AT);
+        d = cache_mix(d ^ (g + (uint64_t)i));
+    }
+    return d;
+}
+
 DELTA_ONE(cache_open_open)
 {
     DELTA_ITEM(one);
     Blk h = SLOT(0);
-    uint64_t from = PARAMS(CacheP).state;
+    uint64_t from = cache_key(PARAMS(CacheP), t);
     bool held = U64(h, CACHE_OPEN_AT) == 0u && U64(h, CACHE_STATE_AT) == from;
     U64(h, BODY_AT) = CACHE_BYTES;
     U64(h, CACHE_HELD_AT) = held ? 1u : 0u;
@@ -27,7 +51,7 @@ DELTA_ONE(cache_commit_commit)
 {
     DELTA_ITEM(one);
     Blk h = SLOT(0);
-    U64(h, CACHE_STATE_AT) = PARAMS(CacheP).state;
+    U64(h, CACHE_STATE_AT) = cache_key(PARAMS(CacheP), t);
     U64(h, CACHE_OPEN_AT) = 0u;
 }
 

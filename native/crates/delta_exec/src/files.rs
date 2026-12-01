@@ -48,6 +48,12 @@ pub use rerail_blocks::blob::{BlobId, Placed};
 /// a housing; a blob is found by a probe of its name at the trace's head.
 pub struct BlobRows {
     rows: Trace,
+    /// The host's record of where blobs lie (AD-003 B6): each place `house` added a row for, and each row a lookup
+    /// found. A blob's row never changes while its block lives (a blob is never versioned), so an entry holds while
+    /// no block has died: a slab retired or dropped (`known_at`, the residency's counts it was made at) lets the
+    /// record go, since a dead block's id may name a new block, which `dir.alive` cannot tell from the old one.
+    known: std::collections::HashMap<[i64; 4], Placed>, // copy: not block data (the host's record of its answers)
+    known_at: Option<(u64, u64)>,
     /// The residency's counts (slabs retired, dropped) when the dead blobs were last forgotten (`forget_dead`): a
     /// blob's block goes only when the residency retires or drops its slab, so while they stay none died.
     checked: Option<(u64, u64)>,
@@ -68,12 +74,12 @@ impl Default for BlobRows {
 impl BlobRows {
     /// No blob.
     pub fn new() -> BlobRows {
-        BlobRows { rows: Trace::new(&blobs_shape()).expect("a storable shape"), checked: None }
+        BlobRows { rows: Trace::new(&blobs_shape()).expect("a storable shape"), known: Default::default(), known_at: None, checked: None }
     }
 
     /// The blobs' rows placed at `place` (`dir::PLACE_KEPT`: they last across processes), at `head`.
     pub fn resumed(self, place: u32, head: Option<BlockId>) -> BlobRows {
-        BlobRows { rows: self.rows.resumed(place, head), checked: None }
+        BlobRows { rows: self.rows.resumed(place, head), known: Default::default(), known_at: None, checked: None }
     }
 
     /// Their rows' trace.
@@ -128,15 +134,61 @@ impl BlobRows {
         Ok(())
     }
 
-    /// Where blob `id`'s bytes lie, while they are resident: its row, probed by its name at the rows' head, its
-    /// block still held (a slab the residency retired, or dropped, holds no blob).
-    pub fn get(&self, dir: &Directory, id: &BlobId) -> Result<Option<Placed>, String> {
-        Ok(self.row(dir, id)?.filter(|p| dir.alive(p.block)))
+    /// The blocks the blobs' rows name beyond `kept` (kept state entering a process, AD-003 A6): the anti step of the
+    /// rows against `kept` (B4's `anti_rows`, the keys in id order through the plan block), its rows' blocks read
+    /// once (host point: enters the engine).
+    pub fn named_beyond(&self, ops: &Runner, dir: &mut Directory, kept: &[BlockId]) -> Result<Vec<BlockId>, String> {
+        let Some(head) = self.rows.head() else { return Ok(Vec::new()) };
+        let keys: Vec<(Vec<i64>, i32)> = dir.alive_ids().filter(|b| kept.contains(b)).map(|b| (vec![i64::from(b.0)], 1)).collect(); // copy: not block data (the directory's own record)
+        let shape = Shape::run(vec![ColType::I64], vec![0], None).encode()?;
+        let plan = Plan::write(ops, dir, &[Section { tag: Tag::Live, shape, rows: &keys }])?;
+        let at = plan.at(Tag::Live).expect("its section");
+        let runs = self.rows.open(dir, self.rows.bound(dir).max(1));
+        let ran = crate::semi::anti_given(ops, dir, Some(head), self.rows.shape().arity(), 4, at, runs).and_then(|()| {
+            let l = dir.read("the blobs' rows' blocks", &[runs])?; // host point: enters the engine (the kept state's one read)
+            let r = rerail_blocks::layer::Runs::new(l.block(0)); // host point: enters the engine
+            Ok((0..r.len()).map(|i| BlockId(r.get(i, 4) as u32)).collect()) // copy: not block data (the blocks to keep)
+        });
+        plan.release(dir);
+        dir.release(runs);
+        ran
     }
 
-    /// Blob `id`'s row, its block held or not: probed by its name in the rows as the run has them (`Trace::now`).
-    fn row(&self, dir: &Directory, id: &BlobId) -> Result<Option<Placed>, String> {
-        Ok(self.rows.now(dir, &id.words())?.map(|r| Placed { block: BlockId(r[4] as u32), at: r[5] as usize, len: r[6] as usize }))
+    /// Where blob `id`'s bytes lie, while they are resident: its row, its block still held (a slab the residency
+    /// retired, or dropped, holds no blob).
+    pub fn get(&mut self, ops: &Runner, dir: &mut Directory, id: &BlobId) -> Result<Option<Placed>, String> {
+        Ok(self.row(ops, dir, id)?.filter(|p| dir.alive(p.block)))
+    }
+
+    /// Blob `id`'s row, its block held or not: the host's record, else a lookup in the rows as the run has them
+    /// (`Trace::lookup`, its open runs committed first), recorded.
+    fn row(&mut self, ops: &Runner, dir: &mut Directory, id: &BlobId) -> Result<Option<Placed>, String> {
+        let w = id.words();
+        self.known_now(dir);
+        if let Some(p) = self.known.get(&w) {
+            return Ok(Some(*p));
+        }
+        self.commit(ops, dir)?;
+        let p = self.rows.lookup(ops, dir, &[&w])?[0].map(|r| Placed { block: BlockId(r[4] as u32), at: r[5] as usize, len: r[6] as usize });
+        if let Some(p) = p {
+            self.known.insert(w, p);
+        }
+        Ok(p)
+    }
+
+    /// The record as it holds now: gone when a block died since it was made.
+    fn known_now(&mut self, dir: &Directory) {
+        let now = dir.residency();
+        if self.known_at != Some(now) {
+            self.known.clear();
+            self.known_at = Some(now);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    /// Where blob `id`'s bytes lie, read on the host (a test's reading).
+    pub fn place_now(&self, dir: &Directory, id: &BlobId) -> Result<Option<Placed>, String> {
+        Ok(self.rows.now(dir, &id.words())?.map(|r| Placed { block: BlockId(r[4] as u32), at: r[5] as usize, len: r[6] as usize }).filter(|p| dir.alive(p.block)))
     }
 
     /// Houses the bytes at each of `places` where they lie, named by their SHA-256 (AD-003 B4): one launch of `house`
@@ -144,6 +196,12 @@ impl BlobRows {
     /// a row for each new name to the rows' open runs, committed with the run's other traces. A second of the same
     /// bytes is the first; its place is not kept. Their names, in order (the run's answer).
     pub fn house_all(&mut self, ops: &Runner, dir: &mut Directory, places: &[Placed]) -> Result<Vec<BlobId>, String> {
+        Ok(self.house_added(ops, dir, places)?.into_iter().map(|(n, _)| n).collect())
+    }
+
+    /// `house_all`, each name with whether its place added its row (then where the rows now say its bytes lie,
+    /// recorded).
+    pub fn house_added(&mut self, ops: &Runner, dir: &mut Directory, places: &[Placed]) -> Result<Vec<(BlobId, bool)>, String> {
         for p in places {
             if !dir.is_fixed(p.block, p.at + p.len) {
                 return Err(format!("a blob's bytes in {}, not fixed: a block not frozen, or a slab's room not sealed (a blob is never versioned)", p.block));
@@ -164,7 +222,14 @@ impl BlobRows {
                 k += 1;
             }
             let runs = self.rows.room_for(ops, dir, k)?;
-            names.extend(crate::house::launch(ops, dir, &rest[..k], self.rows.head(), runs)?);
+            let housed = crate::house::launch(ops, dir, &rest[..k], self.rows.head(), runs)?;
+            self.known_now(dir);
+            for (i, (n, added)) in housed.into_iter().enumerate() {
+                if added {
+                    self.known.insert(n.words(), rest[i]);
+                }
+                names.push((n, added));
+            }
             rest = &rest[k..];
         }
         Ok(names)
@@ -349,7 +414,7 @@ impl Answerer for Parse<'_> {
         if let Some(ids) = world.by_content(ops, dir, blobs, g)? {
             return Ok(Answer::Blob(ids.tape));
         }
-        let Some(src) = blobs.get(dir, &g)? else { return Ok(Answer::Miss) };
+        let Some(src) = blobs.get(ops, dir, &g)? else { return Ok(Answer::Miss) };
         let tape = parse_sources(ops, dir, src.block, &[(src.at, src.len)])?.pop().expect("one");
         dir.seal(src.block)?;
         world.asked.parses += 1;
@@ -406,8 +471,14 @@ pub fn places_shape() -> Shape {
 
 /// The first row of `t` whose leading columns are `key`, as the run has it (its head, then what the run wrote: `Trace::now`),
 /// read where it lies.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn probe(dir: &Directory, t: &Trace, key: &[i64]) -> Result<Option<Row>, String> {
     t.now(dir, key)
+}
+
+/// The row of `key` in `t` as the run has it: `Trace::lookup`'s (AD-003 B6).
+pub fn lookup(ops: &Runner, dir: &mut Directory, t: &mut Trace, key: &[i64]) -> Result<Option<Row>, String> {
+    Ok(t.lookup(ops, dir, &[key])?[0])
 }
 
 /// `t`'s row keyed by `key` (its leading columns) replaced by `row` (`None`: taken out), written into its open runs
@@ -426,6 +497,15 @@ pub fn key_of(path: &str, taken: impl Fn(i64) -> bool) -> i64 {
         k = rerail_blocks::blob::next_key(k);
     }
     k
+}
+
+/// `key_of`, `taken` a lookup that may fail.
+pub fn key_of_checked(path: &str, mut taken: impl FnMut(i64) -> Result<bool, String>) -> Result<i64, String> {
+    let mut k = rerail_blocks::blob::doc_key(path);
+    while taken(k)? {
+        k = rerail_blocks::blob::next_key(k);
+    }
+    Ok(k)
 }
 
 /// What answering a document asked of the world and its answerers (the observer's counts are the files'): the files
@@ -640,9 +720,9 @@ impl World {
     /// not a parse). `None`: a content no home holds, to read and parse.
     pub fn by_content(&mut self, ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, source: BlobId) -> Result<Option<DocIds>, String> {
         let key = parse_key(source, self.grammar_word());
-        if let Some(row) = probe(dir, &self.answers, &key)? {
+        if let Some(row) = lookup(ops, dir, &mut self.answers, &key)? {
             let tape = BlobId::of_words(&row[7..11]);
-            if blobs.get(dir, &source)?.is_some() && blobs.get(dir, &tape)?.is_some() {
+            if blobs.get(ops, dir, &source)?.is_some() && blobs.get(ops, dir, &tape)?.is_some() {
                 return Ok(Some(DocIds { source, tape }));
             }
         }
@@ -678,8 +758,8 @@ impl World {
 
     /// A parsed document's source and tape put in the store's objects (the bytes read where they lie, written once to
     /// a segment of their own), and its parse answer kept.
-    fn put_object(&mut self, ops: &Runner, dir: &mut Directory, blobs: &BlobRows, ids: DocIds) -> Result<(), String> {
-        let (s, t) = (blobs.get(dir, &ids.source)?.ok_or("a source just housed")?, blobs.get(dir, &ids.tape)?.ok_or("a tape just housed")?);
+    fn put_object(&mut self, ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, ids: DocIds) -> Result<(), String> {
+        let (s, t) = (blobs.get(ops, dir, &ids.source)?.ok_or("a source just housed")?, blobs.get(ops, dir, &ids.tape)?.ok_or("a tape just housed")?);
         {
             // host point: leaves the engine (the store's disk)
             let l = dir.read("a document put in the store", &[s.block, t.block])?;
@@ -707,10 +787,10 @@ impl World {
     /// Document `d`'s blobs resident: loaded from the store where its places say, when the residency no longer
     /// holds them (a slab retired, or a process started since). The sha256 its source has is the place's check.
     pub fn resident(&mut self, ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, d: i64, ids: DocIds) -> Result<(), String> {
-        if blobs.get(dir, &ids.source)?.is_some() && blobs.get(dir, &ids.tape)?.is_some() {
+        if blobs.get(ops, dir, &ids.source)?.is_some() && blobs.get(ops, dir, &ids.tape)?.is_some() {
             return Ok(());
         }
-        let row = probe(dir, &self.places, &[d])?.ok_or("a document's places, not kept")?;
+        let row = lookup(ops, dir, &mut self.places, &[d])?.ok_or("a document's places, not kept")?;
         let places = DocumentPlaces {
             sha256: ids.source.0,
             source: row[1..4].try_into().expect("three"),
@@ -731,15 +811,16 @@ impl World {
     pub fn intern_answer(&mut self, ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, atoms: crate::sym::Atoms, doc: &Doc) -> Result<BlobId, String> {
         let key = self.names.all(ops, dir, atoms, &[&doc.path, &doc.module])?.map(|s| intern_key(doc.after.tape, s[0], s[1]));
         if let Some(k) = &key
-            && let Some(row) = probe(dir, &self.answers, k)?
+            && let Some(row) = lookup(ops, dir, &mut self.answers, k)?
         {
             let s = BlobId::of_words(&row[7..11]);
-            if blobs.get(dir, &s)?.is_some() {
+            if blobs.get(ops, dir, &s)?.is_some() {
                 return Ok(s);
             }
         }
-        let get = |id: &BlobId| blobs.get(dir, id)?.ok_or_else(|| format!("{}: a blob nothing holds", doc.path));
-        let (src, tape) = (get(&doc.after.source)?, get(&doc.after.tape)?);
+        let missing = || format!("{}: a blob nothing holds", doc.path);
+        let src = blobs.get(ops, dir, &doc.after.source)?.ok_or_else(missing)?;
+        let tape = blobs.get(ops, dir, &doc.after.tape)?.ok_or_else(missing)?;
         let i = crate::intern::interned(ops, dir, blobs, atoms, src, tape, &doc.path, &doc.module, crate::op::Tiling::WHOLE)?;
         let s = i.blob;
         self.asked.interns += 1;
@@ -804,8 +885,8 @@ fn parsed_tape(dir: &Directory, slab: BlockId, src: Placed, tape: crate::answer:
     let t = Placed { block: slab, at: p.at, len: p.len };
     // Its first ERROR node, the parser's word (B8): the tape is read only to name the refused statement.
     if let Some(i) = p.error {
-        let l = dir.read("a refused statement's text", &[slab])?;
-        let r = reads(l.block(0), src, l.block(0), t);
+        let l = dir.read("a refused statement's text", &[slab])?; // host point: a message (a refusal's text)
+        let r = reads(l.block(0), src, l.block(0), t); // host point: a message (a refusal's text)
         return Err(format!("a statement that does not parse: {:?}", r.text(i)));
     }
     Ok(t)
@@ -858,14 +939,14 @@ impl rerail_blocks::blob::Blobs for BlobRows {
     type Dir = Directory;
     type Reg = Runner;
 
-    fn get(&self, dir: &Directory, id: &BlobId) -> Result<Option<Placed>, String> {
-        BlobRows::get(self, dir, id)
+    fn get(&mut self, ops: &Runner, dir: &mut Directory, id: &BlobId) -> Result<Option<Placed>, String> {
+        BlobRows::get(self, ops, dir, id)
     }
 
     fn house(&mut self, ops: &Runner, dir: &mut Directory, bytes: Placed) -> Result<(BlobId, bool), String> {
-        let id = BlobRows::house(self, ops, dir, bytes)?;
-        // New when its row names these bytes' place (bytes housed before keep their row).
-        Ok((id, BlobRows::get(self, dir, &id)?.is_some_and(|p| p == bytes)))
+        let (id, added) = BlobRows::house_added(self, ops, dir, &[bytes])?[0];
+        // New when its row names these bytes' place (bytes housed before at this place keep their row).
+        Ok((id, added || self.known.get(&id.words()) == Some(&bytes)))
     }
 }
 

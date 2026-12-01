@@ -114,12 +114,12 @@ pub(crate) fn names_plan(ops: &Runner, dir: &mut Directory, names: &[&str], make
 /// point: the run's answer).
 pub fn symbols(ops: &Runner, dir: &mut Directory, atoms: Atoms, names: &[&str], make: bool) -> Result<(Vec<Option<i64>>, u32), String> {
     let (plan, p) = names_plan(ops, dir, names, make)?;
-    let answer = dir.make(kind::CONTROL, twin::names_answer_bytes(names.len()));
+    let answer = dir.make(kind::CONTROL, twin::names_answer_bytes(names.len())); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
     let ran = ops.run(dir, &NAMES, &[plan.block, atoms.0, answer], &p, Tiling::WHOLE).and_then(|()| {
         let l = dir.read("the names' symbols", &[answer])?; // host point: the run's answer (AD-003 B9)
         let b = l.block(0);
-        let syms = (0..names.len()).map(|k| Some(twin::answer_symbol(b, k)).filter(|&s| s != twin::NO_SYMBOL).map(i64::from)).collect();
-        Ok((syms, rerail_blocks::gens::word::<u32>(b, twin::ANSWER_COUNT_AT)))
+        let syms = (0..names.len()).map(|k| Some(twin::answer_symbol(b, k)).filter(|&s| s != twin::NO_SYMBOL).map(i64::from)).collect(); // host point: the run's answer (the names' symbols)
+        Ok((syms, rerail_blocks::gens::word::<u32>(b, twin::ANSWER_COUNT_AT))) // host point: the run's answer (the atoms' count)
     });
     plan.release(dir);
     dir.release(answer);
@@ -174,13 +174,12 @@ pub fn interned(ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, atoms: 
         dir.freeze(id)?;
         let read = dir.read("intern's answer", &[id, names]).map(|l| { // host point: the run's answer (AD-003 B9)
             let (p, m) = twin::doc_syms(l.block(0));
-            (i64::from(p), i64::from(m), twin::given_count(l.block(1)))
+            (i64::from(p), i64::from(m), twin::given_count(l.block(1))) // host point: the run's answer (intern's symbols and count)
         });
         let (path, module, count) = read?;
         let len = dir.sealed_len(id).ok_or("intern's symbols block: its operation said no length")?;
-        let s = blobs.house(ops, dir, Placed { block: id, at: BODY_AT, len })?;
-        // New when its row names this block (a symbols block of the same bytes before it keeps its row).
-        let new = blobs.get(dir, &s)?.is_some_and(|p| p.block == id);
+        // New when its row names this block (a symbols block of the same bytes before it keeps its row): house's word.
+        let (s, new) = blobs.house_added(ops, dir, &[Placed { block: id, at: BODY_AT, len }])?[0];
         Ok::<_, String>((Interned { blob: s, path, module, count }, new))
     })();
     dir.release(names);
@@ -209,7 +208,7 @@ pub(crate) fn launch(ops: &Runner, dir: &mut Directory, atoms: Atoms, src: Place
     // it used (`twin::syms_bytes` of the tape's node count), and the freeze keeps that.
     let body = twin::NODES_AT - BODY_AT + 8 * tape.len;
     // The names block (`twin::NAMES`): the path's and the module's lengths, then their bytes.
-    let names = ops.input(dir, kind::CONTROL, twin::given_bytes(path.len(), module.len()), |b| {
+    let names = ops.input(dir, kind::CONTROL, twin::given_bytes(path.len(), module.len()), |b| { // host point: launch (the host's own inputs, AD-003 A5)
         set_word::<u32>(b, twin::GIVEN_PATH_LEN_AT, path.len() as u32); // host point: launch (the host's own inputs, AD-003 rule 4)
         set_word::<u32>(b, twin::GIVEN_MODULE_LEN_AT, module.len() as u32); // host point: launch (the host's own inputs, AD-003 rule 4)
         b[twin::GIVEN_AT..twin::GIVEN_AT + path.len()].copy_from_slice(path.as_bytes()); // copy: derived (the answer's path, the host's input)
@@ -233,7 +232,7 @@ pub(crate) fn language(ops: &Runner, dir: &mut Directory) -> Result<BlockId, Str
     if let Some(id) = dir.language {
         return Ok(id);
     }
-    let id = dir.make(kind::CONTROL, twin::language_bytes());
+    let id = dir.make(kind::CONTROL, twin::language_bytes()); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
     let mut p = [0u8; twin::LanguageP::SIZE];
     twin::LanguageP { pad: 0 }.write(&mut p);
     if let Err(e) = ops.run(dir, &LANGUAGE, &[id], &p, Tiling::WHOLE) {

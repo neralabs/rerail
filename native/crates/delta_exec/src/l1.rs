@@ -28,10 +28,9 @@
 use crate::cache::Sizes;
 use crate::contract::{Asks, At, CacheW, Cx, DeltaOp, In, Out, Port, PortGlobal, PortIn, PortOut, PortSet, Ports, Work, outs};
 use crate::dir::{BlockId, Directory};
-use crate::drop::{Parts, drop_parts};
+use crate::drop::{Parts, drop_parts_wide};
 use crate::semi::{self, Side};
 use crate::trace::open_runs;
-use rerail_blocks::layer::Runs;
 use crate::files::{BlobId, DocIds};
 use crate::k0::{DocsIn, DocsOf, RowCols, k0_pass, room_launch, room_read};
 use crate::kform::{self, RELATIONS};
@@ -137,13 +136,10 @@ impl Selected {
 
     /// Its parts, as the selection sealed them, read once its launch is done; refused where its rows outgrew their
     /// room (their bound is wrong).
-    fn sealed(&self, dir: &Directory) -> Result<Parts, String> {
-        // Rows nothing began (A empty: the selection wrote none, AD-003 A4) outgrew nothing.
-        let r = if dir.begun(self.rows) { Runs::new(dir.read("L1's selection", &[self.rows])?.block(0)).needed() } else { 0 };
-        if r > 0 {
-            return Err(format!("L1's selection outgrew its room by {r} rows: its bound is wrong"));
-        }
-        if self.parts_cap == 0 { Ok(Parts::bounded(self.parts, 0)) } else { Parts::sealed(dir, self.parts) }
+    fn sealed(&self) -> Parts {
+        // Its parts as the selection sealed them, read by the next operation as they lie (AD-003 B1): at most its room.
+        // Rows past their room are `docs_of`'s to refuse (it reads them).
+        Parts::bounded(self.parts, self.parts_cap)
     }
 }
 
@@ -154,7 +150,8 @@ impl L1 {
     fn pass(&self, cx: &mut Cx<'_>, atoms: BlockId, docs: &DocsIn, gone: &Parts, out: &Out<L1Ports>, cache: Option<BlockId>, work: &mut Work) -> Result<(), String> {
         let runs: [BlockId; RELATIONS.len()] = core::array::from_fn(|k| out.block(L1Ports::relation(k)));
         work.rows_read += docs.n as u64;
-        work.rows_written += k0_pass(cx.ops, cx.dir, atoms, docs, gone, 1, &runs, cache).map_err(|e| e.to_string())?;
+        // The rows it placed are counted by its outputs' commits (AD-003 B1).
+        k0_pass(cx.ops, cx.dir, atoms, docs, gone, 1, &runs, cache).map_err(|e| e.to_string())?;
         Ok(())
     }
 }
@@ -191,7 +188,7 @@ impl DeltaOp for L1 {
         // Every document of the tape port: its state's rows, from ∅ (`change_rows`, cold), read whole.
         let atoms = ins.global(L1Ports::ATOMS).block;
         let a = Side { before: None, after: ins.head(L1Ports::TAPE), arity: TAPE_ARITY, col: 0 };
-        let n = Read::end(ins.port(L1Ports::TAPE)).get() as usize;
+        let n = ins.bound(L1Ports::TAPE);
         let rows = open_runs(cx.dir, &tape_shape().encode()?, n);
         let none = match Parts::open(cx.dir, 0) {
             Ok(p) => p,
@@ -227,7 +224,7 @@ impl L1 {
         let a = Side { before, after, arity: TAPE_ARITY, col: 0 };
         let (gone, added) = tape.counts();
         let (want_gone, moved) = want.map_or((0, false), |w| (w.counts().0, !w.is_identity()));
-        let rows_cap = if moved { Read::end(tape.after()).get() as usize } else { gone + added };
+        let rows_cap = if moved { ins.bound(L1Ports::TAPE) } else { gone + added };
         let b = match (want, ins.want_heads()) {
             (Some(w), Some((before, after))) => Some((Side { before, after, arity: Read::arity(w.after()), col: WANT_KEY }, asks.block(L1Ports::TAPE)?)),
             _ => None,
@@ -288,7 +285,7 @@ impl L1 {
             }
         };
         let ran = (|| {
-            let parts = sel.sealed(cx.dir)?;
+            let parts = sel.sealed();
             let room = room.map(|r| room_read(cx.dir, r)).transpose()?;
             let sized = cache_held(cx.dir, cache_id)?;
             Ok::<_, String>((parts, room, sized))
@@ -320,45 +317,18 @@ impl L1 {
             (false, Some(r)) => r,
             _ => [docs.nodes; RELATIONS.len()],
         };
+        // A kept relation's rows bound its retractions: the host's record of its trace (AD-003 B1), no read.
         for (k, n) in need.into_iter().enumerate() {
-            let kept = match out.kept(L1Ports::relation(k)) {
-                Some(h) if !sized && !parts.is_empty() => {
-                    let l = cx.dir.read("a kept relation's rows", &[h])?;
-                    let table = l.table();
-                    let v = View::chain(&table, Some(h.0), RELATIONS[k].1)?;
-                    Read::end(&v).get() as usize
-                }
-                _ => 0,
-            };
+            let kept = if out.kept(L1Ports::relation(k)).is_some() && !sized && !parts.is_empty() { out.kept_rows(L1Ports::relation(k)) } else { 0 };
             out.room(cx.dir, L1Ports::relation(k), n as usize + kept)?;
         }
         work.rows_read += parts.len() as u64;
-        // Each runs block's rows before the run's pushes (a block no launch has written yet: read with no wait).
-        let runs: Vec<BlockId> = outs::<L1Ports>().map(|k| out.block(k)).collect(); // copy: not block data (the runs blocks' ids)
-        let mut before = Vec::with_capacity(runs.len()); // copy: not block data (each runs block's rows so far)
-        for &r in &runs {
-            before.push(if cx.dir.begun(r) { Runs::new(cx.dir.read("L1's runs", &[r])?.block(0)).head.claimed } else { 0 });
-        }
-        let counted = work.rows_written;
-        for k in outs::<L1Ports>() {
-            if let Some(kept) = out.kept(k) {
-                work.rows_written += drop_parts(cx.ops, cx.dir, kept, parts, -1, out.block(k))?;
-            }
-        }
+        // The pairs its launches push are their own count (AD-003 B1): nothing counted on the host; an outgrown runs
+        // block is the commit's to answer.
+        // One launch over every kept output (each its own instance).
+        let each: Vec<(BlockId, BlockId)> = outs::<L1Ports>().filter_map(|k| out.kept(k).map(|kept| (kept, out.block(k)))).collect(); // copy: not block data (the launch's slots)
+        drop_parts_wide(cx.ops, cx.dir, &each, parts, -1)?;
         self.pass(cx, atoms, docs, parts, out, Some(cache), work)?;
-        if cx.dir.puts_checks_off() {
-            let synced = work.rows_written - counted;
-            let held: Vec<_> = runs.iter().filter_map(|&r| cx.dir.block(r)).collect(); // copy: not block data (handles held)
-            cx.dir.check_after(Box::new(move |dir: &Directory| {
-                let _held = held;
-                let mut pushed = 0u64;
-                for (&r, &b) in runs.iter().zip(&before).filter(|(r, _)| dir.begun(**r)) {
-                    pushed += u64::from(Runs::new(dir.read("L1's runs", &[r])?.block(0)).head.claimed - b);
-                }
-                dir.add_late(0, pushed.saturating_sub(synced));
-                Ok(())
-            }))?;
-        }
         Ok(())
     }
 }

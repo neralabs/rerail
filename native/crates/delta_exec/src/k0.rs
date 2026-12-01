@@ -152,7 +152,8 @@ pub fn named_blocks(ops: &Runner, dir: &mut Directory, set: BlockId, arity: usiz
     };
     let mut p = [0u8; NamedP::SIZE];
     NamedP { set: u64::from(set.0), blobs: u64::from(blobs.0), arity: arity as u32, module: cols.module as u32, source: cols.source as u32, tape: cols.tape as u32, syms: cols.syms as u32, pad: 0 }.write(&mut p);
-    let ran = ops.run(dir, &NAMED_BLOCKS, &[set, blobs, blocks, missing], &p, Tiling::WHOLE).and_then(|()| Ok((Parts::sealed(dir, blocks)?, Parts::sealed(dir, missing)?)));
+    // Each as its launch sealed it, at most its room (AD-003 B1: nothing counted on the host).
+    let ran = ops.run(dir, &NAMED_BLOCKS, &[set, blobs, blocks, missing], &p, Tiling::WHOLE).map(|()| (Parts::bounded(blocks, 3 * n), Parts::bounded(missing, n)));
     if ran.is_err() {
         dir.release(blocks);
         dir.release(missing);
@@ -326,7 +327,7 @@ impl DocsIn {
     /// the launches that read the docs block where it lies queue behind it with no host point between (AD-002).
     pub fn launch(ops: &Runner, dir: &mut Directory, rows: BlockId, cap: usize, cols: RowCols, blobs: Option<BlockId>) -> Result<DocsOf, String> {
         // Its words are `docs_of`'s (AD-003 A4). With no rows there are no documents, and nothing writes or reads it.
-        let docs = dir.make(kind::CONTROL, twin::docs_bytes(cap.max(1)));
+        let docs = dir.make(kind::CONTROL, twin::docs_bytes(cap.max(1))); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
         let list = match Parts::open(dir, 3 * cap) {
             Ok(l) => l,
             Err(e) => {
@@ -402,7 +403,8 @@ impl DocsIn {
         self.n == 0
     }
 
-    /// `f` of each document's module, read where its docs block holds it.
+    /// `f` of each document's module, read where its docs block holds it (a test's reading).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn each_module(&self, dir: &Directory, f: &mut dyn FnMut(i64)) -> Result<(), String> {
         let l = dir.read("k0_pass's docs", &[self.first])?;
         let b = l.block(0);
@@ -435,7 +437,7 @@ pub fn k0_pass(ops: &Runner, dir: &mut Directory, atoms: BlockId, docs: &DocsIn,
     }
     assert_eq!(runs.len(), RELATIONS.len(), "a δ runs block a K-form relation");
     // Control's room for a first guess of statements; `count` grows it to what they need (its capacity bound).
-    let control = dir.make_capped(kind::CONTROL, twin::control_bytes(64), 0, CONTROL_RESERVE);
+    let control = dir.make_capped(kind::CONTROL, twin::control_bytes(64), 0, CONTROL_RESERVE); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
     let own_cache = cache.is_none().then(|| crate::cache::OpCache::new(dir).0);
     let ran = (|| {
         {

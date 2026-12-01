@@ -1143,8 +1143,13 @@ impl Directory {
     }
 
     /// Keeps a queued launch's record in the open batch.
-    pub(crate) fn queue(&self, q: crate::op::Queued) {
-        self.batch.borrow_mut().as_mut().expect("a batch open").queued.push(q);
+    /// Queues launch `q` in the open batch, which then holds the blocks it reaches (`ids`) as touched: a flush between
+    /// its pins and its queueing forgot them.
+    pub(crate) fn queue(&self, q: crate::op::Queued, ids: &[BlockId]) {
+        let mut b = self.batch.borrow_mut();
+        let b = b.as_mut().expect("a batch open");
+        b.touched.extend(ids.iter().copied());
+        b.queued.push(q);
     }
 
     /// The open batch's queued launches, taken (the batch stays open, empty), with its device.

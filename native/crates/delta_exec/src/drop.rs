@@ -78,10 +78,11 @@ impl Parts {
     /// `change_rows`, `named_blocks`, `docs_of`: its writer's words, AD-003 B5, nothing written by the host); read back
     /// as written with `sealed` once a launch wrote it, and never read when none did (`bounded` at 0).
     pub fn open(dir: &mut Directory, cap: usize) -> Result<BlockId, String> {
-        Ok(dir.make(kind::CONTROL, twin::parts_bytes(cap)))
+        Ok(dir.make(kind::CONTROL, twin::parts_bytes(cap))) // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
     }
 
-    /// The parts block `id` an operation sealed, as it lies.
+    /// The parts block `id` an operation sealed, as it lies (a test's reading).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn sealed(dir: &Directory, id: BlockId) -> Result<Parts, String> {
         let n = twin::parts(dir.read("a parts block", &[id])?.block(0)).count();
         Ok(Parts { id, n })
@@ -106,7 +107,8 @@ impl Parts {
         self.n == 0
     }
 
-    /// `f` of each partition it lists, read where the block holds them.
+    /// `f` of each partition it lists, read where the block holds them (a test's reading).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn each(&self, dir: &Directory, f: &mut dyn FnMut(i64)) -> Result<(), String> {
         // At most none: nothing to read (a block no launch wrote is never read).
         if self.n == 0 {
@@ -122,21 +124,29 @@ impl Parts {
     }
 }
 
-/// Pushes every live row of the state at `head` in the partitions `parts` lists into `runs` with sign `diff`: how many.
-pub fn drop_parts(ops: &Runner, dir: &mut Directory, head: BlockId, parts: &Parts, diff: i32, runs: BlockId) -> Result<u64, String> {
-    if parts.is_empty() {
-        return Ok(0);
+/// Pushes every live row of the state at `head` in the partitions `parts` lists into `runs` with sign `diff`. The
+/// pairs it pushes are its own count (AD-003 B1): nothing counted on the host.
+pub fn drop_parts(ops: &Runner, dir: &mut Directory, head: BlockId, parts: &Parts, diff: i32, runs: BlockId) -> Result<(), String> {
+    drop_parts_wide(ops, dir, &[(head, runs)], parts, diff)
+}
+
+/// `drop_parts` of each `(head, runs)` pair over the same partitions, every one in one wide launch (each state's
+/// instance its own: an operation's launch is over every relation it serves, not one a relation).
+pub fn drop_parts_wide(ops: &Runner, dir: &mut Directory, each: &[(BlockId, BlockId)], parts: &Parts, diff: i32) -> Result<(), String> {
+    if parts.is_empty() || each.is_empty() {
+        return Ok(());
     }
-    let before = if dir.begun(runs) { Runs::new(dir.read("drop_parts", &[runs])?.block(0)).head.claimed } else { 0 };
-    let mut p = [0u8; DropP::SIZE];
-    DropP { head: u64::from(head.0), diff: i64::from(diff) }.write(&mut p);
-    ops.run(dir, &DROP_PARTS, &[head, parts.id(), runs], &p, Tiling::WHOLE)?;
-    // In an open batch the rows it pushed are not read: its caller counts its runs' rows once the batch is done
-    // (AD-002).
-    if dir.puts_checks_off() {
-        return Ok(0);
-    }
-    Ok(u64::from(Runs::new(dir.read("drop_parts", &[runs])?.block(0)).head.claimed - before))
+    let slots: Vec<[BlockId; 3]> = each.iter().map(|&(h, r)| [h, parts.id(), r]).collect(); // copy: not block data (the launch's slots)
+    let params: Vec<[u8; DropP::SIZE]> = each
+        .iter()
+        .map(|&(h, _)| {
+            let mut p = [0u8; DropP::SIZE];
+            DropP { head: u64::from(h.0), diff: i64::from(diff) }.write(&mut p);
+            p
+        })
+        .collect(); // copy: not block data (the launch's params)
+    let wide: Vec<(&[BlockId], &[u8])> = slots.iter().zip(&params).map(|(s, p)| (&s[..], &p[..])).collect(); // copy: not block data (the launch's instances)
+    ops.run_wide(dir, &DROP_PARTS, &wide, Tiling::WHOLE)
 }
 
 #[cfg(test)]

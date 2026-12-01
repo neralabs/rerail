@@ -85,11 +85,12 @@ DELTA_LANES(house_hash)
     for (uint32_t k = 0u; k < blocks; k++) sha_block(h, b, at, len, k);
     Blk names = SLOT(3);
     for (uint32_t j = 0u; j < 8u; j++)
-        for (uint32_t x = 0u; x < 4u; x++) names[BODY_AT + 32u * i + 4u * j + x] = (uint8_t)(h[j] >> (24u - 8u * x));
+        for (uint32_t x = 0u; x < 4u; x++) names[BODY_AT + 40u * i + 4u * j + x] = (uint8_t)(h[j] >> (24u - 8u * x));
 }
 
 // Item `i`'s name's word `k` (little-endian, as the blobs' rows hold it).
-UKL_INLINE int64_t house_word(CBlk names, uint32_t i, uint32_t k) { return (int64_t)U64(names, BODY_AT + 32u * i + 8u * k); }
+// An item's place in the names block is 40 bytes: its name's 32, whether it added its row (a word), a word unused.
+UKL_INLINE int64_t house_word(CBlk names, uint32_t i, uint32_t k) { return (int64_t)U64(names, BODY_AT + 40u * i + 8u * k); }
 
 // Whether item `i` adds its row: first of its bytes in the launch, new to the rows' open runs as the launch found
 // them (their first `len0` pairs: blobs housed earlier in the run), and new to the blobs' rows at `head`.
@@ -119,7 +120,8 @@ DELTA_GROUPS(house_probe)
 {
     DELTA_GROUP_ITEM(one);
     HouseP q = PARAMS(HouseP);
-    CBlk pl = house_places(slots, t, p), names = SLOT(3);
+    CBlk pl = house_places(slots, t, p);
+    Blk names = SLOT(3);
     Blk r = SLOT(2);
     uint32_t len = runs_len(pl), n = 0u, len0 = runs_len(r);
     for (uint32_t i = lid; i < len; i += lsz) n += house_adds(t, names, r, len0, q.head, i) ? 1u : 0u;
@@ -136,6 +138,8 @@ DELTA_GROUPS(house_probe)
             for (uint32_t k = 0u; k < 3u; k++) runs_set(r, o, 4u + k, runs_get(pl, i, k));
             runs_diff(r, o, 1);
         }
+        // Whether it added its row: the host's record of where its bytes lie (AD-003 B6).
+        if (i < len) U32(names, BODY_AT + 40u * i + 32u) = m != 0u && at != NONE ? 1u : 0u;
         run += e.total;
     }
 }

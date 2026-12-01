@@ -7,6 +7,7 @@
 // encoding is read here (`Shape::run`'s, every executor trace's): a layer's encoded rows have no reads here yet.
 #pragma once
 #include <ukl/delta/op.h>
+#include <ukl/delta/runs.h>
 #include <ukl/reads/relation.h>
 
 // A layer, read in place: its three relations, its shape's order columns, its own ids `start..end`, the block below
@@ -176,11 +177,14 @@ UKL_INLINE uint32_t layer_index_on(Layer l, uint32_t c) {
 #define PROBE_RANGE 0u
 #define PROBE_BUCKET 1u
 #define PROBE_ROWS 2u
+// A probe of column `c` for `v`; or (`keyn` past 1) of a key, the first `keyn` columns of row `gk` of runs `g`: where
+// a layer's order begins with the key's columns, its rows of that key are one range, found by the key's lower bound
+// (as the twin's `Read::matching`), not by its first column's alone.
 typedef struct Probe {
-    CBlk t;
+    CBlk t, g;
     Layer l;
     int64_t v;
-    uint32_t head, own, next, c, kind, x, i, end;
+    uint32_t head, own, next, c, kind, x, i, end, gk, keyn, ranged;
 } Probe;
 
 UKL_INLINE Probe probe_of(CBlk t, uint32_t head, uint32_t c, int64_t v) {
@@ -195,7 +199,31 @@ UKL_INLINE Probe probe_of(CBlk t, uint32_t head, uint32_t c, int64_t v) {
     p.x = NONE;
     p.i = 0u;
     p.end = 0u;
+    p.g = (CBlk)0;
+    p.gk = 0u;
+    p.keyn = 1u;
+    p.ranged = 1u;
     return p;
+}
+
+// A probe of the key the first `keyn` columns of row `gk` of runs `g` hold (none: every row).
+UKL_INLINE Probe probe_of_key(CBlk t, uint32_t head, CBlk g, uint32_t gk, uint32_t keyn) {
+    Probe p = probe_of(t, head, 0u, keyn == 0u ? 0 : runs_get(g, gk, 0u));
+    if (keyn > 1u) {
+        p.g = g;
+        p.gk = gk;
+        p.keyn = keyn;
+    }
+    return p;
+}
+
+// Own row `m` of `l` against the probe's key on its first `n` columns: negative before it, 0 at it, positive past it.
+UKL_INLINE int32_t probe_key_cmp(UKL_PRIVATE const Probe* p, Layer l, uint32_t m, uint32_t n) {
+    for (uint32_t j = 0u; j < n; j++) {
+        int64_t a = layer_get(l, m, j), b = runs_get(p->g, p->gk, j);
+        if (a != b) return a < b ? -1 : 1;
+    }
+    return 0;
 }
 
 // The probe's layer `k` opened: its candidates.
@@ -209,12 +237,18 @@ UKL_INLINE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
     p->kind = PROBE_ROWS;
     if (l.end == l.start) return;
     if (l.order[0] == p->c) {
+        // The key's columns the order begins with: its range is theirs.
+        uint32_t n = 1u;
+        if (p->c == 0u)
+            while (n < p->keyn && l.order[n] == n) n++;
         uint32_t lo = l.start, hi = l.end;
         while (lo < hi) {
             uint32_t m = (lo + hi) / 2u;
-            if (layer_get(l, m, p->c) < p->v) lo = m + 1u; else hi = m;
+            bool before = n > 1u ? probe_key_cmp(p, l, m, n) < 0 : layer_get(l, m, p->c) < p->v;
+            if (before) lo = m + 1u; else hi = m;
         }
         p->kind = PROBE_RANGE;
+        p->ranged = n;
         p->i = lo;
         return;
     }
@@ -233,7 +267,8 @@ UKL_INLINE uint32_t probe_next(UKL_PRIVATE Probe* p) {
             uint32_t id = p->kind == PROBE_BUCKET ? clif_rel_group_row(p->l.rows, 0u, p->x, p->i) : p->i;
             p->i++;
             if (id < p->l.start || id >= p->l.end) continue;
-            if (layer_get(p->l, id, p->c) != p->v) {
+            bool off = p->kind == PROBE_RANGE && p->ranged > 1u ? probe_key_cmp(p, p->l, id, p->ranged) != 0 : layer_get(p->l, id, p->c) != p->v;
+            if (off) {
                 if (p->kind == PROBE_RANGE) p->i = p->end;
                 continue;
             }

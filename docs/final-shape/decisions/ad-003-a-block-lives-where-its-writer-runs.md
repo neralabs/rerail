@@ -310,6 +310,93 @@ operation, as intern turns a document's:
 - `Atoms::find`, `Atoms::count`, `sym::find` and `Names::new` are test readings (`cfg(test-hooks)`); `Atoms::name`, for
   a message, keeps its mark.
 
+## A6: the marks, and the kept blocks named by an anti step
+
+- The reads and compute rules take all five marks (`host point: leaves the engine | enters the engine | a message |
+  the run's answer | launch`); the writes rule takes `launch` alone. `Pins::open` and `Directory::open_kept` are the
+  run's state entering the engine.
+- `BlobRows::named_beyond` (`files.rs`): the blobs' rows whose blocks the directory no longer holds are found by
+  `anti_rows` over the plan's `Tag::Live` keys, and `Bench::open` reads its runs as they enter the engine.
+
+## B6: probes are lookups
+
+- `Trace::lookup` (`trace.rs`): a key's row is the host's record when it gave or found the row since the last commit
+  (`Trace::gave`), else one `replace_rows` over the head with the key given as taken out (−1): its runs hold the
+  state's rows of that key, read as the lookup's answer and recorded. `files::lookup`, `by_content`, `resident`'s
+  places, `intern_answer` and `DocSet::walk` (`row_at`, `key`: the names symbol, then lookups from `doc_key`,
+  `next_key` on another path's row) use it. `Trace::now`, `probe`, `reading` and `Row::of` are test readings.
+- `BlobRows::known` records where each blob it housed or looked up lies (`house` now answers whether it added each
+  blob's row: its names block's stride is 40, the word at 32), so `BlobRows::get` launches nothing for a blob the run
+  has placed. `place_now` is the tests' reading.
+- Sizes are the host's record (`Trace::bound`): `Read::end` on a view is gone from `boot.rs`, `set_want_planned` and
+  L1's selection and run (`In::bound`, `At::bound`, `Out::kept_rows`).
+
+## B1: counts after a launch are the commit's
+
+- `Instance::step` commits its outputs and asks as their runs lie, in one `commit_wide_rooms`: a runs block that
+  outgrew its room comes back from its refused commit's answer with the room its writers needed, and the step runs
+  again there. Its own room check, `holds_rows` (a test reading now) and the empty-runs filter in `commit_open` go: an
+  empty runs block is a commit of nothing.
+- `drop_parts` returns nothing: the pairs it pushes are its own count. L1's `read_docs` counts no pushed pairs, and its
+  kept relations' rooms are `Out::kept_rows`.
+- A parts block passes to the next operation at its room (`semi::parts_of`, `named_blocks`, `Selected::sealed`):
+  `Parts::sealed` and `Parts::each` are test readings. `resident` reads the documents to load and the blocks to keep
+  resident once, as the run's answer (the host loads files: outside the engine).
+
+## B3: the cache key is read where the heads lie
+
+- `cache_open` and `cache_commit` take a key block that refers to the inputs' and the want's heads, and their params
+  name the heads (`CacheP`: the host's part, the globals' counts, and up to eight heads). Each reads every head's
+  state digest word where it lies and mixes them (`cache::key`, `ukl/cache.uglykl`'s `cache_key`), so the host reads no
+  digest and compares none. `inputs_digest` became `inputs_key`; `Trace::digest`, `CacheW::read`, `CacheW::body` and
+  `SizesRead::of` are test readings, and `OpCache::open` (which reads `held`) the registry's.
+
+## C2: L9 is an operation
+
+- `l9_check` (`semi.rs`, `ukl/semi.uglykl`): one threadgroup walks the output's change and seeks each changed row's
+  partition among its inputs' and its demand's changes, where their layers lie (a key block refers to every head); its
+  answer is one word, read as the validation mode's. `Instance::changed_within` launches it once an output.
+  Cases: `l9_beyond_case`, `l9_within_case`.
+
+## C1: the registry's cases are short runs
+
+- A case's given pairs enter as a plan block of one section (`given_runs`: its block start the block's); parts blocks
+  are made by `change_rows` (`parts_block`); docs blocks by `docs_of` from a selection of the documents' rows
+  (`k0_docs`); L1's cache's sizes by a `k0_pass` of the case's own (`k0_launch`, `room_of_case`); the house case's
+  known and open rows by `house` launches; the merge's room from the pairs the case pushed.
+
+## B2: the commit's answer is read at the commit
+
+- The page reads each commit's answer once, at the run's end. The host still compares heads within a run: the set's
+  coverage against the asks (`DocSet::forget_unasked`), the asks' answer against the names (`Asked::of`) and a round's
+  end (`docs.tape.head() == from`). With the answer put off, an empty change left its layer as the head on a device,
+  so those compares missed, the run took another round, and its launches were not the CPU's. So `commit_wide_rooms`
+  and `roll_up_run` read the answer at the commit, after flushing the batch for its control (host point: the run's
+  answer). An answer read later (`settle`) still counts its pairs, and an empty change gives the trace back its record
+  of rows found (`Pending::gave`). To read it at the run's end, those compares have to move to the device first.
+- `DocSet::rolled_up` carries the asks' answer (`asked_at`) to the rolled-up head, as it carries the set's coverage.
+
+## Device fixes found by this step's removed host reads
+
+- `region::try_pin_in`: handing a queued write's pin (`pin_block_queued`) to its fence ended a CPU write that never
+  happened. The host's bytes were marked the latest, so the next upload overwrote the device's copy, which held the
+  latest, with the host's stale bytes. A host read in between (the removed room checks) used to bring the copy back
+  first and hid this.
+- `Directory::queue`: a queued launch's blocks are the batch's when it is queued. `place` may flush the batch for room
+  in a device domain, which forgot the blocks the launch had pinned, so a later host use did not wait for it.
+- `probe_of_key` (`ukl/delta/trace.h`): `replace_rows`' probe seeks the whole key, where the layer's order begins with
+  the key's columns, as the twin's `Read::matching` does. Seeking its first column alone walked a whole partition
+  (the answers' answerer), so a lookup's reads grew with the set (P1).
+
+## Not yet: two host points the runner cannot remove alone
+
+- B1's rooms before a launch: `room_read` and `cache_held` still read `room_of`'s block and the cache's held word to
+  size L1's runs. The page's design has the next launch's reservation read the room on the device (an indirect size);
+  the runner reserves a block at its making, on the host, today.
+- B7: `bind`, `DocsOf::finish`, `k0_pass`' control read and `DocsIn::launch` still walk the docs block's list on the
+  host to bind the holder blocks. A launch reaches only blocks referred to (at most 30 a block), so the holders as a
+  relation `docs_of` writes need the runner to reach blocks a relation names.
+
 ## Tests
 
 - `rerail_gpu::device::memory_kind_tests`: a CUDA or HIP device's kind by its attributes (the GB10, the V100 on

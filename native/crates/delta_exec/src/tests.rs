@@ -54,7 +54,7 @@ impl Fx {
 
     /// Where blob `id` lies.
     pub fn place(&self, id: &BlobId) -> Placed {
-        self.blobs.get(&self.dir, id).unwrap().expect("a blob housed")
+        self.blobs.place_now(&self.dir, id).unwrap().expect("a blob housed")
     }
 
     /// `f` given document `d`'s reads, its symbols block's bytes and the language's names, each read where it lies.

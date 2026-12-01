@@ -56,7 +56,7 @@ pub trait Blobs {
     type Reg;
 
     /// Where blob `id`'s bytes lie, if this home holds it.
-    fn get(&self, dir: &Self::Dir, id: &BlobId) -> Result<Option<Placed>, String>;
+    fn get(&mut self, reg: &Self::Reg, dir: &mut Self::Dir, id: &BlobId) -> Result<Option<Placed>, String>;
 
     /// Houses the bytes at `bytes` where they lie, named by their sha256: the name, and whether they are new to this
     /// home (a second of the same bytes is the first, and its place is not kept).

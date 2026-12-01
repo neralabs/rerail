@@ -799,6 +799,8 @@ UKL_INLINE void phase_seal(Src s, Work w, Blk out, Blk ctl, bool cons, bool gate
     U64(ctl, BODY_AT + 32u) = gone;
     U64(ctl, BODY_AT + 40u) = due;
     U64(ctl, TRACE_DUE_BELOW_AT) = why == 0u ? due_below_of(s.t, s.below, due) : NONE;
+    // The pairs it took in (AD-003 B1: the writers' count, the commit's answer).
+    U64(ctl, TRACE_PAIRS_AT) = cons ? runs_len(s.runs) : 0u;
 }
 
 // ---- the kernels, of each operation ---------------------------------------------------------------------------------

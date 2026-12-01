@@ -97,7 +97,8 @@ pub struct Sizes;
 pub struct SizesRead<'a>(&'a [u8]);
 
 impl SizesRead<'_> {
-    /// Document `d`'s sizes, if the cache holds them.
+    /// Document `d`'s sizes, if the cache holds them (a test's reading).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn of(&self, d: u32) -> Option<&[u32]> {
         twin::sizes(self.0, d)
     }
@@ -142,6 +143,58 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
     Ok(())
 }
 
+/// The state a cache names (AD-003 B3): its operator's inputs' heads (then its want's), whose state digest words the
+/// cache's operations read where the heads lie, and the host's own part, its globals' counts. The host compares no
+/// digest: `cache_open` does, on the device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheKey {
+    pub state: u64,
+    pub heads: Vec<Option<BlockId>>, // copy: not block data (the heads' ids)
+}
+
+impl CacheKey {
+    /// A key of no heads: `state` itself (the tests' caches).
+    pub fn state(state: u64) -> CacheKey {
+        CacheKey { state, heads: Vec::new() }
+    }
+
+    fn params(&self) -> Result<CacheP, String> {
+        if self.heads.len() > twin::KEY_HEADS {
+            return Err(format!("a cache's key of {} heads: it reads at most {}", self.heads.len(), twin::KEY_HEADS));
+        }
+        let ids: Vec<u32> = self.heads.iter().map(|h| h.map_or(rerail_blocks::layer::NONE, |b| b.0)).collect(); // copy: not block data (the heads' ids)
+        Ok(CacheP::of(self.state, &ids))
+    }
+
+    /// `op` over the cache block `cache` under this key: its heads reached through a key block that refers to them
+    /// (made, referred and frozen for the launch, then let go).
+    fn launch(&self, ops: &Runner, dir: &mut Directory, op: &'static Signature, cache: BlockId) -> Result<(), String> {
+        let mut p = [0u8; CacheP::SIZE];
+        self.params()?.write(&mut p);
+        let key = dir.make(kind::CONTROL, 8);
+        let refs: Vec<(BlockId, usize)> = self.heads.iter().flatten().map(|&h| (h, rerail_blocks::gens::BODY_AT)).collect(); // copy: not block data (the heads' ids)
+        let ran = (|| {
+            if !refs.is_empty() {
+                ops.refer(dir, key, &refs)?;
+            }
+            dir.freeze(key)?;
+            ops.run(dir, op, &[cache, key], &p, Tiling::WHOLE)
+        })();
+        dir.release(key);
+        ran
+    }
+
+    /// Its key, the heads' digest words read on the host (a test's reading: `twin::key`'s).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn digest(&self, dir: &Directory) -> Result<u64, String> {
+        let p = self.params()?;
+        let ids: Vec<BlockId> = self.heads.iter().flatten().copied().collect(); // copy: not block data (the heads' ids)
+        let l = dir.read("a cache's key", &ids)?;
+        let table = l.table();
+        Ok(twin::key(&p, |h| table.block(h)))
+    }
+}
+
 /// A cache block's first capacity, and its reservation (address space only: nothing is resident until written).
 pub const CACHE_CAPACITY: usize = 64 << 10;
 pub const CACHE_RESERVE: usize = 1 << 30;
@@ -157,24 +210,21 @@ impl OpCache {
     }
 
     /// A run begins: the header marked open, the cache reset to ∅ unless it holds `from`, the state the run starts
-    /// from. True when it held it.
-    pub fn open(self, ops: &Runner, dir: &Directory, from: u64) -> Result<bool, String> {
+    /// from. True when it held it (a test's reading).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn open(self, ops: &Runner, dir: &mut Directory, from: &CacheKey) -> Result<bool, String> {
         self.begin(ops, dir, from)?;
         Ok(twin::held(dir.read("cache", &[self.0])?.block(0)))
     }
 
     /// `open`'s launch alone: whether it held `from` is not read (AD-002: a run's writer opens it, and reads nothing).
-    pub fn begin(self, ops: &Runner, dir: &Directory, from: u64) -> Result<(), String> {
-        let mut p = [0u8; CacheP::SIZE];
-        CacheP { state: from }.write(&mut p);
-        ops.run(dir, &CACHE_OPEN, &[self.0], &p, Tiling::WHOLE)
+    pub fn begin(self, ops: &Runner, dir: &mut Directory, from: &CacheKey) -> Result<(), String> {
+        from.launch(ops, dir, &CACHE_OPEN, self.0)
     }
 
     /// A run ends: `to`, the state it made, in the header, and the mark cleared, last.
-    pub fn commit(self, ops: &Runner, dir: &Directory, to: u64) -> Result<(), String> {
-        let mut p = [0u8; CacheP::SIZE];
-        CacheP { state: to }.write(&mut p);
-        ops.run(dir, &CACHE_COMMIT, &[self.0], &p, Tiling::WHOLE)
+    pub fn commit(self, ops: &Runner, dir: &mut Directory, to: &CacheKey) -> Result<(), String> {
+        to.launch(ops, dir, &CACHE_COMMIT, self.0)
     }
 
     /// Adds layer `layer`'s order by `cols` to the cache, unless it holds it (`order`).
