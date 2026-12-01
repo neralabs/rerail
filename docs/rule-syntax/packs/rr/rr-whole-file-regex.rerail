@@ -1,0 +1,70 @@
+.policy "rr-whole-file-regex" revision 1
+.description "A rule runs a regex over a file's whole text: its root node's text, its `source`, or a matcher whose node is the file's root beside a `regex`. Every file's every byte is scanned, and what it finds is text, not syntax: a match inside a string or a comment counts. Find the construct with a matcher or the syntax relations, and match only the short texts it names."
+.language rr
+.mode steer
+.scope include "**/*.rerail"
+// A rule's performance, checked with rules (decision 0061). Three shapes read a whole file's text:
+//   r(d) :- node(d, n, "module", _, _), text(n, t), @rx_matches(t, "import_module") = 1.     RR105
+//   r(d) :- source(d, sp), match_all("(?<x>import_module)", sp).                             RR105
+//   r(d, e) :- ast(d, x, {"rule": {"all": [{"kind": "module"}, {"regex": "…"}]}}, ...).       RR106
+// A root found through a relation (`root(d, n) :- node(d, n, "module", _, _)`), or a whole text handed on through
+// one (`module_text(d, t) :- root(d, n), text(n, t)`), counts too. A regex over a node's own text is fine:
+//   r(c) :- kind(c, "call"), text(c, t), @rx_matches(t, "^import_module\\(") = 1.             fine
+// Dead code's dynamic imports were the matcher shape: one regex over every module's text, 22.5 G of the wave, and
+// two of its 44 finds were inside a test's string (949f5759ca).
+
+.violation whole_file_regex(at: node) code "RR105" "a regex over a file's whole text: find the construct with a matcher or the syntax relations, and match only the short texts it names"
+.violation whole_file_matcher_regex(at: node) code "RR106" "a matcher on the file's root node with a regex: it scans every file's text; match the construct's node (by kind, and a regex on its own short text) instead"
+
+// The kinds of a file's root node, in the grammars that have rules.
+.decl wf_root_kind(k: symbol)
+wf_root_kind("module"). wf_root_kind("program"). wf_root_kind("source_file"). wf_root_kind("translation_unit").
+wf_root_kind("compilation_unit"). wf_root_kind("document"). wf_root_kind("stylesheet").
+
+// wf_negated(a): atom a is under a negation, so binds nothing.
+.decl wf_negated(a: node)
+wf_negated(a) :- kind(a, "atom"), kind(g, "negation"), within(a, g).
+// wf_arg(c, a, r, i, s): atom a of clause c's body reads relation r, its argument i the variable s.
+.decl wf_arg(c: node, a: node, r: symbol, i: number, s: symbol)
+wf_arg(c, a, r, i, s) :- kind(c, "clause"), field(c, "body", b), kind(a, "atom"), within(a, b), !wf_negated(a),
+    field(a, "relation", an), text(an, r), field(a, "arguments", l), child(l, v, i), kind(v, "variable"), text(v, s).
+// wf_const(a, i, k): argument i of atom a is a string whose text, unquoted, is k.
+.decl wf_const(a: node, i: number, k: symbol)
+wf_const(a, i, k) :- kind(a, "atom"), field(a, "arguments", l), child(l, v, i), kind(v, "string"), text(v, t),
+    match("\"?(?<k>[^\"]*)\"?", t).
+// wf_head_var(r, i, c, s): clause c's head is r, its argument i the variable s.
+.decl wf_head_var(r: symbol, i: number, c: node, s: symbol)
+wf_head_var(r, i, c, s) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, r),
+    field(hd, "arguments", l), child(l, v, i), kind(v, "variable"), text(v, s).
+
+// wf_root(c, s): in clause c, the variable s holds a file's root node; wf_root_rel(r, i): r's column i does.
+.decl wf_root(c: node, s: symbol)
+wf_root(c, s) :- wf_arg(c, a, "node", 1, s), wf_const(a, 2, k), wf_root_kind(k).
+wf_root(c, s) :- wf_arg(c, a, "kind", 0, s), wf_const(a, 1, k), wf_root_kind(k).
+wf_root(c, s) :- wf_root_rel(r, i), wf_arg(c, _, r, i, s).
+.decl wf_root_rel(r: symbol, i: number)
+wf_root_rel(r, i) :- wf_head_var(r, i, c, s), wf_root(c, s).
+
+// wf_text(c, s): in clause c, the variable s holds a file's whole text; wf_text_rel(r, i): r's column i does.
+.decl wf_text(c: node, s: symbol)
+wf_text(c, s) :- wf_arg(c, a, "text", 0, n), wf_root(c, n), wf_arg(c, a, "text", 1, s).
+wf_text(c, s) :- wf_arg(c, _, "source", 1, s).
+wf_text(c, s) :- wf_text_rel(r, i), wf_arg(c, _, r, i, s).
+.decl wf_text_rel(r: symbol, i: number)
+wf_text_rel(r, i) :- wf_head_var(r, i, c, s), wf_text(c, s).
+
+// wf_regexed(c, k, s): k, in clause c, runs a regex over the variable s: `@rx_…(s, …)`, or `match`/`match_all`'s
+// subject.
+.decl wf_regexed(c: node, k: node, s: symbol)
+wf_regexed(c, k, s) :- kind(c, "clause"), kind(k, "functor_call"), within(k, c), field(k, "function", f), text(f, fname),
+    match("rx_[a-z_]+", fname), field(k, "arguments", l), child(l, v, 0), kind(v, "variable"), text(v, s).
+wf_regexed(c, k, s) :- wf_arg(c, k, r, 1, s), (r = "match" ; r = "match_all" ; r = "match_group").
+
+whole_file_regex(k) :- wf_regexed(c, k, s), wf_text(c, s).
+
+// A matcher whose node is the root (`wf_root_kind`'s kinds) with a `regex` beside its kind: in one object, or the
+// next of an `all`.
+whole_file_matcher_regex(j) :- kind(j, "json_object"), text(j, t),
+    match("(?s).*\"kind\"\\s*:\\s*\"(?:module|program|source_file|translation_unit|compilation_unit|document|stylesheet)\"\\s*(?:\\}\\s*,\\s*\\{|,)\\s*\"regex\"\\s*:.*", t).
+whole_file_matcher_regex(j) :- kind(j, "json_object"), text(j, t),
+    match("(?s).*\"regex\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\"\\s*(?:\\}\\s*,\\s*\\{|,)\\s*\"kind\"\\s*:\\s*\"(?:module|program|source_file|translation_unit|compilation_unit|document|stylesheet)\".*", t).
