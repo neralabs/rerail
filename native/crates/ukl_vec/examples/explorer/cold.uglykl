@@ -1,4 +1,4 @@
-// A cold path (decision 0739): a rare case moved out of the vector code.
+// A cold path: a rare case moved out of the vector code.
 // UKL_UNLIKELY marks the branch; UKL_COLD keeps the callee a function of its
 // own, which the CPU runs a lane at a time, scalar, off the hot loop.
 #include <ukl/backend.h>

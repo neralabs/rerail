@@ -1,4 +1,4 @@
-// The launch's facts in the kernel's own rows (decision 0731): the host
+// The launch's facts in the kernel's own rows: the host
 // reads DOMAIN and GRID to size the launch, and binds ARGS' fields by name.
 // No row here becomes a parameter but `args`, `out` and `i`.
 #include <ukl/backend.h>

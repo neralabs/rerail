@@ -1,10 +1,12 @@
-//! The UKL explorer's data: each kernel in `examples/explorer/` taken through every stage the engine takes a kernel
+//! The UglyKL explorer's data: each kernel in `examples/explorer/` taken through every stage the engine takes a kernel
 //! through, written as one JSON file the explorer page reads (`cargo run -p rerail-ukl-vec --example explorer --
 //! OUT.json`).
 //!
 //! - **Each GPU backend's text**: the kernel preprocessed by `rerail-c-pp` with that backend's shim (decision 0440
 //!   §4), what its compiler is handed: MSL, CUDA C++, HIP C++, OpenCL C, the CPU's coroutine C++. Only the lines from
-//!   the kernel's own file are kept; the library's headers, which every kernel's text also holds, are counted.
+//!   the kernel's own file are kept; the library's headers, which every kernel's text also holds, are counted. The
+//!   preprocessor leaves a macro's expansion on one line and drops indentation, so the text is laid out again
+//!   (`indent`): a statement a line, indented by its blocks, a long line broken at its arguments' commas.
 //! - **The CPU's vector path** (decision 0567): the kernel tape (the C lowered, one machine type a node), the vector
 //!   tape (calls inlined, each value's uniformity, barriers cut), its SSA, and the Rust the generator writes, at 8
 //!   lanes and as one SIMD group of 32.
@@ -58,7 +60,7 @@ fn example(file: &str, text: &str) -> String {
         match p.run(&main) {
             Ok(t) => {
                 let (own, lines) = own_lines(&t, &main);
-                e.str("text", &own);
+                e.str("text", &indent(&own));
                 e.num("lines", lines as u64);
                 e.num("bytes", t.len() as u64);
             }
@@ -129,6 +131,242 @@ fn subtree(tape: &k::Tape, node: usize) -> String {
     let d = depth(lines[start]);
     let end = lines[start + 1..].iter().position(|l| depth(l) <= d).map_or(lines.len(), |e| start + 1 + e);
     lines[start..end].join("\n")
+}
+
+/// Preprocessed C (or MSL, CUDA, OpenCL C) laid out for reading: a statement a line, each indented by its blocks
+/// (four spaces a level) and a braceless body of `if`, `for`, `while` or `else` one more; an initializer's braces
+/// (`= { ... }`) and a struct's closing name stay inline; a line over `WIDE` characters broken after its first
+/// parentheses' commas. Strings, characters and `#` lines are copied as they are. Only layout changes: the tokens and
+/// their order are the input's.
+fn indent(text: &str) -> String {
+    const WIDE: usize = 110;
+    let c: Vec<char> = text.chars().collect();
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let (mut depth, mut paren, mut single) = (0usize, 0usize, 0usize);
+    let mut at = 0usize; // the indent of the line being written
+    let mut blocks: Vec<bool> = Vec::new(); // each open brace: a block (true) or an initializer
+    let mut aggregates: Vec<bool> = Vec::new(); // each open block: a struct's, union's or enum's
+    let mut ctrl: Vec<usize> = Vec::new(); // the paren depths a control statement's condition opened
+    let mut aggregate = false; // the line holds `struct`, `union` or `enum`
+    let mut word_before = String::new();
+    let mut nl = 0usize; // newlines since the last token
+    let next = |i: usize| (i..c.len()).map(|j| c[j]).find(|ch| !ch.is_whitespace());
+    let next_word = |i: usize| -> String { (i..c.len()).map(|j| c[j]).skip_while(|ch| ch.is_whitespace()).take_while(|ch| ch.is_alphanumeric() || *ch == '_').collect() };
+    fn flush(lines: &mut Vec<String>, cur: &mut String, at: usize) {
+        let t = cur.trim_end();
+        if !t.is_empty() {
+            lines.push(format!("{}{}", "    ".repeat(at), t));
+        }
+        cur.clear();
+    }
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        if ch == '\n' {
+            nl += 1;
+            i += 1;
+            continue;
+        }
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        // A token begins: a blank line before it, kept between statements; a space where the input had one.
+        if nl >= 2 && cur.is_empty() && paren == 0 && lines.last().is_some_and(|l| !l.is_empty()) {
+            lines.push(String::new());
+        }
+        let spaced = i > 0 && c[i - 1].is_whitespace();
+        nl = 0;
+        if cur.is_empty() {
+            at = depth + single;
+        } else if spaced {
+            cur.push(' ');
+        }
+        if ch == '#' && cur.is_empty() {
+            let end = (i..c.len()).find(|&j| c[j] == '\n').unwrap_or(c.len());
+            lines.push(c[i..end].iter().collect());
+            i = end;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            let mut j = i + 1;
+            while j < c.len() && c[j] != ch {
+                j += if c[j] == '\\' { 2 } else { 1 };
+            }
+            let end = (j + 1).min(c.len());
+            cur.extend(&c[i..end]);
+            i = end;
+            continue;
+        }
+        if ch.is_alphanumeric() || ch == '_' {
+            let w: String = c[i..].iter().take_while(|x| x.is_alphanumeric() || **x == '_').collect();
+            i += w.chars().count();
+            cur.push_str(&w);
+            if matches!(w.as_str(), "struct" | "union" | "enum") {
+                aggregate = true;
+            }
+            if w == "else" && paren == 0 && next(i) != Some('{') && next_word(i) != "if" {
+                flush(&mut lines, &mut cur, at);
+                single += 1;
+            }
+            word_before = w;
+            continue;
+        }
+        i += 1;
+        match ch {
+            '(' => {
+                if matches!(word_before.as_str(), "if" | "for" | "while" | "switch") {
+                    ctrl.push(paren);
+                }
+                paren += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                paren = paren.saturating_sub(1);
+                cur.push(ch);
+                if ctrl.last() == Some(&paren) {
+                    ctrl.pop();
+                    if paren == 0 && !matches!(next(i), Some('{') | Some(';')) {
+                        flush(&mut lines, &mut cur, at);
+                        single += 1;
+                    }
+                }
+            }
+            '{' if paren == 0 => {
+                let prev = cur.trim_end().chars().last();
+                let block = !matches!(prev, Some('=') | Some(',') | Some('{')) || blocks.last() == Some(&false) && prev != Some(')');
+                let block = block && !(blocks.last() == Some(&false));
+                blocks.push(block);
+                if block {
+                    aggregates.push(std::mem::take(&mut aggregate));
+                    if !cur.is_empty() && !cur.ends_with(' ') {
+                        cur.push(' ');
+                    }
+                    cur.push('{');
+                    flush(&mut lines, &mut cur, at);
+                    depth += 1;
+                    single = 0;
+                } else {
+                    cur.push('{');
+                }
+            }
+            '}' if paren == 0 => {
+                let block = blocks.pop().unwrap_or(true);
+                if !block {
+                    cur.push('}');
+                } else {
+                    flush(&mut lines, &mut cur, at);
+                    aggregate = aggregates.pop().unwrap_or(false);
+                    depth = depth.saturating_sub(1);
+                    single = 0;
+                    at = depth;
+                    cur.push('}');
+                    let w = next_word(i);
+                    let keep = matches!(next(i), Some(';') | Some(',') | Some(')')) || w == "else" || w == "while" || (aggregate && !w.is_empty());
+                    if !keep {
+                        flush(&mut lines, &mut cur, at);
+                        aggregate = false;
+                        if depth == 0 {
+                            lines.push(String::new());
+                        }
+                    }
+                }
+            }
+            ';' if paren == 0 && blocks.last() != Some(&false) => {
+                cur.push(';');
+                flush(&mut lines, &mut cur, at);
+                single = 0;
+                aggregate = false;
+            }
+            _ => cur.push(ch),
+        }
+        if ch != ')' {
+            word_before.clear();
+        }
+    }
+    flush(&mut lines, &mut cur, at);
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    let mut out = String::new();
+    let mut blank = false;
+    for l in &lines {
+        if l.is_empty() {
+            if !blank {
+                out.push('\n');
+            }
+            blank = true;
+            continue;
+        }
+        blank = false;
+        out.push_str(&wrap(l, WIDE));
+        out.push('\n');
+    }
+    out
+}
+
+/// Line `l` broken after each comma of its first parentheses or braces that hold one, where it is longer than
+/// `wide`: each argument a line, two levels in from the line's own indent.
+fn wrap(l: &str, wide: usize) -> String {
+    let c: Vec<char> = l.chars().collect();
+    if c.len() <= wide {
+        return l.to_string();
+    }
+    // Each character's nesting depth (strings and characters skipped), and each opener's group.
+    let mut depth = 0usize;
+    let mut at = vec![usize::MAX; c.len()];
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            '"' | '\'' => {
+                let q = c[i];
+                i += 1;
+                while i < c.len() && c[i] != q {
+                    i += if c[i] == '\\' { 2 } else { 1 };
+                }
+            }
+            '(' | '{' | '[' => {
+                at[i] = depth;
+                depth += 1;
+            }
+            ')' | '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                at[i] = depth;
+            }
+            ',' => at[i] = depth,
+            _ => {}
+        }
+        i += 1;
+    }
+    let open = (0..c.len()).find(|&o| {
+        (c[o] == '(' || c[o] == '{') && at[o] != usize::MAX && {
+            let d = at[o];
+            let close = (o + 1..c.len()).find(|&k| matches!(c[k], ')' | '}' | ']') && at[k] == d).unwrap_or(c.len());
+            (o + 1..close).any(|k| c[k] == ',' && at[k] == d + 1)
+        }
+    });
+    let Some(o) = open else { return l.to_string() };
+    let d = at[o] + 1;
+    let lead: String = c.iter().take_while(|x| **x == ' ').collect();
+    let cont = format!("\n{lead}        ");
+    let mut out: String = c[..=o].iter().collect();
+    out.push_str(&cont);
+    let mut k = o + 1;
+    while k < c.len() && c[k] == ' ' {
+        k += 1;
+    }
+    while k < c.len() {
+        out.push(c[k]);
+        if c[k] == ',' && at[k] == d {
+            out.push_str(&cont);
+            while k + 1 < c.len() && c[k + 1] == ' ' {
+                k += 1;
+            }
+        }
+        k += 1;
+    }
+    out
 }
 
 /// The lines of preprocessed `text` that came from file `main` (by its line markers), and how many lines the whole

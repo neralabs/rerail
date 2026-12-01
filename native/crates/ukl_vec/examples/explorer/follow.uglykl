@@ -1,4 +1,4 @@
-// No address in device memory (decision 0749). A record names another
+// No address in device memory. A record names another
 // block by a reference: its descriptor in the high 32 bits, an offset in the
 // low 32. The launch binds the blocks (UKL_BLOCKS3) and their descriptors;
 // the kernel resolves a reference into a pointer held only in a register.
