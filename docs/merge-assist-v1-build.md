@@ -104,6 +104,12 @@ stands in when no commit is found. Their side's tip is `pushed` only when its co
 remote-tracking branch. The conflict's `summary` is `<their label> (<author>) is changing <symbol or file>`, without
 the author when none is known.
 
+A conflict in a file named like one that holds secrets (`.env`, `secrets.yaml`: `checkoutPathBoundary`, by its name or
+where it links, as a tool's read of the file is judged) quotes none of its lines: neither side has a hunk, the title is
+the file's name alone, the summary names the file, and one more sentence of its evidence says why. Rerail stores and
+shows such a file's conflict without the file's text, on the dashboard, in the CLI, to the hook command and to a
+coding agent's MCP tools.
+
 ## The quiet threshold
 
 A conflict is **quiet** (`quiet: true`) when every contested file is a lockfile, a changelog document (`CHANGELOG`,
@@ -208,8 +214,9 @@ Nothing is written into the checkout. Earlier builds of this branch had `merge_a
 ## Security and privacy
 
 Merge Assist passes other people's text (branch names, commit subjects, hunks, pull request metadata, logins) into the
-person's agent session and hook command. [Privacy](privacy.md) lists what `gh` reads, what the notes carry to the
-agent's provider, and what Rerail keeps; Rerail makes no network request with credentials of its own.
+person's agent session and hook command, never a hunk or line of a file named like one that holds secrets.
+[Privacy](privacy.md) lists what `gh` reads, what the notes carry to the agent's provider, and what Rerail keeps;
+Rerail makes no network request with credentials of its own.
 
 | Threat | Mitigation |
 | --- | --- |

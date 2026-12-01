@@ -8,8 +8,10 @@
  * local and remote-tracking copies, its upstream, its pull request, from a fork too; the branch being rebased while HEAD
  * is detached) and work the base branch already holds. A branch is one peer however it arrives
  * (a pull request, a local or a remote-tracking branch of the same name), so its conflicts keep their ids. An overlap is one conflict per (their
- * branch, file); one whose every file is a lockfile, a changelog, generated output or under `docs/` is quiet. Reads Git
- * only, without blocking, a few processes at a time; writes no file; never merges.
+ * branch, file); one whose every file is a lockfile, a changelog, generated output or under `docs/` is quiet. A conflict
+ * in a file named like one that holds secrets quotes none of its lines ({@link quotedText}). Reads Git without
+ * blocking, a few processes at a time, and resolves each contested file's path once on disk, as a tool call naming it
+ * is judged; writes no file; never merges.
  */
 import { access } from "node:fs/promises";
 import { basename } from "node:path";
@@ -31,6 +33,7 @@ import { sideName } from "../../engine/merge-assist/conflict-note.js";
 import { conflictId, overlapQuestion, quietFiles, shortConflictId } from "../../engine/merge-assist/conflicts.js";
 import type { Conflict, ConflictSide } from "../../engine/merge-assist/model.js";
 import { ADJACENT_LINES, clipLines, type GitConflict, HUNK_LINES, identify, OverlapReader, type RefHunk, workspaceRanges } from "../../engine/merge-assist/overlap.js";
+import { type CheckoutPathBoundary, checkoutPathBoundary } from "../../engine/path-boundary.js";
 import type { RerailDatabase } from "../../engine/storage/database.js";
 import { conflictEvents, type ConflictFire } from "./conflict-hook.js";
 import { mergeDetected, readConflicts, type StoredConflict, writeConflicts } from "./conflict-store.js";
@@ -418,23 +421,34 @@ async function contestedSubject(root: string, file: string, hunks: readonly RefH
 const lineOf = (hunks: readonly { lo: number }[]): number => Math.max(1, Math.floor(hunks[0]?.lo ?? 1));
 const hunkText = (hunks: readonly RefHunk[]): string => clipLines(hunks.flatMap(hunk => hunk.text.split("\n")), HUNK_LINES);
 
-/** One detection pass: what it reads Git through, each read once, and this branch's sides by contested lines. */
+/** A side of a conflict before its hunk is added ({@link quotedText} decides the hunk). */
+type SideWithoutHunk = Omit<ConflictSide, "hunk">;
+
+/** An overlap of this branch's hunks (`ours`) with a ref's in one file. */
+type Overlap = GitConflict & { readonly ours: readonly RefHunk[] };
+
+/**
+ * One detection pass: what it reads Git through, each read once, this branch's sides by contested lines, and the
+ * boundary its contested files are judged by.
+ */
 interface Pass {
   readonly context: DetectContext;
   readonly root: string;
   readonly view: MineView;
   readonly reader: OverlapReader;
-  readonly mine: Map<string, Promise<ConflictSide>>;
+  readonly mine: Map<string, Promise<SideWithoutHunk>>;
+  /** Judges a contested file by its name and where it leads, as a tool call naming the file is judged. */
+  readonly boundary: CheckoutPathBoundary;
 }
 
 /** Their side of an overlap in `file`. */
-async function theirSide(pass: Pass, ref: LiveRef, tip: { author: string | null; tip: ConflictSide["tip"] }, own: string, overlap: GitConflict): Promise<ConflictSide> {
+async function theirSide(pass: Pass, ref: LiveRef, tip: { author: string | null; tip: ConflictSide["tip"] }, own: string, overlap: GitConflict): Promise<SideWithoutHunk> {
   // Their change to these lines: the commit of theirs that changed them, not their latest.
   const subject = await contestedSubject(pass.root, overlap.file, overlap.theirs, own, ref.sha, false);
   return {
     label: ref.label, ref: ref.ref, sha: ref.sha, author: ref.author ?? tip.author, tip: tip.tip, url: ref.url,
     summary: subject ?? ref.title ?? `edits ${overlap.file}`,
-    location: `${overlap.file}:${lineOf(overlap.theirs)}`, hunk: hunkText(overlap.theirs),
+    location: `${overlap.file}:${lineOf(overlap.theirs)}`,
   };
 }
 
@@ -442,18 +456,33 @@ async function theirSide(pass: Pass, ref: LiveRef, tip: { author: string | null;
  * This branch's side of an overlap in `file`: the commit that changed its contested lines, else (uncommitted) its edit.
  * Read once per pass for the same lines, however many refs they overlap.
  */
-function mySide(pass: Pass, file: string, ours: readonly RefHunk[]): Promise<ConflictSide> {
+function mySide(pass: Pass, file: string, ours: readonly RefHunk[]): Promise<SideWithoutHunk> {
   const key = JSON.stringify([file, ours.map(hunk => [hunk.lo, hunk.hi])]);
   let side = pass.mine.get(key);
   if (side === undefined) {
     const { view, root } = pass;
     side = contestedSubject(root, file, ours, view.start, view.head, true).then(subject => ({
       label: "This branch", ref: view.branch ?? view.head, sha: view.head, author: view.person, tip: null, url: null,
-      summary: subject ?? `edits ${file}`, location: `${file}:${lineOf(ours)}`, hunk: hunkText(ours),
+      summary: subject ?? `edits ${file}`, location: `${file}:${lineOf(ours)}`,
     }));
     pass.mine.set(key, side);
   }
   return side;
+}
+
+/** Why a conflict in a file named like one that holds secrets shows none of its lines: a sentence of its evidence. */
+function secretFileEvidence(file: string): string {
+  return `Rerail shows no lines of ${file}: its name marks it as a file that holds secrets, so Rerail keeps its text out of what it stores and shows, as it does when a tool reads that file.`;
+}
+
+/**
+ * What a conflict quotes of its file: each side's hunk, and the symbol its title and summary name. None of it for a
+ * file the pass's boundary judges secret-like, by its name or where it leads, as a tool call naming the file is judged:
+ * no hunk on either side, a title and summary that name the file alone, and one more sentence of evidence saying why.
+ */
+function quotedText(pass: Pass, overlap: Overlap): { mine: string | null; theirs: string | null; symbol: string | null; why: string[] } {
+  if (pass.boundary.sensitive(overlap.file)) return { mine: null, theirs: null, symbol: null, why: [secretFileEvidence(overlap.file)] };
+  return { mine: hunkText(overlap.ours), theirs: hunkText(overlap.theirs), symbol: enclosingSymbol(overlap.theirs), why: [] };
 }
 
 /** One overlap with one ref as a stored conflict: the status's view of it, its file, and the anchor its question is built on. */
@@ -462,14 +491,15 @@ async function overlapConflict(
   ref: LiveRef,
   tip: { author: string | null; tip: ConflictSide["tip"] },
   own: string,
-  overlap: GitConflict & { ours: readonly RefHunk[] },
+  overlap: Overlap,
 ): Promise<StoredConflict> {
   const { file } = overlap;
   const anchor = await pass.reader.anchor(file, overlap.theirs);
   const question = overlapQuestion(file, anchor);
-  const mine = await mySide(pass, file, overlap.ours);
-  const theirs = await theirSide(pass, ref, tip, own, overlap);
-  const symbol = enclosingSymbol(overlap.theirs);
+  const quoted = quotedText(pass, overlap);
+  const mine: ConflictSide = { ...await mySide(pass, file, overlap.ours), hunk: quoted.mine };
+  const theirs: ConflictSide = { ...await theirSide(pass, ref, tip, own, overlap), hunk: quoted.theirs };
+  const { symbol } = quoted;
   const id = conflictId(question, ref.key);
   const conflict: Conflict = {
     id, kind: "overlap", status: "open", shortId: shortConflictId(id), quiet: quietFiles([file]), question,
@@ -477,6 +507,7 @@ async function overlapConflict(
     evidence: [
       `Both sides change ${file} within ${ADJACENT_LINES} lines of each other: yours near line ${lineOf(overlap.ours)}, theirs near line ${lineOf(overlap.theirs)} of the base.`,
       `Only ${ref.label}'s own work since it left ${pass.view.base.name}, and not yet in it, counts; Rerail merged nothing to find this.`,
+      ...quoted.why,
     ],
     detectedAt: isoSeconds(pass.context.now()), dismissal: null, summary: `${sideName(theirs)} is changing ${symbol ?? file}`, hook: null,
   };
@@ -509,7 +540,7 @@ async function overlapConflicts(context: DetectContext, view: MineView, refs: re
   if (view.ranges.size === 0) return { conflicts: [], failed: [] };
   const root = context.checkout.checkoutPath;
   const reader = new OverlapReader(root, { start: view.start, baseTip: view.baseTip }, new Set(view.ranges.keys()));
-  const pass: Pass = { context, root, view, reader, mine: new Map() };
+  const pass: Pass = { context, root, view, reader, mine: new Map(), boundary: checkoutPathBoundary(root) };
   const results = await mapLimited(refs, ref => refConflicts(pass, ref).then(
     conflicts => ({ ref, conflicts, reason: undefined }),
     (error: unknown) => ({ ref, conflicts: [], reason: error instanceof Error ? error.message : String(error) }),

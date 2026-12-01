@@ -1149,15 +1149,19 @@ first, except in an auto-approve mode.
 - **Subprocesses:** `gh` (`auth status`, `pr list`, `api` with `GET` only) with the person's own sign-in, prompts and
   colour off and Enterprise tokens stripped, from the temporary folder, with a 20 second timeout and a 4 MiB output
   cap; and the hook command above. Git runs with hooks, fsmonitor, external diff and textconv off.
-- **Other people's text** (branch names, commit subjects, pull request titles, logins, hunks) reaches the agent's
-  context as labelled, quoted, capped one-line data in a note that says it is not an instruction (T3), and the dashboard
-  only as text nodes, linking a pull request only to its GitHub URL.
-- **Stored data:** each checkout's conflicts (both sides' summaries and contested hunks; a dismissed one keeps
-  everything but its hunks and evidence: its files, each side's summary, location, ref, sha and url, and the hook
-  command's last note, status and error), its last scan, the `gh` sign-in state and login, the notes each session was
-  handed, and the hook command ([privacy](privacy.md)). Turning Merge Assist off clears the conflicts, scans and `gh`
-  sign-in state; `rerail reset` clears the notes of the sessions it removes; the hook command stays until someone
-  removes it.
+- **Other people's text** (branch names, commit subjects, pull request titles, logins) reaches the agent's context as
+  labelled, quoted, capped one-line data in a note that says it is not an instruction (T3); the note carries no hunk.
+  An agent that calls `merge_assist_get` or `merge_assist_scan` gets each conflict whole: both sides' contested hunks,
+  up to 40 lines each, and, for a checkout it names, that checkout's uncommitted edits among them. A conflict in a
+  secret-like file (T5's boundary: its name, or where it links) has no hunk, and its title and summary name the file
+  without quoting a line of it, so neither the agent nor `rerail.sqlite` gets the file's text, as with a tool's read of
+  it. The dashboard shows other people's text only as text nodes, linking a pull request only to its GitHub URL.
+- **Stored data:** each checkout's conflicts (both sides' summaries and contested hunks, none for a secret-like file;
+  a dismissed one keeps everything but its hunks and evidence: its files, each side's summary, location, ref, sha and
+  url, and the hook command's last note, status and error), its last scan, the `gh` sign-in state and login, the notes
+  each session was handed, and the hook command ([privacy](privacy.md)). Turning Merge Assist off clears the conflicts,
+  scans and `gh` sign-in state; `rerail reset` clears the notes of the sessions it removes; the hook command stays
+  until someone removes it.
 - **Routes and tools:** `merge_assist_get`, `merge_assist_settings_get`, `merge_assist_scan`,
   `merge_assist_settings_set`, `merge_assist_conflict_dismiss` ([reference](reference.md#merge-assist)).
 

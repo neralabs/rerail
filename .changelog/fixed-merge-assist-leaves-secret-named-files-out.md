@@ -1,0 +1,1 @@
+Merge Assist (internal testing): a conflict in a file named like one that holds secrets, such as `.env` or `secrets.yaml`, now leaves the file's lines out of what Rerail stores and shows, as a read of that file does: no diff on either side, the file's name alone in its title and summary, and a line saying why.
