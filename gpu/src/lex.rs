@@ -315,7 +315,7 @@ impl Lexer {
                 // The maps' tree (a word a node), the spans' words, the counts' tree (`K` words a node); B's area,
                 // Part 1's.
                 let rc = r_chunks(records, o.run, sw);
-                let pool = b_at(chunks, sw, k) + b_words(rc, sw, records) + p1_words(rc, sw, g.places, kept.frames_room(records));
+                let pool = b_at(chunks, sw, k) + b_words(rc, sw, records) + p1_words(rc, sw, g.places, kept.frames_room(records)) + rec_places_words(rc * sw, o.run);
                 // The records' list (and its three words after), or the masks' shape's lane blocks' words.
                 let recs = if o.shape == 2 { (4 * (records + 3)).max(2 * g.slots * n.div_ceil(lb)) } else { 4 * (records + 3) };
                 // The tokens: a word a record, the long tokens' area (`<ukl/token.h>`), the long records' work, the
@@ -752,6 +752,17 @@ impl Lex {
     pub fn p1_frames_head(&self) -> [u32; 2] {
         Lex::part(&self.pool, self.p1_frames_at(), 2).try_into().unwrap()
     }
+    /// Each record's place (Part 2a's, `<ukl/part1_run.h>`'s `ukl_p1_rec_places`, its runs of `run` records): the
+    /// walk's place before each of the `count` records, and past the last.
+    pub fn p1_rec_places(&self, count: usize, run: usize) -> Vec<u8> {
+        let sw = crate::device::simd_width() as usize;
+        let at = self.p1_frames_at() + 4 * (2 + P1_FW * self.frames) as u64;
+        let b: Vec<u8> = Lex::part(&self.pool, at, rec_places_words(self.rchunks * sw, run)).iter().flat_map(|x| x.to_le_bytes()).collect();
+        let runp = run.next_multiple_of(4);
+        let mut out: Vec<u8> = (0..count).map(|i| b[i / run * runp + i % run]).collect();
+        out.push(if count == 0 { b[0] } else { b[(count - 1) / run * runp + (count - 1) % run + 1] });
+        out
+    }
     pub fn p1_frames(&self) -> Vec<[u32; P1_FW]> {
         let [room, need] = self.p1_frames_head();
         let w = Lex::part(&self.pool, self.p1_frames_at() + 8, P1_FW * need.min(room) as usize);
@@ -901,6 +912,12 @@ fn b_words(chunks: usize, sw: usize, records: usize) -> usize {
 /// frames' room and the frames pushed, then `frames` frames (`P1_FW` words each).
 fn p1_words(chunks: usize, sw: usize, places: usize, frames: usize) -> usize {
     P1_W * places * (2 * chunks + 64) + P1_W * (chunks + 1) + chunks * sw * (1 + places.div_ceil(4) + P1_RUNW) + 1 + 2 + P1_FW * frames
+}
+
+/// Part 2a's places' words: each of `spans` runs of `run` records its words (a byte a record), and the next one's for
+/// the place past the last record.
+fn rec_places_words(spans: usize, run: usize) -> usize {
+    (spans + 1) * run.div_ceil(4)
 }
 
 /// A span's own record's words in Part 2a (`<ukl/part1_run.h>`'s `UKL_P1_RUNW`).

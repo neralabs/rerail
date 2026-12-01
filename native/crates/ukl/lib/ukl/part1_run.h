@@ -111,6 +111,21 @@ UKL_INLINE UklBWords ukl_p1_frames(UKL_PRIVATE const UklB* b)
     return ukl_p1_err(b) + 1u;
 }
 
+// Each record's place (Part 2a's: the walk's place before the record's step, the file's last past its records), a
+// byte a record, each run's in words of its own (`UKL_P1_RUNP` bytes, so a lane stores whole words alone): record
+// `i`'s at byte `ukl_p1_place_at(i)`, the one past the last record at the byte after the last record's (the next run's
+// first where the last run is full), after the frames' room.
+#define UKL_P1_RUNP ((UKL_B_RUN + 3u) & ~3u)
+UKL_INLINE uint32_t ukl_p1_place_at(uint32_t i)
+{
+    return i / UKL_B_RUN * UKL_P1_RUNP + i % UKL_B_RUN;
+}
+UKL_INLINE UklBWords ukl_p1_rec_places(UKL_PRIVATE const UklB* b)
+{
+    UklBWords f = ukl_p1_frames(b);
+    return f + 2u + UKL_P1_FW * f[0];
+}
+
 // Lane `l`'s record with nothing walked.
 UKL_INLINE void ukl_p1_unit(UKL_PRIVATE uint32_t* x, uint32_t l)
 {
@@ -427,6 +442,9 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
         uint32_t room = m[UKL_LEX_ROOM], lastc = UKL_P1_CLASS(b->src[m[UKL_LEX_LAST] - 1u]);
         // A record's byte: the step before it read it as its next.
         uint32_t nbyte = b->src[pos];
+        // Part 2a's places, four a word, the run's words its own.
+        UklBWords rp = (fr ? ukl_p1_rec_places(b) : m) + j * (UKL_P1_RUNP / 4u);
+        uint32_t pw = 0u;
         for (uint32_t i = a; i < (UKL_P1_PROBE == 5 || UKL_P1_PROBE == 8 || UKL_P1_PROBE == 9 ? a : stop); i++) {
             pos = UklP1Recs_get(&recs, i);
             uint32_t byte = nbyte, tn = 0u, tl = 0u, te = 0u;
@@ -455,6 +473,14 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
                 popc = UKL_P1_CONT(kind);
             }
             bool last = i + 1u == count, top = depth == (int32_t)UKL_B_DEPTH, bottom = depth == 0;
+            if (fr) {
+                uint32_t k = i - a;
+                pw |= (cur[0] & 255u) << (8u * (k & 3u));
+                if ((k & 3u) == 3u) {
+                    rp[k >> 2] = pw;
+                    pw = 0u;
+                }
+            }
             // Every place, the loop unrolled (its arrays registers).
 #if UKL_P1_PROBE == 1
             cur[0] ^= col + popc + tk;
@@ -533,6 +559,14 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
             }
             pe = eo;
             ppos = pos;
+        }
+        // The rest of the last word, and the place past the file's last record.
+        if (fr) {
+            uint32_t k = stop - a;
+            if (stop == count)
+                pw |= (cur[0] & 255u) << (8u * (k & 3u));
+            if ((k & 3u) != 0u || stop == count)
+                rp[k >> 2] = pw;
         }
     }
     if (fr) {
