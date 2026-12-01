@@ -45,7 +45,7 @@ UKL_DEFINE_KERNEL(classes, class_2,
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -102,7 +102,7 @@ UKL_DEFINE_KERNEL(classes, class_3,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -159,7 +159,7 @@ UKL_DEFINE_KERNEL(classes, class_4,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl, cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[2], live, s, tx, (CPB)atoms);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
@@ -597,12 +597,12 @@ UKL_DEFINE_KERNEL(classes, class_29,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -663,17 +663,17 @@ UKL_DEFINE_KERNEL(classes, class_30,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -735,22 +735,22 @@ UKL_DEFINE_KERNEL(classes, class_31,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[5], (CPB)b5, live, s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[5], (CPB)b5, live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND), s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
     } else if (phase == 4u) {
         live = cp_probe_in(&parts[5], (CPB)b5, q, ctl, 4u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
@@ -808,12 +808,12 @@ UKL_DEFINE_KERNEL(classes, class_32,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -872,17 +872,17 @@ UKL_DEFINE_KERNEL(classes, class_33,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS));
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -939,19 +939,19 @@ UKL_DEFINE_KERNEL(classes, class_34,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS));
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[4], (CPB)b4, s CPX_ARGS));
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[5], live, s, tx, (CPB)atoms);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
@@ -1007,17 +1007,17 @@ UKL_DEFINE_KERNEL(classes, class_35,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -1077,22 +1077,22 @@ UKL_DEFINE_KERNEL(classes, class_36,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
     } else if (phase == 4u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 4u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -1153,27 +1153,27 @@ UKL_DEFINE_KERNEL(classes, class_37,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
     } else if (phase == 4u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 4u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[5], (CPB)b5, live, s, q, ctl, 5u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[5], (CPB)b5, live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND), s, q, ctl, 5u, l, lane, part, base CPX_ARGS);
     } else if (phase == 5u) {
         live = cp_probe_in(&parts[5], (CPB)b5, q, ctl, 5u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
@@ -1232,17 +1232,17 @@ UKL_DEFINE_KERNEL(classes, class_38,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -1302,27 +1302,27 @@ UKL_DEFINE_KERNEL(classes, class_39,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[5], (CPB)b5, live, s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[5], (CPB)b5, live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND), s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
     } else if (phase == 4u) {
         live = cp_probe_in(&parts[5], (CPB)b5, q, ctl, 4u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[6], (CPB)b6, live, s, q, ctl, 5u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[6], (CPB)b6, live && cp_screen(&parts[6], s, UKL_BLOCKS8_BOUND), s, q, ctl, 5u, l, lane, part, base CPX_ARGS);
     } else if (phase == 5u) {
         live = cp_probe_in(&parts[6], (CPB)b6, q, ctl, 5u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[6], ctl, &pr, lane __UKL_ARGS);
@@ -1381,14 +1381,14 @@ UKL_DEFINE_KERNEL(classes, class_40,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS));
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS));
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -1442,7 +1442,7 @@ UKL_DEFINE_KERNEL(classes, class_41,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -1499,7 +1499,7 @@ UKL_DEFINE_KERNEL(classes, class_42,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -1559,7 +1559,7 @@ UKL_DEFINE_KERNEL(classes, class_43,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -1619,12 +1619,12 @@ UKL_DEFINE_KERNEL(classes, class_44,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -1681,7 +1681,7 @@ UKL_DEFINE_KERNEL(classes, class_45,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[2], s);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
@@ -1794,7 +1794,7 @@ UKL_DEFINE_KERNEL(classes, class_47,
         live = cp_filter(&parts[1], live, s, &pr);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS));
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -1911,7 +1911,7 @@ UKL_DEFINE_KERNEL(classes, class_49,
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS));
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[4], live, s, &pr);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -2330,7 +2330,7 @@ UKL_DEFINE_KERNEL(classes, class_56,
         live = cp_filter(&parts[1], live, s, &pr);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -2390,7 +2390,7 @@ UKL_DEFINE_KERNEL(classes, class_57,
         live = cp_filter(&parts[1], live, s, &pr);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -2499,7 +2499,7 @@ UKL_DEFINE_KERNEL(classes, class_59,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS));
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -2670,7 +2670,7 @@ UKL_DEFINE_KERNEL(classes, class_62,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -2732,7 +2732,7 @@ UKL_DEFINE_KERNEL(classes, class_63,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -2786,7 +2786,7 @@ UKL_DEFINE_KERNEL(classes, class_64,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -2846,7 +2846,7 @@ UKL_DEFINE_KERNEL(classes, class_65,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -2909,7 +2909,7 @@ UKL_DEFINE_KERNEL(classes, class_66,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -2976,7 +2976,7 @@ UKL_DEFINE_KERNEL(classes, class_67,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -2984,7 +2984,7 @@ UKL_DEFINE_KERNEL(classes, class_67,
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -3041,7 +3041,7 @@ UKL_DEFINE_KERNEL(classes, class_68,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -3101,12 +3101,12 @@ UKL_DEFINE_KERNEL(classes, class_69,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -3167,9 +3167,9 @@ UKL_DEFINE_KERNEL(classes, class_70,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -3229,9 +3229,9 @@ UKL_DEFINE_KERNEL(classes, class_71,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -3291,22 +3291,22 @@ UKL_DEFINE_KERNEL(classes, class_72,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
+        live = live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[5], live, s, tx, (CPB)atoms);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
@@ -3364,21 +3364,21 @@ UKL_DEFINE_KERNEL(classes, class_73,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
+        live = live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[5], (CPB)b5, s CPX_ARGS);
+        live = live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[5], (CPB)b5, s CPX_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[6], live, s, tx, (CPB)atoms);
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
@@ -3433,9 +3433,9 @@ UKL_DEFINE_KERNEL(classes, class_74,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS));
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -3491,11 +3491,11 @@ UKL_DEFINE_KERNEL(classes, class_75,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS));
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS));
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -3550,9 +3550,9 @@ UKL_DEFINE_KERNEL(classes, class_76,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -3609,13 +3609,13 @@ UKL_DEFINE_KERNEL(classes, class_77,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS));
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[4], (CPB)b4, s CPX_ARGS));
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[5], live, s, tx, (CPB)atoms);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
@@ -3725,7 +3725,7 @@ UKL_DEFINE_KERNEL(classes, class_79,
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl, cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -3783,9 +3783,9 @@ UKL_DEFINE_KERNEL(classes, class_80,
         live = cp_filter(&parts[1], live, s, &pr);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl, cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl, cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -3839,7 +3839,7 @@ UKL_DEFINE_KERNEL(classes, class_81,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl, cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -3904,7 +3904,7 @@ UKL_DEFINE_KERNEL(classes, class_82,
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -3965,7 +3965,7 @@ UKL_DEFINE_KERNEL(classes, class_83,
         live = cp_filter(&parts[1], live, s, &pr);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl, cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -4020,12 +4020,12 @@ UKL_DEFINE_KERNEL(classes, class_84,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl, cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -4079,7 +4079,7 @@ UKL_DEFINE_KERNEL(classes, class_85,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -4140,7 +4140,7 @@ UKL_DEFINE_KERNEL(classes, class_86,
         live = cp_filter(&parts[1], live, s, &pr);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl, cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -4198,12 +4198,12 @@ UKL_DEFINE_KERNEL(classes, class_87,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl, cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS));
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -4258,9 +4258,9 @@ UKL_DEFINE_KERNEL(classes, class_88,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl, cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -4323,7 +4323,7 @@ UKL_DEFINE_KERNEL(classes, class_89,
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl, cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -4432,7 +4432,7 @@ UKL_DEFINE_KERNEL(classes, class_91,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl, cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -4495,9 +4495,9 @@ UKL_DEFINE_KERNEL(classes, class_92,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl, cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -4558,9 +4558,9 @@ UKL_DEFINE_KERNEL(classes, class_93,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl, cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -4676,9 +4676,9 @@ UKL_DEFINE_KERNEL(classes, class_95,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl, cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -4790,19 +4790,19 @@ UKL_DEFINE_KERNEL(classes, class_97,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -4861,14 +4861,14 @@ UKL_DEFINE_KERNEL(classes, class_98,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -4931,7 +4931,7 @@ UKL_DEFINE_KERNEL(classes, class_102,
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -5044,7 +5044,7 @@ UKL_DEFINE_KERNEL(classes, class_106,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -5106,9 +5106,9 @@ UKL_DEFINE_KERNEL(classes, class_107,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl, cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -5166,7 +5166,7 @@ UKL_DEFINE_KERNEL(classes, class_108,
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -5238,7 +5238,7 @@ UKL_DEFINE_KERNEL(classes, class_109,
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[4], (CPB)b4, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[4], (CPB)b4, s, ctl, cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[5], live, s, tx, (CPB)atoms);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
@@ -5298,7 +5298,7 @@ UKL_DEFINE_KERNEL(classes, class_111,
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS));
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -5353,9 +5353,9 @@ UKL_DEFINE_KERNEL(classes, class_112,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS));
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -5410,7 +5410,7 @@ UKL_DEFINE_KERNEL(classes, class_114,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -5418,7 +5418,7 @@ UKL_DEFINE_KERNEL(classes, class_114,
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl, cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[4], live, s, &pr);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -5476,9 +5476,9 @@ UKL_DEFINE_KERNEL(classes, class_115,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -5533,12 +5533,12 @@ UKL_DEFINE_KERNEL(classes, class_116,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl, cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -5602,14 +5602,14 @@ UKL_DEFINE_KERNEL(classes, class_117,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[2], s);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[4], (CPB)b4, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[4], (CPB)b4, s, ctl, cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[5], live, s, &pr);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
@@ -5667,9 +5667,9 @@ UKL_DEFINE_KERNEL(classes, class_118,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -5737,7 +5737,7 @@ UKL_DEFINE_KERNEL(classes, class_121,
         live = cp_filter(&parts[1], live, s, &pr);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl, cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -5797,7 +5797,7 @@ UKL_DEFINE_KERNEL(classes, class_122,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl, cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -6050,7 +6050,7 @@ UKL_DEFINE_KERNEL(classes, class_127,
         live = cp_filter(&parts[1], live, s, &pr);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS));
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -6111,9 +6111,9 @@ UKL_DEFINE_KERNEL(classes, class_128,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl, cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS));
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -6175,7 +6175,7 @@ UKL_DEFINE_KERNEL(classes, class_130,
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[4], (CPB)b4, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[4], (CPB)b4, s, ctl, cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[5], live, s, tx, (CPB)atoms);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
@@ -6404,14 +6404,14 @@ UKL_DEFINE_KERNEL(classes, class_134,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS));
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl, cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -6468,7 +6468,7 @@ UKL_DEFINE_KERNEL(classes, class_135,
         live = cp_filter(&parts[1], live, s, &pr);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -6534,9 +6534,9 @@ UKL_DEFINE_KERNEL(classes, class_136,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS));
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[3], (CPB)b3, s, ctl, cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -6651,7 +6651,7 @@ UKL_DEFINE_KERNEL(classes, class_138,
         live = cp_filter(&parts[1], live, s, &pr);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS));
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -6715,12 +6715,12 @@ UKL_DEFINE_KERNEL(classes, class_139,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS));
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -6833,7 +6833,7 @@ UKL_DEFINE_KERNEL(classes, class_142,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[1], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -6889,7 +6889,7 @@ UKL_DEFINE_KERNEL(classes, class_143,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[1], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[3], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -6947,7 +6947,7 @@ UKL_DEFINE_KERNEL(classes, class_144,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -7011,14 +7011,14 @@ UKL_DEFINE_KERNEL(classes, class_145,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[2], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[4], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -7076,7 +7076,7 @@ UKL_DEFINE_KERNEL(classes, class_146,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -7148,7 +7148,7 @@ UKL_DEFINE_KERNEL(classes, class_147,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -7224,12 +7224,12 @@ UKL_DEFINE_KERNEL(classes, class_148,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -7292,7 +7292,7 @@ UKL_DEFINE_KERNEL(classes, class_150,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -7352,7 +7352,7 @@ UKL_DEFINE_KERNEL(classes, class_151,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -7414,16 +7414,16 @@ UKL_DEFINE_KERNEL(classes, class_167,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -7483,19 +7483,19 @@ UKL_DEFINE_KERNEL(classes, class_168,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -7571,24 +7571,24 @@ UKL_DEFINE_KERNEL(classes, class_169,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[5], (CPB)b5, live, s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[5], (CPB)b5, live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND), s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
     } else if (phase == 4u) {
         live = cp_probe_in(&parts[5], (CPB)b5, q, ctl, 4u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
@@ -7662,14 +7662,14 @@ UKL_DEFINE_KERNEL(classes, class_170,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS));
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -7726,19 +7726,19 @@ UKL_DEFINE_KERNEL(classes, class_171,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -7800,32 +7800,32 @@ UKL_DEFINE_KERNEL(classes, class_172,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
     } else if (phase == 4u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 4u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[5], (CPB)b5, live, s, q, ctl, 5u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[5], (CPB)b5, live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND), s, q, ctl, 5u, l, lane, part, base CPX_ARGS);
     } else if (phase == 5u) {
         live = cp_probe_in(&parts[5], (CPB)b5, q, ctl, 5u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[6], (CPB)b6, live, s, q, ctl, 6u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[6], (CPB)b6, live && cp_screen(&parts[6], s, UKL_BLOCKS8_BOUND), s, q, ctl, 6u, l, lane, part, base CPX_ARGS);
     } else if (phase == 6u) {
         live = cp_probe_in(&parts[6], (CPB)b6, q, ctl, 6u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[6], ctl, &pr, lane __UKL_ARGS);
@@ -7887,27 +7887,27 @@ UKL_DEFINE_KERNEL(classes, class_173,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
     } else if (phase == 4u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 4u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[5], (CPB)b5, live, s, q, ctl, 5u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[5], (CPB)b5, live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND), s, q, ctl, 5u, l, lane, part, base CPX_ARGS);
     } else if (phase == 5u) {
         live = cp_probe_in(&parts[5], (CPB)b5, q, ctl, 5u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
@@ -7969,17 +7969,17 @@ UKL_DEFINE_KERNEL(classes, class_174,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -8054,17 +8054,17 @@ UKL_DEFINE_KERNEL(classes, class_176,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -8072,7 +8072,7 @@ UKL_DEFINE_KERNEL(classes, class_176,
         live = cp_filter(&parts[4], live, s, &pr);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[5], (CPB)b5, s CPX_ARGS);
+        live = live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[5], (CPB)b5, s CPX_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[6], live, s, tx, (CPB)atoms);
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
@@ -8127,12 +8127,12 @@ UKL_DEFINE_KERNEL(classes, class_177,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -8205,12 +8205,12 @@ UKL_DEFINE_KERNEL(classes, class_178,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -8286,12 +8286,12 @@ UKL_DEFINE_KERNEL(classes, class_180,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -8299,7 +8299,7 @@ UKL_DEFINE_KERNEL(classes, class_180,
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
+        live = live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[5], live, s, tx, (CPB)atoms);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
@@ -8353,7 +8353,7 @@ UKL_DEFINE_KERNEL(classes, class_182,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -8418,14 +8418,14 @@ UKL_DEFINE_KERNEL(classes, class_183,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[2], (CPB)b2, s, ctl, cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -8621,14 +8621,14 @@ UKL_DEFINE_KERNEL(classes, class_191,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
+        live = live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[5], live, s, tx, (CPB)atoms);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
@@ -8688,21 +8688,21 @@ UKL_DEFINE_KERNEL(classes, class_192,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[5], (CPB)b5, s CPX_ARGS);
+        live = live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[5], (CPB)b5, s CPX_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[6], (CPB)b6, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[6], (CPB)b6, live && cp_screen(&parts[6], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[6], (CPB)b6, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[6], ctl, &pr, lane __UKL_ARGS);
@@ -8779,19 +8779,19 @@ UKL_DEFINE_KERNEL(classes, class_193,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[5], (CPB)b5, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[5], (CPB)b5, live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[5], (CPB)b5, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
@@ -8852,14 +8852,14 @@ UKL_DEFINE_KERNEL(classes, class_195,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -8930,12 +8930,12 @@ UKL_DEFINE_KERNEL(classes, class_197,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -8991,14 +8991,14 @@ UKL_DEFINE_KERNEL(classes, class_200,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -9076,24 +9076,24 @@ UKL_DEFINE_KERNEL(classes, class_201,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[5], (CPB)b5, s CPX_ARGS);
+        live = live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[5], (CPB)b5, s CPX_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[6], live, s, tx, (CPB)atoms);
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
@@ -9149,7 +9149,7 @@ UKL_DEFINE_KERNEL(classes, class_206,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
@@ -9208,13 +9208,13 @@ UKL_DEFINE_KERNEL(classes, class_207,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[3], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
+        live = live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[5], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
@@ -9276,16 +9276,16 @@ UKL_DEFINE_KERNEL(classes, class_208,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -9349,25 +9349,25 @@ UKL_DEFINE_KERNEL(classes, class_209,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS));
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_func(&parts[4], (CPB)b4, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = live && cp_text_op(&parts[5], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[6], (CPB)b6, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[6], (CPB)b6, live && cp_screen(&parts[6], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[6], (CPB)b6, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[6], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[7], (CPB)b7, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[7], (CPB)b7, live && cp_screen(&parts[7], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[7], (CPB)b7, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[7], ctl, &pr, lane __UKL_ARGS);
@@ -9546,7 +9546,7 @@ UKL_DEFINE_KERNEL(classes, class_212,
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -9611,12 +9611,12 @@ UKL_DEFINE_KERNEL(classes, class_213,
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -9877,17 +9877,17 @@ UKL_DEFINE_KERNEL(classes, class_217,
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_func(&parts[3], (CPB)b3, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[5], (CPB)b5, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[5], (CPB)b5, live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[5], (CPB)b5, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[6], (CPB)b6, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[6], (CPB)b6, live && cp_screen(&parts[6], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[6], (CPB)b6, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[6], ctl, &pr, lane __UKL_ARGS);
@@ -10187,7 +10187,7 @@ UKL_DEFINE_KERNEL(classes, class_223,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -10253,7 +10253,7 @@ UKL_DEFINE_KERNEL(classes, class_224,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -10326,7 +10326,7 @@ UKL_DEFINE_KERNEL(classes, class_225,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -10336,7 +10336,7 @@ UKL_DEFINE_KERNEL(classes, class_225,
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -10344,7 +10344,7 @@ UKL_DEFINE_KERNEL(classes, class_225,
         live = cp_filter(&parts[5], live, s, &pr);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[6], (CPB)b6, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[6], (CPB)b6, live && cp_screen(&parts[6], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[6], (CPB)b6, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[6], ctl, &pr, lane __UKL_ARGS);
@@ -10403,7 +10403,7 @@ UKL_DEFINE_KERNEL(classes, class_226,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -10469,7 +10469,7 @@ UKL_DEFINE_KERNEL(classes, class_227,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -10544,9 +10544,9 @@ UKL_DEFINE_KERNEL(classes, class_228,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -10556,7 +10556,7 @@ UKL_DEFINE_KERNEL(classes, class_228,
         live = cp_filter(&parts[4], live, s, &pr);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[5], (CPB)b5, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[5], (CPB)b5, live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[5], (CPB)b5, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
@@ -10564,7 +10564,7 @@ UKL_DEFINE_KERNEL(classes, class_228,
         live = cp_filter(&parts[6], live, s, &pr);
         cp_passed(&parts[6], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[7], (CPB)b7, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[7], (CPB)b7, live && cp_screen(&parts[7], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[7], (CPB)b7, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[7], ctl, &pr, lane __UKL_ARGS);
@@ -10623,14 +10623,14 @@ UKL_DEFINE_KERNEL(classes, class_234,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -10882,7 +10882,7 @@ UKL_DEFINE_KERNEL(classes, class_238,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -10944,7 +10944,7 @@ UKL_DEFINE_KERNEL(classes, class_239,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -10952,7 +10952,7 @@ UKL_DEFINE_KERNEL(classes, class_239,
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -11014,12 +11014,12 @@ UKL_DEFINE_KERNEL(classes, class_240,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -11081,12 +11081,12 @@ UKL_DEFINE_KERNEL(classes, class_241,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -11148,14 +11148,14 @@ UKL_DEFINE_KERNEL(classes, class_245,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -11385,7 +11385,7 @@ UKL_DEFINE_KERNEL(classes, class_281,
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = live && cp_text_op(&parts[3], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
+        live = live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[4], (CPB)b4, s CPX_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[5], live, s, tx, (CPB)atoms);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
@@ -11442,9 +11442,9 @@ UKL_DEFINE_KERNEL(classes, class_284,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -11561,7 +11561,7 @@ UKL_DEFINE_KERNEL(classes, class_286,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -11622,7 +11622,7 @@ UKL_DEFINE_KERNEL(classes, class_287,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -11746,7 +11746,7 @@ UKL_DEFINE_KERNEL(classes, class_289,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -11868,17 +11868,17 @@ UKL_DEFINE_KERNEL(classes, class_291,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -11948,11 +11948,11 @@ UKL_DEFINE_KERNEL(classes, class_296,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS));
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -12006,7 +12006,7 @@ UKL_DEFINE_KERNEL(classes, class_297,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[2], live, s, tx, (CPB)atoms);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
@@ -12117,7 +12117,7 @@ UKL_DEFINE_KERNEL(classes, class_302,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[2], live, s, tx, (CPB)atoms);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
@@ -12172,12 +12172,12 @@ UKL_DEFINE_KERNEL(classes, class_306,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[2], (CPB)b2, s CPX_ARGS));
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -12232,9 +12232,9 @@ UKL_DEFINE_KERNEL(classes, class_309,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS));
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -12291,7 +12291,7 @@ UKL_DEFINE_KERNEL(classes, class_316,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
@@ -12349,12 +12349,12 @@ UKL_DEFINE_KERNEL(classes, class_318,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
+        live = live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[2], (CPB)b2, s CPX_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -12413,32 +12413,32 @@ UKL_DEFINE_KERNEL(classes, class_319,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 2u, l, lane, part, base CPX_ARGS);
     } else if (phase == 2u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 2u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[3], (CPB)b3, live && cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND), s, q, ctl, 3u, l, lane, part, base CPX_ARGS);
     } else if (phase == 3u) {
         live = cp_probe_in(&parts[3], (CPB)b3, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[4], (CPB)b4, live && cp_screen(&parts[4], s, UKL_BLOCKS8_BOUND), s, q, ctl, 4u, l, lane, part, base CPX_ARGS);
     } else if (phase == 4u) {
         live = cp_probe_in(&parts[4], (CPB)b4, q, ctl, 4u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[5], (CPB)b5, live, s, q, ctl, 5u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[5], (CPB)b5, live && cp_screen(&parts[5], s, UKL_BLOCKS8_BOUND), s, q, ctl, 5u, l, lane, part, base CPX_ARGS);
     } else if (phase == 5u) {
         live = cp_probe_in(&parts[5], (CPB)b5, q, ctl, 5u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[6], (CPB)b6, live, s, q, ctl, 6u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[6], (CPB)b6, live && cp_screen(&parts[6], s, UKL_BLOCKS8_BOUND), s, q, ctl, 6u, l, lane, part, base CPX_ARGS);
     } else if (phase == 6u) {
         live = cp_probe_in(&parts[6], (CPB)b6, q, ctl, 6u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[6], ctl, &pr, lane __UKL_ARGS);
@@ -12493,7 +12493,7 @@ UKL_DEFINE_KERNEL(classes, class_325,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl CPX_ARGS);
+        live = live && cp_agg(&parts[1], (CPB)b1, s, ctl, cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -12552,14 +12552,14 @@ UKL_DEFINE_KERNEL(classes, class_328,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = live && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
+        live = live && cp_screen(&parts[1], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+        cp_probe_out(&parts[2], (CPB)b2, live && cp_screen(&parts[2], s, UKL_BLOCKS8_BOUND), s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
+        live = live && (!cp_screen(&parts[3], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS));
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);

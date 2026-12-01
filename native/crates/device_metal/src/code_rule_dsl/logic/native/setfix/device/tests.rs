@@ -1847,6 +1847,62 @@ head v0 v2");
         }
     }
 
+    /// A probe's screen in the classes (the fixes' "screens", decision 0488): a probe, a semi- and an anti-join and a
+    /// count of a relation whose keys most bindings miss, each screened by its column's kept filter where its sketch
+    /// keeps one, the filter's block bound by reference among the rule's slots (`cp_screen`). Each a stratum's one
+    /// class; its rows the CPU's.
+    #[test]
+    fn screened_probes_in_the_classes_are_the_cpus() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        db.execute_batch("CREATE TEMP TABLE e (c0, c1); CREATE TEMP TABLE f (c0, c1);").unwrap();
+        for v in 0..4000i64 {
+            db.execute("INSERT INTO e VALUES (?1, ?2)", [v, (v * 7919) % 100_000]).unwrap();
+        }
+        // f holds one key in 50 of e's.
+        for v in (0..4000i64).step_by(50) {
+            db.execute("INSERT INTO f VALUES (?1, ?2)", [(v * 7919) % 100_000, v]).unwrap();
+        }
+        let e = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let f = format!("t:x:{}:{}:ii", hex("temp.f"), hex("c0, c1"));
+        let rules = [
+            format!("pos {e} v0 v1\npos {f} v1 v2\nhead v0 v2"),
+            format!("pos {e} v0 v1\npos {f} v1 _\nhead v0 v1"),
+            format!("pos {e} v0 v1\nneg {f} v1 _\nhead v0 v1"),
+            format!("pos {e} v0 v1\ncount {f} v1 _ v2\nhead v0 v2"),
+        ];
+        for rule in &rules {
+            let mut got: Vec<Vec<(i64, i64)>> = Vec::new();
+            for device in [false, true] {
+                db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+                let mut spec = vec!["name dev_screen".to_owned()];
+                if device {
+                    spec.push("device".into());
+                }
+                spec.extend(["rel h0 ii empty".to_owned(), format!("seed 0 {}", hex(rule))]);
+                super::super::open(&db, &spec.join("\n")).unwrap();
+                super::super::run(&db, "dev_screen", 0).unwrap();
+                if device {
+                    let r = super::take_report().expect("a device report");
+                    assert!(r.refused.is_none() && r.classes == 1 && r.classes_refused.is_none(), "{rule}: its class: {r:?}");
+                }
+                super::super::close(&db, "dev_screen").unwrap();
+                let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                rows.sort_unstable();
+                rows.dedup();
+                got.push(rows);
+            }
+            assert!(!got[0].is_empty(), "{rule}: rows");
+            assert_eq!(got[0], got[1], "{rule}: the device's rows are the CPU's");
+        }
+    }
+
     /// A recursive lattice head on join classes (the fixes' "lattice heads", decision 0124): each round's rows grouped by
     /// key in the distinct phase, each key's best joined into its one row in place (`cp_lat_merge`), a held row that
     /// changed read by the next round as its delta beside the rows the round made (its changed list). Chains with

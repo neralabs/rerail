@@ -121,8 +121,14 @@ pub struct ClassPart {
     pub lat: u32,
     pub lafter: u32,
     pub ltop: i64,
+    /// A probe's screen (decision 0488, `screened`): its key `screen - 1`'s column's kept filter, by reference (its
+    /// block's descriptor, the filter's offset there), its block bound among the launch's slots (`RuleRun::screens`);
+    /// 0 none.
+    pub screen: u32,
+    pub screen_pad: u32,
+    pub screen_ref: u64,
 }
-const _: () = assert!(std::mem::size_of::<ClassPart>() == 2544);
+const _: () = assert!(std::mem::size_of::<ClassPart>() == 2560);
 
 /// A capture group's scratch a SIMD group has, in words (`parts.uglykl`'s `CP_RX_WORDS`): a program needing more is
 /// not the device's.
@@ -623,6 +629,16 @@ impl ClassPart {
         self
     }
 
+    /// A probe's (a semi- or anti-join's, an aggregate's) screen (decision 0488): its key `key`'s column's kept filter,
+    /// at reference `r` (`rerail_blocks::descriptor::of_address` of its first byte), whose block its rule binds
+    /// (`RuleRun::screens`). A key it refuses is in none of the relation's rows: its bucket is not read (`cp_screen`).
+    pub fn screened(mut self, key: usize, r: u64) -> ClassPart {
+        if key < self.nkeys as usize {
+            (self.screen, self.screen_ref) = (key as u32 + 1, r);
+        }
+        self
+    }
+
     /// An emit's into a lattice head (`run_rounds`' `HeadRun::lat`): its rows folded by key, not made distinct.
     pub fn lattice(mut self, lat: Lattice) -> ClassPart {
         (self.lat, self.lafter, self.ltop) = (lat.code + 1, lat.after.unwrap_or(NONE), lat.top);
@@ -739,7 +755,7 @@ pub struct Ran {
 /// (`run_stratum`); `Ran::rows` counts its rows.
 #[cfg(feature = "device")]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
-    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] }], &[HeadRun { block: head_block, rel: head, held, rows: 0, sort: None, lat: None }])?;
+    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new() }], &[HeadRun { block: head_block, rel: head, held, rows: 0, sort: None, lat: None }])?;
     Ok(Ran { rows: s.rows[0], over: s.over, counts: s.counts.into_iter().next().unwrap_or_default(), passed: s.passed.into_iter().next().unwrap_or_default(), launches: s.launches, seconds: s.seconds })
 }
 
@@ -764,6 +780,9 @@ pub struct RuleRun<'a> {
     /// The hashed indexes its probes read that the launch builds before its rules (`parts.uglykl`'s `class_index`,
     /// the fixes' "index builds in the classes"): each in room its caller reserved in one of its blocks.
     pub indexes: &'a [IndexBuild],
+    /// The blocks its parts' screens lie in (`ClassPart::screened`), bound among its slots beside its atoms' blocks
+    /// (`UKL_BLOCKS8`, decision 0749).
+    pub screens: Vec<&'a Block>,
 }
 
 /// A hashed index the classes build in their launch, in room reserved in a block a rule reads
@@ -882,15 +901,14 @@ fn encode_indexes(rules: &[&RuleRun<'_>], bufs: &[Vec<rerail_device::device::Buf
 
 /// An atoms' directory for the device (decision 0478 step 2b): the directory's block's buffer and its root's offset
 /// there (its runs named by reference, decision 0740), the atoms blocks its runs are in, each bound as a buffer of
-/// the launch's slots (`UKL_BLOCKS8`), and their descriptors' row (`blkd`: each slot's descriptor and its buffer's
-/// offset in its block), which a kernel resolves a run's reference against in registers (`ukl/blocks.h`, decision
-/// 0749: no address in device memory, no table of bases). It holds the atoms below `end`, and its blocks while it is.
+/// the launch's slots (`UKL_BLOCKS8`, with the rule's other referenced blocks: `Slots`), which a kernel resolves a
+/// run's reference against in registers (`ukl/blocks.h`, decision 0749: no address in device memory, no table of
+/// bases). It holds the atoms below `end`, and its blocks while it is.
 #[cfg(feature = "device")]
 pub struct Atoms {
     dir: rerail_device::device::Buffer,
     at: u64,
     slots: Vec<rerail_device::device::Buffer>,
-    descs: rerail_accel_gpu::gpu::join::Held,
     end: u32,
     _keep: (rerail_blocks::atoms::AtomsDir, Vec<std::sync::Arc<Block>>),
 }
@@ -918,19 +936,11 @@ impl Atoms {
             return Err(format!("an atoms directory over {} blocks: a class launch binds at most {ATOMS_SLOTS}", blocks.len()));
         }
         let slots: Vec<rerail_device::device::Buffer> = blocks.iter().map(|b| b.device_buffer(device)).collect::<Result<_, _>>()?;
-        // Each slot's block's descriptor and its buffer's offset from the block's base: the reference of the buffer's
-        // first byte (`descriptor::of_address`). Past the used slots, descriptor 0: none.
-        let mut row = [0u32; 2 * BLOCK_SLOTS];
-        for (k, b) in slots.iter().enumerate() {
-            let r = rerail_blocks::descriptor::of_address(b.contents() as usize).ok_or("an atoms block of no descriptor (decision 0740)")?;
-            (row[2 * k], row[2 * k + 1]) = ((r >> 32) as u32, r as u32);
-        }
-        let descs = rerail_accel_gpu::gpu::join::Held::of(row.into_iter())?;
         let only: Vec<rerail_blocks::atoms::Run> = runs.iter().map(|(r, _)| *r).collect();
         let dir = rerail_blocks::atoms::AtomsDir::new(&only);
         let buf = dir.block().device_buffer(device)?;
         let at = dir.root_at() as u64;
-        Ok(Atoms { dir: buf, at, slots, descs, end, _keep: (dir, blocks) })
+        Ok(Atoms { dir: buf, at, slots, end, _keep: (dir, blocks) })
     }
 
     /// The atoms below which it holds every one.
@@ -1056,24 +1066,58 @@ fn kept_of(rules: &[&RuleRun<'_>]) -> Result<Vec<Option<(rerail_device::device::
     rules.iter().map(|r| r.kept.map(|(b, at)| b.device_buffer(device).map(|d| (d, at as u64))).transpose().map_err(|e| format!("{e}: the rolling cache's block"))).collect()
 }
 
-/// The binding of each of `rules`' atoms' directories, as its kernel takes it (`atoms`, then `UKL_BLOCKS8`): the
-/// directory, its atoms blocks' slots (a dummy in each slot it does not use) and their descriptors' row; its blocks made
-/// resident for `pass`. A rule with none binds the dummy throughout (its row's first descriptor 0: no block).
+/// A rule's bound blocks (`UKL_BLOCKS8`, decision 0749): its atoms' directory (the block's buffer and the root's offset),
+/// and the blocks its references name, each a slot: its atoms' blocks, then its screens' (`RuleRun::screens`); with
+/// their descriptors' row (`blkd`: each slot's descriptor and its buffer's offset from its block's first byte).
 #[cfg(feature = "device")]
-fn atoms_of<'b>(rules: &[&'b RuleRun<'_>], none: &'b rerail_device::device::Buffer, pass: &rerail_accel_gpu::gpu::join::Pass) -> Vec<Vec<(&'b rerail_device::device::Buffer, u64)>> {
-    let mut seen: Vec<*const Atoms> = Vec::new();
-    rules.iter().map(|r| match r.atoms {
-        Some(a) => {
-            if !seen.contains(&(a as *const Atoms)) {
-                seen.push(a);
-                pass.use_read(&a.slots.iter().collect::<Vec<_>>());
-            }
-            let mut bound = vec![(&a.dir, a.at)];
-            bound.extend((0..ATOMS_SLOTS).map(|k| (a.slots.get(k).unwrap_or(none), 0)));
-            bound.push((&a.descs.buffer, 0));
-            bound
+struct Slots {
+    dir: Option<(rerail_device::device::Buffer, u64)>,
+    bufs: Vec<rerail_device::device::Buffer>,
+    descs: rerail_accel_gpu::gpu::join::Held,
+}
+
+#[cfg(feature = "device")]
+impl Slots {
+    /// Its binding as a kernel takes it (`atoms`, then `UKL_BLOCKS8`): the dummy `none` where it has no directory and
+    /// in each slot it does not use.
+    fn bound<'b>(&'b self, none: &'b rerail_device::device::Buffer) -> Vec<(&'b rerail_device::device::Buffer, u64)> {
+        let mut bound = vec![self.dir.as_ref().map_or((none, 0), |(b, at)| (b, *at))];
+        bound.extend((0..ATOMS_SLOTS).map(|k| (self.bufs.get(k).unwrap_or(none), 0)));
+        bound.push((&self.descs.buffer, 0));
+        bound
+    }
+}
+
+/// Each of `rules`' bound blocks (`Slots`), made resident for `pass`. A rule whose blocks are more than its slots
+/// keeps its atoms' and as many screens' as fit; a screen whose block is not bound lets every key by (`cp_screen`).
+#[cfg(feature = "device")]
+fn slots_of(rules: &[&RuleRun<'_>], pass: &rerail_accel_gpu::gpu::join::Pass) -> Result<Vec<Slots>, String> {
+    let device = rerail_accel_gpu::gpu::join::device()?;
+    rules.iter().map(|r| {
+        let mut bufs: Vec<rerail_device::device::Buffer> = r.atoms.map(|a| a.slots.clone()).unwrap_or_default();
+        let mut descs: Vec<u32> = Vec::new();
+        let mut row = [0u32; 2 * BLOCK_SLOTS];
+        for (k, b) in bufs.iter().enumerate() {
+            let at = rerail_blocks::descriptor::of_address(b.contents() as usize).ok_or("a bound block of no descriptor (decision 0740)")?;
+            (row[2 * k], row[2 * k + 1]) = ((at >> 32) as u32, at as u32);
+            descs.push((at >> 32) as u32);
         }
-        None => vec![(none, 0); 2 + ATOMS_SLOTS],
+        for b in &r.screens {
+            if bufs.len() == ATOMS_SLOTS {
+                break;
+            }
+            let buf = b.device_buffer(device)?;
+            let at = rerail_blocks::descriptor::of_address(buf.contents() as usize).ok_or("a screen's block of no descriptor (decision 0740)")?;
+            if descs.contains(&((at >> 32) as u32)) {
+                continue;
+            }
+            let k = bufs.len();
+            (row[2 * k], row[2 * k + 1]) = ((at >> 32) as u32, at as u32);
+            descs.push((at >> 32) as u32);
+            bufs.push(buf);
+        }
+        pass.use_read(&bufs.iter().collect::<Vec<_>>());
+        Ok(Slots { dir: r.atoms.map(|a| (a.dir.clone(), a.at)), bufs, descs: rerail_accel_gpu::gpu::join::Held::of(row.into_iter())? })
     }).collect()
 }
 
@@ -1386,7 +1430,8 @@ impl Launch {
             Some(x) if self.arena == 0 => x,
             _ => arena(self.arena)?,
         };
-        let atoms = atoms_of(&rules.iter().collect::<Vec<_>>(), &none.buffer, pass);
+        let slots = slots_of(&rules.iter().collect::<Vec<_>>(), pass)?;
+        let atoms: Vec<Vec<(&rerail_device::device::Buffer, u64)>> = slots.iter().map(|s| s.bound(&none.buffer)).collect();
         let autos = automata_of(&rules.iter().collect::<Vec<_>>())?;
         let kept = kept_of(&rules.iter().collect::<Vec<_>>())?;
         // The indexes its rules probe that the launch builds, first.
@@ -1964,7 +2009,8 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         let pass = Pass::new()?;
         let tx = arena(tx_room)?;
         let none = Held::zeroed(64)?;
-        let atoms = atoms_of(&all, &none.buffer, &pass);
+        let slots = slots_of(&all, &pass)?;
+        let atoms: Vec<Vec<(&rerail_device::device::Buffer, u64)>> = slots.iter().map(|s| s.bound(&none.buffer)).collect();
         let autos = automata_of(&all)?;
         let kept = kept_of(&all)?;
         let mut started = false;
@@ -2294,10 +2340,10 @@ mod tests {
             ClassPart::emit(ta, &[0, 2]).unwrap(),
         ];
         let chain: &[&str] = &["Scan", "Probe"];
-        let seeds = [RuleRun { chain: &["Scan"], parts: &seed, blocks: vec![&eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] }];
+        let seeds = [RuleRun { chain: &["Scan"], parts: &seed, blocks: vec![&eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new() }];
         let deltas = [
-            RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] },
-            RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] },
+            RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new() },
+            RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new() },
         ];
         let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None, lat: None }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true, None).expect("runs");
         eprintln!("closure of {n}: rounds {}, launches {}, rows {:?}, counts {:?}", ran.rounds, ran.launches, ran.rows, ran.counts);
@@ -2366,7 +2412,7 @@ mod tests {
             parts.push(ClassPart::text_test(subject, tab as u64, 2, 2, 0, want, None).unwrap());
             parts.push(ClassPart::emit(offset(&hb, h), &[0]).unwrap());
             let chain: &[&str] = if made { &["Scan", "MadeText", "Func"] } else { &["Scan", "Func"] };
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None, indexes: &[] }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None, indexes: &[], screens: Vec::new() }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want_rows.len(), ran.counts);
             assert_eq!(device_rows(h, 1), want_rows, "{what}");
             let kept = ran.counts[0][chain.len() - 1];
@@ -2493,7 +2539,7 @@ mod tests {
                 }
             };
             parts.push(ClassPart::emit(offset(&hb, h), &slots).unwrap());
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None, indexes: &[] }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None, indexes: &[], screens: Vec::new() }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want.len(), ran.counts);
             assert_eq!(device_rows(h, slots.len()), want, "{what}");
             let c = &ran.counts[0];

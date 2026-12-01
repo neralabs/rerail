@@ -156,8 +156,12 @@ typedef struct ClassPart {
     // head), the changes past which a value widens (`CP_NONE`: never), and its top.
     uint32_t lat, lafter;
     int64_t ltop;
+    // A probe's screen (decision 0488, `ClassPart::screened`): its key `screen - 1`'s column's kept filter, a reference
+    // (its block's descriptor, the filter's offset there) resolved against the launch's bound blocks; 0: none.
+    uint32_t screen, screen_pad;
+    uint64_t screen_ref;
 } ClassPart;
-UKL_STATIC_ASSERT(sizeof(ClassPart) == 2544, "ClassPart: size");
+UKL_STATIC_ASSERT(sizeof(ClassPart) == 2560, "ClassPart: size");
 
 // A lattice head's fold (`ClassPart::lat`, the program's `LatCode` plus one): min, max, flat, shortlex_min (its values
 // texts, decision 0307).
@@ -488,8 +492,9 @@ UKL_INLINE bool cp_exists(CPP p, CPB b, UKL_PRIVATE const int64_t* s CPX_PARAMS)
 // `Agg`: the binding's matches (its keys held, its tests passed) folded, as `Agg` folds them: their count, sum,
 // least or most of a column. Bound into its slot, or its slot tested equal to it; a least or most of none, or a sum
 // past 64 bits (`CTL_OVER` set), no row.
-UKL_INLINE bool cp_agg(CPP p, CPB b, UKL_PRIVATE int64_t* s, UKL_GLOBAL uint32_t* ctl CPX_PARAMS) {
-    uint64_t g = cp_bucket(p, b, s CPX_ARGS);
+UKL_INLINE bool cp_agg(CPP p, CPB b, UKL_PRIVATE int64_t* s, UKL_GLOBAL uint32_t* ctl, bool screened CPX_PARAMS) {
+    // Its keys its screen refuses (`cp_screen`): no match, its fold of none.
+    uint64_t g = screened ? cp_bucket(p, b, s CPX_ARGS) : 0ul;
     uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
     int64_t cnt = 0, sum = 0, mn = 0, mx = 0;
     bool any = false, over = false;
@@ -1349,6 +1354,17 @@ UKL_INLINE CPB cp_sym(CPB atoms, UklBlocks8 AB, int64_t v, UKL_PRIVATE uint32_t*
     }
     *len = clif_atoms_len(run, 0ul, (uint32_t)v);
     return run + clif_atoms_at(run, 0ul, (uint32_t)v);
+}
+
+// Whether a probe's screen (decision 0488, `ClassPart::screen`) lets the binding's key by: its column's kept filter,
+// in a block the launch bound (`AB`), may hold it. False is certain: the key is in none of the relation's rows, and its
+// bucket is not read. A part of no screen, or a filter's block not bound, lets every key by.
+UKL_INLINE bool cp_screen(CPP p, UKL_PRIVATE const int64_t* s, UklBlocks8 AB) {
+    if (p->screen == 0u || p->screen > p->nkeys) return true;
+    CPB f = (CPB)ukl_block8_in(&AB, (uint32_t)(p->screen_ref >> 32));
+    if (f == (CPB)0) return true;
+    uint32_t at = (uint32_t)p->screen_ref;
+    return clif_bloom_may(f, at, clif_bloom_hash(f, 0u, (uint64_t)cp_key(p, s, p->screen - 1u))) != 0u;
 }
 
 // The arena's bytes.

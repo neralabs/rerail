@@ -248,15 +248,15 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
                 "Filter" => f.push_str(&format!("        live = cp_filter(&parts[{j}], live, s, &pr);\n        cp_passed(&parts[{j}], ctl, &pr, lane __UKL_ARGS);\n")),
                 "Map" => f.push_str(&format!("        if (live) cp_map(&parts[{j}], s);\n")),
                 "Pass" => {}
-                "Semi" => f.push_str(&format!("        live = live && cp_exists(&parts[{j}], {b}, s CPX_ARGS);\n")),
-                "Anti" => f.push_str(&format!("        live = live && !cp_exists(&parts[{j}], {b}, s CPX_ARGS);\n")),
-                "Agg" => f.push_str(&format!("        live = live && cp_agg(&parts[{j}], {b}, s, ctl CPX_ARGS);\n")),
+                "Semi" => f.push_str(&format!("        live = live && cp_screen(&parts[{j}], s, UKL_BLOCKS8_BOUND) && cp_exists(&parts[{j}], {b}, s CPX_ARGS);\n")),
+                "Anti" => f.push_str(&format!("        live = live && (!cp_screen(&parts[{j}], s, UKL_BLOCKS8_BOUND) || !cp_exists(&parts[{j}], {b}, s CPX_ARGS));\n")),
+                "Agg" => f.push_str(&format!("        live = live && cp_agg(&parts[{j}], {b}, s, ctl, cp_screen(&parts[{j}], s, UKL_BLOCKS8_BOUND) CPX_ARGS);\n")),
                 "MadeText" => f.push_str(&format!("        live = live && cp_made_text(&parts[{j}], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);\n")),
                 "TextIs" | "TextOp" => f.push_str(&format!("        live = live && cp_text_op(&parts[{j}], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);\n")),
                 "Func" => f.push_str(&format!("        live = cp_func(&parts[{j}], {b}, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);\n")),
                 "Probe" => {
                     phase += 1;
-                    f.push_str(&format!("        cp_probe_out(&parts[{j}], {b}, live, s, q, ctl, {phase}u, l, lane, part, base CPX_ARGS);\n"));
+                    f.push_str(&format!("        cp_probe_out(&parts[{j}], {b}, live && cp_screen(&parts[{j}], s, UKL_BLOCKS8_BOUND), s, q, ctl, {phase}u, l, lane, part, base CPX_ARGS);\n"));
                     f.push_str(&format!("    }} else if (phase == {phase}u) {{\n"));
                     f.push_str(&format!("        live = cp_probe_in(&parts[{j}], {b}, q, ctl, {phase}u, t, s, &pr CPX_ARGS);\n"));
                     f.push_str(&format!("        cp_passed(&parts[{j}], ctl, &pr, lane __UKL_ARGS);\n"));

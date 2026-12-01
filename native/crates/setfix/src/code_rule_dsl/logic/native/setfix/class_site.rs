@@ -3029,6 +3029,9 @@ pub struct DeviceClass {
     /// Whether a part of it keeps its texts in the store's one rolling cache (a text function's, decision 0478 step
     /// 2e): its run binds the cache, as a text test's does.
     pub kept: bool,
+    /// Its probes' screens' filters (decision 0488, `screened`), held while the run reads them: their blocks bound among
+    /// its slots (`RuleRun::screens`).
+    pub screens: Vec<std::sync::Arc<crate::code_rule_dsl::logic::bloom::Kept>>,
     /// The head's columns of made texts (`Plan::made_head`'s): each the atom it is, else a value in the launch's
     /// arena the host names once the run is done (`StratumRan::arena`).
     pub made: Vec<usize>,
@@ -3039,6 +3042,26 @@ pub struct DeviceClass {
     /// each its part, its relation's place in `blocks`, and its key's columns. Its part's index is the caller's to
     /// set: found built, taken from another's build, or built in the classes' own launch (`ClassPart::index`).
     pub wants: Vec<(usize, usize, Vec<u16>)>,
+}
+
+/// A probe's part `part` of `src` keyed by its first `nk` columns of `cols` (the relation's own), screened as the
+/// program's stage is (`screen_of`, decision 0488): the kept filter of the first key's column whose sketch keeps one
+/// (its sketches counting every row: `InRel::kept_keys`), by reference, held by the class. An input's only: a head's
+/// rows have no sketch.
+fn screened(j: &JoinRule, src: &Src, cols: &[usize], nk: usize, c: &mut DeviceClass, part: rerail_join_classes::device::ClassPart) -> rerail_join_classes::device::ClassPart {
+    let Src::In(rel, _) = src else { return part };
+    if !crate::code_rule_dsl::logic::bloom::kept_keys_read() {
+        return part;
+    }
+    let rel = j.bound(rel);
+    for (q, &col) in cols.iter().take(nk.min(8)).enumerate() {
+        let Some(kept) = rel.kept_keys(col) else { continue };
+        let b = kept.in_block();
+        let Some(r) = rerail_blocks::descriptor::of_address(b.facts().block.ptr::<u8>(b.at()) as usize) else { continue };
+        c.screens.push(kept.clone());
+        return part.screened(q, r);
+    }
+    part
 }
 
 /// The index of `b`'s relation on `key` its probe (part `part`, `b` its `at`th block) reads: built, else wanted of
@@ -3106,7 +3129,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
         Key::Const(v) => Val::Const(v),
         Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
     };
-    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false, automata: false, kept: false, made: Vec::new(), steps: plan.steps.clone(), nsteps: j.steps.len(), wants: Vec::new() };
+    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false, automata: false, kept: false, screens: Vec::new(), made: Vec::new(), steps: plan.steps.clone(), nsteps: j.steps.len(), wants: Vec::new() };
     // The made texts kept in the store's one rolling cache (decision 0478 step 2e): each slot's source symbol's slot
     // and its chain of functions (`setfix::kept_text`'s naming, the join program's `keep_text`).
     let mut chains: std::collections::HashMap<usize, (usize, String)> = std::collections::HashMap::new();
@@ -3202,7 +3225,8 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     // No keys: every row, by id (`cp_bucket`), no index; a head's through its map.
                     let index = if key.is_empty() || over.is_some() { 0 } else { index_or_wanted(&b, &key, c.parts.len(), c.blocks.len(), &mut c.wants)? };
                     let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
-                    headed(ClassPart::probe(at, index, &kv, &owned[nk..], &prog)?)
+                    let p = headed(ClassPart::probe(at, index, &kv, &owned[nk..], &prog)?);
+                    screened(j, src, &cols, nk, &mut c, p)
                 };
                 // Its input's dead rows marked by its kills' bits (`InRel::in_block`).
                 let part = part.killed(b.dead as u64);
@@ -3229,6 +3253,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     _ => return Err("an aggregate of no fold the device has"),
                 };
                 let mut part = ClassPart::agg(b.at as u64, index, &kv, &owned[nk..], &prog, kind, col, bind, out)?;
+                part = screened(j, src, &cols, nk, &mut c, part);
                 if let Some((h, d)) = over {
                     part = part.over_head(h, d, (!key.is_empty()).then(|| comp.map(h, &key.iter().map(|&x| u32::from(x)).collect::<Vec<_>>(), d)));
                 }
