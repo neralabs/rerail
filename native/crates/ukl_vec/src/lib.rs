@@ -18,6 +18,7 @@ pub mod ctape;
 pub mod exec;
 pub mod fiber;
 pub mod k;
+pub mod lib_rs;
 pub mod lower;
 pub mod ops;
 pub mod pressure;

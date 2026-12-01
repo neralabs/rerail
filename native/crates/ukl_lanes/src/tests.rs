@@ -92,3 +92,74 @@ fn memory_is_read_and_written_by_the_running_lanes_alone() {
     assert_eq!(reduce(k, Rmw::Add, V::<u32, L, 4>([1, 2, 3, 4])).0, 8);
     assert_eq!(shuffle(V::<u32, L, 4>([7, 8, 9, 10]), u(2u32)).lanes(), [9, 9, 9, 9]);
 }
+
+// ---- The generated library (`lib_ukl`): each function at one value and at lanes, against the C's meaning. ----
+
+use crate::lib_ukl as lib;
+
+/// The C's `ukl_select64`: the position of set bit `k` of `w`, or 64.
+fn select64(w: u64, k: u32) -> u32 {
+    (0..64).filter(|b| w >> b & 1 != 0).nth(k as usize).unwrap_or(64)
+}
+
+/// The C's `ukl_bitset_next`.
+fn bitset_next(words: &[u32], nbits: u32, from: u32) -> u32 {
+    (from..nbits).find(|&i| words[(i >> 5) as usize] >> (i & 31) & 1 != 0).unwrap_or(u32::MAX)
+}
+
+#[test]
+fn the_librarys_select_and_rank_are_the_cs_at_one_value_and_at_lanes() {
+    let w = [0u64, 1, 0x8000_0000_0000_0000, 0xf0f0_f0f0_0f0f_0f0f, u64::MAX, 0x10_0000_0001, 6, 0xdead_beef_cafe_f00d];
+    let k = [0u32, 0, 0, 13, 63, 1, 2, 20];
+    // SAFETY: neither reads memory.
+    unsafe {
+        let l = lib::ukl_select64(every::<8>(), V::<u64, L, 8>(w), V::<u32, L, 8>(k)).lanes();
+        let r = lib::ukl_rank64(every::<8>(), V::<u64, L, 8>(w), V::<u32, L, 8>(k)).lanes();
+        for i in 0..8 {
+            assert_eq!(l[i], select64(w[i], k[i]), "select64 lane {i}");
+            assert_eq!(r[i], (w[i] & ((1u64 << k[i]) - 1)).count_ones(), "rank64 lane {i}");
+            // One value for every lane: the scalar function, held once.
+            let one: u32 = lib::ukl_select64(every::<8>(), u::<u64, 8>(w[i]), u::<u32, 8>(k[i])).0;
+            assert_eq!(one, select64(w[i], k[i]));
+            // A word for every lane, a bit each.
+            let ul = lib::ukl_select64(every::<8>(), u::<u64, 8>(w[i]), V::<u32, L, 8>(k)).lanes();
+            for j in 0..8 {
+                assert_eq!(ul[j], select64(w[i], k[j]));
+            }
+        }
+        let t = lib::ukl_ctz32(every::<4>(), V::<u32, L, 4>([1, 8, 0x8000_0000, 12])).lanes();
+        assert_eq!(t, [0, 3, 31, 2]);
+        let h = lib::ukl_umulhi64(every::<2>(), V::<u64, L, 2>([u64::MAX, 1 << 40]), u::<u64, 2>(1 << 30)).lanes();
+        assert_eq!(h, [(u64::MAX as u128 * (1 << 30) >> 64) as u64, 1 << 6]);
+    }
+}
+
+#[test]
+fn the_librarys_generic_overloads_take_each_type() {
+    // `ukl_min` of each C overload's type: one generic function.
+    // SAFETY: none reads memory.
+    unsafe {
+        assert_eq!(lib::ukl_min::<u32, _, _, _, 4>(every(), V::<u32, L, 4>([1, 9, 3, 7]), u(5)).lanes(), [1, 5, 3, 5]);
+        assert_eq!(lib::ukl_min::<i32, _, _, _, 4>(every(), V::<i32, L, 4>([-1, 9, -3, 7]), u(0)).lanes(), [-1, 0, -3, 0]);
+        assert_eq!(lib::ukl_max::<u64, _, _, _, 2>(every(), V::<u64, L, 2>([1 << 40, 2]), u(3)).lanes(), [1 << 40, 3]);
+    }
+}
+
+#[test]
+fn the_librarys_bitset_search_reads_each_lanes_words() {
+    let words = [0u32, 0x10, 0, 0, 0x8000_0001, 0, 0, 0];
+    let p = words.as_ptr() as usize;
+    let nbits = 8 * 32 - 3;
+    let from = [0u32, 5, 37, 38, 100, 128, 129, 300];
+    // SAFETY: each lane's words are `words`, read below `nbits`.
+    unsafe {
+        let n = lib::ukl_bitset_next(every::<8>(), u::<usize, 8>(p), u::<u32, 8>(nbits), V::<u32, L, 8>(from)).lanes();
+        for i in 0..8 {
+            assert_eq!(n[i], bitset_next(&words, nbits, from[i]), "from {}", from[i]);
+        }
+        for &f in &from {
+            let one: u32 = lib::ukl_bitset_next(every::<8>(), u::<usize, 8>(p), u::<u32, 8>(nbits), u::<u32, 8>(f)).0;
+            assert_eq!(one, bitset_next(&words, nbits, f));
+        }
+    }
+}

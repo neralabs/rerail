@@ -1,0 +1,1020 @@
+//! A library's functions as Rust written once, generic over their elements' widths, their arguments' shapes and the
+//! lanes (rerail-ukl-lanes' `V<T, S, N>`): what a kernel's Rust calls instead of carrying the functions' instances.
+//!
+//! Each function of the kernel tape (the C lowered, one machine type a node, before any vectorizing) becomes one
+//! `pub unsafe fn name<K: Shape, P0: Shape, .., const N: usize>(k: C<K, N>, a0: V<T0, P0, N>, ..)`: `k` the lanes
+//! that run the call, each parameter's shape a type parameter. Rust's monomorphization then makes, at each call, the
+//! instance of the shapes it is called with: one value's arithmetic, branches and loads where an argument is one value
+//! for every lane, the lanes' where it is a lane each.
+//!
+//! What rustc cannot work out for itself is a variable's shape: associated types do not normalize in generic code, so
+//! `J<J<A, B>, A>` is not `J<A, B>` to it. The generator works it out: a value's shape is the set of the parameters it
+//! depends on (`Set`, a bit each, `LANES` for a lane each whatever the arguments), a variable's the union of what is
+//! assigned to it and of the conditions it is assigned under, and it declares each variable at its shape, every
+//! assignment converting into it (`V::set`, `V::at`).
+//!
+//! Control flow is the running lanes': every branch, loop and early exit keeps a condition of the lanes still running
+//! it (`m*`), of the one shape every such condition of the function has (`Fun::masks`: the union of its conditions'
+//! shapes), and a statement that leaves (`return`, `break`, `continue`) takes its lanes off each condition up to where
+//! they go. Where every shape is one value, every condition is a `bool` and every test a branch: the scalar C.
+//!
+//! A function this does not yet write (a variable by address or in parts, threadgroup or constant memory, a barrier,
+//! a thread's id, a float) is refused with why, and so is every function that calls it: those stay each kernel's own.
+
+use crate::k::{Builtin, Kind, M, Op, View};
+use crate::lower::Program;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
+
+/// Where a function comes from, by the file its body is written in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    /// The UglyKL library: its headers (`ukl/`) and its shims.
+    Ukl,
+    /// The engine's own reads, written in UglyKL (the tape and its formats' reads, `ukl/reads`, `ukl/body`).
+    Rerail,
+    /// A kernel's own source.
+    Kernel,
+}
+
+/// The headers under `ukl/` that are the engine's, not UglyKL's: its tapes' and its lexers' reads and writers.
+const RERAIL_HEADERS: &[&str] = &[
+    "tape_view.h", "clif.h", "writer.h", "writer_mid.h", "lex_run.h", "lex_pool.h", "token.h", "z16_pieces.h", "join_common.h", "blx64.h", "long.h",
+    "warp.h", "pp.h",
+];
+
+/// Where the function written in `file` comes from.
+pub fn origin(file: &str) -> Origin {
+    if let Some(rest) = file.split("/lib/ukl/").nth(1) {
+        if rest.starts_with("reads/") || rest.starts_with("body/") || RERAIL_HEADERS.contains(&rest) {
+            return Origin::Rerail;
+        }
+        return Origin::Ukl;
+    }
+    if file.contains("/mldb/builtin/") || file.contains("/mldb/block/") { Origin::Ukl } else { Origin::Kernel }
+}
+
+/// A library's Rust: its text, the functions written (by id) and those refused, with why.
+pub struct Library {
+    pub text: String,
+    pub written: Vec<u32>,
+    pub refused: Vec<(String, String)>,
+    /// How each function written is called.
+    pub callees: HashMap<u32, Callee>,
+}
+
+/// The functions of `p` that `take` names (and that have bodies), as one module of generic Rust headed by `head`.
+pub fn library(p: &Program, take: impl Fn(u32) -> bool, head: &str) -> Library {
+    let v = View::new(&p.tape);
+    let ids: Vec<u32> = (0..p.funcs.len() as u32).filter(|&i| p.funcs[i as usize].node.is_some() && !p.funcs[i as usize].kernel && take(i)).collect();
+    // Callees first: a function's shape summary is its callers' (no function of a kernel recurses).
+    let mut order: Vec<u32> = Vec::new();
+    let mut seen = HashSet::new();
+    fn visit(p: &Program, v: &View, id: u32, ids: &HashSet<u32>, seen: &mut HashSet<u32>, order: &mut Vec<u32>) {
+        if !seen.insert(id) {
+            return;
+        }
+        let n = p.funcs[id as usize].node.unwrap();
+        for i in n..n + v.size(n) {
+            if v.kind(i) == Kind::Call && ids.contains(&v.w(i, 0)) {
+                visit(p, v, v.w(i, 0), ids, seen, order);
+            }
+        }
+        order.push(id);
+    }
+    let set: HashSet<u32> = ids.iter().copied().collect();
+    for &id in &ids {
+        visit(p, &v, id, &set, &mut seen, &mut order);
+    }
+    // C's overloads of one name (`ukl_min` of each integer type) are one function generic over the element types in
+    // which their Rust differs, where it differs in nothing else. Families are written callees first.
+    let mut fams: Vec<String> = Vec::new();
+    let mut members: HashMap<String, Vec<u32>> = HashMap::new();
+    for &id in &order {
+        let n = p.funcs[id as usize].name.clone();
+        if !members.contains_key(&n) {
+            fams.push(n.clone());
+        }
+        members.entry(n).or_default().push(id);
+    }
+    let fam_of = |id: u32| p.funcs[id as usize].name.clone();
+    let mut fam_order: Vec<String> = Vec::new();
+    let mut fseen: HashSet<String> = HashSet::new();
+    fn fvisit(p: &Program, v: &View, f: &str, members: &HashMap<String, Vec<u32>>, fam_of: &dyn Fn(u32) -> String, seen: &mut HashSet<String>, order: &mut Vec<String>) {
+        if !seen.insert(f.to_string()) {
+            return;
+        }
+        for &id in &members[f] {
+            let n = p.funcs[id as usize].node.unwrap();
+            for i in n..n + v.size(n) {
+                if v.kind(i) == Kind::Call {
+                    let g = fam_of(v.w(i, 0));
+                    if members.contains_key(&g) {
+                        fvisit(p, v, &g, members, fam_of, seen, order);
+                    }
+                }
+            }
+        }
+        order.push(f.to_string());
+    }
+    for f in &fams {
+        fvisit(p, &v, f, &members, &fam_of, &mut fseen, &mut fam_order);
+    }
+    let mut out = String::from(head);
+    let mut sums: HashMap<u32, Summary> = HashMap::new();
+    let mut callees: HashMap<u32, Callee> = HashMap::new();
+    let (mut written, mut refused) = (Vec::new(), Vec::new());
+    for fam in fam_order {
+        // Each member's Rust, its name left to fill.
+        let mut texts: Vec<(u32, Vec<String>)> = Vec::new();
+        for &id in &members[&fam] {
+            let r = Fun::new(p, &v, id, &sums, &callees).and_then(|mut e| e.write().map(|t| (t, e.summary())));
+            match r {
+                Ok((text, sum)) => {
+                    sums.insert(id, sum);
+                    texts.push((id, tokens(&text)));
+                }
+                Err(why) => refused.push((fam.clone(), why)),
+            }
+        }
+        // Members whose Rust differs only in element types, together.
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for (m, (_, t)) in texts.iter().enumerate() {
+            match groups.iter_mut().find(|g| same_but_elements(&texts[g[0]].1, t)) {
+                Some(g) => g.push(m),
+                None => groups.push(vec![m]),
+            }
+        }
+        let many = groups.len() > 1;
+        for g in groups {
+            let first = &texts[g[0]].1;
+            let name = if many { format!("{fam}_{}", texts[g[0]].0) } else { fam.clone() };
+            // Each position where the members differ, by the members' types there: a type parameter each.
+            let mut params: Vec<Vec<&str>> = Vec::new();
+            let mut at: Vec<Option<usize>> = vec![None; first.len()];
+            for (q, a) in at.iter_mut().enumerate() {
+                let col: Vec<&str> = g.iter().map(|&m| texts[m].1[q].as_str()).collect();
+                if col.contains(&"cast") {
+                    continue;
+                }
+                if col.iter().any(|&x| x != col[0]) {
+                    let k = params.iter().position(|c| *c == col).unwrap_or_else(|| {
+                        params.push(col.clone());
+                        params.len() - 1
+                    });
+                    *a = Some(k);
+                }
+            }
+            let mut text = String::new();
+            for (q, tok) in first.iter().enumerate() {
+                match at[q] {
+                    Some(k) => text += &format!("T{k}"),
+                    None if g.iter().any(|&m| texts[m].1[q] == "cast") => text += "cast",
+                    None => text += tok,
+                }
+            }
+            let gens: String = (0..params.len()).map(|k| format!("T{k}: El, ")).collect();
+            let mut files: Vec<&str> = g.iter().map(|&m| { let f = &p.funcs[texts[m].0 as usize].file; f.rsplit("/lib/").next().unwrap_or(f) }).collect();
+            files.dedup();
+            text = text.replacen("(FILES)", &format!("({})", files.join(", ")), 1);
+            text = text.replacen("pub unsafe fn NAME<", &format!("pub unsafe fn {name}<{gens}"), 1);
+            for (j, &m) in g.iter().enumerate() {
+                let id = texts[m].0;
+                let types = params.iter().map(|c| el_name(c[j])).collect();
+                callees.insert(id, Callee { name: name.clone(), types });
+                written.push(id);
+            }
+            out.push('\n');
+            out.push_str(&unmark(&text));
+        }
+    }
+    if !refused.is_empty() {
+        out.push_str("\n// Not written generic yet (each kernel's Rust carries its own):\n");
+        let mut r = refused.clone();
+        r.sort();
+        r.dedup();
+        for (n, why) in r {
+            let _ = writeln!(out, "// - `{n}`: {why}");
+        }
+    }
+    Library { text: out, written, refused, callees }
+}
+
+/// How a library function is called: its Rust name and the element types it is generic over, for this instance.
+#[derive(Clone, Debug)]
+pub struct Callee {
+    pub name: String,
+    pub types: Vec<&'static str>,
+}
+
+impl Callee {
+    /// A call's Rust with arguments `args` (the running lanes first), its types given: the shapes and lanes inferred.
+    pub fn call(&self, args: &[String]) -> String {
+        if self.types.is_empty() {
+            return format!("{}({})", self.name, args.join(", "));
+        }
+        let shapes = vec!["_"; args.len()].join(", ");
+        format!("{}::<{}, {shapes}, N>({})", self.name, self.types.join(", "), args.join(", "))
+    }
+}
+
+const ELEMENTS: &[&str] = &["i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "usize"];
+
+fn el_name(t: &str) -> &'static str {
+    ELEMENTS.iter().find(|&&e| e == t).copied().unwrap_or("u8")
+}
+
+/// A text's tokens: words (identifiers, numbers) and every other character alone.
+fn tokens(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut word = String::new();
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            if !word.is_empty() {
+                out.push(std::mem::take(&mut word));
+            }
+            out.push(c.to_string());
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+/// Whether two functions' tokens differ only in element types.
+fn same_but_elements(a: &[String], b: &[String]) -> bool {
+    let conv = |x: &str| x == "cast" || x == "same";
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y || (ELEMENTS.contains(&x.as_str()) && ELEMENTS.contains(&y.as_str())) || (conv(x) && conv(y)))
+}
+
+/// `text` with its conversions to their own type's marks gone.
+fn unmark(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(".same::<") {
+        out += &rest[..i];
+        let after = &rest[i..];
+        rest = after.find(">()").map_or("", |j| &after[j + 3..]);
+    }
+    out + rest
+}
+
+/// A set of shapes: bit `i` parameter `i`'s, `LANES` a lane each whatever the arguments.
+type Set = u64;
+const LANES: Set = 1 << 63;
+
+/// A function's shapes as its callers see them: its result's, over its parameters'.
+#[derive(Clone, Copy)]
+pub struct Summary {
+    ret: Set,
+}
+
+/// The shape a set is: `U`, `L`, a parameter's, or their joins.
+fn shape(s: Set) -> String {
+    if s & LANES != 0 {
+        return "L".into();
+    }
+    let ps: Vec<u32> = (0..63).filter(|i| s >> i & 1 != 0).collect();
+    match ps.split_last() {
+        None => "U".into(),
+        Some((last, rest)) => rest.iter().rev().fold(format!("P{last}"), |acc, p| format!("J<P{p}, {acc}>")),
+    }
+}
+
+/// A machine type's Rust element (`None`: a condition, a `bool`).
+fn el(m: M) -> Result<Option<&'static str>, String> {
+    Ok(Some(match m {
+        M::B => return Ok(None),
+        M::I8 => "i8",
+        M::U8 => "u8",
+        M::I16 => "i16",
+        M::U16 => "u16",
+        M::I32 => "i32",
+        M::U32 => "u32",
+        M::I64 => "i64",
+        M::U64 => "u64",
+        M::PTR => "usize",
+        M::F32 | M::F64 => return Err("a float".into()),
+        M::VOID => return Err("a void value".into()),
+        _ => return Err("an aggregate by value".into()),
+    }))
+}
+
+/// A value's Rust type at shape `s`.
+fn ty(m: M, s: Set) -> Result<String, String> {
+    Ok(match el(m)? {
+        Some(t) => format!("V<{t}, {}, N>", shape(s)),
+        None => format!("C<{}, N>", shape(s)),
+    })
+}
+
+/// An expression's Rust, and its shape and machine type.
+struct Ex {
+    code: String,
+    set: Set,
+    m: M,
+}
+
+/// One function being written.
+struct Fun<'a> {
+    p: &'a Program,
+    v: &'a View<'a>,
+    id: u32,
+    node: usize,
+    sums: &'a HashMap<u32, Summary>,
+    callees: &'a HashMap<u32, Callee>,
+    params: Vec<M>,
+    ret: M,
+    /// Each variable's type and shape, by its number.
+    vars: BTreeMap<u32, (M, Set)>,
+    /// The shape of every running-lanes condition of the function: the union of its conditions' shapes.
+    masks: Set,
+    /// The shape of its result.
+    ret_set: Set,
+    out: String,
+    ind: usize,
+    tmp: u32,
+    /// The running-lanes conditions in scope, outermost first, each with what leaves through it (`Exit`).
+    stack: Vec<(String, Scope)>,
+    /// Whether the analysis (no text) is running.
+    dry: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Function,
+    Loop,
+    Round,
+    Branch,
+}
+
+impl<'a> Fun<'a> {
+    fn new(p: &'a Program, v: &'a View<'a>, id: u32, sums: &'a HashMap<u32, Summary>, callees: &'a HashMap<u32, Callee>) -> Result<Fun<'a>, String> {
+        let node = p.funcs[id as usize].node.ok_or("no body")?;
+        let np = v.w(node, 4) as usize;
+        let params: Vec<M> = (0..np).map(|i| M(v.w(node, 6 + 2 * i))).collect();
+        let ret = M(v.w(node, 3));
+        let mut vars = BTreeMap::new();
+        for (i, &m) in params.iter().enumerate() {
+            vars.insert(i as u32, (m, 1u64 << i));
+        }
+        if np > 62 {
+            return Err("more than 62 parameters".into());
+        }
+        Ok(Fun { p, v, id, node, sums, callees, params, ret, vars, masks: 0, ret_set: 0, out: String::new(), ind: 0, tmp: 0, stack: Vec::new(), dry: true })
+    }
+
+    fn summary(&self) -> Summary {
+        Summary { ret: self.ret_set }
+    }
+
+    fn line(&mut self, s: impl AsRef<str>) {
+        if !self.dry {
+            let _ = writeln!(self.out, "{:w$}{}", "", s.as_ref(), w = 4 * self.ind);
+        }
+    }
+
+    fn t(&mut self) -> String {
+        self.tmp += 1;
+        format!("t{}", self.tmp)
+    }
+
+    /// The lanes running here: the innermost condition, with the call's.
+    fn cur(&self) -> String {
+        self.stack.last().map_or("k".into(), |(m, _)| m.clone())
+    }
+
+    fn run(&self) -> String {
+        format!("(k & {})", self.cur())
+    }
+
+    /// The function's Rust: its shapes found (each pass may widen a variable's; they only grow), then written.
+    fn write(&mut self) -> Result<String, String> {
+        self.check()?;
+        let body = self.v.child(self.node, 0);
+        for _ in 0..64 {
+            let before = (self.vars.clone(), self.masks, self.ret_set);
+            self.dry = true;
+            self.tmp = 0;
+            self.masks = self.conds(body)?;
+            self.stack = vec![("mf".into(), Scope::Function)];
+            self.stmt(body, false)?;
+            if (self.vars.clone(), self.masks, self.ret_set) == before {
+                break;
+            }
+        }
+        self.dry = false;
+        self.tmp = 0;
+        let f = &self.p.funcs[self.id as usize];
+        let gens: Vec<String> = (0..self.params.len()).map(|i| format!("P{i}: Shape")).collect();
+        let mut args = vec!["k: C<K, N>".to_string()];
+        for (i, &m) in self.params.clone().iter().enumerate() {
+            let pn = f.names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or(format!("a{i}"));
+            let _ = pn;
+            args.push(format!("a{i}: {}", ty(m, 1 << i)?));
+        }
+        let ret = if self.ret == M::VOID { String::new() } else { format!(" -> {}", ty(self.ret, self.ret_set)?) };
+        let _ = writeln!(self.out, "/// `{}` (FILES).", f.name);
+        let _ = writeln!(self.out, "#[inline(always)]");
+        let generics = if gens.is_empty() { String::new() } else { format!("{}, ", gens.join(", ")) };
+        let _ = writeln!(self.out, "pub unsafe fn NAME<K: Shape, {generics}const N: usize>({}){ret} {{", args.join(", "));
+        self.ind = 1;
+        self.line(format!("let mut mf: C<{}, N> = every::<N>().at();", shape(self.masks)));
+        if self.ret != M::VOID {
+            self.line(format!("let mut res: {} = {};", ty(self.ret, self.ret_set)?, zero(self.ret, self.ret_set)?));
+        }
+        for (&n, &(m, s)) in &self.vars.clone() {
+            if (n as usize) < self.params.len() {
+                self.line(format!("let mut v{n}: {} = a{n}.at();", ty(m, s)?));
+            } else {
+                self.line(format!("let mut v{n}: {} = {};", ty(m, s)?, zero(m, s)?));
+            }
+        }
+        self.stack = vec![("mf".into(), Scope::Function)];
+        self.stmt(body, false)?;
+        if self.ret != M::VOID {
+            self.line("res");
+        }
+        self.ind = 0;
+        self.line("}");
+        Ok(std::mem::take(&mut self.out))
+    }
+
+    /// What this writer refuses, found before writing anything.
+    fn check(&self) -> Result<(), String> {
+        let (v, n) = (self.v, self.node);
+        if self.ret != M::VOID {
+            el(self.ret)?;
+        }
+        for &m in &self.params {
+            el(m)?;
+        }
+        for i in n + 1..n + v.size(n) {
+            match v.kind(i) {
+                Kind::Global => return Err("constant memory".into()),
+                Kind::Shared => return Err("threadgroup memory".into()),
+                Kind::Zero | Kind::Copy => return Err("bytes zeroed or copied".into()),
+                Kind::Switch | Kind::Case => return Err("a switch".into()),
+                Kind::Inline | Kind::Code | Kind::Body => return Err("a vector tape's node".into()),
+                Kind::Call => {
+                    let c = v.w(i, 0);
+                    if !self.callees.contains_key(&c) {
+                        return Err(format!("a call of `{}`, not written generic", self.p.funcs[c as usize].name));
+                    }
+                    if M(v.w(i, 1)).is_agg() {
+                        return Err("an aggregate's result".into());
+                    }
+                }
+                Kind::Builtin => {
+                    let b = Builtin::of(v.w(i, 0));
+                    if matches!(b, Builtin::LocalId | Builtin::LocalSize | Builtin::GlobalId | Builtin::GlobalSize | Builtin::GroupId | Builtin::NumGroups | Builtin::SubGroupLocalId) {
+                        return Err("a thread's id or the grid's size".into());
+                    }
+                    if matches!(b, Builtin::Barrier | Builtin::Yield | Builtin::SubGroupBarrier) {
+                        return Err("a barrier".into());
+                    }
+                    if matches!(b, Builtin::Fma | Builtin::AtomicInc | Builtin::AtomicDec | Builtin::SubGroupShuffleUp | Builtin::SubGroupShuffleDown) {
+                        return Err(format!("{b:?}"));
+                    }
+                }
+                Kind::Local => {
+                    // A variable is read and written whole, by its address alone: a `Load` or `Store`'s, or an
+                    // `Update`'s.
+                    let parent = (n..i).rev().find(|&q| q + v.size(q) > i && v.children(q).any(|c| c == i));
+                    let whole = parent.is_some_and(|q| matches!(v.kind(q), Kind::Load | Kind::Store | Kind::Update) && v.child(q, 0) == i);
+                    if !whole {
+                        return Err("a variable by address".into());
+                    }
+                    if v.w(i, 2) != 0 {
+                        return Err("a variable in parts".into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The union of the shapes of every condition within `n` (its own included): branches', loops', a `?:`'s and a
+    /// short circuit's first operand.
+    fn conds(&mut self, n: usize) -> Result<Set, String> {
+        let mut s = 0;
+        for i in n..n + self.v.size(n) {
+            let c = match self.v.kind(i) {
+                Kind::If | Kind::While | Kind::Cond | Kind::Logic => Some(self.v.child(i, 0)),
+                Kind::Do => Some(self.v.child(i, 1)),
+                Kind::For => Some(self.v.child(i, 0)),
+                _ => None,
+            };
+            if let Some(c) = c {
+                s |= self.set_of(c)?;
+            }
+        }
+        Ok(s)
+    }
+
+    /// The shape of expression `n` (the analysis's: no text).
+    fn set_of(&mut self, n: usize) -> Result<Set, String> {
+        let (dry, out, tmp) = (self.dry, std::mem::take(&mut self.out), self.tmp);
+        self.dry = true;
+        let r = self.expr(n, "k").map(|e| e.set);
+        (self.dry, self.out, self.tmp) = (dry, out, tmp);
+        r
+    }
+
+    /// Variable `var` assigned a value of shape `s`, under the lanes running here.
+    fn assigned(&mut self, var: u32, m: M, s: Set) {
+        let under = if self.stack.len() > 1 { self.masks } else { 0 };
+        let e = self.vars.entry(var).or_insert((m, 0));
+        e.1 |= s | under;
+    }
+
+    /// Whether a statement within `n` leaves it (a `return`, `break` or `continue`).
+    fn leaves(&self, n: usize) -> bool {
+        (n..n + self.v.size(n)).any(|i| matches!(self.v.kind(i), Kind::Return | Kind::Break | Kind::Continue))
+    }
+
+    fn stmt(&mut self, n: usize, _in_loop: bool) -> Result<(), String> {
+        let v = self.v;
+        match v.kind(n) {
+            Kind::Block => {
+                let kids: Vec<usize> = v.children(n).collect();
+                let mut opened = 0;
+                for (j, &c) in kids.iter().enumerate() {
+                    self.stmt(c, _in_loop)?;
+                    // Past a statement that may leave: the rest only where a lane still runs.
+                    if self.leaves(c) && j + 1 < kids.len() && !matches!(v.kind(c), Kind::Return | Kind::Break | Kind::Continue) {
+                        let r = self.run();
+                        self.line(format!("if {r}.any() {{"));
+                        self.ind += 1;
+                        opened += 1;
+                    }
+                }
+                for _ in 0..opened {
+                    self.ind -= 1;
+                    self.line("}");
+                }
+            }
+            Kind::Expr => {
+                let e = self.expr(v.child(n, 0), &self.run())?;
+                if !e.code.is_empty() && e.code != "()" {
+                    self.line(format!("let _ = {};", e.code));
+                }
+            }
+            Kind::Empty => {}
+            Kind::If => {
+                let c = self.cond(v.child(n, 0))?;
+                let cn = self.t();
+                self.line(format!("let {cn} = {};", c.code));
+                let s = shape(self.masks);
+                let cur = self.cur();
+                for (j, neg) in [(1usize, ""), (2, "!")] {
+                    if j >= v.children(n).count() {
+                        break;
+                    }
+                    let mt = self.t();
+                    self.line(format!("{{ let mut m{mt}: C<{s}, N> = ({cur} & {neg}{cn}).at();"));
+                    self.ind += 1;
+                    self.line(format!("if (k & m{mt}).any() {{"));
+                    self.ind += 1;
+                    self.stack.push((format!("m{mt}"), Scope::Branch));
+                    self.stmt(v.child(n, j), _in_loop)?;
+                    self.stack.pop();
+                    self.ind -= 1;
+                    self.line("}");
+                    self.ind -= 1;
+                    self.line("}");
+                }
+            }
+            Kind::While | Kind::For | Kind::Do => {
+                let kind = v.kind(n);
+                let (cond, body, step) = match kind {
+                    Kind::Do => (v.child(n, 1), v.child(n, 0), None),
+                    Kind::For => (v.child(n, 0), v.child(n, 1), Some(v.child(n, 2))),
+                    _ => (v.child(n, 0), v.child(n, 1), None),
+                };
+                let s = shape(self.masks);
+                let cur = self.cur();
+                let ml = format!("m{}", self.t());
+                self.line(format!("{{ let mut {ml}: C<{s}, N> = {cur}.at();"));
+                self.ind += 1;
+                self.line("loop {");
+                self.ind += 1;
+                self.stack.push((ml.clone(), Scope::Loop));
+                let first = format!("f{}", self.t());
+                if kind == Kind::Do {
+                    self.line(format!("let mut {first} = true;"));
+                }
+                let test = |me: &mut Self| -> Result<(), String> {
+                    let c = me.cond(cond)?;
+                    me.line(format!("{ml} = ({ml} & {}).at();", c.code));
+                    me.line(format!("if !(k & {ml}).any() {{ break; }}"));
+                    Ok(())
+                };
+                if kind == Kind::Do {
+                    self.line(format!("if !{first} {{"));
+                    self.ind += 1;
+                    test(self)?;
+                    self.ind -= 1;
+                    self.line("}");
+                    self.line(format!("{first} = false;"));
+                } else {
+                    test(self)?;
+                }
+                let mi = format!("m{}", self.t());
+                self.line(format!("{{ let mut {mi}: C<{s}, N> = {ml};"));
+                self.ind += 1;
+                self.stack.push((mi.clone(), Scope::Round));
+                self.stmt(body, true)?;
+                self.stack.pop();
+                self.ind -= 1;
+                self.line("}");
+                if let Some(st) = step {
+                    self.stmt_or_expr(st)?;
+                }
+                self.stack.pop();
+                self.ind -= 1;
+                self.line("}");
+                self.ind -= 1;
+                self.line("}");
+            }
+            Kind::Break | Kind::Continue | Kind::Return => {
+                let target = match v.kind(n) {
+                    Kind::Break => Scope::Loop,
+                    Kind::Continue => Scope::Round,
+                    _ => Scope::Function,
+                };
+                if v.kind(n) == Kind::Return && v.w(n, 0) == 1 {
+                    let e = self.expr(v.child(n, 0), &self.run())?;
+                    let under = if self.stack.len() > 1 { self.masks } else { 0 };
+                    self.ret_set |= e.set | under;
+                    let cur = self.cur();
+                    self.line(format!("res = res.set({cur}, {});", e.code));
+                }
+                let b = self.t();
+                let cur = self.cur();
+                self.line(format!("let {b} = {cur};"));
+                // The lanes leave every condition up to the one they go to (a `break` its loop's too).
+                let upto = self.stack.iter().rposition(|(_, s)| *s == target).ok_or("a break or continue out of no loop")?;
+                let names: Vec<String> = self.stack[upto..].iter().map(|(m, _)| m.clone()).collect();
+                for m in names {
+                    self.line(format!("{m} = ({m} & !{b}).at();"));
+                }
+            }
+            _ => {
+                self.stmt_or_expr(n)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn stmt_or_expr(&mut self, n: usize) -> Result<(), String> {
+        if matches!(self.v.kind(n), Kind::Block | Kind::Expr | Kind::If | Kind::While | Kind::For | Kind::Do | Kind::Return | Kind::Break | Kind::Continue | Kind::Empty) {
+            return self.stmt(n, false);
+        }
+        let e = self.expr(n, &self.run())?;
+        if !e.code.is_empty() {
+            self.line(format!("let _ = {};", e.code));
+        }
+        Ok(())
+    }
+
+    /// Expression `n` as a condition.
+    fn cond(&mut self, n: usize) -> Result<Ex, String> {
+        let e = self.expr(n, &self.run())?;
+        Ok(if e.m == M::B { e } else { Ex { code: format!("{}.nz()", e.code), set: e.set, m: M::B } })
+    }
+
+    /// Expression `n` evaluated where lanes `run` run (its loads', stores' and calls' lanes); its statements (a
+    /// variable's assignment) written before it.
+    fn expr(&mut self, n: usize, run: &str) -> Result<Ex, String> {
+        let v = self.v;
+        let kids: Vec<usize> = v.children(n).collect();
+        Ok(match v.kind(n) {
+            Kind::Const => {
+                let m = M(v.w(n, 0));
+                let x = v.w(n, 1) as u64 | (v.w(n, 2) as u64) << 32;
+                match el(m)? {
+                    None => Ex { code: format!("C::<U, N>({})", x != 0), set: 0, m },
+                    Some(t) => Ex { code: format!("c::<{t}, N>({})", lit(t, x)), set: 0, m },
+                }
+            }
+            Kind::Load => {
+                let m = M(v.w(n, 0));
+                let a = kids[0];
+                if v.kind(a) == Kind::Local {
+                    let var = v.w(a, 3);
+                    let s = self.vars.get(&var).map_or(0, |x| x.1);
+                    self.vars.entry(var).or_insert((m, 0));
+                    return Ok(Ex { code: format!("v{var}"), set: s, m });
+                }
+                let at = self.expr(a, run)?;
+                match el(m)? {
+                    Some(t) => Ex { code: format!("load::<{t}, _, _, N>({run}, {})", at.code), set: at.set, m },
+                    None => Ex { code: format!("load::<u8, _, _, N>({run}, {}).nz()", at.code), set: at.set, m },
+                }
+            }
+            Kind::Store => {
+                let m = M(v.w(n, 0));
+                let (a, x) = (kids[0], kids[1]);
+                let val = self.expr(x, run)?;
+                let val = self.as_m(val, m)?;
+                if v.kind(a) == Kind::Local {
+                    let var = v.w(a, 3);
+                    self.assigned(var, m, val.set);
+                    let cur = self.cur();
+                    let t = self.t();
+                    self.line(format!("let {t} = {};", val.code));
+                    self.line(format!("v{var} = v{var}.set({cur}, {t});"));
+                    let s = self.vars[&var].1;
+                    return Ok(Ex { code: t, set: s | val.set, m });
+                }
+                let at = self.expr(a, run)?;
+                let t = self.t();
+                self.line(format!("let {t} = {};", val.code));
+                let x = if m == M::B { format!("{t}.int::<u8>()") } else { t.clone() };
+                self.line(format!("store({run}, {}, {x});", at.code));
+                Ex { code: t, set: val.set, m }
+            }
+            Kind::Update => {
+                // `a op= b` (or `++`, `--`: `Op::None`, `+= 1`): the new value, or the old (`post`).
+                let (op, lm, om, post) = (Op::of(v.w(n, 0)), M(v.w(n, 1)), M(v.w(n, 2)), v.w(n, 3) != 0);
+                let a = kids[0];
+                if v.kind(a) != Kind::Local {
+                    return Err("an assignment through memory".into());
+                }
+                let var = v.w(a, 3);
+                let old = self.vars.get(&var).map_or(0, |x| x.1);
+                let b = self.expr(kids[1], run)?;
+                let b = self.as_m(b, om)?;
+                let (lt, ot) = (el(lm)?.ok_or("a condition's update")?, el(om)?.ok_or("a condition's update")?);
+                let o = match op {
+                    Op::None => "+",
+                    op => binop(op).ok_or("an update's operator")?,
+                };
+                // In the operation's type, then back to the variable's (C's `x op= y`).
+                let new = if lt == ot { format!("(v{var} {o} {})", b.code) } else { format!("(v{var}.cast::<{ot}>() {o} {}).cast::<{lt}>()", b.code) };
+                self.assigned(var, lm, b.set | old);
+                let (o, cur) = (self.t(), self.cur());
+                self.line(format!("let {o} = v{var};"));
+                self.line(format!("v{var} = v{var}.set({cur}, {new});"));
+                let s = self.vars[&var].1;
+                Ex { code: if post { o } else { format!("v{var}") }, set: s, m: lm }
+            }
+            Kind::Bin => {
+                let (op, m) = (Op::of(v.w(n, 0)), M(v.w(n, 1)));
+                let a = self.expr(kids[0], run)?;
+                let b = self.expr(kids[1], run)?;
+                let set = a.set | b.set;
+                if m == M::B {
+                    // Of conditions: `==`, `!=`, `&`, `|`, `^`.
+                    let f = match op {
+                        Op::Eq => format!("!({} ^ {})", a.code, b.code),
+                        Op::Ne | Op::Xor => format!("({} ^ {})", a.code, b.code),
+                        Op::And => format!("({} & {})", a.code, b.code),
+                        Op::Or => format!("({} | {})", a.code, b.code),
+                        _ => return Err(format!("{op:?} of conditions")),
+                    };
+                    return Ok(Ex { code: f, set, m: M::B });
+                }
+                let (a, b) = (self.as_m(a, m)?, self.as_m(b, m)?);
+                if op.compares() {
+                    let f = match op {
+                        Op::Eq => "eq",
+                        Op::Ne => "ne",
+                        Op::Lt => "lt",
+                        Op::Le => "le",
+                        Op::Gt => "gt",
+                        _ => "ge",
+                    };
+                    Ex { code: format!("{}.{f}({})", a.code, b.code), set, m: M::B }
+                } else {
+                    let o = binop(op).ok_or_else(|| format!("{op:?}"))?;
+                    Ex { code: format!("({} {o} {})", a.code, b.code), set, m }
+                }
+            }
+            Kind::Un => {
+                let (op, m) = (Op::of(v.w(n, 0)), M(v.w(n, 1)));
+                let a = self.expr(kids[0], run)?;
+                match op {
+                    Op::LNot => {
+                        let c = if a.m == M::B { a.code } else { format!("{}.nz()", a.code) };
+                        Ex { code: format!("(!{c})"), set: a.set, m: M::B }
+                    }
+                    Op::Neg => {
+                        let a = self.as_m(a, m)?;
+                        Ex { code: format!("(-{})", a.code), set: a.set, m }
+                    }
+                    Op::Not if m == M::B => Ex { code: format!("(!{})", a.code), set: a.set, m },
+                    Op::Not => {
+                        let a = self.as_m(a, m)?;
+                        Ex { code: format!("(!{})", a.code), set: a.set, m }
+                    }
+                    op => return Err(format!("unary {op:?}")),
+                }
+            }
+            Kind::Cast => {
+                let to = M(v.w(n, 1));
+                let a = self.expr(kids[0], run)?;
+                self.as_m(a, to)?
+            }
+            Kind::Cond => {
+                let m = M(v.w(n, 0));
+                let c = self.expr(kids[0], run)?;
+                let c = if c.m == M::B { c } else { Ex { code: format!("{}.nz()", c.code), set: c.set, m: M::B } };
+                let cn = self.t();
+                self.line(format!("let {cn} = {};", c.code));
+                let a = self.expr(kids[1], &format!("({run} & {cn})"))?;
+                let b = self.expr(kids[2], &format!("({run} & !{cn})"))?;
+                let (a, b) = (self.as_m(a, m)?, self.as_m(b, m)?);
+                let f = if m == M::B { "select_c" } else { "select" };
+                Ex { code: format!("{f}({cn}, {}, {})", a.code, b.code), set: c.set | a.set | b.set, m }
+            }
+            Kind::Logic => {
+                let and = v.w(n, 0) == 1;
+                let a = self.expr(kids[0], run)?;
+                let a = if a.m == M::B { a } else { Ex { code: format!("{}.nz()", a.code), set: a.set, m: M::B } };
+                let an = self.t();
+                self.line(format!("let {an} = {};", a.code));
+                let r2 = if and { format!("({run} & {an})") } else { format!("({run} & !{an})") };
+                let b = self.expr(kids[1], &r2)?;
+                let b = if b.m == M::B { b } else { Ex { code: format!("{}.nz()", b.code), set: b.set, m: M::B } };
+                let o = if and { "&" } else { "|" };
+                Ex { code: format!("({an} {o} {})", b.code), set: a.set | b.set, m: M::B }
+            }
+            Kind::Comma => {
+                let a = self.expr(kids[0], run)?;
+                if !a.code.is_empty() {
+                    self.line(format!("let _ = {};", a.code));
+                }
+                self.expr(kids[1], run)?
+            }
+            Kind::Call => {
+                let (c, m) = (v.w(n, 0), M(v.w(n, 1)));
+                let np = self.p.funcs[c as usize].params.len();
+                let callee = self.p.funcs[c as usize].node.unwrap();
+                let mut args = vec![run.to_string()];
+                let mut sets = Vec::new();
+                for (j, &kid) in kids.iter().take(np).enumerate() {
+                    let pm = M(v.w(callee, 6 + 2 * j));
+                    let a = self.expr(kid, run)?;
+                    let a = self.as_m(a, pm)?;
+                    sets.push(a.set);
+                    args.push(a.code);
+                }
+                let sum = self.sums[&c];
+                let mut set = sum.ret & LANES;
+                for (j, s) in sets.iter().enumerate() {
+                    if sum.ret >> j & 1 != 0 {
+                        set |= s;
+                    }
+                }
+                let call = self.callees[&c].call(&args);
+                if m == M::VOID {
+                    self.line(format!("{call};"));
+                    Ex { code: String::new(), set: 0, m }
+                } else {
+                    let t = self.t();
+                    self.line(format!("let {t} = {call};"));
+                    Ex { code: t, set, m }
+                }
+            }
+            Kind::Builtin => self.builtin(n, &kids, run)?,
+            k => return Err(format!("{k:?} as an expression")),
+        })
+    }
+
+    /// `e` as machine type `to`: C's conversion (a condition's 1 or 0, an integer's truth).
+    fn as_m(&mut self, e: Ex, to: M) -> Result<Ex, String> {
+        if e.m == to {
+            // A conversion to its own type, marked: where an overload of another type converts there, the generic
+            // function does (`library`); where none does, the mark goes.
+            return Ok(match el(to)? {
+                Some(t) if !e.code.ends_with(&format!("::<{t}>()")) => Ex { code: format!("{}.same::<{t}>()", e.code), ..e },
+                _ => e,
+            });
+        }
+        Ok(match (el(e.m)?, el(to)?) {
+            (None, Some(t)) => Ex { code: format!("{}.int::<{t}>()", e.code), set: e.set, m: to },
+            (Some(_), None) => Ex { code: format!("{}.nz()", e.code), set: e.set, m: to },
+            (Some(_), Some(t)) => Ex { code: format!("{}.cast::<{t}>()", e.code), set: e.set, m: to },
+            (None, None) => e,
+        })
+    }
+
+    fn builtin(&mut self, n: usize, kids: &[usize], run: &str) -> Result<Ex, String> {
+        let v = self.v;
+        let b = Builtin::of(v.w(n, 0));
+        let m = M(v.w(n, 1));
+        let na = v.w(n, 2) as usize;
+        let mut a = Vec::new();
+        for (j, &kid) in kids.iter().take(na).enumerate() {
+            let am = M(v.w(n, 4 + j));
+            let e = self.expr(kid, run)?;
+            a.push(if am.0 != 0 { self.as_m(e, am)? } else { e });
+        }
+        let set = a.iter().fold(0, |s, e| s | e.set);
+        let rmw = |r: &str| format!("Rmw::{r}");
+        let t = self.t();
+        let ex = |code: String, set: Set, m: M| Ex { code, set, m };
+        Ok(match b {
+            Builtin::Likely | Builtin::Unlikely => a.into_iter().next().ok_or("a hint of nothing")?,
+            Builtin::MemFence => ex(String::new(), 0, M::VOID),
+            Builtin::Popcount => {
+                let x = &a[0];
+                ex(format!("{}.count_ones()", x.code), x.set, x.m)
+            }
+            Builtin::Clz => {
+                let x = &a[0];
+                ex(format!("{}.leading_zeros()", x.code), x.set, x.m)
+            }
+            Builtin::MulHi => ex(format!("{}.mul_hi({})", a[0].code, a[1].code), set, a[0].m),
+            Builtin::Min => ex(format!("{}.min({})", a[0].code, a[1].code), set, a[0].m),
+            Builtin::Max => ex(format!("{}.max({})", a[0].code, a[1].code), set, a[0].m),
+            Builtin::As => {
+                let to = el(m)?.ok_or("a condition's bits")?;
+                ex(format!("{}.bits::<{to}>()", a[0].code), a[0].set, m)
+            }
+            Builtin::AtomicLoad => {
+                let tt = el(m)?.ok_or("an atomic condition")?;
+                self.line(format!("let {t} = atomic::<{tt}, _, _, _, _, N>({run}, {}, {}, u(0), u(0));", rmw("Load"), a[0].code));
+                ex(t, LANES, m)
+            }
+            Builtin::AtomicStore => {
+                self.line(format!("let _ = atomic({run}, {}, {}, {}, {});", rmw("Store"), a[0].code, a[1].code, a[1].code));
+                ex(String::new(), 0, M::VOID)
+            }
+            Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::AtomicAnd | Builtin::AtomicOr | Builtin::AtomicXor | Builtin::AtomicXchg | Builtin::AtomicMin | Builtin::AtomicMax => {
+                let r = format!("{b:?}").trim_start_matches("Atomic").to_string();
+                self.line(format!("let {t} = atomic({run}, {}, {}, {}, {});", rmw(&r), a[0].code, a[1].code, a[1].code));
+                ex(t, LANES, a[1].m)
+            }
+            Builtin::AtomicCmpxchg => {
+                self.line(format!("let {t} = atomic({run}, {}, {}, {}, {});", rmw("Cas"), a[0].code, a[1].code, a[2].code));
+                ex(t, LANES, a[1].m)
+            }
+            Builtin::SubGroupBallot => {
+                let c = if a[0].m == M::B { a[0].code.clone() } else { format!("{}.nz()", a[0].code) };
+                let tt = el(m)?.ok_or("a ballot's condition")?;
+                ex(format!("ballot({run}, {c}).cast::<{tt}>()"), 0, m)
+            }
+            Builtin::SubGroupShuffle => ex(format!("shuffle({}, {}.cast::<u32>())", a[0].code, a[1].code), LANES, a[0].m),
+            Builtin::SubGroupShuffleXor => {
+                // Lane `i` takes lane `i ^ x`'s: a shuffle from each lane's id, which this writer has not.
+                return Err("a shuffle by xor".into());
+            }
+            Builtin::SubGroupReduceAdd | Builtin::SubGroupReduceMin | Builtin::SubGroupReduceMax => {
+                let r = match b {
+                    Builtin::SubGroupReduceAdd => "Add",
+                    Builtin::SubGroupReduceMin => "Min",
+                    _ => "Max",
+                };
+                ex(format!("reduce({run}, {}, {})", rmw(r), a[0].code), 0, a[0].m)
+            }
+            b => return Err(format!("{b:?}")),
+        })
+    }
+}
+
+/// A binary operator's Rust.
+fn binop(op: Op) -> Option<&'static str> {
+    Some(match op {
+        Op::Add => "+",
+        Op::Sub => "-",
+        Op::Mul => "*",
+        Op::Div => "/",
+        Op::Rem => "%",
+        Op::Shl => "<<",
+        Op::Shr => ">>",
+        Op::And => "&",
+        Op::Or => "|",
+        Op::Xor => "^",
+        _ => return None,
+    })
+}
+
+/// A constant as element `t` (its bits `x`): its value as C reads it, the same text at every type it is.
+fn lit(t: &str, x: u64) -> String {
+    let v: i128 = match t {
+        "i8" => x as u8 as i8 as i128,
+        "i16" => x as u16 as i16 as i128,
+        "i32" => x as u32 as i32 as i128,
+        "i64" => x as i64 as i128,
+        "u8" => x as u8 as i128,
+        "u16" => x as u16 as i128,
+        "u32" => x as u32 as i128,
+        _ => x as i128,
+    };
+    v.to_string()
+}
+
+/// A variable's first value: zero, at its shape.
+fn zero(m: M, s: Set) -> Result<String, String> {
+    Ok(match el(m)? {
+        Some(t) => format!("V(<{} as Shape>::one::<{t}, N>(Default::default()))", shape(s)),
+        None => format!("C(<{} as Shape>::cone::<N>(false))", shape(s)),
+    })
+}

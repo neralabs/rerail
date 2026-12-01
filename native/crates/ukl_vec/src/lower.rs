@@ -28,6 +28,9 @@ pub struct Func {
     pub cold: bool,
     /// Its parameters' names (a kernel's, for its launch).
     pub names: Vec<String>,
+    /// The file its body is written in (a macro's, the file of its use): what tells the UglyKL library's functions
+    /// (`ukl/`), the engine's reads and a kernel's own apart.
+    pub file: String,
 }
 
 /// The program lowered: its kernel tape, and what its launches read (each function's signature, each structure's
@@ -584,7 +587,7 @@ impl L<'_> {
             f.names = params.into_iter().map(|p| p.0).collect();
             return id;
         }
-        self.funcs.push(Func { name: name.to_string(), ret, params: types, node: None, kernel, called: false, cold: false, names: params.into_iter().map(|p| p.0).collect() });
+        self.funcs.push(Func { name: name.to_string(), ret, params: types, node: None, kernel, called: false, cold: false, names: params.into_iter().map(|p| p.0).collect(), file: String::new() });
         let id = (self.funcs.len() - 1) as u32;
         self.fnames.entry(name.to_string()).or_default().push(id);
         id
@@ -851,6 +854,8 @@ impl L<'_> {
         let id = self.declare(&name, ret.clone(), params.clone(), kernel);
         self.funcs[id as usize].called |= self.has_attr(d, "noinline");
         self.funcs[id as usize].cold |= self.has_attr(d, "cold");
+        let place = self.src.place(self.c.start(d) as u32);
+        self.funcs[id as usize].file = place.split(':').next().unwrap_or("").to_string();
         let body = self.c.child(d, "body").map_or_else(|| self.err(d, "a function with no body"), Ok)?;
         // [id, frame bytes, threadgroup bytes, return type, parameters, (offset, type) a parameter]
         let mut words = vec![id, 0, 0, self.m(&ret).0, params.len() as u32];

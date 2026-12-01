@@ -322,6 +322,12 @@ pub fn u<T: El, const N: usize>(x: T) -> V<T, U, N> {
     V(x)
 }
 
+/// A constant: `x` as `T` (C's conversion), the same in every lane.
+#[inline(always)]
+pub fn c<T: El, const N: usize>(x: i128) -> V<T, U, N> {
+    V(T::from_i128(x))
+}
+
 /// Every lane: the running lanes of a call of every lane.
 #[inline(always)]
 pub fn every<const N: usize>() -> C<U, N> {
@@ -620,6 +626,9 @@ pub fn reduce<T: El, K: Shape, X: Shape, const N: usize>(k: C<K, N>, op: Rmw, x:
     }
     V(r.unwrap_or_default())
 }
+
+/// The UglyKL library's functions, generic over their elements, their arguments' shapes and the lanes (generated).
+pub mod lib_ukl;
 
 #[cfg(test)]
 mod tests;
