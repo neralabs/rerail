@@ -375,10 +375,11 @@ fn a_text_made_only_for_strlen_is_found_in_a_rule_file() {
 }
 
 /// A regex over a file's whole text is found in a rule file (`packs/rr/rr-whole-file-regex.rerail`): RR105, a regex
-/// over a root node's text (2), over a root found through a relation (5), over a whole text handed on through one (8),
-/// and `match_all` over `source` (9); RR106, dead code's dynamic imports as they were (11, a matcher on `module` and a
-/// regex beside it) and the regex first (12). A regex over a call's own text (13), a matcher on calls with a regex
-/// (14) and one on modules whose regex is a child's (15) are fine.
+/// over a root node's text made a string (2), over a root found through a relation (5), over a whole text handed on
+/// through one (8); RR106, dead code's dynamic imports as they were (11, a matcher on `module` and a capturing regex
+/// beside it). Fine: `match_all` over `source` (9, spans read in place), a module regex that captures nothing (12, the
+/// cheapest test of a mention), a regex over a call's own text (13), a matcher on calls with a regex (14) and one on
+/// modules whose regex is a child's (15).
 #[test]
 fn a_regex_over_a_whole_file_is_found_in_a_rule_file() {
     let root = crate::code_rule_dsl::fixtures::temp().with_extension("rr-whole-file-regex");
@@ -412,22 +413,22 @@ fn a_regex_over_a_whole_file_is_found_in_a_rule_file() {
         .map(|d| (d["line"].as_i64().or(d["start"]["line"].as_i64()).unwrap_or(-1), d["code"].as_str().or(d["rule"].as_str()).unwrap_or("").to_owned()))
         .collect();
     found.sort();
-    let want: Vec<(i64, String)> = [(2, "RR105"), (5, "RR105"), (8, "RR105"), (9, "RR105"), (11, "RR106"), (12, "RR106")].iter().map(|(l, c)| (*l, (*c).to_owned())).collect();
+    let want: Vec<(i64, String)> = [(2, "RR105"), (5, "RR105"), (8, "RR105"), (11, "RR106")].iter().map(|(l, c)| (*l, (*c).to_owned())).collect();
     assert_eq!(found, want, "{report:#}");
 }
 
-/// Over the data-layer programs as shipped: `legacy_execution_surfaces`' rules gate on a regex over every module's
-/// text (RR105), and dead code, its dynamic imports read from the syntax since 949f5759ca, has none.
+/// Over the data-layer programs as shipped there is none: their tests of a module's text are module matchers, and dead
+/// code's dynamic imports are read from the syntax (949f5759ca). A program that made a module's text a string again
+/// (`legacy_execution_surfaces`' rules did) is found.
 #[test]
-fn the_data_layer_programs_regexes_over_whole_files_are_found() {
+fn the_data_layer_programs_have_no_regexes_over_whole_files() {
     let tree = crate::source_tree::native().join("src/code_rule_dsl/logic/programs/data_layer");
     let rule = crate::source_tree::native().join("../docs/rule-syntax/packs/rr/rr-whole-file-regex.rerail");
     let out = crate::code_rule_dsl::fixtures::temp().with_extension("rr-whole-file-regex-shipped");
     let report = crate::code_rule_dsl::tools::run_rr(&rule, &tree, &out, &serde_json::Value::Null).unwrap();
     let _ = std::fs::remove_dir_all(&out);
     let files: Vec<String> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["file"].as_str().or(d["path"].as_str()).unwrap_or("").to_owned()).collect();
-    assert!(files.iter().any(|f| f.ends_with("legacy_execution_surfaces.rerail")), "{report:#}");
-    assert!(!files.iter().any(|f| f.ends_with("internal_dead_code.rerail")), "{report:#}");
+    assert!(files.is_empty(), "{report:#}");
 }
 
 /// No shipped rule makes a text only to measure it: `rr-strlen-of-a-text` over every rule file of the repository.
