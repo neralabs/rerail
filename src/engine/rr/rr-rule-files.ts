@@ -18,17 +18,30 @@ function sha256Of(path: string): string | undefined {
   }
 }
 
-/** The first of `rule`'s files (the rule, then each file it includes) that no longer holds what the catalog read. */
-function changedFile(rule: RerailRuleEntry): string | undefined {
-  return rule.files.find(file => sha256Of(file.path) !== file.sha256)?.path;
+/** A `.rerail` rule as the catalog read it: its id, and its files (each of its documents, then each file they include). */
+type ReadRule = Pick<RerailRuleEntry, "id" | "files">;
+
+/**
+ * The first of `rule`'s files (each of its documents, then each file they include) that no longer holds what the
+ * catalog read; `hashes` keeps each file's hash for the other rules of the same call, which share their includes.
+ */
+function changedFile(rule: ReadRule, hashes: Map<string, string | undefined>): string | undefined {
+  return rule.files.find(file => {
+    if (!hashes.has(file.path)) hashes.set(file.path, sha256Of(file.path));
+    return hashes.get(file.path) !== file.sha256;
+  })?.path;
 }
 
-/** `rules` split into those whose files are as the catalog read them, and a failure for each of the others. */
-export function unchangedRules(rules: readonly RerailRuleEntry[]): { rules: RerailRuleEntry[]; failures: AuditFailure[] } {
-  const unchanged: RerailRuleEntry[] = [];
+/**
+ * `rules` split into those whose files are as the catalog read them, and a failure for each of the others. Each file
+ * is read once, however many of the rules include it (an edit's check asks of every active rule).
+ */
+export function unchangedRules<Rule extends ReadRule>(rules: readonly Rule[]): { rules: Rule[]; failures: AuditFailure[] } {
+  const unchanged: Rule[] = [];
   const failures: AuditFailure[] = [];
+  const hashes = new Map<string, string | undefined>();
   for (const rule of rules) {
-    const changed = changedFile(rule);
+    const changed = changedFile(rule, hashes);
     if (changed === undefined) unchanged.push(rule);
     else failures.push({
       ruleId: rule.id, clauseId: "run", code: "adapter-error", stage: "scan",

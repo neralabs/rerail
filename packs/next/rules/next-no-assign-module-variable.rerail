@@ -1,0 +1,56 @@
+.policy "next-no-assign-module-variable" revision 3
+.description "Don't declare a variable named module in Next.js code; it shadows the module object Node.js and the bundler rely on."
+.language typescript
+.mode steer
+.scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
+// eslint-plugin-next's no-assign-module-variable. A var, let or const declaring the plain name `module`,
+// reported at the declaration:
+//   let module = {}          reported
+//   for (let module of xs)   reported at let: a for-in/of head declares too
+//   const { module } = x     fine: a pattern, not a name
+//   for (module of xs)       fine: no declaration
+
+.violation module_var(at: loc) code "@next/next/no-assign-module-variable"
+    "Do not assign to the variable `module`. See: https://nextjs.org/docs/messages/no-assign-module-variable"
+    suppress eslint "@next/next/no-assign-module-variable"
+    suppress oxlint "no-assign-module-variable"
+module_var(d) :- (kind(d, "lexical_declaration") ; kind(d, "variable_declaration")), child(d, v, _),
+    kind(v, "variable_declarator"), field(v, "name", n), kind(n, "identifier"), text(n, "module").
+// A for-in/of head has no declaration node: its keyword, the token just before the name, is where ESLint's
+// VariableDeclaration starts (`for await (const module of xs)` too).
+module_var(k) :- kind(f, "for_in_statement"), field(f, "left", n), kind(n, "identifier"), text(n, "module"),
+    head_keyword(n, k).
+.decl head_keyword(n: node, k: span)
+.stored head_keyword "a for-in/of head's let, const or var is the statement's kind field, so the tape keeps it"
+head_keyword(n, k) :- kind(f, "for_in_statement"), field(f, "left", n), token_before(n, k), text(k, x),
+    (x = "let" ; x = "const" ; x = "var").
+
+.test reported_at_the_declaration_keyword exactly
+    .fixture "a.js" ```
+        for (const module of mods) {}
+        for (let module of mods) {}
+        for (var module in obj) {}
+        let module = 1;
+        for (let module = 0; module < 1; module++) {}
+        ```
+    .fixture "b.ts" ```
+        async function f(mods: string[]) {
+          for await (const module of mods) {}
+        }
+        ```
+    .expect "@next/next/no-assign-module-variable" at "a.js":1:6
+    .expect "@next/next/no-assign-module-variable" at "a.js":2:6
+    .expect "@next/next/no-assign-module-variable" at "a.js":3:6
+    .expect "@next/next/no-assign-module-variable" at "a.js":4:1
+    .expect "@next/next/no-assign-module-variable" at "a.js":5:6
+    .expect "@next/next/no-assign-module-variable" at "b.ts":2:14
+.end
+
+.test a_pattern_or_a_bare_target_is_no_declaration exactly
+    .fixture "a.js" ```
+        for (const { module } of mods) {}
+        for (const [module] of mods) {}
+        for (module of mods) {}
+        for (const mod of mods) { module.exports = mod; }
+        ```
+.end

@@ -205,14 +205,35 @@ export function ruleFamilies(json: string): string[] {
   return [...new Set([...json.matchAll(/"language"\s*:\s*"(\w+)"/g)].flatMap((m) => (FAMILY[m[1]!] === undefined ? [] : [FAMILY[m[1]!]!])))].sort();
 }
 
+/** The families a shipped `.rerail` file (a rule's document or one of its parts) reads, from its `.language` lines; none for a text rule. */
+export function rerailFamilies(rerail: string): string[] {
+  return [...new Set([...rerail.matchAll(/^\.language\s+(\w+)/gm)].flatMap((m) => (FAMILY[m[1]!] === undefined ? [] : [FAMILY[m[1]!]!])))].sort();
+}
+
+/**
+ * Each rule of a pack's rules directory with the families its files read: a JSON document `<id>.json`, or a `.rerail`
+ * document `<id>.rerail` with its parts `<id>.<part>.rerail`; the tables of rules/lib/ are no rule.
+ */
+function ruleDocuments(rulesDir: string): Map<string, string[]> {
+  const rules = new Map<string, string[]>();
+  for (const name of readdirSync(rulesDir)) {
+    const json = name.endsWith(".json");
+    if (!json && !name.endsWith(".rerail")) continue;
+    const id = json ? name.slice(0, -".json".length) : name.slice(0, name.indexOf("."));
+    const text = readFileSync(join(rulesDir, name), "utf8");
+    rules.set(id, [...(rules.get(id) ?? []), ...(json ? ruleFamilies(text) : rerailFamilies(text))]);
+  }
+  return rules;
+}
+
 /** A pack's rules directory as a rule set, optionally only the given rule ids. */
 export function ruleSet(rulesDir: string, only?: ReadonlySet<string>): RuleSet {
   const set: RuleSet = { rules: 0, by_language: {} };
   if (!existsSync(rulesDir)) return set;
-  for (const name of readdirSync(rulesDir).filter((n) => n.endsWith(".json"))) {
-    if (only !== undefined && !only.has(name.slice(0, -".json".length))) continue;
+  for (const [id, read] of ruleDocuments(rulesDir)) {
+    if (only !== undefined && !only.has(id)) continue;
     set.rules += 1;
-    const families = ruleFamilies(readFileSync(join(rulesDir, name), "utf8"));
+    const families = [...new Set(read)].sort();
     for (const family of families.length === 0 ? ["*"] : families) set.by_language[family] = (set.by_language[family] ?? 0) + 1 / Math.max(families.length, 1);
   }
   return set;

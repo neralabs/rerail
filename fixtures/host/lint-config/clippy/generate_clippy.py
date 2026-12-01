@@ -40,7 +40,7 @@ TOOLCHAIN = "1.99.0"
 CARGO_VERSION = "cargo 1.99.0 (5f94df478 2026-08-27)"
 CLIPPY_VERSION = "clippy 0.1.99 (b940084d7e 2026-09-28)"
 
-# One item per lint the rust pack ports (packs/rust/rules/*.json `suppress.clippy`), each reporting that lint.
+# One item per lint the rust pack ports (packs/rust/rules/*.rerail `suppress clippy`), each reporting that lint.
 PROBES = {
     "clippy::allow_attributes": "#[allow(dead_code)]\nfn allow_attributes() {}",
     "clippy::allow_attributes_without_reason": "",  # The `#[allow(dead_code)]` above reports it too.

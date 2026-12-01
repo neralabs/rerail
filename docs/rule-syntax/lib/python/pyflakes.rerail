@@ -183,16 +183,23 @@ star_import(i, m) :- kind(i, "import_from_statement"), child(i, w, _), kind(w, "
 // all_entry(s, x): string s, in a module-level definition of `__all__`, names x. Ruff reads these forms:
 //   __all__ = ["a", "b"]           __all__ = ("a",)          __all__ = list(["a"])   (or tuple, builtins.list)
 //   __all__ += ["c"]               __all__.extend(["d"])     __all__.append("e")     __all__ = ["a"] + ["b"]
-// A `.pyi` stub's `__all__: list[str] = [...]` is the same.
+// A `.pyi` stub's `__all__: list[str] = [...]` is the same. `list(…)` and `tuple(…)` are read with one positional
+// argument and nothing else; a chained `x = __all__ = […]` is no definition Ruff reads.
 .decl all_value(v: node)
 all_value(v) :- kind(a, k), (k = "assignment" ; k = "augmented_assignment"), field(a, "left", l), text(l, "__all__"),
-    field(a, "right", v), nearest(a, m, scope), kind(m, "module").
+    field(a, "right", v), nearest(a, m, scope), kind(m, "module"), !all_chained(a).
 all_value(v) :- kind(c, "call"), field(c, "function", f), attr_of(f, o, meth), (meth = "extend" ; meth = "append"),
     text(o, "__all__"), field(c, "arguments", al), child(al, v, 0), nearest(c, m, scope), kind(m, "module").
 all_value(v) :- all_value(b), unparen(b, m), kind(m, "binary_operator"), op(m, "+"), child(m, v, _).
 all_value(v) :- all_value(c), unparen(c, m), kind(m, "call"), field(m, "function", f), dotted_expr(f, q),
-    (q = "list" ; q = "tuple" ; q = "builtins.list" ; q = "builtins.tuple"), field(m, "arguments", al), child(al, v, 0).
-.decl all_entry(s: node, x: symbol)
+    (q = "list" ; q = "tuple" ; q = "builtins.list" ; q = "builtins.tuple"), field(m, "arguments", al),
+    all_one_arg(al, v).
+.decl all_chained(a: node)  // the inner assignment of `x = __all__ = …`
+all_chained(a) :- kind(p, "assignment"), field(p, "right", a).
+.decl all_one_arg(al: node, v: node)  // argument list al holds one positional argument, v, and nothing else
+all_one_arg(al, v) :- kind(al, "argument_list"), child(al, v, _), !kind(v, "comment"), !kind(v, "keyword_argument"),
+    !kind(v, "list_splat"), !kind(v, "dictionary_splat"), count : { child(al, o, _), !kind(o, "comment") } = 1.
+.decl all_entry(s: node, x: symbol) extensible   // python/python-17 adds `__all__ += […]` and its other forms
 all_entry(s, x) :- all_value(v), unparen(v, m), (kind(m, "list") ; kind(m, "tuple")), child(m, s, _), str(s, x).
 all_entry(s, x) :- all_value(s), str(s, x).                                      // __all__.append("e")
 

@@ -217,18 +217,22 @@ dj_rcv_site(k, v, x, fname, a) :- kind(k, "call"), field(k, "function", fn), att
 .decl dj_rcv(k: node, x: symbol, fname: symbol)
 dj_rcv(k, x, fname) :- dj_rcv_site(k, _, x, fname, _).
 // The sender and the receiver function of the connecting call k, resolved by the three rules py_names resolves a base
-// by. Keyed by the call, a node of its file, so each is the file's: a place names no document.
+// by. Keyed by the call, a node of its file, so each is the file's: a place names no document. A module is read where
+// the file's reads_at rows name it (its own, those it imports, as python/names' export_at reads): read of every
+// module, a function added to any of them missed every file's memo entry (decision 0729).
 .decl dj_rcv_sender_here(k: node, q: symbol)
 dj_rcv_sender_here(k, q) :- dj_rcv_site(k, v, _, _, _), sym_of(v, q).
 .decl dj_rcv_sender_name(k: node, q0: symbol)
 dj_rcv_sender_name(k, q0) :- dj_rcv_site(k, v, _, _, _), qn(v, q0).
 .decl dj_rcv_sender(k: node, q: symbol)
 dj_rcv_sender(k, q) :- dj_rcv_sender_here(k, q).
-dj_rcv_sender(k, q) :- dj_rcv_sender_name(k, q0), split_dot(q0, m, y), py_names__exports(m, y, q).
+dj_rcv_sender(k, q) :- dj_rcv_sender_name(k, q0), split_dot(q0, m, y), docof(k, d), doc(d, p, _),
+    py_names__reads_at(p, m), py_names__exports(m, y, q).
 dj_rcv_sender(k, q0) :- dj_rcv_sender_name(k, q0), !dj_rcv_sender_exported(k).
 // dj_rcv_sender_exported(k): the sender's name through an import is one a workspace module has.
 .decl dj_rcv_sender_exported(k: node)
-dj_rcv_sender_exported(k) :- dj_rcv_sender_name(k, q0), split_dot(q0, m, y), py_names__exported_name(m, y).
+dj_rcv_sender_exported(k) :- dj_rcv_sender_name(k, q0), split_dot(q0, m, y), docof(k, d), doc(d, p, _),
+    py_names__reads_at(p, m), py_names__exported_name(m, y).
 .decl dj_rcv_fn_here(k: node, f: symbol)
 dj_rcv_fn_here(k, fq) :- dj_rcv_site(k, _, _, _, a), kind(a, "function_definition"), qualname(a, fq).
 dj_rcv_fn_here(k, fq) :- dj_rcv_site(k, _, _, _, a), sym_of(a, fq).
@@ -236,7 +240,8 @@ dj_rcv_fn_here(k, fq) :- dj_rcv_site(k, _, _, _, a), sym_of(a, fq).
 dj_rcv_fn_name(k, f0) :- dj_rcv_site(k, _, _, _, a), qn(a, f0).
 .decl dj_rcv_fn(k: node, f: symbol)
 dj_rcv_fn(k, fq) :- dj_rcv_fn_here(k, fq).
-dj_rcv_fn(k, fq) :- dj_rcv_fn_name(k, f0), split_dot(f0, m, y), py_names__exports(m, y, fq).
+dj_rcv_fn(k, fq) :- dj_rcv_fn_name(k, f0), split_dot(f0, m, y), docof(k, d), doc(d, p, _), py_names__reads_at(p, m),
+    py_names__exports(m, y, fq).
 // dj_rcv_hook(q, h): a receiver connected for sender q, described: its signals, its name, its place.
 .decl dj_rcv_hook(q: symbol, h: symbol)
 dj_rcv_hook(q, h) :- dj_rcv_sender(k, q), dj_rcv(k, _, fname), s = join x by x sep "/" : { dj_rcv(k, x, fname) },
@@ -245,8 +250,10 @@ dj_rcv_hook(q, h) :- dj_rcv_sender(k, q), dj_rcv(k, _, fname), s = join x by x s
 model_hook(m, q, k, h) :- py_names__class(m, q), dj_own_hook(q, k, h).
 model_hook(m, q, k, h) :- py_names__class(m, q), dj_anc(q, o), dj_own_hook(o, k, h).
 model_hook(m, q, "save", h) :- py_names__class(m, q), dj_rcv_hook(q, h).
+// receiver_fn(m, f, q): under the module defining f, one the connecting call's file reads (its own, or one it imports).
 .decl receiver_fn(m: symbol, f: symbol, q: symbol)
-receiver_fn(m, fq, q) :- dj_rcv_fn(k, fq), dj_rcv_sender(k, q), py_names__defined(m, fq).
+receiver_fn(m, fq, q) :- dj_rcv_fn(k, fq), dj_rcv_sender(k, q), docof(k, d), doc(d, p, _), py_names__reads_at(p, m),
+    py_names__defined(m, fq).
 
 // ---- Django's task classes and forms (0677, the tail) --------------------------------------------------------------
 // A task's .delay() that already waits for the commit (python/django's dj_task_waits_for_commit), and a form's
@@ -299,13 +306,16 @@ dj_own_clean_call(o, x) :- class_def(a, o), kind(k, "call"), field(k, "function"
 anc_clean_call(m, q, x) :- py_names__class(m, q), dj_anc(q, o), dj_own_clean_call(o, x).
 
 // Resolve only the names these declarations ask for, keeping the node in its own file while joining the
-// phase's symbol-only exports. An exported name with no resolved target must not fall back to its barrel name.
+// phase's symbol-only exports, of the modules the file's reads_at rows name. An exported name with no resolved target
+// must not fall back to its barrel name.
 .decl dj_resolved_name(n: node, q: symbol)
 dj_resolved_name(n, q) :- dj_name_request(n), sym_of(n, q).
-dj_resolved_name(n, q) :- dj_name_request(n), qn(n, raw), split_dot(raw, m, x), py_names__exports(m, x, q).
+dj_resolved_name(n, q) :- dj_name_request(n), qn(n, raw), split_dot(raw, m, x), docof(n, d), doc(d, p, _),
+    py_names__reads_at(p, m), py_names__exports(m, x, q).
 dj_resolved_name(n, raw) :- dj_name_request(n), qn(n, raw), !dj_name_exported(n).
 .decl dj_name_exported(n: node)
-dj_name_exported(n) :- dj_name_request(n), qn(n, raw), split_dot(raw, m, x), py_names__exported_name(m, x).
+dj_name_exported(n) :- dj_name_request(n), qn(n, raw), split_dot(raw, m, x), docof(n, d), doc(d, p, _),
+    py_names__reads_at(p, m), py_names__exported_name(m, x).
 .decl dj_name_request(n: node)
 dj_name_request(n) :- kind(g, "function_definition"), decorator(g, e), kind(e, "call"), call_arg(e, _, "base", n).
 dj_name_request(f) :- kind(k, "call"), field(k, "function", f).

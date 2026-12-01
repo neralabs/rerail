@@ -3,7 +3,8 @@
  * in a temporary directory of its own that holds the request, the answer and the run's outputs, removed when the
  * child ends however it ends. The child runs with a thread cap (`RERAIL_THREADS`); past its deadline, past its memory
  * budget, or when the caller aborts, it is killed. A child never outlives this process: they are killed as it exits,
- * and a child whose parent is gone ends itself (`rr-child.ts`).
+ * and a child whose parent is gone ends itself (`rr-child.ts`). A checkout's resident session child
+ * (`startSessionChild`, `rr-session.ts`) is started here too, and lives on from run to run.
  */
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -12,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "../child-process.js";
+import { removeScratch } from "../file-replace.js";
 import { ENTRY_POINTS, PACKAGE_ROOT } from "../package-root.js";
 import { type RrBudgets, RUNNER_SETTINGS } from "./rr-budgets.js";
 import type { RrChildRequest, RrChildResult, RrMemoryReport } from "./rr-messages.js";
@@ -29,6 +31,8 @@ export interface RrChildOptions {
   cwd: string;
   budgets: RrBudgets;
   signal?: AbortSignal | undefined;
+  /** Told each of the child's memory reports within its cap: what the pool's memory budget reads (`rr-run-slots.ts`). */
+  reported?: ((rssBytes: number) => void) | undefined;
 }
 
 /** The child's request, made with `out`: an empty directory in the child's temporary directory, for a run's outputs. */
@@ -140,6 +144,7 @@ class Watched {
   constructor(
     readonly child: ChildProcess,
     readonly budgets: RrBudgets,
+    readonly reported: ((rssBytes: number) => void) | undefined,
   ) {}
 
   kill(reason: RrKillReason): void {
@@ -147,11 +152,12 @@ class Watched {
     this.child.kill("SIGKILL");
   }
 
-  /** A memory report from the child: past the budget, it is killed. */
+  /** A memory report from the child: past the budget, it is killed; within it, `reported` is told. */
   report(message: unknown): void {
     if (!isMemoryReport(message)) return;
     this.#peakRssBytes = Math.max(this.#peakRssBytes, message.rssBytes);
-    if (message.rssBytes > this.budgets.memoryBytes) this.kill("memory");
+    if (message.rssBytes > this.budgets.memoryBytes) return this.kill("memory");
+    this.reported?.(message.rssBytes);
   }
 
   stderr(chunk: Buffer): void {
@@ -168,7 +174,7 @@ class Watched {
 
 /** `child` watched to its end: killed at its deadline, past its memory budget or on `signal`. */
 function watch(child: ChildProcess, resultFile: string, options: RrChildOptions): Promise<RrChildOutcome> {
-  const watched = new Watched(child, options.budgets);
+  const watched = new Watched(child, options.budgets, options.reported);
   const deadline = setTimeout(() => watched.kill("deadline"), options.budgets.deadlineMs);
   const abort = (): void => watched.kill("aborted");
   options.signal?.addEventListener("abort", abort, { once: true });
@@ -224,5 +230,51 @@ export function runChildSync(requestOf: RrChildRequestOf, options: Omit<RrChildO
     return finished(resultFile, `exited (${ran.signal ?? `code ${ran.status}`})${stderr === "" ? "" : `: ${stderr}`}`, wallMs, 0);
   } finally {
     removeDirectory(directory);
+  }
+}
+
+/**
+ * A checkout's resident session child as started (`startSessionChild`): the process, the directory its session keeps
+ * its store in, and the end of that directory's removal once the child has ended (it never fails).
+ */
+export interface StartedSessionChild {
+  readonly child: ChildProcess;
+  readonly directory: string;
+  readonly removed: Promise<void>;
+}
+
+/**
+ * A checkout's resident session child (`rr-child.ts --session`, decision 0727), started with the thread cap and store
+ * setting of `budgets`, its session's store in a temporary directory of its own (each run's outputs too, below `out`,
+ * a directory a rule set: `rr-session.ts`), which is also its working directory. Never the checkout's: each run names
+ * the checkout it reads, and a process whose working directory is in a checkout keeps Windows from removing that
+ * folder, so a checkout could not be deleted or replaced while a session works in it. Unlike a run's child it lives
+ * on, answering runs over its IPC channel until it is killed; it is killed as this process exits, and its directory
+ * removed once it has ended.
+ */
+export function startSessionChild(budgets: RrBudgets): StartedSessionChild {
+  const directory = mkdtempSync(join(tmpdir(), "rerail-rr-session-"));
+  try {
+    killLiveOnExit();
+    const child = spawn(process.execPath, [...childArguments(), "--session", directory], {
+      cwd: directory,
+      env: childEnvironment(budgets),
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+    });
+    live.set(child, directory);
+    // A child that ends, or one that never started (its error may come with no close), leaves no directory behind.
+    // Removed as every temporary folder Rerail made is (`removeScratch`): a removal that fails, in a listener no caller
+    // waits on, leaves the folder to the system's temp cleanup rather than throw in this process.
+    const { promise: removed, resolve } = Promise.withResolvers<void>();
+    const ended = (): void => {
+      if (!live.delete(child)) return;
+      void removeScratch(directory).then(resolve);
+    };
+    child.once("close", ended);
+    child.once("error", ended);
+    return { child, directory, removed };
+  } catch (error) {
+    removeDirectory(directory);
+    throw error;
   }
 }

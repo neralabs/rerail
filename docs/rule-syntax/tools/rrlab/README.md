@@ -30,10 +30,10 @@ tools/rrlab/rrlab score javascript eslint-curly --all               # every fixt
 tools/rrlab/rrlab score javascript eslint-strict --options '{"sourceType": "script"}'
 
 # Run a rule on files. Options are rerail.policy/v1 `options`; an ESLint array is also accepted.
-tools/rrlab/rrlab run packs/javascript/eslint-curly.rerail a.js b.ts --options '["multi", "consistent"]'
+tools/rrlab/rrlab run ../../packs/javascript/rules/eslint-curly.rerail a.js b.ts --options '["multi", "consistent"]'
 
 # Inspect what the rule lowered to, and what a pattern compiles to.
-tools/rrlab/rrlab lower packs/javascript/eslint-one-var.rerail > /tmp/one-var.dl
+tools/rrlab/rrlab lower ../../packs/javascript/rules/eslint-one-var.rerail > /tmp/one-var.dl
 tools/rrlab/rrlab pattern typescript 'foo($A, $$$REST)'
 tools/rrlab/rrlab pattern typescript 'class $C { $$$ }' class_body  # with a selector, as `at "class_body"`
 ```
@@ -44,7 +44,9 @@ How `score` finds its inputs:
   else `$RRLAB_DATA`, else this checkout, else the sibling checkout `../Data-layer-rule-expressivity`.
 - **Upstream rule:** looked up by `<rule-id>` in `packs/<pack>/conformance.json`. A rule that file does not list
   is scored by its `.rerail` `code`.
-- **Rule file:** defaults to `docs/rule-syntax/packs/<pack>/<rule-id>.rerail`.
+- **Rule file:** defaults to the shipped rule, `packs/<pack>/rules/<rule-id>.rerail`. Its `#include`s read the library
+  (`docs/rule-syntax/lib/`) first, else the file beside the including one (a table, `lib/<table>.rerail`), as the
+  engine does.
 - **Explained mismatches:** unmatched points on a line that `divergences.json` names are explained, as in
   `conformance/languages/score.ts`.
 - **Options:** every fixture runs at default options, as the recording does, unless `--options` is given. When

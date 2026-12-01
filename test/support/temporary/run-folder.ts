@@ -134,6 +134,11 @@ export default async function setUpRunFolder(project: TestProject): Promise<() =
   };
 }
 
+/** Whether `path` lies in a run's folder: whether this run made one, or a run started inside another run's folder. */
+export function inRunFolder(path: string = tmpdir()): boolean {
+  return path.split(sep).some(part => RUN_FOLDER.test(part));
+}
+
 /**
  * Where this run's folder goes: the temp folder, unless the deepest Unix socket a test binds would not fit below a run
  * folder there, when `/tmp` (or the folder RERAIL_TEST_SHORT_TEMP names) takes its place. Tests, and the daemons they
@@ -147,7 +152,7 @@ export default async function setUpRunFolder(project: TestProject): Promise<() =
  */
 function runFolderParent(): string {
   const temp = tmpdir();
-  if (process.platform === "win32" || temp.split(sep).some(part => RUN_FOLDER.test(part))) return temp;
+  if (process.platform === "win32" || inRunFolder(temp)) return temp;
   const deepestSocket = Buffer.byteLength(join(temp, `${PREFIX}${process.pid}-XXXXXX`)) + DEEPEST_SOCKET_BYTES;
   return deepestSocket <= SOCKET_PATH_BYTES ? temp : (process.env[SHORT_TEMP_VARIABLE] ?? SHORT_TEMP);
 }

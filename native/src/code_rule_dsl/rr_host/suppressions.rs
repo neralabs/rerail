@@ -23,7 +23,7 @@ use std::ops::Range;
 use std::path::Path;
 
 /// The `suppress` lines of a run's policies: each `.violation`'s, by its policy and then its name, and each policy's
-/// `.language`.
+/// `.language` (every policy's, whether or not it has a line: its findings' spans are kept for the file it reads).
 #[derive(Default)]
 pub struct Suppressions {
     lines: HashMap<String, HashMap<String, Vec<Line>>>,
@@ -43,10 +43,10 @@ impl Suppressions {
     pub fn add<'s>(&mut self, settings: impl IntoIterator<Item = (&'s str, &'s str)> + Clone) -> Result<(), String> {
         let policy = settings.clone().into_iter().find(|(key, _)| *key == "policy").and_then(|(_, text)| text.split('"').nth(1)).unwrap_or_default();
         let language = settings.clone().into_iter().find(|(key, _)| *key == "language").map(|(_, text)| text.trim().trim_matches('"').to_owned());
+        self.languages.insert(policy.to_owned(), language);
         for (_, text) in settings.into_iter().filter(|(key, _)| *key == "suppress") {
             let (violation, line) = line(text).map_err(|e| format!("{policy}: suppress {text}: {e}"))?;
             self.lines.entry(policy.to_owned()).or_default().entry(violation).or_default().push(line);
-            self.languages.insert(policy.to_owned(), language.clone());
         }
         Ok(())
     }
@@ -56,67 +56,102 @@ impl Suppressions {
         self.lines.is_empty()
     }
 
-    /// Which of a run's findings (rows of its `rr_diagnostic` relations) their `suppress` lines drop, under `root`.
+    /// Which of a run's findings (rows of its `rr_diagnostic` relations) their `suppress` lines drop, under `root`. The
+    /// spans of every finding in a file read for them are kept for the findings' own (`FileSpans::share`).
     pub fn suppressed(&self, root: &Path, rows: &[Row<'_>]) -> Vec<bool> {
         let mut dropped = vec![false; rows.len()];
         if self.is_empty() {
             return dropped;
         }
-        // The findings to read, by the file and the dialect their policy reads it in.
-        let mut files: ByFile<'_, '_> = BTreeMap::new();
-        for (k, row) in rows.iter().enumerate() {
-            if let Some(finding) = self.finding(row) {
-                let language = self.languages.get(finding.policy).cloned().flatten();
-                files.entry((finding.path, parsed_as(language.as_deref(), finding.path))).or_default().push((k, finding));
+        for ((path, label), file) in self.by_file(rows) {
+            if file.asked.is_empty() {
+                continue;
             }
-        }
-        for ((path, label), findings) in files {
-            let Some(file) = FileSpans::read_with_tree(root, path, label) else { continue };
-            let Some(tree) = file.tree() else { continue };
-            for (k, suppressed) in read(path, &file, tree, findings) {
+            let Some(spans) = FileSpans::read_with_tree(root, path, label) else { continue };
+            spans.share(path, label, &file.places);
+            let Some(tree) = spans.tree() else { continue };
+            for (k, suppressed) in read(path, &spans, tree, file.asked) {
                 dropped[k] = suppressed;
             }
         }
         dropped
     }
 
-    /// A finding a `suppress` line asks about: one in a file, of a `.violation` that has them.
-    fn finding<'r, 'a>(&'r self, row: &Row<'a>) -> Option<Finding<'r, 'a>> {
-        let (policy, violation) = (row.get(0).text()?, row.get(1).text()?);
-        let lines = self.lines.get(policy)?.get(violation)?;
-        let path = row.get(3).text().filter(|path| !path.is_empty())?;
-        let node = |value: Value<'_>| match value {
-            Value::Node(Node::Of { path: Some(of), value, .. }) if of == path => Some(value),
-            _ => None,
-        };
+    /// The run's findings in files, by the file and the dialect their policy reads it in: where each one is, and those
+    /// a `suppress` line asks about.
+    fn by_file<'r, 'a>(&'r self, rows: &[Row<'a>]) -> ByFile<'r, 'a> {
+        let mut files: ByFile<'r, 'a> = BTreeMap::new();
+        for (k, row) in rows.iter().enumerate() {
+            let Some(place) = place(row) else { continue };
+            let language = self.languages.get(place.policy).and_then(Option::as_deref);
+            let file = files.entry((place.path, parsed_as(language, place.path))).or_default();
+            file.places.push((place.at, place.line));
+            if let Some(finding) = self.finding(row, place) {
+                file.asked.push((k, finding));
+            }
+        }
+        files
+    }
+
+    /// The finding at `place` if a `suppress` line asks about it: one of a `.violation` that has them.
+    fn finding<'r, 'a>(&'r self, row: &Row<'a>, place: Place<'a>) -> Option<Finding<'r, 'a>> {
+        let violation = row.get(1).text()?;
+        let lines = self.lines.get(place.policy)?.get(violation)?;
         // The parameters after the head (and the tag), each name beside its value (`tools::diagnostic`).
         let head = rr::DIAGNOSTIC_HEAD.len() + usize::from(row.get(rr::DIAGNOSTIC_HEAD.len() - 1).int() == Some(1));
         let parameter = |name: &str| (head..row.len().saturating_sub(1)).step_by(2).find(|&c| row.get(c).text() == Some(name)).map(|c| row.get(c + 1));
         Some(Finding {
-            policy,
             code: row.get(2).text().unwrap_or(violation),
-            path,
-            line: row.get(4).int().unwrap_or(0),
-            at: node(row.get(5)),
-            lines: lines.iter().map(|line| (&line.suppress, line.over.as_deref().and_then(&parameter).and_then(&node))).collect(),
+            line: place.line,
+            at: place.at,
+            lines: lines.iter().map(|line| (&line.suppress, line.over.as_deref().and_then(&parameter).and_then(|value| file_node(value, place.path)))).collect(),
         })
     }
 }
 
-/// A finding a `suppress` line asks about: its policy, code, file, line and `at` (a node of the file's), and each line
-/// with the node its `over` names.
-struct Finding<'r, 'a> {
+/// Where a finding is: its policy, its file, its line and its `at` (a node of the file's, else `None`).
+#[derive(Clone, Copy)]
+struct Place<'a> {
     policy: &'a str,
-    code: &'a str,
     path: &'a str,
+    line: i64,
+    at: Option<i64>,
+}
+
+/// The place of a finding in a file; `None` for one in no file.
+fn place<'a>(row: &Row<'a>) -> Option<Place<'a>> {
+    let policy = row.get(0).text()?;
+    let path = row.get(3).text().filter(|path| !path.is_empty())?;
+    Some(Place { policy, path, line: row.get(4).int().unwrap_or(0), at: file_node(row.get(5), path) })
+}
+
+/// `value`'s node, where it is a node of the file at `path`.
+fn file_node(value: Value<'_>, path: &str) -> Option<i64> {
+    match value {
+        Value::Node(Node::Of { path: Some(of), value, .. }) if of == path => Some(value),
+        _ => None,
+    }
+}
+
+/// A finding a `suppress` line asks about: its code, line and `at` (a node of the file's), and each line with the node
+/// its `over` names.
+struct Finding<'r, 'a> {
+    code: &'a str,
     line: i64,
     at: Option<i64>,
     lines: Vec<(&'r Suppress, Option<i64>)>,
 }
 
-/// A run's findings that `suppress` lines ask about, by their index, under their file and the dialect their policy
-/// reads it in (`Suppressions::suppressed`).
-type ByFile<'r, 'a> = BTreeMap<(&'a str, Option<&'static str>), Vec<(usize, Finding<'r, 'a>)>>;
+/// A file's findings (`Suppressions::by_file`): where each one is (`at` and line), and those a `suppress` line asks
+/// about, by their index.
+#[derive(Default)]
+struct FileFindings<'r, 'a> {
+    places: Vec<(Option<i64>, i64)>,
+    asked: Vec<(usize, Finding<'r, 'a>)>,
+}
+
+/// A run's findings in files, under their file and the dialect their policy reads it in (`Suppressions::by_file`).
+type ByFile<'r, 'a> = BTreeMap<(&'a str, Option<&'static str>), FileFindings<'r, 'a>>;
 
 /// Whether each of a file's findings is suppressed, by its index: read in order of their anchors, under one file scope.
 fn read(path: &str, file: &FileSpans, tree: &TapeDoc, findings: Vec<(usize, Finding<'_, '_>)>) -> Vec<(usize, bool)> {

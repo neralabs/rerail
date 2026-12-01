@@ -18,22 +18,6 @@
   {
     "rule": "typescript-eslint-consistent-indexed-object-style",
     "source": "fixtures",
-    "path": "consistent-indexed-object-style/088.ts",
-    "line": 2,
-    "kind": "rerail-unknown",
-    "evidence": "The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`interface Bar { [key: string]; }`, line 7): on this file the engine reports source-partial (\"file has syntax errors\"), the rule's clauses are unsound under syntax errors (they resolve the value type's binding), so the engine skips the file and misses the finding upstream reports on `interface Foo` (line 2), whose own index signature is well formed. typescript-eslint 8.70.1 parses it and TypeScript's parser reads it with no parse diagnostics; only TypeScript's checker rejects line 7 (TS1021, an index signature must have a type annotation). Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-consistent-indexed-object-style",
-    "source": "fixtures",
-    "path": "renamed/consistent-indexed-object-style/088.ts",
-    "line": 2,
-    "kind": "rerail-unknown",
-    "evidence": "This file is the rename variant of consistent-indexed-object-style/088.ts, whose divergence is declared above, and it misses for the same reason. The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`interface Bar { [key: string]; }`, line 7): on this file the engine reports source-partial (\"file has syntax errors\"), the rule's clauses are unsound under syntax errors (they resolve the value type's binding), so the engine skips the file and misses the finding upstream reports on `interface Foo` (line 2), whose own index signature is well formed. typescript-eslint 8.70.1 parses it and TypeScript's parser reads it with no parse diagnostics; only TypeScript's checker rejects line 7 (TS1021, an index signature must have a type annotation). Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-consistent-indexed-object-style",
-    "source": "fixtures",
     "path": "consistent-indexed-object-style/089.ts",
     "line": 2,
     "kind": "rerail-unknown",
@@ -46,38 +30,6 @@
     "line": 2,
     "kind": "rerail-unknown",
     "evidence": "This file is the rename variant of consistent-indexed-object-style/089.ts, whose divergence is declared above, and it misses for the same reason. The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse a mapped type without a value type (`type Foo = { [k in string]; };`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the object type (line 2). typescript-eslint 8.70.1 and TypeScript's parser read it with no parse diagnostics (the value type is implicitly any). Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-consistent-type-definitions",
-    "source": "fixtures",
-    "path": "consistent-indexed-object-style/037.ts",
-    "line": 1,
-    "kind": "rerail-unknown",
-    "evidence": "The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`type Foo = { [key: string] };`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the type alias. typescript-eslint 8.70.1 parses it, and TypeScript 6.0.3's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1021, an index signature must have a type annotation). The file is one of consistent-indexed-object-style's upstream tests; Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-consistent-type-definitions",
-    "source": "fixtures",
-    "path": "consistent-indexed-object-style/038.ts",
-    "line": 1,
-    "kind": "rerail-unknown",
-    "evidence": "The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`type Foo = { [] };`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the type alias. typescript-eslint 8.70.1 parses it, and TypeScript 6.0.3's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1096, an index signature must have exactly one parameter). The file is one of consistent-indexed-object-style's upstream tests; Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-consistent-type-definitions",
-    "source": "fixtures",
-    "path": "renamed/consistent-indexed-object-style/037.ts",
-    "line": 1,
-    "kind": "rerail-unknown",
-    "evidence": "This file is the rename variant of consistent-indexed-object-style/037.ts, whose divergence is declared above, and it misses for the same reason. The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`type Hlo = { [key: string] };`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the type alias. typescript-eslint 8.70.1 parses it, and TypeScript 6.0.3's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1021, an index signature must have a type annotation). Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-consistent-type-definitions",
-    "source": "fixtures",
-    "path": "renamed/consistent-indexed-object-style/038.ts",
-    "line": 1,
-    "kind": "rerail-unknown",
-    "evidence": "This file is the rename variant of consistent-indexed-object-style/038.ts, whose divergence is declared above, and it misses for the same reason. The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`type Hlo = { [] };`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the type alias. typescript-eslint 8.70.1 parses it, and TypeScript 6.0.3's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1096, an index signature must have exactly one parameter). Rerail cannot decide it until the grammar reads the construct."
   },
   {
     "rule": "typescript-eslint-no-invalid-void-type",
@@ -158,102 +110,6 @@
     "line": 123,
     "kind": "upstream-wrong",
     "evidence": "The call type-argument divergence declared on no-invalid-void-type/041.ts, on real code: `poll<void>(async () => Promise.resolve(), ...)` names the result type of a callback that resolves with nothing on line 123. typescript-eslint 8.70.1 reports `void` there because CallExpression is among the rule's invalid grandparents, and steers to undefined, which the callback's `Promise.resolve()`, a Promise<void>, does not satisfy (TypeScript 5.9 strict reports TS2322 for `poll<undefined>(async () => Promise.resolve(), ...)` against `poll<T>(fn: () => Promise<T>, ...)`). Rerail allows `void` as a call's type argument while allowInGenericTypeArguments is true."
-  },
-  {
-    "rule": "typescript-eslint-no-unused-vars",
-    "source": "fixtures",
-    "path": "consistent-indexed-object-style/037.ts",
-    "line": 1,
-    "kind": "rerail-unknown",
-    "evidence": "The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`type Foo = { [key: string] };`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the type alias. typescript-eslint 8.70.1 parses it, and TypeScript's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1021, an index signature must have a type annotation). The file is one of consistent-indexed-object-style's upstream tests; Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-no-unused-vars",
-    "source": "fixtures",
-    "path": "renamed/consistent-indexed-object-style/037.ts",
-    "line": 1,
-    "kind": "rerail-unknown",
-    "evidence": "This file is the rename variant of consistent-indexed-object-style/037.ts, whose divergence is declared above, and it misses for the same reason. The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`type Hlo = { [key: string] };`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the type alias. typescript-eslint 8.70.1 parses it, and TypeScript's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1021, an index signature must have a type annotation). Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-no-unused-vars",
-    "source": "fixtures",
-    "path": "consistent-indexed-object-style/038.ts",
-    "line": 1,
-    "kind": "rerail-unknown",
-    "evidence": "The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`type Foo = { [] };`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the type alias. typescript-eslint 8.70.1 parses it, and TypeScript's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1096, an index signature must have exactly one parameter). The file is one of consistent-indexed-object-style's upstream tests; Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-no-unused-vars",
-    "source": "fixtures",
-    "path": "renamed/consistent-indexed-object-style/038.ts",
-    "line": 1,
-    "kind": "rerail-unknown",
-    "evidence": "This file is the rename variant of consistent-indexed-object-style/038.ts, whose divergence is declared above, and it misses for the same reason. The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`type Hlo = { [] };`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the type alias. typescript-eslint 8.70.1 parses it, and TypeScript's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1096, an index signature must have exactly one parameter). Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-no-unused-vars",
-    "source": "fixtures",
-    "path": "consistent-indexed-object-style/039.ts",
-    "line": 2,
-    "kind": "rerail-unknown",
-    "evidence": "The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`interface Foo { [key: string]; }`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the interface. typescript-eslint 8.70.1 parses it, and TypeScript's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1021, an index signature must have a type annotation). The file is one of consistent-indexed-object-style's upstream tests; Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-no-unused-vars",
-    "source": "fixtures",
-    "path": "renamed/consistent-indexed-object-style/039.ts",
-    "line": 2,
-    "kind": "rerail-unknown",
-    "evidence": "This file is the rename variant of consistent-indexed-object-style/039.ts, whose divergence is declared above, and it misses for the same reason. The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`interface Hqf { [key: string]; }`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the interface. typescript-eslint 8.70.1 parses it, and TypeScript's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1021, an index signature must have a type annotation). Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-no-unused-vars",
-    "source": "fixtures",
-    "path": "consistent-indexed-object-style/040.ts",
-    "line": 2,
-    "kind": "rerail-unknown",
-    "evidence": "The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`interface Foo { []; }`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the interface. typescript-eslint 8.70.1 parses it, and TypeScript's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1096, an index signature must have exactly one parameter). The file is one of consistent-indexed-object-style's upstream tests; Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-no-unused-vars",
-    "source": "fixtures",
-    "path": "renamed/consistent-indexed-object-style/040.ts",
-    "line": 2,
-    "kind": "rerail-unknown",
-    "evidence": "This file is the rename variant of consistent-indexed-object-style/040.ts, whose divergence is declared above, and it misses for the same reason. The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`interface Ids { []; }`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the interface. typescript-eslint 8.70.1 parses it, and TypeScript's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1096, an index signature must have exactly one parameter). Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-no-unused-vars",
-    "source": "fixtures",
-    "path": "consistent-indexed-object-style/088.ts",
-    "line": 2,
-    "kind": "rerail-unknown",
-    "evidence": "The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`interface Bar { [key: string]; }`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the unused interface. typescript-eslint 8.70.1 parses it, and TypeScript's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1021, an index signature must have a type annotation). The file is one of consistent-indexed-object-style's upstream tests; Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-no-unused-vars",
-    "source": "fixtures",
-    "path": "renamed/consistent-indexed-object-style/088.ts",
-    "line": 2,
-    "kind": "rerail-unknown",
-    "evidence": "This file is the rename variant of consistent-indexed-object-style/088.ts, whose divergence is declared above, and it misses for the same reason. The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse an index signature without a type annotation (`interface Atv { [key: string]; }`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the unused interface. typescript-eslint 8.70.1 parses it, and TypeScript's parser reads it with no parse diagnostics; only TypeScript's checker rejects it (TS1021, an index signature must have a type annotation). Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-no-unused-vars",
-    "source": "fixtures",
-    "path": "consistent-indexed-object-style/089.ts",
-    "line": 2,
-    "kind": "rerail-unknown",
-    "evidence": "The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse a mapped type without a type (`type Foo = { [k in string]; };`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the type alias. typescript-eslint 8.70.1 parses it, and TypeScript's parser reads it with no parse diagnostics; TypeScript reports no diagnostic for it at all. The file is one of consistent-indexed-object-style's upstream tests; Rerail cannot decide it until the grammar reads the construct."
-  },
-  {
-    "rule": "typescript-eslint-no-unused-vars",
-    "source": "fixtures",
-    "path": "renamed/consistent-indexed-object-style/089.ts",
-    "line": 2,
-    "kind": "rerail-unknown",
-    "evidence": "This file is the rename variant of consistent-indexed-object-style/089.ts, whose divergence is declared above, and it misses for the same reason. The engine's tree-sitter-typescript grammar (0.23.2 with Rerail's patches, native/grammars) does not parse a mapped type without a type (`type Cyh = { [q in string]; };`): on this file the engine reports source-partial (\"file has syntax errors\") and the rule misses the finding upstream reports on the type alias. typescript-eslint 8.70.1 parses it, and TypeScript's parser reads it with no parse diagnostics; TypeScript reports no diagnostic for it at all. Rerail cannot decide it until the grammar reads the construct."
   },
   {
     "rule": "vitest-no-focused-tests",
