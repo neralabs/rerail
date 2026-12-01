@@ -4125,10 +4125,15 @@ fn run_observed_within(
         crate::code_rule_dsl::logic::native::component::release(db, rels);
     }
     let repository = repository;
+    // The phases' exports, measured with no constant counted: a constant missing from the memo is unknown, not absent
+    // (`Stats::estimated`). Read as counted, every constant read was absent, one row: a stage's export the program reads
+    // (`staged_…__pt_pv($o, "fn", _)`, 60 rows a value) led a recheck of `pt_vopen` once per candidate, 962 work where
+    // the bound read first did 12 (decision 0747).
     let repository_stats = |stats: &mut super::Stats| {
         for (rel, _, measured) in &repository {
             stats.measured(rel, measured.iter().map(|(c, rows, ndv, sq, sqd)| (c.clone(), [*rows, *ndv, *sq, *sqd])), []);
         }
+        stats.estimated = stats.estimated.with(repository.iter().map(|(rel, _, _)| rel.as_str()).filter(|rel| !stats.estimated.contains(rel)));
     };
     let mut base_rows: BTreeMap<String, (Vec<String>, Vec<Option<Vector<i64>>>)> = BTreeMap::new();
     // Decision 0458: the documents the cross part reads its base relations off, where it reads any: the evaluated

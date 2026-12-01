@@ -54,7 +54,8 @@ All local Relax, `RERAIL_GPU=cpu`, on the hub at 7c50dd87c6.
 | | Cold | Edit | Move | Move ÷ edit |
 |---|---|---|---|---|
 | Before | 208,471 | 9,504 | 28,548 | 3.004× |
-| After | 174,236 | 7,127 | 16,574 | 2.33× |
+| Handed on (§1–§3) | 174,236 | 7,127 | 16,574 | 2.33× |
+| And the exports' constants unknown (§4) | 174,311 | 7,127 | 14,711 | 2.06× |
 
 The typing program's first stage hands on 32 relations, a later one 1 (`pt_tv`); five stage layers become three, and the
 solver runs once. The data layer's dead-code program hands on none: only programs cut into several layers change.
@@ -70,5 +71,15 @@ Rejected (the survey page): cutting each stage to what its exports read (a stage
 layer's cone holds the solver); narrowing 0065 §2a so the solver is staged as declared (the callable read's own body
 reads the solver; spiked, 3.02×).
 
-Left: two rechecks of `pt_vopen` in the move scan the handed `pt_pv` input (949 rows, 962 work each) where the derived
-relation was probed; planned as the derived one was, the move would be about 2.06×.
+### 4. A phase's export: its constants are unknown, not absent
+
+A phase's export the program reads is measured with no constant counted (`corpus.rs`' `repository`). Its constants were
+read as counted, and so as absent: one row each. Two rechecks of `pt_vopen` in the move then started from
+`staged_…__pt_pv($o, "fn", _)`, once per candidate (949 rows, 962 work each), where the derived `pt_pv` had been priced at
+rows ÷ distinct (60 a value) and read after the bound `pt_vopen_l_5(_, $n, $o)`. The exports are marked `estimated`
+(`Stats::estimated`): a constant missing from the memo is priced as one value's share. The move: 16,574 → 14,711
+(2.06×).
+
+Marking every relation measured without constants (in `Stats::measured`) gave the same move, but broke
+`a_header_edit_asks_again_only_for_the_units_that_read_it`: an edit run's kept inputs no longer found the edited
+file's counted entry. Only the exports are marked.
