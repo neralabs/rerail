@@ -45,10 +45,11 @@ a kernel writes anywhere within it, past the block's used bytes too (`order` app
 **Nothing comes back when a launch or a flush ends.** The two `sync_host` loops are gone. A host use brings what it
 names, at the moment it starts: a CPU-placed launch or a host read pins for the host (`Pins::Host`) and moves each
 block a device holds the latest of (`Directory::to_host`); a device's launch pins for the device (`Pins::Device`,
-`Pins::Queued`) and moves nothing. Each move is marked `// host point: a move` and counted (`Directory::moved`), by the host use that named it
+`Pins::Queued`) and moves nothing. Each move is counted (`Directory::moved`), by the host use that named it
 (`Directory::moves_by_use`).
-`engine-no-device-readback` is now a Steer rule at zero findings: a `sync_host` or `sync_host_range` with no mark is
-refused.
+`engine-no-device-readback` is a Steer rule at zero findings: a readback (`sync_host`, `sync_host_range`, `drop_copy`'s
+write-back) anywhere but the directory's three moves (`to_host`, `read_range`, `reserve_room`'s eviction) is refused
+(amended 2026-12-01: the `// host point` marks that once excused a move are gone).
 
 **A host read may name a range.** `Directory::read_range(op, id, at, len)` moves those bytes alone, from the domain that
 holds the latest version into the block's own host bytes at the same offset (`Region::sync_host_range`,
