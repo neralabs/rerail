@@ -159,7 +159,8 @@ pub fn holds_rows(dir: &Directory, runs: BlockId) -> Result<bool, String> {
 /// first writer begins it, an operation's header phase (a `RUNS` slot) or the host filling it with its own rows
 /// (`Directory::runs_pin`). A block nothing begins is not read: its commit commits nothing (`Trace::commit_wide`).
 pub fn open_runs(dir: &mut Directory, shape: &ShapeW, cap: usize) -> BlockId {
-    let id = dir.make(kind::SCRATCH, runs_bytes(shape, cap));
+    // A facts block: a run's pairs, its trace's next member (AD-004).
+    let id = dir.make(kind::FACTS, runs_bytes(shape, cap));
     let len = dir.block(id).map_or(0, |b| b.reserved());
     dir.note(id, rerail_blocks::layer::runs_cap(shape, len));
     id

@@ -58,7 +58,8 @@ impl Plan {
             at.push(o);
             end = o + section_bytes(&s.shape, s.rows.len());
         }
-        let block = ops.input(dir, kind::SCRATCH, end - BODY_AT, |b| {
+        // Its sections' rows are facts, read as runs blocks' are (AD-004).
+        let block = ops.input(dir, kind::FACTS, end - BODY_AT, |b| {
             for (s, &o) in sections.iter().zip(&at) {
                 let region = &mut b[o..o + section_bytes(&s.shape, s.rows.len())];
                 begin_runs(region, &s.shape);

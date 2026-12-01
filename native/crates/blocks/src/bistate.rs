@@ -539,13 +539,20 @@ impl<S: States> Bistate<S> {
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn check<S: Read>(s: &Bistate<S>) {
     let after = s.after();
-    let (mut gone, mut added) = (s.gone().peekable(), s.added().peekable());
+    // Each once, in any order (a delta's ids come in its pairs' order, AD-004).
+    let (mut gone, mut added) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    for id in s.gone() {
+        assert!(id.get() < s.hi.end().get() && gone.insert(id), "row {id}: gone once, below the after state's end");
+    }
+    for id in s.added() {
+        assert!(id.get() < s.hi.end().get() && added.insert(id), "row {id}: added once, below the after state's end");
+    }
     let (mut gone_n, mut added_n) = (0usize, 0usize);
     for id in (0..s.hi.end().get()).map(RowId::new) {
         let b = s.before().is_some_and(|b| b.live(id));
         let a = after.live(id);
-        let is_gone = gone.next_if_eq(&id).is_some();
-        let is_added = added.next_if_eq(&id).is_some();
+        let is_gone = gone.contains(&id);
+        let is_added = added.contains(&id);
         assert_eq!(is_gone, b && !a, "row {id}: gone exactly when live before only");
         assert_eq!(is_added, a && !b, "row {id}: added exactly when live after only");
         if let Some(before) = s.before().filter(|_| b && a) {
@@ -556,7 +563,6 @@ pub fn check<S: Read>(s: &Bistate<S>) {
         gone_n += usize::from(is_gone);
         added_n += usize::from(is_added);
     }
-    assert!(gone.next().is_none() && added.next().is_none(), "no id past the after state's end");
     assert_eq!(s.counts(), (gone_n, added_n), "its counts are its ids'");
     assert_eq!(s.is_identity(), gone_n == 0 && added_n == 0, "identity when no id changed");
 }

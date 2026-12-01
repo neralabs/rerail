@@ -65,9 +65,9 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &CACHE_OPEN, module: "cache", cases: &[cache_open_case], shape: None },
     Ukl { sig: &CACHE_COMMIT, module: "cache", cases: &[cache_commit_case], shape: None },
     Ukl { sig: &ORDER, module: "cache", cases: &[order_case, order_large_case], shape: Some(&crate::cache::ORDER_UKL) },
-    Ukl { sig: &DROP_PARTS, module: "drop", cases: &[drop_parts_case, drop_parts_large_case], shape: None },
-    Ukl { sig: &SEMI_CHANGE, module: "semi", cases: &[semi_change_case, semi_change_large_case], shape: None },
-    Ukl { sig: &CHANGE_ROWS, module: "semi", cases: &[change_rows_case, change_rows_large_case], shape: None },
+    Ukl { sig: &DROP_PARTS, module: "drop", cases: &[drop_parts_case, drop_parts_large_case, drop_parts_deltas_case], shape: None },
+    Ukl { sig: &SEMI_CHANGE, module: "semi", cases: &[semi_change_case, semi_change_large_case, semi_change_deltas_case], shape: None },
+    Ukl { sig: &CHANGE_ROWS, module: "semi", cases: &[change_rows_case, change_rows_large_case, change_rows_deltas_case], shape: None },
     Ukl { sig: &REPLACE_ROWS, module: "semi", cases: &[replace_rows_case, replace_rows_large_case], shape: None },
     Ukl { sig: &crate::semi::ANTI_ROWS, module: "semi", cases: &[replace_anti_case], shape: None },
     Ukl { sig: &DOCS_OF, module: "k0", cases: &[docs_of_case, docs_of_large_case], shape: None },
@@ -249,8 +249,37 @@ fn drop_parts_large_case(dir: &mut Directory) -> Case {
     Case { slots: vec![head, parts.id(), runs], params: params(DropP { head: u64::from(head.0), diff: -1 }) }
 }
 
+/// A delta on a trace (AD-004): `rows` in a runs block that refers to `below` and is frozen.
+fn given_delta(cpu: &Runner, dir: &mut Directory, shape: &ShapeW, below: crate::dir::BlockId, rows: &[(Vec<i64>, i32)]) -> crate::dir::BlockId {
+    let d = given_runs(dir, shape, rows);
+    cpu.refer(dir, d, &[(below, BODY_AT)]).expect("a reference to the member below");
+    dir.freeze(d).expect("a delta written");
+    d
+}
+
+/// `drop_parts_case`'s two layers, then two deltas on them (AD-004): the first kills a layer's row (1, 10), adds rows,
+/// and holds two values whose pairs cancel (one held below: no kill); the second kills the first's row (3, 32) and
+/// adds (1, 10) back. Partitions 3 and 1 dropped: four rows.
+fn drop_parts_deltas_case(dir: &mut Directory) -> Case {
+    let cpu = Runner::new().expect("the CPU's runner");
+    let mut t = Trace::new(&Shape::run(vec![ColType::I32, ColType::I64], vec![0, 1], Some(0))).expect("a trace").with_roll_up(RollUp::Never);
+    push_layer(&cpu, dir, &mut t, &[(vec![1, 10], 1), (vec![1, 11], 1), (vec![2, 20], 1), (vec![3, 30], 1)]).expect("a layer");
+    let l = push_layer(&cpu, dir, &mut t, &[(vec![1, 11], -1), (vec![3, 31], 1), (vec![4, 40], 1)]).expect("a layer");
+    let shape = *t.shape();
+    let d1 = given_delta(&cpu, dir, &shape, l, &[(vec![1, 10], -1), (vec![3, 32], 1), (vec![2, 21], 1), (vec![5, 50], 1), (vec![3, 30], -1), (vec![5, 50], -1), (vec![3, 30], 1)]);
+    let head = given_delta(&cpu, dir, &shape, d1, &[(vec![3, 32], -1), (vec![1, 12], 1), (vec![1, 10], 1)]);
+    let runs = t.open(dir, 16);
+    let parts = Parts::write(dir, 2, |put| [3, 1].into_iter().for_each(put)).expect("a parts block");
+    Case { slots: vec![head, parts.id(), runs], params: params(DropP { head: u64::from(head.0), diff: -1 }) }
+}
+
 /// A trace of `(doc, value)` rows partitioned by doc and one of wants `(port, doc)`, three layers each: their heads.
 fn semi_traces(cpu: &Runner, dir: &mut Directory) -> (Trace, Vec<crate::dir::BlockId>, Vec<crate::dir::BlockId>) {
+    semi_traces_of(cpu, dir, 3)
+}
+
+/// `semi_traces`, its states from `layers` on deltas (AD-004).
+fn semi_traces_of(cpu: &Runner, dir: &mut Directory, layers: usize) -> (Trace, Vec<crate::dir::BlockId>, Vec<crate::dir::BlockId>) {
     let mut a = Trace::new(&Shape::run(vec![ColType::I32, ColType::I64], vec![0, 1], Some(0))).expect("a trace").with_roll_up(RollUp::Never);
     let mut b = Trace::new(&crate::contract::want_shape()).expect("a trace").with_roll_up(RollUp::Never);
     let r = |d: i64, v: i64| (vec![d, v], 1);
@@ -269,12 +298,36 @@ fn semi_traces(cpu: &Runner, dir: &mut Directory) -> (Trace, Vec<crate::dir::Blo
         // 2 wanted again, 1 not.
         vec![r(0, 2), k(0, 1)],
     ];
-    let (mut ah, mut bh) = (vec![], vec![]);
-    for (x, y) in al.iter().zip(&bl) {
-        ah.push(push_layer(cpu, dir, &mut a, x).expect("a layer"));
-        bh.push(push_layer(cpu, dir, &mut b, y).expect("a layer"));
+    let (mut ah, mut bh): (Vec<crate::dir::BlockId>, Vec<crate::dir::BlockId>) = (vec![], vec![]);
+    for (k, (x, y)) in al.iter().zip(&bl).enumerate() {
+        if k < layers {
+            ah.push(push_layer(cpu, dir, &mut a, x).expect("a layer"));
+            bh.push(push_layer(cpu, dir, &mut b, y).expect("a layer"));
+        } else {
+            let (sa, sb) = (*a.shape(), *b.shape());
+            ah.push(given_delta(cpu, dir, &sa, *ah.last().expect("a layer below"), x));
+            bh.push(given_delta(cpu, dir, &sb, *bh.last().expect("a layer below"), y));
+        }
     }
     (a, ah, bh)
+}
+
+/// `semi_change_case` over deltas (AD-004): `A`'s and `B`'s last two states deltas on their first layer, so each
+/// change's candidates are delta pairs, and the rows the deltas kill found by a probe of the state below.
+fn semi_change_deltas_case(dir: &mut Directory) -> Case {
+    let cpu = Runner::new().expect("the CPU's runner");
+    let (a, ah, bh) = semi_traces_of(&cpu, dir, 1);
+    let asks = Trace::new(&crate::contract::asks_shape()).expect("a trace");
+    let (rows, parts, keys) = (a.open(dir, 64), Parts::open(dir, 16).expect("a parts block"), asks.open(dir, 16));
+    Case { slots: vec![ah[2], bh[2], rows, parts, keys], params: semi_p(&ah, Some(&bh)) }
+}
+
+/// `change_rows_case` over deltas (AD-004).
+fn change_rows_deltas_case(dir: &mut Directory) -> Case {
+    let cpu = Runner::new().expect("the CPU's runner");
+    let (a, ah, _) = semi_traces_of(&cpu, dir, 1);
+    let (rows, parts) = (a.open(dir, 64), Parts::open(dir, 16).expect("a parts block"));
+    Case { slots: vec![ah[2], rows, parts], params: semi_p(&ah, None) }
 }
 
 /// `semi_traces` at scale: 300 documents over three layers of `A` (edited, gone, back, new), and `B`'s wants of them
@@ -818,6 +871,12 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("RUNS_TYPES_AT", BODY_AT + offset_of!(RunsHead, shape) + offset_of!(ShapeW, types)),
         ("RUNS_COL_AT", BODY_AT + offset_of!(RunsHead, col_at)),
         ("RUNS_DIFF_AT", BODY_AT + offset_of!(RunsHead, diff_at)),
+        ("RUNS_SLOT_AT", BODY_AT + offset_of!(RunsHead, slot_at)),
+        ("RUNS_KEYS_AT", BODY_AT + offset_of!(RunsHead, keys_at)),
+        ("RUNS_NETS_AT", BODY_AT + offset_of!(RunsHead, nets_at)),
+        ("RUNS_MASK_AT", BODY_AT + offset_of!(RunsHead, mask)),
+        ("RUNS_DIGEST_LO_AT", BODY_AT + offset_of!(RunsHead, digest_lo)),
+        ("RUNS_DIGEST_HI_AT", BODY_AT + offset_of!(RunsHead, digest_hi)),
         ("LAYER_ROWS_AT", BODY_AT + offset_of!(LayerHead, rows)),
         ("LAYER_PARTS_AT", BODY_AT + offset_of!(LayerHead, parts)),
         ("LAYER_GONE_AT", BODY_AT + offset_of!(LayerHead, gone)),

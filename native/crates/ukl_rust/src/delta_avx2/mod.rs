@@ -26,6 +26,7 @@ mod shared_17;
 mod shared_18;
 mod shared_19;
 mod shared_20;
+mod shared_21;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_cache_open_open_items;
@@ -193,8 +194,8 @@ mod cube_square_map;
 /// Each program's digest (`crate::digest` of its text, no defines).
 pub const PROGRAMS: [u64; 10] = [
     0xfd7b4ee0c5c92965, // cache
-    0xf8cf8f005ecde218, // drop
-    0x9b46c9fa2f197ff9, // semi
+    0x23b30c4f37444d8f, // drop
+    0x5ec9cd313c6a8a09, // semi
     0x06c4eb79950ee21e, // k0
     0x43fdd466a435c4f2, // intern
     0x850356ffae6afc88, // trace
@@ -226,7 +227,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("order_seal_items", cache_order_seal_items::order_seal_items_w8 as Kernel),
             ("order_seal", cache_order_seal::order_seal_w8 as Kernel),
         ],
-        0xf8cf8f005ecde218 => vec![
+        0x23b30c4f37444d8f => vec![
             ("delta_batch_in", drop_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", drop_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("drop_parts_drop_items", drop_drop_parts_drop_items::drop_parts_drop_items_w8 as Kernel),
@@ -234,7 +235,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("drop_parts_header_items", drop_drop_parts_header_items::drop_parts_header_items_w8 as Kernel),
             ("drop_parts_header", drop_drop_parts_header::drop_parts_header_w8 as Kernel),
         ],
-        0x9b46c9fa2f197ff9 => vec![
+        0x5ec9cd313c6a8a09 => vec![
             ("delta_batch_in", semi_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", semi_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("semi_change_semi_items", semi_semi_change_semi_items::semi_change_semi_items_w8 as Kernel),

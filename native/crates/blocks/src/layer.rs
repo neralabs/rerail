@@ -293,7 +293,57 @@ impl<'a> RunsW<'a> {
             }
         }
         self.pin.atomics::<AtomicU32>(self.head.diff_at as usize + 4 * i as usize, 1).expect("a write pin")[0].store(diff as u32, Relaxed);
+        self.index(i, row, diff);
         Some(i)
+    }
+
+    /// Place `i`'s cell in column `c`, as another writer left it.
+    fn cell(&self, i: u32, c: usize) -> i64 {
+        use std::sync::atomic::{AtomicI64, AtomicU32, Ordering::Relaxed};
+        let at = self.head.col_at[c] as usize;
+        if self.head.shape.width(c) == 8 {
+            self.pin.atomics::<AtomicI64>(at + 8 * i as usize, 1).expect("a write pin")[0].load(Relaxed)
+        } else {
+            i64::from(self.pin.atomics::<AtomicU32>(at + 4 * i as usize, 1).expect("a write pin")[0].load(Relaxed) as i32)
+        }
+    }
+
+    /// Place `i`'s value indexed (AD-004), as `runs_set_in` indexes it, by atomics: its cells written before its key
+    /// is taken (a fence), its slot claimed by compare-and-swap, a slot another place holds compared by that place's
+    /// cells, its diff added to the slot's net, its digest's move added to the block's (the low word's carry into the
+    /// high one).
+    fn index(&self, i: u32, row: &[i64], diff: i32) {
+        use std::sync::atomic::{AtomicU32, Ordering::{Relaxed, SeqCst}, fence};
+        let h = &self.head;
+        let word = |at: usize| &self.pin.atomics::<AtomicU32>(at, 1).expect("a write pin")[0];
+        fence(SeqCst);
+        let d = rerail_delta_core::hash::row_digest(row.iter().copied());
+        let same = |p: u32| {
+            fence(SeqCst);
+            (0..row.len()).all(|c| self.cell(p, c) == row[c])
+        };
+        let mask = h.mask as usize;
+        let mut s = (d as usize) & mask;
+        loop {
+            let key = word(h.keys_at as usize + 4 * s);
+            let cur = match key.load(Relaxed) {
+                0 => match key.compare_exchange(0, i + 1, SeqCst, SeqCst) {
+                    Ok(_) => break,
+                    Err(seen) => seen,
+                },
+                k => k,
+            };
+            if same(cur - 1) {
+                break;
+            }
+            s = (s + 1) & mask;
+        }
+        word(h.slot_at as usize + 4 * i as usize).store(s as u32, Relaxed);
+        word(h.nets_at as usize + 4 * s).fetch_add(diff as u32, Relaxed);
+        let g = rerail_delta_core::runs::pair_digest(d, diff);
+        let lo = word(rerail_delta_core::runs::DIGEST_LO_AT).fetch_add(g as u32, Relaxed);
+        let carry = u32::from(lo.checked_add(g as u32).is_none());
+        word(rerail_delta_core::runs::DIGEST_HI_AT).fetch_add(((g >> 32) as u32).wrapping_add(carry), Relaxed);
     }
 }
 
@@ -454,7 +504,8 @@ impl<'a> View<'a> {
     /// each checked once (`trace::State::chain`).
     pub fn chain(table: &'a Table<'a>, head: Option<Id>, arity: usize) -> Result<View<'a>, String> {
         let s = State::chain(table, head, arity).map_err(|e| e.to_string())?;
-        let top = head.map(|h| s.layer(h).rows);
+        // A delta head (AD-004) has no relation: its state is named by its head.
+        let top = head.and_then(|h| s.member(h).layer().map(|l| l.rows));
         Ok(View { base: None, top, arity: arity as u32, chain: Some(s) })
     }
 

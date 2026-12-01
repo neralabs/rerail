@@ -66,7 +66,7 @@ UKL_INLINE Cands cands_of(CBlk t, Bi s) {
     uint32_t k = s.after, kills = 0u;
     while (k != NONE && k != s.before) {
         Layer l = layer_of(t, k);
-        kills += rel_end(l.gone) - rel_start(l.gone);
+        kills += member_kills_n(l);
         k = l.below;
     }
     c.full = s.before == NONE || k != s.before;
@@ -81,9 +81,9 @@ UKL_INLINE uint32_t cand_id(CBlk t, Cands c, uint32_t i) {
     i -= c.hi - c.lo;
     for (uint32_t k = c.after; k != c.before && k != NONE;) {
         Layer l = layer_of(t, k);
-        uint32_t g = rel_start(l.gone), ng = rel_end(l.gone) - g;
+        uint32_t ng = member_kills_n(l);
         if (i < ng) {
-            uint32_t id = (uint32_t)rel_get(l.gone, g + i, 1u);
+            uint32_t id = member_kill(t, l, i);
             return id < c.lo ? id : NONE;
         }
         i -= ng;

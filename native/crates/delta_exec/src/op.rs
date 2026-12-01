@@ -665,8 +665,9 @@ impl Registry {
             }
         }
         for r in sig.runs {
-            if !sig.slots.get(r.slot).is_some_and(|s| s.mode.writes() && s.kind == rerail_blocks::block::kind::SCRATCH) {
-                return Err(format!("{}: RUNS names slot {}, which is not a scratch block it writes", sig.name, r.slot));
+            // A run's pairs are its trace's facts (AD-004: a runs block is a member of its trace's chain).
+            if !sig.slots.get(r.slot).is_some_and(|s| s.mode.writes() && s.kind == rerail_blocks::block::kind::FACTS) {
+                return Err(format!("{}: RUNS names slot {}, which is not a facts block it writes", sig.name, r.slot));
             }
             match r.shape {
                 RunsShape::Of(f) if !sig.params.fields.iter().any(|x| x.name == f && matches!(x.c, "uint32_t" | "uint64_t")) => {
@@ -1791,8 +1792,12 @@ fn twin_header(sig: &Signature, ctx: &mut Ctx<'_, '_, '_>) {
             }
             RunsShape::Of(f) => {
                 let id = block_id_in(sig, params, f).expect("a layer the launch begins from (`with_begins`)");
-                let b = ctx.table.block(id).expect("the layer a RUNS row names, reached by the launch");
-                rerail_blocks::layer::Layer::new(b).expect("a RUNS row names a layer").head.shape
+                let b = ctx.table.block(id).expect("the chain member a RUNS row names, reached by the launch");
+                // A layer's shape, or a delta's (AD-004).
+                match rerail_blocks::layer::Runs::of(b) {
+                    Some(r) => r.head.shape,
+                    None => rerail_blocks::layer::Layer::new(b).expect("a RUNS row names a layer or a delta").head.shape,
+                }
             }
         };
         rerail_blocks::layer::begin_runs(ctx.pin_mut(r.slot).bytes_mut().expect("a RUNS slot is written (Registry::declare)"), &shape);

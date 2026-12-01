@@ -1,0 +1,108 @@
+# AD-004: a trace is layers and deltas, folded by size
+
+Status: building (2026-12-01).
+
+## Why
+
+A trace consolidated its runs into a sorted, indexed layer at every "commit": the want's, a step's outputs and
+asks, each read's tape, blobs, answers, places and leaves. Then a geometric roll-up merged what those commits made.
+The user, 2026-12-01: "why cant we read previous steps without a consolidate? you dont need to commit in a database to
+read a transaction's writes!" and "we should be parsimonious in our consolidation as we want to achieve the complexity
+guarantees that log structured consolidation gives us. consolidating on 'commit' is problematic. and who even invented
+the idea of a commit anyway?"
+
+Nobody designed it. 0678 had the right shape. A probe is "a range in the version and one in the delta", and "a delta
+grows until it is folded into a new version". 0736 §B2 (2026-11-25) read the user's two states as "the committed one
+and the run's open layer on it", and wired `Trace::commit` to consolidate. From then on every state was a
+consolidated layer, and consolidation was an event: a step's end, a read's end, a full room. AD-002 and AD-003 built
+on it: the commit's answer was a host point, and the per-step commits forced chains of dependencies between steps.
+
+## The shape
+
+**A trace's chain holds layers and deltas.** A layer is what consolidate and merge write: sorted, indexed, its kills
+by id. A delta is a δ runs block as its writers left it: `(row, diff)` pairs in claim order. Its header names the
+member below it, so a chain walk reads both kinds. Nothing sorts a delta.
+
+**A delta indexes its own pairs by value as they are written.** It holds a flat map (`<ukl/flat.h>`, `flat::Map`)
+over its pairs, keyed by the first pair of each value (compared by the pair's cells where they lie). Each key has a
+net: the sum of the diffs of the pairs of that value. A pair's writer claims its value's slot and adds its diff to
+the slot's net, in `runs_diff`. That is written once in `<ukl/delta/runs.h>`, and once in Rust for the host's and the
+twins' writers. Its cells are written before the claim, behind a device fence. Its digest is added to the delta's
+state digest word, so a cache key reads a delta's state as it reads a layer's. No writer changes.
+
+**Readers read a chain with deltas in place** (`<ukl/delta/trace.h>` and `rerail_delta_core::trace`, the reads written
+once):
+- A delta's ids continue the member below it: pair `k` is id `start + k`.
+- Pair `k` is a live row when it is its value's first pair and its value's net is positive, and no member above
+  kills it.
+- A delta kills a row below it whose value's net in the delta is negative.
+- A delta's candidates for a change are its pairs: new ids, and the ids its negative nets kill, each found by a
+  probe of the state below on every column.
+- A probe by column scans a delta's pairs. The fold below bounds what a scan reads.
+
+**No commit.** A writer's runs block is its trace's new head when it is opened for the writer: a delta on the chain,
+and the host's record of the chain gains it. A launch queued after the writer reads it there. The host's one read
+after a step is each runs block's counters (`claimed`, `needed`, by `Directory::words`). That answer sizes the
+record, and an outgrown block reruns the step at the room it needed, with the step's deltas taken off the chain.
+
+**Folding is by size.** A delta becomes a layer only when the chain's geometric policy makes it due:
+- `Trace::due` over the host's record of each member's rows, a delta counted by its pairs;
+- or when a delta passes `DELTA_FOLD` pairs, which bounds a probe's scan.
+
+A fold is a `merge` of the due members, deltas among them: merge's source reads a delta's pairs as items with their
+diffs. The folds a run needs are queued as one wide `merge`. No control-flow point folds anything.
+
+**Two states are two heads.** The before is the head at the run's start, a member of the after's chain. A delta that
+is a before is written no more: each step opens its own runs blocks, so a step's deltas stack on the chain until a
+fold.
+
+## Steps
+
+1. A runs block is a chain member: its header's below and start, its value index and net, its digest, written by
+   `runs_diff` (UKL) and the Rust writers. The reads of a chain with deltas: `trace.h`, `delta_core::trace`, the twins.
+   Checked: a random chain of layers and deltas reads as the flat set at both states, on the CPU and the device.
+2. `merge` folds deltas: its source reads a delta's pairs. Checked: a fold of any run of members reads as before it.
+3. The host: `Trace` pushes deltas and folds by size; the step's answer is the counters; `commit_wide_rooms`, the
+   read's commit and `drop_from`'s commits are removed; kept traces fold their deltas at keep. Checked: the boot
+   chain, the laws' launch counts, the replicas run.
+
+## Step 1: a runs block is a chain member, 2026-12-01
+
+**The value index.** A runs block's header gains its index: each place's slot, and per slot a key (its value's first
+place plus one) and a net, `2·cap` slots at least, a power of two. It also gains its digest, a 64-bit sum kept as two
+32-bit words, the low word's carry added into the high one (Metal has no 64-bit atomics). Each pair is indexed as it
+is written, in one place for each writer: `runs_diff`'s `runs_index` (UKL), `runs_set_in` (one writer) and
+`RunsW::index` (many writers, by atomics). The cells are fenced before the slot is claimed, a slot is claimed by
+compare-and-swap, a value another place holds is compared on that place's cells, and the diff is added to the net.
+The layout is computed once a side, the twins' `runs_layout` and the UKL's `delta_begin_runs`, with `RUNS_*`
+constants in `layout.h`. The room is found by a binary search, since the index grows with the room.
+
+**The reads.**
+- A delta names the member below as its reference table's first entry. A chain is deltas above layers
+  (`ChainError::LayerOnDelta` otherwise).
+- `trace.h`'s `Layer` gains `delta`. `layer_get`, `own_alive`, `member_kills`, `killed_above`, `own_live` and the
+  probe read both kinds of member: a delta is probed by a scan. Semi's change candidates are `member_kills_n` and
+  `member_kill`: for a delta, its pairs, and for a negative net, the row a probe of the state below finds.
+  `drop_part` takes a delta's pairs of its partition as they come.
+- `delta_core::trace::State` reads `Member`s (a `Layer` or a `Delta`): `members`, `end`, `digest`, `live`,
+  `live_word`, `killed_above`, `matching`, `scan`, `flips_since`, `stats`.
+
+**A run's pairs are facts.** A runs block is now a `FACTS` block, and so is a plan block, which holds runs
+sections. It is a trace's next member, read through the same slots as its layers. `open_runs` and `Plan::write` make
+them that kind. In `operations.uglykl` every runs, rows, keys, given and plan slot is `ukl_facts_block`, and the
+registry's `RUNS` check asks for a facts block it writes. Only consolidate's and merge's own working space stays
+`SCRATCH`. Consolidate reads its runs and never writes them, so `delta_runs` is a read slot. A `RUNS` row's shape
+(`of`) is its head's, a layer's or a delta's: `with_begins` (Rust) and `delta_runs_shape_of` (UKL).
+
+**What is no longer ascending.** A delta's kills come in its pairs' order, after the layers' kills, which are still
+merged ascending. A scan gives a delta's rows after the layers' merge. The readers that used the order were one
+test's: `bistate::check` now takes the ids gone and added as sets, each once. A delta records no partitions, so
+`changed_parts_since` says so, and `Bistate::changed_parts` reads the change from its rows. A delta's statistics are
+its pairs' bounds, and the sketch is the newest layer's, an estimate.
+
+**Checked.**
+- `trace::tests::a_chain_of_layers_and_deltas_reads_as_its_set`: layers and then deltas, and deltas alone, against
+  the set. Each state's rows, live ids, partitions, probes and digest. Each change's L1, rows gone and added, least
+  change and partitions.
+- The UKL cases `drop_parts_deltas_case`, `semi_change_deltas_case` and `change_rows_deltas_case`, against their
+  twins, on the CPU and on Metal.

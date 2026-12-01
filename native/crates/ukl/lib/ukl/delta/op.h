@@ -311,46 +311,72 @@ UKL_INLINE void delta_runs_shape_like(Blk r, CBlk g) {
     for (uint32_t k = 0u; k < SHAPE_BYTES / 4u; k++) U32(r, RUNS_SHAPE_AT + 4u * k) = U32(g, RUNS_SHAPE_AT + 4u * k);
 }
 
-// Runs block `r`'s rows' shape, the layer `l`'s (its header's, where it lies): a `RUNS` row's `of` (AD-003 A4).
+// Runs block `r`'s rows' shape, the chain member `l`'s (its header's, where it lies: a layer's, or a delta's, AD-004):
+// a `RUNS` row's `of` (AD-003 A4).
 UKL_INLINE void delta_runs_shape_of(Blk r, CBlk l) {
-    for (uint32_t k = 0u; k < SHAPE_BYTES / 4u; k++) U32(r, RUNS_SHAPE_AT + 4u * k) = U32(l, LAYER_SHAPE_AT + 4u * k);
+    uint32_t at = U32(l, RUNS_MAGIC_AT) == RUNS_MAGIC ? RUNS_SHAPE_AT : LAYER_SHAPE_AT;
+    for (uint32_t k = 0u; k < SHAPE_BYTES / 4u; k++) U32(r, RUNS_SHAPE_AT + 4u * k) = U32(l, at + 4u * k);
 }
+
+// The slots of a runs block of `cap` places' value index (`runs_slots`): at least twice its places, a power of two.
+UKL_INLINE uint64_t delta_runs_slots(uint64_t cap) {
+    uint64_t s = 16u;
+    while (s < 2u * cap) s *= 2u;
+    return s;
+}
+
+UKL_INLINE uint64_t delta_r64(uint64_t at) { return (at + 63u) / 64u * 64u; }
 
 // Where a runs block of `cap` rows of the `arity` columns its header's shape holds ends, from its start (the twins'
-// `runs_bytes` past `BODY_AT`): its columns, then its diffs, each at 64 bytes.
+// `runs_bytes` past `BODY_AT`): its columns, then its diffs, its places' slots, its index's keys and nets, each at 64
+// bytes.
 UKL_INLINE uint64_t delta_runs_end(Blk r, uint32_t arity, uint64_t cap) {
-    uint64_t at = (BODY_AT + RUNS_HEAD_BYTES + 63u) / 64u * 64u;
-    for (uint32_t c = 0u; c < arity; c++) at = (at + (r[RUNS_TYPES_AT + c] == 1u ? 8u : 4u) * cap + 63u) / 64u * 64u;
-    return (at + 4u * cap + 63u) / 64u * 64u;
+    uint64_t at = delta_r64(BODY_AT + RUNS_HEAD_BYTES);
+    for (uint32_t c = 0u; c < arity; c++) at = delta_r64(at + (r[RUNS_TYPES_AT + c] == 1u ? 8u : 4u) * cap);
+    at = delta_r64(delta_r64(at + 4u * cap) + 4u * cap);
+    uint64_t slots = delta_runs_slots(cap);
+    return delta_r64(delta_r64(at + 4u * slots) + 4u * slots);
 }
 
-// The rows of its header's shape a runs block of `len` bytes holds (the twins' `runs_cap`): the most that fit.
+// The rows of its header's shape a runs block of `len` bytes holds (the twins' `runs_cap`): the most that fit, by a
+// binary search (the bytes grow with the rows).
 UKL_INLINE uint32_t delta_runs_cap(Blk r, uint64_t len) {
     uint32_t arity = U32(r, RUNS_SHAPE_AT + SHAPE_ARITY_AT);
-    uint64_t per = 4u;
-    for (uint32_t c = 0u; c < arity; c++) per += r[RUNS_TYPES_AT + c] == 1u ? 8u : 4u;
-    uint64_t fixed = (BODY_AT + RUNS_HEAD_BYTES + 63u) / 64u * 64u + 64u * (arity + 1u);
-    uint64_t cap = len > fixed ? (len - fixed) / per : 0u;
-    while (delta_runs_end(r, arity, cap + 1u) <= len) cap++;
-    return (uint32_t)cap;
+    uint64_t lo = 0u, hi = len;
+    while (lo < hi) {
+        uint64_t m = lo + (hi - lo + 1u) / 2u;
+        if (BODY_AT + (delta_runs_end(r, arity, m) - BODY_AT) <= len) lo = m; else hi = m - 1u;
+    }
+    return (uint32_t)lo;
 }
 
 // A δ runs block begun (AD-003 A4: by the launch that writes it first, its header phase), its rows' shape already in
 // its header (`delta_runs_shape_of`, or a shape its operation fixes): empty, room for the rows its `len` bytes hold,
-// its columns laid out as the twins' `init_runs` lays them, each at 64 bytes.
+// its arrays laid out as the twins' `init_runs` lays them, each at 64 bytes; its value index's keys and nets are the
+// block's zeros (a new block is made zero).
 UKL_INLINE void delta_begin_runs(Blk r, uint64_t len) {
     uint32_t cap = delta_runs_cap(r, len), arity = U32(r, RUNS_SHAPE_AT + SHAPE_ARITY_AT);
     U32(r, RUNS_MAGIC_AT) = RUNS_MAGIC;
     U32(r, RUNS_CAP_AT) = cap;
     U32(r, RUNS_CLAIMED_AT) = 0u;
     U32(r, RUNS_NEEDED_AT) = 0u;
-    uint64_t at = (BODY_AT + RUNS_HEAD_BYTES + 63u) / 64u * 64u;
+    uint64_t at = delta_r64(BODY_AT + RUNS_HEAD_BYTES);
     for (uint32_t c = 0u; c < MAX_COLS; c++) {
         U64(r, RUNS_COL_AT + 8u * c) = c < arity ? at : 0u;
-        if (c < arity) at = (at + (r[RUNS_TYPES_AT + c] == 1u ? 8u : 4u) * (uint64_t)cap + 63u) / 64u * 64u;
+        if (c < arity) at = delta_r64(at + (r[RUNS_TYPES_AT + c] == 1u ? 8u : 4u) * (uint64_t)cap);
     }
     U64(r, RUNS_DIFF_AT) = at;
-    at = (at + 4u * (uint64_t)cap + 63u) / 64u * 64u;
+    at = delta_r64(at + 4u * (uint64_t)cap);
+    U64(r, RUNS_SLOT_AT) = at;
+    at = delta_r64(at + 4u * (uint64_t)cap);
+    uint64_t slots = delta_runs_slots(cap);
+    U64(r, RUNS_KEYS_AT) = at;
+    at = delta_r64(at + 4u * slots);
+    U64(r, RUNS_NETS_AT) = at;
+    at = delta_r64(at + 4u * slots);
+    U32(r, RUNS_MASK_AT) = (uint32_t)(slots - 1u);
+    U32(r, RUNS_DIGEST_LO_AT) = 0u;
+    U32(r, RUNS_DIGEST_HI_AT) = 0u;
     U64(r, BODY_AT) = at - BODY_AT;
 }
 

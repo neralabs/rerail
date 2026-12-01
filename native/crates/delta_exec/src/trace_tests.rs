@@ -214,6 +214,104 @@ fn random_trace(s: &Shape, seed: u64, rounds: usize) {
     }
 }
 
+/// A delta on the chain (AD-004): `pairs` pushed by a writer into a runs block, which refers to the head below it and
+/// is frozen (a delta that is a before is written no more). Its block, the chain's new head.
+fn delta(reg: &crate::op::Runner, dir: &mut Directory, t: &Trace, below: Option<BlockId>, pairs: &[(Vec<i64>, i32)]) -> BlockId {
+    let id = runs(dir, t, pairs);
+    if let Some(b) = below {
+        reg.refer(dir, id, &[(b, BODY_AT)]).unwrap();
+    }
+    dir.freeze(id).unwrap();
+    id
+}
+
+/// AD-004 step 1: a random chain of layers, then deltas stacked on them (runs blocks as their writers left them, read
+/// by their value index), reads as its set at every state: each state's rows, each partition restricted, a probe, and
+/// each change between two states (L1, its rows gone and added, the least one between neighbours, its partitions).
+#[test]
+fn a_chain_of_layers_and_deltas_reads_as_its_set() {
+    std::thread::scope(|sc| {
+        for seed in [42, 7] {
+            sc.spawn(move || layers_and_deltas(seed, 4, 5));
+        }
+        // Deltas alone: a chain no layer is under.
+        sc.spawn(move || layers_and_deltas(3, 0, 5));
+    });
+}
+
+fn layers_and_deltas(seed: u64, layers: usize, deltas: usize) {
+    let (reg, mut dir, mut t) = setup();
+    let mut r = rng(seed);
+    let mut sets: Vec<Rows> = vec![Rows::new()];
+    let mut heads: Vec<Option<BlockId>> = vec![None];
+    let mut gone_before = Rows::new();
+    for step in 0..layers + deltas {
+        let set = sets.last().unwrap().clone();
+        let (pairs, next) = random_run_with_history(&mut r, &set, &gone_before);
+        gone_before.extend(set.difference(&next).cloned());
+        let h = if step < layers {
+            let id = runs(&mut dir, &t, &pairs);
+            t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap_or_else(|e| panic!("seed {seed}, step {step}: {e}"))
+        } else {
+            delta(&reg, &mut dir, &t, *heads.last().unwrap(), &pairs)
+        };
+        sets.push(next);
+        heads.push(Some(h));
+    }
+    let l = t.read(&dir, &[*heads.last().unwrap()]).unwrap();
+    let table = l.table();
+    for (k, set) in sets.iter().enumerate() {
+        let s = t.state(&table, heads[k]).unwrap();
+        assert_eq!(&rows_of(&s), set, "seed {seed}: state {k} is its set");
+        assert_eq!(s.scan().count(), set.len(), "seed {seed}: state {k}: a scan gives each row once");
+        let live = (0..Read::end(&s).get()).filter(|&i| Read::live(&s, RowId::new(i))).count();
+        assert_eq!(live, set.len(), "seed {seed}: state {k}: its live ids are its rows");
+        for p in parts_of(set).into_iter().chain([3, 99]) {
+            let want: Rows = set.iter().filter(|x| x[0] == p).cloned().collect();
+            assert_eq!(rows_of(&States::restrict(&s, p)), want, "seed {seed}: state {k}, partition {p}");
+            assert_eq!(States::restrict(&s, p).scan().count(), want.len(), "seed {seed}: state {k}, partition {p}: each row once");
+        }
+        let cols: Vec<ColumnIndex> = ColumnIndex::all(3).collect();
+        for x in set.iter().step_by(17) {
+            let found: Vec<RowId> = s.matching(&cols, x).collect();
+            assert_eq!(found.len(), 1, "seed {seed}: state {k}: a probe finds the one live row {x:?}");
+            assert_eq!(&row(&s, found[0]), x);
+        }
+        for x in gone_before.iter().filter(|x| !set.contains(*x)).take(20) {
+            assert_eq!(s.matching(&cols, x).count(), 0, "seed {seed}: state {k}: a probe finds no gone row {x:?}");
+        }
+    }
+    for k in 1..sets.len() {
+        for j in [k - 1, k.saturating_sub(4), 0].into_iter().collect::<BTreeSet<_>>() {
+            let b = t.change(&table, heads[j], heads[k]).unwrap();
+            check(&b);
+            let gone: Rows = b.gone().map(|id| row(b.before().unwrap(), id)).collect();
+            let added: Rows = b.added().map(|id| row(b.after(), id)).collect();
+            assert_eq!(b.counts(), (gone.len(), added.len()), "seed {seed}: {j}→{k}: its counts");
+            let back: Rows = gone.intersection(&added).cloned().collect();
+            if j + 1 == k {
+                assert!(back.is_empty(), "seed {seed}: {j}→{k} is the least change");
+            }
+            assert_eq!(gone.difference(&back).cloned().collect::<Rows>(), sets[j].difference(&sets[k]).cloned().collect::<Rows>(), "seed {seed}: {j}→{k}: gone");
+            assert_eq!(added.difference(&back).cloned().collect::<Rows>(), sets[k].difference(&sets[j]).cloned().collect::<Rows>(), "seed {seed}: {j}→{k}: added");
+            let mut ps = Vec::new();
+            b.changed_parts(&mut |p| ps.push(p));
+            ps.sort();
+            assert_eq!(ps, changed(&sets[j], &sets[k]), "seed {seed}: {j}→{k}: the changed partitions");
+            if j + 1 == k {
+                for p in parts_of(&sets[j]).union(&parts_of(&sets[k])) {
+                    check(&b.restrict(*p));
+                }
+            }
+        }
+    }
+    // The state's digest as a set: a delta's pairs' moves on its newest layer's.
+    for (k, set) in sets.iter().enumerate() {
+        let want = set.iter().fold(0u64, |a, x| a.wrapping_add(rerail_blocks::row_digest(x.iter().copied())));
+        assert_eq!(t.state(&table, heads[k]).unwrap().state().digest(), want, "seed {seed}: state {k}'s digest is its set's");
+    }
+}
+
 /// P§1: compose and invert. Two changes in turn compose to the change across both; a change then its inverse is the
 /// identity; an inverse swaps gone and added.
 #[test]

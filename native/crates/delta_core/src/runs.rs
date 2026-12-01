@@ -121,6 +121,19 @@ pub struct RunsHead {
     pub shape: ShapeW,
     pub col_at: [u64; MAX_COLS],
     pub diff_at: u64,
+    /// Its value index (AD-004: a delta read in place): each place's slot (`slot_at`), and per slot its key, the first
+    /// place of its value plus one (0: empty), and its net, the diffs of its value's places summed (`keys_at`,
+    /// `nets_at`), `mask + 1` slots each. Written as each pair is written (`runs_set_in`, `RunsW::push`, the UKL's
+    /// `runs_diff`), over a block made zero.
+    pub slot_at: u64,
+    pub keys_at: u64,
+    pub nets_at: u64,
+    pub mask: u32,
+    /// Its pairs' row digests, each with its diff's sign, summed mod 2^64 (the state digest's move): two words, a
+    /// 32-bit atomic add each, the low one's carry added into the high one.
+    pub digest_lo: u32,
+    pub digest_hi: u32,
+    pub pad: u32,
 }
 
 // SAFETY: integers and `ShapeW`, laid out with no padding.
@@ -129,15 +142,40 @@ unsafe impl Pod for RunsHead {}
 /// Where the header's claim count and its count past the capacity lie: the words many writers add to at once.
 pub const CLAIMED_AT: usize = BODY_AT + 16;
 pub const NEEDED_AT: usize = BODY_AT + 20;
+/// Where its mark lies: where a layer's does (`LayerHead::magic`), so a chain's member says which it is.
+pub const RUNS_MAGIC_AT: usize = BODY_AT + 8;
+const _: () = assert!(RUNS_MAGIC_AT == BODY_AT + core::mem::offset_of!(RunsHead, magic));
+const _: () = assert!(RUNS_MAGIC_AT == BODY_AT + core::mem::offset_of!(crate::layer::LayerHead, magic));
 const _: () = assert!(CLAIMED_AT == BODY_AT + core::mem::offset_of!(RunsHead, claimed));
 const _: () = assert!(NEEDED_AT == BODY_AT + core::mem::offset_of!(RunsHead, needed));
+/// Where the digest's two words lie: the words many writers add to at once.
+pub const DIGEST_LO_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, digest_lo);
+pub const DIGEST_HI_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, digest_hi);
+
+/// The slots of a runs block of `cap` places' value index: at least twice its places, a power of two.
+pub fn runs_slots(cap: usize) -> usize {
+    (2 * cap).next_power_of_two().max(16)
+}
 
 /// The body bytes a runs block of `cap` rows of `shape` takes.
 pub fn runs_bytes(shape: &ShapeW, cap: usize) -> usize {
-    runs_layout(shape, cap).2
+    runs_layout(shape, cap).len
 }
 
-fn runs_layout(shape: &ShapeW, cap: usize) -> ([u64; MAX_COLS], u64, usize) {
+/// Where a runs block's arrays lie, from its block's start, and its body's bytes.
+struct RunsLayout {
+    col_at: [u64; MAX_COLS],
+    diff_at: u64,
+    slot_at: u64,
+    keys_at: u64,
+    nets_at: u64,
+    mask: u32,
+    len: usize,
+}
+
+/// Its columns, then its diffs, its places' slots, its index's keys and nets, each at 64 bytes (the UKL's
+/// `delta_begin_runs`).
+fn runs_layout(shape: &ShapeW, cap: usize) -> RunsLayout {
     let mut at = round_up(BODY_AT + size_of::<RunsHead>(), 64);
     let mut col_at = [0u64; MAX_COLS];
     for (c, slot) in col_at.iter_mut().enumerate().take(shape.arity()) {
@@ -146,20 +184,28 @@ fn runs_layout(shape: &ShapeW, cap: usize) -> ([u64; MAX_COLS], u64, usize) {
     }
     let diff_at = at as u64;
     at = round_up(at + 4 * cap, 64);
-    (col_at, diff_at, at - BODY_AT)
+    let slot_at = at as u64;
+    at = round_up(at + 4 * cap, 64);
+    let slots = runs_slots(cap);
+    let keys_at = at as u64;
+    at = round_up(at + 4 * slots, 64);
+    let nets_at = at as u64;
+    at = round_up(at + 4 * slots, 64);
+    RunsLayout { col_at, diff_at, slot_at, keys_at, nets_at, mask: (slots - 1) as u32, len: at - BODY_AT }
 }
 
 /// The rows of `shape` a runs block of `len` bytes (the whole block's, as its descriptor gives them) holds: the most
-/// whose columns, each at 64 bytes, fit. What its first writer begins it with (AD-003 A4: the host reserves the block,
-/// and its room is the block's), and what its maker notes of it. The UKL's `delta_runs_cap`.
+/// whose arrays, each at 64 bytes, fit (a binary search: the bytes grow with the rows). What its first writer begins
+/// it with (AD-003 A4: the host reserves the block, and its room is the block's), and what its maker notes of it. The
+/// UKL's `delta_runs_cap`.
 pub fn runs_cap(shape: &ShapeW, len: usize) -> usize {
-    let per: usize = (0..shape.arity()).map(|c| shape.width(c)).sum::<usize>() + 4;
-    let fixed = round_up(BODY_AT + size_of::<RunsHead>(), 64) + 64 * (shape.arity() + 1);
-    let mut cap = len.saturating_sub(fixed) / per;
-    while BODY_AT + runs_bytes(shape, cap + 1) <= len {
-        cap += 1;
+    let fits = |cap: usize| BODY_AT + runs_bytes(shape, cap) <= len;
+    let (mut lo, mut hi) = (0usize, len);
+    while lo < hi {
+        let m = lo + (hi - lo).div_ceil(2);
+        if fits(m) { lo = m } else { hi = m - 1 }
     }
-    cap
+    lo
 }
 
 /// A runs block begun in its block's bytes `bytes` (AD-003 A4: by its first writer): empty, rows of `shape`, as many
@@ -170,9 +216,44 @@ pub fn begin_runs(bytes: &mut [u8], shape: &ShapeW) {
 
 /// Lays an empty runs block out in a write pin's bytes: `cap` rows of `shape`.
 pub fn init_runs(bytes: &mut [u8], shape: &ShapeW, cap: usize) {
-    let (col_at, diff_at, len) = runs_layout(shape, cap);
-    let h = RunsHead { len: len as u64, magic: RUNS_MAGIC, cap: cap as u32, claimed: 0, needed: 0, shape: *shape, col_at, diff_at };
+    let l = runs_layout(shape, cap);
+    let h = RunsHead {
+        len: l.len as u64,
+        magic: RUNS_MAGIC,
+        cap: cap as u32,
+        claimed: 0,
+        needed: 0,
+        shape: *shape,
+        col_at: l.col_at,
+        diff_at: l.diff_at,
+        slot_at: l.slot_at,
+        keys_at: l.keys_at,
+        nets_at: l.nets_at,
+        mask: l.mask,
+        digest_lo: 0,
+        digest_hi: 0,
+        pad: 0,
+    };
     set_word(bytes, BODY_AT, h);
+}
+
+/// A pair's move of the state digest: its row's digest, negated for a negative diff (mod 2^64).
+pub fn pair_digest(row_digest: u64, diff: i32) -> u64 {
+    row_digest.wrapping_mul(diff as i64 as u64)
+}
+
+/// The slot of the value of row `row` (its digest `d`) in a runs block's index: the slot whose key's place holds it,
+/// or the empty slot it would take. `key(s)` reads slot `s`'s key, `same(p)` whether place `p` holds the row.
+pub fn index_probe(mask: u32, d: u64, key: impl Fn(usize) -> u32, same: impl Fn(u32) -> bool) -> (usize, Option<u32>) {
+    let mask = mask as usize;
+    let mut s = (d as usize) & mask;
+    loop {
+        match key(s) {
+            0 => return (s, None),
+            k if same(k - 1) => return (s, Some(k - 1)),
+            _ => s = (s + 1) & mask,
+        }
+    }
 }
 
 /// Claims `n` places at once in the runs block `bytes` (an emit's scan, its one writer): the first, or `None` when
@@ -204,6 +285,22 @@ pub fn runs_set_in(bytes: &mut [u8], i: u32, row: &[i64], diff: i32) {
         }
     }
     set_word::<i32>(bytes, h.diff_at as usize + 4 * i as usize, diff);
+    // Its value indexed (AD-004): its slot, taken when its value has none, its diff into the slot's net, its digest's
+    // move into the block's.
+    let d = crate::hash::row_digest(row.iter().copied());
+    let (s, first) = {
+        let r = Runs::new(bytes);
+        index_probe(h.mask, d, |s| r.key(s), |p| (0..row.len()).all(|c| r.get(p as usize, c) == row[c]))
+    };
+    if first.is_none() {
+        set_word::<u32>(bytes, h.keys_at as usize + 4 * s, i + 1);
+    }
+    set_word::<u32>(bytes, h.slot_at as usize + 4 * i as usize, s as u32);
+    let net = h.nets_at as usize + 4 * s;
+    set_word::<i32>(bytes, net, word::<i32>(bytes, net) + diff);
+    let g = (u64::from(word::<u32>(bytes, DIGEST_HI_AT)) << 32 | u64::from(word::<u32>(bytes, DIGEST_LO_AT))).wrapping_add(pair_digest(d, diff));
+    set_word::<u32>(bytes, DIGEST_LO_AT, g as u32);
+    set_word::<u32>(bytes, DIGEST_HI_AT, (g >> 32) as u32);
 }
 
 /// A δ runs block, read in place.
@@ -220,6 +317,16 @@ impl<'a> Runs<'a> {
         let head: RunsHead = word(bytes, BODY_AT);
         assert_eq!(head.magic, RUNS_MAGIC, "a runs block, begun by its first writer");
         Runs { bytes, head }
+    }
+
+    /// The runs block `bytes`, when it is one (its mark where a layer's is: AD-004, a chain's member is either).
+    pub fn of(bytes: &'a [u8]) -> Option<Runs<'a>> {
+        (bytes.len() >= BODY_AT + size_of::<RunsHead>() && word::<u32>(bytes, RUNS_MAGIC_AT) == RUNS_MAGIC).then(|| Runs::new(bytes))
+    }
+
+    /// Its block's bytes.
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
     }
 
     /// Its rows: the claims within its capacity.
@@ -242,5 +349,45 @@ impl<'a> Runs<'a> {
 
     pub fn diff(&self, i: usize) -> i32 {
         word::<i32>(self.bytes, self.head.diff_at as usize + 4 * i)
+    }
+
+    /// Slot `s`'s key: its value's first place plus one, 0 when empty.
+    pub fn key(&self, s: usize) -> u32 {
+        word::<u32>(self.bytes, self.head.keys_at as usize + 4 * s)
+    }
+
+    /// Place `i`'s slot in the value index.
+    pub fn slot(&self, i: usize) -> usize {
+        word::<u32>(self.bytes, self.head.slot_at as usize + 4 * i) as usize
+    }
+
+    /// Slot `s`'s net: the diffs of its value's places summed.
+    pub fn net_at(&self, s: usize) -> i32 {
+        word::<i32>(self.bytes, self.head.nets_at as usize + 4 * s)
+    }
+
+    /// Whether place `i` is its value's first, the place that stands for the value (its id is the value's in the
+    /// delta's state).
+    pub fn first(&self, i: usize) -> bool {
+        self.key(self.slot(i)) == i as u32 + 1
+    }
+
+    /// Place `i`'s value's net.
+    pub fn net(&self, i: usize) -> i32 {
+        self.net_at(self.slot(i))
+    }
+
+    /// The net of the value `get(c)` gives (its digest `d`): 0 when no place holds it.
+    pub fn net_of(&self, d: u64, get: impl Fn(usize) -> i64) -> i32 {
+        let a = self.head.shape.arity();
+        match index_probe(self.head.mask, d, |s| self.key(s), |p| (0..a).all(|c| self.get(p as usize, c) == get(c))) {
+            (s, Some(_)) => self.net_at(s),
+            (_, None) => 0,
+        }
+    }
+
+    /// Its pairs' move of the state digest.
+    pub fn digest(&self) -> u64 {
+        u64::from(word::<u32>(self.bytes, DIGEST_HI_AT)) << 32 | u64::from(word::<u32>(self.bytes, DIGEST_LO_AT))
     }
 }
