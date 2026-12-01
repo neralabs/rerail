@@ -28,10 +28,11 @@ fn call(function: &mut FunctionBuilder<'_>, reads: &ReadIds, task: Value, name: 
     let pointer = function.func.dfg.value_type(task);
     let tape = fixed(function, task, mem::offset_of!(NativeTaskContext, tape), pointer);
     let view = fixed(function, task, mem::offset_of!(NativeTaskContext, view), pointer);
+    let cache = fixed(function, task, mem::offset_of!(NativeTaskContext, cache), pointer);
     let base = node_base(function, task);
     let local = function.ins().isub(node, base);
     let callee = reads.func_ref(name, function.func);
-    let mut args = vec![tape, view, local];
+    let mut args = vec![tape, view, cache, local];
     args.extend_from_slice(more);
     let call = function.ins().call(callee, &args);
     function.inst_results(call)[0]

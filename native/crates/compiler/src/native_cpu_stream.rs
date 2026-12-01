@@ -1372,7 +1372,7 @@ fn refusal_tests(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, c: Value, marks: 
         f.ins().brif(bit, set, &[], next, &[]);
         f.switch_to_block(set);
         f.set_cold_block(set);
-        let holds = token_pattern(f, e, m, extra_bit, lazy, Some(c), heads);
+        let holds = token_pattern(f, e, m, extra_bit, lazy, Some(c), None, None, heads);
         f.ins().brif(holds, refused, &[], next, &[]);
         f.switch_to_block(next);
     }
@@ -1486,7 +1486,16 @@ struct Pat<'a, 'b> {
     starts: Value,
     extra_bit: Option<u8>,
     lazy: Option<&'a Lazy<'b>>,
+    /// A trial read (`TokenElem::reads`, `Words::trials`): its number plus one and the record of its first token, to
+    /// the record it stopped at, or `u64::MAX` where it refused. None where no element reads.
+    reads: Option<&'a Reads<'a>>,
+    /// The record an element that keeps a mark took, plus one (`TokenElem::keeps`): defined where it is tested, so
+    /// its value where the pattern holds is the path's that held. None where no element keeps.
+    kept: Option<cranelift_frontend::Variable>,
 }
+
+/// A trial read's code (`Pat::reads`).
+type Reads<'a> = dyn Fn(&mut FunctionBuilder<'_>, u16, Value) -> Value + 'a;
 
 /// The code of record `j`.
 fn pat_code(f: &mut FunctionBuilder<'_>, p: &Pat<'_, '_>, j: Value) -> Value {
@@ -1566,6 +1575,23 @@ fn pat_follow(f: &mut FunctionBuilder<'_>, p: &Pat<'_, '_>, els: &[&crate::progr
             f.switch_to_block(past);
             f.ins().jump(if el.end { yes } else { fail }, &[]);
             f.switch_to_block(tested);
+            // A kept mark's record (`keeps`): this one, plus one, on this path.
+            if let (true, Some(v)) = (el.keeps != 0, p.kept) {
+                let j1 = f.ins().iadd_imm(j, 1);
+                f.def_var(v, j1);
+            }
+            // Its rule read from the token as a trial (`reads`): the rest from the record it stopped at.
+            let j = if el.reads != 0 {
+                let read = p.reads.expect("a mark that reads is compiled with its trial reads (`compile_cut`)");
+                let stop = read(f, el.reads, j);
+                let refused = f.ins().icmp_imm(IntCC::Equal, stop, -1);
+                let on = f.create_block();
+                f.ins().brif(refused, fail, &[], on, &[]);
+                f.switch_to_block(on);
+                f.ins().iadd_imm(stop, -1)
+            } else {
+                j
+            };
             at = j;
             continue;
         }
@@ -1655,7 +1681,7 @@ fn pat_follow(f: &mut FunctionBuilder<'_>, p: &Pat<'_, '_>, els: &[&crate::progr
 
 /// `code`: the token's code where the caller holds it (`Mem::Taken`, where `TOKEN` keeps it there): the element at
 /// offset 0 is tested on it first, before any record is read, as the lean parser asks the token's kind before it peeks.
-fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::program::TokenMark, extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, heads: &mut Vec<(Block, Step)>) -> Value {
+fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::program::TokenMark, extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, reads: Option<&Reads<'_>>, kept: Option<cranelift_frontend::Variable>, heads: &mut Vec<(Block, Step)>) -> Value {
     let flags = MemFlags::trusted();
     let (no, yes) = (f.create_block(), f.create_block());
     // The token's own element on the code held, where it reads no lazy mark: a token of another kind fails here.
@@ -1683,7 +1709,7 @@ fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::progra
         None => f.ins().iconst(types::I64, 0),
     };
     let starts = (e.ctx)(f, STARTS);
-    let p = Pat { e, codes, n, stride, starts, extra_bit, lazy };
+    let p = Pat { e, codes, n, stride, starts, extra_bit, lazy, reads, kept };
     for el in m.elems.iter().filter(|e| e.offset < 0) {
         // The record before, past the extras. No record before: an `end` element (`after ~E`)
         // holds there, any other fails.
@@ -1735,12 +1761,27 @@ fn token_pattern(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, m: &crate::progra
 
 /// Whether the token marks of one order hold (`program::patterns_hold`), from the first of
 /// `marks` (the program's from that order's first entry): each entry's `token_pattern`, none of
-/// the `unless` ones and, where there are others, one of them. 1 or 0.
-fn token_patterns(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, marks: &[crate::program::TokenMark], extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, heads: &mut Vec<(Block, Step)>) -> Value {
+/// the `unless` ones and, where there are others, one of them. 1 or 0, and where an entry keeps a mark
+/// (`TokenElem::keeps`), the record the last that held kept, plus one (0: none), as `stream::token_mark_holds` keeps it.
+fn token_patterns(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, marks: &[crate::program::TokenMark], extra_bit: Option<u8>, lazy: Option<&Lazy<'_>>, code: Option<Value>, reads: Option<&Reads<'_>>, heads: &mut Vec<(Block, Step)>) -> (Value, Option<Value>) {
     let order = marks[0].order;
     let (mut none_of, mut one_of): (Option<Value>, Option<Value>) = (None, None);
+    let mut kept_acc: Option<Value> = None;
     for m in marks.iter().take_while(|m| m.order == order) {
-        let v = token_pattern(f, e, m, extra_bit, lazy, code, heads);
+        // An entry that keeps a mark: its record on the path that held, from 0 (`Pat::kept`).
+        let keeping = !m.unless && m.elems.iter().any(|el| el.keeps != 0);
+        let var = keeping.then(|| {
+            let v = f.declare_var(types::I64);
+            let zero = f.ins().iconst(types::I64, 0);
+            f.def_var(v, zero);
+            v
+        });
+        let v = token_pattern(f, e, m, extra_bit, lazy, code, reads, var, heads);
+        if let Some(var) = var {
+            let k = f.use_var(var);
+            let before = kept_acc.unwrap_or_else(|| f.ins().iconst(types::I64, 0));
+            kept_acc = Some(f.ins().select(v, k, before));
+        }
         if m.unless {
             none_of = Some(none_of.map_or(v, |a| f.ins().bor(a, v)));
         } else {
@@ -1748,13 +1789,14 @@ fn token_patterns(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, marks: &[crate::
         }
     }
     let one = one_of.unwrap_or_else(|| f.ins().iconst(types::I64, 1));
-    match none_of {
+    let holds = match none_of {
         Some(x) => {
             let not = f.ins().bxor_imm(x, 1);
             f.ins().band(one, not)
         }
         None => one,
-    }
+    };
+    (holds, kept_acc)
 }
 
 /// A gap pattern's entry (`Words::gap_patterns`, decision 0451) at the token, record `Next - 1`:
@@ -3506,7 +3548,7 @@ fn recover_statement(f: &mut FunctionBuilder<'_>, e: &WordEnv<'_>, ctx: Value, t
     for past in [false, true] {
         for p in r.recover.iter().filter(|p| p.past == past) {
             let m = crate::program::TokenMark { order: 0, elems: p.elems.clone(), refuses: false, unless: false };
-            let mut holds = token_pattern(f, &at_k, &m, r.extra_bit, None, None, heads);
+            let mut holds = token_pattern(f, &at_k, &m, r.extra_bit, None, None, None, None, heads);
             if p.first {
                 // First on its line: the record's the file's first, or a line end since the record before.
                 let (lines, other) = (f.create_block(), f.create_block());
@@ -3835,7 +3877,7 @@ struct Sixteen {
 
 impl TableFns {
     /// `near`: the module's code in one arena (`Cut::near`), so the writer's ops call each other directly.
-    fn make(module: &mut JITModule, words: &[crate::native_ir::StructuralBlock], x: crate::native_cpu_tape::Image, near: bool) -> Result<Self, Error> {
+    fn make(module: &mut JITModule, words: &[crate::native_ir::StructuralBlock], x: crate::native_cpu_tape::Image<'_>, near: bool) -> Result<Self, Error> {
         let w = x.widths;
         let inner = words.iter().any(|b| matches!(b.operation, Op::NodeField { on: On::Inner | On::OpenFirst, .. } | Op::Reread { .. }));
         let wraps = words.iter().any(|b| matches!(b.operation, Op::Wrap { .. }));
@@ -3853,6 +3895,7 @@ impl TableFns {
         let names = ops.names();
         let pass = outline(module, "rerail_tape_pass", 7, 0, false, &names, |f, p, heads| crate::native_cpu_tape::pass(f, p, w.size, &ops, heads))?;
         let retag = outline(module, "rerail_tape_retag", 4, 0, false, &names, |f, p, heads| crate::native_cpu_tape::retag(f, p, &ops, heads))?;
+        let _ = x;
         Ok(TableFns { shift, drop, settle, sixteen: Sixteen { ops, pass, retag } })
     }
 
@@ -3878,9 +3921,9 @@ fn put_row_words(f: &mut FunctionBuilder<'_>, row: Value, w: [Value; 2]) {
     f.ins().istore32(MemFlags::trusted(), w[1], row, 8);
 }
 
-/// `(rows, head, r, n, size)`: a wrap at row `r` of a table of `n`: rows `r..n` up a row, latest first, with their
-/// size cells; `head` (which rows are wraps) moves with them. A step a row (`Step::Node`). The format 16 writer's pass
-/// reads only the sizes.
+/// `(rows, head, r, n, size)`: a wrap at row `r` of a table of `n`: rows `r..n` up a row,
+/// latest first, with their size cells; `head` (which rows are wraps) moves with them.
+/// A step a row (`Step::Node`).
 fn shift_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_tape_format::Widths, heads: &mut Vec<(Block, Step)>) {
     let (rows, head, r, n, size_c) = (p[0], p[1], p[2], p[3], p[4]);
     let (step, body, done) = (f.create_block(), f.create_block(), f.create_block());
@@ -3914,14 +3957,14 @@ fn shift_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_t
 /// dropped in its range (`to`: a kept row's place, a dropped one's parent's). A dropped row's
 /// parent is the innermost of the rows before it whose range holds it: a stack of them
 /// (`stack`, each its row and its range's end), or else `outer`, the innermost open node; it is
-/// marked (`DROPPED_IN`). Gives back the rows and the node the last wrap moved at its place. A step a row. The format
-/// 16 writer's pass reads only the sizes.
+/// marked (`DROPPED_IN`). Gives back the rows and the node the last wrap moved at its place. A step a row. The
+/// format 16 writer's pass reads only the sizes.
 fn drop_rows(f: &mut FunctionBuilder<'_>, p: &[Value], inner: bool, w: rerail_tape_format::Widths, heads: &mut Vec<(Block, Step)>) {
     let (rows, before, to, head, from, n, moved, size_c, stack, outer) = (p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9]);
     let zero = f.ins().iconst(types::I64, 0);
     let (count, cbody, place, pbody, pop, popped, kept_row, done) =
         (f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block(), f.create_block());
-    // count(i, d); place(i, depth); pop(depth); done.
+    // count(i, d); place(i, depth); pop(depth).
     for (x, k) in [(count, 2), (place, 2), (pop, 1), (popped, 1)] {
         for _ in 0..k {
             f.append_block_param(x, types::I64);
@@ -4122,6 +4165,11 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
     };
 
     let clustered = cut.count > 1 || cut.calls;
+    // A trial read (`TokenElem::reads`) is a call of its rule's function from a mark: rules' functions, and no mark that
+    // refuses (a `TOKEN`'s refusals and a statement's recovery test those, with no call to make).
+    if !native.trials.is_empty() && (!cut.calls || native.token_marks.iter().any(|m| m.unless && m.elems.iter().any(|e| e.reads != 0))) {
+        return Err(Error::UnsupportedFeature("a trial read (`reads`) but in a rule's own function, from a mark that holds"));
+    }
     // `Cut::speed`: Cranelift's optimizer (`opt_level = speed`: value numbering, dead code,
     // redundant loads, invariants out of loops); by default it is off (`none`).
     let mut flags: Vec<(&str, &str)> = Vec::new();
@@ -4200,7 +4248,7 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
     let mut fctx = FunctionBuilderContext::new();
     // The node words' rare loops, outlined (`TableFns`).
     let classes = supertype_classes(native)?;
-    let image = crate::native_cpu_tape::Image { widths: widths_tag.0 };
+    let image = crate::native_cpu_tape::Image { widths: widths_tag.0, classes: &classes, table: &native.super_classes };
     // The module is one arena (above), so the writer's ops call each other directly.
     let table_fns = TableFns::make(&mut module, &native.structural, image, true)?;
     // A region `TOKEN` splits (decision 0323, lowering B).
@@ -4382,6 +4430,14 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                 return Err(Error::UnsupportedFeature("statements that recover, the root's head in a shared run"));
             }
             incoming[cut.of[restart] as usize].insert(restart);
+        }
+        // A trial read's entry (`Words::trials`): an entry of its rule's function, which the mark that reads calls.
+        for &t in &native.trials {
+            let t = usize::from(t);
+            if !cut.calls || t >= n_words || shared_all.skipped[t] {
+                return Err(Error::UnsupportedFeature("a trial read (`reads`) but in a rule's own function"));
+            }
+            incoming[cut.of[t] as usize].insert(t);
         }
         // A call's callee: an entry of its function, wherever it is called from.
         for pc in (0..n_words).filter(|&pc| cut.calls && matches!(words[pc].operation, Op::Push { .. })) {
@@ -4631,7 +4687,10 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
         });
         let lazy_bits: i64 = lazy.iter().fold(0, |a, &(k, _)| a | 1 << k);
         // The code's token marks with no bit (`Records::alone`): live at every token, as past it.
-        let rest_bits: i64 = (if in_code >= 64 { 0 } else { -1i64 << in_code }) | lazy_bits | alone_bits;
+        // The kept mark (`program::kept`, one a grammar): live at every token, tested at its record (`Mem::Kept`).
+        let kept_order: Option<u8> = crate::program::kept(&native.token_marks).first().copied();
+        let kept_bits: i64 = kept_order.map_or(0, |k| 1 << k);
+        let rest_bits: i64 = (if in_code >= 64 { 0 } else { -1i64 << in_code }) | lazy_bits | alone_bits | kept_bits;
         let one = f.ins().iconst(types::I64, 1);
         let before_first = f.ins().iconst(types::I64, -1);
         let pick = f.create_block();
@@ -5733,6 +5792,34 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                     // stream's end, the mark is there when the end has it.
                     let output = native.block_programs.first().and_then(|b| b.masks.get(usize::from(mask)).copied()).ok_or(Error::UnsupportedBackend)?;
                     let skip = goto(pc + 2);
+                    let mut pattern_kept: Option<Value> = None;
+                    // A kept mark (`TokenElem::keeps`): live, and at the record its keeper kept (`Mem::Kept`, plus one:
+                    // the token's `Next`); at the stream's end, where the end has it.
+                    if kept_order == Some(order) {
+                        let live = mget(&mut f, Mem::Live);
+                        let lit = f.ins().band_imm(live, 1i64 << order);
+                        let (on, look, taken) = (f.create_block(), f.create_block(), f.create_block());
+                        f.ins().brif(lit, on, &[], skip, &[]);
+                        f.switch_to_block(on);
+                        let next = mget(&mut f, Mem::Next);
+                        let at_end = ended_now(&mut f, next);
+                        f.ins().brif(at_end, if end { taken } else { skip }, &[], look, &[]);
+                        f.switch_to_block(look);
+                        let k = mget(&mut f, Mem::Kept);
+                        let here = f.ins().icmp(IntCC::Equal, k, next);
+                        f.ins().brif(here, taken, &[], skip, &[]);
+                        f.switch_to_block(taken);
+                        if column != 0 {
+                            column_holds(&mut f, &env, column, at_end, skip, &mut heads);
+                        }
+                        if !keep {
+                            let live = mget(&mut f, Mem::Live);
+                            let rest = f.ins().band_imm(live, !(native.taken[usize::from(order)] as i64));
+                            mset(&mut f, Mem::Live, rest);
+                        }
+                        f.ins().jump(fall, &[]);
+                        continue;
+                    }
                     // A token mark past the code's (decision 0407): its bit in `Live` set at every
                     // token, as a mark's in the record is where it holds; its tokens tested below.
                     if usize::from(order) < in_code || pattern.is_some() {
@@ -5806,7 +5893,13 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                             let marks = native.token_marks.clone();
                             let first = usize::from(i);
                             let bit = native.extras.first().map(|e| e.0);
-                            let r = if outlined {
+                            // A mark one of whose elements reads a rule as a trial (`TokenElem::reads`): in the rule's
+                            // function, which calls the rule's.
+                            let reading = marks[first..].iter().take_while(|m| m.order == marks[first].order).any(|m| m.elems.iter().any(|e| e.reads != 0));
+                            // A mark that keeps one (`TokenElem::keeps`): here, where its record goes to `Kept` once taken.
+                            let keeping = marks[first..].iter().take_while(|m| m.order == marks[first].order).any(|m| m.elems.iter().any(|e| e.keeps != 0));
+                            let mut kept_record: Option<Value> = None;
+                            let r = if outlined && !reading && !keeping {
                                 let key = WordFn::TokenMark { index: i };
                                 if !word_fns.contains_key(&key) {
                                     let name = format!("rerail_word_{}", word_fns.len());
@@ -5819,7 +5912,7 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                                         let env = WordEnv { get: &get, set: &set, ctx: &at, guard: &guard };
                                         let lazy = native.block_programs.first().and_then(Lazy::of);
                                         let code = taken_code.then(|| (env.get)(g, Mem::Taken));
-                                        let v = token_patterns(g, &env, &marks[first..], bit, lazy.as_ref(), code, hs);
+                                        let (v, _) = token_patterns(g, &env, &marks[first..], bit, lazy.as_ref(), code, None, hs);
                                         g.ins().return_(&[v]);
                                     })?;
                                     word_fns.insert(key, made);
@@ -5830,16 +5923,116 @@ pub fn compile_cut(native: &Structure, cut: &crate::native_cpu_clusters::Cut) ->
                             } else {
                                 let lazy = native.block_programs.first().and_then(Lazy::of);
                                 let code = taken_code.then(|| mget(&mut f, Mem::Taken));
-                                token_patterns(&mut f, &env, &marks[first..], bit, lazy.as_ref(), code, &mut heads)
+                                // A trial read, as the lean parser's `split_operand_reads`: the state saved, the trial's
+                                // rule's function called at its entry (`Words::trials`) as a call is, at token `j` as a
+                                // trial run starts (`stream::Trial`: the token's, its end before it, no extra pending,
+                                // no node made at its level, no statement's mark), then the state back as it was (its
+                                // nodes past the table's end, taken back). Held where the rule returned: the record it
+                                // stopped at, the token it returned at (`RETURN m=1`, or a token taken and not spanned)
+                                // or the one after.
+                                let trial = |f: &mut FunctionBuilder<'_>, reads: u16, j: Value| -> Value {
+                                    let t = usize::from(native.trials[usize::from(reads - 1)]);
+                                    let p = pinned(f);
+                                    let saved: Vec<Value> = Mem::ALL.iter().map(|&k| mget(f, k)).collect();
+                                    let marked: Vec<Value> = if recovers { (0..MARK_WORDS as i32).map(|w| f.ins().load(types::I64, MemFlags::trusted(), p, MARK + 8 * w)).collect() } else { Vec::new() };
+                                    let zero = f.ins().iconst(types::I64, 0);
+                                    if recovers {
+                                        f.ins().store(MemFlags::trusted(), zero, p, MARK);
+                                        f.ins().store(MemFlags::trusted(), zero, p, MARK_HELD);
+                                    }
+                                    let one = f.ins().iconst(types::I64, 1);
+                                    let lasts = f.ins().load(types::I64, MemFlags::trusted(), p, LASTS);
+                                    let stride = f.ins().load(types::I64, MemFlags::trusted(), p, RECORD_STRIDE);
+                                    let before = f.ins().iadd_imm(j, -1);
+                                    let off = f.ins().imul(before, stride);
+                                    let a = f.ins().iadd(lasts, off);
+                                    let last = f.ins().uload32(MemFlags::trusted(), a, 0);
+                                    let limit = f.ins().iadd_imm(last, 1);
+                                    for (k, x) in [(Mem::Next, j), (Mem::Limit, limit), (Mem::Need, one), (Mem::Pending, zero), (Mem::Keep, zero), (Mem::LastMade, zero), (Mem::Live, zero), (Mem::Moved, zero), (Mem::Lost, zero), (Mem::Sel, zero), (Mem::Shift, zero), (Mem::Kept, zero)] {
+                                        mset(f, k, x);
+                                    }
+                                    if !on_stack {
+                                        let ret = mget(f, Mem::Ret);
+                                        let ret = f.ins().iadd_imm(ret, 1);
+                                        mset(f, Mem::Ret, ret);
+                                    }
+                                    for (k, v) in vars.iter().enumerate() {
+                                        if let Some(v) = v.filter(|_| !cut.pass.contains(&(k as u32))) {
+                                            let x = f.use_var(v);
+                                            let p = pinned(f);
+                                            f.ins().store(MemFlags::trusted(), x, p, STATE + 8 * k as i32);
+                                        }
+                                    }
+                                    let d = cut.of[t] as usize;
+                                    use cranelift_codegen::ir::{ExtFuncData, ExternalName, UserExternalName};
+                                    let name = f.func.declare_imported_user_function(UserExternalName::new(0, cids[d].as_u32()));
+                                    let signature = f.import_signature(csig.clone());
+                                    let fref = f.import_function(ExtFuncData { name: ExternalName::user(name), signature, colocated: true });
+                                    let iv = f.ins().iconst(types::I64, index[d][&t] as i64);
+                                    let passed: Vec<Value> = cut.pass.iter().map(|&k| f.use_var(vars[k as usize].expect("a passed field is held"))).collect();
+                                    let args: Vec<Value> = (!pinned_ctx).then_some(p).into_iter().chain([iv]).chain(passed).collect();
+                                    let call = f.ins().call(fref, &args);
+                                    let back = f.inst_results(call).to_vec();
+                                    let v = back[0];
+                                    let after = |f: &mut FunctionBuilder<'_>, k: Mem| match cut.pass.iter().position(|&q| q == k as u32) {
+                                        Some(i) => back[1 + i],
+                                        None => {
+                                            let p = pinned(f);
+                                            f.ins().load(types::I64, MemFlags::trusted(), p, STATE + 8 * k as i32)
+                                        }
+                                    };
+                                    let next = after(f, Mem::Next);
+                                    let again = f.ins().icmp_imm(IntCC::Equal, v, RETURNED as i64 + 1);
+                                    let returned = f.ins().icmp_imm(IntCC::Equal, v, RETURNED as i64);
+                                    let held = f.ins().bor(again, returned);
+                                    let back_one = f.ins().iadd_imm(next, -1);
+                                    // Where the callee takes its caller's token (`callee_takes`), every return is at the
+                                    // token taken; else `m=0` is past the token spanned (by the flag, where it has both).
+                                    let stop = if callee_takes {
+                                        back_one
+                                    } else {
+                                        let not_again = f.ins().bxor_imm(again, 1);
+                                        let after_it = if flagged {
+                                            let need = after(f, Mem::Need);
+                                            let spanned = f.ins().icmp_imm(IntCC::NotEqual, need, 0);
+                                            f.ins().band(spanned, not_again)
+                                        } else {
+                                            not_again
+                                        };
+                                        f.ins().select(after_it, next, back_one)
+                                    };
+                                    let refused = f.ins().iconst(types::I64, -1);
+                                    let stop = f.ins().select(held, stop, refused);
+                                    for (&k, &x) in Mem::ALL.iter().zip(&saved) {
+                                        mset(f, k, x);
+                                    }
+                                    let p = pinned(f);
+                                    for (w, &x) in marked.iter().enumerate() {
+                                        f.ins().store(MemFlags::trusted(), x, p, MARK + 8 * w as i32);
+                                    }
+                                    stop
+                                };
+                                let reads: Option<&Reads<'_>> = reading.then_some(&trial);
+                                let (v, k) = token_patterns(&mut f, &env, &marks[first..], bit, lazy.as_ref(), code, reads, &mut heads);
+                                kept_record = k;
+                                v
                             };
                             f.ins().brif(r, follows, &[], skip, &[]);
                             f.switch_to_block(follows);
+                            pattern_kept = kept_record;
                         }
                         // Its column's question (decision 0698).
                         if column != 0 {
                             let next = mget(&mut f, Mem::Next);
                             let at_end = ended_now(&mut f, next);
                             column_holds(&mut f, &env, column, at_end, skip, &mut heads);
+                        }
+                        // Taken: the record it keeps is the kept mark's (`Mem::Kept`), as the lean parser's `kw_at`.
+                        if let Some(k) = pattern_kept {
+                            let now = mget(&mut f, Mem::Kept);
+                            let some = f.ins().icmp_imm(IntCC::NotEqual, k, 0);
+                            let x = f.ins().select(some, k, now);
+                            mset(&mut f, Mem::Kept, x);
                         }
                         // Kept: the callee its arm calls takes it.
                         if !keep {
@@ -8116,8 +8309,8 @@ pub struct Tape {
     size: Vector<u8>,
     open: Vector<u32>,
     returns: Vector<u32>,
-    /// The node count.
-    pub counts: [u64; 1],
+    /// The node count (the second word: none the code writes now, 0698).
+    pub counts: [u64; 2],
     /// A program with `WRAP`'s: frames, chains, places (a drop's stack: two slots a node).
     frames: [Vector<u32>; 3],
     chains: [Vector<u32>; 3],
@@ -8129,59 +8322,6 @@ pub struct Tape {
     numbers: *const u32,
 }
 
-thread_local! {
-    /// The buffers of the thread's last tape, each kept for the same use in the next (`CompiledStream::sized`).
-    static SPARE: std::cell::RefCell<Spare> = std::cell::RefCell::new(Spare::default());
-}
-
-/// A tape's buffers given back (`Tape`'s drop), each in its slot: the rows and sizes; the open nodes, returns, frames
-/// and chains.
-#[derive(Default)]
-struct Spare {
-    bytes: [Vector<u8>; 2],
-    words: [Vector<u32>; 8],
-}
-
-/// The slot's buffer, empty, where it holds `n`; else a new one.
-fn spare_or_new<T: rerail_blocks::Pod + Copy>(slot: &mut Vector<T>, n: usize) -> Vector<T> {
-    let mut v = std::mem::take(slot);
-    if v.capacity() < n {
-        return Vector::with_capacity(n);
-    }
-    v.clear();
-    v
-}
-
-/// A tape's buffer kept in its slot, where it is the larger.
-fn give_back<T: rerail_blocks::Pod + Copy>(slot: &mut Vector<T>, v: &mut Vector<T>) {
-    if v.capacity() > slot.capacity() {
-        *slot = std::mem::take(v);
-    }
-}
-
-impl Drop for Tape {
-    /// The buffers back to the thread, for its next tape.
-    fn drop(&mut self) {
-        SPARE.with(|s| {
-            let s = &mut *s.borrow_mut();
-            let [b0, b1] = &mut s.bytes;
-            give_back(b0, &mut self.rows);
-            give_back(b1, &mut self.size);
-            let [w0, w1, w2, w3, w4, w5, w6, w7] = &mut s.words;
-            give_back(w0, &mut self.open);
-            give_back(w1, &mut self.returns);
-            let [f0, f1, f2] = &mut self.frames;
-            give_back(w2, f0);
-            give_back(w3, f1);
-            give_back(w4, f2);
-            let [c0, c1, c2] = &mut self.chains;
-            give_back(w5, c0);
-            give_back(w6, c1);
-            give_back(w7, c2);
-        });
-    }
-}
-
 impl CompiledStream {
     /// `lang`'s numbers by this program's keys (`Numbers`): each entry of its table that a key names (no alias, a
     /// kind and field within a key's bits, its flags the extra's where its kind is one, its classes among the
@@ -8191,20 +8331,19 @@ impl CompiledStream {
     }
 
     /// The numbers by this program's keys as `number` numbers each (`Numbers`): a key's kind, field, classes (the
-    /// classes of its slot's supertype for the kind) and whether its kind is an extra; `None` where the language has no
+    /// program's supertype classes its bits name) and whether its kind is an extra; `None` where the language has no
     /// code for it. For a grammar whose kinds are a lean parser's ids, numbered as that parser's sink numbers them
     /// (`rerail_tape_format::Named`, by names, decision 0631).
     pub fn numbers_by(&self, number: &dyn Fn(u16, u16, &[u16], bool) -> Option<u32>) -> Numbers {
         use rerail_tape_format::KIND_BITS;
         let mut by = filled(crate::stream_analysis::id_slots(self.classes.len()), u32::MAX);
         for (slot, n) in by.iter_mut().enumerate() {
-            // The key's kind, field and node slot: its supertype's place in `classes`, plus one, whose classes are its
-            // row of `super_classes` for the kind (`stream_analysis::class_bits`, as `numbers_by_key` reads them).
             let (kind, field, at) = ((slot & ((1 << KIND_BITS) - 1)) as u16, (slot >> KIND_BITS & 0x3f) as u16, (slot >> 16) as u32);
+            // The key's slot (0698): its classes are the slot's for its kind.
             let bits = crate::stream_analysis::class_bits(&self.super_classes, &self.classes, at, kind);
             let classes: Vec<u16> = self.classes.iter().enumerate().filter(|&(j, _)| bits >> j & 1 == 1).map(|(_, &c)| c).collect();
             // A recovered statement's row (`native_cpu_tape::ERROR_ROW`, decision 0650): the ERROR code (`stream::entry_of`).
-            let kind = if kind == crate::native_cpu_tape::ERROR_ROW && field == 0 && at == 0 { crate::stream_ir::ERROR_LEAF } else { kind };
+            let kind = if kind == crate::native_cpu_tape::ERROR_ROW && field == 0 && bits == 0 { crate::stream_ir::ERROR_LEAF } else { kind };
             if let Some(got) = number(kind, field, &classes, self.extras.contains(&kind)) {
                 *n = got;
             }
@@ -8259,34 +8398,34 @@ impl CompiledStream {
         let poison = std::env::var_os("RERAIL_TAPE_POISON").is_some();
         // The working rows and their sizes only where the nodes are passed from rows (not `direct`).
         let rowed = !self.direct;
-        // Each buffer the thread's last tape gave back for it (`Spare`), where it holds `n`: its pages are the
-        // process's already, as simdjson's parser keeps its room from one document to the next. Else a new one.
-        let room = |slot: usize, n: usize, used: bool| -> Vector<u32> {
+        // Each buffer a Vector in the run's room, whose free list gives back the regions a tape before dropped
+        // (0696's reuse, as simdjson's parser keeps its room from one document to the next).
+        let room = |n: usize, used: bool| -> Vector<u32> {
             match (used, poison) {
                 (false, _) => Vector::new(),
                 (true, true) => filled(n, u32::MAX),
-                (true, false) => SPARE.with(|s| spare_or_new(&mut s.borrow_mut().words[slot], n)),
+                (true, false) => Vector::with_capacity(n),
             }
         };
-        let bytes = |slot: usize, n: usize, used: bool| -> Vector<u8> {
+        let bytes = |n: usize, used: bool| -> Vector<u8> {
             match (used, poison) {
                 (false, _) => Vector::new(),
                 (true, true) => filled(n, u8::MAX),
-                (true, false) => SPARE.with(|s| spare_or_new(&mut s.borrow_mut().bytes[slot], n)),
+                (true, false) => Vector::with_capacity(n),
             }
         };
         let wraps = |n: usize| if self.wraps { n } else { 0 };
         let w = self.widths;
         let returns = if self.context { 2 * pushes } else { pushes };
         let mut t = Tape {
-            rows: bytes(0, ROW as usize * nodes + SLACK, rowed),
-            size: bytes(1, usize::from(w.size) * nodes + SLACK, rowed),
+            rows: bytes(ROW as usize * nodes + SLACK, rowed),
+            size: bytes(usize::from(w.size) * nodes + SLACK, rowed),
             // The stack of open nodes: the Rust's format 16 run keeps its own here.
-            open: room(0, nodes, true),
-            returns: room(1, returns, true),
-            counts: [0; 1],
-            frames: std::array::from_fn(|k| room(2 + k, wraps(nodes + 1), true)),
-            chains: std::array::from_fn(|k| room(5 + k, wraps(if k == 2 { 2 * nodes + 2 } else { nodes }), true)),
+            open: room(nodes, true),
+            returns: room(returns, true),
+            counts: [0; 2],
+            frames: std::array::from_fn(|_| room(wraps(nodes + 1), true)),
+            chains: std::array::from_fn(|k| room(wraps(if k == 2 { 2 * nodes + 2 } else { nodes }), true)),
             room: [nodes, pushes],
             writer: std::ptr::null_mut(),
             numbers: std::ptr::null(),
@@ -8315,9 +8454,9 @@ impl CompiledStream {
         }
         // SAFETY: the caller's contract.
         let r = unsafe { self.call_once(bytes, len, tier1, tape) };
-        // The writer took the nodes passed so far: an overflow is run again by `write16`, on the bound's room. The
-        // working rows are the call's alone.
-        tape.clear();
+        // SAFETY: the code wrote the supertypes it counted. The writer took the nodes passed so far: an overflow is
+        // run again by `write16`, on the bound's room.
+        unsafe { tape.written(r == 0) };
         r
     }
 
@@ -8476,17 +8615,17 @@ impl CompiledStream {
         // The records in the layout this tier 2 reads (`stride`): the interpreter's columns as they are, or a row a
         // token (start, last, code), as the CPU's token loop writes them.
         let layout = if self.stride == Some(crate::records::RecordLayout::Rows.stride()) { crate::records::RecordLayout::Rows } else { crate::records::RecordLayout::Columns };
-        let rows: Vector<u32> = match layout {
+        let rows: Vec<u32> = match layout {
             crate::records::RecordLayout::Rows => {
                 let m = starts.0.len().max(lasts.0.len()).max(codes.len());
                 let end = bytes.len() as u32;
-                let mut r = filled(3 * m, 0u32);
+                let mut r = vec![0u32; 3 * m];
                 for (k, row) in r.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                     *row = [starts.0.get(k).copied().unwrap_or(end), lasts.0.get(k).copied().unwrap_or(end), codes.get(k).copied().unwrap_or(0)];
                 }
                 r
             }
-            crate::records::RecordLayout::Columns => Vector::new(),
+            crate::records::RecordLayout::Columns => Vec::new(),
         };
         let (starts_p, lasts_p, codes_p) = match layout {
             // As `words_raw`: a stream tier 2 has no extract of is passed as its own column.
@@ -8529,7 +8668,16 @@ impl Tape {
         }
     }
 
-    /// The bytes it holds of the working rows (the rows, their sizes): a direct run's (`CompiledStream::direct`)
+    /// The lengths after a call: none to set (the writer wrote the tape; the working rows are read by the passes
+    /// alone).
+    ///
+    /// # Safety
+    /// None past `clear`'s.
+    unsafe fn written(&mut self, _accepted: bool) {
+        self.clear();
+    }
+
+    /// The bytes it holds of the working rows (the rows and their sizes): a direct run's (`CompiledStream::direct`)
     /// none.
     pub fn held(&self) -> usize {
         self.rows.capacity() + self.size.capacity()
@@ -8579,16 +8727,28 @@ fn against_by(t2: &CompiledStream, bytes: &[u8], want: Result<Vec<crate::stream:
 pub struct Parser {
     pub tier1: crate::native_cpu_block::CompiledBlock,
     pub tier2: CompiledStream,
-    /// Tier 2 reading the record stride from `ctx` (`Cut::stride` `None`), compiled the first time records of
-    /// another stride come (`tier2_at`): `None` for a parser made `from_parts`.
+    /// Tier 2 for another tier 1's records (`tier2_at`, a device's), compiled on first use. `None` for a parser
+    /// made `from_parts`.
     any: Option<AnyStride>,
 }
 
-/// What a parser compiles its tier 2 for records of any stride from, and that tier 2 once compiled.
+/// What a parser compiles a tier 2 that reads the record stride from `ctx` (`Cut::stride` `None`) from, and that tier
+/// 2, compiled on first use (0696).
 struct AnyStride {
     native: Structure,
     cut: crate::native_cpu_clusters::Cut,
     stream: std::sync::OnceLock<Option<CompiledStream>>,
+}
+
+impl AnyStride {
+    fn new(native: &Structure, cut: &crate::native_cpu_clusters::Cut) -> Option<Self> {
+        Some(AnyStride { native: native.clone(), cut: crate::native_cpu_clusters::Cut { stride: None, ..cut.clone() }, stream: Default::default() })
+    }
+
+    /// The tier 2, compiled the first time; `None` where the compiler refuses it.
+    fn get(&self) -> Option<&CompiledStream> {
+        self.stream.get_or_init(|| compile_cut(&self.native, &self.cut).ok()).as_ref()
+    }
 }
 
 /// The record stride of `tier1`'s records as the CPU's batch holds them (`Parser::words`): its layout's, or a
@@ -8608,26 +8768,23 @@ impl Parser {
         let block = native.block_programs.first().ok_or(Error::UnsupportedBackend)?;
         let tier1 = crate::native_cpu_block::compile(block)?;
         let cut = crate::native_cpu_clusters::Cut { stride: Some(cpu_stride(&tier1)), ..cut.clone() };
-        let any = Some(AnyStride { native: native.clone(), cut: crate::native_cpu_clusters::Cut { stride: None, ..cut.clone() }, stream: std::sync::OnceLock::new() });
-        Ok(Parser { tier2: compile_cut(native, &cut)?, any, tier1 })
+        Ok(Parser { tier2: compile_cut(native, &cut)?, any: AnyStride::new(native, &cut), tier1 })
     }
 
     /// Tier 2 for records of `stride` (another tier 1's: a device's, `rerail_cpu_stream::tier2_on`): `tier2` where
     /// it reads that stride, else one that reads the stride from `ctx`, compiled on first use. `None` for a parser
-    /// `from_parts` whose tier 2 reads another, or where the compiler refuses it.
+    /// `from_parts` whose tier 2 reads another.
     pub fn tier2_at(&self, stride: u64) -> Option<&CompiledStream> {
         if self.tier2.stride.is_none_or(|s| s == stride) {
             return Some(&self.tier2);
         }
-        let any = self.any.as_ref()?;
-        any.stream.get_or_init(|| compile_cut(&any.native, &any.cut).ok()).as_ref()
+        self.any.as_ref()?.get()
     }
 
     /// Tiers 1 and 2 of `native` cut by `cut`, compiled by the caller (`native_cpu_block::compile`, `compile_cut`,
-    /// timed apart), with the tier 2 for records of another stride `with_cut` keeps (`tier2_at`).
+    /// timed apart), with the tier 2 for another stride `with_cut` keeps (`tier2_at`).
     pub fn with_tiers(native: &Structure, cut: &crate::native_cpu_clusters::Cut, tier1: crate::native_cpu_block::CompiledBlock, tier2: CompiledStream) -> Self {
-        let any = Some(AnyStride { native: native.clone(), cut: crate::native_cpu_clusters::Cut { stride: None, ..cut.clone() }, stream: std::sync::OnceLock::new() });
-        Parser { tier1, tier2, any }
+        Parser { tier1, tier2, any: AnyStride::new(native, cut) }
     }
 
     /// Tiers 1 and 2 compiled by the caller (`native_cpu_block::compile`, `compile_cut`, timed apart).

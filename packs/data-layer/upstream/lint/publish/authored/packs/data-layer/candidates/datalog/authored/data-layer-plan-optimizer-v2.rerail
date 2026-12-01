@@ -425,7 +425,7 @@ oir_verifier(d) :- doc(d, "impl/common/l2065_plan_core/verifier.py", _), in_scop
 oir_verifier_text(d) :- doc(d, "impl/common/l2065_plan_core/verifier.py", _), in_scope(d), !out_scope(d).
 // One file's facts (the design doc's, the verifier's) read in another's rules: every file's rows, made by a stage
 // (decision 0729, RR324).
-.decl oir_doc(d: number) cross_file staged
+.decl oir_doc(d: doc) cross_file staged
 oir_doc(d) :- doc(d, "docs/design/PLAN_OPTIMIZER_V2_INVARIANTS.md", _), in_scope(d), !out_scope(d).
 
 // registered_invariants: `OptimizerInvariant(…, code=<str Constant>, …)` calls in verifier.py.
@@ -433,17 +433,17 @@ oir_doc(d) :- doc(d, "docs/design/PLAN_OPTIMIZER_V2_INVARIANTS.md", _), in_scope
 oir_registered(n, v) :- optimizer_callee_name(n, "OptimizerInvariant"), node(d, n, _, _, _), oir_verifier(d),
     field(n, "arguments", al), child(al, kw, _), node(_, kw, "keyword_argument", _, _), field(kw, "name", k),
     text(k, "code"), field(kw, "value", e), optimizer_unparen(e, c), optimizer_str_const(c, v).
-.decl oir_code(v: symbol) cross_file staged
-oir_code(v) :- oir_registered(_, v).
+.decl oir_code(d: doc, v: symbol) cross_file staged
+oir_code(d, v) :- oir_registered(n_d, v), docof(n_d, d).
 
 // doc_codes: W's regex over the doc's content, each match's CODE group (match_group: find_iter's matches).
-.decl oir_doc_code(c: symbol) cross_file staged
-oir_doc_code(c) :- oir_doc(d), document_source(d, sp),
+.decl oir_doc_code(d: doc, c: symbol) cross_file staged
+oir_doc_code(d, c) :- oir_doc(d), document_source(d, sp),
     line_regex_group("`(?P<CODE>(?:scope|schema|effects|cardinality|rewrite)\\.[a-z_0-9]+)`", sp, _, "CODE", g), match_text(g, c).
 
 // verifier.py cites `(<code>)` somewhere in its source (W's instr over source_text).
-.decl oir_cited(v: symbol) cross_file staged
-oir_cited(v) :- oir_code(v), oir_verifier(d), document_source(d, sp), line_text(sp, s), contains(cat("(", cat(v, ")")), s).
+.decl oir_cited(d: doc, v: symbol) cross_file staged
+oir_cited(d, v) :- oir_code(_, v), oir_verifier(d), document_source(d, sp), line_text(sp, s), contains(cat("(", cat(v, ")")), s).
 
 .decl oir_at(n: node, p: symbol, l: number)
 oir_at(n, p, l) :- node(d, n, _, _, _), oir_verifier(d), doc(d, p, _), node_line_number(n, l).
@@ -460,12 +460,12 @@ oir_any(1) :- oir_mode(_).
 
 // PV2-050: a registered code the doc does not list; PV2-052: one verifier.py never cites as `(<code>)`.
 violation("data-layer-plan-optimizer-v2", "optimizer-invariant-registry", "PV2-050", p, l) :- oir_any(1),
-    oir_registered(n, v), oir_doc(_), !oir_doc_code(v), oir_at(n, p, l).
+    oir_registered(n, v), oir_doc(_), !oir_doc_code(_, v), oir_at(n, p, l).
 violation("data-layer-plan-optimizer-v2", "optimizer-invariant-registry", "PV2-052", p, l) :- oir_any(1),
-    oir_registered(n, v), oir_doc(_), !oir_cited(v), oir_at(n, p, l).
+    oir_registered(n, v), oir_doc(_), !oir_cited(_, v), oir_at(n, p, l).
 // PV2-050: no doc at all, reported at the doc's path, line 1.
 violation("data-layer-plan-optimizer-v2", "optimizer-invariant-registry", "PV2-050", "docs/design/PLAN_OPTIMIZER_V2_INVARIANTS.md", 1) :-
     oir_run(1), !oir_doc(_).
 // PV2-051: the doc lists a code nobody registers (one finding per code; all at the doc's line 1).
 violation("data-layer-plan-optimizer-v2", "optimizer-invariant-registry", "PV2-051", p, 1) :- oir_run(1),
-    oir_doc_code(c), !oir_code(c), oir_doc(d), doc(d, p, _).
+    oir_doc_code(_, c), !oir_code(_, c), oir_doc(d), doc(d, p, _).

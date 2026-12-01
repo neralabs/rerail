@@ -119,8 +119,10 @@ impl GuestRows {
                 self.parse_of.push([string(text) as i64, grammar, tape]);
                 return;
             }
+            // Its node as the batch's rows name it (`Hosts::cell_of`), as `sub_tape`'s host: the request named it
+            // located (decision 0724 §9), and a rule's `splice_of(t, n, …)` joined a cell with it and found none.
             Made::Splice { tape: t, node, with } => {
-                self.splice_of.push([string(t) as i64, *node, string(with) as i64, tape]);
+                self.splice_of.push([string(t) as i64, docs.cell_of(*node), string(with) as i64, tape]);
                 return;
             }
         }

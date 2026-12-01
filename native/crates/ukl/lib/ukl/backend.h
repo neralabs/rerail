@@ -11,6 +11,17 @@
 
 #pragma once
 
+// A kernel's occupancy hint (`UKL_BOUNDS`, `UKL_KERNEL_ATTR`): the CUDA and Metal shims', none elsewhere.
+#ifndef UKL_BOUNDS
+#define UKL_BOUNDS(group, resident)
+#define UKL_KERNEL_ATTR
+#endif
+// A kernel's spills into shared memory (`UKL_KERNEL_PROLOGUE` set to `UKL_SMEM_SPILL`): CUDA's, none elsewhere.
+#ifndef UKL_SMEM_SPILL
+#define UKL_SMEM_SPILL
+#define UKL_KERNEL_PROLOGUE
+#endif
+
 #include <ukl>
 
 // A SIMD group's lanes as bits, lane `l` at bit `l` (a ballot's, a match's): 32 bits, or 64 where the group is wider
@@ -19,6 +30,20 @@
 typedef uint64_t ukl_mask_t;
 #else
 typedef uint32_t ukl_mask_t;
+#endif
+
+// The most threads one threadgroup barrier spans in the kernels shaped by it: the join kernels' threadgroup
+// (`JOIN_TG`), a scan tile's threads (`UKL_SCAN_THREADS`) and a radix tile's (`UKL_RADIX_LSZ`). A tile's values stay
+// what they are (a scan's 1,024, a radix's 1,024 rows over 256 digits): a narrower group's threads each take more of
+// them. The device's host sets it (`Device::max_barrier_width`), and launches those kernels at it: 256 unless the
+// device needs fewer (OpenCL's emulated SIMD group, whose exchange is the threadgroup's barrier: there it is the
+// SIMD group, so each SIMD group's barriers are its own, and its default). A power of two from `UKL_SIMD_WIDTH` to 256.
+#ifndef UKL_MAX_BARRIER_WIDTH
+#if defined(UKL_OPENCL_EMULATED_SG)
+#define UKL_MAX_BARRIER_WIDTH UKL_SIMD_WIDTH
+#else
+#define UKL_MAX_BARRIER_WIDTH 256u
+#endif
 #endif
 
 // The SIMD group's state, for a backend that keeps it in memory (OpenCL without subgroups: a threadgroup's scratch,
@@ -439,8 +464,10 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // vectorizer's, `UKL_SIMD_WIDTH` lanes; memory is the host's, coherent, so an atomic load is a load.
 #define UKL_INLINE static inline
 #define UKL_FUNC static
+// A rare case (`UKL_COLD`, and `UKL_RARE`'s body inlined): `cold`, so a call of it under lanes is each lane's call of
+// its scalar version in turn (rerail-ukl-vec's rs.rs, `one_calls`), not the lanes' instance.
 #ifndef UKL_COLD
-#define UKL_COLD static __attribute__((noinline))
+#define UKL_COLD static __attribute__((noinline, cold))
 #endif
 #ifndef UKL_ONCE
 #define UKL_ONCE static __attribute__((noinline))
@@ -453,7 +480,7 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // of many sites, a kernel's code would be the bodies' many times over.
 #define UKL_SHARED static __attribute__((noinline))
 #define UKL_LARGE UKL_SHARED
-#define UKL_RARE UKL_INLINE
+#define UKL_RARE static inline __attribute__((cold))
 #define UKL_GLOBAL
 #define UKL_COHERENT volatile
 #define UKL_LOCAL
@@ -598,8 +625,8 @@ UKL_INLINE uint32_t ukl_dot4_u8_native(uint32_t a, uint32_t b, uint32_t acc) { r
 // `__shfl_sync` and `__ballot_sync` of the full warp, as the CUDA shim's. A thread's lane is its index in the
 // threadgroup mod 32, as NVIDIA makes warps of it (the host checks both at the device's opening, `nv_warps_are`).
 // Each SIMD group's operation is its own warp's: groups of a threadgroup may take different paths, as on CUDA. The
-// emulation below, whose exchange is the threadgroup's barrier, needs every group at each one; the join program's
-// `join_phase` does not keep that, and faulted on the GB10 (decision 0731).
+// emulation below, whose exchange is the threadgroup's barrier, needs every group at each one, so it runs at a
+// threadgroup of one SIMD group (`UKL_MAX_BARRIER_WIDTH`).
 UKL_INLINE uint32_t __ukl_nv_read(uint32_t v, uint32_t from)
 {
     uint32_t r;
@@ -635,7 +662,17 @@ UKL_INLINE void ukl_sg_barrier()
 // writes seen. OpenCL 1.2's barrier is the workgroup's: every live thread of the threadgroup reaches each operation.
 // A lane outside the group, or the group's own (`shuffle_up` below lane `d`, `shuffle_down` past the last lane),
 // reads its own value, as CUDA's do.
-UKL_INLINE uint32_t __ukl_cl_exchange(uint32_t v, uint32_t from __UKL_PARAMS)
+// The exchange and the ballot are functions of their own, never inlined (`__UKL_CL_EXCHANGE`): one barrier pair that
+// every operation of the program calls. Inlined, NVIDIA's OpenCL compiler (on a GB10, the driver's of 580.95.05) moved
+// the join program's into a form whose barriers its lanes never all reached: `join_phase` faulted (-36), and passed
+// with the compiler's optimization off (`-cl-opt-disable`) or with these not inlined (decision 0731).
+#define __UKL_CL_EXCHANGE static __attribute__((noinline))
+// A threadgroup of one SIMD group: a kernel that runs its groups on paths of their own (a SIMD group a row, the join
+// program's text stages) pairs the barriers of different groups at a wider one.
+#if UKL_MAX_BARRIER_WIDTH != UKL_SIMD_WIDTH
+#  error "ukl/backend.h: OpenCL's emulated SIMD group takes a threadgroup of one SIMD group (UKL_MAX_BARRIER_WIDTH == UKL_SIMD_WIDTH)"
+#endif
+__UKL_CL_EXCHANGE uint32_t __ukl_cl_exchange(uint32_t v, uint32_t from __UKL_PARAMS)
 {
     uint32_t l = __ukl_cl_lid();
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -656,7 +693,7 @@ UKL_INLINE uint32_t ukl_sg_shuffle_down(uint32_t v, uint32_t d __UKL_PARAMS)
 }
 UKL_INLINE uint32_t ukl_sg_shuffle_xor(uint32_t v, uint32_t m __UKL_PARAMS) { return __ukl_cl_exchange(v, __UKL_CL_LANE ^ m __UKL_ARGS); }
 // The ballot: every lane reads the group's words.
-UKL_INLINE ukl_mask_t ukl_sg_ballot(bool b __UKL_PARAMS)
+__UKL_CL_EXCHANGE ukl_mask_t ukl_sg_ballot(bool b __UKL_PARAMS)
 {
     uint32_t l = __ukl_cl_lid(), base = l & ~(UKL_SIMD_WIDTH - 1u);
     barrier(CLK_LOCAL_MEM_FENCE);

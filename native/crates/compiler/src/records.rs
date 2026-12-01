@@ -814,9 +814,10 @@ pub fn walk(records: &Records, skip: u16, bytes: &[u8], outputs: &[Vector<u64>])
                     continue;
                 }
                 if template {
-                    // A template in a template's code: refused, as by the CPU's loop, past how
-                    // deep templates nest (`Reader::nest`).
-                    read |= open.len() >= reader.nest.map_or(1, |n| usize::from(n.2));
+                    // A template in a template's code: one more open. Refused, as by the CPU's loop, past how deep
+                    // templates nest where the grammar says (`Reader::nest`, Python's); else the regions bound how
+                    // many (Kotlin's `depth`).
+                    read |= reader.nest.is_some_and(|n| open.len() >= usize::from(n.2));
                     open.push(starts.len());
                 }
                 l

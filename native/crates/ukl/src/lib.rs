@@ -257,12 +257,17 @@ impl Preprocess {
         self
     }
 
-    /// The CPU's vector path's preprocessing (rerail-ukl-vec's; an UglyKL kernel's reading, the engine's
-    /// `uglykl-expanded`): the `Vec` backend's, its SIMD groups 32 lanes, a scan's tile 16 values a thread, as the CPU
-    /// backend's (decision 0527 §3): a group's operation is many of the vector tape's nodes, a thread's fold of a value
-    /// a few.
+    /// The CPU's vector path's preprocessing (rerail-ukl-vec's `preprocess`): the `Vec` backend's, a scan's tile 16
+    /// values a thread, as the CPU backend's (decision 0527 §3): a group's operation is many of the vector tape's
+    /// nodes, a thread's fold of a value a few. Its SIMD groups are the program's (`UKL_SIMD_WIDTH`, which a program
+    /// may define before its includes: a delta program for the CPU's groups of 8), else the shim's 32 lanes.
+    pub fn vector_program() -> Self {
+        Self::new(Backend::Vec).define("UKL_SCAN_VT", Some("16u"))
+    }
+
+    /// `vector_program` at SIMD groups of 32 lanes: an UglyKL kernel's reading (the engine's `uglykl-expanded`).
     pub fn vector() -> Self {
-        Self::new(Backend::Vec).define("UKL_SIMD_WIDTH", Some("32u")).define("UKL_SCAN_VT", Some("16u"))
+        Self::vector_program().define("UKL_SIMD_WIDTH", Some("32u"))
     }
 
     /// `-D name=value` (`None`: `-D name`, defined as 1).

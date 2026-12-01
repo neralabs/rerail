@@ -604,6 +604,7 @@
         let mut context = NativeTaskContext {
             tape: tape.bytes().as_ptr(),
             view: &tape.view,
+            cache: std::ptr::null(),
             codes: tape.codes.as_ptr(),
             node_base: 0,
             source_base: 0,
@@ -709,6 +710,7 @@
         let mut context = NativeTaskContext {
             tape: tape.bytes().as_ptr(),
             view: &tape.view,
+            cache: std::ptr::null(),
             codes: tape.codes.as_ptr(),
             node_base: 0,
             source_base: 0,
@@ -821,6 +823,7 @@
         let mut context = NativeTaskContext {
             tape: tape.bytes().as_ptr(),
             view: &tape.view,
+            cache: std::ptr::null(),
             codes: tape.codes.as_ptr(),
             node_base: 0,
             source_base: 0,
@@ -1008,6 +1011,7 @@
         let mut context = NativeTaskContext {
             tape: tape.bytes().as_ptr(),
             view: &tape.view,
+            cache: std::ptr::null(),
             codes: tape.codes.as_ptr(),
             node_base: 0,
             source_base: 0,
@@ -1151,6 +1155,7 @@
             let mut context = NativeTaskContext {
                 tape: tape.bytes().as_ptr(),
                 view: &tape.view,
+                cache: std::ptr::null(),
                 codes: tape.codes.as_ptr(),
                 node_base: 0,
                 source_base: 0,
@@ -1274,6 +1279,7 @@
         let mut context = NativeTaskContext {
             tape: tape.bytes().as_ptr(),
             view: &tape.view,
+            cache: std::ptr::null(),
             codes: tape.codes.as_ptr(),
             node_base: 0,
             source_base: 0,
@@ -1376,6 +1382,7 @@
         let mut context = NativeTaskContext {
             tape: tape.bytes().as_ptr(),
             view: &tape.view,
+            cache: std::ptr::null(),
             codes: tape.codes.as_ptr(),
             node_base: 0,
             source_base: 0,
@@ -1496,6 +1503,7 @@
         let mut context = NativeTaskContext {
             tape: tape.bytes().as_ptr(),
             view: &tape.view,
+            cache: std::ptr::null(),
             codes: tape.codes.as_ptr(),
             node_base: 0,
             source_base: 0,
@@ -1677,6 +1685,7 @@
         let mut context = NativeTaskContext {
             tape: tape.bytes().as_ptr(),
             view: &tape.view,
+            cache: std::ptr::null(),
             codes: tape.codes.as_ptr(),
             node_base: 0,
             source_base: 0,
@@ -1947,6 +1956,7 @@
             let mut context = NativeTaskContext {
                 tape: tape.bytes().as_ptr(),
                 view: &tape.view,
+                cache: std::ptr::null(),
                 codes: tape.codes.as_ptr(),
                 node_base: 0,
                 source_base: 0,
@@ -2179,6 +2189,7 @@
         let mut context = NativeTaskContext {
             tape: tape.bytes().as_ptr(),
             view: &tape.view,
+            cache: std::ptr::null(),
             codes: tape.codes.as_ptr(),
             node_base: 0,
             source_base: 0,
@@ -2392,6 +2403,7 @@
             let mut context = NativeTaskContext {
                 tape: tape.bytes().as_ptr(),
                 view: &tape.view,
+                cache: std::ptr::null(),
                 codes: tape.codes.as_ptr(),
                 node_base: 0,
                 source_base: 0,
@@ -3374,6 +3386,7 @@
             let mut context = NativeTaskContext {
                 tape: tape.bytes().as_ptr(),
                 view: &tape.view,
+                cache: std::ptr::null(),
                 codes: tape.codes.as_ptr(),
                 node_base: 0,
                 source_base: 0,
@@ -3479,6 +3492,7 @@
         let mut context = NativeTaskContext {
             tape: tape.bytes().as_ptr(),
             view: &tape.view,
+            cache: std::ptr::null(),
             codes: tape.codes.as_ptr(),
             node_base: 0,
             source_base: 0,
@@ -3595,6 +3609,7 @@
         let mut context = NativeTaskContext {
             tape: tape.bytes().as_ptr(),
             view: &tape.view,
+            cache: std::ptr::null(),
             codes: tape.codes.as_ptr(),
             node_base: 0,
             source_base: 0,
@@ -3711,6 +3726,7 @@
             let mut context = NativeTaskContext {
                 tape: tape.bytes().as_ptr(),
                 view: &tape.view,
+                cache: std::ptr::null(),
                 codes: tape.codes.as_ptr(),
                 node_base: 0,
                 source_base: 0,
@@ -3808,6 +3824,7 @@
         let mut context = NativeTaskContext {
             tape: tape.bytes().as_ptr(),
             view: &tape.view,
+            cache: std::ptr::null(),
             codes: tape.codes.as_ptr(),
             node_base: 0,
             source_base: 0,

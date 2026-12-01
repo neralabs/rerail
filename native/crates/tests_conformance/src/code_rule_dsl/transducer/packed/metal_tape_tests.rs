@@ -17,18 +17,18 @@ const FIELDS: usize = 12;
 
 const KERNEL: &str = r#"
 UKL_INLINE uint32_t tape_global(DocView d,uint32_t i){return i==TAPE_NONE?TAPE_NONE:d.node_base+i;}
-typedef struct Conformance { uint32_t count; uint32_t pad; } Conformance;
-UKL_REFLECT_STRUCT(Conformance, count, pad)
+typedef struct Conformance { uint32_t count; uint32_t documents; } Conformance;
+UKL_REFLECT_STRUCT(Conformance, count, documents)
 UKL_DEFINE_KERNEL(tape_tests, tape_conformance,
                   ROBUFFER, DocView,  docs,    "[documents]",
                   ROBUFFER, uint32_t, nodeDoc, "[count]",
                   RWBUFFER, uint32_t, out,     "[count * 12]",
-                  ROBUFFER, uint8_t,  chunk,   "[slab]",
+                  UKL_BLOCKS8,
                   ARGS,     Conformance, args, ,
                   GID0,     uint32_t, g,       )
 {
  if(g>=args.count)return;
- UKL_GLOBAL const uint8_t* s=chunk;
+ TapeBatch blocks=tape_batch(UKL_BLOCKS8_BOUND,docs,args.documents);TapeBlocks s=&blocks;
  DocView d=docs[nodeDoc[g]];
  uint32_t i=g-d.node_base;
  UKL_GLOBAL uint32_t* o=out+g*12u;
@@ -52,15 +52,9 @@ const SOURCES: [(&str, GrammarDialect); 5] = [
 #[derive(Clone, Copy)]
 struct Conformance {
     count: u32,
-    pad: u32,
+    documents: u32,
 }
-unsafe impl rerail_gpu::Pod for Conformance {}
-
-/// The views' words (`DocView` is 30 u32s, `#[repr(C)]`).
-fn bytemuck_words(views: &[DocView]) -> &[u32] {
-    // SAFETY: a `DocView` is u32s alone, with no padding.
-    unsafe { std::slice::from_raw_parts(views.as_ptr().cast::<u32>(), std::mem::size_of_val(views) / 4) }
-}
+rerail_gpu::pod_struct!(Conformance { count, documents });
 
 #[test]
 fn the_device_reads_resident_tapes_as_the_packed_batch_records_them() {
@@ -83,7 +77,7 @@ fn the_device_reads_resident_tapes_as_the_packed_batch_records_them() {
     let grammar = |id: i64| Grammar::new(u8::try_from(id).ok().and_then(language::from_tape_tag).ok_or("unknown grammar")?);
     let table = DocTable::new(slabs::admit(&store, &digests, &grammar).unwrap()).unwrap();
     assert_eq!(tapes.iter().map(TapeDoc::transducer_len).sum::<usize>(), table.nodes);
-    let node_doc = table.views.iter().enumerate().flat_map(|(doc, view)| std::iter::repeat_n(doc as u32, view.nodes as usize)).collect::<Vec<_>>();
+    let node_doc = table.views().iter().enumerate().flat_map(|(doc, view)| std::iter::repeat_n(doc as u32, view.nodes as usize)).collect::<Vec<_>>();
     let shared = rerail_gpu::shared::get().expect("the process's device");
     let source = format!("{}{TAPE}{KERNEL}", slabs::ukl());
     // The same source for every backend this machine has: the views are portable UKL.
@@ -102,23 +96,21 @@ fn the_device_reads_resident_tapes_as_the_packed_batch_records_them() {
         lib.get_function(&device, "tape_conformance").unwrap_or_else(|e| panic!("{which}: {e}"));
     }
     let program = rerail_gpu::kernels::program("tape_conformance.uglykl", Box::leak(source.into_boxed_str())).unwrap_or_else(|e| panic!("{e}"));
-    let docs = buffer_of::<u32>(bytemuck_words(&table.views)).unwrap();
     let node_doc = buffer_of(&node_doc).unwrap();
     let out = buffer_of(&vec![0u32; table.nodes * FIELDS]).unwrap();
     let mut q = ComputeQueue::new(&shared.queue);
     let mut run = launch(&q, program.function("tape_conformance").unwrap())
-        .buffer("docs", &docs)
+        .buffer("docs", table.docs())
         .buffer("nodeDoc", &node_doc)
         .buffer("out", &out)
-        // The batch's table of its blocks' bases (decision 0740): each view's references resolve through it, to the
-        // slabs read where they lie, made resident.
-        .buffer("chunk", table.chunk().unwrap())
-        .value("args", &Conformance { count: table.nodes as u32, pad: 0 });
+        .value("args", &Conformance { count: table.nodes as u32, documents: table.views().len() as u32 });
+    // The batch's blocks (decision 0749: `UKL_BLOCKS8`), then their row: each view's references resolve against them,
+    // the slabs read where they lie, made resident.
+    let bound = table.bind(8, &out).expect("a batch's blocks");
+    let (row, blocks) = bound.split_last().expect("blocks and their row");
+    run = run.blocks(blocks, row);
     for slab in table.reads() {
         run = run.uses_read(slab.device_buffer());
-    }
-    if let Some(cache) = table.cache() {
-        run = run.uses(cache);
     }
     run.run(&[table.nodes.div_ceil(64) as u64], &[64])
         .unwrap_or_else(|e| panic!("{e}"));

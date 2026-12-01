@@ -63,17 +63,17 @@ pub struct DeviceView {
     pub home: crate::code_rule_dsl::facts::rows::Part,
 }
 
-/// A view a stage reads in place (decision 0353 step 4d): its batch's directory's GPU address, the view's number in
-/// the kernels' reads (1 + `device_chunk::VIEW_*`), the buffers its reads reach by address (the device layer's, as
-/// the stages bind them), and what keeps them. Made where the process's device is Metal: the directory is of Metal's
-/// addresses (`device_chunk::views_in_place`).
+/// A view a stage reads in place (decision 0353 step 4d): its batch's directory's reference (decision 0740: the
+/// block that holds it, by its descriptor, and the directory's offset there; the same word for every reader, the host's
+/// and every device's), the view's number in the kernels' reads (1 + `device_chunk::VIEW_*`), the buffers its reads
+/// reach (the device layer's, as the stages bind them), and what keeps them (`device_chunk::views_in_place`).
 /// A 16z batch's views read their blocks through its cache (`caches`, decision 0353 step 4b), which its reads write:
 /// a stage that reads the view is refused when the caches' failures rise past `failed` (no room found). A layered
 /// source's view reads each of its batches' caches.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[derive(Clone)]
 pub struct ViewInPlace {
-    pub dir: u64,
+    pub dir: rerail_blocks::descriptor::Ref,
     pub kind: u32,
     pub buffers: Vec<rerail_device::device::Buffer>,
     /// The binary's own memory its reads reach (the codes' directory, decision 0697): resident with `buffers`, held
@@ -87,15 +87,27 @@ pub struct ViewInPlace {
 }
 
 /// A `node` view's rows by kind (`Source::kind_table`): the table's offset in its directory's block, and that
-/// directory's addresses, the host's and the device's (0 for none): a stage reads it only where its view's directory
-/// is one of them (a layered view's directory is made anew as values are admitted).
+/// directory's reference: a stage reads it only where its view's directory is that one (a layered view's directory is
+/// made anew as values are admitted).
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[derive(Clone, Copy, Debug)]
 pub struct KindTableAt {
     pub at: u64,
-    pub dirs: [u64; 2],
-    /// The directory's offset in the block (`ViewsInPlace::at`): the table's address is a directory's less it, and `at`.
+    pub dir: rerail_blocks::descriptor::Ref,
+    /// The directory's offset in the block (`ViewsInPlace::at`): the table's reference is the directory's, less it,
+    /// and `at` (one block).
     pub dir_at: u64,
+}
+
+/// A view the host reads where it lies (`Source::host_view`, decision 0724): its batch's views' directory by its
+/// reference (decision 0749: the batch's block's descriptor and the directory's offset, resolved through the host's
+/// table), its read's kind (1 + its place in `rerail_reads::views::VIEWS`), its rows, and what keeps the directory.
+/// The join classes read its rows' columns through it (`rerail_reads::dir_reads::Rows`), no row made.
+pub struct HostView {
+    pub dir: rerail_blocks::descriptor::Ref,
+    pub kind: u32,
+    pub rows: usize,
+    pub keep: Arc<dyn std::any::Any + Send + Sync>,
 }
 
 /// A `has` axis read off the tape (`Source::has_walk`): its batch's `node` view in place, of `nodes` rows, through which
@@ -143,22 +155,12 @@ impl ZCache {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl ViewInPlace {
-    /// Its directory's reference (decision 0740): the block that holds it, found at its host address, the same for
-    /// every reader. Read on the device, `dir` is the device's address in one of its buffers: the host's is that
-    /// buffer's bytes at the same offset. `None` where no block holds it.
-    pub fn dir_ref(&self) -> Option<u64> {
-        let host = self
-            .buffers
-            .iter()
-            .find_map(|b| {
-                let a = b.device_address()?;
-                (self.dir >= a && self.dir < a + b.length()).then(|| b.contents() as u64 + (self.dir - a))
-            })
-            .unwrap_or(self.dir);
-        rerail_blocks::descriptor::of_address(host as usize)
+    /// Its directory's reference (decision 0740), `None` for none.
+    pub fn dir_ref(&self) -> Option<rerail_blocks::descriptor::Ref> {
+        (self.dir != 0).then_some(self.dir)
     }
 
-    /// Its batches' caches' counts (none without one): for tuning, in the statistics mode (`RERAIL_ZCACHE_STATS`).
+    /// Its batches' caches' counts (none without one), always kept (`view::cache::Counts`).
     pub fn cache_counts(&self) -> Vec<rerail_clif::view::cache::Counts> {
         self.caches.iter().map(ZCache::counts).collect()
     }
@@ -661,6 +663,12 @@ pub trait Source: Send + Sync {
     /// its directory. `None`: the device does not read it where it lies.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_view(&self) -> Option<DeviceView> {
+        None
+    }
+    /// Its rows as the host reads them where they lie (`HostView`): a view of a batch's tapes, its directory at its
+    /// host address, whatever device the process has. `None`: its rows are read through `value`/`row_at`, or a block
+    /// (`in_block`).
+    fn host_view(&self) -> Option<HostView> {
         None
     }
     /// The node reads' batch's `node` view in place (`syntax::LongTexts`'s): the directory through which a stage reads

@@ -91,3 +91,14 @@ pub struct GridComputeFunctionArgument {
     pub ty: ComputeKernelType,
     pub disposition: GridComputeFunctionArgumentDisposition,
 }
+
+impl GridComputeFunctionArgument {
+    /// Whether a launch's bind of it pins what it binds as written (decision 0491 step 5): a row the kernel may write
+    /// (not `ROBUFFER`), but a block slot (`blk0` ..., `<ukl/blocks.h>`, decision 0749). A slot is every block the
+    /// kernel reaches, read or written, so it is bound as read; what writes a block pins it as its own work's write (a
+    /// join's job, `Pass::hold_for_later`), and a block only read keeps its version.
+    pub fn pins_written(&self) -> bool {
+        let slot = self.name.strip_prefix("blk").is_some_and(|k| !k.is_empty() && k.bytes().all(|c| c.is_ascii_digit()));
+        self.ty.access != MemoryRegionAccess::Read && !slot
+    }
+}

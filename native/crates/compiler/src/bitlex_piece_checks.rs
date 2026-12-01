@@ -93,6 +93,10 @@ pub struct PieceChecks {
     /// Where every error needs the piece's second byte `y` of these bytes: they, the code before the test of them
     /// (`y`'s definition), and the code inside it. `at_piece` is the three as one.
     pub gate: Option<([bool; 256], String, String)>,
+    /// The state as a walk resumed past the string's start takes it (the long pass's pieces, `one_loop`'s
+    /// `region`): `Some(None)` where there is none, `Some(Some(v))` where it is one position `v` (the second byte
+    /// after a piece: its `after`), `None` where it is a mask of the bytes before (not resumable yet).
+    pub resume: Option<Option<String>>,
 }
 
 fn conjuncts<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
@@ -688,6 +692,11 @@ pub fn piece_checks(stmts: &[Stmt], part_start: &str, closer: Option<u8>) -> Res
         }
     }
     let mut state = String::new();
+    let resume = match back.as_slice() {
+        [] => Some(None),
+        [id] => after.iter().find(|a| a.0 == *id).map(|_| Some(format!("after{id}"))),
+        _ => None,
+    };
     for id in &back {
         match after.iter().find(|a| a.0 == *id) {
             Some((_, k)) => {
@@ -798,7 +807,7 @@ pub fn piece_checks(stmts: &[Stmt], part_start: &str, closer: Option<u8>) -> Res
         let head = at[..at.find("if matches!(src[y], ").expect("the gate's test")].to_owned();
         (g, head, at[inside..at.len() - 2].to_owned())
     });
-    Ok(PieceChecks { covers: errors.iter().map(|(i, _, _)| *i).collect(), state, at_piece: at, statics, gate })
+    Ok(PieceChecks { covers: errors.iter().map(|(i, _, _)| *i).collect(), state, at_piece: at, statics, gate, resume })
 }
 
 #[cfg(test)]

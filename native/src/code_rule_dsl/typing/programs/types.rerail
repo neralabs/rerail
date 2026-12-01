@@ -31,7 +31,7 @@
 .decl struct__def(s: symbol, k: symbol)
 .decl struct__binds(m: symbol, x: symbol, how: symbol, t: symbol)
 .decl struct__base(c: symbol, i: number, b: symbol)
-.decl struct__member(c: symbol, x: symbol, t: symbol)
+.decl struct__member(c: symbol, x: symbol, t: symbol, d: doc)
 .decl struct__param(f: symbol, i: number, x: symbol, a: symbol)
 .decl struct__ret(f: symbol, a: symbol)
 .decl struct__vann(s: symbol, a: symbol)
@@ -91,7 +91,7 @@ want(t) :- head_of(m, _, h), contains(".", h), x = @head(h), binds(m, x, d0), r 
 .decl res(t: symbol, d: symbol) cross_file
 res(t, t) :- want(t), struct__def(t, _).
 res(t, d) :- want(t), !struct__def(t, _), split_dot(t, m, y), !contains(".", y), struct__def(m, "module"), binds(m, y, d).
-res(t, d) :- want(t), !struct__def(t, _), split_dot(t, c, y), !contains(".", y), struct__def(c, "class"), struct__member(c, y, d), d != "".
+res(t, d) :- want(t), !struct__def(t, _), split_dot(t, c, y), !contains(".", y), struct__def(c, "class"), struct__member(c, y, d, _), d != "".
 
 // ---- annotations and bases, as written, resolved in their module -------------------------------------------------
 // head_of(m, e, h): expression e written in module m, the head name h of one of its alternatives, as struct. read
@@ -216,19 +216,19 @@ anc(c, a) :- bases(c, _, a).
 anc(c, a) :- anc(c, b), bases(b, _, a).
 // reaches(c, x): class c or an ancestor defines x.
 .decl reaches(c: symbol, x: symbol) cross_file
-reaches(c, x) :- struct__member(c, x, _).
+reaches(c, x) :- struct__member(c, x, _, _).
 reaches(c, x) :- bases(c, _, b), reaches(b, x).
 .decl defines(c: symbol, x: symbol) cross_file
-defines(c, x) :- struct__member(c, x, _).
+defines(c, x) :- struct__member(c, x, _, _).
 // shadowing(c, i, x): a base of c before its i-th has x.
 .decl shadowing(c: symbol, i: number, x: symbol) cross_file
 shadowing(c, i, x) :- bases(c, i, _), bases(c, j, b), j < i, reaches(b, x).
 // attr(c, x, d, k): x looked up on class c is d (its symbol; "" for a value assigned in the class body), defined
 // in class k.
 .decl attr(c: symbol, x: symbol, d: symbol, k: symbol) cross_file
-attr(c, x, d, c) :- struct__member(c, x, d).
+attr(c, x, d, c) :- struct__member(c, x, d, _).
 // A class-level alias of another member (`__ror__ = __or__`): that member.
-attr(c, x, d, c) :- struct__member(c, x, ""), struct__alias(@dot(c, x), e), e != x, struct__member(c, e, d), d != "".
+attr(c, x, d, c) :- struct__member(c, x, "", _), struct__alias(@dot(c, x), e), e != x, struct__member(c, e, d, _), d != "".
 attr(c, x, d, k) :- bases(c, i, b), attr(b, x, d, k), !defines(c, x), !shadowing(c, i, x).
 
 // ---- signatures and declared types: as written, each alternative's symbol, and "" when one names no class ---------

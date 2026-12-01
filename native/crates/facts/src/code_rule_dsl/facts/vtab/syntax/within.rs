@@ -689,7 +689,7 @@ impl Within {
             Mode::Tree => HasWalk::EVERY,
             Mode::Span => return None,
         };
-        // The node view as the join programs here read it: at the host's addresses where they run on the host.
+        // The node view as the device reads it.
         let view = views.read_of(super::device_chunk::VIEW_NODE, keep)?;
         Some(HasWalk { nodes, view, kinds: Arc::clone(&self.kinds), axis })
     }

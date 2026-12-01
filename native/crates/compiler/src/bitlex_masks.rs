@@ -211,7 +211,7 @@ struct Bounds {
 /// where the operations do not show it.
 ///
 /// `kept` holds each value's bounds a walk found with no part of it past the depth cut, so the
-/// same as any walk's (the operations never change, decision 0712): a compile asks of each value
+/// same as any walk's (the operations never change, decision 0670): a compile asks of each value
 /// once, not of its whole cone again at every `early_to`.
 fn first_bits(ops: &[BlockOp], tables: &[ClassTable], v: u16, kept: &mut HashMap<u16, Bounds>) -> Option<u32> {
     /// `v`'s bounds, and whether the walk to them met the depth cut.
@@ -320,7 +320,7 @@ fn first_bits(ops: &[BlockOp], tables: &[ClassTable], v: u16, kept: &mut HashMap
 pub struct Lowering {
     /// Tier 2's shape.
     pub shape: Shape,
-    /// Each value's bounds `first_bits` has found (decision 0712).
+    /// Each value's bounds `first_bits` has found (decision 0670).
     first_bits_kept: HashMap<u16, Bounds>,
     pub program: BlockProgram,
     /// Each operation's value, so an operation is emitted once.
@@ -606,7 +606,7 @@ fn process_cpu() -> f64 {
 
 /// With `RERAIL_PROVING_TRACE`, the prover's steps, the time and the process's CPU spent so far in a
 /// compile, at each of its phases (decision 0654), and the threads the phase since the last mark kept
-/// busy (its CPU over its time; decision 0712).
+/// busy (its CPU over its time; decision 0670).
 fn phase_mark(low: &Lowering, what: &str) {
     thread_local! { static START: std::cell::Cell<Option<(std::time::Instant, u64, f64)>> = const { std::cell::Cell::new(None) }; }
     thread_local! { static LAST: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0.0, 0.0)) }; }
@@ -979,7 +979,7 @@ pub fn compile_proved(stmts: &[Stmt], outputs: &[&str], symbols: Option<&Symbols
             let lexer = if t.mark_bits.iter().any(|b| b.0.is_some() && b.1 != 0) {
                 Err("tier 1 as Rust: a mark of one word is not written yet".to_owned())
             } else {
-                let x = crate::bitlex_lex_rust::Input { stmts, kinds: &r.kinds, row_kinds: &t.row_kinds, words: &r.words, mark_bits: &mark_bits, extra_bits: &t.extra_bits, own: r.own, token_bits: &t.token_bits, assumed: &low.assumed, assumed_ends: &low.assumed_ends, tier2_reads };
+                let x = crate::bitlex_lex_rust::Input { stmts, kinds: &r.kinds, row_kinds: &t.row_kinds, words: &r.words, mark_bits: &mark_bits, extra_bits: &t.extra_bits, own: r.own, token_bits: &t.token_bits, assumed: &low.assumed, assumed_ends: &low.assumed_ends, tier2_reads, terminators: Some(symbols.terminators) };
                 crate::bitlex_lex_rust::tier1(&x)
             };
             low.lexer_rust = Some(lexer);
@@ -1228,37 +1228,40 @@ impl Lowering {
                                 self.token_resumes.insert(kind.clone());
                             }
                             if rs.iter().any(resumed) {
-                                // The resumed regions' templates; the reader's other regions have no
-                                // second closer (Python's plain strings beside its f-strings).
+                                // The resumed regions' templates; the reader's other regions have
+                                // no second closer.
                                 let res: Vec<&::bitlex::syntax::Region> = rs.iter().filter(|r| resumed(r)).collect();
-                                let ts: Vec<Option<Expr>> = res.iter().map(|r| r.or.as_ref().map(|o| o.0.clone())).collect();
-                                if ts.iter().any(Option::is_none) || !rs.iter().all(|r| resumed(r) || r.or.is_none()) {
-                                    return Err(format!("token {kind}: regions resumed with no template, or beside ones with a second closer"));
+                                if rs.iter().any(|r| !resumed(r) && r.or.is_some()) {
+                                    return Err(format!("token {kind}: regions resumed beside ones with a second closer"));
                                 }
+                                let Some(ts) = res.iter().map(|r| r.or.as_ref().map(|o| o.0.clone())).collect::<Option<Vec<Expr>>>() else {
+                                    return Err(format!("token {kind}: a region resumed with no template"));
+                                };
                                 let name = |x: String| Expr::Name(x);
                                 let and = |a: Expr, b: Expr| Expr::And(Box::new(a), Box::new(b));
-                                let t = if ts.iter().all(|x| format!("{x:?}") == format!("{:?}", ts[0])) {
-                                    // One template. Where the reader has plain regions too, its output holds
-                                    // only where a resumed region closed at it (`prev(f_K)`), so a plain string
-                                    // ends at its closer whatever the template's bytes.
-                                    let t = ts[0].clone().expect("a template");
-                                    if rs.iter().all(resumed) {
-                                        t
-                                    } else {
-                                        let f = res.iter().map(|r| name(format!("f_{}", r.kind))).reduce(|a, b| Expr::Or(Box::new(a), Box::new(b))).expect("a resumed region");
-                                        and(t, Expr::Call("prev".into(), vec![Arg::E(f)]))
-                                    }
-                                } else {
-                                    // Each region's at its own closes (`f_K`'s last byte before), as Kotlin's
-                                    // `$` and a `$$"…"` string's `$$`.
+                                let same = ts.iter().all(|x| format!("{x:?}") == format!("{:?}", ts[0]));
+                                let t = if same && res.len() == rs.len() {
+                                    ts[0].clone()
+                                } else if same {
+                                    // One template beside plain regions: it holds only where a
+                                    // resumed region closed at it (`prev(f_K)`), so a plain string
+                                    // of the same reader (Python's, beside its f-strings) ends at
+                                    // its closer whatever the template's bytes.
+                                    let f = res.iter().map(|r| name(format!("f_{}", r.kind))).reduce(|a, b| Expr::Or(Box::new(a), Box::new(b))).expect("a resumed region");
+                                    and(ts[0].clone(), Expr::Call("prev".into(), vec![Arg::E(f)]))
+                                } else if res.len() == rs.len() {
+                                    // Each region's at its own closes (`f_K`'s last byte before),
+                                    // as Kotlin's `$` and a `$$"…"` string's `$$`.
                                     res.iter()
                                         .zip(&ts)
                                         .map(|(r, t)| {
                                             let f = format!("f_{}", r.kind);
-                                            and(t.clone().expect("a template"), and(Expr::Call("prev".into(), vec![Arg::E(name(f.clone()))]), Expr::Not(Box::new(name(f)))))
+                                            and(t.clone(), and(Expr::Call("prev".into(), vec![Arg::E(name(f.clone()))]), Expr::Not(Box::new(name(f)))))
                                         })
                                         .reduce(|a, b| Expr::Or(Box::new(a), Box::new(b)))
                                         .expect("a region")
+                                } else {
+                                    return Err(format!("token {kind}: regions resumed with different templates beside plain ones"));
                                 };
                                 let t = self.expr(&t)?;
                                 self.token_templates.insert(kind.clone(), t);
@@ -1284,17 +1287,17 @@ impl Lowering {
                                 if r.or.is_some() {
                                     return Err(format!("token {kind}: a `read` of region {} with a second closer: read it in parts", r.kind));
                                 }
-                                // Its opener: its bytes', which the token loop tests without the
-                                // regions' walk; an `after` kind's taken (`o_K`), as it opens only
-                                // past its template, so a token of another kind at its first byte
-                                // (a format spec's `:` beside the code's) is the other rule's. A kind
-                                // that nests itself (`Region::nests`): its closers with no level open,
-                                // as the rounds close its fill.
-                                let opener = if r.after.is_empty() { r.opener.clone() } else { Expr::Name(format!("o_{}", r.kind)) };
+                                // A kind that nests itself (`Region::nests`): its closers with
+                                // no level open, as the rounds close its fill.
                                 let closer = match &r.nests {
                                     Some(_) => Expr::And(Box::new(r.closers_past(&format!("o_{}", r.kind))), Box::new(Expr::Name(format!("{}_in0", r.kind)))),
                                     None => r.closer.clone(),
                                 };
+                                // Its opener: its bytes', which the token loop tests without the
+                                // regions' walk; an `after` kind's taken (`o_K`), as it opens only
+                                // past its template, so a token of another kind at its first byte
+                                // (a format spec's `:` beside the code's) is the other rule's.
+                                let opener = if r.after.is_empty() { r.opener.clone() } else { Expr::Name(format!("o_{}", r.kind)) };
                                 let (opener, closer) = (self.expr(&opener)?, self.expr(&closer)?);
                                 let off = if r.outside { -1 } else { r.bytes as i8 - 1 };
                                 let none = match (&r.empty, r.outside, &r.open) {
@@ -1374,6 +1377,8 @@ impl Lowering {
                 }
                 // Made first (`prefix_value`).
                 Stmt::Prefix(_) => {}
+                // The token pass's (`long_of`).
+                Stmt::Long(_) => {}
                 // Asked once the token rows are made (`assumptions`).
                 Stmt::Assume { .. } | Stmt::AssumeEnds { .. } | Stmt::Speculate { .. } => {}
                 Stmt::Skip(expr) => {
@@ -1657,7 +1662,7 @@ impl Lowering {
         let mut templates: Vec<Option<u16>> = Vec::with_capacity(regions.kinds.len());
         for (at, (r, &(opener, closer, c_before, or))) in regions.kinds.iter().zip(&ins).enumerate() {
             let mut taken = self.op(BlockOp::And(opener, code));
-            let mut after = 0u16;
+            let mut after = 0u32;
             if !r.after.is_empty() && !tops.is_empty() {
                 // Taken where the innermost frame is a template of a kind `after` names.
                 let mut gate = None;
@@ -2227,7 +2232,7 @@ impl Lowering {
     /// answers (decision 0663). The items are taken a chunk at a time: a chunk's questions proved
     /// ahead together, each within its share of the budget, and kept in the walk's order up to the
     /// item that holds; the rest are not kept, nor their steps spent. The chunks double from
-    /// `FIRST_CHUNK` (decision 0712): a walk waits for its slowest item at a few chunks' ends, not
+    /// `FIRST_CHUNK` (decision 0670): a walk waits for its slowest item at a few chunks' ends, not
     /// at every thread count's, makes at most twice the items it reaches, and is the same walk on
     /// every machine.
     pub fn first_proved(&mut self, n: usize, mut make: impl FnMut(&mut Lowering, usize) -> Result<Vec<Val>, String>, ask: Ask) -> Result<Option<usize>, String> {
@@ -4398,7 +4403,8 @@ fn gap_claims(low: &mut Lowering, prover: bitlex_prove::Induction, claims: &[Val
     Ok(out)
 }
 
-/// The grammar row whose tokens' last bytes hold every bit of `a`, as the prover shows it.
+/// The grammar row whose tokens' last bytes hold every bit of `a`, as the prover shows it: each
+/// row's question asked as any other (`Proofs`), so a compile after this one has its answer.
 fn last_row(low: &mut Lowering, a: Val, rows: &[bitlex_tier2::Row], token_rows: &[(String, Val, Val)]) -> Result<Option<usize>, String> {
     let grammar_rows: Vec<usize> = (0..rows.len()).filter(|&r| !low.extra.contains(&token_rows[r].0) && !row_kinds(&rows[r]).is_empty()).collect();
     let found = low.first_proved(grammar_rows.len(), |low, i| Ok(vec![low.andnot(a, token_rows[grammar_rows[i]].2)?]), Ask::Within(4, 1000))?;
@@ -5054,7 +5060,7 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
                     // A token's bytes are the same with or without the mark: tier 2 tests it.
                     TokenElem::Without(_) | TokenElem::With(_) => {}
                     // Refused by the syntax in a mark's first element.
-                    TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Starting(_) => return Err("a `~`, an `end`, a run or a `starting` as a token mark's first token".into()),
+                    TokenElem::Not(_) | TokenElem::End | TokenElem::Many(..) | TokenElem::Starting(_) | TokenElem::Reads(_) | TokenElem::Keeps(_) => return Err("a `~`, an `end`, a run, a `starting`, a trial read or a kept mark as a token mark's first token".into()),
                 }
             }
             let word = match seq[0].as_slice() {
@@ -5306,9 +5312,14 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
     // Any mark at a token: the marks' masks joined, after them. Marks hold at few tokens (0.8%
     // of the tests of `.rerail`'s corpus), so `TOKEN` reads this once and the marks are live only
     // where it holds (`TOKEN m=1+k`).
+    // A kept mark (`TokenElem::keeps`) holds where its keeper was taken, at a token no mask names.
+    let keeps = |s: &[Vec<TokenElem>]| s.iter().flatten().any(|x| matches!(x, TokenElem::Keeps(_)));
+    let kept = low.token_marks.values().any(|(_, s)| keeps(s)) || low.mark_next.values().flatten().any(|(_, s)| keeps(s));
     let any_mark = match mark_masks.split_first() {
         // With the marks the records' (`looped`), tier 2 reads them from the codes.
         _ if looped => None,
+        // With a kept mark, every mark is live at every token.
+        _ if kept => None,
         Some((&first, rest)) => {
             let mut any = first;
             for &m in rest {
@@ -5661,13 +5672,13 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
     let padded = low.tree.iter().find_map(|s| if let Stmt::Node { padded, .. } = s { Some(*padded) } else { None }).unwrap_or(false);
     // `recover`'s patterns (decision 0650): the root's statements recover.
     let recover: &[::bitlex::syntax::RecoverClause] = low.tree.iter().find_map(|s| if let Stmt::Recover { clauses, .. } = s { Some(clauses.as_slice()) } else { None }).unwrap_or(&[]);
-    let tested = bitlex_tier2::lower(&states, &arms, &rows, &marks, any_mark, &meets, empties, (whole, padded), true, by_rules, token_extras, &counts, &check_kinds, recover)?.tested;
+    let tested = bitlex_tier2::lower(&states, &arms, &rows, &marks, any_mark, &meets, empties, (whole, padded), true, by_rules, token_extras, &counts, &check_kinds, recover, &|n: &str| id(n).ok())?.tested;
     for (j, &r) in tested.iter().enumerate() {
         rows[r].mask = Some(row_masks + j as u16);
         mark_masks.push(token_rows[r].1);
     }
     // The words, once the fallback's totals are known: each must be zero.
-    let mut lowered = bitlex_tier2::lower(&states, &arms, &rows, &marks, any_mark, &meets, empties, (whole, padded), false, by_rules, token_extras, &counts, &check_kinds, recover)?;
+    let mut lowered = bitlex_tier2::lower(&states, &arms, &rows, &marks, any_mark, &meets, empties, (whole, padded), false, by_rules, token_extras, &counts, &check_kinds, recover, &|n: &str| id(n).ok())?;
     crate::rir_text::count_rows(&mut lowered.text, &count_most);
     crate::rir_text::super_class_rows(&mut lowered.text, &super_classes);
     // The extras' kinds: the node table flags their nodes (comments).
@@ -5886,7 +5897,7 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
         let mut tms = Vec::new();
         for (order, refuses, unless, elems) in &lowered.token_marks {
             let mut out = Vec::new();
-            for (offset, names, words, not, end, run, nest_rows, ending_row, without_names, whole) in elems {
+            for (offset, names, words, not, end, run, nest_rows, ending_row, without_names, whole, reads, keeps) in elems {
                 let (set, except, by_rows) = kind_set(names)?;
                 token_read |= by_rows;
                 // `without M`, `with M`: mark `M`'s bit in the record's code, so a mark of a mask
@@ -5924,9 +5935,24 @@ fn tree_section(symbols: &Symbols<'_>, low: &mut Lowering, token_rows: &[(String
                     }
                     None => None,
                 };
-                out.push(crate::program::TokenElem { offset: *offset, kinds: set, words: words.clone(), except, not: *not, end: *end, run: *run, nests, whole: *whole, ending, without, with, first: [0; 4], since: false, rows: by_rows });
+                // `keeps M`: a mark of no mask (`mark M = empty`) that no token mark is, tier 2's alone.
+                let keeps = match keeps {
+                    Some(m) => {
+                        let k = low.marks.iter().position(|x| &x.0 == m).ok_or_else(|| format!("`keeps {m}`: no such mark"))?;
+                        if low.token_marks.contains_key(&k) || !matches!(low.mark_exprs.get(k), Some(Expr::Empty)) || k >= 255 {
+                            return Err(format!("`keeps {m}`: a mark declared `= empty`"));
+                        }
+                        k as u8 + 1
+                    }
+                    None => 0,
+                };
+                out.push(crate::program::TokenElem { offset: *offset, kinds: set, words: words.clone(), except, not: *not, end: *end, run: *run, nests, whole: *whole, ending, without, with, first: [0; 4], since: false, rows: by_rows, reads: *reads, keeps });
             }
             tms.push(crate::program::TokenMark { order: *order, elems: out, refuses: *refuses, unless: *unless });
+        }
+        // One kept mark a grammar: the machines keep its record in one field (`Mem::Kept`).
+        if crate::program::kept(&tms).len() > 1 {
+            return Err("more than one mark kept (`keeps M`): one a grammar".into());
         }
         crate::rir_text::token_mark_rows(&mut lowered.text, &tms);
     }

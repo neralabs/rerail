@@ -306,6 +306,9 @@ pub struct Memo {
     /// A device stage's rows out per row of its input's space, by rule (its spec's hash) and stage, as last filed:
     /// its next run's space is guessed from it (decision 0478 step 7, was the device's thread-local `GROWTH`).
     growth: Overlay<[u64; 2], f64>,
+    /// A recursive set head's rows at its component's end, the most a chunk saw, by its relation (`note_set_rows`):
+    /// the next chunk's map of it is made that size at once (decision 0747, step 5), not grown to it.
+    set_rows: Overlay<[u64; 2], f64>,
 }
 
 impl Memo {
@@ -352,6 +355,20 @@ pub fn snapshot() -> Arc<Memo> {
 /// A chunk's memo, from the run's as filed when it began.
 pub fn chunk_memo(at: &Memo) -> Arc<ChunkMemo> {
     Arc::new(ChunkMemo { memo: RwLock::new(at.clone()), ops: Mutex::new(Vec::new()) })
+}
+
+/// Decision 0742 §2: the memo `at` with the writes of `layers` (strata's chunk memos) applied over it, each in the
+/// order it wrote them, in the layers' order: a stratum's memo, from its chunk's as it began and the writes of the
+/// strata it reads from. A write for the run's memo alone (`write_filed`) is not read in the chunk, so not here.
+/// Where no layer wrote, the memo `at` itself.
+pub fn memo_with(at: &Arc<Memo>, layers: &[&ChunkMemo]) -> Arc<Memo> {
+    let mut memo: Option<Memo> = None;
+    for l in layers {
+        for op in l.ops.lock().iter().filter(|op| !matches!(op, Op::Growth { .. })) {
+            op.apply(memo.get_or_insert_with(|| Memo::clone(at)));
+        }
+    }
+    memo.map_or_else(|| Arc::clone(at), Arc::new)
 }
 
 /// What a chunk wrote, for its filing.
@@ -408,6 +425,23 @@ pub fn note_growth(rule: u64, stage: usize, ratio: f64) {
     write_filed(Op::Growth { rule, stage, ratio });
 }
 
+/// A recursive set head's rows as an earlier chunk's component of it ended (`note_set_rows`), by its relation's key:
+/// the most seen.
+pub fn set_rows(head: u64) -> Option<f64> {
+    read(|m| m.set_rows.get(&[head, 0]).copied())
+}
+
+/// A set head's key in the memo of its rows (`set_rows`): its table's name, hashed (FNV-1a). The device's map and
+/// the planner's prior rows (`prior_stats`) both file by it.
+pub fn set_rows_key(table: &str) -> u64 {
+    table.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// A recursive set head's rows at its component's end, for the chunks after this one (`set_rows`): the most stands.
+pub fn note_set_rows(head: u64, rows: f64) {
+    write_filed(Op::SetRows { head, rows });
+}
+
 /// Writes `op` to the memo this thread reads; in a chunk, kept for its filing too. What `op` answers.
 fn write(op: Op) -> bool {
     match in_view() {
@@ -442,6 +476,8 @@ pub enum Op {
     TakeForced { key: PlanKey },
     /// `note_growth`.
     Growth { rule: u64, stage: usize, ratio: f64 },
+    /// `note_set_rows`.
+    SetRows { head: u64, rows: f64 },
 }
 
 impl Op {
@@ -450,6 +486,7 @@ impl Op {
             Op::Tried { key, .. } | Op::CutTrial { key, .. } | Op::Slow { key, .. } | Op::Exact { key, .. } | Op::Line { key, .. } | Op::Check { key, .. } | Op::TakeTrial { key } | Op::TakeForced { key } => *key,
             Op::Raise { key, .. } => key.unwrap_or(0),
             Op::Growth { rule, .. } => PlanKey::from(*rule),
+            Op::SetRows { head, .. } => PlanKey::from(*head),
         }
     }
 
@@ -458,6 +495,7 @@ impl Op {
     fn within(&self, other: &Op) -> std::cmp::Ordering {
         match (self, other) {
             (Op::Growth { stage: a, ratio: x, .. }, Op::Growth { stage: b, ratio: y, .. }) => a.cmp(b).then(x.total_cmp(y)),
+            (Op::SetRows { rows: x, .. }, Op::SetRows { rows: y, .. }) => x.total_cmp(y),
             _ => std::cmp::Ordering::Equal,
         }
     }
@@ -556,6 +594,11 @@ impl Op {
             Op::TakeForced { key } => m.forced.remove(&pk(*key)).is_some(),
             Op::Growth { rule, stage, ratio } => {
                 m.growth.insert([*rule, *stage as u64], *ratio);
+                true
+            }
+            Op::SetRows { head, rows } => {
+                let most = m.set_rows.get(&[*head, 0]).copied().map_or(*rows, |r| r.max(*rows));
+                m.set_rows.insert([*head, 0], most);
                 true
             }
         }

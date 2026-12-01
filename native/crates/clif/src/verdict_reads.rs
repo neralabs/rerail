@@ -223,6 +223,40 @@ mod tests {
         each(a_verdict_kept_is_found);
     }
 
+    /// Decision 0749, step 3'd: the statistics are always kept, and the host's lookups and the JIT's keep them alike:
+    /// the decodes (misses) and their bytes exactly; the lookups, hits and carried hits (on a generation older than
+    /// the batch's first, `cache::begin`) of the sampled keys.
+    #[test]
+    fn the_hosts_and_the_jits_lookups_count_alike() {
+        let run = |reads: &Reads| {
+            let spec = Spec::new(3, 64, 32);
+            let block = Block::anon(kind::SCRATCH, spec.bytes() + 4096);
+            let at = block.alloc(spec.bytes(), 64);
+            // SAFETY: the cache's bytes, in the block, read by no one else.
+            let buf = unsafe { std::slice::from_raw_parts_mut(block.ptr::<u8>(at), spec.bytes()) };
+            spec.init(buf).unwrap();
+            let cache = block.ptr::<u8>(at);
+            // An earlier batch's verdicts, past a turn of the head, then a batch that reads them again.
+            for s in 0..96u32 {
+                (reads.put)(cache, 3, s * 64, PASSES);
+            }
+            // SAFETY: the live cache.
+            unsafe { crate::view::cache::begin(cache) };
+            let found = (0..96u32).filter(|&s| (reads.get)(cache, 3, s * 64) == PASSES).count();
+            Spec::check(buf).unwrap();
+            // SAFETY: as above.
+            (unsafe { host::Counts::read(cache) }, found)
+        };
+        let (host, found) = run(&hosts());
+        let (jit, _) = run(&jits());
+        assert_eq!(host, jit, "the host's and the JIT's counts");
+        assert!(found > 0, "a verdict kept is found again");
+        assert!(host.misses > 0 && host.bytes >= u64::from(host.misses) * 32, "{host:?}: each decode's bytes");
+        assert!(host.lookups > 0 && host.hits <= host.lookups, "{host:?}: the samples");
+        assert!(host.carried > 0 && host.carried <= host.hits, "{host:?}: hits on the earlier batch's turned generation");
+        assert_eq!((host.waited, host.duplicates, host.failed), (0, 0, 0), "{host:?}: one thread waits for no one");
+    }
+
     fn a_verdict_kept_is_found(w: &Reads, r: &Reads) {
         let spec = Spec::new(3, 4, 32);
         let block = Block::anon(kind::SCRATCH, spec.bytes() + 4096);

@@ -163,7 +163,7 @@ fn a_relation_over_nodes_no_document_names_is_located_through_docof() {
     assert!(!parts.local.contains("aware") && parts.local.contains("aware_at") && parts.local.contains("owner") && !parts.local.contains("found"), "{:?}", parts.local);
     assert_eq!(parts.causes["aware"], "read back from its located form (`locate`)");
     refused_for(Arc::clone(&v), &["owner"]);
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 
@@ -190,9 +190,9 @@ fn a_rule_joining_a_phase_export_or_an_option_is_file_local() {
 fn a_rule_resolving_through_a_phases_names_stays_per_file() {
     let text = ".decl doc(d: number, path: symbol, module: symbol)\n.input doc\n.decl docof(n: node, d: number)\n.input docof\n\
                 .decl import_ref(n: node, s: symbol)\n.input import_ref\n\
-                .decl tsx_names__target_at(p: symbol, spec: symbol, t: symbol)\n.decl tsx_names__module(m: symbol)\n\
+                .decl tsx_names__target_at(p: symbol, spec: symbol, t: symbol)\n.decl tsx_names__module(m: symbol, d: doc)\n\
                 .decl target(d: number, spec: symbol, t: symbol)\ntarget(d, s, t) :- doc(d, p, _), tsx_names__target_at(p, s, t).\n\
-                .decl sym(n: node, q: symbol)\nsym(n, q) :- import_ref(n, s), docof(n, d), target(d, s, q), tsx_names__module(q).\n.output sym\n\
+                .decl sym(n: node, q: symbol)\nsym(n, q) :- import_ref(n, s), docof(n, d), target(d, s, q), tsx_names__module(q, _).\n.output sym\n\
                 .decl near(d: number, s: symbol, t: symbol)\nnear(d, s, m) :- docof(n, d), import_ref(n, s), doc(_, s, m).\n.output near\n";
     let split = split_of(&read(text));
     for rel in ["target", "sym"] {
@@ -261,7 +261,7 @@ bad(d) :- param(f, d), !unset(d), !simple(d).
     let split = split_of(&v);
     assert!(split.local.contains("bad"), "{:?} {:?}", split.local, split.causes);
     assert_eq!(split.locations["bad"], [0], "the default, tested set, is a location: {:?}", split.locations);
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 
@@ -416,7 +416,8 @@ fn a_declared_crossing_keeps_a_constants_staging() {
 .decl base(n: node, b: symbol)
 .decl vt(n: node, w: symbol)
 .decl file_line(path: symbol, i: number, text: symbol)
-.input env, kind, scope, term, owner, call_target, method, cls, base, vt, file_line
+.decl docof(n: node, d: doc)
+.input env, kind, scope, term, owner, call_target, method, cls, base, vt, file_line, docof
 .decl ext(c: symbol, b: symbol)
 ext(c, b) :- cls(n, c), base(n, b).
 .decl vtext(v: symbol)
@@ -429,14 +430,15 @@ ver("3") :- !vtext(_).
 live(f) :- kind(f, "function_definition"), vt(f, w), ver(w).
 .decl sym(f: node, q: symbol)
 sym(f, q) :- live(f), scope(f, q).
-.decl msym(c: symbol, x: symbol, q: symbol) staged
-msym(c, x, q) :- method(c, x, f), sym(f, q).
+// A method's symbols, made per document: its document named (decision 0729, RR326), and read at `_` for every file's.
+.decl msym(c: symbol, x: symbol, q: symbol, d: doc) staged
+msym(c, x, q, d) :- method(c, x, f), sym(f, q), docof(f, d).
 .decl sub(c: symbol, b: symbol) staged
 sub(c, b) :- ext(c, b).
 sub(c, b) :- sub(c, m), sub(m, b).
 .decl mro(c: symbol, x: symbol, q: symbol) staged
-mro(c, x, q) :- msym(c, x, q).
-mro(c, x, q) :- sub(c, b), !msym(c, x, _), msym(b, x, q).
+mro(c, x, q) :- msym(c, x, q, _).
+mro(c, x, q) :- sub(c, b), !msym(c, x, _, _), msym(b, x, q, _).
 // A per-file reader of the stage's rows, as python/calls' resolution of `cq().x` at its call.
 .decl resolved(f: node)
 resolved(f) :- sym(f, q), mro(_, _, q).
@@ -566,7 +568,7 @@ named(c, k) :- node(_, c, "#k20", _, _), braced(c, v), farg(v, k, _).
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
     programs_of(v.clone()).unwrap();
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 
@@ -610,7 +612,7 @@ id_value(n, x) :- id_kind(n), text(n, s), contains("\\", s), unescape(s, x), !co
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
     programs_of(v.clone()).unwrap();
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 
@@ -708,7 +710,7 @@ scoped(c, k, e) :- call_str(c, v), s0 = @doc(c), !scope_not(s0), brace_arg(v, k,
     for rel in ["brace_value", "brace_rest", "brace_field", "spec_rest", "brace_nested", "brace_name", "brace_arg", "brace_bad", "brace_ok", "brace_auto", "brace_keyword", "brace_index", "f521", "f522", "autos", "indexed", "refers", "want", "wanted", "scoped"] {
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 

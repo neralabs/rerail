@@ -1036,12 +1036,12 @@ fn_with_call(f) :- fname(a, f), has(a, n, stop), node(_, n, "block", _, _).
 .decl own(c: symbol, f: symbol)
 own(c, f) :- callee(n, c), fname(a, f), within_stop(n, a, stop).
 // The names called and defined, each file's (decision 0729: the cross part reads no file's nodes).
-.decl called(s: symbol) staged
-called(s) :- callee(_, s).
-.decl defined_fn(s: symbol) staged
-defined_fn(s) :- fname(_, s).
+.decl called(d: doc, s: symbol) staged
+called(d, s) :- callee(n, s), docof(n, d).
+.decl defined_fn(d: doc, s: symbol) staged
+defined_fn(d, s) :- fname(a, s), docof(a, d).
 .decl lonely(c: symbol) cross_file   // a name called in one file, defined in none (decision 0652)
-lonely(c) :- called(c), !(called(c), defined_fn(c)), !(c = "h", called("f")).
+lonely(c) :- called(_, c), !(called(_, c), defined_fn(_, c)), !(c = "h", called(_, "f")).
 .output near, out_of_loop, fn_with_call, own, lonely
 "#;
     let out = dir.join("out");
@@ -1147,6 +1147,8 @@ fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
         (".decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl rr303_key(m: symbol)\nrr303_key(m) :- imp(_, m), defn(_, m).\n.output rr303_key\n", "RR303: `rr303_key`"),
         // RR324: a per-file rule binds no document and negates a document's relation.
         (".decl want(m: symbol)\nwant(\"os\").\n.decl rr324_gone(m: symbol)\nrr324_gone(m) :- want(m), !imp(_, m).\n.output rr324_gone\n", "RR324: `rr324_gone`"),
+        // RR326: a staged relation its stage makes per document names no document.
+        (".decl rr326_named(m: symbol) cross_file staged\nrr326_named(m) :- imp(_, m).\n.output rr326_named\n", "RR326: `rr326_named`"),
     ];
     for (rules, code) in refused {
         let err = parse(&format!("{FACTS}{rules}")).map(|_| ()).unwrap_err().to_string();
@@ -1154,13 +1156,17 @@ fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
     }
     // The rewrites: a relation that names its document, and a relation of names a stage makes. Two reads tied by
     // `@doc(a) = @doc(b)` (through `b = c`, as the JSON translator writes its metavariables) are one document's.
-    let good = format!("{FACTS}.decl dep(d: doc, m: symbol) cross_file\ndep(d, m) :- imp(d, m).\n.decl named(m: symbol) cross_file staged\nnamed(m) :- imp(_, m).\n\
-        .decl seen(n: node)\nseen(n) :- node(_, n, \"import\", _, _), text(n, m), named(m).\n\
+    let good = format!("{FACTS}.decl dep(d: doc, m: symbol) cross_file\ndep(d, m) :- imp(d, m).\n.decl named(d: doc, m: symbol) cross_file staged\nnamed(d, m) :- imp(d, m).\n\
+        .decl seen(n: node)\nseen(n) :- node(_, n, \"import\", _, _), text(n, m), named(_, m).\n\
         .decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl tied(m: symbol)\ntied(m) :- imp(d, m), defn(d, m).\n\
         .decl same_doc(m: symbol)\nsame_doc(m) :- node(_, a, \"def\", _, _), text(a, m), node(_, c, \"import\", _, _), b = c, text(b, m), @doc(a) = @doc(b).\n\
         .decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n.decl ls(m: symbol) cross_file\nls(m) :- dir_entry(\"src\", m, 0), imp(_, m).\n\
-        .decl want(m: symbol)\nwant(\"os\").\n.decl gone(m: symbol)\ngone(m) :- want(m), !named(m).\n.output dep, seen, tied, same_doc, ls, gone\n\
-        .violation listed(at: place) cross_file \"listed\"\nlisted(@place(m, 1)) :- dir_entry(\"src\", m, 0).\n");
+        .decl want(m: symbol)\nwant(\"os\").\n.decl gone(m: symbol)\ngone(m) :- want(m), !named(_, m).\n.output dep, seen, tied, same_doc, ls, gone\n\
+        .violation listed(at: place) cross_file \"listed\"\nlisted(@place(m, 1)) :- dir_entry(\"src\", m, 0).\n\
+        .decl own(d: doc, m: symbol) staged\nown(d, m) :- imp(d, m).\n.decl step(m: symbol, b: symbol)\nstep(m, b) :- node(_, n, \"base\", _, _), text(n, m), text(n, b).\n\
+        .decl up(m: symbol) cross_file staged\nup(m) :- own(_, m).\nup(b) :- up(m), step(m, b).\n.output up\n");
+    // A walk of every file's rows (`pc_mans` through a class's bases), `cross_file staged` with no `doc` column: its rule
+    // reading itself is the stage's cross part, no rule made per document (RR326).
     let v = parse(&good).unwrap();
     let printed = print_version(&v).unwrap();
     assert!(printed.contains(".decl dep(d: doc, m: symbol) cross_file") && printed.contains(".decl imp(d: doc, m: symbol)"), "the `doc` columns print as `doc`: {printed}");
@@ -5357,22 +5363,23 @@ ends(l) :- kind(n, "expression_statement"), node_to_last_token(n, t), token_line
 /// C's directives as facts (decision 0327, mode (a)): a rule reading `c_include`, `c_guard` or `c_define` of a path
 /// asks for the file's directives (`c_pp_file_req`), answered inside the fixpoint as a file's lines are. Only the
 /// relations the program declares are made. `h.h` is no document (a `.h` file is C++'s): it is asked for in the next
-/// wave, once `a.c`'s include names it.
+/// wave, once `a.c`'s include names it. The directives are the run's rows of no document, keyed by path, and `seen`
+/// follows includes from one file into another: their readers are the cross part's, declared (decision 0729 rule 3).
 #[test]
 fn c_directives_are_answered_by_file() {
     let rule = r#"
 .language c
 #include "c/preprocess.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
-.decl inc(p: symbol, form: symbol, s: symbol)
-inc(p, f, s) :- c_file(p), c_include(p, _, "include", f, s).
-.decl seen(p: symbol)
-seen(p) :- c_file(p).
+.decl c_file(d: doc, p: symbol)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl inc(p: symbol, form: symbol, s: symbol) cross_file
+inc(p, f, s) :- c_file(_, p), c_include(p, _, "include", f, s).
+.decl seen(p: symbol) cross_file
+seen(p) :- c_file(_, p).
 seen(h) :- seen(p), c_include(p, _, "include", "quote", s), h = substr(s, 1, strlen(s) - 2).
-.decl guard(p: symbol, n: symbol)
+.decl guard(p: symbol, n: symbol) cross_file
 guard(p, n) :- seen(p), c_guard(p, _, n).
-.decl macro(p: symbol, n: symbol, ps: symbol, v: symbol)
+.decl macro(p: symbol, n: symbol, ps: symbol, v: symbol) cross_file
 macro(p, n, ps, v) :- seen(p), c_define(p, _, n, 1, ps, v, _, _).
 .output inc, guard, macro
 "#;
@@ -5392,20 +5399,21 @@ fn c_units_are_preprocessed_under_their_configurations() {
     let rule = r#"
 .language c
 #include "c/preprocess.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl c_file(d: doc, p: symbol) staged  // each file's own, named by its document: `c_tu` is staged (RR326)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
 c_lang("on", "c", "gnu17").
 c_lang("off", "c", "gnu17").
 c_predefine("on", 0, "FAST", "1").
 c_predefine("on", 1, "LEVEL", "2").
 c_predefine("off", 1, "LEVEL", "1").
 c_include_dir(c, 0, "sys", "angle") :- c_lang(c, _, _).
-c_tu(p, c) :- c_file(p), c_lang(c, _, _).
-.decl taken(c: symbol, p: symbol, at: number, t: number)
+c_tu(p, c) :- c_file(_, p), c_lang(c, _, _).
+// A unit's answers under a configuration are the run's: the cross part's (decision 0729 rule 3).
+.decl taken(c: symbol, p: symbol, at: number, t: number) cross_file
 taken(c, p, at, t) :- c_pp_cond_taken(_, s, p, at, t), c_cfg_spec(c, s).
-.decl entered(c: symbol, p: symbol, d: number)
+.decl entered(c: symbol, p: symbol, d: number) cross_file
 entered(c, p, d) :- c_pp_included(_, s, _, _, p, d), c_cfg_spec(c, s).
-.decl read(c: symbol, p: symbol)
+.decl read(c: symbol, p: symbol) cross_file
 read(c, p) :- c_pp_read(_, s, p), c_cfg_spec(c, s).
 .output taken, entered, read
 "#;
@@ -5427,17 +5435,17 @@ fn c_includes_resolve_by_the_search_order() {
     let rule = r#"
 .language c
 #include "c/includes.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl c_file(d: doc, p: symbol) staged  // each file's own, named by its document: `c_tu` is staged (RR326)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
 c_lang("c", "c", "gnu17").
 c_include_dir("c", 0, "sys1", "angle").
 c_include_dir("c", 0, "sys2", "system").
-c_tu(p, "c") :- c_file(p).
+c_tu(p, "c") :- c_file(_, p).
 .decl res(f: symbol, p: symbol)
 res(f, p) :- c_resolved(_, f, _, _, p).
 .decl unres(f: symbol, n: symbol)
 unres(f, n) :- c_unresolved(_, f, _, n).
-.decl entered(p: symbol)
+.decl entered(p: symbol) cross_file
 entered(p) :- c_pp_included(_, _, _, _, p, _).
 .output res, unres, entered
 "#;
@@ -5459,8 +5467,8 @@ fn c_includes_resolve_over_a_configuration_of_stated_tables() {
     let rule = r#"
 .language c
 #include "c/includes.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl c_file(d: doc, p: symbol) staged  // each file's own, named by its document: `c_tu` is staged (RR326)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
 c_lang("c", "c", "gnu17").
 c_include_dir("c", 0, "sys1", "angle").
 c_include_dir("c", 0, "sys2", "system").
@@ -5468,7 +5476,7 @@ c_predefine("c", 0, "X", "1").
 c_config_undef("c", 1, "Y").
 c_feature("c", "__has_builtin", "__builtin_expect", 1).
 c_fixed("c", "__DATE__", "Jan  1 1970").
-c_tu(p, "c") :- c_file(p).
+c_tu(p, "c") :- c_file(_, p).
 .decl res(f: symbol, p: symbol)
 res(f, p) :- c_resolved(_, f, _, _, p).
 .output res
@@ -5490,7 +5498,7 @@ fn a_c_runs_included_headers_are_its_documents() {
 .decl sources__library(p: symbol, m: symbol, g: symbol, c: symbol)
 .decl docs(p: symbol)
 docs(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
-.decl libs(m: symbol)
+.decl libs(m: symbol) cross_file
 libs(m) :- sources__library(_, m, "c", _).
 .output docs, libs
 "#;
@@ -5514,15 +5522,16 @@ fn c_configurations_come_from_compile_commands_and_a_profile() {
 .language c
 #include "c/compile-commands.rerail"
 #include "c/preprocess.rerail"
-.decl pre(n: symbol, b: symbol, o: number)
+// A configuration's tables are the run's: the cross part's (decision 0729 rule 3).
+.decl pre(n: symbol, b: symbol, o: number) cross_file
 pre(n, b, o) :- c_predefine(_, o, n, b).
-.decl und(n: symbol)
+.decl und(n: symbol) cross_file
 und(n) :- c_config_undef(_, _, n).
-.decl dirs(d: symbol, k: symbol)
+.decl dirs(d: symbol, k: symbol) cross_file
 dirs(d, k) :- c_include_dir(_, _, d, k).
-.decl lang(t: symbol, l: symbol, s: symbol)
+.decl lang(t: symbol, l: symbol, s: symbol) cross_file
 lang(t, l, s) :- c_tu(t, c), c_lang(c, l, s).
-.decl taken(at: number, t: number)
+.decl taken(at: number, t: number) cross_file
 taken(at, t) :- c_pp_cond_taken(_, _, "a.c", at, t).
 .output pre, und, dirs, lang, taken
 "#;

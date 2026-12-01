@@ -41,12 +41,15 @@ impl SegmentBytes {
     pub fn range(&self, at: usize, len: usize) -> Option<SegmentBytes> {
         (at.checked_add(len)? <= self.len).then(|| SegmentBytes { block: self.block.clone(), at: self.at + at, len })
     }
-    /// `bytes` alone, in a block of their own (a test's entry, an entry not stored).
-    pub fn of(bytes: &[u8]) -> SegmentBytes {
-        let block = rerail_blocks::alloc::host(kind::JOURNAL, rerail_blocks::journal::reserve_for(1, std::iter::once(bytes.len()), ALIGN).next_multiple_of(rerail_blocks::block::PAGE));
+    /// An entry of `len` bytes alone, in a block of its own (a test's entry, an entry not stored), written where it
+    /// is read by `write`, as a segment's entry is by its maker (`SegmentWriter::put`).
+    pub fn made(len: usize, write: impl FnOnce(&mut [u8])) -> SegmentBytes {
+        let block = rerail_blocks::alloc::host(kind::JOURNAL, rerail_blocks::journal::reserve_for(1, std::iter::once(len), ALIGN).next_multiple_of(rerail_blocks::block::PAGE));
         rerail_blocks::journal::init(&block, 1);
-        let at = rerail_blocks::journal::put(&block, bytes, ALIGN, 0, 0);
-        SegmentBytes { block: block.freeze(), at, len: bytes.len() }
+        let at = rerail_blocks::journal::place(&block, len, ALIGN, 0, 0).expect("room for the one entry it was sized for");
+        // SAFETY: `at..at + len` was just placed in the block, for this entry alone.
+        write(unsafe { std::slice::from_raw_parts_mut(block.ptr::<u8>(at), len) });
+        SegmentBytes { block: block.freeze(), at, len }
     }
 }
 

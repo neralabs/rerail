@@ -8,7 +8,16 @@
 pub mod label_parents_w8;
 #[cfg(target_arch = "aarch64")]
 pub mod label_leaves_w8;
-pub mod join_program;
+/// The delta operations' programs as the CPU device runs them (rerail-delta-device's `program_text` for its groups):
+/// NEON's at 8 lanes; on x86-64 AVX2's at 8 and AVX-512's at 16, with their operations (`x86`, decision 0747).
+#[cfg(target_arch = "aarch64")]
+pub mod delta;
+#[cfg(target_arch = "x86_64")]
+pub mod delta_avx2;
+#[cfg(target_arch = "x86_64")]
+pub mod delta_avx512;
+#[cfg(target_arch = "x86_64")]
+pub mod x86;
 pub mod lanes;
 pub mod stage_prof;
 mod sources;
@@ -16,12 +25,6 @@ mod sources;
 mod sort_merge_spike;
 
 pub use sources::*;
-
-/// The digests of `join_stages.uglykl` as the join program (`JOIN_PROGRAM`, decisions 0603, 0674) for views of format
-/// 0 (several), 16 and 16z, on a device other than Metal (`metal_join::program_pipe`): `join_run`, written by hand
-/// (`join_program`), which reads the views' format as the compiled reads do, so one Rust for each. Not `sources.rs`, which rerail-ukl-vec's tests write: device-metal's test (`join_rust`) holds these to
-/// the source.
-pub const JOIN_PROGRAM: [u64; 3] = [0x432628bd01e41b21, 0x8430daf987411c6b, 0x35f694dc0a4431e6];
 
 /// A group's launch, as a kernel's Rust reads it: its group's position, its threads' (each dimension's), and the
 /// groups'.
@@ -65,9 +68,9 @@ pub fn digest(text: &str, defines: &[(&str, &str)]) -> u64 {
     h
 }
 
-/// The join program's kernel (decision 0674: its chain's driver): on the CPU it runs only as its SIMD Rust
-/// (`join_program::join_run`), never its UKL's build, until the user says otherwise. Every other kernel runs its Rust
-/// where it has it, else its UKL.
+/// The join program's kernel (decision 0674: its chain's driver), which never runs on the CPU: its Rust was deleted
+/// (decision 0724, setfix's classes are the CPU's joins), and its UKL's build never runs in its place. Every other
+/// kernel runs its Rust where it has it, else its UKL.
 pub const JOIN_KERNELS: [&str; 1] = ["join_run"];
 
 /// Whether `text`, specialized by `defines`, is the join program (`JOIN_PROGRAM` defined, its kernels compiled).
@@ -75,24 +78,71 @@ pub fn is_join_program(text: &str, defines: &[(&str, &str)]) -> bool {
     (defines.iter().any(|(n, _)| *n == "JOIN_PROGRAM") || text.contains("#define JOIN_PROGRAM ")) && text.contains(", join_run,")
 }
 
+/// The CPU device's group on this processor: the width of the delta programs' Rust it runs (decision 0747). 16 lanes
+/// on x86-64 with AVX-512 (`delta_avx512`), else 8: aarch64's NEON (`delta`) and x86-64's AVX2 (`delta_avx2`). A
+/// processor with none of them has no delta Rust, and the device refuses its programs (`kernels`).
+pub fn cpu_group() -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    if x86::avx512() {
+        return 16;
+    }
+    8
+}
+
+/// The delta programs' Rust this processor runs: their digests and their kernels by digest, of the set of its
+/// features (`cpu_group`'s), or none.
+type DeltaSet = (&'static [u64], fn(u64) -> Vec<(&'static str, Kernel)>);
+#[cfg(target_arch = "aarch64")]
+fn delta_set() -> Option<DeltaSet> {
+    Some((&delta::PROGRAMS, delta::kernels))
+}
+#[cfg(target_arch = "x86_64")]
+fn delta_set() -> Option<DeltaSet> {
+    if x86::avx512() {
+        Some((&delta_avx512::PROGRAMS, delta_avx512::kernels))
+    } else if x86::avx2() {
+        Some((&delta_avx2::PROGRAMS, delta_avx2::kernels))
+    } else {
+        None
+    }
+}
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+fn delta_set() -> Option<DeltaSet> {
+    None
+}
+
+/// Whether `text` is a delta operations' program for the CPU's groups (rerail-delta-device's `program_text` for groups
+/// of one SIMD group: its threads defined at its top).
+pub fn is_cpu_delta_program(text: &str) -> bool {
+    text.starts_with("#define DELTA_TG ")
+}
+
 /// The kernels of the program `text` (specialized by `defines`) that run as Rust on this processor: each its name
 /// and Rust. None where no kernel here was written from that text and those defines.
 ///
-/// The join program whose text or defines are not the ones `join_program` was written from is an error: its UKL's build
-/// never runs in the Rust's place (it is orders of magnitude slower, and nothing would say so).
+/// The join program is an error here (decision 0724: it has no Rust, and its UKL's build never runs on the CPU).
+/// So is a delta program for the CPU's groups (`is_cpu_delta_program`) that is not one `delta` was written from, where
+/// `delta` is Rust.
 pub fn kernels(text: &str, defines: &[(&str, &str)]) -> Result<Vec<(&'static str, Kernel)>, String> {
+    if is_join_program(text, defines) {
+        return Err("the join program does not run on the CPU (decision 0724: setfix's classes are the CPU's joins)".to_owned());
+    }
     let d = digest(text, defines);
     let mut out: Vec<(&'static str, Kernel)> = Vec::new();
     #[cfg(target_arch = "aarch64")]
     if d == LABEL_PASSES_16 {
         out.push(("label_parents", label_parents_w8::label_parents_w8));
     }
-    if JOIN_PROGRAM.contains(&d) {
-        out.push(("join_run", join_program::join_run));
-    } else if is_join_program(text, defines) {
+    if let Some((programs, kernels)) = delta_set()
+        && programs.contains(&d)
+    {
+        out.extend(kernels(d));
+    } else if is_cpu_delta_program(text) {
         return Err(format!(
-            "the join program's Rust (rerail_ukl_rust::join_program::join_run) was not written from this source (digest {d:#018x}): \
-             bring join_program to the source and JOIN_PROGRAM to its digests. Its UKL's build is not run in the Rust's place."
+            "a delta program whose Rust (rerail_ukl_rust::delta, delta_avx2 or delta_avx512, of this processor's \
+             features: decision 0747) was not written from this source (digest {d:#018x}): \
+             write it again (UKL_RS_WRITE=1 cargo test -p rerail-delta-device the_cpu_programs_rust). Its UKL's build \
+             is not run in the Rust's place."
         ));
     }
     Ok(out)
@@ -109,14 +159,12 @@ mod tests {
         assert_ne!(super::digest(text, &[("UKL_CONSTANT_0", "15")]), super::digest(text, &[("UKL_CONSTANT_0", "16")]));
     }
 
-    /// Another text, or the same with another define, has no kernel here: its compiler's build runs.
-    /// A join program that is not the source `join_run` was written from is refused: its UKL's build does not run in
-    /// the Rust's place.
+    /// The join program is refused on the CPU (decision 0724): no Rust, and its UKL's build does not run.
     #[test]
-    fn a_changed_join_program_is_refused() {
+    fn the_join_program_is_refused() {
         let text = "#define JOIN_PROGRAM 1\nUKL_DEFINE_KERNEL(join, join_run, ...)\n";
         let e = super::kernels(text, &[]).unwrap_err();
-        assert!(e.contains("join_run") && e.contains("not written from this source"), "{e}");
+        assert!(e.contains("does not run on the CPU"), "{e}");
         // The same source without `JOIN_PROGRAM` compiles none of those kernels.
         assert!(super::kernels("UKL_DEFINE_KERNEL(join, join_run, ...)\n", &[]).unwrap().is_empty());
     }

@@ -61,7 +61,7 @@ fn same_as_clang(backend: Backend, main: &str, min_tokens: usize) {
         let show = |v: &[String]| v[k.saturating_sub(8)..(k + 8).min(v.len())].join(" ");
         panic!("token {k} differs (ours {}, clang {}):\n  ours:  {}\n  clang: {}", a.len(), b.len(), show(&a), show(&b));
     }
-    assert!(a.len() > min_tokens, "too few tokens ({}) for {main}", a.len());
+    assert!(a.len() >= min_tokens, "too few tokens ({}) for {main}", a.len());
 }
 
 /// Each library header alone, for each backend: it takes what it needs by `#include`, and preprocesses as clang does.
@@ -71,12 +71,16 @@ fn every_library_header_stands_alone_on_every_backend() {
     let backends = [Backend::Metal { version: 310 }, Backend::Cuda { sm: 121 }, Backend::Cuda { sm: 70 }, Backend::Hip { wave: 32 }, Backend::Hip { wave: 64 }, Backend::Cpu, Backend::OpenCl, Backend::Vec];
     for backend in backends {
         // A body is included by its header, with its parameters, and refuses to stand alone.
-        for (name, _) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/")) {
-            // The shim's tokens, at least, and the header's own.
-            same_as_clang(backend, &format!("{dir}/{name}"), 300);
+        for (name, text) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/")) {
+            // The shim's tokens, at least, and the header's own; a header that includes nothing (a generated one of
+            // constants, `ukl/delta/layout.h`) has its own alone.
+            same_as_clang(backend, &format!("{dir}/{name}"), if text.contains("#include") { 300 } else { 0 });
         }
     }
 }
+
+/// The parameters a header takes from the grammar that includes it, as JSON's printed tier defines them.
+const PARAMETERS: &[(&str, &str, &str)] = &[("ukl/lex_run.h", "UKL_LEX_LANES", "4u"), ("ukl/lex_run.h", "UKL_LEX_TYPES", "3u"), ("ukl/lex_run.h", "UKL_LEX_CARRIES", "uint32_t")];
 
 /// The OpenCL gate (decision 0440 §3.5): each library header, preprocessed for OpenCL, is OpenCL C 1.2 that clang's
 /// front end accepts: with the SIMD group emulated (width 32), and at width 1.
@@ -88,7 +92,14 @@ fn every_library_header_is_opencl_c_1_2() {
     for width in ["32u", "8u", "1u"] {
         for (name, _) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/")) {
             let main = format!("{dir}/{name}");
-            let src = Preprocess::new(Backend::OpenCl).define("UKL_SIMD_WIDTH", Some(width)).run(&main).unwrap_or_else(|e| panic!("{e}"));
+            // A header with a grammar's parameters (the printer defines them before it is included) takes a grammar's.
+            let mut p = Preprocess::new(Backend::OpenCl).define("UKL_SIMD_WIDTH", Some(width));
+            for &(header, n, v) in PARAMETERS {
+                if header == *name {
+                    p = p.define(n, Some(v));
+                }
+            }
+            let src = p.run(&main).unwrap_or_else(|e| panic!("{e}"));
             let file = tmp.join(format!("{}.cl", name.replace('/', "_")));
             std::fs::write(&file, &src).unwrap();
             let Ok(o) = Command::new("clang").args(["-x", "cl", "-cl-std=CL1.2", "-fsyntax-only", "-Werror=implicit-function-declaration"]).arg(&file).output() else {

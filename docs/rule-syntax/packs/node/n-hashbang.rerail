@@ -27,9 +27,9 @@ checked(d) :- pkg_listed(d, "additionalExecutables").
 // runner(d, x): the interpreter d's shebang must name: executableMap[extension], else node.
 .decl runner(d: doc, x: symbol) staged
 runner(d, x) :- needs(d), doc(d, f, _), match(".*(?<e>\\.[^./]+)", f), option(cat("executableMap/", e), x).
-runner(d, "node") :- needs(d), doc(d, f, _), !mapped(f).
-.decl mapped(f: symbol) staged
-mapped(f) :- doc(_, f, _), match(".*(?<e>\\.[^./]+)", f), option(cat("executableMap/", e), _).
+runner(d, "node") :- needs(d), doc(d, f, _), !mapped(_, f).
+.decl mapped(d: doc, f: symbol) staged
+mapped(d, f) :- doc(d, f, _), match(".*(?<e>\\.[^./]+)", f), option(cat("executableMap/", e), _).
 // node_shebang(d): isNodeShebang: after `/usr/bin/env`, env's flags (-S, -i, --x, -u NAME, -P DIR, each ending
 // in a space) and assignments (NODE_ENV=production) are skipped, and the first word is the interpreter.
 .decl node_shebang(d: doc) staged

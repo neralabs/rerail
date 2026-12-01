@@ -156,6 +156,12 @@ fn elem_rows(out: &mut String, elems: &[crate::program::TokenElem]) {
             if e.whole != 0 {
                 let _ = write!(out, " whole{:x}", e.whole);
             }
+            if e.reads != 0 {
+                let _ = write!(out, " reads{}", e.reads);
+            }
+            if e.keeps != 0 {
+                let _ = write!(out, " keeps{}", e.keeps);
+            }
             if e.without != 0 {
                 let _ = write!(out, " w{:x}", e.without);
             }
@@ -269,6 +275,14 @@ pub fn rule_rows(out: &mut String, rules: &[u16]) {
     use std::fmt::Write as _;
     for (at, p) in rules.iter().enumerate() {
         let _ = writeln!(out, "  rule {at} @{p:04}");
+    }
+}
+
+/// The trial reads' rules' places (`Words::trials`): `trial N @P`.
+pub fn trial_rows(out: &mut String, trials: &[u16]) {
+    use std::fmt::Write as _;
+    for (at, p) in trials.iter().enumerate() {
+        let _ = writeln!(out, "  trial {at} @{p:04}");
     }
 }
 

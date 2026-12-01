@@ -1,0 +1,66 @@
+.policy "engine-host-computes-over-blocks" revision 1
+.description "Compute over a block's layout in an operation the runner places: the host neither reads layouts (runs, layers, relations, header words) nor calls an operation's twin code itself."
+.language rust
+.mode log
+.scope include "native/crates/delta_exec/src/**/*.rs", "native/crates/delta_device/src/**/*.rs"
+#include "rust/rerail-engine.rerail"
+// The user (2026-11-30): "all computation should be happening in operations ... If that operation is much faster on
+// the CPU, it can be scheduled on the CPU, but for blocks only resident on remote GPU memory behind a slow bus, maybe
+// it will run on the GPU anyway". The executor's crates are the host: they declare, bind and launch operations, and
+// the runner places each one (the twin's Rust on the CPU, its UKL on a device). Host code that walks a layout, or
+// calls a twin's function directly, is a computation the runner cannot place: it always runs on the host, on bytes
+// that must first come to it. Test code is left out.
+//   Runs::new(l.block(0)).len()                          HOST_COMPUTE (a runs block's layout)
+//   Layer::new(b)  View::chain(…)  State::chain(…)       HOST_COMPUTE (a layer's, a state's)
+//   Read::matching(s, …)  s.live_ids()                    HOST_COMPUTE (a relation's rows)
+//   word::<u64>(b, AT)  gens::refs(b)  body_len(b)        HOST_COMPUTE (a header's words)
+//   rerail_delta_twins::cache::held(b)  cache_twin::holds(…)   HOST_COMPUTE (an operation's twin, run by the host)
+//   reads(src, s, tape, t)                               HOST_COMPUTE (a document's tape, read on the host)
+
+.violation HOST_COMPUTE(at: node) code "HOST_COMPUTE" "The host computes over a block's layout here: make it (a phase of) an operation with a twin and a UKL version, launched by the runner, which places it where its blocks lie."
+.decl host_compute(at: node)
+host_compute(at) :- path_call(_, t, x, at), layout_reader(t, x).
+.decl layout_reader(t: symbol, x: symbol)
+layout_reader("Runs", "new"). layout_reader("Layer", "new"). layout_reader("View", "chain"). layout_reader("State", "chain").
+layout_reader("Read", "matching"). layout_reader("Read", "end"). layout_reader("Read", "get"). layout_reader("Read", "scan").
+layout_reader("Relation", "new"). layout_reader("Parts", "sealed").
+host_compute(at) :- method_call(_, "live_ids", at).
+// A header's words, by blocks' functions (`gens::word(bytes, at)`, `words(bytes, at, n)`, `body_len(bytes)`,
+// `refs(bytes)`), not a method of that name.
+host_compute(at) :- call_name(c, x, at), header_word(x, k), call_arg(c, k, _), !method_call(c, _, _).
+.decl header_word(x: symbol, k: number)  // the function, and the argument it has at least
+header_word("word", 1). header_word("words", 1). header_word("body_len", 0). header_word("refs", 0).
+host_compute(at) :- twin_call(_, at).
+host_compute(at) :- call_name(c, "reads", at), kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier").
+HOST_COMPUTE(at) :- host_compute(at), docof(at, d), !engine_test_doc(d), !in_engine_test(at), !in_operation(at).
+
+.test host_computes exactly
+    .fixture "native/crates/delta_exec/src/l1.rs" ```
+        fn read_docs(l: &Launch, s: &View, b: &[u8]) -> usize {
+            let n = Runs::new(l.block(0)).len();
+            let h = rerail_blocks::layer::Layer::new(b);
+            let k = Read::matching(s, &cols, &key).count() + s.live_ids().count();
+            let w = word::<u64>(b, 8) + gens::refs(b).len();
+            let held = rerail_delta_twins::cache::held(b) && cache_twin::holds(b, 3);
+            let r = reads(src, s, tape, t);
+            let v = Vec::new();
+            dir.reads(3);
+            let i = BlobId(g).words() + words(n) + dir.refs(id).len();
+            n
+        }
+        #[cfg(test)]
+        fn t(b: &[u8]) -> usize { Runs::new(b).len() }
+        fn load(c: &mut Ctx<'_, '_, '_>, t: Tile) { let n = plan(c.read(0)); }
+        fn plan(b: &[u8]) -> i64 { word(b, 0) + Runs::new(b).len() as i64 }
+        fn load_facts(_: &Table<'_>, slot: usize, bytes: &[u8]) -> Vec<Vec<i64>> { vec![vec![word(bytes, 0)]] }
+        ```
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":2
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":3
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":4
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":4
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":5
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":5
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":6
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":6
+    .expect HOST_COMPUTE at "native/crates/delta_exec/src/l1.rs":7
+.end

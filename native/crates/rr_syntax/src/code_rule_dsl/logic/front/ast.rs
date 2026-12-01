@@ -21,6 +21,9 @@ pub struct Branded {
     pub atom: u32,
 }
 
+rerail_blocks::pod_struct!(enum Class { Name, Kind, Field });
+rerail_blocks::pod_struct!(Branded { class, atom });
+
 impl Branded {
     pub fn name(atom: u32) -> Branded {
         Branded { class: Class::Name, atom }

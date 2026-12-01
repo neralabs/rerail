@@ -21,7 +21,7 @@
 //! A probe's pairs are read from the arena block by block, in left row order. A tile join's pairs come in tile order, so they are
 //! sorted into the kernel's order (left row, then right row).
 
-use super::join::{Arena, Column, Fused, Keyed, Pass, ProbeJob, ProbeOne};
+use super::join::{Arena, Column, Fused, Keyed, Pass, ProbeOne};
 use super::tile::{Resident, TileJob};
 use rerail_accel::kernel::{JoinBy, Keys, Kernel, Output};
 use std::collections::HashMap;
@@ -146,8 +146,6 @@ fn group(keys: &Keys) -> Result<Resident, String> {
 /// One join of the batch, between its passes.
 enum Job {
     Probe { left: Vec<Column>, right: Arc<Keyed>, job: ProbeOne },
-    /// A probe on a device without addresses (`Fused::can`): its own count, scan and scatter.
-    Each { left: Vec<Column>, right: Arc<Keyed>, job: ProbeJob },
     Tile { left: Resident, right: Arc<Resident>, job: Box<TileJob> },
 }
 
@@ -224,9 +222,6 @@ fn start_on(mut space: std::sync::MutexGuard<'_, Space>, ks: &[&Kernel], scratch
     let device = super::join::device()?;
     let gates = gates(ks);
     let held: Vec<Arc<rerail_accel::col::Gate>> = rerail_accel::score::phase("encode", || gates.into_iter().filter(|g| g.hold(device, |e| pass.wait_for_event(e, 1))).collect());
-    // The fused sorts and probes read their jobs through device addresses: a device without them takes the radix
-    // sort and each probe's own count, scan and scatter.
-    let fusing = Fused::can();
     // The arena every probe's pairs go to: two a left row expected, at least 64 a probe.
     let (mut cap, mut blocks) = (0usize, 0usize);
     for k in ks {
@@ -266,7 +261,7 @@ fn start_on(mut space: std::sync::MutexGuard<'_, Space>, ks: &[&Kernel], scratch
                 let right_keyed = match kept {
                     Some(Entry::Sorted(r)) => r,
                     _ => {
-                        let (keyed, read) = if fusing && small(right) {
+                        let (keyed, read) = if small(right) {
                             small_sorts += 1;
                             let cols = rerail_accel::score::phase("upload", || right.iter().map(Column::raw).collect::<Result<Vec<_>, _>>())?;
                             rerail_accel::score::phase("encode", || fused.sort(cols))?
@@ -289,13 +284,8 @@ fn start_on(mut space: std::sync::MutexGuard<'_, Space>, ks: &[&Kernel], scratch
                     }
                 };
                 let left = rerail_accel::score::phase("upload", || left.iter().map(Column::raw).collect::<Result<Vec<_>, _>>())?;
-                if fusing {
-                    let job = rerail_accel::score::phase("encode", || fused.probe(&left, &right_keyed, &mut arena))?;
-                    Job::Probe { left, right: right_keyed, job }
-                } else {
-                    let job = rerail_accel::score::phase("encode", || ProbeJob::encode(&pass, &left, &right_keyed, 0))?;
-                    Job::Each { left, right: right_keyed, job }
-                }
+                let job = rerail_accel::score::phase("encode", || fused.probe(&left, &right_keyed, &mut arena))?;
+                Job::Probe { left, right: right_keyed, job }
             }
             JoinBy::Tile => {
                 let right = match kept {
@@ -373,7 +363,7 @@ impl Started {
         let mut respill = Fused::default();
         let mut tables2: Vec<super::join::Held> = Vec::new();
         let mut second = false;
-        let need = overflowed || jobs.iter().any(|j| matches!(j, Job::Tile { .. }) || matches!(j, Job::Each { job, .. } if job.overflowed()));
+        let need = overflowed || jobs.iter().any(|j| matches!(j, Job::Tile { .. }) );
         let mut done = Vec::with_capacity(jobs.len());
         if !need {
             done = jobs;
@@ -386,11 +376,6 @@ impl Started {
                         let own = spill.as_mut().expect("the spills' arena");
                         let job = rerail_accel::score::phase("encode", || respill.probe(&left, &right, own))?;
                         Job::Probe { left, right, job }
-                    }
-                    Job::Each { left, right, job } if job.overflowed() => {
-                        second = true;
-                        let job = rerail_accel::score::phase("encode", || job.rescatter(&pass, &left, &right))?;
-                        Job::Each { left, right, job }
                     }
                     Job::Tile { left, right, job } => {
                         let keys: Vec<usize> = (0..left.columns.len()).collect();
@@ -420,7 +405,6 @@ impl Started {
                         let from = if spilled[i] { spill.as_ref().expect("the spills' arena") } else { &arena };
                         job.view(from).map(Output::View).ok_or_else(|| format!("join {i}: its pairs did not fit their exact space"))
                     }
-                    Job::Each { job, .. } => Ok(Output::Pairs(job.pairs())),
                     Job::Tile { job, .. } => Ok(Output::Pairs(job.pairs())),
                 })
                 .collect()

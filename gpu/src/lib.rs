@@ -7,7 +7,7 @@
 #![cfg(any(target_os = "macos", target_os = "linux", windows))]
 
 // The device layer, below the preprocessor (`rerail-device`): its paths are this crate's too.
-pub use rerail_device::{compute_kernel, compute_kernel_cpu, compute_kernel_grid, compute_kernel_opencl, device, os, shared, store, Pod};
+pub use rerail_device::{compute_kernel, compute_kernel_cpu, compute_kernel_grid, compute_kernel_opencl, device, os, pod_struct, shared, store, Pod};
 /// The preprocessor and its targets (decision 0645), for a caller that names one.
 pub use rerail_ukl as ukl;
 #[cfg(not(target_os = "macos"))]
@@ -16,6 +16,8 @@ pub use rerail_device::compute_kernel_cuda;
 pub use rerail_device::compute_kernel_metal;
 pub mod kernels;
 pub mod library;
+/// A grammar's tier 1, its token pass and its long pass on the device, from a file's bytes (decision 0726).
+pub mod lex;
 /// A batch of tapes' auxiliary indexes built on the device (decision 0656 step 2).
 pub mod aux_index;
 /// UglyCL programs run on the device (decision 0731 §2).
@@ -26,9 +28,13 @@ mod device_tests;
 #[cfg(test)]
 mod library_tests;
 #[cfg(test)]
+mod bitlex_tests;
+#[cfg(test)]
 mod matrix_tests;
 #[cfg(test)]
 mod uglycl_tests;
+#[cfg(test)]
+mod match_tests;
 
 /// A device's preprocessing of UKL (`rerail_ukl`), which the device layer, below the preprocessor, does not do.
 pub trait Preprocessing {

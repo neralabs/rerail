@@ -27,6 +27,9 @@ use crate::Error;
 /// word 16 bits; the CPU's word is 64.
 pub const EARLY_BITS: u32 = 16;
 
+/// The interpreted walk's last template where none is open: no kind's place.
+const NO_TEMPLATE: u32 = u32::MAX;
+
 /// An operation. Operands are earlier values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlockOp {
@@ -574,13 +577,6 @@ pub struct Level {
     pub depths: Option<(u16, u16)>,
 }
 
-impl Level {
-    /// The walk's state bits of its templates: each one's kind and level, `nest` of them.
-    pub fn frame_bits(&self) -> u8 {
-        8 * self.nest
-    }
-}
-
 /// A kind of region (`Walk`). `opener` and `closer` are outside the group; `open`, `fill` and
 /// the empty openers are its members, the values the rest of the program reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -604,7 +600,7 @@ pub struct WalkKind {
     /// The kinds, by place, one of which the last region closed at its second closer (`or`, a
     /// template's `$`) of the kinds with no `after` must be (0: none; a template's tail back to
     /// its string's kind).
-    pub after: u16,
+    pub after: u32,
     /// With `after`: a close at its own closer, not its second, ends the last (`Walk`).
     pub resumes: bool,
 }
@@ -631,8 +627,63 @@ impl Walk {
     }
 
     /// The kinds with no `after`, as a mask by place.
-    pub fn plain(&self) -> u16 {
+    pub fn plain(&self) -> u32 {
         self.kinds.iter().enumerate().filter(|(_, k)| k.after == 0).fold(0, |m, (i, _)| m | 1 << i)
+    }
+
+    /// Kind `k`'s number among the kinds a template is of (no `after`, an `or`): what a frame of the walk's state
+    /// holds, plus one (`WalkLayout`).
+    pub fn template_of(&self, k: usize) -> Option<u8> {
+        let is = |q: &WalkKind| q.after == 0 && q.or.is_some();
+        is(&self.kinds[k]).then(|| self.kinds[..k].iter().filter(|q| is(q)).count() as u8)
+    }
+
+    /// Its state's layout from one block to the next.
+    pub fn layout(&self) -> WalkLayout {
+        // The bits that hold the numbers 0 to `n`.
+        let bits = |n: usize| (usize::BITS - n.leading_zeros()) as u8;
+        let kinds = self.kinds.len();
+        let open = bits(kinds);
+        let flags = open + 2;
+        let templates = (0..kinds).filter(|&k| self.template_of(k).is_some()).count();
+        let conditioned = self.kinds.iter().any(|k| k.after != 0);
+        let (tkind, tlevel) = if conditioned { (bits(templates), self.level.map_or(0, |l| bits(usize::from(l.max)))) } else { (0, 0) };
+        WalkLayout { open, flags, last: flags + kinds as u8, tkind, tlevel, frames: self.level.map_or(1, |l| l.nest) }
+    }
+}
+
+/// A walk's state from one block to the next, as one carried field (`native_cpu_block::WalkState`), each part as wide
+/// as the walk's kinds need: from bit 0, the kind open at the block's end, plus one (0: none), in `open` bits; then two,
+/// the hidden bytes it hides past its end (a closer's, an empty literal's); from `flags`, bit `flags + k` that kind
+/// `k`'s closer has no byte left in the file (its `else` is taken from there on, with no scan); with a kind with
+/// `after`, from `last`, the frames of the templates open, the nearest first, each `frame()` bits: its template's number
+/// among the kinds a template is of, plus one (0: none; `Walk::template_of`), in `tkind` bits, and with a level, its
+/// level above them in `tlevel`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalkLayout {
+    pub open: u8,
+    pub flags: u8,
+    pub last: u8,
+    pub tkind: u8,
+    pub tlevel: u8,
+    /// The frames kept: a level's `nest`, else one.
+    pub frames: u8,
+}
+
+impl WalkLayout {
+    /// A frame's bits.
+    pub fn frame(&self) -> u8 {
+        self.tkind + self.tlevel
+    }
+
+    /// The frames' bits.
+    pub fn frame_bits(&self) -> u8 {
+        self.frame() * self.frames
+    }
+
+    /// The state's bits.
+    pub fn width(&self) -> u32 {
+        u32::from(self.last) + u32::from(self.frame_bits())
     }
 }
 
@@ -908,9 +959,23 @@ impl BlockProgram {
                 return Err(format!("walk {w}: made values outside its group, or read ones inside it"));
             }
             let plain = walk.plain();
-            let ors = walk.kinds.iter().enumerate().filter(|(_, k)| k.or.is_some()).fold(0u16, |m, (i, _)| m | 1 << i);
-            if walk.kinds.iter().any(|k| k.after != 0) && (walk.kinds.len() > 15 || walk.kinds.iter().any(|k| k.after & !(plain & ors) != 0 || k.after != 0 && (k.empty.is_some() || k.outside))) {
-                return Err(format!("walk {w}: an `after` naming a kind with one or with no `or`, on a kind with an `else` or `outside`, or past 15 kinds"));
+            let ors = walk.kinds.iter().enumerate().filter(|(_, k)| k.or.is_some()).fold(0u32, |m, (i, _)| m | 1 << i);
+            if walk.kinds.len() > 32 || walk.kinds.iter().any(|k| k.after & !(plain & ors) != 0 || k.after != 0 && (k.empty.is_some() || k.outside)) {
+                return Err(format!("walk {w}: an `after` naming a kind with one or with no `or`, on a kind with an `else` or `outside`, or past 32 kinds"));
+            }
+            // Its state is one carried word (`WalkLayout`).
+            let lay = walk.layout();
+            if lay.width() > 64 {
+                return Err(format!(
+                    "walk {w}: its state takes {} bits, past a word's 64: {} for the kind open and the hidden bytes, {} kinds' flags, {} frames of {} bits (a template's number, {} bits; its level, {})",
+                    lay.width(),
+                    lay.flags,
+                    walk.kinds.len(),
+                    lay.frames,
+                    lay.frame(),
+                    lay.tkind,
+                    lay.tlevel
+                ));
             }
             if walk.level.is_some_and(|l| l.max == 0 || l.max > 15 || !walk.kinds.iter().any(|k| k.after != 0) || !(1..=4).contains(&l.nest) || (l.nest > 1) != l.depths.is_some()) {
                 return Err(format!("walk {w}: a level of no `after` kind, a max not from 1 to 15, or a nest not from 1 to 4 (above 1 with its depths)"));
@@ -1413,8 +1478,8 @@ impl BlockProgram {
             let end = 64 * starts.get(f + 1).copied().unwrap_or(blocks);
             let mut resume = 64 * s;
             // The last kind with no `after` whose region closed at its second closer, a template's
-            // (none: 16, which no `after` names), and the level in its code (`Level`).
-            let mut last = 16u32;
+            // (none: `NO_TEMPLATE`, which no `after` names), and the level in its code (`Level`).
+            let mut last = NO_TEMPLATE;
             let mut level = 0u8;
             // The frames open in templates' code, the templates' and the brackets': `max` bounds them.
             let mut total = 0u8;
@@ -1424,7 +1489,7 @@ impl BlockProgram {
             loop {
                 let mut best: Option<(usize, usize)> = None;
                 for (k, kind) in walk.kinds.iter().enumerate() {
-                    if kind.after != 0 && !(last < 16 && level == 0 && (u32::from(kind.after) >> last) & 1 != 0) {
+                    if kind.after != 0 && !(last != NO_TEMPLATE && level == 0 && (kind.after >> last) & 1 != 0) {
                         continue;
                     }
                     if let Some(t) = next_bit(&values[usize::from(kind.opener)], resume, end)
@@ -1434,7 +1499,7 @@ impl BlockProgram {
                     }
                 }
                 // A bracket in a template's code before the opener: the level, then on past it.
-                if let Some(l) = walk.level.filter(|_| last < 16) {
+                if let Some(l) = walk.level.filter(|_| last != NO_TEMPLATE) {
                     let limit = best.map_or(end, |b| b.0);
                     let o = next_bit(&values[usize::from(l.opens)], resume, limit);
                     let c = next_bit(&values[usize::from(l.closes)], resume, limit);
@@ -1470,7 +1535,7 @@ impl BlockProgram {
                 set(&mut values[usize::from(kind.open)], t, t + 1);
                 // Its depth: the templates around it (a kind that resumes: around its string).
                 if let Some((d0, d1)) = walk.level.and_then(|l| l.depths) {
-                    let depth = if kind.resumes { around.len() } else if last < 16 { around.len() + 1 } else { 0 };
+                    let depth = if kind.resumes { around.len() } else if last != NO_TEMPLATE { around.len() + 1 } else { 0 };
                     if depth & 1 != 0 {
                         set(&mut values[usize::from(d0)], t, t + 1);
                     }
@@ -1487,7 +1552,7 @@ impl BlockProgram {
                 let wide = kind.or.filter(|&(c2, _)| (values[usize::from(c2)][c / 64] >> (c % 64)) & 1 != 0);
                 if kind.after == 0 && wide.is_some() {
                     // A template in a template's code: the outer one waits, to `nest` deep.
-                    if last < 16 {
+                    if last != NO_TEMPLATE {
                         if around.len() + 1 < nest {
                             around.push((last, level));
                         } else if let Some(l) = walk.level {
@@ -1506,7 +1571,7 @@ impl BlockProgram {
                 // A kind that resumes, closed at its own closer: the string ended, and the
                 // template around it, if one is, goes on.
                 if kind.resumes && wide.is_none() {
-                    (last, level) = around.pop().unwrap_or((16, 0));
+                    (last, level) = around.pop().unwrap_or((NO_TEMPLATE, 0));
                     total = total.saturating_sub(1);
                 }
                 let to = if kind.outside { c } else { c + usize::from(wide.map_or(kind.bytes, |o| o.1)) };

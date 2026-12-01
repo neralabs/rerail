@@ -645,8 +645,11 @@ pub fn refusals(f: &Fields<'_>, base: &Placed, n: usize, rules_of: &BTreeMap<&st
             || f.native(rel).is_some()
             || natives_read.contains(rel)
             // A native's rows are read by the strata its readers open (`components`, `dfs_first`): not copied into others.
-            // The reach index (decision 0119) is read in place by any stratum: its readers may be inlined.
-            || rules().any(|r| reads(r).iter().any(|a| f.native(a).is_some_and(|n| !matches!(n.kind, NativeKind::Reach | NativeKind::ReachThrough))))
+            // The reach index (decision 0119) is read in place by any stratum, and a Rust form's rows are read as any
+            // relation's, by index (`preparation::forms`): their readers may be inlined. Refused, the data layer's
+            // `p46_lint_name` over the form `nameref` was stored whole, every name asking `p46_not_name` (1.3 M rows of
+            // work), where inlined its reader's bound names alone asked.
+            || rules().any(|r| reads(r).iter().any(|a| f.native(a).is_some_and(|n| !matches!(n.kind, NativeKind::Reach | NativeKind::ReachThrough | NativeKind::Form))))
         {
             Some("a lattice or a native's")
         } else if f.demanded_or_gate(rel) {
@@ -1200,6 +1203,22 @@ pub(in crate::code_rule_dsl) fn chunk_observed(published: Option<Arc<Observed>>)
 pub(in crate::code_rule_dsl) fn observed_made(chunk: &SharedObserved) -> Observed {
     chunk.fold(true);
     chunk.made.as_ref().map(|m| std::mem::take(&mut *m.lock())).unwrap_or_default()
+}
+
+/// Decision 0742 §2: the observations `at` with what `layers` (strata's chunk observations, every job's handed in)
+/// observed added, in their order: a stratum's, from its chunk's as it began and the strata it reads from. Where none
+/// observed anything, `at` itself.
+pub(in crate::code_rule_dsl) fn observed_with(at: &Arc<Observed>, layers: &[&SharedObserved]) -> Arc<Observed> {
+    let mut observed: Option<Observed> = None;
+    for l in layers {
+        l.fold(true);
+        let Some(made) = l.made.as_ref() else { continue };
+        let made = made.lock();
+        if !made.is_empty() {
+            observed.get_or_insert_with(|| Observed::clone(at)).add(made.clone());
+        }
+    }
+    observed.map_or_else(|| Arc::clone(at), Arc::new)
 }
 
 /// The observations as last published: `None` while not observing.

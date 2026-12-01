@@ -56,9 +56,9 @@ regex_text(c, re, s) :- kind(c, "clause"), field(c, "body", b), kind(a, "atom"),
 // ---- what each column holds ------------------------------------------------------------------------------------
 
 // declared(rel, i, t): a `.decl` or `.violation` gives rel's column i the type t.
-.decl declared(rel: symbol, i: number, t: symbol) staged
-declared(rel, i, t) :- (kind(d, "declaration") ; kind(d, "violation_declaration")), field(d, "name", n), text(n, rel),
-    field(d, "columns", cl), child(cl, col, i), field(col, "type", ty), field(ty, "name", tn), text(tn, t).
+.decl declared(d: doc, rel: symbol, i: number, t: symbol) staged
+declared(dd, rel, i, t) :- (kind(d, "declaration") ; kind(d, "violation_declaration")), field(d, "name", n), text(n, rel),
+    field(d, "columns", cl), child(cl, col, i), field(col, "type", ty), field(ty, "name", tn), text(tn, t), docof(d, dd).
 
 // made(rel, i, k): core.rerail's producers of the span types (their columns are `span`; this says which kind).
 .decl made(rel: symbol, i: number, k: symbol)
@@ -77,7 +77,7 @@ made("match_group", 4, "match").
 // read from every file (a library declares what a pack reads), made by a stage before the files' rules and read by
 // each as an input (decisions 0709, 0729 rule 4).
 .decl holds_decl(rel: symbol, i: number, k: symbol) staged
-holds_decl(rel, i, "node") :- declared(rel, i, "node").
+holds_decl(rel, i, "node") :- declared(_, rel, i, "node").
 holds_decl(rel, i, k) :- made(rel, i, k).
 
 // holds_here(d, rel, i, k): document d's own rules put a k in rel's column i. What the rules put there is followed
@@ -100,7 +100,7 @@ var_holds(c, x, k) :- same(c, x, y), var_holds(c, y, k).
 // loc_reader(rel, i): a column typed `loc` reads whatever it is given (text, line, col, unset …): it says nothing
 // about what its variable holds.
 .decl loc_reader(rel: symbol, i: number) staged
-loc_reader(rel, i) :- declared(rel, i, "loc"), !made(rel, i, _).
+loc_reader(rel, i) :- declared(_, rel, i, "loc"), !made(rel, i, _).
 
 .decl span_kind(k: symbol)
 span_kind("line").

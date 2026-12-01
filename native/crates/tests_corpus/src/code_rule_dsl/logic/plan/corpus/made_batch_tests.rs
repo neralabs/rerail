@@ -284,10 +284,10 @@ fn a_removal_join_computes_docof_from_the_node() {
 lead(d) :- kind(i, "future_import_statement"), docof(i, d).
 .decl defined(f: node, t: symbol)
 defined(f, t) :- kind(f, "function_definition"), field(f, "name", x), text(x, t).
-.decl defined_name(t: symbol) cross_file staged
-defined_name(t) :- defined(_, t).
+.decl defined_name(d: doc, t: symbol) cross_file staged
+defined_name(d, t) :- defined(f, t), docof(f, d).
 .decl called(n: node)
-called(n) :- kind(c, "call"), field(c, "function", n), text(n, t), defined_name(t).
+called(n) :- kind(c, "call"), field(c, "function", n), text(n, t), defined_name(_, t).
 .decl late(n: node)
 late(n) :- called(n), docof(n, d), lead(d).
 .output called, late

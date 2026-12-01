@@ -33,7 +33,7 @@ pub struct Compiled {
     numbers: std::sync::OnceLock<native_cpu_stream::Numbers>,
 }
 
-/// The tape: format 16, in Python's table (decision 0631), as the lean parser writes it (`lean::sink`).
+/// The tape: format 16, in Python's table (decision 0631), as the lean parser's (`lean::Tape`).
 pub type Tape = rerail_tape_format::f16::Written;
 
 /// Python's format 16 table.
@@ -41,15 +41,14 @@ pub fn lang() -> &'static rerail_tape_format::f16::Lang {
     rerail_tape_format::f16::lang(TAG).expect("Python's format 16 table")
 }
 
-/// A key's number in Python's table, as the lean parser's sink numbers it (`lean::sink`, by its names): the grammar's
-/// kinds, fields and supertypes are the lean parser's, so its keys are too. Its supertypes (`SUPERTYPE_IDS`) are one
-/// of the lean parser's sets (`lean::CLASSES`), or the key is none of its; an extra has none.
+/// A key's number in Python's table, as the lean parser's sink numbers it (`lean::names`, by its names): the grammar's
+/// kinds, fields and supertypes are the lean parser's, so its keys are too.
 fn number(kind: u16, field: u16, classes: &[u16], extra: bool) -> Option<u32> {
-    lang().number_named(&names(kind, field, classes, extra)?)
+    lang().number_named(&key_names(kind, field, classes, extra)?)
 }
 
-/// A key's names, by the lean parser's (`number`): the parser as Rust's keys are numbered by them too.
-fn names(kind: u16, field: u16, classes: &[u16], extra: bool) -> Option<rerail_tape_format::KeyNames> {
+/// A key's names in Python's table (`number`'s): the lean parser's kind, field and set of supertypes.
+fn key_names(kind: u16, field: u16, classes: &[u16], extra: bool) -> Option<rerail_tape_format::KeyNames> {
     let &(kind, named) = lean::KINDS.get(usize::from(kind))?;
     let field = lean::FIELDS.get(usize::from(field)).copied()?;
     let names: Vec<&str> = classes.iter().map(|&c| c.checked_sub(SUPERTYPE_IDS).and_then(|j| SUPERTYPES.get(usize::from(j))).copied()).collect::<Option<_>>()?;
@@ -60,16 +59,6 @@ fn names(kind: u16, field: u16, classes: &[u16], extra: bool) -> Option<rerail_t
         false => lean::CLASSES.iter().copied().find(|set| set.len() == names.len() && names.iter().all(|n| set.contains(n)))?,
     };
     Some(rerail_tape_format::KeyNames { kind, named, field, flags: if extra { rerail_tape_format::CODE_EXTRA } else { 0 }, classes })
-}
-
-/// A key of the parser as Rust's (`rerail-python-aot`'s: `kf | flags << 16`, its supertypes' bits from `CLASS_SHIFT`,
-/// bit `CLASS_SHIFT + j` the supertype `supers[j]`, its `SUPERS`) by the lean parser's names (`names`), as the JIT's
-/// keys are numbered: what a sink numbers its tape by (`rerail_tape_format::Named`).
-pub fn aot_key_names(key: u32, supers: &[u16]) -> Option<rerail_tape_format::KeyNames> {
-    use rerail_tape_format::{CLASS_SHIFT, CODE_EXTRA, KIND_BITS};
-    let classes: Vec<u16> = (0..supers.len()).filter(|&j| key >> (CLASS_SHIFT + j as u32) & 1 != 0).map(|j| supers[j]).collect();
-    let extra = (key >> 16) as u8 & CODE_EXTRA != 0;
-    names((key & ((1 << KIND_BITS) - 1)) as u16, (key >> KIND_BITS & 0x3f) as u16, &classes, extra)
 }
 
 /// The provers' answers by question (decision 0414).
@@ -145,6 +134,32 @@ fn field(name: &str) -> Option<u16> {
 /// `grammar` compiled: a Bitlex grammar's text.
 pub fn compile_text(grammar: &str) -> Result<Compiled, String> {
     compile_timed(grammar, Default::default(), &mut |_, _| {})
+}
+
+/// Tier 1 and tier 2 of `grammar` as Rust (`rerail-python-aot`), as the Bitlex compiler writes them from the lexer's
+/// statements (`bitlex_lex_rust`) and the tree rules (`bitlex_rust`), without either tier compiled. The provers start
+/// from the shipped answers ([`ANSWERS`]), as every other compile of the grammar.
+pub fn tiers_rust(grammar: &str) -> Result<(String, String), String> {
+    tiers_rust_given(grammar, shipped_answers()).map(|(t1, t2, _)| (t1, t2))
+}
+
+/// [`tiers_rust`] from the answers `known`, and the answers its compile made: the Rust's compile asks what the
+/// grammar's (`compile_timed`) does not, so the shipped answers hold both (`tests::the_shipped_answers_answer_the_grammar`).
+pub fn tiers_rust_given(grammar: &str, known: Proofs) -> Result<(String, String, Vec<(rerail_bitlex::bitlex_prove::Key, rerail_bitlex::bitlex_prove::Answer)>), String> {
+    let stmts = ::bitlex::syntax::parse(grammar)?;
+    let own = std::cell::RefCell::new(std::collections::HashMap::<String, u16>::new());
+    let kind = |name: &str| {
+        lean_kind(name).or_else(|| {
+            let mut own = own.borrow_mut();
+            let next = OWN_IDS + own.len() as u16;
+            Some(*own.entry(name.to_owned()).or_insert(next))
+        })
+    };
+    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field, terminators: rerail_tape_format::newlines::Terminators::Newlines };
+    let compiled = bitlex_compile::compile_proved(&stmts, &[bitlex_compile::FALLBACK], Some(&symbols), bitlex_compile::Shape::Rules, known, bitlex_compile::AsRust::Yes)?;
+    let tier1 = compiled.lexer_rust.ok_or_else(|| "no tree section".to_owned())??;
+    let tier2 = compiled.rust.ok_or_else(|| "no tree section".to_owned())??;
+    Ok((tier1, tier2, compiled.proofs))
 }
 
 /// `compile_text`, each phase's time given to `lap` as it ends, as `rerail_kotlin_parser`'s.
@@ -224,35 +239,7 @@ pub fn from_output(compiled: Output, lap: &mut dyn FnMut(&'static str, std::time
     let tier2 = native_cpu_stream::compile_cut(&native, &cut).map_err(|e| format!("Cranelift: {e:?}"))?;
     lap("tier 2 Cranelift");
     let parser = native_cpu_stream::Parser::with_tiers(&native, &cut, tier1, tier2);
-    Ok(Compiled { parser, program, words: compiled.words, machine: compiled.machine, proofs: compiled.proofs, numbers: std::sync::OnceLock::new() })
-}
-
-/// The parser as Rust (`rerail-python-aot`): tier 1 from the lexer's statements, tier 2 from the tree rules, or why
-/// the compiler writes neither. A compile of its own, as `rerail_kotlin_parser::tiers_rust`: the parser's
-/// (`compiled`) writes no Rust. The provers start from the shipped answers ([`ANSWERS`]), as every other compile of
-/// the grammar.
-pub fn tiers_rust(grammar: &str) -> Result<(String, String), String> {
-    tiers_rust_given(grammar, shipped_answers()).map(|(t1, t2, _)| (t1, t2))
-}
-
-/// [`tiers_rust`] from the answers `known`, and the answers its compile made: the Rust's compile asks what the
-/// grammar's (`compile_timed`) does not, so the shipped answers hold both (`tests::the_shipped_answers_answer_the_grammar`).
-pub fn tiers_rust_given(grammar: &str, known: Proofs) -> Result<(String, String, Vec<(rerail_bitlex::bitlex_prove::Key, rerail_bitlex::bitlex_prove::Answer)>), String> {
-    let stmts = ::bitlex::syntax::parse(grammar)?;
-    let own = std::cell::RefCell::new(std::collections::HashMap::<String, u16>::new());
-    let kind = |name: &str| {
-        lean_kind(name).or_else(|| {
-            let mut own = own.borrow_mut();
-            let next = OWN_IDS + own.len() as u16;
-            Some(*own.entry(name.to_owned()).or_insert(next))
-        })
-    };
-    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field, terminators: rerail_tape_format::newlines::Terminators::Newlines };
-    let compiled = bitlex_compile::compile_proved(&stmts, &[bitlex_compile::FALLBACK], Some(&symbols), bitlex_compile::Shape::Rules, known, bitlex_compile::AsRust::Yes)?;
-    match (compiled.lexer_rust, compiled.rust) {
-        (Some(Ok(t1)), Some(Ok(t2))) => Ok((t1, t2, compiled.proofs)),
-        (t1, t2) => Err(format!("tier 1: {:?}; tier 2: {:?}", t1.map(|x| x.err()), t2.map(|x| x.err()))),
-    }
+    Ok(Compiled { parser, program, words: compiled.words.clone(), machine: compiled.machine.clone(), proofs: compiled.proofs.clone(), numbers: Default::default() })
 }
 
 impl Compiled {
@@ -313,10 +300,10 @@ impl Compiled {
     }
 }
 
-/// A tape as the lean parser's `tape_text` prints its tape (`Written::text`, by Python's names): a node a line,
+/// A tape as the lean parser's `tape_text` prints its tape (`tape::plain_text`, by Python's names): a node a line,
 /// indented by depth, its kind, field, flags, supertypes and span.
 pub fn image_text(tape: &Tape) -> Result<String, String> {
-    tape.text()
+    tape.plain_text(lang())
 }
 
 /// The lean parser's tape of `src` as text, or `None` where it refuses.
@@ -324,5 +311,9 @@ pub fn lean_text(src: &str) -> Option<String> {
     lean::tape(src.as_bytes()).ok().map(|t| lean::tape_text(&t))
 }
 
+#[cfg(test)]
+mod chunked_tests;
+#[cfg(test)]
+mod strata_tests;
 #[cfg(test)]
 mod tests;

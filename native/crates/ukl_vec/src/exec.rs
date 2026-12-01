@@ -84,6 +84,7 @@ struct Slot {
     busy: bool,
 }
 
+
 /// One launch's state, for the helpers.
 struct Cx<'p> {
     p: &'p Program,

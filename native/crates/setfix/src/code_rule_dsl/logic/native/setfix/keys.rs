@@ -43,24 +43,37 @@ pub struct KeyMap {
     slots: rerail_blocks::vector::Vector<u32>,
     /// Keys held.
     keys: usize,
+    /// Words a slot: a lattice's `SLOT`; a set head's map's, its codec's (the device's `set_slot`, decision 0747), whose
+    /// slots only the device reads and writes.
+    slot: usize,
 }
 
 impl KeyMap {
     /// An empty map of room for `keys` keys (twice as many slots, a power of two), near `home`.
     pub fn new(home: Option<&Home>, keys: usize) -> KeyMap {
         let places = (2 * keys).next_power_of_two().max(LEAST);
-        KeyMap { slots: crate::code_rule_dsl::facts::rows::collect_in(home, std::iter::repeat_n(EMPTY, places * SLOT)), keys: 0 }
+        KeyMap { slots: crate::code_rule_dsl::facts::rows::collect_in(home, std::iter::repeat_n(EMPTY, places * SLOT)), keys: 0, slot: SLOT }
     }
 
     /// A map of the slots `slots` (another writer's to fill, `held`), holding `keys` keys.
     pub fn of(slots: rerail_blocks::vector::Vector<u32>, keys: usize) -> KeyMap {
-        debug_assert!((slots.len() / SLOT).is_power_of_two() && slots.len().is_multiple_of(SLOT), "a map of {} words", slots.len());
-        KeyMap { slots, keys }
+        KeyMap::of_slots(slots, keys, SLOT)
+    }
+
+    /// A map of the slots `slots` of `slot` words each (a set head's, the device's to fill), holding `keys` keys.
+    pub fn of_slots(slots: rerail_blocks::vector::Vector<u32>, keys: usize, slot: usize) -> KeyMap {
+        debug_assert!((slots.len() / slot).is_power_of_two() && slots.len().is_multiple_of(slot), "a map of {} words", slots.len());
+        KeyMap { slots, keys, slot }
+    }
+
+    /// Words a slot.
+    pub fn slot(&self) -> usize {
+        self.slot
     }
 
     /// Its slots.
     pub fn places(&self) -> usize {
-        self.slots.len() / SLOT
+        self.slots.len() / self.slot
     }
 
     /// Keys held.
@@ -193,6 +206,23 @@ pub struct RowSet {
 /// Words a row set's slot: the row's id, its hash's tag.
 const ROW_SLOT: usize = 2;
 
+/// A hint that the cache line at `p` is read soon: nothing is read, and a stale or wild `p` does no harm.
+#[inline(always)]
+pub(super) fn prefetch<T>(p: *const T) {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: a hint; `prfm` faults on no address.
+    unsafe {
+        core::arch::asm!("prfm pldl1keep, [{0}]", in(reg) p, options(nostack, readonly, preserves_flags));
+    }
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: a hint; `prefetcht0` faults on no address.
+    unsafe {
+        core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(p.cast());
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let _ = p;
+}
+
 impl RowSet {
     /// Its slots.
     fn places(&self) -> usize {
@@ -215,25 +245,39 @@ impl RowSet {
     }
 
     #[inline]
-    fn tag(h: u64) -> u32 {
+    pub(super) fn tag(h: u64) -> u32 {
         // Never `EMPTY`'s value: a tag is any but one.
         (h >> 32) as u32 & !1 // bits: a hash's high half
     }
 
     /// A held row equal to `row` and not `skip`'s (rows of `data`, `k` columns a row).
     pub(super) fn find<D: RowData + ?Sized>(&self, data: &D, k: usize, row: &[i64], skip: impl Fn(u32) -> bool) -> Option<u32> {
+        self.find_hashed(data, k, row, rerail_blocks::key_hash(row), skip)
+    }
+
+    /// The slot `find_hashed` reads first for a row of hash `h`, asked of memory (`prefetch`).
+    #[inline(always)]
+    pub(super) fn prefetch(&self, h: u64) {
+        if self.rows != 0 {
+            prefetch(self.slots.as_ptr().wrapping_add((RowSet::home(RowSet::tag(h)) & (self.places() - 1)) * ROW_SLOT));
+        }
+    }
+
+    /// `find`, of `row`'s hash `h` (`rerail_blocks::key_hash`'s) already made.
+    #[inline]
+    pub(super) fn find_hashed<D: RowData + ?Sized>(&self, data: &D, k: usize, row: &[i64], h: u64, skip: impl Fn(u32) -> bool) -> Option<u32> {
         if self.rows == 0 {
             return None;
         }
-        let h = rerail_blocks::key_hash(row);
+        debug_assert_eq!(h, rerail_blocks::key_hash(row), "a row's hash");
         let (mask, tag) = (self.places() - 1, RowSet::tag(h));
-        let mut s = (h as usize) & mask;
+        let mut s = RowSet::home(tag) & mask;
         loop {
             let id = self.slots[s * ROW_SLOT];
             if id == EMPTY {
                 return None;
             }
-            if self.slots[s * ROW_SLOT + 1] == tag && !skip(id) && *data.row(id, k) == *row {
+            if self.slots[s * ROW_SLOT + 1] == tag && !skip(id) && rerail_blocks::col::reads::within(1, || *data.row(id, k) == *row) {
                 return Some(id);
             }
             s = (s + 1) & mask;
@@ -243,18 +287,33 @@ impl RowSet {
     /// Row `id` of `data` put in: a row it does not hold.
     pub(super) fn insert<D: RowData + ?Sized>(&mut self, data: &D, k: usize, id: u32) {
         self.reserve(data, k, 1);
-        self.place(rerail_blocks::key_hash(&data.row(id, k)), id);
+        self.place(RowSet::tag(rerail_blocks::key_hash(&data.row(id, k))), id);
         self.rows += 1;
     }
 
-    fn place(&mut self, h: u64, id: u32) {
+    /// Rows `from..from + tags.len()` put in, each by its hash's tag (`tag`), made as it was derived: none read.
+    pub(super) fn insert_tagged<D: RowData + ?Sized>(&mut self, data: &D, k: usize, from: u32, tags: &[u32]) {
+        self.reserve(data, k, tags.len());
+        for (i, &t) in tags.iter().enumerate() {
+            self.place(t, from + i as u32);
+        }
+        self.rows += tags.len();
+    }
+
+    /// A tag's first slot (of every slot, before the mask): from the tag alone, so a table grows with no row read.
+    #[inline]
+    fn home(tag: u32) -> usize {
+        (u64::from(tag).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 24) as usize
+    }
+
+    fn place(&mut self, tag: u32, id: u32) {
         let mask = self.places() - 1;
-        let mut s = (h as usize) & mask;
+        let mut s = RowSet::home(tag) & mask;
         while self.slots[s * ROW_SLOT] != EMPTY {
             s = (s + 1) & mask;
         }
         // copy: derived: a row's slot written where it lies.
-        self.slots[s * ROW_SLOT..s * ROW_SLOT + ROW_SLOT].copy_from_slice(&[id, RowSet::tag(h)]);
+        self.slots[s * ROW_SLOT..s * ROW_SLOT + ROW_SLOT].copy_from_slice(&[id, tag]);
     }
 
     /// Room for `extra` more rows of `data`: past half full, every row placed again in a table of room for them, in
@@ -267,9 +326,13 @@ impl RowSet {
             return;
         }
         let places = (2 * need).next_power_of_two().max(LEAST);
-        let old = std::mem::replace(&mut self.slots, crate::code_rule_dsl::facts::rows::collect_in(data.home().as_ref(), std::iter::repeat_n(EMPTY, places * ROW_SLOT)));
+        let mut slots = crate::code_rule_dsl::facts::rows::vector_in(data.home().as_ref(), places * ROW_SLOT);
+        slots.resize(places * ROW_SLOT, EMPTY);
+        let old = std::mem::replace(&mut self.slots, slots);
+        // Each placed again by its tag: no row read.
+        let _ = k;
         for w in old.as_chunks::<ROW_SLOT>().0.iter().filter(|w| w[0] != EMPTY) {
-            self.place(rerail_blocks::key_hash(&data.row(w[0], k)), w[0]);
+            self.place(w[1], w[0]);
         }
     }
 }

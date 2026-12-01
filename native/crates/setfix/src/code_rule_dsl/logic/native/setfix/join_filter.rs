@@ -263,7 +263,7 @@ impl JoinFilter {
             }
         };
         let rejects = Self::sampled(&filter, outer.len, |i| outer.at(i));
-        let overlap = outer.sketch.zip(inner.sketch).map(|(a, b)| a.overlap(b));
+        let overlap = outer.sketch.zip(inner.sketch).filter(|(a, b)| a.by_text == b.by_text).map(|(a, b)| a.overlap(b));
         use crate::code_rule_dsl::logic::bloom as joins;
         let use_filter = joins::use_bloom(joins::BloomProbeInput { probe_rows: outer.len,
             build_rows: inner.len, distinct_overlap: overlap, sampled: SAMPLES, rejected: rejects, kept });

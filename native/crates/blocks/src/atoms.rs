@@ -13,7 +13,7 @@
 //! then the slot (a release store), then the count. A reader loads a slot with acquire.
 
 use crate::block::{Block, FROZEN, Flush, PAGE, kind};
-use crate::refs::Span;
+use rerail_delta_core::flat::RelSpan;
 use crate::structure;
 use std::io;
 use std::path::Path;
@@ -40,13 +40,77 @@ structure! {
         /// never cleared, since a reader may be probing past them). An append refuses at three quarters.
         pub placed: AtomicU64,
         /// Each atom's end in `strings`.
-        pub ends: Span<u64>,
+        pub ends: RelSpan<u64>,
         /// Each atom's string's hash, as the store computes it.
-        pub hashes: Span<u64>,
+        pub hashes: RelSpan<u64>,
         /// The slots: a hash's high half, then the id plus one (`0` is empty).
-        pub table: Span<AtomicU64>,
-        pub strings: Span<u8>,
+        pub table: RelSpan<AtomicU64>,
+        pub strings: RelSpan<u8>,
     }
+}
+
+/// An atoms structure laid out in an open block another made (a directory's block, decision 0736 B5), its root set
+/// as the block's: the block must reserve `atoms_bytes(cap, bytes_cap)` past what it holds. Its one writer is then the
+/// operation that holds the block to write (`append_in`), and its readers read it where it lies (`find_in`, `name_in`).
+pub fn lay_out_in(block: &Block, first: u32, cap: u32, bytes_cap: u64) {
+    AtomsW::lay_out(block, first, 0, cap, bytes_cap);
+}
+
+/// The bytes an atoms structure of `cap` atoms and `bytes_cap` string bytes takes.
+pub fn atoms_bytes(cap: u32, bytes_cap: u64) -> usize {
+    AtomsW::need(cap, bytes_cap)
+}
+
+/// The atoms root of a block, from its bytes where they lie (a pinned slot's: the block's own mapping).
+fn root_in(bytes: &[u8]) -> &AtomsRoot {
+    let at = crate::gens::word::<u64>(bytes, std::mem::offset_of!(crate::block::Header, root)) as usize;
+    assert!(at != 0 && at + size_of::<AtomsRoot>() <= bytes.len(), "a block holding atoms (`lay_out_in`)");
+    // SAFETY: the root `lay_out_in` set, inside the block's bytes, which are its mapping: its spans' self-relative
+    // offsets reach the block's regions.
+    unsafe { &*(bytes.as_ptr().add(at) as *const AtomsRoot) }
+}
+
+/// The id of `s` (its hash `h`) in the atoms block `bytes`, if it has one.
+pub fn find_in(bytes: &[u8], s: &str, h: u64) -> Option<u32> {
+    let r = root_in(bytes);
+    let raw = Raw::of_root(r);
+    raw.find(s, h, raw.first + r.count.load(Acquire) as u32)
+}
+
+/// The id of the string whose hash is `h` and which `eq` accepts, in the atoms block `bytes` (`find_in` for a string
+/// read as it streams, compared where the atom lies).
+pub fn find_in_by(bytes: &[u8], h: u64, eq: impl Fn(&str) -> bool) -> Option<u32> {
+    let r = root_in(bytes);
+    let raw = Raw::of_root(r);
+    raw.find_by(h, eq, raw.first + r.count.load(Acquire) as u32)
+}
+
+/// The string of `id` in the atoms block `bytes`.
+pub fn name_in(bytes: &[u8], id: u32) -> Option<&str> {
+    let r = root_in(bytes);
+    let raw = Raw::of_root(r);
+    let s: *const str = raw.str(id, raw.first + r.count.load(Acquire) as u32)?;
+    // SAFETY: the string lies in the block `bytes` is, which outlives this borrow of it.
+    Some(unsafe { &*s })
+}
+
+/// How many atoms the block `bytes` holds.
+pub fn count_in(bytes: &[u8]) -> u32 {
+    root_in(bytes).count.load(Acquire) as u32
+}
+
+/// Appends `s` (its hash `h`) to the atoms block `bytes`, held to write by its one writer: its id, or `None` when the
+/// block is full. As `AtomsW::append`.
+pub fn append_in(bytes: &mut [u8], s: &str, h: u64) -> Option<u32> {
+    let r = root_in(bytes);
+    AtomsW::append_raw(r, &Raw::of_root(r), s, h)
+}
+
+/// Appends a string of `len` bytes (its hash `h`), which `fill` writes where the atom lies, as UTF-8, to the atoms
+/// block `bytes` (`append_in` for a string read as it streams): its id, or `None` when the block is full.
+pub fn append_in_by(bytes: &mut [u8], len: usize, h: u64, fill: impl FnOnce(&mut [u8])) -> Option<u32> {
+    let r = root_in(bytes);
+    AtomsW::append_raw_by(r, &Raw::of_root(r), len, h, fill)
 }
 
 /// What reads a run of atoms, wherever it lies: one block, or a store's chain of them.
@@ -86,7 +150,10 @@ fn slot(h: u64, id: u32) -> u64 {
 
 impl Raw {
     fn of(b: &Block) -> Raw {
-        let r: &AtomsRoot = b.root();
+        Raw::of_root(b.root())
+    }
+
+    fn of_root(r: &AtomsRoot) -> Raw {
         Raw {
             root: std::ptr::from_ref(r).cast(),
             first: r.first as u32,
@@ -121,6 +188,10 @@ impl Raw {
     }
 
     fn find(&self, s: &str, h: u64, end: u32) -> Option<u32> {
+        self.find_by(h, |t| t == s, end)
+    }
+
+    fn find_by(&self, h: u64, eq: impl Fn(&str) -> bool, end: u32) -> Option<u32> {
         let tag = h & 0xFFFF_FFFF_0000_0000;
         let mut i = h & self.mask;
         loop {
@@ -131,7 +202,7 @@ impl Raw {
             }
             if v & 0xFFFF_FFFF_0000_0000 == tag {
                 let id = (v as u32).wrapping_sub(1);
-                if id >= self.first && id < end && self.str_at((id - self.first) as usize) == s {
+                if id >= self.first && id < end && eq(self.str_at((id - self.first) as usize)) {
                     return Some(id);
                 }
             }
@@ -219,10 +290,10 @@ impl AtomsW {
             r.cap = cap64;
             r.bytes_cap = bytes_cap;
             r.mask = n - 1;
-            Span::set(&r.ends, ends, cap64 as usize);
-            Span::set(&r.hashes, hashes, cap64 as usize);
-            Span::set(&r.table, table, n as usize);
-            Span::set(&r.strings, strings, bytes_cap as usize);
+            block.span(&r.ends, ends, cap64 as usize);
+            block.span(&r.hashes, hashes, cap64 as usize);
+            block.span(&r.table, table, n as usize);
+            block.span(&r.strings, strings, bytes_cap as usize);
         }
         block.set_root(root);
         Raw::of(block)
@@ -302,24 +373,36 @@ impl AtomsW {
 
     /// Appends `s` (its hash `h`): its id, or `None` when the block is full (the caller starts the next).
     pub fn append(&mut self, s: &str, h: u64) -> Option<u32> {
-        let r: &AtomsRoot = self.block.root();
+        let raw = self.raw;
+        Self::append_raw(self.block.root(), &raw, s, h)
+    }
+
+    fn append_raw(r: &AtomsRoot, raw: &Raw, s: &str, h: u64) -> Option<u32> {
+        // copy: derived (an interned string, written once into the atoms)
+        Self::append_raw_by(r, raw, s.len(), h, |to| to.copy_from_slice(s.as_bytes()))
+    }
+
+    /// `append_raw` of a string `fill` writes, `len` bytes of UTF-8, where the atom lies.
+    fn append_raw_by(r: &AtomsRoot, raw: &Raw, len: usize, h: u64, fill: impl FnOnce(&mut [u8])) -> Option<u32> {
         let n = r.count.load(Relaxed);
         let at = r.bytes_len.load(Relaxed);
-        if n >= u64::from(self.raw.cap) || at + s.len() as u64 > self.raw.bytes_cap || r.placed.load(Relaxed) >= (self.raw.mask + 1) / 4 * 3 {
+        if n >= u64::from(raw.cap) || at + len as u64 > raw.bytes_cap || r.placed.load(Relaxed) >= (raw.mask + 1) / 4 * 3 {
             return None;
         }
-        let id = self.raw.first + n as u32;
-        let end = at + s.len() as u64;
+        let id = raw.first + n as u32;
+        let end = at + len as u64;
         // SAFETY: within the regions' room, checked above; this writer is the block's only one, and no reader reads
         // past the end it is told, which this atom is not below yet.
         unsafe {
-            std::ptr::copy_nonoverlapping(s.as_ptr(), self.raw.strings.add(at as usize) as *mut u8, s.len());
-            *(self.raw.ends.add(n as usize) as *mut u64) = end;
-            *(self.raw.hashes.add(n as usize) as *mut u64) = h;
+            let to = std::slice::from_raw_parts_mut(raw.strings.add(at as usize) as *mut u8, len);
+            fill(to);
+            assert!(std::str::from_utf8(to).is_ok(), "an atom's bytes are UTF-8");
+            *(raw.ends.add(n as usize) as *mut u64) = end;
+            *(raw.hashes.add(n as usize) as *mut u64) = h;
         }
         fence(Release);
         r.placed.fetch_add(1, Relaxed);
-        Self::place(&self.raw, h, slot(h, id));
+        Self::place(raw, h, slot(h, id));
         r.bytes_len.store(end, Release);
         r.count.store(n + 1, Release);
         Some(id)
@@ -554,8 +637,9 @@ structure! {
     /// (`atoms_run`, `atoms_runs`, `atoms_run_at`, `atoms_run_ids`) find a run's reference, and the run's
     /// (`atoms_len`, `atoms_at`, `atoms_find`) read at its root, which the caller resolves.
     pub struct AtomsDirRoot {
-        pub n: u64,
-        pub entries: Span<DirEntry>,
+        pub n: u32,
+        pub pad: u32,
+        pub entries: RelSpan<DirEntry>,
     }
 }
 
@@ -579,11 +663,8 @@ impl AtomsDir {
         let entries: *mut DirEntry = block.alloc_t(runs.len().max(1));
         // SAFETY: the pointers are into this block, which no reader has yet.
         unsafe {
-            let r = &mut *root;
-            r.n = runs.len() as u64;
-            let span: *const u8 = std::ptr::from_ref(&r.entries).cast();
-            r.entries.off.store((entries as i64).wrapping_sub(span as i64), Relaxed);
-            r.entries.len.store(runs.len() as u64, Relaxed);
+            (*root).n = runs.len() as u32;
+            block.span(&raw const (*root).entries, entries, runs.len());
             for (k, run) in runs.iter().enumerate() {
                 let e = &mut *entries.add(k);
                 e.first = run.first;
@@ -668,7 +749,7 @@ pub unsafe fn str_in<'a>(dir: *const u8, id: u32) -> Option<&'a [u8]> {
 ///
 /// # Safety
 /// As `str_in`'s.
-pub unsafe fn find_in(dir: *const u8, s: &[u8], h: u64) -> Option<u32> {
+pub unsafe fn find_through(dir: *const u8, s: &[u8], h: u64) -> Option<u32> {
     if s.is_empty() {
         return Some(0);
     }
@@ -734,14 +815,14 @@ mod tests {
         for (k, w) in words.iter().enumerate() {
             let id = k as u32 + 1;
             // SAFETY: as above.
-            let got = unsafe { super::find_in(dir.root(), w.as_bytes(), k_hash(w)) };
+            let got = unsafe { super::find_through(dir.root(), w.as_bytes(), k_hash(w)) };
             assert_eq!(got, (!(9..12).contains(&id)).then_some(id), "{w}");
         }
         // SAFETY: as above.
         unsafe {
-            assert_eq!(super::find_in(dir.root(), b"", 0), Some(0), "the empty string");
-            assert_eq!(super::find_in(dir.root(), b"absent", k_hash("absent")), None);
-            assert_eq!(super::find_in(dir.root(), b"w1", k_hash("w2z")), None, "another string's hash");
+            assert_eq!(super::find_through(dir.root(), b"", 0), Some(0), "the empty string");
+            assert_eq!(super::find_through(dir.root(), b"absent", k_hash("absent")), None);
+            assert_eq!(super::find_through(dir.root(), b"w1", k_hash("w2z")), None, "another string's hash");
         }
     }
 

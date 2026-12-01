@@ -1,20 +1,20 @@
 //! The join lab: a launch of the join program the engine captured (`join_capture`, under `RERAIL_JOIN_CAPTURE`),
 //! replayed apart from the engine. A capture's directory holds `blocks/` (each block its launches reached, frozen)
-//! and `w/<launch>/` (`wave.txt`, its own buffers' written pages, its relocations, their after-images); `Wave::read`
-//! reads one launch, `Wave::load` places each region in this process (a block mapped from its file, or read where
-//! the launch wrote it; a buffer of the program's own in a reservation, its written pages put back), then binds its
-//! addresses again where the regions now lie. `Loaded::run` runs its chain through the join program's Rust
-//! (`join_run`), each dispatch's groups as the phase before it set them, as the CPU device runs it; `Loaded::compare`
-//! holds what it left to what the engine's launch left.
+//! and `w/<launch>/` (`wave.txt`, its own buffers' written pages, their after-images); `Wave::read` reads one launch,
+//! `Wave::load` places each region in this process (a block mapped from its file, or read where the launch wrote it; a
+//! buffer of the program's own in a reservation, its written pages put back), and binds each block to the slot the
+//! engine bound it to (decision 0749): no word is written again, as no word holds an address (its references are
+//! descriptors and offsets, resolved against the blocks bound). `Loaded::run_on` runs its chain on the device
+//! (`metal`), each dispatch's groups as the phase before it set them; `Loaded::compare` holds what it left to what the
+//! engine's launch left. The CPU runs no join program (decision 0724: setfix's classes are the CPU's joins).
 
 pub mod catalogue;
 pub mod chain;
 pub mod counters;
 pub mod generate;
-mod items;
+pub mod layout;
 #[cfg(feature = "metal")]
 pub mod metal;
-pub mod outputs;
 pub mod page;
 pub mod sample;
 pub mod sealed;
@@ -44,11 +44,12 @@ pub struct Region {
     pub name: String,
     pub role: String,
     pub base: u64,
-    /// Where the engine's device reached it: the address its words held (the host's on the CPU device).
-    pub dev: u64,
     pub len: usize,
     pub kind: u32,
     pub source: String,
+    /// The region whose memory it is part of, and its offset there (`within <name> <parent> <offset>`): a range of a
+    /// block (a pooled region's lease, decision 0749), laid out in the block's memory, never apart from it.
+    pub within: Option<(String, usize)>,
 }
 
 impl Region {
@@ -72,25 +73,26 @@ pub struct Wave {
     pub args: [u32; 4],
     /// Each dispatch's groups' three words, as byte offsets into its control words.
     pub offsets: Vec<u64>,
-    /// `join_run`'s nine buffers, by role.
+    /// `join_run`'s nine buffers and its blocks' row (`blkd`), by role.
     pub binds: Vec<String>,
+    /// The blocks it bound (`block <slot> <region> <offset>`): each slot, its block's region, and the bound buffer's
+    /// offset in it.
+    pub blocks: Vec<(usize, String, usize)>,
     pub labels: Vec<Label>,
     pub regions: Vec<Region>,
     /// Each region the launch may have written, and its after-image's source.
     pub after: Vec<(String, String)>,
-    /// Words of its regions past 4 GB that no region holds (data that looks like an address, or memory no ledger
-    /// knew: a replay that reads one fails there).
+    /// The blocks it bound that the capture could not write (a device's own memory, which the host cannot read): a
+    /// replay that reads one fails there.
     pub unresolved: u64,
     /// Words inside a small region that look like an address and are not bound again (`join_capture`'s check): an
     /// address its encoding wrote without naming it. A replay of one with any may read the engine's memory.
     pub unbound: u64,
     /// Its after-images written: the engine's launch done.
     pub done: bool,
-    /// The words of the table of bases of the binary's codes' directory (decision 0697, 0740): each its region, the
-    /// word's offset there, and the directory's digest, bound to the lab's own (`rerail_tape_format::codes_dir`).
-    pub codes: Vec<(String, usize, u64)>,
-    /// The atoms directories its capture bound (`atoms` lines): each its region and its root's offset.
-    pub atoms: Vec<(String, usize)>,
+    /// The slots that bound the binary's codes' directory (decision 0697), each with the directory's digest: bound to
+    /// the lab's own (`rerail_tape_format::codes_dir`).
+    pub codes: Vec<(usize, u64)>,
 }
 
 fn bad(what: String) -> io::Error {
@@ -102,14 +104,14 @@ impl Wave {
     pub fn read(dir: &Path) -> io::Result<Wave> {
         let text = read_named(&dir.join("wave.txt")).and_then(|b| String::from_utf8(b).map_err(|e| bad(format!("wave.txt: {e}"))))?;
         let root = dir.parent().and_then(Path::parent).ok_or_else(|| bad(format!("{}: not in a capture's w/", dir.display())))?.to_path_buf();
-        let mut w = Wave { dir: dir.to_path_buf(), root, format: 0, device: None, args: [0; 4], offsets: Vec::new(), binds: Vec::new(), labels: Vec::new(), regions: Vec::new(), after: Vec::new(), unresolved: 0, unbound: 0, done: false, codes: Vec::new(), atoms: Vec::new() };
+        let mut w = Wave { dir: dir.to_path_buf(), root, format: 0, device: None, args: [0; 4], offsets: Vec::new(), binds: Vec::new(), blocks: Vec::new(), labels: Vec::new(), regions: Vec::new(), after: Vec::new(), unresolved: 0, unbound: 0, done: false, codes: Vec::new() };
         let num = |s: &str| s.parse::<u64>().map_err(|e| bad(format!("{}: {s}: {e}", dir.display())));
         for line in text.lines() {
             let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
             match key {
                 "capture" => {}
                 "format" => w.format = num(rest)? as u32,
-                "device" => w.device = Some(Engine::named(match rest.trim() { "cpu" => "program", d => d }).map_err(bad)?),
+                "device" => w.device = Some(Engine::named(rest.trim()).map_err(bad)?),
                 "args" => {
                     for (i, a) in rest.split(' ').enumerate().take(4) {
                         w.args[i] = num(a)? as u32;
@@ -139,9 +141,15 @@ impl Wave {
                 }
                 "region" => {
                     let f: Vec<&str> = rest.splitn(7, ' ').collect();
-                    let [name, role, base, dev, len, kind, source] = f[..] else { return Err(bad(format!("region: {line}"))) };
+                    let [name, role, base, len, kind, source] = f[..] else { return Err(bad(format!("region: {line} (a capture of before decision 0749's references: no device address)"))) };
                     let hex = |h: &str| u64::from_str_radix(h.trim_start_matches("0x"), 16).map_err(|e| bad(format!("region: {line}: {e}")));
-                    w.regions.push(Region { name: name.to_owned(), role: role.to_owned(), base: hex(base)?, dev: hex(dev)?, len: num(len)? as usize, kind: num(kind)? as u32, source: source.to_owned() });
+                    w.regions.push(Region { name: name.to_owned(), role: role.to_owned(), base: hex(base)?, len: num(len)? as usize, kind: num(kind)? as u32, source: source.to_owned(), within: None });
+                }
+                "within" => {
+                    let f: Vec<&str> = rest.split(' ').collect();
+                    let [name, parent, at] = f[..] else { return Err(bad(format!("within: {line}"))) };
+                    let r = w.regions.iter_mut().find(|r| r.name == name).ok_or_else(|| bad(format!("within: no region {name}: {line}")))?;
+                    r.within = Some((parent.to_owned(), num(at)? as usize));
                 }
                 "after" => {
                     let (name, source) = rest.split_once(' ').ok_or_else(|| bad(format!("after: {line}")))?;
@@ -150,20 +158,22 @@ impl Wave {
                 "done" => w.done = true,
                 "codes" => {
                     let f: Vec<&str> = rest.split(' ').collect();
-                    let [region, at, digest] = f[..] else { return Err(bad(format!("codes: {line}"))) };
-                    w.codes.push((region.to_owned(), num(at)? as usize, u64::from_str_radix(digest, 16).map_err(|e| bad(format!("codes: {line}: {e}")))?));
+                    let [slot, digest] = f[..] else { return Err(bad(format!("codes: {line}"))) };
+                    w.codes.push((num(slot)? as usize, u64::from_str_radix(digest, 16).map_err(|e| bad(format!("codes: {line}: {e}")))?));
                 }
-                // The atoms directories bound (`atoms <region> <root offset> <runs>`): what it found, for `list`.
-                "atoms" => {
+                "block" => {
                     let f: Vec<&str> = rest.split(' ').collect();
-                    let [region, at, _] = f[..] else { return Err(bad(format!("atoms: {line}"))) };
-                    w.atoms.push((region.to_owned(), num(at)? as usize));
+                    let [slot, region, off] = f[..] else { return Err(bad(format!("block: {line}"))) };
+                    w.blocks.push((num(slot)? as usize, region.to_owned(), num(off)? as usize));
                 }
                 _ => return Err(bad(format!("{}: an unknown line: {line}", dir.display()))),
             }
         }
-        if w.binds.len() != 10 {
-            return Err(bad(format!("{}: {} binds, not join_run's 10", dir.display(), w.binds.len())));
+        if w.binds.len() != 10 || w.binds[9] != "blkd" {
+            return Err(bad(format!("{}: binds {:?}, not join_run's nine and its blocks' row (a capture of before decision 0749's blocks)", dir.display(), w.binds)));
+        }
+        if let Some(b) = w.blocks.iter().find(|b| b.0 >= rerail_blocks::descriptor::BLOCK_SLOTS) {
+            return Err(bad(format!("{}: block slot {}, past the {} a launch binds", dir.display(), b.0, rerail_blocks::descriptor::BLOCK_SLOTS)));
         }
         Ok(w)
     }
@@ -183,43 +193,44 @@ impl Wave {
         }
     }
 
-    /// Whether engine `e`'s replay is held to the capture byte for byte: the program's (its groups one after another,
-    /// in order) of a capture its own device made. A device's threads claim places in the order they come, run to run
-    /// (a Metal capture replayed on Metal differs so), so another's is held to it by what it makes (`compare`).
-    pub fn exact_on(&self, e: Engine) -> bool {
-        matches!(e, Engine::Program) && self.device == Some(Engine::Program)
-    }
-
     /// Its regions placed in this process, their addresses bound again where they lie now.
     pub fn load(&self) -> io::Result<Loaded> {
-        self.load_on(Engine::Program)
+        self.load_in(None, false)
     }
 
     /// `load`, for engine `e`: its addresses those its kernels reach the regions by (the device's for `metal`, its
     /// wraps', a view's home's host word the host's).
     pub fn load_on(&self, e: Engine) -> io::Result<Loaded> {
-        self.load_in(e, false)
+        self.load_in(Some(e), false)
     }
 
     /// `load_on`, every region in memory of the lab's where `writable` (none mapped from its file): for an experiment
     /// that writes the blocks the launch only reads (`sealed::unseal`).
-    pub fn load_in(&self, e: Engine, writable: bool) -> io::Result<Loaded> {
+    pub fn load_in(&self, e: Option<Engine>, writable: bool) -> io::Result<Loaded> {
         if !self.done {
             return Err(bad(format!("{}: its capture did not finish (no after-images): the engine's launch never completed", self.dir.display())));
         }
         let written: std::collections::HashSet<&str> = self.after.iter().map(|(n, _)| n.as_str()).collect();
-        let relocs = zstd::stream::decode_all(open_named(&self.dir.join("relocs.zst"))?)?;
-        // The regions the lab writes into: those the launch writes, and those holding a word bound again.
-        let mut bound_in: std::collections::HashSet<usize> = relocs.chunks_exact(32).map(|q| u64::from_le_bytes(q[..8].try_into().expect("8 bytes")) as usize).collect();
-        bound_in.extend(self.codes.iter().filter_map(|c| self.regions.iter().position(|r| r.name == c.0)));
-        let mut mems = Vec::with_capacity(self.regions.len());
+        let mut mems: Vec<Mem> = Vec::with_capacity(self.regions.len());
         for r in &self.regions {
             let path = self.source_path(&r.source);
-            let mem = if r.sparse() {
+            let mem = if let Some((parent, at)) = &r.within {
+                // A range of a block laid out already: its memory the block's, its runs written into it.
+                let pi = self.regions.iter().position(|q| q.name == *parent).filter(|&pi| pi < mems.len()).ok_or_else(|| bad(format!("{}: within {parent}, not laid out before it", r.name)))?;
+                let parent_len = mems[pi].len();
+                if at + r.len > parent_len {
+                    return Err(bad(format!("{}: {} bytes at {at} of {parent}, of {parent_len}", r.name, r.len)));
+                }
+                let m = Mem::Within { p: (mems[pi].base() + at) as *mut u8, len: r.len, parent: pi, at: *at };
+                if r.sparse() {
+                    read_runs(&path, |o, bytes| m.write(o, bytes))?;
+                }
+                m
+            } else if r.sparse() {
                 let m = Mem::reserve(r.len);
                 read_runs(&path, |at, bytes| m.write(at, bytes))?;
                 m
-            } else if !writable && !written.contains(r.name.as_str()) && !bound_in.contains(&mems.len()) {
+            } else if !writable && !written.contains(r.name.as_str()) {
                 // A block the launch only reads: mapped from its file, read-only.
                 let b = Block::map_file(&path, r.kind, false).map_err(|e| bad(format!("{}: {e}", r.name)))?;
                 Mem::Mapped(b)
@@ -244,47 +255,18 @@ impl Wave {
         // Where the engine's kernels reach each region: the host's address (the program's Rust), or its wrap's.
         #[cfg(feature = "metal")]
         let wraps = match e {
-            Engine::Metal => Some(metal::Wraps::of(&mems).map_err(bad)?),
-            Engine::Program | Engine::Scalar => None,
+            Some(Engine::Metal) => Some(metal::Wraps::of(&mems).map_err(bad)?),
+            _ => None,
         };
         #[cfg(not(feature = "metal"))]
-        if e == Engine::Metal {
+        if e == Some(Engine::Metal) {
             return Err(bad("the metal engine: this lab was built without its `metal` feature".into()));
         }
-        let dev = |i: usize| -> u64 {
-            #[cfg(feature = "metal")]
-            if let Some(w) = &wraps {
-                return w.dev[i];
-            }
-            mems[i].base() as u64
-        };
-        let mut bound = 0;
-        // Each word an address of what the lab placed, as the kernels reach it (the table of bases' words among
-        // them: every reference resolves through those, decision 0740).
-        for q in relocs.chunks_exact(32) {
-            let v = |i: usize| u64::from_le_bytes(q[8 * i..8 * i + 8].try_into().expect("8 bytes"));
-            let (i, o, t, off) = (v(0) as usize, v(1) as usize, v(2) as usize, v(3) as usize);
-            mems.get(t).ok_or_else(|| bad(format!("a relocation into region {t} of {}", mems.len())))?;
-            let m = mems.get(i).ok_or_else(|| bad(format!("a relocation in region {i}")))?;
-            m.write(o, &(dev(t) + off as u64).to_ne_bytes());
-            bound += 1;
-        }
         let cd = rerail_tape_format::codes_dir::bytes();
-        for (region, at, digest) in &self.codes {
+        for (slot, digest) in &self.codes {
             if *digest != capture_digest(cd) {
-                return Err(bad(format!("the codes' directory is not the engine's (its digest {:016x}, the capture's {digest:016x}): a lab of another build", capture_digest(cd))));
+                return Err(bad(format!("slot {slot}: the codes' directory is not the engine's (its digest {:016x}, the capture's {digest:016x}): a lab of another build", capture_digest(cd))));
             }
-            let i = self.regions.iter().position(|r| r.name == *region).ok_or_else(|| bad(format!("codes: no region {region}")))?;
-            // Its descriptor's word of the table of bases (decision 0740): the engine's own place of it, the device's
-            // wrap on the device (`Layer::codes`), the binary's address on the host.
-            #[allow(unused_mut)]
-            let mut word = cd.as_ptr() as u64;
-            #[cfg(feature = "metal")]
-            if let Some(w) = &wraps {
-                word = w.codes_address().map_err(bad)?;
-            }
-            mems[i].write(*at, &word.to_ne_bytes());
-            bound += 1;
         }
         let (mut binds, mut bind_regions) = ([0u64; 10], [0usize; 10]);
         for (k, role) in self.binds.iter().enumerate() {
@@ -292,21 +274,29 @@ impl Wave {
             binds[k] = mems[i].base() as u64;
             bind_regions[k] = i;
         }
-        let mut l = Loaded {
-            item_params: Vec::new(),
+        // Each slot's block, where the lab placed it, at the bound buffer's offset in it; the codes' directory the
+        // lab's own; a slot bound to nothing its row's stand-in (its descriptor 0, which no reference names).
+        let mut slots = [Slot::None; rerail_blocks::descriptor::BLOCK_SLOTS];
+        for (k, region, off) in &self.blocks {
+            let i = self.regions.iter().position(|r| r.name == *region).ok_or_else(|| bad(format!("block {k}: no region {region}")))?;
+            if *off > mems[i].len() {
+                return Err(bad(format!("block {k}: its buffer at {off} of {region}'s {} bytes", mems[i].len())));
+            }
+            slots[*k] = Slot::Region(i, *off);
+        }
+        for (k, _) in &self.codes {
+            slots[*k] = Slot::Codes;
+        }
+        let l = Loaded {
             #[cfg(feature = "metal")]
             wraps,
             wave: self.clone(),
             mems,
             binds,
             bind_regions,
-            relocations: bound,
+            slots,
             reverse: false,
         };
-        // Its class jobs, their functions the lab's where the program's Rust runs it (the CPU device's).
-        if e == Engine::Program {
-            l.item_params = items::bind(&l).map_err(bad)?;
-        }
         Ok(l)
     }
 }
@@ -321,7 +311,7 @@ fn read_named(path: &Path) -> io::Result<Vec<u8>> {
     std::fs::read(path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
 }
 
-/// A made text's value (`join_program::arena_value`): its offset in the text arena's bytes and its length.
+/// A made text's value (the program's `arena_value`): its offset in the text arena's bytes and its length.
 fn made_text(v: u64) -> Option<(usize, usize)> {
     (v >> 63 == 1).then(|| (((v >> 24) & 0x7f_ffff_ffff) as usize, (v & 0xff_ffff) as usize))
 }
@@ -330,7 +320,7 @@ fn made_text(v: u64) -> Option<(usize, usize)> {
 mod made_text_tests {
     #[test]
     fn a_made_texts_value_names_its_offset_and_length() {
-        // `join_program::arena_value(0x961, 4)`.
+        // The program's `arena_value(0x961, 4)`.
         assert_eq!(super::made_text(0x8000_0009_6100_0004), Some((0x961, 4)));
         assert_eq!(super::made_text(0x4_0000_0001), None);
     }
@@ -372,6 +362,8 @@ fn read_runs(path: &Path, mut put: impl FnMut(usize, &[u8])) -> io::Result<()> {
 pub enum Mem {
     Reserved { p: *mut u8, len: usize },
     Mapped(Block),
+    /// A range of region `parent`'s memory (`Region::within`), at `at` there.
+    Within { p: *mut u8, len: usize, parent: usize, at: usize },
 }
 
 impl Mem {
@@ -382,20 +374,20 @@ impl Mem {
 
     pub fn base(&self) -> usize {
         match self {
-            Mem::Reserved { p, .. } => *p as usize,
+            Mem::Reserved { p, .. } | Mem::Within { p, .. } => *p as usize,
             Mem::Mapped(b) => b.bytes(0, 0).as_ptr() as usize,
         }
     }
 
     pub fn len(&self) -> usize {
         match self {
-            Mem::Reserved { len, .. } => *len,
+            Mem::Reserved { len, .. } | Mem::Within { len, .. } => *len,
             Mem::Mapped(b) => b.used(),
         }
     }
 
     fn write(&self, at: usize, bytes: &[u8]) {
-        let Mem::Reserved { p, len } = self else { panic!("a write into a mapped block") };
+        let (Mem::Reserved { p, len } | Mem::Within { p, len, .. }) = self else { panic!("a write into a mapped block") };
         assert!(at + bytes.len() <= *len, "a write past a region: {at} + {} of {len}", bytes.len());
         // SAFETY: within the reservation, which only the lab's thread touches while it is loaded.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.add(at), bytes.len()) };
@@ -419,22 +411,50 @@ impl Drop for Mem {
 
 /// A launch placed in the lab, ready to run (`run`), then to compare (`compare`).
 pub struct Loaded {
-    /// Where each class job's `ClassP` lies (its parameters' first bytes, `items::bind`): the lab's functions, not
-    /// compared.
-    item_params: Vec<usize>,
     /// Its regions' wraps for the device (the `metal` engine's): released before the memory they wrap, as a field
     /// before `mems`.
     #[cfg(feature = "metal")]
     wraps: Option<metal::Wraps>,
     pub wave: Wave,
     pub mems: Vec<Mem>,
-    /// `join_run`'s nine buffers' addresses, where its regions lie now, and their regions.
+    /// `join_run`'s nine buffers' and its blocks' row's addresses, where its regions lie now, and their regions.
     binds: [u64; 10],
     bind_regions: [usize; 10],
-    /// The addresses bound again (`relocs.zst`'s entries).
-    pub relocations: usize,
+    /// What each of its blocks' slots binds.
+    pub slots: [Slot; rerail_blocks::descriptor::BLOCK_SLOTS],
     /// Each dispatch's groups run last first (`join-lab run --reverse`).
     pub reverse: bool,
+}
+
+/// What a slot of a replay's blocks binds (`Loaded::slots`).
+#[derive(Clone, Copy, Debug)]
+pub enum Slot {
+    /// None: its row's stand-in (its descriptor 0).
+    None,
+    /// A region, at its bound buffer's offset in it.
+    Region(usize, usize),
+    /// The binary's codes' directory, the lab's own.
+    Codes,
+}
+
+/// The blocks a replay binds (`Loaded::blocks`, `<ukl/blocks.h>`, decision 0749): each slot's descriptor and its
+/// block's first byte where the lab placed it. A reference resolves against them as a kernel's does.
+pub struct Blocks {
+    slots: Vec<(u32, usize)>,
+}
+
+impl Blocks {
+    /// The first byte of the block of descriptor `d` bound, else null.
+    pub fn base(&self, d: u32) -> *const u8 {
+        self.slots.iter().find(|s| s.0 == d).map_or(std::ptr::null(), |s| s.1 as *const u8)
+    }
+
+    /// Reference `r` (its block's descriptor, the offset from its first byte) where the lab placed it; null where its
+    /// block is not bound.
+    pub fn resolve(&self, r: u64) -> *mut u8 {
+        let b = self.base((r >> 32) as u32);
+        if b.is_null() { std::ptr::null_mut() } else { b.wrapping_add(r as u32 as usize).cast_mut() }
+    }
 }
 
 /// What a replay ran: its dispatches (those whose groups were not none), its groups, its wall time.
@@ -443,8 +463,6 @@ pub struct Ran {
     pub dispatches: usize,
     pub groups: u64,
     pub seconds: f64,
-    /// Its items' time by kind (the program's, `join_run_timed`): each kind's name, nanoseconds and items.
-    pub kinds: Vec<(&'static str, u64, u64)>,
 }
 
 /// A region the replay left otherwise than the engine's launch: its bytes compared, those that differ, the first.
@@ -460,18 +478,14 @@ pub struct Diff {
     pub before: Option<u64>,
 }
 
-/// The join program's group size (`join_stages`' `JOIN_TG`, `join_run`'s).
-const TG: u32 = 256;
-
 impl Loaded {
     /// Its chain on engine `e` (the one it was loaded for, `Wave::load_on`).
     pub fn run_on(&mut self, e: Engine) -> io::Result<Ran> {
         match e {
-            Engine::Program => Ok(self.run()),
             #[cfg(feature = "metal")]
             Engine::Metal => {
                 let w = self.wraps.as_ref().ok_or_else(|| bad("the metal engine: a launch loaded for another engine".into()))?;
-                metal::run(self, w, &self.bind_regions).map_err(bad)
+                metal::run(self, w).map_err(bad)
             }
             #[cfg(not(feature = "metal"))]
             Engine::Metal => Err(bad("the metal engine: this lab was built without its `metal` feature".into())),
@@ -485,58 +499,11 @@ impl Loaded {
         self.binds.iter().map(|b| (b as *const u64).cast::<u8>()).collect()
     }
 
-    /// Its chain through `join_run`, as the CPU device runs it: each dispatch's groups the three words at its offset
-    /// of the control words, which the phases before it wrote; its groups one after another on this thread.
-    pub fn run(&mut self) -> Ran {
-        self.run_timed(false)
-    }
-
-    /// `run`, with its items' time by kind where `timed` (`join_run_timed`).
-    pub fn run_timed(&mut self, timed: bool) -> Ran {
-        let mut clock = rerail_ukl_rust::join_program::ItemClock::default();
-        let clock_at: *mut rerail_ukl_rust::join_program::ItemClock = if timed { &raw mut clock } else { std::ptr::null_mut() };
-        let ctl = self.binds[7] as usize;
-        let prog = self.wave.args;
-        // The shim's two arguments past the kernel's: no groups' counts, and the first group's position 0.
-        let (counts, first): (*const u32, u32) = (std::ptr::null(), 0);
-        let mut argv = self.binds_argv();
-        argv.push(prog.as_ptr().cast::<u8>());
-        argv.extend([(&raw const counts).cast::<u8>(), (&raw const first).cast::<u8>()]);
-        let start = std::time::Instant::now();
-        let mut ran = Ran::default();
-        for &offset in &self.wave.offsets {
-            // SAFETY: three words of the control words, which the dispatches before wrote.
-            let grid = unsafe { std::ptr::read_volatile((ctl + offset as usize) as *const [u32; 3]) };
-            if grid.contains(&0) {
-                continue;
-            }
-            ran.dispatches += 1;
-            let groups = grid.iter().map(|&g| u64::from(g)).product::<u64>();
-            ran.groups += groups;
-            for k in 0..groups {
-                // Its groups in order, or last first (`reverse`: whether what the launch leaves hangs on their order).
-                let i = if self.reverse { groups - 1 - k } else { k };
-                let (x, rest) = ((i % u64::from(grid[0])) as u32, i / u64::from(grid[0]));
-                let (y, z) = ((rest % u64::from(grid[1])) as u32, (rest / u64::from(grid[1])) as u32);
-                let l = rerail_ukl_rust::Launch { group: [x, y, z], block: [TG, 1, 1], groups: grid };
-                // SAFETY: `argv` holds the program's buffers' addresses where the lab placed them, its `ProgP`, and the
-                // shim's two; the regions they reach are the capture's, bound again.
-                unsafe { rerail_ukl_rust::join_program::join_run_timed(argv.as_ptr(), &l, clock_at) };
-            }
-        }
-        ran.seconds = start.elapsed().as_secs_f64();
-        if timed {
-            ran.kinds = (0..64).filter(|&k| clock.items[k] > 0).map(|k| (rerail_ukl_rust::join_program::item_kind_name(k), clock.nanos[k], clock.items[k])).collect();
-        }
-        ran
-    }
-
     /// Each region the launch may have written, held to its after-image: its runs' bytes (a buffer of its own), or
     /// its used bytes (a block). Every region it names, compared; those equal are no `Diff` with `differ` 0. Where
-    /// it is not held byte for byte (`across`: `Wave::exact_on`), the regions whose bytes hang on the order its groups ran in
+    /// it is not held byte for byte (`across`: a device's threads claim places in the order they come, run to run), the regions whose bytes hang on the order its groups ran in
     /// (`ORDERED`) are not compared, and a made text's value is held to the engine's by its text.
     pub fn compare(&self, across: bool) -> io::Result<Vec<Diff>> {
-        let relocated = self.relocated()?;
         let mut out = Vec::new();
         // The text arena's bytes, the replay's and the engine's (its after-image's runs), for made texts' values.
         let text = self.wave.regions.iter().position(|r| r.role == "text");
@@ -558,17 +525,13 @@ impl Loaded {
             if across && ORDERED.contains(&r.role.as_str()) {
                 continue;
             }
-            // The words bound again hold the lab's addresses, the after-image the engine's: not compared.
-            let mut skip: std::collections::HashSet<usize> = relocated.iter().filter(|q| q.0 == i).map(|q| q.1).collect();
-            // A class job's `ClassP` holds the functions of the lab's build (`items::bind`), the after-image the engine's.
-            for &p in self.item_params.iter().filter(|&&p| m.base() <= p && p < m.base() + m.len()) {
-                skip.extend((p - m.base()..p - m.base() + size_of::<rerail_ukl_rust::join_program::ClassP>()).step_by(8));
-            }
+            // A block's ranges laid out in it (`Region::within`) are compared as their own regions, each by its role.
+            let ranges: Vec<(usize, usize)> = self.wave.regions.iter().filter_map(|c| c.within.as_ref().filter(|(p, _)| *p == r.name).map(|&(_, at)| (at, at + c.len))).collect();
             let mut d = Diff { region: name.clone(), compared: 0, differ: 0, first: None, words: Vec::new(), before: None };
             let mut hold = |at: usize, want: &[u8]| {
                 let got = m.bytes(at, want.len());
                 for (k, (a, b)) in got.iter().zip(want).enumerate() {
-                    if skip.contains(&((at + k) / 8 * 8)) {
+                    if ranges.iter().any(|&(s, e)| s <= at + k && at + k < e) {
                         continue;
                     }
                     if a != b {
@@ -619,18 +582,18 @@ impl Loaded {
         out
     }
 
-    /// The views' directories its bound words reach, each checked as the program's reads take it (`join_program`'s
-    /// `reads::doc`): its rows in its block, and each document's homes' host addresses, its tape's, lines' and
+    /// The views' directories its bound words reach, each checked as the views' reads take it
+    /// (`rerail_reads::dir_reads::doc`): its rows in its block, and each document's homes' host addresses, its tape's, lines' and
     /// source's bytes inside a region the lab placed. Each what it found wrong, the first few of each directory.
     pub fn views(&self) -> io::Result<Vec<String>> {
         use rerail_reads::views::{ViewDir, ViewHome, ViewRow};
-        // The homes resolve through the table of bases (decision 0740), as the program's reads do.
-        let bases = self.wave.regions.iter().position(|r| r.role == "bases");
+        // The homes resolve against the blocks bound (decision 0749), as the program's reads do.
+        let blocks = self.blocks();
         let inside = |a: usize, n: usize| self.mems.iter().position(|m| m.base() <= a && a + n <= m.base() + m.len());
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for (i, o) in self.relocated()? {
-            let a = u64::from_ne_bytes(self.mems[i].bytes(o, 8).try_into().expect("8 bytes")) as usize;
+        for (i, o, r) in self.references() {
+            let a = blocks.resolve(r) as usize;
             let Some(t) = inside(a, std::mem::size_of::<ViewDir>()).filter(|&t| self.wave.regions[t].role == "block") else { continue };
             let off = a - self.mems[t].base();
             // SAFETY: inside region `t`'s placed bytes, read unaligned.
@@ -653,11 +616,7 @@ impl Loaded {
                 // SAFETY: the homes inside the block, checked above.
                 let home = |h: u32| {
                     let r = unsafe { std::ptr::read_unaligned((base + vd.homes as usize + 8 * h as usize) as *const ViewHome) }.r;
-                    let d = (r >> 32) as usize;
-                    match bases.filter(|&b| r != 0 && 8 * d + 8 <= self.mems[b].len()) {
-                        Some(b) => (u64::from_ne_bytes(self.mems[b].bytes(8 * d, 8).try_into().expect("8 bytes")) as usize).wrapping_add(r as u32 as usize),
-                        None => 0,
-                    }
+                    blocks.resolve(r) as usize
                 };
                 for m in 0..span {
                     // SAFETY: the rows inside the block, checked above.
@@ -686,52 +645,57 @@ impl Loaded {
         Ok(out)
     }
 
-    /// Its relocations (`relocs.zst`), each its word's region and offset, its target's region, its offset there, and
-    /// the word as bound (`join-lab words`).
-    pub fn relocations(&self) -> io::Result<Vec<String>> {
-        let relocs = zstd::stream::decode_all(open_named(&self.wave.dir.join("relocs.zst"))?)?;
-        Ok(relocs.chunks_exact(32).map(|q| {
-            let v = |i: usize| u64::from_le_bytes(q[8 * i..8 * i + 8].try_into().expect("8 bytes"));
-            let (i, o, t, off) = (v(0) as usize, v(1) as usize, v(2), v(3));
-            let now = u64::from_ne_bytes(self.mems[i].bytes(o, 8).try_into().expect("8 bytes"));
-            let name = |r: usize| self.wave.regions.get(r).map_or("?", |r| r.name.as_str());
-            format!("{} {o} -> {} {off} = {now:#x}", name(i), name(t as usize))
-        }).collect())
+    /// Its blocks as the replay binds them (`Blocks`, decision 0749): each slot's block's first byte where the lab
+    /// placed it (the bound buffer less its offset in its block, the row's), by its descriptor (the row's).
+    pub fn blocks(&self) -> Blocks {
+        let cd = rerail_tape_format::codes_dir::bytes().as_ptr() as usize;
+        let row = |k: usize| u32::from_ne_bytes(self.mems[self.bind_regions[9]].bytes(4 * k, 4).try_into().expect("4 bytes"));
+        let slots = self.slots.iter().enumerate().filter_map(|(k, s)| {
+            let at = match *s {
+                Slot::None => return None,
+                Slot::Region(i, off) => self.mems[i].base() + off,
+                Slot::Codes => cd,
+            };
+            let (d, off) = (row(2 * k), row(2 * k + 1) as usize);
+            (d != 0).then(|| (d, at.wrapping_sub(off)))
+        }).collect();
+        Blocks { slots }
     }
 
-    /// The atoms directories it bound, each read as the program reads it (`join_program::reads`): each run's first,
-    /// middle and last atom's string found, inside a region the lab placed. Each directory's runs, or what is wrong.
-    pub fn atoms(&self) -> Vec<String> {
-        use rerail_ukl_rust::join_program::reads::{atoms_len, atoms_str};
-        let inside = |a: usize, n: usize| self.mems.iter().any(|m| m.base() <= a && a + n <= m.base() + m.len());
+    /// The words of the program's own regions (its binds, its top and holds) that are references to a block it bound
+    /// (decision 0740: its descriptor in the high half, an offset inside the block in the low): each its region, its
+    /// offset, the reference. A record holds no other place.
+    pub fn references(&self) -> Vec<(usize, usize, u64)> {
+        let blocks = self.blocks();
+        let own = |role: &str| self.wave.binds.iter().any(|b| b == role) || role == "top" || role == "hold";
+        let inside = |a: usize| self.mems.iter().any(|m| m.base() <= a && a < m.base() + m.len());
         let mut out = Vec::new();
-        // The table of bases its runs' references resolve through (decision 0740).
-        let Some(bases) = self.wave.regions.iter().position(|r| r.role == "bases") else {
-            return self.wave.atoms.iter().map(|(region, at)| format!("atoms at {region} {at}: no table of bases")).collect();
-        };
-        let table = self.mems[bases].base() as *const *mut u8;
-        for (region, at) in &self.wave.atoms {
-            let Some(i) = self.wave.regions.iter().position(|r| &r.name == region) else { continue };
-            let dir = (self.mems[i].base() + at) as *const u8;
-            let n = u64::from_ne_bytes(self.mems[i].bytes(*at, 8).try_into().expect("8 bytes"));
-            let eo = (*at as i64 + 8 + i64::from_ne_bytes(self.mems[i].bytes(at + 8, 8).try_into().expect("8 bytes"))) as usize;
-            let mut found = Vec::new();
-            for k in 0..n as usize {
-                let e = self.mems[i].bytes(eo + std::mem::size_of::<rerail_blocks::atoms::DirEntry>() * k, 8);
-                let (first, end) = (u32::from_ne_bytes(e[..4].try_into().expect("4")), u32::from_ne_bytes(e[4..8].try_into().expect("4")));
-                for id in [first.max(1), first.max(1) / 2 + end / 2, end.saturating_sub(1)].into_iter().filter(|&id| id >= first && id < end) {
-                    // SAFETY: the directory as bound; its reads stay in its runs (checked below, after each).
-                    let (len, at) = unsafe { (atoms_len(table, dir, id), atoms_str(table, dir, id) as usize) };
-                    let ok = len != u32::MAX && inside(at, len as usize);
-                    if !ok || found.len() < 2 {
-                        found.push(format!("id {id}: {} at {at:#x}{}", if len == u32::MAX { "none".into() } else { format!("{len} bytes") }, if ok { "" } else { " IN NO REGION" }));
+        for (i, (_, m)) in self.wave.regions.iter().zip(&self.mems).enumerate().filter(|(_, (r, _))| own(&r.role) && r.role != "blkd") {
+            for (at, n) in rerail_blocks::mem::written_runs(m.base(), m.len()) {
+                for o in (at.next_multiple_of(8)..(at + n) / 8 * 8).step_by(8) {
+                    let w = u64::from_ne_bytes(m.bytes(o, 8).try_into().expect("8 bytes"));
+                    if w >> 32 != 0 && !blocks.base((w >> 32) as u32).is_null() && inside(blocks.resolve(w) as usize) {
+                        out.push((i, o, w));
                     }
                 }
-                found.push(format!("run {k}: {first}..{end}"));
             }
-            out.push(format!("atoms at {region} {at}: {n} runs: {}", found.join(", ")));
         }
         out
+    }
+
+    /// Its references (`references`), each its word's region and offset, the slot of its block and its offset there
+    /// (`join-lab words`).
+    pub fn reference_lines(&self) -> Vec<String> {
+        let row = |k: usize| u32::from_ne_bytes(self.mems[self.bind_regions[9]].bytes(8 * k, 4).try_into().expect("4 bytes"));
+        self.references().into_iter().map(|(i, o, w)| {
+            let slot = (0..rerail_blocks::descriptor::BLOCK_SLOTS).find(|&k| row(k) == (w >> 32) as u32);
+            format!("{} {o} -> slot {} +{}", self.wave.regions[i].name, slot.map_or("?".into(), |k| k.to_string()), w as u32)
+        }).collect()
+    }
+
+    /// The regions of `join_run`'s nine buffers and its blocks' row, in its order.
+    pub fn bind_regions(&self) -> [usize; 10] {
+        self.bind_regions
     }
 
     /// Each region where the lab placed it: its name, the lab's address and its length (`join-lab words`).
@@ -739,30 +703,20 @@ impl Loaded {
         self.wave.regions.iter().zip(&self.mems).map(|(r, m)| (r.name.clone(), m.base(), m.len())).collect()
     }
 
-    /// The words the lab bound again (`relocs.zst`), as (region, offset): where an after-image holds the engine's
-    /// address and the replay the lab's.
-    pub fn relocated(&self) -> io::Result<Vec<(usize, usize)>> {
-        let relocs = zstd::stream::decode_all(open_named(&self.wave.dir.join("relocs.zst"))?)?;
-        let w = |q: &[u8], k: usize| u64::from_le_bytes(q[8 * k..8 * k + 8].try_into().expect("8"));
-        Ok(relocs.chunks_exact(32).map(|q| (w(q, 0) as usize, w(q, 1) as usize)).collect())
-    }
 }
 
 impl Loaded {
-    /// Its size script's ops as loaded (`SizeOp`: an address `w`, a word `c`, its op and registers), each address
-    /// placed in the region whose wrap or memory holds it as the engine reaches them, and the word there as the host
-    /// reads it: how a device's address that reaches no region shows (its reads zeros).
+    /// Its size script's ops as loaded (`SizeOp`: a reference `w`, a word `c`, its op and registers), each reference
+    /// placed in the region its block's slot binds (decision 0749, `blocks`), and the word there: how a reference to
+    /// no bound block shows.
     pub fn script_ops(&self) -> Vec<String> {
         let script = self.bind_regions[6];
         let m = &self.mems[script];
-        let reach = |i: usize| -> u64 {
-            #[cfg(feature = "metal")]
-            if let Some(w) = &self.wraps {
-                return w.dev[i];
-            }
-            self.mems[i].base() as u64
+        let blocks = self.blocks();
+        let place = |r: u64| {
+            let a = blocks.resolve(r) as usize;
+            self.mems.iter().enumerate().find(|(_, mm)| mm.base() <= a && a < mm.base() + mm.len()).map(|(i, mm)| (i, a - mm.base()))
         };
-        let place = |a: u64| self.mems.iter().enumerate().find(|(i, mm)| reach(*i) <= a && a < reach(*i) + mm.len() as u64).map(|(i, _)| (i, (a - reach(i)) as usize));
         let word = |b: &[u8], k: usize| u64::from_ne_bytes(b[k..k + 8].try_into().expect("8 bytes"));
         let mut out = Vec::new();
         for i in 0..m.len() / 32 {
@@ -774,7 +728,7 @@ impl Loaded {
             let at = |a: u64| match place(a) {
                 Some((r, o)) => format!("{}+{o} ({:#x})", self.wave.regions[r].name, u32::from_ne_bytes(self.mems[r].bytes(o, 4).try_into().expect("4 bytes"))),
                 None if a == 0 => "0".to_owned(),
-                None => format!("{a:#x} IN NO REGION"),
+                None => format!("{a:#x} IN NO BOUND BLOCK"),
             };
             let k = |f: usize| u32::from_ne_bytes(b[f..f + 4].try_into().expect("4 bytes")) & 15;
             out.push(format!("op {i:>3}: {op:>2} r{} x{} y{} w {} c {}", k(20), k(24), k(28), at(w), if c > 1 << 32 { at(c) } else { format!("{c}") }));
@@ -831,7 +785,7 @@ impl Loaded {
         let runs: Vec<(u32, u32)> = if ns == 0 { vec![(first, count)] } else { (s0..s0 + ns).map(|s| (word(segs, 24 * s as usize + 8), word(segs, 24 * s as usize + 12))).collect() };
         runs.iter().flat_map(|&(f, n)| f..f + n).map(|i| {
             let what = word(items, 16 * i as usize);
-            (rerail_ukl_rust::join_program::item_kind_name((what >> 24) as usize), what & 0xff_ffff, word(items, 16 * i as usize + 4), word(items, 16 * i as usize + 12))
+            (layout::item_kind_name((what >> 24) as usize), what & 0xff_ffff, word(items, 16 * i as usize + 4), word(items, 16 * i as usize + 12))
         }).collect()
     }
 
@@ -847,24 +801,16 @@ impl Loaded {
         let [first, count, s0, ns] = [0, 1, 2, 3].map(|k| word(phases, at + 4 * k));
         // Its items: its own run of them, or each segment's (`Seg`: its count's address, then its first and items).
         let runs: Vec<(u32, u32)> = if ns == 0 { vec![(first, count)] } else { (s0..s0 + ns).map(|s| (word(segs, 24 * s as usize + 8), word(segs, 24 * s as usize + 12))).collect() };
-        let mut kinds: Vec<&'static str> = runs.iter().flat_map(|&(f, n)| (f..f + n).map(|i| rerail_ukl_rust::join_program::item_kind_name((word(items, 16 * i as usize) >> 24) as usize))).collect();
+        let mut kinds: Vec<&'static str> = runs.iter().flat_map(|&(f, n)| (f..f + n).map(|i| layout::item_kind_name((word(items, 16 * i as usize) >> 24) as usize))).collect();
         kinds.dedup();
         (p, kinds)
     }
 
     /// Its regions held to `other`'s (the same launch, loaded again: its regions elsewhere): each that differs, a word
     /// counted equal where each holds an address at the same offset of the same region (an address its kernel wrote).
-    /// With `across` (either not held byte for byte, `Wave::exact_on`), the regions `ORDERED` names not compared, and a made text's value held to the
+    /// With `across` (either not held byte for byte), the regions `ORDERED` names not compared, and a made text's value held to the
     /// other's by its text.
     pub fn against(&self, other: &Loaded, across: bool) -> Vec<(String, usize, Option<(usize, u64, u64)>)> {
-        // The words bound again, by the capture's relocations and the codes' homes (whose device word is each
-        // engine's own: none on the host, its wrap's on the device).
-        let mut relocated: std::collections::HashSet<(usize, usize)> = self.relocated().unwrap_or_default().into_iter().collect();
-        for (region, at, _) in &self.wave.codes {
-            if let Some(i) = self.wave.regions.iter().position(|r| r.name == *region) {
-                relocated.insert((i, *at));
-            }
-        }
         let place = |l: &Loaded, a: u64| l.mems.iter().position(|m| (m.base() as u64) <= a && a < (m.base() + m.len()) as u64).map(|i| (i, a - l.mems[i].base() as u64));
         let text = self.wave.regions.iter().position(|r| r.role == "text");
         let same_text = |u: u64, v: u64| -> bool {
@@ -893,7 +839,7 @@ impl Loaded {
                     continue;
                 }
                 let (u, v) = (u64::from_ne_bytes(x.try_into().expect("8")), u64::from_ne_bytes(y.try_into().expect("8")));
-                if u == v || relocated.contains(&(i, o)) || (u > 1 << 32 && place(self, u).is_some() && place(self, u) == place(other, v)) || (across && same_text(u, v)) {
+                if u == v || (u > 1 << 32 && place(self, u).is_some() && place(self, u) == place(other, v)) || (across && same_text(u, v)) {
                     continue;
                 }
                 differ += 8;
@@ -921,7 +867,7 @@ pub fn first_divergence(w: &Wave, a: Engine, b: Engine) -> io::Result<Option<Div
     };
     let n = w.offsets.len();
     let (x, y) = after(n)?;
-    if x.against(&y, !(w.exact_on(a) && w.exact_on(b))).is_empty() {
+    if x.against(&y, true).is_empty() {
         return Ok(None);
     }
     drop((x, y));
@@ -930,7 +876,7 @@ pub fn first_divergence(w: &Wave, a: Engine, b: Engine) -> io::Result<Option<Div
     while hi - lo > 1 {
         let mid = (lo + hi) / 2;
         let (x, y) = after(mid)?;
-        if x.against(&y, !(w.exact_on(a) && w.exact_on(b))).is_empty() { lo = mid } else { hi = mid }
+        if x.against(&y, true).is_empty() { lo = mid } else { hi = mid }
     }
     let mut before = w.load_on(a)?;
     before.upto(lo);
@@ -946,7 +892,7 @@ pub fn first_divergence(w: &Wave, a: Engine, b: Engine) -> io::Result<Option<Div
             l.run_on(e)?;
             Ok(l)
         };
-        Ok(!run(a)?.against(&run(b)?, !(w.exact_on(a) && w.exact_on(b))).is_empty())
+        Ok(!run(a)?.against(&run(b)?, true).is_empty())
     };
     let (mut plo, mut phi) = (phase, w.args[2]);
     if phi > plo && ended(phi)? {
@@ -958,14 +904,13 @@ pub fn first_divergence(w: &Wave, a: Engine, b: Engine) -> io::Result<Option<Div
     let last = phi.saturating_sub(1);
     let walked = before.phase_items(last).iter().map(|i| i.0).collect::<Vec<_>>();
     let (x, y) = after(hi)?;
-    Ok(Some(Divergence { dispatch: hi, phase, kinds, last, walked: walked.into_iter().fold(Vec::new(), |mut v, k| { if v.last() != Some(&k) { v.push(k) } v }), regions: x.against(&y, !(w.exact_on(a) && w.exact_on(b))) }))
+    Ok(Some(Divergence { dispatch: hi, phase, kinds, last, walked: walked.into_iter().fold(Vec::new(), |mut v, k| { if v.last() != Some(&k) { v.push(k) } v }), regions: x.against(&y, true) }))
 }
 
-/// An engine a launch is replayed on: the join program's Rust (`join_run`, the CPU device's), or its kernel on the
-/// device (`metal`, a lab built with its `metal` feature, on a Mac).
+/// An engine a launch is replayed on: the program's kernel on the device (`metal`, a lab built with its `metal`
+/// feature, on a Mac). The CPU runs no join program (decision 0724).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
-    Program,
     Metal,
     /// Setfix's scalar joins over its strata, in the engine's run of them again (`scalar`, the `scalar` feature).
     Scalar,
@@ -975,16 +920,14 @@ impl Engine {
     /// The engine `name` names (`--engine`).
     pub fn named(name: &str) -> Result<Engine, String> {
         match name {
-            "program" => Ok(Engine::Program),
             "metal" => Ok(Engine::Metal),
             "scalar" => Ok(Engine::Scalar),
-            _ => Err(format!("no engine {name} (engines: program, scalar, metal)")),
+            _ => Err(format!("no engine {name} (engines: scalar, metal)")),
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Engine::Program => "program",
             Engine::Metal => "metal",
             Engine::Scalar => "scalar",
         }
@@ -1037,7 +980,7 @@ pub fn replay_in(w: &Wave, e: Engine, reverse: bool) -> io::Result<Replay> {
     let mut l = w.load_on(e)?;
     l.reverse = reverse;
     let ran = l.run_on(e)?;
-    let mut diffs = l.compare(!w.exact_on(e))?;
+    let mut diffs = l.compare(true)?;
     drop(l);
     // Each differing word as it was before the launch: where the replay's is the before's, the replay never wrote
     // it and the engine's came from its launch or another writer of the region.
@@ -1078,20 +1021,16 @@ pub struct Profile {
     pub cycles: u64,
     pub bytes: u64,
     pub same: bool,
-    /// Its items' time by kind, of a run of its own (the program's; the clock's own time is not in the others'):
-    /// each kind's name, nanoseconds and items.
-    pub kinds: Vec<(&'static str, u64, u64)>,
 }
 
 impl Profile {
     pub fn header() -> String {
-        "launch\tengine\tdispatches\tgroups\trepeat\tbest_ms\tmedian_ms\tcpu_ms\tinstructions\tcycles\tbytes\tsame\tshapes\tkinds".to_owned()
+        "launch\tengine\tdispatches\tgroups\trepeat\tbest_ms\tmedian_ms\tcpu_ms\tinstructions\tcycles\tbytes\tsame\tshapes".to_owned()
     }
 
     pub fn tsv(&self) -> String {
         let shapes: Vec<String> = self.shapes.iter().map(|(s, r, w)| format!("{s}|{r}|{w}")).collect();
-        let kinds: Vec<String> = self.kinds.iter().map(|(k, ns, n)| format!("{k}|{ns}|{n}")).collect();
-        format!("{}\t{}\t{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{}", self.launch, self.engine, self.dispatches, self.groups, self.repeat, self.best_ms, self.median_ms, self.cpu_ms, self.instructions, self.cycles, self.bytes, self.same, shapes.join(","), kinds.join(","))
+        format!("{}\t{}\t{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{}\t{}\t{}\t{}\t{}", self.launch, self.engine, self.dispatches, self.groups, self.repeat, self.best_ms, self.median_ms, self.cpu_ms, self.instructions, self.cycles, self.bytes, self.same, shapes.join(","))
     }
 
     pub fn line(&self) -> String {
@@ -1101,8 +1040,7 @@ impl Profile {
 }
 
 /// `w` run `repeat` times on `e`, each loaded afresh (the load not timed): its wall times' best and median, the
-/// CPU time of its median run, and whether its last run left what the engine's launch left. On the program, one run
-/// more gives its items' time by kind. Its runs (not its loads) are `sampler`'s, tagged `tag`, where it is given.
+/// CPU time of its median run, and whether its last run left what the engine's launch left. Its runs (not its loads) are `sampler`'s, tagged `tag`, where it is given.
 pub fn profile(w: &Wave, e: Engine, repeat: usize, sampler: Option<(&sample::Sampler, u32)>) -> io::Result<Profile> {
     profile_unsealed(w, e, repeat, sampler, false)
 }
@@ -1115,7 +1053,7 @@ pub fn profile_unsealed(w: &Wave, e: Engine, repeat: usize, sampler: Option<(&sa
     let mut times = Vec::with_capacity(repeat);
     let mut last = None;
     for _ in 0..repeat.max(1) {
-        let mut l = w.load_in(e, unseal)?;
+        let mut l = w.load_in(Some(e), unseal)?;
         let mut words = Vec::new();
         if unseal {
             let secs;
@@ -1138,7 +1076,7 @@ pub fn profile_unsealed(w: &Wave, e: Engine, repeat: usize, sampler: Option<(&sa
         last = Some((ran, l));
     }
     let (ran, l) = last.expect("a run");
-    let diffs = l.compare(!w.exact_on(e))?;
+    let diffs = l.compare(true)?;
     let same = diffs.iter().all(|d| d.differ == 0);
     if unseal {
         for d in diffs.iter().filter(|d| d.differ > 0) {
@@ -1147,7 +1085,6 @@ pub fn profile_unsealed(w: &Wave, e: Engine, repeat: usize, sampler: Option<(&sa
         }
     }
     drop(l);
-    let kinds = if e == Engine::Program { w.load()?.run_timed(true).kinds } else { ran.kinds.clone() };
     let mut sorted = times.clone();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let median = sorted[sorted.len() / 2];
@@ -1165,6 +1102,5 @@ pub fn profile_unsealed(w: &Wave, e: Engine, repeat: usize, sampler: Option<(&sa
         cycles: median.2.cycles,
         bytes: w.bytes(),
         same,
-        kinds,
     })
 }

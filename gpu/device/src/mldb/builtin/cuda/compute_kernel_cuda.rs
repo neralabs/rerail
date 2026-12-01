@@ -17,8 +17,10 @@
 //!   storage, and kernels read them where they are. On a device that reads pageable memory through the host's page
 //!   tables (a GB10's ATS) a block is the host's own pages; elsewhere it is pinned (`cuMemHostAlloc`). On a GB10 the
 //!   pinned path's atomics and fences are slow: a grid barrier of 32 groups 24-42 µs on it, 0.7-1.4 µs on the host's
-//!   pages (decision 0580). On a discrete card the pinned memory reads over the bus, which is correct and slow:
-//!   placing blocks in device memory there is the block directory's work (0440 §7.2, step 10).
+//!   pages (decision 0580). On NVIDIA's discrete cards a block is managed memory
+//!   (`cuMemAllocManaged`), its pages moved into the card's memory where kernels use them: pinned memory there reads
+//!   over the bus at every access (a V100's token pass 680 times slower). Placing blocks in device memory is the
+//!   block directory's work (0440 §7.2, step 10).
 //! - **Arguments without reflection.** UKL's CUDA shim emits beside each kernel the text of its rows
 //!   (`Name__ukl_params`) and each row's type's size, alignment and kind (`Name__ukl_rows`), and for each `args`
 //!   structure its fields' names and a kernel that measures its layout (`Type__ukl_layout`). They give the same
@@ -66,12 +68,20 @@ struct Api {
     cu_ctx_set_current: unsafe extern "C" fn(Ptr) -> CUresult,
     cu_mem_host_alloc: unsafe extern "C" fn(*mut Ptr, usize, u32) -> CUresult,
     cu_mem_host_get_device_pointer: unsafe extern "C" fn(*mut DevPtr, Ptr, u32) -> CUresult,
+    /// Managed memory (`CudaDevice::managed`: the driver migrates its pages to where they are used), where the
+    /// driver has it.
+    cu_mem_alloc_managed: Ptr,
     cu_mem_host_register: unsafe extern "C" fn(Ptr, usize, u32) -> CUresult,
     cu_mem_host_unregister: unsafe extern "C" fn(Ptr) -> CUresult,
     cu_module_load_data: unsafe extern "C" fn(*mut Ptr, *const c_void) -> CUresult,
     cu_module_get_function: unsafe extern "C" fn(*mut Ptr, Ptr, *const c_char) -> CUresult,
     cu_module_get_global: unsafe extern "C" fn(*mut DevPtr, *mut usize, Ptr, *const c_char) -> CUresult,
     cu_memcpy_dtoh: unsafe extern "C" fn(*mut c_void, DevPtr, usize) -> CUresult,
+    /// The card's own memory (`alloc_private`: a block's replica, 0440 §7.2), and its release.
+    cu_mem_alloc: unsafe extern "C" fn(*mut DevPtr, usize) -> CUresult,
+    cu_mem_free: unsafe extern "C" fn(DevPtr) -> CUresult,
+    /// The card's free and total memory: a device domain's budget (0440 §7.3).
+    cu_mem_get_info: unsafe extern "C" fn(*mut usize, *mut usize) -> CUresult,
     cu_memcpy_async: unsafe extern "C" fn(DevPtr, DevPtr, usize, Ptr) -> CUresult,
     // The byte is CUDA's `unsigned char`, HIP's `int`: passed as a 32-bit register on both.
     cu_memset_d8_async: unsafe extern "C" fn(DevPtr, u32, usize, Ptr) -> CUresult,
@@ -87,6 +97,7 @@ struct Api {
     cu_event_query: unsafe extern "C" fn(Ptr) -> CUresult,
     cu_event_elapsed_time: unsafe extern "C" fn(*mut f32, Ptr, Ptr) -> CUresult,
     cu_event_destroy: unsafe extern "C" fn(Ptr) -> CUresult,
+    cu_stream_wait_event: unsafe extern "C" fn(Ptr, Ptr, u32) -> CUresult,
     /// CUDA's opt-in to more dynamic shared memory than the default; HIP has none (a block may take all its LDS).
     cu_func_set_attribute: Option<unsafe extern "C" fn(Ptr, i32, i32) -> CUresult>,
     /// The driver's linker (`cuLinkCreate`, `cuLinkAddData`, `cuLinkComplete`, `cuLinkDestroy`), which makes a
@@ -426,6 +437,9 @@ struct Attributes {
     max_shared_per_block_optin: i32,
     pageable_uses_host_page_tables: i32,
     host_pointer_for_registered_mem: i32,
+    /// Whether pages mapped read-only may be registered (`CU_MEMHOSTREGISTER_READ_ONLY`); -1 where the API has no
+    /// such attribute.
+    read_only_host_register: i32,
     warp_size: i32,
     multiprocessors: i32,
 }
@@ -436,6 +450,7 @@ const CUDA_ATTRIBUTES: Attributes = Attributes {
     max_shared_per_block_optin: 97,
     pageable_uses_host_page_tables: 100,
     host_pointer_for_registered_mem: 91,
+    read_only_host_register: 113,
     warp_size: 10,
     multiprocessors: 16,
 };
@@ -446,6 +461,7 @@ const HIP_ATTRIBUTES: Attributes = Attributes {
     max_shared_per_block_optin: 75,
     pageable_uses_host_page_tables: 66,
     host_pointer_for_registered_mem: 4,
+    read_only_host_register: -1,
     warp_size: 87,
     // A Radeon's are its work-group processors (6 on a 680M).
     multiprocessors: 63,
@@ -458,6 +474,8 @@ const HIP_PROPS_ARCH_NAME: usize = 1160;
 const CUDA_ERROR_HOST_MEMORY_ALREADY_REGISTERED: CUresult = 712;
 const CU_MEMHOSTREGISTER_PORTABLE: u32 = 0x01;
 const CU_MEMHOSTREGISTER_DEVICEMAP: u32 = 0x02;
+const CU_MEMHOSTREGISTER_READ_ONLY: u32 = 0x08;
+const CUDA_ERROR_INVALID_VALUE: CUresult = 1;
 const CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES: i32 = 1;
 const CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES: i32 = 8;
 
@@ -595,12 +613,16 @@ fn cuda_api() -> Result<Api, String> {
         cu_ctx_set_current: sym!(cuda, "cuCtxSetCurrent"),
         cu_mem_host_alloc: sym!(cuda, "cuMemHostAlloc"),
         cu_mem_host_get_device_pointer: sym!(cuda, "cuMemHostGetDevicePointer_v2"),
+        cu_mem_alloc_managed: sym_opt!(cuda, "cuMemAllocManaged"),
         cu_mem_host_register: sym!(cuda, "cuMemHostRegister_v2" | "cuMemHostRegister"),
         cu_mem_host_unregister: sym!(cuda, "cuMemHostUnregister"),
         cu_module_load_data: sym!(cuda, "cuModuleLoadData"),
         cu_module_get_function: sym!(cuda, "cuModuleGetFunction"),
         cu_module_get_global: sym!(cuda, "cuModuleGetGlobal_v2"),
         cu_memcpy_dtoh: sym!(cuda, "cuMemcpyDtoH_v2"),
+        cu_mem_alloc: sym!(cuda, "cuMemAlloc_v2"),
+        cu_mem_free: sym!(cuda, "cuMemFree_v2"),
+        cu_mem_get_info: sym!(cuda, "cuMemGetInfo_v2"),
         cu_memcpy_async: sym!(cuda, "cuMemcpyAsync"),
         cu_memset_d8_async: sym!(cuda, "cuMemsetD8Async"),
         cu_launch_kernel: sym!(cuda, "cuLaunchKernel"),
@@ -614,6 +636,7 @@ fn cuda_api() -> Result<Api, String> {
         cu_event_query: sym!(cuda, "cuEventQuery"),
         cu_event_elapsed_time: sym!(cuda, "cuEventElapsedTime_v2" | "cuEventElapsedTime"),
         cu_event_destroy: sym!(cuda, "cuEventDestroy_v2"),
+        cu_stream_wait_event: sym!(cuda, "cuStreamWaitEvent"),
         cu_func_set_attribute: Some(sym!(cuda, "cuFuncSetAttribute")),
         cu_link: Some(Link {
             create: sym!(cuda, "cuLinkCreate_v2" | "cuLinkCreate"),
@@ -680,12 +703,16 @@ fn hip_api() -> Result<Api, String> {
         cu_ctx_set_current: sym!(hip, "hipCtxSetCurrent"),
         cu_mem_host_alloc: sym!(hip, "hipHostMalloc" | "hipHostAlloc"),
         cu_mem_host_get_device_pointer: sym!(hip, "hipHostGetDevicePointer"),
+        cu_mem_alloc_managed: sym_opt!(hip, "hipMallocManaged"),
         cu_mem_host_register: sym!(hip, "hipHostRegister"),
         cu_mem_host_unregister: sym!(hip, "hipHostUnregister"),
         cu_module_load_data: sym!(hip, "hipModuleLoadData"),
         cu_module_get_function: sym!(hip, "hipModuleGetFunction"),
         cu_module_get_global: sym!(hip, "hipModuleGetGlobal"),
         cu_memcpy_dtoh: sym!(hip, "hipMemcpyDtoH"),
+        cu_mem_alloc: sym!(hip, "hipMalloc"),
+        cu_mem_free: sym!(hip, "hipFree"),
+        cu_mem_get_info: sym!(hip, "hipMemGetInfo"),
         cu_memcpy_async: sym!(hip, "hipMemcpyDtoDAsync"),
         cu_memset_d8_async: sym!(hip, "hipMemsetD8Async"),
         cu_launch_kernel: sym!(hip, "hipModuleLaunchKernel"),
@@ -699,6 +726,7 @@ fn hip_api() -> Result<Api, String> {
         cu_event_query: sym!(hip, "hipEventQuery"),
         cu_event_elapsed_time: sym!(hip, "hipEventElapsedTime"),
         cu_event_destroy: sym!(hip, "hipEventDestroy"),
+        cu_stream_wait_event: sym!(hip, "hipStreamWaitEvent"),
         cu_func_set_attribute: None,
         cu_link: None,
         cu_occupancy: sym!(hip, "hipModuleOccupancyMaxActiveBlocksPerMultiprocessor"),
@@ -863,6 +891,39 @@ pub struct CudaDevice {
     /// and a page registered at open to confirm it: HIP on Windows says so, and maps it elsewhere): then a wrap may
     /// span several registrations (`register_runs`); else each wrap lies in one (`register_mapped`).
     host_pointer: bool,
+    /// Whether the driver registers pages the host maps read-only (a frozen block's), mapped read-only to the device
+    /// (`CU_MEMHOSTREGISTER_READ_ONLY`): a discrete GPU registers every wrap, and without the flag it refuses those
+    /// pages as an invalid value.
+    read_only_register: bool,
+    /// Whether its blocks are managed memory (`cuMemAllocManaged`): on NVIDIA's discrete cards (not `pageable`) that
+    /// the host may touch while kernels run (`CONCURRENT_MANAGED_ACCESS`), so the driver moves a block's pages into
+    /// the card's memory where kernels use them, in place of every access over the bus. The block directory's
+    /// placing of blocks in the card's memory (0440 §7.2, step 10) replaces it. `RERAIL_CUDA_PINNED` keeps pinned
+    /// blocks, a measurement aid.
+    managed: bool,
+}
+
+impl CudaDevice {
+    /// What its memory is to the host (`device::MemoryKind`): the host's own pages (a GB10's), managed memory the
+    /// driver migrates (NVIDIA's discrete cards on Linux), or pinned host memory read over the bus, beside the
+    /// card's own (every other discrete card).
+    /// The bytes free in the card's memory now: what a device domain's copies may hold at most.
+    pub fn free_memory(&self) -> Option<u64> {
+        let a = self.current();
+        let (mut free, mut total) = (0usize, 0usize);
+        ck(unsafe { (a.cu_mem_get_info)(&mut free, &mut total) }, "cuMemGetInfo").ok().map(|()| free as u64)
+    }
+
+    pub fn memory(&self) -> crate::device::MemoryKind {
+        use crate::device::MemoryKind::*;
+        if self.pageable {
+            Unified
+        } else if self.managed {
+            Managed
+        } else {
+            Mapped
+        }
+    }
 }
 
 unsafe impl Send for CudaDevice {}
@@ -951,6 +1012,14 @@ impl CudaDevice {
             let max_shared_per_block = attr(at.max_shared_per_block_optin)? as u32;
             let pageable = attr(at.pageable_uses_host_page_tables).unwrap_or(0) != 0;
             let says_host_pointer = attr(at.host_pointer_for_registered_mem).unwrap_or(0) != 0;
+            let read_only_register = at.read_only_host_register >= 0 && attr(at.read_only_host_register).unwrap_or(0) != 0;
+            // CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS: without it (Windows, older cards) the host may not touch
+            // managed memory while a kernel runs, and the host reads blocks in place at any time.
+            let managed = a.vendor == Vendor::Cuda
+                && !pageable
+                && !a.cu_mem_alloc_managed.is_null()
+                && attr(89).unwrap_or(0) != 0
+                && std::env::var_os("RERAIL_CUDA_PINNED").is_none();
             let simd_width = attr(at.warp_size)? as u32;
             let multiprocessors = attr(at.multiprocessors)? as u32;
             if simd_width != 32 && simd_width != 64 {
@@ -986,7 +1055,7 @@ impl CudaDevice {
             // and maps it elsewhere (0440, "The HIP backend": the device then read unmapped addresses, the IOMMU
             // faulted, and the host's hypervisor missed its DPC deadline). A page registered tells.
             let host_pointer = says_host_pointer && registered_at_host_address(a)?;
-            Ok(CudaDevice { ctx, vendor: a.vendor, sm, arch, simd_width, multiprocessors, max_shared_per_block, pageable, host_pointer })
+            Ok(CudaDevice { ctx, vendor: a.vendor, sm, arch, simd_width, multiprocessors, max_shared_per_block, pageable, host_pointer, read_only_register, managed })
         }
     }
 
@@ -1055,8 +1124,49 @@ impl Drop for Allocation {
             }
             return;
         }
+        if self.host.is_null() {
+            PRIVATE_POOL.lock().unwrap().entry(self.class).or_default().push(self.dev);
+            return;
+        }
         POOL.lock().unwrap().entry((self.class, self.coherent)).or_default().push(Block { host: self.host, dev: self.dev });
     }
+}
+
+/// The free blocks of the card's own memory (`alloc_private`), by size class: kept as `POOL` keeps pinned ones, for
+/// the same reason (`cuMemFree` waits for the whole device).
+static PRIVATE_POOL: std::sync::Mutex<std::collections::BTreeMap<u64, Vec<DevPtr>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// `bytes` of the card's own memory, which the host reads none of (`contents` is null): a block's replica in the
+/// card's domain (0440 §7.2). Written by a copy or a kernel, read back by `copy_to_host_sync`.
+pub fn alloc_private(device: &CudaDevice, bytes: u64) -> CudaBuffer {
+    let len = bytes.max(16);
+    let class = len.max(256).next_power_of_two();
+    sweep_pending(device.current());
+    let reused = PRIVATE_POOL.lock().unwrap().get_mut(&class).and_then(Vec::pop);
+    let dev = reused.unwrap_or_else(|| {
+        let a = device.current();
+        let mut dev = 0;
+        must(unsafe { (a.cu_mem_alloc)(&mut dev, class as usize) }, "cuMemAlloc");
+        dev
+    });
+    CudaBuffer(Arc::new(Allocation { host: std::ptr::null_mut(), dev, len, class, coherent: false, registered: Registration::None }))
+}
+
+/// `dst.len()` bytes of `buffer` from `offset` into `dst`, now: the work that wrote them has completed (the caller
+/// waited for it). A ranged read: only these bytes cross the bus.
+pub fn copy_to_host_sync(device: &CudaDevice, buffer: &CudaBuffer, offset: u64, dst: &mut [u8]) -> Result<(), String> {
+    assert!(offset + dst.len() as u64 <= buffer.length(), "a read past its buffer's end");
+    if dst.is_empty() {
+        return Ok(());
+    }
+    if !buffer.0.host.is_null() {
+        // Memory the host reads in place (pinned, managed, the host's pages).
+        // SAFETY: the range lies in the buffer, and its writers completed.
+        unsafe { std::ptr::copy_nonoverlapping(buffer.0.host.add(offset as usize), dst.as_mut_ptr(), dst.len()) };
+        return Ok(());
+    }
+    let a = device.current();
+    ck(unsafe { (a.cu_memcpy_dtoh)(dst.as_mut_ptr().cast(), buffer.0.dev + offset, dst.len()) }, "cuMemcpyDtoH")
 }
 
 /// A block of a size class, free: the host's pages or pinned memory (`alloc_uninitialized_array_sync`).
@@ -1094,9 +1204,15 @@ impl CudaBuffer {
         self.0.len
     }
 
-    /// The device's address of the buffer's bytes.
-    pub fn device_address(&self) -> u64 {
+    /// The device's address of the buffer's bytes, as a launch's argument and a copy name it (the driver's
+    /// binding; never written to device memory, decision 0749).
+    pub(crate) fn device_address(&self) -> u64 {
         self.0.dev
+    }
+
+    /// Whether `other` is this buffer (a clone of it), not another over the same memory.
+    pub fn same(&self, other: &CudaBuffer) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub fn to_owned(&self) -> CudaBuffer {
@@ -1160,6 +1276,16 @@ fn alloc(device: &CudaDevice, bytes: u64, coherent: bool) -> CudaBuffer {
             return Block { host, dev: host as DevPtr };
         }
         let a = device.current();
+        // Managed memory on a discrete card (`CudaDevice::managed`): the driver moves its pages into the card's
+        // memory where kernels touch them, and back where the host does, against the pinned memory's every access
+        // over the bus (a V100's token pass 972 ms pinned, 1.43 ms managed).
+        if device.managed {
+            let f: unsafe extern "C" fn(*mut DevPtr, usize, u32) -> CUresult = unsafe { std::mem::transmute(a.cu_mem_alloc_managed) };
+            let mut dev = 0;
+            // CU_MEM_ATTACH_GLOBAL: any stream reads it.
+            must(unsafe { f(&mut dev, class as usize, 1) }, "cuMemAllocManaged");
+            return Block { host: dev as *mut u8, dev };
+        }
         if a.vendor == Vendor::Hip && !coherent && class >= page_bytes() {
             return registered_block(a, class);
         }
@@ -1206,10 +1332,10 @@ pub unsafe fn wrap_host_memory(device: &CudaDevice, ptr: *mut u8, len: usize) ->
     }
     let a = device.current();
     if device.host_pointer {
-        let runs = register_runs(a, ptr as u64, len as u64)?;
+        let runs = register_runs(a, ptr as u64, len as u64, device.read_only_register)?;
         return wrap(ptr as DevPtr, Registration::Runs(runs));
     }
-    let (dev, registered) = register_mapped(a, ptr as u64, len as u64)?;
+    let (dev, registered) = register_mapped(a, ptr as u64, len as u64, device.read_only_register)?;
     wrap(dev, registered)
 }
 
@@ -1218,7 +1344,7 @@ pub unsafe fn wrap_host_memory(device: &CudaDevice, ptr: *mut u8, len: usize) ->
 /// else its pages become a run of their own; pages the driver pinned itself (`cuMemHostAlloc`'s, error 712) are read
 /// where it maps them, when that is one span. A wrap over pages of several registrations has no single device
 /// address: an error, never an address the device does not map.
-fn register_mapped(a: &Api, at: u64, len: u64) -> Result<(DevPtr, Registration), String> {
+fn register_mapped(a: &Api, at: u64, len: u64, read_only: bool) -> Result<(DevPtr, Registration), String> {
     let page = page_bytes();
     let (lo, hi) = (at / page * page, (at + len.max(1)).div_ceil(page) * page);
     let mut runs = REGISTERED.lock().unwrap_or_else(|p| p.into_inner());
@@ -1231,8 +1357,7 @@ fn register_mapped(a: &Api, at: u64, len: u64) -> Result<(DevPtr, Registration),
         [] => {}
         _ => return Err(format!("{len} bytes at {at:#x} span pages of {} registrations: no one device address", over.len())),
     }
-    let flags = CU_MEMHOSTREGISTER_PORTABLE | CU_MEMHOSTREGISTER_DEVICEMAP;
-    let r = unsafe { (a.cu_mem_host_register)(lo as Ptr, (hi - lo) as usize, flags) };
+    let r = register(a, lo, hi, read_only);
     let device_pointer = |p: u64| {
         let mut dev = 0;
         ck(unsafe { (a.cu_mem_host_get_device_pointer)(&mut dev, p as Ptr, 0) }, "cuMemHostGetDevicePointer").map(|()| dev)
@@ -1244,7 +1369,7 @@ fn register_mapped(a: &Api, at: u64, len: u64) -> Result<(DevPtr, Registration),
         }
         return Ok((first, Registration::None));
     }
-    ck(r, "cuMemHostRegister")?;
+    ck(r, "cuMemHostRegister").map_err(|e| refused(e, lo, hi))?;
     match device_pointer(lo) {
         Ok(dev) => {
             runs.insert(lo, Run { end: hi, holders: 1, dev });
@@ -1255,6 +1380,46 @@ fn register_mapped(a: &Api, at: u64, len: u64) -> Result<(DevPtr, Registration),
             Err(e)
         }
     }
+}
+
+/// A line of the registrations' trace (`RERAIL_CUDA_REG_TRACE`): each wrap's runs, each release and unregistration.
+fn reg_trace(line: impl FnOnce() -> String) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("RERAIL_CUDA_REG_TRACE").is_some()) {
+        eprintln!("reg-trace {:?} {}", std::thread::current().id(), line());
+    }
+}
+
+/// Registers the pages `[lo, hi)`, mapped for the device. Pages the host maps read-only (a frozen block's) the driver
+/// refuses as an invalid value; where it registers them read-only (`read_only`), they are registered so, and the
+/// device reads them only, as a frozen block is read. (A run keeps its flags while it is held: a frozen block is not
+/// made writable again.)
+fn register(a: &Api, lo: u64, hi: u64, read_only: bool) -> CUresult {
+    let flags = CU_MEMHOSTREGISTER_PORTABLE | CU_MEMHOSTREGISTER_DEVICEMAP;
+    let r = unsafe { (a.cu_mem_host_register)(lo as Ptr, (hi - lo) as usize, flags) };
+    if r == CUDA_ERROR_INVALID_VALUE && read_only {
+        return unsafe { (a.cu_mem_host_register)(lo as Ptr, (hi - lo) as usize, flags | CU_MEMHOSTREGISTER_READ_ONLY) };
+    }
+    r
+}
+
+/// A registration's refusal `e` of the pages `[lo, hi)`, with the bytes and (on Linux) the process's mappings over
+/// them: the driver registers only pages mapped readable and writable, so a mapping's permissions or its file usually
+/// say why.
+fn refused(e: String, lo: u64, hi: u64) -> String {
+    let mut out = format!("{e}: {} bytes at {lo:#x}", hi - lo);
+    #[cfg(target_os = "linux")]
+    if let Ok(maps) = std::fs::read_to_string("/proc/self/maps") {
+        let over: Vec<&str> = maps
+            .lines()
+            .filter(|l| {
+                let span = l.split_whitespace().next().and_then(|r| r.split_once('-'));
+                span.and_then(|(a, b)| Some((u64::from_str_radix(a, 16).ok()?, u64::from_str_radix(b, 16).ok()?))).is_some_and(|(a, b)| a < hi && b > lo)
+            })
+            .collect();
+        out.push_str(&format!("; mapped as: {}", if over.is_empty() { "nothing".to_string() } else { over.join(" | ") }));
+    }
+    out
 }
 
 /// A run of pages registered with the driver for wraps (`wrap_host_memory`): its end, and how many wraps hold it.
@@ -1275,7 +1440,7 @@ fn page_bytes() -> u64 {
 }
 
 /// Registers the pages of `[at, at + len)` that no run holds, as runs, and holds every run in it: the runs' starts.
-fn register_runs(a: &Api, at: u64, len: u64) -> Result<Vec<u64>, String> {
+fn register_runs(a: &Api, at: u64, len: u64, read_only: bool) -> Result<Vec<u64>, String> {
     let page = page_bytes();
     let (lo, hi) = (at / page * page, (at + len.max(1)).div_ceil(page) * page);
     let mut runs = REGISTERED.lock().unwrap_or_else(|p| p.into_inner());
@@ -1295,7 +1460,7 @@ fn register_runs(a: &Api, at: u64, len: u64) -> Result<Vec<u64>, String> {
     }
     let mut made = Vec::new();
     for (s, e) in gaps {
-        if let Err(err) = register_gap(a, s, e, page, &mut made) {
+        if let Err(err) = register_gap(a, s, e, page, read_only, &mut made) {
             for (s, _) in made {
                 unsafe { (a.cu_mem_host_unregister)(s as Ptr) };
             }
@@ -1309,20 +1474,20 @@ fn register_runs(a: &Api, at: u64, len: u64) -> Result<Vec<u64>, String> {
     for s in &starts {
         runs.get_mut(s).expect("a run").holders += 1;
     }
+    reg_trace(|| format!("wrap {at:#x}+{len:#x} (pages {lo:#x}-{hi:#x}): runs {:?}", starts.iter().map(|s| format!("{s:#x}-{:#x}x{}", runs[s].end, runs[s].holders)).collect::<Vec<_>>()));
     Ok(starts)
 }
 
 /// Registers `[s, e)` (pages) as a run; where some of its pages are pinned otherwise (error 712), the pages that are
 /// not, each stretch a run of its own.
-fn register_gap(a: &Api, s: u64, e: u64, page: u64, made: &mut Vec<(u64, u64)>) -> Result<(), String> {
-    let flags = CU_MEMHOSTREGISTER_PORTABLE | CU_MEMHOSTREGISTER_DEVICEMAP;
-    let r = unsafe { (a.cu_mem_host_register)(s as Ptr, (e - s) as usize, flags) };
+fn register_gap(a: &Api, s: u64, e: u64, page: u64, read_only: bool, made: &mut Vec<(u64, u64)>) -> Result<(), String> {
+    let r = register(a, s, e, read_only);
     if r == 0 {
         made.push((s, e));
         return Ok(());
     }
     if r != CUDA_ERROR_HOST_MEMORY_ALREADY_REGISTERED {
-        return ck(r, "cuMemHostRegister");
+        return ck(r, "cuMemHostRegister").map_err(|err| refused(err, s, e));
     }
     let mapped = |p: u64| {
         let mut dev = 0;
@@ -1338,7 +1503,7 @@ fn register_gap(a: &Api, s: u64, e: u64, page: u64, made: &mut Vec<(u64, u64)>) 
         while q < e && !mapped(q) {
             q += page;
         }
-        ck(unsafe { (a.cu_mem_host_register)(p as Ptr, (q - p) as usize, flags) }, "cuMemHostRegister")?;
+        ck(register(a, p, q, read_only), "cuMemHostRegister").map_err(|err| refused(err, p, q))?;
         made.push((p, q));
         p = q;
     }
@@ -1349,8 +1514,12 @@ fn register_gap(a: &Api, s: u64, e: u64, page: u64, made: &mut Vec<(u64, u64)>) 
 fn release_runs(starts: &[u64]) {
     let mut runs = REGISTERED.lock().unwrap_or_else(|p| p.into_inner());
     for s in starts {
-        let Some(r) = runs.get_mut(s) else { continue };
+        let Some(r) = runs.get_mut(s) else {
+            reg_trace(|| format!("release {s:#x}: no such run"));
+            continue;
+        };
         r.holders -= 1;
+        reg_trace(|| format!("release {s:#x}-{:#x}: {} holders left", r.end, r.holders));
         if r.holders == 0 {
             runs.remove(s);
             if let Ok(a) = api() {
@@ -1678,8 +1847,8 @@ impl CudaComputeFunction {
 }
 
 /// The streams the process makes: the waiting root's and the queue root's (`CudaQueueRoot`, `rerail_device`'s
-/// `shared`), one each.
-const STREAMS: usize = 2;
+/// `shared`), two each (its stream, and the side stream its concurrent launches fork onto).
+const STREAMS: usize = 4;
 
 /// The hardware queues asked of the driver: one a stream. Not its maximum of 32: each one costs the context's creation
 /// (`os::nvidia_hardware_queues`).
@@ -1703,6 +1872,8 @@ static STREAMS_MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 pub struct CudaQueueRoot {
     device: CudaDevice,
     stream: Ptr,
+    /// The stream a queue's concurrent launches fork onto (`CudaComputeQueue::set_concurrent`).
+    side: Ptr,
     /// Copies and fills as kernels (`Blit`): HIP's, and a pageable device's; `None` on a CUDA device of pinned buffers,
     /// whose driver's are fast and queued.
     blit: Option<Arc<Blit>>,
@@ -1797,6 +1968,8 @@ enum Op {
     Memset { dst: u64, bytes: usize },
     Memcpy { dst: u64, src: u64, bytes: usize },
     WaitValue { at: u64, value: u64 },
+    /// A concurrent queue's barrier: the launches after it see the writes of every one before it.
+    Barrier,
 }
 
 unsafe impl Send for CudaQueueRoot {}
@@ -1805,13 +1978,14 @@ unsafe impl Sync for CudaQueueRoot {}
 impl CudaQueueRoot {
     /// A root on `device`. Made at the process's start (`shared`), the waiting root first.
     pub fn new(device: CudaDevice) -> CudaQueueRoot {
-        let made = STREAMS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        assert!(made < STREAMS, "a CUDA stream past the process's {STREAMS}: it would share a hardware queue with the waiting root's (MAX_CONNECTIONS)");
+        let made = STREAMS_MADE.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
+        assert!(made + 2 <= STREAMS, "a CUDA stream past the process's {STREAMS}: it would share a hardware queue with the waiting root's (MAX_CONNECTIONS)");
         let a = device.current();
-        let mut stream = std::ptr::null_mut();
+        let (mut stream, mut side) = (std::ptr::null_mut(), std::ptr::null_mut());
         must(unsafe { (a.cu_stream_create)(&mut stream, CU_STREAM_NON_BLOCKING) }, "cuStreamCreate");
+        must(unsafe { (a.cu_stream_create)(&mut side, CU_STREAM_NON_BLOCKING) }, "cuStreamCreate");
         let blit = (device.vendor == Vendor::Hip || device.pageable).then(|| Arc::new(Blit::new(&device)));
-        CudaQueueRoot { device, stream, blit }
+        CudaQueueRoot { device, stream, side, blit }
     }
 }
 
@@ -1821,6 +1995,9 @@ impl CudaQueueRoot {
 pub struct CudaComputeQueue {
     device: CudaDevice,
     stream: Ptr,
+    side: Ptr,
+    /// Launches between barriers unordered (`set_concurrent`).
+    concurrent: std::cell::Cell<bool>,
     blit: Option<Arc<Blit>>,
     /// The operations encoded since the last flush, in order (`Op`).
     ops: RefCell<Vec<Op>>,
@@ -1848,7 +2025,25 @@ fn new_event(a: &Api) -> Ptr {
 impl CudaComputeQueue {
     /// A queue on `root`'s stream.
     pub fn new(root: &CudaQueueRoot) -> Self {
-        CudaComputeQueue { device: root.device, stream: root.stream, blit: root.blit.clone(), ops: Default::default(), staging: Default::default(), keep: Default::default() }
+        CudaComputeQueue { device: root.device, stream: root.stream, side: root.side, concurrent: Default::default(), blit: root.blit.clone(), ops: Default::default(), staging: Default::default(), keep: Default::default() }
+    }
+
+    /// Launches from now on unordered between `memory_barrier`s (`true`: the launches between two run on the root's two
+    /// streams at once, every other one on its side stream), or each after the last (`false`, the default). Metal's
+    /// concurrent compute encoders.
+    pub fn set_concurrent(&self, on: bool) {
+        if self.concurrent.replace(on) != on {
+            self.ops.borrow_mut().push(Op::Barrier);
+        }
+    }
+
+    /// A barrier between the launches before and after it (decision 0674's chain): their writes seen by those after. A
+    /// no-op while the queue runs its launches in order (one stream, each done before the next); between concurrent
+    /// launches, the two streams joined.
+    pub fn memory_barrier(&self) {
+        if self.concurrent.get() {
+            self.ops.borrow_mut().push(Op::Barrier);
+        }
     }
 
     /// `newBindContext`: one launch of `function`, on the queue's stream.
@@ -1916,24 +2111,55 @@ impl CudaComputeQueue {
         self.ops.borrow_mut().push(Op::WaitValue { at: event.word.device_address(), value });
     }
 
-    /// A barrier between two launches' memory (decision 0674's chain): none needed, the queue runs its launches in
-    /// order (one stream), each done before the next.
-    pub fn memory_barrier(&self) {}
-
     /// The work so far, issued onto the root's stream between two events, as an event to await. A launch the driver
     /// refuses fails the event (`await_`); the operations after it are not issued.
     pub fn flush(&mut self) -> CudaComputeEvent {
         let a = self.device.current();
         let (start, end) = (new_event(a), new_event(a));
         let ops = std::mem::take(&mut *self.ops.borrow_mut());
+        // The work between barriers: where it holds launches unordered, every other one goes to the side stream,
+        // forked from the stream's place and joined back at the group's end (events, destroyed once recorded: the
+        // driver keeps them until the streams pass them).
+        let mut groups: Vec<Vec<Op>> = vec![Vec::new()];
+        for op in ops {
+            match op {
+                Op::Barrier => groups.push(Vec::new()),
+                op => groups.last_mut().unwrap().push(op),
+            }
+        }
         let mut failed = None;
         {
             let _issue = ISSUE.lock().unwrap_or_else(|p| p.into_inner());
             must(unsafe { (a.cu_event_record)(start, self.stream) }, "cuEventRecord");
-            for op in ops {
-                if let Err(e) = issue(a, self.stream, self.blit.as_deref(), op) {
-                    failed = Some(e);
-                    break;
+            let link = |from: Ptr, to: Ptr| {
+                let e = new_event(a);
+                must(unsafe { (a.cu_event_record)(e, from) }, "cuEventRecord");
+                must(unsafe { (a.cu_stream_wait_event)(to, e, 0) }, "cuStreamWaitEvent");
+                unsafe { (a.cu_event_destroy)(e) };
+            };
+            'groups: for g in groups {
+                let fork = g.iter().filter(|op| matches!(op, Op::Launch { .. })).count() > 1;
+                if fork {
+                    link(self.stream, self.side);
+                }
+                let mut k = 0;
+                for op in g {
+                    let on = if fork && matches!(op, Op::Launch { .. }) {
+                        k += 1;
+                        if k % 2 == 0 { self.side } else { self.stream }
+                    } else {
+                        self.stream
+                    };
+                    if let Err(e) = issue(a, on, self.blit.as_deref(), op) {
+                        failed = Some(e);
+                        if fork {
+                            link(self.side, self.stream);
+                        }
+                        break 'groups;
+                    }
+                }
+                if fork {
+                    link(self.side, self.stream);
                 }
             }
             must(unsafe { (a.cu_event_record)(end, self.stream) }, "cuEventRecord");
@@ -1972,6 +2198,7 @@ fn issue(a: &Api, stream: Ptr, blit: Option<&Blit>, op: Op) -> Result<(), String
             (None, Some(wait)) => ck(unsafe { wait(stream, at as Ptr, value, CU_STREAM_WAIT_VALUE_GEQ, u64::MAX) }, "hipStreamWaitValue64"),
             (None, None) => unreachable!("a driver without a wait on a value"),
         },
+        Op::Barrier => Ok(()),
     }
 }
 

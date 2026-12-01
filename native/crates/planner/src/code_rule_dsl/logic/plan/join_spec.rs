@@ -102,8 +102,9 @@ fn call_name(f: &str, n: usize) -> Option<&'static str> {
 
 /// Whether a computed term's value is a number (a function's result kind), not a symbol.
 fn numeric_call(b: &Body<'_>, t: TermRef<'_>) -> bool {
-    matches!(t, TermRef::Call(f, _) if b.v.text(f) != "concat"
-        && strings::functions::native_call(b.v.text(f)).is_some_and(|(_, _, k)| k == strings::functions::Kind::Number))
+    matches!(t, TermRef::Call(f, args) if b.v.text(f) == "doc" && args.count() == 1)
+        || matches!(t, TermRef::Call(f, _) if b.v.text(f) != "concat"
+            && strings::functions::native_call(b.v.text(f)).is_some_and(|(_, _, k)| k == strings::functions::Kind::Number))
 }
 
 /// A test's patterns: one string, or a set `{a, b}` of strings (as `preparation::text` reads one).
@@ -139,6 +140,15 @@ fn expr<'v>(b: &Body<'v>, v: &Val<'v>, idx: usize, slots: &mut Slots, lines: &mu
                 let (x, y) = (tok(b, &made[0], slots)?, tok(b, &made[1], slots)?);
                 let out = Val::Made(Key::Fn(idx, lines.len()));
                 lines.push(JoinItem::Cat { out: tok(b, &out, slots)?, a: x, b: y });
+                return Some(out);
+            }
+            // `@doc(x)` inside another term (`@doc($f) < key`, a shown bound): the node's document, made into a
+            // slot first, as `$d = @doc(x)` makes it.
+            if f == "doc" && args.len() == 1 {
+                let x = expr(b, &Val::T(args[0]), idx, slots, lines)?;
+                let n = tok(b, &x, slots)?;
+                let out = Val::Made(Key::Fn(idx, lines.len()));
+                lines.push(JoinItem::DocOf { out: tok(b, &out, slots)?, n });
                 return Some(out);
             }
             let name = call_name(f, args.len())?;

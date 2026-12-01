@@ -17,7 +17,6 @@
 use crate::Error;
 use crate::block::ByteTest;
 use crate::block_native::{BlockInst, BlockNative};
-use crate::native_cpu_block::WalkState;
 use crate::native_cpu_shape::Step;
 use cranelift_codegen::ir::{AbiParam, Block, Function, InstBuilder, MemFlags, Signature, UserFuncName, Value, condcodes::IntCC, types};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -163,18 +162,21 @@ pub fn build_walk(native: &BlockNative, w: usize, calls: &WalkCalls) -> Result<F
             let new = f.ins().bor(old, bits);
             f.ins().store(flags, new, io, out(v));
         };
-        let open = f.ins().band_imm(state, (1 << WalkState::SKIP) - 1);
-        let skip = f.ins().ushr_imm(state, i64::from(WalkState::SKIP));
+        // Its state's layout (`block::WalkLayout`).
+        let lay = walk.layout();
+        let (fr, tk) = (i64::from(lay.frame()), i64::from(lay.tkind));
+        let open = f.ins().band_imm(state, ones(lay.open));
+        let skip = f.ins().ushr_imm(state, i64::from(lay.open));
         let skip = f.ins().band_imm(skip, 3);
         // The last kind with no `after` whose region closed at its second closer (a template's
-        // `$`), plus one (0: none), past the kinds' flags; with a level, the level in its four
-        // bits above (`block::Level`), a frame of eight; where templates nest, the frames of the
+        // `$`), its template's number plus one (0: none), past the kinds' flags; with a level, the
+        // level above it (`block::Level`), a frame; where templates nest, the frames of the
         // templates around it above that, the nearest first (`Level::nest`).
-        let last_at = i64::from(WalkState::NONE) + kinds as i64;
+        let last_at = i64::from(lay.last);
         let conditioned = walk.kinds.iter().any(|k| k.after != 0);
         let last0 = if conditioned {
             let l = f.ins().ushr_imm(state, last_at);
-            f.ins().band_imm(l, walk.level.map_or(15, |lv| (1i64 << lv.frame_bits()) - 1))
+            f.ins().band_imm(l, ones(lay.frame_bits()))
         } else {
             zero
         };
@@ -203,12 +205,12 @@ pub fn build_walk(native: &BlockNative, w: usize, calls: &WalkCalls) -> Result<F
                 let is = f.ins().icmp_imm(IntCC::Equal, open, k as i64 + 1);
                 f.ins().brif(is, this, &[], next, &[]);
                 f.switch_to_block(this);
-                emit_cont(&mut f, kind, (closers[k], seconds[k]), &or, (walk.hidden, walk.level), head, exit, k, (last0, skip));
+                emit_cont(&mut f, kind, (closers[k], seconds[k]), &or, walk, head, exit, k, (last0, skip));
                 f.switch_to_block(next);
             } else {
                 f.ins().jump(this, &[]);
                 f.switch_to_block(this);
-                emit_cont(&mut f, kind, (closers[k], seconds[k]), &or, (walk.hidden, walk.level), head, exit, k, (last0, skip));
+                emit_cont(&mut f, kind, (closers[k], seconds[k]), &or, walk, head, exit, k, (last0, skip));
             }
         }
 
@@ -219,10 +221,10 @@ pub fn build_walk(native: &BlockNative, w: usize, calls: &WalkCalls) -> Result<F
         let last = f.block_params(head)[1];
         let above = from(&mut f, r);
         // A kind with `after`: its openers only where the last plain kind is one it names.
-        // With a level: only at level zero (`last` below 16).
+        // With a level: only at level zero (the top frame's level bits none).
         let flat = if walk.level.is_some() {
-            let frame = f.ins().band_imm(last, 255);
-            let lo = f.ins().icmp_imm(IntCC::UnsignedLessThan, frame, 16);
+            let frame = f.ins().band_imm(last, ones(lay.frame()));
+            let lo = f.ins().icmp_imm(IntCC::UnsignedLessThan, frame, 1i64 << tk);
             Some(f.ins().uextend(types::I64, lo))
         } else {
             None
@@ -235,8 +237,10 @@ pub fn build_walk(native: &BlockNative, w: usize, calls: &WalkCalls) -> Result<F
                 if kind.after == 0 {
                     return o;
                 }
-                let named = f.ins().iconst(types::I64, i64::from(kind.after) << 1);
-                let kind_of = f.ins().band_imm(last, 15);
+                // The kinds it names, by their templates' numbers plus one (as a frame holds them).
+                let named = (0..kinds).filter(|&q| kind.after >> q & 1 != 0).filter_map(|q| walk.template_of(q)).fold(0i64, |m, t| m | 1 << (t + 1));
+                let named = f.ins().iconst(types::I64, named);
+                let kind_of = f.ins().band_imm(last, ones(lay.tkind));
                 let bit = f.ins().ushr(named, kind_of);
                 let bit = f.ins().band_imm(bit, 1);
                 let bit = match flat {
@@ -258,7 +262,7 @@ pub fn build_walk(native: &BlockNative, w: usize, calls: &WalkCalls) -> Result<F
         let any = any.expect("a kind");
         // A bracket in a template's code before the next opener: the level, and on past it.
         if let (Some(level), Some((opens, closes))) = (walk.level, brackets) {
-            let kind_of = f.ins().band_imm(last, 15);
+            let kind_of = f.ins().band_imm(last, ones(lay.tkind));
             let inside = f.ins().icmp_imm(IntCC::NotEqual, kind_of, 0);
             let inside = f.ins().uextend(types::I64, inside);
             let inside = f.ins().ineg(inside);
@@ -274,10 +278,10 @@ pub fn build_walk(native: &BlockNative, w: usize, calls: &WalkCalls) -> Result<F
             let bit = f.ins().ishl(one, tb);
             let is_open = f.ins().ushr(opens, tb);
             let is_open = f.ins().band_imm(is_open, 1);
-            let depth = f.ins().ushr_imm(last, 4);
-            let depth = f.ins().band_imm(depth, 15);
+            let depth = f.ins().ushr_imm(last, tk);
+            let depth = f.ins().band_imm(depth, ones(lay.tlevel));
             // `max` bounds the frames of every template open, not the top one's alone.
-            let total = frames_total(&mut f, last);
+            let total = frames_total(&mut f, last, lay);
             let full = f.ins().icmp_imm(IntCC::Equal, total, i64::from(level.max));
             let full = f.ins().uextend(types::I64, full);
             let over = f.ins().band(is_open, full);
@@ -297,9 +301,9 @@ pub fn build_walk(native: &BlockNative, w: usize, calls: &WalkCalls) -> Result<F
             let down = f.ins().band(shut, some);
             let depth = f.ins().iadd(depth, up);
             let depth = f.ins().isub(depth, down);
-            let depth = f.ins().ishl_imm(depth, 4);
+            let depth = f.ins().ishl_imm(depth, tk);
             let now = f.ins().bor(kind_of, depth);
-            let around = f.ins().band_imm(last, !255);
+            let around = f.ins().band_imm(last, !ones(lay.frame()));
             let now = f.ins().bor(now, around);
             let past = f.ins().iadd_imm(tb, 1);
             f.ins().jump(head, &[past.into(), now.into()]);
@@ -319,12 +323,12 @@ pub fn build_walk(native: &BlockNative, w: usize, calls: &WalkCalls) -> Result<F
                 let has = f.ins().band(openers[k], bit);
                 f.ins().brif(has, this, &[], next, &[]);
                 f.switch_to_block(this);
-                emit_kind(&mut f, kind, &scans[k], (closers[k], seconds[k]), &or, (walk.hidden, walk.level), (head, exit, last), k, (t, bit), (base, i, len), &mut heads);
+                emit_kind(&mut f, kind, &scans[k], (closers[k], seconds[k]), &or, walk, (head, exit, last), k, (t, bit), (base, i, len), &mut heads);
                 f.switch_to_block(next);
             } else {
                 f.ins().jump(this, &[]);
                 f.switch_to_block(this);
-                emit_kind(&mut f, kind, &scans[k], (closers[k], seconds[k]), &or, (walk.hidden, walk.level), (head, exit, last), k, (t, bit), (base, i, len), &mut heads);
+                emit_kind(&mut f, kind, &scans[k], (closers[k], seconds[k]), &or, walk, (head, exit, last), k, (t, bit), (base, i, len), &mut heads);
             }
         }
 
@@ -334,9 +338,9 @@ pub fn build_walk(native: &BlockNative, w: usize, calls: &WalkCalls) -> Result<F
         let past = f.ins().iadd_imm(r, -64);
         let over = f.ins().icmp_imm(IntCC::SignedGreaterThan, past, 0);
         let past = f.ins().select(over, past, zero);
-        let past = f.ins().ishl_imm(past, i64::from(WalkState::SKIP));
+        let past = f.ins().ishl_imm(past, i64::from(lay.open));
         let now = f.ins().load(types::I64, flags, io, 0);
-        let kept = f.ins().band_imm(now, ((1i64 << last_at) - 1) & !((1i64 << WalkState::NONE) - 1));
+        let kept = f.ins().band_imm(now, ones(lay.last) & !ones(lay.flags));
         let s = f.ins().bor(kept, open_out);
         let s = f.ins().bor(s, past);
         let s = if conditioned {
@@ -357,7 +361,8 @@ pub fn build_walk(native: &BlockNative, w: usize, calls: &WalkCalls) -> Result<F
 /// A region of kind `k` open at the block's start: closed at its closer's first bit, or open
 /// through the block.
 #[allow(clippy::too_many_arguments)]
-fn emit_cont(f: &mut FunctionBuilder<'_>, kind: &crate::block::WalkKind, (closer, second): (Value, Value), or: &dyn Fn(&mut FunctionBuilder<'_>, u16, Value), (hidden, level): (u16, Option<crate::block::Level>), head: Block, exit: Block, k: usize, (last, skip): (Value, Value)) {
+fn emit_cont(f: &mut FunctionBuilder<'_>, kind: &crate::block::WalkKind, (closer, second): (Value, Value), or: &dyn Fn(&mut FunctionBuilder<'_>, u16, Value), walk: &crate::block::Walk, head: Block, exit: Block, k: usize, (last, skip): (Value, Value)) {
+    let hidden = walk.hidden;
     // An opener of more than one byte near the block before's end: its closer past its bytes,
     // the places of this block they reach (`skip`, carried as the hidden places are).
     let closer = if kind.opens > 1 {
@@ -382,7 +387,7 @@ fn emit_cont(f: &mut FunctionBuilder<'_>, kind: &crate::block::WalkKind, (closer
     let to = closer_end(&mut *f, kind, c, second);
     let h = low(&mut *f, to);
     or(&mut *f, hidden, h);
-    let last = template_last(&mut *f, kind, k, (c, second), last, level, or);
+    let last = template_last(&mut *f, kind, k, (c, second), last, walk, or);
     f.ins().jump(head, &[to.into(), last.into()]);
 }
 
@@ -391,33 +396,33 @@ fn emit_cont(f: &mut FunctionBuilder<'_>, kind: &crate::block::WalkKind, (closer
 /// its own closer; else as before. Where templates nest (`block::Level::nest`), a template in
 /// a template's code puts the outer one's frame above it (one past `nest`: `deep` at `c`), and
 /// a string's end takes it back.
-fn template_last(f: &mut FunctionBuilder<'_>, kind: &crate::block::WalkKind, k: usize, (c, second): (Value, Value), last: Value, level: Option<crate::block::Level>, or: &dyn Fn(&mut FunctionBuilder<'_>, u16, Value)) -> Value {
+fn template_last(f: &mut FunctionBuilder<'_>, kind: &crate::block::WalkKind, k: usize, (c, second): (Value, Value), last: Value, walk: &crate::block::Walk, or: &dyn Fn(&mut FunctionBuilder<'_>, u16, Value)) -> Value {
     // With a level, frames (one past `nest`: deep); without, the last template alone.
-    let nest = level;
+    let nest = walk.level;
+    let lay = walk.layout();
+    let fr = i64::from(lay.frame());
     // A kind that resumes, closed at its own closer: the string ended, none (decision 0600), or
     // the template around it.
     if kind.resumes {
         let at = f.ins().ushr(second, c);
         let at = f.ins().band_imm(at, 1);
         let none = match nest {
-            Some(_) => f.ins().ushr_imm(last, 8),
+            Some(_) => f.ins().ushr_imm(last, fr),
             None => f.ins().iconst(types::I64, 0),
         };
         return f.ins().select(at, last, none);
     }
-    if kind.after != 0 || kind.or.is_none() {
-        return last;
-    }
+    let Some(t) = walk.template_of(k) else { return last };
     let at = f.ins().ushr(second, c);
     let at = f.ins().band_imm(at, 1);
-    let me = f.ins().iconst(types::I64, k as i64 + 1);
+    let me = f.ins().iconst(types::I64, i64::from(t) + 1);
     let Some(l) = nest else { return f.ins().select(at, me, last) };
     // The frames above: none where no template is open, so the shift is the frame alone.
-    let top = f.ins().ushr_imm(last, 8 * i64::from(l.nest - 1));
+    let top = f.ins().ushr_imm(last, fr * i64::from(l.nest - 1));
     let full = f.ins().icmp_imm(IntCC::NotEqual, top, 0);
     let full = f.ins().uextend(types::I64, full);
     // A template's frame past `max` (the frames of every template open): deep too.
-    let total = frames_total(&mut *f, last);
+    let total = frames_total(&mut *f, last, lay);
     let over = f.ins().icmp_imm(IntCC::Equal, total, i64::from(l.max));
     let over = f.ins().uextend(types::I64, over);
     let either = f.ins().bor(full, over);
@@ -428,42 +433,51 @@ fn template_last(f: &mut FunctionBuilder<'_>, kind: &crate::block::WalkKind, k: 
     let all = f.ins().ineg(either);
     let deep = f.ins().band(bit, all);
     or(&mut *f, l.deep, deep);
-    let pushed = f.ins().ishl_imm(last, 8);
+    let pushed = f.ins().ishl_imm(last, fr);
     let pushed = f.ins().bor(pushed, me);
-    let pushed = f.ins().band_imm(pushed, (1i64 << l.frame_bits()) - 1);
-    let kept = f.ins().band_imm(last, !255);
+    let pushed = f.ins().band_imm(pushed, ones(lay.frame_bits()));
+    let kept = f.ins().band_imm(last, !ones(lay.frame()));
     let kept = f.ins().bor(kept, me);
     let now = f.ins().select(full, kept, pushed);
     f.ins().select(at, now, last)
 }
 
 /// The frames open in `last` (`block::Level`): each template's, and its level's brackets. A
-/// frame byte's low four bits are its kind (none: 0), its high four its level: per byte, one where
-/// the kind is not 0 and the level, summed over the bytes.
-fn frames_total(f: &mut FunctionBuilder<'_>, last: Value) -> Value {
-    let levels = f.ins().ushr_imm(last, 4);
-    let levels = f.ins().band_imm(levels, 0x0F0F_0F0F);
-    let kinds = f.ins().band_imm(last, 0x0F0F_0F0F);
-    let used = f.ins().iadd_imm(kinds, 0x0F0F_0F0F);
-    let used = f.ins().ushr_imm(used, 4);
-    let used = f.ins().band_imm(used, 0x0101_0101);
-    let per = f.ins().iadd(levels, used);
-    let sum = f.ins().imul_imm(per, 0x0101_0101);
-    let sum = f.ins().ushr_imm(sum, 24);
-    f.ins().band_imm(sum, 255)
+/// frame's low `tkind` bits are its template (none: 0), its `tlevel` above them its level
+/// (`block::WalkLayout`): per frame, one where the template is not 0 and the level, summed.
+fn frames_total(f: &mut FunctionBuilder<'_>, last: Value, lay: crate::block::WalkLayout) -> Value {
+    let (fr, tk) = (i64::from(lay.frame()), i64::from(lay.tkind));
+    let mut sum = f.ins().iconst(types::I64, 0);
+    for j in 0..i64::from(lay.frames) {
+        let frame = f.ins().ushr_imm(last, fr * j);
+        let t = f.ins().band_imm(frame, ones(lay.tkind));
+        let used = f.ins().icmp_imm(IntCC::NotEqual, t, 0);
+        let used = f.ins().uextend(types::I64, used);
+        let lv = f.ins().ushr_imm(frame, tk);
+        let lv = f.ins().band_imm(lv, ones(lay.tlevel));
+        sum = f.ins().iadd(sum, used);
+        sum = f.ins().iadd(sum, lv);
+    }
+    sum
+}
+
+/// The low `n` bits.
+fn ones(n: u8) -> i64 {
+    if n >= 64 { -1 } else { (1i64 << n) - 1 }
 }
 
 /// Where templates nest, the depth bits at an opener `bit` (`block::Level::depths`): the frames
 /// open in `last`, less one for a kind that resumes (its own string's).
-fn depth_bits(f: &mut FunctionBuilder<'_>, kind: &crate::block::WalkKind, level: Option<crate::block::Level>, last: Value, bit: Value, or: &dyn Fn(&mut FunctionBuilder<'_>, u16, Value)) {
-    let Some((l, (d0, d1))) = level.and_then(|l| l.depths.map(|d| (l, d))) else { return };
+fn depth_bits(f: &mut FunctionBuilder<'_>, kind: &crate::block::WalkKind, walk: &crate::block::Walk, last: Value, bit: Value, or: &dyn Fn(&mut FunctionBuilder<'_>, u16, Value)) {
+    let Some((l, (d0, d1))) = walk.level.and_then(|l| l.depths.map(|d| (l, d))) else { return };
+    let lay = walk.layout();
     if !(kind.resumes || kind.after == 0 && kind.or.is_some()) {
         return;
     }
     let mut count = f.ins().iconst(types::I64, 0);
     for j in 0..l.nest {
-        let b = f.ins().ushr_imm(last, 8 * i64::from(j));
-        let b = f.ins().band_imm(b, 255);
+        let b = f.ins().ushr_imm(last, i64::from(lay.frame()) * i64::from(j));
+        let b = f.ins().band_imm(b, ones(lay.frame()));
         let b = f.ins().icmp_imm(IntCC::NotEqual, b, 0);
         let b = f.ins().uextend(types::I64, b);
         count = f.ins().iadd(count, b);
@@ -502,14 +516,16 @@ fn emit_kind(
     scan: &Option<Vec<(u8, ByteTest)>>,
     (closer, second): (Value, Value),
     or: &dyn Fn(&mut FunctionBuilder<'_>, u16, Value),
-    (hidden, level): (u16, Option<crate::block::Level>),
+    walk: &crate::block::Walk,
     (head, exit, last): (Block, Block, Value),
     k: usize,
     (t, bit): (Value, Value),
     (base, i, len): (Value, Value, Value),
     heads: &mut Vec<(Block, Step)>,
 ) {
-    depth_bits(&mut *f, kind, level, last, bit, or);
+    let hidden = walk.hidden;
+    let lay = walk.layout();
+    depth_bits(&mut *f, kind, walk, last, bit, or);
     let past = after(&mut *f, t);
     // Its closer past the opener's bytes (`WalkKind::opens`).
     let reach = if kind.opens > 1 { Some(f.ins().iadd_imm(t, i64::from(kind.opens))) } else { None };
@@ -537,7 +553,7 @@ fn emit_kind(
     let upto = low(&mut *f, to);
     let h = f.ins().band(upto, past);
     or(&mut *f, hidden, h);
-    let now = template_last(&mut *f, kind, k, (c, second), last, level, or);
+    let now = template_last(&mut *f, kind, k, (c, second), last, walk, or);
     f.ins().jump(head, &[to.into(), now.into()]);
 
     f.switch_to_block(through);
@@ -562,7 +578,7 @@ fn emit_kind(
     // Known: no byte of the closer left in the file.
     let io_state = io_of(f);
     let state = f.ins().load(types::I64, flags, io_state, 0);
-    let flag = f.ins().band_imm(state, 1i64 << (WalkState::NONE + k as u8));
+    let flag = f.ins().band_imm(state, 1i64 << (lay.flags + k as u8));
     let scan_start = f.create_block();
     f.ins().brif(flag, empty, &[], scan_start, &[]);
 
@@ -603,7 +619,7 @@ fn emit_kind(
     f.ins().brif(hits, through, &[], word, &[on.into()]);
     f.switch_to_block(missing);
     let state = f.ins().load(types::I64, flags, io_state, 0);
-    let state = f.ins().bor_imm(state, 1i64 << (WalkState::NONE + k as u8));
+    let state = f.ins().bor_imm(state, 1i64 << (lay.flags + k as u8));
     f.ins().store(flags, state, io_state, 0);
     f.ins().jump(empty, &[]);
 

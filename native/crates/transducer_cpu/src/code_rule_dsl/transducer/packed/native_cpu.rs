@@ -169,6 +169,9 @@ pub struct NativeTaskContext {
     /// offset of the view counts from (`DocTape::in_place`).
     pub tape: *const u8,
     pub view: *const rerail_clif::view::TapeView,
+    /// A 16z tape's cache's first byte, which its reads take apart from the view (decision 0749: the view names no
+    /// cache); null for format 16, whose reads reach none.
+    pub cache: *const u8,
     /// The document's codes (`resident::doc_codes`), by a node's number.
     pub codes: *const crate::code_rule_dsl::tape::resident::DeviceCode,
     /// The document's first node and first source byte in the batch's numbering.
@@ -2681,7 +2684,7 @@ struct TaskPackedOutput {
     bytes: Vec<u8>,
 }
 
-type FileTape = (*const u8, rerail_clif::view::TapeView, Arc<Vec<crate::code_rule_dsl::tape::resident::DeviceCode>>);
+type FileTape = (*const u8, rerail_clif::view::TapeView, *const u8, Arc<Vec<crate::code_rule_dsl::tape::resident::DeviceCode>>);
 
 struct PathRegions {
     pending: DemandZeroRegion<PendingRecord>,
@@ -2839,9 +2842,11 @@ fn file_tapes(files: &[TapeDoc], batch: &PackedBatch) -> Result<Vec<FileTape>, E
     for (doc, file) in files.iter().zip(&batch.files) {
         let (bytes, mut view) = doc.doc_tape().in_place().map_err(|_| Error::BackendFailure)?;
         (view.node_base, view.source_base) = (file.node_start, file.source_start);
+        let mut zc = std::ptr::null();
         if view.format == rerail_clif::view::F16Z_FORMAT {
             let cache = doc.doc_tape().cache().ok_or(Error::BackendFailure)?;
-            view = cache.view_for(&view, bytes.as_ptr());
+            view = cache.view_for(&view);
+            zc = cache.at().cast_const();
         }
         let table = crate::code_rule_dsl::tape::resident::codes_key(doc);
         let codes = match tables.get(&table) {
@@ -2852,7 +2857,7 @@ fn file_tapes(files: &[TapeDoc], batch: &PackedBatch) -> Result<Vec<FileTape>, E
                 codes
             }
         };
-        tapes.push((bytes.as_ptr(), view, codes));
+        tapes.push((bytes.as_ptr(), view, zc, codes));
     }
     Ok(tapes)
 }
@@ -2889,9 +2894,10 @@ fn build_task_contexts(
             .checked_sub(program.value_start)
             .ok_or(Error::BackendFailure)?;
         let mut context: NativeTaskContext = unsafe { mem::zeroed() };
-        let (tape, view, codes) = &tapes[task.file as usize];
+        let (tape, view, zc, codes) = &tapes[task.file as usize];
         context.tape = *tape;
         context.view = std::ptr::from_ref(view);
+        context.cache = *zc;
         context.codes = codes.as_ptr();
         context.node_base = view.node_base;
         context.source_base = view.source_base;

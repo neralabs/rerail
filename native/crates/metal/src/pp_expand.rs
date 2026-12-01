@@ -1640,11 +1640,10 @@ pub fn expand_batch(units: &[(&Unit, &Layout)], sizes: &mut [Sizes]) -> Result<V
         arena.lease()?;
         let ran = {
             let refs: Vec<(&Front, &Lay)> = made.iter().map(|(_, m)| (&m.front, &m.l)).collect();
-            let data: &dyn crate::pp_arena::Bound = match all.data() {
-                Some(b) => b,
-                None => &made[0].1.front.files,
-            };
-            crate::pp_eval::on_program(&arena, &queue, &refs, data, &resident)
+            match all.data(&made[0].1.front.files) {
+                Ok(data) => crate::pp_eval::on_program(&arena, &queue, &refs, &data, &resident),
+                Err(e) => Err(e),
+            }
         };
         match ran {
             Ok((launches, gpu_seconds)) => {

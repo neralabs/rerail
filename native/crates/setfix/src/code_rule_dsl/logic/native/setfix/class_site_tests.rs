@@ -67,9 +67,18 @@ fn spec() -> String {
 }
 
 /// Each relation's rows, then each probe's step counts, after the component runs to its fixpoint in `mode` (1 walked,
-/// 2 by class, 3 both, held to each other), under `budget` where given.
-fn ran(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i64)>>) {
-    class_site::set_mode(mode);
+/// 2 by class, 3 both, held to each other: `class_site::Mode`), under `budget` where given; and each probe's runs of
+/// its class (`class_runs`).
+fn ran(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i64)>>, Vec<u64>) {
+    let m = match mode {
+        1 => class_site::Mode::Off,
+        2 => class_site::Mode::On,
+        _ => class_site::Mode::Check,
+    };
+    class_site::with_mode(m, || ran_in(mode, budget))
+}
+
+fn ran_in(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i64)>>, Vec<u64>) {
     let db = connection();
     setup(&db);
     open(&db, &spec()).unwrap();
@@ -91,6 +100,7 @@ fn ran(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i6
         run(&db, "cls", 0).unwrap();
     }
     let counts = step_counts(&db, "cls").unwrap();
+    let classes: Vec<u64> = class_runs(&db, "cls").unwrap().iter().copied().collect();
     close(&db, "cls").unwrap();
     let rows: Vec<Vec<(i64, i64)>> = ["path", "reach", "two", "kept", "range", "open", "mapped", "cnt", "mx", "sm"]
         .iter()
@@ -99,7 +109,6 @@ fn ran(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i6
             db.prepare(&format!("SELECT DISTINCT {cols} FROM {t} ORDER BY 1, 2")).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
         })
         .collect();
-    class_site::set_mode(0);
     // Each rule's rows as SQL makes them from the closure's: every row of `path` was a delta once.
     let oracle = |sql: &str| -> Vec<(i64, i64)> { db.prepare(sql).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap() };
     let want = [
@@ -119,7 +128,7 @@ fn ran(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i6
         let (got, all): (std::collections::BTreeSet<_>, std::collections::BTreeSet<_>) = (rows[i + 1].iter().copied().collect(), want.iter().copied().collect());
         assert!(got == all, "mode {mode}: rule {} against SQL: {} rows, SQL's {}; only made {:?}; only SQL's {:?}", i + 1, got.len(), all.len(), got.difference(&all).take(5).collect::<Vec<_>>(), all.difference(&got).take(5).collect::<Vec<_>>());
     }
-    (rows, counts)
+    (rows, counts, classes)
 }
 
 /// Each rule's class makes the walk's rows and counts.
@@ -138,15 +147,13 @@ fn a_rules_class_makes_the_walks_rows_and_counts() {
     assert_eq!(checked.0, walked.0);
 }
 
-/// Every rule's chain is one a class is built of: none of them is walked. A joined atom's filters after it are its
-/// part's (fused, as the device's stage fuses them: `JoinRule::program_fusion`), so the chain is the device's.
+/// Every rule's chain is one a class is built of: each runs by its class, none walked; but the sum (rule 9), which
+/// the walk makes (`part_at`: a sum may pass 64 bits, the walk's pending sum), its rows still held to the SQL's.
 #[test]
 fn each_rule_of_the_component_has_a_class() {
-    ran(2, None);
-    let planned = class_site::PLANNED.lock().unwrap().clone();
-    let want: std::collections::BTreeSet<String> =
-        ["Scan,Probe", "Scan,Semi,Anti", "Scan,Probe,Probe", "Scan,Probe,Semi", "Scan,Probe,Anti", "Scan,Map,Semi,Probe", "Scan,Agg"].iter().map(|s| s.to_string()).collect();
-    assert_eq!(planned, want);
+    let (_, _, classes) = ran(2, None);
+    assert_eq!(classes.len(), 10, "a probe per rule");
+    assert!(classes[..9].iter().all(|&n| n > 0), "every rule but the sum run by its class: {classes:?}");
 }
 
 /// Under a budget (decision 0206), cut a chunk of first-step rows at a time and gone on from the rows left, the

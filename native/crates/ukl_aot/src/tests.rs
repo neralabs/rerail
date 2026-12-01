@@ -241,6 +241,42 @@ fn every_chain_of_links_is_at_most_seven() {
     assert_eq!(longest, 7, "the documents hold a chain of the most links");
 }
 
+/// rerail-ukl-vec's Rust of `exits_lanes` at 8 and 32 lanes: the scalar answers, on values found at each place of
+/// the table and not at all, whose varints are one byte to six, multiples of 3 and not, and keys whose count is
+/// there, taken to 0, or absent; at groups that end in part of a chunk, and of one thread.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn the_kernels_rust_exits_is_the_scalar_one() {
+    let mut r = 0x2545_F491u32;
+    let mut next = move || {
+        r ^= r << 13;
+        r ^= r >> 17;
+        r ^= r << 5;
+        r
+    };
+    let table: Vec<u32> = vec![5, 0, 977, 3, 0xFFFF_FFFF, 12, 7, 130];
+    let m = table.len();
+    let inputs: Vec<Vec<u32>> = vec![
+        vec![],
+        vec![0],
+        (0..37).collect(),
+        (0..64).map(|i| table[i % m]).collect(),
+        (0..100).map(|i| if i % 4 == 0 { 0 } else { 1 << (i % 32) }).collect(),
+        (0..333).map(|_| next()).collect(),
+    ];
+    for input in &inputs {
+        // Each group's pairs (those of its index): the keys in an order of its own, its key never first, some counts 0.
+        let pairs: Vec<u32> = (0..input.len()).flat_map(|i| (0..m).flat_map(move |k| [((k + i) % m) as u32, ((k * 3 + i) % 4) as u32])).collect();
+        for block in [1, 8, 20, 32, 36, 256] {
+            let want = crate::scalar::exits(input, &table, &pairs, block);
+            for (w, k) in [(8, crate::exits_lanes_w8::exits_lanes_w8 as crate::Kernel), (32, crate::exits_lanes_w32::exits_lanes_w32)] {
+                let got = unsafe { crate::exits_run(k, input, &table, &pairs, block) };
+                assert_eq!(got, want, "{} values, groups of {block}, {w} lanes", input.len());
+            }
+        }
+    }
+}
+
 /// rerail-ukl-vec's Rust of `wide_lanes` at 8 lanes (64-bit lanes as their halves): the scalar answers, on values
 /// that carry and borrow between the halves, of each sign, equal in either half, zero, and shifted by every count
 /// that ends below, at and past 32; at groups that end in part of a chunk.
@@ -305,14 +341,15 @@ fn the_label_passes_parents_are_the_hosts() {
 
 /// The label passes' parents as rerail-ukl-vec's Rust do not grow slower (decision 0567 step 3): the thread's
 /// instructions a node, the fewest of 5 runs, at most a tenth over what it took when its lowering was last made
-/// faster (2026-11-23: 98.1, 117.3, 103.3; the CPU device's c++ of the same UKL took 111.7, 157.0, 118.7), and
+/// faster (2026-11-28: 88.0, 102.4, 99.7, a phase keeping only the locals it writes and `up` a bit's entries side by
+/// side; 2026-11-23: 98.1, 117.3, 103.3; the CPU device's c++ of the same UKL took 111.7, 157.0, 118.7), and
 /// under the host's read of each node's parent (`parent::scalar`). A lowering that makes it faster lowers these.
 /// Where the thread's counter is not read (`counts::instructions`), only its parents are checked.
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn the_label_passes_parents_take_no_more_instructions() {
     let lang = crate::parent::json_lang();
-    for (kind, most) in [("records", 108.0), ("numbers", 129.0), ("random", 114.0)] {
+    for (kind, most) in [("records", 96.8), ("numbers", 112.6), ("random", 109.7)] {
         let text = match kind {
             "numbers" => format!("[{}]", (0..100_000).map(|k| k.to_string()).collect::<Vec<_>>().join(",")),
             "random" => {
@@ -339,7 +376,49 @@ fn the_label_passes_parents_take_no_more_instructions() {
         };
         let host = crate::counts::fewest(5, || drop(std::hint::black_box(crate::parent::scalar(&d)))).unwrap_or(u64::MAX);
         let (rust, host) = (rust as f64 / n, host as f64 / n);
+        eprintln!("{kind}: {rust:.1} instructions a node (at most {most}; the host read's {host:.1})");
         assert!(rust <= most && rust < host, "{kind}: {rust:.1} instructions a node (at most {most}, and under the host read's {host:.1})");
+    }
+}
+
+/// The label passes' parents as the CPU device's c++ build of the same UKL (its text with a line more, so that the
+/// device has no Rust of it) are the host's, each document alone: the kernel's own, apart from its Rust.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn the_label_passes_parents_on_the_cpu_device_are_the_hosts() {
+    use rerail_gpu::kernels::{buffer_of, launch, program_with, read};
+    // SAFETY: no other test of this crate reads the environment or a device.
+    unsafe { std::env::set_var("RERAIL_GPU", "cpu") };
+    let Some(shared) = rerail_gpu::shared::get() else {
+        eprintln!("no CPU device: skipped");
+        return;
+    };
+    assert!(rerail_gpu::device::cpu_chosen(), "not the CPU device");
+    let p = program_with("label_passes_parents_cpp", &format!("{}\n// The compiler's build, parents.\n", crate::label::source()), &[("UKL_CONSTANT_0", "16")]).unwrap_or_else(|e| panic!("label_passes: {e}"));
+    let k = p.function("label_parents").unwrap();
+    let lang = crate::parent::json_lang();
+    let mut q = rerail_gpu::device::ComputeQueue::new(&shared.queue);
+    for d in &crate::parent::documents(&lang) {
+        let b = crate::label::Batch::new(&[d]);
+        let words = b.words();
+        let shape = crate::label::Shape { recursive: words, file_count: 1, ..crate::label::Shape::default() };
+        // SAFETY: the views and the shape are plain u32s.
+        let (views, shape) = unsafe {
+            (std::slice::from_raw_parts(b.views.as_ptr().cast::<u32>(), size_of_val(&b.views[..]) / 4), std::slice::from_raw_parts((&raw const shape).cast::<u8>(), size_of::<crate::label::Shape>()))
+        };
+        let (vb, cb, pb) = (buffer_of(views).unwrap(), buffer_of(b.bytes()).unwrap(), buffer_of(&vec![0u32; 32 * words as usize]).unwrap());
+        // The batch's block in every slot, and its row (decision 0749): slot 0 is the block, as `Batch` numbers it.
+        let row = buffer_of(&b.row).unwrap();
+        let mut l = launch(&q, k).buffer("docs", &vb).buffer("parents", &pb).bytes("shape", shape);
+        for s in 0..crate::label::SLOTS {
+            l = l.buffer(&format!("blk{s}"), &cb);
+        }
+        l.buffer("blkd", &row).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
+        q.flush().await_().unwrap();
+        let got = read::<u32>(&pb, d.nodes() as usize);
+        let want = crate::parent::scalar(d);
+        let apart: Vec<(usize, u32, u32)> = (0..want.len()).filter(|&i| got[i] != want[i]).map(|i| (i, got[i], want[i])).take(8).collect();
+        assert!(apart.is_empty(), "{}: the CPU device's parents are not the host's (at, c++, host's: {apart:?})", d.name);
     }
 }
 
@@ -372,10 +451,14 @@ fn the_label_passes_leaves_are_the_cpu_devices() {
         let (views, shape) = unsafe {
             (std::slice::from_raw_parts(b.views.as_ptr().cast::<u32>(), size_of_val(&b.views[..]) / 4), std::slice::from_raw_parts((&raw const shape).cast::<u8>(), size_of::<crate::label::Shape>()))
         };
-        let (vb, tb, cb, lb) = (buffer_of(views).unwrap(), buffer_of(&tests).unwrap(), buffer_of(&d.bytes).unwrap(), buffer_of(&vec![0u32; got.len()]).unwrap());
-        // The batch's table of bases (decision 0740): word 1 the document's bytes on the device, as `Batch` numbers it.
-        let bases = buffer_of(&[0u64, cb.device_address().expect("a buffer with an address")]).unwrap();
-        launch(&q, k).buffer("docs", &vb).buffer("tests", &tb).buffer("leaves", &lb).bytes("shape", shape).buffer("chunk", &bases).uses_read(&cb).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
+        let (vb, tb, cb, lb) = (buffer_of(views).unwrap(), buffer_of(&tests).unwrap(), buffer_of(b.bytes()).unwrap(), buffer_of(&vec![0u32; got.len()]).unwrap());
+        // The batch's block in every slot, and its row (decision 0749): slot 0 is the block, as `Batch` numbers it.
+        let row = buffer_of(&b.row).unwrap();
+        let mut l = launch(&q, k).buffer("docs", &vb).buffer("tests", &tb).buffer("leaves", &lb).bytes("shape", shape);
+        for s in 0..crate::label::SLOTS {
+            l = l.buffer(&format!("blk{s}"), &cb);
+        }
+        l.buffer("blkd", &row).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
         q.flush().await_().unwrap();
         let want = read::<u32>(&lb, got.len());
         assert!(want.iter().any(|&w| w != 0), "{}: no test held", d.name);

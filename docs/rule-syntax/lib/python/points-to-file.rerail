@@ -639,17 +639,17 @@ pt_litq(n, "builtins.bytes") :- pt_bytes_lit(n).
 // Where the analysis runs (python/points-to-solve, which reads sources' `source_library`), a library read from its
 // source (an untyped package under `python.untyped = read`) is among the documents, its definitions typed as the
 // workspace's are: its module is one of these.
-.decl pt_wsmod(q: symbol) staged
-pt_wsmod(q) :- pt_modname(_, q).
+.decl pt_wsmod(d: doc, q: symbol) staged  // by the document that names it (decision 0729, RR326)
+pt_wsmod(d, q) :- pt_modname(m, q), docof(m, d).
 // pt_lres(q, d): the qualified name q (an import, a dotted name read from one, a builtin) is symbol d: a module, else a
 // module's name (through its imports and re-exports, `types__binds`), else a class's (through its bases).
-.decl pt_lwant(q: symbol) staged
-pt_lwant(q) :- pt_qn(_, q).
-pt_lwant(q) :- pt_ibind(_, _, q).
-pt_lwant(q) :- pt_bq(_, q).
-pt_lwant(q) :- pt_litq(_, q).
-pt_lwant(q) :- pt_star_from(_, q).
-pt_lwant(p) :- pt_lwant(q), split_dot(q, p, _).
+.decl pt_lwant(d: doc, q: symbol) staged  // by the document that asks it (RR326)
+pt_lwant(d, q) :- pt_qn(n, q), docof(n, d).
+pt_lwant(d, q) :- pt_ibind(n, _, q), docof(n, d).
+pt_lwant(d, q) :- pt_bq(n, q), docof(n, d).
+pt_lwant(d, q) :- pt_litq(n, q), docof(n, d).
+pt_lwant(d, q) :- pt_star_from(n, q), docof(n, d).
+pt_lwant(d, p) :- pt_lwant(d, q), split_dot(q, p, _).
 .decl pt_ckwname(c: node, k: symbol)
 pt_ckwname(c, k) :- kind(c, "call"), field(c, "arguments", as), child(as, a, _), kind(a, "keyword_argument"), field(a, "name", n), text(n, k).
 .decl pt_litcls(a: node, k: symbol)

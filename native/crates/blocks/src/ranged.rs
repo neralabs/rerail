@@ -16,42 +16,18 @@
 //! ```
 
 use crate::block::Block;
-use crate::col::{Choice, IntCol, choose, write};
-use crate::refs::Span;
-use crate::structure;
+use crate::col::{Choice, IntCol, IntColW, choose, write};
 use rayon::prelude::*;
 
-/// Rows a range holds: a power of two, so a row's range is a shift.
-pub const RANGE_BITS: u32 = 12;
-pub const RANGE: usize = 1 << RANGE_BITS;
-
-structure! {
-    /// One column, packed per range of `RANGE` rows.
-    pub struct RangedCol {
-        pub n: u32,
-        /// 0: the value packed whole; else the bit it is split at, its parts packed apart.
-        pub split: u32,
-        /// 1, or 2 when split: the high part's range, then the low part's.
-        pub parts: u32,
-        pub pad: u32,
-        pub ranges: Span<IntCol>,
-    }
-}
-
-structure! {
-    /// A relation's columns, the block's root.
-    pub struct Columns {
-        pub arity: u32,
-        pub n: u32,
-        pub cols: Span<RangedCol>,
-    }
-}
+// The format and its reads: the floor's one definition (`rerail_delta_core::ranged`).
+pub use rerail_delta_core::ranged::{Columns, RANGE, RANGE_BITS, RangedCol};
 
 /// Column `v`'s part `p` of its range `r` (`split` 0: the value whole), into `out`.
 fn part(v: &[i64], r: usize, split: u32, p: usize, out: &mut Vec<i64>) {
     let range = &v[r * RANGE..((r + 1) * RANGE).min(v.len())];
     out.clear();
     match (split, p) {
+        // copy: not block data: one range of the column, the encoder's scratch.
         (0, _) => out.extend_from_slice(range),
         (s, 0) => out.extend(range.iter().map(|&x| x >> s)),
         (s, _) => out.extend(range.iter().map(|&x| x & ((1i64 << s) - 1))),
@@ -111,9 +87,9 @@ pub fn pack(cols: &[&[i64]], split: &[u32], kind: u32) -> Block {
                 let (data, runs) = IntCol::lay_out(ic.add(k), &block, choice);
                 jobs.push(Job { col: c, range: k, choice, data, runs });
             }
-            Span::set(&raw mut (*col).ranges, ic, ch.len());
+            block.span(&raw const (*col).ranges, ic, ch.len());
         }
-        Span::set(&raw mut (*root).cols, rc, arity);
+        block.span(&raw const (*root).cols, rc, arity);
     }
     rerail_context::on_cores(|| {
         jobs.into_par_iter().for_each_init(
@@ -121,7 +97,7 @@ pub fn pack(cols: &[&[i64]], split: &[u32], kind: u32) -> Block {
             |buf, Job { col, range, choice, data, runs }| {
                 let p = parts(col);
                 part(cols[col], range / p, split[col], range % p, buf);
-                write(choice, buf, data, runs);
+                write(choice, buf, data, runs, &[]);
             },
         )
     });
@@ -129,73 +105,71 @@ pub fn pack(cols: &[&[i64]], split: &[u32], kind: u32) -> Block {
     block
 }
 
-impl Columns {
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.n as usize
-    }
+/// Ranged columns written a column at a time, in a block its writer holds open (a trace's layer, decision 0736):
+/// `lay_out` lays the descriptors out, `write_col` each column's ranges, one after another inside (its parallel work
+/// is its caller's items). The rows are read where they lie, in their order; nothing is made of them first.
+pub mod writer {
+    use super::*;
+    use crate::packed::RowsIn;
 
-    pub fn is_empty(&self) -> bool {
-        self.n == 0
-    }
-
-    #[inline]
-    pub fn col(&self, c: usize) -> &RangedCol {
-        &self.cols.as_slice()[c]
-    }
-
-    #[inline]
-    pub fn get(&self, row: usize, c: usize) -> i64 {
-        self.col(c).get(row)
-    }
-}
-
-impl RangedCol {
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.n as usize
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.n == 0
-    }
-
-    #[inline]
-    pub fn get(&self, i: usize) -> i64 {
-        let (k, j) = (i >> RANGE_BITS, i & (RANGE - 1));
-        let ranges = self.ranges.as_slice();
-        if self.parts == 1 {
-            ranges[k].get(j)
-        } else {
-            ranges[2 * k].get(j) << self.split | ranges[2 * k + 1].get(j)
-        }
-    }
-
-    /// Every value from row `from` in order, into `out` (as many as it holds, or to the end): a range's words read
-    /// once in turn.
-    pub fn read(&self, from: usize, out: &mut [i64]) -> usize {
-        let end = (from + out.len()).min(self.len());
-        let ranges = self.ranges.as_slice();
-        let mut at = from;
-        while at < end {
-            let (k, j) = (at >> RANGE_BITS, at & (RANGE - 1));
-            let stop = ((k + 1) * RANGE).min(end);
-            let o = &mut out[at - from..stop - from];
-            if self.parts == 1 {
-                let d = ranges[k].dec();
-                o.iter_mut().enumerate().for_each(|(i, v)| *v = d.get(j + i));
-            } else {
-                let (h, l) = (ranges[2 * k].dec(), ranges[2 * k + 1].dec());
-                o.iter_mut().enumerate().for_each(|(i, v)| *v = h.get(j + i) << self.split | l.get(j + i));
+    /// Lays out `arity` columns of `n` rows, whole (no split), in `block`: the root, a column's descriptor each, and
+    /// each column's range descriptors, empty until written. `None` when the block has no room.
+    pub fn lay_out(block: &Block, arity: usize, n: usize) -> Option<*mut Columns> {
+        let nranges = n.div_ceil(RANGE);
+        // Exact claims, each descriptor's clear state written over it, then its fields.
+        let root: *mut Columns = block.try_claim_clear_t(1)?;
+        let rc: *mut RangedCol = block.try_claim_clear_t(arity.max(1))?;
+        // SAFETY: just claimed in `block`, open, clear.
+        unsafe {
+            (*root).arity = arity as u32;
+            (*root).n = n as u32;
+            for c in 0..arity {
+                let col = rc.add(c);
+                (*col).n = n as u32;
+                (*col).parts = 1;
+                let ic: *mut IntCol = block.try_claim_clear_t(nranges.max(1))?;
+                block.span(&raw const (*col).ranges, ic, nranges);
             }
-            at = stop;
+            block.span(&raw const (*root).cols, rc, arity);
         }
-        end - from.min(end)
+        Some(root)
     }
 
-    /// The bytes its ranges' words and descriptors take.
-    pub fn bytes(&self) -> usize {
-        size_of::<RangedCol>() + self.ranges.as_slice().iter().map(|r| r.bytes() + size_of::<IntCol>()).sum::<usize>()
+    /// One range of a column, read where its rows lie.
+    struct Range<'r> {
+        rows: &'r dyn RowsIn,
+        c: usize,
+        at: usize,
+        n: usize,
+    }
+
+    impl crate::col::Vals for Range<'_> {
+        fn len(&self) -> usize {
+            self.n
+        }
+        fn at(&self, i: usize) -> i64 {
+            self.rows.get(self.at + i, self.c)
+        }
+    }
+
+    /// Column `c` of `cols` (laid out by `lay_out` in `block`), from `rows`: each range by the smallest encoding of
+    /// its own values. False when the block has no room.
+    ///
+    /// # Safety
+    /// `cols` lies in `block`, open, laid out by `lay_out`; column `c` is written by this call alone.
+    pub unsafe fn write_col(block: &Block, cols: &Columns, c: usize, rows: &dyn RowsIn) -> bool {
+        let n = cols.n as usize;
+        let col = &cols.cols.as_slice()[c];
+        let ranges = col.ranges.as_ptr().cast_mut();
+        for r in 0..n.div_ceil(RANGE) {
+            let v = Range { rows, c, at: r * RANGE, n: RANGE.min(n - r * RANGE) };
+            let ch = crate::col::choose_serial(&v);
+            // SAFETY: range `r`'s descriptor, of column `c`: this call's alone.
+            if !unsafe { crate::packed::writer::put(block, ranges.add(r), &ch, &v, &[]) } {
+                return false;
+            }
+        }
+        true
     }
 }
 

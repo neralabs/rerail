@@ -7,11 +7,12 @@ use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
 pub struct Demands {
-    rows: HashMap<String, Arc<Vector<i64>>>,
+    /// By relation and the column read (`read_at`).
+    rows: HashMap<(String, usize), Arc<Vector<i64>>>,
 }
 impl Demands {
     pub fn forget(&mut self, rel: &str) {
-        self.rows.remove(rel);
+        self.rows.retain(|(r, _), _| r != rel);
     }
 
     pub fn read(
@@ -21,7 +22,20 @@ impl Demands {
         column: &str,
         source: Option<Arc<dyn Source>>,
     ) -> Result<Arc<Vector<i64>>> {
-        if let Some(rows) = self.rows.get(rel) {
+        self.read_at(db, rel, 0, column, source)
+    }
+
+    /// `read` of column `at` (named `column` in SQL): a per-file relation's keyed form is read past its document, in
+    /// place (a Rust form's `within_skip`).
+    pub fn read_at(
+        &mut self,
+        db: &Connection,
+        rel: &str,
+        at: usize,
+        column: &str,
+        source: Option<Arc<dyn Source>>,
+    ) -> Result<Arc<Vector<i64>>> {
+        if let Some(rows) = self.rows.get(&(rel.to_owned(), at)) {
             profile::decision("native demand read", || {
                 format!("{rel}: cache rows={}", rows.len())
             });
@@ -30,7 +44,7 @@ impl Demands {
         let _read = profile::span(|| format!("native demand snapshot {rel}"));
         let retained = source.is_some();
         let mut rows: Vector<i64> = if let Some(source) = source {
-            let rows = (0..source.len()).map(|r| source.value(r, 0)).collect();
+            let rows = (0..source.len()).map(|r| source.value(r, at)).collect();
             if let Some(error) = source.failure() {
                 return Err(Error::Plan(error));
             }
@@ -54,7 +68,7 @@ impl Demands {
             )
         });
         let rows = Arc::new(rows);
-        self.rows.insert(rel.to_owned(), Arc::clone(&rows));
+        self.rows.insert((rel.to_owned(), at), Arc::clone(&rows));
         Ok(rows)
     }
 }
