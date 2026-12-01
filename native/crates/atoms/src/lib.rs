@@ -1564,8 +1564,12 @@ impl Atoms {
 
     /// Whether a flush is due: enough pending (count, bytes or age), or another process waiting. Never inside a run
     /// (`ready_for_run`): the store's writer flushes then (`queue_atoms_flush`), and no wave writes (decision 0104).
+    /// Nor on a thread that prepares the run's work ahead of it (`hazards::ahead_of_the_run`): it is the run's, though
+    /// it holds no mark. Between two phases' runs no run holds one, and a phase prepared ahead whose constants' run
+    /// ended past `DUE_AFTER` wrote its symbols on its own thread, outside the waves (the strict mode's abort); the
+    /// writer's next commit appends them.
     pub fn due(&self) -> bool {
-        self.runs.load(Ordering::Acquire) == 0 && self.due_now()
+        self.runs.load(Ordering::Acquire) == 0 && !rerail_store_base::content_store::hazards::ahead_of_the_run() && self.due_now()
     }
 
     pub fn due_now(&self) -> bool {

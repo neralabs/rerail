@@ -93,8 +93,10 @@ pub enum NativeSpec {
     /// Its op's text.
     Rank { query: RelId, counted: RelId, group: usize, op: AtomId },
     /// The form's name, its demand relations and the column each asks (none: made whole), the relations it reads in
-    /// order, its words, and the relation of nodes its rows lie within (`front::ast::Native::Form`).
-    Form { form: AtomId, demand: Vec<RelId>, keyed: Vec<usize>, reads: Vec<RelId>, args: Vec<AtomId>, within: Option<RelId> },
+    /// order, its words, and the relation of nodes its rows lie within (`front::ast::Native::Form`). `skip`: each read's
+    /// leading columns the form reads past, one where the read is a per-file relation's keyed form (its document first,
+    /// `preparation::doc_key`), read in place; `within_skip`, the same of `within`.
+    Form { form: AtomId, demand: Vec<RelId>, keyed: Vec<usize>, reads: Vec<RelId>, skip: Vec<u32>, args: Vec<AtomId>, within: Option<RelId>, within_skip: u32 },
 }
 
 /// A lattice relation's declaration, as the analyses read it.
@@ -256,9 +258,9 @@ impl AboutData {
         let mut shape_after: Vec<(i64, AtomId)> = Vec::new();
         let mut shape_bound: Vec<(i64, i64, AtomId)> = Vec::new();
         let mut layouts: Vec<(RelId, i64, crate::code_rule_dsl::logic::front::ast::LayoutFact)> = Vec::new();
-        let mut form_reads: Vec<(RelId, i64, RelId, Option<usize>)> = Vec::new();
+        let mut form_reads: Vec<(RelId, i64, RelId, Option<usize>, u32)> = Vec::new();
         let mut form_args: Vec<(RelId, i64, AtomId)> = Vec::new();
-        let mut form_within: Vec<(RelId, RelId)> = Vec::new();
+        let mut form_within: Vec<(RelId, RelId, u32)> = Vec::new();
         for f in v.about_facts() {
             let name = v.text(f.name());
             for row in f.rows() {
@@ -322,17 +324,20 @@ impl AboutData {
                     "native_form" => about.natives.extend(native(
                         NativeKind::Form,
                         &[],
-                        a(2).map(|form| NativeSpec::Form { form, demand: Vec::new(), keyed: Vec::new(), reads: Vec::new(), args: Vec::new(), within: None }),
+                        a(2).map(|form| NativeSpec::Form { form, demand: Vec::new(), keyed: Vec::new(), reads: Vec::new(), skip: Vec::new(), args: Vec::new(), within: None, within_skip: 0 }),
                     )),
                     "native_form_read" | "native_form_demand" => {
                         if let (Some(rel), Some(i), Some(read)) = (r(1), int(row.get(2).copied()), r(3)) {
                             let column = (name == "native_form_demand").then(|| int(row.get(4).copied()).unwrap_or(0) as usize);
-                            form_reads.push((rel, i, read, column));
+                            // A read's skipped columns (`NativeSpec::Form::skip`), its row's fifth cell where it has one.
+                            let skip = if name == "native_form_read" { int(row.get(4).copied()).unwrap_or(0) as u32 } else { 0 };
+                            form_reads.push((rel, i, read, column, skip));
                         }
                     }
                     "native_form_within" => {
+                        // Its skipped columns (as a read's), its row's fourth cell where it has one.
                         if let (Some(rel), Some(w)) = (r(1), r(2)) {
-                            form_within.push((rel, w));
+                            form_within.push((rel, w, int(row.get(3).copied()).unwrap_or(0) as u32));
                         }
                     }
                     "native_form_arg" => {
@@ -416,22 +421,26 @@ impl AboutData {
             }
         }
         // Reads before demand, each in its order (`front::ast::Native::reads`).
-        form_reads.sort_unstable_by_key(|&(rel, i, _, column)| (rel, column.is_some(), i));
-        for (rel, _, x, column) in form_reads {
-            if let Some(NativeRef { spec: NativeSpec::Form { reads, demand, keyed, .. }, reads: all, .. }) = about.natives.iter_mut().find(|n| n.rel == rel) {
+        form_reads.sort_unstable_by_key(|&(rel, i, _, column, _)| (rel, column.is_some(), i));
+        for (rel, _, x, column, skipped) in form_reads {
+            if let Some(NativeRef { spec: NativeSpec::Form { reads, demand, keyed, skip, .. }, reads: all, .. }) = about.natives.iter_mut().find(|n| n.rel == rel) {
                 match column {
                     Some(c) => {
                         demand.push(x);
                         keyed.push(c);
                     }
-                    None => reads.push(x),
+                    None => {
+                        reads.push(x);
+                        skip.push(skipped);
+                    }
                 }
                 all.push(x);
             }
         }
-        for (rel, w) in form_within {
-            if let Some(NativeRef { spec: NativeSpec::Form { within, .. }, reads: all, .. }) = about.natives.iter_mut().find(|n| n.rel == rel) {
+        for (rel, w, skipped) in form_within {
+            if let Some(NativeRef { spec: NativeSpec::Form { within, within_skip, .. }, reads: all, .. }) = about.natives.iter_mut().find(|n| n.rel == rel) {
                 *within = Some(w);
+                *within_skip = skipped;
                 all.push(w);
             }
         }

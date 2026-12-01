@@ -861,11 +861,11 @@ fn a_header_edit_asks_again_only_for_the_units_that_read_it() {
     std::fs::write(&rule, r#"
 .language c
 #include "c/preprocess.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl c_file(d: doc, p: symbol) staged  // each file's own, named by its document: `c_tu` is staged (RR326)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
 c_lang("c", "c", "gnu17").
 c_include_dir("c", 0, "sys", "angle").
-c_tu(p, "c") :- c_file(p).
+c_tu(p, "c") :- c_file(_, p).
 .decl entered(t: symbol, p: symbol) cross_file
 entered(t, p) :- c_pp_included(t, _, _, _, p, _).
 .decl uses(t: symbol, name: symbol, at: symbol) cross_file
@@ -1722,7 +1722,7 @@ fn modules_are_named_from_their_package_roots_and_relative_imports_of_any_depth_
         &rule,
         ".language python\n.scope include \"**/*.py\"\n#include \"python/names.rerail\"\n\
          .decl mods(p: symbol, m: symbol)\nmods(p, m) :- doc(_, p, m).\n\
-         .decl subs(q: symbol)\nsubs(q) :- subclass(q, \"shop.base.Base\").\n\
+         .decl subs(q: symbol)\nsubs(q) :- subclass(_, q, \"shop.base.Base\").\n\
          .decl syms(q: symbol)\nsyms(q) :- kind(k, \"call\"), field(k, \"function\", c), sym_of(c, q).\n\
          .decl open_names(x: symbol)\nopen_names(x) :- rotgt(_, x).\n\
          .output mods, subs, syms, open_names\n",
@@ -2692,10 +2692,11 @@ fn a_file_read_from_the_memo_has_its_tape_values_for_a_cross_file_rule() {
 const STAGED_COUNT: &str = r#"
 .decl def(f: node, x: symbol)
 def(f, x) :- kind(f, "class_definition"), field(f, "name", i), text(i, x).
-.decl named(x: symbol, p: symbol)
-named(x, p) :- def(f, x), docof(f, d), doc(d, p, _).
+.decl named(d: doc, x: symbol, p: symbol)
+named(d, x, p) :- def(f, x), docof(f, d), doc(d, p, _).
+// Counted over every file, and read by each file's `known_at`: declared so (decision 0729 rule 4).
 .decl known(x: symbol) cross_file staged
-known(x) :- named(x, _), n = count : { named(x, _) }, n = 1.
+known(x) :- named(_, x, _), n = count : { named(_, x, _) }, n = 1.
 .decl known_at(i: node, x: symbol)
 known_at(i, x) :- def(f, x), field(f, "name", i), known(x).
 .output known_at
@@ -3033,10 +3034,10 @@ fn a_files_entry_is_kept_under_its_own_imports_resolution() {
 fn a_files_entry_is_kept_under_the_stages_rows_it_reads() {
     // `defined` is the route of `used`'s cross-file read, declared (decision 0729 rule 4).
     const PROGRAM: &str = r#"
-.decl defined(x: symbol) cross_file staged
-defined(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl defined(d: doc, x: symbol) cross_file staged
+defined(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
 .decl used(n: node, p: symbol, x: symbol)
-used(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(x), docof(n, d), doc(d, p, _).
+used(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(_, x), docof(n, d), doc(d, p, _).
 .output used
 "#;
     let files = [("a.py", "def f():\n    pass\n"), ("b.py", "g()\n"), ("c.py", "h()\n"), ("d.py", "def h():\n    pass\n")];
@@ -3081,20 +3082,20 @@ used(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(x
 #[test]
 fn a_probe_of_other_exports_alone_is_not_their_product() {
     const PROGRAM: &str = r#"
-.decl defs(x: symbol) cross_file staged
-defs(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
-.decl calls(y: symbol) cross_file staged
-calls(y) :- kind(n, "call"), field(n, "function", f), text(f, y).
+.decl defs(d: doc, x: symbol) cross_file staged
+defs(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl calls(d: doc, y: symbol) cross_file staged
+calls(d, y) :- kind(n, "call"), field(n, "function", f), text(f, y), docof(n, d).
 .decl both(x: symbol, y: symbol) cross_file staged
-both(x, y) :- defs(x), calls(y), x != y.
+both(x, y) :- defs(_, x), calls(_, y), x != y.
 .decl used(n: node, x: symbol)
-used(n, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defs(x).
+used(n, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defs(_, x).
 .decl defined_called(n: node, y: symbol)
-defined_called(n, y) :- kind(n, "function_definition"), field(n, "name", i), text(i, y), calls(y).
+defined_called(n, y) :- kind(n, "function_definition"), field(n, "name", i), text(i, y), calls(_, y).
 .decl paired(n: node, x: symbol)
 paired(n, x) :- kind(n, "call"), field(n, "function", f), text(f, x), both(x, _).
 .decl pairs(x: symbol, y: symbol) cross_file
-pairs(x, y) :- defs(x), calls(y), both(x, y).
+pairs(x, y) :- defs(_, x), calls(_, y), both(x, y).
 .output used
 .output defined_called
 .output paired
@@ -3128,12 +3129,12 @@ pairs(x, y) :- defs(x), calls(y), both(x, y).
 #[test]
 fn a_probe_reads_no_cross_file_relation_its_files_rows_do_not_join() {
     const PROGRAM: &str = r#"
-.decl defs(x: symbol) cross_file staged
-defs(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl defs(d: doc, x: symbol) cross_file staged
+defs(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
 .decl sup(x: symbol, y: symbol) cross_file staged
-sup(x, y) :- defs(x), defs(y), x != y.
+sup(x, y) :- defs(_, x), defs(_, y), x != y.
 .decl hit(n: node, c: symbol)
-hit(n, c) :- kind(n, "call"), sup(_, c), defs(c).
+hit(n, c) :- kind(n, "call"), sup(_, c), defs(_, c).
 .output hit
 "#;
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("probe-cross");
@@ -3162,12 +3163,12 @@ hit(n, c) :- kind(n, "call"), sup(_, c), defs(c).
 #[test]
 fn a_probe_is_not_keyed_by_a_relation_of_constants() {
     const PROGRAM: &str = r#"
-.decl defs(x: symbol) cross_file staged
-defs(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl defs(d: doc, x: symbol) cross_file staged
+defs(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
 .decl hook(x: symbol)
 hook("a"). hook("c").
 .decl hooked(n: node, x: symbol)
-hooked(n, x) :- kind(n, "call"), hook(x), defs(x).
+hooked(n, x) :- kind(n, "call"), hook(x), defs(_, x).
 .output hooked
 "#;
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("probe-constants");
@@ -3196,12 +3197,12 @@ hooked(n, x) :- kind(n, "call"), hook(x), defs(x).
 #[test]
 fn a_probe_is_keyed_by_the_columns_its_files_rows_fix() {
     const PROGRAM: &str = r#"
-.decl defs(x: symbol) cross_file staged
-defs(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl defs(d: doc, x: symbol)
+defs(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
 .decl link(x: symbol, y: symbol) cross_file staged
-link(x, y) :- defs(x), defs(y), x != y.
+link(x, y) :- defs(_, x), defs(_, y), x != y.
 .decl both(x: symbol, y: symbol) cross_file staged
-both(x, y) :- defs(x), defs(y).
+both(x, y) :- defs(_, x), defs(_, y).
 .decl hit(n: node, y: symbol)
 hit(n, y) :- kind(n, "call"), field(n, "function", f), text(f, x), link(x, y), both(x, y).
 .output hit
@@ -3234,10 +3235,10 @@ fn an_existence_read_is_staged_as_a_relation_of_names() {
     const PROGRAM: &str = r#"
 .decl def(n: node, x: symbol)
 def(n, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
-.decl def_named(x: symbol) cross_file staged
-def_named(x) :- def(_, x).
+.decl def_named(d: doc, x: symbol) cross_file staged
+def_named(d, x) :- def(n, x), docof(n, d).
 .decl called(n: node, p: symbol, x: symbol)
-called(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), def_named(x), docof(n, d), doc(d, p, _).
+called(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), def_named(_, x), docof(n, d), doc(d, p, _).
 .output called
 "#;
     let files = [("a.py", "def f():\n    pass\n"), ("b.py", "g()\n"), ("c.py", "h()\n"), ("d.py", "def h():\n    pass\n")];
@@ -3277,7 +3278,7 @@ called(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), def_nam
 }
 
 /// Decision 0729 rule 4 in a stage: a relation declared `cross_file staged` whose rule reads one document's facts and
-/// no cross-file relation (`reported(p, x) :- site(d, x), doc(d, p, _)`, eager-resolve's `er_reported_payload`) runs
+/// no cross-file relation (`reported(d, p, x) :- site(d, x), doc(d, p, _)`, eager-resolve's `er_reported_payload`) runs
 /// per document in its stage, as a `staged` one's rule does (`rr::document_rules`), its export every file's rows. Its
 /// stage keeping the declaration put the rule in the stage's cross part, refused for its read of `doc` (0727).
 #[test]
@@ -3285,10 +3286,10 @@ fn a_cross_file_staged_relation_over_one_documents_facts_runs_per_document_in_it
     const PROGRAM: &str = r#"
 .decl site(d: doc, x: symbol)
 site(d, x) :- kind(n, "call"), field(n, "function", f), text(f, x), docof(n, d).
-.decl reported(p: symbol, x: symbol) cross_file staged
-reported(p, x) :- site(d, x), doc(d, p, _).
+.decl reported(d: doc, p: symbol, x: symbol) cross_file staged
+reported(d, p, x) :- site(d, x), doc(d, p, _).
 .decl unreported(n: node, p: symbol, x: symbol)
-unreported(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), !reported(_, x), docof(n, d), doc(d, p, _).
+unreported(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), !reported(_, _, x), docof(n, d), doc(d, p, _).
 .output unreported
 "#;
     let files = [("a.py", "def f():\n    pass\n"), ("b.py", "f()\n"), ("c.py", "def g():\n    pass\n")];
@@ -3304,14 +3305,14 @@ unreported(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text
 #[test]
 fn a_staged_relation_over_a_files_reads_of_another_is_made_by_a_later_stage() {
     const PROGRAM: &str = r#"
-.decl defined(x: symbol) cross_file staged
-defined(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl defined(d: doc, x: symbol) cross_file staged
+defined(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
 .decl call_of(d: doc, x: symbol)
-call_of(d, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(x), docof(n, d).
-.decl called(x: symbol) cross_file staged
-called(x) :- call_of(_, x).
+call_of(d, x) :- kind(n, "call"), field(n, "function", f), text(f, x), defined(_, x), docof(n, d).
+.decl called(d: doc, x: symbol) cross_file staged
+called(d, x) :- call_of(d, x).
 .decl dead(n: node, p: symbol, x: symbol)
-dead(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), !called(x), docof(n, d), doc(d, p, _).
+dead(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), !called(_, x), docof(n, d), doc(d, p, _).
 .output dead
 "#;
     let files = [("a.py", "def f():\n    pass\n\ndef g():\n    pass\n"), ("b.py", "f()\nh()\n")];
@@ -3745,12 +3746,12 @@ const PY_CLASSES_OLD: &str = r#"
 .decl old_anc(p: symbol, q: symbol, b: symbol) cross_file
 .decl class_at(d: doc, p: symbol, q: symbol)
 class_at(d, p, q) :- class_def(c, q), docof(c, d), doc(d, p, _).
-.decl class_name(q: symbol) staged
-class_name(q) :- class_def(_, q).
-old_anc(p, q, b) :- class_at(_, p, q), subclass(q, b).
+.decl class_name(d: doc, q: symbol) staged
+class_name(d, q) :- class_def(c, q), docof(c, d).
+old_anc(p, q, b) :- class_at(_, p, q), subclass(_, q, b).
 .output old_anc
 .decl old_lib(p: symbol, q: symbol, b: symbol) cross_file
-old_lib(p, q, b) :- class_at(_, p, q), subclass(q, b), !class_name(b).
+old_lib(p, q, b) :- class_at(_, p, q), subclass(_, q, b), !class_name(_, b).
 .output old_lib
 "#;
 
@@ -4119,14 +4120,14 @@ def(n, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
 def_at(x, d) :- def(n, x), docof(n, d).
 // An option's item that names a definition of any file (by its name: no node crosses, decision 0677), read by a
 // per-file rule: a relation of names, staged (decision 0729 rule 4).
-.decl dec_named(o: symbol) cross_file staged
-dec_named(o) :- option_item(o, _, q), def_at(q, _).
+.decl dec_named(d: doc, o: symbol) cross_file staged
+dec_named(d, o) :- option_item(o, _, q), def_at(q, d).
 .decl ver(v: symbol)
 ver(v) :- env("demo.version", v).
 ver(v) :- !env("demo.version", _), env("demo.venv", e), f = cat(e, "/demo.cfg"), file_line(f, _, v).
 ver("3.13") :- !env("demo.version", _), !env("demo.venv", _).
 .decl shown(p: symbol, x: symbol)
-shown(p, x) :- def(n, x), !dec_named("ignore"), ver("3.13"), docof(n, d), doc(d, p, _).
+shown(p, x) :- def(n, x), !dec_named(_, "ignore"), ver("3.13"), docof(n, d), doc(d, p, _).
 .output shown
 .decl flagged(n: node)
 flagged(n) :- def(n, x), option(cat(x, "-on"), _).
@@ -4211,14 +4212,14 @@ root(n) :- kind(n, "function_definition"), package_field(".", "type", "module").
 none(n) :- kind(n, "function_definition").
 .output none
 .decl tsx_names__target_at(p: symbol, s: symbol, t: symbol)
-.decl tsx_names__module(m: symbol)
+.decl tsx_names__module(m: symbol, d: doc)
 .decl tgt(d: number, s: symbol, t: symbol)
 tgt(d, s, t) :- doc(d, p, _), tsx_names__target_at(p, s, t).
 .decl resolved(n: node, t: symbol)
-resolved(n, t) :- kind(n, "identifier"), text(n, s), docof(n, d), tgt(d, s, t), tsx_names__module(t).
+resolved(n, t) :- kind(n, "identifier"), text(n, s), docof(n, d), tgt(d, s, t), tsx_names__module(t, _).
 .output resolved
 .decl other(n: node, t: symbol)
-other(n, t) :- kind(n, "identifier"), text(n, t), tsx_names__module(t).
+other(n, t) :- kind(n, "identifier"), text(n, t), tsx_names__module(t, _).
 .output other
 "#).unwrap();
     let v = crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap();
@@ -4690,12 +4691,12 @@ fn a_host_reading_a_contexts_export_runs_on_every_reading_path() {
 fn a_staged_relation_over_a_guests_code_asks_for_the_guest() {
     let program = "\
 .language python
-.decl quoted_root(r: node)
-quoted_root(r) :- string_annotation(s), parsed(s, \"annotation\", r).
-.decl inner(x: symbol) cross_file staged
-inner(x) :- quoted_root(r), within(n, r), kind(n, \"identifier\"), place_text(n, x).
+.decl quoted_root(s: node, r: node)
+quoted_root(s, r) :- string_annotation(s), parsed(s, \"annotation\", r).
+.decl inner(d: doc, x: symbol) cross_file staged
+inner(d, x) :- quoted_root(s, r), within(n, r), kind(n, \"identifier\"), place_text(n, x), docof(s, d).
 .decl named(n: node, x: symbol)
-named(n, x) :- kind(n, \"string\"), inner(x).
+named(n, x) :- kind(n, \"string\"), inner(_, x).
 .output named
 ";
     let rows = printed_run("staged-guest", ("a.py", "x: \"List[int]\" = []\n"), program, "named");
@@ -4711,10 +4712,10 @@ fn a_staged_relation_over_a_contexts_export_asks_for_the_guest() {
     let program = "\
 .language python
 #include \"python/ast.rerail\"
-.decl inner(x: symbol) cross_file staged
-inner(x) :- ann_dotted(_, x).
+.decl inner(d: doc, x: symbol) cross_file staged
+inner(d, x) :- ann_dotted(s, x), docof(s, d).
 .decl named(n: node, x: symbol)
-named(n, x) :- kind(n, \"string\"), inner(x).
+named(n, x) :- kind(n, \"string\"), inner(_, x).
 .output named
 ";
     let rows = printed_run("staged-context", ("a.py", "x: \"List[int]\" = []\n"), program, "named");

@@ -70,5 +70,5 @@ pow_trail(c, " ") :- space_after(c).
 pow_trail(c, "") :- pow(c, _, _), !space_after(c).
 .decl space_after(c: node)
 space_after(c) :- pow(c, _, x), touch_after(c, a), text(x, y), cannot_touch(y, a).
-touch_pair(a, x) :- pow(c, b, _), touching(c, a), text(b, x).
-touch_pair(y, a) :- pow(c, _, x), touch_after(c, a), text(x, y).
+touch_pair(d, a, x) :- pow(c, b, _), touching(c, a), text(b, x), docof(c, d).
+touch_pair(d, y, a) :- pow(c, _, x), touch_after(c, a), text(x, y), docof(c, d).

@@ -1772,6 +1772,9 @@ struct WavesUnderWay(std::sync::atomic::AtomicUsize);
 thread_local! {
     /// This thread works behind the run (the store's writer): what it sends to SQLite no wave waits for.
     static BEHIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// This thread prepares the run's work ahead of it (a phase prepared ahead, decision 0734): the run's, beside its
+    /// phases' runs and before their waves, so it writes nothing (decision 0104), as a run's own threads do.
+    static AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `f`, which reads the store inside the waves (decision 0104's one exception, decision 0298 §5: a reached
@@ -2096,6 +2099,16 @@ impl Drop for Waves {
 /// Marks this thread as working behind the run (the store's writer).
 pub fn behind_the_run() {
     BEHIND.with(|b| b.set(true));
+}
+
+/// This thread, for the rest of its life, prepares the run's work ahead of it (`AHEAD`): a phase prepared ahead.
+pub fn ahead_of_the_run() {
+    AHEAD.with(|a| a.set(true));
+}
+
+/// Whether this thread prepares the run's work ahead of it (`ahead_of_the_run`).
+pub fn is_ahead_of_the_run() -> bool {
+    AHEAD.with(std::cell::Cell::get)
 }
 
 /// Runs `f` behind the run on this thread, which is then as it was: work after the command's end (its cost

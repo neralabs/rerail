@@ -76,7 +76,7 @@ spta_rc_type("type").
 .decl spta_kw_name(x: node)
 .decl spta_rc_annotation(c: node, field_name: symbol, name: symbol)
 // Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl spta_rc_application_field(ok: number) cross_file staged
+.decl spta_rc_application_field(d: doc, ok: number) cross_file staged
 .decl spta_rc_assign_node(a: node)
 .decl spta_rc_base(c: node, name: symbol)
 .decl spta_rc_class(p: symbol, name: symbol, c: node)
@@ -84,7 +84,7 @@ spta_rc_type("type").
 .decl spta_rc_class_last(p: symbol, name: symbol, s: number)
 .decl spta_rc_dataclass(f: node)
 // Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl spta_rc_executor_method(ok: number) cross_file staged
+.decl spta_rc_executor_method(d: doc, ok: number) cross_file staged
 .decl spta_rc_finding(p: symbol, code: symbol)
 .decl spta_rc_frozen(c: node)
 .decl spta_rc_kw_true(al: node, name: symbol)
@@ -96,7 +96,7 @@ spta_rc_type("type").
 .decl spta_rc_nearest_right(x: node, a: node)
 .decl spta_rc_param(f: node, name: symbol)
 // Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl spta_rc_planning_method(ok: number) cross_file staged
+.decl spta_rc_planning_method(d: doc, ok: number) cross_file staged
 .decl spta_rc_raw_class(p: symbol, c: node, name: symbol, s: number)
 .decl spta_rc_raw_method(c: node, f: node, name: symbol, s: number)
 .decl spta_rc_req_enum(p: symbol, cls: symbol, name: symbol)
@@ -108,10 +108,10 @@ spta_rc_type("type").
 .decl spta_rc_right_of(x: node, a: node, s: number)
 .decl spta_rc_splat(q: node)
 // Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl spta_rc_symbol(p: symbol, name: symbol) cross_file staged
+.decl spta_rc_symbol(d: doc, p: symbol, name: symbol) cross_file staged
 .decl spta_rc_typed(a: node)
 // Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl spta_rc_union(p: symbol, alias: symbol, name: symbol) cross_file staged
+.decl spta_rc_union(d: doc, p: symbol, alias: symbol, name: symbol) cross_file staged
 .decl spta_ref(x: node, s: symbol)
 .decl spta_required_shape(on: number)
 .decl spta_second(p: node, c: node)
@@ -342,10 +342,10 @@ spta_rc_dataclass(f) :- node(_, f, "attribute", _, _), field(f, "attribute", a),
 spta_rc_class_last(p, t, s) :- spta_rc_raw_class(p, _, t, _), s = max x : { spta_rc_raw_class(p, _, t, x) }.
 spta_rc_class(p, t, c) :- spta_rc_class_last(p, t, s), spta_rc_raw_class(p, c, t, s).
 spta_rc_module_stmt(n) :- child(m, n, _), node(_, m, "module", _, _).
-spta_rc_symbol(p, t) :- spta_rc_class(p, t, _).
-spta_rc_symbol(p, t) :- spta_doc(d, p), node(d, f, "function_definition", _, _), !inside(f, _, spta_rc_scope), spta_rc_module_stmt(f), field(f, "name", nm), text(nm, t).
-spta_rc_symbol(p, t) :- spta_doc(d, p), node(d, f, "function_definition", _, _), !inside(f, _, spta_rc_scope), child(dd, f, _), node(_, dd, "decorated_definition", _, _), spta_rc_module_stmt(dd), field(f, "name", nm), text(nm, t).
-spta_rc_symbol(p, t) :- spta_rc_module_assign(p, _, t).
+spta_rc_symbol(d, p, t) :- spta_rc_class(p, t, n_d), docof(n_d, d).
+spta_rc_symbol(dd, p, t) :- spta_doc(d, p), node(d, f, "function_definition", _, _), !inside(f, _, spta_rc_scope), spta_rc_module_stmt(f), field(f, "name", nm), text(nm, t), docof(f, dd).
+spta_rc_symbol(d0, p, t) :- spta_doc(d, p), node(d, f, "function_definition", _, _), !inside(f, _, spta_rc_scope), child(dd, f, _), node(_, dd, "decorated_definition", _, _), spta_rc_module_stmt(dd), field(f, "name", nm), text(nm, t), docof(f, d0).
+spta_rc_symbol(d, p, t) :- spta_rc_module_assign(p, n_d, t), docof(n_d, d).
 spta_rc_assign_node(a) :- node(_, a, "assignment", _, _).
 spta_rc_assign_node(a) :- node(_, a, "augmented_assignment", _, _).
 spta_rc_module_assign(p, a, t) :- spta_doc(d, p), node(d, a, _, _, _), spta_rc_assign_node(a), field(a, "left", x), node(_, x, "identifier", _, _), text(x, t), child(es, a, _), node(_, es, "expression_statement", _, _), spta_rc_module_stmt(es).
@@ -364,19 +364,19 @@ spta_rc_param(f, t) :- spta_rc_raw_method(_, f, _, _), nearest(x, f, spta_rc_fn)
 spta_rc_splat(q) :- child(q, z, _), node(_, z, "list_splat_pattern", _, _).
 spta_rc_splat(q) :- child(q, z, _), node(_, z, "dictionary_splat_pattern", _, _).
 spta_rc_base(c, t) :- spta_rc_raw_class(_, c, _, _), child(c, al, _), node(_, al, "argument_list", _, _), inside(x, al, spta_rc_args), spta_ref(x, t), !inside(x, _, spta_rc_kw).
-spta_rc_union(p, al, t) :- spta_rc_module_assign(p, a, al), field(a, "right", r), node(d, r, _, rs, re), node(d, x, "identifier", xs, xe), xs >= rs, xe <= re, spta_ref(x, t), spta_rc_nearest_right(x, a).
+spta_rc_union(dd, p, al, t) :- spta_rc_module_assign(p, a, al), field(a, "right", r), node(d, r, _, rs, re), node(d, x, "identifier", xs, xe), xs >= rs, xe <= re, spta_ref(x, t), spta_rc_nearest_right(x, a), docof(a, dd).
 spta_rc_right_of(x, a, s) :- inside(x, a, spta_rc_assign), field(a, "right", r), node(d, r, _, rs, re), node(d, x, _, xs, xe), xs >= rs, xe <= re, spta_rc_module_assign(_, a, _), node(_, a, _, s, _).
 spta_rc_nearest_right(x, a) :- spta_rc_right_of(x, a, s), s = max y : { spta_rc_right_of(x, _, y) }.
-spta_rc_finding(p, "SPTA001") :- spta_rc_req_symbol(p, t), !spta_rc_symbol(p, t).
+spta_rc_finding(p, "SPTA001") :- spta_rc_req_symbol(p, t), !spta_rc_symbol(_, p, t).
 spta_rc_finding(p, "SPTA013") :- spta_rc_req_field(p, k, t), spta_rc_class(p, k, c), !spta_rc_member(c, t, 1).
 spta_rc_finding(p, "SPTA013") :- spta_rc_req_immutable(p, k), spta_rc_class(p, k, c), !spta_rc_frozen(c).
 spta_rc_finding(p, "SPTA013") :- spta_rc_req_enum(p, k, _), spta_rc_class(p, k, c), !spta_rc_base(c, "StrEnum").
 spta_rc_finding(p, "SPTA013") :- spta_rc_req_enum(p, k, t), spta_rc_class(p, k, c), !spta_rc_member(c, t, 0).
-spta_rc_finding(p, "SPTA013") :- spta_rc_req_union(p, a, t), spta_rc_symbol(p, a), !spta_rc_union(p, a, t).
-spta_rc_finding("l2070_batching/step.py", "SPTA002") :- spta_required_shape(1), !spta_rc_planning_method(1).
-spta_rc_finding("l2070_batching/physical_placement.py", "SPTA003") :- spta_required_shape(1), !spta_rc_application_field(1).
-spta_rc_finding("l2070_batching/physical_executor.py", "SPTA011") :- spta_required_shape(1), !spta_rc_executor_method(1).
-spta_rc_planning_method(1) :- spta_rc_class("l2070_batching/step.py", "ServerPlanStep", c), spta_rc_method(c, "planning_contract", f), spta_rc_return(f, "StepPlanningContract").
-spta_rc_application_field(1) :- spta_rc_class("l2070_batching/physical_placement.py", "ApplicationPlacementUnit", c), spta_rc_annotation(c, "application", "RuntimeApplication").
-spta_rc_executor_method(1) :- spta_rc_class("l2070_batching/physical_executor.py", "BackendExecutor", c), spta_rc_method(c, "execute_program", f), spta_rc_return(f, "BackendExecutionReceipt"), spta_rc_param(f, "PhysicalTransportProgram").
+spta_rc_finding(p, "SPTA013") :- spta_rc_req_union(p, a, t), spta_rc_symbol(_, p, a), !spta_rc_union(_, p, a, t).
+spta_rc_finding("l2070_batching/step.py", "SPTA002") :- spta_required_shape(1), !spta_rc_planning_method(_, 1).
+spta_rc_finding("l2070_batching/physical_placement.py", "SPTA003") :- spta_required_shape(1), !spta_rc_application_field(_, 1).
+spta_rc_finding("l2070_batching/physical_executor.py", "SPTA011") :- spta_required_shape(1), !spta_rc_executor_method(_, 1).
+spta_rc_planning_method(d, 1) :- spta_rc_class("l2070_batching/step.py", "ServerPlanStep", c), spta_rc_method(c, "planning_contract", f), spta_rc_return(f, "StepPlanningContract"), docof(c, d).
+spta_rc_application_field(d, 1) :- spta_rc_class("l2070_batching/physical_placement.py", "ApplicationPlacementUnit", c), spta_rc_annotation(c, "application", "RuntimeApplication"), docof(c, d).
+spta_rc_executor_method(d, 1) :- spta_rc_class("l2070_batching/physical_executor.py", "BackendExecutor", c), spta_rc_method(c, "execute_program", f), spta_rc_return(f, "BackendExecutionReceipt"), spta_rc_param(f, "PhysicalTransportProgram"), docof(c, d).
 violation("data-layer-serverplan-target-architecture", "required-contracts", code, p, 1) :- spta_required_shape(1), spta_rc_finding(p, code).

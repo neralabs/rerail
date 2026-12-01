@@ -83,8 +83,8 @@ bcgp_deco_run(p, a, l + 1) :- bcgp_deco_run(p, a, l), bcgp_at_line(p, l).
 bcgp_decorated(p, a, k, m) :- bcgp_deco(p, a, k), bcgp_deco_run(p, a, b), !bcgp_at_line(p, b), bcgp_def(p, b, m).
 // bcgp_has_decorated(p, x, m, k): class x's block holds method m decorated @k.
 // A finding at a path that negates it binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl bcgp_has_decorated(p: symbol, x: symbol, m: symbol, k: symbol) cross_file staged
-bcgp_has_decorated(p, x, m, k) :- bcgp_in(p, x, _, a), bcgp_decorated(p, a, k, m).
+.decl bcgp_has_decorated(d: doc, p: symbol, x: symbol, m: symbol, k: symbol) cross_file staged  // by p's document (RR326)
+bcgp_has_decorated(d, p, x, m, k) :- bcgp_in(p, x, _, a), bcgp_decorated(p, a, k, m), doc(d, p, _).
 // bcgp_field(p, x, f, l): the first line of class x's block declaring field f: `    f: annotation…`.
 .decl bcgp_field_at(p: symbol, x: symbol, f: symbol, l: number)
 bcgp_field_at(p, x, f, l) :- bcgp_in(p, x, _, l), bcgp_line(p, l, sp),
@@ -149,7 +149,7 @@ bcgp_entry("BCGP006", "l9700_graph_query/query_builder.py", "GraphQueryBuilder",
 bcgp_entry("BCGP006", "l9700_graph_query/query_builder.py", "GraphQueryBuilder", "execute_paths_async", "legacy_async").
 bcgp_entry("BCGP007", "l7200_versioned_transactions/graph_lazy_sql.py", "SqlPlanGraphQueryBuilder",
     "execute_paths_lazy", "pure_lazy").
-BCGP(@place(p, 1), c, cat(m, cat("() must exist with @", k))) :- bcgp_entry(c, p, x, m, k), !bcgp_has_decorated(p, x, m, k).
+BCGP(@place(p, 1), c, cat(m, cat("() must exist with @", k))) :- bcgp_entry(c, p, x, m, k), !bcgp_has_decorated(_, p, x, m, k).
 
 // ---- BCGP004, BCGP005, BCGP010: the path types --------------------------------------------------------------
 .decl bcgp_symbol_req(c: symbol, p: symbol, x: symbol)
@@ -193,20 +193,21 @@ bcgp_first_def(p, m, a) :- bcgp_def(p, _, m), a = min l : { bcgp_def(p, l, m) }.
 .decl bcgp_member(p: symbol, l: number)  // a four-space `@` or def line: what ends a method block
 bcgp_member(p, l) :- bcgp_line(p, l, sp), match("    (?:@|(?:async )?def ).*", sp).
 // A finding at a path that negates it binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl bcgp_method(p: symbol, m: symbol, a: number, e: number) cross_file staged
-bcgp_method(p, m, a, e) :- bcgp_first_def(p, m, a), bcgp_member(p, l0), l0 > a, e = min l : { bcgp_member(p, l), l > a }.
-bcgp_method(p, m, a, k + 1) :- bcgp_first_def(p, m, a), count : { bcgp_member(p, l), l > a } = 0, doc(d, p, _),
+.decl bcgp_method(d: doc, p: symbol, m: symbol, a: number, e: number) cross_file staged  // by p's document (RR326)
+bcgp_method(d, p, m, a, e) :- bcgp_first_def(p, m, a), bcgp_member(p, l0), l0 > a, e = min l : { bcgp_member(p, l), l > a },
+    doc(d, p, _).
+bcgp_method(d, p, m, a, k + 1) :- bcgp_first_def(p, m, a), count : { bcgp_member(p, l), l > a } = 0, doc(d, p, _),
     line_count(d, k).
 BCGP(@place(p, 1), "BCGP008", "bounded paths must build a semantic relation plan before SQL lowering") :-
     p = "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py",
-    !bcgp_method(p, "_build_execute_paths_relation_plan", _, _).
+    !bcgp_method(_, p, "_build_execute_paths_relation_plan", _, _).
 BCGP(@place(p, 1), "BCGP008", "bounded path SQL lowering must consume the semantic relation plan") :-
     p = "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py",
-    !bcgp_plan_consumed(p).
+    !bcgp_plan_consumed(_, p).
 // bcgp_plan_consumed(p): file p's `_build_execute_paths_grammar` calls `_build_execute_paths_relation_plan()`.
 // A finding at a path that negates it binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl bcgp_plan_consumed(p: symbol) cross_file staged
-bcgp_plan_consumed(p) :- bcgp_method(p, "_build_execute_paths_grammar", a, e), bcgp_line(p, l, sp), l >= a, l < e,
+.decl bcgp_plan_consumed(d: doc, p: symbol) cross_file staged  // by p's document (RR326)
+bcgp_plan_consumed(d, p) :- bcgp_method(d, p, "_build_execute_paths_grammar", a, e), bcgp_line(p, l, sp), l >= a, l < e,
     contains("_build_execute_paths_relation_plan()", sp).
 
 // ---- BCGP009: graph_type is required and non-optional ------------------------------------------------------------
@@ -225,10 +226,10 @@ BCGP(@place(p, 1), "BCGP011", "canonical documentation still advertises the remo
     glob("docs/{l9700_graph_query,l7200_versioned_transactions,l9720_sparql}.rst", p), doc(d, p, _), document_source(d, sp),
     contains("graph_query_builder(", sp).
 BCGP(@place(p, 1), "BCGP012", "completion linter is not a hard-fail CI member of lint_all") :-
-    p = "scripts/lint_all.py", !bcgp_activated(p).
+    p = "scripts/lint_all.py", !bcgp_activated(_, p).
 // A finding at a path that negates it binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl bcgp_activated(p: symbol) cross_file staged
-bcgp_activated(p) :- doc(d, p, _), document_source(d, sp),
+.decl bcgp_activated(d: doc, p: symbol) cross_file staged  // by p's document (RR326)
+bcgp_activated(d, p) :- doc(d, p, _), document_source(d, sp),
     match("(?s).*name\\s*=\\s*['\"]bounded_composed_graph_paths['\"].*", sp),
     match("(?s).*script\\s*=\\s*['\"]lint_bounded_composed_graph_paths\\.py['\"].*", sp),
     match("(?s).*enforcement\\s*=\\s*['\"]hard-fail['\"].*", sp), match("(?s).*in_ci\\s*=\\s*True.*", sp).

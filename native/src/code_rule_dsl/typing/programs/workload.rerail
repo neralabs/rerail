@@ -82,8 +82,8 @@ assigns(s, x, r) :- kind(a, "assignment"), field(a, "left", l), kind(l, "identif
 defines_class(s, x, @dot(m, x)) :- kind(c, "class_definition"), field(c, "name", nm), text(nm, x), nearest(c, s, scope), kind(s, "module"), docof(c, d), doc(d, _, m).
 .decl defines_fn(s: node, x: symbol, f: node, q: symbol)
 defines_fn(s, x, f, @dot(m, x)) :- kind(f, "function_definition"), field(f, "name", nm), text(nm, x), nearest(f, s, scope), kind(s, "module"), docof(f, d), doc(d, _, m).
-.decl class_q(q: symbol)
-class_q(q) :- defines_class(_, _, q).
+.decl class_q(d: doc, q: symbol) staged  // by the defining document (decision 0729, RR326): read at `_`
+class_q(d, q) :- defines_class(s, _, q), docof(s, d).
 .decl bound_in(s: node, x: symbol)
 bound_in(s, x) :- assigns(s, x, _).
 bound_in(s, x) :- defines_class(s, x, _).
@@ -115,10 +115,10 @@ dep(n, e, q) :- lookup(n, x, s), assigns(s, x, r), dep(r, e, q).
 dep(n, e, q) :- kind(n, "parenthesized_expression"), child(n, c, 0), dep(c, e, q).
 // fret(d, q, t), fdep(d, q, e, p): module-level function q of document d returns type t, or what a call of p gives
 // (e as dep's).
-.decl fret(d: number, q: symbol, t: symbol) staged
+.decl fret(d: doc, q: symbol, t: symbol) staged
 fret(d, q, t) :- defines_fn(_, _, f, q), docof(f, d), kind(r, "return_statement"), nearest(r, f, scope), child(r, x, 0),
     lt(x, t).
-.decl fdep(d: number, q: symbol, e: number, p: symbol) staged
+.decl fdep(d: doc, q: symbol, e: number, p: symbol) staged
 fdep(d, q, e, p) :- defines_fn(_, _, f, q), docof(f, d), kind(r, "return_statement"), nearest(r, f, scope), child(r, x, 0),
     dep(x, e, p).
 // returns(d, q, t): module-level function q of document d returns type t. Cross-file: to the fixed point over every
@@ -134,7 +134,7 @@ returns(d, q, t) :- fdep(d, q, e, p), gives(e, p, t).
 .decl declared_ret(q: symbol, t: symbol)
 .decl gives(e: number, p: symbol, t: symbol) staged
 gives(e, p, t) :- returns(e, p, t).
-gives(-1, p, p) :- class_q(p).
+gives(-1, p, p) :- class_q(_, p).
 gives(-1, p, t) :- fn_at(e, p), returns(e, p, t).
 gives(-1, p, t) :- declared_ret(p, t), !functions(p).
 // functions(q): the corpus's functions by symbol. It and returns are what the typing summaries and the declarations'

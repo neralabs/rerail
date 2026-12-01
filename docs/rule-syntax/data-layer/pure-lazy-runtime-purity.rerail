@@ -215,26 +215,29 @@ plp_plugin() :- !option("entryPoint", _).
 plp_explicit(f) :- decorator(f, e), short_name(e, x), (plp_name("PURE_DECORATOR_NAMES", x) ; x = "lazy").
 .decl plp_legacy(f: node)
 plp_legacy(f) :- decorator(f, e), short_name(e, x), plp_name("LEGACY_DECORATOR_NAMES", x).
-.decl plp_kterminal(k: symbol) staged // k is a plan-helper terminal, by its qualname
-plp_kterminal(k) :- pc_sym(_, q, f), plp_name("PLAN_HELPER_TERMINAL_NAMES", q), pc_key(f, k).
-.decl plp_calls_terminal(k: symbol) staged // k calls one by its name
-plp_calls_terminal(k) :- pc_rec(f), ast_walk(f, c), kind(c, "call"), short_name(c, x),
-    plp_name("PLAN_HELPER_TERMINAL_NAMES", x), pc_key(f, k).
+.decl plp_kterminal(d: doc, k: symbol) staged // k is a plan-helper terminal, by its qualname
+plp_kterminal(d, k) :- pc_sym(d, q, f), plp_name("PLAN_HELPER_TERMINAL_NAMES", q), pc_key(f, k).
+.decl plp_calls_terminal(d: doc, k: symbol) staged // k calls one by its name, in document d (RR326)
+plp_calls_terminal(d, k) :- pc_rec(f), ast_walk(f, c), kind(c, "call"), short_name(c, x),
+    plp_name("PLAN_HELPER_TERMINAL_NAMES", x), pc_key(f, k), docof(f, d).
 .decl plp_terminal(k: symbol) staged // k targets or calls a plan-helper terminal
-plp_terminal(k) :- pc_edge(k, g, _), plp_kterminal(g).
-plp_terminal(k) :- plp_calls_terminal(k).
+plp_terminal(k) :- pc_edge(k, g, _), plp_kterminal(_, g).
+plp_terminal(k) :- plp_calls_terminal(_, k).
 // plp_owner_seed(k): a *_lazy record with an owner parameter (plp_owner_shape) that reaches a terminal.
-.decl plp_owner_shape(k: symbol) staged
-plp_owner_shape(k) :- pc_rec(f), def_name(f, x), suffix("_lazy", x), pc_param(f, p), !plp_name("receiver_names", p),
-    plp_name("RUNTIME_OWNER_PARAM_NAMES", p), pc_key(f, k).
+.decl plp_owner_shape(d: doc, k: symbol) staged
+plp_owner_shape(d, k) :- pc_rec(f), def_name(f, x), suffix("_lazy", x), pc_param(f, p), !plp_name("receiver_names", p),
+    plp_name("RUNTIME_OWNER_PARAM_NAMES", p), pc_key(f, k), docof(f, d).
 .decl plp_owner_seed(k: symbol) staged
-plp_owner_seed(k) :- plp_owner_shape(k), plp_terminal(k).
+plp_owner_seed(k) :- plp_owner_shape(_, k), plp_terminal(k).
 // The files scan_paths reads (its shared-facts narrowing): those whose text has a pure-lazy trigger, those
 // defining a global-state factory, and those a seed reaches without a base class. When there is none, every file.
 // The walks are the linter's, over the records' keys (purity-calls' pc_key, `module::qualname`): what crosses files is
 // keys, never a node (decision 0677), and each file reads back its own records' (decision 0693).
 .decl plp_shared(k: symbol) staged
-plp_shared(k) :- pc_key(f, k), plp_explicit(f).
+plp_shared(k) :- plp_shared_at(_, k).
+// plp_shared_at(d, k): document d defines record k, an explicit pure-lazy one.
+.decl plp_shared_at(d: doc, k: symbol) staged
+plp_shared_at(d, k) :- pc_key(f, k), plp_explicit(f), docof(f, d).
 plp_shared(k) :- plp_owner_seed(k).
 plp_shared(g) :- plp_shared(k), pc_edge(k, g, 0).
 .decl plp_cand(d: doc)
@@ -255,19 +258,19 @@ plp_docin(d) :- plp_file(d), !plp_anycand().
 // into the cross-file part (decision 0677). plp_krec(k, d): record k is in file d, each file's own.
 .decl plp_krec(k: symbol, d: doc)
 plp_krec(k, d) :- pc_key(f, k), docof(f, d).
-.decl plp_kexplicit(k: symbol, d: doc)
+.decl plp_kexplicit(k: symbol, d: doc) staged  // every file's (RR326)
 plp_kexplicit(k, d) :- pc_key(f, k), plp_explicit(f), docof(f, d).
 // plp_id_in(k, d): the record of key k is in file d, which scan_paths reads (the flag read in d's own part, decision
 // 0686); plp_id_legacy(k): it is a boundary.
 .decl plp_id_in(k: symbol, d: doc) staged
 plp_id_in(k, d) :- plp_krec(k, d), plp_docin(d).
-.decl plp_id_legacy(k: symbol) staged
-plp_id_legacy(k) :- pc_key(f, k), plp_legacy(f).
+.decl plp_id_legacy(d: doc, k: symbol) staged
+plp_id_legacy(d, k) :- pc_key(f, k), plp_legacy(f), docof(f, d).
 // plp_step(k, g): both walks step from record k to the record g it calls, when g is in a file scan_paths reads and
 // is no boundary. A call in one file joined to the record it reaches in another: a crossing meant (decision 0652).
 // The walks over it read keys alone, and are staged (decision 0709).
 .decl plp_step(k: symbol, g: symbol) cross_file staged
-plp_step(k, g) :- pc_edge(k, g, _), plp_id_in(g, _), !plp_id_legacy(g).
+plp_step(k, g) :- pc_edge(k, g, _), plp_id_in(g, _), !plp_id_legacy(_, g).
 .decl plp_colored_id(k: symbol) staged
 plp_colored_id(k) :- plp_kexplicit(k, d), plp_docin(d).
 plp_colored_id(g) :- plp_colored_id(k), plp_step(k, g).
@@ -532,7 +535,7 @@ plp_export(d, x) :- plp_dl_doc(d, _), !plp_all_first(d, _), pc_sym(d, x, _), !co
 // at its document, where the cross-file part reads the flag (decision 0686).
 .decl plp_fqin(s: symbol, t: symbol, d: doc) staged
 plp_fqin(cat(m, ".", q), cat(m, "::", q), d) :- pc_sym(d, q, _), doc(d, _, m), m != "", plp_docin(d).
-.decl plp_reexp(s: symbol, q: symbol, d: doc)
+.decl plp_reexp(s: symbol, q: symbol, d: doc) staged  // every file's (RR326)
 plp_reexp(cat(pm, ".", nm), q, d) :- doc(d, _, pm), plp_docin(d), modnode(d, mn), pc_imp(mn, nm, q, "sym").
 // plp_xseed(s, d): data_layer module file d exports "module.name" s.
 .decl plp_xseed(s: symbol, d: doc) staged
@@ -572,20 +575,20 @@ plp_approved(p, c, q, s, m, a) :- plp_entry(_, p, c, q, s, m), a = count : { plp
 // payload's count, `plp_found_n`, made by a stage.
 .decl plp_found(p: symbol, c: symbol, q: symbol, s: symbol, m: symbol, l: number)
 plp_found(p, c, q, s, m, l) :- plp_payload(n, p, c, q, s, m), node_line_number(n, l).
-.decl plp_found_n(p: symbol, c: symbol, q: symbol, s: symbol, m: symbol, k: number) staged
-plp_found_n(p, c, q, s, m, k) :- plp_found(p, c, q, s, m, _), k = count : { plp_found(p, c, q, s, m, _) }.
+.decl plp_found_n(d: doc, p: symbol, c: symbol, q: symbol, s: symbol, m: symbol, k: number) staged  // by p's document (RR326)
+plp_found_n(d, p, c, q, s, m, k) :- plp_found(p, c, q, s, m, _), doc(d, p, _), k = count : { plp_found(p, c, q, s, m, _) }.
 // plp_report(n): the finding at n stands: not the plugin, or beyond its payload's approved count.
 .decl plp_report(n: node)
 plp_report(n) :- plp_payload(n, _, _, _, _, _), !plp_plugin().
 plp_report(n) :- plp_payload(n, p, c, q, s, m), plp_plugin(), !plp_approved(p, c, q, s, m, _).
-plp_report(n) :- plp_payload(n, p, c, q, s, m), plp_plugin(), plp_approved(p, c, q, s, m, a), plp_found_n(p, c, q, s, m, k),
+plp_report(n) :- plp_payload(n, p, c, q, s, m), plp_plugin(), plp_approved(p, c, q, s, m, a), plp_found_n(_, p, c, q, s, m, k),
     node_line_number(n, l), r = count : { plp_found(p, c, q, s, m, l2), l2 < l }, r < k - a.
 // The list's own errors: the whole list against every file's findings, a crossing meant (decision 0693).
 .decl plp_list_error(m: symbol) cross_file staged
 plp_list_error(cat("spurious allowlist entry: ", e)) :- plp_entry(e, p, c, q, s, m), plp_approved(p, c, q, s, m, a),
-    !plp_found_n(p, c, q, s, m, _).
+    !plp_found_n(_, p, c, q, s, m, _).
 plp_list_error(cat("spurious allowlist entry: ", e)) :- plp_entry(e, p, c, q, s, m), plp_approved(p, c, q, s, m, a),
-    plp_found_n(p, c, q, s, m, k), a > k.
+    plp_found_n(_, p, c, q, s, m, k), a > k.
 plp_list_error(cat(file, ":", to_string(n), ": expected 6 non-empty tab-separated fields")) :- plp_grand_line(file, n, t),
     !plp_entry_fields(t, _, _, _, _, _, _).
 plp_list_error(cat(file, ":", to_string(n), ": entry source does not match fragment")) :- plp_grand_line(file, n, t),

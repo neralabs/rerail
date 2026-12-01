@@ -608,9 +608,9 @@ oracle_call_path(t, p) :- kind(n, \"call\"), t = @node_path(n), docof(n, d), doc
 .decl oracle_lib_kind(k: symbol)
 oracle_lib_kind(\"fn\"). oracle_lib_kind(\"cls\").
 .decl oracle_lib(c: node_path, s: symbol, p: symbol, l: number)
-oracle_lib(c, s, p, l) :- pt_callee_t(c, e), pt_lv(e, k, s), oracle_lib_kind(k), struct__at(s, p, l).
+oracle_lib(c, s, p, l) :- pt_callee_t(_, c, e), pt_lv(e, k, s), oracle_lib_kind(k), struct__at(s, p, l).
 .decl oracle_lib_anc(k: symbol, a: symbol)
-oracle_lib_anc(k, a) :- pt_callee_t(_, e), pt_lv(e, \"cls\", k), types__anc(k, a).
+oracle_lib_anc(k, a) :- pt_callee_t(_, _, e), pt_lv(e, \"cls\", k), types__anc(k, a).
 .decl oracle_target_at(f: symbol, p: symbol)
 oracle_target_at(f, p) :- call_target(_, f), struct__at(f, p, _).
 .output oracle_call_path, oracle_lib, oracle_lib_anc, oracle_target_at
@@ -1402,7 +1402,7 @@ fn jedi_spans(name: &str) -> String {
 /// `oracle_jedi_at`, a scope's in `oracle_jedi_def_at`, shown alike.
 const P3_SPANS: &str = "
 .decl oracle_jedi_cls(c: node_path, k: symbol)
-oracle_jedi_cls(c, k) :- pt_callee_t(c, e), pt_pv(e, \"cls\", k).
+oracle_jedi_cls(c, k) :- pt_callee_t(_, c, e), pt_pv(e, \"cls\", k).
 .decl oracle_jedi_at(n: node_path, s: number, e: number)
 oracle_jedi_at(t, s, e) :- kind(n, \"call\"), t = @node_path(n), node(_, n, _, s, e).
 .decl oracle_jedi_def_at(n: symbol, s: number, e: number)
@@ -1678,7 +1678,7 @@ fn spike_phases_struct_over_the_corpus() {
 .decl struct__def(s: symbol, k: symbol)
 .decl struct__binds(m: symbol, x: symbol, how: symbol, t: symbol)
 .decl struct__base(c: symbol, i: number, b: symbol)
-.decl struct__member(c: symbol, x: symbol, t: symbol)
+.decl struct__member(c: symbol, x: symbol, t: symbol, d: doc)
 .decl struct__param(f: symbol, i: number, x: symbol, a: symbol)
 .decl struct__ret(f: symbol, a: symbol)
 .decl struct__module_file(m: symbol, p: symbol)
@@ -1696,7 +1696,7 @@ bindings(m, x, h, t) :- struct__binds(m, x, h, t).
 .decl bases(c: symbol, i: number, b: symbol)
 bases(c, i, b) :- struct__base(c, i, b).
 .decl members(c: symbol, x: symbol, t: symbol)
-members(c, x, t) :- struct__member(c, x, t).
+members(c, x, t) :- struct__member(c, x, t, _).
 .decl params(f: symbol, i: number, x: symbol, a: symbol)
 params(f, i, x, a) :- struct__param(f, i, x, a).
 .decl rets(f: symbol, a: symbol)

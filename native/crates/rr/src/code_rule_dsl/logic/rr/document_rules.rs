@@ -26,6 +26,8 @@
 //! - A per-file rule is over one document (rule 2): one whose reads name two documents, by `doc` columns no place
 //!   ties (`key(q) :- imp(_, q), defined(_, q)`), is read at one, and a pair across files is a `cross_file`
 //!   relation's (RR303). A pair of one file's nodes (`e(x, y) :- s(x), s(y)`) names no document and is one file's.
+//! - A staged relation's rule its stage runs per document (it reads a document's rows, and neither a cross-file
+//!   relation that is not staged nor the run's) names that document by a declared `doc` column (RR326).
 //! - A per-file rule that binds no document (no positive read of a document's rows) is evaluated at each document:
 //!   a negation or an aggregate of a document's relation there asks of one document's rows (`VMI001(s) :-
 //!   vmi_expected(s), !vmi_seen(s)`). The relation of every file's rows is declared `cross_file staged` (RR324).
@@ -99,9 +101,10 @@ fn keyed() -> &'static BTreeSet<String> {
 
 /// The run's relations of no document (the lints' `dc_run`): the repository's facts and a load's answers (the file
 /// system's, the engine's, each language's, `loaded`), but the options, the keyed settings and the functions of
-/// strings, which are read beside every file.
-fn the_runs(r: &str) -> bool {
-    let answer = r == "loaded" || super::lower::WORLD.iter().any(|&(a, _)| a == r);
+/// strings, which are read beside every file. W's reference graph (`w_reference_edge`, `w_reference_open`, the
+/// logic crate's `w_references::RELATIONS`) is made over every file's tape: the run's too.
+pub fn the_runs(r: &str) -> bool {
+    let answer = r == "loaded" || matches!(r, "w_reference_edge" | "w_reference_open") || super::lower::WORLD.iter().any(|&(a, _)| a == r);
     answer || (THE_RUNS.contains(&r) && !matches!(r, "option" | "option_item") && !keyed().contains(r) && !FUNCTIONS.contains(&r))
 }
 
@@ -168,12 +171,15 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
     }
     let mut cols: BTreeMap<String, Vec<String>> = given.clone();
     let mut callable: BTreeSet<String> = BTreeSet::new();
+    // The requests an `.answer` answers (`c_pp_file_req`, `rr_file_req`): asked where what binds them lies.
+    let mut requests: BTreeSet<String> = BTreeSet::new();
     // The findings (`.violation`s): each one's own place, its `at`, is the finding's, which crosses with it (0677).
     let mut findings: BTreeSet<String> = BTreeSet::new();
     for s in statements.iter() {
         let (t, n) = s.tape();
         match s.what() {
             Some(S::Setting { key: "callable", text }) => callable.extend(text.split_whitespace().next().map(str::to_owned)),
+            Some(S::Setting { key: "answer", text }) => requests.extend(text.split_whitespace().next().map(str::to_owned)),
             Some(S::Decl(_)) => {
                 if let Ok((name, c, words)) = t.decl(n) {
                     quals.entry(name.clone()).or_default().extend(words);
@@ -220,6 +226,16 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
             .filter(|r| (r.starts_with("rr_h_") || r.starts_with("rr_demand_")) && derived.contains(r))
             .collect();
         lifted.extend(more);
+        // And the other way: a helper or a request the lowering makes of a cross-file rule's ask, which reads that
+        // rule's relation or another lifted one, is asked in its cross part. `seen(h) :- seen(p), c_include(p, …)`
+        // asks `c_pp_file_req(p)` through a context helper that reads `seen`: neither is a per-file relation.
+        let asked: Vec<&str> = clauses
+            .iter()
+            .filter(|c| c.read.iter().chain(c.named.iter()).any(|r| cross(r) || lifted.contains(r.as_str())))
+            .flat_map(|c| c.heads.iter().map(String::as_str))
+            .filter(|h| h.starts_with("rr_h_") || h.starts_with("rr_demand_") || requests.contains(*h))
+            .collect();
+        lifted.extend(asked);
         if lifted.len() == before {
             break;
         }
@@ -272,6 +288,63 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
         Some(c) => c.get(i).map(String::as_str),
         None => super::place_type::core_column_type(r, i),
     };
+    // The documents the body's reads name: each binding read's place and `doc` variables are one document's,
+    // and so are two variables an equality joins (`k = x`), in a group too. A read of a document's rows that
+    // names one by a `doc` column is in the document of its variables, or of its own where it has none
+    // (`imp(_, q)`).
+    let places = |a: &Atom| -> Vec<String> {
+        a.vars.iter().enumerate().filter(|(i, _)| typed(&a.rel, *i).is_some_and(|t| t == "doc" || super::place_type::is_place(t))).filter_map(|(_, v)| v.clone()).collect()
+    };
+    // Each document a clause's reads name, by the relation that names it (RR303; RR326: a clause naming two is the
+    // stage's cross part as written, as `phases::stage`'s `one_document` places it).
+    let named_documents = |c: &Clause| -> BTreeMap<String, String> {
+        let mut root: BTreeMap<String, String> = BTreeMap::new();
+        fn find(root: &mut BTreeMap<String, String>, x: &str) -> String {
+            let mut x = x.to_owned();
+            while let Some(p) = root.get(&x).filter(|p| **p != x).cloned() {
+                x = p;
+            }
+            x
+        }
+        let tie = |root: &mut BTreeMap<String, String>, x: &str, y: &str| {
+            let (a, b) = (find(root, x), find(root, y));
+            if a != b {
+                root.insert(a, b);
+            }
+        };
+        for a in c.atoms.iter().filter(|a| a.binds) {
+            let vs = places(a);
+            for w in vs.windows(2) {
+                tie(&mut root, &w[0], &w[1]);
+            }
+        }
+        for (x, y) in &c.eqs {
+            tie(&mut root, x, y);
+        }
+        // A guest's or a tape value's document, reached from the host's node through a link: one the host's part
+        // holds, which ties nothing and is no second document of the rule (`doc_key`'s links, decision 0431).
+        let mut foreign: BTreeSet<String> =
+            c.atoms.iter().filter(|a| a.binds).filter_map(|a| LINKS.iter().find(|(n, _)| *n == a.rel).and_then(|&(_, i)| a.vars.get(i).cloned().flatten())).collect();
+        loop {
+            let before = foreign.len();
+            for a in c.atoms.iter().filter(|a| a.binds && !LINKS.iter().any(|(n, _)| *n == a.rel)) {
+                let vs = places(a);
+                if vs.iter().any(|x| foreign.contains(x)) {
+                    foreign.extend(vs);
+                }
+            }
+            if foreign.len() == before {
+                break;
+            }
+        }
+        let named_doc = |a: &Atom| cols.get(&a.rel).is_some_and(|t| t.iter().any(|t| t == "doc"));
+        let mut docs: BTreeMap<String, String> = BTreeMap::new();
+        for (i, a) in c.atoms.iter().enumerate().filter(|(_, a)| a.binds && a.top && doc_rows(&a.rel) && named_doc(a) && !places(a).iter().any(|x| foreign.contains(x))) {
+            let k = places(a).first().map_or_else(|| format!("#{i}"), |x| find(&mut root, x));
+            docs.entry(k).or_insert_with(|| a.rel.clone());
+        }
+        docs
+    };
     for c in &clauses {
         for h in c.heads.iter().filter(|h| !routed(h) && !lifted.contains(h.as_str())) {
             // Read with a document's rows: one read with the run's values alone is a run constant, folded before the
@@ -280,60 +353,9 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
             for r in c.read.iter().filter(|r| run(r) && with_rows) {
                 found.push(format!("line {}: RR323: `{h}`, a per-file relation, reads `{r}`, the run's relation of no document, whose rows lie in the cross part alone: declare `{h}` `cross_file` (decision 0729 rule 3)", c.line));
             }
-            // The documents the body's reads name: each binding read's place and `doc` variables are one document's,
-            // and so are two variables an equality joins (`k = x`), in a group too. A read of a document's rows that
-            // names one by a `doc` column is in the document of its variables, or of its own where it has none
-            // (`imp(_, q)`).
-            let places = |a: &Atom| -> Vec<String> {
-                a.vars.iter().enumerate().filter(|(i, _)| typed(&a.rel, *i).is_some_and(|t| t == "doc" || super::place_type::is_place(t))).filter_map(|(_, v)| v.clone()).collect()
-            };
-            let mut root: BTreeMap<String, String> = BTreeMap::new();
-            fn find(root: &mut BTreeMap<String, String>, x: &str) -> String {
-                let mut x = x.to_owned();
-                while let Some(p) = root.get(&x).filter(|p| **p != x).cloned() {
-                    x = p;
-                }
-                x
-            }
-            let tie = |root: &mut BTreeMap<String, String>, x: &str, y: &str| {
-                let (a, b) = (find(root, x), find(root, y));
-                if a != b {
-                    root.insert(a, b);
-                }
-            };
-            for a in c.atoms.iter().filter(|a| a.binds) {
-                let vs = places(a);
-                for w in vs.windows(2) {
-                    tie(&mut root, &w[0], &w[1]);
-                }
-            }
-            for (x, y) in &c.eqs {
-                tie(&mut root, x, y);
-            }
-            // A guest's or a tape value's document, reached from the host's node through a link: one the host's part
-            // holds, which ties nothing and is no second document of the rule (`doc_key`'s links, decision 0431).
-            let mut foreign: BTreeSet<String> =
-                c.atoms.iter().filter(|a| a.binds).filter_map(|a| LINKS.iter().find(|(n, _)| *n == a.rel).and_then(|&(_, i)| a.vars.get(i).cloned().flatten())).collect();
-            loop {
-                let before = foreign.len();
-                for a in c.atoms.iter().filter(|a| a.binds && !LINKS.iter().any(|(n, _)| *n == a.rel)) {
-                    let vs = places(a);
-                    if vs.iter().any(|x| foreign.contains(x)) {
-                        foreign.extend(vs);
-                    }
-                }
-                if foreign.len() == before {
-                    break;
-                }
-            }
-            let named_doc = |a: &Atom| cols.get(&a.rel).is_some_and(|t| t.iter().any(|t| t == "doc"));
-            let mut docs: BTreeMap<String, &str> = BTreeMap::new();
-            for (i, a) in c.atoms.iter().enumerate().filter(|(_, a)| a.binds && a.top && doc_rows(&a.rel) && named_doc(a) && !places(a).iter().any(|x| foreign.contains(x))) {
-                let k = places(a).first().map_or_else(|| format!("#{i}"), |x| find(&mut root, x));
-                docs.entry(k).or_insert(a.rel.as_str());
-            }
+            let docs = named_documents(c);
             if docs.len() > 1 {
-                let names: Vec<&str> = docs.values().copied().collect();
+                let names: Vec<&str> = docs.values().map(String::as_str).collect();
                 found.push(format!("line {}: RR303: `{h}`, a per-file relation, names two documents (`{}` and `{}`, by `doc` columns no place ties): a per-file rule is read at one document (rule 2). Tie them, or declare `{h}` `cross_file` for a pair across files (decision 0729)", c.line, names[0], names[1]));
             }
             // A negation or an aggregate of a document's rows that holds no place or document variable asks of the
@@ -345,8 +367,31 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
             let scope_drop = |r: &str| r == "rr_scope_drop" || r.split_once('_').is_some_and(|(p, rest)| p.len() > 1 && p.starts_with('p') && p[1..].bytes().all(|b| b.is_ascii_digit()) && rest == "rr_scope_drop");
             if !binds {
                 for a in c.atoms.iter().filter(|a| !a.binds && doc_rows(&a.rel) && places(a).is_empty() && !scope_drop(&a.rel)) {
-                    found.push(format!("line {}: RR324: `{h}`, a per-file relation, binds no document and negates or aggregates `{}`, a document's relation: evaluated at each document (rule 2), it asks of one document's rows. Declare `{}` `cross_file staged` for every file's rows, or bind the rule's document (decision 0729)", c.line, a.rel, a.rel));
+                    found.push(format!("line {}: RR324: `{h}`, a per-file relation, binds no document and negates or aggregates `{}`, a document's relation: evaluated at each document (rule 2), it asks of one document's rows. Declare `{}` `cross_file staged` for every file's rows (with a `doc` column where each row is one document's, read at `_`: RR326), or bind the rule's document (decision 0729)", c.line, a.rel, a.rel));
                 }
+            }
+        }
+    }
+    // A staged relation's rule its stage runs per document (it reads a document's rows, and no cross-file relation that
+    // is not staged nor the run's) names that document by a declared `doc` column (RR326): its rows are each file's,
+    // kept with the file, and nothing infers where they lie.
+    let has_doc = |r: &str| cols.get(r).is_some_and(|c| c.iter().any(|t| t == "doc"));
+    // Every file's rows, named by no document: a cross-file relation, staged or not (`pc_mans` through a class's bases,
+    // read by its own recursive rule), unless a `doc` column names each row's (one document's, as RR326 asks).
+    let every_file = |r: &str| cross(r) || (has(r, "cross_file") && !has_doc(r));
+    for c in &clauses {
+        // A clause naming two documents' rows (`used(q) :- imp_at(_, q), def_at(_, q)`) is cross-file as written; so is
+        // one whose group reads a document's relation at `_` beside its own read (`known(x) :- named(_, x), n = count :
+        // { named(_, x) }, n = 1`: every file's rows), as `phases::stage`'s `one_document` places them.
+        let every_doc = c.atoms.iter().filter(|a| !a.top && doc_rows(&a.rel) && has_doc(&a.rel) && places(a).is_empty()).count();
+        // The run's relation read at `_` alone (`w_reference_edge(_, _, _)`: is there any edge) is the run's rows too,
+        // which lie in the cross part alone.
+        let stage_cross = c.named.iter().any(|r| every_file(r) || run(r)) || named_documents(c).len() + every_doc > 1;
+        let per_document = c.atoms.iter().any(|a| a.binds && doc_rows(&a.rel)) || c.eqs.iter().any(|(x, _)| x == PATTERN);
+        // A `.callable` relation is answered per call from its file's own relations: it reads no `docof`.
+        for h in c.heads.iter().filter(|h| has(h, "staged") && !lifted.contains(h.as_str()) && !callable.contains(h.as_str()) && !has_doc(h)) {
+            if !stage_cross && per_document {
+                found.push(format!("line {}: RR326: `{h}`, a staged relation, is made per document (its rule reads a document's rows, and no cross-file relation): declare a `doc` column on it and fill it from `docof` or `doc`, and read it at `_` where every file's rows are asked (decision 0729)", c.line));
             }
         }
     }

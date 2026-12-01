@@ -8,13 +8,13 @@
 #include "python/points-to-solve.rerail"
 
 .decl call_lib(c: node_path)
-call_lib(c) :- pt_call_lib(c), pt_chk(c).
+call_lib(c) :- pt_call_lib(c), pt_chk(_, c).
 .decl base(c: symbol, b: symbol)
 base(c, b) :- pt_base(c, b).
 .decl finding(rule: symbol, n: node_path)
-finding(r, n) :- pt_finding(r, n), pt_chk(n).
+finding(r, n) :- pt_finding(r, n), pt_chk(_, n).
 .decl async_open(c: node_path)
-async_open(c) :- pt_async_open(c), pt_chk(c).
+async_open(c) :- pt_async_open(c), pt_chk(_, c).
 .decl chain_step(f: symbol, g: symbol)
 chain_step(f, g) :- pt_chain_step(f, g).
 .decl calls(f: symbol, g: symbol)

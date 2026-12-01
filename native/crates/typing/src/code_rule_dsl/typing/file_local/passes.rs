@@ -95,7 +95,8 @@ impl ProgramPass for Locate {
             .iter()
             .map(String::as_str)
             .chain(f.outputs().filter(|o| file_local.contains(*o) && !f.qualified(o, crate::code_rule_dsl::logic::plan::fields::PART_OUT)))
-            .filter(|r| local.contains(r) && locations.get(*r).is_none_or(|v| v.is_empty()))
+            // An output of the run's values alone (`views`) is the cross part's, written once: no file's rows to locate.
+            .filter(|r| local.contains(r) && !views.contains(*r) && locations.get(*r).is_none_or(|v| v.is_empty()))
             .map(str::to_owned)
             .collect();
         // A node places its row by `docof`, a base relation of every program that answers every id (a node, a line, a
