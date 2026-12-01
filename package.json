@@ -236,5 +236,8 @@
     "better-sqlite3@13.0.3": false,
     "esbuild": true
   },
-  "author": "Nera Software Inc."
+  "author": "Nera Software Inc.",
+  "overrides": {
+    "cross-spawn": "^7.1.2"
+  }
 }

@@ -20,7 +20,7 @@ import {
   CheckoutCatalogs,
   codeRuleSchema,
   type CodeRule,
-  type RuleDocument,
+  type StoredLibraryDocument,
   libraryRules,
 } from "../../src/engine/index.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
@@ -74,7 +74,7 @@ function repositoryWithBrokenRow(): { checkout: string; databasePath: string } {
   setUpTestRepository(checkout, { library: [{ kind: "code", rule: codeRule("test:kept") }, { kind: "code", rule: codeRule("test:broken") }] }, databasePath);
   const database = openRerailDatabase(databasePath);
   try {
-    const broken = { kind: "code", rule: { ...codeRule("test:broken"), clauses: [{ id: "x" }] } } as unknown as RuleDocument;
+    const broken = { kind: "code", rule: { ...codeRule("test:broken"), clauses: [{ id: "x" }] } } as unknown as StoredLibraryDocument;
     database.update(libraryRules).set({ document: broken }).where(eq(libraryRules.ruleId, "test:broken")).run();
   } finally {
     database.$client.close();

@@ -61,7 +61,8 @@ Signals that predict a bad rule before any agent runs:
 - The existing code already breaks it hundreds of times. This flagged every bad rule on a large repo.
 - The steer says "remove" or "delete".
 - The rule's purpose is formatting, which belongs to the formatter.
-- The rule depends on a fact it cannot see, such as compiler settings or another file.
+- The rule depends on a fact it cannot see, such as compiler settings or the environment it runs in. Another file in the
+  repository is not such a fact: a rule can read one file against another.
 
 ## Scoring a candidate
 

@@ -1,0 +1,1 @@
+`rerail rules test <rule>.rerail` no longer gives the result of an earlier version of the rule after an edit to the kinds a `nearest` or `inside` set lists (`fdef("lambda").`) that keeps its id and revision.

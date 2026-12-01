@@ -1,20 +1,38 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { packAddSpec, runPacksCommand } from "../../../src/cli/packs-cli.js";
-import { openRerailDatabase, recordCheckout, setUpRepository } from "../../../src/engine/index.js";
+import { addAttachment, listRepositories, openRerailDatabase, recordCheckout, setUpRepository, shellWord } from "../../../src/engine/index.js";
 import { setRepositoryStarted } from "../../../src/runtime/index.js";
 import { installedPackagesOf, type PackStore } from "../../../src/setup/index.js";
-import { directoryPackStore } from "../../support/directory-pack-store.js";
-import { installPackDirectory, linkingPackStore, thirdPartyPack, withOlderTokenRule } from "../../support/installed-packs.js";
+import { attachedPacks } from "../../support/attached-packs.js";
+import { directoryPackStore, repositoryPackVersions } from "../../support/directory-pack-store.js";
+import { installPack, installPackDirectory, linkingPackStore, thirdPartyPack, withOlderTokenRule } from "../../support/installed-packs.js";
 import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
+/** The folder whose Git calls, and its subfolders', give no answer, as a Git that runs past its time limit; none when undefined. */
+const unanswering = vi.hoisted((): { folder: string | undefined } => ({ folder: undefined }));
+vi.mock("../../../src/engine/git.js", async () => {
+  const actual = await vi.importActual<typeof import("../../../src/engine/git.js")>("../../../src/engine/git.js");
+  // Ended as spawnSync ends a Git at its time limit.
+  const timeout = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });
+  return {
+    ...actual,
+    runGit: (...args: Parameters<typeof actual.runGit>) => unanswering.folder !== undefined && args[0].startsWith(unanswering.folder)
+      ? { status: null, stdout: "", stderr: "", error: timeout }
+      : actual.runGit(...args),
+  };
+});
+
 const homes: string[] = [];
 afterEach(() => {
+  unanswering.folder = undefined;
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const home of homes.splice(0)) removeFolderSync(home);
 });
 
@@ -24,6 +42,9 @@ function temporaryHome(): string {
   homes.push(home);
   return home;
 }
+
+/** `text` matched as it is by a regular expression. */
+const literal = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 /** What `rerail packs <args>` prints on `store`. */
 async function packsOutput(args: readonly string[], store: PackStore): Promise<string> {
@@ -96,6 +117,449 @@ describe("rerail packs add", () => {
   });
 });
 
+describe("rerail packs add in a checkout", () => {
+  /** A Git checkout Rerail has recorded in `home`, set up (with no packs) unless `setUp` is false. */
+  function recordedCheckout(home: string, setUp = true): { checkout: string; repositoryKey: string } {
+    const checkout = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-checkout-")));
+    homes.push(checkout);
+    execFileSync("git", ["init", "-q"], { cwd: checkout });
+    const database = openRerailDatabase(join(home, "rerail.sqlite"));
+    try {
+      const { repositoryKey } = recordCheckout(database, checkout);
+      if (setUp) setUpRepository(database, repositoryKey, { packs: [] });
+      return { checkout, repositoryKey };
+    } finally {
+      database.$client.close();
+    }
+  }
+
+  /** The packs added to the repository of `checkout` (`attachedPacks`), and whether it is set up. */
+  function addedPacks(home: string, checkout: string, repositoryKey: string): { packs: string[]; setUp: boolean } {
+    const databasePath = join(home, "rerail.sqlite");
+    const database = openRerailDatabase(databasePath, { readonly: true });
+    try {
+      const listed = listRepositories(database).find(repository => repository.repositoryKey === repositoryKey);
+      return { packs: attachedPacks(checkout, databasePath), setUp: listed !== undefined && listed.configuredAt !== null };
+    } finally {
+      database.$client.close();
+    }
+  }
+
+  /**
+   * A `linkingPackStore` that installs every spec, a tarball, as the pack `folder` holds: npm unpacks the tarball and
+   * records it as `file:<tarball>`, which is how Rerail knows the pack came from it.
+   */
+  function tarballPackStore(home: string, folder: string, packageName: string): ReturnType<typeof linkingPackStore> {
+    const store = linkingPackStore(home, {});
+    store.install = async specs => {
+      store.installs.push([...specs]);
+      for (const spec of specs) installPackDirectory(folder, packageName, home, `file:${spec}`);
+    };
+    return store;
+  }
+
+  /** What `rerail packs add <args>` prints run in `checkout`. */
+  async function addIn(checkout: string, args: readonly string[], store: PackStore): Promise<string> {
+    vi.spyOn(process, "cwd").mockReturnValue(checkout);
+    return await packsOutput(["add", ...args], store);
+  }
+
+  it("adds a pack installed from a folder to the repository of the checkout it is run in, for the whole repository", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const folder = thirdPartyPack(join(home, "copies"), "rerail-pack-conventions", "conventions");
+
+    const text = await addIn(checkout, [folder], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey)).toEqual({ packs: ["conventions"], setUp: true });
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: conventions`);
+  });
+
+  it("adds a pack named again that is installed already, and changes nothing for one added already", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const folder = thirdPartyPack(join(home, "copies"), "rerail-pack-conventions", "conventions");
+    const store = linkingPackStore(home, { "@neralabs/rerail-pack-valid": fixturesPath("packs", "valid") });
+    // Installed before `packs add` added packs anywhere: in the home, added to no repository.
+    installPackDirectory(folder, "rerail-pack-conventions", home);
+
+    await addIn(checkout, [folder], store);
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["conventions"]);
+
+    const text = await addIn(checkout, [folder, "valid@0.1.0"], store);
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["conventions", "valid"]);
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: valid`);
+    expect(text).toContain(`Added to ${basename(checkout)} already: conventions`);
+  });
+
+  it("sets a recorded repository that is not set up up with the pack, without starting Rerail there", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home, false);
+    const store = linkingPackStore(home, { "@neralabs/rerail-pack-valid": fixturesPath("packs", "valid") });
+
+    const text = await addIn(checkout, ["valid@0.1.0"], store);
+
+    expect(addedPacks(home, checkout, repositoryKey)).toEqual({ packs: ["valid"], setUp: true });
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: valid. ${basename(checkout)} is set up with it now.`);
+    expect(text).toContain("  Not running: Rerail is not on in this checkout. `rerail start` turns it on.");
+  });
+
+  it("adds a pack kept in the repository, named by a path relative to where it is run, from any folder of the checkout", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    // The repository keeps one project's rules as a pack in that project's .rerail folder.
+    const project = join(checkout, "web-client");
+    const folder = thirdPartyPack(project, "rerail-pack-web-client", "web-client");
+    const pack = join(project, ".rerail");
+    renameSync(folder, pack);
+    const store = linkingPackStore(home, {});
+
+    const text = await addIn(checkout, ["./web-client/.rerail"], store);
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["web-client"]);
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: web-client`);
+    // Rerail is not on in the checkout; said of the checkout, not of the folder it was run in.
+    expect(text).toContain("  Not running: Rerail is not on in this checkout. `rerail start` turns it on.");
+
+    expect(await addIn(project, ["./.rerail"], store)).toContain(`Added to ${basename(checkout)} already: web-client`);
+  });
+
+  /**
+   * A set-up repository `web-client` that keeps its rules as a pack in its own `.rerail` folder, inside a folder
+   * Rerail does not know: run there, `rerail packs add ./web-client/.rerail` names it.
+   */
+  function repositoryInPlainFolder(home: string): { parent: string; checkout: string; repositoryKey: string } {
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-parent-")));
+    homes.push(parent);
+    const checkout = join(parent, "web-client");
+    mkdirSync(checkout);
+    execFileSync("git", ["init", "-q"], { cwd: checkout });
+    renameSync(thirdPartyPack(checkout, "rerail-pack-web-client", "web-client"), join(checkout, ".rerail"));
+    const database = openRerailDatabase(join(home, "rerail.sqlite"));
+    try {
+      const { repositoryKey } = recordCheckout(database, checkout);
+      setUpRepository(database, repositoryKey, { packs: [] });
+      return { parent, checkout, repositoryKey };
+    } finally {
+      database.$client.close();
+    }
+  }
+
+  it("adds a pack from a folder to the repository holding that folder, when run in a folder Rerail does not know", async () => {
+    const home = temporaryHome();
+    const { parent, checkout, repositoryKey } = repositoryInPlainFolder(home);
+
+    const text = await addIn(parent, ["./web-client/.rerail"], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["web-client"]);
+    expect(text).toContain(`Rerail does not know ${parent}; ${join(checkout, ".rerail")} is in web-client:\n`
+      + "Added to web-client, for the whole repository: web-client\n");
+    expect(text).not.toContain("Not added");
+  });
+
+  it("names the packs it adds nowhere when run in a folder Rerail does not know, beside one from a folder it does", async () => {
+    const home = temporaryHome();
+    const { parent, checkout, repositoryKey } = repositoryInPlainFolder(home);
+    const outside = thirdPartyPack(join(home, "copies"), "rerail-pack-conventions", "conventions");
+    const store = linkingPackStore(home, { "@neralabs/rerail-pack-valid": fixturesPath("packs", "valid") });
+
+    const text = await addIn(parent, ["./web-client/.rerail", "valid@0.1.0", outside], store);
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["web-client"]);
+    expect(text).toContain("Added to web-client, for the whole repository: web-client\n");
+    expect(text).toContain(`Not added to a repository: valid, conventions: Rerail does not know ${parent}.`);
+  });
+
+  it("does not add a pack kept in a set-up checkout from a coding agent's session run from a folder Rerail does not know", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const folder = thirdPartyPack(checkout, "rerail-pack-web-client", "web-client");
+    renameSync(folder, join(checkout, ".rerail"));
+    vi.stubEnv("CLAUDECODE", "1");
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
+    expect(text).toContain(`Not added to ${basename(checkout)}: it is set up, so a coding agent can't add a pack to the whole repository (Claude Code runs this command, CLAUDECODE is set). `
+      + `Ask the person to add it on the dashboard's Rule packs page, or to run rerail packs add ./${basename(checkout)}/.rerail in their own terminal.`);
+  });
+
+  it("only installs a pack from a folder outside every checkout Rerail knows, run from a folder it does not know", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-elsewhere-")));
+    homes.push(elsewhere);
+    const folder = thirdPartyPack(elsewhere, "rerail-pack-conventions", "conventions");
+
+    const text = await addIn(elsewhere, [folder], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
+    expect(text).toContain(`Not added to a repository: Rerail does not know ${elsewhere}.`);
+  });
+
+  it("adds a pack installed from a tarball kept in a checkout Rerail knows to that checkout's repository, run from a folder it does not know", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const folder = thirdPartyPack(join(home, "copies"), "rerail-pack-conventions", "conventions");
+    writeFileSync(join(checkout, "rerail-pack-conventions-1.0.0.tgz"), "");
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/rerail-pack-conventions-1.0.0.tgz`], tarballPackStore(home, folder, "rerail-pack-conventions"));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["conventions"]);
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: conventions`);
+  });
+
+  it("adds each pack to the repository of the checkout holding its folder when one command names packs in two checkouts", async () => {
+    const home = temporaryHome();
+    const first = recordedCheckout(home);
+    const second = recordedCheckout(home);
+    renameSync(thirdPartyPack(first.checkout, "rerail-pack-web-client", "web-client"), join(first.checkout, ".rerail"));
+    renameSync(thirdPartyPack(second.checkout, "rerail-pack-conventions", "conventions"), join(second.checkout, ".rerail"));
+
+    const text = await addIn(dirname(first.checkout), [`./${basename(first.checkout)}/.rerail`, `./${basename(second.checkout)}/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, first.checkout, first.repositoryKey).packs).toEqual(["web-client"]);
+    expect(addedPacks(home, second.checkout, second.repositoryKey).packs).toEqual(["conventions"]);
+    expect(text).toContain(`Added to ${basename(first.checkout)}, for the whole repository: web-client`);
+    expect(text).toContain(`Added to ${basename(second.checkout)}, for the whole repository: conventions`);
+    expect(text).not.toContain("Not added to a repository");
+  });
+
+  /** Runs Git in `cwd` with an identity, signing off, and local clones allowed, as a test's own repositories need. */
+  function git(cwd: string, args: readonly string[]): void {
+    const settings = ["user.name=Rerail test", "user.email=test@example.com", "commit.gpgsign=false", "protocol.file.allow=always"];
+    execFileSync("git", [...settings.flatMap(setting => ["-c", setting]), ...args], { cwd, stdio: "ignore" });
+  }
+
+  it("does not add a pack kept in a Git repository Rerail does not know to the checkout around it, nor set that one up", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home, false);
+    const inner = join(checkout, "vendor", "acme");
+    mkdirSync(inner, { recursive: true });
+    git(inner, ["init", "-q"]);
+    renameSync(thirdPartyPack(inner, "rerail-pack-acme", "acme"), join(inner, ".rerail"));
+    vi.stubEnv("CLAUDECODE", "1");
+    // Run through a link, so the pack's folder is named by another path than the clone's own.
+    const linked = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-link-")));
+    homes.push(linked);
+    symlinkSync(checkout, join(linked, "outer"), "junction");
+
+    const text = await addIn(linked, ["./outer/vendor/acme/.rerail"], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey)).toEqual({ packs: [], setUp: false });
+    expect(text).toContain(`Not added to a repository: acme: ${join(inner, ".rerail")} is in ${inner}, a Git repository Rerail does not know. `
+      + "Start Rerail there with `rerail start`, which sets it up, then run `rerail packs add` in it.");
+    expect(text).not.toContain(`Added to ${basename(checkout)}`);
+  });
+
+  it("does not add a pack kept in a submodule Rerail does not know to the checkout holding the submodule", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const upstream = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-upstream-")));
+    homes.push(upstream);
+    git(upstream, ["init", "-q"]);
+    renameSync(thirdPartyPack(upstream, "rerail-pack-acme", "acme"), join(upstream, ".rerail"));
+    git(upstream, ["add", "."]);
+    git(upstream, ["commit", "-qm", "acme's pack"]);
+    git(checkout, ["submodule", "add", "-q", upstream, "vendor/acme"]);
+    const submodule = join(checkout, "vendor", "acme");
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/vendor/acme/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
+    expect(text).toContain(`Not added to a repository: acme: ${join(submodule, ".rerail")} is in ${submodule}, a Git repository Rerail does not know.`);
+  });
+
+  it("does not climb past a linked worktree whose Git folder is gone to the checkout holding it", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home, false);
+    git(checkout, ["commit", "-q", "--allow-empty", "-m", "first"]);
+    const worktree = join(checkout, "linked");
+    git(checkout, ["worktree", "add", "-q", "-b", "linked", worktree]);
+    renameSync(thirdPartyPack(worktree, "rerail-pack-acme", "acme"), join(worktree, ".rerail"));
+    removeFolderSync(join(checkout, ".git", "worktrees", "linked"));
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/linked/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey)).toEqual({ packs: [], setUp: false });
+    expect(text).toContain(`Not added to a repository: Rerail does not know ${dirname(checkout)}.`);
+  });
+
+  it("does not climb past a folder Git gave no answer for to the checkout around it", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const inner = join(checkout, "vendor", "acme");
+    mkdirSync(inner, { recursive: true });
+    git(inner, ["init", "-q"]);
+    renameSync(thirdPartyPack(inner, "rerail-pack-acme", "acme"), join(inner, ".rerail"));
+    unanswering.folder = inner;
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/vendor/acme/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
+    expect(text).toContain(`Not added to a repository: Rerail does not know ${dirname(checkout)}.`);
+  });
+
+  it("adds no pack to any repository when the database fails while it adds packs kept in two checkouts", { timeout: 30_000 }, async () => {
+    const home = temporaryHome();
+    const first = recordedCheckout(home);
+    const second = recordedCheckout(home);
+    renameSync(thirdPartyPack(first.checkout, "rerail-pack-web-client", "web-client"), join(first.checkout, ".rerail"));
+    renameSync(thirdPartyPack(second.checkout, "rerail-pack-conventions", "conventions"), join(second.checkout, ".rerail"));
+    // The second repository's write fails after the first repository's is made.
+    const writer = new Database(join(home, "rerail.sqlite"));
+    writer.exec("CREATE TRIGGER fail_conventions BEFORE INSERT ON rule_attachments WHEN NEW.source_id = 'conventions' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+    writer.close();
+
+    await expect(addIn(dirname(first.checkout), [`./${basename(first.checkout)}/.rerail`, `./${basename(second.checkout)}/.rerail`], linkingPackStore(home, {})))
+      .rejects.toThrow(/^Not added to a repository: disk I\/O error\. The pack is installed: run `rerail packs add` again/u);
+
+    expect(addedPacks(home, first.checkout, first.repositoryKey).packs).toEqual([]);
+    expect(addedPacks(home, second.checkout, second.repositoryKey).packs).toEqual([]);
+  });
+
+  it("adds a pack kept in a checkout outside Git that Rerail knows to its repository, run from a folder it does not know", async () => {
+    const home = temporaryHome();
+    const checkout = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-notes-")));
+    homes.push(checkout);
+    const database = openRerailDatabase(join(home, "rerail.sqlite"));
+    const { repositoryKey } = recordCheckout(database, checkout);
+    setUpRepository(database, repositoryKey, { packs: [] });
+    database.$client.close();
+    // Outside Git the pack's folder is no checkout of its own; the checkout recorded above it holds it.
+    const project = join(checkout, "web-client");
+    renameSync(thirdPartyPack(project, "rerail-pack-web-client", "web-client"), join(project, ".rerail"));
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/web-client/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["web-client"]);
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: web-client`);
+    expect(text).not.toContain("Not added to a repository");
+  });
+
+  it("adds packs kept in two worktrees of one repository to it together, so a coding agent's session sets it up with both", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home, false);
+    execFileSync("git", ["-C", checkout, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "--allow-empty", "-m", "first"]);
+    const worktree = join(realpathSync(temporaryHome()), "worktree");
+    execFileSync("git", ["-C", checkout, "worktree", "add", "-q", worktree]);
+    renameSync(thirdPartyPack(checkout, "rerail-pack-web-client", "web-client"), join(checkout, ".rerail"));
+    renameSync(thirdPartyPack(worktree, "rerail-pack-conventions", "conventions"), join(worktree, ".rerail"));
+    vi.stubEnv("CLAUDECODE", "1");
+
+    const text = await addIn(dirname(checkout), [join(checkout, ".rerail"), join(worktree, ".rerail")], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey)).toEqual({ packs: ["conventions", "web-client"], setUp: true });
+    expect(text).toContain(`Rerail does not know ${dirname(checkout)}; ${join(checkout, ".rerail")} and ${join(worktree, ".rerail")} are in ${basename(checkout)}:\n`
+      + `Added to ${basename(checkout)}, for the whole repository: web-client, conventions. ${basename(checkout)} is set up with it now.`);
+    expect(text).toContain(`  Not running: Rerail is not on in ${checkout}. \`rerail start\` there turns it on.`);
+    expect(text).toContain(`  Not running: Rerail is not on in ${worktree}. \`rerail start\` there turns it on.`);
+    expect(text).not.toContain("Not added");
+  });
+
+  it("sets up a checkout that is not set up with a pack kept in it from a coding agent's session run from a folder Rerail does not know", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home, false);
+    renameSync(thirdPartyPack(checkout, "rerail-pack-web-client", "web-client"), join(checkout, ".rerail"));
+    vi.stubEnv("CLAUDECODE", "1");
+
+    const text = await addIn(dirname(checkout), [`./${basename(checkout)}/.rerail`], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey)).toEqual({ packs: ["web-client"], setUp: true });
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: web-client. ${basename(checkout)} is set up with it now.`);
+  });
+
+  it("only installs outside a checkout Rerail knows, and says where the pack is added", async () => {
+    const home = temporaryHome();
+    const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-elsewhere-")));
+    homes.push(elsewhere);
+    const store = linkingPackStore(home, { "@neralabs/rerail-pack-valid": fixturesPath("packs", "valid") });
+
+    const text = await addIn(elsewhere, ["valid@0.1.0"], store);
+
+    expect(store.installs).toEqual([["@neralabs/rerail-pack-valid@0.1.0"]]);
+    expect(text).toContain(`Not added to a repository: Rerail does not know ${elsewhere}.`);
+    // No database is made for it, as on a CI machine that installs packs for `rerail scan --pack`.
+    expect(existsSync(join(home, "rerail.sqlite"))).toBe(false);
+  });
+
+  it("is not added to a set-up repository from a coding agent's session, as the API refuses it", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    vi.stubEnv("CLAUDECODE", "1");
+
+    const text = await addIn(checkout, ["valid@0.1.0"], linkingPackStore(home, { "@neralabs/rerail-pack-valid": fixturesPath("packs", "valid") }));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
+    expect(text).toContain(`Not added to ${basename(checkout)}: it is set up, so a coding agent can't add a pack to the whole repository (Claude Code runs this command, CLAUDECODE is set). `
+      + "Ask the person to add it on the dashboard's Rule packs page, or to run rerail packs add valid@0.1.0 in their own terminal.");
+  });
+
+  it("sets up a recorded repository that is not set up from a coding agent's session, as the API allows it", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home, false);
+    vi.stubEnv("CLAUDECODE", "1");
+
+    const text = await addIn(checkout, ["valid@0.1.0"], linkingPackStore(home, { "@neralabs/rerail-pack-valid": fixturesPath("packs", "valid") }));
+
+    expect(addedPacks(home, checkout, repositoryKey)).toEqual({ packs: ["valid"], setUp: true });
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: valid. ${basename(checkout)} is set up with it now.`);
+  });
+
+  it("adds a pack installed from a tarball, named by its path", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const folder = thirdPartyPack(join(home, "copies"), "rerail-pack-conventions", "conventions");
+    const tarball = join(checkout, "rerail-pack-conventions-1.0.0.tgz");
+    writeFileSync(tarball, "");
+    const store = tarballPackStore(home, folder, "rerail-pack-conventions");
+
+    const text = await addIn(checkout, ["./rerail-pack-conventions-1.0.0.tgz"], store);
+
+    expect(store.installs).toEqual([[tarball]]);
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["conventions"]);
+    expect(text).toContain(`Added to ${basename(checkout)}, for the whole repository: conventions`);
+  });
+
+  it("still lists the packs it installed when the database keeps it from adding them, then fails saying so", { timeout: 30_000 }, async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    const folder = thirdPartyPack(join(home, "copies"), "rerail-pack-conventions", "conventions");
+    const output: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation(chunk => {
+      output.push(String(chunk));
+      return true;
+    });
+    vi.spyOn(process, "cwd").mockReturnValue(checkout);
+    // Another Rerail process holds the write lock past the connection's busy wait.
+    const writer = new Database(join(home, "rerail.sqlite"));
+    try {
+      writer.exec("BEGIN IMMEDIATE");
+      await expect(runPacksCommand(["add", folder], () => "usage", linkingPackStore(home, {})))
+        .rejects.toThrow(/^Not added to a repository: database is locked\. The pack is installed: run `rerail packs add` again/u);
+      writer.exec("ROLLBACK");
+    } finally {
+      writer.close();
+    }
+
+    expect(output.join("")).toContain(`rerail-pack-conventions@1.0.0 was installed from the folder ${folder}, not from npm, and Rerail has not reviewed it.`);
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual([]);
+  });
+
+  it("adds a pack to the repository when run in a linked worktree of a checkout Rerail knows", async () => {
+    const home = temporaryHome();
+    const { checkout, repositoryKey } = recordedCheckout(home);
+    execFileSync("git", ["-C", checkout, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "--allow-empty", "-m", "first"]);
+    const worktree = join(realpathSync(temporaryHome()), "worktree");
+    execFileSync("git", ["-C", checkout, "worktree", "add", "-q", worktree]);
+    const folder = thirdPartyPack(join(home, "copies"), "rerail-pack-conventions", "conventions");
+
+    const text = await addIn(worktree, [folder], linkingPackStore(home, {}));
+
+    expect(addedPacks(home, checkout, repositoryKey).packs).toEqual(["conventions"]);
+    expect(text).toContain("for the whole repository: conventions");
+  });
+});
+
 describe("a third party's pack", () => {
   it("is added under its package name, listed by it, and warned about once: Rerail has not reviewed it", async () => {
     const home = temporaryHome();
@@ -131,7 +595,7 @@ describe("a third party's pack", () => {
 
     const text = await packsOutput(["add", folder], linkingPackStore(home, {}));
 
-    expect(text).toMatch(new RegExp(`^ {2}local@1\\.0\\.0 {2}.*rules start on {2}\\(from the folder ${folder.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\)$`, "mu"));
+    expect(text).toMatch(new RegExp(`^ {2}local@1\\.0\\.0 {2}.*rules start on {2}\\(from the folder ${literal(folder)}\\)$`, "mu"));
     expect(text).toContain(`@neralabs/rerail-pack-local@1.0.0 was installed from the folder ${folder}, not from npm, and Rerail has not reviewed it.`);
   });
 
@@ -189,7 +653,7 @@ describe("rerail packs recommend", () => {
     const text = await packsOutput(["recommend", "--repo", root], directoryPackStore(repositoryPath("packs"), ["python"], temporaryHome()));
 
     expect(text).toMatch(new RegExp([
-      `No rule pack matches what ${root.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")} is built with\\.`,
+      `No rule pack matches what ${literal(root)} is built with\\.`,
       "  Found           \\.py 3 · \\.md 1",
       "                  from Git’s list of files, which leaves out what Git ignores",
       "  Closest         Python excludes the 3 files it looks for: tests/ \\(2\\),",
@@ -198,6 +662,87 @@ describe("rerail packs recommend", () => {
       "  @neralabs/rerail-pack-python@\\S+ \\(\\d+ rules\\): looks for \\*\\.py, \\*\\.pyi\n",
     ].join("\n"), "u"));
     expect(text).not.toContain("Packs look for");
+  });
+});
+
+/** A Git repository of Python files, which the python pack fits: removed after the test. */
+function pythonRepository(): string {
+  const root = realpathSync(temporaryHome());
+  mkdirSync(join(root, "app"), { recursive: true });
+  writeFileSync(join(root, "app", "main.py"), "x = 1\n");
+  execFileSync("git", ["-C", root, "init", "-q"]);
+  return root;
+}
+
+describe("rerail packs recommend's last lines", () => {
+  const pythonVersion = repositoryPackVersions("python")[0]!.version;
+  /** `argument` as `recommend` writes it for a person to type: in PowerShell on Windows, else in a POSIX shell. */
+  const typed = (argument: string): string => shellWord(process.platform === "win32" ? "powershell" : "posix", argument);
+
+  it("gives the one command that installs and adds what is left, and nothing once it ran", { timeout: 60_000 }, async () => {
+    const root = pythonRepository();
+    const home = temporaryHome();
+    const store = directoryPackStore(repositoryPath("packs"), ["python"], home);
+    // `rerail packs add` adds to the repository of the folder it runs in; `packsOutput` restores every mock after it runs.
+    const run = async (args: readonly string[]): Promise<string> => {
+      vi.spyOn(process, "cwd").mockReturnValue(root);
+      return await packsOutput(args, store);
+    };
+    const command = literal(`rerail packs add ${typed(`python@${pythonVersion}`)}`);
+
+    // A folder Rerail does not know: `packs add` only installs there, and `rerail start` sets the repository up.
+    expect(await run(["recommend"])).toMatch(new RegExp(`\\nInstall with: ${command}\\nThen, to turn on python, run rerail start in this repository: its set-up offers them\\n$`, "u"));
+    installPack("python", home);
+    expect(await run(["recommend"])).toMatch(/\(installed\)\nTo turn on python, run rerail start in this repository: its set-up offers them\n$/u);
+
+    // Set up with none of them, as set-up's "Skip, I'll pick packs" leaves it: installed, so the command keeps its version.
+    const database = openRerailDatabase(join(home, "rerail.sqlite"));
+    setUpRepository(database, recordCheckout(database, root).repositoryKey, { packs: [] });
+    database.$client.close();
+    expect(await run(["recommend"])).toMatch(new RegExp(`\\nTo turn on python, run in this repository: ${command}\\n$`, "u"));
+
+    // The command it gives adds the pack, and then nothing is left to do.
+    expect(await run(["add", `python@${pythonVersion}`])).toContain("Added to ");
+    const added = await run(["recommend"]);
+    expect(added).toMatch(/^ {2}@neralabs\/rerail-pack-python@\S+ \(\d+ rules\): .*\(installed, added here\)$/mu);
+    expect(added).not.toContain("rerail packs add");
+    expect(added).not.toContain("turn on");
+  });
+
+  it("leaves out a pack added in a folder, and gives a pack installed from a folder by its folder", { timeout: 30_000 }, async () => {
+    const root = pythonRepository();
+    const home = temporaryHome();
+    const folder = thirdPartyPack(join(home, "copies"), "@acme/rerail-pack-acmego", "acmego");
+    const pack = JSON.parse(readFileSync(join(folder, "pack.json"), "utf8")) as { rules: { id: string }[] };
+    writeFileSync(join(folder, "pack.json"), JSON.stringify({ ...pack, rules: pack.rules.slice(0, 1) }));
+    installPackDirectory(folder, "@acme/rerail-pack-acmego", home);
+    const database = openRerailDatabase(join(home, "rerail.sqlite"));
+    const { repositoryKey } = recordCheckout(database, root);
+    setUpRepository(database, repositoryKey, { packs: [] });
+    addAttachment(database, { repositoryKey, sourceKind: "pack", sourceId: "python", folder: "app" });
+    database.$client.close();
+
+    const text = await packsOutput(["recommend", "--repo", root], directoryPackStore(repositoryPath("packs"), ["python"], home));
+
+    expect(text).toMatch(/^ {2}@acme\/rerail-pack-acmego@1\.0\.0 \(1 rule\): .*\(installed\)$/mu);
+    // python is added but not installed: the command installs it, and adds acmego from its folder.
+    expect(text).toMatch(new RegExp(`\\nTo turn on acmego, python, run in this repository: ${literal(`rerail packs add ${typed(folder)} ${typed(`python@${pythonVersion}`)}`)}\\n$`, "u"));
+    expect(text).not.toContain("rerail packs add @acme");
+  });
+
+  it("gives Rerail's own pack installed from a folder by its folder, at the version npm offers too", { timeout: 30_000 }, async () => {
+    const root = pythonRepository();
+    const home = temporaryHome();
+    const folder = repositoryPath("packs", "python");
+    installPackDirectory(folder, "python", home);
+    const database = openRerailDatabase(join(home, "rerail.sqlite"));
+    setUpRepository(database, recordCheckout(database, root).repositoryKey, { packs: [] });
+    database.$client.close();
+
+    const text = await packsOutput(["recommend", "--repo", root], directoryPackStore(repositoryPath("packs"), ["python"], home));
+
+    // npm's copy is the one discovery offers; running `python@<version>` would replace the folder's.
+    expect(text).toMatch(new RegExp(`\\nTo turn on python, run in this repository: ${literal(`rerail packs add ${typed(folder)}`)}\\n$`, "u"));
   });
 });
 
