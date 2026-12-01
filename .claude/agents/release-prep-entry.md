@@ -1,6 +1,6 @@
 ---
 name: release-prep-entry
-description: "Release prep: checks a batch of up to eight release-note bullets since the stable release against the code on main and the stable tag, and writes its findings and exact text edits to its two files. Started only by the /release-prep skill."
+description: "Release prep: checks a batch of up to six release-note bullets since the stable release against the code on main and the stable tag, and writes its findings and exact text edits to its two files. Started only by the /release-prep skill."
 model: sonnet
 tools: Read, Grep, Glob, Write
 maxTurns: 100
@@ -11,15 +11,15 @@ and write only your two answer files (Return). You never change the work tree, a
 
 ## Input
 
-The prompt names the run's baseline file, your two answer files and your entries: up to eight consecutive entries of
-the baseline's numbered list of entries since stable, each a bullet of `CHANGELOG.md` or a `packs/*/CHANGELOG.md`. It
-may name stale edit files; when one is your only item, your one entry is the bullet that edit changed or added: its
-number in the baseline's list, or `stale <n>`, the file's, when the bullet is not there. Read the baseline first:
+The prompt names the run's baseline file, your two answer files and your entries: up to six consecutive entries of
+the baseline's numbered list of entries since stable, each a bullet of `CHANGELOG.md` or a `packs/*/CHANGELOG.md`. Or
+it names one stale edit file, `stale/<n>.json`, as your only item: your one entry is then the bullet that edit changed
+or added, and your items below are `stale <n>: <check>` in place of `entry <n>: <check>`. Read the baseline first:
 `stable` (npm `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks through) and the entries
 since stable, in order.
 
-Check your entries one at a time, in order, with about twelve turns each: the turn cap is shared. Read the entry rules
-below once, not per entry.
+Check your entries one at a time, in order: your 100 turns are shared across them. Read the entry rules below once,
+not per entry.
 
 The work tree is the Release commit (`main` at `watermark`, with the version bump and the assembled notes) with the
 run's edits so far. `.changelog/` and `.changeset/` are empty: the Release commit moved their entries into the
@@ -37,7 +37,7 @@ such PR, check the claim against the work tree and the stable tree directly.
 For each entry, each check gives at least one finding, its `item` `entry <n>: <check>` (`n` the entry's number). Its
 `evidence` names what you checked: the file and line, the context file, the release compared. When your turns run
 short, finish the entry you are on and write one `needs-you` finding, item `entry <n>: not reached`, for each entry
-left.
+left, and for a stale edit file you did not settle, item `stale <n>`, evidence `not reached`.
 
 1. **`true-for-upgrader`.** Every claim holds for someone upgrading from `stable` to the code at `watermark`. Check
    the work tree, and the stable tree for what the entry says used to happen. A later PR that changed the

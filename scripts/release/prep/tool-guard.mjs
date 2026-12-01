@@ -8,7 +8,8 @@
 //   - Read, Grep and Glob: the work tree, the run's folder and the stable release's tree;
 //   - Write, Edit and NotebookEdit: only the model's own files in the run's folder (WRITABLE): never plan.json, the
 //     context or the previous status, which the steps after the model read, and never the work tree, which changes
-//     only through apply.mjs;
+//     only through apply.mjs; a subagent's call (the hook input names an `agent_id`) only its answer files, under
+//     findings/ and edits/ (SUBAGENT_WRITABLE);
 //   - the tools that only start or talk to subagents, find deferred tools or keep a task list (INERT);
 // and refuses every other tool, WebFetch and WebSearch among them, whatever name a tool that runs commands or reaches
 // the network comes under. The roots come from the step's environment: RELEASE_PREP_WORKSPACE,
@@ -21,6 +22,8 @@ export const within = (path, root) => root !== "" && (path === root || path.star
 
 /** The files the model writes in the run's folder: its baseline, status and subagent files, nothing the plan step wrote. */
 const WRITABLE = { files: ["baseline.md", "status.md"], folders: ["findings", "edits", "undo", "stale"] };
+/** The files a subagent writes: its findings and edits, never the baseline, the status, undo/ or stale/. */
+const SUBAGENT_WRITABLE = { files: [], folders: ["findings", "edits"] };
 
 /** Whether `path` is one of the model's own files in the run's folder `out`; with `folders`, only under those. */
 function writable(path, out, folders = WRITABLE.folders, files = WRITABLE.files) {
@@ -80,11 +83,12 @@ function searchRefusal(tool, input, roots, real) {
   return readRefusal(input.file_path ?? input.path, roots, real);
 }
 
-/** Why a file-writing call with `input` is refused, or null. */
-function writeRefusal(input, roots, real) {
+/** Why a file-writing call with `input` is refused, or null; a `subagent`'s call writes only SUBAGENT_WRITABLE. */
+function writeRefusal(input, roots, real, subagent) {
   const path = input.file_path ?? input.notebook_path ?? "";
   const unplain = unplainPath(path);
   if (unplain !== null) return unplain;
+  if (subagent) return writable(real(path), roots.out, SUBAGENT_WRITABLE.folders, SUBAGENT_WRITABLE.files) ? null : "a subagent writes only its findings/ and edits/ files in the run's folder";
   return writable(real(path), roots.out) ? null : "writes only the run's baseline.md, status.md, findings/, edits/, undo/ and stale/; the work tree changes only through apply.mjs";
 }
 
@@ -97,21 +101,21 @@ const CHECKS = {
   Read: searchRefusal,
   Grep: searchRefusal,
   Glob: searchRefusal,
-  Write: (_, input, roots, real) => writeRefusal(input, roots, real),
-  Edit: (_, input, roots, real) => writeRefusal(input, roots, real),
-  MultiEdit: (_, input, roots, real) => writeRefusal(input, roots, real),
-  NotebookEdit: (_, input, roots, real) => writeRefusal(input, roots, real),
+  Write: (_, input, roots, real, subagent) => writeRefusal(input, roots, real, subagent),
+  Edit: (_, input, roots, real, subagent) => writeRefusal(input, roots, real, subagent),
+  MultiEdit: (_, input, roots, real, subagent) => writeRefusal(input, roots, real, subagent),
+  NotebookEdit: (_, input, roots, real, subagent) => writeRefusal(input, roots, real, subagent),
 };
 
 /**
  * Why the tool call `tool` with `input` may not run, or null. `roots` are the absolute, resolved work tree, run's
- * folder, stable tree and trusted copy; `real(path)` resolves a path through its symbolic links. Any empty root but the
- * stable tree refuses everything.
+ * folder, stable tree and trusted copy; `real(path)` resolves a path through its symbolic links; `subagent` is true
+ * for a subagent's call. Any empty root but the stable tree refuses everything.
  */
-export function toolRefusal({ tool, input, roots, real }) {
+export function toolRefusal({ tool, input, roots, real, subagent = false }) {
   if ([roots.workspace, roots.out, roots.trusted].includes("")) return "the guard has no roots: RELEASE_PREP_WORKSPACE, RELEASE_PREP_OUT and RELEASE_PREP_TRUSTED must be set";
   // Resolved here, whatever `real` does, so a `..` never walks out of a root.
   const place = (path) => real(resolve(path));
   if (INERT.has(tool)) return null;
-  return Object.hasOwn(CHECKS, tool) ? CHECKS[tool](tool, input, roots, place) : `${tool} is not a tool the release-prep run uses`;
+  return Object.hasOwn(CHECKS, tool) ? CHECKS[tool](tool, input, roots, place, subagent) : `${tool} is not a tool the release-prep run uses`;
 }

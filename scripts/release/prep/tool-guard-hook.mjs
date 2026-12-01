@@ -23,9 +23,9 @@ function realPath(path) {
 const root = (name) => (process.env[name] ? realPath(process.env[name]) : "");
 
 try {
-  const { tool_name: tool, tool_input: input } = JSON.parse(readFileSync(0, "utf8"));
+  const { tool_name: tool, tool_input: input, agent_id: agent } = JSON.parse(readFileSync(0, "utf8"));
   const roots = { workspace: root("RELEASE_PREP_WORKSPACE"), out: root("RELEASE_PREP_OUT"), stable: root("RELEASE_PREP_STABLE_TREE"), trusted: root("RELEASE_PREP_TRUSTED") };
-  const refusal = toolRefusal({ tool, input: input ?? {}, roots, real: realPath });
+  const refusal = toolRefusal({ tool, input: input ?? {}, roots, real: realPath, subagent: agent !== undefined && agent !== null });
   if (refusal !== null) {
     process.stderr.write(`release-prep guard: ${tool} refused: ${refusal}\n`);
     process.exit(2);

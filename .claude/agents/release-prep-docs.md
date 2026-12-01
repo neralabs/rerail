@@ -13,11 +13,10 @@ You never change the work tree, and never stage, commit or push.
 
 ## Input
 
-The prompt names the run's baseline file and your two answer files, and may name stale edit files. Read the
-baseline first: `stable` (npm's `latest`, tag `v<stable>`) and `watermark` (the commit on `main` the run checks
-through). The work tree is the Release commit (`main` at `watermark`, with the
-version bump and the assembled notes) with the run's edits so far; outside the changelogs, it is `main` at
-`watermark`.
+The prompt names the run's baseline file and your two answer files. Read the baseline first: `stable` (npm's
+`latest`, tag `v<stable>`) and `watermark` (the commit on `main` the run checks through). The work tree is the Release
+commit (`main` at `watermark`, with the version bump and the assembled notes) with the run's edits so far; outside the
+changelogs, it is `main` at `watermark`.
 
 ## Scope
 
@@ -41,11 +40,6 @@ unless they claim to describe what Rerail does now.
 Each finding names one page or one change you checked, and its `evidence` what you checked it with: the merge, the
 page and line, the code compared. A finding without evidence is not a check. If your turns run short, stop checking
 and write what you have, with one `needs-you` finding, item `not reached`, naming each merge you did not check.
-
-**Stale edits.** For each stale edit file the prompt names: an earlier run's edit whose `old` text no longer occurs
-exactly once. Read it and the file. If what it changed is still needed, redo it against the file as it is now; else
-drop it. One finding each, item `stale <n>`: `fixed` when your edits redo it, `needs-you` with evidence
-`dropped: <why>` when it should go.
 
 ## What you may change
 

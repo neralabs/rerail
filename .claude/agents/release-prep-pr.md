@@ -17,8 +17,8 @@ more than eight), and may name stale edit files. Read the baseline first: `stabl
 stable: the bullets of `CHANGELOG.md`'s first section and of the release candidates' dated sections above
 `## <stable> (`, and the pack changelogs' new bullets.
 
-Check your PRs one at a time, in order, with about thirty turns each: the turn cap is shared. Read the entry rules
-below once, not per PR.
+Check your PRs one at a time, in order: your 80 turns are shared across them. Read the entry rules below once, not
+per PR.
 
 The work tree is the Release commit (`main` at `watermark`, with the version bump and the assembled notes) with the
 run's edits so far. `.changelog/` and `.changeset/` are empty: the Release commit moved their entries into
@@ -32,7 +32,8 @@ first 10 characters>.diff`, which opens with the commit message. Read `.changelo
 
 For each PR, each check gives at least one finding, its `item` `#<n>: <check>`. Its `evidence` names what you checked:
 the file and line, the context file, the release compared. When your turns run short, finish the PR you are on and
-write one `needs-you` finding, item `#<n>: not reached`, for each PR left.
+write one `needs-you` finding, item `#<n>: not reached`, for each PR left, and for each stale edit file you did not
+settle, item `stale <n>`, evidence `not reached`.
 
 1. **`entry`.** Does the change ship in core (`shipsWithCore` in `scripts/release/core-paths.mjs`: everything outside
    `NOT_SHIPPED`, plus `docs/rule-syntax/lib/`) or change what a published pack publishes (`.changeset/README.md`; a

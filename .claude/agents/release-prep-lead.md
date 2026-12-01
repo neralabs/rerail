@@ -99,5 +99,6 @@ it:
   one>" }] }`, `old` copied from the file as Read shows it, without Read's line-number prefix.
 
 Then reply with one line and nothing else: `wrote <n> findings, <m> edits`, or `failed: <why>` when you could not
-write them. When the orchestrator sends the lead back, write the new edit to the file it names, rewrite your findings
-file to match, and reply the same way.
+write them. When the orchestrator sends the lead back, read `CHANGELOG.md` again (in mode `promote`, your `old` is
+the lead now in the file), write the new edit to the file it names, rewrite your findings file to match, and reply
+the same way.

@@ -16,7 +16,7 @@ The prompt names the run's baseline file, your two answer files and your item's 
 words it (or "Skills and slash commands" when that list has no such item yet).
 For Release notes and Scrub it also names your range: lines of the run's `shipping-prs.md`, one pull request merged
 since stable each, with its number, commit, title and the paths it ships (core paths, `pack <id>`, or "ships
-nothing"), or, for Scrub only, "tracked files". It may name stale edit files. Read the baseline first: `stable` (npm's `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks
+nothing"), or, for Scrub only, "tracked files". Read the baseline first: `stable` (npm's `latest`, tag `v<stable>`), `watermark` (the commit on `main` the run checks
 through), the version released and the entries since stable. The work tree is the Release commit (`main` at
 `watermark`, with the version bump and the assembled notes) with the run's edits so far. `.changelog/` and
 `.changeset/` are empty: their entries are bullets in `CHANGELOG.md` and `packs/*/CHANGELOG.md` now. "Since stable"
@@ -62,11 +62,6 @@ Each finding names one thing you checked, and its `evidence` what you checked it
 context file, the count compared. A finding without evidence is not a check. If your turns run short, stop checking and
 write what you have, with one `needs-you` finding, item `not reached`, naming each pull request or file you did not
 check.
-
-**Stale edits.** For each stale edit file the prompt names: an earlier run's edit whose `old` text no longer occurs
-exactly once. Read it and the file. If what it changed is still needed, redo it against the file as it is now; else
-drop it. One finding each, item `stale <n>`: `fixed` when your edits redo it, `needs-you` with evidence
-`dropped: <why>` when it should go.
 
 ## What you may change
 

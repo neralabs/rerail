@@ -170,6 +170,20 @@ describe("toolRefusal", () => {
     expect(refusal("NotebookEdit", { notebook_path: "/w/repo/a.ipynb" })).not.toBeNull();
   });
 
+  it("lets a subagent's call write only its findings and edits files, and the orchestrator's its own files as before", () => {
+    const subagent = (tool, path) => toolRefusal({ tool, input: { file_path: path }, roots, real: (p) => p, subagent: true });
+    for (const path of ["findings/entry-1-6.json", "edits/entry-1-6.json"]) {
+      expect(subagent("Write", `/t/out/${path}`), path).toBeNull();
+      expect(subagent("Edit", `/t/out/${path}`), path).toBeNull();
+    }
+    for (const path of ["status.md", "baseline.md", "undo/pr-12-12.json", "stale/1.json", "plan.json", "findings", "edits"]) {
+      expect(subagent("Write", `/t/out/${path}`), path).not.toBeNull();
+      expect(subagent("Edit", `/t/out/${path}`), path).not.toBeNull();
+    }
+    expect(subagent("Write", "/w/repo/CHANGELOG.md")).not.toBeNull();
+    for (const path of ["status.md", "baseline.md", "undo/pr-12-12.json", "stale/1.json"]) expect(refusal("Write", { file_path: `/t/out/${path}` }), path).toBeNull();
+  });
+
   it("refuses a path the tool would read differently than the guard: home-relative, with a variable, or relative", () => {
     for (const path of ["~/x", "~root/x", "$HOME/x", "/w/repo/$HOME", "x", "./docs/a.md", "docs/a.md"]) {
       for (const [tool, input] of [["Read", { file_path: path }], ["Write", { file_path: path }], ["Edit", { file_path: path }], ["Grep", { pattern: "x", path }], ["Glob", { pattern: "*.md", path }]]) {
@@ -279,6 +293,12 @@ describe("release-prep subagents", () => {
     }
   });
 
+  it("gives an entry agent a batch of up to six entries, the skill and the agent alike", () => {
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
+    expect(skill).toContain("the entries since stable in batches of up to six consecutive ones");
+    expect(readFileSync(join(agents, "release-prep-entry.md"), "utf8")).toContain("your entries: up to six consecutive entries");
+  });
+
   it("lets each subagent write its own findings and edits files, and nothing that runs a command or reaches the network", () => {
     for (const name of ["release-prep-lead", "release-prep-docs", "release-prep-entry", "release-prep-pr", "release-prep-checklist"]) {
       expect(frontmatter(name).tools.split(", "), name).toEqual(["Read", "Grep", "Glob", "Write"]);
@@ -303,6 +323,9 @@ describe("tool-guard-hook.mjs", () => {
       expect(hook(script, { tool_name: "Bash", tool_input: { command: "echo $AWS_BEARER_TOKEN_BEDROCK" } }, folder)).toBe(2);
       expect(hook(script, { tool_name: "Read", tool_input: { file_path: "/proc/self/environ" } }, folder)).toBe(2);
       expect(hook(script, { tool_name: "Write", tool_input: { file_path: join(folder, "out", "status.md") } }, folder)).toBe(0);
+      // A subagent's call, which names its agent, writes only findings/ and edits/.
+      expect(hook(script, { agent_id: "a1", tool_name: "Write", tool_input: { file_path: join(folder, "out", "status.md") } }, folder)).toBe(2);
+      expect(hook(script, { agent_id: "a1", tool_name: "Write", tool_input: { file_path: join(folder, "out", "findings", "pr-1-1.json") } }, folder)).toBe(0);
       expect(hook(script, "not the hook's input", folder)).toBe(2);
     } finally {
       removeFolderSync(folder);
