@@ -73,7 +73,7 @@ export interface LibraryRuleQuery {
 
 export interface CopiedRule {
   readonly rule: LibraryRule;
-  /** Folders of the repository where the copy was added; its first approval switches the original off there. */
+  /** Folders of the repository where the copy was added; the original is switched off there. */
   readonly folders: readonly string[];
 }
 
@@ -145,9 +145,9 @@ function storedDocumentOf(document: RuleDocument): StoredLibraryDocument {
 }
 
 /**
- * The digest a library rule is approved at: a JSON rule's (`ruleDocumentDigest`); a `.rerail` rule's over what the
- * library stores of it, its text and the files it includes from beside it. Core's library is not the person's rule: a
- * core update leaves your approved `.rerail` rule approved, as it leaves your approved JSON rule.
+ * A library rule's payload hash: a JSON rule's (`ruleDocumentDigest`); a `.rerail` rule's over what the library stores
+ * of it, its text and the files it includes from beside it. Core's library is not the person's rule: a core update
+ * leaves a `.rerail` rule's hash as it is, as it leaves a JSON rule's.
  */
 export function libraryRuleDigest(document: RuleDocument): string {
   if (document.kind !== "rerail") return ruleDocumentDigest(document);
@@ -373,9 +373,8 @@ export function libraryHoldsId(db: Pick<Queries, "select">, id: string): boolean
 /**
  * Store an edited By Rerail rule as a library copy, in one transaction (`edited`: a JSON rule's body, or a `.rerail`
  * rule's file as a {@link RerailEdit}): wherever the original is present in the repository (its pack or the rule
- * itself is attached), the copy is added at the same folder. The copy's first
- * approval switches the original off there (`approve` in `rule-approval.ts`); until then the original keeps running.
- * The original stays a reference to the rule catalog.
+ * itself is attached), the copy is added at the same folder and the original is switched off there, with a repository
+ * setting, as the copy replaces it. The original stays a reference to the rule catalog.
  */
 export function copyRerailRuleToLibrary(
   db: RerailDatabase,
@@ -388,25 +387,6 @@ export function copyRerailRuleToLibrary(
   const original = ruleCatalog.documents.get(sourceId);
   if (original === undefined) throw new Error(`${sourceId} is not a By Rerail rule`);
   return storeCopy(db, ruleCatalog, original, sourceId, edited, tx => rerailRuleFolders(tx, ruleCatalog, repositoryKey, sourceId), { repositoryKey, ...options });
-}
-
-/**
- * Store a coding agent's edit of your approved rule `sourceId` as a library copy, in one transaction, as
- * {@link copyRerailRuleToLibrary} does for a By Rerail rule: the copy is added where the original is in the repository,
- * runs in Log until a person approves it, and that first approval switches the original off there. Until then the
- * approved original keeps running, unchanged in every repository it is added to.
- */
-export function copyLibraryRuleToLibrary(
-  db: RerailDatabase,
-  ruleCatalog: RuleCatalog,
-  repositoryKey: RepositoryKey,
-  sourceId: string,
-  edited: unknown,
-  options: { readonly now?: number } = {},
-): CopiedRule {
-  const original = getLibraryRule(db, sourceId);
-  if (original === undefined) throw new Error(`${sourceId} is not a rule created by you`);
-  return storeCopy(db, ruleCatalog, original.document, sourceId, edited, tx => libraryRuleFolders(tx, repositoryKey, sourceId), { repositoryKey, ...options });
 }
 
 /** How many times a copy is read again under a new id, when other writers keep taking the one it was read under. */
@@ -435,7 +415,8 @@ function copyDocument(original: RuleDocument, edited: unknown, id: string): Rule
 }
 
 /**
- * Write `edited` as the copy of `original`, and add it at the folders `foldersOf` reads in the same transaction. The
+ * Write `edited` as the copy of `original`, add it at the folders `foldersOf` reads and switch the original off at
+ * each of them, in the same transaction. The
  * copy is read first, outside it: a `.rerail` copy is read by the engine and its tests run, which must not hold the
  * database's write lock. A copy whose id another writer took meanwhile is read again under the next free one.
  */
@@ -461,6 +442,14 @@ function storeCopy(
         tx.insert(ruleAttachments)
           .values({ repositoryKey, folder, sourceKind: "library_rule", sourceId: id, createdAt: now })
           .onConflictDoNothing().run();
+        // A person's setting (no origin), so calibrating the repository's lint config never turns the original back on.
+        tx.insert(ruleSettings)
+          .values({ ownerKind: "repository", ownerId: repositoryKey, folder, targetKind: "rule", targetId: sourceId, on: false, mode: null, origin: null, updatedAt: now })
+          .onConflictDoUpdate({
+            target: [ruleSettings.ownerKind, ruleSettings.ownerId, ruleSettings.folder, ruleSettings.targetKind, ruleSettings.targetId],
+            set: { on: false, origin: null, updatedAt: now },
+          })
+          .run();
       }
       return { rule: readRequired(tx, id, db.$client.name), folders };
     }, { behavior: "immediate" });

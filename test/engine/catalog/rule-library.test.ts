@@ -1,9 +1,7 @@
-import { execFileSync } from "node:child_process";
 import Database from "better-sqlite3";
+import { eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
-import { runRuleApproveCommand } from "../../../src/cli/index.js";
 import { exportRulesDump, importRulesDump } from "../../../src/engine/catalog/rule-bootstrap.js";
-import { approve, isApproved, ruleSubject } from "../../../src/engine/catalog/rule-approval.js";
 import {
   addAttachment,
   loadCheckoutRuleSet,
@@ -28,7 +26,6 @@ import {
   REPOSITORY,
   RUNNING,
   temporaryDatabase,
-  temporaryDirectory,
   testBundle,
 } from "../../support/rule-configuration-builders.js";
 
@@ -130,44 +127,10 @@ describe("library rules", () => {
     expect(quarantinedLibraryRules(db)).toEqual([]);
   });
 
-  /** `rerail rules approve broken good` where library rule broken's stored document is no JSON: its exit code and output. */
-  async function approveBrokenAndGood(db: Awaited<ReturnType<typeof temporaryDatabase>>): Promise<{ code: number; printed: string }> {
-    for (const id of ["broken", "good"]) upsertLibraryRule(db, ruleCatalog, codeRule(id), "code");
-    // Its first byte changed, as a damaged file leaves it.
-    const text = db.$client.prepare("SELECT document_json FROM library_rules WHERE rule_id = 'broken'").pluck().get() as string;
-    db.$client.prepare("UPDATE library_rules SET document_json = ? WHERE rule_id = 'broken'").run(`[${text.slice(1)}`);
-    const repo = await temporaryDirectory();
-    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
-    let printed = "";
-    const stdout = { write: (line: string) => { printed += line; } };
-    const code = runRuleApproveCommand(["broken", "good", "--repo", repo], () => "usage", { stdout }, db.$client.name);
-    return { code, printed };
-  }
-
-  it("rerail rules approve says a library rule whose stored document is no JSON runs nowhere, approves it not, and the others", async () => {
-    const db = await temporaryDatabase();
-
-    expect(await approveBrokenAndGood(db)).toEqual({
-      code: 1,
-      printed: expect.stringMatching(
-        /^● broken has content that is no JSON object \(.+\), which only a damaged file or a hand edit leaves; it runs nowhere and is not approved\n● good \(code rule\) has this content:\n[^●]+● Approved rule good: .+\n$/u,
-      ),
-    });
-    expect(db.$client.prepare("SELECT subject_id FROM rule_approvals ORDER BY subject_id").pluck().all()).toEqual(["good"]);
-  });
-
-  it("leaves a library rule rerail rules approve could not show waiting once its document is written again as it was", async () => {
-    const db = await temporaryDatabase();
-    await approveBrokenAndGood(db);
-
-    const written = upsertLibraryRule(db, ruleCatalog, codeRule("broken"), "code");
-
-    expect(isApproved(db, ruleSubject("broken", written.payloadHash))).toBe(false);
-  });
 });
 
 describe("copyRerailRuleToLibrary", () => {
-  it("adds the copy wherever the original is present, and its first approval switches the original off there", async () => {
+  it("adds the copy wherever the original is present, and switches the original off there", async () => {
     const db = await repositoryWithLintPack(["web", "api"]);
     const edited = codeRule("ignored", { message: "No print, ever" });
 
@@ -178,26 +141,18 @@ describe("copyRerailRuleToLibrary", () => {
     const rulesAt = () => loadCheckoutRuleSet(db, ruleCatalog, checkout(CHECKOUT), RUNNING, []).rulesFor("web/a.ts")
       .map(rule => [rule.document.rule.id, rule.source.kind, rule.on, rule.mode]);
 
-    // Until a person approves a copy, it runs in Log and the original keeps running: writing a copy weakens nothing.
-    expect(rulesAt()).toEqual([
-      ["no-console", "pack", true, "steer"],
-      ["no-console-copy", "library_rule", true, "log"],
-      ["no-console-copy-2", "library_rule", true, "log"],
-      ["no-var", "pack", false, "log"],
-    ]);
-
-    approve(db, ruleSubject("no-console-copy", copied.rule.payloadHash));
+    // Each copy runs as it is set, at once, and the original no longer runs beside it.
     expect(rulesAt()).toEqual([
       ["no-console", "pack", false, "steer"],
       ["no-console-copy", "library_rule", true, "block"],
-      ["no-console-copy-2", "library_rule", true, "log"],
+      ["no-console-copy-2", "library_rule", true, "block"],
       ["no-var", "pack", false, "log"],
     ]);
+    expect(loadCheckoutRuleSet(db, ruleCatalog, checkout(CHECKOUT), RUNNING, []).rulesFor("api/a.ts")[0]).toMatchObject({ document: { rule: { id: "no-console" } }, on: false });
 
-    // Only the first approval switches it off: a person who turns the original back on keeps it on through later ones.
+    // Only making the copy switches it off: a person who turns the original back on keeps it on through later edits.
     setRuleSetting(db, { owner: { kind: "repository", repositoryKey: REPOSITORY }, folder: "web", targetKind: "rule", targetId: "no-console", on: true, mode: null });
-    const edit = upsertLibraryRule(db, ruleCatalog, codeRule("no-console-copy", { message: "No print, at all" }), "code");
-    approve(db, ruleSubject("no-console-copy", edit.payloadHash));
+    upsertLibraryRule(db, ruleCatalog, codeRule("no-console-copy", { message: "No print, at all" }), "code");
     expect(rulesAt()[0]).toEqual(["no-console", "pack", true, "steer"]);
   });
 
@@ -221,10 +176,19 @@ describe("copyRerailRuleToLibrary", () => {
     expect(getLibraryRule(db, "no-console-copy")?.copiedFromRuleId).toBeNull();
   });
 
+  it("switches the original off with a person's setting, so calibrating the lint config never turns it back on", async () => {
+    const db = await repositoryWithLintPack([""]);
+    setRuleSetting(db, { owner: { kind: "repository", repositoryKey: REPOSITORY }, folder: "", targetKind: "rule", targetId: "no-console", on: true, mode: "log", origin: "lint-config" });
+
+    copyRerailRuleToLibrary(db, ruleCatalog, REPOSITORY, "no-console", codeRule("x", { message: "edited" }));
+
+    expect(db.select({ on: ruleSettings.on, mode: ruleSettings.mode, origin: ruleSettings.origin }).from(ruleSettings)
+      .where(eq(ruleSettings.targetId, "no-console")).all()).toEqual([{ on: false, mode: "log", origin: null }]);
+  });
+
   it("leaves the original following the rule catalog", async () => {
     const db = await repositoryWithLintPack([""]);
-    const copied = copyRerailRuleToLibrary(db, ruleCatalog, REPOSITORY, "no-console", codeRule("x", { message: "edited" }));
-    approve(db, ruleSubject(copied.rule.document.rule.id, copied.rule.payloadHash));
+    copyRerailRuleToLibrary(db, ruleCatalog, REPOSITORY, "no-console", codeRule("x", { message: "edited" }));
 
     const updated = testBundle({ noConsoleRevision: 2 });
     const original = loadCheckoutRuleSet(db, updated, checkout(CHECKOUT), RUNNING, []).rulesFor("a.ts")
@@ -260,9 +224,8 @@ describe("rules dump", () => {
     addRepository(target, REPOSITORY);
     target.update(repositories).set({ started: true }).run();
     addAttachment(target, { repositoryKey: REPOSITORY, folder: "", sourceKind: "rerail_rule", sourceId: "loose" });
-    // The builder's rules are on Block unless they name another mode. Approvals are this machine's: the imported rule
-    // waits for one here.
-    expect(importRulesDump(target, ruleCatalog, dump)).toEqual({ library: 1, repositories: 1, onBlock: ["mine"], approved: [], waiting: ["mine"] });
+    // The builder's rules are on Block unless they name another mode.
+    expect(importRulesDump(target, ruleCatalog, dump)).toEqual({ library: 1, repositories: 1, onBlock: ["mine"] });
 
     expect(exportRulesDump(target, new Date(0)).repositories).toEqual(exportRulesDump(source, new Date(0)).repositories);
     expect(getLibraryRule(target, "mine")?.document).toEqual(getLibraryRule(source, "mine")?.document);
@@ -299,26 +262,40 @@ describe("rules dump", () => {
     expect(upsertLibraryRule(source, withShared, codeRule("shared", { mode: "steer" }), "code").document.rule.mode).toBe("steer");
     const dump = JSON.parse(JSON.stringify(exportRulesDump(source))) as unknown;
 
-    expect(importRulesDump(source, withShared, dump)).toEqual({ library: 1, repositories: 0, onBlock: [], approved: [], waiting: ["shared"] });
+    expect(importRulesDump(source, withShared, dump)).toEqual({ library: 1, repositories: 0, onBlock: [] });
     const target = await temporaryDatabase();
-    expect(importRulesDump(target, withShared, dump)).toEqual({ library: 1, repositories: 0, onBlock: [], approved: [], waiting: ["shared"] });
+    expect(importRulesDump(target, withShared, dump)).toEqual({ library: 1, repositories: 0, onBlock: [] });
     expect(getLibraryRule(target, "shared")?.document.rule.mode).toBe("steer");
   });
 
-  it("approves each imported rule not approved here with approve, as rerail rules import --approve does", async () => {
+  it("switches off the original of a copy a dump adds where the dump sets no on for it there, as an older Rerail's dump of a copy still waiting", async () => {
     const source = await repositoryWithLintPack(["web"]);
-    const mine = upsertLibraryRule(source, ruleCatalog, codeRule("mine"), "code");
     copyRerailRuleToLibrary(source, ruleCatalog, REPOSITORY, "no-console", codeRule("x", { message: "edited" }));
-    const dump = JSON.parse(JSON.stringify(exportRulesDump(source))) as unknown;
+    type Setting = { targetKind: string; targetId: string; folder: string; on: boolean | null; mode: string | null; origin?: string };
+    const dump = JSON.parse(JSON.stringify(exportRulesDump(source))) as { repositories: Array<{ settings: Setting[] }> };
+    // An older Rerail left the copy waiting for its first approval, with the original still on: the dump has no off for
+    // it, only the mode the lint config gave it.
+    const settings = dump.repositories[0]!.settings;
+    dump.repositories[0]!.settings = [
+      ...settings.filter(setting => setting.targetId !== "no-console"),
+      { targetKind: "rule", targetId: "no-console", folder: "web", on: null, mode: "log", origin: "lint-config" },
+    ];
+    const onAt = (db: Awaited<ReturnType<typeof temporaryDatabase>>) => loadCheckoutRuleSet(db, ruleCatalog, checkout(CHECKOUT), RUNNING, [])
+      .rulesFor("web/a.ts").map(rule => [rule.document.rule.id, rule.on]);
 
     const target = await temporaryDatabase();
-    expect(importRulesDump(target, ruleCatalog, dump, { approve: true })).toMatchObject({ approved: ["mine", "no-console-copy"], waiting: [] });
-    expect(isApproved(target, ruleSubject("mine", mine.payloadHash))).toBe(true);
-    // The copy's first approval switches its original off where the imported configuration adds the copy.
-    const rules = loadCheckoutRuleSet(target, ruleCatalog, checkout(CHECKOUT), RUNNING, []).rulesFor("web/a.ts");
-    expect(rules.map(rule => [rule.document.rule.id, rule.on])).toEqual([["no-console", false], ["no-console-copy", true], ["no-var", false]]);
-    // Content approved already is not approved again.
-    expect(importRulesDump(target, ruleCatalog, dump, { approve: true })).toMatchObject({ approved: [], waiting: [] });
+    importRulesDump(target, ruleCatalog, dump);
+    expect(onAt(target)).toEqual([["no-console", false], ["no-console-copy", true], ["no-var", false]]);
+    // A person's setting: calibrating the lint config never turns the original back on.
+    expect(target.select({ on: ruleSettings.on, mode: ruleSettings.mode, origin: ruleSettings.origin }).from(ruleSettings)
+      .where(eq(ruleSettings.targetId, "no-console")).all()).toEqual([{ on: false, mode: "log", origin: null }]);
+
+    // A dump that turns the original on there keeps it on.
+    dump.repositories[0]!.settings = [...settings.filter(setting => setting.targetId !== "no-console"),
+      { targetKind: "rule", targetId: "no-console", folder: "web", on: true, mode: null }];
+    const kept = await temporaryDatabase();
+    importRulesDump(kept, ruleCatalog, dump);
+    expect(onAt(kept)).toEqual([["no-console", true], ["no-console-copy", true], ["no-var", false]]);
   });
 
   it("imports a repository listed under one of this machine's aliases into the repository that holds the alias", async () => {
@@ -328,7 +305,7 @@ describe("rules dump", () => {
     addRepository(target, "remote:github.com/acme/app-renamed");
     target.update(repositories).set({ aliases: [REPOSITORY] }).run();
 
-    expect(importRulesDump(target, ruleCatalog, dump)).toEqual({ library: 0, repositories: 1, onBlock: [], approved: [], waiting: [] });
+    expect(importRulesDump(target, ruleCatalog, dump)).toEqual({ library: 0, repositories: 1, onBlock: [] });
     expect(target.select({ key: repositories.repositoryKey, aliases: repositories.aliases }).from(repositories).all())
       .toEqual([{ key: "remote:github.com/acme/app-renamed", aliases: [REPOSITORY] }]);
     expect(target.select({ key: ruleAttachments.repositoryKey, folder: ruleAttachments.folder }).from(ruleAttachments).all())

@@ -91,7 +91,7 @@ function withSession({ status, repositoryState }: { status: string; repositorySt
 }
 
 /** `/rerail`'s read of a session Rerail is on in, with its counts and the rules page the daemon's answer gives. */
-function sessionOn(counts: { rules: number; steered: number; awaitingApproval: number }, rulesUrl: string | null) {
+function sessionOn(counts: { rules: number; steered: number }, rulesUrl: string | null) {
   return {
     presentation: {
       status: "on", text: "", url: "http://127.0.0.1:4737/?sessionId=session-1&host=omp#sessions", parts: [],
@@ -104,7 +104,7 @@ function sessionOn(counts: { rules: number; steered: number; awaitingApproval: n
 
 describe("/rerail", () => {
   it("says what Rerail is doing in this session, then lists every command", async () => {
-    mocks.summary.mockResolvedValueOnce(sessionOn({ rules: 26, steered: 1, awaitingApproval: 0 }, "http://127.0.0.1:4737/#rules"));
+    mocks.summary.mockResolvedValueOnce(sessionOn({ rules: 26, steered: 1 }, "http://127.0.0.1:4737/#rules"));
     const { run, notices } = commandHarness();
     await run("rerail");
     expect(mocks.summary).toHaveBeenCalledWith({
@@ -123,19 +123,8 @@ describe("/rerail", () => {
     expect(notice?.message).not.toContain("rerail-test");
   });
 
-  it("counts what runs in Log waiting for approval, linked to the dashboard, whose Overview lists it", async () => {
-    mocks.summary.mockResolvedValueOnce(
-      sessionOn({ rules: 26, steered: 0, awaitingApproval: 2 }, "http://127.0.0.1:4737/?repository=remote%3Agithub.com%2Facme%2Fapp#rules"),
-    );
-    const { run, notices } = commandHarness();
-    await run("rerail");
-    expect(notices[0]?.message).toContain(
-      "  2 to approve, running in Log → http://127.0.0.1:4737/?repository=remote%3Agithub.com%2Facme%2Fapp#rules\n",
-    );
-  });
-
   it("answers /rerail-help exactly as /rerail", async () => {
-    const read = sessionOn({ rules: 26, steered: 1, awaitingApproval: 0 }, "http://127.0.0.1:4737/#rules");
+    const read = sessionOn({ rules: 26, steered: 1 }, "http://127.0.0.1:4737/#rules");
     mocks.summary.mockResolvedValueOnce(read).mockResolvedValueOnce(read);
     const { run, notices } = commandHarness();
     await run("rerail");

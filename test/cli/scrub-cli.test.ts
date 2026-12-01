@@ -292,6 +292,86 @@ function sampleLine(text: string): string {
   return `${JSON.stringify({ type: "sample", item: { ref: { source: "host:event", id: `e:${randomUUID()}` }, text, metadata: {} } })}\n`;
 }
 
+/** A stored findings list as a damaged file leaves it. */
+type Damage = (list: string) => string;
+
+/** The first byte changed, `[` to `{`: the text is no JSON. */
+const FIRST_BYTE: Damage = list => `{${list.slice(1)}`;
+
+/** One byte changed inside the list's first key `key`, its first letter to `n`: still JSON, but its item lacks that key. */
+const keyByte = (key: string): Damage => list => list.replace(`"${key}":`, `"n${key.slice(1)}":`);
+
+/**
+ * The list's one item twice: first with its `message` key changed (`keyByte`), then whole with a message that quotes
+ * `password` under a key, whose quotes the list's JSON text escapes (`\"`).
+ */
+const besideKeyedSecret = (password: string): Damage => list => {
+  const item = list.slice(1, -1);
+  return `[${keyByte("message")(item)},${item.replace(/"message":"[^"]*"/u, `"message":${JSON.stringify(`DB_PASSWORD="${password}"`)}`)}]`;
+};
+
+/** A second `message` key after the first, a number: `JSON.parse` keeps only the number, so the item has no message text. */
+const DUPLICATED_MESSAGE: Damage = list => list.replace(/("message":"[^"]*")/u, `$1,"message":1`);
+
+/**
+ * The list's one item three times: with a second `message` key (`DUPLICATED_MESSAGE`); with `token` as a key of its
+ * captures and its variables; and with a message that quotes `password` under a key, as `besideKeyedSecret` gives it.
+ */
+const secretsBesideDuplicatedKey = (token: string, password: string): Damage => list => {
+  const item = list.slice(1, -1);
+  const tokenKey = `{${JSON.stringify(token)}:"x"}`;
+  const tokenKeys = item.replace(`"captures":{}`, `"captures":${tokenKey}`).replace(`"variables":{}`, `"variables":${tokenKey}`);
+  const quoting = item.replace(/"message":"[^"]*"/u, `"message":${JSON.stringify(`DB_PASSWORD="${password}"`)}`);
+  return `[${DUPLICATED_MESSAGE(item)},${tokenKeys},${quoting}]`;
+};
+
+/** The file and the statement printed on the two lines after `line`: the delete that finishes the scrub. */
+function deletionAfter(printed: string, line: string): { file: string; statement: string } {
+  const lines = printed.split("\n");
+  const at = lines.indexOf(line);
+  return { file: lines[at + 1]!, statement: lines[at + 2]! };
+}
+
+/**
+ * Four audits a1 to a4 of session s1 and a first result page of a1 whose findings hold `token`, then, as `damage` gives
+ * them, a2's violations, a3's failures and the page's violations (a list it does not name stays whole), and the page's
+ * failures where `pageFailures` gives them (else none): the history's triggers and the CHECKs, which would refuse such a
+ * write, are set aside for it and put back. With `blobs`, each list it writes after the insert is a BLOB of the same
+ * bytes, as a damaged type byte leaves it; `a2Key` is a2's key as stored after them, by default its text.
+ */
+function damageAudits(
+  live: ReturnType<typeof openRerailDatabase>,
+  root: string,
+  token: string,
+  damage: { a2Violations?: Damage; a3Failures?: Damage; pageViolations?: Damage; pageFailures?: Damage; blobs?: true; a2Key?: string | Buffer },
+): { damagedViolations: string } {
+  const stored = (list: string): string | Buffer => (damage.blobs === true ? Buffer.from(list) : list);
+  const violations = JSON.stringify([{
+    id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "log", message: `Token ${token}`, path: "a.ts", captures: {}, variables: {},
+    fix: { span: { start: { line: 1, column: 1 }, end: { line: 1, column: 6 } }, text: "remove it" },
+  }]);
+  const failures = JSON.stringify([{ clauseId: "read", code: "adapter-error", stage: "evaluate", message: `read ${token} failed` }]);
+  const audit = live.$client.prepare(
+    "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
+      + "VALUES (?, 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', ?, ?)",
+  );
+  for (const id of ["a1", "a2", "a3", "a4"]) audit.run(id, root, violations, failures);
+  const whole: Damage = list => list;
+  live.$client.pragma("ignore_check_constraints = ON");
+  const triggers = live.$client.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audits'").all() as Array<{ name: string; sql: string }>;
+  live.$client.transaction(() => {
+    for (const trigger of triggers) live.$client.exec(`DROP TRIGGER "${trigger.name}"`);
+    live.$client.prepare("UPDATE audits SET violations_json = ?, audit_id = ? WHERE audit_id = 'a2'")
+      .run(stored((damage.a2Violations ?? whole)(violations)), damage.a2Key ?? "a2");
+    live.$client.prepare("UPDATE audits SET failures_json = ? WHERE audit_id = 'a3'").run(stored((damage.a3Failures ?? whole)(failures)));
+    for (const trigger of triggers) live.$client.exec(trigger.sql);
+  })();
+  live.$client.prepare("INSERT INTO audit_result_pages (audit_id, page_index, violations_json, failures_json) VALUES ('a1', 0, ?, ?)")
+    .run(stored((damage.pageViolations ?? whole)(violations)), stored(damage.pageFailures?.(failures) ?? "[]"));
+  live.$client.pragma("ignore_check_constraints = OFF");
+  return { damagedViolations: (damage.a2Violations ?? whole)(violations) };
+}
+
 describe("rerail scrub alongside running sessions", () => {
   it("scrubs a stored event whose text is no JSON as text, and the events after it", async () => {
     const { token, live } = await scrubFixture();
@@ -307,6 +387,251 @@ describe("rerail scrub alongside running sessions", () => {
       expect(stored.map(row => row.id)).toEqual(["e1", "e2", "e3"]);
       for (const row of stored) expect(row.json).not.toContain(token);
       expect(stored[1]!.json.startsWith(`{"text":"use `)).toBe(true);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs the audits around one whose stored violations are no JSON, names it with the delete that finishes, erases the old text and exits 1 until it is deleted", async () => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      const { damagedViolations } = damageAudits(live, root, token, { a2Violations: FIRST_BYTE, a3Failures: FIRST_BYTE, pageViolations: FIRST_BYTE });
+
+      expect(await runScrubCommand([], () => "usage")).toBe(1);
+
+      const rows = live.$client.prepare("SELECT audit_id AS id, violations_json AS v, failures_json AS f FROM audits ORDER BY audit_id").all() as Array<{ id: string; v: string; f: string }>;
+      expect(rows.map(row => [row.id, row.v.includes(token), row.f.includes(token)])).toEqual([
+        ["a1", false, false], ["a2", true, false], ["a3", false, false], ["a4", false, false],
+      ]);
+      expect(rows[1]!.v).toBe(damagedViolations);
+      expect(rows[2]!.f.startsWith(`{{"clauseId":"read"`)).toBe(true);
+      const page = live.$client.prepare("SELECT violations_json FROM audit_result_pages").pluck().get() as string;
+      expect(page).not.toContain(token);
+      expect(page.startsWith(`{{"id":"v1"`)).toBe(true);
+      // The one copy left is a2's violations: the replaced text is gone from the file's free pages and WAL.
+      expect(databaseBytes(path).split(token)).toHaveLength(2);
+      const lines = printed().split("\n").filter(line => line.startsWith(`In ${path}, `));
+      expect(lines).toEqual([
+        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(it is no JSON\), which only a damaged file or a hand edit leaves; left as they are, since a text written there must be JSON where Rerail's violation history reads it, so a secret in them stays until that audit is deleted: to delete it, open the file on the next line with sqlite3 and run the statement on the line after it at its prompt, then run rerail scrub again\.$/u),
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(it is no JSON\), which only a damaged file or a hand edit leaves; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(it is no JSON\), .+; scrubbed as they are\.$/u),
+      ]);
+      expect(await runScrubCommand([], () => "usage")).toBe(1);
+
+      // The delete the lines after it name, run as they read, over the schema's triggers and foreign keys: the run after it finishes.
+      const { file, statement } = deletionAfter(printed(), lines[0]!);
+      expect(file).toBe(path);
+      expect(statement).toBe("PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = 'a2';");
+      live.$client.exec(statement);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(live.$client.prepare("SELECT audit_id FROM audits ORDER BY audit_id").pluck().all()).toEqual(["a1", "a3", "a4"]);
+      expect(databaseBytes(path).split(token)).toHaveLength(1);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs a stored failures list and a result page's list that are no JSON as text, names each, and exits 0", async () => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      damageAudits(live, root, token, { a3Failures: FIRST_BYTE, pageViolations: FIRST_BYTE });
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const rows = live.$client.prepare("SELECT violations_json || failures_json FROM audits ORDER BY audit_id").pluck().all() as string[];
+      expect(rows.map(row => row.includes(token))).toEqual([false, false, false, false]);
+      expect(databaseBytes(path).split(token)).toHaveLength(1);
+      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(.+\), .+; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(.+\), .+; scrubbed as they are\.$/u),
+      ]);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("names a stored list that is no JSON by a fixed reason, never the parser's message, which quotes the stored text", async () => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      // The parser stops at the token's first byte, and its message quotes the text from there.
+      damageAudits(live, root, token, { a3Failures: () => `[${token}]` });
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(printed()).not.toContain(token.slice(0, 8));
+      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
+        `In ${path}, the stored failures of audit a3 do not read as a findings list (it is no JSON), which only a damaged file or a hand edit leaves; scrubbed as they are.`,
+      ]);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs the audits around one whose stored violations lack a message, names it with the delete that finishes, and exits 1 until it is deleted", async () => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      const { damagedViolations } = damageAudits(live, root, token, { a2Violations: keyByte("message") });
+
+      const exitCode = await runScrubCommand([], () => "usage");
+      expect(printed()).not.toContain(`Could not scrub ${path}`);
+      expect(exitCode).toBe(1);
+
+      const rows = live.$client.prepare("SELECT audit_id AS id, violations_json AS v, failures_json AS f FROM audits ORDER BY audit_id").all() as Array<{ id: string; v: string; f: string }>;
+      expect(rows.map(row => [row.id, row.v.includes(token), row.f.includes(token)])).toEqual([
+        ["a1", false, false], ["a2", true, false], ["a3", false, false], ["a4", false, false],
+      ]);
+      expect(rows[1]!.v).toBe(damagedViolations);
+      expect(live.$client.prepare("SELECT violations_json FROM audit_result_pages").pluck().get()).not.toContain(token);
+      expect(databaseBytes(path).split(token)).toHaveLength(2);
+      const lines = printed().split("\n").filter(line => line.startsWith(`In ${path}, `));
+      expect(lines).toEqual([
+        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(an item of it has no message text\), .+; left as they are, .+: to delete it, .+, then run rerail scrub again\.$/u),
+      ]);
+
+      live.$client.exec(deletionAfter(printed(), lines[0]!).statement);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(databaseBytes(path).split(token)).toHaveLength(1);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs a stored failures list whose item lacks its message and a result page's list whose fix lacks its text, names each, and exits 0", async () => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      damageAudits(live, root, token, { a3Failures: keyByte("message"), pageViolations: keyByte("text") });
+
+      const exitCode = await runScrubCommand([], () => "usage");
+      expect(printed()).not.toContain(`Could not scrub ${path}`);
+      expect(exitCode).toBe(0);
+
+      const rows = live.$client.prepare("SELECT violations_json || failures_json FROM audits ORDER BY audit_id").pluck().all() as string[];
+      expect(rows.map(row => row.includes(token))).toEqual([false, false, false, false]);
+      // Scrubbed as they are: the damaged key stays as the file left it.
+      expect(rows[2]).toContain(`"nessage":"read `);
+      expect(live.$client.prepare("SELECT violations_json FROM audit_result_pages").pluck().get()).toContain(`"next":"remove it"`);
+      expect(databaseBytes(path).split(token)).toHaveLength(1);
+      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(an item of it has a fix with no text\), .+; scrubbed as they are\.$/u),
+      ]);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs each string of a failures list and a result page's list that are JSON but do not read, so a quoted keyed secret beside a damaged key goes, and exits 0", async () => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      const password = randomUUID().replaceAll("-", "");
+      damageAudits(live, root, token, { a3Failures: besideKeyedSecret(password), pageViolations: besideKeyedSecret(password) });
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(databaseBytes(path)).not.toContain(password);
+      expect(databaseBytes(path).split(token)).toHaveLength(1);
+      const failures = live.$client.prepare("SELECT failures_json FROM audits WHERE audit_id = 'a3'").pluck().get() as string;
+      expect((JSON.parse(failures) as unknown[]).map(item => Object.keys(item as object).includes("nessage"))).toEqual([true, false]);
+      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
+      ]);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs a token under a duplicated key or held as a key, beside a quoted keyed secret, in lists that are JSON but do not read, and exits 0", async () => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      const password = randomUUID().replaceAll("-", "");
+      damageAudits(live, root, token, { a3Failures: DUPLICATED_MESSAGE, pageViolations: secretsBesideDuplicatedKey(token, password) });
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(databaseBytes(path)).not.toContain(password);
+      expect(databaseBytes(path).split(token)).toHaveLength(1);
+      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
+      ]);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs as text the findings lists stored as BLOBs that are no JSON, leaves an audit's own violations as stored, and exits 1 until that audit is deleted", async () => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      damageAudits(live, root, token, { a2Violations: FIRST_BYTE, a3Failures: FIRST_BYTE, pageViolations: FIRST_BYTE, pageFailures: FIRST_BYTE, blobs: true });
+
+      const exitCode = await runScrubCommand([], () => "usage");
+      expect(printed()).not.toContain(`Could not scrub ${path}`);
+      expect(exitCode).toBe(1);
+
+      // Each list's type and whether it holds the token: a2's violations stay as the file left them, a BLOB, and a2's
+      // failures, which held the token, are rewritten beside them.
+      const audits = live.$client.prepare("SELECT audit_id, typeof(violations_json), instr(CAST(violations_json AS TEXT), ?) > 0, "
+        + "typeof(failures_json), instr(CAST(failures_json AS TEXT), ?) > 0 FROM audits ORDER BY audit_id").raw().all(token, token);
+      expect(audits).toEqual([
+        ["a1", "text", 0, "text", 0], ["a2", "blob", 1, "text", 0], ["a3", "text", 0, "text", 0], ["a4", "text", 0, "text", 0],
+      ]);
+      const page = live.$client.prepare("SELECT typeof(violations_json), instr(violations_json, ?) > 0, typeof(failures_json), "
+        + "instr(failures_json, ?) > 0 FROM audit_result_pages").raw().get(token, token);
+      expect(page).toEqual(["text", 0, "text", 0]);
+      expect(databaseBytes(path).split(token)).toHaveLength(2);
+      const lines = printed().split("\n").filter(line => line.startsWith(`In ${path}, `));
+      expect(lines).toEqual([
+        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(.+\), .+; left as they are, .+: to delete it, .+, then run rerail scrub again\.$/u),
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(.+\), .+; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(.+\), .+; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored failures of result page 0 of audit a1 do not read as a findings list \(.+\), .+; scrubbed as they are\.$/u),
+      ]);
+      expect(await runScrubCommand([], () => "usage")).toBe(1);
+
+      live.$client.exec(deletionAfter(printed(), lines[0]!).statement);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(databaseBytes(path).split(token)).toHaveLength(1);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it.each<[string, string | Buffer, string, string]>([
+    ["stored as a BLOB", Buffer.from("a2"), "a2", "X'6132'"],
+    ["a text holding a newline", "a\n2", "CAST(X'610a32' AS TEXT)", "CAST(X'610a32' AS TEXT)"],
+  ])("names an audit whose key is %s by its bytes in the delete that finishes, and exits 0 once it runs", async (_, key, named, literal) => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      damageAudits(live, root, token, { a2Violations: FIRST_BYTE, a2Key: key });
+
+      const exitCode = await runScrubCommand([], () => "usage");
+      expect(printed()).not.toContain(`Could not scrub ${path}`);
+      expect(exitCode).toBe(1);
+      const lines = printed().split("\n").filter(line => line.startsWith(`In ${path}, `));
+      expect(lines).toEqual([expect.stringMatching(/; left as they are, .+: to delete it, .+, then run rerail scrub again\.$/u)]);
+      expect(lines[0]).toContain(`, the stored violations of audit ${named} do not read as a findings list (`);
+
+      // The key as stored, on the statement's one line: a text literal never equals a BLOB, and a newline in one cuts the line.
+      const { statement } = deletionAfter(printed(), lines[0]!);
+      expect(statement).toBe(`PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = ${literal};`);
+      live.$client.exec(statement);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(live.$client.prepare("SELECT audit_id FROM audits ORDER BY audit_id").pluck().all()).toEqual(["a1", "a3", "a4"]);
+      expect(databaseBytes(path).split(token)).toHaveLength(1);
     } finally {
       live.$client.close();
     }

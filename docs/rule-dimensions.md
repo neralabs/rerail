@@ -7,9 +7,9 @@ given per rule in `pack.json` ([pack format](pack-format.md#packjson)) and read 
 
 ```json
 {
-  "id": "django-practice-enqueue-on-commit",
-  "document": "rules/django-practice-enqueue-on-commit.rerail",
-  "title": "Django practice: a task enqueued or a mail sent inside `transaction.atomic`",
+  "id": "django-practice-dispatch-in-atomic-request",
+  "document": "rules/django-practice-dispatch-in-atomic-request.rerail",
+  "title": "Django practice: a task enqueued or a mail sent from a view, or code it calls, while ATOMIC_REQUESTS wraps the request in a transaction",
   "group": "Django practice",
   "dimensions": { "risk": "data-safety", "layer": "jobs", "severity": "critical", "hazard": "tx.side-effect-before-commit" }
 }

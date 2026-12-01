@@ -285,9 +285,9 @@ body[data-panel="open"] .panel{display:flex}
 .welcome.warn{background:var(--warning-subtle);color:var(--warning-foreground)}
 .welcome.warn p{color:var(--warning-foreground)}
 /* One recipe for every banner: its colour stays on its surface and its icon; the title, the text, a command, a button
- * that goes somewhere and the dismiss read in the page's own colours. A button that changes something (Start Rerail,
- * Approve) keeps the solid brand colour; one that goes somewhere has a soft fill, the text colour at low strength, so
- * it darkens a light banner and lightens a dark one. */
+ * that goes somewhere and the dismiss read in the page's own colours. A button that changes something (Start Rerail)
+ * keeps the solid brand colour; one that goes somewhere has a soft fill, the text colour at low strength, so it darkens
+ * a light banner and lightens a dark one. */
 .welcome,.welcome.warn{color:var(--foreground)}
 .welcome p,.welcome.warn p{color:var(--foreground);opacity:1}
 .welcome > .ico{color:var(--info-foreground)}

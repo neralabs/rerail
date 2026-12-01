@@ -8,7 +8,7 @@
 # environment's `start` on the agent's branch (2026-11-30), so the environment has none. It builds Rerail from the
 # checkout, packs it as a release would (core and this machine's engine package; the engine is the last release's,
 # from `npm run engine:pull`), and sets it up through install.sh's local registry, so the agent runs exactly that
-# commit; it also adds a rule the test's prompt breaks on purpose, and approves it. The hooks come from the Build
+# commit; it also adds a rule the test's prompt breaks on purpose. The hooks come from the Build
 # (ci-build.sh), since a cloud agent reads .cursor/hooks.json only as its VM boots: they run ci-hook.sh, which does
 # nothing until this ends by writing `ready` (or `failed`, with the step that failed). How long each step took goes
 # to times.txt, the whole output to start.log.
@@ -108,10 +108,6 @@ step "engine:pull" npm run engine:pull
 step "pack" pack
 step "rule" rule
 step "set-up and start" env RERAIL_PR_BUNDLE="$STATE/bundle" RERAIL_PACKS=complexity@0.1.9 scripts/dev/cursor-cloud/install.sh
-# A worktree's own rule runs in Log until a person approves it (docs/rule-packs.md); the test approves its rule as one.
-# `rules approve` refuses a coding agent's shell (src/engine/agent-session.ts), and the agent runs this script, so the
-# variables Cursor sets for its commands are cleared for it.
-step "approve rule" env -u CURSOR_AGENT -u AI_AGENT "$HOME/.rerail/bin/rerail" rules approve cloud-ci-marker --repo "$REPO"
 # What set-up left in `git status` (nothing, check-run.mjs checks), before the agent edits.
 git status --short >"$STATE/git-status.txt"
 echo "$(date -u +%H:%M:%S) ready" >>"$TIMES"

@@ -8,8 +8,23 @@ import * as fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("node:fs", { spy: true });
+/** What every scan's router was handed to record and steer with, as the scan used them. */
+const routed = vi.hoisted(() => ({ audits: [] as Array<{ origin: string | undefined; mode: string }>, steers: [] as unknown[] }));
+vi.mock("../../src/engine/code-rule/checkout-code-rule-router.js", async () => {
+  const original = await vi.importActual<typeof import("../../src/engine/code-rule/checkout-code-rule-router.js")>("../../src/engine/code-rule/checkout-code-rule-router.js");
+  class RecordingRouter extends original.CheckoutCodeRuleRouter {
+    constructor(options: ConstructorParameters<typeof original.CheckoutCodeRuleRouter>[0]) {
+      const { audits, steerDelivery } = options;
+      super({
+        ...options,
+        audits: { ...audits, start: input => { routed.audits.push({ origin: input.origin, mode: input.mode }); return audits.start(input); } },
+        steerDelivery: { ...steerDelivery, requestSteer: async (...args) => { routed.steers.push(args); return steerDelivery.requestSteer(...args); } },
+      });
+    }
+  }
+  return { ...original, CheckoutCodeRuleRouter: RecordingRouter };
+});
 import { runAuditCommand, SCAN_VIOLATIONS_EXIT } from "../../src/cli/audit-cli.js";
-import { runRuleApproveCommand } from "../../src/cli/rule-approval-cli.js";
 import { describeScan, runHeadlessScan, staysInRulesFolder, type ScanReport } from "../../src/cli/headless-scan.js";
 import { installPackDirectory, removeInstalledPacks, withOlderTokenRule } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
@@ -74,12 +89,26 @@ describe("headless rerail scan", () => {
       summary: { violations: 1, failures: 0 },
     });
     expect(report.repository.key).toMatch(/^clone:/u);
-    // Worktree rules nobody approved run in Log.
-    expect(report.rules).toEqual([{ ruleId: "needle", payloadHash: expect.stringMatching(/^sha256:/u), mode: "log", source: { kind: "pack", id: "worktree", packId: "worktree" } }]);
+    // Worktree rules are listed as they are set; what a scan finds is logged, whatever the rule's mode.
+    expect(report.rules).toEqual([{ ruleId: "needle", payloadHash: expect.stringMatching(/^sha256:/u), mode: "steer", source: { kind: "pack", id: "worktree", packId: "worktree" } }]);
     expect(report.violations).toEqual([{
       ruleId: "needle", payloadHash: report.rules[0]!.payloadHash, mode: "log", code: "NEEDLE", clauseId: "needle", path: "a.py",
       start: { line: 2, column: 7 }, end: { line: 2, column: 13 }, message: "No NEEDLE", fingerprint: expect.stringMatching(/^[0-9a-f]{32}$/u),
     }]);
+  });
+
+  it("runs a rule set to Steer as a scan, in Log, and steers no one: no coding agent's tool call triggered it", async () => {
+    const root = checkout();
+    routed.audits.length = 0;
+    routed.steers.length = 0;
+
+    const report = await scan(root);
+
+    expect(report.rules).toEqual([expect.objectContaining({ ruleId: "needle", mode: "steer" })]);
+    expect(report.violations).toEqual([expect.objectContaining({ ruleId: "needle", mode: "log", path: "a.py" })]);
+    expect(routed.audits).toEqual([{ origin: "scan", mode: "log" }]);
+    expect(routed.steers).toEqual([]);
+    expect(describeScan(report)).not.toMatch(/steer/iu);
   });
 
   it("keeps a finding's fingerprint when its line moves, and gives identical matches their own", async () => {
@@ -91,7 +120,7 @@ describe("headless rerail scan", () => {
     expect(new Set(after).size).toBe(2);
   });
 
-  it("runs the rules at --rules-ref, not the working tree's, in Log until a person approves that content", async () => {
+  it("runs the rules at --rules-ref, not the working tree's", async () => {
     const root = checkout();
     git(root, "checkout", "--quiet", "-b", "feature");
     // The change under review weakens the rule and adds one of its own; neither may judge it.
@@ -102,33 +131,11 @@ describe("headless rerail scan", () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "rerail-headless-home-")));
     roots.push(home);
     const databasePath = join(home, "rerail.sqlite");
-    const quiet = { stdout: { write: () => true } };
 
-    const unapproved = await scan(root, { rulesRef: "main", databasePath });
-    expect(unapproved.rulesSource).toEqual({ kind: "ref", ref: "main" });
-    expect(unapproved.rules).toEqual([expect.objectContaining({ ruleId: "needle", mode: "log", source: { kind: "ref", id: "needle", packId: null, ref: "main" } })]);
-    expect(unapproved.violations).toEqual([expect.objectContaining({ ruleId: "needle", mode: "log", path: "a.py" })]);
-
-    // Approving the pull request's own content approves nothing the base branch runs.
-    runRuleApproveCommand(["needle", "--repo", root], () => "usage", quiet, databasePath);
-    expect((await scan(root, { rulesRef: "main", databasePath })).violations[0]!.mode).toBe("log");
-
-    // Approving the base branch's content, from a checkout of it, does.
-    const base = join(home, "base");
-    git(root, "worktree", "add", "--quiet", "--detach", base, "main");
-    runRuleApproveCommand(["needle", "--repo", base], () => "usage", quiet, databasePath);
-    const approved = await scan(root, { rulesRef: "main", databasePath });
-    expect(approved.rules).toEqual([expect.objectContaining({ ruleId: "needle", mode: "steer" })]);
-    expect(approved.violations).toEqual([expect.objectContaining({ ruleId: "needle", mode: "steer", path: "a.py" })]);
-  });
-
-  it("runs the working tree's own rules at their mode once a person approved them in the Rerail home", async () => {
-    const root = checkout();
-    const home = realpathSync(mkdtempSync(join(tmpdir(), "rerail-headless-home-")));
-    roots.push(home);
-    const databasePath = join(home, "rerail.sqlite");
-    runRuleApproveCommand(["needle", "--repo", root], () => "usage", { stdout: { write: () => true } }, databasePath);
-    expect((await scan(root, { databasePath })).violations).toEqual([expect.objectContaining({ mode: "steer" })]);
+    const report = await scan(root, { rulesRef: "main", databasePath });
+    expect(report.rulesSource).toEqual({ kind: "ref", ref: "main" });
+    expect(report.rules).toEqual([expect.objectContaining({ ruleId: "needle", mode: "steer", source: { kind: "ref", id: "needle", packId: null, ref: "main" } })]);
+    expect(report.violations).toEqual([expect.objectContaining({ ruleId: "needle", mode: "log", path: "a.py" })]);
   });
 
   it("never writes the home's database: it scans with a read-only copy of its configuration, and refuses one it would have to upgrade", async () => {
@@ -218,15 +225,10 @@ describe("headless rerail scan", () => {
     expect(report.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "ref-no-print", code: "P1", path: "b.py" })]));
     expect(report.failures).toEqual([]);
 
-    // Approved as the worktree's own rule, the same content steers at the ref, at the digest the worktree reports.
-    const home = realpathSync(mkdtempSync(join(tmpdir(), "rerail-headless-home-")));
-    roots.push(home);
-    const databasePath = join(home, "rerail.sqlite");
-    runRuleApproveCommand(["ref-no-print", "--repo", root], () => "usage", { stdout: { write: () => true } }, databasePath);
-    const inTree = (await scan(root, { databasePath })).rules.find(rule => rule.ruleId === "ref-no-print");
-    const approved = await scan(root, { rulesRef: "HEAD", databasePath });
-    expect(approved.rules.find(rule => rule.ruleId === "ref-no-print")).toMatchObject({ mode: "steer", payloadHash: inTree!.payloadHash });
-    expect(approved.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "ref-no-print", mode: "steer", path: "b.py" })]));
+    // The same content runs at the ref as in the working tree, set as it is there, at the digest the worktree reports.
+    const inTree = (await scan(root)).rules.find(rule => rule.ruleId === "ref-no-print");
+    expect(report.rules.find(rule => rule.ruleId === "ref-no-print")).toMatchObject({ mode: "steer", payloadHash: inTree!.payloadHash });
+    expect(report.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "ref-no-print", mode: "log", path: "b.py" })]));
   });
 
   it.each(["x.json", "lib/x.rerail", "lib/deeper/x.rerail"])("keeps the entry %s at --rules-ref, which stays in the rules folder", name => {

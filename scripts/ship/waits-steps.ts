@@ -10,7 +10,7 @@
 //   body     a statement added inside the file's first function
 //   comment  a comment line added before the file's first function
 //   import   an import added at the top of the file
-//   rule     one rule's document changed (its description), the pack added again and approved
+//   rule     one rule's document changed (its description), the pack added again (and approved, where the build has rule approval)
 //
 // Shapes, as the step benchmarks have them:
 //   full      the whole corpus, every rule the repository's packs turn on    cold warm append body comment import rule
