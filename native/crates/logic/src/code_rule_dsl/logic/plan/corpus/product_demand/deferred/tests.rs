@@ -197,10 +197,11 @@
 
     /// A producer the chunks make is not restricted by a cross-file reader's requests: its rows are another file's
     /// (b.py's comment names a.py's function), and a chunk's request holds only its own. A reader within one
-    /// document (its comment in the function's body) still drives it.
+    /// document (its comment in the function's body) still drives it. A reader across files is declared `cross_file`
+    /// and reads what each file derives by its document, never a node (decision 0729 rule 3, 0727).
     #[test]
     fn a_cross_file_reader_does_not_restrict_a_file_local_producer() {
-        let deferred = |reader: &str| {
+        let deferred = |rules: &str| {
             let v = parse(&format!(r#"
 .decl kind(n: node, k: symbol)
 .decl field(n: node, f: symbol, c: node)
@@ -209,19 +210,31 @@
 .decl line(n: node, l: number)
 .decl col(n: node, k: number)
 .input kind, field, text, comment, line, col
-.decl defined(d: node, x: symbol)
-defined(d, x) :- kind(d, "function_definition"), field(d, "name", n), text(n, x).
-.decl noted(c: node, x: symbol)
-noted(c, x) :- comment(c, x).
-.decl remark(x: symbol, l: number, k: number)
-{reader}
+{rules}
 .output remark
 "#));
             let (made, plan) = rewritten(&v);
             (F::declared_names(&*made).into_iter().any(|r| r.starts_with(DEFERRED_PAIRS)), plan.cross)
         };
-        assert_eq!(deferred("remark(x, l, k) :- noted(c, x), defined(_, x), node_line_number(c, l), node_start_column(c, k)."), (false, vec!["defined".to_owned()]), "across files");
-        assert_eq!(deferred("remark(x, l, k) :- noted(c, x), defined(d, x), field(d, \"body\", c), node_line_number(c, l), node_start_column(c, k)."), (true, Vec::new()), "within one document");
+        // Across files: each file's names and comments by its document, joined by name in the cross part (0727).
+        let across = r#"
+.decl defined(f: doc, x: symbol)
+defined(f, x) :- kind(d, "function_definition"), field(d, "name", n), text(n, x), docof(d, f).
+.decl noted(f: doc, x: symbol, l: number, k: number)
+noted(f, x, l, k) :- comment(c, x), docof(c, f), node_line_number(c, l), node_start_column(c, k).
+.decl remark(x: symbol, l: number, k: number) cross_file
+remark(x, l, k) :- noted(_, x, l, k), defined(_, x).
+"#;
+        assert_eq!(deferred(across), (false, vec!["defined".to_owned()]), "across files");
+        let within = r#"
+.decl defined(d: node, x: symbol)
+defined(d, x) :- kind(d, "function_definition"), field(d, "name", n), text(n, x).
+.decl noted(c: node, x: symbol)
+noted(c, x) :- comment(c, x).
+.decl remark(x: symbol, l: number, k: number)
+remark(x, l, k) :- noted(c, x), defined(d, x), field(d, "body", c), node_line_number(c, l), node_start_column(c, k).
+"#;
+        assert_eq!(deferred(within), (true, Vec::new()), "within one document");
     }
 
     /// A file's join asked for only at columns that hold none of its locations (RUF057's `call_q(c, q)` by `q`, from
@@ -418,6 +431,8 @@ a(c) :- marked(c), exc_call(c, _).
     /// every row, and its reader joins `f`'s path with `a`'s text, a value. Asked for by `a` alone, the request drops
     /// `pair`, and with it the tie: every name met every path of the corpus (UP008's `super_first`). Given `pair`'s
     /// columns as one document's, the request says `@doc(a) = @doc(f)`, and the split places it in the chunks.
+    /// Without the tie it is per file too: placement is declared, never inferred, and a per-file rule is evaluated over
+    /// one document (decision 0729 rules 2 and 3), so its rows are its document's alone and its run is the control's.
     #[test]
     fn a_request_keeps_the_document_its_dropped_read_ties() {
         let v = parse(
@@ -448,8 +463,10 @@ a(c) :- marked(c), exc_call(c, _).
         assert!(split(&tied).local.contains(&request), "{:?}", split(&tied).causes.get(&request));
         let mut open = Program::of(&v);
         assert_eq!(upstream::install_requests(&mut open, &requests, DEFERRED_PAIRS, &Default::default(), &every).unwrap(), [true]);
-        assert!(!split(&open).local.contains(&request), "without the tie the request meets every file's paths");
-        assert_eq!(execute(tied.made.as_ref().unwrap(), "deferred-tied"), execute(&v, "deferred-tied-control"));
+        assert!(split(&open).local.contains(&request), "without the tie the request is one document's (0729 rule 2): {:?}", split(&open).causes.get(&request));
+        let control = execute(&v, "deferred-tied-control");
+        assert_eq!(execute(tied.made.as_ref().unwrap(), "deferred-tied"), control);
+        assert_eq!(execute(open.made.as_ref().unwrap(), "deferred-open"), control);
     }
 
     #[test]

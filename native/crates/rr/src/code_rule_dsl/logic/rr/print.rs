@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use rerail_rr_syntax::syntax::quote;
 use super::translate::{relation, var};
-use crate::code_rule_dsl::logic::front::{Error, Native, Value, axis};
+use crate::code_rule_dsl::logic::front::{Error, Native, Value, axis, near_child};
 use crate::code_rule_dsl::logic::program_image::fields::ProgramFields;
 use crate::code_rule_dsl::logic::program_image::{AggRef, AtomRef, CmpOp, Lit, LitRef, RuleRef, TermRef, Version};
 use crate::code_rule_dsl::logic::strings::{SET, is_test};
@@ -190,6 +190,20 @@ impl<'v> Printer<'v> {
         {
             let (n, x) = (self.term(r, n)?, self.term(r, x)?);
             return Ok(if has { format!("{bang}has({x}, {n}, {set})") } else { format!("{bang}inside({n}, {x}, {set})") });
+        }
+        // `nearest(n, a, set, c)` and `nearest_in_field(n, a, set, f)`, which the lowering writes as one relation of the
+        // set, `rr_near_child_<set>(n, a, c, f)`, the other column `_`: written as the source wrote it, the set stays a
+        // kind set (the transducer reads its kinds), as an axis's does.
+        if let Some(set) = near_child(rel)
+            && self.kindsets.contains_key(set)
+            && let [n, x, c, f] = a.args().collect::<Vec<_>>()[..]
+        {
+            let (n, x) = (self.term(r, n)?, self.term(r, x)?);
+            return Ok(match (c, f) {
+                (c, TermRef::Wild) => format!("{bang}nearest({n}, {x}, {set}, {})", self.term(r, c)?),
+                (TermRef::Wild, f) => format!("{bang}nearest_in_field({n}, {x}, {set}, {})", self.term(r, f)?),
+                _ => return Err(Error::Syntax(format!("{rel}: a child and a field in one read"))),
+            });
         }
         let builtin = BUILTINS.contains(&rel) && !self.v.declares(rel);
         // An engine read the program does not derive (a T program derives its own `docof`) by its typed name.
@@ -413,8 +427,9 @@ fn print_written(v: &Version) -> Result<String, Error> {
     let qualifiers = ProgramFields::qualifiers(v);
     let inputs = v.input_names();
     let mut lattices = BTreeSet::new();
-    // The tree axes' relations are made again from `inside(n, a, set)` and `has(a, n, set)` (`lowering_tail::DeclareAxes`).
-    let made = |rel: &str| axis(rel).is_some_and(|(set, _)| p.kindsets.contains_key(set));
+    // The tree axes' relations are made again from `inside(n, a, set)` and `has(a, n, set)`, and a `nearest`'s with the
+    // child from `nearest(n, a, set, c)` (`lowering_tail::DeclareAxes`).
+    let made = |rel: &str| axis(rel).map(|(set, _)| set).or_else(|| near_child(rel)).is_some_and(|set| p.kindsets.contains_key(set));
     for name in v.declared_names() {
         if made(&name) {
             continue;

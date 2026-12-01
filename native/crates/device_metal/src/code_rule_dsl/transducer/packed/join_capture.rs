@@ -423,12 +423,12 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     // Words of a region of its own that point inside a region of its own or a lease (at most 64 MB: not a
     // reservation, whose range a pair of 32-bit values may fall in): an address its encoding wrote (decision 0749:
     // none is ever written to device memory), which a replay would read or write in the engine's memory. A capture
-    // holds none. Its encoding writes its own buffers alone: a lease a job reaches is another's, written as far as its
-    // owner wrote it, and past that its last user's bytes (a lease is not zeroed), which no launch reads.
+    // holds none. Its encoding writes its own buffers alone: a lease or a block a job reaches is another's, written as
+    // far as its owner wrote it, and past that its last user's bytes (a lease is not zeroed), which no launch reads.
     let mut unbound = 0u64;
     // Each region's, by the region it points into: its count and its first offsets (`unbound_in`).
     let mut unbound_in: Vec<(usize, usize, u64, Vec<usize>)> = Vec::new();
-    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && r.role != "lease" && r.role != "text" && r.role != "counts") {
+    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && !matches!(r.role, "text" | "counts" | "lease" | "block")) {
         for (at, n) in r.runs() {
             for o in (at.next_multiple_of(8)..(at + n) / 8 * 8).step_by(8) {
                 let a = word(r, o);

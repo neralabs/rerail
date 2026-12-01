@@ -5357,22 +5357,23 @@ ends(l) :- kind(n, "expression_statement"), node_to_last_token(n, t), token_line
 /// C's directives as facts (decision 0327, mode (a)): a rule reading `c_include`, `c_guard` or `c_define` of a path
 /// asks for the file's directives (`c_pp_file_req`), answered inside the fixpoint as a file's lines are. Only the
 /// relations the program declares are made. `h.h` is no document (a `.h` file is C++'s): it is asked for in the next
-/// wave, once `a.c`'s include names it.
+/// wave, once `a.c`'s include names it. The directives are the run's rows of no document, keyed by path, and `seen`
+/// follows includes from one file into another: their readers are the cross part's, declared (decision 0729 rule 3).
 #[test]
 fn c_directives_are_answered_by_file() {
     let rule = r#"
 .language c
 #include "c/preprocess.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
-.decl inc(p: symbol, form: symbol, s: symbol)
-inc(p, f, s) :- c_file(p), c_include(p, _, "include", f, s).
-.decl seen(p: symbol)
-seen(p) :- c_file(p).
+.decl c_file(d: doc, p: symbol)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl inc(p: symbol, form: symbol, s: symbol) cross_file
+inc(p, f, s) :- c_file(_, p), c_include(p, _, "include", f, s).
+.decl seen(p: symbol) cross_file
+seen(p) :- c_file(_, p).
 seen(h) :- seen(p), c_include(p, _, "include", "quote", s), h = substr(s, 1, strlen(s) - 2).
-.decl guard(p: symbol, n: symbol)
+.decl guard(p: symbol, n: symbol) cross_file
 guard(p, n) :- seen(p), c_guard(p, _, n).
-.decl macro(p: symbol, n: symbol, ps: symbol, v: symbol)
+.decl macro(p: symbol, n: symbol, ps: symbol, v: symbol) cross_file
 macro(p, n, ps, v) :- seen(p), c_define(p, _, n, 1, ps, v, _, _).
 .output inc, guard, macro
 "#;
