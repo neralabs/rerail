@@ -58,6 +58,16 @@ export const readEntriesMark = ENTRIES_CHECKED.read;
 /** `body` with its entries-checked marker set to `sha`. */
 export const withEntriesMark = ENTRIES_CHECKED.write;
 
+/**
+ * The entries-checked marker the status comment `body` (null: none) holds, while it still counts at `watermark`: the
+ * comment's stable mark is `stable` (the entries since a new stable release were never all checked) and the marker is
+ * on the way to `watermark` (`isAncestor(a, b)`: `a` is `b` or an ancestor of it); else null.
+ */
+export function carriedEntriesMark(body, { stable, watermark, isAncestor }) {
+  const marker = readEntriesMark(body ?? "");
+  return marker !== null && readStableMark(body ?? "") === stable && isAncestor(marker, watermark) ? marker : null;
+}
+
 const PUSH_LINES = marker("needs-you", "[A-Za-z0-9_-]+");
 
 /** The push step's "Needs you" lines the status comment keeps, as written (base64url JSON, push.mjs reads it), or null with none. */

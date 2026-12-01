@@ -33,16 +33,17 @@
 // The push step's section of a status comment it writes for a kept set opens with one line saying how far the last
 // check of every entry since the stable release is behind (entriesLine): its entries-checked marker names the watermark
 // of the last full pass or entries run that pushed its set or kept it, and is carried as it was by every other run;
-// a new stable release drops it (entriesChecked). Behind counts the relevant pull requests merged since that marker,
-// which this step reads itself.
+// a new stable release drops it (entriesChecked). How far behind it is, in relevant pull requests merged since, is the
+// agent job's plan step's count (RELEASE_PREP_AGENT_ENTRIES_BEHIND), shown as it came: this step never counts them.
 //
 // Git commits as whoever is configured: the workflow sets the app bot's identity. RELEASE_PREP_REMOTE is the remote
 // name or URL to push to (default origin). The agent job's plan outputs come in RELEASE_PREP_AGENT_HEAD, _STABLE (the
-// stable version the status comment records), _KIND, _REASON and _WATERMARK, untrusted: agentRun, sameWatermark and
-// keptWatermark check them against what this step reads, a "full" or "entries" kind against the dispatch's own `full`
-// and `entries` inputs (RELEASE_PREP_FULL and RELEASE_PREP_ENTRIES, askedPasses). On GitHub Actions all seven must be
-// set; a local run may leave them unset, which reads npm's `latest` and pushes as a model run does. It writes the kept
-// edit set to <out-dir>/edits.json for the workflow to keep. gh and npm must be available.
+// stable version the status comment records), _KIND, _REASON, _WATERMARK and _ENTRIES_BEHIND, untrusted: agentRun,
+// sameWatermark and keptWatermark check them against what this step reads, a "full" or "entries" kind against the
+// dispatch's own `full` and `entries` inputs (RELEASE_PREP_FULL and RELEASE_PREP_ENTRIES, askedPasses), and agentInputs
+// checks the count is one (or empty). On GitHub Actions all eight must be set; a local run may leave them unset, which
+// reads npm's `latest` and pushes as a model run does. It writes the kept edit set to <out-dir>/edits.json for the
+// workflow to keep. gh and npm must be available.
 //
 //   node scripts/release/prep/push.mjs <out-dir> <agent-dir>
 import { execFileSync } from "node:child_process";
@@ -51,19 +52,19 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyEdits, editPath, runDigest } from "./edits.mjs";
-import { headCommits, mergedSince, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
+import { headCommits, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
 import {
   agentCommitSubject,
   HAND_EDIT_NOTE,
   packageJsonRefusal,
   prepPathRefusal,
+  carriedEntriesMark,
   readDigest,
   readEntriesMark,
   readPushLinesMark,
   readStableMark,
   readWatermark,
   RELEASE_BRANCH,
-  relevantPullRequests,
   shown,
   withDigest,
   withEntriesMark,
@@ -347,13 +348,14 @@ const ENTRIES_COMMAND = "run `gh workflow run release-prep.yml -f entries=true` 
 
 /**
  * The first line of the push step's section: how far the entries-checked marker `checked` (`entriesChecked`, null:
- * none) is behind the run's `watermark`, with `behind`, the relevant pull requests merged since the marker
- * (`relevantPullRequests`). With none behind, every entry is as checked as at the watermark: what merged since could
- * change none of them.
+ * none) is behind the run's `watermark`, with `behind`, the relevant pull requests merged since the marker as the plan
+ * step counted them (`behindShown`; null: no count for this watermark, and the line names none). With none behind,
+ * every entry is as checked as at the watermark: what merged since could change none of them.
  */
 export function entriesLine({ checked, watermark, behind }) {
   if (checked === null) return `- No run has checked every entry since the stable release; ${ENTRIES_COMMAND}`;
   if (checked === watermark || behind === 0) return "- Every entry was checked through this commit.";
+  if (behind === null) return `- Every entry was last checked through ${checked.slice(0, 10)}; ${ENTRIES_COMMAND}`;
   const merged = behind === 1 ? "1 pull request" : `${behind} pull requests`;
   return `- Every entry was last checked through ${checked.slice(0, 10)} (${merged} merged since that could change one); ${ENTRIES_COMMAND}`;
 }
@@ -408,9 +410,16 @@ const ENTRY_PASSES = ["full", "entries"];
  */
 export function entriesChecked({ kind, watermark, agentWatermark, previous, stable, isAncestor }) {
   if (ENTRY_PASSES.includes(kind) && watermark === agentWatermark) return watermark;
-  const marker = readEntriesMark(previous ?? "");
-  return marker !== null && readStableMark(previous ?? "") === stable && isAncestor(marker, watermark) ? marker : null;
+  return carriedEntriesMark(previous, { stable, watermark, isAncestor });
 }
+
+/**
+ * The count of relevant pull requests behind the entries-checked marker the status comment shows for a run that records
+ * `watermark`: the agent job's plan step's (`entriesBehind`, checked by `agentInputs`) when it counted to that
+ * watermark, else null (none counted, a moved run that kept the recorded watermark, or a local run). Display only:
+ * the push step never counts them itself.
+ */
+export const behindShown = ({ entriesBehind, watermark: agentWatermark }, watermark) => (entriesBehind && agentWatermark === watermark ? Number(entriesBehind) : null);
 
 /**
  * The edit set a run keeps when the Release pull request's head moved before the push step read it, from the `text` of
@@ -485,7 +494,14 @@ export const needsFullBody = (open, previous) => unpushedBody(open, previous, FU
 export const movedSinceAgent = (agentHead, head) => agentHead !== undefined && agentHead !== head;
 
 /** The agent job's plan outputs the push step takes, by the environment variable each comes in. */
-const AGENT_INPUTS = { head: "RELEASE_PREP_AGENT_HEAD", stable: "RELEASE_PREP_AGENT_STABLE", kind: "RELEASE_PREP_AGENT_KIND", reason: "RELEASE_PREP_AGENT_REASON", watermark: "RELEASE_PREP_AGENT_WATERMARK" };
+const AGENT_INPUTS = {
+  head: "RELEASE_PREP_AGENT_HEAD",
+  stable: "RELEASE_PREP_AGENT_STABLE",
+  kind: "RELEASE_PREP_AGENT_KIND",
+  reason: "RELEASE_PREP_AGENT_REASON",
+  watermark: "RELEASE_PREP_AGENT_WATERMARK",
+  entriesBehind: "RELEASE_PREP_AGENT_ENTRIES_BEHIND",
+};
 
 /**
  * The agent job's plan outputs the push step takes from `env` (AGENT_INPUTS), untrusted: `head` must be a full sha or
@@ -498,6 +514,8 @@ export function agentInputs(env) {
   if (env.GITHUB_ACTIONS === "true" && missing !== undefined) throw new Error(`${missing[1]} must be set from the agent job's plan outputs on GitHub Actions`);
   // Empty when the plan found no Release pull request; checked here, before a notice names it.
   if (!/^(?:[0-9a-f]{40})?$/u.test(inputs.head ?? "")) throw new Error(`RELEASE_PREP_AGENT_HEAD is not a full commit sha: ${JSON.stringify(inputs.head)}`);
+  // Empty when the plan counted none; shown in the status comment, so checked here.
+  if (!/^(?:0|[1-9]\d{0,6})?$/u.test(inputs.entriesBehind ?? "")) throw new Error(`RELEASE_PREP_AGENT_ENTRIES_BEHIND is not a count of pull requests: ${JSON.stringify(inputs.entriesBehind)}`);
   return inputs;
 }
 
@@ -720,12 +738,12 @@ const isAncestor = (a, b) => gitOk(["merge-base", "--is-ancestor", a, b]);
 
 /**
  * The entries-checked marker a run of the agent job's `agent` kind records at `watermark` (`entriesChecked`, from the
- * markers the status comment `comments` holds), and `behind`, the relevant pull requests merged since it.
+ * markers the status comment `comments` holds), and `behind`, the plan step's count of the pull requests since it
+ * (`behindShown`).
  */
 function entriesCheck({ comments, agent }, watermark, stable) {
   const checked = entriesChecked({ kind: agent.kind, watermark, agentWatermark: agent.watermark, previous: comments.markers?.body ?? null, stable, isAncestor });
-  if (checked === null || checked === watermark) return { checked, behind: 0 };
-  return { checked, behind: relevantPullRequests(mergedSince({ git, gh }, checked, watermark)).length };
+  return { checked, behind: behindShown(agent, watermark) };
 }
 
 /**
@@ -739,20 +757,18 @@ function keepRun(outDir, { pull, comments }, stored, comment) {
 
 /**
  * Applies the agent's edit set to the Release commit, commits, pushes with the lease (unless the branch already holds
- * that commit), keeps the applied set and writes the status comment; false, keeping nothing, when the lease failed. The
- * entries check is read before the push, so a failed read pushes nothing.
+ * that commit), keeps the applied set and writes the status comment; false, keeping nothing, when the lease failed.
  */
 function pushEditSet(outDir, agentDir, { pull, commits, comments, stable, agent }) {
   const { edits, malformed } = readEditSet(agentFile(agentDir, "edits.json"));
   const status = agentFile(agentDir, "status.md");
   const subject = agentCommitSubject(commits.watermark);
-  const entries = entriesCheck({ comments, agent }, commits.watermark, stable);
   const scratch = mkdtempSync(join(tmpdir(), "release-prep-"));
   try {
     const result = stagedEdits(join(scratch, "index"), commits.release, edits);
     commit(join(scratch, "index"), commits.release, subject);
     if (!pushUnlessUnchanged(commits, subject)) return false;
-    keepRun(outDir, { pull, comments }, result.applied, { status, lines: needsYouLines({ ...result, malformed }), watermark: commits.watermark, stable, moved: false, ...entries });
+    keepRun(outDir, { pull, comments }, result.applied, { status, lines: needsYouLines({ ...result, malformed }), watermark: commits.watermark, stable, moved: false, ...entriesCheck({ comments, agent }, commits.watermark, stable) });
     return true;
   } finally {
     rmSync(scratch, { recursive: true, force: true });

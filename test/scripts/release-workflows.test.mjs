@@ -378,7 +378,7 @@ describe("release-prep.yml", () => {
       RELEASE_PREP_TRUSTED: TRUSTED,
     });
     for (const later of agent.steps.slice(agent.steps.indexOf(plan) + 1)) expect(JSON.stringify(later.env ?? {})).not.toContain("steps.previous");
-    for (const output of ["kind", "head", "release", "stable", "watermark", "reason"]) expect(agent.outputs[output]).toBe(`\${{ steps.plan.outputs.${output} }}`);
+    for (const output of ["kind", "head", "release", "stable", "watermark", "reason", "entries-behind"]) expect(agent.outputs[output]).toBe(`\${{ steps.plan.outputs.${output} }}`);
   });
 
   it("keeps a trusted copy of this commit for the model's scripts before the plan step checks the Release commit out", () => {
@@ -480,6 +480,7 @@ describe("release-prep.yml", () => {
       RELEASE_PREP_AGENT_KIND: "${{ needs.agent.outputs.kind }}",
       RELEASE_PREP_AGENT_REASON: "${{ needs.agent.outputs.reason }}",
       RELEASE_PREP_AGENT_WATERMARK: "${{ needs.agent.outputs.watermark }}",
+      RELEASE_PREP_AGENT_ENTRIES_BEHIND: "${{ needs.agent.outputs.entries-behind }}",
       // The dispatch's own inputs, not the agent job's: a full or entries kind they did not ask for is refused.
       RELEASE_PREP_FULL: "${{ inputs.full }}",
       RELEASE_PREP_ENTRIES: "${{ inputs.entries }}",

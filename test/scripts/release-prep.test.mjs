@@ -14,8 +14,8 @@ import { describe, expect, it } from "vitest";
 import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
 import { applySet } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits, deriveEdits, runDigest } from "../../scripts/release/prep/edits.mjs";
-import { linkOnTheWay, planRun, previousRefusals, previousRun } from "../../scripts/release/prep/plan.mjs";
-import { agentInputs, agentRun, askedPasses, carriedLines, changedEntries, entriesChecked, entriesLine, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
+import { entriesBehind, linkOnTheWay, planRun, previousRefusals, previousRun } from "../../scripts/release/prep/plan.mjs";
+import { agentInputs, agentRun, askedPasses, behindShown, carriedLines, changedEntries, entriesChecked, entriesLine, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
 import {
@@ -821,6 +821,24 @@ describe("entriesLine", () => {
   it("says no run has checked every entry since the stable release with no marker", () => {
     expect(entriesLine({ checked: null, watermark, behind: 0 })).toBe(NO_ENTRY_CHECK);
   });
+
+  it("names no count when the plan step counted none for this watermark", () => {
+    expect(entriesLine({ checked, watermark, behind: null })).toBe("- Every entry was last checked through 0123456789; run `gh workflow run release-prep.yml -f entries=true` before merging.");
+    expect(entriesLine({ checked: watermark, watermark, behind: null })).toBe("- Every entry was checked through this commit.");
+  });
+});
+
+describe("behindShown", () => {
+  const [m, k] = ["3".repeat(40), "6".repeat(40)];
+  it("is the plan step's count when the comment records the watermark the plan counted to", () => {
+    expect(behindShown({ entriesBehind: "4", watermark: m }, m)).toBe(4);
+    expect(behindShown({ entriesBehind: "0", watermark: m }, m)).toBe(0);
+  });
+  it("is none when the plan counted none, counted to another watermark (a moved run that kept the recorded one), or in a local run", () => {
+    expect(behindShown({ entriesBehind: "", watermark: m }, m)).toBeNull();
+    expect(behindShown({ entriesBehind: "4", watermark: m }, k)).toBeNull();
+    expect(behindShown({ entriesBehind: undefined, watermark: undefined }, m)).toBeNull();
+  });
 });
 
 describe("entriesChecked", () => {
@@ -857,6 +875,24 @@ describe("entriesChecked", () => {
     expect(checked({ previous: withStableMark(withWatermark("status", e), "0.2.1") })).toBeNull();
     expect(checked({ previous: null })).toBeNull();
     expect(checked({ previous: withEntriesMark(withStableMark("status", "0.2.1"), o) })).toBeNull();
+  });
+});
+
+describe("entriesBehind", () => {
+  const marker = "1".repeat(40);
+  const counted = (kind, checked, count = () => 3) => entriesBehind({ kind, checked, count });
+
+  it("counts the relevant pull requests since the marker on a run that carries it: a reproduce or incremental run", () => {
+    for (const kind of ["reproduce", "incremental"]) expect(counted(kind, marker)).toBe("3");
+    expect(counted("reproduce", marker, () => 0)).toBe("0");
+  });
+
+  it("is empty, counting nothing, with no usable marker or on any other run", () => {
+    const never = () => {
+      throw new Error("counted");
+    };
+    expect(counted("incremental", null, never)).toBe("");
+    for (const kind of ["full", "entries", "needs-full", "foreign", "skip"]) expect(counted(kind, marker, never)).toBe("");
   });
 });
 
@@ -918,7 +954,7 @@ describe("pushStable", () => {
 });
 
 describe("agentInputs", () => {
-  const names = ["RELEASE_PREP_AGENT_HEAD", "RELEASE_PREP_AGENT_STABLE", "RELEASE_PREP_AGENT_KIND", "RELEASE_PREP_AGENT_REASON", "RELEASE_PREP_AGENT_WATERMARK"];
+  const names = ["RELEASE_PREP_AGENT_HEAD", "RELEASE_PREP_AGENT_STABLE", "RELEASE_PREP_AGENT_KIND", "RELEASE_PREP_AGENT_REASON", "RELEASE_PREP_AGENT_WATERMARK", "RELEASE_PREP_AGENT_ENTRIES_BEHIND"];
   const all = Object.fromEntries(names.map((name) => [name, ""]));
 
   it("requires every one of the agent job's plan outputs on GitHub Actions", () => {
@@ -926,9 +962,13 @@ describe("agentInputs", () => {
       const { [name]: _, ...rest } = all;
       expect(() => agentInputs({ GITHUB_ACTIONS: "true", ...rest })).toThrow(new RegExp(name, "u"));
     }
-    expect(agentInputs({ GITHUB_ACTIONS: "true", ...all })).toEqual({ head: "", stable: "", kind: "", reason: "", watermark: "" });
+    expect(agentInputs({ GITHUB_ACTIONS: "true", ...all })).toEqual({ head: "", stable: "", kind: "", reason: "", watermark: "", entriesBehind: "" });
   });
-  it("leaves them unset in a local run", () => expect(agentInputs({})).toEqual({ head: undefined, stable: undefined, kind: undefined, reason: undefined, watermark: undefined }));
+  it("leaves them unset in a local run", () => expect(agentInputs({})).toEqual({ head: undefined, stable: undefined, kind: undefined, reason: undefined, watermark: undefined, entriesBehind: undefined }));
+  it("takes a count of pull requests behind that is a non-negative integer or empty, and refuses any other", () => {
+    for (const count of ["", "0", "7", "120"]) expect(agentInputs({ RELEASE_PREP_AGENT_ENTRIES_BEHIND: count }).entriesBehind).toBe(count);
+    for (const count of ["-1", "01", "1.5", "x", " 3", "3\n::error::x", "1".repeat(8)]) expect(() => agentInputs({ RELEASE_PREP_AGENT_ENTRIES_BEHIND: count })).toThrow(/RELEASE_PREP_AGENT_ENTRIES_BEHIND/u);
+  });
   it("refuses a head that is not a full sha or empty, before a notice names it", () => {
     expect(agentInputs({ RELEASE_PREP_AGENT_HEAD: "a".repeat(40) }).head).toBe("a".repeat(40));
     for (const head of ["main", "a".repeat(39), `${"a".repeat(40)}\n::error::x`, "A".repeat(40)]) expect(() => agentInputs({ RELEASE_PREP_AGENT_HEAD: head })).toThrow(/RELEASE_PREP_AGENT_HEAD/u);
@@ -1085,6 +1125,12 @@ describe("push", () => {
     const source = pushSource();
     const check = source.slice(source.indexOf("function entriesCheck("), source.indexOf("function keepRun("));
     expect(check).toContain("previous: comments.markers?.body ?? null");
+  });
+
+  it("never counts the pull requests behind itself: it shows the plan step's count, so no read can stop a push", () => {
+    const source = pushSource();
+    expect(source).not.toContain("mergedSince");
+    expect(source).not.toMatch(/"pr", "view"/u);
   });
 
   it("runs every git command with hooks and the file-system monitor off", () => {

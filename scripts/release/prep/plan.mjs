@@ -4,22 +4,23 @@
 // set and the stable release, decides what kind of run this is, and checks the Release commit out detached with the
 // previous edit set applied to the work tree, so the model starts from the agent's last commit made again. It writes
 // <out-dir>/plan.json, which the model step reads, and the GitHub outputs `kind`, `head`, `release`, `stable`,
-// `watermark` and `reason` (why a full pass is due: `no-previous`), each empty when there is none. plan.json's
-// `stableMoved` says the stable release moved since the last run, so the model checks the lead again. For a model run
-// ("incremental", "entries" or "full") it also writes what the model would otherwise fetch, since the model runs no
-// git, gh or npm (context.mjs): <out-dir>/context/ holds commits.md (every commit on main since the stable release),
-// shipping-prs.md, diffs/<sha>.diff for each of those commits, prs/<n>.json for the pull requests the run checks (every
-// one since stable on a full pass or an entries run), overlap/<n>.md for each pull request in `prs`, found by its
-// commit on main's first parent (the entries since stable whose pull requests changed a file it changed later, no
-// Markdown or lockfile, docs and tests only when they ship, which it may have made false) and unmatched.md (the bullets
-// since stable tied to no pull request), checklist.md, npm.json (core's and each pack's dist-tags, keywords, repository
-// and readme) and release-changes.md; and, when RELEASE_PREP_STABLE_TREE names a folder, it checks the stable release's
-// tag out there (a detached worktree). plan.json's `paths` name the work tree, the run's folder, the stable tree and
-// the trusted copy the model runs scripts from (RELEASE_PREP_TRUSTED; the work tree in a local run). The push job never
-// reads this plan: push.mjs reads the Release pull request itself, pushes nothing when its head is not this plan's
-// `head` (it then keeps the edit set for the next run), records this plan's `stable` (RELEASE_PREP_AGENT_STABLE), so a
-// promotion during the run is still seen as one at the next run, and checks this plan's `kind`, `reason` and
-// `watermark` (RELEASE_PREP_AGENT_KIND, _REASON and _WATERMARK) against what it read.
+// `watermark`, `reason` (why a full pass is due: `no-previous`) and `entries-behind` (on a reproduce or incremental
+// run, the relevant pull requests merged since the status comment's entries-checked marker, which the push step shows),
+// each empty when there is none. plan.json's `stableMoved` says the stable release moved since the last run, so the
+// model checks the lead again. For a model run ("incremental", "entries" or "full") it also writes what the model would
+// otherwise fetch, since the model runs no git, gh or npm (context.mjs): <out-dir>/context/ holds commits.md (every
+// commit on main since the stable release), shipping-prs.md, diffs/<sha>.diff for each of those commits, prs/<n>.json
+// for the pull requests the run checks (every one since stable on a full pass or an entries run), overlap/<n>.md for
+// each pull request in `prs`, found by its commit on main's first parent (the entries since stable whose pull requests
+// changed a file it changed later, no Markdown or lockfile, docs and tests only when they ship, which it may have made
+// false) and unmatched.md (the bullets since stable tied to no pull request), checklist.md, npm.json (core's and each
+// pack's dist-tags, keywords, repository and readme) and release-changes.md; and, when RELEASE_PREP_STABLE_TREE names a
+// folder, it checks the stable release's tag out there (a detached worktree). plan.json's `paths` name the work tree,
+// the run's folder, the stable tree and the trusted copy the model runs scripts from (RELEASE_PREP_TRUSTED; the work
+// tree in a local run). The push job never reads this plan: push.mjs reads the Release pull request itself, pushes
+// nothing when its head is not this plan's `head` (it then keeps the edit set for the next run), records this plan's
+// `stable` (RELEASE_PREP_AGENT_STABLE), so a promotion during the run is still seen as one at the next run, and checks
+// this plan's `kind`, `reason` and `watermark` (RELEASE_PREP_AGENT_KIND, _REASON and _WATERMARK) against what it read.
 //
 // Kinds (rules.mjs, planKind): "skip" (no open Release pull request); "foreign" (a commit by someone else is on top of
 // the Release commit; the push step says so in the status comment); "needs-full" (a full pass is due, with no previous
@@ -48,7 +49,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyEdits, editPath, runDigest } from "./edits.mjs";
 import { headCommits, mergedSince, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
-import { planKind, prepPathRefusal, readDigest, readStableMark, readWatermark, relevantPullRequests, shown } from "./rules.mjs";
+import { carriedEntriesMark, planKind, prepPathRefusal, readDigest, readStableMark, readWatermark, relevantPullRequests, shown } from "./rules.mjs";
 import { BEFORE_MERGING } from "./before-merging.mjs";
 import { capped, commitList, firstParentCommits, overlapContext, prContext, shippingLines } from "./context.mjs";
 
@@ -95,6 +96,17 @@ export function planRun({ commits, since, lastStable, stable, full, entries = fa
   const prCommits = Object.fromEntries(relevant.map(({ number, sha }) => [number, sha]));
   return { kind, reason, since: since ?? "", watermark, head, release, prs, prCommits, stable, stableMoved, stale, previousDigest: previous === null ? "" : previousDigest };
 }
+
+/** The kinds of run whose push carries the entries-checked marker rather than advancing it. */
+const CARRYING = ["reproduce", "incremental"];
+
+/**
+ * The plan's `entries-behind` output: on a run of `kind` whose push carries the entries-checked marker `checked`
+ * (null: none that still counts, `carriedEntriesMark`), the number of relevant pull requests merged since it, which
+ * `count()` reads; else empty, counting nothing. A full pass or an entries run advances the marker, so it needs no
+ * count. The push step shows it as it comes.
+ */
+export const entriesBehind = ({ kind, checked, count }) => (checked !== null && CARRYING.includes(kind) ? String(count()) : "");
 
 /** `path`'s leading paths, shortest first, `path` itself last: `a`, `a/b` and `a/b/c.md` for `a/b/c.md`. */
 const leadingPaths = (path) => path.split("/").map((_, index, segments) => segments.slice(0, index + 1).join("/"));
@@ -177,6 +189,16 @@ function writeFiles(files) {
   }
 }
 
+/** `gh`, answering a call it was asked before from its first answer: the merges since the watermark and since the entries-checked marker overlap. */
+function memoized(gh) {
+  const said = new Map();
+  return (args) => {
+    const key = JSON.stringify(args);
+    if (!said.has(key)) said.set(key, gh(args));
+    return said.get(key);
+  };
+}
+
 /** The text of the downloaded file the environment variable `name` names, or null with none. */
 const downloaded = (name) => (process.env[name] ? readable(process.env[name]) : null);
 
@@ -203,9 +225,13 @@ function releasePlan(outDir, pull, commits) {
   const { kept, refused } = previousRefusals(previous ?? [], workTreeStat);
   const { files, stale } = applyEdits(textIn(commits.release), kept);
   writeFiles(files);
-  const merged = since === null ? [] : mergedSince({ git, gh }, since, commits.watermark);
-  const input = { commits, since, lastStable: readStableMark(body), stable: npmStable(run), full, entries, previous, previousDigest, merged, stale };
-  return { ...planRun(input), refusedPrevious: refused, mergedTree: git(["rev-parse", `${commits.release}^{tree}`]) };
+  const viewed = memoized(gh);
+  const merged = since === null ? [] : mergedSince({ git, gh: viewed }, since, commits.watermark);
+  const stable = npmStable(run);
+  const planned = planRun({ commits, since, lastStable: readStableMark(body), stable, full, entries, previous, previousDigest, merged, stale });
+  const checked = carriedEntriesMark(body, { stable, watermark: commits.watermark, isAncestor: (a, b) => gitOk(["merge-base", "--is-ancestor", a, b]) });
+  const count = () => relevantPullRequests(mergedSince({ git, gh: viewed }, checked, commits.watermark)).length;
+  return { ...planned, entriesBehind: entriesBehind({ kind: planned.kind, checked, count }), refusedPrevious: refused, mergedTree: git(["rev-parse", `${commits.release}^{tree}`]) };
 }
 
 /** The most characters one commit's diff in context/diffs/ keeps. */
@@ -322,7 +348,8 @@ const planPaths = (kind, outDir) => ({
 
 /** Writes `plan`'s outputs: to GITHUB_OUTPUT on Actions, else to stdout. */
 function writeOutputs(plan) {
-  const outputs = ["kind", "head", "release", "stable", "watermark", "reason"].map((name) => `${name}=${plan[name] ?? ""}\n`).join("");
+  const names = { kind: "kind", head: "head", release: "release", stable: "stable", watermark: "watermark", reason: "reason", "entries-behind": "entriesBehind" };
+  const outputs = Object.entries(names).map(([name, key]) => `${name}=${plan[key] ?? ""}\n`).join("");
   if (process.env.GITHUB_OUTPUT === undefined) process.stdout.write(outputs);
   else appendFileSync(process.env.GITHUB_OUTPUT, outputs);
 }

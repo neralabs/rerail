@@ -98,6 +98,7 @@ jobs:
       stable: ${{ steps.plan.outputs.stable }}
       watermark: ${{ steps.plan.outputs.watermark }}
       reason: ${{ steps.plan.outputs.reason }}
+      entries-behind: ${{ steps.plan.outputs.entries-behind }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -323,6 +324,7 @@ jobs:
           RELEASE_PREP_AGENT_KIND: ${{ needs.agent.outputs.kind }}
           RELEASE_PREP_AGENT_REASON: ${{ needs.agent.outputs.reason }}
           RELEASE_PREP_AGENT_WATERMARK: ${{ needs.agent.outputs.watermark }}
+          RELEASE_PREP_AGENT_ENTRIES_BEHIND: ${{ needs.agent.outputs.entries-behind }}
           RELEASE_PREP_FULL: ${{ inputs.full }}
           RELEASE_PREP_ENTRIES: ${{ inputs.entries }}
         run: |
