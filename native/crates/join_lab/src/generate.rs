@@ -267,21 +267,26 @@ pub fn classes(entries: &[&Entry], top: usize, also: &[Vec<String>], invocation:
     }
     f.push_str("];\n\n");
     f.push_str("/// `parts`' class run, its rows into `emit`, each step's rows in into `counts` and each part's time to its place\n");
-    f.push_str("/// on `clock` (`Clock`): false where none is built.\n");
+    f.push_str("/// on `clock` (`Clock`): false where none is built. Each class is a function in a module of its own (`c<i>`, `i`\n");
+    f.push_str("/// its place in `BUILT`): a build forms a codegen unit a module, so the classes are optimized apart, in parallel;\n");
+    f.push_str("/// in one module they were one unit, one thread, past 30 minutes at opt-level 3.\n");
     f.push_str("pub fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {\n    match parts {\n");
-    for c in &chains {
+    let mut mods = String::new();
+    for (i, c) in chains.iter().enumerate() {
         let pat: Vec<String> = c.iter().enumerate().map(|(i, n)| if n == "Pass" { "P::Pass".to_owned() } else { format!("P::{n}(a{i})") }).collect();
+        let any: Vec<String> = c.iter().map(|n| if n == "Pass" { "P::Pass".to_owned() } else { format!("P::{n}(_)") }).collect();
         let args: Vec<String> = c.iter().enumerate().map(|(i, n)| if n == "Pass" { "&()".to_owned() } else { format!("a{i}") }).collect();
         // The parts that read a site's relations, indexes and rows are its own (`Site`): the class monomorphised over it.
         let types: Vec<String> = c.iter().map(|n| if matches!(n.as_str(), "Scan" | "Probe" | "Anti" | "Semi" | "Agg" | "ViewScan" | "ViewJoin" | "ViewSemi" | "ViewAnti" | "Witness") { format!("{n}<D>") } else { n.clone() }).collect();
-        f.push_str(&format!(
-            "        [{}] => Join::<({}, Emit<D>)>::run_clocked::<SLOTS, K>(counts, clock, {}, emit),\n",
+        f.push_str(&format!("        [{}] => c{i}::run(parts, counts, clock, emit),\n", any.join(", ")));
+        mods.push_str(&format!(
+            "\nmod c{i} {{\n    use super::*;\n\n    #[inline(never)]\n    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {{\n        let [{}] = parts else {{ return false }};\n        crate::parts::run_chain!(counts, clock; {}, (Emit<D>, emit));\n        true\n    }}\n}}\n",
             pat.join(", "),
-            types.join(", "),
-            args.join(", ")
+            types.iter().zip(&args).map(|(t, a)| format!("({t}, {a})")).collect::<Vec<_>>().join(", ")
         ));
     }
-    f.push_str("        _ => return false,\n    }\n    true\n}\n");
+    f.push_str("        _ => false,\n    }\n}\n");
+    f.push_str(&mods);
     let k = kernels(&chains, invocation);
     (f, k, report)
 }

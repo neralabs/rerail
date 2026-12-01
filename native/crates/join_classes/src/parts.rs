@@ -4,20 +4,24 @@ use crate::chunk::{CHUNK, Chunk, WORDS};
 use crate::rowprog::{BATCH, Bind, Read, RowProg, Rows, Src};
 use rerail_blocks::relation::Relation;
 
+/// The rest of a class's chain after a part, called a chunk at a time: a call through it (not a type each class
+/// instantiates its parts over) keeps each part's code one copy for every class, and a class only its wiring.
+pub type Next<'n, const S: usize> = dyn FnMut(&mut Chunk<S>) + 'n;
+
 /// What makes a class's chunks: its first step.
 pub trait Source<const S: usize> {
     type Setup<'a>;
     /// Each chunk it makes, given to `next`.
-    fn each<N: FnMut(&mut Chunk<S>)>(s: &Self::Setup<'_>, c: &mut Chunk<S>, next: &mut N);
+    fn each(s: &Self::Setup<'_>, c: &mut Chunk<S>, next: &mut Next<'_, S>);
 }
 
 /// A step over a chunk: what it makes from the chunk's live rows given to `next` (the chunk itself, for a test).
 pub trait Step<const S: usize> {
     type Setup<'a>;
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &Self::Setup<'_>, c: &mut Chunk<S>, next: &mut N);
+    fn run(s: &Self::Setup<'_>, c: &mut Chunk<S>, next: &mut Next<'_, S>);
     /// Its source done: what it holds back given to `next` (a probe's chunk of matches not yet full).
     #[inline(always)]
-    fn end<N: FnMut(&mut Chunk<S>)>(_s: &Self::Setup<'_>, _next: &mut N) {}
+    fn end(_s: &Self::Setup<'_>, _next: &mut Next<'_, S>) {}
 }
 
 /// A relation's rows, its dead rows not live, through its row program (`prog`, its columns `cols` of the relation):
@@ -84,8 +88,8 @@ impl Rows for Scanned<'_> {
 
 impl<const S: usize, D: Site> Source<S> for Scan<D> {
     type Setup<'a> = ScanSetup<'a, D>;
-    #[inline(always)]
-    fn each<N: FnMut(&mut Chunk<S>)>(s: &ScanSetup<'_, D>, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn each(s: &ScanSetup<'_, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let rows = &s.rel;
         let n = rows.len();
         let mut scratch = s.scratch.borrow_mut();
@@ -171,8 +175,8 @@ impl<const S: usize> Rows for Live<'_, S> {
 
 impl<const S: usize> Step<S> for Filter {
     type Setup<'a> = FilterSetup;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &FilterSetup, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &FilterSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let mut keep = [0u64; BATCH / 64];
@@ -215,8 +219,8 @@ pub struct MapSetup {
 
 impl<const S: usize> Step<S> for Map {
     type Setup<'a> = MapSetup;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &MapSetup, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &MapSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let n = c.n;
         for &(x, slot) in &s.binds {
             match x.src {
@@ -250,8 +254,8 @@ pub struct Pass;
 
 impl<const S: usize> Step<S> for Pass {
     type Setup<'a> = ();
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(_s: &(), c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(_s: &(), c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         next(c);
     }
 }
@@ -469,8 +473,8 @@ pub struct EmitSetup<'o, D: Site = Program> {
 
 impl<const S: usize, D: Site> Step<S> for Emit<D> {
     type Setup<'a> = EmitSetup<'a, D>;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &EmitSetup<'_, D>, c: &mut Chunk<S>, _next: &mut N) {
+    #[inline(never)]
+    fn run(s: &EmitSetup<'_, D>, c: &mut Chunk<S>, _next: &mut Next<'_, S>) {
         s.out.take(&s.slots, c);
     }
 }
@@ -519,8 +523,8 @@ pub struct TextLenSetup {
 
 impl<const S: usize> Step<S> for TextLen {
     type Setup<'a> = TextLenSetup;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextLenSetup, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &TextLenSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let mut unheld = 0;
         for r in 0..c.n {
             let v = c.cols[s.from][r];
@@ -549,7 +553,7 @@ const MIX_LANES: usize = 8;
 /// Each of `h`'s hashes with its key's next value `vals` mixed in (`rerail_blocks::mix`), `MIX_LANES` keys a vector
 /// (`rerail_ukl_rust::lanes::key_mix`: 32-bit multiplies), the rest one at a time. A key's hash is its values mixed
 /// in turn into `rerail_blocks::SEED`, a value a pass over its keys.
-#[inline(always)]
+#[inline(never)]
 pub fn mix_lanes(h: &mut [u64], vals: &[i64]) {
     use rerail_ukl_rust::lanes::{V, key_mix};
     let (mut hs, mut vs) = (h.chunks_exact_mut(MIX_LANES), vals.chunks_exact(MIX_LANES));
@@ -683,7 +687,7 @@ impl Probed for InPlace<'_> {
     fn empty(&self) -> bool {
         self.offs.is_empty()
     }
-    #[inline(always)]
+    #[inline(never)]
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         let mut h = [rerail_blocks::SEED; CHUNK];
         for i in 0..nkeys {
@@ -712,7 +716,7 @@ impl Default for Distinct {
 impl Distinct {
     /// The distinct keys of `n` rows (`kv`'s, `width` values a row, `CHUNK` apart), moved to the front of `kv` in the
     /// order first seen; each row's key's place among them into `of`. How many.
-    #[inline(always)]
+    #[inline(never)]
     pub(crate) fn of(&mut self, kv: &mut [i64], width: usize, n: usize, of: &mut [u16; CHUNK]) -> usize {
         self.stamp = self.stamp.wrapping_add(1);
         if self.stamp == 0 {
@@ -775,7 +779,7 @@ impl Lookups {
     }
 
     /// Where counting, the keys of a chunk's `n` rows (`kv`'s, `width` values a row, `CHUNK` apart).
-    #[inline(always)]
+    #[inline(never)]
     pub fn keys_of(&self, kv: &[i64], width: usize, n: usize) {
         if let Some(k) = self.keys.borrow_mut().as_mut() {
             for j in 0..n {
@@ -892,7 +896,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     /// row's key's place there into `of`), and each distinct key's candidates' spans into `spans`, in its place's
     /// order: how many rows, and how many distinct keys. A key a chunk's rows share is looked up once. A chunk all
     /// live, each key's column is copied whole; else gathered at the places.
-    #[inline(always)]
+    #[inline(never)]
     fn spans(&self, c: &Chunk<S>, at: &mut [u16; CHUNK], of: &mut [u16; CHUNK], kv: &mut [i64], spans: &mut Vec<(u16, u32, u32)>) -> (usize, usize) {
         spans.clear();
         let n = c.live_rows(at);
@@ -921,7 +925,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     /// Each distinct key's places that hold it (`held`, a key's after the one before's: key `d`'s from `from[d]` to
     /// `from[d + 1]`), from `spans` (`spans`'s, in key order); only its first where `first`. How many candidates
     /// were tried.
-    #[inline(always)]
+    #[inline(never)]
     fn holding(&self, spans: &[(u16, u32, u32)], kv: &[i64], nd: usize, first: bool, held: &mut Vec<u32>, from: &mut [u32; CHUNK + 1]) -> u64 {
         held.clear();
         let most: usize = spans.iter().map(|&(_, lo, hi)| (hi - lo) as usize).sum();
@@ -975,7 +979,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     /// The matches of `c`'s live rows, each its row's place and the match's place, in the rows' order and each one's
     /// candidates', into `pairs`; only each row's first where `first`. A pass over the rows a step: their keys, their
     /// candidates' spans, then their places, so no row's loads wait on another's.
-    #[inline(always)]
+    #[inline(never)]
     fn find(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>) {
         let (mut at, mut of) = ([0u16; CHUNK], [0u16; CHUNK]);
         let mut kv = self.kv.borrow_mut();
@@ -1009,6 +1013,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
 
     /// Of `c`'s live rows, those with a match (that passes the program's tests) no longer live where `no`, else
     /// those with none.
+    #[inline(never)]
     fn exists(&self, c: &mut Chunk<S>, no: bool) {
         let mut found = [0u64; WORDS];
         if self.prog.tests.is_empty() {
@@ -1085,7 +1090,7 @@ pub(crate) fn kept<X: At, const S: usize>(prog: &RowProg, c: &Chunk<S>, pairs: &
 /// `carry` and its binds (`plain`'s, each `(probe column, slot)`, else `prog`'s), a column at a time.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn give<X: At, const S: usize, N: FnMut(&mut Chunk<S>)>(carry: &[usize], plain: Option<&[(usize, usize)]>, prog: &RowProg, x: &X, c: &Chunk<S>, pairs: &[(u16, u32)], o: &mut Chunk<S>, next: &mut N) {
+pub(crate) fn give<X: At, const S: usize>(carry: &[usize], plain: Option<&[(usize, usize)]>, prog: &RowProg, x: &X, c: &Chunk<S>, pairs: &[(u16, u32)], o: &mut Chunk<S>, next: &mut Next<'_, S>) {
     let mut done = 0;
     while done < pairs.len() {
         let take = (CHUNK - o.n).min(pairs.len() - done);
@@ -1145,8 +1150,8 @@ pub struct Probe<D: Site = Program>(core::marker::PhantomData<D>);
 
 impl<const S: usize, D: Site> Step<S> for Probe<D> {
     type Setup<'a> = ProbeSetup<'a, S, D>;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         // The chunk's matches first, each its row's place and the match's place (`pairs`), those its program keeps,
         // then the rows out a column at a time, a chunk of them full at a time.
         let mut pairs = s.pairs.borrow_mut();
@@ -1161,7 +1166,7 @@ impl<const S: usize, D: Site> Step<S> for Probe<D> {
         give(&s.carry, s.plain.as_deref(), &s.prog, &s.probed, c, &pairs, &mut held, next);
     }
 
-    fn end<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S, D>, next: &mut N) {
+    fn end(s: &ProbeSetup<'_, S, D>, next: &mut Next<'_, S>) {
         let mut held = s.out.borrow_mut();
         let o: &mut Chunk<S> = &mut held;
         if o.n > 0 {
@@ -1178,8 +1183,8 @@ pub struct Anti<D: Site = Program>(core::marker::PhantomData<D>);
 
 impl<const S: usize, D: Site> Step<S> for Anti<D> {
     type Setup<'a> = ProbeSetup<'a, S, D>;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         s.exists(c, true);
         next(c);
     }
@@ -1203,8 +1208,8 @@ pub struct AggSetup<'a, const S: usize, D: Site = Program> {
 
 impl<const S: usize, D: Site> Step<S> for Agg<D> {
     type Setup<'a> = AggSetup<'a, S, D>;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &AggSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &AggSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let p = &s.probe;
         let mut pairs = p.pairs.borrow_mut();
         pairs.clear();
@@ -1264,8 +1269,8 @@ pub struct Semi<D: Site = Program>(core::marker::PhantomData<D>);
 
 impl<const S: usize, D: Site> Step<S> for Semi<D> {
     type Setup<'a> = ProbeSetup<'a, S, D>;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         s.exists(c, false);
         next(c);
     }
@@ -1355,6 +1360,91 @@ macro_rules! join {
         }
     };
 }
+
+/// A step as the chain's runner (`drive`) takes it: its type's `run` and `end` over its setup, called once a chunk.
+pub trait Link<const S: usize> {
+    fn run(&self, c: &mut Chunk<S>, next: &mut Next<'_, S>);
+    fn end(&self, next: &mut Next<'_, S>);
+}
+
+/// A source as `drive` takes it: its type's `each` over its setup.
+pub trait Head<const S: usize> {
+    fn each(&self, c: &mut Chunk<S>, next: &mut Next<'_, S>);
+}
+
+/// Step `T`'s setup as a `Link`.
+pub struct Linked<'s, 'a, T: Step<S>, const S: usize>(&'s T::Setup<'a>, core::marker::PhantomData<T>);
+
+impl<'s, 'a, T: Step<S>, const S: usize> Linked<'s, 'a, T, S> {
+    #[inline(always)]
+    pub fn new(s: &'s T::Setup<'a>) -> Self {
+        Self(s, core::marker::PhantomData)
+    }
+}
+
+impl<T: Step<S>, const S: usize> Link<S> for Linked<'_, '_, T, S> {
+    fn run(&self, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+        T::run(self.0, c, next)
+    }
+    fn end(&self, next: &mut Next<'_, S>) {
+        T::end(self.0, next)
+    }
+}
+
+/// Source `T`'s setup as a `Head`.
+pub struct Sourced<'s, 'a, T: Source<S>, const S: usize>(&'s T::Setup<'a>, core::marker::PhantomData<T>);
+
+impl<'s, 'a, T: Source<S>, const S: usize> Sourced<'s, 'a, T, S> {
+    #[inline(always)]
+    pub fn new(s: &'s T::Setup<'a>) -> Self {
+        Self(s, core::marker::PhantomData)
+    }
+}
+
+impl<T: Source<S>, const S: usize> Head<S> for Sourced<'_, '_, T, S> {
+    fn each(&self, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+        T::each(self.0, c, next)
+    }
+}
+
+/// A class's chain run (`Join::run_clocked`'s work, over `S` slots): every chunk of `src` through `links`, the live
+/// rows each link takes added to `counts` (the first link's at 0), each part's own time charged to its place on
+/// `clock` (the source's 0, link `i`'s `i + 1`); then each link's end, what it holds back through the links after it.
+/// One copy for every class of `S` slots: a class is its parts' wiring, a call a part a chunk.
+#[inline(never)]
+pub fn drive<const S: usize>(counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &dyn Clock, src: &dyn Head<S>, links: &[&dyn Link<S>]) {
+    fn through<const S: usize>(counts: &[core::cell::Cell<u64>], clock: &dyn Clock, links: &[&dyn Link<S>], i: usize, c: &mut Chunk<S>) {
+        let Some(link) = links.get(i) else { return };
+        counts[i].set(counts[i].get() + c.live_count() as u64);
+        let was = clock.to(i + 1);
+        link.run(c, &mut |c: &mut Chunk<S>| through(counts, clock, links, i + 1, c));
+        clock.to(was);
+    }
+    let counts = &counts[..];
+    let mut c = Chunk::<S>::boxed();
+    let was = clock.to(0);
+    src.each(&mut c, &mut |c: &mut Chunk<S>| through(counts, clock, links, 0, c));
+    for (i, link) in links.iter().enumerate() {
+        let at = clock.to(i + 1);
+        link.end(&mut |c: &mut Chunk<S>| through(counts, clock, links, i + 1, c));
+        clock.to(at);
+    }
+    clock.to(was);
+}
+
+/// A class's chain (`drive`'s, over `SLOTS` slots): `counts` and `clock`, then each part's type and setup, the
+/// source's first and the emit's last. The generated classes expand it each in a module of its own (`classes::c<i>`).
+macro_rules! run_chain {
+    ($counts:expr, $clock:expr; ($st:ty, $s:expr) $(, ($t:ty, $v:expr))*) => {{
+        $crate::parts::drive::<SLOTS>(
+            $counts,
+            $clock,
+            &$crate::parts::Sourced::<$st, SLOTS>::new($s),
+            &[$(&$crate::parts::Linked::<$t, SLOTS>::new($v) as &dyn $crate::parts::Link<SLOTS>),*],
+        );
+    }};
+}
+pub(crate) use run_chain;
 
 /// The most steps a class has (`Join::run_counted`'s counts).
 pub const STEPS_MOST: usize = 16;

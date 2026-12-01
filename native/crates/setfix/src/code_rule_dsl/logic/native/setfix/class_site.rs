@@ -306,7 +306,7 @@ impl RelRows for Scanned<'_> {
     fn len(&self) -> usize {
         (self.to.get() - self.from.get()) as usize
     }
-    #[inline(always)]
+    #[inline(never)]
     fn read_range(&self, c: usize, from: u32, out: &mut [i64]) {
         let at = self.from.get() + from;
         if c >= BIND {
@@ -486,7 +486,7 @@ impl<'a> Grows<'a> {
 impl Ordered<'_> {
     /// Each of `n` keys' bucket of index `i` of `rel`: the keys' hashes made a column at a time over the chunk, then
     /// each bucket read (`Relation::group`), its rows checked against the keys by the step.
-    #[inline(always)]
+    #[inline(never)]
     fn groups(&self, rel: &rerail_blocks::relation::Relation, i: usize, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         let mut hs = [rerail_blocks::SEED; CHUNK];
         for q in 0..nkeys {
@@ -501,7 +501,7 @@ impl Ordered<'_> {
     }
     /// Whether some row of `n` keys' each bucket of index `i` of `rel` holds the key in view columns `cols` (a view's
     /// membership test, `Form::Tested`): a key held one candidate, its answer.
-    #[inline(always)]
+    #[inline(never)]
     fn group_tests(&self, rel: &rerail_blocks::relation::Relation, i: usize, cols: &[usize], kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         let mut hs = [rerail_blocks::SEED; CHUNK];
         for q in 0..cols.len() {
@@ -1923,11 +1923,16 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
 /// the sink's last: the head's).
 struct Ticking(RefCell<Box<StepClock>>, Vec<usize>);
 
-impl rerail_join_classes::parts::Clock for Ticking {
+/// A class's clock, ticking or not (`None`, the clock `()`'s): one type, so setfix builds each class once rather than
+/// once per clock, at a branch per step entered.
+struct Clocked<'a>(Option<&'a Ticking>);
+
+impl rerail_join_classes::parts::Clock for Clocked<'_> {
     #[inline(always)]
     fn to(&self, at: usize) -> usize {
-        let was = self.0.borrow_mut().to(self.1[at.min(self.1.len() - 1)]);
-        self.1.iter().position(|&s| s >= was).unwrap_or(self.1.len() - 1)
+        let Some(t) = self.0 else { return 0 };
+        let was = t.0.borrow_mut().to(t.1[at.min(t.1.len() - 1)]);
+        t.1.iter().position(|&s| s >= was).unwrap_or(t.1.len() - 1)
     }
 }
 
@@ -2524,10 +2529,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     Part::ViewScan(v) if windowed => *v.rows.borrow_mut() = Some(view_rows[at as usize..end as usize].to_vec()),
                     _ => {}
                 }
-                let ran = match &clock {
-                    Some(k) => rerail_join_classes::class::run_site(&parts, &counts, k, &emit),
-                    None => rerail_join_classes::class::run_site(&parts, &counts, &(), &emit),
-                };
+                let ran = rerail_join_classes::class::run_site(&parts, &counts, &Clocked(clock.as_ref()), &emit);
                 if !ran {
                     unreachable!("a planned class is built");
                 }

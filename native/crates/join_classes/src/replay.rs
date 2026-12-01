@@ -264,8 +264,8 @@ pub struct Ran {
 }
 
 /// A class run over the blocks' site: its parts, each step's rows in, its emit; false where none of its chain is built.
-/// The caller's (the lab's own generated match of the chains it holds): this crate instantiates no class over
-/// `Blocked`, whose every chain at once is minutes of a build.
+/// The caller's (the lab passes `class::run_site`, every class): this crate's library instantiates none over `Blocked`,
+/// so a crate that never replays builds no copy of the classes for it.
 pub type Runner<'r> = &'r dyn Fn(&[Part<'_, Blocked>], &[core::cell::Cell<u64>; STEPS_MOST], &EmitSetup<'_, Blocked>) -> bool;
 
 /// `c` run once by its class (`class`, the caller's) over its blocks, `atoms` its atoms' directory
