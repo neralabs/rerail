@@ -594,6 +594,7 @@ CARGO_BIN = os.path.join(FARM, "bin")
 SCCACHE_BIN = os.path.join(CARGO_BIN, "sccache")
 SCCACHE_CACHE = os.path.join(FARM, "sccache-cache")
 SCCACHE_DIRS = os.path.join(FARM, "sccache.basedirs")
+SCCACHE_ENV = os.path.join(FARM, "sccache.env")
 
 
 def host_cache(job, env):
@@ -658,6 +659,14 @@ def host_cache(job, env):
     # message). Started already, it says so and is kept.
     subprocess.run([SCCACHE_BIN, "--start-server"], env=dict(os.environ, **cache), stdin=subprocess.DEVNULL,
                    capture_output=True, start_new_session=True, timeout=60)
+    # The dashboard's sampler reads the server's statistics with this (sampler, `CacheWatch`): a
+    # server its query started, should this one have just stopped, is then this one.
+    try:
+        with open(SCCACHE_ENV + f".{os.getpid()}", "w") as f:
+            json.dump(cache, f)
+        os.replace(SCCACHE_ENV + f".{os.getpid()}", SCCACHE_ENV)
+    except OSError:
+        pass
     env.update(cache, RUSTC_WRAPPER=tool, RERAIL_FARM_HOST_DIR=FARM)
 CARGO_SHIM = r'''#!/usr/bin/python3
 """farm-agent's `cargo` for a command it runs (farm-agent, CARGO_SHIM)."""

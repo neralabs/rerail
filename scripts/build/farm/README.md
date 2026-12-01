@@ -60,7 +60,7 @@ instead, and only that run's output is shown.
 | `status` | what the farm can use now: each host probed, and why one is not usable; each host's compile benchmark |
 | `features` | each host's CPU: its model, vector units and lengths, every feature by one set of names; which hosts have given features ("CPU features") |
 | `bench` | the compile benchmark: a clean `gix` build at 1, 4 and 8 jobs and at its own cores on each host, kept in the farm's state for `status` ("How fast each host compiles") |
-| `dashboard` | a live page of every host and this Mac: CPU (farm, fleet, the machine's own, idle), GPU, memory, disk, jobs, reachability, round trip, traffic ("Dashboard") |
+| `dashboard` | a live page of every host and this Mac: CPU (farm, fleet, the machine's own, idle), GPU, memory, disk, the compile cache's hit rate and problems, jobs, reachability, round trip, traffic ("Dashboard") |
 | `sampler` | the dashboard's end on each machine: one JSON line of its state every 3 seconds |
 | `free-local` | this Mac's disk floor: the trash, then Rerail's least recently built builds go under `local_min_free_gb` |
 | `host-sccache` | installs the patched sccache on the hosts for their own compile cache, a Linux architecture's built once on a host of it ("A host's compile cache") |
@@ -826,6 +826,17 @@ A live page of each enabled host and this Mac, with five minutes of history:
   important write can have (what macOS purges for it); a disk under 50 GB free shows red.
 - The farm's jobs on each machine (command, checkout, cores, memory), compiles, the fleet's jobs,
   and whether someone is at it (a Mac's input idle time).
+- The compile cache: this Mac's shared one, and a host's own (farm 68). Its Rust hits and misses
+  over the last hour, its size against its cap, and its problems, each in words, on the card and
+  named in the page's header: another server on its port (its compiles do not reach the cache; a
+  Lima guest's forwarded port did that to the mini's), 5 or more cache errors, and fewer than half of 50 or
+  more compiles hitting (red under a quarter). The sampler reads the server's statistics every 15
+  seconds, only when its port is open, with the environment the agent started it with
+  (`sccache.env` in the farm's directory on a host); a server's counts start again when it does
+  (after 10 idle minutes), and the sampler adds them up across restarts. Its first read takes the
+  running server's whole count, of unknown age: the card then says "since its server started".
+  A low rate right after a change of the cache's keys (a new farm version that changes them, a
+  toolchain) is the cache filling, and passes within the hour.
 - Reachability: the dashboard's own connection (and why it failed), and the farm's last health
   probe (usable or why not, its round trip and the link's measured MB/s); the round trip now,
   one line each way every 2 seconds over the open connection; the network traffic.
