@@ -20,7 +20,13 @@
     "Move this component out of its parent component and pass the data it reads as props; keep it here only when it is a render function called directly, not rendered as an element."
     suppress eslint "react/no-unstable-nested-components"
     suppress oxlint "no-unstable-nested-components"
-nested(n) :- candidate(n), !excused(n), outer(n, p), !lower_named(p), docof(n, d), react_doc(d).
+nested(a) :- candidate(n), !excused(n), outer(n, p), !lower_named(p), docof(n, d), react_doc(d), reported_at(n, a).
+// reported_at(n, a): where the plugin reports n, ESTree's node start. A method is its FunctionExpression, which
+// begins at the type parameters or the `(`: `{ li({ children }) { … } }` at `(`; anything else is its own node.
+.decl reported_at(n: node, a: node)
+reported_at(n, n) :- candidate(n), !kind(n, "method_definition").
+reported_at(n, a) :- candidate(n), kind(n, "method_definition"), (field(n, "type_parameters", a) ;
+    !field(n, "type_parameters", _), field(n, "parameters", a)).
 
 // What the plugin validates: functions (a method is its FunctionExpression), class declarations and calls.
 .decl checked(n: node)
