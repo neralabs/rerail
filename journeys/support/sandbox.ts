@@ -85,10 +85,14 @@ function windowsFolders(home: string): NodeJS.ProcessEnv {
   return process.platform === "win32" ? { APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local") } : {};
 }
 
-export async function createSandbox(options: { name: string; repo?: "react-ts" | "empty" }): Promise<Sandbox> {
+/**
+ * `rerailHome: "default"` puts the Rerail home where a person who sets no `RERAIL_HOME` has it, `<home>/.rerail`; by
+ * default it is its own folder in the sandbox, which no other file of the sandbox's home can share.
+ */
+export async function createSandbox(options: { name: string; repo?: "react-ts" | "empty"; rerailHome?: "default" | "separate" }): Promise<Sandbox> {
   const root = mkdtempSync(join(tmpdir(), `rerail-journey-${options.name.replace(/[^A-Za-z0-9-]/gu, "-").slice(0, 24)}-`));
   const home = join(root, "home");
-  const rerailHome = join(root, "rerail-home");
+  const rerailHome = options.rerailHome === "default" ? join(home, ".rerail") : join(root, "rerail-home");
   const repo = join(root, "repo");
   const bin = join(root, "bin");
   const ghLog = join(root, "gh-calls.log");

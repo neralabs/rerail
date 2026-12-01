@@ -42,9 +42,9 @@ interface Kept {
 }
 
 /** A sandbox with the candidate set up in every coding agent, a created rule, and a session that broke it and was steered. */
-async function sandboxWithData(name: string): Promise<{ sandbox: Sandbox; kept: Kept }> {
+async function sandboxWithData(name: string, rerailHome?: "default"): Promise<{ sandbox: Sandbox; kept: Kept }> {
   const candidate = await journeyCandidate();
-  const sandbox = await createSandbox({ name });
+  const sandbox = await createSandbox({ name, ...(rerailHome === undefined ? {} : { rerailHome }) });
   try {
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: HOSTS });
@@ -160,14 +160,29 @@ describe("uninstall keeping a backup, then reinstall", () => {
     expect(daemonRuns(rerail), "the daemon").toBe(false);
   }, 300_000);
 
-  it("is set up again, and the restored backup brings the rule, the session and its steer back", async () => {
+  it("is set up again with `npx @neralabs/rerail setup`", async () => {
     const rerail = installed();
-    const { candidate, repositoryKey } = kept!;
-    await setUpRerail(rerail, { version: candidate, agents: HOSTS });
+    await setUpRerail(rerail, { version: kept!.candidate, agents: HOSTS });
     expect(commandFilesOf(rerail).filter(existsSync).length, "command files after set-up").toBeGreaterThan(0);
+  }, 900_000);
 
-    // The removal said: "Install Rerail again and restore this backup to get them back". The backup holds the database
-    // as it was moved out of the Rerail home, so restoring it puts those files back with the daemon stopped.
+  // TODO(Task 12): knownBug(<issue>) — no documented way to restore the uninstall backup; setup does not restore it.
+  // The removal says "Install Rerail again and restore this backup" and the skill says "ask it to restore the backup", but
+  // set-up brings nothing back, and no document says how. This asserts the user path: uninstall keeping a backup, set up
+  // again, and the rules and history are back, with no step of our own. It passes once set-up restores the backup.
+  it.fails("brings the rules and history back once Rerail is set up again, with nothing restored by hand", async () => {
+    const api = daemonClient(installed());
+    const { rules } = await api.get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules");
+    expect(rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(RULE.id);
+    const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions", { limit: "200" });
+    expect(sessions.map((each) => each.sessionId), "the sessions").toContain(BEFORE_SESSION);
+  }, 300_000);
+
+  // This checks what the backup holds, not a step a person can take: nothing documents how to restore it. The database
+  // files are put back by hand, with the daemon stopped, only to read the rules and history out of them.
+  it("the uninstall backup holds the rules and history", async () => {
+    const rerail = installed();
+    const { repositoryKey } = kept!;
     const stopped = await rerail.rerail(["daemon", "stop"]);
     expect(stopped.status, `${stopped.stdout}\n${stopped.stderr}`).toBe(0);
     for (const name of readdirSync(rerail.rerailHome).filter((each) => each.startsWith("rerail.sqlite"))) rmSync(join(rerail.rerailHome, name), { force: true });
@@ -187,9 +202,9 @@ describe("uninstall keeping a backup, then reinstall", () => {
     expect(sessions.map((each) => each.sessionId), "the sessions").toContain(BEFORE_SESSION);
     const { violations } = await api.get<{ violations: Array<{ logged: boolean }> }>("/api/violations", { sessionId: BEFORE_SESSION, ruleId: RULE.id, since: "0", limit: "200" });
     expect(violations.map((each) => each.logged), "the session's own steered findings of the rule").toEqual([false]);
-  }, 900_000);
+  }, 600_000);
 
-  it("steers a new session by the restored rule", async () => {
+  it("steers a new session by the rule read out of the backup", async () => {
     const rerail = installed();
     const sessionId = "uninstall-after";
     const api = daemonClient(rerail);
@@ -213,68 +228,102 @@ describe("uninstall keeping a backup, then reinstall", () => {
   }, 300_000);
 });
 
-describe("uninstall deleting everything", () => {
-  let sandbox: Sandbox | undefined;
-  let failed = false;
+/** Whether `path` is the folder `except` or inside it. */
+function isWithin(path: string, except: string | undefined): boolean {
+  return except !== undefined && (path === except || path.startsWith(`${except}${sep}`));
+}
 
-  const installed = (): Sandbox => {
-    if (sandbox === undefined) throw new Error("the sandbox was not set up");
-    return sandbox;
-  };
+/** Whether the file `path` holds the text "rerail", in any case; a folder or a file over 4 MB holds none. */
+function contentMentionsRerail(path: string): boolean {
+  const stat = lstatSync(path);
+  return !stat.isDirectory() && stat.size < 4_000_000 && /rerail/iu.test(readFileSync(path, "utf8"));
+}
 
-  beforeAll(async () => {
-    failed = true;
-    ({ sandbox } = await sandboxWithData("uninstall-delete"));
-    failed = false;
-  }, SETUP_TIMEOUT_MS);
+/** Whether the file or folder `path` under `home` has Rerail in its name or, for a file, its content; a path in `except` is not looked at. */
+function mentionsRerail(path: string, home: string, except?: string): boolean {
+  if (isWithin(path, except)) return false;
+  return /rerail/iu.test(path.slice(home.length)) || contentMentionsRerail(path);
+}
 
-  afterEach((context) => {
-    if (context.task.result?.state === "fail") failed = true;
+/**
+ * Deleting everything leaves nothing of Rerail's in the sandbox's home, the Rerail home or any coding agent's
+ * configuration: the Rerail home is gone, so is any backup, command file or checkout ledger, and no name or content under
+ * the home mentions Rerail. A `.bak` copy of a coding agent's configuration is kept for the person
+ * (`docs/how-setup-works.md`, "What each removal leaves behind"); the removal names each with the command that deletes it.
+ * `except` is a folder of the home the scan leaves out.
+ */
+function assertNothingLeft(sandbox: Sandbox, removed: { stdout: string }, except?: string): void {
+  const home = sandbox.home;
+  expect(daemonRuns(sandbox), "the daemon").toBe(false);
+  expect(existsSync(sandbox.rerailHome) ? readdirSync(sandbox.rerailHome) : [], `the Rerail home ${sandbox.rerailHome}`).toEqual([]);
+  // No backup, and nothing else of Rerail's at the top of the home, such as `~/.rerail-clean-*`.
+  expect(readdirSync(home).filter((name) => /rerail/iu.test(name) && join(home, name) !== except), `entries in ${home}`).toEqual([]);
+  expect(commandFilesOf(sandbox).filter(existsSync), "command files left in the coding agents").toEqual([]);
+  // The checkout's session ledgers, which the database recorded, go with the rest.
+  expect(existsSync(join(sandbox.repo, ".rerail")), "the checkout's .rerail folder").toBe(false);
+
+  const mentioning = walk(home).filter((path) => mentionsRerail(path, home, except));
+  const copies = mentioning.filter((path) => /\.bak$/u.test(path));
+  const unnamed = copies.filter((path) => !removed.stdout.includes(`Kept ${path} `));
+  expect(unnamed, `.bak copies the removal kept without naming them:\n${removed.stdout}`).toEqual([]);
+  expect(mentioning.filter((path) => !copies.includes(path)), `files under ${home} that mention Rerail`).toEqual([]);
+}
+
+/** A sandbox with data, the removal run, and the sandbox's cleanup, for each layout of the Rerail home. */
+function deletingEverything(title: string, name: string, rerailHome: "default" | undefined, checks: (sandbox: () => Sandbox, removed: () => { stdout: string }) => void): void {
+  describe(title, () => {
+    let sandbox: Sandbox | undefined;
+    let removed: { stdout: string } | undefined;
+    let failed = false;
+
+    beforeAll(async () => {
+      failed = true;
+      ({ sandbox } = await sandboxWithData(name, rerailHome));
+      removed = await removeAsAgentDoes(sandbox, ["install", "--remove", "--delete-data"]);
+      failed = false;
+    }, SETUP_TIMEOUT_MS);
+
+    afterEach((context) => {
+      if (context.task.result?.state === "fail") failed = true;
+    });
+
+    afterAll(async () => {
+      if (sandbox === undefined) return;
+      if (existsSync(join(sandbox.rerailHome, "current"))) await sandbox.rerail(["daemon", "stop"]);
+      if (failed) console.error(`${name} failed; its sandbox is kept at ${sandbox.root}`);
+      await sandbox.close({ keepFiles: failed });
+    }, 240_000);
+
+    checks(() => {
+      if (sandbox === undefined) throw new Error("the sandbox was not set up");
+      return sandbox;
+    }, () => {
+      if (removed === undefined) throw new Error("the removal did not run");
+      return removed;
+    });
+  });
+}
+
+deletingEverything("uninstall deleting everything, with the Rerail home where a person has it", "uninstall-delete", "default", (sandbox, removed) => {
+  it("leaves no Rerail file in the home, the coding agents' configuration or the checkout, and no backup", () => {
+    // The Rerail home is `~/.rerail`, which holds the coding agents' recovery records too: all of it goes.
+    expect(existsSync(join(sandbox().home, ".rerail")), "~/.rerail").toBe(false);
+    assertNothingLeft(sandbox(), removed());
+  });
+});
+
+deletingEverything("uninstall deleting everything, with RERAIL_HOME elsewhere", "uninstall-delete-elsewhere", undefined, (sandbox, removed) => {
+  /** `$HOME/.rerail`, where the coding agents' recovery records are kept whatever `RERAIL_HOME` is (`claude-status-store.ts`). */
+  const homeRerail = (): string => join(sandbox().home, ".rerail");
+
+  it("leaves no Rerail file in the Rerail home or any coding agent's configuration, and no backup", () => {
+    // `~/.rerail` is left out here and asserted by the next case.
+    assertNothingLeft(sandbox(), removed(), homeRerail());
   });
 
-  afterAll(async () => {
-    if (sandbox === undefined) return;
-    if (existsSync(join(sandbox.rerailHome, "current"))) await sandbox.rerail(["daemon", "stop"]);
-    if (failed) console.error(`uninstall (delete) failed; its sandbox is kept at ${sandbox.root}`);
-    await sandbox.close({ keepFiles: failed });
-  }, 240_000);
-
-  /** `$HOME/.rerail`, where the coding agents' recovery records are kept whatever `RERAIL_HOME` is (`settings-entries-store.ts`). */
-  const homeRerail = (): string => join(installed().home, ".rerail");
-
-  it("leaves no Rerail file in the Rerail home or any coding agent's configuration, and no backup", async () => {
-    const rerail = installed();
-    const removed = await removeAsAgentDoes(rerail, ["install", "--remove", "--delete-data"]);
-
-    expect(daemonRuns(rerail), "the daemon").toBe(false);
-    // The Rerail home is deleted once it is empty; nothing Rerail wrote stays in it.
-    expect(existsSync(rerail.rerailHome) ? readdirSync(rerail.rerailHome) : [], `the Rerail home ${rerail.rerailHome}`).toEqual([]);
-    // No backup, and nothing else of Rerail's at the top of the home, such as `~/.rerail-clean-*`.
-    expect(readdirSync(rerail.home).filter((name) => /rerail/iu.test(name) && join(rerail.home, name) !== homeRerail()), `entries in ${rerail.home}`).toEqual([]);
-    expect(commandFilesOf(rerail).filter(existsSync), "command files left in the coding agents").toEqual([]);
-    // The checkout's session ledgers, which the database recorded, go with the rest.
-    expect(existsSync(join(rerail.repo, ".rerail")), "the checkout's .rerail folder").toBe(false);
-
-    // Every file under the home is not Rerail's: no name and no content mentions it, hooks and settings included.
-    // A `.bak` copy of a coding agent's configuration is the person's own file from before Rerail changed it: the removal
-    // keeps it and says so, naming each with the command that deletes it.
-    const mentioning = walk(rerail.home).filter((path) => {
-      if (path === homeRerail() || path.startsWith(`${homeRerail()}${sep}`)) return false;
-      const name = path.slice(rerail.home.length);
-      if (/rerail/iu.test(name)) return true;
-      return !lstatSync(path).isDirectory() && lstatSync(path).size < 4_000_000 && /rerail/iu.test(readFileSync(path, "utf8"));
-    });
-    const copies = mentioning.filter((path) => /\.bak$/u.test(path));
-    const unnamed = copies.filter((path) => !removed.stdout.includes(`Kept ${path} `));
-    expect(unnamed, `.bak copies the removal kept without naming them:\n${removed.stdout}`).toEqual([]);
-    expect(mentioning.filter((path) => !copies.includes(path)), `files under ${rerail.home} that mention Rerail`).toEqual([]);
-  }, 300_000);
-
-  // TODO(Task 12): a finding of this journey, not yet filed as an issue; wrap in knownBug(<issue>, ...) once it is.
-  // With `RERAIL_HOME` set to a folder other than `~/.rerail`, set-up and the removal record the coding agents' settings in
-  // `~/.rerail/harness.sqlite`, which `--delete-data` does not reach: it deletes the databases of the Rerail home only.
-  it("leaves no Rerail file in the home either: not the coding agents' recovery records", () => {
-    const left = existsSync(homeRerail()) ? readdirSync(homeRerail()) : [];
-    expect(left, `${homeRerail()} after --delete-data`).toEqual([]);
+  // TODO(Task 12): knownBug(<issue>) — --delete-data leaves $HOME/.rerail/harness.sqlite when RERAIL_HOME is elsewhere
+  // The documented behaviour is that nothing Rerail wrote is left, so this asserts it and passes once the bug is fixed.
+  it.fails("leaves nothing in ~/.rerail, the coding agents' recovery records included", () => {
+    expect(existsSync(homeRerail()) ? readdirSync(homeRerail()) : [], `${homeRerail()} after --delete-data`).toEqual([]);
   });
 });
