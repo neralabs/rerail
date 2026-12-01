@@ -9,7 +9,9 @@
 //!   (`indent`): a statement a line, indented by its blocks, a long line broken at its arguments' commas.
 //! - **The CPU's vector path** (decision 0567): the kernel tape (the C lowered, one machine type a node), the vector
 //!   tape (calls inlined, each value's uniformity, barriers cut), its SSA, and the Rust the generator writes, at 8
-//!   lanes and as one SIMD group of 32.
+//!   lanes and as one SIMD group of 32. The Rust's whole text (`whole_rust`) is its own, then what it reads: NEON's
+//!   prelude at its width (`rerail_ukl_lanes::neon`), the library functions it calls and theirs (`lib_ukl`,
+//!   `rerail_reads::lanes`), and the vocabulary they are written in (`rerail_ukl_lanes`).
 //!
 //! A stage that refuses a kernel writes its message in place of its output: the refusal is what the stage says.
 
@@ -90,20 +92,27 @@ fn example(file: &str, text: &str) -> (String, String) {
     }
     b.push(']');
     o.raw("backends", &b);
-    o.raw("vector", &vector_path(&main, text));
+    let (vector, rust) = vector_path(&main, text);
+    o.raw("vector", &vector);
+    for (key, t) in rust {
+        whole.str(key, &t);
+    }
     (o.finish(), whole.finish())
 }
 
-/// The CPU's vector path's stages for every kernel of the source.
-fn vector_path(main: &str, text: &str) -> String {
+/// The CPU's vector path's stages for every kernel of the source, and each Rust stage's whole text (`whole_rust`, of
+/// its kernels as the page joins them).
+fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) {
     let p = match rerail_ukl_vec::program(&rerail_ukl_vec::preprocess().file(main, text), main) {
         Ok(p) => p,
         Err(e) => {
             let mut o = Obj::default();
             o.str("error", &e.0);
-            return format!("[{}]", o.finish());
+            return (format!("[{}]", o.finish()), Vec::new());
         }
     };
+    let count = p.funcs.iter().filter(|f| f.kernel).count();
+    let mut rust: Vec<(&'static str, Vec<String>)> = ["rs8", "rsgroup", "avx2", "avx512"].iter().map(|k| (*k, Vec::new())).collect();
     let mut ks = Vec::new();
     for (id, f) in p.funcs.iter().enumerate().filter(|(_, f)| f.kernel) {
         let mut o = Obj::default();
@@ -125,16 +134,115 @@ fn vector_path(main: &str, text: &str) -> String {
                 // (decision 0747: the same text over NEON's names, each target's registers).
                 let group = |t: rs::Target| rs::kernel_group_joined(&p, &vk, 32, t, &rs::Joins::default(), &mut None).map(|(text, _, _)| rs::for_target(&text, t));
                 for (key, r) in [("rs8", rs::kernel(&p, &vk, 8)), ("rsgroup", group(rs::Target::Neon)), ("avx2", group(rs::Target::Avx2)), ("avx512", group(rs::Target::Avx512))] {
-                    match r {
-                        Ok(t) => o.str(key, &t),
-                        Err(e) => o.str(key, &format!("refused: {}", e.0)),
-                    }
+                    let w = match key {
+                        "rs8" => Some(8),
+                        "rsgroup" => Some(32),
+                        _ => None,
+                    };
+                    let t = match r {
+                        Ok(t) => {
+                            o.str(key, &t);
+                            whole_rust(&t, w)
+                        }
+                        Err(e) => {
+                            let t = format!("refused: {}", e.0);
+                            o.str(key, &t);
+                            t
+                        }
+                    };
+                    let head = if count > 1 { format!("// kernel {}\n", f.name) } else { String::new() };
+                    rust.iter_mut().find(|r| r.0 == key).expect("a stage").1.push(format!("{head}{t}"));
                 }
             }
         }
         ks.push(o.finish());
     }
-    format!("[{}]", ks.join(","))
+    let rust = rust.into_iter().filter(|r| !r.1.is_empty()).map(|(k, t)| (k, t.join("\n\n"))).collect();
+    (format!("[{}]", ks.join(",")), rust)
+}
+
+/// Kernel Rust `text` whole: its own text, then what it reads. At `neon` lanes of NEON, the prelude it imports
+/// (`rerail_ukl_lanes::neon::w{w}`); the library functions it calls (`rerail_ukl_lanes::lib_ukl`,
+/// `rerail_reads::lanes`) and those they call, in the libraries' order; and, where it calls one, the vocabulary they
+/// are written in (`rerail_ukl_lanes`).
+fn whole_rust(text: &str, neon: Option<u32>) -> String {
+    let libs = rerail_ukl_vec::lib_rs::libraries();
+    let mut fns: Vec<(&'static str, String, String)> = Vec::new();
+    for (module, lib) in [("rerail_ukl_lanes::lib_ukl", &libs.ukl), ("rerail_reads::lanes", &libs.reads)] {
+        fns.extend(lib_items(&lib.text).into_iter().map(|(n, t)| (module, n, t)));
+    }
+    // A name called: followed by `(` or `::<`.
+    let calls = |t: &str, name: &str| {
+        let mut at = 0;
+        while let Some(k) = t[at..].find(name) {
+            let (b, e) = (at + k, at + k + name.len());
+            let before = t[..b].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            if before && (t[e..].starts_with('(') || t[e..].starts_with("::<")) {
+                return true;
+            }
+            at = e;
+        }
+        false
+    };
+    let mut reached = vec![false; fns.len()];
+    let mut todo: Vec<String> = vec![text.to_string()];
+    while let Some(t) = todo.pop() {
+        for (i, f) in fns.iter().enumerate() {
+            let own = t == text;
+            // From the kernel, a call by the library's path; within the library, by its name.
+            let called = if own { calls(&t, &format!("{}::{}", f.0, f.1)) } else { calls(&t, &f.1) };
+            if !reached[i] && called {
+                reached[i] = true;
+                todo.push(f.2.clone());
+            }
+        }
+    }
+    let mut o = text.trim_end().to_string();
+    if let Some(w) = neon {
+        o.push_str(&format!("\n\n// ---- rerail_ukl_lanes::neon::w{w}: the prelude it reads ----\n\n"));
+        o.push_str(&rs::neon_prelude(w));
+    }
+    if reached.iter().any(|r| *r) {
+        o.push_str("\n\n// ---- the library functions it calls, and theirs ----\n");
+        for (f, _) in fns.iter().zip(&reached).filter(|(_, r)| **r) {
+            o.push_str(&format!("\n// {}::{}\n{}", f.0, f.1, f.2));
+        }
+        o.push_str("\n\n// ---- rerail_ukl_lanes: the vocabulary they are written in ----\n\n");
+        o.push_str(include_str!("../../ukl_lanes/src/lib.rs"));
+    }
+    o
+}
+
+/// A generated library's functions (`lib_rs`), each its name and its text, its doc to its closing brace.
+fn lib_items(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut cur: Option<(String, String)> = None;
+    let mut doc = String::new();
+    for line in text.lines() {
+        if let Some((_, t)) = cur.as_mut() {
+            t.push_str(line);
+            t.push('\n');
+            if line == "}" {
+                out.push(cur.take().expect("an item"));
+            }
+            continue;
+        }
+        if line.starts_with("///") || line.starts_with("#[") {
+            doc.push_str(line);
+            doc.push('\n');
+        } else if let Some(rest) = line.strip_prefix("pub unsafe fn ") {
+            let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            let t = format!("{}{line}\n", std::mem::take(&mut doc));
+            if line.ends_with('}') {
+                out.push((name, t));
+            } else {
+                cur = Some((name, t));
+            }
+        } else {
+            doc.clear();
+        }
+    }
+    out
 }
 
 /// The kernel tape's listing of the function at `node`: the program's listing, from that node's line to the next
