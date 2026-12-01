@@ -123,6 +123,8 @@ enum Data<'a> {
 /// A view's rows read through its batch's directory (`dir_reads::Rows`), and what keeps the directory.
 pub(super) struct TapeRows {
     rows: rerail_reads::dir_reads::Rows<'static>,
+    /// Its rows, the source's scanned ones: a row past them is one a lookup made, the source's own (`Data::get`).
+    n: u32,
     _keep: Arc<dyn std::any::Any + Send + Sync>,
 }
 
@@ -147,7 +149,7 @@ impl<'a> Data<'a> {
             && let Some(rows) = unsafe { rerail_reads::dir_reads::Rows::new(rerail_blocks::descriptor::host_table().cast(), h.dir, h.kind) }
         {
             counted(super::CLASS_TAPE);
-            return Data::Tape(v, Rc::new(TapeRows { rows, _keep: h.keep }));
+            return Data::Tape(v, Rc::new(TapeRows { rows, n: n as u32, _keep: h.keep }));
         }
         // A relation of setfix's own read as a view: its rows where they lie.
         if let Some(d) = v.src.as_any().and_then(|a| a.downcast_ref::<super::Derived>()) {
@@ -180,7 +182,13 @@ impl<'a> Data<'a> {
     fn get(&self, p: u32, c: usize) -> i64 {
         match self {
             Data::Rows(r) => r.get(p, c),
+            // A row past the source's scanned rows is one its lookup made (`within`'s rows of a node looked up, ids
+            // from 2^30 and 2^31): the source's own, read through it, as the walk reads it (`RowRef::Source`). Read in
+            // the block, `a_parse_request_asks_only_for_the_strings_its_rule_reads`'s probe of `within` by its outer
+            // node read row 2^31 of a block of 2,584.
+            Data::Block(v, b) if p >= b.0.rows => v.src.value(p as usize, v.cols[c]),
             Data::Block(v, b) => b.0.relation().get_at(b.1.as_ref().map(|f| f.block.ptr::<u8>(0).cast_const()), p, v.cols[c]),
+            Data::Tape(v, t) if p >= t.n => v.src.value(p as usize, v.cols[c]),
             // SAFETY: `p` a row of the view (its source's), its directory held.
             Data::Tape(v, t) => unsafe { t.rows.get(p, v.cols[c] as u32) },
             Data::Rel(v, r, live) => r.get(live.map_or(p, |l| l[p as usize]), v.cols[c]),
