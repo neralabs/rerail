@@ -247,11 +247,12 @@ const author = ({ sha, subject }) => {
  * `commits` (firstParentCommits, newest first): each bullet whose entry has a version an earlier commit wrote, with
  * files that share a path with the pull request's, less the unshared ones, as `{ bullet, from, shared }`, `from` each
  * such commit's pull request. The pull request's own versions are left out, and so are later ones, which their own
- * pull request's check reads against the code that has this one. None when its commit is not in `commits`.
+ * pull request's check reads against the code that has this one. Null when its commit is not in `commits`: nothing
+ * was checked, which is not the same as none.
  */
 function overlapping({ number, sha }, bullets, commits) {
   const at = commits.findIndex((commit) => commit.sha === sha);
-  if (at === -1) return [];
+  if (at === -1) return null;
   const files = new Set(commits[at].files.filter((path) => !unshared(path)));
   const earlier = new Map(commits.slice(at + 1).map((commit) => [commit.sha, commit]));
   return bullets.flatMap((bullet) => {
@@ -271,9 +272,13 @@ const placed = ({ path, section, shown }) => `${path}, ${section}, ${shown.type 
 /** A bullet as the work tree has it, or the Release commit's text and where to look when a previous run may have edited it. */
 const inFull = ({ path, shown }) => `${shown.text}\n${shown.moved ? `\nA previous run may have edited this bullet: find it in \`${path}\`.\n` : ""}`;
 
-/** context/overlap/<number>.md: the bullets `overlapping` lists, numbered, each in full. */
+/** What context/overlap/<number>.md says when the pull request's commit is not among the commits since stable. */
+const COMMIT_NOT_FOUND = "Commit not found among the commits since the stable release: none of this PR's earlier entries were checked.";
+
+/** context/overlap/<number>.md: the bullets `overlapping` lists (null: its commit was not found), numbered, each in full. */
 function overlapText(number, listed) {
   const title = `# Entries since stable that #${number} may have made false\n\n`;
+  if (listed === null) return `${title}${COMMIT_NOT_FOUND}\n`;
   if (listed.length === 0) return `${title}None.\n`;
   const intro = `Each is a bullet since the stable release whose pull request changed a file #${number} changed later (no Markdown or lockfile; documentation and tests only when they ship with core). Give each its own finding, item \`#${number}: earlier-entries <k>\`, <k> its number here.\n\n`;
   const bullets = listed.map(({ bullet, from, shared }, index) => `## ${index + 1}. ${placed(bullet)}: from ${from.join(", ")}\n\nShared paths: ${shared.map((path) => `\`${path}\``).join(", ")}\n\n${inFull(bullet)}`);

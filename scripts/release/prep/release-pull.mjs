@@ -2,7 +2,7 @@
 // request"): the open one on this repository's Release branch, the commits on its head, the status comment the app's
 // bot keeps on it, and the stable core version. Each function takes the step's own runners, so the push step reads
 // with its hardened git: `git(args)` returns trimmed output, `gitOk(args)` whether git exits 0, `gh(args)` parsed JSON.
-import { RELEASE_BOT, RELEASE_BRANCH, releaseCommits, statusComment } from "./rules.mjs";
+import { mergedPullRequests, RELEASE_BOT, RELEASE_BRANCH, releaseCommits, statusComment } from "./rules.mjs";
 
 /* v8 ignore start: reads GitHub, npm and git, exercised by running plan.mjs and push.mjs against a throwaway repository. */
 /** The first of `pulls` from this repository's own branch, or null: a fork's pull request is never the Release one. */
@@ -46,6 +46,26 @@ export function headCommits({ git, gitOk, fetch }, head) {
     throw new Error(`the Release commit ${commits.release} is not built on origin/main (its parent ${commits.watermark} is not on it)`);
   }
   return commits;
+}
+
+/** A pull request's head branch as `relevantPullRequests` reads it: a fork's is prefixed, so it is never the Release branch. */
+function headBranch(gh, number) {
+  const { headRefName, isCrossRepository } = gh(["pr", "view", String(number), "--json", "headRefName,isCrossRepository"]);
+  return isCrossRepository ? `fork:${headRefName}` : headRefName;
+}
+
+/**
+ * The pull requests merged on main from `since` (exclusive) through `watermark`, as `relevantPullRequests` takes them:
+ * each with its commit on main's first parent, its head branch and the files that commit changed.
+ */
+export function mergedSince({ git, gh }, since, watermark) {
+  const log = git(["log", "--first-parent", "--format=%H%x09%s", `${since}..${watermark}`]);
+  return mergedPullRequests(log).map((pr) => ({
+    ...pr,
+    head: headBranch(gh, pr.number),
+    // Against the first parent, not with diff-tree, which lists nothing for a merge commit.
+    files: git(["diff", "--name-only", "-z", "--no-renames", `${pr.sha}^1`, pr.sha, "--"]).split("\0").filter((path) => path !== ""),
+  }));
 }
 
 /** The npm `latest` of core: the stable release. */

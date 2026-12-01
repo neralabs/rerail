@@ -295,8 +295,13 @@ describe("release-prep.yml", () => {
     expect(Object.keys(on).sort()).toEqual(["workflow_dispatch", "workflow_run"]);
     expect(on.workflow_run).toEqual({ workflows: ["Release pull request"], types: ["completed"] });
     expect(readFileSync(join(WORKFLOWS, "release-prep.yml"), "utf8")).not.toMatch(/github\.event_name == 'release'|^ {2}release:/mu);
-    expect(Object.keys(on.workflow_dispatch.inputs).sort()).toEqual(["full", "promote"]);
+    expect(Object.keys(on.workflow_dispatch.inputs).sort()).toEqual(["entries", "full", "promote"]);
     expect(on.workflow_dispatch.inputs.full).toMatchObject({ type: "boolean", default: false });
+    expect(on.workflow_dispatch.inputs.entries).toEqual({
+      description: "Check every entry since the stable release again, as well as what merged since the last run. Run it before merging the Release pull request.",
+      type: "boolean",
+      default: false,
+    });
     expect(on.workflow_dispatch.inputs.promote).toMatchObject({ type: "string", default: "" });
     expect(push.needs).toBe("agent");
   });
@@ -367,6 +372,7 @@ describe("release-prep.yml", () => {
       RELEASE_PREP_PREVIOUS: "${{ steps.previous.outputs.edits }}",
       RELEASE_PREP_PREVIOUS_STATUS: "${{ steps.previous.outputs.status }}",
       RELEASE_PREP_FULL: "${{ inputs.full }}",
+      RELEASE_PREP_ENTRIES: "${{ inputs.entries }}",
       RELEASE_PREP_PROMOTE: "${{ inputs.promote }}",
       RELEASE_PREP_STABLE_TREE: `${OUT}/stable`,
       RELEASE_PREP_TRUSTED: TRUSTED,
@@ -381,8 +387,8 @@ describe("release-prep.yml", () => {
     expect(trusted.run).toContain('ln -s "$GITHUB_WORKSPACE/node_modules" "$RUNNER_TEMP/trusted/node_modules"');
   });
 
-  it("starts the model only for an incremental run or a full pass, never to reproduce the previous edits", () => {
-    expect(model.if).toBe("steps.plan.outputs.kind == 'incremental' || steps.plan.outputs.kind == 'full'");
+  it("starts the model only for an incremental run, an entries run or a full pass, never to reproduce the previous edits", () => {
+    expect(model.if).toBe(["incremental", "entries", "full"].map((kind) => `steps.plan.outputs.kind == '${kind}'`).join(" || "));
     expect(agent.steps.indexOf(model)).toBeGreaterThan(agent.steps.indexOf(step(agent, "plan")));
   });
 
@@ -450,7 +456,7 @@ describe("release-prep.yml", () => {
 
   it("exports the edit set on every run that pushes one, never when a full pass is due, from the plan's outputs, and keeps it with the status for the push job", () => {
     const exported = agent.steps[runs(agent.steps, "scripts/release/prep/export.mjs")];
-    expect(exported.if).toBe(["reproduce", "incremental", "full"].map((kind) => `steps.plan.outputs.kind == '${kind}'`).join(" || "));
+    expect(exported.if).toBe(["reproduce", "incremental", "entries", "full"].map((kind) => `steps.plan.outputs.kind == '${kind}'`).join(" || "));
     expect(exported.run).toBe('node "$RUNNER_TEMP/trusted/scripts/release/prep/export.mjs" "$RUNNER_TEMP/release-prep"');
     expect(exported.env).toEqual({ RELEASE_PREP_KIND: "${{ steps.plan.outputs.kind }}", RELEASE_PREP_RELEASE: "${{ steps.plan.outputs.release }}" });
     expect(agent.steps.indexOf(exported)).toBeGreaterThan(agent.steps.indexOf(model));
@@ -463,7 +469,7 @@ describe("release-prep.yml", () => {
   it("pushes from a fresh checkout with the agent job's plan outputs, and the token only in the shell's remote", () => {
     expect(push.if).toMatch(/^needs\.agent\.outputs\.kind != 'skip' && /u);
     const [download] = downloads(push);
-    expect(download.if).toBe(["reproduce", "incremental", "full"].map((kind) => `needs.agent.outputs.kind == '${kind}'`).join(" || "));
+    expect(download.if).toBe(["reproduce", "incremental", "entries", "full"].map((kind) => `needs.agent.outputs.kind == '${kind}'`).join(" || "));
     expect(download.with).toEqual({ name: "release-prep-agent", path: "${{ runner.temp }}/agent" });
     const pushed = push.steps[runs(push.steps, "scripts/release/prep/push.mjs")];
     expect(pushed.env).toEqual({
@@ -474,6 +480,9 @@ describe("release-prep.yml", () => {
       RELEASE_PREP_AGENT_KIND: "${{ needs.agent.outputs.kind }}",
       RELEASE_PREP_AGENT_REASON: "${{ needs.agent.outputs.reason }}",
       RELEASE_PREP_AGENT_WATERMARK: "${{ needs.agent.outputs.watermark }}",
+      // The dispatch's own inputs, not the agent job's: a full or entries kind they did not ask for is refused.
+      RELEASE_PREP_FULL: "${{ inputs.full }}",
+      RELEASE_PREP_ENTRIES: "${{ inputs.entries }}",
     });
     expect(pushed.env.RELEASE_PREP_REMOTE).toBeUndefined();
     expect(pushed.run).toContain('RELEASE_PREP_REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"');

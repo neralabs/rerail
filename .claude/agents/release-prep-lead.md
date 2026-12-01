@@ -58,7 +58,7 @@ upgrader from `stable` needs to know something it does not say or says wrongly:
 - it names another version than the one it is for, or covers more or less than everything since `stable`.
 
 Better wording is never a reason. With a reason, rewrite only what the reason needs, keeping the rest of the
-paragraph as it is. With no current lead, write one. A full pass follows the same rule.
+paragraph as it is. With no current lead, write one. A full pass or an entries run follows the same rule.
 
 Check each claim you keep or write against the entries and, where an entry is unclear, the code at `watermark` (the
 work tree, outside the changelogs).

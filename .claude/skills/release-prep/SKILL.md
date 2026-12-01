@@ -1,6 +1,6 @@
 ---
 name: release-prep
-description: "Keeps the Release pull request ready: on its assembled notes, checks the pull requests merged since the last run (everything since the stable release on a full pass) through subagents, applies their text edits, and writes status.md. Run only as /release-prep <run folder>, after scripts/release/prep/plan.mjs has written plan.json and the run's context there."
+description: "Keeps the Release pull request ready: on its assembled notes, checks the pull requests merged since the last run (every entry too on an entries run, everything since the stable release on a full pass) through subagents, applies their text edits, and writes status.md. Run only as /release-prep <run folder>, after scripts/release/prep/plan.mjs has written plan.json and the run's context there."
 ---
 
 # Release prep
@@ -29,8 +29,9 @@ reply), and read the answer files with Grep, not whole: a full pass does not fit
    since the last run), `stale`, `refusedPrevious` (the previous run's edits the plan step dropped, each with its path
    and reason), and `paths`: `workspace` (the work tree, where you are), `out` (the run's folder), `stable` (the
    repository at the stable release's tag; empty when the plan step made none) and `trusted` (where the three scripts
-   run from). Unless `kind` is `incremental` or `full`, write nothing and stop, naming the kind: a `reproduce`,
-   `needs-full`, `skip` or `foreign` run has no model step.
+   run from). Unless `kind` is `incremental`, `entries` or `full`, write nothing and stop, naming the kind: a
+   `reproduce`, `needs-full`, `skip` or `foreign` run has no model step. An `entries` run is an incremental one that
+   also checks every entry since the stable release, before the Release pull request is merged.
 3. `out` must not be inside `workspace`: files the run leaves inside the work tree would count as its edits. When it
    is, write nothing and stop.
 
@@ -49,11 +50,12 @@ The context the plan step wrote, in `<out>/context/`:
 - `commits.md`: each commit on `main` since the stable release, newest first: its sha (10 characters), subject, the
   first release that has it ("In no release yet" when none does), whether it merged since the last run, and its files.
 - `diffs/<sha>.diff`: each of those commits' message and diff against its first parent, cut past 400,000 characters.
-- `prs/<n>.json`: the title, body, files and merge commit of each pull request in `prs`, and on a full pass of every
-  pull request merged since the stable release.
+- `prs/<n>.json`: the title, body, files and merge commit of each pull request in `prs`, and on a full pass or an
+  entries run of every pull request merged since the stable release.
 - `overlap/<n>.md`: for each pull request in `prs`, the entries since stable whose pull requests changed a file it
   changed later (no Markdown or lockfile; documentation and tests only when they ship with core), which it may have
-  made false, numbered, each in full; "None." when there are none.
+  made false, numbered, each in full; "None." when there are none, and "Commit not found among the commits since the
+  stable release" when the plan step could not look.
 - `unmatched.md`: the bullets since stable in the Release commit that no entry file added since then reads as
   (written by hand, generated from a pack's rules, or from a changeset older than the stable release), each in full.
 - `shipping-prs.md`: each pull request merged since the stable release and what it ships.
@@ -97,17 +99,19 @@ items and what this step names for it, nothing else.
   `pr-<first>-<last>`, its first and last PR numbers. Their `earlier-entries` check covers the entries since stable a
   PR made false: a verdict on each bullet `context/overlap/<n>.md` lists, then a scan of the rest and of
   `context/unmatched.md`.
-- **Full pass** (`kind` is `full`): the entries since stable in batches of up to six consecutive ones, one
-  `release-prep-entry` each, named `entry-<first>-<last>` by their numbers in the baseline; one `release-prep-docs`,
-  `docs`, for the Documentation item; one `release-prep-checklist` per other checklist item, with its text, named
-  `checklist-<label as a file-name slug>`, except Release notes and Scrub, which take one agent per range of pull
-  requests. Cut `<out>/context/shipping-prs.md` into ranges of about 25 lines. For each range, start one Release notes
-  agent and one Scrub agent, naming that file and the range's first and last line
-  (`checklist-release-notes-<first>-<last>`, `checklist-scrub-<first>-<last>`). Start one more Scrub agent,
-  `checklist-scrub-tracked-files`, its range "tracked files", for the tracked files and the work tree's changelogs.
-- **Stale edits** (an incremental run only: a full pass starts from the Release commit, with no previous edits): write
-  each edit in `stale` to `<out>/stale/<n>.json` (`n` from 1) and name that file in the prompt of one agent, which
-  redoes the edit or says why to drop it:
+- **Every entry** (`kind` is `full` or `entries`): the entries since stable in batches of up to six consecutive ones,
+  one `release-prep-entry` each, named `entry-<first>-<last>` by their numbers in the baseline. An `entries` run starts
+  these and the PR batches only: no docs or checklist agent.
+- **Full pass** (`kind` is `full`): one `release-prep-docs`, `docs`, for the Documentation item; one
+  `release-prep-checklist` per other checklist item, with its text, named `checklist-<label as a file-name slug>`,
+  except Release notes and Scrub, which take one agent per range of pull requests. Cut
+  `<out>/context/shipping-prs.md` into ranges of about 25 lines. For each range, start one Release notes agent and one
+  Scrub agent, naming that file and the range's first and last line (`checklist-release-notes-<first>-<last>`,
+  `checklist-scrub-<first>-<last>`). Start one more Scrub agent, `checklist-scrub-tracked-files`, its range "tracked
+  files", for the tracked files and the work tree's changelogs.
+- **Stale edits** (an incremental or entries run only: a full pass starts from the Release commit, with no previous
+  edits): write each edit in `stale` to `<out>/stale/<n>.json` (`n` from 1) and name that file in the prompt of one
+  agent, which redoes the edit or says why to drop it:
   - `{ "lead": ... }`: the lead agent runs (step 5); it needs no file.
   - An edit to `CHANGELOG.md` or a `packs/*/CHANGELOG.md`: start one `release-prep-entry`, `entry-stale-<n>`, with the
     file as its only item.
@@ -135,7 +139,9 @@ Each agent writes its two files and answers in one line, `wrote <n> findings, <m
      with no finding whose item is exactly `#<n>: earlier-entries <k>` (item `#<n>: earlier-entries <k>`): an item
      for bullet 1 is not one for bullet 10. Grep `^## [0-9]+\.` in that file: one heading `## <k>.` per bullet; a
      file that says "None." lists none. A missing file means none of the PR's earlier entries were checked: item
-     `#<n>: earlier-entries`, evidence "not checked: the plan step wrote no context/overlap/<n>.md".
+     `#<n>: earlier-entries`, evidence "not checked: the plan step wrote no context/overlap/<n>.md". So does a file
+     that says "Commit not found among the commits since the stable release" (Grep it): item `#<n>: earlier-entries`,
+     evidence "not checked: the plan step did not find the PR's commit among the commits since the stable release".
    - Each stale file named in its prompt with no `stale <n>` finding (item `stale <n>`).
    - A docs or checklist agent cut short: its item (`docs`, or the checklist label with its range), evidence that its
      findings cover only part of it.
@@ -164,10 +170,10 @@ same item, evidence "not applied: <why>", to `<out>/findings/<name>-not-applied.
 
 Start one `release-prep-lead`, `lead-release` (mode `release`, for the version released), when there is no current
 lead, when a findings file holds a `lead-impact` finding whose evidence starts `upgrader:`, when `stale` holds a
-`{ lead }`, when `stableMoved` is true, or on a full pass. Give it the baseline path, its two answer files, the current
-lead verbatim, and every `upgrader:` line (Grep `upgrader:` in `<out>/findings/`). It writes the new lead to its edits
-file when it rewrites it, and no edit when it keeps it: apply that file as in step 4. Step 6's notes check counts its
-words.
+`{ lead }`, when `stableMoved` is true, or on a full pass or an entries run. Give it the baseline path, its two answer
+files, the current lead verbatim, and every `upgrader:` line (Grep `upgrader:` in `<out>/findings/`). It writes the
+new lead to its edits file when it rewrites it, and no edit when it keeps it: apply that file as in step 4. Step 6's
+notes check counts its words.
 
 When the `promote` input in `plan.json` names a version, also start one `release-prep-lead`, `lead-promote`, in mode
 `promote <version>` with that version's dated lead (the paragraph under `## <version> (`), and apply its edits the same

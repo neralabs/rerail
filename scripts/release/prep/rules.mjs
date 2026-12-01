@@ -51,6 +51,13 @@ export const readDigest = DIGEST.read;
 /** `body` with its digest marker set to `digest`. */
 export const withDigest = DIGEST.write;
 
+const ENTRIES_CHECKED = marker("entries-checked", "[0-9a-f]{40}");
+
+/** The watermark of the last full pass or entries run that pushed its edit set or kept it, or null with no marker. */
+export const readEntriesMark = ENTRIES_CHECKED.read;
+/** `body` with its entries-checked marker set to `sha`. */
+export const withEntriesMark = ENTRIES_CHECKED.write;
+
 const PUSH_LINES = marker("needs-you", "[A-Za-z0-9_-]+");
 
 /** The push step's "Needs you" lines the status comment keeps, as written (base64url JSON, push.mjs reads it), or null with none. */
@@ -129,16 +136,21 @@ export const relevantPath = (path) => shipsWithCore(path) || RELEVANT.some((patt
 export const relevantPullRequests = (merged) => merged.filter(({ head, files }) => head !== RELEASE_BRANCH && files.some(relevantPath));
 
 /**
- * What a run with an open Release pull request does: "full" when a dispatch asks (`full`); "needs-full", pushing
- * nothing, when a full pass is due but was not asked for: there is no previous edit set to start from (`previous`
- * false); "incremental" when a relevant pull request merged (`prs`), a previous edit is `stale`, or the stable release
- * moved (`stableMoved`: the model checks the lead again); else "reproduce", without a model call.
+ * What a run with an open Release pull request does: "full" when a dispatch asks (`full`, which wins over `entries`);
+ * "needs-full", pushing nothing, when a full pass is due but was not asked for: there is no previous edit set to start
+ * from (`previous` false); "entries" when a dispatch asks to check every entry since the stable release again
+ * (`entries`), with what an incremental run checks; "incremental" when a relevant pull request merged (`prs`), a
+ * previous edit is `stale`, or the stable release moved (`stableMoved`: the model checks the lead again); else
+ * "reproduce", without a model call.
  */
-export function planKind({ full, previous, stableMoved, prs, stale }) {
+export function planKind({ full, entries, previous, ...work }) {
   if (full) return "full";
   if (!previous) return "needs-full";
-  return prs.length > 0 || stale.length > 0 || stableMoved ? "incremental" : "reproduce";
+  return entries ? "entries" : routineKind(work);
 }
+
+/** A routine run's kind: "incremental" when there is work for the model (`planKind`), else "reproduce". */
+const routineKind = ({ stableMoved, prs, stale }) => (prs.length > 0 || stale.length > 0 || stableMoved ? "incremental" : "reproduce");
 
 /**
  * `name` (a path, or a package.json key, from the agent's untrusted edit set) as a reason shows it in backticks on one

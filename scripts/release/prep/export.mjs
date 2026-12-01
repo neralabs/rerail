@@ -24,7 +24,7 @@ import { deriveEdits } from "./edits.mjs";
 export const REPRODUCED_STATUS = "Reproduced the previous run's edits on the rebuilt Release commit: nothing relevant merged since that run.\n";
 
 /** The kinds of run that have a Release commit to export against. */
-const EXPORTED = ["reproduce", "incremental", "full"];
+const EXPORTED = ["reproduce", "incremental", "entries", "full"];
 
 /**
  * The run's `kind` and `release` from `env`, as the workflow sets them from the plan step's outputs: a kind with an

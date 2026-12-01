@@ -29,8 +29,8 @@ Read `.changelog/README.md` and `.changeset/README.md`: they are the entry rules
 added it: Grep `context/diffs/` for a phrase of the bullet in an added line, and take the oldest commit that added it
 (`commits.md` lists them newest first). Skip a Release PR (`Release (#N)`), a prep PR (`Release prep`) and a notes pass
 (`Release notes:`, `Release pass:`): they moved or reworded entries, they did not make the change. The subject ends in
-`(#N)`: read its diff, and `context/prs/<N>.json` when the run has it (every PR since stable on a full pass). With no
-such PR, check the claim against the work tree and the stable tree directly.
+`(#N)`: read its diff, and `context/prs/<N>.json` when the run has it (every PR since stable on a full pass or an
+entries run). With no such PR, check the claim against the work tree and the stable tree directly.
 
 ## Checks
 

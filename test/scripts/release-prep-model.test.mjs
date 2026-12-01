@@ -205,7 +205,9 @@ describe("overlapContext", () => {
       // The skill counts the listed bullets with this Grep.
       expect(seven.match(/^## [0-9]+\./gmu)).toHaveLength(4);
       expect(eight.match(/^## [0-9]+\./gmu)).toBeNull();
-      expect(unknown).toMatch(/\n\nNone\.\n$/u);
+      // #99's commit is not among the commits since stable: not "None.", which would read as a check that found none.
+      expect(unknown).toMatch(/\n\nCommit not found among the commits since the stable release: none of this PR's earlier entries were checked\.\n$/u);
+      expect(unknown).not.toContain("None.");
     } finally {
       removeFolderSync(dir);
     }
@@ -507,7 +509,7 @@ describe("outsideRunFolder", () => {
 describe("exportInputs", () => {
   const release = "a".repeat(40);
   it("takes the kind and the Release commit from the plan step's outputs", () => {
-    expect(exportInputs({ RELEASE_PREP_KIND: "incremental", RELEASE_PREP_RELEASE: release })).toEqual({ kind: "incremental", release });
+    for (const kind of ["reproduce", "incremental", "entries", "full"]) expect(exportInputs({ RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release })).toEqual({ kind, release });
   });
   it("refuses a Release commit that is not a full sha, so nothing the model wrote reaches git as an option, and a kind with no edit set", () => {
     expect(() => exportInputs({ RELEASE_PREP_KIND: "full", RELEASE_PREP_RELEASE: "--output=/tmp/x" })).toThrow(/not a full commit sha/u);
@@ -569,6 +571,19 @@ describe("release-prep subagents", () => {
     const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
     expect(skill).toContain("the entries since stable in batches of up to six consecutive ones");
     expect(readFileSync(join(agents, "release-prep-entry.md"), "utf8")).toContain("your entries: up to six consecutive entries");
+  });
+
+  it("has the skill count a pull request whose commit the plan step did not find as one whose earlier entries were not checked", () => {
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
+    expect(skill).toContain("Commit not found among the commits since the stable release");
+  });
+
+  it("checks every entry on an entries run with the pull requests merged since the last run, the lead and no docs or checklist agents", () => {
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
+    expect(skill).toContain("Unless `kind` is `incremental`, `entries` or `full`");
+    expect(skill).toContain("- **Every entry** (`kind` is `full` or `entries`): the entries since stable in batches of up to six consecutive ones");
+    expect(skill).toContain("- **Full pass** (`kind` is `full`): one `release-prep-docs`");
+    expect(skill).toContain("on a full pass or an entries run.");
   });
 
   it("has a pull request agent give a verdict on each earlier entry its overlap file lists, which the skill counts", () => {

@@ -30,12 +30,19 @@
 // is not pushed again, and the status comment is edited only when its text changed. The status comment's digest covers
 // the kept edit set and the agent's status.md (runDigest), the two files the workflow keeps for the next run.
 //
+// The push step's section of a status comment it writes for a kept set opens with one line saying how far the last
+// check of every entry since the stable release is behind (entriesLine): its entries-checked marker names the watermark
+// of the last full pass or entries run that pushed its set or kept it, and is carried as it was by every other run;
+// a new stable release drops it (entriesChecked). Behind counts the relevant pull requests merged since that marker,
+// which this step reads itself.
+//
 // Git commits as whoever is configured: the workflow sets the app bot's identity. RELEASE_PREP_REMOTE is the remote
 // name or URL to push to (default origin). The agent job's plan outputs come in RELEASE_PREP_AGENT_HEAD, _STABLE (the
 // stable version the status comment records), _KIND, _REASON and _WATERMARK, untrusted: agentRun, sameWatermark and
-// keptWatermark check them against what this step reads. On GitHub Actions all five must be set; a local run may leave
-// them unset, which reads npm's `latest` and pushes as a model run does. It writes the kept edit set to
-// <out-dir>/edits.json for the workflow to keep. gh and npm must be available.
+// keptWatermark check them against what this step reads, a "full" or "entries" kind against the dispatch's own `full`
+// and `entries` inputs (RELEASE_PREP_FULL and RELEASE_PREP_ENTRIES, askedPasses). On GitHub Actions all seven must be
+// set; a local run may leave them unset, which reads npm's `latest` and pushes as a model run does. It writes the kept
+// edit set to <out-dir>/edits.json for the workflow to keep. gh and npm must be available.
 //
 //   node scripts/release/prep/push.mjs <out-dir> <agent-dir>
 import { execFileSync } from "node:child_process";
@@ -44,8 +51,26 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyEdits, editPath, runDigest } from "./edits.mjs";
-import { headCommits, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
-import { agentCommitSubject, HAND_EDIT_NOTE, packageJsonRefusal, prepPathRefusal, readDigest, readPushLinesMark, readStableMark, readWatermark, RELEASE_BRANCH, shown, withDigest, withPushLinesMark, withStableMark, withWatermark } from "./rules.mjs";
+import { headCommits, mergedSince, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
+import {
+  agentCommitSubject,
+  HAND_EDIT_NOTE,
+  packageJsonRefusal,
+  prepPathRefusal,
+  readDigest,
+  readEntriesMark,
+  readPushLinesMark,
+  readStableMark,
+  readWatermark,
+  RELEASE_BRANCH,
+  relevantPullRequests,
+  shown,
+  withDigest,
+  withEntriesMark,
+  withPushLinesMark,
+  withStableMark,
+  withWatermark,
+} from "./rules.mjs";
 
 /** The one ref the push step writes: the Release branch, set to the agent's commit. */
 export const PUSH_REFSPEC = `HEAD:refs/heads/${RELEASE_BRANCH}`;
@@ -317,19 +342,38 @@ export function readPushLines(body) {
  */
 export const carriedLines = ({ lines, previous, digest }) => (previous === null || readDigest(previous) !== digest ? lines : [...new Set([...readPushLines(previous), ...lines.map(inertLine)])]);
 
+/** The command that checks every entry since the stable release again, with what merged since the last run. */
+const ENTRIES_COMMAND = "run `gh workflow run release-prep.yml -f entries=true` before merging.";
+
+/**
+ * The first line of the push step's section: how far the entries-checked marker `checked` (`entriesChecked`, null:
+ * none) is behind the run's `watermark`, with `behind`, the relevant pull requests merged since the marker
+ * (`relevantPullRequests`). With none behind, every entry is as checked as at the watermark: what merged since could
+ * change none of them.
+ */
+export function entriesLine({ checked, watermark, behind }) {
+  if (checked === null) return `- No run has checked every entry since the stable release; ${ENTRIES_COMMAND}`;
+  if (checked === watermark || behind === 0) return "- Every entry was checked through this commit.";
+  const merged = behind === 1 ? "1 pull request" : `${behind} pull requests`;
+  return `- Every entry was last checked through ${checked.slice(0, 10)} (${merged} merged since that could change one); ${ENTRIES_COMMAND}`;
+}
+
 /**
  * The status comment of a run that kept an edit set: the hand-edit note, the agent's `status` (untrusted: made inert),
- * the push step's own section with its `lines` and then its `notes`, and the markers naming the `watermark` the run
- * checked through, the `stable` version it saw, the `digest` of the edit set it kept and the lines (for the next run to
- * carry; never the notes, which hold for this run only). It stays within BODY_LIMIT: a longer status is cut, and the
- * push step's section says so in a note.
+ * the push step's own section with the entries line (`entriesLine` of `checked` and `behind`) first, its `lines` and
+ * then its `notes`, and the markers naming the `watermark` the run checked through, the `stable` version it saw, the
+ * `digest` of the edit set it kept, the entries-checked commit (`checked`, none when null) and the lines (for the next
+ * run to carry; never the entries line or the notes, which hold for this run only). It stays within BODY_LIMIT: a
+ * longer status is cut, and the push step's section says so in a note.
  */
-export function statusBody({ status, lines, notes = [], watermark, stable, digest }) {
+export function statusBody({ status, lines, notes = [], watermark, stable, digest, checked = null, behind = 0 }) {
   const text = agentStatus(status);
   const kept = within([...new Set(lines.map(inertLine))], LINES_LIMIT);
   const shownNotes = notes.map(inertLine).filter((note) => !kept.includes(note));
+  const first = [entriesLine({ checked, watermark, behind })];
   const render = (model, shown) => {
-    const body = withDigest(withStableMark(withWatermark(withNeedsYou(`${HAND_EDIT_NOTE}\n\n${model}`, shown).trimEnd(), watermark), stable), digest);
+    const marked = withDigest(withStableMark(withWatermark(withNeedsYou(`${HAND_EDIT_NOTE}\n\n${model}`, [...first, ...shown]).trimEnd(), watermark), stable), digest);
+    const body = checked === null ? marked : withEntriesMark(marked, checked);
     return kept.length === 0 ? body : withPushLinesMark(body, Buffer.from(JSON.stringify(kept)).toString("base64url"));
   };
   const whole = render(text, [...kept, ...shownNotes]);
@@ -343,12 +387,29 @@ const MOVED = "- The branch moved during this run, so these edits are not on it 
 
 /**
  * The status comment of a run that kept the edit set `stored` with the agent's `status`: `statusBody` with the
- * digest of both, the push step's `lines` after those the `previous` status comment carries (`carriedLines`), and,
- * when the branch `moved` under the run, the note saying its edits are not on the branch yet.
+ * digest of both, the push step's `lines` after those the `previous` status comment carries (`carriedLines`), the
+ * entries line of `checked` and `behind`, and, when the branch `moved` under the run, the note saying its edits are not
+ * on the branch yet.
  */
-export function keptRunBody({ stored, status, lines, previous, watermark, stable, moved }) {
+export function keptRunBody({ stored, status, lines, previous, watermark, stable, moved, checked = null, behind = 0 }) {
   const digest = runDigest({ edits: stored, status });
-  return statusBody({ status, lines: carriedLines({ lines, previous, digest }), notes: moved ? [MOVED] : [], watermark, stable, digest });
+  return statusBody({ status, lines: carriedLines({ lines, previous, digest }), notes: moved ? [MOVED] : [], watermark, stable, digest, checked, behind });
+}
+
+/** The kinds of run that check every entry since the stable release. */
+const ENTRY_PASSES = ["full", "entries"];
+
+/**
+ * The commit the entries-checked marker names after a run of `kind` that kept an edit set at `watermark`: that
+ * watermark when the run checked every entry (a full pass or an entries run) and it is the agent job's own
+ * `agentWatermark`, never one it did not check; else the marker the `previous` status comment carries (null: none),
+ * while that comment's stable mark is the `stable` this run records (the entries since a new stable release were never
+ * all checked) and the marker is on the way to `watermark` (`isAncestor(a, b)`: `a` is `b` or an ancestor of it).
+ */
+export function entriesChecked({ kind, watermark, agentWatermark, previous, stable, isAncestor }) {
+  if (ENTRY_PASSES.includes(kind) && watermark === agentWatermark) return watermark;
+  const marker = readEntriesMark(previous ?? "");
+  return marker !== null && readStableMark(previous ?? "") === stable && isAncestor(marker, watermark) ? marker : null;
 }
 
 /**
@@ -396,7 +457,7 @@ function unpushedBody(open, previous, line) {
   if (open !== null) return withNeedsYou(open, [line]);
   let body = `${HAND_EDIT_NOTE}\n\n${PUSH_HEADING}\n\n${line}`;
   if (previous === null) return body;
-  for (const [read, write] of [[readWatermark, withWatermark], [readStableMark, withStableMark], [readDigest, withDigest]]) {
+  for (const [read, write] of [[readWatermark, withWatermark], [readStableMark, withStableMark], [readDigest, withDigest], [readEntriesMark, withEntriesMark]]) {
     const value = read(previous);
     if (value !== null) body = write(body, value);
   }
@@ -441,19 +502,35 @@ export function agentInputs(env) {
 }
 
 /** The kinds of run on a Release commit, as plan.mjs names them; each but "needs-full" pushes an edit set. */
-const RUN_KINDS = ["reproduce", "incremental", "full", "needs-full"];
+const RUN_KINDS = ["reproduce", "incremental", "entries", "full", "needs-full"];
 
 /** The reason the plan gives a run of `kind`: why a full pass is due for "needs-full", none for any other. */
 const fullPassReason = (kind) => (kind === "needs-full" ? "no-previous" : "");
 
 /**
- * The agent job's `kind` and `reason` (`agentInputs`), checked, or an error that pushes nothing: the kind is one of
- * RUN_KINDS, and `reason` is "no-previous" for "needs-full" and empty for every other kind. A local run that sets no
- * kind pushes as a model run does.
+ * The passes the dispatch asked for, from `env`: its `full` and `entries` inputs (RELEASE_PREP_FULL and
+ * RELEASE_PREP_ENTRIES), only "true" counting. The push job reads them from the dispatch, not from the agent job. On
+ * GitHub Actions both must be set (a rebuild sets them empty), so a workflow that forgets one fails closed.
  */
-export function agentRun({ kind, reason }) {
+export function askedPasses(env) {
+  const missing = ["RELEASE_PREP_FULL", "RELEASE_PREP_ENTRIES"].find((name) => env[name] === undefined);
+  if (env.GITHUB_ACTIONS === "true" && missing !== undefined) throw new Error(`${missing} must be set from the dispatch's inputs on GitHub Actions`);
+  return { full: env.RELEASE_PREP_FULL === "true", entries: env.RELEASE_PREP_ENTRIES === "true" };
+}
+
+/** Whether a run of `kind` checks every entry, which advances the entries-checked marker, without the dispatch (`askedPasses`) asking for it. */
+const unasked = (kind, asked) => (kind === "full" && !asked.full) || (kind === "entries" && (!asked.entries || asked.full));
+
+/**
+ * The agent job's `kind` and `reason` (`agentInputs`), checked, or an error that pushes nothing: the kind is one of
+ * RUN_KINDS, and `reason` is "no-previous" for "needs-full" and empty for every other kind. A "full" or "entries" kind
+ * must be what the dispatch `asked` (`askedPasses`; "full" wins over "entries"), since it advances the entries-checked
+ * marker. A local run that sets no kind pushes as a model run does.
+ */
+export function agentRun({ kind, reason }, asked) {
   if (kind === undefined) return { kind, reason: "" };
   if (!RUN_KINDS.includes(kind)) throw new Error(`RELEASE_PREP_AGENT_KIND is not a kind of run on a Release commit: ${JSON.stringify(kind)}`);
+  if (unasked(kind, asked)) throw new Error(`RELEASE_PREP_AGENT_KIND is ${kind}, which the dispatch did not ask for`);
   if (reason !== fullPassReason(kind)) throw new Error(`RELEASE_PREP_AGENT_REASON does not fit a ${kind} run: ${JSON.stringify(reason)}`);
   return { kind, reason };
 }
@@ -638,20 +715,34 @@ function pushUnlessUnchanged(commits, subject) {
   return true;
 }
 
+/** Whether `a` is `b` or an ancestor of it. */
+const isAncestor = (a, b) => gitOk(["merge-base", "--is-ancestor", a, b]);
+
+/**
+ * The entries-checked marker a run of the agent job's `agent` kind records at `watermark` (`entriesChecked`, from the
+ * markers the status comment `comments` holds), and `behind`, the relevant pull requests merged since it.
+ */
+function entriesCheck({ comments, agent }, watermark, stable) {
+  const checked = entriesChecked({ kind: agent.kind, watermark, agentWatermark: agent.watermark, previous: comments.markers?.body ?? null, stable, isAncestor });
+  if (checked === null || checked === watermark) return { checked, behind: 0 };
+  return { checked, behind: relevantPullRequests(mergedSince({ git, gh }, checked, watermark)).length };
+}
+
 /**
  * Keeps the edit set `stored` for the next run in <out-dir>/edits.json, then writes the status comment (`keptRunBody`
- * with `comment`): the set first, so it is kept even when writing the comment fails.
+ * with `comment` and the entries check): the set first, so it is kept even when writing the comment fails.
  */
-function keepRun(outDir, { pull, comments }, stored, comment) {
+function keepRun(outDir, { pull, comments, agent }, stored, comment) {
   writeFileSync(join(outDir, "edits.json"), `${JSON.stringify(stored, null, 2)}\n`);
-  writeStatusComment(outDir, pull.number, comments.open, keptRunBody({ ...comment, stored, previous: comments.open?.body ?? null }));
+  const entries = entriesCheck({ comments, agent }, comment.watermark, comment.stable);
+  writeStatusComment(outDir, pull.number, comments.open, keptRunBody({ ...comment, ...entries, stored, previous: comments.open?.body ?? null }));
 }
 
 /**
  * Applies the agent's edit set to the Release commit, commits, pushes with the lease (unless the branch already holds
  * that commit), keeps the applied set and writes the status comment; false, keeping nothing, when the lease failed.
  */
-function pushEditSet(outDir, agentDir, { pull, commits, comments, stable }) {
+function pushEditSet(outDir, agentDir, { pull, commits, comments, stable, agent }) {
   const { edits, malformed } = readEditSet(agentFile(agentDir, "edits.json"));
   const status = agentFile(agentDir, "status.md");
   const subject = agentCommitSubject(commits.watermark);
@@ -660,7 +751,7 @@ function pushEditSet(outDir, agentDir, { pull, commits, comments, stable }) {
     const result = stagedEdits(join(scratch, "index"), commits.release, edits);
     commit(join(scratch, "index"), commits.release, subject);
     if (!pushUnlessUnchanged(commits, subject)) return false;
-    keepRun(outDir, { pull, comments }, result.applied, { status, lines: needsYouLines({ ...result, malformed }), watermark: commits.watermark, stable, moved: false });
+    keepRun(outDir, { pull, comments, agent }, result.applied, { status, lines: needsYouLines({ ...result, malformed }), watermark: commits.watermark, stable, moved: false });
     return true;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -712,16 +803,16 @@ function movedKeep(agentDir, { pull, comments, agent }) {
 function movedRun(outDir, agentDir, { pull, comments, agent }) {
   const moved = `release prep: the Release pull request's head is ${pull.headRefOid}, not ${agent.head || "none"} as the agent job read it, so nothing was pushed`;
   if (["foreign", "needs-full"].includes(agent.kind) || agentDir === undefined) return notice(`${moved}; the next run redoes the work`);
-  agentRun(agent);
+  agentRun(agent, agent.asked);
   const { none, kept, watermark } = movedKeep(agentDir, { pull, comments, agent });
   if (none !== undefined) return notice(`${moved}; ${none}, so no edit set is kept and the next run redoes the work`);
   const stable = pushStable(agent.stable, () => npmStable(run));
-  keepRun(outDir, { pull, comments }, kept.edits, { status: agentFile(agentDir, "status.md"), lines: kept.lines, watermark, stable, moved: true });
+  keepRun(outDir, { pull, comments, agent }, kept.edits, { status: agentFile(agentDir, "status.md"), lines: kept.lines, watermark, stable, moved: true });
   notice(`${moved}; the agent's edit set is kept for the next run`);
 }
 
 function main(outDir, agentDir) {
-  const agent = agentInputs(process.env);
+  const agent = { ...agentInputs(process.env), asked: askedPasses(process.env) };
   process.chdir(git(["rev-parse", "--show-toplevel"]));
   const pull = openReleasePull(gh);
   if (pull === null) return notice("release prep: no Release pull request is open, so nothing to push");
@@ -735,11 +826,11 @@ function main(outDir, agentDir) {
 function headRun(outDir, agentDir, { pull, comments, agent }) {
   const commits = headCommits({ git: (args) => git(args), gitOk, fetch: fetchHead }, pull.headRefOid);
   if (commits.kind === "foreign") return foreignRun(outDir, pull, comments);
-  const checked = agentRun(agent);
+  const checked = agentRun(agent, agent.asked);
   sameWatermark(agent.watermark, commits.watermark);
   if (checked.kind === "needs-full") return needsFullRun(outDir, pull, comments);
   if (agentDir === undefined) throw new Error("usage: node scripts/release/prep/push.mjs <out-dir> <agent-dir>");
-  if (!pushEditSet(outDir, agentDir, { pull, commits, comments, stable: pushStable(agent.stable, () => npmStable(run)) })) leaseFailedRun(outDir, agentDir, { pull, commits, agent });
+  if (!pushEditSet(outDir, agentDir, { pull, commits, comments, stable: pushStable(agent.stable, () => npmStable(run)), agent })) leaseFailedRun(outDir, agentDir, { pull, commits, agent });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
