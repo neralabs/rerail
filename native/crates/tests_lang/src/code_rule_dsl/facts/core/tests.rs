@@ -149,6 +149,37 @@ fn every_format_reads_the_same_facts_off_the_tape() {
     }
 }
 
+/// AD-001: the store keys a tape by its document, language and layout, not by the run's format, and a tape names its
+/// own format (its magic). A tape a run of format 16 stored is read warm by a run of 16z, and the other way round,
+/// each in the format it was written in.
+#[test]
+fn a_run_reads_the_tapes_another_formats_run_stored() {
+    use crate::code_rule_dsl::build_ids::grammar_version;
+    use crate::code_rule_dsl::tape;
+    use crate::code_rule_dsl::tape::formats::{Format, this_thread_stores};
+    use crate::code_rule_dsl::facts::core::build_cached_with_tape;
+    for (wrote, reads) in [(Format::F16, Format::F16Z), (Format::F16Z, Format::F16)] {
+        let at = format!("written by {}, read by {}", wrote.name(), reads.name());
+        let dir = tempfile::tempdir().unwrap();
+        let cache = crate::content_store::ContentStore::open(&dir.path().join("p.sqlite")).unwrap();
+        let file = Text("python".into(), Arc::new(format!("class A:\n    def f(self):\n        return g(1)\n{}", "x = 1\n".repeat(500)).into()));
+        this_thread_stores(wrote);
+        let (_, _, parsed) = build_cached_with_tape(&file, &cache, None, true).unwrap();
+        let parsed = parsed.expect("the tape");
+        assert_eq!(parsed.image.format(), wrote, "{at}: the writer's format");
+        cache.written().unwrap();
+        this_thread_stores(reads);
+        let tag = i64::from(tape_tag(dialect_by_label("python").unwrap()).unwrap());
+        let source = cache.source_by_hash(crate::content_store::HashKey::sha256(file.source().as_bytes())).unwrap().expect("the source, stored");
+        let frame = cache.tape_frames_for(&[source], tag, grammar_version(), i64::from(tape::formats::stored_version())).unwrap().remove(0).unwrap_or_else(|| panic!("{at}: the stored tape, found under the reading run's key"));
+        let (_, doc) = build_in_wave_with_tape(&file, &cache, None, Some(&frame), false, true).unwrap();
+        let doc = doc.unwrap_or_else(|| panic!("{at}: the tape, read from the store"));
+        assert_eq!(doc.image.format(), wrote, "{at}: read in the format it was written in");
+        assert_eq!(doc.transducer_len(), parsed.transducer_len(), "{at}: its nodes");
+        assert_eq!(doc.tape_digest().unwrap(), parsed.tape_digest().unwrap(), "{at}: its digest");
+    }
+}
+
 /// Decision 0434 §4, step 6: a parsed tape's home holds its presence after it; the store keeps the two as one, and a
 /// tape read back from the store answers each block's kinds as the parse's did, by the same read where it lies
 /// (`tape_has_kind`). Format 16 and 16z alike: the stored frame is the tape's bytes as they are, and its presence is

@@ -52,14 +52,13 @@ impl Format {
         })
     }
 
-    /// The tape format version the store keys a tape by when a run stores this format: a store holds each
-    /// document once per format, and a run finds only its own. Each carries its layout (`F16_LAYOUT`): a store
-    /// built before a layout changed reads cold, not wrong.
+    /// The tape format version the store keys a tape by, whichever format a run stores (AD-001): a store holds each
+    /// document once, in the format its writer chose, and every run reads it, each tape by its magic
+    /// (`TapeImage::sixteen`). It carries the layout (`F16_LAYOUT`): a store built before a layout changed reads cold,
+    /// not wrong. The keys before AD-001 were one per format (16 + 100 × layout, 1016 + 100 × layout, up to 2116);
+    /// this one is past them all.
     pub fn store_version(self) -> u32 {
-        match self {
-            Format::F16 => 16 + 100 * F16_LAYOUT,
-            Format::F16Z => 1016 + 100 * F16_LAYOUT,
-        }
+        3000 + F16_LAYOUT
     }
 
     pub fn name(self) -> &'static str {
@@ -99,7 +98,7 @@ pub fn this_thread_stores(format: Format) {
     AS_RUN.with(|r| r.set(Some(format)));
 }
 
-/// The tape format version the store keys this run's tapes by (`Format::store_version`).
+/// The tape format version the store keys this run's tapes by (`Format::store_version`): every format's.
 pub fn stored_version() -> u32 {
     Format::of_run().store_version()
 }

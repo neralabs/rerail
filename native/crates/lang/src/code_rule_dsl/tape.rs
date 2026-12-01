@@ -2408,7 +2408,7 @@ impl TapeDoc {
     }
 
     /// This document's tape identity, the store's key for it (`HashKey::tape_identity`: its source's digest, its tag,
-    /// the grammar and its format; not its bytes), computed once.
+    /// the grammar and its layout, whatever its format (AD-001); not its bytes), computed once.
     pub fn tape_digest(&self) -> Result<[u8; 32], String> {
         Ok(*self.digest.get_or_init(|| self.image.identity(&self.source_digest)))
     }
