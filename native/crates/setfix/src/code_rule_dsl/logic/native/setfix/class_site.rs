@@ -1112,6 +1112,13 @@ fn record_prog(f: &rowcode::Fused, col: &mut dyn FnMut(usize) -> Col, par: &mut 
 /// parts built (`classes::BUILT`). `None`: it walks.
 pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     let Chain { kinds, cut, before, steps: spans, fused, texts, made_head, cat_head, anti } = chain(j)?;
+    // A document read of a node cell (decision 0724 §9: below `1 << 32`, its document its base's) is the chunk's
+    // cells' (`rowcode::Program::program`, `Cells::document`); a class reads a document as a located id's high word
+    // (`rowprog::read`), which of a cell is 0: hiding's bound `@doc(x) < key` passed a parsed string's nodes to every
+    // rule (`parsed_strings_are_reached_through_parsed`). Such a rule walks.
+    if j.cells.is_some() && fused.iter().flatten().any(|f| f.columns.iter().any(|w| matches!(w, rowcode::Word::Doc(_))) || f.params.iter().any(|p| p.doc)) {
+        return Err("a document read of a node cell");
+    }
     let steps = &j.steps;
     let built = |kinds: Vec<Kind>| {
         let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
