@@ -142,13 +142,6 @@
           "fixtures": 45
         }
       },
-      "eslint-one-var": {
-        "right": "translation",
-        "reason": "The translation computes the original's message for each declaration (the kind of the previous statement); the remaining places (one-var/031.js, 092.js) are files with several findings anchored at a span, where the engine pairs the messages, sorted by text, with the spans in position order (an engine defect Main is fixing; the same rule anchored at a node renders every message as the original does). Engine bug (span messages sorted).",
-        "observed": {
-          "fixtures": 8
-        }
-      },
       "eslint-sort-keys": {
         "right": "translation",
         "reason": "Two places (src/cli/setup-menu.ts 20:3, 21:3) whose keys are \"\\n\", \"\\r\" and \"\\u0003\". ESLint names keys by getStaticPropertyName, the decoded values (lib/rules/sort-keys.js, https://github.com/eslint/eslint/blob/main/lib/rules/sort-keys.js), as the translation does; the original's engine shows a capture spanning lines as its first line plus \"…\".",
