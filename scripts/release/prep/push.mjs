@@ -18,12 +18,12 @@
 // (RELEASE_PREP_AGENT_HEAD, unset in a local run, which skips that check), or the lease fails. A moved branch loses
 // nothing the run did: the step still keeps an edit set for the next run, which the concurrency group has queued, and
 // writes the status comment with that set's digest, the watermark the run checked through and a line saying the edits
-// are not on the branch yet. After a failed lease that is the set it applied; when the head had moved already, it is
-// the agent job's set as it came (it applied on the agent's tree; the old Release commit may be gone), less every edit
-// the Release commit read now refuses as a push would (stale edits stay, for the next run to redo), and none when the
-// set was malformed or a commit by someone else is on top. Its watermark is the agent job's only while that is on the
-// way to the Release commit read now and not behind the recorded one; else the recorded one stays. A kept set reaches
-// the branch only through the next push, with every refusal.
+// are not on the branch yet. The set is the agent job's as it came (it applied on the agent's tree; the old Release
+// commit may be gone), less every edit the Release commit on the branch now refuses as a push would (stale edits stay,
+// for the next run to redo): read before the push when the head had moved already, and again after a failed lease. None
+// is kept when the set was malformed or a commit by someone else is on top. Its watermark is the agent job's only while
+// that is on the way to the Release commit read now and not behind the recorded one; else the recorded one stays. A
+// kept set reaches the branch only through the next push, with every refusal.
 //
 // When the branch already holds the commit this run makes (the same tree and subject on the same Release commit), it
 // is not pushed again, and the status comment is edited only when its text changed. The status comment's digest covers
@@ -338,7 +338,7 @@ export function statusBody({ status, lines, notes = [], watermark, stable, diges
 }
 
 /** The note of a run whose branch moved under it: it kept its edit set, which the next run puts back. */
-const MOVED = "- A newer rebuild replaced the branch during this run, so these edits are not on it yet; the next run puts them back.";
+const MOVED = "- The branch moved during this run, so these edits are not on it yet; the next run puts them back.";
 
 /**
  * The status comment of a run that kept the edit set `stored` with the agent's `status`: `statusBody` with the
@@ -376,8 +376,8 @@ const FULL_SHA = /^[0-9a-f]{40}$/u;
  * The watermark the status comment records for a run whose head moved: the agent job's (untrusted) `watermark` when it
  * is a full sha on the way to `current`, the Release commit's parent the push step read now, and never behind the
  * `previous` watermark marker (null: none); else `previous`, which the run then keeps (null: it keeps no edit set).
- * `isAncestor(a, b)` says whether `a` is `b` or an ancestor of it (`git merge-base --is-ancestor`), asked only about full
- * shas.
+ * `isAncestor(a, b)` says whether `a` is `b` or an ancestor of it (`git merge-base --is-ancestor`), asked only about
+ * full shas.
  */
 export function keptWatermark({ watermark, current, previous, isAncestor }) {
   const bound = FULL_SHA.test(watermark ?? "") && isAncestor(watermark, current) && (previous === null || isAncestor(previous, watermark));
@@ -426,14 +426,16 @@ export const movedSinceAgent = (agentHead, head) => agentHead !== undefined && a
 const AGENT_INPUTS = { head: "RELEASE_PREP_AGENT_HEAD", stable: "RELEASE_PREP_AGENT_STABLE", kind: "RELEASE_PREP_AGENT_KIND", reason: "RELEASE_PREP_AGENT_REASON", watermark: "RELEASE_PREP_AGENT_WATERMARK" };
 
 /**
- * The agent job's plan outputs the push step takes from `env` (AGENT_INPUTS), untrusted: `agentRun` and `pushStable`
- * check them. On GitHub Actions every one must be set, so a workflow that forgets one fails closed; a local run may
- * leave them unset (undefined).
+ * The agent job's plan outputs the push step takes from `env` (AGENT_INPUTS), untrusted: `head` must be a full sha or
+ * empty, and `agentRun`, `sameWatermark`, `keptWatermark` and `pushStable` check the rest. On GitHub Actions every one
+ * must be set, so a workflow that forgets one fails closed; a local run may leave them unset (undefined).
  */
 export function agentInputs(env) {
   const inputs = Object.fromEntries(Object.entries(AGENT_INPUTS).map(([key, name]) => [key, env[name]]));
   const missing = Object.entries(AGENT_INPUTS).find(([key]) => inputs[key] === undefined);
   if (env.GITHUB_ACTIONS === "true" && missing !== undefined) throw new Error(`${missing[1]} must be set from the agent job's plan outputs on GitHub Actions`);
+  // Empty when the plan found no Release pull request; checked here, before a notice names it.
+  if (!/^(?:[0-9a-f]{40})?$/u.test(inputs.head ?? "")) throw new Error(`RELEASE_PREP_AGENT_HEAD is not a full commit sha: ${JSON.stringify(inputs.head)}`);
   return inputs;
 }
 
@@ -625,8 +627,7 @@ function keepRun(outDir, { pull, comments }, stored, comment) {
 
 /**
  * Applies the agent's edit set to the Release commit, commits, pushes with the lease (unless the branch already holds
- * that commit), keeps the applied set and writes the status comment; after a failed lease it keeps the set all the
- * same, and the comment says the edits are not on the branch yet.
+ * that commit), keeps the applied set and writes the status comment; false, keeping nothing, when the lease failed.
  */
 function pushEditSet(outDir, agentDir, { pull, commits, comments, stable }) {
   const { edits, malformed } = readEditSet(agentFile(agentDir, "edits.json"));
@@ -636,12 +637,23 @@ function pushEditSet(outDir, agentDir, { pull, commits, comments, stable }) {
   try {
     const result = stagedEdits(join(scratch, "index"), commits.release, edits);
     commit(join(scratch, "index"), commits.release, subject);
-    const pushed = pushUnlessUnchanged(commits, subject);
-    if (!pushed) notice(`release prep: ${RELEASE_BRANCH} moved since this run read it, so nothing was pushed; the edit set is kept for the next run`);
-    keepRun(outDir, { pull, comments }, result.applied, { status, lines: needsYouLines({ ...result, malformed }), watermark: commits.watermark, stable, moved: !pushed });
+    if (!pushUnlessUnchanged(commits, subject)) return false;
+    keepRun(outDir, { pull, comments }, result.applied, { status, lines: needsYouLines({ ...result, malformed }), watermark: commits.watermark, stable, moved: false });
+    return true;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+/**
+ * After a failed lease, the branch moved under the run: reads the Release pull request again and keeps what `movedRun`
+ * keeps against the Release commit it has now.
+ */
+function leaseFailedRun(outDir, agentDir, agent) {
+  notice(`release prep: ${RELEASE_BRANCH} moved since this run read it, so nothing was pushed`);
+  const pull = openReleasePull(gh);
+  if (pull === null) return notice("release prep: no Release pull request is open now, so no edit set is kept");
+  movedRun(outDir, agentDir, { pull, comments: statusComments(gh, pull), agent });
 }
 
 /** Writes the status comment of a run that found a commit by someone else on top of the Release commit, and pushes nothing. */
@@ -693,13 +705,18 @@ function main(outDir, agentDir) {
   const comments = statusComments(gh, pull);
   mkdirSync(outDir, { recursive: true });
   if (movedSinceAgent(agent.head, pull.headRefOid)) return movedRun(outDir, agentDir, { pull, comments, agent });
+  headRun(outDir, agentDir, { pull, comments, agent });
+}
+
+/** The run on the Release pull request `pull` whose head is the one the agent job's plan read. */
+function headRun(outDir, agentDir, { pull, comments, agent }) {
   const commits = headCommits({ git: (args) => git(args), gitOk, fetch: fetchHead }, pull.headRefOid);
   if (commits.kind === "foreign") return foreignRun(outDir, pull, comments);
   const checked = agentRun(agent);
   sameWatermark(agent.watermark, commits.watermark);
   if (checked.kind === "needs-full") return needsFullRun(outDir, pull, comments);
   if (agentDir === undefined) throw new Error("usage: node scripts/release/prep/push.mjs <out-dir> <agent-dir>");
-  pushEditSet(outDir, agentDir, { pull, commits, comments, stable: pushStable(agent.stable, () => npmStable(run)) });
+  if (!pushEditSet(outDir, agentDir, { pull, commits, comments, stable: pushStable(agent.stable, () => npmStable(run)) })) leaseFailedRun(outDir, agentDir, agent);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

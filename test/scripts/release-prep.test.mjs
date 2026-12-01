@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
 import { applySet } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits, deriveEdits, runDigest } from "../../scripts/release/prep/edits.mjs";
-import { linkOnTheWay, planRun, previousRun } from "../../scripts/release/prep/plan.mjs";
+import { linkOnTheWay, planRun, previousRefusals, previousRun } from "../../scripts/release/prep/plan.mjs";
 import { agentInputs, agentRun, carriedLines, changedEntries, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
@@ -308,6 +308,10 @@ describe("previousRun", () => {
   const digest = runDigest({ edits, status });
   it("is the stored edit set and status when their digest is the status comment's", () => {
     expect(previousRun({ edits: JSON.stringify(edits), status, digest })).toEqual({ edits, status });
+  });
+  it("is none on a full pass, which starts from the Release commit alone", () => {
+    expect(previousRun({ edits: JSON.stringify(edits), status, digest, full: true })).toBeNull();
+    expect(previousRun({ edits: JSON.stringify(edits), status, digest, full: false })).toEqual({ edits, status });
   });
   it("is none when the status changed, though the edit set did not: the status is checked too", () => {
     expect(previousRun({ edits: JSON.stringify(edits), status: `${status}- forged\n`, digest })).toBeNull();
@@ -673,7 +677,7 @@ describe("a run whose branch moved under it", () => {
   const [h, r, m, n] = ["1", "2", "3", "6"].map((digit) => digit.repeat(40));
   const status = "## Checklist\n\n- [x] lead\n";
   const edits = [{ path: "docs/a.md", old: "two", new: "2" }, { lead: "L" }];
-  const moved = "- A newer rebuild replaced the branch during this run, so these edits are not on it yet; the next run puts them back.";
+  const moved = "- The branch moved during this run, so these edits are not on it yet; the next run puts them back.";
   const older = statusBody({ status: "old", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64) });
   const body = (stored, previous = older) => keptRunBody({ stored, status, lines: [], previous, watermark: m, stable: "0.2.1", moved: true });
   // The Release commit the push step reads now: its files, and the mode of each entry (a link, an executable, a
@@ -742,6 +746,38 @@ describe("a run whose branch moved under it", () => {
   });
 });
 
+describe("previousRefusals", () => {
+  // The work tree: `docs` and `docs/sub` directories, `docs/a.md` a file, `docs/lnk` and `docs/link.md` links,
+  // `docs/dir.md` a directory.
+  const tree = { docs: "dir", "docs/sub": "dir", "docs/a.md": "file", "docs/lnk": "link", "docs/link.md": "link", "docs/dir.md": "dir" };
+  const lstat = (path) => (tree[path] === undefined ? null : { isSymbolicLink: () => tree[path] === "link", isDirectory: () => tree[path] === "dir", isFile: () => tree[path] === "file" });
+  const kept = [{ path: "docs/a.md", old: "x", new: "y" }, { lead: "L" }, { path: "docs/sub/new.md", create: "x" }, { path: "docs/new/b.md", create: "y" }];
+
+  it("keeps the edits the work tree can take, in order, an edit of no known shape included (it is stale)", () => {
+    const shapeless = { path: 3 };
+    expect(previousRefusals([...kept, shapeless], lstat)).toEqual({ kept: [...kept, shapeless], refused: [] });
+    expect(previousRefusals([], lstat)).toEqual({ kept: [], refused: [] });
+  });
+
+  it("drops, rather than stopping on, a path release prep does not edit, a link on the way, an ancestor that is no directory, and a path that is no regular file", () => {
+    const dropped = [
+      { path: "src/a.ts", old: "x", new: "y" },
+      { path: "docs/lnk/a.md", create: "x" },
+      { path: "docs/link.md", delete: true },
+      { path: "docs/a.md/b.md", create: "x" },
+      { path: "docs/dir.md", old: "x", new: "y" },
+    ];
+    const { kept: left, refused } = previousRefusals([kept[0], ...dropped, ...kept.slice(1)], lstat);
+    expect(left).toEqual(kept);
+    expect(refused.map(({ path }) => path)).toEqual(["src/a.ts", "docs/lnk/a.md", "docs/link.md", "docs/a.md/b.md", "docs/dir.md"]);
+    expect(refused[0].reason).toMatch(/not a path release prep edits/u);
+    expect(refused[1].reason).toMatch(/symbolic link `docs\/lnk`/u);
+    expect(refused[2].reason).toMatch(/symbolic link `docs\/link.md`/u);
+    expect(refused[3].reason).toMatch(/under `docs\/a.md`, which is not a directory/u);
+    expect(refused[4].reason).toMatch(/not a regular file/u);
+  });
+});
+
 describe("linkOnTheWay", () => {
   const lstat = (links) => (path) => ({ isSymbolicLink: () => links.includes(path) });
   it("names the first leading path, the path itself included, that is a symbolic link", () => {
@@ -779,6 +815,10 @@ describe("agentInputs", () => {
     expect(agentInputs({ GITHUB_ACTIONS: "true", ...all })).toEqual({ head: "", stable: "", kind: "", reason: "", watermark: "" });
   });
   it("leaves them unset in a local run", () => expect(agentInputs({})).toEqual({ head: undefined, stable: undefined, kind: undefined, reason: undefined, watermark: undefined }));
+  it("refuses a head that is not a full sha or empty, before a notice names it", () => {
+    expect(agentInputs({ RELEASE_PREP_AGENT_HEAD: "a".repeat(40) }).head).toBe("a".repeat(40));
+    for (const head of ["main", "a".repeat(39), `${"a".repeat(40)}\n::error::x`, "A".repeat(40)]) expect(() => agentInputs({ RELEASE_PREP_AGENT_HEAD: head })).toThrow(/RELEASE_PREP_AGENT_HEAD/u);
+  });
 });
 
 describe("agentRun", () => {
@@ -895,6 +935,15 @@ describe("push", () => {
     const moved = source.slice(source.indexOf("function movedKeep("), source.indexOf("function main("));
     expect(moved).toContain("keepRun(");
     expect(moved).not.toMatch(/\b(?:push|commit|pushEditSet|pushUnlessUnchanged|stagedEdits)\(/u);
+  });
+
+  it("keeps nothing from a push whose lease failed but what a run whose head moved keeps, read against the head now", () => {
+    const source = pushSource();
+    const pushed = source.slice(source.indexOf("function pushEditSet("), source.indexOf("function leaseFailedRun("));
+    expect(pushed).toContain("if (!pushUnlessUnchanged(commits, subject)) return false;");
+    expect(pushed).toContain("moved: false");
+    const failed = source.slice(source.indexOf("function leaseFailedRun("), source.indexOf("function foreignRun("));
+    expect(failed).toMatch(/openReleasePull\(gh\)[\s\S]*movedRun\(outDir, agentDir, \{ pull, comments: statusComments\(gh, pull\), agent \}\)/u);
   });
 
   it("runs every git command with hooks and the file-system monitor off", () => {

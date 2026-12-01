@@ -5,11 +5,13 @@
 // kind and the Release commit from the plan step's outputs (RELEASE_PREP_KIND and RELEASE_PREP_RELEASE, exportInputs),
 // never from plan.json, which sits in the folder the model writes in. Every path the work tree differs from the Release
 // commit in counts, untracked files included (less what .gitignore leaves out), each read as it is: a path that is not
-// a regular file stops the export.
+// a regular file stops the export. A run that needs a full pass exports nothing.
 //
 // The model writes <out-dir>/status.md. A "reproduce" run has no model step: the export writes status.md from the
 // previous run's status (<out-dir>/previous-status.md, which plan.mjs leaves only when its digest checked out with the
-// previous edit set) when there is one, else a short status saying the edits were reproduced.
+// previous edit set) when there is one, else a short status saying the edits were reproduced, and adds under "Needs
+// you" each previous edit plan.mjs dropped (plan.json's `refusedPrevious`). With no model step, nothing but plan.mjs
+// wrote that folder, so plan.json is plan.mjs's own there.
 //
 //   node scripts/release/prep/export.mjs <out-dir>
 import { execFileSync } from "node:child_process";
@@ -33,6 +35,21 @@ export function exportInputs(env) {
   if (!EXPORTED.includes(kind)) throw new Error(`a ${JSON.stringify(kind)} run has no edit set to export`);
   if (!/^[0-9a-f]{40}$/u.test(release ?? "")) throw new Error(`RELEASE_PREP_RELEASE is not a full commit sha: ${JSON.stringify(release)}`);
   return { kind, release };
+}
+
+/**
+ * `status` with a "Needs you" line for each previous edit plan.mjs dropped (`refused`, plan.json's `refusedPrevious`:
+ * `{ path, reason }` each), at the end of its `## Needs you` section, or in a new one at its end.
+ */
+export function withDroppedPrevious(status, refused) {
+  const lines = refused.filter((entry) => typeof entry?.reason === "string").map(({ reason }) => `- The previous run's edit was dropped: ${reason}`);
+  if (lines.length === 0) return status;
+  const heading = /^## Needs you[ \t]*$/mu.exec(status);
+  if (heading === null) return `${status.trimEnd()}\n\n## Needs you\n\n${lines.join("\n")}\n`;
+  const start = heading.index + heading[0].length;
+  const next = /^## /mu.exec(status.slice(start));
+  const end = next === null ? status.length : start + next.index;
+  return `${status.slice(0, end).trimEnd()}\n${lines.join("\n")}\n${end < status.length ? `\n${status.slice(end)}` : ""}`;
 }
 
 /* v8 ignore start: the CLI shell over deriveEdits, exercised by running it against a throwaway repository. */
@@ -76,13 +93,17 @@ function readable(path) {
   }
 }
 
-/** Leaves <out-dir>/status.md: the model's; for a "reproduce" run without one, the previous run's or REPRODUCED_STATUS. */
+/**
+ * Leaves <out-dir>/status.md: the model's; for a "reproduce" run without one, the previous run's or
+ * REPRODUCED_STATUS, with the previous edits plan.mjs dropped (`withDroppedPrevious`).
+ */
 function leaveStatus(outDir, kind) {
   const status = join(outDir, "status.md");
   if (existsSync(status)) return;
   if (kind !== "reproduce") throw new Error(`the model step wrote no ${status}`);
   const previous = readable(join(outDir, "previous-status.md"));
-  writeFileSync(status, previous ?? REPRODUCED_STATUS);
+  const refused = JSON.parse(readFileSync(join(outDir, "plan.json"), "utf8")).refusedPrevious;
+  writeFileSync(status, withDroppedPrevious(previous ?? REPRODUCED_STATUS, Array.isArray(refused) ? refused : []));
 }
 
 function main(outDir) {

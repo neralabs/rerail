@@ -2,8 +2,8 @@
 // The plan step of a release-prep run (docs/release.md, "Release pull request"), in the agent job, which holds no write
 // token. It reads the open Release pull request, the status comment the app's bot keeps on it, the previous run's edit
 // set and the stable release, decides what kind of run this is, and checks the Release commit out detached with the
-// previous edit set applied to the work tree, so the model starts from the agent's last commit made again.
-// It writes <out-dir>/plan.json, which the model step reads, and the GitHub outputs `kind`, `head`, `release`, `stable`,
+// previous edit set applied to the work tree, so the model starts from the agent's last commit made again. It writes
+// <out-dir>/plan.json, which the model step reads, and the GitHub outputs `kind`, `head`, `release`, `stable`,
 // `watermark` and `reason` (why a full pass is due: `no-previous`), each empty when there is none. plan.json's
 // `stableMoved` says the stable release moved since the last run, so the model checks the lead again. For a model run
 // ("incremental" or "full") it also writes what the model would otherwise fetch, since the model runs no git, gh or npm
@@ -27,8 +27,10 @@
 //
 // RELEASE_PREP_PREVIOUS and RELEASE_PREP_PREVIOUS_STATUS name the previous run's edit set and status.md as the workflow
 // downloaded them (absent or unreadable: none). Neither is used unless the digest of both is the status comment's: then
-// the edit set is applied (a path reached through a symbolic link stops the run) and the status is copied to
-// <out-dir>/previous-status.md, which the model and export.mjs read.
+// the edit set is applied and the status is copied to <out-dir>/previous-status.md, which the model and export.mjs
+// read. An edit of a path release prep does not edit, or one the work tree cannot take (a symbolic link on the way, an
+// ancestor that is not a directory), is dropped rather than stopping the run, and plan.json's `refusedPrevious` names
+// each, for the status to report. A full pass (RELEASE_PREP_FULL) reads no previous edit set or status at all.
 // RELEASE_PREP_FULL=true asks for a full pass (workflow_dispatch's `full`), and RELEASE_PREP_PROMOTE names a version
 // being promoted whose lead the model checks too (workflow_dispatch's `promote`; plan.json's `promote`). It needs the
 // history of main back to the last watermark (no shallow clone), origin/main and the core tags fetched, and gh and npm.
@@ -38,18 +40,19 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyEdits, runDigest } from "./edits.mjs";
+import { applyEdits, editPath, runDigest } from "./edits.mjs";
 import { headCommits, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
-import { mergedPullRequests, planKind, prepPathRefusal, readDigest, readStableMark, readWatermark, relevantPullRequests } from "./rules.mjs";
+import { mergedPullRequests, planKind, prepPathRefusal, readDigest, readStableMark, readWatermark, relevantPullRequests, shown } from "./rules.mjs";
 import { BEFORE_MERGING } from "./before-merging.mjs";
 import { capped, commitList, firstParentCommits, prContext, shippingLines } from "./context.mjs";
 
 /**
  * The previous run's `{ edits, status }` from the text of the two files the workflow downloaded (null: none), when the
- * edit set is a JSON array and the digest of both is `digest`, the status comment's; else null, and the run is a full
- * pass that reuses neither.
+ * edit set is a JSON array and the digest of both is `digest`, the status comment's; else null, and a full pass is due.
+ * A `full` pass reads neither: it starts from the Release commit alone.
  */
-export function previousRun({ edits: text, status, digest }) {
+export function previousRun({ edits: text, status, digest, full = false }) {
+  if (full) return null;
   const edits = jsonArray(text);
   return edits !== null && status !== null && runDigest({ edits, status }) === digest ? { edits, status } : null;
 }
@@ -84,13 +87,41 @@ export function planRun({ commits, since, lastStable, stable, full, previous, pr
   return { kind, reason, since: since ?? "", watermark, head, release, prs, stable, stableMoved, stale, previousDigest: previous === null ? "" : previousDigest };
 }
 
+/** `path`'s leading paths, shortest first, `path` itself last: `a`, `a/b` and `a/b/c.md` for `a/b/c.md`. */
+const leadingPaths = (path) => path.split("/").map((_, index, segments) => segments.slice(0, index + 1).join("/"));
+
 /**
- * The first of `path`'s leading paths, `path` itself included (`a`, `a/b`, `a/b/c.md`), that `lstat` (null where
- * nothing is) finds a symbolic link, or undefined: a previous edit written there would land outside the path it names.
+ * The first of `path`'s leading paths, `path` itself included, that `lstat` (null where nothing is) finds a symbolic
+ * link, or undefined: a previous edit written there would land outside the path it names.
  */
-export function linkOnTheWay(path, lstat) {
-  const segments = path.split("/");
-  return segments.map((_, index) => segments.slice(0, index + 1).join("/")).find((leading) => lstat(leading)?.isSymbolicLink() === true);
+export const linkOnTheWay = (path, lstat) => leadingPaths(path).find((leading) => lstat(leading)?.isSymbolicLink() === true);
+
+/**
+ * Why a previous edit of `path`, a path release prep edits, cannot be written in the work tree, which `lstat` reads
+ * (null where nothing is), or null: a symbolic link on the way, an ancestor that is not a directory, or a path that is
+ * there but is not a regular file.
+ */
+function workTreeRefusal(path, lstat) {
+  const link = linkOnTheWay(path, lstat);
+  if (link !== undefined) return `\`${shown(path)}\` is reached through the symbolic link \`${shown(link)}\`: release prep edits only regular files`;
+  const blocked = leadingPaths(path).slice(0, -1).find((leading) => lstat(leading)?.isDirectory() === false);
+  if (blocked !== undefined) return `\`${shown(path)}\` is under \`${shown(blocked)}\`, which is not a directory in the work tree`;
+  return lstat(path)?.isFile() === false ? `\`${shown(path)}\` is not a regular file in the work tree` : null;
+}
+
+/**
+ * The previous run's `edits` split into those the plan applies (`kept`, in order) and those it drops (`refused`, one `{
+ * path, reason }` per path): an edit of a path release prep does not edit, or one the work tree, which `lstat` reads,
+ * cannot take (`workTreeRefusal`). It drops them rather than stopping, so a previous set never blocks a run, a full
+ * pass included. An edit of no known shape is kept: applyEdits finds it stale.
+ */
+export function previousRefusals(edits, lstat) {
+  const reasons = new Map();
+  for (const path of new Set(edits.map(editPath))) {
+    const reason = path === undefined ? null : (prepPathRefusal(path) ?? workTreeRefusal(path, lstat));
+    if (reason !== null) reasons.set(path, reason);
+  }
+  return { kept: edits.filter((edit) => !reasons.has(editPath(edit))), refused: [...reasons].map(([path, reason]) => ({ path, reason })) };
 }
 
 /* v8 ignore start: the CLI shell over planRun, exercised by running it against a throwaway repository. */
@@ -144,16 +175,9 @@ function mergedSince(since, watermark) {
 /** The status comment's watermark when it is on the way to `watermark`, else null (the run is then full). */
 const usableSince = (since, watermark) => (since !== null && gitOk(["merge-base", "--is-ancestor", since, watermark]) ? since : null);
 
-/**
- * Writes `files` (path to text, null: deleted) into the work tree. Each is a path release prep edits, as push.mjs
- * applied it, reached through no symbolic link.
- */
+/** Writes `files` (path to text, null: deleted) into the work tree: the edits `previousRefusals` kept. */
 function writeFiles(files) {
   for (const [path, content] of files) {
-    const refusal = prepPathRefusal(path);
-    if (refusal !== null) throw new Error(`the previous edit set changes a path release prep does not edit: ${refusal}`);
-    const link = linkOnTheWay(path, (leading) => lstatSync(leading, { throwIfNoEntry: false }) ?? null);
-    if (link !== undefined) throw new Error(`the previous edit set changes \`${path}\` through the symbolic link \`${link}\`: release prep edits only regular files`);
     if (content === null) rmSync(path, { force: true });
     else {
       mkdirSync(dirname(path), { recursive: true });
@@ -165,24 +189,30 @@ function writeFiles(files) {
 /** The text of the downloaded file the environment variable `name` names, or null with none. */
 const downloaded = (name) => (process.env[name] ? readable(process.env[name]) : null);
 
+/** `lstat` of a path in the work tree, null where nothing is. */
+const workTreeStat = (path) => lstatSync(path, { throwIfNoEntry: false }) ?? null;
+
 /**
  * The plan of a run with an open Release pull request `pull` whose commits are `commits`; checks the Release commit out
- * with the previous edit set applied, and leaves the previous run's status in <out-dir>/previous-status.md when it was
- * verified with that edit set.
+ * with the previous edit set applied, less the edits `previousRefusals` drops (plan.json's `refusedPrevious`), and
+ * leaves the previous run's status in <out-dir>/previous-status.md when it was verified with that edit set. A full
+ * pass starts from the Release commit alone: it reads no previous edit set or status.
  */
 function releasePlan(outDir, pull, commits) {
   const { markers } = statusComments(gh, pull);
   const body = markers?.body ?? "";
   const since = usableSince(readWatermark(body), commits.watermark);
   const previousDigest = readDigest(body);
-  const verified = previousRun({ edits: downloaded("RELEASE_PREP_PREVIOUS"), status: downloaded("RELEASE_PREP_PREVIOUS_STATUS"), digest: previousDigest });
+  const full = process.env.RELEASE_PREP_FULL === "true";
+  const verified = previousRun({ edits: downloaded("RELEASE_PREP_PREVIOUS"), status: downloaded("RELEASE_PREP_PREVIOUS_STATUS"), digest: previousDigest, full });
   const previous = verified?.edits ?? null;
   if (verified !== null) writeFileSync(join(outDir, "previous-status.md"), verified.status);
   git(["checkout", "--quiet", "--detach", commits.release]);
-  const { files, stale } = previous === null ? { files: new Map(), stale: [] } : applyEdits(textIn(commits.release), previous);
+  const { kept, refused } = previousRefusals(previous ?? [], workTreeStat);
+  const { files, stale } = applyEdits(textIn(commits.release), kept);
   writeFiles(files);
-  const input = { commits, since, lastStable: readStableMark(body), stable: npmStable(run), full: process.env.RELEASE_PREP_FULL === "true", previous, previousDigest, merged: mergedSince(since, commits.watermark), stale };
-  return { ...planRun(input), mergedTree: git(["rev-parse", `${commits.release}^{tree}`]) };
+  const input = { commits, since, lastStable: readStableMark(body), stable: npmStable(run), full, previous, previousDigest, merged: mergedSince(since, commits.watermark), stale };
+  return { ...planRun(input), refusedPrevious: refused, mergedTree: git(["rev-parse", `${commits.release}^{tree}`]) };
 }
 
 /** The most characters one commit's diff in context/diffs/ keeps. */

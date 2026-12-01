@@ -1,7 +1,7 @@
 name: Release prep
 
-# After every rebuild of the Release pull request (release-pr.yml), and by hand, puts the release-prep agent's one commit
-# back on top of the bot's Release commit, and keeps the status comment current (docs/release.md, "Release pull
+# After every rebuild of the Release pull request (release-pr.yml), and by hand, puts the release-prep agent's one
+# commit back on top of the bot's Release commit, and keeps the status comment current (docs/release.md, "Release pull
 # request"):
 #   - agent (no write token): plan.mjs reads the Release pull request, its status comment, the previous run's edit set
 #     and the stable release, checks the Release commit out with that edit set applied, and decides the run's kind
@@ -34,9 +34,11 @@ name: Release prep
 # Code runs read-only commands such as `echo` without asking in any mode, so its permission rules alone would let the
 # Bedrock key out into the public status comment.
 #
-# One run at a time, never cancelled. A rebuild during a run moves the branch under it: the push step pushes nothing but
-# keeps the run's edit set and records it in the status comment, so the rebuild's own run, queued here, starts from it
-# and checks only what merged after.
+# One run at a time, and a running one is never cancelled. A rebuild during a run moves the branch under it: the push
+# step pushes nothing but keeps the run's edit set and records it in the status comment, so the next run starts from it
+# and checks only what merged after. GitHub keeps one pending run per group and cancels the older pending one, so in a
+# burst of rebuilds only the newest waits; nothing kept is lost, but a queued dispatch (`full=true` among them) can be
+# replaced by a later rebuild's run and must be started again.
 
 on:
   workflow_run:
@@ -45,7 +47,9 @@ on:
   workflow_dispatch:
     inputs:
       full:
-        description: Run a full pass, checking every entry and checklist item since the stable release, not only what merged since the last run.
+        description: >-
+          Run a full pass, checking every entry and checklist item since the stable release, not only what merged
+          since the last run.
         type: boolean
         default: false
       promote:
@@ -165,7 +169,8 @@ jobs:
 
       # base-action, not the top-level action: the top-level one reads the triggering event, refuses a bot actor (a
       # rebuild after the app's own push to main), and starts in auto mode unless told otherwise. base-action runs the
-      # CLI with these inputs and nothing else, and sets up Node.js itself, at NODE_VERSION. The model gets no GitHub token: the plan step fetched what it reads.
+      # CLI with these inputs and nothing else, and sets up Node.js itself, at NODE_VERSION. The model gets no GitHub
+      # token: the plan step fetched what it reads.
       # The repository variable RELEASE_PREP_MODEL holds the Bedrock model id or inference profile.
       # Tools: Glob and Grep exist only when --tools names them; Bash is there for the three scripts alone.
       # Permissions: dontAsk denies what no allow rule covers. The allow rules name the run's files to write and the
@@ -308,11 +313,11 @@ jobs:
           export RELEASE_PREP_REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           node scripts/release/prep/push.mjs "$RUNNER_TEMP/out" "$RUNNER_TEMP/agent"
 
-      # push.mjs writes out/edits.json once the branch holds the commit, or once it knows the branch moved under the run,
-      # before it writes the comment, so the set is kept even when the comment failed; a "foreign" or "needs-full" run
-      # writes none, and no status is kept without it. A failed run's artifact is never read: the next run looks only at
-      # successful runs, so it starts from the last successful one's, whose digest the comment still records (the failed
-      # write left it as it was). That is safe: it pushes again.
+      # push.mjs writes out/edits.json once the branch holds the commit, or once it knows the branch moved under the
+      # run, before it writes the comment, so the set is kept even when the comment failed; a "foreign" or "needs-full"
+      # run writes none, and no status is kept without it. A failed run's artifact is never read: the next run looks
+      # only at successful runs, so it starts from the last successful one's, whose digest the comment still records
+      # (the failed write left it as it was). That is safe: it pushes again.
       - id: applied
         name: Find the kept edit set
         if: always()

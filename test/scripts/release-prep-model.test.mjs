@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
-import { exportInputs } from "../../scripts/release/prep/export.mjs";
+import { exportInputs, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
 import { capped, commitList, firstParentCommits, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
 import { LEAD_WORDS, leadWords, notesCheck, notesRefusals } from "../../scripts/release/prep/notes-check.mjs";
 import { toolRefusal, within } from "../../scripts/release/prep/tool-guard.mjs";
@@ -230,6 +230,26 @@ describe("exportInputs", () => {
   });
   it("exports for no run that needs a full pass", () => {
     expect(() => exportInputs({ RELEASE_PREP_KIND: "needs-full", RELEASE_PREP_RELEASE: release })).toThrow(/no edit set/u);
+  });
+});
+
+describe("withDroppedPrevious", () => {
+  const refused = [{ path: "src/a.ts", reason: "`src/a.ts` is not a path release prep edits" }];
+  const line = "- The previous run's edit was dropped: `src/a.ts` is not a path release prep edits";
+
+  it("adds a Needs you section naming each previous edit the plan step dropped", () => {
+    expect(withDroppedPrevious("Reproduced.\n", refused)).toBe(`Reproduced.\n\n## Needs you\n\n${line}\n`);
+  });
+
+  it("adds the lines at the end of the status's own Needs you section", () => {
+    const status = "## Checklist status\n\n- ok\n\n## Needs you\n\n- one\n\n## Changes this run\n\n- none\n";
+    expect(withDroppedPrevious(status, refused)).toBe(`## Checklist status\n\n- ok\n\n## Needs you\n\n- one\n${line}\n\n## Changes this run\n\n- none\n`);
+    expect(withDroppedPrevious("## Needs you\n\n- one\n", refused)).toBe(`## Needs you\n\n- one\n${line}\n`);
+  });
+
+  it("leaves the status as it is with nothing dropped, and ignores an entry with no reason", () => {
+    expect(withDroppedPrevious("s\n", [])).toBe("s\n");
+    expect(withDroppedPrevious("s\n", [{ path: "x" }, null])).toBe("s\n");
   });
 });
 

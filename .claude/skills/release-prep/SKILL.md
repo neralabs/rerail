@@ -24,10 +24,11 @@ answers in files, not in memory: a full pass does not fit in your context.
    writes the context), with `<out-dir>` an absolute path outside the clone, then run `/release-prep <out-dir>` in
    that clone."
 2. Read `plan.json`: `kind`, `since`, `watermark`, `release`, `prs`, `stable`, `stableMoved` (the stable release moved
-   since the last run), `stale`, and `paths`: `workspace` (the work tree, where you are), `out` (the run's folder),
-   `stable` (the repository at the stable release's tag; empty when the plan step made none) and `trusted` (where the
-   three scripts run from). Unless `kind` is `incremental` or `full`, write nothing and stop, naming the kind: a
-   `reproduce`, `needs-full`, `skip` or `foreign` run has no model step.
+   since the last run), `stale`, `refusedPrevious` (the previous run's edits the plan step dropped, each with its path
+   and reason), and `paths`: `workspace` (the work tree, where you are), `out` (the run's folder), `stable` (the
+   repository at the stable release's tag; empty when the plan step made none) and `trusted` (where the three scripts
+   run from). Unless `kind` is `incremental` or `full`, write nothing and stop, naming the kind: a `reproduce`,
+   `needs-full`, `skip` or `foreign` run has no model step.
 3. `out` must not be inside `workspace`: files the run leaves inside the work tree would count as its edits. When it
    is, write nothing and stop.
 
@@ -137,8 +138,8 @@ fix under "Needs you", and rewrite every `fixed` finding of that agent's finding
 
 Start one `release-prep-lead` (mode `release`, for the version released) when there is no current lead, when a
 findings file holds a `lead-impact` finding whose evidence starts `upgrader:`, when `stale` holds a `{ lead }`, when
-`stableMoved` is true, or on a full pass. Give it the baseline path, the current lead verbatim, and every `upgrader:` line (Grep `upgrader:` in
-`<out>/findings/`).
+`stableMoved` is true, or on a full pass. Give it the baseline path, the current lead verbatim, and every `upgrader:`
+line (Grep `upgrader:` in `<out>/findings/`).
 
 - `unchanged`: change nothing.
 - `rewrite`: write `<out>/edits/lead-release.json` as `{ "edits": [{ "lead": "<the new paragraph>" }] }` and apply it
@@ -185,10 +186,10 @@ counts as none: build the status afresh.
   ticket ids and old product names only, where it looked, and that customer names, internal names and internal URLs
   are the merger's to check.
 - **Needs you:** `- <file or location>: <what is wrong, and what you propose>`, for every `needs-you` finding, every
-  stale edit dropped, every set still stale or refused after its second try, every refused path, and every check that
-  failed or did not run. Keep a previous line that still holds; remove one this run fixed. A scrub hit outside the
-  editable files is named by location only: commit hash, PR number and field, or file and line. With none, write
-  `- Nothing from the run's checks.`
+  stale edit dropped, every entry of `refusedPrevious` (its path and reason), every set still stale or refused after its
+  second try, every refused path, and every check that failed or did not run. Keep a previous line that still holds;
+  remove one this run fixed. A scrub hit outside the editable files is named by location only: commit hash, PR number
+  and field, or file and line. With none, write `- Nothing from the run's checks.`
 - **Changes this run:** one line per path in the last notes check's `changed`, ``- `<path>`: <what changed and why>``.
   Say when an entry or doc a PR author wrote was corrected, retyped, shortened, merged or deleted. With none, write
   `- Nothing.`
