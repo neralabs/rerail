@@ -221,6 +221,7 @@ pub(crate) const CPO_CAT: u32 = 1;
 pub(crate) const CPO_DOT: u32 = 2;
 pub(crate) const CPO_MADE: u32 = 3;
 pub(crate) const CPO_NONE: u32 = 4;
+pub(crate) const CPO_NODE: u32 = 5;
 
 pub(crate) const NONE: u32 = u32::MAX;
 
@@ -340,6 +341,7 @@ impl ClassPart {
             Some(Opnd::Sym(a)) => [CPO_SYM, self.val(n, a)?, NONE, 0],
             Some(Opnd::Cat(a, b, dot)) => [if dot { CPO_DOT } else { CPO_CAT }, self.val(n, a)?, self.val(n, b)?, 0],
             Some(Opnd::Made(a)) => [CPO_MADE, self.val(n, a)?, NONE, 0],
+            Some(Opnd::Node(a)) => [CPO_NODE, self.val(n, a)?, NONE, 0],
         };
         Ok(())
     }
@@ -681,6 +683,12 @@ impl ClassPart {
     /// (`HAS_AXIS`).
     pub fn viewed(mut self, dir: u64, kind: u32, rows: u32, walk: u32, table: u64, nset: u32) -> ClassPart {
         (self.vdir, self.vkind, self.vrows, self.vwalk, self.vset, self.vnset) = (dir, kind, rows, walk, table, nset);
+        self
+    }
+
+    /// Its node texts read through the node view of directory reference `dir` (`ViewInPlace::dir_ref`; `Opnd::Node`).
+    pub fn node_view(mut self, dir: u64) -> ClassPart {
+        self.ndir = dir;
         self
     }
 
@@ -1132,6 +1140,14 @@ impl Arena {
             (off + len <= room).then(|| std::slice::from_raw_parts(self.0.buffer.contents().cast::<u8>().add((16 + 4 * slots + off) as usize), len as usize))
         }
     }
+}
+
+/// Whether a part of a launch read a node's text its node view does not hold (`parts.uglykl`'s `TX_HOST`), its launch
+/// done: its stratum's rows are the host's.
+#[cfg(feature = "device")]
+fn arena_host(tx: &rerail_accel_gpu::gpu::join::Held) -> bool {
+    // SAFETY: the launch is done; the buffer holds its four words.
+    unsafe { *tx.buffer.contents().cast::<u32>().add(3) != 0 }
 }
 
 /// The bytes a launch's arena gave out, or wanted (`arena`'s count), its launch done.
@@ -1641,6 +1657,9 @@ impl Launch {
         let ctl = &held[2];
         // The made texts past the arena's room: twice what they wanted.
         let wanted = arena_wanted(&held[4]);
+        if arena_host(&held[4]) {
+            return Err("a node's text no read of its batch's tape finds (a comment no node is, or a node of no document of the batch's)".into());
+        }
         let mut grow = wanted > self.arena;
         if grow {
             self.arena = (2 * wanted).next_power_of_two();
@@ -2248,6 +2267,9 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         }
         // The heads' made texts in their rows so far named, the launch done: the next starts from symbols.
         let tx_wanted = arena_wanted(&tx);
+        if arena_host(&tx) {
+            return Err("a node's text no read of its batch's tape finds (a comment no node is, or a node of no document of the batch's)".into());
+        }
         if let Some(name) = name.as_mut() {
             ran.named += name(&Arena(tx), &n)?;
         } else {

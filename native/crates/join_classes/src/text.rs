@@ -367,6 +367,8 @@ pub enum Opnd {
     Sym(Val),
     Cat(Val, Val, bool),
     Made(Val),
+    /// A node's text whole (`rr_node_text_any`), read through its part's node view (`ClassPart::node_view`).
+    Node(Val),
 }
 
 /// How a made text is made of its X (`row_text`'s): a cat of X and Y, dotted where X is not empty (op 0) or not
@@ -443,6 +445,9 @@ fn opnd_bytes<const S: usize>(atoms: *const u8, book: &Texts, o: Opnd, c: &Chunk
                 }
                 true
             }
+            // The device's alone (`CPO_NODE`): the CPU's classes read a node's text through their walk's source
+            // (setfix's `NodeText` part), never as an operand. None held.
+            Opnd::Node(_) => false,
         }
     }
 }

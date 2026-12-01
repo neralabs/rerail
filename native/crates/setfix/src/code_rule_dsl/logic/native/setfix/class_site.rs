@@ -3155,6 +3155,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
             Kind::ViewJoin => "Probe",
             Kind::ViewSemi => "Semi",
             Kind::ViewAnti => "Anti",
+            Kind::NodeText => "MadeText",
             _ => kind.name(),
         });
         let part = match kind {
@@ -3359,7 +3360,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
             }
             // A text part (`text_step`'s), a site of atoms' ids as the CPU's (`Book::of_ids`): a made text's value its
             // place in the launch's arena, read in its class alone (`made_readers`), or the atom it is.
-            Kind::MadeText | Kind::TextIs | Kind::TextOp => {
+            Kind::MadeText | Kind::TextIs | Kind::TextOp | Kind::NodeText => {
                 use rerail_join_classes::text::{Make, Opnd};
                 let op = |o: TOp| match o {
                     TOp::Sym(k) => Opnd::Sym(val(k)),
@@ -3380,7 +3381,21 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     }
                     TextPart::Is { range, y, keep } => ClassPart::text_op(Opnd::Made(Val::Slot(range)), Opnd::Sym(val(y)), 0, keep, false)?,
                     TextPart::Op { x, y, op: o, keep, split } => ClassPart::text_op(op(x), op(y), o, keep, split)?,
-                    TextPart::Node { .. } | TextPart::Func { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => return Err("a text part the device has no form of"),
+                    // A node's text whole, read where its document's source lies through the long-text nodes' view in
+                    // place (`Source::node_texts_in_place`), as the program's node-text `ROWTEXT` reads it.
+                    TextPart::Node { from, to, found } => {
+                        let Step::Func { texts, .. } = step else { return Err("a node's text of no function") };
+                        let h = texts.as_ref().ok_or("a node's text of no long-text nodes bound")?;
+                        let src = match &**j.bound(h) {
+                            NodeTexts::Held(n) => Some(std::sync::Arc::clone(n)),
+                            NodeTexts::At(at) => at.upgrade().and_then(|d| crate::code_rule_dsl::facts::vtab::bound_source_in(&d, crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES)),
+                        };
+                        let view = src.and_then(|s| s.node_texts_in_place()).ok_or("a node's text with no node view in place")?;
+                        let dir = view.dir_ref().ok_or("a node view's directory in no block")?;
+                        c.views.push((c.parts.len(), view, None));
+                        ClassPart::made_text(Opnd::Node(Val::Slot(from)), Make::Copy, to, found)?.node_view(dir)
+                    }
+                    TextPart::Func { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => return Err("a text part the device has no form of"),
                 }
             }
             // A string join (`TextPart::StrJoin`, the walk's `Step::StrJoin`): its relation probed by the binding's keys

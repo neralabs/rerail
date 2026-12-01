@@ -1518,6 +1518,13 @@ UKL_DEFINE_KERNEL(classes, class_sort,
 #define CPO_DOT 2u
 #define CPO_MADE 3u
 #define CPO_NONE 4u
+// A node's text whole (`rr_node_text_any`), read where its document's source lies through the part's node view
+// (`ClassPart::ndir`, `<ukl/view_walks.h>`'s `vw_node_span`): no row where it has none; the host's where the view holds
+// no text of it (`TX_HOST`).
+#define CPO_NODE 5u
+// The arena's fourth word (`tx[3]`): set where a part read a node's text its node view does not hold (a comment no node
+// is, a node of no document of the batch's). Its stratum is the host's (`device::arena_host`).
+#define TX_HOST 3u
 
 #define CPT_PARAMS , UKL_GLOBAL uint32_t* tx, CPB atoms, UklBlocks AB
 #define CPT_ARGS , tx, atoms, AB
@@ -1615,6 +1622,16 @@ UKL_INLINE CpTxt cp_txt(CPP p, uint32_t o, UKL_PRIVATE const int64_t* s, UKL_PRI
     x.dot = 0u;
     if (d[0] == CPO_NONE) return x;
     int64_t v = cp_val(p, s, d[1]);
+#ifdef CP_VIEWS
+    if (d[0] == CPO_NODE) {
+        bool unheld = false, none = false;
+        CPB at = (CPB)vw_node_span(AB, vw_dir(AB, p->ndir), v, true, &x.al, &unheld, &none);
+        if (unheld) ukl_atomic_store(&tx[TX_HOST], 1u);
+        if (at != (CPB)0) x.a = at;
+        *held = *held && at != (CPB)0 && !unheld && !none;
+        return x;
+    }
+#endif
     if (d[0] == CPO_MADE) {
         uint64_t off = ((uint64_t)v >> 24) & ((1ul << 39) - 1ul);
         uint32_t len = (uint32_t)(v & 0xffffff);
@@ -1779,7 +1796,10 @@ UKL_INLINE bool cp_text_out(CPP p, UKL_PRIVATE int64_t* s, uint32_t off, uint32_
 
 UKL_INLINE bool cp_made_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS) {
     bool held = true;
-    CpTxt x = cp_txt(p, 0u, s, &held CPT_ARGS), y = cp_txt(p, 1u, s, &held CPT_ARGS), z = cp_txt(p, 2u, s, &held CPT_ARGS);
+    CpTxt x = cp_txt(p, 0u, s, &held CPT_ARGS);
+    // A node of no text: no row (the host's, where its view holds none: `TX_HOST`).
+    if (!held && p->topnd[0][0] == CPO_NODE) return false;
+    CpTxt y = cp_txt(p, 1u, s, &held CPT_ARGS), z = cp_txt(p, 2u, s, &held CPT_ARGS);
     uint32_t lx = cp_txt_len(x), ly = cp_txt_len(y), lz = cp_txt_len(z);
     uint32_t m = p->tmake;
     // X's bytes kept (`from..from + n`), and the text's length.

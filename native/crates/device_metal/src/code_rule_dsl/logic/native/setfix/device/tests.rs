@@ -4092,8 +4092,13 @@ head v0 v2");
                     // long-text twin's, and one an atom's key reads (its atom found), by a stage of its own. Where
                     // heads' made texts are found (`found_heads`, decision 0735), by its copy stage: a stage making
                     // texts never writes the arena of one value a content.
-                    if !negated {
-                        let own = f == "rr_node_text_any" && !super::found_heads();
+                    // The text of any length read by its class (views in place, node text): a made text of the node's
+                    // span, read where its document's source lies. The long-text twin's, the program's: its text made
+                    // in the join's stage or its own.
+                    if f == "rr_node_text_any" {
+                        assert!(r.classes == 1 && r.classes_refused.is_none(), "{f} (negated: {negated}): its class: {r:?}");
+                    } else if !negated {
+                        let own = !super::found_heads();
                         assert_eq!(r.stages, if own { 1 } else { 2 }, "{f}: its text made in the join's stage or its own: {r:?}");
                     }
                 }
@@ -4145,8 +4150,8 @@ head v0 v2");
                     // A stranger's run is read on the device or refused, never a row dropped (the rows below).
                     if extra.is_none() {
                         assert!(r.refused.is_none(), "{what}: read on the device: {r:?}");
-                        // Where heads' made texts are found (`found_heads`, decision 0735), by its copy stage.
-                        assert_eq!(r.stages, if super::found_heads() { 3 } else { 2 }, "{what}: the text made in the view's stage: {r:?}");
+                        // Its class: the child view walked by its parent, each child's text read through the node view.
+                        assert!(r.classes == 1 && r.classes_refused.is_none(), "{what}: its class: {r:?}");
                     }
                 }
                 let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
