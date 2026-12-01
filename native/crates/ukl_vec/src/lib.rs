@@ -58,7 +58,14 @@ impl Source {
     pub fn place(&self, at: u32) -> String {
         match self.expanded.origin(at) {
             Some((o, off)) if o.exp == 0 => self.at(o.file, off),
-            Some((o, _)) => format!("{} (in an expansion)", self.at(o.file, o.off)),
+            // An expansion's text has no place of its own: the file's text just before it (its macro's use).
+            Some((o, _)) => {
+                let k = self.expanded.origins.partition_point(|x| x.at <= at);
+                match self.expanded.origins[..k].iter().rev().find(|x| x.exp == 0 && x.at < o.at) {
+                    Some(b) => format!("{} (in an expansion)", self.at(b.file, b.off + (o.at - b.at).saturating_sub(1))),
+                    None => "an expansion".to_string(),
+                }
+            }
             None => format!("byte {at}"),
         }
     }
@@ -76,9 +83,17 @@ impl Source {
     }
 }
 
-/// The preprocessing of this path (`rerail_ukl::Preprocess::vector`): the `Vec` backend's, its SIMD groups 32 lanes.
+/// The preprocessing of this path (`rerail_ukl::Preprocess::vector`): the `Vec` backend's, its SIMD groups the
+/// program's (`UKL_SIMD_WIDTH`, which a program may define before its includes), else the shim's 32 lanes.
 pub fn preprocess() -> rerail_ukl::Preprocess {
     rerail_ukl::Preprocess::vector()
+}
+
+/// `preprocess` for SIMD groups of `w` lanes (`UKL_SIMD_WIDTH`): a kernel the CPU runs a group of one SIMD group of
+/// its natural width (`rs::kernel_group`). A program that defines the width defines this one.
+pub fn preprocess_at(w: u32) -> rerail_ukl::Preprocess {
+    let width = format!("{w}u");
+    preprocess().define("UKL_SIMD_WIDTH", Some(width.as_str()))
 }
 
 /// The kernel `text` at `path` preprocessed for this path (`preprocess`), with `dirs` searched for its own includes.
@@ -116,6 +131,88 @@ pub fn program(p: &rerail_ukl::Preprocess, main: &str) -> Result<lower::Program,
     let s = source_of(p, main)?;
     let tape = c_tape(&s)?;
     lower::lower(&s, &tape)
+}
+
+/// Each kernel of the program `text` (at `path`, preprocessed as the CPU device's vector path does: `rerail-gpu`'s
+/// `vec::library`) as Rust of groups of one SIMD group of `w` lanes (`rs::kernel_group`): its name and its module's
+/// text, in the program's order. A kernel it cannot write is the error, named.
+pub fn group_rust(path: &str, text: &str, w: u32) -> Result<Vec<(String, String)>, Error> {
+    let p = program(&preprocess_at(w).file(path, text), path)?;
+    let mut out = Vec::new();
+    for (k, f) in p.funcs.iter().enumerate().filter(|(_, f)| f.kernel) {
+        let vk = vector::vectorize(&p, k as u32).map_err(|e| Error(format!("{}: {}", f.name, e.0)))?;
+        out.push((f.name.clone(), rs::kernel_group(&p, &vk, w).map_err(|e| Error(format!("{}: {}", f.name, e.0)))?));
+    }
+    Ok(out)
+}
+
+/// `group_rust` of several programs (each its path and text) at once: each function that is written once for its
+/// calls (`rs::Joins`) of one shape in all their kernels, its calls' shapes in every kernel joined, so the kernels'
+/// instances of a function the programs share are one (`rs::share`). Rounds until the shapes settle. The 64-bit lane
+/// operations their Rust has (`rs::wide_ops`) are added to `wide`. For target `t` (`rs::Target`).
+pub fn group_rust_joined(programs: &[(String, String)], w: u32, t: rs::Target, wide: &mut std::collections::BTreeSet<String>) -> Result<Vec<Vec<(String, String)>>, Error> {
+    let progs: Vec<_> = programs.iter().map(|(path, text)| program(&preprocess_at(w).file(path.as_str(), text.as_str()), path)).collect::<Result<_, _>>()?;
+    let mut kernels = Vec::new();
+    for p in &progs {
+        let mut ks = Vec::new();
+        for (k, f) in p.funcs.iter().enumerate().filter(|(_, f)| f.kernel) {
+            // A kernel whose barriers need its callees' bodies of each context (one value where a body of all its
+            // calls would make it each lane's, a sync point under control that varies): `vectorize`'s.
+            let vk = match vector::vectorize_joining(p, k as u32, vector::GROUP_JOIN_NODES) {
+                Ok(vk) => vk,
+                Err(_) => vector::vectorize(p, k as u32).map_err(|e| Error(format!("{}: {}", f.name, e.0)))?,
+            };
+            ks.push((f.name.clone(), vk));
+        }
+        kernels.push(ks);
+    }
+    // A function whose instance of the shapes joined across the kernels is refused (an offset of a thread's array
+    // made each lane's) is joined in each kernel alone, as `group_rust` writes it.
+    let mut alone: Vec<String> = Vec::new();
+    let mut seed = rs::Joins::default();
+    'rounds: for _ in 0..64 {
+        // A round's operations are its Rust's: the last round's stand.
+        wide.clear();
+        let mut next = seed.clone();
+        let mut out = Vec::new();
+        for (p, ks) in progs.iter().zip(&kernels) {
+            let mut o = Vec::new();
+            for (name, vk) in ks {
+                let mut failed = None;
+                let (rust, mut joins, ops) = match rs::kernel_group_joined(p, vk, w, t, &seed, &mut failed) {
+                    Ok(x) => x,
+                    Err(_) => match failed {
+                        Some(f) if seed.remove(&f) => {
+                            alone.push(f);
+                            continue 'rounds;
+                        }
+                        // Of a function the shapes reach through its callers: the kernel's own joins alone, and none
+                        // of its shapes given to the others.
+                        _ => match rs::kernel_group_joined(p, vk, w, t, &rs::Joins::default(), &mut None) {
+                            Ok((rust, _, ops)) => {
+                                wide.extend(ops);
+                                o.push((name.clone(), rust));
+                                continue;
+                            }
+                            Err(e) => return Err(Error(format!("{name}: {}", e.0))),
+                        },
+                    },
+                };
+                for f in &alone {
+                    joins.remove(f);
+                }
+                next.join(&joins);
+                wide.extend(ops);
+                o.push((name.clone(), rust));
+            }
+            out.push(o);
+        }
+        if next == seed {
+            return Ok(out);
+        }
+        seed = next;
+    }
+    Err(Error("the kernels' joined shapes did not settle in 64 rounds".into()))
 }
 
 /// The C tape of `source` (tree-sitter-c's, from its tokens), or where the parser refused it.

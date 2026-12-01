@@ -1,0 +1,18 @@
+// A threadgroup's sum: SIMD groups reduce, then meet in threadgroup memory
+// across a barrier. On a GPU the barrier is one instruction; on the CPU's
+// vector path it cuts the kernel into phases (decision 0567).
+#include <ukl/group.h>
+
+UKL_DEFINE_KERNEL(explorer, group_sum,
+                  ROBUFFER, uint32_t, in,      "[n]",
+                  RWBUFFER, uint32_t, sums,    "[groups]",
+                  SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,  // threadgroup memory
+                  GID0,     uint32_t, i,       ,
+                  TGID0,    uint32_t, g,       ,
+                  LID0,     uint32_t, lid,     ,
+                  LSZ0,     uint32_t, lsz,     )
+{
+    uint32_t s = ukl_tg_sum(in[i], lid, lsz, scratch __UKL_ARGS);
+    if (lid == 0u)
+        sums[g] = s;
+}

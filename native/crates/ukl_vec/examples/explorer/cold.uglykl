@@ -1,0 +1,27 @@
+// A cold path (decision 0739): a rare case moved out of the vector code.
+// UKL_UNLIKELY marks the branch; UKL_COLD keeps the callee a function of its
+// own, which the CPU runs a lane at a time, scalar, off the hot loop.
+#include <ukl/backend.h>
+
+UKL_COLD uint32_t slow_hash(uint32_t v)
+{
+    for (uint32_t r = 0u; r < 16u; r++)
+        v = (v ^ (v >> 15)) * 0x2c1b3c6du;
+    return v;
+}
+
+UKL_DEFINE_KERNEL(explorer, cold,
+                  ROBUFFER, uint32_t, in,  "[n]",
+                  RWBUFFER, uint32_t, out, "[n]",
+                  ARGS,     uint32_t, n,   ,
+                  GID0,     uint32_t, i,   )
+{
+    if (i >= n)
+        return;
+    uint32_t v = in[i];
+    if (UKL_UNLIKELY(v == 0xffffffffu))
+        v = slow_hash(v);
+    else
+        v = v * 3u + 1u;
+    out[i] = v;
+}

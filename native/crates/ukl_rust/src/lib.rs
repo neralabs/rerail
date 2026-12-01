@@ -8,6 +8,10 @@
 pub mod label_parents_w8;
 #[cfg(target_arch = "aarch64")]
 pub mod label_leaves_w8;
+/// x86-64's operations of the generator's vector Rust (rerail-ukl-vec's `rs::Target::Avx2` and `Avx512`, decision
+/// 0747): NEON's names at AVX2's 8 lanes and AVX-512's 16.
+#[cfg(target_arch = "x86_64")]
+pub mod x86;
 pub mod join_program;
 pub mod lanes;
 pub mod stage_prof;

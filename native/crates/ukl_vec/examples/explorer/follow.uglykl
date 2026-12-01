@@ -1,0 +1,30 @@
+// No address in device memory (decision 0749). A record names another
+// block by a reference: its descriptor in the high 32 bits, an offset in the
+// low 32. The launch binds the blocks (UKL_BLOCKS3) and their descriptors;
+// the kernel resolves a reference into a pointer held only in a register.
+#include <ukl/blocks.h>
+
+typedef struct Table {
+    uint64_t words;   // a reference: descriptor << 32 | offset
+    uint32_t n;
+    uint32_t pad;
+} Table;
+UKL_STATIC_ASSERT(sizeof(Table) == 16, "Table: size");
+
+UKL_DEFINE_KERNEL(explorer, follow,
+                  ROBUFFER, Table,    dir, "[2]",
+                  RWBUFFER, uint32_t, out, "[2]",
+                  UKL_BLOCKS3,                 // three block rows + `blkd`
+                  GID0,     uint32_t, i,   )
+{
+    if (i < 2u) {
+        UklBlocks8 B = UKL_BLOCKS3_BOUND;
+        uint64_t r = dir[i].words;
+        UKL_GLOBAL const uint32_t* w =
+            (UKL_GLOBAL const uint32_t*)(ukl_block8_in(&B, (uint32_t)(r >> 32)) + (uint32_t)r);
+        uint32_t sum = 0u;
+        for (uint32_t k = 0u; k < dir[i].n; k++)
+            sum += w[k];
+        out[i] = sum;
+    }
+}
