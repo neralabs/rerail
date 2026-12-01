@@ -5,6 +5,12 @@ import { expect, test } from "./dashboard-test.js";
 const rowOf = (page: Page, id: string) => page.locator(`#content .srow[data-i="${id}"]`);
 /** The selected session's header, which carries its full id as `data-session`. */
 const headerId = (page: Page) => page.locator("#content .shead");
+/**
+ * Waits until the selected session's transcript is drawn. Its violation cards come from the session's violations read
+ * and can show while the transcript still says Loading…; event rows come only from the transcript's own reads, and its
+ * first page is drawn in one render, so a case that reads the transcript's rows or layout waits for one row first.
+ */
+const transcriptDrawn = (page: Page) => page.locator("#content .tl .evt").first().waitFor();
 
 test.describe("History by session", () => {
   test("mature: the open session is selected first and reads live, with its counts on the row", async ({ page, rerail }) => {
@@ -110,6 +116,7 @@ test.describe("History by session", () => {
     await page.setViewportSize({ width: 1280, height: 520 });
     await page.goto(await rerail.dashboard("mature", { hash: "sessions" }));
     await page.locator("#content .tl .corr").first().waitFor();
+    await transcriptDrawn(page);
     const showAll = page.locator("#showAll");
     await showAll.check();
     await page.locator("#sscroll").evaluate(scroll => { scroll.scrollTop = scroll.scrollHeight; });
@@ -155,9 +162,7 @@ test.describe("History by session", () => {
   test("mature: every time in the transcript ends at the same right edge, in the same type, with the sheet closed or open", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "sessions" }));
     await page.locator("#content .tl .corr").first().waitFor();
-    // The cards come from the session's violations read and can show while its transcript still says Loading…; an
-    // event row comes only from the transcript's first page, so the times are counted once one is drawn.
-    await page.locator("#content .tl .evt").first().waitFor();
+    await transcriptDrawn(page);
     const times = () => page.locator("#content .tl").evaluate(tl => [...tl.querySelectorAll<HTMLElement>(".msgrow .mt, .evt .tm")]
       .filter(time => time.offsetParent !== null && time.textContent !== "")
       .map(time => {
