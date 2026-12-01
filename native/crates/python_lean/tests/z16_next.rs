@@ -538,6 +538,20 @@ fn concat(ps: &[Vec<u8>]) -> (Vec<u8>, Vec<u32>) {
 /// a quarter of the pieces, d 6 and 8, k 32 to 128; chosen by the fast parse), its bytes counted. Also the same
 /// with fixed choices (d 8, k 64, an eighth of the pieces, 1–32 KB), and the build times by libsais and by the sort
 /// to the d-mer.
+/// The fixed choices' dictionary: d 8, k 64, an eighth of the pieces' bytes, 1–32 KB (none under 4 KB of pieces).
+fn fixed_dictionary(ps: &[Vec<u8>]) -> Vec<u8> {
+    let (text, piece) = concat(ps);
+    if text.len() < 4 << 10 {
+        return Vec::new();
+    }
+    let (g, f) = groups_sorted(&text, &piece, 8);
+    cover(&text, &g, &f, (text.len() / 8).clamp(1 << 10, 32 << 10), 8, 64)
+}
+
+/// The text's chunkings measured: fixed sizes, and one chunk per block of nodes (the once-seen pieces of that block;
+/// the shared entries in 4 KB chunks).
+const CHUNKINGS: [(&str, usize); 6] = [("2 KB", 2 << 10), ("4 KB", 4 << 10), ("8 KB", 8 << 10), ("16 KB", 16 << 10), ("64 KB", 64 << 10), ("per node block", 0)];
+
 struct DictResult {
     fast: usize,
     hc: usize,
@@ -637,6 +651,10 @@ struct Sums {
     text_dict_files: usize,
     // Format 16 as it is, with the text beside it: raw, LZ4 HC, LZ4 HC with a dictionary over the text's pieces.
     f16_text: [usize; 3],
+    // Format 17 with text, HC, by the text's chunking: no dictionary, the fixed dictionary; chunks; the largest chunk.
+    chunked: [[usize; 2]; 6],
+    chunks: [usize; 6],
+    chunk_max: [usize; 6],
     took_sais: Duration,
     took_sorted: Duration,
     took_encode: Duration,
@@ -849,6 +867,72 @@ fn measure(name: &str, src: &[u8], t: &[u8], lang: &f16::Lang, s: &mut Sums, ver
     pool_pieces.extend(meta_pieces.iter().cloned());
     pool_pieces.extend(byte_pieces.iter().cloned());
     let text_index = (text_pieces.len() + pool_pieces.len()) * 13;
+    {
+        // Each once-seen piece's block of nodes: a lead gap starts its node's pieces.
+        let mut once_by_block: Vec<(Vec<u8>, Vec<u8>)> = vec![(Vec::new(), Vec::new()); blocks];
+        let mut k = 0usize;
+        for p in &ps {
+            if p.0 == 0 {
+                k += 1;
+            }
+            let b = (k.max(1) - 1) / Z;
+            let pool = if p.0 == 1 { &terms } else { &gaps };
+            if pool.id(p.1) == 0 {
+                let (meta, bytes) = &mut once_by_block[b];
+                varint(meta, p.1.len() as u64);
+                let ends = line_ends(p.1);
+                varint(meta, ends.len() as u64);
+                for &x in &ends {
+                    varint(meta, x as u64);
+                }
+                bytes.extend_from_slice(p.1);
+            }
+        }
+        let shared = |pool: &Pool| {
+            let mut meta = Vec::new();
+            for e in &pool.entries {
+                varint(&mut meta, e.len() as u64);
+                let ends = line_ends(e);
+                varint(&mut meta, ends.len() as u64);
+                for &x in &ends {
+                    varint(&mut meta, x as u64);
+                }
+            }
+            (meta, pool.entries.concat())
+        };
+        let (gsm, gsb) = shared(&gaps);
+        let (tsm, tsb) = shared(&terms);
+        let once_meta: Vec<u8> = once_by_block.iter().flat_map(|b| b.0.iter().copied()).collect();
+        let once_bytes: Vec<u8> = once_by_block.iter().flat_map(|b| b.1.iter().copied()).collect();
+        let dict = fixed_dictionary(&pool_pieces);
+        for (c, &(_, size)) in CHUNKINGS.iter().enumerate() {
+            let mut chunks: Vec<Vec<u8>> = Vec::new();
+            let fixed = if size == 0 { 4 << 10 } else { size };
+            for col in [&gsm, &gsb, &tsm, &tsb] {
+                chunks.extend(col.chunks(fixed).map(<[u8]>::to_vec));
+            }
+            if size == 0 {
+                for (m, b) in &once_by_block {
+                    if !b.is_empty() {
+                        chunks.push(m.clone());
+                        chunks.push(b.clone());
+                    }
+                }
+            } else {
+                for col in [&once_meta, &once_bytes] {
+                    chunks.extend(col.chunks(size).map(<[u8]>::to_vec));
+                }
+            }
+            let index = (text_pieces.len() + chunks.len()) * 13;
+            let ids = stored_all(&text_pieces, &[], true);
+            let plain = stored_all(&chunks, &[], true);
+            let with = if dict.is_empty() { plain } else { (stored_all(&chunks, &dict, true) + dict.len()).min(plain) };
+            s.chunked[c][0] += keep[1] + index + ids + plain;
+            s.chunked[c][1] += keep[1] + index + ids + with;
+            s.chunks[c] += chunks.len();
+            s.chunk_max[c] = s.chunk_max[c].max(chunks.iter().map(Vec::len).max().unwrap_or(0));
+        }
+    }
     // The text form keeps today's header and part starts, less the checkpoints, the newline index, today's pieces and
     // index; the source's digest is the pieces'.
     for h in 0..2 {
@@ -958,6 +1042,10 @@ fn report(what: &str, s: &Sums) {
             pct(s.text_dict_fixed[h], today_src)
         );
     }
+    eprintln!(
+        "format 17 with text, HC, by the text's chunks (no dictionary / the fixed dictionary, chunks, largest): {}",
+        CHUNKINGS.iter().enumerate().map(|(c, (n, _))| format!("{n}: {} / {} ({} / {}), {} chunks, {} B", s.chunked[c][0], s.chunked[c][1], pct(s.chunked[c][0], s.text_total[1]), pct(s.chunked[c][1], s.text_total[1]), s.chunks[c], s.chunk_max[c])).collect::<Vec<_>>().join("; ")
+    );
     eprintln!(
         "format 16 with text: raw {} B ({} on format 16 + source); text LZ4 HC {} B ({}); text LZ4 HC with a dictionary {} B ({})",
         s.f16_text[0],
