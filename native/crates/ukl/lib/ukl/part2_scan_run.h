@@ -17,10 +17,10 @@
 
 #pragma once
 
-// Records a lane: a turn (`UKL_SIMD_WIDTH` lanes) whole runs, a run whole turns' lanes.
-#if UKL_B_RUN % 4u == 0u && (UKL_SIMD_WIDTH * 4u) % UKL_B_RUN == 0u
-#define UKL_P2S_R 4u
-#elif UKL_B_RUN % 2u == 0u && (UKL_SIMD_WIDTH * 2u) % UKL_B_RUN == 0u
+// Records a lane: a turn (`UKL_SIMD_WIDTH` lanes) whole runs, a run whole turns' lanes. Two: a lane's levels and bases
+// in threadgroup memory grow with its records, and the groups an SM or core holds shrink with them (decision 0726
+// §29: on the GB10 four took 34 ms where two take 24, one 31).
+#if UKL_B_RUN % 2u == 0u && (UKL_SIMD_WIDTH * 2u) % UKL_B_RUN == 0u
 #define UKL_P2S_R 2u
 #elif UKL_SIMD_WIDTH % UKL_B_RUN == 0u
 #define UKL_P2S_R 1u
