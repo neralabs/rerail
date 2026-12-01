@@ -1004,7 +1004,7 @@ function refusal(identityPath: string, why: "malformed" | "not a file" | { reado
  */
 export function idRefusedNotice(reason: string, recordedCloneId?: string): string {
   const recorded = recordedCloneId === undefined ? "" : ` This checkout was recorded with the id ${recordedCloneId}.`;
-  return `Rerail cannot read this clone's id: ${reason}. Until that file holds the clone's id again, a session started here is not checked and nothing new is recorded here.${recorded}`;
+  return `Rerail cannot read this clone's id: ${reason}. Until that file holds the clone's id again, a session started here is neither checked nor recorded.${recorded}`;
 }
 
 /** A failed open of the id file, by its system `code`: no file there, a link or a folder as no regular file, else that code. */

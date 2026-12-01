@@ -62,7 +62,7 @@ export interface CheckoutContext {
   readonly earlierCheckoutPath?: string;
   /**
    * Set only by a lookup, where the clone id file there is one Rerail refuses (empty, damaged, cut off, no regular file,
-   * not readable): its words. The checkout is then the one recorded at its path, and nothing new is recorded for it
+   * not readable): its words. The checkout is then the one recorded at its path, and `recordCheckout` throws them for it
    * until the file holds an id again.
    */
   readonly idRefused?: string;

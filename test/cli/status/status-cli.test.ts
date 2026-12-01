@@ -90,7 +90,7 @@ describe("rerail status", () => {
         ? [`Rerail is stopped in ${name}. Start it with rerail start.`]
         : [
           `Rerail is on in ${name}, which is not set up yet, as recorded for this checkout.`,
-          `Rerail cannot read this clone's id: ${refusal.replace("<file>", identityPath)}. Until that file holds the clone's id again, a session started here is not checked and nothing new is recorded here. This checkout was recorded with the id ${cloneId}.`,
+          `Rerail cannot read this clone's id: ${refusal.replace("<file>", identityPath)}. Until that file holds the clone's id again, a session started here is neither checked nor recorded. This checkout was recorded with the id ${cloneId}.`,
         ]);
     } finally {
       if (lstatSync(identityPath, { throwIfNoEntry: false })?.isFile() === true) chmodSync(identityPath, 0o600);
@@ -138,7 +138,7 @@ describe("rerail status", () => {
 
       expect(run.stdout.split("\n").slice(0, 2), run.stderr).toEqual([
         "Rerail is on in second, which is not set up yet.",
-        `Rerail cannot read this clone's id: malformed Rerail repository identity at ${identityPath}. Until that file holds the clone's id again, a session started here is not checked and nothing new is recorded here.`,
+        `Rerail cannot read this clone's id: malformed Rerail repository identity at ${identityPath}. Until that file holds the clone's id again, a session started here is neither checked nor recorded.`,
       ]);
     } finally {
       for (const directory of [own, root]) removeFolderSync(directory);
