@@ -4741,9 +4741,15 @@ fn text_symbols(r: &Run<'_>, vals: &[i64], nodes: Option<&[i64]>, atoms: &Arc<cr
             }
         }
     }
-    let mut rest: Vector<i64> = vals.iter().copied().filter(|v| !symbols.contains_key(v)).collect();
-    rest.sort_unstable();
-    rest.dedup();
+    // The rest, each once, in the order they lie (the host never sorts): a value's first sight marks it in `symbols`,
+    // its symbol written once interned.
+    let mut rest: Vector<i64> = Vector::new();
+    for &v in vals {
+        if let std::collections::hash_map::Entry::Vacant(e) = symbols.entry(v) {
+            e.insert(-1);
+            rest.push(v);
+        }
+    }
     let strs = rest.iter().map(|&v| {
         let b = text(v).ok_or("an arena text past its arena")?;
         std::str::from_utf8(b).map_err(|_| "an arena text that is not UTF-8".to_owned())
@@ -4806,11 +4812,14 @@ fn name_found(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], placed
             continue;
         }
         let (p, from, n) = placed_rows(part);
+        // Each text once, in the order the rows lie (the host never sorts): its place among them by its value.
         let mut texts: Vector<i64> = Vector::new();
+        let mut place: rustc_hash::FxHashMap<i64, usize> = rustc_hash::FxHashMap::default();
         for &c in &cols {
             for i in from..from + n {
                 let v = p.get(i, c);
-                if v < 0 {
+                if v < 0 && let std::collections::hash_map::Entry::Vacant(e) = place.entry(v) {
+                    e.insert(texts.len());
                     texts.push(v);
                 }
             }
@@ -4818,8 +4827,6 @@ fn name_found(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], placed
         if texts.is_empty() {
             continue;
         }
-        texts.sort_unstable();
-        texts.dedup();
         let strs = texts.iter().map(|&v| {
             let b = ar.text(v).ok_or("an arena text past its arena")?;
             std::str::from_utf8(b).map_err(|_| "an arena text that is not UTF-8".to_owned())
@@ -4830,7 +4837,7 @@ fn name_found(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], placed
             for i in from..from + n {
                 let v = p.get(i, c);
                 if v < 0 {
-                    let at = texts.binary_search(&v).map_err(|_| "a text placed that was not named")?;
+                    let at = *place.get(&v).ok_or("a text placed that was not named")?;
                     // SAFETY: the program that placed the rows is finished, and the store has not taken them: no
                     // reader or other writer touches them.
                     unsafe { p.put(i, c, i64::from(ids[at])) };
@@ -5662,21 +5669,40 @@ fn fixpoint_here(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRul
     Ok((made, fixed))
 }
 
-/// Columns `cols` of `part`'s first `n` rows, arena texts of `a`, stored as their symbols where they lie: the
-/// distinct texts interned at once. A value that is no arena text (a symbol, a lattice's top) stays as it is.
 /// `intern_texts` of a join class's head (decision 0724): the made texts of its columns `cols` in its first `n` rows,
 /// in its launch's arena (`StratumRan::arena`), named, each its symbol where its value lies: how many texts it named.
 fn name_class_texts(a: &rerail_join_classes::device::Arena, part: &Part, n: usize, cols: &[usize], atoms: &crate::content_store::atoms::Atoms) -> Result<usize, String> {
+    named_in_place(part, n, cols, |v| v < 0, |v| a.text(v), atoms).map_err(|e| format!("a join class's head's texts: {e}"))
+}
+
+/// Columns `cols` of `part`'s first `n` rows, arena texts of `a`, stored as their symbols where they lie: the
+/// distinct texts interned at once. A value that is no arena text (a symbol, a lattice's top) stays as it is.
+fn intern_texts(a: &mj::Arena, part: &Part, n: usize, cols: &[usize], names: &Interner) -> Result<(), String> {
+    named_in_place(part, n, cols, |v| v & mj::ARENA_TEXT != 0 && v != -1, |v| a.text(v), names.atoms()).map(|_| ()).map_err(|e| format!("the component's texts: {e}"))
+}
+
+/// Columns `cols` of `part`'s first `n` rows: each value that is a made text (`is_text`; its bytes `text`) stored as
+/// its symbol where it lies, the distinct texts interned at once, each once in the order the rows lie (the host never
+/// sorts). How many texts it named.
+fn named_in_place<'a>(part: &Part, n: usize, cols: &[usize], is_text: impl Fn(i64) -> bool, text: impl Fn(i64) -> Option<&'a [u8]>, atoms: &crate::content_store::atoms::Atoms) -> Result<usize, String> {
     // copy: not block data: the columns' distinct texts, interned at once.
-    let mut values: Vector<i64> = cols.iter().flat_map(|&c| (0..n as u32).map(move |x| part.get(x, c))).filter(|&v| v < 0).collect();
-    values.sort_unstable();
-    values.dedup();
+    let mut values: Vector<i64> = Vector::new();
+    let mut symbols: rustc_hash::FxHashMap<i64, i64> = rustc_hash::FxHashMap::default();
+    for &c in cols {
+        for x in 0..n as u32 {
+            let v = part.get(x, c);
+            if is_text(v) && let std::collections::hash_map::Entry::Vacant(e) = symbols.entry(v) {
+                e.insert(-1);
+                values.push(v);
+            }
+        }
+    }
     let strs = values.iter().map(|&v| {
-        let b = a.text(v).ok_or("a made text past the arena")?;
+        let b = text(v).ok_or("a made text past the arena")?;
         std::str::from_utf8(b).map_err(|_| "an arena text that is not UTF-8".to_owned())
     }).collect::<Result<Vec<&str>, String>>()?;
-    let ids = atoms.intern_all(&strs).map_err(|e| format!("a join class's head's texts' symbols: {e}"))?;
-    let symbols: HashMap<i64, i64> = values.into_iter().zip(ids).map(|(v, id)| (v, i64::from(id))).collect();
+    let ids = atoms.intern_all(&strs).map_err(|e| format!("their symbols: {e}"))?;
+    symbols.extend(values.into_iter().zip(ids).map(|(v, id)| (v, i64::from(id))));
     for &c in cols {
         for x in 0..n as u32 {
             if let Some(&id) = symbols.get(&part.get(x, c)) {
@@ -5686,28 +5712,6 @@ fn name_class_texts(a: &rerail_join_classes::device::Arena, part: &Part, n: usiz
         }
     }
     Ok(symbols.len())
-}
-
-fn intern_texts(a: &mj::Arena, part: &Part, n: usize, cols: &[usize], names: &Interner) -> Result<(), String> {
-    // copy: not block data: the columns' distinct texts, interned at once.
-    let mut values: Vector<i64> = cols.iter().flat_map(|&c| (0..n as u32).map(move |x| part.get(x, c))).filter(|&v| v & mj::ARENA_TEXT != 0 && v != -1).collect();
-    values.sort_unstable();
-    values.dedup();
-    let strs = values.iter().map(|&v| {
-        let b = a.text(v).ok_or("a made text past the arena")?;
-        std::str::from_utf8(b).map_err(|_| "an arena text that is not UTF-8".to_owned())
-    }).collect::<Result<Vec<&str>, String>>()?;
-    let ids = names.atoms().intern_all(&strs).map_err(|e| format!("the component's texts' symbols: {e}"))?;
-    let symbols: HashMap<i64, i64> = values.into_iter().zip(ids).map(|(v, id)| (v, i64::from(id))).collect();
-    for &c in cols {
-        for x in 0..n as u32 {
-            if let Some(&id) = symbols.get(&part.get(x, c)) {
-                // SAFETY: the device's work completed; this thread alone holds the relation now.
-                unsafe { part.put(x, c, id) };
-            }
-        }
-    }
-    Ok(())
 }
 
 /// The rows a round's stages make under which the CPU does the round's work in less time than a device round costs
