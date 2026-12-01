@@ -129,11 +129,12 @@ attr_name(a, x) :- (kind(a, "attribute_item") ; kind(a, "inner_attribute_item"))
     kind(t, "attribute"), child(t, p, 0), (kind(p, "identifier") ; kind(p, "scoped_identifier")), text(p, x).
 // attached(a, n): attributes and comments may stack: `#[test] /// doc #[inline] fn f()` attaches all to f.
 .decl attached(a: node, n: node)
-attached(a, n) :- kind(a, "attribute_item"), next_sibling(a, n), !attr_or_comment(n).
-attached(a, n) :- kind(a, "attribute_item"), next_sibling(a, x), attr_or_comment(x), attached_via(x, n).
-.decl attached_via(x: node, n: node)
-attached_via(x, n) :- attr_or_comment(x), next_sibling(x, n), !attr_or_comment(n).
-attached_via(x, n) :- attr_or_comment(x), next_sibling(x, y), attr_or_comment(y), attached_via(y, n).
+attached(a, n) :- attached_from(a, n), !attr_or_comment(n).
+// attached_from(a, x): x follows attribute a past attributes and comments only. Walked from each attribute, so only the
+// comments after one are read, not every comment in the tree (rr-walk-costs, RR302).
+.decl attached_from(a: node, x: node)
+attached_from(a, x) :- kind(a, "attribute_item"), next_sibling(a, x).
+attached_from(a, y) :- attached_from(a, x), attr_or_comment(x), next_sibling(x, y).
 .decl attr_or_comment(n: node)
 attr_or_comment(n) :- kind(n, "attribute_item").
 attr_or_comment(n) :- kind(n, k), comment_kind(k).
