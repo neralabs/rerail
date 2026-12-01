@@ -95,16 +95,18 @@ function compareWithLintConfig(
 
 /**
  * Each kind of first repository: whether a pack covers it, and the file extensions of its own language, whose rules a
- * session is checked with first. The Go module has none: no pack covers it.
+ * session is checked with first. The Go module has none: no pack covers it. The ESLint project's config turns on
+ * `no-var` (`eslint.config.js` in `support/sandbox.ts`), so set-up must say it read it: that the pack rule porting it
+ * starts on.
  */
-const FIRST_REPOSITORIES: Array<{ kind: RepositoryKind; covered: boolean; language: RegExp }> = [
+const FIRST_REPOSITORIES: Array<{ kind: RepositoryKind; covered: boolean; language: RegExp; lintTurnsOn?: string }> = [
   { kind: "react-ts", covered: true, language: /\.[jt]sx?$/u },
   { kind: "python", covered: true, language: /\.py$/u },
-  { kind: "eslint", covered: true, language: /\.[jt]sx?$/u },
+  { kind: "eslint", covered: true, language: /\.[jt]sx?$/u, lintTurnsOn: "eslint-no-var" },
   { kind: "no-pack", covered: false, language: /\.go$/u },
 ];
 
-describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind repository", ({ kind, covered, language }) => {
+describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind repository", ({ kind, covered, language, lintTurnsOn }) => {
   let sandbox: Sandbox | undefined;
   let candidate: CandidateSet;
   let screens: SetupScreens = { questions: {}, summary: "" };
@@ -209,6 +211,11 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
       pairs.push(...shipped.map((rule) => ({ shipped: rule, effective: listed.get(rule.id)! })));
     }
     const lint = lintConfigStatement(screens.questions["confirm-packs"] ?? "");
+    if (lintTurnsOn !== undefined) {
+      // The repository's lint config was read: set-up says what it does, and names the rule the config turns on.
+      expect(lint.named.size + lint.counted.on + lint.counted.off, `rules set-up says the lint config sets, on its packs question:\n${screens.questions["confirm-packs"]}`).toBeGreaterThan(0);
+      expect(lint.named.get(lintTurnsOn), `what set-up says the lint config does to ${lintTurnsOn}`).toBe(true);
+    }
     const { unexpected, changedUnnamed } = compareWithLintConfig(pairs, lint);
     expect(unexpected, "rules that do not run as their pack and the lint config set them").toEqual([]);
     expect(changedUnnamed, "rules turned on and off from their pack's value that set-up's lint config lines do not name, against the counts it gave").toEqual(lint.counted);

@@ -5,13 +5,30 @@
  * variable cleared) or as a coding agent (its variables set).
  */
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { AGENT_SESSION_VARIABLES } from "../../src/cli/index.js";
 import { ENTRY_POINTS } from "../../src/engine/index.js";
+import { DAEMON_STATE_FILE } from "../../src/runtime/index.js";
 import { startCandidateRegistry, type CandidateRegistry } from "./candidate-registry.js";
 import { takePortBlock } from "./port-blocks.js";
+import { listenerPids, listeningPorts } from "./port-listeners.js";
+
+/** How long a daemon that listens may take to write its `daemon.json`, when a sandbox closes. */
+const DAEMON_FILE_WITHIN_MS = 20_000;
+/** How long the block's ports may take to close after `rerail daemon stop` (it forces the daemon down after 10 s). */
+const PORTS_FREE_WITHIN_MS = 20_000;
+
+/** Polls `done` every 200 ms until it holds or `withinMs` passes; answers whether it held. */
+async function pollUntil(done: () => Promise<boolean> | boolean, withinMs: number): Promise<boolean> {
+  const deadline = Date.now() + withinMs;
+  for (;;) {
+    if (await done()) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
 
 export type Actor = "person" | { agent: "claude-code" | "codex" | "cursor"; sessionId: string };
 
@@ -28,7 +45,12 @@ export interface Sandbox {
    * `env` is laid over the actor's environment for this run alone; a variable set to undefined is removed.
    */
   rerail(args: string[], options?: { actor?: Actor; cwd?: string; input?: string; env?: NodeJS.ProcessEnv }): Promise<{ stdout: string; stderr: string; status: number }>;
-  /** Stops the registry and frees the port block; removes the sandbox's files unless `keepFiles`, as after a failed journey. */
+  /**
+   * Stops the registry, makes sure nothing listens on the port block any more, and frees it; removes the sandbox's files
+   * unless `keepFiles`, as after a failed journey. A daemon still on the block is stopped with `rerail daemon stop`,
+   * once its `daemon.json` is there (a daemon writes it after it listens). Anything still listening then fails the close,
+   * naming each port and process; the block stays taken and the files are kept. No process is killed.
+   */
   close(options?: { keepFiles?: boolean }): Promise<void>;
 }
 
@@ -182,6 +204,40 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
     ...(actor === "person" ? {} : agentVariables(actor)),
   });
 
+  const rerail: Sandbox["rerail"] = (args, runOptions = {}) =>
+    new Promise((resolve, reject) => {
+      const runEnv = Object.fromEntries(Object.entries({ ...env(runOptions.actor ?? "person"), ...runOptions.env }).filter(([, value]) => value !== undefined));
+      const child = spawn(process.execPath, [join(rerailHome, "current", ENTRY_POINTS.cli), ...args], { cwd: runOptions.cwd ?? repo, env: runEnv, stdio: ["pipe", "pipe", "pipe"] });
+      const stdout: Buffer[] = [];
+      const stderr: Buffer[] = [];
+      child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+      child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), status: status ?? 1 }));
+      child.stdin.on("error", () => undefined);
+      child.stdin.end(runOptions.input ?? "");
+    });
+
+  const listening = (): Promise<number[]> => listeningPorts(block.first, block.count);
+  /**
+   * Stops a daemon still listening on the block, once its `daemon.json` is there, and answers what still listens after,
+   * with what `rerail daemon stop` said; nothing when the block is free.
+   */
+  const stopDaemonOnBlock = async (): Promise<{ ports: number[]; stop: string } | undefined> => {
+    if ((await listening()).length === 0) return undefined;
+    let stop = "Rerail is not installed in the sandbox, so no `rerail daemon stop` ran";
+    const installed = existsSync(join(rerailHome, "current", ENTRY_POINTS.cli));
+    if (installed) {
+      const written = await pollUntil(() => existsSync(join(rerailHome, DAEMON_STATE_FILE)), DAEMON_FILE_WITHIN_MS);
+      const stopped = await rerail(["daemon", "stop"]);
+      stop = `${written ? "" : `no ${DAEMON_STATE_FILE} within ${DAEMON_FILE_WITHIN_MS / 1000} s; `}rerail daemon stop exited ${stopped.status}: ${`${stopped.stdout}${stopped.stderr}`.trim()}`;
+    }
+    let ports: number[] = [];
+    // With no stop run, nothing will free the ports: they are read once.
+    if (await pollUntil(async () => (ports = await listening()).length === 0, installed ? PORTS_FREE_WITHIN_MS : 0)) return undefined;
+    return { ports, stop };
+  };
+
   return {
     root,
     home,
@@ -190,21 +246,14 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
     ports: { first: block.first, count: block.count },
     registry: candidateRegistry,
     env,
-    rerail: (args, runOptions = {}) =>
-      new Promise((resolve, reject) => {
-        const runEnv = Object.fromEntries(Object.entries({ ...env(runOptions.actor ?? "person"), ...runOptions.env }).filter(([, value]) => value !== undefined));
-        const child = spawn(process.execPath, [join(rerailHome, "current", ENTRY_POINTS.cli), ...args], { cwd: runOptions.cwd ?? repo, env: runEnv, stdio: ["pipe", "pipe", "pipe"] });
-        const stdout: Buffer[] = [];
-        const stderr: Buffer[] = [];
-        child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-        child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-        child.on("error", reject);
-        child.on("close", (status) => resolve({ stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), status: status ?? 1 }));
-        child.stdin.on("error", () => undefined);
-        child.stdin.end(runOptions.input ?? "");
-      }),
+    rerail,
     close: async ({ keepFiles = false } = {}) => {
       await candidateRegistry.close();
+      const left = await stopDaemonOnBlock();
+      if (left !== undefined) {
+        const held = left.ports.map((port) => `port ${port} (pid ${listenerPids(port).join(", ") || "unknown"})`).join(", ");
+        throw new Error(`the sandbox's port block is still in use: ${held}. ${left.stop}. The block stays taken, and the sandbox's files are kept at ${root}.`);
+      }
       await block.release();
       if (!keepFiles) rmSync(root, { recursive: true, force: true });
     },

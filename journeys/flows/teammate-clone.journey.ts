@@ -4,9 +4,11 @@
  * the repository and runs `npx @neralabs/rerail setup` in the clone, answering as a person, for Claude Code:
  *
  * - the committed rule runs in the clone in the mode its document sets, Steer, with no approval asked;
- * - neither set-up nor its first repository audit, a scan, steers anyone, though the committed file breaks the rule;
- *   a session that starts in the clone is not steered for that file;
- * - the session's own edit that breaks the committed rule steers it, and its finding is recorded for it.
+ * - a session in the clone is steered for its own edit that breaks the committed rule, and the finding is recorded for
+ *   it, and in the same run it is never steered, nor has a finding, for the committed file that already breaks it.
+ *
+ * Set-up runs no session, and its first repository audit is experimental and off by default
+ * (`RERAIL_EXPERIMENTAL_FIRST_REPOSITORY_AUDIT`), so nothing of set-up's could steer anyone: no case claims it.
  *
  * A candidate that predates the approval guard's removal holds the committed rule in Log until a person approves it in
  * the checkout (`rerail rules approve <id>`, `docs/writing-rules.md` at that release). There the person approves it, as a
@@ -120,27 +122,24 @@ describe("a teammate's clone of a repository with a committed rule", () => {
     expect({ mode: listed!.mode, approval: listed!.approval?.approved ?? true }, "the rule's mode, and whether it waits for an approval").toEqual({ mode: RULE.mode, approval: true });
   }, STEP_TIMEOUT_MS);
 
-  it("steers no one at set-up or its first repository audit, nor a session for the committed file", async () => {
-    expect((await violations()).filter((each) => !each.logged), "findings of the rule that steered, after set-up").toEqual([]);
+  it("steers a session in the clone for its own edit that breaks the committed rule, never for the committed file", async () => {
     // The step a person on a candidate with the approval guard takes before the rule steers.
     await approveWhereAsked(clone(), RULE);
     session = scriptedSession(clone(), "claude-code", SESSION_ID);
     await session.start();
     const plain = await session.write("src/plain.ts", "export const plain = 1;\n");
     expect(plain.steered, `a write that breaks no rule steers the session in a checkout whose committed file breaks one:\n${plain.output}`).toBe(false);
-    await auditSettled(api(), SESSION_ID);
-    expect((await violations({ sessionId: SESSION_ID })).map((each) => each.path), "the session's findings of the rule").toEqual([]);
-  }, STEP_TIMEOUT_MS);
 
-  it("steers the session for its own edit that breaks the committed rule, and records the finding for it", async () => {
-    if (session === undefined) throw new Error("the session was not started");
+    // The positive half, in the same session: the rule runs and steers here, so the committed file's absence below is
+    // read from a session the rule checks, after its own finding is recorded.
     const broken = await session.write("src/own.ts", BREAKS);
     const next = broken.steered ? undefined : await session.shell("git status --short");
     expect(broken.steered || next?.steered === true, `${RULE.id} steers the session for its own edit:\n${broken.output}\n${next?.output ?? ""}`).toBe(true);
     await auditSettled(api(), SESSION_ID);
     const own = await violations({ sessionId: SESSION_ID });
     expect(own.map((each) => ({ file: each.path?.replace(/^.*[\\/]/u, "") ?? null, logged: each.logged })), "the session's findings of the rule").toEqual([{ file: "own.ts", logged: false }]);
-    expect((await violations()).filter((each) => !each.logged && each.path?.endsWith("teammate.ts") === true), `findings of ${COMMITTED} that steered`).toEqual([]);
+    expect(`${plain.output}\n${broken.output}\n${next?.output ?? ""}`, `the session's steers name ${COMMITTED}`).not.toContain("teammate.ts");
+    expect((await violations()).filter((each) => !each.logged && each.path?.endsWith("teammate.ts") === true), `findings of ${COMMITTED} that steered anyone`).toEqual([]);
     await assertNothingAsksForApproval(clone(), SESSION_ID);
   }, STEP_TIMEOUT_MS);
 });

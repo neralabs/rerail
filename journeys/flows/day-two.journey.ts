@@ -1,14 +1,15 @@
 /**
- * C6, day two (`.plan-release-journeys.md`, Task 13). The candidate was set up in a React and TypeScript repository on an
- * earlier day, for Claude Code, with a rule a person created; the daemon stopped since, as when the computer restarts.
+ * C6, day two (`.plan-release-journeys.md`, Task 13). The candidate was set up in a Python repository on an earlier day,
+ * for Claude Code, with a rule a person created; the daemon stopped since, as when the computer restarts.
  * Every hook here starts the daemon as on a person's computer, where nothing turns autostart off:
  *
  * - a new session's start starts the stopped daemon, the candidate's, on the port set-up was given, and the session is
  *   checked;
  * - a session goes on when its daemon is killed: the next hook lets its call go and starts a new daemon, and the
  *   session is checked again;
- * - a second repository is set up, with packs the first does not run: after a daemon restart, its first session's start
- *   and first edit do not delay the first repository's hooks by more than 1 s (#933);
+ * - a second repository is set up, React and TypeScript, with packs the first does not run: after a daemon restart, a
+ *   session in the first repository edits a file in the second, which is checked by the second's rules, and another
+ *   session's hooks are not delayed by more than 1 s meanwhile (#933);
  * - a session in a worktree of the second repository whose main checkout was deleted is told Rerail is on only as it is
  *   checked: its write steers it and is recorded (#799).
  *
@@ -109,11 +110,37 @@ describe("Rerail on day two", () => {
     expect(found.map((each) => ({ sessionId: each.sessionId, logged: each.logged })), `who ${file}'s finding is recorded for`).toEqual([{ sessionId, logged: false }]);
   };
 
+  let secondReady: Promise<void> | undefined;
+  /**
+   * The person sets up a second repository, a React and TypeScript one whose packs the first, Python, repository does
+   * not run, and adds a rule there. Once per run, for whichever case needs it first.
+   */
+  const secondRepository = (): Promise<void> => {
+    secondReady ??= (async () => {
+      buildRepository(second(), "react-ts");
+      const { summary } = await startRerailIn(installed(), second());
+      expect(summary, "rerail start's summary in the second repository").toContain(`Rerail is on in ${basename(second())}`);
+      await addCreatedRule(installed(), SECOND_RULE, { cwd: second() });
+      const firstPacks = await packsOn(installed().repo);
+      const onlySecond = [...(await packsOn(second()))].filter((pack) => !firstPacks.has(pack));
+      expect(onlySecond.length, `packs on in the second repository and not the first (the first runs ${[...firstPacks].join(", ")})`).toBeGreaterThan(0);
+    })();
+    return secondReady;
+  };
+  /** The packs whose rules are on in the repository of `checkout`. */
+  const packsOn = async (checkout: string): Promise<Set<string>> => {
+    const { repositories } = await api().get<{ repositories: Array<{ repositoryKey: string; name: string }> }>("/api/repositories");
+    const repository = repositories.find((each) => each.name === basename(checkout));
+    expect(repository, `the repository ${basename(checkout)} among ${JSON.stringify(repositories)}`).toBeDefined();
+    const { rules } = await api().get<{ rules: Array<{ source: { kind: string; id: string }; on: boolean }> }>("/api/repository/rules", { repository: repository!.repositoryKey, checkout: realpathSync(checkout) });
+    return new Set(rules.filter((rule) => rule.on && rule.source.kind === "pack").map((rule) => rule.source.id));
+  };
+
   beforeAll(async () => {
     // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
     failed = true;
     candidate = await journeyCandidate();
-    sandbox = await createSandbox({ name: "day-two" });
+    sandbox = await createSandbox({ name: "day-two", repo: "python" });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
     await addCreatedRule(sandbox, RULE);
@@ -141,7 +168,8 @@ describe("Rerail on day two", () => {
     await inSession(autostarting(sessionId), async (session) => {
       const note = await session.start();
       expect(note, "the session's start says Rerail is on").toContain("Rerail is on in this repo");
-      await assertCandidateInstalled(installed(), candidate.core);
+      // The daemon writes daemon.json once it listens, which may come after the hook's answer.
+      await vi.waitFor(() => assertCandidateInstalled(installed(), candidate.core), { timeout: DAEMON_UP_WITHIN_MS, interval: 250 });
       expect(readDaemonFile(installed()).port, "the port the daemon the hook started listens on").toBe(installed().ports.first);
       await expectSteered(session, sessionId, "src/morning.ts", BREAKS, RULE.id);
     });
@@ -177,79 +205,73 @@ describe("Rerail on day two", () => {
   }, STEP_TIMEOUT_MS);
 
   /**
-   * The measurement: the first repository's hook round trips, each from the hook's spawn to its answer (wall-clock
-   * timestamps around each spawn), while the second repository's first session starts and makes its first edit right
-   * after a daemon restart, against the same hooks' slowest round trip alone. Each of the first repository's hooks that
-   * overlaps the second session's hooks may take at most 1 s longer than that.
+   * The measurement, as #933 reproduces it: right after a daemon restart, a session in the first repository edits a
+   * file in the second repository, whose rules no one has loaded since (the edit's capture of the file's prior text is
+   * where they compile), while another session in the first repository keeps making calls. Each hook's round trip is
+   * timed from its spawn to its answer (wall-clock timestamps around each spawn). Each of the timed session's hooks that
+   * overlaps the edit's hooks may take at most 1 s longer than the slowest of the same session's hooks alone. The edit
+   * breaks the second repository's rule and is steered and recorded, so its rules are known to have loaded.
    */
-  it("does not delay the first repository's hooks by more than 1 s with a second repository's first edit after a restart (#933)", async () => {
-    // The person sets up a second repository, a Python one, which runs packs the first does not, and adds a rule there.
-    buildRepository(second(), "python");
-    const { summary } = await startRerailIn(installed(), second());
-    expect(summary, "rerail start's summary in the second repository").toContain(`Rerail is on in ${basename(second())}`);
-    await addCreatedRule(installed(), SECOND_RULE, { cwd: second() });
-    // The second repository runs a pack the first does not, whose rules its first edit is the first to need.
-    const packsOn = async (checkout: string): Promise<Set<string>> => {
-      const { repositories } = await api().get<{ repositories: Array<{ repositoryKey: string; name: string }> }>("/api/repositories");
-      const repository = repositories.find((each) => each.name === basename(checkout));
-      expect(repository, `the repository ${basename(checkout)} among ${JSON.stringify(repositories)}`).toBeDefined();
-      const { rules } = await api().get<{ rules: Array<{ source: { kind: string; id: string }; on: boolean }> }>("/api/repository/rules", { repository: repository!.repositoryKey, checkout: realpathSync(checkout) });
-      return new Set(rules.filter((rule) => rule.on && rule.source.kind === "pack").map((rule) => rule.source.id));
-    };
-    const firstPacks = await packsOn(installed().repo);
-    const onlySecond = [...(await packsOn(second()))].filter((pack) => !firstPacks.has(pack));
-    expect(onlySecond.length, `packs on in the second repository and not the first (the first runs ${[...firstPacks].join(", ")})`).toBeGreaterThan(0);
+  it("does not delay another session's hooks by more than 1 s with a first edit in a second repository after a restart (#933)", async () => {
+    await secondRepository();
     // A restart: no repository's rules are loaded.
     for (const step of [["daemon", "stop"], ["daemon", "start"]]) {
       const ran = await installed().rerail(step);
       expect(ran.status, `rerail ${step.join(" ")}\n${ran.stdout}\n${ran.stderr}`).toBe(0);
     }
 
-    const firstId = "day-two-first-repository";
-    const secondId = "day-two-second-repository";
-    const first = scriptedSession(installed(), "claude-code", firstId);
-    const other = scriptedSession(installed(), "claude-code", secondId, { cwd: second() });
-    await inSession(first, async () => {
-      await first.start();
-      // The first repository's rules load again, then its calls are timed alone.
-      await expectSteered(first, firstId, "src/warm.ts", BREAKS, RULE.id);
-      const baselineFrom = first.hookRuns().length;
-      for (let call = 0; call < BASELINE_CALLS; call++) await first.shell("git status --short");
-      const alone = first.hookRuns().slice(baselineFrom);
-      const slowestAlone = Math.max(...alone.map(took));
+    const timedId = "day-two-timed";
+    const editorId = "day-two-editor";
+    const timed = scriptedSession(installed(), "claude-code", timedId);
+    const editor = scriptedSession(installed(), "claude-code", editorId);
+    await inSession(timed, async () => {
+      await inSession(editor, async () => {
+        await timed.start();
+        await editor.start();
+        // The first repository's rules load again, then the timed session's calls are timed alone.
+        await expectSteered(timed, timedId, "src/warm.ts", BREAKS, RULE.id);
+        await editor.shell("git status --short");
+        const baselineFrom = timed.hookRuns().length;
+        for (let call = 0; call < BASELINE_CALLS; call++) await timed.shell("git status --short");
+        const alone = timed.hookRuns().slice(baselineFrom);
+        const slowestAlone = Math.max(...alone.map(took));
 
-      // The second repository's first session starts and makes its first edit; the first repository's calls go on
-      // until it is done.
-      const duringFrom = first.hookRuns().length;
-      let done = false;
-      const secondFirstEdit = (async () => {
-        try {
-          await other.start();
-          return await other.write("app/first_edit.py", "def first_edit():\n    return 1\n");
-        } finally {
+        // The editor's first edit in the second repository; the timed session's calls go on until it is done.
+        const since = Date.now() - 1_000;
+        const editFrom = editor.hookRuns().length;
+        const duringFrom = timed.hookRuns().length;
+        let done = false;
+        const coldEdit = editor.write(join(second(), "src", "cold.ts"), SECOND_BREAKS).finally(() => {
           done = true;
-        }
-      })();
-      while (!done) await first.shell("git status --short");
-      await secondFirstEdit;
-      await other.stop();
+        });
+        while (!done) await timed.shell("git status --short");
+        const edited = await coldEdit;
 
-      const secondRuns = other.hookRuns();
-      const windowStart = Math.min(...secondRuns.map((run) => run.startedAt));
-      const windowEnd = Math.max(...secondRuns.map((run) => run.endedAt));
-      const overlapping = first.hookRuns().slice(duringFrom).filter((run) => run.startedAt < windowEnd && run.endedAt > windowStart);
-      const report = {
-        firstAloneMs: alone.map(took),
-        secondHooksMs: secondRuns.map((run) => `${run.event} ${took(run)}`),
-        firstDuringMs: overlapping.map((run) => `${run.event} ${took(run)}`),
-      };
-      console.info(`day-two #933 timings: ${JSON.stringify(report)}`);
-      expect(overlapping.length, `the first repository's hooks that ran while the second session's did: ${JSON.stringify(report)}`).toBeGreaterThan(0);
-      expect(Math.max(...overlapping.map(took)), `the slowest of the first repository's hooks meanwhile, against ${slowestAlone} ms alone: ${JSON.stringify(report)}`).toBeLessThanOrEqual(slowestAlone + MOST_DELAY_MS);
+        const editRuns = editor.hookRuns().slice(editFrom);
+        const windowStart = Math.min(...editRuns.map((run) => run.startedAt));
+        const windowEnd = Math.max(...editRuns.map((run) => run.endedAt));
+        const overlapping = timed.hookRuns().slice(duringFrom).filter((run) => run.startedAt < windowEnd && run.endedAt > windowStart);
+        const report = {
+          timedAloneMs: alone.map(took),
+          coldEditMs: editRuns.map((run) => `${run.event} ${took(run)}`),
+          timedDuringMs: overlapping.map((run) => `${run.event} ${took(run)}`),
+        };
+        console.info(`day-two #933 timings: ${JSON.stringify(report)}`);
+
+        // The edit was checked by the second repository's rules: steered in its turn or at the editor's next call.
+        const next = edited.steered ? undefined : await editor.shell("git status --short");
+        expect(edited.steered || next?.steered === true, `${SECOND_RULE.id} steers the editor for its edit in the second repository:\n${edited.output}\n${next?.output ?? ""}`).toBe(true);
+        const found = await awaitFindings(api(), { ruleId: SECOND_RULE.id, since }, "cold.ts");
+        expect(found.map((each) => ({ sessionId: each.sessionId, logged: each.logged })), "who the cold edit's finding is recorded for").toEqual([{ sessionId: editorId, logged: false }]);
+
+        expect(overlapping.length, `the timed session's hooks that ran while the edit's did: ${JSON.stringify(report)}`).toBeGreaterThan(0);
+        expect(Math.max(...overlapping.map(took)), `the slowest of the timed session's hooks meanwhile, against ${slowestAlone} ms alone: ${JSON.stringify(report)}`).toBeLessThanOrEqual(slowestAlone + MOST_DELAY_MS);
+      });
     });
   }, STEP_TIMEOUT_MS);
 
   it("checks a session in a worktree whose main checkout was deleted, as it tells the session (#799)", async () => {
+    await secondRepository();
     // The second repository's worktree, recorded by a session there.
     gitAsPerson(installed(), ["worktree", "add", "-q", "-b", "feature", feature(), "HEAD"], second());
     const recordedId = "day-two-feature-recorded";

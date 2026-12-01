@@ -1,15 +1,16 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startCandidateRegistry } from "./support/candidate-registry.js";
 import { candidateSetHash, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink } from "./support/daemon-client.js";
 import { stateFolder, takePortBlock } from "./support/port-blocks.js";
+import { listensOn, parseNetstatListeners } from "./support/port-listeners.js";
 import { buildRepository, createSandbox, type RepositoryKind } from "./support/sandbox.js";
 import { hookSpawn, inFolderCommand, shellSpawn, shellWriteCommand } from "./support/scripted-agent.js";
 
@@ -399,6 +400,66 @@ describe("the sandbox", () => {
     } finally {
       rmSync(kept.root, { recursive: true, force: true });
     }
+  });
+
+  it("stops a daemon whose daemon.json comes late before it frees its port block", async () => {
+    const sandbox = await createSandbox({ name: "late-daemon", repo: "empty" });
+    // A stand-in daemon: it listens on the block's first port at once, and writes daemon.json a second and a half later.
+    const daemon = spawn(process.execPath, ["-e", `
+      const { createServer } = require("node:net");
+      const { writeFileSync } = require("node:fs");
+      createServer().listen(${sandbox.ports.first}, "127.0.0.1", () => {
+        console.log("listening");
+        setTimeout(() => writeFileSync(${JSON.stringify(join(sandbox.rerailHome, "daemon.json"))}, JSON.stringify({ pid: process.pid })), 1500);
+      });
+    `], { stdio: ["ignore", "pipe", "inherit"] });
+    // A stand-in installed CLI whose `daemon stop` stops the daemon daemon.json names, and fails while there is none.
+    mkdirSync(join(sandbox.rerailHome, "current", "dist", "cli"), { recursive: true });
+    writeFileSync(join(sandbox.rerailHome, "current", "dist", "cli", "cli.js"), `
+      const { readFileSync, rmSync } = require("node:fs");
+      const file = ${JSON.stringify(join(sandbox.rerailHome, "daemon.json"))};
+      if (process.argv.slice(2).join(" ") !== "daemon stop") process.exit(2);
+      let pid;
+      try { pid = JSON.parse(readFileSync(file, "utf8")).pid; } catch { console.error("no daemon.json"); process.exit(1); }
+      process.kill(pid);
+      rmSync(file);
+      console.log("Rerail daemon stopped.");
+    `);
+    try {
+      await new Promise<void>((resolve) => daemon.stdout!.once("data", () => resolve()));
+      await sandbox.close();
+      expect(await listensOn(sandbox.ports.first), `port ${sandbox.ports.first} after the close`).toBe(false);
+      expect(existsSync(sandbox.root), "the sandbox's files after the close").toBe(false);
+    } finally {
+      daemon.kill();
+    }
+  });
+
+  it("fails naming the port and process when something it cannot stop listens on its port block, and keeps its files", async () => {
+    const sandbox = await createSandbox({ name: "held-block", repo: "empty" });
+    const server = createNetServer();
+    await new Promise<void>((resolve) => server.listen(sandbox.ports.first + 1, "127.0.0.1", () => resolve()));
+    try {
+      const pid = process.platform === "win32" ? "" : ` \\(pid ${process.pid}\\)`;
+      await expect(sandbox.close()).rejects.toThrow(new RegExp(`port ${sandbox.ports.first + 1}${pid}`, "u"));
+      expect(existsSync(sandbox.root), "the sandbox's files after the failed close").toBe(true);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(sandbox.root, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the listening processes of a port from netstat, as on Windows", () => {
+    const output = [
+      "  Proto  Local Address          Foreign Address        State           PID",
+      "  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1100",
+      "  TCP    127.0.0.1:20020        0.0.0.0:0              LISTENING       4242",
+      "  TCP    127.0.0.1:20020        127.0.0.1:50111        ESTABLISHED     4242",
+      "  TCP    127.0.0.1:200201       0.0.0.0:0              LISTENING       9",
+      "  TCP    127.0.0.1:50111        127.0.0.1:20020        ESTABLISHED     77",
+    ].join("\r\n");
+    expect(parseNetstatListeners(output, 20020)).toEqual([4242]);
+    expect(parseNetstatListeners(output, 20021)).toEqual([]);
   });
 
   it("fails to run Rerail before it is installed", async () => {
