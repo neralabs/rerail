@@ -118,11 +118,14 @@ pub(super) struct Sketch {
     own_keys: bool,
     /// A sample of its distinct keys (`bloom::Sample`), offered each key its filter takes as new.
     sample: Sample,
+    /// Whether its registers count its values by their texts' hashes (`StatHash`): two sketches' registers compare
+    /// (`overlap`) only where they count alike.
+    pub(super) by_text: bool,
 }
 
 impl Default for Sketch {
     fn default() -> Sketch {
-        Sketch { registers: zeros(REGISTERS), counts: Arc::new(Counts::new()), sharing: Arc::new(()), rows: 0, dense:None, sparse:None, keys: None, own_keys: true, sample: Sample::default() }
+        Sketch { registers: zeros(REGISTERS), counts: Arc::new(Counts::new()), sharing: Arc::new(()), rows: 0, dense:None, sparse:None, keys: None, own_keys: true, sample: Sample::default(), by_text: false }
     }
 }
 
@@ -132,7 +135,7 @@ impl Default for Sketch {
 impl Clone for Sketch {
     fn clone(&self) -> Sketch {
         Sketch { registers: self.registers.clone(), counts: Arc::clone(&self.counts), sharing: Arc::clone(&self.sharing), rows: self.rows, dense: self.dense.clone(),
-                 sparse: self.sparse.clone(), keys: self.keys.clone(), own_keys: false, sample: self.sample.clone() }
+                 sparse: self.sparse.clone(), keys: self.keys.clone(), own_keys: false, sample: self.sample.clone(), by_text: self.by_text }
     }
 }
 
@@ -142,6 +145,26 @@ pub(super) fn mix(v: i64) -> u64 {
     crate::code_rule_dsl::logic::bloom::hash(v)
 }
 
+/// The hash a column's distinct values are estimated by (its HyperLogLog's registers): `mix` of the value, or, for a
+/// column of symbols where the run hashes them by their texts (`text_hash`), the text's hash kept with its atom, the
+/// same whatever ids the run's interning gave them (decision 0742). Its keys' filter and its join-size counters are
+/// always by `mix`: probes test ids, and a join's counts point-query one column's values on the other's counters.
+pub(super) type StatHash<'a> = Option<&'a dyn Fn(i64) -> u64>;
+
+/// Whether a column of symbols' statistics count each value by its text's hash (`RERAIL_SKETCH_TEXT_HASH=on`, a
+/// measurement switch, decision 0742).
+pub fn text_hash() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SKETCH_TEXT_HASH").is_ok_and(|v| v == "on"))
+}
+
+#[inline]
+fn stat_of(stat: StatHash<'_>, v: i64) -> u64 {
+    match stat {
+        Some(f) => f(v),
+        None => mix(v),
+    }
+}
+
 /// A column's values, read in turn where they lie (`Sketch::add_batch`'s).
 pub(super) trait Values {
     fn each(&self, f: impl FnMut(i64));
@@ -149,11 +172,16 @@ pub(super) trait Values {
 
 impl Sketch {
     pub(super) fn add(&mut self, v: i64) {
-        let h = mix(v);
+        self.add_by(v, None);
+    }
+
+    /// `add`, its statistics counting `v` by `stat`.
+    pub(super) fn add_by(&mut self, v: i64, stat: StatHash<'_>) {
+        self.by_text |= stat.is_some();
         if self.keys.is_some() {
-            self.add_key(h);
+            self.add_key(mix(v));
         }
-        self.add_counted(v, h);
+        self.add_counted(v, mix(v), stat_of(stat, v));
     }
 
     /// Key `h` into its filter (its own copy first, where it shares one), and into its sample where it is new there.
@@ -172,7 +200,8 @@ impl Sketch {
     /// Values `batch` (its column's rows past those it has) added, as `add` each then `grow`: their counts first,
     /// then their keys, and a filter they would outgrow (its distinct values, as the sketch counts them now, past its
     /// bits) made once at twice them from `all` (every value, theirs too), not written a key at a time first.
-    pub(super) fn add_batch(&mut self, batch: &impl Values, all: &impl Values) {
+    pub(super) fn add_batch(&mut self, batch: &impl Values, all: &impl Values, stat: StatHash<'_>) {
+        self.by_text |= stat.is_some();
         if Arc::strong_count(&self.sharing) > 1 {
             self.counts = Arc::new(Counts::clone(&self.counts));
             self.sharing = Arc::new(());
@@ -186,8 +215,9 @@ impl Sketch {
             let h = mix(v);
             i += 1;
             if plain {
-                let r = (h >> 56) as usize;
-                let rho = ((h << 8) | 0x80).leading_zeros() as u8 + 1;
+                let hs = if stat.is_some() { stat_of(stat, v) } else { h };
+                let r = (hs >> 56) as usize;
+                let rho = ((hs << 8) | 0x80).leading_zeros() as u8 + 1;
                 let reg = &mut self.registers[r];
                 *reg = (*reg).max(rho);
                 self.counts.count(h);
@@ -195,7 +225,7 @@ impl Sketch {
                 return;
             }
             let had = self.keys.is_some();
-            self.add_counted(v, h);
+            self.add_counted(v, h, stat_of(stat, v));
             if !had && self.keys.is_some() {
                 from = i;
             }
@@ -238,10 +268,11 @@ impl Sketch {
         self.sparse.is_none() && self.dense.is_none() && self.counts.few_len().is_none()
     }
 
-    /// Value `v` (of hash `h`) counted: everything `add` does but its filter's key.
-    fn add_counted(&mut self, v: i64, h: u64) {
-        let r = (h >> 56) as usize;
-        let rho = ((h << 8) | 0x80).leading_zeros() as u8 + 1;
+    /// Value `v` (of hash `h`, and `hs` for its registers: `StatHash`) counted: everything `add` does but its filter's
+    /// key.
+    fn add_counted(&mut self, v: i64, h: u64, hs: u64) {
+        let r = (hs >> 56) as usize;
+        let rho = ((hs << 8) | 0x80).leading_zeros() as u8 + 1;
         if rho > self.registers[r] {
             self.registers[r] = rho;
         }

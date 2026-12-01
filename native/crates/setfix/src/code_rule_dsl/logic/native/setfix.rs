@@ -301,12 +301,54 @@ pub fn symbols(conn: impl Scoped) -> Result<Arc<Symbols>> {
     // A connection's symbols are found once (by its path) and kept for it until it closes (`forget_scope`).
     let on = on(conn);
     if let Some(s) = on.syms.lock().as_ref() {
+        sketch_atoms_from(s);
         return Ok(Arc::clone(s));
     }
     let s = symbols_by_path(conn)?;
     forgotten_on_close();
     *on.syms.lock() = Some(Arc::clone(&s));
+    sketch_atoms_from(&s);
     Ok(s)
+}
+
+/// The run's atoms, whose texts' hashes its sketches of symbol columns count by (`sketch::text_hash`, decision 0742):
+/// the first symbols the run reads.
+#[derive(Default)]
+struct SketchAtoms(parking_lot::Mutex<Option<Arc<crate::content_store::atoms::Atoms>>>);
+
+fn sketch_atoms_from(s: &Symbols) {
+    if sketch::text_hash() {
+        crate::code_rule_dsl::logic::run::local::<SketchAtoms>().0.lock().get_or_insert_with(|| Arc::clone(s.atoms()));
+    }
+}
+
+/// The columns of each relation the program declares symbols (`sym`): over atoms the spec types them as integers
+/// (`i`, the planner's `sym_char`), so the planner notes them here for the sketches (`sketch::text_hash`).
+#[derive(Default)]
+struct SymbolColumns(parking_lot::Mutex<rustc_hash::FxHashMap<String, Vec<bool>>>);
+
+/// Notes `rel`'s symbol columns (`SymbolColumns`), where the run sketches symbols by their texts.
+pub fn note_symbol_columns(rel: &str, syms: impl Iterator<Item = bool>) {
+    if sketch::text_hash() {
+        crate::code_rule_dsl::logic::run::local::<SymbolColumns>().0.lock().entry(rel.to_owned()).or_insert_with(|| syms.collect());
+    }
+}
+
+/// `f` of the hash column `c` of `table` is sketched by (`sketch::StatHash`): its texts' where the run counts symbols
+/// so and the column holds symbols, else none (`mix`).
+fn with_stat_hash<R>(table: &str, c: usize, f: impl FnOnce(sketch::StatHash<'_>) -> R) -> R {
+    let sym = sketch::text_hash() && crate::code_rule_dsl::logic::run::local::<SymbolColumns>().0.lock().get(table).is_some_and(|s| s.get(c) == Some(&true));
+    let atoms = if sym { crate::code_rule_dsl::logic::run::local::<SketchAtoms>().0.lock().clone() } else { None };
+    match atoms {
+        Some(a) => a.with_hashes(|hash| {
+            let by = |v: i64| match u32::try_from(v) {
+                Ok(id) if v < DEFERRED => hash(id).unwrap_or_else(|| sketch::mix(v)),
+                _ => sketch::mix(v),
+            };
+            f(Some(&by))
+        }),
+        None => f(None),
+    }
 }
 /// The path of `conn`'s main database (`""` in memory), found once per connection and kept until it closes
 /// (`forget_scope`): SQLite's `sqlite3_db_filename` takes the connection's mutex at every call.
@@ -965,10 +1007,12 @@ impl Rel {
             let mut ix = Index::led((0..k).collect());
             ix.add_run_in(&old.rows, k, 0, old.n, 0, &old.sorted.within(&ix.cols, 0, old.n as u32));
             let mut sketches = vec![Sketch::default(); k];
-            for id in (0..old.n as u32).filter(|&id| !is_dead(&old.dead, id)) {
-                for (c, sk) in sketches.iter_mut().enumerate() {
-                    sk.add(old.rows.value(id, k, c));
-                }
+            for (c, sk) in sketches.iter_mut().enumerate() {
+                with_stat_hash(table, c, |stat| {
+                    for id in (0..old.n as u32).filter(|&id| !is_dead(&old.dead, id)) {
+                        sk.add_by(old.rows.value(id, k, c), stat);
+                    }
+                });
             }
             for (c, sk) in sketches.iter_mut().enumerate() {
                 sk.grow(|| (0..old.n as u32).map(|id| old.rows.value(id, k, c)));
@@ -1428,13 +1472,13 @@ impl Rel {
     /// Rows `indexed..n` counted in the sketches; `pending` emptied (they are in the orders now).
     fn indexed_to_n(&mut self) {
         let _s = (self.n - self.indexed >= SPANNED_ROWS).then(|| crate::code_rule_dsl::logic::profile::span(|| "rows sketched and counted (indexed_to_n)".into()));
-        let (data, k, lo, hi) = (&self.data, self.k, self.indexed, self.n);
+        let (data, k, lo, hi, table) = (&self.data, self.k, self.indexed, self.n, self.table.as_str());
         // Each column's sketch and its bounds, over the rows the sketches take, in one read of each value.
         let sketch = |c: usize, sk: &mut Sketch, r: &mut [i64; 2]| {
             // (Read twice by the sketch where its filter takes the keys after their counts: the same bounds again.)
             let b = std::cell::Cell::new(*r);
             let batch = ColValues { data, c, lo, hi, bounds: Some(&b) };
-            sk.add_batch(&batch, &ColValues { data, c, lo: 0, hi, bounds: None });
+            with_stat_hash(table, c, |stat| sk.add_batch(&batch, &ColValues { data, c, lo: 0, hi, bounds: None }, stat));
             *r = b.get();
         };
         let count = |stats: &mut Option<KeptStats>| if let Some(stats) = stats { stats.0.delta(&data.to_vec(lo, hi, k), &[], k); };

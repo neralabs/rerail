@@ -415,6 +415,16 @@ impl CompAt {
     pub fn of(comps: &std::sync::Arc<Components>, at: usize) -> CompAt {
         CompAt(std::sync::Arc::clone(comps), at)
     }
+
+    /// Its place among its components.
+    pub fn at(&self) -> usize {
+        self.1
+    }
+
+    /// The components it is one of.
+    pub fn comps(&self) -> &std::sync::Arc<Components> {
+        &self.0
+    }
 }
 
 impl std::ops::Deref for CompAt {

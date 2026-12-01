@@ -95,13 +95,11 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
                 let mut cols: Vec<u16> = ix.cols.iter().map(|&c| c as u16).collect();
                 cols.sort_unstable();
                 let a = Access { rel: name.clone(), kind: Kind::Order(cols) };
-                {
-                    let r = crate::code_rule_dsl::logic::run::local::<Readers>();
-                    let mut r = r.0.lock().unwrap();
-                    let e = r.entry(a.clone()).or_default();
+                rerail_prof::code_rule_dsl::logic::profile::filed::write(|r: &mut Readers| {
+                    let e = r.0.entry(a.clone()).or_default();
                     e.0.insert(j.spec);
                     e.1 = rel.len() as u64;
-                }
+                });
                 seen.push((a, Use { tests, found: 0 }));
                 continue;
             }
@@ -133,19 +131,42 @@ pub fn order_prices() -> bool {
 }
 
 /// The plans (by their spec's digest) that probed each order over the run, and the rows its input held when last
-/// probed (E5): an order's readers and its size.
-#[derive(Default)]
-struct Readers(Mutex<BTreeMap<Access, (BTreeSet<u64>, u64)>>);
+/// probed (E5): an order's readers and its size. A record filed in the chunks' order (decision 0742): a chunk's search
+/// prices by the orders probed in the chunks filed when it began, and in its own, never by a chunk's beside it.
+#[derive(Clone, Default)]
+struct Readers(BTreeMap<Access, (BTreeSet<u64>, u64)>);
+
+impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Readers {
+    /// A later chunk's readers join an order's; its size is the later's.
+    fn absorb(&mut self, later: &Self) {
+        for (a, (plans, rows)) in &later.0 {
+            let e = self.0.entry(a.clone()).or_default();
+            e.0.extend(plans.iter().copied());
+            e.1 = *rows;
+        }
+    }
+}
 
 /// Decision 0706 §3: the orders the search prices with. Each order the run's readers have probed is scheduled: built
 /// ahead of its level (`orders_ahead`) at its build over the rows its input held, shared by the plans that read it.
 /// One not listed is absent, its whole build the price of the plan that would read it first.
 pub fn orders_available() -> access::Available {
     let mut a = access::Available::default();
-    let Some(r) = crate::code_rule_dsl::logic::run::local_if_any::<Readers>() else { return a };
-    for (k, (plans, rows)) in r.0.lock().unwrap().iter() {
-        a.0.insert(k.clone(), access::State::Scheduled { cost: access::build_ns(&k.kind, *rows), readers: (plans.len() as u32).max(1) });
-    }
+    rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Readers>, own: Option<&Readers>| {
+        let own = own.map(|o| &o.0);
+        for (k, (plans, rows)) in base.iter().flat_map(|b| b.0.iter()) {
+            let (n, rows) = match own.and_then(|o| o.get(k)) {
+                Some((more, rows)) => (plans.union(more).count(), *rows),
+                None => (plans.len(), *rows),
+            };
+            a.0.insert(k.clone(), access::State::Scheduled { cost: access::build_ns(&k.kind, rows), readers: (n as u32).max(1) });
+        }
+        for (k, (plans, rows)) in own.into_iter().flatten() {
+            if !base.is_some_and(|b| b.0.contains_key(k)) {
+                a.0.insert(k.clone(), access::State::Scheduled { cost: access::build_ns(&k.kind, *rows), readers: (plans.len() as u32).max(1) });
+            }
+        }
+    });
     a
 }
 

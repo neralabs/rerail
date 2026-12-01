@@ -3471,6 +3471,42 @@ fn a_probe_on_columns_bound_by_unjoined_atoms_is_not_floored_at_a_combination() 
     assert!(cross_work > 10.0 * work, "the cross product prices over the joined order: {cross_work} against {work}");
 }
 
+/// Decision 0742 §1, postings by value: a probe of a column by values that each come once (a key's column) draws each
+/// value once, and reads the mean rows a value, not the most common values' rows. W's `reach_edges` probed
+/// `class_id($mid, $c)` by the 750 protocols of `structural_protocol($c)`, one row each: priced at 24 classes a
+/// protocol by the common values' rows, it was read last (2.7 M rows priced, about 60 M read). By values that repeat,
+/// the probes meet the common values as their rows do, and the price goes back toward the fan-out.
+#[test]
+fn a_probe_by_values_drawn_once_reads_the_mean_rows_a_value() {
+    let p = parse_version(".decl sp(c: number)\n.decl cid(m: number, c: number)\n.decl h(m: number)\nh(m) :- sp(c), cid(m, c).\n.output h\n").unwrap();
+    let priced = |sp_rows: f64| {
+        let mut model = bare_model(&p);
+        for (rel, rows, cols) in [("sp", sp_rows, vec![(750.0, sp_rows / 750.0)]), ("cid", 37_500.0, vec![(37_500.0, 1.0), (1_500.0, 2_000.0)])] {
+            model.stats.card.insert(rel, rows);
+            for (c, (ndv, fan)) in cols.into_iter().enumerate() {
+                model.ndv.insert((rel, c), ndv);
+                model.stats.fan.insert((rel, c), fan);
+            }
+        }
+        model.stats.nodes = 70_000.0;
+        let placed = body::Placed::whole(p.clone());
+        let pf = placed.fields().unwrap();
+        let b = body::nth(&p, 0);
+        let order: Vec<Step> = (0..2).map(|at| Step { at, mode: None }).collect();
+        let explain = explaining(true);
+        let x = model.explain_order(pf, &b, None, &order).expect("the order is priced");
+        drop(explain);
+        (x.steps[1].rows, x.steps[1].basis.clone())
+    };
+    // 750 values, once each: 25 rows a value (37,500 over 1,500), 18,750 in all.
+    let (rows, basis) = priced(750.0);
+    assert!(basis.contains("postings by value"), "{basis}");
+    assert!((rows - 750.0 * 25.0).abs() < 1.0, "rows {rows} ({basis})");
+    // Each value 100 times: past 99% of the way to the fan-out.
+    let (rows, _) = priced(75_000.0);
+    assert!(rows > 75_000.0 * (25.0 + 0.99 * (2_000.0 - 25.0)) * 0.99, "rows {rows}");
+}
+
 /// Decision 0299's combination floor is for columns one reached from another: two columns bound by a cross
 /// product's atoms are independent pairs, and most are none of the relation's. `open_tuple(t) :- kind(t, tuple),
 /// child(t, c, _), unparen(c, m), …` was planned `kind`, a scan of `unparen`, then `child` by (t, c), priced a row a
@@ -4168,7 +4204,7 @@ fn a_fan_out_the_rows_break_leaves_its_relation_to_the_statistics() {
     assert!(model.stats.shapes.facts("child2").is_some());
     // 200 a parent over 100 parents: past 8 times 16.
     assert!(model.layout_broken(&b, &order, &[(0, 100), (100, 20_000), (20_000, 20_000)]));
-    let broken = shapes::run_broken().facts();
+    let broken = shapes::broken_facts();
     assert_eq!(broken.len(), 1, "{broken:?}");
     assert!(broken["child2"].contains("fanout"), "{broken:?}");
     assert!(!model.stats.shapes.facts("child2").is_some() && model.stats.shapes.left_out("child2"));
@@ -4187,7 +4223,7 @@ fn a_fan_out_the_rows_break_leaves_its_relation_to_the_statistics() {
     assert_eq!(taken(), before, "searched, not taken as prepared");
     // Left out, it is not checked again: noted once.
     assert!(!model.layout_broken(&b, &order, &[(0, 100), (100, 20_000), (20_000, 20_000)]));
-    assert_eq!(shapes::run_broken().facts().len(), 1);
+    assert_eq!(shapes::broken_facts().len(), 1);
 }
 
 /// The prepared plans as an image stores them (decision 0333 §4): read back the same.
@@ -4277,9 +4313,9 @@ fn a_run_finds_a_fanout_its_rows_break_and_finds_the_same() {
     // The test's run holds the policy run (it joins it), so the facts counted broken are this run's alone.
     let run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
     let report = crate::code_rule_dsl::tools::run_policies(std::slice::from_ref(&policy), &root, &root.join("out"), &serde_json::Value::Null).unwrap();
-    let broken = shapes::run_broken().facts().len();
+    let broken = shapes::broken_facts().len();
     // The probes checked against a fact: none means no line priced by it was counted.
-    let checked = shapes::run_broken().1.load(std::sync::atomic::Ordering::Relaxed);
+    let checked = shapes::broken_checks().0.load(std::sync::atomic::Ordering::Relaxed);
     drop(run);
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_file(&policy);
@@ -4319,7 +4355,7 @@ fn a_run_finds_a_key_its_rows_break_where_they_are_written() {
     // The test's run holds the policy run (it joins it), so the facts counted broken are this run's alone.
     let run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
     let report = crate::code_rule_dsl::tools::run_policies(std::slice::from_ref(&policy), &root, &root.join("out"), &serde_json::Value::Null).unwrap();
-    let broken = shapes::run_broken().facts().len();
+    let broken = shapes::broken_facts().len();
     drop(run);
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_file(&policy);

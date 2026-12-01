@@ -85,9 +85,8 @@ impl Drop for KeepPlans {
         }
         // The layout facts the run's rows broke (decision 0361 step 6), each named in the profile as it broke.
         if std::env::var_os("RERAIL_PLAN_CACHE_COUNTS").is_some() {
-            let b = shapes::run_broken();
-            let broken = b.facts();
-            eprintln!("layout facts: {} probe steps checked; broken: {}", b.1.swap(0, std::sync::atomic::Ordering::Relaxed), if broken.is_empty() { "none".to_owned() } else { broken.iter().map(|(r, f)| format!("{r} {f}")).collect::<Vec<_>>().join(", ") });
+            let broken = shapes::broken_facts();
+            eprintln!("layout facts: {} probe steps checked; broken: {}", shapes::broken_checks().0.swap(0, std::sync::atomic::Ordering::Relaxed), if broken.is_empty() { "none".to_owned() } else { broken.iter().map(|(r, f)| format!("{r} {f}")).collect::<Vec<_>>().join(", ") });
         }
         compose::clear();
         drop(self.0.take());
@@ -2037,6 +2036,66 @@ fn decline_class(b: &Body<'_>, i: usize, f: Fields<'_>, native: &BTreeSet<String
 }
 
 /// A stratum's key as its span names it: at most 80 bytes of it.
+/// Decision 0742 §2: the strata loop's program and each of its strata's ancestors, bound while the loop runs (and in
+/// every job it starts), for its strata's views of their chunk (`in_stratum`).
+#[derive(Clone, Default)]
+struct StrataSeen(Option<Arc<(u64, Arc<super::front::Components>, Vec<Vec<u64>>)>>);
+
+impl StrataSeen {
+    fn of(sccs: &Arc<super::front::Components>, deps: &super::front::Edges) -> StrataSeen {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        for scc in sccs.iter() {
+            scc.iter().for_each(|r| r.hash(&mut h));
+            u8::MAX.hash(&mut h);
+        }
+        StrataSeen(Some(Arc::new((h.finish(), Arc::clone(sccs), strata_ancestors(sccs, deps)))))
+    }
+}
+
+/// Decision 0742 §2: each stratum's ancestors among `sccs`, as bits by place: the strata it reads from (`deps`), and
+/// theirs. A stratum reads only strata before it in program order (a later one is of a cycle the strata broke), and
+/// the strata loop runs each once those it reads from have run, so its ancestors' writes are all made before it begins.
+pub fn strata_ancestors(sccs: &super::front::Components, deps: &super::front::Edges) -> Vec<Vec<u64>> {
+    let of: HashMap<&str, usize> = sccs.iter().enumerate().flat_map(|(j, scc)| scc.iter().map(move |r| (r, j))).collect();
+    let words = sccs.len().div_ceil(64);
+    let mut ancestors: Vec<Vec<u64>> = Vec::with_capacity(sccs.len());
+    for (j, scc) in sccs.iter().enumerate() {
+        let mut bits = vec![0u64; words];
+        for (d, _) in scc.iter().flat_map(|r| deps.get(r).into_iter().flatten()) {
+            let Some(&p) = of.get(d.as_str()) else { continue };
+            if p < j {
+                bits[p / 64] |= 1 << (p % 64);
+                for (w, a) in bits.iter_mut().zip(&ancestors[p]) {
+                    *w |= *a;
+                }
+            }
+        }
+        ancestors.push(bits);
+    }
+    ancestors
+}
+
+/// Decision 0742 §2: `f` as stratum `scc`, in its view of the chunk (`plan::in_stratum`), where the strata loop that
+/// runs it bound its ancestors (`StrataSeen`); else as it is.
+fn in_stratum<R>(scc: &super::front::CompAt, f: impl FnOnce() -> R) -> R {
+    let seen = rerail_prof::code_rule_dsl::logic::profile::bound::<StrataSeen>();
+    match seen.0.as_deref() {
+        Some((program, comps, ancestors)) if Arc::ptr_eq(comps, scc.comps()) => in_stratum_view((*program, scc.at() as u32), &ancestors[scc.at()], f),
+        _ => f(),
+    }
+}
+
+/// Decision 0742 §2: `f`, planning ahead for stratum `at` of `sccs` (`plan::ahead_of_stratum`), where the strata loop
+/// bound its ancestors; else as it is.
+fn ahead_of(sccs: &Arc<super::front::Components>, at: usize, f: impl FnOnce() -> Vec<(PlanJoin, bool)>) -> Vec<(PlanJoin, bool)> {
+    let seen = rerail_prof::code_rule_dsl::logic::profile::bound::<StrataSeen>();
+    match seen.0.as_deref() {
+        Some((program, comps, _)) if Arc::ptr_eq(comps, sccs) => ahead_of_stratum((*program, at as u32), f),
+        _ => f(),
+    }
+}
+
 fn stratum_label(scc: &super::front::Comp) -> String {
     let key = stratum_key(scc);
     if key.len() > 80 { format!("{}…({} relations)", &key[..key.floor_char_boundary(80)], scc.len()) } else { key }
@@ -3312,6 +3371,9 @@ impl<'a> Run<'a, '_> {
         let ri: BTreeMap<String, usize> = scc.iter().enumerate().map(|(i, r)| (r.to_owned(), i)).collect();
         let native_rels = self.native_rels.clone();
         let types: BTreeMap<String, String> = scc.iter().map(|r| (r.to_owned(), pf.types(r).iter().map(|t| sym_char(&self.model.inputs, t)).collect())).collect();
+        for r in scc.iter() {
+            super::native::setfix::note_symbol_columns(r, pf.types(r).iter().map(|t| *t == "sym"));
+        }
         let bodies: Vec<Body<'_>> = rules.iter().map(|&r| vs.at(r)).collect();
         let mut wanted = BTreeSet::new();
         self.model.wants(bodies.iter().map(|b| (b, None)), &mut wanted);
@@ -3778,6 +3840,11 @@ impl<'a> Run<'a, '_> {
     }
 
     fn native_stratum(&mut self, scc: &super::front::CompAt, rules: &[RuleKey]) -> Result<Native> {
+        in_stratum(scc, || self.native_stratum_in(scc, rules))
+    }
+
+    /// `native_stratum` in the stratum's view of its chunk (decision 0742 §2).
+    fn native_stratum_in(&mut self, scc: &super::front::CompAt, rules: &[RuleKey]) -> Result<Native> {
         crate::code_rule_dsl::prof::count("walk callers: native_stratum calls", 1);
         // `RERAIL_STRATA_LIVE`: each native stratum as it starts and ends, so a stalled run names its stratum (the
         // trace, `RERAIL_STRATA_TRACE`, is written when the loop ends).
@@ -3857,9 +3924,12 @@ impl<'a> Run<'a, '_> {
     /// Resumes a stratum that waited on its device wave, after the wave ran: its driver goes on from the run that
     /// suspended it.
     fn native_resume(&mut self, d: Box<Driving>) -> Result<Native> {
-        let solving = d.solving.then(|| rerail_section::TextSet::of(d.scc.iter()));
-        let sources = d.sources.clone();
-        self.lent(solving, sources, |this, native_rels| this.drive(d, native_rels))
+        let scc = d.scc.clone();
+        in_stratum(&scc, || {
+            let solving = d.solving.then(|| rerail_section::TextSet::of(d.scc.iter()));
+            let sources = d.sources.clone();
+            self.lent(solving, sources, |this, native_rels| this.drive(d, native_rels))
+        })
     }
 
     /// `native_stratum`, finished here: a stratum that waits on its device wave has the wave flushed (with whatever
@@ -4036,6 +4106,9 @@ impl<'a> Run<'a, '_> {
             kept
         };
         let typed: HashMap<String, String> = rels.iter().map(|r| ((*r).to_owned(), f.types(r).iter().map(|t| sym_char(&self.model.inputs, t)).collect::<String>())).collect();
+        for r in rels.iter() {
+            super::native::setfix::note_symbol_columns(r, f.types(r).iter().map(|t| *t == "sym"));
+        }
         let types = |r: &str| typed[r].clone();
         // Nothing left to run (every rule joined an empty relation, and no relation of the stratum has facts): the
         // stratum's relations are held with no rows, and no component is specified or opened. A relation with facts
@@ -4767,7 +4840,7 @@ impl<'a> Run<'a, '_> {
                 let Some(rel) = rels.get(i).map(|r| r.to_string()) else { continue };
                 let shapes = &self.model.stats.shapes;
                 let fact = crate::code_rule_dsl::logic::front::LayoutFact::Key(cols).show(&|c| shapes.column(rel.as_str(), c).map_or_else(|| format!("${c}"), str::to_owned));
-                if shapes::run_broken().note(&rel, fact.clone()) {
+                if shapes::note_broken(&rel, fact.clone()) {
                     let text = format!("{rel}: {fact} broken: a second row of a key, where its rows were written; planned from statistics for the rest of the run");
                     if super::profile::strict() {
                         eprintln!("rerail: a layout fact broken (decision 0361 step 6): {text}");
@@ -7917,6 +7990,8 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     if maintaining.is_some() {
         slots = (0..sccs.len()).map(|_| Slot::Base).collect();
     }
+    // Decision 0742 §2: the strata's ancestors, for their views of the chunk, bound before the jobs' ambient is taken.
+    let _seen = rerail_prof::code_rule_dsl::logic::profile::bind(StrataSeen::of(&sccs, &deps));
     let ambient = Ambient::here();
     // Requests are posted, not waited for (`RERAIL_ASK_ASYNC=off`: waited), where strata retire from the scoreboard,
     // and in the loop where strata are kept across runs (no scoreboard, decision 0077 §4): a stratum that asks is
@@ -8210,7 +8285,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 for &j in &base_strata {
                     if native.contains("program") && !sccs[j].iter().all(|r| run.views.contains(r)) {
                         wants.extend(wants_of[j].iter().cloned());
-                        specs.extend(run.seed_specs(&sccs[j], &by_stratum[j]));
+                        specs.extend(ahead_of(&sccs, j, || run.seed_specs(&sccs[j], &by_stratum[j])));
                     }
                 }
                 for (j, rules, moved) in reached_strata {
@@ -8828,7 +8903,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
             let mut own = 0;
             let mut ahead: Vec<(usize, Vec<crate::code_rule_dsl::logic::device::Ahead>)> = Vec::new();
             for (k, &j) in level.iter().chain(&later).enumerate() {
-                let mine: Vec<(PlanJoin, bool)> = if native_ones.contains(&j) || k >= level.len() { run.seed_specs(&sccs[j], &by_stratum[j]) } else { Vec::new() };
+                let mine: Vec<(PlanJoin, bool)> = if native_ones.contains(&j) || k >= level.len() { ahead_of(&sccs, j, || run.seed_specs(&sccs[j], &by_stratum[j])) } else { Vec::new() };
                 let (reads, wants) = if k < level.len() { (level_reads[j].clone(), wants_of[j].clone()) } else { (BTreeSet::new(), BTreeSet::new()) };
                 // With the board, planned by a job of the stream (`Board::plan`); without it, here, built at once.
                 match board.as_mut() {
@@ -10824,6 +10899,177 @@ mod ordered_tests {
         ordered.file(m1);
         assert_eq!(taken(), Some(vec!["b".to_owned()]), "filed in the chunks' order: the later chunk's stands");
         assert_eq!(in_view(&ordered.next_view(), taken).0, Some(vec!["a".to_owned()]), "chunk 2 begins with chunk 0's");
+    }
+
+    /// Decision 0742 §2, the ladder's first rung: a stratum's ancestors are the strata it reads from, and theirs; a
+    /// stratum that reads none of them is no one's, whatever its place.
+    #[test]
+    fn a_stratums_ancestors_are_the_strata_it_reads_from_and_theirs() {
+        // `b` reads `a`, `c` reads `b`, `d` reads nothing, `e` reads `d` and `a`.
+        let names = vec!["a", "b", "c", "d", "e"];
+        let succ = vec![vec![], vec![(0, false)], vec![(1, false)], vec![], vec![(3, false), (0, false)]];
+        let sccs = super::super::front::components_of_graph(names, succ, Default::default()).expect("acyclic");
+        let deps: super::super::front::Edges = [("b", "a"), ("c", "b"), ("e", "d"), ("e", "a")].iter().fold(Default::default(), |mut m: super::super::front::Edges, (h, d)| {
+            m.entry((*h).to_owned()).or_default().insert(((*d).to_owned(), false));
+            m
+        });
+        let at = |r: &str| sccs.iter().position(|scc| scc.iter().any(|x| x == r)).expect("a stratum");
+        let ancestors = strata_ancestors(&sccs, &deps);
+        let of = |r: &str| -> Vec<&str> {
+            let mut v: Vec<&str> = ["a", "b", "c", "d", "e"].into_iter().filter(|x| ancestors[at(r)][at(x) / 64] >> (at(x) % 64) & 1 != 0).collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(of("a"), Vec::<&str>::new());
+        assert_eq!(of("c"), vec!["a", "b"], "theirs too");
+        assert_eq!(of("d"), Vec::<&str>::new(), "none, whatever its place");
+        assert_eq!(of("e"), vec!["a", "d"]);
+    }
+
+    /// Strata 0, 1 and 2 of a program: 1 reads 0, 2 reads neither.
+    const ANCESTORS: [u64; 3] = [0, 0b1, 0];
+    fn as_stratum<R>(at: u32, f: impl FnOnce() -> R) -> R {
+        in_stratum_view((7, at), &ANCESTORS[at as usize..=at as usize], f)
+    }
+    fn put_plan(key: PlanKey, w: f64) {
+        with_plans(|p| plans_put(p.unwrap(), key, (Arc::from(Vec::<Step>::new()), w, None, 1.0, None, None)));
+    }
+    fn plan_of(key: PlanKey) -> Option<f64> {
+        plans_get(&key).map(|k| k.1)
+    }
+
+    /// Decision 0742 §2: in a chunk, a stratum reads the plans of the strata it reads from, never a sibling's, though
+    /// the sibling finished first; the chunk's own code reads them as the chunk began. Filed with the chunk.
+    #[test]
+    fn a_stratum_sees_the_plans_of_the_strata_it_reads_from_never_a_siblings() {
+        let _plans = KeepPlans::start();
+        let mut ordered = OrderedPlans::begin(2).expect("a corpus run's plans");
+        let ((seen1, seen2, chunk), m0) = in_view(&ordered.next_view(), || {
+            as_stratum(0, || put_plan(1, 10.0));
+            let seen2 = as_stratum(2, || {
+                let seen = plan_of(1);
+                put_plan(2, 20.0);
+                seen
+            });
+            let seen1 = as_stratum(1, || (plan_of(1), plan_of(2)));
+            (seen1, seen2, (plan_of(1), plan_of(2)))
+        });
+        assert_eq!(seen2, None, "a sibling's, though it finished first");
+        assert_eq!(seen1, (Some(10.0), None), "its ancestor's, not a sibling's");
+        assert_eq!(chunk, (None, None), "the chunk's own code reads it as it began");
+        assert_eq!(plan_of(1), None, "the run's hold no stratum's until its chunk is filed");
+        ordered.file(m0);
+        assert_eq!((plan_of(1), plan_of(2)), (Some(10.0), Some(20.0)), "filed");
+    }
+
+    /// Decision 0742 §2: a stratum entered again (resumed after its device wave, or by another job) is in the same
+    /// view: it reads what it wrote. What it learns of a plan it read is its own copy's.
+    #[test]
+    fn a_stratum_resumed_reads_its_own_writes() {
+        let _plans = KeepPlans::start();
+        let mut ordered = OrderedPlans::begin(2).expect("a corpus run's plans");
+        let (seen, _) = in_view(&ordered.next_view(), || {
+            as_stratum(0, || put_plan(3, 30.0));
+            as_stratum(0, || {
+                plans_learnt(&3, Learnt::Ran(4.0));
+                (plan_of(3), plans_get(&3).and_then(|k| k.5))
+            })
+        });
+        assert_eq!(seen, (Some(30.0), Some(4.0)));
+    }
+
+    /// Decision 0742 §2: a chunk's writes are filed its own first, then its strata's in their order, whichever ran
+    /// first: the later stratum's plan for a key both planned stands.
+    #[test]
+    fn a_chunks_strata_are_filed_in_their_order_after_its_own() {
+        let _plans = KeepPlans::start();
+        let mut ordered = OrderedPlans::begin(2).expect("a corpus run's plans");
+        let ((), m0) = in_view(&ordered.next_view(), || {
+            as_stratum(2, || put_plan(5, 52.0));
+            as_stratum(0, || put_plan(5, 50.0));
+            put_plan(5, 49.0);
+        });
+        ordered.file(m0);
+        assert_eq!(plan_of(5), Some(52.0));
+    }
+
+    /// Decision 0742 §2: what the strata loop planned ahead for a stratum (its level's seed joins, from the chunk as
+    /// it began) is read there alone: whether the loop plans ahead for a stratum depends on whether it has run yet, so
+    /// neither the stratum, nor those that read from it, nor the chunks after it read it.
+    #[test]
+    fn what_was_planned_ahead_for_a_stratum_is_read_there_alone() {
+        let _plans = KeepPlans::start();
+        let mut ordered = OrderedPlans::begin(2).expect("a corpus run's plans");
+        let ((ahead, again, own, reader), m0) = in_view(&ordered.next_view(), || {
+            let ahead = ahead_of_stratum((7, 0), || {
+                put_plan(8, 80.0);
+                plan_of(8)
+            });
+            let again = ahead_of_stratum((7, 0), || plan_of(8));
+            (ahead, again, as_stratum(0, || plan_of(8)), as_stratum(1, || plan_of(8)))
+        });
+        assert_eq!((ahead, again), (Some(80.0), Some(80.0)), "planned ahead, and read there again");
+        assert_eq!((own, reader), (None, None), "not by the stratum, nor by a reader of it");
+        ordered.file(m0);
+        assert_eq!(plan_of(8), None, "nor filed");
+    }
+
+    /// Decision 0742 §2: so do the joins' notes.
+    #[test]
+    fn a_stratum_sees_the_joins_notes_of_the_strata_it_reads_from_never_a_siblings() {
+        let _own = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::profile::Shared::new());
+        let _plans = KeepPlans::start();
+        let mut ordered = OrderedPlans::begin(2).expect("a corpus run's plans");
+        let key: PlanKey = 0x0742_0001;
+        let order = [Step { at: 0, mode: None }, Step { at: 1, mode: None }];
+        let noted = || joins::note(&key).is_some();
+        let (seen, m0) = in_view(&ordered.next_view(), || {
+            as_stratum(0, || joins::put_tried(key, 7, &order, 3.0));
+            (as_stratum(0, noted), as_stratum(1, noted), as_stratum(2, noted), noted())
+        });
+        assert_eq!(seen, (true, true, false, false), "its own, its ancestor's; not a sibling's, nor the chunk's code");
+        ordered.file(m0);
+        assert!(noted(), "filed");
+    }
+
+    /// Decision 0742 §2: so do the planning choices.
+    #[test]
+    fn a_stratum_takes_the_choices_of_the_strata_it_reads_from_never_a_siblings() {
+        let _plans = KeepPlans::start();
+        let mut ordered = OrderedPlans::begin(2).expect("a corpus run's plans");
+        let key = [0x74u8; 32];
+        let chosen = choices::Chosen { version: None, inlined: vec!["a".to_owned()], demanded: Vec::new(), nodes: 1000.0 };
+        let taken = || choices::lookup(&key, 1000.0).is_some();
+        let (seen, _) = in_view(&ordered.next_view(), || {
+            as_stratum(0, || choices::remember(key, chosen));
+            (as_stratum(1, taken), as_stratum(2, taken), taken())
+        });
+        assert_eq!(seen, (true, false, false));
+    }
+
+    /// Decision 0742 §2: so do the records the rows write and planning reads (`filed`).
+    #[test]
+    fn a_stratum_reads_the_records_of_the_strata_it_reads_from_never_a_siblings() {
+        use rerail_prof::code_rule_dsl::logic::profile::filed;
+        #[derive(Clone, Default)]
+        struct Probed(Vec<u32>);
+        impl filed::Filed for Probed {
+            fn absorb(&mut self, later: &Self) {
+                self.0.extend(&later.0);
+            }
+        }
+        let read = || filed::read(|base: Option<&Probed>, own: Option<&Probed>| base.into_iter().chain(own).flat_map(|p| p.0.clone()).collect::<Vec<u32>>());
+        let _run = rerail_prof::code_rule_dsl::logic::profile::test_run();
+        let _plans = KeepPlans::start();
+        let mut ordered = OrderedPlans::begin(2).expect("a corpus run's plans");
+        let (seen, m0) = in_view(&ordered.next_view(), || {
+            as_stratum(0, || filed::write(|p: &mut Probed| p.0.push(1)));
+            as_stratum(2, || filed::write(|p: &mut Probed| p.0.push(2)));
+            (as_stratum(1, read), as_stratum(2, read), read())
+        });
+        assert_eq!(seen, (vec![1], vec![2], vec![]));
+        ordered.file(m0);
+        assert_eq!(read(), vec![1, 2], "filed in the strata's order");
     }
 }
 
