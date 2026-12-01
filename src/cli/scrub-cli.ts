@@ -148,10 +148,11 @@ function rewriteRows<Row extends Record<string, unknown>>(
  * and pages, and audit error text. Then `eraseFreedPages` on the same connection rewrites the file, so the replaced
  * text cannot be read back from free pages or the WAL; its failure is reported, not thrown, since the rows are done.
  *
- * Each value is selected as its column's type (`CAST(... AS TEXT)`, the copy `CAST(... AS BLOB)`): SQLite keeps a type
- * with each value, and one changed byte in a damaged file or an SQL edit stores a text as a BLOB of the same bytes,
- * which better-sqlite3 gives as a `Buffer` that no string function takes. Keys are read as stored, so each write
- * finds its row.
+ * A value that goes to a string function is selected as text (`CAST(... AS TEXT)`), and the event's `node:v8` copy as a
+ * BLOB: SQLite keeps a type with each value, and one changed byte in a damaged file or an SQL edit stores a text as a
+ * BLOB of the same bytes, or a BLOB as a text, which better-sqlite3 gives as a `Buffer`, or a string, that the reader
+ * cannot take. The findings go only to `JSON.parse`, which reads a `Buffer` as its text. Keys are read as stored, so
+ * each write finds its row.
  */
 function scrubDatabase(database: RerailDatabase): DatabaseReport {
   type EventRow = { sequence: number; payloadJson: string; payloadV8: Buffer | null };
@@ -172,14 +173,14 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
   };
   const audits = rewriteRows<AuditRow>(database, {
     columns: ["audits", "audit_id", "violations_json", "failures_json"],
-    select: "SELECT audit_id AS auditId, CAST(violations_json AS TEXT) AS violations, CAST(failures_json AS TEXT) AS failures FROM audits "
+    select: "SELECT audit_id AS auditId, violations_json AS violations, failures_json AS failures FROM audits "
       + "WHERE audit_id > coalesce(?, '') ORDER BY audit_id LIMIT ?",
     update: "UPDATE audits SET violations_json = ?, failures_json = ? WHERE audit_id = ?",
     start: [null],
   }, row => [row.auditId], findings);
   const auditPages = rewriteRows<AuditRow & { pageIndex: number }>(database, {
     columns: ["audit_result_pages", "audit_id", "page_index", "violations_json", "failures_json"],
-    select: "SELECT audit_id AS auditId, page_index AS pageIndex, CAST(violations_json AS TEXT) AS violations, CAST(failures_json AS TEXT) AS failures "
+    select: "SELECT audit_id AS auditId, page_index AS pageIndex, violations_json AS violations, failures_json AS failures "
       + "FROM audit_result_pages WHERE (audit_id, page_index) > (coalesce(?, ''), coalesce(?, -1)) ORDER BY audit_id, page_index LIMIT ?",
     update: "UPDATE audit_result_pages SET violations_json = ?, failures_json = ? WHERE audit_id = ? AND page_index = ?",
     start: [null, null],
@@ -493,21 +494,16 @@ async function scrubSessionFiles(recorded: RecordedSessions): Promise<SessionFil
   const report: SessionFilesReport = { lines: 0, files: 0, pendingFiles: 0, checkouts: 0, skipped: [], unlisted: [] };
   for (const checkout of recorded.checkouts) {
     try {
-      await scrubCheckoutFiles(checkout, recorded.sessionIds, report);
+      const sessions = recordsFolder(checkout);
+      if (sessions === undefined) continue;
+      report.checkouts += 1;
+      for (const folder of await sessionFolders(sessions, recorded.sessionIds, report)) await scrubLedger(join(folder, "events.jsonl"), report);
+      await scrubPending(sessions, recorded.sessionIds, report);
     } catch (error) {
       report.skipped.push(`the session files of ${checkout} (${message(error)})`);
     }
   }
   return report;
-}
-
-/** Scrubs one checkout's session ledgers and held steers, as `scrubSessionFiles` does, counting it in `report`. */
-async function scrubCheckoutFiles(checkout: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<void> {
-  const sessions = recordsFolder(checkout);
-  if (sessions === undefined) return;
-  report.checkouts += 1;
-  for (const folder of await sessionFolders(sessions, sessionIds, report)) await scrubLedger(join(folder, "events.jsonl"), report);
-  await scrubPending(sessions, sessionIds, report);
 }
 
 /** `<checkout>/.rerail/sessions` when the checkout path is absolute and it, `.rerail` and `sessions` are each a real folder. */
@@ -620,7 +616,8 @@ function scrubRecordingDatabase(path: string): { complete: boolean; recorded: Re
     return { complete: true, recorded };
   }
   const complete = scrubDatabaseFile(path, () => openRerailDatabase(path), db => {
-    // As text, as `scrubDatabase` reads each text column: a path or id stored as a BLOB comes back as its text.
+    // As text, as `scrubDatabase` reads a value it hands to a string function: a path or id stored as a BLOB comes back
+    // as its text.
     recorded = {
       checkouts: db.$client.prepare("SELECT CAST(checkout_path AS TEXT) FROM checkouts ORDER BY checkout_path").pluck().all() as string[],
       sessionIds: db.$client.prepare("SELECT CAST(session_id AS TEXT) FROM sessions ORDER BY session_id").pluck().all() as string[],
