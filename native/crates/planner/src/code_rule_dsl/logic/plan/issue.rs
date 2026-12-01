@@ -98,11 +98,11 @@ pub(super) struct Prep {
     reads: BTreeSet<String>,
     wants: BTreeSet<(String, Vector<usize>)>,
     specs: Vec<super::PlanJoin>,
-    device: Option<bool>,
+    device: bool,
 }
 
 impl Prep {
-    pub(super) fn new(reads: BTreeSet<String>, wants: BTreeSet<(String, Vector<usize>)>, specs: Vec<super::PlanJoin>, device: Option<bool>) -> Self {
+    pub(super) fn new(reads: BTreeSet<String>, wants: BTreeSet<(String, Vector<usize>)>, specs: Vec<super::PlanJoin>, device: bool) -> Self {
         Prep { reads, wants, specs, device }
     }
 }
@@ -126,7 +126,7 @@ impl Built {
     /// other on the cores (`cores_map`); then waits for the others' builds. Their errors are the stratum's.
     fn ensure(&self, db: &crate::code_rule_dsl::facts::vtab::Db<'_>, prep: Prep) -> std::result::Result<(), String> {
         let specs: Vec<&super::PlanJoin> = prep.specs.iter().collect();
-        let device = prep.device.filter(|_| !specs.is_empty());
+        let device = prep.device && !specs.is_empty();
         let items = super::super::native::component::ahead_items(db, &prep.reads, &prep.wants, &specs, device).map_err(|e| e.to_string())?;
         if items.is_empty() {
             return Ok(());

@@ -50,6 +50,10 @@ use rerail_blocks::vector::Vector;
         let mut captures: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "sqlite") && p.file_name().is_some_and(|n| n != "atoms.sqlite")).collect();
         captures.sort();
         let (mut same, mut all, mut classes_same) = (0, 0, 0);
+        // Each class part of every capture, walk against class (`profile_parts`), for the summary at the end.
+        let mut parts: Vec<PartProfile> = Vec::new();
+        // Each capture's profiled runs, walk then class: thread CPU, and of it its joins' steps' (ns).
+        let mut totals: Vec<(String, [[f64; 2]; 2])> = Vec::new();
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let mut device = Device::default();
         println!("{:>9} {:>9} {:>10}  {:<5} capture", "cpu ms", "solve ms", "rows", "rows");
@@ -124,6 +128,66 @@ use rerail_blocks::vector::Vector;
                 }
                 load(&db, true);
             }
+            // The stratum by its rules' walks, then with each rule whose shape has a join class run by it (the design
+            // "Drop-in Join Classes"): each the best of `RERAIL_RELATIONAL_LAB_REPEAT` runs (default 3) from the
+            // relations as they were, its rows against the run's.
+            let repeat: usize = std::env::var("RERAIL_RELATIONAL_LAB_REPEAT").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+            println!("  {}", path.file_name().unwrap().to_string_lossy());
+            // The walk's rows, which the class's must be, whether or not the replay gives the run's.
+            let mut walked: Option<Vec<Vec<String>>> = None;
+            for (label, class) in [("walk", false), ("class", true)] {
+                let (mut best, mut best_p) = (f64::INFINITY, f64::INFINITY);
+                let mut same = Vec::new();
+                let mut each = Vec::new();
+                for _ in 0..repeat {
+                    load(&db, true);
+                    super::super::open(&db, &spec).unwrap();
+                    let c0 = thread_cpu();
+                    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                    let p0 = process_cpu();
+                    super::super::with_join_classes(class, || super::super::run(&db, &name, 0)).unwrap();
+                    each.push((thread_cpu() - c0) * 1e3);
+                    best = best.min(each[each.len() - 1]);
+                    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                    {
+                        best_p = best_p.min((process_cpu() - p0) * 1e3);
+                    }
+                    super::super::close(&db, &name).unwrap();
+                    same.push(outs.iter().all(|out| rows(&db, "temp", &format!("r{}", &out[3..])) == rows(&db, "cap", out)));
+                    let made: Vec<Vec<String>> = outs.iter().map(|out| rows(&db, "temp", &format!("r{}", &out[3..]))).collect();
+                    match &walked {
+                        None => walked = Some(made),
+                        Some(w) => assert!(*w == made, "the stratum's rows by its {label}s differ from its walks'"),
+                    }
+                }
+                println!("    {label:<5} {best:>9.1} ms thread CPU, {best_p:>9.1} ms process CPU, best of {repeat} ({}): rows as the run's {same:?}, as the walk's", each.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join(", "));
+            }
+            // Profiled (`step_profile`): the stratum by its walks, by its classes, and by its classes counting the keys
+            // they look up (apart, as counting them takes time); each join's class parts, walk against class.
+            let profiled = |class: bool, keys: bool| {
+                load(&db, true);
+                super::super::open(&db, &spec).unwrap();
+                rerail_prof::code_rule_dsl::logic::profile::set(true);
+                let run = || super::super::with_join_classes(class, || super::super::run(&db, &name, 0)).unwrap();
+                let c0 = thread_cpu();
+                if keys {
+                    super::super::with_key_counts(run);
+                } else {
+                    run();
+                }
+                let cpu = (thread_cpu() - c0) * 1e3;
+                let p = super::super::step_profile(&db, &name).unwrap();
+                let joins: u64 = p.iter().map(|j| j.ns.iter().sum::<u64>()).sum();
+                println!("    profiled {:<5}{} {cpu:>9.1} ms thread CPU, {:.1} ms of it in its joins' steps", if class { "class" } else { "walk" }, if keys { " counting keys" } else { "" }, joins as f64 / 1e6);
+                rerail_prof::code_rule_dsl::logic::profile::set(false);
+                super::super::close(&db, &name).unwrap();
+                (p, [cpu, joins as f64 / 1e6])
+            };
+            let ((w, wt), (c, ct), (k, _)) = (profiled(false, false), profiled(true, false), profiled(true, true));
+            let capture = path.file_name().unwrap().to_string_lossy().into_owned();
+            totals.push((capture.clone(), [wt, ct]));
+            profile_parts(&capture, &w, &c, &k, &mut parts);
+            load(&db, true);
             super::super::open(&db, &spec).unwrap();
             // `RERAIL_RELATIONAL_LAB_HOST_ONLY`: the captures alone, no device work (the run's own CPU and memory).
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -161,14 +225,13 @@ use rerail_blocks::vector::Vector;
             // `RERAIL_RELATIONAL_LAB_REPEAT` runs each; both runs' relations the run's, their counts equal.
             let repeat: usize = std::env::var("RERAIL_RELATIONAL_LAB_REPEAT").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
             let mut sides: Vec<(f64, Vec<Vec<(i64, i64)>>, bool)> = Vec::new();
-            for mode in [1u8, 2] {
-                super::super::set_class_mode(mode);
+            for class in [false, true] {
                 let (mut best, mut counts, mut right) = (f64::INFINITY, Vec::new(), true);
                 for _ in 0..repeat.max(1) {
                     load(&db, true);
                     super::super::open(&db, &spec).unwrap();
                     let c0 = thread_cpu();
-                    super::super::run(&db, &name, 0).unwrap();
+                    super::super::with_join_classes(class, || super::super::run(&db, &name, 0)).unwrap();
                     best = best.min((thread_cpu() - c0) * 1e3);
                     counts = super::super::step_counts(&db, &name).unwrap();
                     super::super::close(&db, &name).unwrap();
@@ -176,7 +239,6 @@ use rerail_blocks::vector::Vector;
                 }
                 sides.push((best, counts, right));
             }
-            super::super::set_class_mode(0);
             let (walk, class) = (&sides[0], &sides[1]);
             let agree = walk.2 && class.2 && walk.1 == class.1;
             classes_same += usize::from(agree);
@@ -191,6 +253,25 @@ use rerail_blocks::vector::Vector;
             let _ = std::fs::remove_file(&store);
         }
         println!("{same} of {all} captures give the run's rows; {classes_same} of {all} walked and by class, the same rows and counts");
+        report_parts(&parts);
+        // By program (a capture's name less its stratum's number): the profiled runs' thread CPU, and of it the
+        // joins' steps', walk against class.
+        let mut by: std::collections::BTreeMap<String, [[f64; 2]; 2]> = Default::default();
+        for (capture, t) in &totals {
+            let program = capture.trim_end_matches(".sqlite").rsplit_once('-').map_or(capture.as_str(), |(p, _)| p).to_owned();
+            for (key, t) in [(program, t), ("all".to_owned(), t)] {
+                let e = by.entry(key).or_default();
+                for s in 0..2 {
+                    for x in 0..2 {
+                        e[s][x] += t[s][x];
+                    }
+                }
+            }
+        }
+        println!("\n== By program, profiled (ms thread CPU; of it, its joins' steps)");
+        for (p, t) in &by {
+            println!("{p:<40} walk {:>8.1} (steps {:>8.1}) | class {:>8.1} (steps {:>8.1}) | steps class/walk {:.2}", t[0][0], t[0][1], t[1][0], t[1][1], t[1][1] / t[0][1].max(1e-9));
+        }
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         device.report();
         assert_eq!(same, all);
@@ -199,6 +280,91 @@ use rerail_blocks::vector::Vector;
 
     /// The process's CPU seconds, user and system (every thread's: Metal's completion threads too).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    /// A class part of a join of a capture, profiled by walk and by class: its steps' CPU (`ns`), rows in and out, and
+    /// lookups (`LOOKUPS`, the walk's then the class's; the distinct keys from the class's counting run).
+    struct PartProfile {
+        capture: String,
+        join: String,
+        part: String,
+        rows: [u64; 2],
+        ns: [u64; 2],
+        lookups: [[u64; super::super::LOOKUPS]; 2],
+        distinct: u64,
+    }
+
+    /// Each join that ran by its class in capture `capture`: its parts, each walk (`w`) against class (`c`), the
+    /// distinct keys from the counting run (`k`), printed and kept in `out`; the head's rows made a part of its own.
+    /// A join that walked with classes on is one part, `walked: ` and why (`JoinSteps::walked`), its whole time.
+    fn profile_parts(capture: &str, w: &[super::super::JoinSteps], c: &[super::super::JoinSteps], k: &[super::super::JoinSteps], out: &mut Vec<PartProfile>) {
+        for ((w, c), k) in w.iter().zip(c).zip(k) {
+            let join = format!("{}{} :- {}", c.head, c.delta.map_or_else(|| " (seed)".to_owned(), |d| format!(" (delta at {d})")), c.steps.join(" , "));
+            if c.parts.is_empty() {
+                let Some(why) = c.walked else { continue };
+                let ns = [w.ns.iter().sum::<u64>(), c.ns.iter().sum::<u64>()];
+                let rows = [c.rows.first().map_or(0, |r| r[0]), c.rows.last().map_or(0, |r| r[1])];
+                println!("    walked ({why}): walk {:.1} us, classes on {:.1} us, rows {}:{} | {join}", ns[0] as f64 / 1e3, ns[1] as f64 / 1e3, rows[0], rows[1]);
+                out.push(PartProfile { capture: capture.to_owned(), join, part: format!("walked: {why}"), rows, ns, lookups: [[0; super::super::LOOKUPS]; 2], distinct: 0 });
+                continue;
+            }
+            println!("    join {join}");
+            println!("      {:<10} {:>5} {:>17} | {:>9} {:>9} {:>8} {:>8} {:>9} {:>8} {:>7} | {:>9} {:>9} {:>8} {:>9} {:>8} | {:>8}", "part", "steps", "rows in:out", "walk us", "lookups", "memo", "walked", "found", "passed", "x", "class us", "lookups", "walked", "found", "x", "distinct");
+            let n = c.steps.len();
+            let mut spans: Vec<(String, usize, usize)> = c.parts.iter().map(|&(p, i, s)| (p.to_owned(), i, s)).collect();
+            spans.push(("head".to_owned(), n, 1));
+            for (part, i, span) in spans {
+                let sum = |v: &[u64]| v.get(i..(i + span).min(v.len())).map_or(0, |s| s.iter().sum::<u64>());
+                let look = |s: &super::super::JoinSteps| -> [u64; super::super::LOOKUPS] { std::array::from_fn(|x| s.lookups.get(i..(i + span).min(n)).map_or(0, |l| l.iter().map(|a| a[x]).sum())) };
+                let rows = if i < n { [c.rows[i][0], c.rows[(i + span).min(n) - 1][1]] } else { [c.rows.last().map_or(0, |r| r[1]); 2] };
+                let p = PartProfile { capture: capture.to_owned(), join: join.clone(), part: if span > 1 { format!("{part} {i}..{}", i + span) } else { format!("{part} {i}") }, rows, ns: [sum(&w.ns), sum(&c.ns)], lookups: [look(w), look(c)], distinct: look(k)[4] };
+                // A class part's lookups are at most its walk's: a key a chunk's rows share is looked up once.
+                if matches!(part.as_str(), "Probe" | "Semi" | "Anti" | "Agg") {
+                    assert!(p.lookups[1][0] <= p.lookups[0][0], "{capture}: {join}: {} looks up {} keys, its walk {}", p.part, p.lookups[1][0], p.lookups[0][0]);
+                }
+                let per = |l: u64, d: u64| if d == 0 { "-".to_owned() } else { format!("{:.1}", l as f64 / d as f64) };
+                println!("      {:<10} {:>5} {:>17} | {:>9.1} {:>9} {:>8} {:>8} {:>9} {:>8} {:>7} | {:>9.1} {:>9} {:>8} {:>9} {:>8} | {:>8}",
+                    part, if span > 1 { format!("{i}..{}", i + span) } else { i.to_string() }, format!("{}:{}", rows[0], rows[1]),
+                    p.ns[0] as f64 / 1e3, p.lookups[0][0], p.lookups[0][5], p.lookups[0][1], p.lookups[0][2], p.lookups[0][3], per(p.lookups[0][0], p.distinct),
+                    p.ns[1] as f64 / 1e3, p.lookups[1][0], p.lookups[1][1], p.lookups[1][2], per(p.lookups[1][0], p.distinct), p.distinct);
+                out.push(p);
+            }
+        }
+    }
+
+    /// The parts of every capture: their totals by part, walk against class, and the parts whose class spends most
+    /// over its walk, each with its lookups against its distinct keys (`x`: lookups a distinct key).
+    fn report_parts(parts: &[PartProfile]) {
+        let mut by: std::collections::BTreeMap<&str, ([u64; 2], [u64; 2], [u64; 2], u64, u64)> = Default::default();
+        for p in parts {
+            let kind = if p.part.starts_with("walked: ") { p.part.as_str() } else { p.part.split(' ').next().unwrap_or("") };
+            let e = by.entry(kind).or_default();
+            for s in 0..2 {
+                e.0[s] += p.ns[s];
+                e.1[s] += p.lookups[s][0];
+                e.2[s] += p.lookups[s][1];
+            }
+            e.3 += p.distinct;
+            e.4 += 1;
+        }
+        let walked = parts.iter().filter(|p| p.part.starts_with("walked: "));
+        let (wn, wc) = walked.fold((0usize, 0u64), |(n, c), p| (n + 1, c + p.ns[1]));
+        let all: u64 = parts.iter().map(|p| p.ns[1]).sum();
+        println!("\n== Joins with classes on: {:.2} ms in all, {:.2} ms ({:.0}%) in {wn} joins that walked", all as f64 / 1e6, wc as f64 / 1e6, 100.0 * wc as f64 / all.max(1) as f64);
+        println!("\n== Class parts against their walks, by part ({} parts of joins run by their classes; a walked join one part)", parts.len() - wn);
+        println!("{:<10} {:>6} | {:>10} {:>10} {:>8} | {:>11} {:>11} | {:>11} {:>11} | {:>11}", "part", "parts", "walk ms", "class ms", "class/w", "walk looks", "class looks", "walk walked", "class walked", "distinct");
+        for (k, e) in &by {
+            println!("{:<10} {:>6} | {:>10.2} {:>10.2} {:>8.2} | {:>11} {:>11} | {:>11} {:>11} | {:>11}", k, e.4, e.0[0] as f64 / 1e6, e.0[1] as f64 / 1e6, e.0[1] as f64 / e.0[0].max(1) as f64, e.1[0], e.1[1], e.2[0], e.2[1], e.3);
+        }
+        let mut worst: Vec<&PartProfile> = parts.iter().filter(|p| p.ns[1] > p.ns[0] && !p.part.starts_with("walked: ")).collect();
+        worst.sort_by_key(|p| std::cmp::Reverse(p.ns[1] - p.ns[0]));
+        println!("\n== The parts whose class spends most over its walk (us; lookups, walked, found; x lookups a distinct key)");
+        for p in worst.iter().take(25) {
+            let per = |l: u64| if p.distinct == 0 { "-".to_owned() } else { format!("{:.1}", l as f64 / p.distinct as f64) };
+            println!("{:>8.1} over: walk {:>8.1} us {}/{}/{} memo {} passed {} x{} | class {:>8.1} us {}/{}/{} x{} | rows {}:{} distinct {} | {} | {} | {}",
+                (p.ns[1] - p.ns[0]) as f64 / 1e3, p.ns[0] as f64 / 1e3, p.lookups[0][0], p.lookups[0][1], p.lookups[0][2], p.lookups[0][5], p.lookups[0][3], per(p.lookups[0][0]),
+                p.ns[1] as f64 / 1e3, p.lookups[1][0], p.lookups[1][1], p.lookups[1][2], per(p.lookups[1][0]), p.rows[0], p.rows[1], p.distinct, p.part, p.capture, p.join);
+        }
+    }
+
     fn process_cpu() -> f64 {
         rerail_gpu::os::process_cpu()
     }

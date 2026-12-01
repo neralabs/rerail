@@ -4,7 +4,7 @@
 
 use rerail_blocks::relation::Relation;
 use rerail_blocks::rows::chunk_rows;
-use rerail_ukl_rust::join_program::Record;
+use crate::layout::Record;
 use std::collections::BTreeMap;
 
 /// One relation's census: its rows and, by column, its chunks' rows by encoding (`raw` where not sealed).

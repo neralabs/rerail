@@ -714,8 +714,8 @@ impl Source for LongTexts {
             why("refused: the batch has no views' directory in place");
             return None;
         };
-        // The host reads every source where it lies; the device those in slabs.
-        if !device_chunk::ViewsInPlace::read_on_host() && !v.sources {
+        // The device reads the sources in slabs.
+        if !v.sources {
             crate::code_rule_dsl::prof::count("views.refused.not_on_device.node_texts", 1);
             why("refused: a document's source the device does not reach");
             return None;
@@ -5885,6 +5885,21 @@ impl Source for Viewed {
         let offsets = self.batch.firsts(self.view);
         Some(docs.iter().filter_map(|&k| self.batch.docs.position(k)).flat_map(|i| offsets.at(i)..offsets.at(i + 1)).collect())
     }
+    fn host_view(&self) -> Option<crate::code_rule_dsl::facts::vtab::HostView> {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        {
+            // The views' directory at the host's addresses (`ViewsInPlace::host`), which holds every document's lines
+            // and `Loc` rows or refuses those views.
+            let view = device_chunk::device_view(self.view)?;
+            let v = device_chunk::views_in_place(&self.batch)?;
+            if (view == device_chunk::VIEW_LINE && !v.host.lines) || (matches!(self.view, View::Loc(_)) && !v.host.locs) {
+                return None;
+            }
+            return Some(crate::code_rule_dsl::facts::vtab::HostView { dir: v.host.dir, kind: device_chunk::read_kind(view), rows: self.len(), keep: Arc::clone(&self.batch) as Arc<dyn std::any::Any + Send + Sync> });
+        }
+        #[allow(unreachable_code)]
+        None
+    }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_view(&self) -> Option<crate::code_rule_dsl::facts::vtab::DeviceView> {
         let view = device_chunk::device_view(self.view)?;
@@ -5893,8 +5908,7 @@ impl Source for Viewed {
         // 4). `text`'s atoms are its entries' (`tape_rows::texts`): every document's interned, before its directory.
         let loc = matches!(self.view, View::Loc(_) | View::Text);
         // The directory is of the process's device's addresses, which the stages read it by (decision 0440 step C):
-        // none where its buffers have none (`views_in_place`). Where the join programs run on the host
-        // (`rerail_accel::gpu::shared::on_host`, or no process device), of the host's (`ViewsInPlace::host`).
+        // none where its buffers have none (`views_in_place`), or there is no process device.
         let in_place = device_chunk::views_in_place(&self.batch)
             .filter(|v| {
                 let (lines, locs) = v.holds();
@@ -7774,7 +7788,8 @@ impl crate::code_rule_dsl::facts::vtab::Cells for Batch {
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn node_view(&self, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::ViewInPlace> {
         let v = device_chunk::views_in_place(self)?;
-        (device_chunk::ViewsInPlace::read_on_host() || v.sources).then(|| v.read_of(device_chunk::VIEW_NODE, keep)).flatten()
+        // The device reads the sources in slabs (`node_texts_in_place`).
+        v.sources.then(|| v.read_of(device_chunk::VIEW_NODE, keep)).flatten()
     }
 }
 

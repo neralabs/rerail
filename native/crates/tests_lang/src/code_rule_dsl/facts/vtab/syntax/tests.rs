@@ -4272,10 +4272,10 @@ fn an_answer_s_values_are_admitted_as_one_batch() {
 }
 
 /// Decision 0707: a chunk with a value admitted (decision 0431 §8: `values::Layered`, its base the chunk's batch and
-/// its parts the value's) is read where it lies by the host's join programs: `within` is the axis solved on the host
-/// into one relation in its block, the batch's rows then the value's, and `docof`, the `Loc` view's rows (a line's
-/// place is its own, decision 0724 step 3: no span past them), is read over the values' directory. Each was refused in place before, and each
-/// stratum that read it uploaded every row: 1 GB of `within` and 284 MB of `docof` over the data layer's 50 files.
+/// its parts the value's) is read where it lies on the host: `within` is the axis solved on the host into one relation
+/// in its block, the batch's rows then the value's, which setfix's classes read as they lie. It was refused in place
+/// before, and each stratum that read it uploaded every row: 1 GB of `within` over the data layer's 50 files. (A
+/// place relation over the values' directory, `docof`, is read in place by the device alone.)
 #[test]
 fn a_chunks_axis_and_places_with_a_value_admitted_are_read_where_they_lie_on_the_host() {
     struct NoWave;
@@ -4319,18 +4319,8 @@ fn a_chunks_axis_and_places_with_a_value_admitted_are_read_where_they_lie_on_the
     value.guest = Some(Arc::new(Guest { host: 1, file: 1, at: 1 << 32, grammar: "python".to_owned(), role: "annotation".to_owned(), root: 0, place: whole.clone(), in_file: whole, made: Made::Tape { places: Vec::new() } }));
     values.add(&[3], &[1], grower.admit(&store, vec![value], &[], &tests, binding, &projection).unwrap());
     assert!(within.len() > before.0 && docof.len() > before.1, "the value's rows are the chunk's too: {before:?}");
-    let _host = rerail_accel::gpu::shared::on_host();
     let solved = within.in_block().expect("within: the axis solved on the host into one relation in its block");
     assert!(solved.rows as usize >= within.len(), "within: every pair, the value's too ({} of {})", solved.rows, within.len());
-    let (_, base) = sources.iter().find(|(n, _)| n == "docof").unwrap();
-    let base_view = base.device_view().expect("docof: the chunk's view read through the views");
-    let base_read = &base_view.in_place;
-    // The chunk's own `docof` is its view alone: a line's place is its own (decision 0724 step 3), no span past it.
-    assert!(base_read.kind & places::VIEW_PLACED == 0, "docof: the chunk's view, no span past its rows");
-    let view = docof.device_view().expect("docof: read through the views");
-    let read = &view.in_place;
-    assert!(read.kind & places::VIEW_PLACED == 0, "docof: the chunk's and the value's views, no span past them");
-    assert_eq!(view.rows, docof.len(), "docof: every row, the value's too");
 }
 
 /// Q216 (decision 0353 step 3): where a program reads spans, a node's and a token's places are the `Loc` view's, and
@@ -4459,7 +4449,8 @@ fn the_views_directory_is_the_hosts_too() {
     // Its nodes' texts are read on the device only where it reaches every source too (`ViewsInPlace::sources`).
     let sources_on_device = all_on_device && rows.iter().all(|r| homes[r.homes[2] as usize].gpu != 0);
     assert_eq!(views.sources, sources_on_device, "the device reads the sources where it reaches every one");
-    // The host's join programs read the directory at its own address in the block (53a8c256c2), device or none.
+    // The host's readers (setfix's classes, `Source::host_view`) read the directory at its own address in the block
+    // (53a8c256c2), device or none.
     assert_eq!(views.host.dir, block.base_ptr() as u64 + views.at as u64, "the host's address of the directory");
 }
 
@@ -4566,8 +4557,8 @@ fn the_directorys_searches_are_the_jits() {
     assert!(tried > 100);
 }
 
-/// Decision 0704: the join program's reads of the views, the views' one Rust reader (`view_reads::Doc`) over a
-/// document found from its directory's row where it lies (`rerail_ukl_rust::join_program::reads`: its tape, lines,
+/// Decision 0704: the host's reads of the views in place, the views' one Rust reader (`view_reads::Doc`) over a
+/// document found from its directory's row where it lies (`rerail_reads::dir_reads`: its tape, lines,
 /// source, 16z cache and codes at their homes), answer what their CLIF answers by the JIT, in each format a tape is made
 /// in (16z's read through the directory's shared cache, by both): every column of every row of every view of each
 /// document, and each walk (`view_child_first`, `child_next`, `up`, `end`, `number`, `loc_number`, `unit_wrapped`,
@@ -4580,7 +4571,7 @@ fn the_join_programs_view_reads_are_the_jits() {
     use crate::code_rule_dsl::tape::formats::{Format, as_run};
     use rerail_clif::view::{F16Z_FORMAT, TapeView};
     use rerail_clif::view_reads::{VIEWS, ViewDir};
-    use rerail_ukl_rust::join_program::reads::{at, block, col, doc, home, row};
+    use rerail_reads::dir_reads::{at, block, col, doc, home, row};
     type Row = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32, u32) -> u64;
     type Walk = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32) -> u32;
     let jit = rerail_clif::jit::Reads::new();

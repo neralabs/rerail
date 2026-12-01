@@ -102,14 +102,12 @@ pub struct Column {
     pub rows: usize,
 }
 
-/// The device the join programs run on here (`shared::join_layer`): the host's where they run on the host
-/// (`shared::on_host`), else the process's (`shared::device`).
+/// The device the join programs run on: the process's (`shared::device`).
 pub fn device() -> Result<&'static rerail_device::device::Device, String> {
-    shared::join_layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
+    shared::layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
 }
 
-/// `b` as the join programs' device binds it (`device`): a pooled lease of the process's GPU as the host's wrap of
-/// it by its address, where they run on the host (`shared::on_host`).
+/// `b` as the join programs' device binds it (`device`).
 fn bound_here(b: &Buffer) -> Buffer {
     match device() {
         Ok(d) => rerail_device::device::on_device(d, b),
@@ -227,16 +225,12 @@ fn pipes() -> Arc<Pipes> {
 /// source is compiled once, into one library, and each of its kernels made from that library. A kernel that does not
 /// compile is fatal (decision 0382): the run stops, naming it, and no caller runs another path on it.
 pub fn pipeline(variant: &str, name: &str, source: impl FnOnce() -> String) -> Result<Arc<Pipe>, String> {
-    let host = shared::is_on_host();
-    let key = format!("join {}{variant} {name}", if host { "host " } else { "" });
+    let key = format!("join {variant} {name}");
     if let Some(p) = pipes().0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
         return Ok(Arc::clone(p));
     }
     device()?;
-    let function = match host {
-        true => rerail_accel::score::phase("compile", || super::kernels::host_function(&source(), name)),
-        false => rerail_accel::score::phase("compile", || super::kernels::function_fixed(&source(), name, None)),
-    };
+    let function = rerail_accel::score::phase("compile", || super::kernels::function_fixed(&source(), name, None));
     // Launched at `group()` threads a group: a pipeline that allows fewer (its registers, its group's memory) is fatal,
     // as a kernel that does not compile is.
     if let Some(most) = function.max_threads_per_group() {
@@ -657,7 +651,7 @@ pub struct Pass {
 
 impl Pass {
     pub fn new() -> Result<Pass, String> {
-        Ok(Pass { queue: shared::Queue::on(shared::join_layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
+        Ok(Pass { queue: shared::Queue::on(shared::layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
     }
 
     fn pointer(&self) -> usize {
@@ -692,6 +686,18 @@ impl Pass {
                 self.queue.memory_barrier();
             }
             self.launch_with(pipe, buffers, bytes, Grid::Indirect { grid: counts, offset, most: CHAIN_GROUPS }, None, Some(p == 0));
+        }
+    }
+
+    /// `chain_at` going on from the chain before it in this pass, in the same launch: its phases after that chain's
+    /// (a memory barrier before each), none charged. A stratum's rules' chains, one launch (decision 0603): no host
+    /// step between them, as between a chain's own phases.
+    pub fn chain_on(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], counts: &Buffer, offsets: &[u64]) {
+        for &offset in offsets {
+            if self.error.borrow().is_none() {
+                self.queue.memory_barrier();
+            }
+            self.launch_with(pipe, buffers, bytes, Grid::Indirect { grid: counts, offset, most: CHAIN_GROUPS }, None, Some(false));
         }
     }
 

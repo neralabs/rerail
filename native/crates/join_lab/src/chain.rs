@@ -1,7 +1,7 @@
-//! A launch's runs' chains of stage records (`rerail_ukl_rust::join_program::records`), read in place: what a class's
+//! A launch's runs' chains of stage records (`crate::layout::records`), read in place: what a class's
 //! parts are set up from, and the rows the program left in each run's last table (the class's oracle).
 
-use rerail_ukl_rust::join_program::{Record, Stage, item_kind_name};
+use crate::layout::{Record, Stage, item_kind_name};
 
 /// A run's stage records, first to last: each one's `in_slot` the one before's `out_slot`.
 pub struct Chain {
@@ -114,7 +114,7 @@ impl crate::Loaded {
         let items = self.wave.regions.iter().find(|r| r.role == "items").map_or(0, |r| r.len / 16);
         let argv: Vec<*const u8> = self.binds_argv();
         // SAFETY: the program's buffers' addresses where the lab placed them, its items region `items` long.
-        unsafe { rerail_ukl_rust::join_program::records(argv.as_ptr(), items) }
+        unsafe { crate::layout::records(argv.as_ptr(), items) }
     }
 
     /// Its launch's runs' chains (`chains`).

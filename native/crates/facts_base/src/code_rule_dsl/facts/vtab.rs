@@ -98,6 +98,16 @@ pub struct KindTableAt {
     pub dir_at: u64,
 }
 
+/// A view the host reads where it lies (`Source::host_view`, decision 0724): its batch's views' directory at its host
+/// address, its read's kind (1 + its place in `rerail_reads::views::VIEWS`), its rows, and what keeps the directory.
+/// The join classes read its rows' columns through it (`rerail_reads::dir_reads::Rows`), no row made.
+pub struct HostView {
+    pub dir: u64,
+    pub kind: u32,
+    pub rows: usize,
+    pub keep: Arc<dyn std::any::Any + Send + Sync>,
+}
+
 /// A `has` axis read off the tape (`Source::has_walk`): its batch's `node` view in place, of `nodes` rows, through which
 /// a stage climbs a node's ancestors or reads a node's subtree, and its set's kind atoms, ascending. `axis`: which
 /// ancestors are a node's (`HasWalk::HAS` and the rest).
@@ -642,6 +652,12 @@ pub trait Source: Send + Sync {
     /// its directory. `None`: the device does not read it where it lies.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_view(&self) -> Option<DeviceView> {
+        None
+    }
+    /// Its rows as the host reads them where they lie (`HostView`): a view of a batch's tapes, its directory at its
+    /// host address, whatever device the process has. `None`: its rows are read through `value`/`row_at`, or a block
+    /// (`in_block`).
+    fn host_view(&self) -> Option<HostView> {
         None
     }
     /// The node reads' batch's `node` view in place (`syntax::LongTexts`'s): the directory through which a stage reads

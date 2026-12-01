@@ -2,14 +2,14 @@
 //!
 //! - `join-lab list <capture> [--shapes shapes.yaml]`: each launch, its shapes by work, its regions and bytes; with the
 //!   catalogue, each shape by its rows, its class or the part it lacks, and its launches captured.
-//! - `join-lab run <capture> [--engine program,scalar,metal] [--only <text>]`: each launch replayed on each
+//! - `join-lab run <capture> [--engine scalar,metal] [--only <text>]`: each launch replayed on each
 //!   engine, held to what the engine's launch left; an engine that leaves otherwise is an error naming its first
-//!   differing region. A launch whose shapes have no class is listed as such on `class`, not failed. On `scalar` (the
+//!   differing region. On `scalar` (the
 //!   `scalar` feature), the capture's run is run again with the scalar joins (`scalar::rerun`, once for every launch),
 //!   and each launch's strata are held to the capture's records of them, a difference naming the first relation.
-//! - `join-lab profile <capture> [--engine class,program,metal] [--repeat N] [--core N] [--sample] [--only <text>]
+//! - `join-lab profile <capture> [--engine scalar,metal] [--repeat N] [--core N] [--sample] [--only <text>]
 //!   [-o results.tsv]`: each launch run warm N times (loaded afresh each time, the load not timed): its best and median
-//!   wall time, the thread's CPU time, instructions and cycles, the program's items by kind, written as a results
+//!   wall time, the thread's CPU time, instructions and cycles, written as a results
 //!   table; with `--sample`, each engine's stacks folded beside it (`results.<engine>.folded`). On `scalar`, the run
 //!   again once: a launch's CPU, instructions and cycles its strata's runs'.
 //! - `join-lab rerun <capture> <out> [--sample] -- <args>`: the scalar engine's run of the engine's command (its own
@@ -18,14 +18,14 @@
 //!   the first dispatch after which their regions differ, the phase it ran and its items' kinds.
 //! - `join-lab script <capture> --engine e [--upto K] [--only <text>]`: each launch's size script as the engine's
 //!   load binds it (after its first K dispatches ran), each address placed in the region that holds it (or none).
-//! - `join-lab chains <capture> [--only <text>]`: each launch's runs' chains of stage records, as the program ran them.
+//! - `join-lab chains <capture> [--only <text>]`: each launch's runs' chains of stage records, as the engine's launch left them.
 //! - `join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html`: the page of a profile's results.
 
 use rerail_join_lab::{Engine, Wave};
 use std::path::Path;
 
 fn usage() -> ! {
-    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine program,scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine program,scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] [--keep classes.rs] [--unfit prof.log [--unfit-min N]] -o classes.rs\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
+    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] [--keep classes.rs] [--unfit prof.log [--unfit-min N]] -o classes.rs (and classes.uglykl beside it)\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
     std::process::exit(2);
 }
 
@@ -54,7 +54,7 @@ fn catalogue(args: &[String]) -> Option<std::collections::BTreeMap<String, rerai
 }
 
 fn engines(args: &[String]) -> Vec<Engine> {
-    flag(args, "--engine").unwrap_or("program").split(',').map(|e| Engine::named(e).unwrap_or_else(|why| {
+    flag(args, "--engine").unwrap_or("metal").split(',').map(|e| Engine::named(e).unwrap_or_else(|why| {
         eprintln!("join-lab: {why}");
         std::process::exit(2);
     })).collect()
@@ -182,7 +182,7 @@ fn main() {
             let (a, b) = match e.as_slice() {
                 [a, b] => (*a, *b),
                 _ => {
-                    eprintln!("join-lab: diverge takes two engines (--engine program,metal)");
+                    eprintln!("join-lab: diverge takes two engines (--engine metal,metal)");
                     std::process::exit(2);
                 }
             };
@@ -237,7 +237,7 @@ fn main() {
                 // A path (the catalogue, `--keep`'s, `--unfit`'s) by its file's name alone.
                 .map(|(i, a)| if i == 0 || matches!(args[i].as_str(), "--keep" | "--unfit") { std::path::Path::new(a).file_name().map_or(a.clone(), |f| f.to_string_lossy().into_owned()) } else { a.clone() })
                 .collect();
-            let (file, report) = rerail_join_lab::generate::classes(&entries, top, &also, &shown.join(" "));
+            let (file, kernels, report) = rerail_join_lab::generate::classes(&entries, top, &also, &shown.join(" "));
             let mut why: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
             let mut with = 0;
             for (name, p) in &report {
@@ -255,12 +255,15 @@ fn main() {
             }
             println!("{with} of {} shapes with a class; the rest by why:", report.len());
             let mut why: Vec<_> = why.into_iter().collect();
-            why.sort_by_key(|a| std::cmp::Reverse(a.1));
+            why.sort_by(|a, b| b.1.cmp(&a.1));
             for (w, n) in why {
                 println!("  {n:4} {w}");
             }
             if let Some(out) = flag(&args, "-o") {
-                std::fs::write(out, file).unwrap_or_else(|e| panic!("{out}: {e}"));
+                std::fs::write(&out, file).unwrap_or_else(|e| panic!("{out}: {e}"));
+                // The device's kernels of the same chains, beside it (`classes.uglykl`).
+                let k = std::path::Path::new(&out).with_file_name("classes.uglykl");
+                std::fs::write(&k, kernels).unwrap_or_else(|e| panic!("{}: {e}", k.display()));
             }
         }
         "sealed" => {
@@ -284,23 +287,18 @@ fn main() {
             }
         }
         "chains" => {
-            // Each launch's runs' chains of stage records, and the rows the program left in each one's last table.
+            // Each launch's runs' chains of stage records, and the rows the engine's launch left in each one's last
+            // table (its after-images).
             for w in waves(target, only) {
-                let mut l = match w.load() {
+                let l = match w.load() {
                     Ok(l) => l,
                     Err(e) => {
                         println!("{}: {e}", w.name());
                         continue;
                     }
                 };
-                let totals = |l: &rerail_join_lab::Loaded| -> Vec<u32> {
-                    l.records().iter().map(|r| unsafe { *r.totals.add((*r.stage).out_slot as usize) }).collect()
-                };
-                let before = totals(&l);
-                let ran = l.run();
-                let ctl = l.mems[l.wave.regions.iter().position(|r| r.role == "ctl").expect("ctl")].base() as *const u32;
-                let ctl: Vec<String> = (0..12).map(|i| format!("{:x}", unsafe { *ctl.add(i) })).collect();
-                println!("{}: ran {} dispatches; tables' rows before {before:?}, after {:?}; ctl {}", w.name(), ran.dispatches, totals(&l), ctl.join(" "));
+                let totals: Vec<u32> = l.records().iter().map(|r| unsafe { *r.totals.add((*r.stage).out_slot as usize) }).collect();
+                println!("{}: tables' rows {totals:?}", w.name());
                 let chains = l.chains();
                 println!("{}: {} labels, {} chains", w.name(), w.labels.len(), chains.len());
                 for (i, c) in chains.iter().enumerate() {
@@ -309,15 +307,6 @@ fn main() {
                     println!("chain {i}: {} records{} -> {} rows of {width}", c.records.len(), label.map_or(String::new(), |l| format!(" ({} {}, label's {})", l.shape, l.rule, l.records)), rows.len() / width.max(1));
                     for r in &c.records {
                         println!("  {}", rerail_join_lab::chain::line(r));
-                        // A semi's probe through the program's own reader, of its in table's first row's key.
-                        let s = unsafe { &*r.stage };
-                        if s.mode == 1 && s.nkeys == 1 && s.key_kind[0] == 1 {
-                            let mut kv = [0i64; 8];
-                            kv[0] = unsafe { *r.l.add(s.key_slot[0] as usize * s.cap_in as usize) };
-                            let mut n = 0;
-                            unsafe { rerail_ukl_rust::join_program::StageReader::new(s, r.r, r.rf).each(&kv, |_| { n += 1; true }) };
-                            println!("    reader: key {} -> {n} matches", kv[0]);
-                        }
                     }
                 }
             }
@@ -373,7 +362,7 @@ fn main() {
                         // Its strata in the run again, once (`scalar_launch`): their CPU, a run of each.
                         match scalar_launch(&mut scalar, target, &w, sampler.is_some()) {
                             Ok((same, _, _, cpu, instructions, cycles)) => {
-                                let p = rerail_join_lab::Profile { launch: w.name(), engine: e.name(), shapes: w.labels.iter().map(|l| (l.shape.clone(), l.rule.clone(), l.work)).collect(), dispatches: 0, groups: 0, repeat: 1, best_ms: cpu * 1e3, median_ms: cpu * 1e3, cpu_ms: cpu * 1e3, instructions, cycles, bytes: w.bytes(), same, kinds: Vec::new() };
+                                let p = rerail_join_lab::Profile { launch: w.name(), engine: e.name(), shapes: w.labels.iter().map(|l| (l.shape.clone(), l.rule.clone(), l.work)).collect(), dispatches: 0, groups: 0, repeat: 1, best_ms: cpu * 1e3, median_ms: cpu * 1e3, cpu_ms: cpu * 1e3, instructions, cycles, bytes: w.bytes(), same };
                                 println!("{}", p.line());
                                 rows.push(p.tsv());
                             }
@@ -433,9 +422,6 @@ fn main() {
                                     println!("{name} reloc {r}");
                                 }
                             }
-                        }
-                        for a in l.atoms() {
-                            println!("{name} {a}");
                         }
                         match l.views() {
                             Ok(v) => {

@@ -527,21 +527,9 @@ pub(in crate::code_rule_dsl) fn run_view_format() -> u32 {
 /// Metal's default call depth and with the library whole or split, and the calls ran the program in at most the GPU
 /// time the inlined bodies took.
 ///
-/// On the host it is the program's Rust (`rerail_ukl_rust::join_program`), which runs for the texts it was written
-/// from (`JOIN_PROGRAM`). Another text is fatal: it ran as the vector path's build, or, refused there, the strata's
-/// seeds ran on the scalar joins, each with no word (the hm runs of 2026-11-25).
+/// The CPU runs no join program: setfix's classes are the CPU's joins (decision 0724).
 fn program_pipe(format: u32) -> Result<Arc<rerail_accel_gpu::gpu::join::Pipe>, String> {
-    let host = rerail_accel::gpu::shared::is_on_host();
-    pipeline(&format!("joinprog{format}"), "join_run", || {
-        let text = program_source(format);
-        if host && !rerail_ukl_rust::kernels(&text, &[]).is_ok_and(|k| k.iter().any(|(name, _)| *name == "join_run")) {
-            panic!(
-                "join_stages.uglykl (views of format {format}) is not the text rerail_ukl_rust::join_program was written from ({:#018x}, not of JOIN_PROGRAM): bring the program to it, then its digests",
-                rerail_ukl_rust::digest(&text, &[])
-            );
-        }
-        text
-    })
+    pipeline(&format!("joinprog{format}"), "join_run", || program_source(format))
 }
 
 /// The program's text for views of `format`: what `program_pipe` compiles, and on the CPU what
@@ -575,9 +563,10 @@ fn probed<'r>(rel: &'r DevRel, index: Option<&'r DevIndex>) -> &'r DevRel {
     index.map_or(rel, |ix| ix.of(rel))
 }
 
-/// Whether the process has the device the stages run on.
+/// Whether the process has the device the stages run on: a GPU's. The CPU's device runs no join program: setfix's
+/// classes are the CPU's joins (decision 0724).
 pub fn available() -> bool {
-    rerail_accel_gpu::gpu::join::device().is_ok()
+    rerail_accel_gpu::gpu::join::device().is_ok_and(|d| !d.is_cpu())
 }
 
 /// The in-place axis solve's parameters (`axis_count`'s `AxisP`): the views' directory's GPU address, the `node`
@@ -1273,32 +1262,6 @@ fn bind_right(stage: &mut Stage, rel: &DevRel, index: Option<&DevIndex>) {
     }
 }
 
-/// Stage record `stage` over `rel` (read by keys through `index`) as `Batch::stage` binds it (`bind_right`), and the
-/// addresses of the block its relation lies in and of its far base's (0: its own): what a class's view part reads the
-/// view through on the CPU device (`rerail_join_classes::view::BoundStage`), as the program's job reads it. Its screen
-/// is not bound (a class reads every candidate).
-pub(in crate::code_rule_dsl) fn bound_right(mut stage: Stage, rel: &DevRel, index: Option<&DevIndex>) -> Result<(Stage, u64, u64), Error> {
-    let rel = index.map_or(rel, |ix| ix.of(rel));
-    bind_right(&mut stage, rel, index);
-    stage.screen = 0;
-    let r = address(&rel.wrap()?)?;
-    let rf = rel.far.as_ref().map_or(Ok(0), |f| address(&f.buffer))?;
-    Ok((stage, r, rf))
-}
-
-/// A class item's stage as a capture records it (`Batch::class_item`, `rerail_join_classes::item::Rec`): its flags
-/// (`item::VIEW`, …), its index's number, its record as its part reads it, the addresses of its relation's block and
-/// its far base's (0: none), its id in the rolling cache (`item::NO_CACHE`: none), a witness's probes bound.
-pub(in crate::code_rule_dsl) struct ClassRecord {
-    pub(in crate::code_rule_dsl) flags: u64,
-    pub(in crate::code_rule_dsl) index: u64,
-    pub(in crate::code_rule_dsl) stage: Stage,
-    pub(in crate::code_rule_dsl) r: u64,
-    pub(in crate::code_rule_dsl) rf: u64,
-    pub(in crate::code_rule_dsl) cache: u64,
-    pub(in crate::code_rule_dsl) witness: Vec<(Stage, u64, u64)>,
-}
-
 /// An index whose builder runs in a batch: marked built (`Relation::index_built`) once the batch's work completes.
 struct Building {
     home: std::sync::Arc<crate::code_rule_dsl::facts::rows::Facts>,
@@ -1338,9 +1301,6 @@ struct Building {
     view: Option<crate::code_rule_dsl::facts::vtab::ViewInPlace>,
     /// The program its builder's last job launched in (`Ran::ctl`), once launched: whether it built the index whole.
     whole: Option<Built>,
-    /// Read past the batch's work (`Batch::read_after`: a class run once the batch is done): built twice, it is kept
-    /// built beside the other, as one another batch took is, not given back under its reader.
-    read_after: bool,
 }
 
 /// A program a builder ran in, read once its work completes: whether it built its indexes whole. A program stops
@@ -2142,8 +2102,6 @@ impl Arena {
 /// What a batch did: its command buffers, dispatches, the GPU's time on them, and the host's CPU encoding them.
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::code_rule_dsl) struct Done {
-    /// Indexes read past its work (`Batch::read_after`) that its work did not build: given back, or never built.
-    pub(in crate::code_rule_dsl) read_lost: u32,
     pub(in crate::code_rule_dsl) submissions: u32,
     pub(in crate::code_rule_dsl) dispatches: u32,
     pub(in crate::code_rule_dsl) gpu_seconds: f64,
@@ -2523,6 +2481,12 @@ impl Batch {
         self.open()
     }
 
+    /// The open submission, for a join class stratum's launch encoded into this batch (decision 0724, a wave's:
+    /// committed with it, `commit_open`), the programs queued before it launched first.
+    pub(in crate::code_rule_dsl) fn class_pass(&mut self) -> Result<&Pass, Error> {
+        self.pass()
+    }
+
     /// The open submission (a new one when none is open), the level left queued: what a queued job makes resident.
     fn open(&mut self) -> Result<&Pass, Error> {
         if self.pass.is_none() {
@@ -2718,33 +2682,21 @@ impl Batch {
             let mut held = b.home.ix.lock().unwrap_or_else(|e| e.into_inner());
             let lent = b.forget(&mut held);
             if (stopped && b.gated) || b.live {
-                self.done.read_lost += u32::from(b.read_after);
                 continue;
             }
             let (r, room) = (unsafe { &*b.rel }, &b.room);
-            // A test's batch that loses each index a class reads after it (`LOSE_READ_AFTER`), as a program stopped
-            // before its build loses it (below).
-            #[cfg(test)]
-            if b.read_after && !lent && LOSE_READ_AFTER.load(std::sync::atomic::Ordering::Relaxed) {
-                self.done.read_lost += 1;
-                // SAFETY: the batch's work has completed; no reader outside it was given the index.
-                unsafe { r.give_back_index(&b.home.block, room) };
-                continue;
-            }
             // Its program stopped before the build's phase: at a round end before it (no new rows, or handed back to
             // the CPU, decision 0657: a stratum handed back after its seed round left its delta rules' index of an input
             // marked built and empty, and the CPU's readers by it found no rows), or before its last phase (an arena
             // passed, decision 0603 step 5). Never built whole: its room the block's again.
             if !b.ran() || !b.whole.as_ref().is_some_and(Built::whole) {
                 crate::code_rule_dsl::prof::count_named("device.index its program stopped before, given back".into(), 4 * room.rows_n as usize);
-                self.done.read_lost += u32::from(b.read_after);
                 // SAFETY: the batch's work has completed; nothing built or read the index.
                 unsafe { r.give_back_index(&b.home.block, room) };
                 continue;
             }
             if b.misread() {
                 crate::code_rule_dsl::prof::count_named("device.index whose view's reads found no room in the cache, not marked built".into(), 4 * room.rows_n as usize);
-                self.done.read_lost += u32::from(b.read_after);
                 // SAFETY: the batch's work has completed; a taker read none of it (`InFlight::whole`).
                 unsafe { r.give_back_index(&b.home.block, room) };
                 continue;
@@ -2758,7 +2710,7 @@ impl Batch {
             // that batch's work, committed after this one's, may still read it. Given back, its
             // room was the block's free space again while that read ran (a fourth relation or index written there): it
             // is kept, built, beside the other (a probe finds the first).
-            if other && (lent || b.read_after) {
+            if other && lent {
                 crate::code_rule_dsl::prof::count_named("device.index built twice, lent, kept".into(), 4 * room.rows_n as usize);
                 // SAFETY: the batch's work, which built it, has completed; `home` keeps the relation.
                 unsafe { r.index_built(room) };
@@ -2768,7 +2720,6 @@ impl Batch {
                 if other {
                     crate::code_rule_dsl::prof::count_named("device.index built twice, given back".into(),4 * room.rows_n as usize);
                 }
-                self.done.read_lost += u32::from(b.read_after);
                 // SAFETY: the batch's work has completed; its stages, which read it, are done.
                 unsafe { r.give_back_index(&b.home.block, room) };
                 continue;
@@ -3089,7 +3040,7 @@ impl Batch {
         // is done (`finish`), as the batch's work may already write it.
         let held = self.building.len();
         let before = Building::descriptor(std::ptr::from_ref(r));
-        self.building.push(Building { home: home.clone(), rel: std::ptr::from_ref(r), _holds: rel.holder(), room, before, encoded: false, queued: false, held: false, gated: self.gated, behind: self.ends.clone(), live: rel.live, view: rel.view.clone(), buffer: None, whole: None, read_after: false });
+        self.building.push(Building { home: home.clone(), rel: std::ptr::from_ref(r), _holds: rel.holder(), room, before, encoded: false, queued: false, held: false, gated: self.gated, behind: self.ends.clone(), live: rel.live, view: rel.view.clone(), buffer: None, whole: None });
         let buffer = bound(&home)?;
         self.building[held].buffer = Some(buffer.buffer.clone());
         self.queue_index(rel, cols, &room, &buffer)?;
@@ -3288,75 +3239,6 @@ impl Batch {
         let (l, o) = (left.key(job.desc.l), out.key(job.desc.o));
         job.order(&[l, job.desc.r, job.desc.w[0], job.desc.w[1], job.desc.w[2], job.desc.totals], &[o, job.desc.totals]);
         self.queue(job)
-    }
-
-    /// A class item (CPU device only): a generated class, its parameters `class` (`join_program::ClassP`'s bytes,
-    /// their functions and state its maker's, held while the batch's programs run), run over its input as it lies
-    /// when its level runs; its rows into `out`, their count slot `out_slot` of `totals`, its stages' counts and
-    /// counters into `totals` and `counters`. Counted, then copied into `out` as its count placed it (`out` placed,
-    /// as a scan's is); or, `grow`, written straight into `out`'s room (not placed), which the gate holds its rows to.
-    /// `reads`: the addresses of what it reads that its level's jobs may write, which order it after them.
-    ///
-    /// `records`, where the batch captures (`capturing`): the words of the item's head and its stages' records
-    /// (`rerail_join_classes::item::records`), written after its `ClassP`, their addresses named, so a capture binds
-    /// them again and the join lab makes the item again from them.
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::code_rule_dsl) fn class_item(&mut self, class: &[u8], records: Option<(&[u64], &[ClassRecord])>, reads: &[u64], out_slot: usize, totals: &Words, counters: &Words, out: &Table, grow: bool) -> Result<(), Error> {
-        assert_eq!(out.placed(), !grow, "a class item's table placed by its count, or its room fixed where it grows");
-        let stage = Stage { cap_in: 1, cap_out: out.room() as u32, in_slot: 0, out_slot: out_slot as u32, counter: NONE, nslots: out.slots as u32, ..Stage::default() };
-        let mut job = Job::new(if grow { JobKind::ClassGrow } else { JobKind::Class }, 0, stage);
-        let mut p = class.to_vec();
-        if let Some((head, recs)) = records {
-            let named = |job: &mut Job, a: u64| if a == 0 { 0 } else { job.names(a) };
-            p.extend(head.iter().flat_map(|w| w.to_ne_bytes()));
-            for r in recs {
-                let (rr, rf) = (named(&mut job, r.r), named(&mut job, r.rf));
-                for w in [r.flags, r.index, rr, rf, r.cache, r.witness.len() as u64] {
-                    p.extend(w.to_ne_bytes());
-                }
-                p.extend_from_slice(r.stage.bytes());
-                job.reached.extend([r.stage.v_dir, r.stage.v_set, r.stage.n_dir].into_iter().filter(|&a| a != 0));
-                for (st, wr, wf) in &r.witness {
-                    let (wr, wf) = (named(&mut job, *wr), named(&mut job, *wf));
-                    p.extend(wr.to_ne_bytes());
-                    p.extend(wf.to_ne_bytes());
-                    p.extend_from_slice(st.bytes());
-                    job.reached.extend([st.v_dir, st.v_set, st.n_dir].into_iter().filter(|&a| a != 0));
-                }
-            }
-        }
-        job.p = Some(p);
-        job.makes_placed(out, &[(0, CAP_OUT)]);
-        let dummy = self.dummy.buffer.clone();
-        job.desc.l = job.reach(&dummy, 0, false)?;
-        job.desc.r = job.desc.l;
-        job.desc.a = job.desc.l;
-        job.desc.f = job.desc.l;
-        job.desc.d = job.desc.l;
-        job.desc.totals = totals.reach(&mut job, 0, true)?;
-        job.desc.counters = counters.reach(&mut job, 0, true)?;
-        job.desc.o = out.reach_by(&mut job, true)?;
-        // Its count's thread and its counts' end; its rows the first's (`m`). Grown, one thread and no counts.
-        if grow {
-            (job.n, job.count, job.scatter) = (0, 1, 0);
-        } else {
-            (job.n, job.count, job.scatter) = (2, 2, 2);
-            job.m = (None, 1);
-        }
-        let o = out.key(job.desc.o);
-        let mut r = reads.to_vec();
-        r.push(job.desc.totals);
-        job.order(&r, &[o, job.desc.totals, job.desc.counters]);
-        self.queue(job)
-    }
-
-    /// Index `ix` of `rel`, which this batch builds, read once its work is done (a class run after it,
-    /// `run_classes`): kept built where another batch built it too, not given back under that reader (`finish`).
-    pub(in crate::code_rule_dsl) fn read_after(&mut self, rel: &DevRel, ix: &DevIndex) {
-        let r = std::ptr::from_ref(ix.of(rel).relation());
-        for b in self.building.iter_mut().filter(|b| std::ptr::eq(b.rel, r) && b.room.index as u32 == ix.index) {
-            b.read_after = true;
-        }
     }
 
     /// A witness stage (`WITNESS`, decision 0277) from `left` into `out`: per binding, the candidates of `right` in
@@ -4513,8 +4395,6 @@ impl Batch {
         job_phase(prog, &[
             (JobKind::Stage, PK_STAGE_COUNT, |j| j.count),
             (JobKind::Scan, PK_SCAN_COUNT, |j| j.count),
-            (JobKind::Class, PK_CLASS_COUNT, |j| j.count),
-            (JobKind::ClassGrow, PK_CLASS_GROW, |j| j.count),
             (JobKind::Witness, PK_WITNESS_COUNT, |j| j.count),
             (JobKind::Row, PK_ROW_TEXT, |j| j.count),
             (JobKind::Dedup, PK_DEDUP_MARK, |j| j.count),
@@ -4532,7 +4412,6 @@ impl Batch {
                 (JobKind::Stage, PK_STAGE_SCATTER, |j| j.scatter),
                 (JobKind::Witness, PK_STAGE_SCATTER, |j| j.scatter),
                 (JobKind::Scan, PK_SCAN_SCATTER, |j| j.scatter),
-                (JobKind::Class, PK_CLASS_SCATTER, |j| j.scatter),
                 (JobKind::Row, PK_ROW_SCATTER, |j| j.scatter),
                 (JobKind::Dedup, PK_DEDUP_SCATTER, |j| j.scatter),
             ]);
@@ -6126,10 +6005,6 @@ const PK_ROUND: u32 = 28;
 const PK_SIZE: u32 = 29;
 const PK_IX_OFFS: u32 = 30;
 const PK_IX_MARK: u32 = 31;
-// After `PK_SCAN_PREP` (34): the class items are the CPU device's Rust alone, no kind of the UKL source.
-const PK_CLASS_COUNT: u32 = 35;
-const PK_CLASS_SCATTER: u32 = 36;
-const PK_CLASS_GROW: u32 = 37;
 /// The phases whose items are their jobs' rows' (`Job::rows_word`): each kernel's threads past its rows do nothing.
 /// Not a row's text (its SIMD groups stride its rows), an index (its sort is of every key), a clear, a fold's map or
 /// places, a scan's or a sort's tiles.
@@ -6535,7 +6410,7 @@ pub(in crate::code_rule_dsl) fn rooms_mapped() -> Option<usize> {
         return Some(n);
     }
     let leased_from = rerail_accel::gpu::shared::device().or_else(|_| rerail_accel_gpu::gpu::join::device());
-    (leased_from.is_ok_and(rerail_device::device::map_commits) || rerail_accel::gpu::shared::is_on_host()).then_some(0)
+    leased_from.is_ok_and(rerail_device::device::map_commits).then_some(0)
 }
 
 /// Whether mapping a reserved arena's pages commits real memory on this run's device (Metal's do;
@@ -6686,11 +6561,6 @@ enum JobKind {
     /// A placed table its level's size script places (`Job::o_rows`): no items of its own (a union's, its rows its
     /// sources' total: `Batch::append_rows`).
     Place,
-    /// A class item (`Batch::class_item`): its class counted (`PK_CLASS_COUNT`, its count the level's scan's), then
-    /// its rows copied where its count placed its table (`PK_CLASS_SCATTER`).
-    Class,
-    /// A class item run straight into its table's room (`PK_CLASS_GROW`), the gate holding it to that room.
-    ClassGrow,
 }
 
 impl JobKind {
@@ -7316,13 +7186,10 @@ pub mod tests {
     /// keys. Built once: the next request, in the same batch or a later one, finds it the relation's own.
     #[test]
     fn the_devices_index_of_a_relation_is_the_hosts() {
-        // The process's device's builder, where it has one, and the join program's Rust on the host (`on_host`, a
-        // run bound to the CPU), wherever it runs.
+        // The process's device's builder, where it has one.
         if rerail_accel_gpu::gpu::join::device().is_ok() {
             devices_index_is_the_hosts();
         }
-        let _host = rerail_accel::gpu::shared::on_host();
-        devices_index_is_the_hosts();
     }
 
     fn devices_index_is_the_hosts() {
@@ -7365,7 +7232,7 @@ pub mod tests {
             let (d, w) = (r.index_at(ix.index as usize), h.index_at(hosts));
             // The case is a GPU's buffer binding: the host's reads its block where it lies, and a CPU device binds a
             // block's whole reservation (`Block::device_buffer`), which no index is past.
-            if std::ptr::eq(dev, &placed) && !rerail_accel::gpu::shared::is_on_host() && !rerail_accel_gpu::gpu::join::device().unwrap().is_cpu() {
+            if std::ptr::eq(dev, &placed) && !rerail_accel_gpu::gpu::join::device().unwrap().is_cpu() {
                 let end = dev.home.as_ref().unwrap().block.offset_of(d.rows.as_slice().as_ptr()) + 4 * n;
                 // A device binds a block by a wrap of its used extent; the host (the CPU device) by its whole
                 // reservation, which no index outgrows (`Block::device_buffer`): there the case cannot arise.
@@ -7997,22 +7864,3 @@ fn lat_bytes(p: &LatParams) -> &[u8] {
 }
 
 
-#[cfg(test)]
-mod join_rust {
-    /// The join program's Rust (`rerail_ukl_rust::join_program`, decision 0567) was written from this source: each view
-    /// format's program text, as `program_pipe` assembles it off Metal, has a digest it runs for. A change to the
-    /// source is a change to that Rust too.
-    #[test]
-    fn the_join_programs_rust_is_of_this_source() {
-        let digests: Vec<u64> = [0, 16, rerail_clif::view::F16Z_FORMAT]
-            .iter()
-            .map(|&f| rerail_ukl_rust::digest(&super::program_source(f), &[]))
-            .collect();
-        assert_eq!(digests, rerail_ukl_rust::JOIN_PROGRAM, "join_stages.uglykl changed: bring rerail_ukl_rust::join_program to it, then its digests ({digests:#018x?})");
-    }
-}
-
-/// A test's batches lose every index read after them (`Batch::read_after`): given back at `finish`, counted in
-/// `Done::read_lost`, as where a program stopped before its build.
-#[cfg(test)]
-pub(in crate::code_rule_dsl) static LOSE_READ_AFTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

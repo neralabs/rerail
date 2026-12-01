@@ -102,9 +102,8 @@ impl Docs {
                 // Its home, `3n`: the directory names it (`ViewDir::cache`, its number + 1).
                 let n = super::HOMES * self.len();
                 let host = cache.cache.at() as u64;
-                // With no process device the join programs run on the host, which reads every home where it lies: its
-                // device address its host address (`ViewsInPlace::read_on_host`).
-                let gpu = cache.buffer.as_ref().and_then(|b| b.device_address()).unwrap_or(if crate::code_rule_dsl::tape::placed::device().is_none() { host } else { 0 });
+                // Its device address, where the device has one (the host reads `host`: `dir_reads::home`).
+                let gpu = cache.buffer.as_ref().and_then(|b| b.device_address()).unwrap_or(0);
                 let dir = self.dir().cast_mut();
                 // SAFETY: the directory's home `3n` and its `cache` field, in the batch's block: the reads layer's,
                 // which no reader reads before a 16z row (written after this) names it.

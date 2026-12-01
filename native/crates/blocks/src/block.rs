@@ -570,7 +570,7 @@ impl Block {
     pub fn device_buffer_reaching(&self, device: &rerail_device::device::Device, reach: usize) -> Result<rerail_device::device::Buffer, String> {
         // Its descriptor's stable id, made with its first descriptor.
         let _ = self.desc_id();
-        // The host's (a CPU device, `rerail_accel::gpu::shared::host_layer`): its whole reservation by its address,
+        // A CPU device's: its whole reservation by its address,
         // which it never outgrows, its used pages committed
         // (decision 0353: the block's own bytes, read in place).
         if device.is_cpu() && !self.backing.as_ref().and_then(|b| b.buffer()).is_some_and(|b| matches!(b, rerail_device::device::Buffer::Cpu(_))) {

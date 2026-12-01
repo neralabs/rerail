@@ -709,7 +709,7 @@ impl crate::code_rule_dsl::facts::vtab::Cells for LayeredCells {
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn node_view(&self, _: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::ViewInPlace> {
         let dir = self.values.dir(self.batch.as_deref()?)?;
-        if !super::device_chunk::ViewsInPlace::read_on_host() && !dir.views.sources {
+        if !dir.views.sources {
             return None;
         }
         dir.views.read_of(super::device_chunk::VIEW_NODE, Arc::clone(&dir) as Arc<dyn std::any::Any + Send + Sync>)
@@ -947,8 +947,7 @@ impl Layered {
         if (dv_ref.view == super::device_chunk::VIEW_LINE && !lines) || (loc && !locs) {
             return None;
         }
-        // The base's kind, the directory of every document as the join programs here read it (the host's, where
-        // they run on the host).
+        // The base's kind, the directory of every document as the device reads it.
         *v = crate::code_rule_dsl::facts::vtab::ViewInPlace { kind: v.kind & !super::places::VIEW_PLACED, ..views.read_of(dv_ref.view, Arc::clone(&dir) as Arc<dyn std::any::Any + Send + Sync>)? };
         let rows = self.len();
         dv_ref.rows = rows;
@@ -1063,7 +1062,7 @@ impl Source for Layered {
             why("refused: a layered binding with no views' directory over its values");
             return None;
         };
-        if !super::device_chunk::ViewsInPlace::read_on_host() && !dir.views.sources {
+        if !dir.views.sources {
             why("refused: a document's source the device does not reach (a layered binding)");
             return None;
         }
