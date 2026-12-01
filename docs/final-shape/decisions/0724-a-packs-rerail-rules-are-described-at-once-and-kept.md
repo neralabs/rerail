@@ -109,22 +109,24 @@ took 9.0 to 9.7 s on 2 threads in other runs, and 4.8 s on 4. Every description 
   10.5 s on Linux, and a pack read that way loaded 317 of its 538 rules. Each of the 1,077 commits and both 25 MB
   checkpoints went through the Windows file system; with (6) they are 2 commits and two small checkpoints. After (6)
   the same file took 31 s on Windows, and a slower runner still went past 30 s, hence (7).
-- The figures above, and those of (6) and (7), were taken with `RERAIL_TAPE_CACHE=off`. The product runs with the tape
-  cache on (its store in the temporary directory, `corpus::tape_cache`), and then a cold read takes longer, mostly in
-  waiting, not in work. On a 4-core Linux machine at load 3, 4 threads, Python cold: 9.2 to 11.0 s with the tape cache on
-  against 5.2 to 5.9 s with it off. The work differs little: 16.3 s user and 1.4 to 1.5 s system CPU against 14.2 to
-  14.5 s and 0.9 s. With the cache on, 16 to 18 s of CPU took 9 to 16 s on 4 threads, so the reads ran about one or two
-  at a time; on the engine's default threads `rr::read_file` took 31.5 thread-seconds on, against 9.3 off. A cold read
-  on the product's path, which CI's tests take too, is therefore up to twice the figures above. Not the file observer
-  outside a run: one `corpus::ObservedBatch` held for the whole describe, as `tools::run_policies` holds one, gave the
-  same descriptions byte for byte (all 17 packs, cold and warm) and the same time (three alternating pairs: 15.8, 10.5
-  and 12.7 s before, 16.1, 12.9 and 29.5 s after, user CPU 16.0 to 16.3 s throughout), so it was not kept. What
-  remains to look at is what the tape cache turns on inside `rr::read_file`: the program kept by its file and digest
-  (decision 0275: `kept_program`, then `combined::record` behind the store's writer), which with the cache off has
-  no store to read or write.
-- After that comes the type check, not the reads around it. Measured on 2 threads, cold, tape cache off, per call over
-  Python's 538 files: `rr::read_file` 8.1 thread-seconds, `tools::types_checked` 7.4, of which
-  `combine_read_program` on the one program is 7.0 (`front::prune` 0.13, `lower::domains` 0.28); the rest of a
+- The figures above, and those of (6) and (7), were taken with `RERAIL_TAPE_CACHE=off`, which is how the product reads
+  rule files: the runner's child runs with the tape cache off unless `RERAIL_RR_STORE=checkout` asks for the
+  checkout's store (`rr-child-process.ts`, `childEnvironment`; decision 0727), and a describe's child is made as a
+  run's is. They are the product's numbers, and CI's tests read packs the same way. The engine's own default, which
+  only a process calling the engine in-process without that variable gets, is the cache on, and there a cold read
+  waits more than it works. On a 4-core Linux machine at load 3, 4 threads, Python cold in-process: 9.2 to 11.0 s with
+  the cache on against 5.2 to 5.9 s with it off, for 16.3 s user and 1.4 to 1.5 s system CPU against 14.2 to 14.5 s
+  and 0.9 s; on the engine's default threads `rr::read_file` took 31.5 thread-seconds on, against 9.3 off. Holding one
+  `corpus::ObservedBatch` for the whole describe, as `tools::run_policies` holds one, changed nothing there: the same
+  descriptions byte for byte (all 17 packs, cold and warm) and the same time (three alternating pairs with the cache
+  on: 15.8, 10.5 and 12.7 s before, 16.1, 12.9 and 29.5 s after, user CPU 16.0 to 16.3 s throughout), so it was not
+  kept. A run with the checkout's store (`RERAIL_RR_STORE=checkout`) would meet that wait in its reads of rule files:
+  the program kept by its file and digest (decision 0275: `kept_program`, then `combined::record` behind the store's
+  writer) is the place to look, since with the cache off it has no store to read or write.
+- The way to a faster cold read on the product's path is the type check, not the reads around it. Measured on 2
+  threads, cold, tape cache off, per call over Python's 538 files: `rr::read_file` 8.1 thread-seconds,
+  `tools::types_checked` 7.4, of which `combine_read_program` on the one program is 7.0 (`front::prune` 0.13,
+  `lower::domains` 0.28); the rest of a
   description is under 0.3. For one program, combining clones it and runs the whole-program steps a run takes after
   combining (`requests_file_local`, `same_relations`, `answers_where_documents_are` with its `demanded` replay,
   `extensible_stated`), each over the file's program with every library rule it reaches. Typing the files of one pack
