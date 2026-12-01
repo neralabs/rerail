@@ -869,13 +869,33 @@ fn permuted<'a>(cols: &[usize], value: impl Fn(usize) -> i64, out: &'a mut [i64;
 /// The columns of a chain of key sets (each a subset of the next) as an order: each set's new columns in turn, then
 /// the rest of `k`'s.
 fn chained(sets: &[Vector<usize>], k: usize) -> Vector<usize> {
+    chained_as(sets, k, &[])
+}
+
+/// `chained`, its free columns (the order of each set's own past the sets before it, and the columns past every
+/// set) taken as the rows lie (`lying`, `Sorted::lying`) as far as the sets let them: the order then leads with
+/// the columns the rows came in, and its runs read them in place (or sort their ties alone, `Sorted::led`).
+fn chained_as(sets: &[Vector<usize>], k: usize, lying: &[usize]) -> Vector<usize> {
     let mut cols: Vector<usize> = rerail_blocks::vector::Vector::with_capacity(k);
     let mut by: Vec<&Vector<usize>> = sets.iter().collect();
     by.sort_by_key(|s| s.len());
-    for set in by {
-        cols.extend(set.iter().filter(|c| !cols.contains(c)).copied().collect::<Vec<_>>());
+    let all: Vector<usize> = (0..k).collect();
+    // How far `cols` still follows `lying` (None once it left it).
+    let mut on = Some(0usize);
+    for set in by.into_iter().chain(std::iter::once(&all)) {
+        let mut left: Vec<usize> = set.iter().copied().filter(|c| !cols.contains(c)).collect();
+        while let Some(p) = on
+            && let Some(&c) = lying.get(p)
+            && let Some(i) = left.iter().position(|&x| x == c)
+        {
+            cols.push(left.remove(i));
+            on = Some(p + 1);
+        }
+        if !left.is_empty() {
+            on = None;
+            cols.extend(left);
+        }
     }
-    cols.extend((0..k).filter(|c| !cols.contains(c)).collect::<Vec<_>>());
     cols
 }
 
@@ -1075,7 +1095,7 @@ impl Rel {
         let held = old.chains.first().is_some_and(|o| o.cols.len() == k && o.rows() == old.n) && old.sketches.len() == k;
         let made: Option<(Index, Vec<Sketch>)> = (!held).then(|| {
             let mut ix = Index::led((0..k).collect());
-            ix.add_run_in(&old.rows, k, 0, old.n, 0, &old.sorted.within(&ix.cols, 0, old.n as u32));
+            ix.add_run_known(&old.rows, k, 0, old.n, 0, &old.sorted);
             let mut sketches = vec![Sketch::default(); k];
             for id in (0..old.n as u32).filter(|&id| !is_dead(&old.dead, id)) {
                 for (c, sk) in sketches.iter_mut().enumerate() {
@@ -1193,6 +1213,7 @@ impl Rel {
             self.members.prefetch(h);
         }
     }
+    #[inline(always)]
     fn holds(&self, row: &[i64], h: u64) -> Option<bool> {
         (self.lat.is_none() && self.members_n == self.n).then(|| self.members.find_hashed(&self.data, self.k, row, h, |id| self.dead(id)).is_some())
     }
@@ -1224,12 +1245,18 @@ impl Rel {
     /// order whose key sets are a chain with it is reordered to answer it too (re-sorted, as rarely as a probe is
     /// planned); otherwise a new order is made, 4 bytes a row.
     fn want(&mut self, keys: &[usize]) {
-        // A probe binds it: the first order built, whatever it then serves (`want` may reorder it to).
-        self.build_first();
         let mut set: Vector<usize> = keys.iter().copied().collect();
         set.sort_unstable();
         set.dedup();
         if set.is_empty() || set.len() > self.k {
+            // A probe binds it: the first order built, whatever it then serves.
+            self.build_first();
+            return;
+        }
+        // The first order unbuilt (`defer_first`) serves no set: it takes this one, its columns as the rows lie.
+        if self.idx[0].deferred {
+            self.serves[0].push(set);
+            self.build_first();
             return;
         }
         // Answered already: the order keeps answering it (a later reorder keeps every set it serves a prefix).
@@ -1245,16 +1272,15 @@ impl Rel {
             charge(Unit::IndexEntry, self.idx[i].rows() as u64);
             self.idx[i].reorder(data, k, cols, &self.sorted);
         } else {
-            let cols = chained(std::slice::from_ref(&set), k);
+            let lying = self.sorted.lying(0, self.indexed as u32).unwrap_or_default();
+            let cols = chained_as(std::slice::from_ref(&set), k, &lying);
             let mut ix = Index::led(cols);
             charge(Unit::IndexEntry, self.indexed as u64);
             // The rows already in runs: those before the delta as of wave 0, the delta's as of its wave; the rest are
             // indexed with the others' at the next `set_delta`.
             let lo = self.lo.min(self.indexed);
-            let known = |a: usize, b: usize| self.sorted.within(&ix.cols, a as u32, b as u32);
-            let (first, second) = (known(0, lo), known(lo, self.indexed));
-            ix.add_run_in(data, k, 0, lo, 0, &first);
-            ix.add_run_in(data, k, lo, self.indexed, self.wave, &second);
+            ix.add_run_known(data, k, 0, lo, 0, &self.sorted);
+            ix.add_run_known(data, k, lo, self.indexed, self.wave, &self.sorted);
             self.idx.push(ix);
             self.serves.push(vec![set]);
         }
@@ -1648,11 +1674,14 @@ impl Rel {
         }
         let (k, n, w) = (self.k, self.indexed, self.wave);
         let split = self.lo.min(n);
+        // Its columns: the sets it serves first (none, or the probe's that builds it), the rest as the rows lie.
+        let lying = self.sorted.lying(0, n as u32).unwrap_or_default();
+        let cols = chained_as(&self.serves[0], k, &lying);
         let ix = &mut self.idx[0];
         debug_assert_eq!(ix.runs(), 0, "a deferred order with runs");
-        let (first, second) = (self.sorted.within(&ix.cols, 0, split as u32), self.sorted.within(&ix.cols, split as u32, n as u32));
-        ix.add_run_in(&self.data, k, 0, split, 0, &first);
-        ix.add_run_in(&self.data, k, split, n, w, &second);
+        ix.cols = cols;
+        ix.add_run_known(&self.data, k, 0, split, 0, &self.sorted);
+        ix.add_run_known(&self.data, k, split, n, w, &self.sorted);
         ix.deferred = false;
     }
     /// The next wave: its delta is rows `lo..hi`. The rows pushed since the last wave become each order's runs: those
@@ -1673,20 +1702,16 @@ impl Rel {
                     ix.restamp(w);
                 } else {
                     let mut fresh = Index::led(ix.cols.clone());
-                    let known = |a: usize, b: usize| self.sorted.within(&fresh.cols, a as u32, b as u32);
-                    let (first, second) = (known(0, lo), known(lo, from));
-                    fresh.add_run_in(&self.data, k, 0, lo, 0, &first);
-                    fresh.add_run_in(&self.data, k, lo, from, w, &second);
+                    fresh.add_run_known(&self.data, k, 0, lo, 0, &self.sorted);
+                    fresh.add_run_known(&self.data, k, lo, from, w, &self.sorted);
                     *ix = fresh;
                 }
             }
         }
         for ix in self.idx.iter_mut().filter(|ix| !ix.deferred) {
             ix.settle(&self.data, k, w);
-            let known = |a: usize, b: usize| self.sorted.within(&ix.cols, a as u32, b as u32);
-            let (first, second) = (known(from, split), known(split, n));
-            ix.add_run_in(&self.data, k, from, split, self.wave, &first);
-            ix.add_run_in(&self.data, k, split, n, w, &second);
+            ix.add_run_known(&self.data, k, from, split, self.wave, &self.sorted);
+            ix.add_run_known(&self.data, k, split, n, w, &self.sorted);
         }
         self.indexed_to_n();
         self.lo = lo;
@@ -1703,8 +1728,7 @@ impl Rel {
         }
         self.defer_first();
         for ix in self.idx.iter_mut().filter(|ix| !ix.deferred) {
-            let known = self.sorted.within(&ix.cols, from as u32, n as u32);
-            ix.add_run_in(&self.data, k, from, n, self.wave, &known);
+            ix.add_run_known(&self.data, k, from, n, self.wave, &self.sorted);
         }
         self.indexed_to_n();
     }
@@ -1716,8 +1740,7 @@ impl Rel {
         let (from, n, k) = (self.indexed, self.n, self.k);
         for ix in &mut self.idx {
             ix.settle(&self.data, k, u32::MAX);
-            let known = self.sorted.within(&ix.cols, from as u32, n as u32);
-            ix.add_run_in(&self.data, k, from, n, 0, &known);
+            ix.add_run_known(&self.data, k, from, n, 0, &self.sorted);
             ix.tier(&self.data, k, FROZEN_RUNS);
         }
         self.indexed_to_n();
@@ -2406,25 +2429,34 @@ impl Fresh {
         if self.seen.stale {
             self.reseen(k);
         }
-        let mut h = [0u64; OFFER_BATCH];
-        for batch in rows.chunks(k * OFFER_BATCH) {
-            let m = batch.len() / k;
-            for (j, row) in batch.chunks_exact(k).enumerate() {
-                h[j] = Seen::hash(row.iter().copied());
-                self.seen.prefetch(h[j]);
-                rel.prefetch_holds(h[j]);
+        // Pipelined: row `i + OFFER_BATCH`'s hash made and its slots (this wave's `Seen`, the relation's set)
+        // prefetched as row `i` is offered, so a slot's line has had OFFER_BATCH rows' work to arrive. Prefetched a
+        // batch at a time, the batch's first rows were offered as their lines were asked for: the profile's hottest
+        // instruction was the compare after `Seen`'s slot load.
+        let n = if k == 0 { 0 } else { rows.len() / k };
+        let mut h = [0u64; 2 * OFFER_BATCH];
+        let row = |i: usize| &rows[i * k..i * k + k];
+        for (i, x) in h.iter_mut().enumerate().take(n.min(OFFER_BATCH)) {
+            *x = Seen::hash(row(i).iter().copied());
+            self.seen.prefetch(*x);
+            rel.prefetch_holds(*x);
+        }
+        for i in 0..n {
+            if i + OFFER_BATCH < n {
+                let a = Seen::hash(row(i + OFFER_BATCH).iter().copied());
+                self.seen.prefetch(a);
+                rel.prefetch_holds(a);
+                h[(i + OFFER_BATCH) % (2 * OFFER_BATCH)] = a;
             }
-            for (j, row) in batch.chunks_exact(k).enumerate().take(m) {
-                if self.n + rel.n >= cap {
-                    return false;
-                }
-                self.offer_hashed(row, h[j], rel);
+            if self.n + rel.n >= cap {
+                return false;
             }
+            self.offer_hashed(row(i), h[i % (2 * OFFER_BATCH)], rel);
         }
         true
     }
     /// `offer`, of `row`'s hash `h` (`Seen::hash`'s) made.
-    #[inline]
+    #[inline(always)]
     fn offer_hashed(&mut self, row: &[i64], h: u64, rel: &Rel) {
         let k = rel.k;
         if self.n == 0 {
@@ -7512,7 +7544,7 @@ impl Csr {
                 // which every probe gives.
                 let cols: Vector<usize> = self.cols.iter().copied().chain(self.then).collect();
                 let mut order = Index::printed_on(cols.clone(), if printed { self.cols.len() } else { 0 });
-                order.add_run_in(&rel.rows, rel.k, 0, rel.n, 0, &rel.sorted.within(&cols, 0, rel.n as u32));
+                order.add_run_known(&rel.rows, rel.k, 0, rel.n, 0, &rel.sorted);
                 run_counts().orders_made.fetch_add(1, AtomicOrdering::Relaxed);
                 loaded(1, thread_cpu() - c0, 0);
                 if env_set!("RERAIL_SPIKE_INDEX") {
@@ -14741,6 +14773,13 @@ pub mod fresh_tests {
             // No probe binds its first order: left unbuilt, its set answering (`Rel::defer_first`); a probe's order
             // wanted builds it from the orders the rows lie in, and it answers the same.
             assert!(rel.idx[0].deferred, "the first order left unbuilt");
+            // A probe of columns 1 and 2: the first order takes them, as the rows lie (column 2, then 1), and sorts
+            // only the ties on column 2 of the rows that came after the held ones.
+            rel.want(&[1, 2]);
+            if !sorted {
+                assert_eq!(&rel.idx[0].cols[..], &[2, 1, 0], "the order leads with the column the rows came in");
+            }
+            assert_eq!(rel.idx.len(), 1, "the first order serves the probe");
             rel.want(&[0]);
             assert!(!rel.idx.iter().any(|ix| ix.deferred), "built once a probe binds it");
             assert_eq!(rel.idx.iter().map(|ix| ix.rows()).max(), Some(rel.n), "every row in its runs");

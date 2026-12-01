@@ -978,6 +978,10 @@ impl IntCol {
             CONST => out.fill(self.base),
             PACK => {
                 let (d, bits, mask) = (self.data.as_slice(), self.bits, u64::MAX >> (64 - self.bits));
+                if let Some(lo) = contiguous(at) {
+                    unpack(d, lo as usize, bits, mask, self.base, out);
+                    return;
+                }
                 for (o, &i) in out.iter_mut().zip(at) {
                     *o = self.base.wrapping_add(rd(d, i as usize, bits, mask) as i64);
                 }
@@ -991,11 +995,22 @@ impl IntCol {
 
     /// Value `i`, read from the descriptor's fields: no `Dec` made (a sealed chunk's read, decision 0622, is one of
     /// these per row read at random).
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, i: usize) -> i64 {
         match self.tag {
             CONST => self.base,
             // PACK takes at least one bit.
+            PACK => self.base.wrapping_add(rd(self.data.as_slice(), i, self.bits, u64::MAX >> (64 - self.bits)) as i64),
+            _ => self.get_coded(i),
+        }
+    }
+
+    /// `get` of the kinds past a plain packing, out of line: a reader's loop over a packed column keeps its one load
+    /// and shift inlined, not a call a value (the joins' `IntCol::get`, 1.75% of their time, was the call itself).
+    #[inline(never)]
+    fn get_coded(&self, i: usize) -> i64 {
+        match self.tag {
+            CONST => self.base,
             PACK => self.base.wrapping_add(rd(self.data.as_slice(), i, self.bits, u64::MAX >> (64 - self.bits)) as i64),
             LINE => {
                 let r = if self.bits == 0 { 0 } else { rd(self.data.as_slice(), i, self.bits, mask_of(self.bits)) };
@@ -1063,6 +1078,44 @@ impl IntCol {
 
 /// Value `i` of `bits` bits (`mask` its mask, `bits > 0`) from packed words: two loads and two shifts, no branch.
 #[inline(always)]
+/// The first of `at` when `at` is consecutive places (`at[j] == at[0] + j`): checked eight at a time, one compare of
+/// all eight (a probe's candidates and a scan's rows mostly are).
+#[inline(always)]
+fn contiguous(at: &[u32]) -> Option<u32> {
+    let (&lo, n) = (at.first()?, at.len());
+    if n < 4 || at[n - 1].wrapping_sub(lo) as usize != n - 1 {
+        return None;
+    }
+    let mut j = 0;
+    while j + 8 <= n {
+        let b: &[u32; 8] = at[j..j + 8].try_into().expect("eight places");
+        let mut ok = true;
+        for (x, &v) in b.iter().enumerate() {
+            ok &= v.wrapping_sub(lo) as usize == j + x;
+        }
+        if !ok {
+            return None;
+        }
+        j += 8;
+    }
+    at[j..].iter().enumerate().all(|(x, &v)| v.wrapping_sub(lo) as usize == j + x).then_some(lo)
+}
+
+/// Packed values `lo..lo + out.len()` (each `bits` wide, plus `base`) into `out`, in order: the bit position stepped,
+/// not multiplied a value, two words read a value as `rd` reads them.
+#[inline(always)]
+fn unpack(words: &[u64], lo: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
+    let mut bit = lo * bits as usize;
+    for o in out.iter_mut() {
+        let (w, sh) = (bit >> 6, (bit & 63) as u32);
+        debug_assert!(w + 1 < words.len());
+        // SAFETY: as `rd`'s: a column's words end with a spare one.
+        let (a, b) = unsafe { (*words.get_unchecked(w), *words.get_unchecked(w + 1)) };
+        *o = base.wrapping_add((((a >> sh) | ((b << 1) << (63 - sh))) & mask) as i64);
+        bit += bits as usize;
+    }
+}
+
 fn rd(words: &[u64], i: usize, bits: u32, mask: u64) -> u64 {
     let bit = i * bits as usize;
     let (w, sh) = (bit >> 6, (bit & 63) as u32);
@@ -1268,7 +1321,10 @@ impl Dec<'_> {
     pub fn gather(&self, at: &[u32], out: &mut [i64]) {
         match self.tag {
             CONST => out.fill(self.base),
-            PACK => out.iter_mut().zip(at).for_each(|(o, &i)| *o = self.val(i as usize)),
+            PACK => match contiguous(at) {
+                Some(lo) => unpack(self.data, lo as usize, self.bits, self.mask, self.base, out),
+                None => out.iter_mut().zip(at).for_each(|(o, &i)| *o = self.val(i as usize)),
+            },
             RUNS => {
                 let (mut lo, mut hi, mut v) = (1usize, 0usize, 0i64);
                 for (o, &i) in out.iter_mut().zip(at) {
@@ -1480,7 +1536,15 @@ mod tests {
         let scattered: Vec<u32> = (0..700u32).map(|i| i.wrapping_mul(2_654_435_761) % n).collect();
         let ascending: Vec<u32> = (0..700u32).map(|i| (i / 3) * 7 % n).collect();
         let descending: Vec<u32> = (0..n).rev().step_by(3).collect();
-        for at in [scattered, ascending, descending, vec![n - 1, 0, n - 1], Vec::new()] {
+        // Consecutive places (`contiguous`, read by `unpack`), from the start and from inside; and consecutive but one,
+        // past the eighth and in the tail, which reads each place.
+        let run = |lo: u32, m: u32| -> Vec<u32> { (lo..(lo + m).min(n)).collect() };
+        let mut broken = run(n / 5, 40);
+        if broken.len() > 37 {
+            broken[13] = broken[13].wrapping_add(1) % n;
+            broken[37] = 0;
+        }
+        for at in [scattered, ascending, descending, vec![n - 1, 0, n - 1], Vec::new(), run(0, n), run(1, 4), run(n / 3, 19), broken] {
             let mut out = vec![0i64; at.len()];
             c.gather(&at, &mut out);
             for (&i, &g) in at.iter().zip(&out) {

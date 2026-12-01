@@ -172,6 +172,7 @@ use rerail_blocks::vector::Vector;
             let modes: Vec<u8> = std::env::var("RERAIL_RELATIONAL_LAB_MODES").map_or_else(|_| vec![1, 2], |m| m.split(',').filter_map(|x| x.trim().parse().ok()).collect());
             for &mode in &modes {
                 super::super::set_class_mode(mode);
+                let _ = super::super::runs::take_built();
                 let (mut best, mut counts, mut right) = (f64::INFINITY, Vec::new(), true);
                 // Timed without the write-back (the rows into SQLite's tables, no part of the join), then once untimed
                 // with it, its tables' rows checked against the run's.
@@ -204,6 +205,9 @@ use rerail_blocks::vector::Vector;
                     println!("    mode {mode}: rows settled as they came {all}: in the first order {:.0}%, another {:.0}%, in none {:.0}%; most: {}", pct(first), pct(all - first - none), pct(none),
                         top.iter().take(4).map(|(f, c, n)| format!("{c:?} (first {f:?}) {:.0}%", pct(*n))).collect::<Vec<_>>().join(", "));
                 }
+                // The rows the orders' runs were built of (`runs::take_built`), every repeat of this side.
+                let [in_place, led, sorted] = super::super::runs::take_built();
+                println!("    mode {mode}: order rows taken in place {in_place}, sorted within ties only {led}, sorted {sorted}");
                 sides.push((best, counts, right, repeats));
             }
             super::super::set_class_mode(0);

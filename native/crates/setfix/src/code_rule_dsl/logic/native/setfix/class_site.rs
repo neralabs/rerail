@@ -675,8 +675,9 @@ impl Site for SetfixSite {
                     }
                     bt.m = 0;
                 };
+                let buckets = index.buckets_marked(*gi);
                 for (j, &hj) in h[..n].iter().enumerate() {
-                    let (ids, marks) = index.group_marked(*gi, hj);
+                    let (ids, marks) = buckets.group(hj);
                     let tag = rerail_blocks::relation::mark_tag(hj);
                     let marked = marks.len() == ids.len();
                     for (t, &id) in ids.iter().enumerate() {

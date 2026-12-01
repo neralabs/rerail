@@ -191,6 +191,39 @@ pub unsafe fn put_run(t: *mut u32, k: usize, first: u32, high: u32) {
 
 /// Rows chunk `s` holds.
 #[inline]
+/// The leading ids of `ids` (at most `out.len()`) in `first..first + len`, each one's place (`id - first + add`)
+/// into `out`; how many. Eight at a time (one compare of all eight and one subtract, NEON's or AVX's), then one at a
+/// time where the eight do not all lie in it: a reader of ids (a probe's candidates, mostly ascending in one chunk
+/// or part) pays a compare and a subtract a row, not a chunk's search each.
+#[inline(always)]
+pub fn places_in(ids: &[u32], first: u32, len: u32, add: u32, out: &mut [u32]) -> usize {
+    let max = ids.len().min(out.len());
+    let mut n = 0;
+    while n + 8 <= max {
+        let b: &[u32; 8] = ids[n..n + 8].try_into().expect("eight ids");
+        let o: &mut [u32; 8] = (&mut out[n..n + 8]).try_into().expect("eight places");
+        let mut all = true;
+        for j in 0..8 {
+            let d = b[j].wrapping_sub(first);
+            all &= d < len;
+            o[j] = d.wrapping_add(add);
+        }
+        if !all {
+            break;
+        }
+        n += 8;
+    }
+    while n < max {
+        let d = ids[n].wrapping_sub(first);
+        if d >= len {
+            break;
+        }
+        out[n] = d.wrapping_add(add);
+        n += 1;
+    }
+    n
+}
+
 pub fn chunk_rows(s: usize, min_log: u32) -> u64 {
     1u64 << (min_log as usize + s / 4 - 2)
 }
@@ -241,16 +274,10 @@ impl ColRead {
                 i += 1;
                 continue;
             };
-            places[0] = place as u32;
-            let mut n = 1;
-            while i + n < ids.len() && n < places.len() {
-                let (c, p) = chunk_of(ids[i + n], self.min_log);
-                if c != chunk {
-                    break;
-                }
-                places[n] = p as u32;
-                n += 1;
-            }
+            // The chunk's rows, `first..first + len`: the ids after in it found by a compare each, not its search.
+            let first = ids[i] - place as u32;
+            let len = chunk_rows(chunk, self.min_log).min(u64::from(u32::MAX)) as u32;
+            let n = places_in(&ids[i..], first, len, 0, &mut places);
             sealed.gather(&places[..n], &mut out[i..i + n]);
             i += n;
         }
@@ -1006,7 +1033,11 @@ mod tests {
             // Rows read a batch at a time (`ColRead::gather`): scattered, in order with repeats, across chunks' ends.
             let scattered: Vec<u32> = (0..700u32).map(|i| i.wrapping_mul(2_654_435_761) % n).collect();
             let ordered: Vec<u32> = (0..700u32).map(|i| (i / 2) * 71 % n).collect();
-            for ids in [scattered, ordered, vec![n - 1, 0, n - 1]] {
+            // Rows in turn across chunks' ends (`places_in`, eight at a time), and in turn but for one.
+            let across: Vec<u32> = (60..60 + 3_000u32.min(n - 60)).collect();
+            let mut but_one = across.clone();
+            but_one[17] = n - 1;
+            for ids in [scattered, ordered, vec![n - 1, 0, n - 1], across, but_one] {
                 let mut got = vec![0i64; ids.len()];
                 r.gather(&ids, &mut got);
                 for (&id, &g) in ids.iter().zip(&got) {
