@@ -317,10 +317,10 @@ export function gitFolderReached(folder: string, written: string): string | unde
   return real === undefined ? undefined : resolve(real, written);
 }
 
-/** `path`'s real path through every link, each name spelled as stored ({@link storedPath}); undefined when it cannot be read. */
+/** `path`'s real path through every link, each name spelled as stored; undefined when it cannot be read. */
 function storedRealOf(path: string): string | undefined {
   try {
-    return storedPath(path);
+    return realpathNamesInTurn(path);
   } catch {
     return undefined;
   }

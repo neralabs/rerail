@@ -208,7 +208,8 @@ export interface CheckoutRuleSet {
 }
 
 export interface LibraryRule {
-  readonly document: JsonRuleDocument;
+  /** The rule; one written in `.rerail` as the engine read it from its files beside the database. */
+  readonly document: RuleDocument;
   readonly revision: number;
   readonly payloadHash: string;
   /** Set when the rule is an edited copy of a By Rerail rule. */

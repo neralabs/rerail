@@ -9,8 +9,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { preUpdateSnapshotPath, runResetCommand, runRulesCommand, type SnapshotUpdater, updateWithSnapshot } from "../../src/cli/project-cli.js";
 import type { UpdateResult, UpdateStatus } from "../../src/setup/index.js";
 import {
-  defaultRerailDatabasePath, loadRuleCatalog, openRerailDatabase, recordCheckout, setUpRepository, STATUS_LINES_FOLDER, upsertLibraryRule,
+  defaultRerailDatabasePath, getLibraryRule, loadRuleCatalog, openRerailDatabase, recordCheckout, setUpRepository, STATUS_LINES_FOLDER, upsertLibraryRule,
 } from "../../src/engine/index.js";
+import { runRuleDraftCommand } from "../../src/cli/rule-draft.js";
 import { AGENT_SESSION_VARIABLES, agentSession, MOCK_CODE_RULES, runRuleApproveCommand } from "../../src/cli/index.js";
 import { CLEARED_AGENT_SESSION_VARIABLES } from "../support/environment/agent-session-variables.js";
 import { POSIX_MODES } from "../support/platform/file-mode.js";
@@ -73,6 +74,48 @@ describe("rerail rules import", () => {
     expect(runRulesCommand(["import", dump, "--approve"], () => "usage", io)).toBe(0);
     expect(output).toContain(`● Approved ${rule.id}: it runs in the mode it is set to from the next edit.\n`);
     expect(output).not.toContain("runs in Log");
+  });
+
+  // Reading a `.rerail` rule starts the runner's child, which reads core's library; on a loaded machine that takes seconds.
+  it("carries a rule written in .rerail, with the files it includes, to another Rerail home, where it is approved and shown as its file", { timeout: 120_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-rules-import-"));
+    directories.push(root);
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    const repo = await repository();
+    const lib = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n';
+    const source = [
+      '.policy "local-no-print" revision 1', '.description "Use logging, not print."', ".language python", ".mode steer",
+      '.scope include "**/*.py"', '#include "lib/calls.rerail"', '.violation P(at: node) code "P1" "no print"', 'P(c) :- named_call(c, "print").', "",
+    ].join("\n");
+    mkdirSync(join(repo, "lib"));
+    writeFileSync(join(repo, "lib", "calls.rerail"), lib);
+    writeFileSync(join(repo, "no-print.rerail"), source);
+    let stdout = "";
+    const io = { stdout: { write: (text: string) => (stdout += text) }, stderr: { write: () => true } };
+    expect(await runRuleDraftCommand("add", [join(repo, "no-print.rerail"), "--repo", repo], () => "usage", io)).toBe(0);
+    const dump = join(root, "rules.json");
+    expect(runRulesCommand(["export", "--output", dump], () => "usage", io)).toBe(0);
+
+    vi.stubEnv("RERAIL_HOME", join(root, "other-home"));
+    stdout = "";
+    expect(runRulesCommand(["import", dump, "--approve"], () => "usage", io)).toBe(0);
+    expect(stdout).toContain("● Approved local-no-print: it runs in the mode it is set to from the next edit.\n");
+
+    stdout = "";
+    expect(await runRuleDraftCommand("show", ["local-no-print", "--repo", repo], () => "usage", io)).toBe(0);
+    expect(stdout).toBe(source);
+    // The new home writes the rule and its lib/ out under its own created-rules/, where the runner reads them.
+    const database = openRerailDatabase(defaultRerailDatabasePath());
+    try {
+      const stored = getLibraryRule(database, "local-no-print")!.document;
+      if (stored.kind !== "rerail") throw new Error(`stored as ${stored.kind}`);
+      const createdRules = join(dirname(defaultRerailDatabasePath()), "created-rules");
+      expect(dirname(dirname(stored.rule.path))).toBe(createdRules);
+      expect(readFileSync(stored.rule.path, "utf8")).toBe(source);
+      expect(readFileSync(join(dirname(stored.rule.path), "lib", "calls.rerail"), "utf8")).toBe(lib);
+    } finally {
+      database.$client.close();
+    }
   });
 });
 

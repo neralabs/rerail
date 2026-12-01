@@ -311,7 +311,7 @@ publish "$SMOKE/next.tgz"
 info "rerail update check (expects $NEXT_VERSION)"
 update_output="$(sandbox "$LAUNCHER" update check)"
 printf '%s\n' "$update_output"
-case "$update_output" in *"Available: $NEXT_VERSION"*"Update available: yes"*) ;; *) fail "update check did not offer $NEXT_VERSION" ;; esac
+case "$update_output" in *"Available on latest: $NEXT_VERSION"*"Update available: yes"*) ;; *) fail "update check did not offer $NEXT_VERSION" ;; esac
 
 # A command the connected coding agents lack, as after updating from a version without it: the update brings it back.
 SHOW_ME_COMMAND="$SANDBOX_HOME/.claude/commands/rerail-show-me.md"

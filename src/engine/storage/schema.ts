@@ -29,7 +29,7 @@ import {
 } from "../catalog/repository-model.js";
 import { RULE_MODES } from "../catalog/rule-mode.js";
 import type { ConversationRule } from "../catalog/rule-schema.js";
-import type { RuleDocument } from "../catalog/rule-store.js";
+import type { RuleDocument, StoredLibraryDocument } from "../catalog/rule-store.js";
 import { PRESENTATION_PRESENCES } from "./presentation-presence.js";
 
 /**
@@ -277,7 +277,7 @@ export const libraryRules = sqliteTable(
   {
     ruleId: text("rule_id").primaryKey(),
     kind: text("kind", { enum: RULE_KINDS }).notNull(),
-    document: text("document_json", { mode: "json" }).$type<RuleDocument>().notNull(),
+    document: text("document_json", { mode: "json" }).$type<StoredLibraryDocument>().notNull(),
     revision: integer("revision").notNull(),
     payloadHash: text("payload_hash").notNull(),
     copiedFromRuleId: text("copied_from_rule_id"),

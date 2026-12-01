@@ -101,6 +101,9 @@ describe("the engine service's walk of the other worktrees, with the engine's tr
         await vi.waitFor(() => expect(opens.mock.results).toHaveLength(1), { timeout: 60_000, interval: 50 });
         await opens.mock.results[0]!.value;
         const bridge = opens.mock.contexts[0] as CodeRuleBridge;
+        // A call's own walk may read the checkout it registered before the first walks below run: what the first walks
+        // list is counted from the first call.
+        listed.paths.length = 0;
         for (const [index, cwd] of [main, w1, w2].entries()) {
           const toolCallId = `ls-${index}`;
           const effect = { kind: "command" as const, command: "ls", shell: "posix" as const, background: false };
@@ -122,9 +125,11 @@ describe("the engine service's walk of the other worktrees, with the engine's tr
           await walks();
           return listings();
         };
-        // The first walks read every worktree and watch it; on Linux the next read follows the folders the first walked.
-        // Each was read, so each is a checkout the session works in and the counts below are of walks that watch it.
-        const firstSight = await after(() => {});
+        // The calls' walks and the first walks after them read every worktree and watch it; on Linux the next read follows
+        // the folders the first walked. Each was read, so each is a checkout the session works in and the counts below are
+        // of walks that watch it.
+        await walks();
+        const firstSight = listings();
         await walks();
         expect(Object.values(firstSight).every(count => count > 0)).toBe(true);
 
