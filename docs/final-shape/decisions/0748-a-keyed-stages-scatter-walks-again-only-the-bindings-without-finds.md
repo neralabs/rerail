@@ -50,3 +50,22 @@ and leaves gaps between them that a later move would close. That is not built.
 
 `rerail-ukl-rust` and `rerail-device-metal`'s library tests, 165/165 on the Spark (their quick tier). The scatter's
 rows are checked by `setfix::device`'s tests, which run every stage at lanes and one binding at a time.
+
+## Each candidate evaluated once: tried, not kept
+
+The count wrote each tile's rows out as it found them, into a scratch of 2 rows a binding of each out column (a
+tile's 512 rows where its groups' lengths fit, the job's `h`: placed by the level's size script beside its finds,
+else its own). The scatter copied a tile's rows to their places, and a tile whose groups were longer kept its finds.
+`flow0`, a DGX Spark, by ticks, the scratch off and on (`RERAIL_JOIN_SCRATCH`):
+
+| | off | on |
+|---|---|---|
+| the count | 101.1 ms | 148.1 ms (its candidates' steps 61–64 → 109–112) |
+| the scatter | 69.5 ms | 53.7 ms (0.58 million bindings by their finds, from 3.1 million) |
+| the stratum's CPU | 0.424 s | 0.480 s |
+| the run's minor page faults | 6.62 million | 6.84 million |
+
+A row out costs about 13 ns where it is written (its binding's slots gathered, each column packed and stored); a
+row found again by its finds, about 2 ns more. So writing in the count saves the second finding only, and the
+scratch adds a copy of every row and memory touched for the first time. It was removed; its diff is kept outside
+the tree. The rows' writes are the stage's cost after its candidates' steps, wherever they are made.
