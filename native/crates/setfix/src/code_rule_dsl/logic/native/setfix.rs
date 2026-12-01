@@ -10703,6 +10703,12 @@ pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) ->
     if device_placed(rel).is_some() {
         return DeviceRead::Block;
     }
+    // A source whose scan reads more than the rows it gives, read by keys (`device_readable`'s refusal): its rows are
+    // not counted here, which would make them (a text test's `len` tests every string of the batch, every document
+    // made: `a_text_test_bound_by_an_input_is_probed_not_scanned`, asked by a class's chain).
+    if !cols.is_empty() && rel.view.as_ref().is_some_and(|v| v.src.scan_cost() > 1.0) {
+        return DeviceRead::Unread;
+    }
     // A view filtered by constants, where its stage checks keys and they fit with the constants (decision 0353 step 4):
     // in place, or in its source's block (step 6).
     if let Some(view) = rel.view.as_ref().filter(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= max_keys)

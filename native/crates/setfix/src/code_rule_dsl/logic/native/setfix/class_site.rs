@@ -138,6 +138,13 @@ impl<'a> Data<'a> {
     /// View `v`'s rows, read where they lie: its source's relation in a block, else its tapes' directory, else its
     /// source's values.
     fn of_view(v: &'a View) -> Data<'a> {
+        // A source whose scan reads more than the rows it gives (a text test, `Source::scan_cost`): its rows are not
+        // counted, which would make them (`len` tests every string of the batch, every document made); its values are
+        // read through it, the rows its probes found (`a_text_test_bound_by_an_input_is_probed_not_scanned`).
+        if v.src.scan_cost() > 1.0 {
+            counted(super::CLASS_VALUE);
+            return Data::View(v);
+        }
         let n = v.src.len();
         // Not a source made on lookup (`syntax::within`): a probe's lookup makes rows past those its block held when
         // the view was bound, which the block's relation then does not hold; its rows are read through the source.
@@ -538,7 +545,9 @@ impl<'a> Grows<'a> {
         // A source made on lookup (an axis, containment) is probed through its lookups whatever their number: an index
         // of every row would make every one (`Source::made_on_lookup`; containment's batch solve, made by the class's
         // probe, where the device walks the tree).
-        if self.rel.view.as_ref().is_some_and(|v| v.src.made_on_lookup()) {
+        // So is a source whose scan reads more than the rows it gives (a text test, `Source::scan_cost`): counting its
+        // rows, as an index of them would read them, tests every string of the batch, every document made.
+        if self.rel.view.as_ref().is_some_and(|v| v.src.made_on_lookup() || v.src.scan_cost() > 1.0) {
             return None;
         }
         // A key on a column the source reads its rows by their own id in (a node's facts by the node, `reads_own`) is
@@ -2060,8 +2069,10 @@ pub(super) fn fits(plan: &Plan, collect: bool, paired: bool, once: bool) -> bool
     kinds.is_some_and(|k| once || k[0] != Kind::ViewScan || plan.first_consts)
 }
 
-/// The rows source `src` reads, a delta's or all, with their dead rows.
-fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src) -> (Data<'a>, usize, u32, u32, Dead<'a>, Option<u32>, Option<&'a Rel>) {
+/// The rows source `src` reads, a delta's or all, with their dead rows. A view's rows are counted (its end) only where
+/// `count`: a probe by keys reads the rows its keys find, and a source whose scan reads more than the rows it gives
+/// makes every row to count them (a text test's `len`: every document of the batch made).
+fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, count: bool) -> (Data<'a>, usize, u32, u32, Dead<'a>, Option<u32>, Option<&'a Rel>) {
     match src {
         Src::Delta(r) => {
             let rel = &store.rels[*r];
@@ -2074,7 +2085,7 @@ fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src) -> (Data<'a>, us
         Src::In(rel, _) => {
             let rel = j.bound(rel);
             match &rel.view {
-                Some(v) => (Data::of_view(v), rel.k, 0, rel.len() as u32, Dead::None, None, None),
+                Some(v) => (Data::of_view(v), rel.k, 0, if count || v.src.scan_cost() <= 1.0 { rel.len() as u32 } else { 0 }, Dead::None, None, None),
                 None => (Data::Rows(&rel.rows), rel.k, 0, rel.len() as u32, Dead::In(&rel.dead), None, None),
             }
         }
@@ -2096,7 +2107,8 @@ fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
 /// else): a view's membership test (`Form::Tested`) where the walk's probe takes it.
 #[allow(clippy::too_many_arguments)]
 fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>, test: bool) -> Ordered<'a> {
-    let (data, k, lo, hi, dead, wave, comp) = rows_of(j, store, src);
+    // Its end where it is read whole (no key): a keyed form reads the rows its keys find.
+    let (data, k, lo, hi, dead, wave, comp) = rows_of(j, store, src, kcols.is_empty());
     let some_dead = dead.any();
     let perm = |ix: &Index, m: usize| -> Vec<usize> { ix.cols[..m].iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect() };
     let form = match (src, comp) {
@@ -2679,7 +2691,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 fuse_into(&mut cols, &mut prog, f, &|c| c, &val, Some(&bound));
                 prog.docs = docs_of(j);
             }
-            let (data, _, lo, hi, dead, _, _) = rows_of(j, store, src);
+            let (data, _, lo, hi, dead, _, _) = rows_of(j, store, src, true);
             // A run going on from a cut reads the rows it left (decision 0206), in their order where it has one.
             let only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && o.1.of == RowsOf::of(j, src)).map(|o| &o.1);
             let ranged = j.ranges.first().copied().flatten().filter(|_| keys.is_empty());
