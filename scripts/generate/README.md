@@ -92,6 +92,8 @@ exemption `engine-layout`).
 | Generated file | Generator | Command |
 |---|---|---|
 | `docs/code-rule-dsl-reference.html` | `scripts/generate/docs/code-rule-dsl-reference.mjs` | Partly generated, so it keeps its name and carries no header: the prose is written by hand; `fill` rewrites the example figures, `figures` and `coverage --write` the relations figure and the coverage heatmap between their `begin`/`end` markers. `npm run check:reference` and `npm run test:reference` check it |
+| `docs/pull-request-rubric/README.md` | `scripts/generate/docs/pull-request-rubric.mjs` | `node scripts/generate/docs/pull-request-rubric.mjs`, from `pull-request.scoring-spec.yaml` and `review-notes.yaml` beside it; keeps its name, since GitHub and the docs site show it as the folder's page. Each reading is stamped with the two files' SHA-256, and `--check` exits 1 when a stamp is not that of the files as they stand |
+| `docs/pull-request-rubric/rubric.html` | `scripts/generate/docs/pull-request-rubric.mjs` | as `docs/pull-request-rubric/README.md`; the illustrated page, self-contained, published as it is |
 
 ## Embedding model (`model/`, Git LFS for the weights)
 
