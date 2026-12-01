@@ -13,7 +13,7 @@
 #include "tsx/next.rerail"
 
 .violation css(at: node) code "@next/next/no-css-tags"
-    "Do not include stylesheets manually. See: https://nextjs.org/docs/messages/no-css-tags"
+    "Import this local stylesheet from the component (import './styles.css') instead of adding it with a link tag."
     suppress eslint "@next/next/no-css-tags"
     suppress oxlint "no-css-tags"
 css(o) :- tag_of(o, "link"), attr_plain(o, "rel", "stylesheet"), attr_plain(o, "href", h), !prefix("http", h).

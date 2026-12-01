@@ -11,7 +11,7 @@
 #include "tsx/next.rerail"
 
 .violation script_in_head(at: node) code "@next/next/no-script-component-in-head"
-    "`next/script` should not be used in `next/head` component. Move `<Script />` outside of `<Head>` instead. See: https://nextjs.org/docs/messages/no-script-component-in-head"
+    "Move this Script component outside the Head from next/head; Script places the tag itself."
     suppress eslint "@next/next/no-script-component-in-head"
     suppress oxlint "no-script-component-in-head"
 script_in_head(e) :- opening(e, o), tag_of(o, "Head"), child_el(e, _, "Script"), docof(e, d), import_stmt(_, d, "next/head").

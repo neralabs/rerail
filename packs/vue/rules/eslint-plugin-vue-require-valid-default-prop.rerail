@@ -1,5 +1,5 @@
 .policy "eslint-plugin-vue-require-valid-default-prop" revision 3
-.description "Give each Vue prop a default value of the type it declares; an Object, Array or Function default must come from a factory function."
+.description "Make a Vue prop's default value match its declared type, and return object and array defaults from a factory function."
 .language vue
 .mode steer
 .scope include "**/*.vue"

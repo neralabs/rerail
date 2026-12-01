@@ -6,20 +6,19 @@
 // eslint-plugin-next's no-typos. In a page (a file under pages/, not pages/api/), a named export of a
 // function or variable one edit (Levenshtein distance 1) away from a Next.js data-fetching function; the
 // finding is at the export statement:
-//   pages/index.js:  export async function getStaticProp() {}      "Did you mean getStaticProps?"
-//   pages/index.js:  export const getServerSidePropss = …           "Did you mean getServerSideProps?"
+//   pages/index.js:  export async function getStaticProp() {}      reported (getStaticProps)
+//   pages/index.js:  export const getServerSidePropss = …           reported (getServerSideProps)
 //   pages/index.js:  export function* getStaticProp() {}            generators too
 // The plugin picks the page from the text after the file name's first "pages", and skips it when that part's
 // directory starts with /api.
 
 #include "tsx/next.rerail"
 
-.violation typo(at: node, x: symbol, want: symbol) code "@next/next/no-typos"
-    "{x} may be a typo. Did you mean {want}?"
+.violation typo(at: node) code "@next/next/no-typos"
+    "A data-fetching export may be a typo of getStaticProps, getStaticPaths or getServerSideProps."
     suppress eslint "@next/next/no-typos"
     suppress oxlint "no-typos"
-// No name is one edit from two of the three, so the suggestion is unique.
-typo(e, x, w) :- exported(e, x), page(e), near(x, w), !data_fn(x).
+typo(e) :- exported(e, x), page(e), near(x, _), !data_fn(x).
 .decl exported(e: node, x: symbol)  // export function x() {} / export const x = …, y = …
 exported(e, x) :- kind(e, "export_statement"), field(e, "declaration", f),
     (kind(f, "function_declaration") ; kind(f, "generator_function_declaration")), field(f, "name", n), text(n, x).

@@ -11,7 +11,7 @@
 #include "tsx/next.rerail"
 
 .violation sync(at: node) code "@next/next/no-sync-scripts"
-    "Synchronous scripts should not be used. See: https://nextjs.org/docs/messages/no-sync-scripts"
+    "Add async or defer to this external script tag so it stops blocking page rendering."
     suppress eslint "@next/next/no-sync-scripts"
     suppress oxlint "no-sync-scripts"
     suppress biome "lint/performance/noSyncScripts"

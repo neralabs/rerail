@@ -13,7 +13,7 @@
 #include "tsx/next.rerail"
 
 .violation ga(at: node) code "@next/next/next-script-for-ga"
-    "Prefer `next/script` component when using the inline script for Google Analytics. See: https://nextjs.org/docs/messages/next-script-for-ga"
+    "Replace this inline Google Analytics or Tag Manager script with GoogleAnalytics or GoogleTagManager from @next/third-parties/google."
     suppress eslint "@next/next/next-script-for-ga"
     suppress oxlint "next-script-for-ga"
 ga(o) :- tag_of(o, "script"), attr_str(o, "src", s), ga_src(u), contains(u, s).

@@ -14,7 +14,7 @@
 #include "tsx/next-01.rerail"
 
 .violation async_client(at: node) code "@next/next/no-async-client-component"
-    "Prevent client components from being async functions. See: https://nextjs.org/docs/messages/no-async-client-component"
+    "Remove async from this Client Component and load its data in a parent Server Component or an effect instead."
     suppress eslint "@next/next/no-async-client-component"
     suppress oxlint "no-async-client-component"
     suppress biome "lint/correctness/noNextAsyncClientComponent"

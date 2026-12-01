@@ -1,5 +1,5 @@
 .policy "eslint-plugin-vue-no-mutating-props" revision 3
-.description "Don't mutate a Vue component's props, in its template or its script; emit an event for the parent, or copy the prop into local state."
+.description "Don't mutate a Vue component's props in its template or script; emit an event or copy the value into local state instead."
 .language vue
 .mode steer
 .scope include "**/*.vue"
@@ -18,7 +18,8 @@
 // and names a script declares at the top, and adds the names destructured from its result.
 //   v-model="prop" and :x.sync="prop" (also `this.prop`, `props.prop`) are reported at the expression; so is a prop
 //   named as the directive's dynamic argument, `v-model:[prop]="x"` (the plugin's selector matches both containers).
-.violation mutated(at: node, x: symbol) code "vue/no-mutating-props" "Unexpected mutation of \"{x}\" prop."
+.violation mutated(at: node, x: symbol) code "vue/no-mutating-props"
+    "Emit an event for the parent to update the \"{x}\" prop, or copy it into local state, instead of mutating it here."
     suppress eslint "vue/no-mutating-props"
 // The scripts and the template are one program, the view (vue/vue-01): each clause that starts a search once per view
 // grammar.
