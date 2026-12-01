@@ -35,7 +35,10 @@ pub struct Resident {
     pub perm: Held,
 }
 
-const TILE: usize = 256;
+/// A tile's left rows: a thread each, the join kernels' group (`join::group`, `JOIN_TG`).
+fn tile() -> usize {
+    super::join::group() as usize
+}
 
 /// `values` (as `T`, each exactly) written into a pooled buffer.
 fn packed<T: Copy>(values: impl ExactSizeIterator<Item = T>) -> Result<Held, String> {
@@ -56,8 +59,8 @@ impl Resident {
         let (mut highs, mut tiles) = (rerail_blocks::vector::Vector::with_capacity(group_list.len()), rerail_blocks::vector::Vector::<[u32; 4]>::new());
         for (g, &rerail_accel::rows::Run { key: high, start, count }) in group_list.iter().enumerate() {
             highs.push(high);
-            for s in (start..start + count).step_by(TILE) {
-                tiles.push([g as u32, s, (start + count - s).min(TILE as u32), 0]);
+            for s in (start..start + count).step_by(tile()) {
+                tiles.push([g as u32, s, (start + count - s).min(tile() as u32), 0]);
             }
         }
         let perm = sorted.perm;
@@ -167,8 +170,8 @@ impl TileJob {
         }
         if r < rg.len() && rg[r].key == high {
             compared += u64::from(count) * u64::from(rg[r].count);
-            for s in (start..start + count).step_by(TILE) {
-                tiles.push([s, (start + count - s).min(TILE as u32), rg[r].start, rg[r].count]);
+            for s in (start..start + count).step_by(tile()) {
+                tiles.push([s, (start + count - s).min(tile() as u32), rg[r].start, rg[r].count]);
                 highs.push(high);
             }
         }
@@ -198,7 +201,7 @@ impl TileJob {
     for i in 0..k {
         let (lf, rf) = (left.forms[lkeys[i]], right.forms[rkeys[i]]);
         let ty = if narrow[i] { "uint16_t" } else { "int64_t" };
-        shared_rows.push_str(&format!("               SHARED, {ty}, s{i}, 256,\n"));
+        shared_rows.push_str(&format!("               SHARED, {ty}, s{i}, JOIN_TG,\n"));
         let (r, l) = if narrow[i] { (format!("r{i}[rs + j]"), format!("l{i}[lrow]")) } else { (full('r', i, rf, "rs + j"), full('l', i, lf, "lrow")) };
         stage.push_str(&format!("    if (j < rc) {{ s{i}[t] = {r}; }}\n"));
         mine.push_str(&format!("  {ty} mine{i} = live ? ({ty}){l} : ({ty})0;\n"));
@@ -217,7 +220,7 @@ impl TileJob {
 // A tile join's tile: its left rows (first, count) and its group's right rows.
 typedef struct JoinTile {{ uint32_t ls; uint32_t lc; uint32_t rs; uint32_t rc; }} JoinTile;
 
-// A thread's left row against its group's right rows, staged 256 at a time: counted, or written at its offset.
+// A thread's left row against its group's right rows, staged `JOIN_TG` at a time: counted, or written at its offset.
 UKL_INLINE void tile_pairs(uint32_t tg, uint32_t t, UKL_GLOBAL const JoinTile* tiles, UKL_GLOBAL const int64_t* highs{lp},
                            UKL_GLOBAL const uint32_t* offsets, UKL_GLOBAL const uint32_t* lperm, UKL_GLOBAL const uint32_t* rperm,
                            UKL_GLOBAL uint32_t* out, UKL_GLOBAL uint32_t* counts, bool write{tgp})
@@ -227,13 +230,13 @@ UKL_INLINE void tile_pairs(uint32_t tg, uint32_t t, UKL_GLOBAL const JoinTile* t
   bool live = t < tile.lc;
   uint32_t lrow = tile.ls + ukl_min(t, tile.lc - 1u);
 {mine}  uint32_t n = 0u;
-  uint32_t at = write ? offsets[tg * 256u + t] : 0u;
-  for (uint32_t base = 0u; base < tile.rc; base += 256u) {{
+  uint32_t at = write ? offsets[tg * JOIN_TG + t] : 0u;
+  for (uint32_t base = 0u; base < tile.rc; base += JOIN_TG) {{
     uint32_t j = base + t;
     uint32_t rc = tile.rc;
     uint32_t rs = tile.rs;
 {stage}    ukl_tg_barrier();
-    uint32_t m = ukl_min(256u, rc - base);
+    uint32_t m = ukl_min(JOIN_TG, rc - base);
     for (uint32_t q = 0u; q < m; q++) {{
       if (live && {test}) {{
         if (write) {{ out[2u * (at + n)] = lperm[lrow]; out[2u * (at + n) + 1u] = rperm[rs + base + q]; }}
@@ -242,23 +245,23 @@ UKL_INLINE void tile_pairs(uint32_t tg, uint32_t t, UKL_GLOBAL const JoinTile* t
     }}
     ukl_tg_barrier();
   }}
-  if (!write) counts[tg * 256u + t] = n;
+  if (!write) counts[tg * JOIN_TG + t] = n;
 }}
 
-DEFINE_KERNEL2(join, tile_count,
-               ROBUFFER, JoinTile, tiles, "[groups]",
-               ROBUFFER, int64_t, highs, "[groups]",
-{rows}               RWBUFFER, uint32_t, counts, "[256 * groups]",
+UKL_DEFINE_KERNEL(join, tile_count,
+                  ROBUFFER, JoinTile, tiles, "[groups]",
+                  ROBUFFER, int64_t, highs, "[groups]",
+{rows}               RWBUFFER, uint32_t, counts, "[JOIN_TG * groups]",
 {shared_rows}               TGID0, uint32_t, tg, ,
                LID0, uint32_t, t, )
 {{
   tile_pairs(tg, t, tiles, highs{la}, counts, counts, counts, counts, counts, false{tga});
 }}
 
-DEFINE_KERNEL2(join, tile_scatter,
-               ROBUFFER, JoinTile, tiles, "[groups]",
-               ROBUFFER, int64_t, highs, "[groups]",
-{rows}               ROBUFFER, uint32_t, offsets, "[256 * groups + 1]",
+UKL_DEFINE_KERNEL(join, tile_scatter,
+                  ROBUFFER, JoinTile, tiles, "[groups]",
+                  ROBUFFER, int64_t, highs, "[groups]",
+{rows}               ROBUFFER, uint32_t, offsets, "[JOIN_TG * groups + 1]",
                ROBUFFER, uint32_t, lperm, "[left rows]",
                ROBUFFER, uint32_t, rperm, "[right rows]",
                RWBUFFER, uint32_t, out, "[2 * pairs]",
@@ -273,7 +276,7 @@ DEFINE_KERNEL2(join, tile_scatter,
     let variant: String = (0..k).map(|i| format!("{:?}{:?}{}", left.forms[lkeys[i]], right.forms[rkeys[i]], narrow[i])).collect();
     let pipe = |name: &str| pipeline(&format!("tile {variant}"), name, || src.clone());
     let (count, scatter) = (pipe("tile_count")?, pipe("tile_scatter")?);
-    let threads = tiles.len() * TILE;
+    let threads = tiles.len() * tile();
     let tiles_buf = Held::of(tiles.iter().copied())?;
     let highs_buf = Held::of(highs.iter().copied())?;
     let counts = Held::new(4 * threads)?;

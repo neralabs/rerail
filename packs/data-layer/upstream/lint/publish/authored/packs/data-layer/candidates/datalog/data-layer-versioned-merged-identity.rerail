@@ -25,7 +25,8 @@
 .decl constructors_fanc(f: node, a: node)
 .decl constructors_fdepth(f: node, j: number)
 .decl constructors_fok(e: symbol, d: number, q: symbol)
-.decl constructors_found(e: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl constructors_found(d: doc, e: symbol) cross_file staged
 .decl constructors_frame(d: number, f: node, ls: number, e: number, nm: symbol, isfn: number)
 .decl constructors_frame_kind(kind: symbol, isfn: number)
 .decl constructors_kw(c: node, i: number, v: node)
@@ -111,7 +112,7 @@ constructors_mis(c, e) :- constructors_ctor(d, c, _, _), constructors_fok(e, d, 
 constructors_caller(c, e) :- constructors_ctor(d, c, _, _), constructors_fok(e, d, ""), constructors_nframe(c, 0).
 constructors_caller(c, e) :- constructors_ctor(d, c, _, _), constructors_fok(e, d, q), constructors_nframe(c, k), k > 0, x = @concat("[^.]*(?:\\.[^.]*){", @concat(@to_string(@sub(k, 1)), "}")), match(x, q), !constructors_mis(c, e).
 constructors_reviewed(c) :- constructors_caller(c, _).
-constructors_found(e) :- constructors_caller(_, e).
+constructors_found(d, e) :- constructors_caller(n_d, e), docof(n_d, d).
 constructors_cand(c, a, ae, t, v) :- constructors_ctor(d, c, cs, _), constructors_cown(c, f), constructors_asg(d, a, _, ae, t, v), constructors_aown(a, f), ae < cs.
 constructors_later(c, a, t) :- constructors_cand(c, a, ae, t, _), constructors_cand(c, _, be, t, _), be > ae.
 constructors_version(c, t, v) :- constructors_cand(c, a, _, t, v), !constructors_later(c, a, t).
@@ -122,4 +123,4 @@ constructors_ok(c) :- constructors_ctor(d, c, _, _), constructors_proj(c, v), no
 constructors_ok(c) :- constructors_ctor(_, c, _, _), constructors_proj(c, v), node(_, v, "identifier", _, _), node_text(v, x), constructors_catalog(c, x).
 violation("data-layer-versioned-merged-identity", "constructors", "VMI002", p, l) :- constructors_ctor(d, c, _, _), !constructors_reviewed(c), constructors_doc(d, p), node_line_number(c, l).
 violation("data-layer-versioned-merged-identity", "constructors", "VMI003", p, l) :- constructors_ctor(d, c, _, _), constructors_reviewed(c), !constructors_ok(c), constructors_doc(d, p), node_line_number(c, l).
-violation("data-layer-versioned-merged-identity", "constructors", "VMI001", "impl/common/l2070_server_plan/steps", 1) :- option_item("expectedCallers", _, e), !constructors_found(e).
+violation("data-layer-versioned-merged-identity", "constructors", "VMI001", "impl/common/l2070_server_plan/steps", 1) :- option_item("expectedCallers", _, e), !constructors_found(_, e).

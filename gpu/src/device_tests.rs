@@ -13,10 +13,10 @@ typedef struct Args {
 UKL_REFLECT_STRUCT(Args, n, add)
 
 // Each word of the host's memory, read and written where it lies: `w[i] = w[i] * 2 + add`.
-DEFINE_KERNEL2(device_tests, d_in_place,
-               ARGS,     Args,     args, ,
-               RWBUFFER, uint32_t, w,    "[n]",
-               GID0,     uint32_t, i,    )
+UKL_DEFINE_KERNEL(device_tests, d_in_place,
+                  ARGS,     Args,     args, ,
+                  RWBUFFER, uint32_t, w,    "[n]",
+                  GID0,     uint32_t, i,    )
 {
     if (i < args.n)
         w[i] = w[i] * 2u + args.add;
@@ -73,7 +73,7 @@ fn wrapped_host_memory_is_read_and_written_in_place() {
             n: u32,
             add: u32,
         }
-        unsafe impl crate::Pod for Args {}
+        crate::pod_struct!(Args { n, add });
         launch(&q, f).value("args", &Args { n: N as u32, add }).buffer("w", &b).run(&[N.div_ceil(64) as u64], &[64]).unwrap();
         q.flush().await_().unwrap();
     };
@@ -102,28 +102,30 @@ UKL_REFLECT_STRUCT(Counts, n, pad)
 
 // The work before an indirect launch: the groups it takes, written on the device (`n` items, 32 a group, in x;
 // 2 in y; 1 in z), after 3 words of padding (the counts' offset).
-DEFINE_KERNEL2(device_tests, d_count,
-               ARGS,     Counts,   args,   ,
-               RWBUFFER, uint32_t, groups, "[6]",
-               GID0,     uint32_t, i,      )
+UKL_DEFINE_KERNEL(device_tests, d_count,
+                  ARGS,     Counts,   args,   ,
+                  RWBUFFER, uint32_t, groups, "[6]",
+                  GID0,     uint32_t, i,      )
 {
     if (i == 0u) {
         groups[3] = (args.n + 31u) / 32u;
         groups[4] = 2u;
         groups[5] = 1u;
+        // The launch bound as its tail, if any (decision 0731).
+        ukl_tail_launch(&groups[3]);
     }
 }
 
 // Each thread of the indirect launch marks its item, with the grid's size and its group as it sees them.
-DEFINE_KERNEL2(device_tests, d_mark,
-               ARGS,     Counts,   args, ,
-               RWBUFFER, uint32_t, out,  "[n * 2]",
-               RWBUFFER, uint32_t, seen, "[4]",
-               GID0,     uint32_t, x,    ,
-               GID1,     uint32_t, y,    ,
-               GSZ0,     uint32_t, sx,   ,
-               GSZ1,     uint32_t, sy,   ,
-               TGID0,    uint32_t, g,    )
+UKL_DEFINE_KERNEL(device_tests, d_mark,
+                  ARGS,     Counts,   args, ,
+                  RWBUFFER, uint32_t, out,  "[n * 2]",
+                  RWBUFFER, uint32_t, seen, "[4]",
+                  GID0,     uint32_t, x,    ,
+                  GID1,     uint32_t, y,    ,
+                  GSZ0,     uint32_t, sx,   ,
+                  GSZ1,     uint32_t, sy,   ,
+                  TGID0,    uint32_t, g,    )
 {
     if (x == 0u && y == 0u) {
         seen[0] = sx;
@@ -133,13 +135,52 @@ DEFINE_KERNEL2(device_tests, d_mark,
     if (x < args.n)
         out[y * args.n + x] += 1u;
 }
+
+// A direct launch after it: the marks it reads are all the indirect launch's (a device-side enqueue's tail launch
+// ends before the stream's next work).
+UKL_DEFINE_KERNEL(device_tests, d_after,
+                  ARGS,     Counts,   args, ,
+                  ROBUFFER, uint32_t, out,  "[n * 2]",
+                  RWBUFFER, uint32_t, seen, "[4]",
+                  GID0,     uint32_t, i,    )
+{
+    if (i < 2u * args.n)
+        ukl_atomic_add(&seen[3], out[i]);
+}
 "#;
 
 /// An indirect launch takes as many groups as its counts say when it runs, written by the work before it on the
 /// device, whatever bound the caller gives: each item of the grid the counts give is marked once, nothing past it,
-/// and the kernel sees the counts' grid size (on CUDA and OpenCL the bound's other groups return first).
+/// and the kernel sees the counts' grid size; the launch after it reads every mark. Both ways a device without an
+/// indirect launch runs one (decision 0731): its device-side enqueue (where it has one) and the re-dispatcher,
+/// whose groups (the bound's 64 here, fewer than the counts' 3,125) each run several of the counts' groups.
 #[test]
 fn an_indirect_launch_runs_the_groups_its_counts_give() {
+    for way in [rerail_device::device::Indirect::Enqueue, rerail_device::device::Indirect::Redispatch] {
+        rerail_device::device::set_indirect(way);
+        indirect_launch_runs_the_counts_groups(way);
+    }
+    rerail_device::device::set_indirect(rerail_device::device::Indirect::Enqueue);
+}
+
+/// A launch's tail runs at the counts the launch wrote (decision 0731): `d_count` writes them and, on a device with
+/// tail launches, launches `d_mark` at them itself (`ukl_tail_launch`); elsewhere the two run in turn. Each item of
+/// the counts' grid marked once, nothing past it, the grid's size the counts', and the launch after them reads every
+/// mark: both ways.
+#[test]
+fn a_tailed_launch_runs_its_tail_at_the_counts_it_wrote() {
+    for way in [rerail_device::device::Indirect::Enqueue, rerail_device::device::Indirect::Redispatch] {
+        rerail_device::device::set_indirect(way);
+        indirect_launch_runs_the_counts_groups_by(way, true);
+    }
+    rerail_device::device::set_indirect(rerail_device::device::Indirect::Enqueue);
+}
+
+fn indirect_launch_runs_the_counts_groups(way: rerail_device::device::Indirect) {
+    indirect_launch_runs_the_counts_groups_by(way, false);
+}
+
+fn indirect_launch_runs_the_counts_groups_by(way: rerail_device::device::Indirect, tailed: bool) {
     let Some(shared) = crate::shared::get() else { return };
     let p = program("device_tests_indirect.uglykl", INDIRECT).unwrap_or_else(|e| panic!("{e}"));
     #[repr(C)]
@@ -148,69 +189,92 @@ fn an_indirect_launch_runs_the_groups_its_counts_give() {
         n: u32,
         pad: u32,
     }
-    unsafe impl crate::Pod for Counts {}
-    const N: u32 = 1000;
+    crate::pod_struct!(Counts { n, pad });
+    const N: u32 = 100_000;
     let groups = crate::kernels::buffer_of(&[0u32; 6]).unwrap();
     let out = crate::kernels::buffer_of(&vec![0u32; 2 * N as usize]).unwrap();
     let seen = crate::kernels::buffer_of(&[0u32; 4]).unwrap();
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
-    launch(&q, p.function("d_count").unwrap()).value("args", &Counts { n: N, pad: 0 }).buffer("groups", &groups).run(&[1], &[32]).unwrap();
-    launch(&q, p.function("d_mark").unwrap())
-        .value("args", &Counts { n: N, pad: 0 })
-        .buffer("out", &out)
-        .buffer("seen", &seen)
-        .run_indirect(&groups, 12, &[64, 4, 1], &[32, 1, 1])
-        .unwrap_or_else(|e| panic!("{e}"));
+    let (count, mark) = (p.function("d_count").unwrap(), p.function("d_mark").unwrap());
+    let counting = launch(&q, count).value("args", &Counts { n: N, pad: 0 }).buffer("groups", &groups);
+    let marking = || launch(&q, mark).value("args", &Counts { n: N, pad: 0 }).buffer("out", &out).buffer("seen", &seen);
+    if tailed {
+        counting.run_tailed(&[1], &[32], mark, marking, &groups, 12, &[64, 4, 1], &[32, 1, 1]).unwrap_or_else(|e| panic!("{e}"));
+    } else {
+        counting.run(&[1], &[32]).unwrap();
+        marking().run_indirect(&groups, 12, &[64, 4, 1], &[32, 1, 1]).unwrap_or_else(|e| panic!("{e}"));
+    }
+    launch(&q, p.function("d_after").unwrap()).value("args", &Counts { n: N, pad: 0 }).buffer("out", &out).buffer("seen", &seen).run(&[(2 * N).div_ceil(64) as u64], &[64]).unwrap();
     q.flush().await_().unwrap();
     let marks: Vec<u32> = read(&out, 2 * N as usize);
-    assert!(marks.iter().all(|&m| m == 1), "every item of the counts' grid once: {:?}", marks.iter().enumerate().filter(|(_, m)| **m != 1).take(4).collect::<Vec<_>>());
+    assert!(marks.iter().all(|&m| m == 1), "{way:?}: every item of the counts' grid once: {:?}", marks.iter().enumerate().filter(|(_, m)| **m != 1).take(4).collect::<Vec<_>>());
     let s: Vec<u32> = read(&seen, 4);
-    assert_eq!((s[0], s[1]), (N.div_ceil(32) * 32, 2), "the grid's size is the counts'");
-    assert_eq!(s[2], N.div_ceil(32) - 1, "no group past the counts ran");
+    assert_eq!((s[0], s[1]), (N.div_ceil(32) * 32, 2), "{way:?}: the grid's size is the counts'");
+    assert_eq!(s[2], N.div_ceil(32) - 1, "{way:?}: no group past the counts ran");
+    assert_eq!(s[3], 2 * N, "{way:?}: the launch after it read every mark");
 }
 
-const POINTERS: &str = r#"
+const BLOCKS: &str = r#"
 #include <ukl/backend.h>
+#include <ukl/blocks.h>
 
-// A directory of tables, as a view's directory holds its tapes: each a pointer the host wrote
-// (`Buffer::device_address`) and a length.
+// A directory of tables in other blocks, as a view's directory refers to its tapes: each a reference (its block's
+// descriptor in the high 32 bits, an offset in the low, decision 0740) and a length. No address is stored: the launch
+// binds the blocks and their descriptors, and the kernel resolves a reference against them into a pointer in a
+// register.
 typedef struct Table {
-    UKL_GLOBAL const uint32_t* words;
+    uint64_t words;
     uint32_t n;
     uint32_t pad;
 } Table;
+UKL_STATIC_ASSERT(sizeof(Table) == 16, "Table: size");
 
-// Thread `i` sums table `i`'s words, following the pointer the directory holds.
-DEFINE_KERNEL2(device_tests, d_follow,
-               ROBUFFER, Table,    dir, "[2]",
-               RWBUFFER, uint32_t, out, "[2]",
-               GID0,     uint32_t, i,   )
+// Thread `i` sums table `i`'s words, where its reference says they lie.
+UKL_DEFINE_KERNEL(device_tests, d_follow,
+                  ROBUFFER, Table,    dir, "[2]",
+                  RWBUFFER, uint32_t, out, "[2]",
+                  UKL_BLOCKS3,
+                  GID0,     uint32_t, i,   )
 {
     if (i < 2u) {
-        uint32_t s = 0u;
+        UklBlocks8 B = UKL_BLOCKS3_BOUND;
+        uint64_t r = dir[i].words;
+        UKL_GLOBAL const uint32_t* w = (UKL_GLOBAL const uint32_t*)(ukl_block8_in(&B, (uint32_t)(r >> 32)) + (uint32_t)r);
+        uint32_t sum = 0u;
         for (uint32_t k = 0u; k < dir[i].n; k++)
-            s += dir[i].words[k];
-        out[i] = s;
+            sum += w[k];
+        out[i] = sum;
     }
 }
 "#;
 
-/// A kernel follows a pointer a buffer holds (`Buffer::device_address`) to a buffer it uses (`uses`), as the view
-/// directories point at their tapes. OpenCL 1.2 has no such pointer (`device_address` is `None`): not run there.
+/// A kernel reaches tables in two other blocks by references (descriptor and offset, decisions 0740, 0749), the
+/// blocks and their descriptors bound by the launch (`<ukl/blocks.h>`): no device address is stored anywhere, so it
+/// runs on every backend, OpenCL 1.2's included. The second block is bound from 16 bytes in, as a lease's range of
+/// its region's buffer is, its row giving that offset.
 #[test]
-fn a_kernel_follows_the_device_address_a_buffer_holds() {
+fn a_kernel_reaches_other_blocks_by_their_descriptors() {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Table {
+        words: u64,
+        n: u32,
+        pad: u32,
+    }
+    crate::pod_struct!(Table { words, n, pad });
     let Some(shared) = crate::shared::get() else { return };
     let a = crate::kernels::buffer_of(&(1..=100u32).collect::<Vec<_>>()).unwrap();
-    let b = crate::kernels::buffer_of(&[7u32; 30]).unwrap();
-    let (Some(pa), Some(pb)) = (a.device_address(), b.device_address()) else {
-        assert_eq!(crate::device::backend(), "OpenCL", "only OpenCL has no device addresses");
-        return;
-    };
-    let p = program("device_tests_pointers.uglykl", POINTERS).unwrap_or_else(|e| panic!("{e}"));
-    let dir = crate::kernels::buffer_of(&[pa, 100, pb, 30]).unwrap();
+    // The second table 8 words into its block: an offset, not the block's start.
+    let b = crate::kernels::buffer_of(&[[0u32; 8].as_slice(), &[7u32; 30]].concat()).unwrap();
+    let p = program("device_tests_blocks.uglykl", BLOCKS).unwrap_or_else(|e| panic!("{e}"));
+    let dir = crate::kernels::buffer_of(&[Table { words: 7 << 32, n: 100, pad: 0 }, Table { words: 9 << 32 | 32, n: 30, pad: 0 }]).unwrap();
+    let mut row = [0u32; 2 * crate::kernels::BLOCK_SLOTS];
+    (row[0], row[1], row[2], row[3]) = (7, 0, 9, 16);
+    let row = crate::kernels::buffer_of(&row).unwrap();
+    let b16 = b.range(16, b.length() - 16);
     let out = crate::kernels::alloc::<u32>(2).unwrap();
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
-    launch(&q, p.function("d_follow").unwrap()).buffer("dir", &dir).buffer("out", &out).uses(&a).uses(&b).run(&[1], &[32]).unwrap();
+    launch(&q, p.function("d_follow").unwrap()).buffer("dir", &dir).buffer("out", &out).blocks(&[&a, &b16], &row).run(&[1], &[32]).unwrap();
     q.flush().await_().unwrap();
     assert_eq!(read::<u32>(&out, 2), [5050, 210]);
 }
@@ -222,9 +286,9 @@ const SPECIALIZED: &str = r#"
 #  error "a specialization: SCALE is defined by the program's caller"
 #endif
 
-DEFINE_KERNEL2(device_tests, d_scale,
-               RWBUFFER, uint32_t, out, "[32]",
-               GID0,     uint32_t, i,   )
+UKL_DEFINE_KERNEL(device_tests, d_scale,
+                  RWBUFFER, uint32_t, out, "[32]",
+                  GID0,     uint32_t, i,   )
 {
     out[i] = i * SCALE;
 }
@@ -262,7 +326,7 @@ fn a_blocks_device_buffer_is_its_pages() {
         n: u32,
         add: u32,
     }
-    unsafe impl crate::Pod for Args {}
+    crate::pod_struct!(Args { n, add });
     let block = rerail_blocks::alloc::host(rerail_blocks::block::kind::SCRATCH, 4 << 20);
     const N: usize = 4096;
     let at = block.alloc(N * 4, 4096);
@@ -308,7 +372,7 @@ fn a_kernel_compiled_once_is_loaded_from_the_store() {
             n: u32,
             add: u32,
         }
-        unsafe impl crate::Pod for Args {}
+        crate::pod_struct!(Args { n, add });
         let b = crate::kernels::buffer_of(&[5u32; 64]).unwrap();
         let mut q = crate::device::ComputeQueue::new(&shared.queue);
         launch(&q, f).value("args", &Args { n: 64, add: 1 }).buffer("w", &b).run(&[1], &[64]).unwrap();
@@ -366,7 +430,7 @@ fn a_kernel_shipped_for_a_target_the_device_runs_is_loaded() {
             n: u32,
             add: u32,
         }
-        unsafe impl crate::Pod for Args {}
+        crate::pod_struct!(Args { n, add });
         let b = crate::kernels::buffer_of(&[5u32; 64]).unwrap();
         let mut q = crate::device::ComputeQueue::new(&shared.queue);
         launch(&q, f).value("args", &Args { n: 64, add: 1 }).buffer("w", &b).run(&[1], &[64]).unwrap();
@@ -442,10 +506,10 @@ typedef struct Slot {
 UKL_REFLECT_STRUCT(Slot, i, pad)
 
 // The device's clock (`ukl_clock_ns`), into the slot's two words, low first.
-DEFINE_KERNEL2(device_tests, d_clock,
-               ARGS,     Slot,     args, ,
-               RWBUFFER, uint32_t, t,    "[4]",
-               GID0,     uint32_t, g,    )
+UKL_DEFINE_KERNEL(device_tests, d_clock,
+                  ARGS,     Slot,     args, ,
+                  RWBUFFER, uint32_t, t,    "[4]",
+                  GID0,     uint32_t, g,    )
 {
     if (g == 0u) {
         uint64_t now = ukl_clock_ns();
@@ -470,7 +534,7 @@ fn the_device_clock_counts_nanoseconds() {
         i: u32,
         pad: u32,
     }
-    unsafe impl crate::Pod for Slot {}
+    crate::pod_struct!(Slot { i, pad });
     let run = |i: u32| {
         let mut q = crate::device::ComputeQueue::new(&crate::shared::get().unwrap().queue);
         launch(&q, f).value("args", &Slot { i, pad: 0 }).buffer("t", &t).run(&[1], &[1]).unwrap();

@@ -286,25 +286,23 @@ fn resident_prefix(format: u32) -> String {
     format!("#define RERAIL_RESIDENT 1\n{}", tape_view(format))
 }
 
-/// The device's tape view (decision 0032), which the label and pattern kernels read: the
-/// document table's entry as generated (`slabs::msl`, decisions 0289 §4 and 0310), the reads written once in CLIF,
-/// then the readers. The reads are format 16's (`<ukl/reads/tape.h>`), or 16z's too, through the
-/// batch's cache (`<ukl/reads/tape_z.h>`, decision 0353 step 4b) for a batch of 16z or of mixed formats
+/// The device's tape view (decision 0032), which the label and pattern kernels read (`<ukl/tape_view.h>`, which each
+/// kernel includes itself, a file or the text a loader makes): the document table's entry (decisions 0289 §4 and 0310), the reads written once in
+/// CLIF, then the readers. The reads are format 16's (`<ukl/reads/tape.h>`), or 16z's too, through the batch's cache
+/// (`<ukl/reads/tape_z.h>`, decision 0353 step 4b, `UKL_TAPE_READS_Z`) for a batch of 16z or of mixed formats
 /// ([`tape_view`]): a pipeline's 16z bodies are compiled though its format makes them dead, and doubled a label
-/// kernel's compile.
+/// kernel's compile. What is written here, before the kernel, is what the format and the view's layout give: the
+/// reads' choice, and the format's read (`clif_view`, at `DocView::format`).
 ///
 /// The batch's tape format is the program's specialization constant (`tape_format`, `UKL_CONSTANT_U32`: Metal's
 /// function constant 0, a define elsewhere; 0 for a mixed batch): each view load of the format field reads it, so a
 /// batch of one format runs reads without the other format's branches (t41: label_micro 388 to about 300 ms at
 /// s1000). Every kernel of these sources is made with a value ([`pipeline_of`], [`pipelines`]).
 pub(super) static VIEW_PIECES: std::sync::LazyLock<[String; 2]> = std::sync::LazyLock::new(|| {
-    ["#include <ukl/reads/tape.h>\n", "#include <ukl/reads/tape_z.h>\n"].map(|reads| {
+    ["", "#define UKL_TAPE_READS_Z 1\n"].map(|reads| {
         format!(
-            "{}UKL_CONSTANT_U32(tape_format)\n#define clif_view(v,a) ((tape_format!=0u&&(a)=={}u)?tape_format:(v)[(a)/4u])\n{}{}",
-            crate::code_rule_dsl::residency::slabs::ukl(),
+            "#define clif_view(v,a) ((tape_format!=0u&&(a)=={}u)?tape_format:(v)[(a)/4u])\n{reads}",
             std::mem::offset_of!(crate::code_rule_dsl::residency::slabs::DocView, format),
-            reads,
-            include_str!("../../../../../../src/code_rule_dsl/transducer/packed/device_tape.h")
         )
     })
 });
@@ -490,7 +488,7 @@ fn opcode_bodies() -> Result<std::collections::BTreeMap<u8, &'static str>, Error
 
 /// The JIT's context of a step (`jit_support`): the task's buffers and tables, and its state, which a step reads
 /// and writes through these pointers (UKL is C: no references).
-const JIT_CONTEXT: &str = "JitContext context={nodes,children,supertypes,words,longs,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,valueWork,stringBytes,source,assertions,assertionData,captures,cursors,repeats,queuedStates,greedyEntries,pending,results,lineStarts,task,file,program,node,evaluation,globalArenas,valueBase,valueCapacity,status,&path,&pendingCount,&captureCount,&cursorCount,&repeatCount,&resultCount,&candidateHead,&localOrdinal,&keep,&advance};";
+const JIT_CONTEXT: &str = "JitContext context={nodes,supertypes,words,longs,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,valueWork,stringBytes,source,assertions,assertionData,captures,cursors,repeats,queuedStates,greedyEntries,pending,results,lineStarts,task,file,program,node,evaluation,globalArenas,valueBase,valueCapacity,status,&path,&pendingCount,&captureCount,&cursorCount,&repeatCount,&resultCount,&candidateHead,&localOrdinal,&keep,&advance};";
 
 /// The JIT's state of a task that a step changes, by name and type: a step works on copies under the names the
 /// opcode bodies use (as in `run_task_in`), written back when it finishes. A step that stops the task (`return
@@ -513,10 +511,10 @@ fn jit_support(
     programs: &[Program],
 ) -> Result<String, Error> {
     let mut source = String::from(
-        "typedef struct JitContext{UKL_PRIVATE const NodeTable* nodes;UKL_GLOBAL const uint8_t* children;UKL_GLOBAL const Supertype* supertypes;UKL_GLOBAL const uint32_t* words;UKL_GLOBAL const uint64_t* longs;UKL_GLOBAL const ValueRecord* values;UKL_GLOBAL const StringRecord* strings;UKL_GLOBAL const NfaState* nfaStates;UKL_GLOBAL const uint32_t* nfaData;UKL_GLOBAL const NfaRange* nfaRanges;UKL_GLOBAL const LuaInstruction* luaInstructions;UKL_GLOBAL const LuaMember* luaMembers;UKL_GLOBAL uint32_t* valueWork;UKL_GLOBAL const uint8_t* stringBytes;UKL_GLOBAL const uint8_t* source;UKL_GLOBAL const Assertion* assertions;UKL_GLOBAL const uint32_t* assertionData;UKL_GLOBAL Link* captures;UKL_GLOBAL Link* cursors;UKL_GLOBAL RepeatLink* repeats;UKL_GLOBAL QueuedState* queuedStates;UKL_GLOBAL GreedyEntry* greedyEntries;UKL_GLOBAL Pending* pending;UKL_GLOBAL Result* results;UKL_PRIVATE const LineTable* lineStarts;Task task;File file;Program program;Node node;UKL_GLOBAL Evaluation* evaluation;UKL_GLOBAL GlobalArenas* globalArenas;uint32_t valueBase;uint32_t valueCapacity;UKL_GLOBAL Status* status;UKL_PRIVATE Path* path;UKL_PRIVATE uint32_t* pendingCount;UKL_PRIVATE uint32_t* captureCount;UKL_PRIVATE uint32_t* cursorCount;UKL_PRIVATE uint32_t* repeatCount;UKL_PRIVATE uint32_t* resultCount;UKL_PRIVATE uint32_t* candidateHead;UKL_PRIVATE uint32_t* localOrdinal;UKL_PRIVATE bool* keep;UKL_PRIVATE bool* advance;} JitContext;",
+        "typedef struct JitContext{UKL_PRIVATE const NodeTable* nodes;UKL_GLOBAL const Supertype* supertypes;UKL_GLOBAL const uint32_t* words;UKL_GLOBAL const uint64_t* longs;UKL_GLOBAL const ValueRecord* values;UKL_GLOBAL const StringRecord* strings;UKL_GLOBAL const NfaState* nfaStates;UKL_GLOBAL const uint32_t* nfaData;UKL_GLOBAL const NfaRange* nfaRanges;UKL_GLOBAL const LuaInstruction* luaInstructions;UKL_GLOBAL const LuaMember* luaMembers;UKL_GLOBAL uint32_t* valueWork;UKL_GLOBAL const uint8_t* stringBytes;UKL_GLOBAL const uint8_t* source;UKL_GLOBAL const Assertion* assertions;UKL_GLOBAL const uint32_t* assertionData;UKL_GLOBAL Link* captures;UKL_GLOBAL Link* cursors;UKL_GLOBAL RepeatLink* repeats;UKL_GLOBAL QueuedState* queuedStates;UKL_GLOBAL GreedyEntry* greedyEntries;UKL_GLOBAL Pending* pending;UKL_GLOBAL Result* results;UKL_PRIVATE const LineTable* lineStarts;Task task;File file;Program program;Node node;UKL_GLOBAL Evaluation* evaluation;UKL_GLOBAL GlobalArenas* globalArenas;uint32_t valueBase;uint32_t valueCapacity;UKL_GLOBAL Status* status;UKL_PRIVATE Path* path;UKL_PRIVATE uint32_t* pendingCount;UKL_PRIVATE uint32_t* captureCount;UKL_PRIVATE uint32_t* cursorCount;UKL_PRIVATE uint32_t* repeatCount;UKL_PRIVATE uint32_t* resultCount;UKL_PRIVATE uint32_t* candidateHead;UKL_PRIVATE uint32_t* localOrdinal;UKL_PRIVATE bool* keep;UKL_PRIVATE bool* advance;} JitContext;",
     );
     // The names an opcode body reads, from the context (`run_task_in`'s, which the bodies are written in).
-    let unpack = "UKL_PRIVATE const NodeTable* nodes=context->nodes;UKL_GLOBAL const uint8_t* children=context->children;UKL_GLOBAL const Supertype* supertypes=context->supertypes;UKL_GLOBAL const uint32_t* words=context->words;UKL_GLOBAL const uint64_t* longs=context->longs;UKL_GLOBAL const ValueRecord* values=context->values;UKL_GLOBAL const StringRecord* strings=context->strings;UKL_GLOBAL const NfaState* nfaStates=context->nfaStates;UKL_GLOBAL const uint32_t* nfaData=context->nfaData;UKL_GLOBAL const NfaRange* nfaRanges=context->nfaRanges;UKL_GLOBAL const LuaInstruction* luaInstructions=context->luaInstructions;UKL_GLOBAL const LuaMember* luaMembers=context->luaMembers;UKL_GLOBAL uint32_t* valueWork=context->valueWork;UKL_GLOBAL const uint8_t* stringBytes=context->stringBytes;UKL_GLOBAL const uint8_t* source=context->source;UKL_GLOBAL const Assertion* assertions=context->assertions;UKL_GLOBAL const uint32_t* assertionData=context->assertionData;UKL_GLOBAL Link* captures=context->captures;UKL_GLOBAL Link* cursors=context->cursors;UKL_GLOBAL RepeatLink* repeats=context->repeats;UKL_GLOBAL QueuedState* queuedStates=context->queuedStates;UKL_GLOBAL GreedyEntry* greedyEntries=context->greedyEntries;UKL_GLOBAL Pending* pending=context->pending;UKL_GLOBAL Result* results=context->results;UKL_PRIVATE const LineTable* lineStarts=context->lineStarts;Task task=context->task;File file=context->file;Program program=context->program;Node node=context->node;UKL_GLOBAL Evaluation* evaluation=context->evaluation;UKL_GLOBAL GlobalArenas* globalArenas=context->globalArenas;uint32_t valueBase=context->valueBase,valueCapacity=context->valueCapacity;UKL_GLOBAL Status* status=context->status;";
+    let unpack = "UKL_PRIVATE const NodeTable* nodes=context->nodes;UKL_GLOBAL const Supertype* supertypes=context->supertypes;UKL_GLOBAL const uint32_t* words=context->words;UKL_GLOBAL const uint64_t* longs=context->longs;UKL_GLOBAL const ValueRecord* values=context->values;UKL_GLOBAL const StringRecord* strings=context->strings;UKL_GLOBAL const NfaState* nfaStates=context->nfaStates;UKL_GLOBAL const uint32_t* nfaData=context->nfaData;UKL_GLOBAL const NfaRange* nfaRanges=context->nfaRanges;UKL_GLOBAL const LuaInstruction* luaInstructions=context->luaInstructions;UKL_GLOBAL const LuaMember* luaMembers=context->luaMembers;UKL_GLOBAL uint32_t* valueWork=context->valueWork;UKL_GLOBAL const uint8_t* stringBytes=context->stringBytes;UKL_GLOBAL const uint8_t* source=context->source;UKL_GLOBAL const Assertion* assertions=context->assertions;UKL_GLOBAL const uint32_t* assertionData=context->assertionData;UKL_GLOBAL Link* captures=context->captures;UKL_GLOBAL Link* cursors=context->cursors;UKL_GLOBAL RepeatLink* repeats=context->repeats;UKL_GLOBAL QueuedState* queuedStates=context->queuedStates;UKL_GLOBAL GreedyEntry* greedyEntries=context->greedyEntries;UKL_GLOBAL Pending* pending=context->pending;UKL_GLOBAL Result* results=context->results;UKL_PRIVATE const LineTable* lineStarts=context->lineStarts;Task task=context->task;File file=context->file;Program program=context->program;Node node=context->node;UKL_GLOBAL Evaluation* evaluation=context->evaluation;UKL_GLOBAL GlobalArenas* globalArenas=context->globalArenas;uint32_t valueBase=context->valueBase,valueCapacity=context->valueCapacity;UKL_GLOBAL Status* status=context->status;";
     let copy_in: String = JIT_STATE.iter().map(|(ty, name)| format!("{ty} {name}=*context->{name};")).collect();
     let copy_out: String = JIT_STATE.iter().map(|(_, name)| format!("*context->{name}={name};")).collect();
     // One step function an opcode the programs use, its body the interpreter's case.
@@ -703,10 +701,7 @@ pub(in crate::code_rule_dsl) fn kernels_ahead() -> Vec<super::device::KernelAhea
         v.push(made(&format!("interpreter {format}"), move || interpreter_kernel(format).map(drop)));
         v.push(made(&format!("resident interpreter {format}"), move || compile_resident_interpreter_cached(format).map(drop)));
         v.push(made(&format!("label passes {format}"), move || label_passes::compile_labels(format)));
-        // Not where NVRTC compiles (`rerail_metal::nvrtc_unbounded`).
-        if !rerail_metal::nvrtc_unbounded() {
-            v.push(made(&format!("label sweep {format}"), move || compile_sweep_cached(format).map(drop)));
-        }
+        v.push(made(&format!("label sweep {format}"), move || compile_sweep_cached(format).map(drop)));
     }
     v
 }
@@ -744,22 +739,13 @@ pub(in crate::code_rule_dsl) fn compile_sweep_cached(format: u32) -> Result<lane
     if let Some(pipeline) = cached.get(&format) {
         return Ok(pipeline.clone());
     }
-    // The label passes' sweep, over resident tapes as their interpreter, of the batch's format.
-    let source = format!("{}{}", resident_prefix(format), kernel_source(INTERPRETER_FETCH, None, "", ""));
-    let edit = |source: String, from: &str, to: &str| {
-        assert_eq!(source.matches(from).count(), 1, "the runtime has one {from}");
-        source.replacen(from, to, 1)
-    };
-    // Labels marked in this sweep must be read as they are marked, not through a read-only cache.
-    // (A program's route marks its labels as it publishes: `label_mark` in `run_task_in`.)
-    let source = edit(
-        source,
-        "UKL_GLOBAL const uint32_t* bits=(UKL_GLOBAL const uint32_t*)(values+1);return ((bits[(kind-16384u)*words+node/32u]>>(node%32u))&1u)!=0u;",
-        "UKL_GLOBAL uint32_t* bits=(UKL_GLOBAL uint32_t*)(values+1);return ((ukl_atomic_load(&bits[(kind-16384u)*words+node/32u])>>(node%32u))&1u)!=0u;",
-    );
-    // The sweep's kernel takes the batch's rows (`run_batch`'s), after the runtime it runs tasks with.
+    // The label passes' sweep, over resident tapes as their interpreter, of the batch's format: the runtime's last
+    // kernel, in the build its source declares it (`UKL_BUILD(sweep, ...)`), whose defines it is compiled with. A
+    // source that does not declare it is the engine's fault, fatal as a kernel that does not compile.
+    let base = format!("{}{}", resident_prefix(format), kernel_source(INTERPRETER_FETCH, None, "", ""));
+    let source = rerail_ukl::declared::source_for("batch_runtime.uglykl", &base, "label_sweep").unwrap_or_else(|e| panic!("the label sweep's build: {e}"));
     lane::device()?;
-    let kernel = lane::kernel_fixed(&format!("{source}\n{}", include_str!("label_sweep.uglykl")), "label_sweep", Some(format));
+    let kernel = lane::kernel_fixed(&source, "label_sweep", Some(format));
     cached.insert(format, kernel.clone());
     Ok(kernel)
 }
@@ -999,20 +985,27 @@ fn execute_on_device(
     // where the files were, and the block where the node records were. The kernel reads nothing from the
     // children, source and line start slots; the block stands in for them.
     let table = resident_doc_table(files)?;
-    let (file_buffer, block, supertype_buffer) = upload_documents(&table, &batch)?;
+    let (file_buffer, supertype_buffer) = upload_documents(&table, &batch)?;
+    // The documents' blocks (decision 0749, `UKL_BLOCKS3`), and their row.
+    let blocks = table.bind(3, workspace.statuses.buffer()).map_err(|e| {
+        eprintln!("rerail: the packed batch: {e}");
+        Error::BackendCapacity
+    })?;
     copy_scheduler_state(&workspace.scheduler, &batch);
     let allocation_elapsed = allocation_started.elapsed();
     print_workspace_profile(workspace);
-    // The rows by name (`run_batch`'s): the block stands for the node records, children, source and line starts.
+    // The rows by name (`run_batch`'s): the documents' blocks stand for the node records, source and line starts.
     let buffers = [
         ("tasks", task_buffer.buffer()),
         ("header", header_buffer.buffer()),
-        ("files", file_buffer.buffer()),
-        ("nodes", block),
+        ("files", &file_buffer),
+        ("blk0", blocks[0]),
+        ("blk1", blocks[1]),
+        ("blk2", blocks[2]),
+        ("blkd", blocks[3]),
         ("programs", program_buffers.programs.buffer()),
         ("words", program_buffers.words.buffer()),
         ("longs", program_buffers.longs.buffer()),
-        ("children", block),
         ("supertypes", supertype_buffer.buffer()),
         ("pending", workspace.pending.buffer()),
         ("captures", workspace.captures.buffer()),
@@ -1031,9 +1024,7 @@ fn execute_on_device(
         ("assertions", program_buffers.assertions.buffer()),
         ("assertionData", program_buffers.assertion_data.buffer()),
         ("stringBytes", program_buffers.string_bytes.buffer()),
-        ("source", block),
         ("valueWork", workspace.value_states.buffer()),
-        ("lineStarts", block),
         ("finalCaptures", workspace.final_captures.buffer()),
         ("outputStorage", workspace.output_storage.buffer()),
     ];
@@ -1059,17 +1050,13 @@ fn resident_doc_table(files: &[TapeDoc]) -> Result<crate::code_rule_dsl::residen
     Ok(table)
 }
 
-/// The table's views and its table of bases (decision 0740), and the batch's supertypes, on the device.
-fn upload_documents<'table>(
-    table: &'table crate::code_rule_dsl::residency::slabs::DocTable,
-    batch: &PackedBatch,
-) -> Result<(HostMapped, &'table lane::Buffer, HostMapped), Error> {
-    let file_buffer = HostMapped::from_slice(&table.views)?;
-    let block = table.chunk().ok_or(Error::BackendFailure)?;
+/// The table's block (its views and 16z cache, `DocTable::docs`) and the batch's supertypes, on the device.
+fn upload_documents(table: &crate::code_rule_dsl::residency::slabs::DocTable, batch: &PackedBatch) -> Result<(lane::Buffer, HostMapped), Error> {
+    let file_buffer = table.docs().clone();
     // The derived classes alone (`has_supertype`): the classes are the codes', read on the tape.
     let supertypes = batch.metal_supertypes();
     let supertype_buffer = HostMapped::from_slice(&supertypes)?;
-    Ok((file_buffer, block, supertype_buffer))
+    Ok((file_buffer, supertype_buffer))
 }
 
 /// Writes the batch's global arenas, then its evaluations, then its evaluation lanes, to the scheduler buffer.
@@ -1133,13 +1120,10 @@ fn dispatch_batch(
     for (name, buffer) in buffers {
         launch = launch.buffer(name, buffer);
     }
-    // Every slab the batch's documents lie in, which its reads reach through the table of bases (decision 0740),
-    // and the 16z documents' cache.
+    // Every slab the batch's documents lie in, read through their blocks (decision 0749); the 16z cache is in
+    // `files`, the table's block.
     for slab in table.reads() {
         launch = launch.uses_read(slab.device_buffer());
-    }
-    if let Some(cache) = table.cache() {
-        launch = launch.uses(cache);
     }
     // A thread a lane, and no more: `run_batch` reads its lane by its thread.
     launch.threads_exact(lanes, 32);
@@ -1219,4 +1203,20 @@ fn collect_results(mut batch: PackedBatch, totals: WorkspaceTotals, workspace: &
         output_storage,
     )?;
     Ok(PackedExecution::new(batch, page))
+}
+
+#[cfg(test)]
+mod build_tests {
+    /// The runtime's builds as its source declares them (`UKL_BUILD`): `run_batch` without a build's defines, and
+    /// `label_sweep` only in build `sweep`, which the loader compiles with `RERAIL_SWEEP` (`compile_sweep_cached`).
+    #[test]
+    fn the_runtime_declares_its_sweep_in_build_sweep() {
+        let base = format!("{}{}", super::resident_prefix(16), super::kernel_source(super::INTERPRETER_FETCH, None, "", ""));
+        let d = rerail_ukl::declared::declarations_of("batch_runtime.uglykl", &base).unwrap();
+        let named: Vec<(&str, Option<&str>)> = d.kernels.iter().map(|k| (k.name.as_str(), k.build.as_deref())).collect();
+        assert_eq!(named, [("run_batch", None), ("label_sweep", Some("sweep"))]);
+        assert_eq!(d.builds.iter().map(|b| (b.name.as_str(), b.prefix())).collect::<Vec<_>>(), [("sweep", "#define RERAIL_SWEEP 1\n".to_owned())]);
+        let sweep = rerail_ukl::declared::source_for("batch_runtime.uglykl", &base, "label_sweep").unwrap();
+        assert_eq!(sweep, format!("#define RERAIL_SWEEP 1\n{base}"));
+    }
 }

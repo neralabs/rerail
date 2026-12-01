@@ -801,7 +801,11 @@ impl Guests {
         let host_key = rerail_blocks::located::Located(at).key();
         let tape_verdict = crate::code_rule_dsl::embed::embedder(via).tape_verdict();
         let Some(((facts, root, digest), tape)) = taped(&host.path, label, program.text, program.parse, &segments, tape_verdict)? else { return Ok(None) };
-        let key = self.key_for(&[host.path.as_bytes(), &at.to_le_bytes(), via.id().as_bytes()], range, &host.path);
+        // Its host node by its node path (decision 0729 step 5): an edit above it renumbers the node, not its path,
+        // so the guest keeps its key. Its id where ids are not by definition.
+        let named = self.numbering(host)?.node_path(&host.path, rerail_blocks::located::Located(at).low()).map(|(base, low)| format!("{base}\t{low:x}"));
+        let host_node = named.map_or_else(|| at.to_le_bytes().to_vec(), String::into_bytes);
+        let key = self.key_for(&[host.path.as_bytes(), &host_node, via.id().as_bytes()], range, &host.path);
         let file = self.host_of.get(&i64::from(host_key)).copied().unwrap_or(i64::from(host_key));
         self.host_of.insert(i64::from(key), file);
         let file = file as u32;

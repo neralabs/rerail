@@ -332,7 +332,7 @@ impl Builder {
                     rows.push(match t {
                         col::TEXT => i64::from(self.text(rel.image.string(v as u32))),
                         // A node path (decision 0722): its base's string held again here, its steps as they are.
-                        col::PATH => i64::from(self.text(rel.image.string((v as u64 >> 32) as u32))) << 32 | (v & 0xffff_ffff),
+                        col::PATH => rerail_blocks::located::path(i64::from(self.text(rel.image.string(rerail_blocks::located::path_atom(v)))), rerail_blocks::located::path_steps(v)),
                         col::NODE => {
                             if let Some((path, line)) = rel.image.place(v) {
                                 let path = path.to_owned();
@@ -529,6 +529,17 @@ impl Rows {
         }
         self.vals.truncate(at * k);
     }
+    /// Each value of columns `cols` as `f` gives it (a node column's cell located as it leaves its chunk, decision
+    /// 0724 §9).
+    pub fn map_columns(&mut self, cols: &[usize], mut f: impl FnMut(i64) -> i64) {
+        let k = self.types.len();
+        for i in 0..self.len() {
+            for &c in cols {
+                let v = &mut self.vals[i * k + c];
+                *v = f(*v);
+            }
+        }
+    }
     /// Its rows without their first column (a sentinel's).
     pub fn without_first(&self) -> Rows {
         let mut out = Rows::new(self.types.get(1..).unwrap_or_default().to_vec());
@@ -631,7 +642,7 @@ impl<'a> Rel<'a> {
         let v = self.col(c)[i];
         match self.types()[c] {
             col::TEXT => Value::Text(self.image.string(v as u32)),
-            col::PATH => Value::Path { base: self.image.string((v as u64 >> 32) as u32), steps: v as u32 },
+            col::PATH => Value::Path { base: self.image.string(rerail_blocks::located::path_atom(v)), steps: rerail_blocks::located::path_steps(v) },
             _ if v == NULL => Value::Null,
             col::NODE => Value::Node(self.image.node(v)),
             _ => Value::Int(v),
@@ -675,7 +686,7 @@ impl<'a> Rel<'a> {
         match t {
             col::TEXT => h.word(seen.text(self.image, v as u32)),
             col::PATH => {
-                h.word(seen.text(self.image, (v as u64 >> 32) as u32));
+                h.word(seen.text(self.image, rerail_blocks::located::path_atom(v)));
                 h.word(v as u32 as u64);
             }
             col::NODE if v < -1 => match self.image.u64s(R::Places).as_chunks::<3>().0.iter().find(|p| p[0] as i64 == v) {
@@ -849,7 +860,7 @@ impl Image {
             for c in 0..rel.width {
                 match rel.types()[c] {
                     col::TEXT if rel.col(c).iter().any(|&v| v < 0 || v as u64 >= strings) => return Err(bad(format!("relation {} column {c}: no such string", r[0]))),
-                    col::PATH if rel.col(c).iter().any(|&v| (v as u64 >> 32) >= strings) => return Err(bad(format!("relation {} column {c}: a node path's base names no string", r[0]))),
+                    col::PATH if rel.col(c).iter().any(|&v| u64::from(rerail_blocks::located::path_atom(v)) >= strings) => return Err(bad(format!("relation {} column {c}: a node path's base names no string", r[0]))),
                     col::TEXT | col::NODE | col::INT | col::PATH => {}
                     t => return Err(bad(format!("column type {t}"))),
                 }

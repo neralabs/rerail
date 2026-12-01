@@ -1,28 +1,5 @@
 # Agent instructions
 
-## Blocks are never copied
-
-Read [decision 0353](docs/final-shape/decisions/0353-blocks-are-never-copied-every-reader-reads-in-place.md)
-before touching how the engine holds or reads data. Data lives in one place, in one layout: a document's tape, the
-relations the rules derive, and their indexes, each in its block. Every reader reads it there: the CPU executor, the
-JIT, the Metal kernels and SQLite's virtual tables, all through the reads written once in CLIF (decision 0310).
-
-- **Never copy a block or a tape into another data structure.** That includes columns, rows, per-node arrays, a
-  device relation, an upload, a staging vector or a "view made" for a kernel. No exception for convenience, speed,
-  a layout a kernel prefers, or a missing accessor. Write the missing read instead, once.
-- **A view (`node`, `child`, `field`, `line`, …) is a read of the tape, not a relation.** Nothing makes its rows.
-- **Not copies:**
-  - a load from disk to the exact in-memory bytes;
-  - a derived fact (a rule's head, an axis's answer, an interned text), written once where it is computed, into a
-    relation in a block;
-  - an index in its relation's block;
-  - the memory hierarchy: registers, caches, paging, a GPU's own memory, a driver that maps or migrates a buffer.
-- **The rule is about the engine's data design, not hardware.** Never use it to refuse a device, backend, driver or
-  platform. Ask one question: does the engine now keep the data in a second structure of its own that readers read
-  instead? If not, it is not a copy.
-- **The copies that still exist are listed in 0353** and marked `copy (0353 step N)` in the code. The list only
-  shrinks. `scripts/check/check_no_block_copies.py` (pre-commit) refuses a commit that adds one.
-
 ## Builds and test runs
 
 Run every build and test run at a high nice value, so it never starves other work on the
@@ -85,20 +62,33 @@ Never run a full `cargo clean`. Under 200 GB of free disk on this Mac, the farm 
 worktrees' build outputs on its own (`scripts/build/farm/free-local`; the farm's README, "This Mac's disk floor"): a
 build of an idle worktree may then start from incremental state lost, or from nothing.
 
-### Test tiers (cargo-nextest)
+### Test runs: one test at a time
 
-`.config/nextest.toml` splits the library's tests in two tiers (docs/final-shape/notes/t37, §2).
-From `native/`:
+**Full test runs are almost never required.** 99% of the runs in the edit/test loop are single-test
+cargo runs: the one test, or two or three, named for the code the edit touched, each a run of
+seconds:
 
 ```
-nice -n 19 cargo nextest run --lib -E 'test(/some::filter/)'   # targeted: the usual run
+nice -n 19 cargo test -p CRATE --lib --features test-hooks -- --exact path::to::the_test
+scripts/dev/test-remote --os macos -- cargo test -p CRATE --lib --features test-hooks -- --exact path::to::the_test   # a Metal test
+```
+
+Relax (below) runs the same single tests live, patching each saved body in (2-9 s a verdict):
+here, or a Metal one on a farm Mac with `scripts/dev/live-test-remote PACKAGE --lib -- FILTER`.
+
+**nextest only, and extremely sparingly, when a full test run is required** (a phase gate, a
+merge's validation), never for one test or a few: its setup script (`[scripts.setup.kernels]`)
+builds the engine and compiles every kernel first, about 3 minutes before a test of device_metal,
+logic, the engine or accel that runs in seconds. `.config/nextest.toml` splits the library's tests
+in two tiers (docs/final-shape/notes/t37, §2). From `native/`:
+
+```
 nice -n 19 cargo nextest run --lib                             # the quick tier: all but the slow tests
 nice -n 19 cargo nextest run --lib --profile gate              # everything: a phase gate only
-nice -n 19 cargo nextest run --lib --ignore-default-filter NAME  # one slow test by name
 ```
 
-On a machine with the build farm (below), run these through `scripts/dev/test-remote -- cargo nextest
-run …` by default: the hosts take several test commands each at once, in a warm target directory per
+On a machine with the build farm (below), run test commands through `scripts/dev/test-remote --`
+by default: the hosts take several test commands each at once, in a warm target directory per
 checkout, and this machine stays free for the edit loop. A build here prints when a host has a free
 test slot. Run tests here only when no host is usable (test-remote then runs them here itself).
 A command that does not need macOS may go to a Linux host, as a Linux build and run (as CI's):
@@ -131,7 +121,6 @@ scripts/build/farm/bench --table                   # every host's saved figures,
 scripts/build/farm/dashboard --open                # a live page: each host's CPU, GPU, memory, disk, jobs, links
 scripts/build/farm/diagnose [DIR | --all]          # why a checkout's builds miss the shared cache
 scripts/dev/test-remote -- cargo nextest run --lib --profile gate
-scripts/dev/test-remote -- cargo nextest run --lib -E 'test(/some::filter/)'
 scripts/dev/live-test-remote PACKAGE --lib -- FILTER   # Relax's live loop on a host
 ```
 

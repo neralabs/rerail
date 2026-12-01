@@ -1,0 +1,22 @@
+[package]
+name = "rerail-uglycl"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "UglyCL (decision 0731): programs of UKL kernels as text, checked against the kernels' declared rows, and run by the interpreted lowering through a launcher."
+
+[features]
+# The test-only items of the crates below, for the tests above them (native/Cargo.toml, `test-hooks`).
+test-hooks = ["rerail-ukl-rows/test-hooks", "rerail-tape-format/test-hooks"]
+
+[dependencies]
+# The kernels' declared rows, which a program is checked against (`Declared`, `DeclaredRow`, `DeclaredStruct`).
+rerail-ukl-rows = { path = "../ukl_rows" }
+# The reader's tiers (`tier1.rs`, `tier2.rs`, the Bitlex compiler's from `uglycl.bitlex`): stage 1's blocks, and the
+# format 16 tape they write and the reader reads.
+rerail-simd8 = { path = "../simd8" }
+rerail-tape-format = { path = "../tape_format" }
+
+[dev-dependencies]
+# This crate's own test build turns on its test hooks, as the engine's does (`test-hooks`).
+rerail-uglycl = { path = ".", features = ["test-hooks"] }

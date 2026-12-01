@@ -149,6 +149,8 @@ pub fn install_languages(tests: bool) {
     embed::install_embedders(vec![
         #[cfg(feature = "lang-blade")]
         (language::Via::CompiledView, &embed::compiled_view::CompiledView),
+        #[cfg(feature = "lang-c")]
+        (language::Via::Preprocessed, &tape::uglykl::Preprocessed),
         #[cfg(feature = "lang-html")]
         (language::Via::RawText, &embed::raw_text::RawText),
         #[cfg(all(feature = "lang-html", feature = "lang-python"))]
@@ -195,6 +197,8 @@ pub fn install_languages(tests: bool) {
     register_family_columns();
     // The families' tables over a bound `node` relation (Python's semantic producers).
     facts::vtab::install_node_tables(vec![facts::vtab::python::register]);
+    // The languages' Rust forms of node functions, with the tape's (Python's points-to terms).
+    facts::vtab::syntax::forms::install_forms(facts::vtab::syntax::python_forms::FORMS.to_vec());
     // The semantic facts a program's native steps demand (Python's).
     facts::vtab::syntax::install_semantic_producer(&facts::vtab::syntax::python_demand::Semantic);
     // What each family reads of its own core.rerail facts.
@@ -357,6 +361,10 @@ pub fn install_languages(tests: bool) {
             // The lean C parser (`tape::c_lean`, decision 0317); a file it refuses goes to
             // tree-sitter-c.
             parsers.push(tape::ParserImpl { dialect: language::GrammarDialect::C, name: "lean C parser", rank: 0, runs: true, parser: &tape::c_lean::Lean });
+            // UglyKL (`languages/uglykl.json`, built with C): a kernel's own tape is the preprocessor's (`tape::uglykl`),
+            // and its expansion, the program it embeds, is read by the same parser as C.
+            parsers.push(tape::ParserImpl { dialect: language::GrammarDialect::Uglykl, name: "UglyKL kernels (the C preprocessor's tape)", rank: 0, runs: true, parser: &tape::uglykl::Kernel });
+            parsers.push(tape::ParserImpl { dialect: language::GrammarDialect::UglyklExpanded, name: "lean UglyKL parser", rank: 0, runs: true, parser: &tape::c_lean::Lean });
         }
         if cfg!(feature = "lang-cpp") {
             // The lean C++ parser (`tape::c_lean`, decision 0317); a file it refuses goes to

@@ -21,7 +21,7 @@ struct Args {
     pad2: u32,
 }
 // SAFETY: plain u32s.
-unsafe impl rerail_gpu::Pod for Args {}
+rerail_gpu::pod_struct!(Args { nodes, pad0, pad1, pad2 });
 
 fn text(kind: &str, size: u32) -> String {
     match kind {

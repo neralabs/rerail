@@ -75,6 +75,18 @@ differed widely. Each cause below let a chunk read something whose value depende
    (`native_stratum_`), and a batch's relation answered `may_hold_rows` by its made rows where a reader had made
    them. Whether one had was timing: the rule was left out in one run and ran in the other, filing a one-row
    observation that moved a chunk's inlining. It now answers by its counts, else by whether the batch has documents.
+7. **A name constant is keyed by its text** (2026-12-01, found merging the phased-facts hub). A rule's name constant
+   (`#n27900`, a string of its source lowered to the store's atom) is numbered as the run's threads interned the
+   name: `#n27900` in one run was `#n27964` in the next. The rule's digest (`Body::key`) wrote that id, so every plan
+   key of the rule changed run to run, and its plans were searched and filed again in every chunk. A name is now
+   written by its text's hash, read in the run's atoms (`setfix::name_text_hash`); a kind or field atom, the
+   grammar's, stays as it is. On the floor's linear sketch (0678 step 10) the statistic's hash places the join
+   counters too, on add and on removal alike, and a text-hashed column takes no page of counts by id.
+
+Still open: whether a stratum's seeds are planned in its view or ahead (item 3) follows `pending` when its
+component is issued, and which strata a component gathers as ready or chains follows which strata have retired by
+then, which is timing. After the merge one rule (`public_best_route_rr_dk`) is planned and filed in other chunks
+from run to run, with the same order.
 
 ## Measured
 
@@ -110,6 +122,8 @@ stratum, still differed in 26 of 47 chunks run one at a time (§3 found their so
 |---|---|---|
 | Before §3 | orders differ in 43–62 of 65 | 26 of 47 |
 | §3 | 0 of 65; observations and memo writes the same | 0 of 47; the same |
+| Merged with the hub (`0939e1e82d`), before item 7 | 65 of 65; memo writes 3 of 65 (hub alone: 64) | 47 of 47 |
+| Item 7 | 3–6 of 65 (one rule, the same order); memo writes 3–5 of 65 | 2 of 47 (the same rule) |
 
 The W head without the comparison's prints, the rows' hash the same in all six runs:
 
@@ -119,7 +133,10 @@ The W head without the comparison's prints, the rows' hash the same in all six r
 | One chunk at a time | 651.9 G | 651.5 G |
 | `RERAIL_SKETCH_TEXT_HASH=off` | 650.9 G | 650.1 G |
 
-Not profiled.
+Not profiled. Merged with the hub (item 7 in), M1 Max at load 22–30, back to back with the hub alone: 523 / 524 G
+default against the hub's 513 / 515 G, 504 G one chunk at a time against 496 G. Not profiled. The rows are the hub's
+in each mode, the same run to run, but differ between the two modes (65,431 findings against 65,937), as they do on
+the hub alone.
 
 ## Tests
 
@@ -140,5 +157,7 @@ Also: `filed` `a_snapshot_with_layers_files_them_in_order_over_it`, and `tests_l
   `a_chunk_takes_the_lines_its_strata_ran_never_a_neighbours`.
 - `setfix`: `a_symbol_columns_statistics_are_the_same_whatever_ids_its_texts_got` (4,000 texts, two id
   layouts) and `a_relations_symbol_columns_are_its_own_layouts_never_its_names`.
+- `setfix` `verdict_tests`: `a_name_constant_is_keyed_by_its_texts_hash_not_its_id`; `blocks`
+  `a_sketch_placed_by_a_statistics_hash_removes_by_it` asserts its counters by the statistic's hash.
 - `logic_core`: `counters_of_different_hashes_are_never_multiplied`. With `RERAIL_CHUNK_SEEN=off`, six rungs fail, as they
 should.

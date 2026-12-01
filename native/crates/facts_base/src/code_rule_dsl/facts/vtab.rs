@@ -63,17 +63,17 @@ pub struct DeviceView {
     pub home: crate::code_rule_dsl::facts::rows::Part,
 }
 
-/// A view a stage reads in place (decision 0353 step 4d): its batch's directory's GPU address, the view's number in
-/// the kernels' reads (1 + `device_chunk::VIEW_*`), the buffers its reads reach by address (the device layer's, as
-/// the stages bind them), and what keeps them. Made where the process's device is Metal: the directory is of Metal's
-/// addresses (`device_chunk::views_in_place`).
+/// A view a stage reads in place (decision 0353 step 4d): its batch's directory's reference (decision 0740: the
+/// block that holds it, by its descriptor, and the directory's offset there; the same word for every reader, the host's
+/// and every device's), the view's number in the kernels' reads (1 + `device_chunk::VIEW_*`), the buffers its reads
+/// reach (the device layer's, as the stages bind them), and what keeps them (`device_chunk::views_in_place`).
 /// A 16z batch's views read their blocks through its cache (`caches`, decision 0353 step 4b), which its reads write:
 /// a stage that reads the view is refused when the caches' failures rise past `failed` (no room found). A layered
 /// source's view reads each of its batches' caches.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[derive(Clone)]
 pub struct ViewInPlace {
-    pub dir: u64,
+    pub dir: rerail_blocks::descriptor::Ref,
     pub kind: u32,
     pub buffers: Vec<rerail_device::device::Buffer>,
     /// The binary's own memory its reads reach (the codes' directory, decision 0697): resident with `buffers`, held
@@ -87,15 +87,27 @@ pub struct ViewInPlace {
 }
 
 /// A `node` view's rows by kind (`Source::kind_table`): the table's offset in its directory's block, and that
-/// directory's addresses, the host's and the device's (0 for none): a stage reads it only where its view's directory
-/// is one of them (a layered view's directory is made anew as values are admitted).
+/// directory's reference: a stage reads it only where its view's directory is that one (a layered view's directory is
+/// made anew as values are admitted).
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[derive(Clone, Copy, Debug)]
 pub struct KindTableAt {
     pub at: u64,
-    pub dirs: [u64; 2],
-    /// The directory's offset in the block (`ViewsInPlace::at`): the table's address is a directory's less it, and `at`.
+    pub dir: rerail_blocks::descriptor::Ref,
+    /// The directory's offset in the block (`ViewsInPlace::at`): the table's reference is the directory's, less it,
+    /// and `at` (one block).
     pub dir_at: u64,
+}
+
+/// A view the host reads where it lies (`Source::host_view`, decision 0724): its batch's views' directory by its
+/// reference (decision 0749: the batch's block's descriptor and the directory's offset, resolved through the host's
+/// table), its read's kind (1 + its place in `rerail_reads::views::VIEWS`), its rows, and what keeps the directory.
+/// The join classes read its rows' columns through it (`rerail_reads::dir_reads::Rows`), no row made.
+pub struct HostView {
+    pub dir: rerail_blocks::descriptor::Ref,
+    pub kind: u32,
+    pub rows: usize,
+    pub keep: Arc<dyn std::any::Any + Send + Sync>,
 }
 
 /// A `has` axis read off the tape (`Source::has_walk`): its batch's `node` view in place, of `nodes` rows, through which
@@ -143,22 +155,12 @@ impl ZCache {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl ViewInPlace {
-    /// Its directory's reference (decision 0740): the block that holds it, found at its host address, the same for
-    /// every reader. Read on the device, `dir` is the device's address in one of its buffers: the host's is that
-    /// buffer's bytes at the same offset. `None` where no block holds it.
-    pub fn dir_ref(&self) -> Option<u64> {
-        let host = self
-            .buffers
-            .iter()
-            .find_map(|b| {
-                let a = b.device_address()?;
-                (self.dir >= a && self.dir < a + b.length()).then(|| b.contents() as u64 + (self.dir - a))
-            })
-            .unwrap_or(self.dir);
-        rerail_blocks::descriptor::of_address(host as usize)
+    /// Its directory's reference (decision 0740), `None` for none.
+    pub fn dir_ref(&self) -> Option<rerail_blocks::descriptor::Ref> {
+        (self.dir != 0).then_some(self.dir)
     }
 
-    /// Its batches' caches' counts (none without one): for tuning, in the statistics mode (`RERAIL_ZCACHE_STATS`).
+    /// Its batches' caches' counts (none without one), always kept (`view::cache::Counts`).
     pub fn cache_counts(&self) -> Vec<rerail_clif::view::cache::Counts> {
         self.caches.iter().map(ZCache::counts).collect()
     }
@@ -250,8 +252,9 @@ pub const LONG_TEXT_NODES: &str = "rr_long_text_node";
 /// the run's, so `functions::eval` gives none. `rr_node_order` is a node's preorder key, `node_order`'s `k`: what a
 /// comparison of two nodes reads (`lowering_tail::OrderNodes`), with no join. `name`, `comment`, `strprefix`, `op_at`
 /// and T's `text`, `intval` and `op` are core.rerail's and T's per-node values, read where a rule binds the node
-/// (decision 0353 step 3). Node paths are decision 0722's.
-pub const NODE_READS: [&str; 20] = [
+/// (decision 0353 step 3). Node paths are decision 0722's. `line_text_len` and `line_indent` are a line's measures,
+/// read by its number (`facts::core::TYPED_FUNCTIONS`).
+pub const NODE_READS: [&str; 22] = [
     "rr_node_text",
     "rr_node_text_any",
     "rr_node_value",
@@ -267,6 +270,8 @@ pub const NODE_READS: [&str; 20] = [
     "tree_digest_hex",
     "text_len",
     "indent",
+    "line_text_len",
+    "line_indent",
     "node_path",
     "path_node",
     "path_unit",
@@ -369,6 +374,9 @@ pub trait Source: Send + Sync {
     /// The syntax batch it reads (the syntax table's `Batch`, rerail-facts'), which its readers take as their own
     /// type (`syntax::PythonBatch`).
     fn syntax_batch(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> { None }
+    /// The node cells of the batch it reads (`Cells`, decision 0724 §9): bound on the connection it is bound on
+    /// (`Modules::bind`), so a rule reads its cells' documents whichever phase binds the batch.
+    fn cells(&self) -> Option<Arc<dyn Cells>> { None }
     /// Node `n`'s text, value or order as the function `name` reads it (`NODE_READS`), its further arguments `more`
     /// (`op_at`'s place), for a binding of `LONG_TEXT_NODES` (the syntax table's `LongTexts`); none for another source
     /// or function.
@@ -582,6 +590,12 @@ pub trait Source: Send + Sync {
     fn holds(&self, _equal: &[(usize, i64)]) -> Option<bool> {
         None
     }
+    /// Whether a row's `column` is `value`, answered where the source finds it without reading rows (a `node` view's
+    /// kind from its kind table); `None`: no such test. A unit whose source has none is not opened for a rule that
+    /// asks for it (decision 0724 §9).
+    fn has_value(&self, _column: usize, _value: i64) -> Option<bool> {
+        None
+    }
     /// The rows whose every column `columns[i]` is `values[i]` (a probe binding several key columns), found where the
     /// source can keep the probe to the rows the columns together name: a made relation's to the documents every
     /// bound column routes to (`docof(n, d)` by both: none where `n`'s document is not `d`'s), none made for the
@@ -647,6 +661,12 @@ pub trait Source: Send + Sync {
     fn device_view(&self) -> Option<DeviceView> {
         None
     }
+    /// Its rows as the host reads them where they lie (`HostView`): a view of a batch's tapes, its directory at its
+    /// host address, whatever device the process has. `None`: its rows are read through `value`/`row_at`, or a block
+    /// (`in_block`).
+    fn host_view(&self) -> Option<HostView> {
+        None
+    }
     /// The node reads' batch's `node` view in place (`syntax::LongTexts`'s): the directory through which a stage reads
     /// a node's text where its source lies (`@rr_node_text_any`, the join program's `OPND_NODE`), no text made.
     /// `None`: no node is read so.
@@ -666,6 +686,12 @@ pub trait Source: Send + Sync {
     /// `in_block` answers `None` until another read has made them.
     fn in_block_whole(&self) -> Option<super::rows::InBlock> {
         self.in_block()
+    }
+    /// Whether `in_block_whole` answers a block, asked without making a row (a join's shape named before any read,
+    /// `setfix::residence::through_view`): a source whose whole read makes its rows answers from what it is. By default
+    /// `in_block_whole`'s own answer, which makes nothing.
+    fn whole_in_block(&self) -> bool {
+        self.in_block_whole().is_some()
     }
     /// Its own index on `columns` (decision 0325 step 5), where the source holds its rows to be probed so (`held`):
     /// found or built in its block, its number with the relation it indexes. A probe reads a bucket's rows, candidates
@@ -960,40 +986,41 @@ struct OnVtab {
     unresolved: parking_lot::Mutex<std::collections::BTreeSet<String>>,
     /// Its deferred set-up (`defer_setup`).
     setup: parking_lot::Mutex<Setup>,
-    /// The units a chunk's per-file program is evaluated one at a time over (decision 0724 §9), where bound
-    /// (`bind_units`): each unit's sources, by table.
-    units: parking_lot::Mutex<Option<Arc<dyn UnitSources>>>,
+    /// The chunk's node cells' documents (`bind_cells`), where bound.
+    cells: parking_lot::Mutex<Option<Arc<dyn Cells>>>,
 }
 
-/// A chunk's units (decision 0724 §9): a file and its guests, the documents one evaluation has active. Each unit's
-/// sources are those of its own batch, which shares the chunk's made documents: a table bound whole for the chunk is
-/// read unit by unit through them.
-pub trait UnitSources: Send + Sync {
-    /// How many units the chunk holds.
-    fn count(&self) -> usize;
-    /// Unit `unit`'s source of table `name`: `None` where the chunk binds `name` to no unit's source (a table that is
-    /// no document's, which every unit reads whole).
-    fn source(&self, unit: usize, name: &str) -> Option<Arc<dyn Source>>;
-    /// Whether `name` is a table of the units' documents (read unit by unit), not one every unit reads whole.
-    fn per_unit(&self, name: &str) -> bool;
-    /// The binding's own number, none other's in the process: what a unit read is cached under, with the unit's.
-    fn id(&self) -> u64;
+/// A chunk's node cells (decision 0724 §9): every cell of its per-file program's rows is a node of one of its
+/// documents, in its growth, so its batch's directory names the document of each. The one read of a cell's document a reader without the batch makes (the evaluator's `docof`, a document test).
+pub trait Cells: Send + Sync + std::any::Any {
+    /// The key of the document of cell `cell`: a based cell's from its page, a keyed one's its key; `None` for a
+    /// negative value or a based one in no page of the chunk's.
+    fn document(&self, cell: i64) -> Option<i64>;
+    /// The cells of the nodes of the document of key `doc`, as the batch makes them: `[first, past)`. `None` for a
+    /// document not the chunk's.
+    fn range(&self, doc: i64) -> Option<[i64; 2]>;
+    /// Cell `cell` as it leaves the chunk (decision 0724 §9: a node leaves its file as `Located`): a based cell its
+    /// document's key above its tape position; any other value as it is.
+    fn located(&self, cell: i64) -> i64;
+    /// `located`'s inverse: a located node (its document's key above its tape position) of one of the chunk's
+    /// documents as the chunk's rows name it, its cell; any other value as it is (a span, a node of no document of
+    /// the chunk's, a value no node). What enters the chunk from outside it (an entry's rows) is read so.
+    fn cell_of(&self, v: i64) -> i64;
+    /// The `node` view a device stage reads a cell's document through (the join program's `cell_doc`, by its page in
+    /// the view's directory): the chunk batch's, or the directory over it and its admitted values. `keep`: what the
+    /// view holds alive (these cells). `None` where the batch's directory is on no device.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn node_view(&self, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<ViewInPlace>;
 }
 
-/// A new `UnitSources::id`.
-pub fn next_units_id() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+/// Binds the node cells of the chunk `db`'s per-file program runs over (`Cells`), or none.
+pub fn bind_cells(db: &Connection, cells: Option<Arc<dyn Cells>>) {
+    *on(db).cells.lock() = cells;
 }
 
-/// Binds the units `db`'s per-file program runs over (`UnitSources`), or none.
-pub fn bind_units(db: &Connection, units: Option<Arc<dyn UnitSources>>) {
-    *on(db).units.lock() = units;
-}
-
-/// The units bound on `db` (`bind_units`).
-pub fn units_of(db: impl Scoped) -> Option<Arc<dyn UnitSources>> {
-    db.db().data().get_if_any::<OnVtab>()?.units.lock().clone()
+/// The node cells bound on `db` (`bind_cells`).
+pub fn cells_of(db: impl Scoped) -> Option<Arc<dyn Cells>> {
+    db.db().data().get_if_any::<OnVtab>()?.cells.lock().clone()
 }
 
 /// What this module keeps for `db` (`OnVtab`).
@@ -1017,6 +1044,10 @@ impl Modules {
         Ok(())
     }
     fn bind_inner(&self, db:&Connection, name:&str, source:Arc<dyn Source>, restored:bool)->Result<()> {
+        // Its batch's node cells, the connection's (`Source::cells`).
+        if let Some(cells) = source.cells() {
+            bind_cells(db, Some(cells));
+        }
         let mut bindings = self.bindings.borrow_mut();
         if let Some(binding) = bindings.get(name) {
             return binding.set(source);
@@ -1432,12 +1463,27 @@ pub fn view_columns(db: &Connection, name: &str) -> Option<Vec<Vector<i64>>> {
 }
 
 /// A source's node bits by a constant (`Source::value_bits`): the bits' chunk (`rerail_blocks::relation::NodeIndex::
-/// in_chunk`) in the source's block, which lives as long as the source; and the document keys, sorted, whose nodes
-/// the bits do not answer for (a layered source's parts' rows: a node of one is read as without the bits).
+/// in_chunk`) in the source's block, which lives as long as the source; and the documents whose nodes the bits do not
+/// answer for (a layered source's parts' rows: a node of one is read as without the bits), by their keys, sorted (a
+/// located node's), and by their cells' ranges, sorted (a node cell's, decision 0724 §9).
 #[derive(Clone)]
 pub struct ValueBits {
     pub bits: *const u8,
     pub others: Arc<[u32]>,
+    pub other_cells: Arc<[[u32; 2]]>,
+}
+
+impl ValueBits {
+    /// Whether node `n` is of a document the bits do not answer for (`others`, `other_cells`).
+    #[inline]
+    pub fn is_other(&self, n: i64) -> bool {
+        if rerail_blocks::located::is_based_cell(n) {
+            let n = n as u32;
+            let at = self.other_cells.partition_point(|r| r[1] <= n);
+            return self.other_cells.get(at).is_some_and(|r| r[0] <= n);
+        }
+        self.others.binary_search(&rerail_blocks::located::Located(n).key()).is_ok()
+    }
 }
 
 // SAFETY: the bits are read only, in a block that lives as long as the source that gave them.

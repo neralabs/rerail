@@ -54,4 +54,11 @@
 
 #include UKL_PLATFORM_INCLUDE(shim)
 
+// A build of the source (decision 0731's declarations, rerail): `UKL_BUILD(name, "DEFINE=1 ...")` names the source
+// compiled with those defines, which a kernel under them needs. Nothing in a kernel; with `UKL_DECLARATIONS` the CPU
+// shim writes it as a marker (`rerail_ukl::declared`), and the loader takes a build's defines from it.
+#ifndef UKL_BUILD
+#define UKL_BUILD(Name, Defines)
+#endif
+
 //#include UKL_ADD_H(UKL_GET_INCLUDE(ukl_shim))

@@ -18,7 +18,25 @@ fn prefixed(text: &str, names: &HashSet<&str>, pre: &str) -> String {
     let id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     let mut out = String::with_capacity(text.len() + text.len() / 8);
     let mut i = 0;
+    // In a line comment (to its line's end, its names prefixed as the code's), or not.
+    let mut comment = false;
     while i < b.len() {
+        if b[i] == b'\n' {
+            comment = false;
+        } else if !comment && b[i] == b'/' && b.get(i + 1) == Some(&b'/') {
+            comment = true;
+        }
+        // A string literal (a message's text) as it is: its names are no reads.
+        if !comment && b[i] == b'"' && !(i > 0 && b[i - 1] == b'\'' && b.get(i + 1) == Some(&b'\'')) && !(i > 1 && b[i - 1] == b'\\' && b[i - 2] == b'\'') {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != b'"' {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            let j = (j + 1).min(b.len());
+            out.push_str(&text[i..j]);
+            i = j;
+            continue;
+        }
         if (b[i].is_ascii_alphabetic() || b[i] == b'_') && (i == 0 || !(id(b[i - 1]) || b[i - 1] == b'.')) {
             let mut j = i;
             while j < b.len() && id(b[j]) {
@@ -42,7 +60,7 @@ fn prefixed(text: &str, names: &HashSet<&str>, pre: &str) -> String {
 pub(super) fn interleave(text: &str) -> Option<String> {
     let l: Vec<&str> = text.split('\n').collect();
     let find = |from: usize, p: &dyn Fn(&str) -> bool| (from..l.len()).find(|&i| p(l[i]));
-    let h = find(0, &|x| x.starts_with("unsafe fn stage1<") && x.ends_with("(src: &[u8]) -> Stage1 {"))?;
+    let h = find(0, &|x| x == "unsafe fn stage1(src: &[u8]) -> Stage1 {")?;
     let lp = find(h, &|x| x.starts_with("    for t in 0..nw + ") && x.ends_with(" {"))?;
     let lag: usize = l[lp].trim_start_matches("    for t in 0..nw + ").trim_end_matches(" {").parse().ok()?;
     let le = find(lp + 1, &|x| x == "    }")?;
@@ -188,7 +206,7 @@ pub(super) fn interleave(text: &str) -> Option<String> {
         }
         // A scan of the bytes (`bit_reads`) ends where stage 1 may not be made: made through its end, for the reads
         // there.
-        for scan in ["wfirst_bit", "wfirst_in", "wfirst_clear", "wrun_last", "wrun_once_last", "bfirst_bit", "bfirst_in", "bfirst_clear", "brun_last", "brun_once_last"] {
+        for scan in ["sclose", "wfirst_bit", "wfirst_in", "wfirst_clear", "wrun_last", "wrun_once_last", "bfirst_bit", "bfirst_in", "bfirst_clear", "brun_last", "brun_once_last"] {
             let pat = format!("{scan}(n, ");
             let mut o = String::new();
             let mut rest = t.as_str();
@@ -574,14 +592,14 @@ pub(super) fn generic_lex(text: &str) -> String {
     let at = "\npub fn lex(src: &[u8]) -> Lexed {";
     let Some(lx) = text.find(at) else { return text.to_owned() };
     let Some(len) = text[lx..].find("\n}\n") else { return text.to_owned() };
-    if !text[lx..lx + len].contains("::<S>(src, n, ") {
+    if !text[lx..lx + len].contains("(src, n, ") {
         return text.to_owned();
     }
     let mut out = String::with_capacity(text.len() + 256);
     out.push_str(&text[..lx]);
-    out.push_str("\n///\n/// # Safety\n/// The CPU runs `S`'s backend.\nunsafe fn lex_on<S: rerail_simd8::Simd8x64>(src: &[u8]) -> Lexed {");
+    out.push_str("\nunsafe fn lex_on(src: &[u8]) -> Lexed {");
     out.push_str(&text[lx + at.len()..lx + len + 3]);
-    out.push_str("\nrerail_simd8::dispatch! {\n    /// `src`'s records.\n    pub fn lex(src: &[u8]) -> Lexed = lex_on, on lex_on_best;\n}\n");
+    out.push_str("\nrerail_simd8::kernel! {\n    /// `src`'s records.\n    pub fn lex(src: &[u8]) -> Lexed = lex_on, on lex_on_best;\n}\n");
     out.push_str(&text[lx + len + 3..]);
     out
 }
@@ -640,8 +658,8 @@ pub(super) fn code_pass_in_loop(text: &str) -> String {
                 return text.to_owned();
             }
         }
-        // `code` a word before: the ring's.
-        let b = b.replace("prev(&code_l, i, ", "rprev(&code_r, i, ").replace("code_l[i]", "code_w").replace("lv[i]", "lv_w");
+        // `code` a word before: the ring's; `code` at a byte, of the spans read.
+        let b = b.replace("bit(&code_l, q)", "code_of(&code_spans, q)").replace("prev(&code_l, i, ", "rprev(&code_r, i, ").replace("code_l[i]", "code_w").replace("lv[i]", "lv_w");
         // Nothing else of the file's: no vector read at a word but a ring's.
         if b.contains("code_l") || b.match_indices("[i").any(|(k, _)| b[..k].ends_with(is_id) && !b[k..].starts_with("[i & 3]")) || b.match_indices(", i, ").any(|(k, _)| b[..k].rsplit(['(', '&']).next().is_some_and(|x| !x.is_empty() && x != "code_r" && !rings.iter().any(|v| v == x)) && !b[..k].ends_with("nw")) {
             return text.to_owned();
@@ -692,50 +710,37 @@ pub(super) fn code_pass_in_loop(text: &str) -> String {
     }
     let out: String = lines.concat();
     let out = out.replacen(lp, &format!("{pass}{lp}        code_pass!(b);\n"), 1);
-    // The file's word bits (`lv`), where only the test build reads them: its alone.
-    let lv = "    // Each word's bits inside the file.\n    let lv: Vec<u64> = (0..nw).map(|q| if 64 * q + 64 <= n { !0 } else { (1u64 << (n % 64)) - 1 }).collect();\n";
-    if out.matches(lv).count() == 1 && !product_reads(&out[out.find(lv).expect("one") + lv.len()..], &["lv[", "&lv)", "&lv,"]) {
-        return out.replacen(lv, &lv.replacen("\n    let lv", "\n    #[cfg(feature = \"test-hooks\")]\n    let lv", 1), 1);
-    }
     out
 }
 
-/// Whether a line of `text` up to its function's end reads one of `pats` outside a block or a statement the test build
-/// alone has (`#[cfg(feature = "test-hooks")]` before it).
-fn product_reads(text: &str, pats: &[&str]) -> bool {
-    let mut test_until: Option<String> = None;
-    let mut cfg = false;
-    for l in text.lines() {
-        if l == "}" {
-            return false;
+/// The regions' masks as the walk makes them (`lw_…`, `Gen::walk_writes`), the test build's alone: only its checks read
+/// them (that the loop's regions are the walk's), so the product neither makes nor writes them.
+fn lw_for_tests(out: String) -> String {
+    let cfg = "#[cfg(feature = \"test-hooks\")]";
+    let mut o = String::with_capacity(out.len());
+    let mut prev = "";
+    for l in out.split_inclusive('\n') {
+        let t = l.trim_start();
+        if (t.starts_with("set(&mut lw_") || t.starts_with("let mut lw_")) && prev.trim() != cfg {
+            let _ = write!(o, "{}{cfg}\n", &l[..l.len() - t.len()]);
         }
-        if let Some(end) = &test_until {
-            if l == end {
-                test_until = None;
-            }
-            continue;
-        }
-        if cfg {
-            cfg = false;
-            let ind = &l[..l.len() - l.trim_start().len()];
-            if l.trim_end().ends_with('{') {
-                test_until = Some(format!("{ind}}}"));
-                // A `let … = {` closes at its `};`.
-                if l.trim_start().starts_with("let ") {
-                    test_until = Some(format!("{ind}}};"));
-                }
-            }
-            continue;
-        }
-        if l.trim() == "#[cfg(feature = \"test-hooks\")]" {
-            cfg = true;
-            continue;
-        }
-        if pats.iter().any(|p| code_of(l).contains(p)) {
-            return true;
-        }
+        o.push_str(l);
+        prev = l;
     }
-    false
+    o
+}
+
+/// The file's word bits (`lv`, made over every word) a test build's alone, where the product reads none of them
+/// (`middle::product_after`: the test build's items and statements taken out): a lexer that runs from the middle
+/// makes no pass over the file before its token pass (`middle::whole_file_passes`).
+pub(super) fn lv_for_tests(out: String) -> String {
+    let out = lw_for_tests(out);
+    let lv = "    // Each word's bits inside the file.\n    let lv: Vec<u64> = (0..nw).map(|q| if 64 * q + 64 <= n { !0 } else { (1u64 << (n % 64)) - 1 }).collect();\n";
+    let read = super::middle::product_after(&out, "let lv: Vec<u64> = (0..nw).map(|q| if 64 * q + 64 <= n { !0 } else { (1u64 << (n % 64)) - 1 }).collect();");
+    if out.matches(lv).count() == 1 && read.is_some_and(|r| !["lv[", "&lv)", "&lv,", "&lv;"].iter().any(|p| r.contains(p))) {
+        return out.replacen(lv, &lv.replacen("\n    let lv", "\n    #[cfg(feature = \"test-hooks\")]\n    let lv", 1), 1);
+    }
+    out
 }
 
 /// Stage 1 run only in a test build, where the product reads nothing of it (decision 0721 step 31): every field of
@@ -818,4 +823,412 @@ fn drop_never(text: &str) -> String {
         t.replace_range(a..e + " } else ".len(), "");
     }
     t
+}
+
+/// Stage 1 cut to what the product reads (decision 0703 step 58), as the lean lexer's makes only its block's masks: an
+/// assignment of `stage1`'s (a class, a mask, a carry of `Stage1Run`'s) a test build's alone where nothing the
+/// product keeps reads it, through every assignment it feeds; and each field of `Stage1Run` only those read, a test
+/// build's. The roots: the fields of `Stage1` the product keeps (`o.F`), and what every other line of the product reads
+/// (its control, its other functions' reads of the run). The text as it was where it is not of that form.
+pub(super) fn stage1_live(text: &str) -> String {
+    stage1_live_of(text).unwrap_or_else(|| text.to_owned())
+}
+
+fn stage1_live_of(text: &str) -> Option<String> {
+    const CFG: &str = "#[cfg(feature = \"test-hooks\")]";
+    let lines: Vec<&str> = text.split('\n').collect();
+    let find = |p: &dyn Fn(&str) -> bool| lines.iter().position(|l| p(l));
+    let a = find(&|l| l.starts_with("unsafe fn stage1(src: &[u8], st: &mut Stage1Run, o: &mut Stage1"))?;
+    let b = a + lines[a..].iter().position(|l| *l == "}")?;
+    let sa = find(&|l| l == "struct Stage1 {")?;
+    let se = sa + lines[sa..].iter().position(|l| *l == "}")?;
+    let ra = find(&|l| l == "struct Stage1Run {")?;
+    let re = ra + lines[ra..].iter().position(|l| *l == "}")?;
+    let na = find(&|l| l.trim_start().starts_with("Stage1Run { t: 0, ") && l.trim_end().ends_with(" }"))?;
+    // A path read or written: `st.F`, `o.F`, or a name.
+    let words = |t: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        let c: Vec<char> = t.chars().collect();
+        let mut i = 0;
+        while i < c.len() {
+            let id = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+            if (c[i].is_ascii_alphabetic() || c[i] == '_') && (i == 0 || !(id(c[i - 1]) || c[i - 1] == '.' || c[i - 1] == ':' || c[i - 1] == '\'')) {
+                let s = i;
+                while i < c.len() && id(c[i]) {
+                    i += 1;
+                }
+                let mut w: String = c[s..i].iter().collect();
+                if (w == "st" || w == "o") && i + 1 < c.len() && c[i] == '.' && (c[i + 1].is_ascii_alphabetic() || c[i + 1] == '_') {
+                    let s2 = i + 1;
+                    i = s2;
+                    while i < c.len() && id(c[i]) {
+                        i += 1;
+                    }
+                    w = format!("{w}.{}", c[s2..i].iter().collect::<String>());
+                }
+                out.push(w);
+            } else {
+                i += 1;
+            }
+        }
+        out
+    };
+    // An assignment: its target's path, whether it reads it too (`|=`), and the line's reads.
+    let assign = |l: &str| -> Option<(String, bool, Vec<String>)> {
+        let t = l.trim();
+        if !t.ends_with(';') || t.starts_with("//") || t.starts_with("return") || t.starts_with("const ") {
+            return None;
+        }
+        let t = t.strip_prefix("let mut ").or_else(|| t.strip_prefix("let ")).unwrap_or(t);
+        let (lhs, op, rhs) = [" |= ", " &= ", " += ", " = "].iter().find_map(|op| t.split_once(op).map(|(l, r)| (l, *op, r)))?;
+        let target = lhs.split('[').next()?.trim();
+        if target.is_empty() || !target.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.') || target.split('.').count() > 2 {
+            return None;
+        }
+        if target.contains('.') && !(target.starts_with("st.") || target.starts_with("o.")) {
+            return None;
+        }
+        let mut reads = words(rhs);
+        // An index of the target is read.
+        if let Some((_, ix)) = lhs.split_once('[') {
+            reads.extend(words(ix));
+        }
+        // A column of the blocks' masks (`o.m[q][S1_K]`): its own target.
+        let target = match lhs.rsplit_once("][") {
+            Some((_, k)) if target == "o.m" && k.trim_end_matches(']').starts_with("S1_") => format!("o.m.{}", k.trim_end_matches(']')),
+            _ => target.to_owned(),
+        };
+        Some((target, op != " = ", reads))
+    };
+    // The product's statements of `stage1`: each an assignment (`Some`) or another line (its reads roots).
+    let mut stmts: Vec<(usize, Option<(String, bool, Vec<String>)>)> = Vec::new();
+    // An assignment over lines (`X = {` … `};`): its first line and its last.
+    let mut spans: HashMap<usize, usize> = HashMap::new();
+    let mut live: HashSet<String> = HashSet::new();
+    let mut i = a + 1;
+    while i < b {
+        let l = lines[i];
+        if l.trim() == CFG {
+            // A test build's statement: one line, or a block to its close.
+            let ind = lines[i + 1].len() - lines[i + 1].trim_start().len();
+            i += 1;
+            if lines[i].trim_end().ends_with('{') {
+                while i < b && !(lines[i].len() - lines[i].trim_start().len() == ind && lines[i].trim() == "}") {
+                    i += 1;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if l.trim().starts_with("#[") {
+            return None;
+        }
+        // An assignment of a block's value: one statement to its `};`.
+        if l.trim_end().ends_with(" = {") {
+            // Its `};`, by the braces from its `{`.
+            let mut depth = 0i32;
+            let e = (i..b).find(|&j| {
+                depth += lines[j].matches('{').count() as i32 - lines[j].matches('}').count() as i32;
+                depth == 0 && lines[j].trim() == "};"
+            })?;
+            let joined: String = format!("{} 0;", l.trim_end().strip_suffix('{')?);
+            let (target, compound, mut reads) = assign(&joined)?;
+            for j in i + 1..e {
+                if !lines[j].trim_start().starts_with("//") {
+                    reads.extend(words(lines[j]));
+                }
+            }
+            spans.insert(i, e);
+            stmts.push((i, Some((target, compound, reads))));
+            i = e + 1;
+            continue;
+        }
+        match assign(l) {
+            Some(x) => stmts.push((i, Some(x))),
+            None => {
+                if !l.trim().starts_with("//") {
+                    live.extend(words(l));
+                }
+            }
+        }
+        i += 1;
+    }
+    // The fields of `Stage1` the product reads: outside a test build's statements (a line after the attribute, or its
+    // block; one in a line, to its `;`), `stage1` and `Stage1`'s own items, and a function no product line calls.
+    let s1_fields: Vec<String> = (sa + 1..se).filter(|&k| !lines[k].trim().starts_with("#[") && !lines[k].trim().starts_with("//") && lines[k - 1].trim() != CFG).filter_map(|k| lines[k].trim().split(':').next().map(|f| f.trim().to_owned())).filter(|f| !f.is_empty()).collect();
+    let s1n = find(&|l| l.trim_start().starts_with("Stage1 { ") && l.trim_end().ends_with(" }"))?;
+    let product = product_lines(&lines);
+    let fns = top_fns(&lines);
+    let called = |name: &str, own: (usize, usize)| {
+        product.iter().enumerate().any(|(k, l)| !(own.0..=own.1).contains(&k) && l.match_indices(name).any(|(p, _)| !l[..p].ends_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_') && !l[p + name.len()..].starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')))
+    };
+    let dead_fn: Vec<(usize, usize)> = fns.iter().filter(|(n, a0, b0)| n != "main" && !called(n, (*a0, *b0))).map(|(_, a0, b0)| (*a0, *b0)).collect();
+    let read_fields: HashSet<&str> = s1_fields
+        .iter()
+        .filter(|f| {
+            let pat = format!(".{f}");
+            product.iter().enumerate().any(|(k, l)| {
+                !(a..=b).contains(&k) && !(sa..=se).contains(&k) && k != s1n && !dead_fn.iter().any(|&(x, y)| (x..=y).contains(&k)) && l.match_indices(&pat).any(|(p, _)| {
+                    // Of a run of stage 1's (`s1`, or `o` in a closure over one), not another value's field.
+                    let recv = l[..p].rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_')).next().unwrap_or("");
+                    matches!(recv, "s1" | "o") && !l[p + pat.len()..].starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+                })
+            })
+        })
+        .map(String::as_str)
+        .collect();
+    for f in &read_fields {
+        live.insert(format!("o.{f}"));
+    }
+    // The columns the product names (`S1_K`), outside `stage1` and their constants.
+    if read_fields.contains("m") {
+        for (k, l) in product.iter().enumerate() {
+            if (a..=b).contains(&k) || l.starts_with("const S1_") {
+                continue;
+            }
+            for w in words(l).into_iter().filter(|w| w.starts_with("S1_")) {
+                live.insert(format!("o.m.{w}"));
+            }
+        }
+    }
+    let dead_s1: HashSet<&str> = s1_fields.iter().map(String::as_str).filter(|f| !read_fields.contains(f) && *f != "refused").collect();
+    // A function no product line calls that reads such a field: a test build's.
+    let reads_dead = |x: usize, y: usize| (x..=y).any(|k| dead_s1.iter().any(|f| product[k].contains(&format!(".{f}[")) || product[k].contains(&format!(".{f},")) || product[k].contains(&format!(".{f} "))));
+    let cfg_fns: HashSet<usize> = dead_fn.iter().filter(|&&(x, y)| reads_dead(x, y)).map(|&(x, _)| x).collect();
+    // What the rest of the product reads of a run: `X.F` of `Stage1Run`'s fields.
+    let fields: Vec<String> = (ra + 1..re).filter(|&k| !lines[k].trim().starts_with("#[") && lines[k - 1].trim() != CFG).filter_map(|k| lines[k].trim().split(':').next().map(|f| f.trim().to_owned())).filter(|f| !f.is_empty() && !f.starts_with("//")).collect();
+    for (k, l) in lines.iter().enumerate() {
+        if (a..=b).contains(&k) || (ra..=re).contains(&k) || k == na {
+            continue;
+        }
+        for f in &fields {
+            let pat = format!(".{f}");
+            if l.match_indices(&pat).any(|(p, _)| !l[p + pat.len()..].starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_') && l[..p].ends_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')) {
+                live.insert(format!("st.{f}"));
+            }
+        }
+    }
+    let mut kept = vec![false; stmts.len()];
+    loop {
+        let mut more = false;
+        for (j, (_, s)) in stmts.iter().enumerate() {
+            let Some((target, _, reads)) = s else { continue };
+            if !kept[j] && live.contains(target) {
+                kept[j] = true;
+                more = true;
+                live.extend(reads.iter().cloned());
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    if kept.iter().all(|k| *k) && dead_s1.is_empty() {
+        return None;
+    }
+    let dead_lines: HashSet<usize> = stmts.iter().zip(&kept).filter(|(_, k)| !**k).map(|((l, _), _)| *l).collect();
+    let dead_fields: HashSet<&str> = fields.iter().filter(|f| !live.contains(&format!("st.{f}"))).map(String::as_str).collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() + dead_lines.len() + dead_fields.len());
+    let mut close_at: HashSet<usize> = HashSet::new();
+    for (k, l) in lines.iter().enumerate() {
+        let ind = &l[..l.len() - l.trim_start().len()];
+        if close_at.contains(&k) {
+            out.push((*l).to_owned());
+            out.push(format!("{ind}}}"));
+            continue;
+        }
+        if cfg_fns.contains(&k) {
+            out.push(CFG.to_owned());
+        }
+        // The blocks' masks none of which the product reads (`m` a test build's): their columns' items too (`Col`,
+        // `Stage1::col`, the `S1_*` constants).
+        let col_item = dead_s1.contains("m")
+            && (k == 0 || lines[k - 1].trim() != CFG)
+            && (l.starts_with("const S1_")
+                || (*l == "#[derive(Clone, Copy)]" && lines.get(k + 1) == Some(&"struct Col<'a> {"))
+                || *l == "impl core::ops::Index<usize> for Col<'_> {"
+                || *l == "impl Words for Col<'_> {"
+                || (*l == "impl Stage1 {" && lines[k + 1..lines.len().min(k + 4)].iter().any(|x| x.trim_start().starts_with("fn col(&self"))));
+        if col_item {
+            out.push(CFG.to_owned());
+        }
+        if dead_lines.contains(&k) {
+            out.push(format!("{ind}{CFG}"));
+            // An attribute holds on a `let` or a block, not on an assignment.
+            if !l.trim_start().starts_with("let ") {
+                match spans.get(&k) {
+                    Some(&e) => {
+                        out.push(format!("{ind}{{"));
+                        close_at.insert(e);
+                    }
+                    None => {
+                        out.push(format!("{ind}{{ {} }}", l.trim()));
+                        continue;
+                    }
+                }
+            }
+        } else if k > ra && k < re && lines[k - 1].trim() != CFG && l.trim().split(':').next().is_some_and(|f| dead_fields.contains(f.trim())) {
+            out.push(format!("{ind}{CFG}"));
+        } else if k > sa && k < se && lines[k - 1].trim() != CFG && l.trim().split(':').next().is_some_and(|f| dead_s1.contains(f.trim())) {
+            out.push(format!("{ind}{CFG}"));
+        } else if k == s1n {
+            let body = l.trim().strip_prefix("Stage1 { ")?.strip_suffix(" }")?;
+            let items: Vec<String> = super::bytes::split_args(body).into_iter().map(|it| {
+                let f = it.split(':').next().unwrap_or("").trim();
+                if dead_s1.contains(f) { format!("{CFG} {}", it.trim()) } else { it.trim().to_owned() }
+            }).collect();
+            out.push(format!("{ind}Stage1 {{ {} }}", items.join(", ")));
+            continue;
+        } else if k == na {
+            let body = l.trim().strip_prefix("Stage1Run { ")?.strip_suffix(" }")?;
+            let items: Vec<String> = super::bytes::split_args(body).into_iter().map(|it| {
+                let f = it.split(':').next().unwrap_or("").trim();
+                if dead_fields.contains(f) { format!("{CFG} {}", it.trim()) } else { it.trim().to_owned() }
+            }).collect();
+            out.push(format!("{ind}Stage1Run {{ {} }}", items.join(", ")));
+            continue;
+        }
+        out.push((*l).to_owned());
+    }
+    Some(out.join("\n"))
+}
+
+/// Each line of `lines` as the product reads it: a test build's statement (a line after `#[cfg(feature =
+/// "test-hooks")]`, or its block; one in a line, to its `;`) empty.
+fn product_lines(lines: &[&str]) -> Vec<String> {
+    const CFG: &str = "#[cfg(feature = \"test-hooks\")]";
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim() == CFG && i + 1 < lines.len() {
+            out.push(String::new());
+            i += 1;
+            // Past the item's other attributes and its doc.
+            while i + 1 < lines.len() && (lines[i].trim_start().starts_with("#[") || lines[i].trim_start().starts_with("///")) {
+                out.push(String::new());
+                i += 1;
+            }
+            let ind = lines[i].len() - lines[i].trim_start().len();
+            let block = lines[i].trim_end().ends_with('{');
+            out.push(String::new());
+            if block {
+                i += 1;
+                while i < lines.len() {
+                    out.push(String::new());
+                    let end = lines[i].len() - lines[i].trim_start().len() == ind && lines[i].trim_start().starts_with('}');
+                    i += 1;
+                    if end {
+                        break;
+                    }
+                }
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        // A comment reads nothing.
+        if lines[i].trim_start().starts_with("//") {
+            out.push(String::new());
+            i += 1;
+            continue;
+        }
+        // In a line: from the attribute to its statement's `;`.
+        let mut l = lines[i].to_owned();
+        while let Some(p) = l.find(CFG) {
+            let rest = &l[p + CFG.len()..];
+            let mut depth = 0i32;
+            let mut end = None;
+            for (j, ch) in rest.char_indices() {
+                match ch {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    ';' | ',' if depth == 0 => {
+                        end = Some(j);
+                        break;
+                    }
+                    _ => {}
+                }
+                if depth < 0 {
+                    end = Some(j);
+                    break;
+                }
+            }
+            let e = p + CFG.len() + end.unwrap_or(rest.len());
+            l.replace_range(p..e, "");
+        }
+        out.push(l);
+        i += 1;
+    }
+    out
+}
+
+/// The top-level functions of `lines`: each one's name and its first and last line.
+fn top_fns(lines: &[&str]) -> Vec<(String, usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i];
+        let t = l.strip_prefix("pub(super) ").or_else(|| l.strip_prefix("pub ")).unwrap_or(l);
+        let t = t.strip_prefix("unsafe ").unwrap_or(t);
+        if let Some(r) = t.strip_prefix("fn ") {
+            let name: String = r.chars().take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_').collect();
+            if let Some(e) = (i..lines.len()).find(|&j| lines[j] == "}") {
+                out.push((name, i, e));
+                i = e + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Each private function no product line calls a test build's (decision 0703 step 59), through the functions only
+/// such functions call: the windows only the test build's walk reads (`lex_walked`) are no product code. A `pub`
+/// function, one a macro names and `main` stay.
+pub(super) fn unread_fns_for_tests(text: &str) -> String {
+    const CFG: &str = "#[cfg(feature = \"test-hooks\")]";
+    let lines: Vec<&str> = text.split('\n').collect();
+    let product = product_lines(&lines);
+    let fns: Vec<(String, usize, usize)> = top_fns(&lines).into_iter().filter(|(n, a, _)| n != "main" && !lines[*a].starts_with("pub") && !product[*a].is_empty()).collect();
+    let word_at = |l: &str, name: &str| l.match_indices(name).any(|(p, _)| !l[..p].ends_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_') && !l[p + name.len()..].starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_'));
+    // Each line's function, of those.
+    let mut owner: Vec<Option<usize>> = vec![None; lines.len()];
+    for (i, (_, a, b)) in fns.iter().enumerate() {
+        for o in &mut owner[*a..=*b] {
+            *o = Some(i);
+        }
+    }
+    // Each function's lines that name it, outside its own.
+    let named: Vec<Vec<usize>> = fns.iter().enumerate().map(|(i, (name, _, _))| (0..lines.len()).filter(|&k| owner[k] != Some(i) && word_at(&product[k], name)).collect()).collect();
+    let mut dead: HashSet<usize> = HashSet::new();
+    loop {
+        let mut more = false;
+        for i in 0..fns.len() {
+            if dead.contains(&i) {
+                continue;
+            }
+            let called = named[i].iter().any(|&k| owner[k].is_none_or(|o| !dead.contains(&o)));
+            if !called {
+                dead.insert(i);
+                more = true;
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    if dead.is_empty() {
+        return text.to_owned();
+    }
+    // The attribute before the function's own attributes and doc, after its doc.
+    let firsts: HashSet<usize> = dead.iter().map(|&i| fns[i].1).collect();
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len() + firsts.len());
+    for (k, l) in lines.iter().enumerate() {
+        if firsts.contains(&k) {
+            out.push(CFG);
+        }
+        out.push(l);
+    }
+    out.join("\n")
 }

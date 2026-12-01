@@ -18,9 +18,9 @@ typedef struct MmaArgs {
 UKL_REFLECT_STRUCT(MmaArgs, K, la, lb, lc, tile, shared_mem)
 
 // The shapes the backend gives each type, its SIMD width and an emulated owner's lanes (R1).
-DEFINE_KERNEL2(tests, t_mma_consts,
-               RWBUFFER, uint32_t, out, "[27]",
-               GID0,     uint32_t, i,   )
+UKL_DEFINE_KERNEL(tests, t_mma_consts,
+                  RWBUFFER, uint32_t, out, "[27]",
+                  GID0,     uint32_t, i,   )
 {
     if (i != 0u)
         return;
@@ -41,15 +41,15 @@ DEFINE_KERNEL2(tests, t_mma_consts,
 // C (as it holds) += A · B over one 64×64 block, for type `T` into `C` (`CT` in memory), `ET` A's and B's elements in
 // memory (each `UKL_MMA_PACK(T)` of T's).
 #define T_MMA_KERNEL(T, C, CT, ET)                                                                                      \
-    DEFINE_KERNEL2(tests, t_mma_##T,                                                                                    \
-                   ARGS,     MmaArgs, args, ,                                                                           \
-                   ROBUFFER, ET,      A,    "[64 * K]",                                                                 \
-                   ROBUFFER, ET,      B,    "[64 * K]",                                                                 \
-                   RWBUFFER, CT,      Cm,   "[64 * 64]",                                                                \
-                   SHARED,   ET,      As,   64 * 32,                                                                    \
-                   SHARED,   ET,      Bs,   64 * 32,                                                                    \
-                   LID0,     uint32_t, lid, ,                                                                           \
-                   LSZ0,     uint32_t, lsz, )                                                                           \
+    UKL_DEFINE_KERNEL(tests, t_mma_##T,                                                                                    \
+                      ARGS,     MmaArgs, args, ,                                                                           \
+                      ROBUFFER, ET,      A,    "[64 * K]",                                                                 \
+                      ROBUFFER, ET,      B,    "[64 * K]",                                                                 \
+                      RWBUFFER, CT,      Cm,   "[64 * 64]",                                                                \
+                      SHARED,   ET,      As,   64 * 32,                                                                    \
+                      SHARED,   ET,      Bs,   64 * 32,                                                                    \
+                      LID0,     uint32_t, lid, ,                                                                           \
+                      LSZ0,     uint32_t, lsz, )                                                                           \
     {                                                                                                                   \
         UklMmaAt at = ukl_mma_at(lid);                                                                                  \
         uint32_t owner = ukl_mma_owner(lid), owners = lsz / UKL_MMA_LANES;                                              \
@@ -101,11 +101,11 @@ T_MMA_KERNEL(b1, i32, int32_t, uint64_t)
 
 // Each element's coordinates through `UKL_MMA_EACH` (R4): the f32 block's elements set to `row × 256 + col` of the
 // block, the i32 block's to 7 plus `row × 16 + col` of the fragment, both stored row-major.
-DEFINE_KERNEL2(tests, t_mma_each,
-               RWBUFFER, float,    Cf,  "[64 * 64]",
-               RWBUFFER, int32_t,  Ci,  "[64 * 64]",
-               LID0,     uint32_t, lid, ,
-               LSZ0,     uint32_t, lsz, )
+UKL_DEFINE_KERNEL(tests, t_mma_each,
+                  RWBUFFER, float,    Cf,  "[64 * 64]",
+                  RWBUFFER, int32_t,  Ci,  "[64 * 64]",
+                  LID0,     uint32_t, lid, ,
+                  LSZ0,     uint32_t, lsz, )
 {
     UklMmaAt at = ukl_mma_at(lid);
     uint32_t owner = ukl_mma_owner(lid), owners = lsz / UKL_MMA_LANES;
@@ -114,11 +114,11 @@ DEFINE_KERNEL2(tests, t_mma_each,
         uint32_t ci = (f / fn) * UKL_MMA_M(f16), cj = (f % fn) * UKL_MMA_N(f16);
         ukl_mma_c_f32 c;
         ukl_mma_fill_c_f32(&c, 0.0f, at);
-        UKL_MMA_EACH(c, at, row, col, v) { v = (float)((ci + row) * 256u + cj + col); }
+        UKL_MMA_EACH(f32, c, at, row, col, v) { v = (float)((ci + row) * 256u + cj + col); }
         ukl_mma_store_c_f32(&c, Cf + ci * 64u + cj, 64u, UKL_ROW_MAJOR, at);
         ukl_mma_c_i32 d;
         ukl_mma_fill_c_i32(&d, 7, at);
-        UKL_MMA_EACH(d, at, row, col, v) { v += (int32_t)(row * 16u + col); }
+        UKL_MMA_EACH(i32, d, at, row, col, v) { v += (int32_t)(row * 16u + col); }
         ukl_mma_store_c_i32(&d, Ci + ci * 64u + cj, 64u, UKL_ROW_MAJOR, at);
     }
 }
@@ -143,12 +143,12 @@ UKL_REFLECT_STRUCT(RateArgs, reps, which)
         }                                                                                                               \
         ukl_mma_store_c_##C(&c, (UKL_GLOBAL CT*)out + 256u * owner, 16u, UKL_ROW_MAJOR, at);                            \
     }
-DEFINE_KERNEL2(tests, t_mma_rate,
-               ARGS,     RateArgs, args, ,
-               ROBUFFER, uint64_t, mem,  "[1024]",
-               RWBUFFER, uint32_t, out,  "[256]",
-               GID0,     uint32_t, gid,  ,
-               LID0,     uint32_t, lid,  )
+UKL_DEFINE_KERNEL(tests, t_mma_rate,
+                  ARGS,     RateArgs, args, ,
+                  ROBUFFER, uint64_t, mem,  "[1024]",
+                  RWBUFFER, uint32_t, out,  "[256]",
+                  GID0,     uint32_t, gid,  ,
+                  LID0,     uint32_t, lid,  )
 {
     UklMmaAt at = ukl_mma_at(lid);
     const uint32_t owner = gid / UKL_MMA_LANES;

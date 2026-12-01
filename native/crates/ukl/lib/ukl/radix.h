@@ -41,12 +41,21 @@
 // them, a block between barriers looping over its own. The CPU's groups are narrow (each of a group's threads is a
 // coroutine its barriers switch); a GPU's are `UKL_RADIX_THREADS`, its code a thread each. A thread running several
 // matches each one's digits in its SIMD group, so its rank groups are SIMD groups.
+// A GPU's group narrower than the tile (`UKL_MAX_BARRIER_WIDTH`) runs as many as its threads fall short.
 #ifndef UKL_RADIX_VT_MAX
 #if defined(UKL_CPU)
 #define UKL_RADIX_VT_MAX 8u
+#elif UKL_MAX_BARRIER_WIDTH < UKL_RADIX_THREADS
+#define UKL_RADIX_VT_MAX (UKL_RADIX_THREADS / UKL_MAX_BARRIER_WIDTH)
 #else
 #define UKL_RADIX_VT_MAX 1u
 #endif
+#endif
+// The library's radix kernels' threads a group: the tile's, or the device's barrier width where narrower.
+#if UKL_MAX_BARRIER_WIDTH < UKL_RADIX_THREADS
+#define UKL_RADIX_LSZ UKL_MAX_BARRIER_WIDTH
+#else
+#define UKL_RADIX_LSZ UKL_RADIX_THREADS
 #endif
 
 typedef struct UklRadixArgs {
@@ -62,31 +71,31 @@ UKL_INLINE uint32_t ukl_radix_row(uint32_t tile, uint32_t k, uint32_t t) { retur
 
 // The kernels for a key type: `ukl_radix_<Suffix>_hist`, `ukl_radix_<Suffix>_scatter`.
 #define UKL_DEFINE_RADIX_KERNELS(Suffix, K)                                                                             \
-    DEFINE_KERNEL2(ukl, ukl_radix_##Suffix##_hist,                                                                      \
-                   ARGS,     UklRadixArgs, args, ,                                                                      \
-                   ROBUFFER, K,            keys, "[n]",                                                                 \
-                   RWBUFFER, uint32_t,     hist, "[256 * tiles]",                                                       \
-                   SHARED,   uint32_t,     h,    UKL_RADIX_DIGITS,                                                      \
-                   TGID0,    uint32_t,     tile, ,                                                                      \
-                   LID0,     uint32_t,     t,    )                                                                      \
+    UKL_DEFINE_KERNEL(ukl, ukl_radix_##Suffix##_hist,                                                                      \
+                      ARGS,     UklRadixArgs, args, ,                                                                      \
+                      ROBUFFER, K,            keys, "[n]",                                                                 \
+                      RWBUFFER, uint32_t,     hist, "[256 * tiles]",                                                       \
+                      SHARED,   uint32_t,     h,    UKL_RADIX_DIGITS,                                                      \
+                      TGID0,    uint32_t,     tile, ,                                                                      \
+                      LID0,     uint32_t,     t,    )                                                                      \
     {                                                                                                                   \
-        ukl_radix_hist_tile_##Suffix(keys, hist, args, h, tile, t, UKL_RADIX_THREADS);                                                              \
+        ukl_radix_hist_tile_##Suffix(keys, hist, args, h, tile, t, UKL_RADIX_LSZ);                                                              \
     }                                                                                                                   \
-    DEFINE_KERNEL2(ukl, ukl_radix_##Suffix##_scatter,                                                                   \
-                   ARGS,     UklRadixArgs, args,      ,                                                                 \
-                   ROBUFFER, K,            keys,      "[n]",                                                            \
-                   ROBUFFER, uint32_t,     values,    "[n]",                                                            \
-                   ROBUFFER, uint32_t,     offsets,   "[256 * tiles + 1]",                                              \
-                   RWBUFFER, K,            outKeys,   "[n]",                                                            \
-                   RWBUFFER, uint32_t,     outValues, "[n]",                                                            \
-                   SHARED,   uint32_t,     counts,    UKL_RADIX_GROUPS * UKL_RADIX_DIGITS,                              \
-                   SHARED,   uint32_t,     before,    UKL_RADIX_DIGITS,                                                 \
-                   SHARED,   uint32_t,     base,      UKL_RADIX_DIGITS,                                                 \
-                   SHARED,   uint32_t,     digits,    UKL_RADIX_SPILL,                                                  \
-                   TGID0,    uint32_t,     tile,      ,                                                                 \
-                   LID0,     uint32_t,     t,         )                                                                 \
+    UKL_DEFINE_KERNEL(ukl, ukl_radix_##Suffix##_scatter,                                                                   \
+                      ARGS,     UklRadixArgs, args,      ,                                                                 \
+                      ROBUFFER, K,            keys,      "[n]",                                                            \
+                      ROBUFFER, uint32_t,     values,    "[n]",                                                            \
+                      ROBUFFER, uint32_t,     offsets,   "[256 * tiles + 1]",                                              \
+                      RWBUFFER, K,            outKeys,   "[n]",                                                            \
+                      RWBUFFER, uint32_t,     outValues, "[n]",                                                            \
+                      SHARED,   uint32_t,     counts,    UKL_RADIX_GROUPS * UKL_RADIX_DIGITS,                              \
+                      SHARED,   uint32_t,     before,    UKL_RADIX_DIGITS,                                                 \
+                      SHARED,   uint32_t,     base,      UKL_RADIX_DIGITS,                                                 \
+                      SHARED,   uint32_t,     digits,    UKL_RADIX_SPILL,                                                  \
+                      TGID0,    uint32_t,     tile,      ,                                                                 \
+                      LID0,     uint32_t,     t,         )                                                                 \
     {                                                                                                                   \
-        ukl_radix_scatter_tile_##Suffix(keys, values, offsets, outKeys, outValues, args, counts, before, base, digits, tile, t, UKL_RADIX_THREADS __UKL_ARGS);\
+        ukl_radix_scatter_tile_##Suffix(keys, values, offsets, outKeys, outValues, args, counts, before, base, digits, tile, t, UKL_RADIX_LSZ __UKL_ARGS);\
     }
 
 #define UKL_RADIX_NAME(f) f##_u32

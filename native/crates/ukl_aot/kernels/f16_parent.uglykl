@@ -28,23 +28,23 @@
 typedef struct ParentArgs { uint32_t nodes, pad0, pad1, pad2; } ParentArgs;
 UKL_REFLECT_STRUCT(ParentArgs, nodes, pad0, pad1, pad2)
 
-DEFINE_KERNEL2(f16, parent_step,
-               ROBUFFER, uint8_t,    tape,  "[bytes]",
-               ROBUFFER, uint32_t,   view,  "[words]",
-               RWBUFFER, uint32_t,   steps, "[args.nodes]",
-               ARGS,     ParentArgs, args,  ,
-               GID0,     uint32_t,   i,     )
+UKL_DEFINE_KERNEL(f16, parent_step,
+                  ROBUFFER, uint8_t,    tape,  "[bytes]",
+                  ROBUFFER, uint32_t,   view,  "[words]",
+                  RWBUFFER, uint32_t,   steps, "[args.nodes]",
+                  ARGS,     ParentArgs, args,  ,
+                  GID0,     uint32_t,   i,     )
 {
   if(i>=args.nodes)return;
-  uint64_t r=clif_f16_parent_step(tape,view,i);
+  uint64_t r=clif_f16_parent_step(tape,view,tape,i);
   steps[i]=(r&CLIF_T_LINK)!=0u?LINKED|(uint32_t)r:(uint32_t)r;
 }
 
-DEFINE_KERNEL2(f16, parent_link,
-               ROBUFFER, uint32_t,   steps, "[args.nodes]",
-               RWBUFFER, uint32_t,   out,   "[args.nodes + 1]",
-               ARGS,     ParentArgs, args,  ,
-               GID0,     uint32_t,   i,     )
+UKL_DEFINE_KERNEL(f16, parent_link,
+                  ROBUFFER, uint32_t,   steps, "[args.nodes]",
+                  RWBUFFER, uint32_t,   out,   "[args.nodes + 1]",
+                  ARGS,     ParentArgs, args,  ,
+                  GID0,     uint32_t,   i,     )
 {
   if(i>=args.nodes)return;
   uint32_t r=steps[i];
@@ -56,19 +56,19 @@ DEFINE_KERNEL2(f16, parent_link,
     out[args.nodes]=i+1u;
 }
 
-DEFINE_KERNEL2(f16, parent_group,
-               ROBUFFER, uint8_t,    tape,  "[bytes]",
-               ROBUFFER, uint32_t,   view,  "[words]",
-               RWBUFFER, uint32_t,   out,   "[args.nodes]",
-               ARGS,     ParentArgs, args,  ,
-               SHARED,   uint32_t,   steps, 256,
-               GID0,     uint32_t,   i,     ,
-               LID0,     uint32_t,   lid,   )
+UKL_DEFINE_KERNEL(f16, parent_group,
+                  ROBUFFER, uint8_t,    tape,  "[bytes]",
+                  ROBUFFER, uint32_t,   view,  "[words]",
+                  RWBUFFER, uint32_t,   out,   "[args.nodes]",
+                  ARGS,     ParentArgs, args,  ,
+                  SHARED,   uint32_t,   steps, 256,
+                  GID0,     uint32_t,   i,     ,
+                  LID0,     uint32_t,   lid,   )
 {
   uint32_t first=i-lid;
   uint32_t r=CLIF_T_NONE;
   if(i<args.nodes){
-    uint64_t s=clif_f16_parent_step(tape,view,i);
+    uint64_t s=clif_f16_parent_step(tape,view,tape,i);
     r=(s&CLIF_T_LINK)!=0u?LINKED|(uint32_t)s:(uint32_t)s;
   }
   steps[lid]=r;
@@ -77,7 +77,7 @@ DEFINE_KERNEL2(f16, parent_group,
   for(uint32_t k=0u;k<7u&&r!=CLIF_T_NONE&&(r&LINKED)!=0u&&(r&(LINKED-1u))>=first;k++)
     r=steps[(r&(LINKED-1u))-first];
   if(r!=CLIF_T_NONE&&(r&LINKED)!=0u)
-    r=clif_f16_parent(tape,view,r&(LINKED-1u));
+    r=clif_f16_parent(tape,view,tape,r&(LINKED-1u));
   out[i]=r;
 }
 
@@ -106,12 +106,12 @@ DEFINE_KERNEL2(f16, parent_group,
 UKL_INLINE void parent_back_node(UKL_GLOBAL const uint8_t* tape, UKL_GLOBAL const uint32_t* view, UKL_GLOBAL uint32_t* out, UKL_GLOBAL uint32_t* seen, uint32_t nodes, bool filled, uint32_t first, uint32_t lane, uint32_t i)
 {
   if(!filled){
-    if(i<nodes)ukl_atomic_store(&out[i],clif_f16_parent(tape,view,i));
+    if(i<nodes)ukl_atomic_store(&out[i],clif_f16_parent(tape,view,tape,i));
     return;
   }
   uint32_t r=CLIF_T_NONE;
   if(i<nodes){
-    uint64_t s=clif_f16_parent_step(tape,view,i);
+    uint64_t s=clif_f16_parent_step(tape,view,tape,i);
     r=(s&CLIF_T_LINK)!=0u?LINKED|(uint32_t)s:(uint32_t)s;
     ukl_atomic_store(&out[i],r);
   }
@@ -123,25 +123,25 @@ UKL_INLINE void parent_back_node(UKL_GLOBAL const uint8_t* tape, UKL_GLOBAL cons
     if(ukl_sg_published(seen,j,first))
       q=ukl_atomic_load(&out[j]);
     if(q==NOT_READY){
-      uint64_t t=clif_f16_parent_step(tape,view,j);
+      uint64_t t=clif_f16_parent_step(tape,view,tape,j);
       q=(t&CLIF_T_LINK)!=0u?LINKED|(uint32_t)t:(uint32_t)t;
     }
     r=q;
   }
   if(PARENT_BACK_LINKED(r))
-    r=clif_f16_parent(tape,view,r&(LINKED-1u));
+    r=clif_f16_parent(tape,view,tape,r&(LINKED-1u));
   ukl_atomic_store(&out[i],r);
 }
 
-DEFINE_KERNEL2(f16, parent_back,
-               ROBUFFER, uint8_t,    tape,   "[bytes]",
-               ROBUFFER, uint32_t,   view,   "[words]",
-               RWBUFFER, uint32_t,   out,    "[args.nodes]",
-               RWBUFFER, uint32_t,   seen,   "[(args.nodes + 1023) / 1024 + 1]",
-               RWBUFFER, uint32_t,   counts, "[128]",
-               ARGS,     ParentArgs, args,   ,
-               GID0,     uint32_t,   g,      ,
-               LID0,     uint32_t,   lid,    )
+UKL_DEFINE_KERNEL(f16, parent_back,
+                  ROBUFFER, uint8_t,    tape,   "[bytes]",
+                  ROBUFFER, uint32_t,   view,   "[words]",
+                  RWBUFFER, uint32_t,   out,    "[args.nodes]",
+                  RWBUFFER, uint32_t,   seen,   "[(args.nodes + 1023) / 1024 + 1]",
+                  RWBUFFER, uint32_t,   counts, "[128]",
+                  ARGS,     ParentArgs, args,   ,
+                  GID0,     uint32_t,   g,      ,
+                  LID0,     uint32_t,   lid,    )
 {
   uint32_t lane=lid&(UKL_SIMD_WIDTH-1u);
   bool filled=ukl_sg_fill_lanes(seen,(args.nodes+1023u)/1024u+1u,0u,&counts[32],lane);

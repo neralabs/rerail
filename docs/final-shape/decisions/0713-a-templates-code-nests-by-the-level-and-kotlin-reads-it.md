@@ -64,3 +64,31 @@ Relax, on this Mac (no device tests; Metal runs the group as rounds, unchanged h
   answers written again: 244 questions the merged compiler asks).
 - `relax check` of every crate the merge touches: 0 errors, except `rerail-parser-tests` without
   `test-hooks` (its `json.rs` imports `ladder`, a test-hooks module).
+
+## Built again after the 2026-11-30 roll-up
+
+The roll-up merged the three parser feeders (Parser-generators, Go-C-and-C-support, Swift-Kotlin-Scala-support)
+with 0621's nest, as the user chose ("Merge them here and then do the change afterwards"); this puts the hub back
+on the items above, now with the feeders' Kotlin (its `read string` reader, 0703's steps 68 to 95, and its lexing
+from the middle, 0715).
+
+- Item 2, now on the reader: Kotlin's regions are `regions hidden { … }` and its reader's interpolation takes `level
+  lbrace to rbrace max 4 nest 4 depth t_d0 t_d1 else t_deep`, as Python's reader does. Item 3 holds by the reader:
+  its sigil's `${` is the template's opener, read as two bytes.
+- Items 1, 4, 5, 8 as written: `RegionNest` and its body gone; a level accepts a kind that resumes; a kind that
+  nests itself in a level's group is the group's carries (Kotlin's block comments); the JIT keeps open records by
+  depth (`OPEN_SLOTS`).
+- Item 7: the walk keeps its frames as the stack it had (`nest`, `depth`, each a template's kind or a bracket's,
+  bounded by `max`), fed from the level. The feeders' second form (0698's `level` with `frames[(template, level)]`)
+  is removed. A templates' bound below the frames' is refused as not written; Kotlin's are equal, so its loop is
+  the one its lexing from the middle reads (`chunked_nest`), and its Rust is unchanged but for the kinds' numbering.
+  A reader with arms (Python's) lowers its level itself, as before.
+- Python's strata (0732) take only regions whose kinds they walk (no `else`, `nests` or `open`): Kotlin keeps its
+  token loop.
+
+Checked (Relax, `RERAIL_GPU=cpu`): `rerail-kotlin-parser --lib` 97 passed (its answers proved again, its Rust
+written again); `rerail-python-parser` 42, `rerail-rr-parser` 62, `rerail-parser-tests` json 16 (their Rust
+unchanged); `rerail-cpu-stream` 74; `rerail-compiler` 46; `bitlex` 12. `rerail-bitlex` 28 of 31: the three that
+fail (`pythons_loop_has_a_chunked_form`, `kotlins_loop_has_a_chunked_form`,
+`the_lexers_meant_to_run_from_the_middle_have_no_whole_file_pass`) fail the same at the Swift-Kotlin-Scala feeder's
+tip. No corpus runs (Relax tests only).

@@ -62,7 +62,13 @@ struct State {
     open: Vec<(u64, u32)>,
     chunks: Vec<ChunkUse>,
     next_id: u64,
-    retiring: Vec<Retiring>,
+    /// Frees waiting for the GPU uses queued before them, in the order they were freed (their epochs ascending): those
+    /// older than the oldest use still open finish from the front.
+    retiring: std::collections::VecDeque<Retiring>,
+    /// A bit a 64 bytes: where a retiring chunk starts, so a second free of it is found by its bit, not by a scan of
+    /// the frees retiring (thousands at a time where a block's GPU uses overlap: 12 G entries scanned in a run on all,
+    /// under the block's lock, 2026-11-29).
+    retiring_at: Vec<u64>,
     /// The block's memory, handed over by its drop while a use was queued: let go when the last completes.
     gone: Option<Box<dyn FnOnce() + Send>>,
     /// The free chunks by class (decision 0342, amended by 0494 step 6): here, not in the chunks, so a free chunk's
@@ -74,6 +80,8 @@ struct State {
     /// The bytes of free chunks under `GIVE_MIN` freed since their pages were last given, less those taken again: about
     /// what the lists hold in memory. Past `RESIDENT_FREE_MAX` the block trims (`trim_locked`).
     resident_free: usize,
+    /// A trim gives (`trim`): pages go back even where frees hold theirs (`hold_give_backs`).
+    trimming: bool,
 }
 
 /// A block's ledger. The block holds it, and so does every fence with a use of the block, so its memory outlives the
@@ -97,6 +105,14 @@ pub struct Ledger {
     /// Its pages may go to the OS: an anonymous block's (a slab's are the device buffer's, a file's are written back).
     pages: bool,
     ext: Arc<Extent>,
+    /// Kept found by its address with no holder (`Tracked::keep_ledger`: a pool's buffer between leases, decision
+    /// 0745), until a holder takes it again (`Tracked::on`). Not a live block's: `placed_at` passes over it, so a
+    /// stale word that points into an idle buffer is not read as the memory of one (a launch's capture).
+    idle: std::sync::atomic::AtomicBool,
+    /// The outermost live ledger whose memory held all of its own when it was made (a pooled lease's, a lease block's):
+    /// What a reference to its memory names (`named`, decision 0749): a kernel binds the outermost memory, so a
+    /// launch binds few buffers however many leases and blocks lie in them. None: it is outermost itself.
+    outer: Option<Arc<Ledger>>,
 }
 
 /// What is wrong, found under the lock and reported after it is let go (a poisoned ledger would fail every later use).
@@ -178,7 +194,8 @@ impl Ledger {
         // (`Block::over`) or `Tracked`, the inner ledger is the one its address finds (`of_address`).
         let seq = SEQ.fetch_add(1, Relaxed);
         let desc = crate::descriptor::take(base as usize);
-        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, seq, desc, pages, ext });
+        let outer = outermost_holding(base as usize, len.max(1));
+        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, seq, desc, pages, ext, idle: std::sync::atomic::AtomicBool::new(false), outer });
         blocks_mut().insert((l.base, seq), (l.base + len, Arc::downgrade(&l)));
         l
     }
@@ -186,6 +203,17 @@ impl Ledger {
     /// Its descriptor (decision 0740).
     pub fn descriptor(&self) -> u32 {
         self.desc
+    }
+
+    /// The descriptor and base a reference to its memory names (decision 0749): the outermost ledger's whose memory
+    /// held its own when it was made, else its own. A kernel binds that outermost memory's buffer.
+    pub fn named(&self) -> (u32, usize) {
+        self.outer.as_ref().map_or((self.desc, self.base), |o| (o.desc, o.base))
+    }
+
+    /// The ledger `named` names: the outermost one whose memory held its own when it was made, else itself.
+    pub fn outermost(self: &Arc<Self>) -> Arc<Ledger> {
+        self.outer.clone().unwrap_or_else(|| self.clone())
     }
 
     /// Its block's base: where its descriptor's references count from.
@@ -339,6 +367,9 @@ impl Ledger {
     /// pages, none live). The bytes given.
     fn give_free_pages(&self, s: &mut State, at: usize, len: usize) -> usize {
         const PER: usize = PAGE / G;
+        if !s.trimming && !may_give_pages() {
+            return 0;
+        }
         let (p0, p1) = (at / PAGE, (at + len).div_ceil(PAGE));
         let mut given = 0;
         let mut p = p0;
@@ -368,7 +399,10 @@ impl Ledger {
             return 0;
         }
         let mut s = self.lock();
-        self.trim_locked(&mut s)
+        s.trimming = true;
+        let given = self.trim_locked(&mut s);
+        s.trimming = false;
+        given
     }
 
     /// `trim` where the lists' small free chunks hold more than `RESIDENT_FREE_MAX` in memory. The bytes given.
@@ -434,11 +468,12 @@ impl Ledger {
                 Err(format!("a free of {len} bytes at {at}, where no live chunk starts (freed twice, or never handed out)"))
             } else if !all(&s.live, from, to) || any(&s.starts, from + 1, to) || (bit(&s.live, to) && !bit(&s.starts, to)) {
                 Err(format!("a free of {len} bytes at {at}, not the live chunk's length"))
-            } else if s.retiring.iter().any(|r| r.at == at) {
+            } else if bit(&s.retiring_at, from) {
                 Err(format!("a second free of the chunk at {at}, retiring"))
             } else if !s.open.is_empty() {
                 let epoch = s.epoch;
-                s.retiring.push(Retiring { at, len, how, epoch });
+                s.retiring.push_back(Retiring { at, len, how, epoch });
+                set(&mut s.retiring_at, from, from + 1, true);
                 s.epoch += 1;
                 return 0;
             } else {
@@ -510,20 +545,30 @@ impl Ledger {
 
     #[cold]
     fn cpu_locked(&self, at: usize, len: usize, write: bool) {
-        let v = {
-            let s = self.lock();
-            match s.chunks.iter().find(|u| u.at < at + len && at < u.at + u.len && (write || u.access == Access::Write)) {
-                Some(u) => Err(format!(
-                    "a CPU {} of {len} bytes at {at}, with a GPU {:?} of {} bytes at {} queued (wait for its fence first)",
-                    if write { "write" } else { "read" },
-                    u.access,
-                    u.len,
-                    u.at
-                )),
-                None => Ok(()),
-            }
-        };
-        fail(v);
+        fail(self.cpu_queued(at, len, write));
+    }
+
+    /// `cpu_write` or `cpu_read` as a result, for a caller that refuses what it cannot start rather than failing
+    /// (an operation's slots, decision 0736 B1): `Err` says which GPU use is queued over the bytes.
+    pub fn try_cpu(&self, at: usize, len: usize, write: bool) -> Result<(), String> {
+        if self.chunk_uses.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            return Ok(());
+        }
+        self.cpu_queued(at, len, write)
+    }
+
+    fn cpu_queued(&self, at: usize, len: usize, write: bool) -> Result<(), String> {
+        let s = self.lock();
+        match s.chunks.iter().find(|u| u.at < at + len && at < u.at + u.len && (write || u.access == Access::Write)) {
+            Some(u) => Err(format!(
+                "a CPU {} of {len} bytes at {at}, with a GPU {:?} of {} bytes at {} queued (wait for its fence first)",
+                if write { "write" } else { "read" },
+                u.access,
+                u.len,
+                u.at
+            )),
+            None => Ok(()),
+        }
     }
 
     /// Whether no GPU use of the block is queued.
@@ -574,14 +619,15 @@ impl Ledger {
                 }
                 // The block is gone: its chunks with it.
                 s.retiring.clear();
+                s.retiring_at.clear();
                 s.gone.take()
             } else {
-                let ready: Vec<Retiring> = {
-                    let (done, wait) = std::mem::take(&mut s.retiring).into_iter().partition(|r| oldest.is_none_or(|o| o > r.epoch));
-                    s.retiring = wait;
-                    done
-                };
-                for r in ready {
+                // The retiring frees are in epoch order: those before the oldest open use are a prefix.
+                while let Some(r) = s.retiring.front()
+                    && oldest.is_none_or(|o| o > r.epoch)
+                {
+                    let r = s.retiring.pop_front().expect("its front");
+                    set(&mut s.retiring_at, r.at / G, r.at / G + 1, false);
                     self.finish(&mut s, r.at, r.len, r.how);
                 }
                 None
@@ -595,6 +641,12 @@ impl Ledger {
     /// The block is dropped: `release` lets its memory go, now when no GPU use is queued, else when the last one
     /// completes (R5).
     pub(crate) fn let_go(&self, release: Box<dyn FnOnce() + Send>) {
+        self.let_go_as(release, true);
+    }
+
+    /// `let_go`; with `forget` false the ledger stays found by its address (`Tracked::keep_ledger`: memory that
+    /// outlives this holder, a pool's buffer between leases).
+    fn let_go_as(&self, release: Box<dyn FnOnce() + Send>, forget: bool) {
         let key = (self.base, self.seq);
         let desc = self.desc;
         let release: Box<dyn FnOnce() + Send> = Box::new(move || {
@@ -603,10 +655,15 @@ impl Ledger {
             // every live block: on `all` the scan was 16% of the device joins' host side. By its key, in a tree: a
             // sorted vector's insert and remove moved every later entry, a pooled lease's ledger each (`Ledger::new`'s
             // memmove, 0.2 s of the head's on-CPU 66.8 s on m3's `all`).
-            blocks_mut().remove(&key);
+            if forget {
+                blocks_mut().remove(&key);
+            }
             release();
-            // Its descriptor last: no queued work reads it now, and no address finds the ledger.
-            crate::descriptor::give(desc);
+            // Its descriptor last: no queued work reads it now, and no address finds the ledger. A ledger kept found
+            // (a pool's buffer between leases, `forget` false) keeps its descriptor with it.
+            if forget {
+                crate::descriptor::give(desc);
+            }
         });
         let now = {
             let mut s = self.lock();
@@ -630,13 +687,30 @@ impl Ledger {
 pub struct Tracked<T: Send + 'static> {
     value: Option<T>,
     ledger: Arc<Ledger>,
+    /// Its ledger stays found by its address when it is dropped (`keep_ledger`).
+    keep: bool,
 }
 
 impl<T: Send + 'static> Tracked<T> {
     /// `value`, whose memory is the `len` bytes at `base`: found by any address in them while it lives.
     pub fn new(value: T, base: *mut u8, len: usize) -> Tracked<T> {
         let ext = Arc::new(crate::block::Extent::default());
-        Tracked { value: Some(value), ledger: Ledger::new(base, len.max(1), false, ext) }
+        Tracked { value: Some(value), ledger: Ledger::new(base, len.max(1), false, ext), keep: false }
+    }
+
+    /// `value`, held by `ledger`: one a `Tracked` of the same memory kept (`keep_ledger`), quiet now (its holder's
+    /// drop ran once its uses completed). A pool's buffer keeps one ledger from when it is made to when it is
+    /// released: a lease is no new one, and the list every bind reads (`BLOCKS`) is written as buffers are made and
+    /// released, not at every lease and return.
+    pub fn on(value: T, ledger: Arc<Ledger>) -> Tracked<T> {
+        ledger.idle.store(false, std::sync::atomic::Ordering::Release);
+        Tracked { value: Some(value), ledger, keep: false }
+    }
+
+    /// Whether its ledger stays found by its address when it is dropped: the memory outlives this holder, and
+    /// whoever keeps the ledger (`ledger`) forgets it (`forget`) before the memory goes.
+    pub fn keep_ledger(&mut self, keep: bool) {
+        self.keep = keep;
     }
 
     /// Its ledger: what a fence's use of its bytes holds.
@@ -661,7 +735,19 @@ impl<T: Send + 'static> std::ops::DerefMut for Tracked<T> {
 impl<T: Send + 'static> Drop for Tracked<T> {
     fn drop(&mut self) {
         let value = self.value.take();
-        self.ledger.let_go(Box::new(move || drop(value)));
+        if !self.keep {
+            return self.ledger.let_go_as(Box::new(move || drop(value)), true);
+        }
+        // Kept with no holder once its memory is let go: marked before the value goes back (to its pool), so a
+        // holder that takes it then (`on`) marks it held after this.
+        let ledger = self.ledger.clone();
+        self.ledger.let_go_as(
+            Box::new(move || {
+                ledger.idle.store(true, std::sync::atomic::Ordering::Release);
+                drop(value)
+            }),
+            false,
+        );
     }
 }
 
@@ -669,9 +755,31 @@ impl<T: Send + 'static> Drop for Tracked<T> {
 /// to be a block's (`Fence::uses_address`), whoever made the buffer. Read by every bind of every dispatch, on every
 /// thread that encodes one, and written only as a block is made, resized or let go: a reader shares it. As a mutex,
 /// the CPU's join programs' binds queued on it (the data-layer rules over 50 files: 20 of 52 s of CPU in its waits
-/// and wakes, 2026-11-25).
+/// and wakes, 2026-11-25). Keyed by base and then the order made (`Ledger::seq`), each with its end and ledger: a
+/// block made or let go is a tree's insert or remove. As a vector in base order, each moved every entry past it: a
+/// chunk run a unit at a time (decision 0724 §9) holds every unit's tables at once, and the moves and the writes
+/// they held the lock for were a seventh of its run's device joins (200 files, 2026-11-28). A pool's buffer is
+/// listed once while it lives, not at each lease (`Tracked::on`).
 // state: bookkeeping (the blocks in the process, by address: what is mapped, not what a relation has)
 static BLOCKS: RwLock<Live> = RwLock::new(std::collections::BTreeMap::new());
+
+/// Whether the process's device reads memory through the CPU's own page tables (`hold_give_backs`).
+static SHARES_PAGE_TABLES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The device reads memory through the CPU's own page tables (`on`: a GB10's ATS, `rerail_device::device::populates`).
+/// There each give of pages to the OS (`madvise`) flushes the device's translations of the whole process, not just
+/// theirs, and splits the huge page it lies in, so the next GPU work walks the tables again, over 4 KB pages: a
+/// program of seeds ×10 took 48 ms of GPU time after the 359 gives its host side's drops made between launches, 9 ms
+/// with them held (decision 0731). So there a free keeps its pages, and a run's end gives them (`trim_all`). Linux
+/// counts pages given by `MADV_FREE` in a process's memory until it reclaims them anyway.
+pub fn hold_give_backs(on: bool) {
+    SHARES_PAGE_TABLES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a free gives its pages to the OS (`hold_give_backs`).
+pub(crate) fn may_give_pages() -> bool {
+    !SHARES_PAGE_TABLES.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// The next ledger's `seq`.
 static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -737,6 +845,11 @@ pub fn resident_split() -> ([usize; 9], usize) {
     (anon, rest)
 }
 
+/// A ledger a `Tracked` kept (`Tracked::keep_ledger`), no longer found by its address: before its memory goes.
+pub fn forget(ledger: &Arc<Ledger>) {
+    blocks_mut().remove(&(ledger.base, ledger.seq));
+}
+
 /// Every live block's free chunks' pages to the OS (`Ledger::trim`): a run's end. The bytes given.
 pub fn trim_all() -> usize {
     let ledgers: Vec<Arc<Ledger>> = entries(&blocks()).filter_map(|(_, _, l)| l.upgrade()).collect();
@@ -748,6 +861,15 @@ pub fn trim_all() -> usize {
 pub fn of_address(addr: usize) -> Option<Arc<Ledger>> {
     let live = blocks();
     below(&live, addr).filter(|&(_, end, _)| addr < end).find_map(|(_, _, l)| l.upgrade())
+}
+
+/// The outermost live ledger holding all of `[base, base + len)`, as `Ledger::named` names it: the innermost one's
+/// own outermost. None where no live ledger holds it all.
+fn outermost_holding(base: usize, len: usize) -> Option<Arc<Ledger>> {
+    let live = blocks();
+    let (_, end, l) = below(&live, base).find(|&(_, end, _)| base < end)?;
+    let l = l.upgrade()?;
+    (base + len <= end).then(|| l.outermost())
 }
 
 /// Where a live block's memory holding `addr` is, as a join capture reads it (`of_address`'s ledger): its range, its
@@ -763,11 +885,20 @@ pub struct Placed {
     pub path: Option<std::path::PathBuf>,
 }
 
+/// The memory a reference to `addr` names (`Ledger::named`, decision 0749), where it is: the outermost live block or
+/// lease holding the innermost one's memory (a pooled region's lease for a lease in it).
+pub fn placed_outer(addr: usize) -> Option<Placed> {
+    let o = of_address(addr)?.outermost();
+    let live = blocks();
+    let (end, _) = live.get(&(o.base, o.seq))?;
+    Some(Placed { start: o.base, end: *end, kind: o.ext.kind.load(Relaxed), top: o.ext.top.load(Relaxed), anon: o.pages, path: o.ext.path.get().cloned() })
+}
+
 /// The live block whose memory holds `addr` (the innermost), where it is (`Placed`).
 pub fn placed_at(addr: usize) -> Option<Placed> {
     let live = blocks();
     below(&live, addr).filter(|&(_, end, _)| addr < end).find_map(|(start, end, l)| {
-        let l = l.upgrade()?;
+        let l = l.upgrade().filter(|l| !l.idle.load(std::sync::atomic::Ordering::Acquire))?;
         Some(Placed { start, end, kind: l.ext.kind.load(Relaxed), top: l.ext.top.load(Relaxed), anon: l.pages, path: l.ext.path.get().cloned() })
     })
 }
@@ -791,12 +922,15 @@ pub struct Fence {
     /// ledger and pinned its region, so a bind of it again does nothing more. A pass binds the same buffers at each of
     /// its launches: one lookup each, not the ledger's and the pins' (decision 0641).
     done_binds: Mutex<std::collections::HashSet<(usize, bool), rustc_hash::FxBuildHasher>>,
+    /// The ledgers its uses hold (`uses`), by address: whether it holds one is a lookup, not a read of every use (a
+    /// wave of a chunk's units holds thousands, decision 0724 §9).
+    holding: Mutex<std::collections::HashSet<usize, rustc_hash::FxBuildHasher>>,
     signal: Condvar,
 }
 
 impl Fence {
     pub fn new() -> Arc<Fence> {
-        Arc::new(Fence { uses: Mutex::new(Vec::new()), after: Mutex::new(Vec::new()), done: AtomicBool::new(false), committed: AtomicBool::new(false), pinned: Mutex::new(Vec::new()), bound: Mutex::new(Default::default()), done_binds: Mutex::new(Default::default()), signal: Condvar::new() })
+        Arc::new(Fence { uses: Mutex::new(Vec::new()), after: Mutex::new(Vec::new()), done: AtomicBool::new(false), committed: AtomicBool::new(false), pinned: Mutex::new(Vec::new()), bound: Mutex::new(Default::default()), done_binds: Mutex::new(Default::default()), holding: Mutex::new(Default::default()), signal: Condvar::new() })
     }
 
     fn add(&self, ledger: &Arc<Ledger>, access: Access, chunk: Option<(usize, usize)>) {
@@ -807,6 +941,7 @@ impl Fence {
         }
         let (id, epoch) = ledger.begin(access, chunk);
         uses.push((ledger.clone(), id, epoch));
+        self.holding.lock().unwrap_or_else(|e| e.into_inner()).insert(Arc::as_ptr(ledger) as usize);
     }
 
     /// Its work reads or writes the block whose memory holds `addr` (a buffer bound for a kernel, by its contents),
@@ -834,7 +969,7 @@ impl Fence {
 
     /// Its work reads or writes the block of ledger `l` (found by an address, `of_address`), once however often.
     pub fn uses_ledger(&self, l: &Arc<Ledger>) {
-        let known = self.uses.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|u| Arc::ptr_eq(&u.0, l));
+        let known = self.holding.lock().unwrap_or_else(|e| e.into_inner()).contains(&(Arc::as_ptr(l) as usize));
         if !known {
             self.add(l, Access::Write, None);
         }
@@ -902,6 +1037,7 @@ impl Fence {
         };
         self.bound.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.done_binds.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.holding.lock().unwrap_or_else(|e| e.into_inner()).clear();
         // Pins first: a region its work held may go now, its chunk freed while the block's use still holds it.
         let after = std::mem::take(&mut *self.after.lock().unwrap_or_else(|e| e.into_inner()));
         for f in after {

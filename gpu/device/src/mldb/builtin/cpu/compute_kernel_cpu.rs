@@ -54,14 +54,16 @@ pub fn strict_simd() -> bool {
 }
 
 /// The CPU's SIMD groups' lanes: `RERAIL_CPU_SIMD_WIDTH`, else 32.
+/// Read once a process: it is asked at every launch's dispatch.
 pub fn simd_width() -> u32 {
-    match std::env::var("RERAIL_CPU_SIMD_WIDTH") {
+    static WIDTH: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *WIDTH.get_or_init(|| match std::env::var("RERAIL_CPU_SIMD_WIDTH") {
         Err(_) => 32,
         Ok(w) => match w.parse::<u32>() {
             Ok(n) if n.is_power_of_two() && n <= 64 => n,
             _ => panic!("RERAIL_CPU_SIMD_WIDTH={w}: a power of two from 1 to 64"),
         },
-    }
+    })
 }
 
 /// Each thread's stack.
@@ -161,9 +163,14 @@ impl CpuBuffer {
         self.0.len
     }
 
-    /// The kernels' address of the buffer: the host's.
-    pub fn device_address(&self) -> u64 {
+    /// The address a launch binds it as: the host's (its kernels are the host's code).
+    pub(crate) fn device_address(&self) -> u64 {
         self.0.ptr as u64
+    }
+
+    /// Whether `other` is this buffer (a clone of it), not another over the same memory.
+    pub fn same(&self, other: &CpuBuffer) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub fn to_owned(&self) -> CpuBuffer {
@@ -221,6 +228,17 @@ pub fn transfer_to_device_immutable<T: crate::Pod>(device: &CpuDevice, data: &[T
     let b = alloc_uninitialized_array_sync::<T>(device, data.len());
     unsafe { std::ptr::copy_nonoverlapping(data.as_ptr().cast::<u8>(), b.contents().cast::<u8>(), std::mem::size_of_val(data)) };
     b
+}
+
+/// `dst.len()` bytes of `buffer` from `offset` into `dst` (its writers completed): the CPU device's memory of its own,
+/// as a discrete GPU's is (`alloc_private`'s, a forced replica's).
+pub fn copy_to_host_sync(buffer: &CpuBuffer, offset: u64, dst: &mut [u8]) -> Result<(), String> {
+    if offset + dst.len() as u64 > buffer.length() {
+        return Err(format!("a read of {} bytes at {offset} past a buffer of {}", dst.len(), buffer.length()));
+    }
+    // SAFETY: the range lies in the buffer, and its writers completed.
+    unsafe { std::ptr::copy_nonoverlapping(buffer.contents().cast::<u8>().add(offset as usize), dst.as_mut_ptr(), dst.len()) };
+    Ok(())
 }
 
 /// `transferToHostSync`: the first `length` elements (the work writing them must have completed).
@@ -575,8 +593,6 @@ struct Worker {
     stacks: Option<crate::os::Stacks>,
     page: usize,
     sched: Vec<u64>,
-    /// Its work runs in its flush (`CpuQueueRoot::inline`): a host signal it waits for must have come.
-    inline: bool,
 }
 
 impl Worker {
@@ -592,22 +608,18 @@ impl Worker {
     }
 }
 
-/// What a queue's work goes to (`metal::CommandQueue`): a thread that runs the work its queues flush, in order; or
-/// (`inline`) the flushing thread itself, its work done when the flush returns.
+/// What a queue's work goes to (`metal::CommandQueue`): a thread that runs the work its queues flush, in order.
 #[derive(Clone)]
 pub struct CpuQueueRoot(Root);
 
 #[derive(Clone)]
 enum Root {
     Thread(Arc<Mutex<mpsc::Sender<Batch>>>),
-    /// The workers between flushes (a flush takes one, or makes one, and gives it back): each flush's on its own
-    /// thread, so the flushing threads' work runs side by side, as each one's caller's.
-    Inline(Arc<Mutex<Vec<Worker>>>),
 }
 
 impl Worker {
     fn new() -> Worker {
-        Worker { stacks: None, page: crate::os::page_bytes(), sched: vec![0; SCHED_BYTES / 8], inline: false }
+        Worker { stacks: None, page: crate::os::page_bytes(), sched: vec![0; SCHED_BYTES / 8] }
     }
 
     /// The ops of a batch in order, the first error stopping them, and the seconds they took.
@@ -624,13 +636,6 @@ impl Worker {
 }
 
 impl CpuQueueRoot {
-    /// A root whose work runs on the thread that flushes it, in the flush (the engine's CPU joins': each job's
-    /// launches on its own thread, beside the others' as the machine's pool runs them). Its work cannot wait for a
-    /// host signal that comes after its flush: such a wait fails.
-    pub fn inline(_device: CpuDevice) -> CpuQueueRoot {
-        CpuQueueRoot(Root::Inline(Arc::default()))
-    }
-
     pub fn new(_device: CpuDevice) -> CpuQueueRoot {
         let (tx, rx) = mpsc::channel::<Batch>();
         std::thread::Builder::new()
@@ -711,10 +716,7 @@ impl CpuComputeQueue {
     /// Holds the root's later work until the host signals `event` with `value` or more (Metal's `encodeWaitForEvent`).
     pub fn wait_for_event(&self, event: &CpuSharedEvent, value: u64) {
         let event = event.clone();
-        self.push(move |w| {
-            if w.inline && event.signaled_value() < value {
-                return Err(format!("a wait for a host signal ({value}) in work that runs as it is flushed, before it"));
-            }
+        self.push(move |_| {
             event.wait_for(value);
             Ok(())
         });
@@ -742,12 +744,6 @@ impl CpuComputeQueue {
                 // The flusher's run, where it holds one (a run's thread, or a test's): never a read outside any run.
                 let run = rerail_context::starter_object().and_then(|_| rerail_context::job_run());
                 tx.lock().unwrap().send(Batch { ops, done: done.clone(), run }).expect("the CPU queue's thread is gone")
-            }
-            Root::Inline(workers) => {
-                let mut w = workers.lock().unwrap().pop().unwrap_or_else(Worker::new);
-                w.inline = true;
-                *done.result.lock().unwrap() = Some(w.run(ops));
-                workers.lock().unwrap().push(w);
             }
         }
         CpuComputeEvent { done }
@@ -797,15 +793,6 @@ enum Grid {
 /// The groups a Rust launch has at least for the pool's threads to run them (`Run::Host`), and the groups a task of
 /// theirs takes at least.
 const POOL_GROUPS: u64 = 32;
-/// The groups from which an inline flush's launch (`CpuQueueRoot::inline`, the engine's CPU joins) is offered to the
-/// engine's pool (`cores_map`). Its thread is one of that pool's, beside the other strata's: a smaller launch offered
-/// wakes idle threads for little work, and gains no wall. The data layer's 57 rules over 50 files, every inline launch
-/// of 32 groups or more split (rayon's `into_par_iter` then): 17.3-18.9 s user, 3.9-4.8 s sys; from 4096: 16.7 s, 2.6
-/// s; none split: 16.3-16.7 s, 2.1 s; the wall the same (7.1-8.7 s against 7.2-7.5 s). Offered by `cores_map`, `all`
-/// with the join program and the `.rerail` Python analysis on m3 (load 16-36), two runs each: from 32 groups 127.2,
-/// 123.0 s user and 17.2, 21.9 s sys; from 256: 127.8, 115.5 s and 14.3, 18.7 s; from 4096: 110.5, 116.2 s and 12.9,
-/// 15.2 s; never: 112.8, 119.0 s and 12.5, 13.5 s; the wall within the load's noise (29.6-41.0 s).
-const INLINE_POOL_GROUPS: u64 = 4096;
 const POOL_TASK_GROUPS: u64 = 4;
 
 /// A Rust launch's arguments (`Run::Host`), read by its groups on the pool's threads: the addresses of the launch's
@@ -929,12 +916,11 @@ impl CpuBindContext<'_> {
                     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         // A launch of few groups on this thread: waking the pool's threads for it costs more than its
                         // groups (a recursive stratum's rounds are thousands of launches of a few groups each).
-                        if groups < POOL_GROUPS || (w.inline && groups < INLINE_POOL_GROUPS) {
+                        if groups < POOL_GROUPS {
                             (0..groups).for_each(one);
                         } else {
                             // Offered to the cores (`cores_map`): the threads free take its groups' tasks as they
-                            // finish theirs, this one too; on the flushing thread (inline), the pool's it is on, else
-                            // its flusher's run's machine's.
+                            // finish theirs, this one too; its flusher's run's machine's.
                             rerail_context::cores_map(groups as usize, POOL_TASK_GROUPS as usize, 0, |r| r.for_each(|i| one(i as u64)));
                         }
                     }));
@@ -1003,14 +989,14 @@ struct Args {
 UKL_REFLECT_STRUCT(Args, n)
 
 // Each thread's value through threadgroup memory and a barrier, then summed across its SIMD group by shuffles.
-DEFINE_KERNEL2(t, t_group,
-               ARGS,     Args,     args, ,
-               RWBUFFER, uint32_t, out,  "[n]",
-               RWLOCAL,  uint32_t, tmp,  "[64]",
-               LID0,     uint32_t, lid,  ,
-               LSZ0,     uint32_t, lsz,  ,
-               TGID0,    uint32_t, g,    ,
-               LANE,     uint32_t, lane, )
+UKL_DEFINE_KERNEL(t, t_group,
+                  ARGS,     Args,     args, ,
+                  RWBUFFER, uint32_t, out,  "[n]",
+                  RWLOCAL,  uint32_t, tmp,  "[64]",
+                  LID0,     uint32_t, lid,  ,
+                  LSZ0,     uint32_t, lsz,  ,
+                  TGID0,    uint32_t, g,    ,
+                  LANE,     uint32_t, lane, )
 {
     tmp[lid] = g * 1000u + lid;
     ukl_tg_barrier();
@@ -1022,9 +1008,9 @@ DEFINE_KERNEL2(t, t_group,
 
 // Lane 0 ends straight after a reduction: the CPU runs a group's lanes one after another, so the others read the
 // reduction's values after lane 0 is done, and it is in the reduction still.
-DEFINE_KERNEL2(t, t_ends_after,
-               RWBUFFER, uint32_t, out, "[32]",
-               LID0,     uint32_t, lid, )
+UKL_DEFINE_KERNEL(t, t_ends_after,
+                  RWBUFFER, uint32_t, out, "[32]",
+                  LID0,     uint32_t, lid, )
 {
     uint32_t m = ukl_sg_min(lid == 0u ? 7u : 100u + lid);
     if (lid == 0u)
@@ -1033,9 +1019,9 @@ DEFINE_KERNEL2(t, t_ends_after,
 }
 
 // A SIMD group split: half its lanes at a threadgroup barrier, half at a shuffle that needs them all.
-DEFINE_KERNEL2(t, t_divergent,
-               RWBUFFER, uint32_t, out, "[1]",
-               LID0,     uint32_t, lid, )
+UKL_DEFINE_KERNEL(t, t_divergent,
+                  RWBUFFER, uint32_t, out, "[1]",
+                  LID0,     uint32_t, lid, )
 {
     if (lid < 16u)
         ukl_tg_barrier();
@@ -1089,8 +1075,8 @@ DEFINE_KERNEL2(t, t_divergent,
     #[test]
     fn a_join_kernel_without_rust_is_refused() {
         let Some((device, lib)) = compile("t.uglykl", KERNELS) else { return };
-        let e = lib.get_function(&device, "join_phase").err().expect("a join kernel without Rust refused");
-        assert!(e.contains("join kernel join_phase has no Rust"), "{e}");
+        let e = lib.get_function(&device, "join_run").err().expect("a join kernel without Rust refused");
+        assert!(e.contains("join kernel join_run has no Rust"), "{e}");
         assert!(matches!(lib.get_function(&device, "t_group").unwrap().entry, Run::Compiled(_)));
     }
 

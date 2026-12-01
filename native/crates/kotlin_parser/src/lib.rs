@@ -227,7 +227,7 @@ pub fn from_output(compiled: Output, lap: &mut dyn FnMut(&'static str, std::time
     let tier2 = native_cpu_stream::compile_cut(&native, &cut).map_err(|e| format!("Cranelift: {e:?}"))?;
     lap("tier 2 Cranelift");
     let parser = native_cpu_stream::Parser::with_tiers(&native, &cut, tier1, tier2);
-    Ok(Compiled { parser, program, words: compiled.words, machine: compiled.machine, proofs: compiled.proofs, numbers: Default::default() })
+    Ok(Compiled { parser, program, words: compiled.words.clone(), machine: compiled.machine.clone(), proofs: compiled.proofs.clone(), numbers: Default::default() })
 }
 
 impl Compiled {
@@ -303,6 +303,8 @@ pub fn lean_text(src: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod chunked_tests;
 
 /// Texts with a block comment that starts a line before a token that goes on the line before:
 /// lost where the lean parser asks for a semicolon there, any comment inside brackets (decision

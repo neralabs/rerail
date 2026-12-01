@@ -1,7 +1,15 @@
 # 0633: A split is decided at `as` by the trial read's pattern
 
-Status: decided (2026-11-23, on the standing order to make the Kotlin parser's Rust read as the lean
-parser's does). Follows 0630, 0632.
+Status: built, not a decision of the user. Claude wrote this record and chose its approach on 2026-11-23, working
+under the user's session goal "get the Rust code in phase 1 and phase 2 AS FUNCTIONALLY IDENTICAL AS POSSIBLE to the
+lean rust code" (a Stop hook). The user asked for lean's behavior; the user did not choose token patterns, and was
+not asked. A trial read, which is what the lean parser does (`split_operand_reads`), was not weighed against them.
+The patterns are not lean's shape: they approximate its trial read, conservatively, and refuse the rest. Follows
+0630, 0632.
+
+Replaced by decision 0703 step 63 (2026-11-28): the split is decided by the trial read itself, as the lean
+parser's `split_operand_reads`, at the user's request; the split's token patterns are gone from
+the grammar. Its runs that take a bracket's contents whole (`nest (O to C whole)`) stay, for other marks.
 
 ## Intro
 
@@ -19,7 +27,7 @@ trial stops or fails, it keeps the type whole. After 0632:
 - Outside splits, a spaced generic call read differently: lean reads `val x = a < b > (c)` as a call
   (`type_args_end` asks nothing of blanks), the grammar as a comparison. `f <T>()` was refused.
 
-## The decision
+## What was built
 
 - **A run takes a bracket's contents whole.** `nest (O to C whole)`, as the lean parsers read a
   bracket's contents in full: inside that depth, any token is the run's. The run's choices and marks are

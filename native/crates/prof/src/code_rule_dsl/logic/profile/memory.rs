@@ -148,7 +148,7 @@ fn holders() -> [usize; 24] {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let (live, idle) = (0, 0);
     let sqlite = unsafe { rusqlite::ffi::sqlite3_memory_used() }.max(0) as usize;
-    let (host, host_free) = rerail_accel::blocks::host_held();
+    let (host, host_free, _) = rerail_accel::blocks::host_held();
     let host_free_resident = rerail_accel::blocks::host_free_resident();
     let (stacks, long) = (rerail_blocks::scratch::resident(), rerail_blocks::long::resident());
     // The host blocks' bytes in memory, measured: their used bytes count room reserved and never written.
@@ -281,8 +281,17 @@ pub(super) fn sample() {
             // pages (`mincore`), which on every rising tick took a core (8,072 of a 30 s sample's, the data layer,
             // 2026-11-28): they are read again for a kept row, or a peak 8 MB or 250 ms past the last read.
             let (mut held, mut held_at, mut held_fp) = ([0usize; 24], f64::NEG_INFINITY, 0u64);
+            // Its pause is at least 19 times its last sample's work: a sample reads each live block's resident pages
+            // (`mincore`, `ledger::resident_split`), which holds the process's map while workers fault and map pages.
+            // Every 5 ms over the gigabytes of blocks a large run holds, the sampler was always at it, and the run took
+            // twice its time (idc_0729 on 1,700 files, a stage handing on its rows: 120 s, 79 s sampling each second). The
+            // holders' read (below) is the costliest part, and is itself made rarely.
+            let every = std::time::Duration::from_millis(every_ms);
+            let mut woke: Option<std::time::Instant> = None;
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(every_ms));
+                let pause = woke.map_or(every, |w| every.max(w.elapsed() * 19));
+                std::thread::sleep(pause);
+                woke = Some(std::time::Instant::now());
                 // The queues the system's nameless threads serve, about every 50 ms (`note_dispatch_labels`).
                 ticks += 1;
                 if ticks.is_multiple_of((50 / every_ms.max(1)).max(1)) {

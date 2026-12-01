@@ -98,6 +98,8 @@ pub mod code_rule_dsl {
             pub mod each_limit_tests;
         #[cfg(test)]
             pub mod tests;
+        #[cfg(test)]
+            pub mod rerail_pack_tests;
         #[allow(unused_imports)]
         use super::json::invalid;
         #[allow(unused_imports)]

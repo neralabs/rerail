@@ -84,7 +84,7 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
         }
         // A keyed probe of a held input (E5): the index it reads on its key's columns, whatever its form (the order a
         // probe makes, an index in the input's block, a kept chain): its probes, the rows its input held, and this
-        // plan as a reader. The search prices the probe by it (`orders_available`); a membership test's is E2's.
+        // plan as a reader. The search prices the probe by it (`orders_of`); a membership test's is E2's.
         if let Step::Atom { src: Src::In(rel, ix), keys, .. } | Step::Scalar { src: Src::In(rel, ix), keys, .. } = &j.steps[i]
             && !keys.is_empty()
             && needs(j, i).is_none()
@@ -147,27 +147,38 @@ impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Readers {
     }
 }
 
-/// Decision 0706 §3: the orders the search prices with. Each order the run's readers have probed is scheduled: built
-/// ahead of its level (`orders_ahead`) at its build over the rows its input held, shared by the plans that read it.
-/// One not listed is absent, its whole build the price of the plan that would read it first.
-pub fn orders_available() -> access::Available {
-    let mut a = access::Available::default();
+/// Decision 0706 §3: the orders the search prices with, of one relation, `rel`. Each order the run's readers have
+/// probed is scheduled: built ahead of its level (`orders_ahead`) at its build over the rows its input held, shared by
+/// the plans that read it. One not listed is absent, its whole build the price of the plan that would read it first.
+/// Each is given by its columns as a mask, with the share of its build a reader pays. The search asks them a join at a time; every order the run had probed, copied for each search, grew
+/// with the run (2,337 of the plan search's 4,762 busy samples over the data layer's 50 files). An order sorts first
+/// among an access's kinds, and the empty one first among orders, so a relation's orders are one range. Its readers are
+/// a filed record (decision 0742): those of the chunks filed when this one began (`base`), joined by its own.
+pub fn orders_of(rel: &str) -> Vec<(u64, f64)> {
+    let from = Access { rel: rel.to_owned(), kind: Kind::Order(Vec::new()) };
+    /// `rel`'s orders in `r`: a range from `from`.
+    fn orders<'r>(r: Option<&'r Readers>, from: &Access, rel: &'r str) -> impl Iterator<Item = (&'r Access, &'r Vec<u16>, &'r (BTreeSet<u64>, u64))> {
+        r.into_iter().flat_map(move |r| r.0.range(from.clone()..)).take_while(move |(k, _)| k.rel == rel).map_while(|(k, e)| match &k.kind {
+            Kind::Order(cols) => Some((k, cols, e)),
+            _ => None,
+        })
+    }
+    let price = |k: &Access, cols: &[u16], readers: usize, rows: u64| (cols.iter().fold(0u64, |m, &c| m | 1 << c.min(63)), access::build_ns(&k.kind, rows) / f64::from((readers as u32).max(1)));
+    let mut out = Vec::new();
     rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Readers>, own: Option<&Readers>| {
-        let own = own.map(|o| &o.0);
-        for (k, (plans, rows)) in base.iter().flat_map(|b| b.0.iter()) {
-            let (n, rows) = match own.and_then(|o| o.get(k)) {
-                Some((more, rows)) => (plans.union(more).count(), *rows),
-                None => (plans.len(), *rows),
-            };
-            a.0.insert(k.clone(), access::State::Scheduled { cost: access::build_ns(&k.kind, rows), readers: (n as u32).max(1) });
+        for (k, cols, (plans, rows)) in orders(base, &from, rel) {
+            out.push(match own.and_then(|o| o.0.get(k)) {
+                Some((more, rows)) => price(k, cols, plans.union(more).count(), *rows),
+                None => price(k, cols, plans.len(), *rows),
+            });
         }
-        for (k, (plans, rows)) in own.into_iter().flatten() {
+        for (k, cols, (plans, rows)) in orders(own, &from, rel) {
             if !base.is_some_and(|b| b.0.contains_key(k)) {
-                a.0.insert(k.clone(), access::State::Scheduled { cost: access::build_ns(&k.kind, *rows), readers: (plans.len() as u32).max(1) });
+                out.push(price(k, cols, plans.len(), *rows));
             }
         }
     });
-    a
+    out
 }
 
 /// The sources whose walks the run has counted, by index: a chunk's view is counted once (`Use::found`).

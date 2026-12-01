@@ -78,6 +78,18 @@ pub fn whole_relations() -> crate::code_rule_dsl::logic::profile::Bound {
     crate::code_rule_dsl::logic::profile::bind(Whole(true))
 }
 
+/// Bound while a stage's run holds relations for the program's (decision 0734, `phases::Staged::shared`): each is
+/// read past this run, so none is computed only for the keys this run's readers reach. `troot` cut so by a stage's
+/// `xbase` held 8 of its rows, and the program's `xprim`, reading it whole from the stage's entries, found no `&str`
+/// parameter (`rust_calls_program_agrees_with_rust_analyzer`).
+#[derive(Clone, Default)]
+struct KeptWhole(std::sync::Arc<BTreeSet<String>>);
+
+/// While the guard lives, `split_negations` demands none of `rels` (`KeptWhole`).
+pub fn kept_whole(rels: BTreeSet<String>) -> crate::code_rule_dsl::logic::profile::Bound {
+    crate::code_rule_dsl::logic::profile::bind(KeptWhole(std::sync::Arc::new(rels)))
+}
+
 /// What was demanded, and the program's version `placed` with each demandable relation computed for the keys its
 /// readers reach (the module's split, an overlay of `placed`); `None` where nothing is, or where the split would not
 /// stratify or type. `placed` must be the whole program (t36 item 6: `over`).
@@ -90,6 +102,8 @@ pub fn split_negations(placed: &Placed, model: &super::Model) -> Option<(Vec<Str
         return None;
     };
     let mut candidates = over::candidates(&f, placed, model);
+    let kept = crate::code_rule_dsl::logic::profile::bound::<KeptWhole>();
+    candidates.retain(|c| !kept.0.contains(*c));
     // A relation that depends on an answer whose rows are a part of the chunk's inputs (decision 0431 §8: a tape
     // value's `parse_of` or `parsed`, its nodes and text admitted with it) is not demanded: its readers' bodies less it
     // (`pre_<i>`) would read those inputs before the answer, and find nothing of the value (Q325).
@@ -110,6 +124,14 @@ pub fn split_negations(placed: &Placed, model: &super::Model) -> Option<(Vec<Str
             }
         }
         candidates.retain(|c| !above.contains(*c));
+    }
+    // A relation a Rust form reads (its rule only orders it after them, `preparation::forms`) is read whole by it.
+    {
+        use super::super::program_image::fields::ProgramFields;
+        let v = &placed.v;
+        let forms: BTreeSet<String> = ProgramFields::setting_values(&**v, "form").iter().filter_map(|t| t.split_whitespace().next().map(|w| w.trim_matches('"').to_owned())).collect();
+        let read: BTreeSet<&str> = v.rules().filter(|r| forms.contains(v.rel_name(r.head().rel()))).flat_map(|r| r.reads().map(|a| v.rel_name(a.rel()))).collect();
+        candidates.retain(|c| !read.contains(*c));
     }
     if candidates.is_empty() {
         return None;

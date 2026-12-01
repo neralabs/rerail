@@ -29,6 +29,7 @@ pub mod code_rule_dsl {
         pub mod scala_lean;
         pub mod sql_lean;
         pub mod swift_lean;
+        pub mod uglykl;
         pub mod vue_lean;
     }
 }

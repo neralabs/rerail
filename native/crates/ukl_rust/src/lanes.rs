@@ -112,24 +112,41 @@ unsafe fn r64(p: *const u8, o: u64) -> u64 {
 unsafe fn r32(p: *const u8, o: u64) -> u32 {
     p.wrapping_add(o as usize).cast::<u32>().read_unaligned()
 }
-/// The address an offset field at `p + o` names (its own place plus the offset), as the reads' `p + o + *(p + o)`.
+/// The address a floor span (`RelSpan<T>`, decision 0736 flat 9) at `p + o` names, `align` being `T`'s alignment: its
+/// 32-bit offset counts `align`s from its own place rounded down to one (the CLIF's `follow_rel`).
 #[inline(always)]
-unsafe fn follow(p: *const u8, o: u64) -> *const u8 {
-    p.wrapping_add((o as usize).wrapping_add(r64(p, o) as usize))
+unsafe fn follow(p: *const u8, o: u64, align: usize) -> *const u8 {
+    let field = p.wrapping_add(o as usize);
+    let units = field.cast::<i32>().read_unaligned() as isize;
+    field.wrapping_sub(field as usize & (align - 1)).wrapping_offset(units * align as isize)
 }
 
-/// `x * k` in each 64-bit lane, from 32-bit products (NEON multiplies 32 bits at most; a zero-extended product is
-/// one `umull`): the low halves' whole product, then the cross products a word up.
+/// A floor span's length (its u32 after the offset).
 #[inline(always)]
-fn mul64<const N: usize>(x: V<N>, k: u64) -> V<N>
-where
-    LaneCount<N>: SupportedLaneCount,
-{
-    let (lo, hi) = (x.cast::<u32>(), (x >> s64(32)).cast::<u32>());
-    let (kl, kh) = (k as u32, (k >> 32) as u32);
-    let cross = lo * s32(kh) + hi * s32(kl);
-    lo.cast::<u64>() * s64(kl as u64) + (cross.cast::<u64>() << s64(32))
+unsafe fn span_len(p: *const u8, o: u64) -> u32 {
+    r32(p, o + 4)
 }
+
+use core::mem::{align_of, offset_of, size_of};
+use rerail_delta_core::bloom::Bloom;
+use rerail_delta_core::col::IntCol;
+use rerail_delta_core::relation::{Index, Relation};
+use rerail_delta_core::rows::{ColDir, Rows};
+
+const BLOOM_WORDS: u64 = offset_of!(Bloom, words) as u64;
+pub(crate) const REL_ROWS: u64 = offset_of!(Relation, rows) as u64;
+const REL_DEAD: u64 = offset_of!(Relation, dead) as u64;
+const COL_SIZE: usize = size_of::<ColDir>();
+const COL_RUNS: u64 = offset_of!(ColDir, runs) as u64;
+const COL_CHUNK: u64 = offset_of!(ColDir, chunk) as u64;
+const ROWS_MIN_LOG: u64 = offset_of!(Rows, min_log) as u64;
+const ROWS_COLS: u64 = offset_of!(Rows, cols) as u64;
+/// A 4-byte column's `runs` that says its values are signed (`rows::SIGNED`): its high bits the low bits' sign.
+const SIGNED: u32 = rerail_delta_core::rows::SIGNED as u32;
+const _: () = assert!(
+    offset_of!(IntCol, tag) == 0 && offset_of!(IntCol, bits) == 4 && offset_of!(IntCol, rbits) == 12 && offset_of!(IntCol, nruns) == 16
+        && offset_of!(IntCol, base) == 24 && offset_of!(IntCol, slope) == 32 && offset_of!(IntCol, rmin) == 40
+);
 
 /// `clif_rel_key_mix`: a key hash `h` mixed with value `v`.
 #[inline(always)]
@@ -137,8 +154,14 @@ pub fn key_mix<const N: usize>(h: V<N>, v: V<N>) -> V<N>
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    let x = mul64(h ^ v, 0x9E37_79B9_7F4A_7C15);
-    x ^ (x >> s64(29))
+    // `rerail_blocks::mix`, in 32-bit lanes: two independent multiplies, no 64-bit one.
+    let hv = h ^ v;
+    let (x, y) = (hv.cast::<u32>(), (hv >> s64(32)).cast::<u32>());
+    let turn = |z: R<N>| (z << s32(16)) | (z >> s32(16));
+    let a = (x ^ turn(y)) * s32(0x9E37_79B1);
+    let b = (y ^ turn(x)) * s32(0x85EB_CA77);
+    let (a, b) = (a ^ (a >> s32(15)), b ^ (b >> s32(13)));
+    joined(a ^ (b >> s32(16)), b ^ (a >> s32(16)))
 }
 
 /// `clif_bloom_hash` of each lane's key, as its low and high halves (the probe's bits, then its word's choice).
@@ -173,12 +196,12 @@ pub unsafe fn bloom_may<const N: usize>(d: *const u8, lo: R<N>, hi: R<N>) -> M<N
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    let n = r64(d, 8);
+    let n = u64::from(span_len(d, BLOOM_WORDS));
     if n == 0 {
         return Mask::splat(true);
     }
     let word = hi.cast::<u64>() & s64(n.wrapping_sub(1));
-    let w = gather64(Simd::splat(follow(d, 0)).wrapping_add((word << s64(3)).cast::<usize>()));
+    let w = gather64(Simd::splat(follow(d, BLOOM_WORDS, 8)).wrapping_add((word << s64(3)).cast::<usize>()));
     // Five bits of the word, each by six bits of the hash's low half.
     let mut m = s64(0);
     for k in 0..5 {
@@ -193,12 +216,12 @@ pub unsafe fn rel_dead<const N: usize>(d: *const u8, r: R<N>) -> M<N>
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    let n = r64(d, 128);
+    let n = span_len(d, REL_DEAD);
     let w = r >> s32(6);
-    let inside = if n > u32::MAX as u64 { Mask::splat(true) } else { w.simd_lt(s32(n as u32)) };
+    let inside = w.simd_lt(s32(n));
     // A lane past the bits reads word 0's place (the descriptor's, when there are none), and is masked.
     let w = inside.select(w, s32(0));
-    let base = if n == 0 { d } else { follow(d, 120) };
+    let base = if n == 0 { d } else { follow(d, REL_DEAD, 8) };
     let word = gather64(at(base, w, 8));
     let bit = (word >> (r & s32(63)).cast::<u64>()) & s64(1);
     bit.simd_ne(s64(0)).cast::<i32>() & inside
@@ -206,16 +229,16 @@ where
 
 /// A relation's descriptor's indexes (`Relation::indexes`), an index's size, and its fields: its mask, buckets and
 /// rows (`rerail_blocks::relation::Index`; `tests` holds them to it).
-pub(crate) const REL_INDEXES: u64 = 136;
-pub(crate) const INDEX_SIZE: usize = 168;
-pub(crate) const INDEX_MASK: u64 = 24;
-pub(crate) const INDEX_OFFS: u64 = 32;
-pub(crate) const INDEX_ROWS: u64 = 48;
+pub(crate) const REL_INDEXES: u64 = offset_of!(Relation, indexes) as u64;
+pub(crate) const INDEX_SIZE: usize = size_of::<Index>();
+pub(crate) const INDEX_MASK: u64 = offset_of!(Index, mask) as u64;
+pub(crate) const INDEX_OFFS: u64 = offset_of!(Index, offs) as u64;
+pub(crate) const INDEX_ROWS: u64 = offset_of!(Index, rows) as u64;
 
 /// Index `index` of relation `d`: its descriptor.
 #[inline(always)]
 unsafe fn index_of(d: *const u8, index: u32) -> *const u8 {
-    follow(d, REL_INDEXES).wrapping_add(index as usize * INDEX_SIZE)
+    follow(d, REL_INDEXES, align_of::<Index>()).wrapping_add(index as usize * INDEX_SIZE)
 }
 
 /// `clif_rel_group` of relation `d`'s index `index` for key hashes `h`: each lane's group's first place in the index's
@@ -226,11 +249,11 @@ where
     LaneCount<N>: SupportedLaneCount,
 {
     let ix = index_of(d, index);
-    if r64(ix, INDEX_OFFS + 8) == 0 {
+    if span_len(ix, INDEX_OFFS) == 0 {
         return (s32(0), s32(0));
     }
     let slot = h & s64(r64(ix, INDEX_MASK));
-    let a = Simd::splat(follow(ix, INDEX_OFFS)).wrapping_add((slot << s64(2)).cast::<usize>());
+    let a = Simd::splat(follow(ix, INDEX_OFFS, 4)).wrapping_add((slot << s64(2)).cast::<usize>());
     let lo = gather32(a);
     let hi = gather32(a.wrapping_add(Simd::splat(4)));
     (lo, hi - lo)
@@ -242,7 +265,7 @@ pub unsafe fn rel_group_row<const N: usize>(d: *const u8, index: u32, q: R<N>) -
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    gather32_ix(follow(index_of(d, index), INDEX_ROWS), q, 2)
+    gather32_ix(follow(index_of(d, index), INDEX_ROWS, 4), q, 2)
 }
 
 /// `rel_group_row` of `N` consecutive places from `q` of relation `d`'s index `index` (all in its rows): one load.
@@ -251,13 +274,13 @@ pub unsafe fn rel_group_rows<const N: usize>(d: *const u8, index: u32, q: u32) -
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    Simd::from_array((follow(index_of(d, index), INDEX_ROWS).wrapping_add(q as usize * 4) as *const [u32; N]).read_unaligned())
+    Simd::from_array((follow(index_of(d, index), INDEX_ROWS, 4).wrapping_add(q as usize * 4) as *const [u32; N]).read_unaligned())
 }
 
 /// `clif_rel_len` of relation `d`.
 #[inline(always)]
 pub unsafe fn rel_len(d: *const u8) -> u32 {
-    r32(d, 40)
+    rows_len(d.wrapping_add(REL_ROWS as usize))
 }
 
 /// Each lane's place in a column of chunks doubling from `1 << shift` rows: the chunk and the row in it, as
@@ -313,8 +336,9 @@ pub mod int_col {
     pub const AT_BASE: u64 = 24;
     pub const AT_SLOPE: u64 = 32;
     pub const AT_RMIN: u64 = 40;
-    pub const AT_DATA: u64 = 48;
-    pub const AT_RUNS: u64 = 64;
+    /// Its packed values' and its runs' floor spans (`RelSpan<u64>`).
+    pub const AT_DATA: u64 = core::mem::offset_of!(rerail_delta_core::col::IntCol, data) as u64;
+    pub const AT_RUNS: u64 = core::mem::offset_of!(rerail_delta_core::col::IntCol, runs) as u64;
     pub const CONST: u32 = 0;
     pub const PACK: u32 = 1;
     pub const RUNS: u32 = 2;
@@ -357,7 +381,7 @@ pub unsafe fn col_sealed(ic: *const u8, i: u32) -> u64 {
     if tag == CONST {
         return base;
     }
-    let data = follow(ic, AT_DATA);
+    let data = follow(ic, AT_DATA, 8);
     let rbits = u64::from(r32(ic, AT_RBITS));
     let rmask = mask_of(rbits);
     match tag {
@@ -371,7 +395,7 @@ pub unsafe fn col_sealed(ic: *const u8, i: u32) -> u64 {
             base.wrapping_add(t).wrapping_add(r64(ic, AT_RMIN)).wrapping_add(r)
         }
         RUNS => {
-            let starts = follow(ic, AT_RUNS);
+            let starts = follow(ic, AT_RUNS, 8);
             let (mut lo, mut hi) = (0u64, u64::from(r32(ic, AT_NRUNS)));
             while hi - lo > 1 {
                 let mid = lo + ((hi - lo) >> 1);
@@ -385,12 +409,12 @@ pub unsafe fn col_sealed(ic: *const u8, i: u32) -> u64 {
         }
         DICT => {
             let k = packed(data, i * rbits, rmask);
-            base.wrapping_add(packed(follow(ic, AT_RUNS), k * bits, mask))
+            base.wrapping_add(packed(follow(ic, AT_RUNS, 8), k * bits, mask))
         }
         _ => {
             // `GROUPS`: the entries start past the minima's words, `(nruns * bits).div_ceil(64) + 1` of them; an entry's
             // width in its low 7 bits, its residuals' bit offset above.
-            let runs = follow(ic, AT_RUNS);
+            let runs = follow(ic, AT_RUNS, 8);
             let entries = ((u64::from(r32(ic, AT_NRUNS)) * bits).div_ceil(64) + 1) << 6;
             let k = i >> GROUP_LOG;
             let min = packed(runs, k * bits, mask);
@@ -460,7 +484,7 @@ where
 {
     // Each lane's chunk: its word of the directory, by its index from one base (a step's rows' chunks span more than
     // 8 words of it, so one load of 8 would not hold them).
-    let chunks = if one { s64(r64(c, 8 + 8 * seg[0] as u64)) } else { gather64_ix(c.wrapping_add(8), seg, 3) };
+    let chunks = if one { s64(r64(c, COL_CHUNK + 8 * seg[0] as u64)) } else { gather64_ix(c.wrapping_add(COL_CHUNK as usize), seg, 3) };
     if (chunks & s64(SEALED)).simd_eq(s64(0)).all() {
         return col_raw_in(c, chunks, within, i, one);
     }
@@ -488,9 +512,12 @@ where
         }
         gather32(a).cast::<u64>()
     };
-    let dh = r32(c, 4);
+    let dh = r32(c, COL_RUNS);
     if dh == 0 {
         return low;
+    }
+    if dh == SIGNED {
+        return (low.cast::<u32>().cast::<i32>().cast::<i64>()).cast::<u64>();
     }
     let tab = c.wrapping_add((dh as i32 as i64 as usize).wrapping_mul(8));
     low | (doc_high(Simd::splat(tab), s32(r32(tab, 0)), i).cast::<u64>() << s64(32))
@@ -502,7 +529,7 @@ unsafe fn col_get_each_in<const N: usize>(c: P<N>, seg: R<N>, within: R<N>, i: R
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    let chunks = gather64(c.wrapping_add((seg.cast::<u64>() * s64(8) + s64(8)).cast::<usize>()));
+    let chunks = gather64(c.wrapping_add((seg.cast::<u64>() * s64(8) + s64(COL_CHUNK)).cast::<usize>()));
     if (chunks & s64(SEALED)).simd_eq(s64(0)).all() {
         return col_raw_each_in(c, chunks, within, i);
     }
@@ -527,8 +554,9 @@ where
     let low = gather32(a);
     // The high words: an 8-byte lane's next word, a 4-byte lane's document's (none: zero).
     let high8 = gather32(four.cast::<isize>().select(a, a.wrapping_add(Simd::splat(4))));
-    let dh = gather32(c.wrapping_add(Simd::splat(4)));
-    let searched = four & dh.simd_ne(s32(0));
+    let dh = gather32(c.wrapping_add(Simd::splat(COL_RUNS as usize)));
+    let signed = four & dh.simd_eq(s32(SIGNED));
+    let searched = four & dh.simd_ne(s32(0)) & !signed;
     let high4 = if !searched.any() {
         s32(0)
     } else {
@@ -537,13 +565,15 @@ where
         let n = searched.select(gather32(tab), s32(0));
         searched.select(doc_high(tab, n, i), s32(0))
     };
+    let sign = (low.cast::<i32>() >> s32(31).cast::<i32>()).cast::<u32>();
+    let high4 = signed.select(sign, high4);
     low.cast::<u64>() | (four.select(high4, high8).cast::<u64>() << s64(32))
 }
 
-/// A relation's rows (`rows`, at `d + 40` of its descriptor): column `c`'s directory.
+/// A relation's rows (`rows`, at `REL_ROWS` of its descriptor): column `c`'s directory.
 #[inline(always)]
 pub unsafe fn rows_col(rows: *const u8, c: u32) -> *const u8 {
-    follow(rows, 24).wrapping_add(c as usize * 776)
+    follow(rows, ROWS_COLS, align_of::<ColDir>()).wrapping_add(c as usize * COL_SIZE)
 }
 
 /// `clif_rel_get` of relation `d`: column `c` of each lane's row `r` (a delta's, its base's under it, by the chain of
@@ -587,7 +617,7 @@ where
     /// Column `c` of each lane's row: `clif_rel_get`'s.
     #[inline(always)]
     pub unsafe fn get(&self, c: u32) -> V<N> {
-        let o = c as usize * 776;
+        let o = c as usize * COL_SIZE;
         if !self.one.is_null() {
             return col_get_in(self.one.wrapping_add(o), self.seg, self.within, self.i, self.uniform);
         }
@@ -597,13 +627,13 @@ where
 
 /// A relation's descriptor's words the chain walk reads (`rerail_blocks::relation::Relation`; `tests` holds them to
 /// it): its flags, its base's rows, its base's offset, its jump's offset and the rows below it.
-pub(crate) const REL_FLAGS: u64 = 4;
-pub(crate) const REL_BASE_ROWS: u64 = 8;
-pub(crate) const REL_BASE_OFF: u64 = 192;
-pub(crate) const REL_JUMP_OFF: u64 = 200;
-pub(crate) const REL_JUMP_ROWS: u64 = 208;
+pub(crate) const REL_FLAGS: u64 = offset_of!(Relation, flags) as u64;
+pub(crate) const REL_BASE_ROWS: u64 = offset_of!(Relation, base_rows) as u64;
+pub(crate) const REL_BASE_OFF: u64 = offset_of!(Relation, base_off) as u64;
+pub(crate) const REL_JUMP_OFF: u64 = offset_of!(Relation, jump_off) as u64;
+pub(crate) const REL_JUMP_ROWS: u64 = offset_of!(Relation, jump_rows) as u64;
 /// A base in another block (`rerail_blocks::relation::FAR_BASE`, decision 0353 step 6).
-pub(crate) const FAR_BASE: u32 = 64;
+pub(crate) const FAR_BASE: u32 = rerail_delta_core::relation::FAR_BASE;
 
 /// Each lane's row `r` of relation `d` found (a delta's, its base's under it, by the chain of blocks each lane walks
 /// to its row's), for `RowAt::get` of its columns. A base in another block (`FAR_BASE`) is its offset from `far`,
@@ -614,10 +644,10 @@ pub unsafe fn rel_at<const N: usize>(d: *const u8, r: R<N>, far: *const u8) -> R
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    if r64(d, 192) == 0 {
-        let rows = d.wrapping_add(40);
-        let i = r - s32(r32(d, 8));
-        let (seg, within) = chunk(i, s32(r32(rows, 8)));
+    if r64(d, REL_BASE_OFF) == 0 {
+        let rows = d.wrapping_add(REL_ROWS as usize);
+        let i = r - s32(r32(d, REL_BASE_ROWS));
+        let (seg, within) = chunk(i, s32(r32(rows, ROWS_MIN_LOG)));
         let uniform = seg.simd_eq(s32(seg[0])).all();
         return RowAt { one: rows_col(rows, 0), each: Simd::splat(core::ptr::null()), seg, within, i, uniform };
     }
@@ -639,9 +669,14 @@ where
         let next = take.cast::<isize>().select(b.wrapping_add(jump.cast::<usize>()), base);
         b = go.cast::<isize>().select(next, b);
     }
-    let rows = b.wrapping_add(Simd::splat(40));
-    let shift = gather32(rows.wrapping_add(Simd::splat(8)));
-    let cols = rows.wrapping_add((gather64(rows.wrapping_add(Simd::splat(24))) + s64(24)).cast::<usize>());
+    let rows = b.wrapping_add(Simd::splat(REL_ROWS as usize));
+    let shift = gather32(rows.wrapping_add(Simd::splat(ROWS_MIN_LOG as usize)));
+    // Each lane's columns: its rows' `cols` span (`follow`, lane by lane: its field's place rounded to `ColDir`'s
+    // alignment, plus its units).
+    let field = rows.wrapping_add(Simd::splat(ROWS_COLS as usize));
+    let units = gather32(field).cast::<i32>().cast::<isize>();
+    let align = align_of::<ColDir>();
+    let cols: P<N> = field.wrapping_sub(field.addr() & Simd::splat(align - 1)).wrapping_offset(units * Simd::splat(align as isize));
     let i = r - first;
     let (seg, within) = chunk(i, shift);
     RowAt { one: core::ptr::null(), each: cols, seg, within, i, uniform: false }
@@ -652,14 +687,14 @@ where
 /// The seed a key's hash starts from (`rerail_blocks::SEED`; `tests` holds it to it).
 pub const KEY_SEED: u64 = 0x243F_6A88_85A3_08D3;
 
-/// A relation's rows' descriptor (`rerail_blocks::rows::Rows`, at `d + 40` of a relation's): its rows claimed, the
+/// A relation's rows' descriptor (`rerail_blocks::rows::Rows`, at `REL_ROWS` of a relation's): its rows claimed, the
 /// rows its chunks hold, its rows' overflow count and its columns (`tests` holds them to it).
-pub(crate) const ROWS_LEN: u64 = 0;
-pub(crate) const ROWS_RESERVED: u64 = 4;
-pub(crate) const ROWS_NEEDED: u64 = 16;
-pub(crate) const ROWS_NCOLS: u64 = 20;
+pub(crate) const ROWS_LEN: u64 = offset_of!(Rows, len) as u64;
+pub(crate) const ROWS_RESERVED: u64 = offset_of!(Rows, reserved) as u64;
+pub(crate) const ROWS_NEEDED: u64 = offset_of!(Rows, needed) as u64;
+pub(crate) const ROWS_NCOLS: u64 = offset_of!(Rows, ncols) as u64;
 /// An index's marks (`Index::marks`, decision 0671).
-pub(crate) const INDEX_MARKS: u64 = 64;
+pub(crate) const INDEX_MARKS: u64 = offset_of!(Index, marks) as u64;
 
 #[inline(always)]
 unsafe fn atomic32<'a>(p: *const u8, o: u64) -> &'a core::sync::atomic::AtomicU32 {
@@ -684,8 +719,8 @@ pub unsafe fn rows_put(rows: *const u8, i: u32, c: u32, v: u64) -> u32 {
     }
     let dir = rows_col(rows, c);
     let width = r32(dir, 0);
-    let (seg, within) = chunk::<1>(s32(i), s32(r32(rows, 8)));
-    let p = dir.wrapping_add(r64(dir, 8 + 8 * u64::from(seg[0])) as usize + within[0] as usize * width as usize).cast_mut();
+    let (seg, within) = chunk::<1>(s32(i), s32(r32(rows, ROWS_MIN_LOG)));
+    let p = dir.wrapping_add(r64(dir, COL_CHUNK + 8 * u64::from(seg[0])) as usize + within[0] as usize * width as usize).cast_mut();
     if width == 4 {
         p.cast::<u32>().write_unaligned(v as u32);
     } else {
@@ -697,7 +732,7 @@ pub unsafe fn rows_put(rows: *const u8, i: u32, c: u32, v: u64) -> u32 {
 /// `clif_rel_group_mark` of relation `d`'s index `index`: entry `q` of its marks.
 #[inline(always)]
 pub unsafe fn rel_group_mark(d: *const u8, index: u32, q: u32) -> u32 {
-    r32(follow(index_of(d, index), INDEX_MARKS), 4 * u64::from(q))
+    r32(follow(index_of(d, index), INDEX_MARKS, 4), 4 * u64::from(q))
 }
 
 /// The lanes' reads at one lane: a scalar caller's.

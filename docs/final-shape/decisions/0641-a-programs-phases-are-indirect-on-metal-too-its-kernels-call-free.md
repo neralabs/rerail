@@ -1,6 +1,6 @@
 # 0641. A program's phases are indirect on Metal too: its kernels call-free
 
-Status: accepted (2026-11-23). Amends 0648 (a program's levels are stacked dispatches): its Metal exception, a
+Status: accepted (2026-11-23); its call-free kernels superseded by decision 0731 (2026-11-29: the hang did not recur, and the program makes calls on Metal; its cause, found that day: its split library's pipeline at a call depth of 4, 0731 "0641's hang, reproduced"). Its indirect dispatch stands. Amends 0648 (a program's levels are stacked dispatches): its Metal exception, a
 phase dispatched directly with its bound's groups, is removed.
 
 ## Intro

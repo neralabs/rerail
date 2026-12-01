@@ -12,6 +12,8 @@
 // The kernels bind the arena (`arena`: every store at its offset, `lay` the offsets by slot, `S_*`), and the slab the
 // units' documents are in (`data`).
 
+#include <ukl/pp.h>
+
 // A store, as the passes read and write it: `PP_GLOBAL`, coherent on a GPU, since a phase reads what other tiles
 // wrote in the phases before. A store the host writes and the device only reads (`IN`: the files' views) is a plain
 // device pointer.
@@ -365,7 +367,7 @@ UKL_INLINE uint32_t pp_lib_tiles(ROBUFFER(uint32_t) lay, uint32_t n, uint32_t ls
 // decision 0653 (`lp_loop`, `lp_help`). Inlined into the step with every other phase, the M3's Metal back end
 // miscompiled it (2026-11-23): a piece read again wrote half its output entries, their words exchanged (`src` and
 // `st`), where the CPU backend wrote them all; 5 eval tests failed on m3, 47 pass with it apart.
-UKL_ONCE void lp_loop_run(RWBUFFER(uint8_t) arena, ROBUFFER(uint8_t) data, ROBUFFER(uint32_t) lay, UKL_LOCAL PpTg* tg, UklTiles g, bool is_if __UKL_PARAMS)
+UKL_ONCE void lp_loop_run(RWBUFFER(uint8_t) arena, PpData data, ROBUFFER(uint32_t) lay, UKL_LOCAL PpTg* tg, UklTiles g, bool is_if __UKL_PARAMS)
 {
     UKL_GLOBAL const PpFile* files = IN(const PpFile, FILES);
     (void)files;
@@ -400,7 +402,7 @@ UKL_INLINE void pp_finish(RWBUFFER(uint8_t) arena, ROBUFFER(uint32_t) lay, PP_GL
 // Phase `pc` of the unit laid out as `lay`: a tile's body (`PM_BODY`, every thread of the group), its after
 // (`PM_AFTER`, one thread: it sets the next phase, `PR_PC`, or ends the program, `PR_END`), its work (`PM_WORK`, one
 // thread) or its source line (`PM_LINE`). `g`: the phase's tiles and this one.
-UKL_ONCE uint32_t pp_step(RWBUFFER(uint8_t) arena, ROBUFFER(uint8_t) data, ROBUFFER(uint32_t) lay, UKL_LOCAL PpTg* tg, UklTiles g, uint32_t pc, uint32_t mode __UKL_PARAMS)
+UKL_ONCE uint32_t pp_step(RWBUFFER(uint8_t) arena, PpData data, ROBUFFER(uint32_t) lay, UKL_LOCAL PpTg* tg, UklTiles g, uint32_t pc, uint32_t mode __UKL_PARAMS)
 {
     PP_SORT_LOCAL;
     UKL_GLOBAL const PpFile* files = IN(const PpFile, FILES);
@@ -1279,7 +1281,7 @@ UKL_INLINE UklWorkQueue pp_queue(UKL_GLOBAL uint32_t* queue)
 
 // The finisher of a unit's phase (one thread): the phase's after, then each next phase entered (counted, traced, and
 // `STOP` checked) until one with work, whose tiles it sets: those tiles (0: the program ended).
-UKL_ONCE uint32_t pp_advance(RWBUFFER(uint8_t) arena, ROBUFFER(uint8_t) data, ROBUFFER(uint32_t) lay, UKL_LOCAL PpTg* tg, UklTiles g __UKL_PARAMS)
+UKL_ONCE uint32_t pp_advance(RWBUFFER(uint8_t) arena, PpData data, ROBUFFER(uint32_t) lay, UKL_LOCAL PpTg* tg, UklTiles g __UKL_PARAMS)
 {
     PP_GLOBAL uint32_t* st = AT(uint32_t, PROG);
     uint32_t stop = W(STOP);
@@ -1317,14 +1319,17 @@ UKL_ONCE uint32_t pp_advance(RWBUFFER(uint8_t) arena, ROBUFFER(uint8_t) data, RO
 // those and the ones queued before it, so its time is bounded and its ring's room too. The host runs `PP_LAUNCHES` launches a command, `pp_rebase` between, and another command
 // while a unit's program has items left. No group waits for another. Ordering: a tile's writes, a device barrier and
 // fence, then its count (`PR_DONE`); the finisher's fence, then its pushes; the taker's fence after its take.
-DEFINE_KERNEL2(pp, pp_run,
-               RWBUFFER, uint8_t,  arena, "[arena]",
-               ROBUFFER, uint8_t,  data,  "[data]",
-               RWBUFFER, uint32_t, queue, "[queue]",
-               SHARED,   PpTg,     tg,    1,
-               LID0,     uint32_t, lid,   ,
-               LSZ0,     uint32_t, lsz,   )
+UKL_DEFINE_KERNEL(pp, pp_run,
+                  RWBUFFER, uint8_t,  arena, "[arena]",
+                  UKL_BLOCKS,
+                  RWBUFFER, uint32_t, queue, "[queue]",
+                  SHARED,   PpTg,     tg,    1,
+                  LID0,     uint32_t, lid,   ,
+                  LSZ0,     uint32_t, lsz,   )
 {
+    // The unit's blocks (decision 0749), in registers.
+    UklBlocks dataBlocks = UKL_BLOCKS_BOUND;
+    PpData data = &dataBlocks;
     UklWorkQueue q = pp_queue(queue);
     // Bounded: each turn runs a tile or ends the group.
     for (uint32_t turn = 0u; turn < UKL_WQ_TURNS; turn++) {
@@ -1366,11 +1371,11 @@ DEFINE_KERNEL2(pp, pp_run,
 
 // The pause between `pp_run`'s launches (one group): the ring's slots taken emptied and its base moved to its head
 // (`ukl/workqueue.h`), and the next launch's budget.
-DEFINE_KERNEL2(pp, pp_rebase,
-               RWBUFFER, uint32_t, queue, "[queue]",
-               TGID0,    uint32_t, group, ,
-               LID0,     uint32_t, lid,   ,
-               LSZ0,     uint32_t, lsz,   )
+UKL_DEFINE_KERNEL(pp, pp_rebase,
+                  RWBUFFER, uint32_t, queue, "[queue]",
+                  TGID0,    uint32_t, group, ,
+                  LID0,     uint32_t, lid,   ,
+                  LSZ0,     uint32_t, lsz,   )
 {
     if (group != 0u) return;
     UklWorkQueue q = pp_queue(queue);

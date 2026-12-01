@@ -711,7 +711,7 @@ struct Shape {
 }
 
 // SAFETY: `#[repr(C)]` u32s, no padding: every byte is initialized.
-unsafe impl lane::Pod for Shape {}
+lane::pod_struct!(Shape { node_count, words, result_arena, task_count, item_count, target_count, round, finish, recursive, last_level, file_count, steps, profile, queue, budget, lanes, frames });
 
 /// A walk's steps before it spills a frame, and between spills: well past a short walk's (most take
 /// under 20), well under a long one's (a module's descendants, 10^5).
@@ -920,12 +920,13 @@ static SOURCES: std::sync::LazyLock<[String; 2]> = std::sync::LazyLock::new(|| {
 });
 
 /// A label kernel as the runner encodes it: its pipeline, and the arguments its positional buffers do not reach
-/// (the batch's block, the walk statistics, the spill queue), where its rows put them (`label_passes.uglykl`); none
-/// where the kernel has no such row (`label_round` reads no document).
+/// (the batch's documents' blocks, the walk statistics, the spill queue), where its rows put them
+/// (`label_passes.uglykl`); none where the kernel has no such row (`label_round` reads no document).
 #[derive(Clone)]
 struct LabelKernel {
     kernel: lane::Kernel,
-    chunk: Option<u64>,
+    /// Its rows of the documents' blocks (`UKL_BLOCKS8`: `blk0` ... `blk7`, then `blkd`, decision 0749).
+    blocks: Option<[u64; 9]>,
     stats: Option<u64>,
     spill: [Option<u64>; 3],
     /// `label_phase`'s work queue (`phasequeue`, <ukl/workqueue.h>).
@@ -937,7 +938,13 @@ impl LabelKernel {
         let at = |name: &str| kernel.get_argument_info().iter().find(|a| a.name == name).map(|a| a.compute_function_arg_index);
         LabelKernel {
             kernel: lane::Kernel::clone(kernel),
-            chunk: at("chunk"),
+            blocks: (|| {
+                let mut rows = [0u64; 9];
+                for (k, name) in super::metal_backend::BLOCK_ROWS.iter().chain(&["blkd"]).enumerate() {
+                    rows[k] = at(name)?;
+                }
+                Some(rows)
+            })(),
             stats: at("wstats"),
             spill: [at("qslots"), at("qcontrol"), at("qitems")],
             queue: at("phasequeue"),
@@ -1481,7 +1488,8 @@ struct Tapes {
     /// The batch's documents, resident (decision 0032): the label kernels read their tapes in
     /// place, `docs` holding each one's `DocView`.
     table: crate::code_rule_dsl::residency::slabs::DocTable,
-    docs: HostMapped,
+    /// The table's block (`DocTable::docs`): its views and its 16z cache.
+    docs: lane::Buffer,
     /// The label state: the prefix (head, labels, the sweeps' words), the scratch rows and the
     /// tallies (at `scratch_at`, `counts_at`, bytes), then the grammar's (node, class) pairs. One
     /// buffer, so a marking program (`packed_batch::MARKS`) reaches its rows from `run_batch`'s
@@ -2241,8 +2249,8 @@ fn tapes(
     let prefix_labels = rows.map_or(plan.labels, |(present, _)| present.len());
     // The labels, then the sweeps' round, failure and per group (by step) changes (`label_sweep`),
     // written in place with no host copy of the labels; then the scratch rows and tallies, each at
-    // 4,096 bytes (512 pairs), as a buffer offset is bound: OpenCL binds a region at a multiple of
-    // its base alignment, 4,096 bytes (Metal's 256). (Grammar classes are the tapes' codes.)
+    // 4,096 bytes (512 pairs), each bound at its offset in the block's buffer. (Grammar classes are
+    // the tapes' codes.)
     let at = |pairs: usize| pairs.div_ceil(512) * 512;
     let scratch_pair = at(1 + (prefix_labels * words + 2 + 2 * plan.steps.len()).div_ceil(2));
     let counts_pair = at(scratch_pair + scratch_words.div_ceil(2));
@@ -2277,11 +2285,7 @@ fn tapes(
     if table.nodes != files.iter().map(TapeDoc::transducer_len).sum::<usize>() {
         return Err(Error::BackendFailure);
     }
-    let docs = if table.views.is_empty() {
-        HostMapped::zeroed::<crate::code_rule_dsl::residency::slabs::DocView>(1)?
-    } else {
-        HostMapped::from_slice(&table.views)?
-    };
+    let docs = table.docs().clone();
     Ok(Tapes {
         scratch_at: 8 * scratch_pair as u64,
         counts_at: 8 * counts_pair as u64,
@@ -2302,28 +2306,29 @@ impl Runner<'_> {
         Ok(self.stacks.as_ref().expect("stacks").buffer().clone())
     }
 
-    /// The batch's table of bases, as kernels read documents (their `chunk` row, decision 0740; a stand-in for none).
-    fn block(&self) -> &Buffer {
-        self.tapes.table.chunk().unwrap_or(self.flags.buffer())
+    /// The batch's documents' blocks as a kernel of `slots` slots binds them, then their row (decision 0749;
+    /// `DocTable::bind`). A batch over more blocks than that is refused: the runner made it.
+    fn blocks(&self, slots: usize) -> Vec<Buffer> {
+        let b = self.tapes.table.bind(slots, self.flags.buffer()).unwrap_or_else(|e| panic!("the label passes' batch: {e}"));
+        b.into_iter().cloned().collect()
     }
 
-    /// A launch of `kernel` in the run's command, as `label`, with the table of bases at its `chunk` row where it has
-    /// one (`LabelKernel`). What the batch's reads reach through it is made resident: every slab its documents lie in
-    /// (read; decision 0740, 0471) and the 16z documents' cache.
+    /// A launch of `kernel` in the run's command, as `label`, with the documents' blocks at its rows of them where it
+    /// has them (`LabelKernel`). What the batch's reads reach through them is made resident: every slab its documents
+    /// lie in (read; decision 0749, 0471) and the 16z documents' cache.
     fn launch(&mut self, kernel: &LabelKernel, label: &str) -> lane::Launch<'_> {
-        let block = self.block().clone();
+        let blocks = kernel.blocks.map(|rows| (rows, self.blocks(8)));
         crate::code_rule_dsl::prof::count("gpu.encoders", 1);
         self.encoded = true;
         self.outcome.dispatches += 1;
         let mut launch = self.command.launch(&kernel.kernel, label);
-        if let Some(slot) = kernel.chunk {
-            launch = launch.slot(slot, &block, 0);
+        if let Some((rows, buffers)) = &blocks {
+            for (row, b) in rows.iter().zip(buffers) {
+                launch = launch.slot(*row, b, 0);
+            }
         }
         for slab in self.tapes.table.reads() {
             launch = launch.uses_read(slab.device_buffer());
-        }
-        if let Some(cache) = self.tapes.table.cache() {
-            launch = launch.uses(cache);
         }
         launch
     }
@@ -2341,9 +2346,7 @@ impl Runner<'_> {
         crate::code_rule_dsl::prof::count("gpu.commits", 1);
         // A 16z block that found no room in the batch's cache read its dead entry: the batch goes back to the wave,
         // to be split, before any of its results is read.
-        if let Some(cache) = self.tapes.table.cache()
-            && rerail_metal::slabs::zcache_failed(cache) > 0
-        {
+        if self.tapes.table.cache_failed() > 0 {
             return Err(capacity());
         }
         // The command's time on the device.
@@ -2934,7 +2937,7 @@ impl Runner<'_> {
             return Ok(());
         }
         let tests_buffer = self.upload(tests)?;
-        let docs = self.tapes.docs.buffer().clone();
+        let docs = self.tapes.docs.clone();
         let shape = Shape { target_count: tests.len() as u32, recursive: self.region() as u32, ..self.shape() };
         crate::code_rule_dsl::prof::count_named_args(format_args!("kernel.{}", KERNELS[LEAVES_KERNEL]), 1);
         crate::code_rule_dsl::prof::count("gpu.anchor_leaves", tests.len());
@@ -3028,7 +3031,7 @@ impl Runner<'_> {
             }
         };
         let leaves = leaves.cloned().unwrap_or_else(|| own.as_ref().expect("the group's leaves").buffer().clone());
-        let docs = self.tapes.docs.buffer().clone();
+        let docs = self.tapes.docs.clone();
         let head = self.tapes.supertypes.buffer().clone();
         let rules = self.root_words.as_ref().ok_or(Error::BackendFailure)?.buffer().clone();
         self.phase_dispatches(&programs, region, &[&docs, &head, &headers, &words, rows], &leaves, &targets, &rules, texts)?;
@@ -3265,7 +3268,7 @@ impl Runner<'_> {
             let task_count = (matches.len() / 6) as u32;
             // copy: not block data (the group's task list).
             let (items, constraints) = (self.upload(matches)?, constraints.clone().ok_or(Error::BackendFailure)?);
-            let docs = self.tapes.docs.buffer().clone();
+            let docs = self.tapes.docs.clone();
             let root_words = self.root_words.as_ref().ok_or(Error::BackendFailure)?.buffer().clone();
             let facts = self.facts.as_ref().map_or(self.flags.buffer(), |(_, buffer)| buffer).clone();
             let shape = Shape {
@@ -3342,24 +3345,25 @@ impl Runner<'_> {
     }
 
     /// The interpreter's buffers for a prepared batch, in `run_batch`'s order: over resident
-    /// tapes, the document table at `files` and the table of bases at `nodes` (decision 0740), which the kernel reads
-    /// (`RERAIL_RESIDENT`; `children`, `source` and `lineStarts` bind it too, unread).
+    /// tapes, the document table at `files` and the documents' blocks (`UKL_BLOCKS3`, decision 0749), which the
+    /// kernel reads (`RERAIL_RESIDENT`).
     fn bound(&self, prepared: &Prepared) -> Vec<Buffer> {
         let lease = &self.workspace.as_ref().expect("a workspace").lease;
         let tapes = &self.tapes;
-        let block = self.block();
+        let blocks = self.blocks(3);
         let program_buffers = &prepared.program;
-        // The table of bases at `nodes`, where the kernel reads it; the other three are unread there.
-        let (files, nodes, children, source, lines) = (tapes.docs.buffer(), block, block, block, block);
+        let files = &tapes.docs;
         [
             prepared.tasks.buffer(),
             prepared.header.buffer(),
             files,
-            nodes,
+            &blocks[0],
+            &blocks[1],
+            &blocks[2],
+            &blocks[3],
             program_buffers.programs.buffer(),
             program_buffers.words.buffer(),
             program_buffers.longs.buffer(),
-            children,
             tapes.supertypes.buffer(),
             lease.pending.buffer(),
             lease.captures.buffer(),
@@ -3378,9 +3382,7 @@ impl Runner<'_> {
             program_buffers.assertions.buffer(),
             program_buffers.assertion_data.buffer(),
             program_buffers.string_bytes.buffer(),
-            source,
             lease.value_states.buffer(),
-            lines,
             lease.final_captures.buffer(),
             lease.output_storage.buffer(),
         ]
@@ -3407,7 +3409,7 @@ impl Runner<'_> {
         let head = self.tapes.supertypes.buffer().clone();
         self.command.copy(&round_word, 0, &head, at, 4);
         self.command.fill(&head, at + 4 * (2 + 2 * group as u64 + round as u64 % 2), 1, 0);
-        let kernel = LabelKernel { kernel: self.sweep.clone().ok_or(Error::BackendFailure)?, chunk: None, stats: None, spill: [None; 3], queue: None };
+        let kernel = LabelKernel { kernel: self.sweep.clone().ok_or(Error::BackendFailure)?, blocks: None, stats: None, spill: [None; 3], queue: None };
         crate::code_rule_dsl::prof::count(concat!("kernel.", "label_sweep"), 1);
         let mut launch = self.launch(&kernel, "label_sweep");
         for (index, buffer) in buffers.iter().enumerate() {
@@ -3536,7 +3538,7 @@ impl Runner<'_> {
         let mut shape = Shape { target_count: shape_levels.len() as u32, steps, ..self.shape() };
         let tapes = &self.tapes;
         let buffers = [
-            tapes.docs.buffer().clone(),
+            tapes.docs.clone(),
             tapes.supertypes.buffer().clone(),
             passes,
             words,
@@ -3782,7 +3784,7 @@ impl Runner<'_> {
             };
             let tapes = &self.tapes;
             let buffers = [
-                (&tapes.docs.buffer().clone(), 0),
+                (&tapes.docs.clone(), 0),
                 (&tapes.supertypes.buffer().clone(), 0),
                 (&passes, 0),
                 (&words, 0),
@@ -3854,7 +3856,7 @@ impl Runner<'_> {
             shape.profile = 1;
         }
         let tapes = &self.tapes;
-        let (docs, head) = (tapes.docs.buffer().clone(), tapes.supertypes.buffer().clone());
+        let (docs, head) = (tapes.docs.clone(), tapes.supertypes.buffer().clone());
         let (state, flags) = (self.tapes.supertypes.buffer().clone(), self.flags.buffer().clone());
         let buffers = [
             (&docs, 0),
@@ -3896,7 +3898,7 @@ impl Runner<'_> {
         let prepared = self.prepared.get(&level).and_then(Option::as_ref).expect("prepared");
         let buffers = self.bound(prepared);
         crate::code_rule_dsl::prof::count(concat!("kernel.", "Rerail label pass programs"), 1);
-        let kernel = LabelKernel { kernel: self.engine.kernel().clone(), chunk: None, stats: None, spill: [None; 3], queue: None };
+        let kernel = LabelKernel { kernel: self.engine.kernel().clone(), blocks: None, stats: None, spill: [None; 3], queue: None };
         let mut launch = self.launch(&kernel, "Rerail label pass programs");
         for (index, buffer) in buffers.iter().enumerate() {
             launch = launch.slot(index as u64, buffer, 0);

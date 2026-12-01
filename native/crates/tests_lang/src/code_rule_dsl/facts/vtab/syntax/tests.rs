@@ -61,6 +61,12 @@ fn relations_hold_t_exporters_rows() {
         t.prepare("SELECT d, min(n) FROM node GROUP BY d").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
     let python: GrammarDialect = dialect_by_label("python").unwrap();
     let (tag, catalog) = (tape_tag(python).unwrap(), python.kinds());
+    // A node's document and its position in it, as the bound batch's cells place it (decision 0724 §9).
+    let cells = crate::code_rule_dsl::facts::vtab::cells_of(&db).expect("the batch's cells");
+    let split = |v: i64| -> (i64, u32) {
+        let d = cells.document(v).expect("a node's document");
+        (d, u32::try_from(v - cells.range(d).expect("its document's cells")[0]).expect("a position in its document"))
+    };
     let mut failures = Vec::new();
     for &(rel, types) in RELATIONS {
         let mut got = BTreeSet::new();
@@ -75,7 +81,10 @@ fn relations_hold_t_exporters_rows() {
                     match ty {
                         Ty::Int => v.to_string(),
                         Ty::Node if v == -1 => "-1".to_owned(),
-                        Ty::Node => (first[&(v >> 32)] + i64::from(projected[&(v >> 32)].local_of((v & 0xffff_ffff) as u32).unwrap())).to_string(),
+                        Ty::Node => {
+                            let (d, at) = split(v);
+                            (first[&d] + i64::from(projected[&d].local_of(at).unwrap())).to_string()
+                        }
                         Ty::Kind => {
                             assert_eq!(crate::code_rule_dsl::facts::core::kind_tag(v as u32), tag);
                             catalog.kind_name(crate::code_rule_dsl::facts::core::kind_code(v as u32)).unwrap().to_owned()
@@ -131,10 +140,12 @@ fn lookups_agree_with_scans() {
     }
     let python: GrammarDialect = dialect_by_label("python").unwrap();
     let call = core::kind_atom(tape_tag(python).unwrap(), python.kinds().kind_id("call"));
+    // Document 1's nodes, as the bound batch's cells place them (decision 0724 §9).
+    let [first, past] = crate::code_rule_dsl::facts::vtab::cells_of(&db).expect("the batch's cells").range(1).expect("document 1's cells");
     // A node of document 1 with fields, found by scanning (`+` hides the constraints).
     let n: i64 = db
         .query_row(
-            "SELECT p FROM field WHERE +p >= 1 << 32 AND +p < 2 << 32 GROUP BY +p ORDER BY count(*) DESC, +p LIMIT 1",
+            &format!("SELECT p FROM field WHERE +p >= {first} AND +p < {past} GROUP BY +p ORDER BY count(*) DESC, +p LIMIT 1"),
             [],
             |r| r.get(0),
         )
@@ -146,7 +157,7 @@ fn lookups_agree_with_scans() {
         ("node", "d = 2".to_owned()),
         ("node", format!("kind = {call}")),
         ("node", format!("n BETWEEN {} AND {}", n, n + 30)),
-        ("node", format!("n > {} AND n < {}", (1i64 << 32) - 5, (1i64 << 32) + 3)),
+        ("node", format!("n > {} AND n < {}", first - 5, first + 3)),
         ("child", format!("p = {n}")),
         ("child", format!("c IN ({n}, {}, 0, 7)", n + 1)),
         ("child", format!("p = {n} AND idx = 1")),
@@ -269,6 +280,60 @@ fn a_views_keyed_walk_gives_the_rows_a_per_row_read_finds() {
     assert!(tried >= 8, "{tried} views walked by key");
 }
 
+/// `token`'s and `rr_token_anon`'s parent `p` is a node of the row's own document, declared so (`syntax::node_columns`):
+/// a row's unit is read off its nodes by its relation's declared columns (decision 0724 §9), and their first column's
+/// name routes none. Every row's `p` is a cell of one of the batch's documents.
+#[test]
+fn a_tokens_parent_is_a_declared_node_of_its_document() {
+    use crate::code_rule_dsl::facts::vtab::Cells;
+    let store = ContentStore::open(&temp("token-nodes")).unwrap();
+    let file = |k: u32| document(k, &format!("m{k}.py"), "python", &format!("def f{k}(x, y=[1, 2]):\n    return g(x, *y) + 1\n"));
+    let parts = super::ProjectionParts { spans: Default::default(), token_text: true, core_shape: false, partial: Default::default(), error_triple: false, derived: Default::default(), rx_spans: Vec::new(), ast_patterns: Vec::new() };
+    let projection = Projection::of_parts(parts, ["token", "rr_token_anon"].into_iter().map(String::from).collect());
+    let (batch, _, _, _) = Batch::build(&store, vec![file(20), file(23)], &projection, &[], &[], false).unwrap();
+    let batch = Arc::new(batch);
+    let keys: Vec<i64> = (0..2).map(|i| i64::from(batch.docs.key(i))).collect();
+    let made = super::made_sources(&batch);
+    let mut read = 0;
+    for name in ["token", "rr_token_anon"] {
+        let Some((_, _, source)) = made.iter().find(|(n, _, _)| *n == name) else { continue };
+        assert_eq!(super::node_columns(&batch, name), vec![0], "{name}: its parent declared a node");
+        source.for_rows(&[0], &mut |r, row| {
+            let doc = batch.document(row[0]);
+            assert!(doc.is_some_and(|d| keys.contains(&d)), "{name} row {r}: p {:#x} is of document {doc:?}, not one of {keys:?}", row[0]);
+            read += 1;
+        });
+    }
+    assert!(read > 0, "token rows read: made {:?}", made.iter().map(|(n, _, _)| *n).collect::<Vec<_>>());
+}
+
+/// A layered `node`'s bits by kind (`Source::value_bits`) answer for the chunk's nodes alone: a tape value's node is of
+/// a document they do not answer for (`ValueBits::is_other`), by its cell's range in the value's batch (decision 0724
+/// §9: a cell's high bits are 0, so its key named none), and no chunk node is.
+#[test]
+fn a_layered_nodes_bits_leave_out_the_values_nodes() {
+    use crate::code_rule_dsl::facts::nearest::Binding;
+    let store = ContentStore::open(&temp("layered-bits")).unwrap();
+    let tests = Arc::new(crate::code_rule_dsl::logic::strings::Vocabulary::default());
+    let projection = Projection::core();
+    let file = |k: u32| document(k, &format!("m{k}.py"), "python", &format!("def f{k}(x, y=[1, 2]):\n    return g(x, *y)\n"));
+    let (sources, mut grower) = Grower::start(&store, vec![file(20), file(23)], &[], &Matchers::default(), &tests, Binding::Cpu, &projection, &HashMap::new()).unwrap();
+    let values = Arc::new(super::values::Values::default());
+    values.add(&[5], &[], grower.admit(&store, vec![file(5)], &[], &tests, Binding::Cpu, &projection).unwrap());
+    let base = Arc::clone(&sources.iter().find(|(n, _)| *n == "node").unwrap().1);
+    let chunk_rows = base.len();
+    let node: Arc<dyn Source> = Arc::new(super::values::Layered::new("node", base, Arc::clone(&values)));
+    let python: GrammarDialect = dialect_by_label("python").unwrap();
+    let call = i64::from(core::kind_atom(tape_tag(python).unwrap(), python.kinds().kind_id("call")));
+    node.build_value_bits(1, 2, call).expect("the bits built");
+    let bits = node.value_bits(1, 2, call).expect("the bits");
+    assert!(node.len() > chunk_rows, "the value's rows past the chunk's");
+    for r in 0..node.len() {
+        let n = node.value(r, 1);
+        assert_eq!(bits.is_other(n), r >= chunk_rows, "row {r}, node {n:#x}: {}", if r >= chunk_rows { "the value's" } else { "the chunk's" });
+    }
+}
+
 /// A source's lookup read by position (`Source::lookup_seq`, what a probe's candidates are counted and drawn from with
 /// none listed) is its lookup's rows, in order, and is refused where the lookup is: for every source of a chunk, and the
 /// source as the chunk binds it with a tape value admitted (`Layered`, its rows past the chunk's), at every fifth
@@ -329,9 +394,16 @@ fn a_views_filter_scan_holds_the_rows_a_per_row_read_finds() {
             });
             assert_eq!(passed, per_row, "{name} {cols:?}: for_rows");
         }
-        // Each row's document (`documents_of`) is its column's value's high bits, for every column.
+        // Each row's document (`documents_of`): a node's, its cell's by its page in the batch (decision 0724 §9); any
+        // other value's its high bits (itself below `1 << 32`), for every column.
+        let cells = source.cells().expect("a view's cells");
+        let names = source.columns();
         for c in 0..width {
-            let per_row: Vec<(usize, i64)> = (0..n).map(|r| (r, source.value(r, c))).map(|(r, v)| (r, if v >= 1 << 32 { v >> 32 } else { v })).collect();
+            let node = ["n", "p", "c", "par"].contains(&names[c].as_str());
+            let per_row: Vec<(usize, i64)> = (0..n)
+                .map(|r| (r, source.value(r, c)))
+                .map(|(r, v)| (r, if node && v >= 0 { cells.document(v).expect("a node's document") } else if v >= 1 << 32 { v >> 32 } else { v }))
+                .collect();
             let mut docs = Vec::new();
             source.documents_of(c, &mut |r, d| docs.push((r, d)));
             assert_eq!(docs, per_row, "{name} column {c}: documents_of");
@@ -992,6 +1064,39 @@ fn a_node_read_answers_the_row_the_walk_makes() {
     assert!(checked > 100, "every node of both documents, {checked} reads");
 }
 
+/// `@rr_node_value` (`value`'s answer, decision 0174) reads its document's values in the one run its view entry points
+/// at (`tape_rows::values`, `ViewDoc::values`, which the device reads too): for every node, W's plain reading of it
+/// (`core::value_reader`, its last where it reads one twice), and none where it reads none.
+#[test]
+fn a_nodes_value_is_ws_plain_reading() {
+    let src = "s = \"abc\"\nn = 42\nt = ('x', 1.5)\nu = s\nv = -7\nw = f\"q{n}\"\n";
+    let store = ContentStore::open(&temp("node-values")).unwrap();
+    let projection = Projection { derived: [VALUE_REQ.to_owned()].into_iter().collect(), ..Projection::core() };
+    let docs = vec![document(1, "m.py", "python", src)];
+    let sources = shaped(&store, docs, &projection).unwrap();
+    let source = |name: &str| Arc::clone(&sources.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no {name}")).1);
+    let (nodes, long) = (source("node"), source(crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES));
+    // W's reading, of a tape of its own: by tape node, its last plain value.
+    let mut want: HashMap<u32, String> = HashMap::new();
+    let Some((tape, file)) = document(1, "m.py", "python", src).tape else { panic!("a tape") };
+    core::value_reader().expect("the boot's value reader").values(&tape, file.as_ref(), true, false, &mut |followed, ordinal, v, _| {
+        if !followed && let Some(v) = v {
+            want.insert(ordinal, v);
+        }
+    });
+    assert!(want.values().any(|v| v.contains("abc")) && want.values().any(|v| v == "42"), "W reads the literals: {want:?}");
+    let mut got: HashMap<u32, String> = HashMap::new();
+    for r in 0..nodes.len() {
+        let n = nodes.value(r, 1);
+        if let Some(v) = read_text(long.node_read("rr_node_value", n, &[])) {
+            got.insert(n as u32, v);
+        }
+    }
+    let want: HashMap<u32, String> = want.into_iter().filter(|(x, _)| (0..nodes.len()).any(|r| nodes.value(r, 1) as u32 == *x)).collect();
+    assert!(!want.is_empty(), "W's values are of numbered nodes");
+    assert_eq!(got, want, "every node's value is W's reading");
+}
+
 /// The shape follows the program: one that includes `core.rerail` reads `core.rerail`'s, one that declares its base
 /// relations itself (T's, the converter's) T's.
 #[test]
@@ -1176,11 +1281,13 @@ fn contained_pairs_in(format: crate::code_rule_dsl::tape::formats::Format) {
             assert_eq!(rows(within.lookup(0, &ids).unwrap()), expected);
             assert_eq!(rows(within.lookup(1, &ids).unwrap()), expected);
             assert_eq!(rows((0..within.len()).collect()), expected);
-            // Each pair's documents (`documents_of`) are its ids' high bits.
+            // Each pair's documents (`documents_of`) are its ids' documents, as the batch names a cell's (decision 0724
+            // §9; a span's its key).
             for c in 0..2 {
+                use crate::code_rule_dsl::facts::vtab::Cells;
                 let mut docs = Vec::new();
                 within.documents_of(c, &mut |r, d| docs.push((r, d)));
-                let read: Vec<(usize, i64)> = (0..within.len()).map(|r| (r, within.value(r, c))).map(|(r, v)| (r, if v >= 1 << 32 { v >> 32 } else { v })).collect();
+                let read: Vec<(usize, i64)> = (0..within.len()).map(|r| (r, within.value(r, c))).map(|(r, v)| (r, batch.document(v).unwrap_or(v))).collect();
                 assert_eq!(docs, read, "column {c}: documents_of");
             }
             // Each node's containers are made once: the inner side's rows are exactly the pairs.
@@ -1443,6 +1550,21 @@ fn long_container_text_is_materialized_only_for_the_consumers_that_demand_it() {
     }
 }
 
+/// A document whose values W reads none of (a format's: JSON) has its literal values from `core_rr`, each by its
+/// node's document (`CoreRows::values_of`): a node's cell names its document by its page, not its high bits (decision
+/// 0724 §9), so a document keyed past 0 had none.
+#[test]
+fn a_formats_literal_values_are_its_documents() {
+    use crate::code_rule_dsl::facts::vtab::Cells;
+    let store = ContentStore::open(&temp("format-values")).unwrap();
+    let docs = vec![document(1, "a.py", "python", "x = 1\n"), document(2, "b.json", "json", "{\"a\": 1, \"b\": \"x\"}\n")];
+    let projection = Projection { reads: Some(["value"].map(str::to_owned).into_iter().collect()), ..Projection::core() };
+    let (batch, relations, _, _) = Batch::build(&store, docs, &projection, &[], &[], false).unwrap();
+    let value = &relations.iter().find(|(n, _)| *n == "value").expect("the value relation").1;
+    let json = (0..value.len()).filter(|&r| batch.document(value.value(r, 0)) == Some(2)).count();
+    assert!(json >= 2, "the JSON document's literals: {json} of {} rows", value.len());
+}
+
 #[test]
 fn candidate_demands_preserve_document_scope_and_receiver_independence() {
     let store=ContentStore::open(&temp("candidate-scope")).unwrap();
@@ -1460,7 +1582,9 @@ fn candidate_demands_preserve_document_scope_and_receiver_independence() {
     let rows=batch.python_candidates(&[2],&targets,"async_function","open").unwrap();
     let int=|v:&rusqlite::types::Value|if let rusqlite::types::Value::Integer(n)=v{*n}else{panic!("candidate must be typed")};
     assert_eq!(rows.len(),2);
-    assert!(rows.iter().all(|r|int(&r[0])>>32==2));
+    // Each in document 2, as its cell's batch names it (decision 0724 §9).
+    use crate::code_rule_dsl::facts::vtab::Cells;
+    assert!(rows.iter().all(|r|batch.document(int(&r[0]))==Some(2)));
     assert_eq!(rows.iter().filter(|r|int(&r[2])>=0).count(),1);
     assert_eq!(rows.iter().filter(|r|int(&r[3])>=0).count(),1);
     let receivers=batch.python_candidates(&[2],&BTreeSet::new(),"async_function","open").unwrap();
@@ -1769,17 +1893,20 @@ fn text_of_a_bound_node_is_read_in_place() {
         ("out(t) :- kind(n, \"call\"), text(n, t).", 1),
         ("out(t) :- field(_, \"attribute\", n), text(n, t), text(n, \"x\").", 2),
         (".decl t_call(n: node)\nt_call(n) :- kind(n, \"call\").\nout(t) :- t_call(n), text(n, t).", 1),
-        (".decl t_name(x: symbol)\nt_name(x) :- kind(n, \"identifier\"), text(n, x).\n.decl t_used(n: node)\nt_used(n) :- kind(n, \"call\"), field(n, \"function\", f), text(f, x), t_name(x).\nout(t) :- t_used(n), text(n, t).", 2),
+        // `t_used` joins one file's names (decision 0729 rule 2): each of the three reads is of a bound node.
+        (".decl t_name(x: symbol)\nt_name(x) :- kind(n, \"identifier\"), text(n, x).\n.decl t_used(n: node)\nt_used(n) :- kind(n, \"call\"), field(n, \"function\", f), text(f, x), t_name(x).\nout(t) :- t_used(n), text(n, t).", 3),
         ("out(\"x\") :- text(n, \"x\"), kind(n, \"identifier\").", 1),
         // A column a rule fills with the empty value (FAST002's `fast_param` of an unannotated parameter).
         (".decl t_ann(p: node, a: loc)\nt_ann(p, a) :- kind(p, \"typed_parameter\"), field(p, \"type\", a).\nt_ann(p, a) :- kind(p, \"identifier\"), unset(a).\nout(t) :- t_ann(_, a), text(a, t).", 1),
         ("out(t) :- text(n, t).", 0),
-        // A line's text, and its document's source's, is its own relation's (`line_text`, made where it is read:
-        // decision 0724 step 3, 7622dea3e2), no node read's; nor is a match's.
-        ("out(t) :- document_line(_, s), line_text(s, t).", 0),
-        ("out(t) :- document_source(_, s), line_text(s, t).", 0),
-        (".decl t_line(s: line)\nt_line(s) :- document_line(_, s), line_number(s, l), l > 1.\nout(t) :- t_line(s), line_text(s, t).", 0),
-        ("out(t) :- document_line(_, s), line_regex_match(\"x+\", s, m), place_text(m, t).", 0),
+        // A document's source and its lines are read off the source too (row 7); a match's span is not. Written as a
+        // program writes them (decision 0724 §4): `line_text` is read as `text`'s counterpart, and `document_line` is
+        // lowered to `src_line` in its rule. A line is a type of its own (0724 §3, 7622dea3e2), its id its number with
+        // the line slot's kind, so the read reads it by its id.
+        ("out(t) :- document_line(_, s), line_text(s, t).", 1),
+        ("out(t) :- document_source(_, s), line_text(s, t).", 1),
+        (".decl t_line(s: line)\nt_line(s) :- document_line(_, s), line_number(s, l), l > 1.\nout(t) :- t_line(s), line_text(s, t).", 1),
+        ("out(t) :- document_line(_, s), line_regex_match(\"x+\", s, m), match_text(m, t).", 0),
     ] {
         let program = crate::code_rule_dsl::logic::rr::parse_version(&format!("{prelude}\n.decl out(t: symbol)\n{rules}\n.output out\n")).unwrap();
         let (program, made) = crate::code_rule_dsl::logic::plan::corpus::preparation::text::text_by_node(program, Default::default()).unwrap();
@@ -1856,24 +1983,43 @@ fn t_shape_node_reads_answer_the_rows_node_rows_makes() {
 }
 
 /// Decision 0353 row 7: a document's `source` span's and its `src_line` spans' text, read off the source
-/// (`LongTexts::text_any`, as `@rr_node_text_any` reads it), is the text `Extra` makes their `text` rows with: every
-/// line, an empty one, a CRLF one and a last one with no terminator among them.
+/// (`LongTexts::text_any`, as `@rr_node_text_any` reads it), is the text `Extra` makes their rows with: every line, an
+/// empty one, a CRLF one and a last one with no terminator among them. A line is a type of its own (decision 0724 §3):
+/// its rows are its own reads' (`line_text`), and its id, its number with the line slot's kind, is what the read
+/// reads, a line's id its number in its document (`Located::of(key, l)`, 0 the whole source). (With the line's bare number as its id the read took it for a node and answered none, as no `text` row
+/// gave, so the comparison held of nothing.)
 #[test]
 fn a_line_spans_text_is_read_off_the_source_as_its_rows_give_it() {
     let store = ContentStore::open(&temp("line-span-text")).unwrap();
-    let reads: BTreeSet<String> = ["source", "src_line", "text", crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES].map(str::to_owned).into_iter().collect();
+    let reads: BTreeSet<String> = ["source", "src_line", "line_text", crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES].map(str::to_owned).into_iter().collect();
     use crate::code_rule_dsl::logic::front::ast::SpanIn;
     let projection = Projection { reads: Some(reads), text_spans: Some([SpanIn::Source, SpanIn::Line].into_iter().collect()), ..Projection::core() };
-    let docs = vec![document(1, "m.py", "python", "import os\n\nx = 1\r\ny = 'z'"), document(2, "e.py", "python", ""), document(3, "n.py", "python", "a\n")];
+    let texts = [(1u32, "m.py", "import os\n\nx = 1\r\ny = 'z'"), (2, "e.py", ""), (3, "n.py", "a\n")];
+    let docs = texts.iter().map(|&(k, path, s)| document(k, path, "python", s)).collect();
     let sources = shaped(&store, docs, &projection).unwrap();
     let source = |name: &str| Arc::clone(&sources.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no {name}")).1);
-    let (text, long) = (source("text"), source(crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES));
+    let (text, long) = (source("line_text"), source(crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES));
     let rows: HashMap<i64, String> = (0..text.len()).map(|r| (text.value(r, 0), store.atom_value(text.value(r, 1) as u32).unwrap().unwrap())).collect();
     let mut spans: Vec<i64> = Vec::new();
     let (src, lines) = (source("source"), source("src_line"));
     spans.extend((0..src.len()).map(|r| src.value(r, 1)));
     spans.extend((0..lines.len()).map(|r| lines.value(r, 2)));
     assert!(spans.len() >= 9, "{} spans", spans.len());
+    // Each document's source, then its lines from 1, each without its terminator (`\n`, or `\r\n`), each in the line
+    // slot (decision 0724 §3: `ExtraSpan::Line`), so no reader takes it for a node.
+    let want: HashMap<i64, String> = texts
+        .iter()
+        .flat_map(|&(k, _, s)| {
+            std::iter::once(s.to_owned()).chain(s.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())).enumerate().map(move |(l, t)| (rerail_blocks::located::Located::of(i64::from(k), granules::extra_low(granules::ExtraSpan::Line, l as u32).unwrap()).0, t))
+        })
+        .collect();
+    assert_eq!(rows, want, "every line's text, the whole source's among them");
+    let mut sorted = spans.clone();
+    sorted.sort_unstable();
+    let mut ids: Vec<i64> = want.keys().copied().collect();
+    ids.sort_unstable();
+    assert_eq!(sorted, ids, "a span for every line and source");
+    // Each span's text read as `@rr_node_text_any` reads it is its row's.
     for sp in spans {
         assert_eq!(read_text(long.node_read("rr_node_text_any", sp, &[])), rows.get(&sp).cloned(), "span {sp}");
     }
@@ -1910,7 +2056,8 @@ fn per_node_values_of_a_bound_node_are_read_in_place() {
 }
 
 /// A `text` atom left as rows says why its node is not known to be one (`text_rows_kept`, the decision's line): the
-/// atoms that bind it, each with the reason its column holds no node alone, a cross-file one with its root cause.
+/// atoms that bind it, each with the reason its column holds no node alone. No cross-file relation holds a node
+/// (decision 0729, RR321): a program with one is refused at load.
 #[test]
 fn a_text_read_left_as_rows_says_why_its_node_is_not_known() {
     let prelude = std::fs::read_to_string(crate::code_rule_dsl::logic::rr::library().join("core.rerail")).unwrap();
@@ -1920,11 +2067,6 @@ fn a_text_read_left_as_rows_says_why_its_node_is_not_known() {
         ("out(s) :- kind(n, k), text(k, s).", "kind[1]: not every rule of it fills column 1 with a node"),
         // A union of one file's rows is per-file (decision 0680): its second rule fills the column with a kind.
         (".decl d(x: node)\nd(x) :- kind(x, \"call\").\nd(x) :- kind(_, x).\nout(s) :- d(n), text(n, s).", "d[0]: not every rule of it fills column 0 with a node"),
-        (".decl d(x: node)\nd(x) :- kind(x, \"call\"), name(x, s), kind(y, \"def\"), name(y, s).\nout(s) :- d(n), text(n, s).", "d[0]: cross-file: d: joins 2 documents"),
-        (
-            ".decl def(s: symbol)\ndef(s) :- kind(d, \"function_definition\"), name(d, s).\n.decl call(c: node) cross_file\ncall(c) :- kind(c, \"call\"), name(c, s), def(s).\nout(s) :- call(n), text(n, s).",
-            "call[0]: cross-file: call",
-        ),
     ] {
         let program = crate::code_rule_dsl::logic::rr::parse_version(&format!("{prelude}\n.decl out(t: symbol)\n{rules}\n.output out\n")).unwrap();
         let kept = crate::code_rule_dsl::logic::plan::corpus::preparation::text::text_rows_kept(program, Default::default()).unwrap();
@@ -1945,6 +2087,7 @@ fn a_node_test_and_an_alias_are_read_in_place() {
     for (rules, read, has, lacks) in [
         (format!("{test}out(\"x\") :- kind(n, \"call\"), c(n)."), 1, vec!["@rr_node_text_any(", "< 100"], vec!["c(n)", "text(n"]),
         ("out(t) :- kind(a, \"call\"), n = a, text(n, t).".to_owned(), 1, vec!["@rr_node_text_any("], vec!["text(n", "text(a"]),
+        // A node's text is `place_text` once read as rows (decision 0724 step 2).
         (format!("{test}out(\"x\") :- kind(n, \"call\"), !c(n)."), 0, vec!["c(e) :- place_text(e, _)", "!c(n)"], vec!["@rr_node_"]),
         (format!("{test}out(\"x\") :- name(n, \"y\"), c(n)."), 0, vec!["text(n, _)", "n < 100"], vec!["c(n)", "@rr_node_"]),
     ] {
@@ -2152,10 +2295,10 @@ fn node_text_answered_on_request() {
     // Decision 0291. A reader that pairs nodes by kind, read only with its first node bound: the request for that node
     // also joins what its reader binds it by (`rr_node_text_req_by_pair_0`). The request for the other loses the
     // witness `v` and the atoms the rest already holds (`node(_, _, k, _, _)` beside `node(_, e, k, _, _)`): it was
-    // every same-kind pair.
-    one(".decl pair(v: node, e: node)\npair(v, e) :- node(_, e, \"string\", _, _), node(_, v, k, _, _), node(_, e, k, _, _), node_text(v, s), node_text(e, s).\nout(t) :- field(_, \"right\", v), pair(v, _), t = \"x\".", &[
+    // every same-kind pair. Its nodes are one document's (decision 0729 rule 2, RR303).
+    one(".decl pair(v: node, e: node)\npair(v, e) :- node(d, e, \"string\", _, _), node(d, v, k, _, _), node(d, e, k, _, _), node_text(v, s), node_text(e, s).\nout(t) :- field(_, \"right\", v), pair(v, _), t = \"x\".", &[
         "rr_node_text_req(e) :- node(_, e, \"string\", _, _).",
-        "rr_node_text_req(v) :- node(_, e, \"string\", _, _), node(_, v, k, _, _), node(_, e, k, _, _), rr_node_text_req_by_pair_0(v).",
+        "rr_node_text_req(v) :- node(d, e, \"string\", _, _), node(d, v, k, _, _), node(d, e, k, _, _), rr_node_text_req_by_pair_0(v).",
         "rr_node_text_req_by_pair_0(rr_dn) :- field(_, \"right\", rr_dn).",
     ]);
     // A node bound by a relation that reads node_text: through its widened copy, on the columns it binds without it.
@@ -2280,12 +2423,88 @@ fn granule_kinds_are_a_table_by_kind_code() {
         let mut seen = 0;
         for code in 0..dialect.catalog.kind_count() {
             let name = dialect.catalog.kind_name(code as u16).unwrap_or("");
+            // A kind's flags to the granules, and to `name` (`core_rr::name_flags`, by its language's family).
             let want = granules::kind_flags(name);
             seen += usize::from(want != 0);
-            assert_eq!(dialect.granule_kind(code as u16), want, "{label}: {name}");
+            assert_eq!(dialect.granule_kind(code as u16), want | core_rr::name_flags(dialect.family(), name), "{label}: {name}");
         }
         assert!(seen > 0, "{label}: no kind starts or holds a granule");
     }
+}
+
+/// A node's definition unit (`def_unit`, `units`) walked in order (`units::UnitWalk`) is the one climbed on the tree,
+/// for every node, in each format and shape, whole and narrowed to anchors; a unit's nodes (`each_of_unit`) are
+/// exactly those whose unit it is, and so are those its walk's steps (`units::unit_next`, the kernels') find. The cases
+/// hold decorated functions and classes at module level, in a class body and in a function's body (where a wrapper
+/// claims its definition too), a decorator's lambda, classes between defs, and a long document.
+#[test]
+fn units_walked_are_the_climb() {
+    use crate::code_rule_dsl::lines::LineTable;
+    use crate::code_rule_dsl::tape::{Grammar, TapeImage, formats::Format};
+    let many: String = (0..17_000).map(|i| format!("@d{i}\ndef f{i}():\n    return {i}\n")).collect();
+    let cases: &[(&str, &str)] = &[
+        ("python", "@top(lambda q: q)\ndef f(a=lambda: 1):\n    class B:\n        x = 1\n        @staticmethod\n        def m(self):\n            def g():\n                return h(1)\n            return g\n        @deco(arg(2))\n        class Inner:\n            y = 2\n    return B\n@cls_deco(z)\nclass C:\n    def n(self):\n        @wrap(w)\n        class D:\n            @d2(v)\n            class E:\n                pass\n        return D\nu = 3\ndef outer():\n    @wrap2(p)\n    def inner():\n        return p2\n    if p:\n        @a\n        @b(c)\n        def k(): pass\n    return inner\n"),
+        ("python", &many),
+        ("typescript", "export function A() { class K { m() { return 1; } } return K; }\nexport class Z { @dec() f() {} }\n"),
+        ("rust", "impl S { fn a(&self) { fn b() {} } }\nmod m { pub fn g() -> u32 { 1 } }\n"),
+    ];
+    let mut walked = 0;
+    for &(label, source) in cases {
+        let lang = dialect_by_label(label).unwrap_or_else(|| panic!("no dialect {label}"));
+        let grammar = Grammar::new(lang).unwrap();
+        let source = Arc::new(crate::code_rule_dsl::tape::Text::from(source));
+        for format in Format::ALL {
+            let image = crate::code_rule_dsl::tape::formats::as_run(format, || TapeImage::parse(&grammar, &source, &|| false).unwrap().unwrap().primary);
+            let lines = Arc::new(LineTable::new(&source, crate::code_rule_dsl::lines::terminators(lang)));
+            let facts = Arc::new(core::from_image(Arc::clone(&source), &grammar, image, lines).unwrap());
+            let dialect = Dialect::new(core::facts_tag(&facts)).unwrap();
+            let anchors: BTreeSet<String> = ["call", "function_definition", "class_definition", "decorator", "function_item"].iter().map(|s| (*s).to_owned()).collect();
+            for (shape, narrowed) in [(Shape::Core, false), (Shape::T, false), (Shape::Core, true)] {
+                let p = if narrowed {
+                    Projected::anchored(1, Arc::clone(&facts), Some(&dialect), shape, &anchors)
+                } else {
+                    Projected::new(1, Arc::clone(&facts), Some(&dialect), shape, false, None)
+                };
+                let mut of: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+                for l in 1..p.len() {
+                    let u = p.unit_of(&dialect, l).expect("a unit below the root");
+                    of.entry(u).or_default().push(l);
+                }
+                assert_eq!(p.unit_of(&dialect, 0), None, "the root has no unit");
+                // The walk (`units::UnitWalk`, the views' read in order) gives each node the climb's unit: every
+                // node in order, from each node on in order (a first read past the walk's open nodes), and a
+                // stride's jumps forward and back.
+                let n = p.len() as u32;
+                let climbed: Vec<u32> = (0..n).map(|l| if l == 0 { 0 } else { p.unit_on_tree(&dialect, l) }).collect();
+                let mut walk = p.unit_walk(&dialect);
+                let starts: Vec<u32> = if n < 400 { (1..n).collect() } else { (1..n).step_by(997).collect() };
+                for &s in &starts {
+                    let end = if n < 400 { n } else { n.min(s + 300) };
+                    for l in s..end {
+                        assert_eq!(walk(l), climbed[l as usize], "{label} {format:?} {shape:?} narrowed {narrowed}: walked from {s}, local {l}'s unit");
+                    }
+                }
+                for k in 0..n.min(2000) {
+                    let l = 1 + (k * 7919 + 13) % (n - 1).max(1);
+                    if l < n {
+                        assert_eq!(walk(l), climbed[l as usize], "{label} {format:?} {shape:?} narrowed {narrowed}: jumped to local {l}'s unit");
+                    }
+                }
+                for l in 1..n {
+                    assert_eq!(walk(l), climbed[l as usize], "{label} {format:?} {shape:?} narrowed {narrowed}: walked whole, local {l}'s unit");
+                }
+                walked += n as usize;
+                for (&u, want) in &of {
+                    let mut got = Vec::new();
+                    p.each_of_unit(&dialect, u, |l| got.push(l));
+                    assert_eq!(&got, want, "{label} {format:?} {shape:?} narrowed {narrowed}: unit {u}'s nodes");
+                    // The kernels' walk of it, a step from each node alone (`units::unit_next`): the same nodes.
+                    assert_eq!(&p.unit_steps(&dialect, u), want, "{label} {format:?} {shape:?} narrowed {narrowed}: unit {u}'s nodes by its steps");
+                }
+            }
+        }
+    }
+    assert!(walked > 100_000, "too few nodes walked: {walked}");
 }
 
 /// An axis's row count is counted from the tree, without its batch's solve: a guest round digests each input by its
@@ -2788,12 +3007,12 @@ fn the_kernels_id_reads_are_the_hosts() {
         n: u32,
         pad: u32,
     }
-    unsafe impl rerail_gpu::Pod for IdsP {}
+    rerail_gpu::pod_struct!(IdsP { d, n, pad });
     const KERNEL: &str = r#"
 typedef struct IdsP { uint64_t d; uint32_t n; uint32_t pad; } IdsP;
 UKL_REFLECT_STRUCT(IdsP, d, n, pad)
-DEFINE_KERNEL2(syntax_tests, ids_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, IdsP, p, , RWBUFFER, uint32_t, out, "[n * 6]",
-               GID0, uint32_t, x, )
+UKL_DEFINE_KERNEL(syntax_tests, ids_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, IdsP, p, , RWBUFFER, uint32_t, out, "[n * 6]",
+                  GID0, uint32_t, x, )
 {
     if (x >= p.n) return;
     uint64_t d = p.d;
@@ -2879,26 +3098,24 @@ fn the_view_reads_are_the_hosts_rows() {
     use rerail_gpu::device::ComputeQueue;
     use rerail_gpu::kernels::{alloc, buffer_of, launch, read};
     const WIDE: usize = 16;
-    /// The probe's parameters: the entry's offset in its block, the tape's, the lines' and the codes' directory's
-    /// device addresses, the projection's nodes and fields.
+    /// The probe's parameters: the entry's offset in its block, the tape's, the 16z cache's, the lines' and the codes'
+    /// directory's device addresses, the projection's nodes and fields.
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct ViewP {
         d: u64,
-        tt: u64,
-        ll: u64,
-        cd: u64,
         n: u32,
         nf: u32,
     }
-    unsafe impl rerail_gpu::Pod for ViewP {}
+    rerail_gpu::pod_struct!(ViewP { d, n, nf });
     const KERNEL: &str = r#"
-// The tape and the lines are reached by their device addresses (a word each in the parameters, the buffers made
-// resident): no binding.
-typedef struct ViewP { uint64_t d; uint64_t tt; uint64_t ll; uint64_t cd; uint32_t n; uint32_t nf; } ViewP;
-UKL_REFLECT_STRUCT(ViewP, d, tt, ll, cd, n, nf)
-DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, ViewP, p, , ROBUFFER, uint32_t, tv, "[32]",
-               RWBUFFER, int64_t, out, "[n * 16]", GID0, uint32_t, g, )
+// The tape, its 16z cache, the lines and the codes' directory are buffers it binds (decision 0749: no address in
+// its parameters).
+typedef struct ViewP { uint64_t d; uint32_t n; uint32_t nf; } ViewP;
+UKL_REFLECT_STRUCT(ViewP, d, n, nf)
+UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, ViewP, p, , ROBUFFER, uint32_t, tv, "[34]",
+                  ROBUFFER, uint8_t, tt, "[tape]", RWBUFFER, uint8_t, zc, "[cache]", ROBUFFER, uint8_t, ll, "[lines]",
+                  ROBUFFER, uint8_t, cd, "[codes]", RWBUFFER, int64_t, out, "[n * 16]", GID0, uint32_t, g, )
 {
     // A thread a (local, slot): each read is called once with its column a value, so the compiler makes one copy of
     // each (a column a constant, unrolled, had it make sixteen, each with 16z's decoder: minutes of compile on an M3).
@@ -2906,25 +3123,25 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
     if (l >= p.n) return;
     uint64_t d = p.d;
     uint32_t n = p.n, nf = p.nf;
-    UKL_GLOBAL const uint8_t* tt = (UKL_GLOBAL const uint8_t*)p.tt;
-    UKL_GLOBAL const uint8_t* ll = (UKL_GLOBAL const uint8_t*)p.ll;
-    UKL_GLOBAL const uint8_t* cd = (UKL_GLOBAL const uint8_t*)p.cd;
-    uint32_t v[32];
-    for (uint32_t q = 0u; q < 32u; q++) v[q] = tv[q];
+    // The whole view, its 34 words (`TapeView`, `cells` its last): a shorter copy read `cells` past its end.
+    uint32_t v[34];
+    for (uint32_t q = 0u; q < 34u; q++) v[q] = tv[q];
     int64_t r = 0;
     // The lines by their buffer's base and their offset in it (none: a buffer of their own).
-    if (k < 5u) r = (int64_t)clif_view_node(b, d, tt, v, ll, 0u, cd, l, k);
-    else if (k < 8u) r = l + 1u < n ? (int64_t)clif_view_child(b, d, tt, v, ll, 0u, cd, l, k - 5u) : 0;
-    else if (k < 11u) r = l < nf ? (int64_t)clif_view_field(b, d, tt, v, ll, 0u, cd, l, k - 8u) : 0;
-    else if (k < 14u) r = (int64_t)clif_view_core(b, d, tt, v, ll, 0u, cd, l, k - 11u);
-    else r = (int64_t)clif_view_line(b, d, tt, v, ll, 0u, cd, l, k - 14u);
+    if (k < 5u) r = (int64_t)clif_view_node(b, d, tt, v, zc, ll, 0u, cd, l, k);
+    else if (k < 8u) r = l + 1u < n ? (int64_t)clif_view_child(b, d, tt, v, zc, ll, 0u, cd, l, k - 5u) : 0;
+    else if (k < 11u) r = l < nf ? (int64_t)clif_view_field(b, d, tt, v, zc, ll, 0u, cd, l, k - 8u) : 0;
+    else if (k < 14u) r = (int64_t)clif_view_core(b, d, tt, v, zc, ll, 0u, cd, l, k - 11u);
+    else r = (int64_t)clif_view_line(b, d, tt, v, zc, ll, 0u, cd, l, k - 14u);
     out[l * 16u + k] = r;
 }
 "#;
+    // The kernel copies the view's words whole: as many as `TapeView` has.
+    assert_eq!(std::mem::size_of::<TapeView>(), 34 * 4, "the probe kernel's copy of the view is its words");
     let jit = rerail_clif::jit::Reads::new();
-    // SAFETY: `view_node`'s signature: the entry, the tape's base, its view, the lines' base, the codes' directory, a
-    // local, a column.
-    let read_of = |name: &str| -> extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32, u32) -> i64 { unsafe { std::mem::transmute(jit.function(name)) } };
+    // SAFETY: `view_node`'s signature: the entry, the tape's base, its view, its 16z cache, the lines' base, the codes'
+    // directory, a local, a column.
+    let read_of = |name: &str| -> extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32, u32) -> i64 { unsafe { std::mem::transmute(jit.function(name)) } };
     // The codes' directory, the binary's (decision 0697).
     let cd = rerail_tape_format::codes_dir::bytes().as_ptr();
     let (node, child, field, core_node, line) = (read_of("view_node"), read_of("view_child"), read_of("view_field"), read_of("view_core"), read_of("view_line"));
@@ -2932,8 +3149,8 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
     // The atoms the entries' names are interned in (`ViewDoc::names`, the `op` view's), as a batch reading `op` has.
     let store = ContentStore::open(&temp("view-reads-op")).unwrap();
     let atoms = store.atoms_handle();
-    // The process's device, where its buffers have device addresses (OpenCL 1.2's have none: 0440 step C).
-    let probe = rerail_gpu::shared::get().filter(|_| alloc::<u8>(1).ok().and_then(|b| b.device_address()).is_some()).map(|shared| {
+    // The process's device.
+    let probe = rerail_gpu::shared::get().map(|shared| {
         let source = format!("#include <ukl/backend.h>\n#include <ukl/reads/view.h>\n{KERNEL}");
         let program = rerail_gpu::kernels::program("view_probe.uglykl", Box::leak(source.into_boxed_str())).unwrap_or_else(|e| panic!("the view reads compile: {e}"));
         (shared, program.function("view_probe").unwrap())
@@ -2965,8 +3182,11 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
             let (tape, view) = facts.tape.as_ref().unwrap().in_place().unwrap();
             // A 16z tape's reads decode its blocks into a cache made for it (0353 step 4b).
             let cache = facts.own_cache();
-            let view = cache.as_ref().map_or(view, |c| c.view_for(&view, tape.as_ptr()));
+            let view = cache.as_ref().map_or(view, |c| c.view_for(&view));
             let v = &raw const view;
+            // The 16z cache where it lies (`ZCache::at`), which every read takes apart from the view, as the batch's
+            // reads take theirs (`made::reads`); none for format 16.
+            let zc = cache.as_ref().map_or(std::ptr::null(), |c| c.at().cast_const());
             for (shape, narrowed) in [(Shape::Core, false), (Shape::T, false), (Shape::Core, true)] {
                 let p = if narrowed { Projected::anchored(7, Arc::clone(&facts), Some(&dialect), shape, &anchors) } else { Projected::new(7, Arc::clone(&facts), Some(&dialect), shape, false, None) };
                 let at = format!("{label} {} {shape:?}{}", format.name(), if narrowed { " narrowed" } else { "" });
@@ -3004,11 +3224,11 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
                 let ll = words.as_ptr();
                 let jitted: Vector<i64> = (0..n)
                     .flat_map(|l| {
-                        let mut row: Vector<i64> = (0..5).map(|c| node(e, t, v, ll, cd, l, c)).collect();
-                        row.extend((0..3).map(|c| if l + 1 < n { child(e, t, v, ll, cd, l, c) } else { 0 }));
-                        row.extend((0..3).map(|c| if l < nf { field(e, t, v, ll, cd, l, c) } else { 0 }));
-                        row.extend((0..3).map(|c| core_node(e, t, v, ll, cd, l, c)));
-                        row.extend((0..2).map(|c| line(e, t, v, ll, cd, l, c)));
+                        let mut row: Vector<i64> = (0..5).map(|c| node(e, t, v, zc, ll, cd, l, c)).collect();
+                        row.extend((0..3).map(|c| if l + 1 < n { child(e, t, v, zc, ll, cd, l, c) } else { 0 }));
+                        row.extend((0..3).map(|c| if l < nf { field(e, t, v, zc, ll, cd, l, c) } else { 0 }));
+                        row.extend((0..3).map(|c| core_node(e, t, v, zc, ll, cd, l, c)));
+                        row.extend((0..2).map(|c| line(e, t, v, zc, ll, cd, l, c)));
                         row
                     })
                     .collect();
@@ -3017,11 +3237,6 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
                 // lines; a 16z tape's blocks through the reader's cache, the one the JIT's reads above share.
                 {
                     use rerail_tape_format::view_reads::{Doc, Tape};
-                    // The 16z cache where it lies (`ZCache::at`, the address `view_for` names relative to the tape), as
-                    // the batch's reads pass it (`made::reads`); none for format 16. Not the bytes after the view: the
-                    // view is a copy on this stack, so a 16z read took them as a cache with no generations and
-                    // `lookup`'s `gens - 1` overflowed (Linux).
-                    let zc = cache.as_ref().map_or(std::ptr::null(), |c| c.at().cast_const());
                     // SAFETY: the reader's view, the tape's bytes, the entry in its block, which the projection holds.
                     let rv = unsafe { &*v };
                     let entry = unsafe { &*e.cast::<rerail_clif::view_reads::ViewDoc>() };
@@ -3037,25 +3252,38 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
                         })
                         .collect();
                     assert_eq!(rust, want, "{at}: the Rust reads' rows");
+                    // Where the batch's cells are based (decision 0724 §9, `TapeView::cells`): a node's id is its
+                    // document's base and its low bits (its tape position), the JIT's and the Rust reads' alike.
+                    {
+                        let mut based = *rv;
+                        based.cells = 1001;
+                        let bv = &raw const based;
+                        let bdoc = Doc::new(entry, Tape::new(tape, &based, zc), &words, source.as_bytes(), (rerail_tape_format::codes_dir::kinds(entry.tag as u8), rerail_tape_format::codes_dir::fields(entry.tag as u8)));
+                        for l in 0..n {
+                            let cell = 1000 + (p.global(l) & 0xffff_ffff);
+                            assert_eq!((node(e, t, bv, zc, ll, cd, l, 1), bdoc.node(l, 1)), (cell, cell), "{at}: node {l}'s based cell");
+                            assert_eq!(bdoc.loc_id(l), cell, "{at}: node {l}'s based Loc cell");
+                        }
+                    }
                     // A parent's first child, a child's next, a node by its id's low bits: the JIT's.
-                    // SAFETY: each read's signature: the entry, the tape's base, its view, the lines' base, the codes'
-                    // directory, its argument.
-                    let probe_of = |name: &str| -> extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32) -> u32 { unsafe { std::mem::transmute(jit.function(name)) } };
+                    // SAFETY: each read's signature: the entry, the tape's base, its view, its 16z cache, the lines'
+                    // base, the codes' directory, its argument.
+                    let probe_of = |name: &str| -> extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32) -> u32 { unsafe { std::mem::transmute(jit.function(name)) } };
                     let (first, next, number) = (probe_of("view_child_first"), probe_of("view_child_next"), probe_of("view_number"));
                     // SAFETY: `view_text_span`'s signature, as the probes' but an i64.
-                    let text_span: extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32) -> i64 = unsafe { std::mem::transmute(jit.function("view_text_span")) };
+                    let text_span: extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32) -> i64 = unsafe { std::mem::transmute(jit.function("view_text_span")) };
                     for l in 0..n {
                         // A node's text read where its source lies (decision 0287 §2): the JIT's range and the Rust
                         // read's text, the projection's.
                         let x = p.ranks().select(Item::Node, l).unwrap();
-                        assert_eq!(text_span(e, t, v, ll, cd, l) as u64, doc.text_span(l), "{at}: node {l}'s text span, the JIT's");
+                        assert_eq!(text_span(e, t, v, zc, ll, cd, l) as u64, doc.text_span(l), "{at}: node {l}'s text span, the JIT's");
                         assert_eq!(doc.text(l), Some(p.f().text(x)), "{at}: node {l}'s text");
-                        assert_eq!(doc.child_first(l), first(e, t, v, ll, cd, l), "{at}: node {l}'s first child");
+                        assert_eq!(doc.child_first(l), first(e, t, v, zc, ll, cd, l), "{at}: node {l}'s first child");
                         if l + 1 < n {
-                            assert_eq!(doc.child_next(l), next(e, t, v, ll, cd, l), "{at}: child row {l}'s next");
+                            assert_eq!(doc.child_next(l), next(e, t, v, zc, ll, cd, l), "{at}: child row {l}'s next");
                         }
                         let low = (p.global(l) & 0xffff_ffff) as u32;
-                        assert_eq!(doc.number(low), number(e, t, v, ll, cd, low), "{at}: node {l} by its id");
+                        assert_eq!(doc.number(low), number(e, t, v, zc, ll, cd, low), "{at}: node {l} by its id");
                         assert_eq!(doc.number(low), l, "{at}: node {l} by its id");
                         // The views no CLIF reads: the host's rows.
                         assert_eq!(doc.size(l), p.size(l as usize), "{at}: node {l}'s size");
@@ -3065,7 +3293,7 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
                     // A line's text read where its source lies (decision 0353 row 7): the JIT's range and terminator
                     // length, the Rust read's, and its text `LineTable::text_of`'s (the whole source at 0); a guest's
                     // lines are its host's, read on the host.
-                    let line_span: extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32) -> i64 = unsafe { std::mem::transmute(jit.function("view_line_span")) };
+                    let line_span: extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32) -> i64 = unsafe { std::mem::transmute(jit.function("view_line_span")) };
                     // SAFETY: `lines_terminator_length`'s signature: the source's base, the terminator's last byte.
                     let terminator: extern "C" fn(*const u8, u32) -> u32 = unsafe { std::mem::transmute(jit.function("lines_terminator_length")) };
                     // SAFETY: `view_line_terminated`'s signature, as the probes'.
@@ -3078,8 +3306,8 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
                     assert_eq!(doc.line_span(p.global(0) as u32), rerail_clif::view_reads::NO_SPAN, "{at}: a node is no line");
                     for l in 0..=lines.count() as u32 + 1 {
                         let low = line_low(l);
-                        assert_eq!(line_span(e, t, v, ll, cd, low) as u64, doc.line_span(low), "{at}: line {l}'s span, the JIT's");
-                        assert_eq!(terminated(e, t, v, ll, cd, low) != 0, doc.line_terminated(low), "{at}: line {l} terminated, the JIT's");
+                        assert_eq!(line_span(e, t, v, zc, ll, cd, low) as u64, doc.line_span(low), "{at}: line {l}'s span, the JIT's");
+                        assert_eq!(terminated(e, t, v, zc, ll, cd, low) != 0, doc.line_terminated(low), "{at}: line {l} terminated, the JIT's");
                         if doc.line_span(low) == rerail_clif::view_reads::NO_SPAN {
                             assert!(doc.entry.own_text == 0 || l > lines.count() as u32, "{at}: line {l} read");
                             continue;
@@ -3107,7 +3335,7 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
                         let node = p.global(p.f().parent(x).map_or(0, |q| p.local_of_node(q)));
                         let name = i64::from(atoms.intern(dialect.name(p.f(), x)).unwrap());
                         assert_eq!([doc.op(i, 0), doc.op(i, 1)], [node, name], "{at}: op row {i}");
-                        assert_eq!([view_op(e, t, v, ll, cd, i, 0), view_op(e, t, v, ll, cd, i, 1)], [node, name], "{at}: op row {i}, the JIT's");
+                        assert_eq!([view_op(e, t, v, zc, ll, cd, i, 0), view_op(e, t, v, zc, ll, cd, i, 1)], [node, name], "{at}: op row {i}, the JIT's");
                     }
                 }
                 if let (Some((shared, probe)), Some(cb)) = (probe, cb.as_ref()) {
@@ -3119,20 +3347,17 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
                     let out = alloc::<i64>(n.max(1) as usize * WIDE).unwrap();
                     // Its lines where the device reads them: a test's buffer of their index.
                     let lb = buffer_of(&words).unwrap();
-                    let (tt_at, lb_at) = (tt.device_address().unwrap(), lb.device_address().unwrap());
-                    let cd_at = cb.device_address().unwrap();
                     // A 16z tape's blocks through a cache every thread shares (0353 step 4b): one of a block a
                     // generation, which turns all the time and may find no room (a failure counted: the device
                     // refuses the batch), and one with room.
                     for room in [1u32, 4, 64] {
                     let mut view = view;
-                    let spec = rerail_clif::view::cache::Spec::new(3, room, view.columns[3] as usize).with_stats();
+                    let spec = rerail_clif::view::cache::Spec::new(3, room, view.columns[3] as usize);
                     let cache = alloc::<u8>(spec.bytes()).unwrap();
                     if view.format == rerail_clif::view::F16Z_FORMAT {
                         // SAFETY: the buffer's bytes, shared with the host, not yet read by the device.
                         spec.init(unsafe { std::slice::from_raw_parts_mut(cache.contents().cast::<u8>(), spec.bytes()) }).unwrap();
-                        let rel = cache.device_address().unwrap().wrapping_sub(tt_at) as i64;
-                        (view.side[0], view.side[1], view.columns[3], view.columns[4]) = (rel as u32, (rel >> 32) as u32, spec.entry_bytes() as u32, 1);
+                        (view.columns[3], view.columns[4]) = (spec.entry_bytes() as u32, 1);
                     }
                     // SAFETY: a `TapeView` is u32s alone, `#[repr(C)]`.
                     let view_words = unsafe { std::slice::from_raw_parts((&raw const view).cast::<u32>(), std::mem::size_of::<TapeView>() / 4) };
@@ -3140,13 +3365,13 @@ DEFINE_KERNEL2(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, 
                     let mut q = ComputeQueue::new(&shared.queue);
                     launch(&q, probe)
                         .buffer("b", &block.device_buffer(&shared.device).unwrap())
-                        .value("p", &ViewP { d, tt: tt_at, ll: lb_at, cd: cd_at, n, nf })
+                        .value("p", &ViewP { d, n, nf })
                         .buffer("tv", &tv)
+                        .buffer("tt", &tt)
+                        .buffer("zc", &cache)
+                        .buffer("ll", &lb)
+                        .buffer("cd", cb)
                         .buffer("out", &out)
-                        .uses(&tt)
-                        .uses(&lb)
-                        .uses(cb)
-                        .uses(&cache)
                         .run(&[(u64::from(n) * 16).div_ceil(64)], &[64])
                         .unwrap_or_else(|e| panic!("{e}"));
                     q.flush().await_().unwrap();
@@ -3184,17 +3409,21 @@ fn a_batch_made_by_group_holds_the_eager_batchs_rows() {
     };
     let reads = ["node", "text", "comment", "op", "str", "name", "src_line", "line_count", "child", "line", "col", "visit_index", "ast_depth", "pkg", "path_part", "file_name"];
     let projection = Projection { shape: Shape::Core, reads: Some(reads.iter().map(|r| (*r).to_owned()).collect()), ..Projection::core() };
-    let rows = |s: &dyn Source| -> Vec<Vector<i64>> {
-        let mut rows: Vec<Vector<i64>> = (0..s.len()).map(|r| (0..s.columns().len()).map(|c| s.value(r, c)).collect()).collect();
+    // Each batch's rows located: a node's cell follows its batch's making order (decision 0724 §9), which the
+    // probes change.
+    let rows = |b: &Arc<Batch>, name: &str, s: &dyn Source| -> Vec<Vector<i64>> {
+        use crate::code_rule_dsl::facts::vtab::Cells;
+        let nodes = node_columns(b, name);
+        let mut rows: Vec<Vector<i64>> = (0..s.len()).map(|r| (0..s.columns().len()).map(|c| if nodes.contains(&c) { b.located(s.value(r, c)) } else { s.value(r, c) }).collect()).collect();
         rows.sort();
         rows
     };
-    let (_, eager, _, _) = Batch::build(&store, docs(), &projection, &[], &[], false).unwrap();
-    let eager: HashMap<&str, Vec<Vector<i64>>> = eager.iter().map(|(n, r)| (*n, rows(r))).collect();
+    let (built, eager, _, _) = Batch::build(&store, docs(), &projection, &[], &[], false).unwrap();
+    let eager: HashMap<&str, Vec<Vector<i64>>> = eager.iter().map(|(n, r)| (*n, rows(&built, n, r))).collect();
     // Read whole from the first read: one group.
     let whole = Batch::new(&store, docs(), &projection, &[], &[], false, None, &HashMap::new()).unwrap();
     for (name, _, s) in made_sources(&whole) {
-        assert_eq!(rows(&*s), eager[name], "{name}, read whole");
+        assert_eq!(rows(&whole, name, &*s), eager[name], "{name}, read whole");
     }
     assert_eq!(whole.groups(), 1, "a batch read whole makes one group");
     // A probe of each document's key, then a scan: three groups.
@@ -3207,7 +3436,7 @@ fn a_batch_made_by_group_holds_the_eager_batchs_rows() {
     }
     assert_eq!(probed.groups(), 2, "each probe made its document's group");
     for (name, _, s) in &sources {
-        assert_eq!(rows(&**s), eager[name], "{name}, made by probes then a scan");
+        assert_eq!(rows(&probed, name, &**s), eager[name], "{name}, made by probes then a scan");
     }
     assert_eq!(probed.groups(), 3, "the scan made the rest as one group");
 }
@@ -3502,13 +3731,16 @@ fn a_read_of_text_by_its_string_makes_only_the_documents_that_can_hold_it() {
     let all = Batch::new(&store, docs(), &projection, &[], &[], false, None, &HashMap::new()).unwrap();
     let counts: HashMap<u32, made::ViewCounts> = all.view_counts().into_iter().collect();
     let all_text = text_of(&all);
-    let every = |s: i64| -> Vec<i64> { let mut v: Vec<i64> = (0..all_text.len()).filter(|&r| all_text.value(r, 1) == s).map(|r| all_text.value(r, 0)).collect(); v.sort(); v };
+    // Its nodes located: a node's cell follows its batch's making order (decision 0724 §9), which a routed read
+    // changes.
+    use crate::code_rule_dsl::facts::vtab::Cells;
+    let every = |s: i64| -> Vec<i64> { let mut v: Vec<i64> = (0..all_text.len()).filter(|&r| all_text.value(r, 1) == s).map(|r| all.located(all_text.value(r, 0))).collect(); v.sort(); v };
     for (text, made) in [("q4", 1), ("q4 + 1", 1), ("z", 6), ("nowhere", 0)] {
         let batch = Batch::new(&store, docs(), &projection, &[], &[], false, None, &counts).unwrap();
         let t = text_of(&batch);
         assert_eq!(batch.docs.made_count(), 0);
         let s = atom(text);
-        let mut found: Vec<i64> = t.lookup(1, &[s]).unwrap().iter().map(|&r| t.value(r, 0)).collect();
+        let mut found: Vec<i64> = t.lookup(1, &[s]).unwrap().iter().map(|&r| batch.located(t.value(r, 0))).collect();
         found.sort();
         assert_eq!(found, every(s), "{text:?}'s rows");
         assert_eq!(found.is_empty(), made == 0, "{text:?}");
@@ -3557,7 +3789,8 @@ fn text_is_a_view_of_the_nodes_and_positions_with_text() {
             let n = t.value(r, 0);
             assert!(t.lookup(1, &[t.value(r, 1)]).unwrap().contains(&r), "row {r} by its string");
             by_value += usize::from(t.value(r, 1) == atom("x"));
-            assert!(n >> 32 == 1, "the document's id");
+            // A cell names its document through its batch (decision 0724 §9): located, its key above its position.
+            assert!(p.located_of(n) >> 32 == 1, "the document's id");
         }
         assert_eq!(by_value, 3, "the three leaves `x`, one term's atom");
         // A document's texts interned together (a text test's scan) are the atoms each row's read gives.
@@ -3657,8 +3890,11 @@ fn a_batch_given_counts_knows_its_row_space_making_nothing() {
     // a name.
     let text = Arc::clone(&made_sources(&lazy).into_iter().find(|(n, _, _)| *n == "name").unwrap().2);
     let names = Arc::clone(&made_sources(&eager).into_iter().find(|(n, _, _)| *n == "name").unwrap().2);
-    let n = (0..names.len()).map(|r| names.value(r, 0)).find(|&n| n >> 32 == 3).expect("a name in m3.py");
-    assert!(!text.lookup(0, &[n]).unwrap().is_empty());
+    // A node's cell is its batch's (decision 0724 §9): found in the eager batch by its document, probed in the lazy
+    // one by the node located.
+    use crate::code_rule_dsl::facts::vtab::Cells;
+    let n = (0..names.len()).map(|r| names.value(r, 0)).find(|&n| eager.document(n) == Some(3)).expect("a name in m3.py");
+    assert!(!text.lookup(0, &[lazy.cell_of(eager.located(n))]).unwrap().is_empty());
     assert_eq!(lazy.docs.made_count(), 1, "the probe made its document alone");
     assert!(text.failure().is_none(), "{:?}", text.failure());
     // A document whose counts are not those given: it fails as it is made, named.
@@ -3734,11 +3970,13 @@ fn a_probe_by_a_document_key_makes_that_document_alone() {
     };
     let (want, got) = (of(&eager), of(&lazy));
     let key = i64::from(lazy.docs.key(2));
-    let rows = |s: &Arc<dyn Source>, found: Vector<usize>| -> BTreeSet<(i64, i64)> { found.into_iter().map(|r| (s.value(r, 0), s.value(r, 1))).collect() };
-    let found = rows(&got, got.lookup(1, &[key]).unwrap());
+    // Cells follow making order, so the two batches' differ (decision 0724 §9): their rows compared located, each
+    // through its own batch.
+    let rows = |b: &Arc<Batch>, s: &Arc<dyn Source>, found: Vector<usize>| -> BTreeSet<(i64, i64)> { found.into_iter().map(|r| (b.docs[2].located_of(s.value(r, 0)), s.value(r, 1))).collect() };
+    let found = rows(&lazy, &got, got.lookup(1, &[key]).unwrap());
     assert!(!found.is_empty(), "the document's nodes");
     assert_eq!(lazy.docs.made_count(), 1, "the probe made its document alone");
-    assert_eq!(found, rows(&want, want.lookup(1, &[key]).unwrap()), "its rows are the eager batch's");
+    assert_eq!(found, rows(&eager, &want, want.lookup(1, &[key]).unwrap()), "its rows are the eager batch's");
 }
 
 /// A probe of `docof(n, d)` with both bound (a join's membership step) makes the documents both columns name: none
@@ -3768,15 +4006,22 @@ fn a_probe_by_a_node_and_another_document_makes_no_document() {
         };
         let (want, got) = (of(&eager), of(&lazy));
         let (home, other) = (i64::from(lazy.docs.key(1)), i64::from(lazy.docs.key(2)));
-        let node = want.lookup(1, &[home]).unwrap().into_iter().map(|r| want.value(r, 0)).min().expect("a node of the document");
         let rows = |s: &Arc<dyn Source>, found: Vector<usize>| -> BTreeSet<(i64, i64)> { found.into_iter().map(|r| (s.value(r, 0), s.value(r, 1))).collect() };
         let probe = |n: i64, d: i64| got.lookup_columns(&[0, 1], &[n, d]).unwrap_or_else(|| panic!("{shape:?}: a probe kept to its documents"));
+        // A node's cell is its batch's (its document's base, taken at its making: decision 0724 §9), so the node is
+        // one of the lazy batch's own: its document's probe by key makes that document alone.
+        let node = got.lookup(1, &[home]).unwrap().into_iter().map(|r| got.value(r, 0)).min().expect("a node of the document");
+        assert_eq!(lazy.docs.made_count(), 1, "{shape:?}: its own document's probe made that document alone");
         let none = probe(node, other);
         assert!(none.is_empty(), "{shape:?}: a node of another document: no row");
-        assert_eq!(lazy.docs.made_count(), 0, "{shape:?}: and no document made");
+        assert_eq!(lazy.docs.made_count(), 1, "{shape:?}: and no other document made");
         let found = rows(&got, probe(node, home));
-        assert_eq!(lazy.docs.made_count(), 1, "{shape:?}: its own document's probe made that document alone");
+        assert_eq!(lazy.docs.made_count(), 1, "{shape:?}: its row's probe made no document more");
         assert_eq!(found, BTreeSet::from([(node, home)]), "{shape:?}: its row");
+        // The eager batch's same node, located: its row there too.
+        let located = lazy.docs[1].located_of(node);
+        let theirs: BTreeSet<(i64, i64)> = rows(&want, want.lookup(0, &[eager.docs[1].cell_of(located)]).unwrap()).into_iter().filter(|&(_, d)| d == home).collect();
+        assert_eq!(theirs.into_iter().map(|(n, d)| (eager.docs[1].located_of(n), d)).collect::<BTreeSet<_>>(), BTreeSet::from([(located, home)]), "{shape:?}: the eager batch's row");
     }
 }
 
@@ -3995,6 +4240,9 @@ fn a_value_admitted_into_the_batch_matches_no_file_again() {
         fn len(&self) -> usize {
             1
         }
+        fn identities(&self) -> Vec<[u8; 32]> {
+            vec![[0; 32]]
+        }
         fn matched(
             &self,
             tapes: &[(Arc<Facts>, crate::code_rule_dsl::tape::TapeDoc, String)],
@@ -4057,16 +4305,19 @@ fn an_answer_s_values_are_admitted_as_one_batch() {
 }
 
 /// Decision 0707: a chunk with a value admitted (decision 0431 §8: `values::Layered`, its base the chunk's batch and
-/// its parts the value's) is read where it lies by the host's join programs: `within` is the axis solved on the host
-/// into one relation in its block, the batch's rows then the value's, and `docof`, the `Loc` view's rows (a line's
-/// place is its own, decision 0724 step 3: no span past them), is read over the values' directory. Each was refused in place before, and each
-/// stratum that read it uploaded every row: 1 GB of `within` and 284 MB of `docof` over the data layer's 50 files.
+/// its parts the value's) is read where it lies on the host: `within` is the axis solved on the host into one relation
+/// in its block, the batch's rows then the value's, which setfix's classes read as they lie. It was refused in place
+/// before, and each stratum that read it uploaded every row: 1 GB of `within` over the data layer's 50 files. (A
+/// place relation over the values' directory, `docof`, is read in place by the device alone.)
 #[test]
 fn a_chunks_axis_and_places_with_a_value_admitted_are_read_where_they_lie_on_the_host() {
     struct NoWave;
     impl AstWave for NoWave {
         fn len(&self) -> usize {
             0
+        }
+        fn identities(&self) -> Vec<[u8; 32]> {
+            Vec::new()
         }
         fn matched(
             &self,
@@ -4101,18 +4352,8 @@ fn a_chunks_axis_and_places_with_a_value_admitted_are_read_where_they_lie_on_the
     value.guest = Some(Arc::new(Guest { host: 1, file: 1, at: 1 << 32, grammar: "python".to_owned(), role: "annotation".to_owned(), root: 0, place: whole.clone(), in_file: whole, made: Made::Tape { places: Vec::new() } }));
     values.add(&[3], &[1], grower.admit(&store, vec![value], &[], &tests, binding, &projection).unwrap());
     assert!(within.len() > before.0 && docof.len() > before.1, "the value's rows are the chunk's too: {before:?}");
-    let _host = rerail_accel::gpu::shared::on_host();
     let solved = within.in_block().expect("within: the axis solved on the host into one relation in its block");
     assert!(solved.rows as usize >= within.len(), "within: every pair, the value's too ({} of {})", solved.rows, within.len());
-    let (_, base) = sources.iter().find(|(n, _)| n == "docof").unwrap();
-    let base_view = base.device_view().expect("docof: the chunk's view read through the views");
-    let base_read = &base_view.in_place;
-    // The chunk's own `docof` is its view alone: a line's place is its own (decision 0724 step 3), no span past it.
-    assert!(base_read.kind & places::VIEW_PLACED == 0, "docof: the chunk's view, no span past its rows");
-    let view = docof.device_view().expect("docof: read through the views");
-    let read = &view.in_place;
-    assert!(read.kind & places::VIEW_PLACED == 0, "docof: the chunk's and the value's views, no span past them");
-    assert_eq!(view.rows, docof.len(), "docof: every row, the value's too");
 }
 
 /// Q216 (decision 0353 step 3): where a program reads spans, a node's and a token's places are the `Loc` view's, and
@@ -4242,12 +4483,15 @@ fn the_views_directory_is_the_hosts_too() {
     assert_eq!(host(dir.codes), rerail_tape_format::codes_dir::bytes().as_ptr() as u64, "the codes' home is the binary's directory");
     let reads: Vec<_> = (0..batch.docs.len()).map(|i| batch.docs.reads(i).expect("its row")).collect();
     let all_on_device = crate::code_rule_dsl::tape::placed::device().is_some() && reads.iter().all(|r| r.tape_device && r.lines_device);
-    assert_eq!(views.dir.is_some(), all_on_device, "the device's address only where it reads every tape and lines its rows name");
+    assert_eq!(views.dir.is_some(), all_on_device, "the device's reference only where it reads every tape and lines its rows name");
     // Its nodes' texts are read on the device only where it reaches every source too (`ViewsInPlace::sources`).
     let sources_on_device = all_on_device && reads.iter().all(|r| r.source_device);
     assert_eq!(views.sources, sources_on_device, "the device reads the sources where it reaches every one");
-    // The host's join programs read the directory at its own address in the block (53a8c256c2), device or none.
-    assert_eq!(views.host.dir, block.base_ptr() as u64 + views.at as u64, "the host's address of the directory");
+    // The directory's reference (decision 0740), the host's and the device's alike: its block's descriptor, its
+    // offset there.
+    let (d, off) = rerail_blocks::descriptor::split(views.host.dir);
+    assert_eq!(rerail_blocks::descriptor::host_base(d) + u64::from(off), block.base_ptr() as u64 + views.at as u64, "the directory's reference resolves to it");
+    assert!(views.dir.is_none_or(|r| r == views.host.dir), "the device names the directory by the host's reference");
 }
 
 /// Decision 0353, step 3 on the CPU (step 3): `Viewed` reads each row through its document's directory row
@@ -4353,11 +4597,12 @@ fn the_directorys_searches_are_the_jits() {
     assert!(tried > 100);
 }
 
-/// Decision 0704: the join program's reads of the views, the views' one Rust reader (`view_reads::Doc`) over a
-/// document found from its directory's row where it lies (`rerail_ukl_rust::join_program::reads`: its tape, lines,
+/// Decision 0704: the host's reads of the views in place, the views' one Rust reader (`view_reads::Doc`) over a
+/// document found from its directory's row where it lies (`rerail_reads::dir_reads`: its tape, lines,
 /// source, 16z cache and codes at their homes), answer what their CLIF answers by the JIT, in each format a tape is made
 /// in (16z's read through the directory's shared cache, by both): every column of every row of every view of each
-/// document, and each walk (`view_child_first`, `child_next`, `up`, `end`, `number`) from every node. The documents
+/// document, and each walk (`view_child_first`, `child_next`, `up`, `end`, `number`, `loc_number`, `unit_wrapped`,
+/// `unit_step`, `unit_root`) and node read (`kind_flags`, `op_at`, `value`: W's values derived) from every node. The documents
 /// include a docstring alone (no rows in some views), a broken one and a TypeScript one; the last document's rows are
 /// not bounded by a next one's, so a small one comes last and is not read.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -4366,18 +4611,23 @@ fn the_join_programs_view_reads_are_the_jits() {
     use crate::code_rule_dsl::tape::formats::{Format, as_run};
     use rerail_clif::view::{F16Z_FORMAT, TapeView};
     use rerail_clif::view_reads::{VIEWS, ViewDir};
-    use rerail_ukl_rust::join_program::reads::{at, block, col, doc, home, row};
-    type Row = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32, u32) -> u64;
-    type Walk = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32) -> u32;
+    use rerail_reads::dir_reads::{at, block, col, doc, home, row};
+    type Row = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32, u32) -> u64;
+    type Walk = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32) -> u32;
     let jit = rerail_clif::jit::Reads::new();
-    // SAFETY: each read's signature: the entry, the tape's base, its view, the lines' base, the codes' directory, then
-    // its arguments.
+    // SAFETY: each read's signature: the entry, the tape's base, its view, its 16z cache, the lines' base, the codes'
+    // directory, then its arguments.
     // A token's `Loc` views (`view_tok_*`, slots 13 to 16) are read by the node's (`view_loc_*`): a row is its position
     // (decision 0724 §3), so the JIT has no reads of their own.
     let rows: Vec<Row> = VIEWS.iter().map(|name| unsafe { std::mem::transmute::<*const u8, Row>(jit.function(&name.replace("view_tok_", "view_loc_"))) }).collect();
-    let walks: [Walk; 6] = ["view_child_first", "view_child_next", "view_up", "view_end", "view_number", "view_loc_number"].map(|name| unsafe { std::mem::transmute::<*const u8, Walk>(jit.function(name)) });
+    type Walk2 = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32, u32) -> u32;
+    // SAFETY: as `walks`', of two arguments.
+    let op_at = unsafe { std::mem::transmute::<*const u8, Walk2>(jit.function("view_op_at")) };
+    let walks: [Walk; 11] = ["view_child_first", "view_child_next", "view_up", "view_end", "view_number", "view_loc_number", "view_unit_wrapped", "view_unit_step", "view_unit_root", "view_kind_flags", "view_value"].map(|name| unsafe { std::mem::transmute::<*const u8, Walk>(jit.function(name)) });
     let python = |k: u32| format!("import os\n@dec\ndef f{k}(a, b=2):\n    '''doc'''\n    return [x for x in a if g(x, {k})]\n\nclass C(B):\n    def m(self):\n        return self.x\n");
-    let mut tried = 0usize;
+    let (mut tried, mut valued) = (0usize, 0usize);
+    // W's values derived (`rr_value_req`): each document's values run (`ViewDoc::values`), which `view_value` reads.
+    let projection = Projection { derived: [VALUE_REQ.to_owned()].into_iter().collect(), ..Projection::core() };
     for format in Format::ALL {
         as_run(format, || {
             let store = ContentStore::open(&temp(&format!("join-reads-{}", format.name()))).unwrap();
@@ -4386,7 +4636,7 @@ fn the_join_programs_view_reads_are_the_jits() {
             docs.push(document(21, "broken.py", "python", "def f(a, b:\n    return [a for\n"));
             docs.push(document(22, "k.ts", "typescript", "import { a } from 'b';\nexport const App = () => 1;\nclass K { x = 1; m(): number { return this.x; } }\n"));
             docs.push(document(40, "last.py", "python", "x = 1\n"));
-            let batch = Batch::new(&store, docs, &Projection::core(), &[], &[], false, None, &HashMap::new()).unwrap();
+            let batch = Batch::new(&store, docs, &projection, &[], &[], false, None, &HashMap::new()).unwrap();
             let views = device_chunk::views_in_place(&batch).expect("a directory");
             let d = batch.block().ptr::<ViewDir>(views.at).cast_const();
             // SAFETY: the directory in the batch's block, which the batch holds; its documents' tapes and lines.
@@ -4396,17 +4646,13 @@ fn the_join_programs_view_reads_are_the_jits() {
                 // SAFETY: the directory's document `m`, its homes' bytes where they lie.
                 // The homes through the host's table of descriptors (decision 0740), as a host executor reads them.
                 let hb = rerail_blocks::descriptor::host_table().cast::<*mut u8>();
-                rerail_ukl_rust::join_program::set_bases(hb);
                 let (doc, e, t, mut v, l, c) = unsafe {
                     let w = row(d, m);
-                    (doc(d, m), block(d).add(w.entry as usize), home(hb, d, w.homes[0], u64::from(w.tape)), w.view, home(hb, d, w.homes[1], u64::from(w.lines)), home(hb, d, dir.codes, 0))
+                    (doc(hb, d, m), block(d).add(w.entry as usize), home(hb, d, w.homes[0], u64::from(w.tape)), w.view, home(hb, d, w.homes[1], u64::from(w.lines)), home(hb, d, dir.codes, 0))
                 };
-                // The JIT's 16z reads find the directory's cache by its offset from the tape, at its host address.
-                if dir.cache != 0 && v.format == F16Z_FORMAT {
-                    // SAFETY: the directory's cache home.
-                    let rel = (unsafe { home(hb, d, dir.cache - 1, 0) } as i64).wrapping_sub(t as i64);
-                    (v.side[0], v.side[1]) = (rel as u32, (rel >> 32) as u32);
-                }
+                // The JIT's 16z reads take the directory's cache by its first byte, at its host address.
+                // SAFETY: the directory's cache home.
+                let zc = if dir.cache != 0 && v.format == F16Z_FORMAT { unsafe { home(hb, d, dir.cache - 1, 0) } } else { std::ptr::null() };
                 let v = &raw const v;
                 let place = format!("{} document {m}", format.name());
                 for k in 0..VIEWS.len() {
@@ -4415,7 +4661,7 @@ fn the_join_programs_view_reads_are_the_jits() {
                     for r in 0..n {
                         let found = at(doc.clone(), k as u32, r);
                         for col in 0..cols {
-                            assert_eq!(found.col(col), rows[k](e, t, v, l, c, r, col), "{place}: {} row {r} column {col}", VIEWS[k]);
+                            assert_eq!(found.col(col), rows[k](e, t, v, zc, l, c, r, col), "{place}: {} row {r} column {col}", VIEWS[k]);
                             tried += 1;
                         }
                     }
@@ -4423,10 +4669,10 @@ fn the_join_programs_view_reads_are_the_jits() {
                     // walk's next, `Numbering::nodes_at`), from each first row the walk may start at: each as a
                     // document's reads made for it alone find it.
                     for from in [0, n / 3, n.saturating_sub(1)].into_iter().filter(|&f| f < n) {
-                        let walked = doc.clone();
+                        let (walked, mut units) = (doc.clone(), rerail_clif::units::UnitWalk::new());
                         for r in from..n {
                             for c in 0..cols {
-                                assert_eq!(col(&walked, k as u32, r, c), at(doc.clone(), k as u32, r).col(c), "{place}: {} row {r} column {c}, walked from {from}", VIEWS[k]);
+                                assert_eq!(col(&walked, &mut units, k as u32, r, c), at(doc.clone(), k as u32, r).col(c), "{place}: {} row {r} column {c}, walked from {from}", VIEWS[k]);
                                 tried += 1;
                             }
                         }
@@ -4436,25 +4682,40 @@ fn the_join_programs_view_reads_are_the_jits() {
                 // and ids of none.
                 let locs = firsts[m as usize + 1].rows[8] - firsts[m as usize].rows[8];
                 for r in 0..locs {
-                    // `docof`'s id column (0): the position's id (`Doc::loc_id`).
-                    let low = doc.loc_id(r) as u32;
+                    // `docof`'s id column (0): the position's id (`Doc::loc_id`), a cell where the batch's are based: its
+                    // tape position is its page's (`ViewDir::pos_of_cell`, decision 0724 §9).
+                    // SAFETY: the directory, and a cell of its document `m`.
+                    let low = unsafe { ViewDir::pos_of_cell(d, doc.loc_id(r)) };
                     for q in [low, low ^ 1, u32::MAX - 1, 0x7fff_0000] {
-                        assert_eq!(doc.loc_number(q), walks[5](e, t, v, l, c, q), "{place}: loc_number {q:#x}");
+                        assert_eq!(doc.loc_number(q), walks[5](e, t, v, zc, l, c, q), "{place}: loc_number {q:#x}");
                     }
                     assert_eq!(doc.loc_number(low), r, "{place}: loc_number of docof row {r}'s id {low:#x}");
                     tried += 1;
                 }
                 let nodes = doc.entry.nodes;
                 for x in 0..nodes {
-                    assert_eq!(doc.child_first(x), walks[0](e, t, v, l, c, x), "{place}: child_first {x}");
+                    assert_eq!(doc.child_first(x), walks[0](e, t, v, zc, l, c, x), "{place}: child_first {x}");
                     if x + 1 < nodes {
-                        assert_eq!(doc.child_next(x), walks[1](e, t, v, l, c, x), "{place}: child_next {x}");
+                        assert_eq!(doc.child_next(x), walks[1](e, t, v, zc, l, c, x), "{place}: child_next {x}");
                     }
-                    assert_eq!(doc.up(x), walks[2](e, t, v, l, c, x), "{place}: up {x}");
-                    assert_eq!(doc.end(x), walks[3](e, t, v, l, c, x), "{place}: end {x}");
+                    assert_eq!(doc.up(x), walks[2](e, t, v, zc, l, c, x), "{place}: up {x}");
+                    assert_eq!(doc.end(x), walks[3](e, t, v, zc, l, c, x), "{place}: end {x}");
+                    // A unit's walk's steps (`by_unit`; the documents hold decorated definitions).
+                    assert_eq!(doc.unit_wrapped(x), walks[6](e, t, v, zc, l, c, x), "{place}: unit_wrapped {x}");
+                    assert_eq!(doc.unit_step(x), walks[7](e, t, v, zc, l, c, x), "{place}: unit_step {x}");
+                    assert_eq!(doc.unit_root(x), walks[8](e, t, v, zc, l, c, x), "{place}: unit_root {x}");
+                    // Its kind's flags (`@rr_node_name`'s test of its kind on the device).
+                    assert_eq!(doc.kind_flags(x), walks[9](e, t, v, zc, l, c, x), "{place}: kind_flags {x}");
+                    // Its operators at each place and past them (`@rr_node_op_at`'s on the device).
+                    for i in 0..3 {
+                        assert_eq!(doc.op_at(x, i), op_at(e, t, v, zc, l, c, x, i), "{place}: op_at {x} {i}");
+                    }
+                    // Its value's atom (`@rr_node_value`'s on the device).
+                    assert_eq!(doc.value(x), walks[10](e, t, v, zc, l, c, x), "{place}: value {x}");
+                    valued += usize::from(doc.value(x) < rerail_clif::view_reads::VALUE_UNHELD);
                     let low = doc.node_id(x) as u32;
                     for q in [low, low ^ 1, low.wrapping_add(nodes), u32::MAX - 1] {
-                        assert_eq!(doc.number(q), walks[4](e, t, v, l, c, q), "{place}: number {q:#x}");
+                        assert_eq!(doc.number(q), walks[4](e, t, v, zc, l, c, q), "{place}: number {q:#x}");
                     }
                     tried += 1;
                 }
@@ -4462,6 +4723,7 @@ fn the_join_programs_view_reads_are_the_jits() {
         });
     }
     assert!(tried > 1000, "{tried} reads");
+    assert!(valued > 0, "the documents' values are read");
 }
 
 /// Plan "Chunk node numbers", step 1: a growth's ids. Each document takes whole pages of 32-bit ids when it is first
@@ -4616,6 +4878,56 @@ fn an_ids_document_and_local_id_come_back_in_every_role_and_round() {
     assert!(tried > 5000, "{tried} ids");
 }
 
+/// Decision 0724 §9: a node's cell is its document's base in the growth and its tape position, 32 bits. Every tape
+/// position of every document (two files and a code guest, each in its role's region) comes back as its document
+/// and position from its cell (`Docs::of_cell`, the cell's page), and a value in no page taken is no cell.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[test]
+fn a_node_cell_is_its_documents_base_and_tape_position() {
+    use crate::code_rule_dsl::facts::nearest::Binding;
+    let store = ContentStore::open(&temp("node-cells")).unwrap();
+    let tests = Arc::new(crate::code_rule_dsl::logic::strings::Vocabulary::default());
+    let projection = Projection::core();
+    let file = |k: u32, p: &str| document(k, p, "python", &format!("def f(x):\n    return g(x, {k})\n\nclass C:\n    pass\n"));
+    let (_, grower) = Grower::start(&store, vec![file(3, "a.py"), file(9, "b.py"), file(GUEST_KEYS + 2, "g.py")], &[], &Matchers::default(), &tests, Binding::Cpu, &projection, &HashMap::new()).unwrap();
+    let batch = grower.batch().expect("a batch");
+    use rerail_clif::view_reads::{NO_DOC, ViewDir};
+    let dir = batch.docs.dir();
+    let jit = rerail_clif::jit::Reads::new();
+    type OfCell = extern "C" fn(*const u8, i64, u32) -> u32;
+    type PosOfCell = extern "C" fn(*const u8, i64) -> u32;
+    // SAFETY: each read's signature: the descriptor (a directory), then its arguments.
+    let (of_cell, pos_of_cell): (OfCell, PosOfCell) = unsafe { (std::mem::transmute::<*const u8, OfCell>(jit.function("dir_doc_of_cell")), std::mem::transmute::<*const u8, PosOfCell>(jit.function("dir_pos_of_cell"))) };
+    let mut cells = BTreeSet::new();
+    for i in 0..batch.docs.len() {
+        let n = batch.docs[i].f().len() as u32;
+        assert!(n > 0, "document {i} has a tape");
+        for x in 0..n {
+            let c = batch.docs.node_cell(i, x).expect("its ids taken");
+            assert!((0..1i64 << 32).contains(&c), "a cell is 32 bits: {c:#x}");
+            assert_eq!(batch.docs.of_cell(c as u32), Some((i, x)), "document {i}, position {x}, cell {c:#x}");
+            assert!(cells.insert(c), "cell {c:#x} is one node's");
+            // Its row and position in the directory, the host's and the JIT's, of the cell and of its keyed form.
+            let keyed = rerail_blocks::located::Located::new(batch.docs.key(i), x).0;
+            for v in [c, keyed] {
+                // SAFETY: the batch's directory in its block, which the test holds; its pages written.
+                let (row, pos) = unsafe { (ViewDir::doc_of_cell(dir, v, NO_DOC), ViewDir::pos_of_cell(dir, v)) };
+                assert_eq!((of_cell(dir.cast(), v, NO_DOC), pos_of_cell(dir.cast(), v)), (row, pos), "the JIT's, cell {v:#x}");
+                // SAFETY: as above, the row one of the directory's.
+                assert_eq!((unsafe { ViewDir::at_of(dir, row) } as usize, pos), (i, x), "document {i}, position {x}, cell {v:#x}");
+            }
+        }
+    }
+    // The guest's cells are in the guests' region, the files' below it.
+    let guest = batch.docs.position(GUEST_KEYS + 2).expect("the guest");
+    assert!(batch.docs.node_cell(guest, 0).unwrap() >= 1 << 30);
+    assert!(batch.docs.node_cell(0, 0).unwrap() < 1 << 30);
+    for v in [(1u32 << 30) - 1, (1 << 30) + (1 << 28), u32::MAX] {
+        assert_eq!(batch.docs.of_cell(v), None, "{v:#x} is in no page taken");
+        assert_eq!(of_cell(dir.cast(), i64::from(v), NO_DOC), NO_DOC, "the JIT's: {v:#x} is in no page taken");
+    }
+}
+
 /// Decision 0353, step 3 on the CPU (step 2): the directory's searches in the kernels (`clif_dir_doc_of_row`,
 /// `clif_dir_doc_of_key`, the UKL of their CLIF), over the directory where it lies in its batch's block, answer what
 /// the host's answer: every row of every view, every key and keys of none, with each memo. The kernel is UKL, on the
@@ -4636,12 +4948,12 @@ fn the_kernels_directory_searches_are_the_hosts() {
         n: u32,
         pad: u32,
     }
-    unsafe impl rerail_gpu::Pod for DirP {}
+    rerail_gpu::pod_struct!(DirP { d, n, pad });
     const KERNEL: &str = r#"
 typedef struct DirP { uint64_t d; uint32_t n; uint32_t pad; } DirP;
 UKL_REFLECT_STRUCT(DirP, d, n, pad)
-DEFINE_KERNEL2(syntax_tests, dir_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, DirP, p, , ROBUFFER, uint32_t, ask, "[n * 4]",
-               RWBUFFER, uint32_t, out, "[n]", GID0, uint32_t, x, )
+UKL_DEFINE_KERNEL(syntax_tests, dir_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, DirP, p, , ROBUFFER, uint32_t, ask, "[n * 4]",
+                  RWBUFFER, uint32_t, out, "[n]", GID0, uint32_t, x, )
 {
     if (x >= p.n) return;
     UKL_GLOBAL const uint32_t* a = ask + x * 4u;
@@ -4949,13 +5261,16 @@ fn text_probed_by_node_is_read_off_the_tape_as_its_rows_hold_it() {
     let whole = text_of(&eager);
     let nodes: Vec<i64> = (0..eager.docs[1].len()).map(|l| eager.docs[1].global(l)).collect();
     assert!(nodes.len() > 50, "{}", nodes.len());
+    // A node's cell is its batch's (decision 0724 §9): the lazy batch's is found by the node located.
+    use crate::code_rule_dsl::facts::vtab::Cells;
     for &n in &nodes {
         let want: Vec<i64> = whole.lookup(0, &[n]).unwrap().into_iter().map(|r| whole.value(r, 1)).collect();
-        let rows = text.lookup(0, &[n]).unwrap();
+        let m = lazy.cell_of(eager.located(n));
+        let rows = text.lookup(0, &[m]).unwrap();
         let got: Vec<i64> = rows.iter().map(|&r| text.value(r, 1)).collect();
         assert_eq!(got, want, "node {n:#x}'s text");
         let mut read = Vec::new();
-        assert!(text.lookup_read(0, n, &[0, 1], &mut |_, row| read.push(row[1])));
+        assert!(text.lookup_read(0, m, &[0, 1], &mut |_, row| read.push(row[1])));
         assert_eq!(read, want, "node {n:#x}'s text, read");
     }
     assert_eq!(lazy.docs.made_count(), 1, "its document projected, once");

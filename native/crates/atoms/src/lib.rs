@@ -502,16 +502,11 @@ impl Kept {
         unsafe { &*self.cache().add(at as usize).cast::<std::sync::atomic::AtomicU32>() }
     }
 
-    /// Keeps the cache's statistics too (hits, waits, duplicates), for a test or a tuning run.
-    pub fn count_statistics(&self) {
-        self.header(rerail_clif::view::cache::STATS).store(1, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// The cache's counts, named: lookups with no room, misses, entries promoted, generations turned, and (with
-    /// `count_statistics`) hits, waits and duplicates.
+    /// The cache's counts, named (`view::cache::Counts`, always kept): lookups with no room, misses, entries
+    /// promoted, generations turned, waits, duplicates, and the sampled lookups and hits.
     pub fn counts(&self) -> String {
         use rerail_clif::view::cache as c;
-        [("failed", c::FAILED), ("misses", c::MISSES), ("promoted", c::PROMOTED), ("rotated", c::ROTATED), ("hits", c::HITS), ("waited", c::WAITED), ("duplicates", c::DUPLICATES)]
+        [("failed", c::FAILED), ("misses", c::MISSES), ("promoted", c::PROMOTED), ("rotated", c::ROTATED), ("waited", c::WAITED), ("duplicates", c::DUPLICATES), ("sampled lookups", c::LOOKUPS), ("sampled hits", c::HITS)]
             .map(|(name, at)| format!("{name} {}", self.header(at).load(std::sync::atomic::Ordering::Relaxed)))
             .join(", ")
     }
@@ -1094,6 +1089,18 @@ impl Atoms {
         self.state.write().atoms.stored.release_writer();
     }
 
+    /// Whether each of `ids` is this process's atom of the string beside it in `values`: an id another table gave a
+    /// string checked by its bytes, not looked up by its hash (`intern_all`), under the read lock `READ_RUN` at a time.
+    /// An id this process does not hold, or holds for another string, is false. Atoms are one per string, so a true
+    /// answer is each string's atom here.
+    pub fn same_strs(&self, ids: &[Sym], values: &[&str]) -> bool {
+        assert_eq!(ids.len(), values.len(), "an id for each string");
+        ids.chunks(READ_RUN).zip(values.chunks(READ_RUN)).all(|(ids, values)| {
+            let state = self.state.read();
+            ids.iter().zip(values).all(|(&id, value)| state.atoms.str(id) == Some(*value))
+        })
+    }
+
     /// The atom of each of `values`, giving out new ones (pending) under the lease. Decision 0315: each value is
     /// hashed once, outside any lock; those held are found under the read lock, and only the rest are looked for
     /// again and given ids under the write lock (`give`), so a batch of mostly known values stops the arena's readers
@@ -1552,8 +1559,12 @@ impl Atoms {
 
     /// Whether a flush is due: enough pending (count, bytes or age), or another process waiting. Never inside a run
     /// (`ready_for_run`): the store's writer flushes then (`queue_atoms_flush`), and no wave writes (decision 0104).
+    /// Nor on a thread that prepares the run's work ahead of it (`hazards::ahead_of_the_run`): it is the run's, though
+    /// it holds no mark. Between two phases' runs no run holds one, and a phase prepared ahead whose constants' run
+    /// ended past `DUE_AFTER` wrote its symbols on its own thread, outside the waves (the strict mode's abort); the
+    /// writer's next commit appends them.
     pub fn due(&self) -> bool {
-        self.runs.load(Ordering::Acquire) == 0 && self.due_now()
+        self.runs.load(Ordering::Acquire) == 0 && !rerail_store_base::content_store::hazards::ahead_of_the_run() && self.due_now()
     }
 
     pub fn due_now(&self) -> bool {

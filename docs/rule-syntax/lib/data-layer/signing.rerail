@@ -65,12 +65,14 @@ multi_status(l, v) :- multi_sig(l, linter, s), !unsigned_sig(s),
 // ratchet.py _compute_signature_message. The file is .ratchet-baselines/<name>.json:
 // {"counts": {…}, "_metadata": {"signature": "…", …}}; only counts and the name are signed.
 // ratchet_count("lint_noqa_sec_ratchet", "noqa_sec_annotations", 0): one baseline count.
-.decl ratchet_count(name: symbol, k: symbol, n: number) extensible
+// A baseline is the run's file, no document's: its counts, signature and status are the cross part's (decision 0729
+// rule 3), as the ratchet's findings over them are.
+.decl ratchet_count(name: symbol, k: symbol, n: number) cross_file extensible
 // ratchet_sig(name, sig): the baseline's _metadata.signature. A baseline without one has sig "UNSIGNED" (the
 // script's default), so the check gives that row itself when the key is absent.
-.decl ratchet_sig(name: symbol, sig: symbol) extensible
+.decl ratchet_sig(name: symbol, sig: symbol) cross_file extensible
 
-.decl ratchet_status(name: symbol, status: symbol)
+.decl ratchet_status(name: symbol, status: symbol) cross_file
 ratchet_status(r, "unsigned") :- ratchet_sig(r, s), unsigned_sig(s).
 ratchet_status(r, v) :- ratchet_sig(r, s), !unsigned_sig(s),
     body = join q by k sep "," : { ratchet_count(r, k, n), q = cat(@json_str(k), ":", to_string(n)) },

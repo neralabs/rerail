@@ -61,39 +61,39 @@ GetHandlerWritesInherited(k, kx, x, y, what, w) :- ghw_found_inherited(kq, x, y,
 // ghw_found_inherited(k, x, y, ...): view class k inherits handler x, which for k writes in y, and does not for the
 // class that defines it.
 .decl ghw_found(f: symbol, x: symbol, what: symbol, w: node_path) staged
-ghw_found(fq, x, what, w) :- ghw_own(kq, fq), ghw_handler(kq, fq, x), ghw_wrote(fq, _, what, w).
+ghw_found(fq, x, what, w) :- ghw_own(kq, fq), ghw_handler(kq, fq, x), ghw_wrote(_, fq, _, what, w).
 .decl ghw_found_via(f: symbol, x: symbol, y: symbol, what: symbol, w: node_path) staged
-ghw_found_via(fq, x, y, what, w) :- ghw_own(kq, fq), ghw_handler(kq, fq, x), !ghw_wrote(fq, _, _, _),
-    ghw_first_hit(kq, fq, hq), ghw_wrote(hq, y, what, w).
+ghw_found_via(fq, x, y, what, w) :- ghw_own(kq, fq), ghw_handler(kq, fq, x), !ghw_wrote(_, fq, _, _, _),
+    ghw_first_hit(kq, fq, hq), ghw_wrote(_, hq, y, what, w).
 .decl ghw_found_inherited(k: symbol, x: symbol, y: symbol, what: symbol, w: node_path) staged
 ghw_found_inherited(kq, x, y, what, w) :- ghw_handler(kq, fq, x), !ghw_own(kq, fq), ghw_first_new(kq, fq, hq),
-    ghw_wrote(hq, y, what, w).
+    ghw_wrote(_, hq, y, what, w).
 
 // ghw_handler(k, f, x): def f, named x, answers only safe methods: in view class k (its own method or an inherited
 // one), or as a function view (k = f).
 .decl ghw_handler(k: symbol, f: symbol, x: symbol) staged
-ghw_handler(kq, fq, x) :- ghw_view(kq), ghw_safe_action(kq, x), mro_method_sym(kq, x, fq).
-ghw_handler(fq, fq, x) :- ghw_fn_view(fq, x).
-.decl ghw_fn_view(f: symbol, x: symbol) staged
-ghw_fn_view(fq, x) :- kind(f, "function_definition"), decorator(f, e), ghw_safe_decorator(e), def_name(f, x),
+ghw_handler(kq, fq, x) :- ghw_view(_, kq), ghw_safe_action(_, kq, x), mro_method_sym(_, kq, x, fq).
+ghw_handler(fq, fq, x) :- ghw_fn_view(_, fq, x).
+.decl ghw_fn_view(d: doc, f: symbol, x: symbol) staged
+ghw_fn_view(d, fq, x) :- kind(f, "function_definition"), decorator(f, e), ghw_safe_decorator(e), def_name(f, x),
     docof(f, d), !dj_test_doc(d), pt_def(f, fq).
-.decl ghw_view(kq: symbol) staged
-ghw_view(kq) :- dj_view_class(k), class_def(k, kq), docof(k, d), !dj_test_doc(d).
+.decl ghw_view(d: doc, kq: symbol) staged
+ghw_view(d, kq) :- dj_view_class(k), class_def(k, kq), docof(k, d), !dj_test_doc(d).
 // ghw_own(k, f): handler f is written in k's body, or is a function view.
 .decl ghw_own(k: symbol, f: symbol) staged
 ghw_own(fq, fq) :- ghw_handler(fq, fq, _).
-ghw_own(kq, fq) :- ghw_handler(kq, fq, x), method_sym(kq, x, fq).
+ghw_own(kq, fq) :- ghw_handler(kq, fq, x), method_sym(_, kq, x, fq).
 // ghw_hit(k, f, h): handler f, for class k, runs function h, which writes. ghw_new: a def that k's inherited
 // handler runs and writes, and that the handler does not run for the view class that defines it. One of each is
 // named, the least symbol (a `min` over symbols would order their ids).
 .decl ghw_hit(k: symbol, f: symbol, h: symbol) staged
-ghw_hit(kq, fq, hq) :- ghw_run(kq, fq, hq), ghw_wrote(hq, _, _, _).
+ghw_hit(kq, fq, hq) :- ghw_run(kq, fq, hq), ghw_wrote(_, hq, _, _, _).
 .decl ghw_first_hit(k: symbol, f: symbol, h: symbol) staged
 ghw_first_hit(kq, fq, hq) :- ghw_hit(kq, fq, hq), !ghw_later_hit(kq, fq, hq).
 .decl ghw_later_hit(k: symbol, f: symbol, h: symbol) staged
 ghw_later_hit(kq, fq, hq) :- ghw_hit(kq, fq, hq), ghw_hit(kq, fq, gq), gq < hq.
 .decl ghw_new(k: symbol, f: symbol, h: symbol) staged
-ghw_new(kq, fq, hq) :- ghw_hit(kq, fq, hq), !ghw_own(kq, fq), ghw_handler(kq, fq, x), method_sym(bq, x, fq),
+ghw_new(kq, fq, hq) :- ghw_hit(kq, fq, hq), !ghw_own(kq, fq), ghw_handler(kq, fq, x), method_sym(_, bq, x, fq),
     !ghw_hit(bq, fq, hq).
 .decl ghw_first_new(k: symbol, f: symbol, h: symbol) staged
 ghw_first_new(kq, fq, hq) :- ghw_new(kq, fq, hq), !ghw_later_new(kq, fq, hq).
@@ -101,20 +101,20 @@ ghw_first_new(kq, fq, hq) :- ghw_new(kq, fq, hq), !ghw_later_new(kq, fq, hq).
 ghw_later_new(kq, fq, hq) :- ghw_new(kq, fq, hq), ghw_new(kq, fq, gq), gq < hq.
 // ghw_wrote(h, y, what, w): def h, named y, writes rows: its first write, `what`, at the node path w (decision 0722:
 // the one value of a node that crosses files; a message spells its file and line). Stated in h's own file.
-.decl ghw_wrote(h: symbol, y: symbol, what: symbol, w: node_path) staged
-ghw_wrote(hq, y, what, w) :- ghw_write(_, h, _), o = min v : { ghw_write(v, h, _) }, ghw_write(o, h, what),
-    pt_def(h, hq), def_name(h, y), w = @node_path(o).
+.decl ghw_wrote(d: doc, h: symbol, y: symbol, what: symbol, w: node_path) staged
+ghw_wrote(d, hq, y, what, w) :- ghw_write(_, h, _), o = min v : { ghw_write(v, h, _) }, ghw_write(o, h, what),
+    pt_def(h, hq), def_name(h, y), w = @node_path(o), docof(o, d).
 // ghw_safe_action(kq, x): view class kq answers a safe method with its method x: get and head on any view, list and
 // retrieve on a DRF class only (its viewsets route GET to them; Django's View.dispatch never does).
-.decl ghw_safe_action(kq: symbol, x: symbol) staged
-ghw_safe_action(kq, x) :- class_named(kq), (x = "get" ; x = "head").
-ghw_safe_action(kq, x) :- ghw_drf_q(kq), (x = "list" ; x = "retrieve").
+.decl ghw_safe_action(d: doc, kq: symbol, x: symbol) staged
+ghw_safe_action(d, kq, x) :- class_def(c, kq), docof(c, d), (x = "get" ; x = "head").
+ghw_safe_action(d, kq, x) :- ghw_drf_q(d, kq), (x = "list" ; x = "retrieve").
 // ghw_drf_q(q): q is a rest_framework class, a vendored copy's `ViewSetMixin` (taiga's taiga.base.api), or a class of
 // the run deriving from one (a linear closure).
-.decl ghw_drf_q(q: symbol) staged
-ghw_drf_q(q) :- class_extends(_, q), prefix("rest_framework.", q).
-ghw_drf_q(q) :- class_extends(_, q), split_dot(q, _, "ViewSetMixin").
-ghw_drf_q(q) :- class_extends(q, b), ghw_drf_q(b).
+.decl ghw_drf_q(d: doc, q: symbol) staged
+ghw_drf_q(d, q) :- subclass(d, _, q), prefix("rest_framework.", q).
+ghw_drf_q(d, q) :- subclass(d, _, q), split_dot(q, _, "ViewSetMixin").
+ghw_drf_q(d, q) :- subclass(d, q, b), ghw_drf_q(_, b).
 .decl ghw_safe_decorator(e: node)
 ghw_safe_decorator(e) :- sym_of(e, q), (q = "django.views.decorators.http.require_GET" ;
     q = "django.views.decorators.http.require_safe").
@@ -174,39 +174,39 @@ ghw_view_model(k, q) :- class_def(k, kq), docof(k, d), doc(d, p, _), py_names__o
     py_names__dj_view_model(kq, _, q), dj_model_at(d, q).
 // ghw_model_call(x, g, how): a call in def x, `o.m(...)` with o a model instance of class q, runs q's method m, g.
 // Only where the call program has no target for the call.
-.decl ghw_model_call(x: symbol, g: symbol, how: symbol) staged
-ghw_model_call(xq, gq, how) :- kind(c, "call"), field(c, "function", fn), attr_of(fn, r, m), owner(c, h),
-    ghw_instance_class(r, h, q), !call_target(c, _), mro_method_sym(q, m, gq), pt_def(h, xq), ghw_site(h, c, how).
+.decl ghw_model_call(d: doc, x: symbol, g: symbol, how: symbol) staged
+ghw_model_call(d, xq, gq, how) :- kind(c, "call"), field(c, "function", fn), attr_of(fn, r, m), owner(c, h),
+    ghw_instance_class(r, h, q), !call_target(c, _), mro_method_sym(_, q, m, gq), pt_def(h, xq), ghw_site(h, c, how), docof(c, d).
 // ghw_run(k, f, h): handler f, for class k, may run function h. A call `self.m()` in a method of k or of one of its
 // bases runs on k's instance, so it goes to what k resolves m to (mro_method_sym), not to every override the call
 // program allows (a late-bound self may be any subclass, whose override does not run for this view). Other calls
 // follow the call program, plus model method calls.
 .decl ghw_run(k: symbol, f: symbol, h: symbol) staged
 ghw_run(kq, fq, fq) :- ghw_handler(kq, fq, _).
-ghw_run(kq, fq, hq) :- ghw_run(kq, fq, xq), ghw_self_call(xq, m), ghw_own_method(kq, xq), mro_method_sym(kq, m, hq).
-ghw_run(kq, fq, hq) :- ghw_run(kq, fq, xq), ghw_edge(xq, hq, "call"), ghw_function(hq).
-ghw_run(kq, fq, hq) :- ghw_run(kq, fq, xq), ghw_edge(xq, hq, "self"), ghw_function(hq), !ghw_own_method(kq, xq).
+ghw_run(kq, fq, hq) :- ghw_run(kq, fq, xq), ghw_self_call(_, xq, m), ghw_own_method(kq, xq), mro_method_sym(_, kq, m, hq).
+ghw_run(kq, fq, hq) :- ghw_run(kq, fq, xq), ghw_edge(xq, hq, "call"), ghw_function(_, hq).
+ghw_run(kq, fq, hq) :- ghw_run(kq, fq, xq), ghw_edge(xq, hq, "self"), ghw_function(_, hq), !ghw_own_method(kq, xq).
 // ghw_edge(x, h, how): def x calls h, at a `self.m(...)` site (`self`) or another (`call`): the call program's edges,
 // stated in x's own file (ghw_call), and model method calls.
 .decl ghw_edge(x: symbol, h: symbol, how: symbol) staged
-ghw_edge(xq, hq, how) :- ghw_call(xq, hq, how).
-ghw_edge(xq, hq, how) :- ghw_model_call(xq, hq, how).
-.decl ghw_call(x: symbol, h: symbol, how: symbol) staged
-ghw_call(xq, hq, how) :- owner(c, x), call_target(c, hq), pt_def(x, xq), ghw_site(x, c, how).
+ghw_edge(xq, hq, how) :- ghw_call(_, xq, hq, how).
+ghw_edge(xq, hq, how) :- ghw_model_call(_, xq, hq, how).
+.decl ghw_call(d: doc, x: symbol, h: symbol, how: symbol) staged
+ghw_call(d, xq, hq, how) :- owner(c, x), call_target(c, hq), pt_def(x, xq), ghw_site(x, c, how), docof(c, d).
 .decl ghw_site(x: node, c: node, how: symbol)
 ghw_site(x, c, "self") :- ghw_self_site(x, c, _).
 ghw_site(x, c, "call") :- owner(c, x), !ghw_self_site(x, c, _).
-.decl ghw_function(h: symbol) staged
-ghw_function(hq) :- kind(h, "function_definition"), pt_def(h, hq).
+.decl ghw_function(d: doc, h: symbol) staged
+ghw_function(d, hq) :- kind(h, "function_definition"), pt_def(h, hq), docof(h, d).
 // ghw_self_site(x, c, m): call c, in method x, is `self.m(...)`. ghw_self_call: by x's symbol.
 .decl ghw_self_site(x: node, c: node, m: symbol)
 ghw_self_site(x, c, m) :- kind(c, "call"), field(c, "function", fn), attr_of(fn, r, m), kind(r, "identifier"),
     text(r, "self"), owner(c, x), look(r, "self", x).
-.decl ghw_self_call(x: symbol, m: symbol) staged
-ghw_self_call(xq, m) :- ghw_self_site(x, _, m), pt_def(x, xq).
+.decl ghw_self_call(d: doc, x: symbol, m: symbol) staged
+ghw_self_call(d, xq, m) :- ghw_self_site(x, _, m), pt_def(x, xq), docof(x, d).
 // ghw_own_method(k, x): x is a method of view class k or of one of its bases.
 .decl ghw_own_method(k: symbol, x: symbol) staged
-ghw_own_method(kq, xq) :- ghw_handler(kq, _, _), method_sym(bq, _, xq), (bq = kq ; subclass(kq, bq)).
+ghw_own_method(kq, xq) :- ghw_handler(kq, _, _), method_sym(_, bq, _, xq), (bq = kq ; subclass(kq, bq)).
 
 // The cases, `cases/django-practice-get-handler-writes/`, read as one repository: each line ending in `# caught` is
 // reported, and no other line.

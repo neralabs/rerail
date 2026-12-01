@@ -727,6 +727,48 @@
           "text": "fn skipped_folder(name: &str, options: &RepositoryIndexOptions) -> bool {\n    name.starts_with('.') || options.ignored_directories.iter().any(|skip| skip == name)\n}\n"
         }
       }
+    },
+    {
+      "id": "rerail-no-address-as-integer",
+      "document": "rules/rerail-no-address-as-integer.json",
+      "title": "Never turn a pointer or a device address into an integer, nor make a type Pod unchecked",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/device_metal/src/code_rule_dsl/transducer/packed/metal_join.rs",
+          "text": "fn address(b: &Buffer) -> u64 {\n    b.contents() as u64\n}\n"
+        },
+        "passes": {
+          "path": "native/crates/slabs/src/lib.rs",
+          "text": "fn view(d: u32, at: u64) -> Option<Ref> {\n    rerail_blocks::descriptor::refer(d, at)\n}\nfn width(n: u32) -> u64 {\n    n as u64\n}\n"
+        }
+      }
+    },
+    {
+      "id": "rerail-no-address-in-kernels",
+      "document": "rules/rerail-no-address-in-kernels.json",
+      "title": "Keep pointers out of the records kernels read from memory, and never cast between pointers and integers",
+      "group": "Native engine",
+      "dimensions": {
+        "risk": "correctness",
+        "layer": "code",
+        "severity": "high"
+      },
+      "examples": {
+        "caught": {
+          "path": "native/crates/device_metal/src/code_rule_dsl/transducer/packed/join_stages.uglykl",
+          "text": "typedef struct Job {\n    Longs L;\n    JSPACE uint32_t* totals;\n    JobWords at;\n} Job;\nUKL_STATIC_ASSERT(sizeof(Job) == 40, \"Job: size\");\n"
+        },
+        "passes": {
+          "path": "native/crates/device_metal/src/code_rule_dsl/transducer/packed/join_stages.uglykl",
+          "text": "typedef struct Job {\n    Longs L;\n    Ref totals;\n    JobWords at;\n} Job;\nUKL_STATIC_ASSERT(sizeof(Job) == 40, \"Job: size\");\n\n// A job's places, resolved once in registers.\ntypedef struct JobR { JSPACE uint32_t* totals; } JobR;\nUKL_INLINE JobR job_r(UklSlabs s, JSPACE const Job* j) { JobR r; r.totals = (JSPACE uint32_t*)ukl_slab_at(s, j->totals); return r; }\n"
+        }
+      }
     }
   ]
 }

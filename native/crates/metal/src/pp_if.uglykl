@@ -8,6 +8,8 @@
 // (`lp_loop`, decision 0588), and each test's output is evaluated by one thread, as
 // `expr::eval` evaluates it.
 
+#include <ukl/pp.h>
+
 // A top token's mark (`IF_OPS`): `defined` as the operator; a `__has_*` test followed by `(`.
 #define IO_DEFINED (1u)
 #define IO_HAS (8u)
@@ -29,7 +31,7 @@
 // The words of a line: its tokens (`count`: a test's operands' leaves, a macro-form include's
 // name's), the first one's node (`first`), and its kind (`kind`: 0 where the word is no active
 // `#if`, `#elif` or macro-form include, nor an include past the depth's bound).
-UKL_INLINE void p1_if_count(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const PpInst* insts, PP_GLOBAL const uint32_t* n_nodes,
+UKL_INLINE void p1_if_count(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const PpInst* insts, PP_GLOBAL const uint32_t* n_nodes,
                             PP_GLOBAL const PpNode* nodes, uint32_t max_depth, PP_GLOBAL const uint32_t* n_dirs, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const PpDir* rows,
                             PP_GLOBAL const uint32_t* dactive, PP_GLOBAL uint32_t* count, PP_GLOBAL uint32_t* first, PP_GLOBAL uint32_t* kind, PP_GLOBAL uint32_t* inst,
                             PP_GLOBAL const uint32_t* latest, PP_GLOBAL const uint32_t* latestn, PP_GLOBAL uint32_t* iline, PP_GLOBAL uint32_t* ilinen, uint32_t w) {

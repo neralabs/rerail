@@ -3240,6 +3240,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "libsais-sys"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ec495a2918bacd868428951b45b9b3fb9464840e2ac559462c4370d6fa2c404"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "libsqlite3-sys"
 version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4428,6 +4437,7 @@ dependencies = [
  "rerail-store-base",
  "rusqlite",
  "serde",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4457,11 +4467,14 @@ dependencies = [
  "rayon",
  "rerail-blocks",
  "rerail-context",
+ "rerail-delta-core",
  "rerail-device",
  "rerail-gpu",
+ "rerail-registry",
  "rerail-vector",
  "rustc-hash",
  "serde",
+ "sha2 0.11.1",
  "windows-sys 0.61.2",
 ]
 
@@ -4603,6 +4616,15 @@ dependencies = [
  "rerail-c-pp",
  "rerail-simd8",
  "rerail-tape-format",
+]
+
+[[package]]
+name = "rerail-class-lab"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rerail-blocks",
+ "rerail-join-classes",
 ]
 
 [[package]]
@@ -4978,6 +5000,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-delta-core"
+version = "0.1.0"
+
+[[package]]
+name = "rerail-delta-device"
+version = "0.1.0"
+dependencies = [
+ "rerail-blocks",
+ "rerail-delta-device",
+ "rerail-delta-exec",
+ "rerail-delta-twins",
+ "rerail-gpu",
+ "rerail-ukl-rust",
+ "rerail-ukl-vec",
+]
+
+[[package]]
+name = "rerail-delta-exec"
+version = "0.1.0"
+dependencies = [
+ "rerail-accel",
+ "rerail-blocks",
+ "rerail-context",
+ "rerail-delta-exec",
+ "rerail-delta-twins",
+ "rerail-observe",
+ "rerail-rr-syntax",
+ "rerail-store",
+ "rerail-store-base",
+ "sha2 0.11.1",
+]
+
+[[package]]
+name = "rerail-delta-twins"
+version = "0.1.0"
+dependencies = [
+ "rerail-blocks",
+ "rerail-delta-twins",
+ "rerail-rr-syntax",
+]
+
+[[package]]
 name = "rerail-demand-catalog"
 version = "0.1.0"
 dependencies = [
@@ -5078,6 +5142,7 @@ dependencies = [
  "objc",
  "rerail-context",
  "rerail-ukl",
+ "rerail-ukl-rows",
  "rerail-ukl-rust",
 ]
 
@@ -5128,6 +5193,7 @@ dependencies = [
  "rerail-device",
  "rerail-device-metal",
  "rerail-facts",
+ "rerail-join-classes",
  "rerail-join-lab",
  "rerail-join-shapes",
  "rerail-lang",
@@ -5146,6 +5212,7 @@ dependencies = [
  "rerail-store",
  "rerail-tape-format",
  "rerail-transducer",
+ "rerail-ukl",
  "rerail-ukl-rust",
  "ruff_python_ast",
  "ruff_python_parser",
@@ -5460,6 +5527,7 @@ dependencies = [
  "rayon",
  "rerail-context",
  "rerail-gpu",
+ "rerail-uglycl",
  "rerail-ukl",
  "sha2 0.10.9",
 ]
@@ -5492,15 +5560,22 @@ version = "0.1.0"
 dependencies = [
  "block",
  "libc",
+ "libsais-sys",
  "lz4-sys",
  "metal",
  "objc",
  "rerail-blocks",
  "rerail-device",
+ "rerail-json-aot",
+ "rerail-json-lean",
+ "rerail-simd8",
+ "rerail-simdjson",
  "rerail-tape-format",
+ "rerail-uglycl",
  "rerail-ukl",
  "rerail-ukl-rust",
  "rerail-ukl-vec",
+ "zstd",
 ]
 
 [[package]]
@@ -5523,6 +5598,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-join-classes"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-accel",
+ "rerail-accel-gpu",
+ "rerail-blocks",
+ "rerail-device",
+ "rerail-join-classes",
+ "rerail-ukl-rust",
+]
+
+[[package]]
 name = "rerail-join-lab"
 version = "0.1.0"
 dependencies = [
@@ -5533,6 +5621,7 @@ dependencies = [
  "rerail-device",
  "rerail-device-metal",
  "rerail-engine",
+ "rerail-join-classes",
  "rerail-join-lab",
  "rerail-join-shapes",
  "rerail-reads",
@@ -6130,6 +6219,7 @@ dependencies = [
  "ast-grep-language",
  "rerail-blocks",
  "rerail-c-lean",
+ "rerail-c-pp",
  "rerail-csharp-lean",
  "rerail-css-lean",
  "rerail-ecma-lean",
@@ -6147,6 +6237,7 @@ dependencies = [
  "rerail-scala-lean",
  "rerail-sql-lean",
  "rerail-swift-lean",
+ "rerail-ukl",
  "rerail-vue-lean",
 ]
 
@@ -6224,6 +6315,7 @@ dependencies = [
  "serde_yaml_ng",
  "sha1",
  "sha2 0.11.1",
+ "siphasher",
  "tempfile",
  "tikv-jemalloc-ctl",
  "tikv-jemalloc-sys",
@@ -6367,7 +6459,6 @@ dependencies = [
  "rerail-accel",
  "rerail-accel-gpu",
  "rerail-blocks",
- "rerail-clif",
  "rerail-context",
  "rerail-device",
  "rerail-error",
@@ -6496,6 +6587,7 @@ dependencies = [
  "rerail-rr-syntax",
  "rerail-simdjson-native",
  "rerail-tape-format",
+ "rerail-uglycl",
  "tree-sitter",
  "tree-sitter-json",
 ]
@@ -6710,6 +6802,7 @@ dependencies = [
  "regex-syntax",
  "rerail-accel",
  "rerail-blocks",
+ "rerail-context",
  "rerail-facts",
  "rerail-lang",
  "rerail-logic-core",
@@ -6900,6 +6993,7 @@ name = "rerail-python-aot"
 version = "0.1.0"
 dependencies = [
  "rerail-python-aot",
+ "rerail-simd",
  "rerail-simd8",
  "rerail-tape-format",
 ]
@@ -7587,11 +7681,13 @@ dependencies = [
  "rerail-compiler",
  "rerail-context",
  "rerail-facts",
+ "rerail-join-classes",
  "rerail-lang",
  "rerail-logic-core",
  "rerail-observe",
  "rerail-prof",
  "rerail-program-image",
+ "rerail-reads",
  "rerail-registry",
  "rerail-rr-syntax",
  "rerail-run",
@@ -7599,6 +7695,7 @@ dependencies = [
  "rerail-setfix",
  "rerail-sql-profile",
  "rerail-store",
+ "rerail-ukl-rust",
  "roaring",
  "ruff_python_ast",
  "ruff_python_parser",
@@ -7629,6 +7726,9 @@ version = "0.1.0"
 [[package]]
 name = "rerail-simd8"
 version = "0.1.0"
+dependencies = [
+ "rerail-simd",
+]
 
 [[package]]
 name = "rerail-simdjson"
@@ -7660,6 +7760,7 @@ dependencies = [
  "rerail-error",
  "rerail-prof",
  "rerail-slabs",
+ "rerail-tape-format",
  "sha2 0.10.9",
 ]
 
@@ -8669,6 +8770,7 @@ dependencies = [
  "rerail-php-lean",
  "rerail-prof",
  "rerail-python-lean",
+ "rerail-reads",
  "rerail-rr",
  "rerail-rr-syntax",
  "rerail-rust-lean",
@@ -8683,7 +8785,6 @@ dependencies = [
  "rerail-tests-lang",
  "rerail-transducer",
  "rerail-tree-watch",
- "rerail-ukl-rust",
  "rerail-vue-lean",
  "rerail-workspace",
  "roaring",
@@ -9961,12 +10062,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-uglycl"
+version = "0.1.0"
+dependencies = [
+ "rerail-simd8",
+ "rerail-tape-format",
+ "rerail-uglycl",
+ "rerail-ukl-rows",
+]
+
+[[package]]
 name = "rerail-ukl"
 version = "0.1.0"
 dependencies = [
  "rerail-c-lean",
  "rerail-c-pp",
  "rerail-ukl",
+ "rerail-ukl-rows",
 ]
 
 [[package]]
@@ -9982,13 +10094,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-ukl-rows"
+version = "0.1.0"
+dependencies = [
+ "rerail-ukl-rows",
+]
+
+[[package]]
 name = "rerail-ukl-rust"
 version = "0.1.0"
 dependencies = [
- "foldhash",
  "rerail-blocks",
  "rerail-clif",
- "rerail-reads",
+ "rerail-delta-core",
  "rerail-simd",
  "rerail-ukl-rust",
 ]
@@ -10015,6 +10133,7 @@ name = "rerail-vector"
 version = "0.1.0"
 dependencies = [
  "rayon",
+ "rerail-delta-core",
  "rerail-registry",
  "serde",
 ]

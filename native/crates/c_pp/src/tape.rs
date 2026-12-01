@@ -155,7 +155,7 @@ impl Gather<'_> {
 pub fn image(src: &[u8], opts: Options) -> Tape16 {
     let nodes = nodes(src, opts);
     let mut widths = Widths::guess(src.len());
-    let target: Target = Ok(Sixteen { lang: lang(), terminators: LINE_ENDS, tag: TAG, z: false, blocks: true, number: std::sync::Arc::new(number), writers: None, sha256: None, rooms: None });
+    let target: Target = Ok(Sixteen { lang: lang(), terminators: LINE_ENDS, tag: TAG, z: false, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None });
     loop {
         match write(&nodes, src, widths, target.clone()).and_then(|mut w| w.finish_16()) {
             Ok(Ok(f)) => match f.tape {
@@ -379,6 +379,37 @@ fn write(nodes: &[Node], src: &[u8], widths: Widths, target: Target) -> Result<W
     }
     w.close(root, src.len() as u32);
     Ok(w)
+}
+
+/// A step of a walk of the tape (`walk`): a node opened (`Some`: its kind, an index of `KINDS`; its field, of `FIELDS`
+/// from 1, 0 none; its start and end), or the innermost open node closed (`None`).
+pub type Step = Option<(u16, u16, u32, u32)>;
+
+/// `src`'s preprocessor tape as a walk (a tape writer of another table's, the engine's): each node opened in preorder
+/// and closed once its subtree is told (`Step`), the root (`pp`, the whole file) first. The nodes `image` writes, in its
+/// order.
+pub fn walk<E>(src: &[u8], opts: Options, each: &mut dyn FnMut(Step) -> Result<(), E>) -> Result<(), E> {
+    let nodes = nodes(src, opts);
+    let kf = |key: u32| ((key & ((1 << rerail_tape_format::KIND_BITS) - 1)) as u16, (key >> rerail_tape_format::KIND_BITS) as u16);
+    each(Some((PP, 0, 0, src.len() as u32)))?;
+    let mut ends: Vec<u32> = Vec::new();
+    for n in &nodes {
+        while ends.last().is_some_and(|&e| e <= n.start) {
+            ends.pop();
+            each(None)?;
+        }
+        let (kind, field) = kf(n.key);
+        each(Some((kind, field, n.start, n.end)))?;
+        if n.rank == 3 {
+            each(None)?;
+        } else {
+            ends.push(n.end);
+        }
+    }
+    for _ in ends {
+        each(None)?;
+    }
+    each(None)
 }
 
 /// A directive as a tape gives it: its kind's name, its bytes, and the conditional directive that

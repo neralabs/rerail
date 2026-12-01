@@ -129,6 +129,19 @@ name them; a file the committed chain no longer names is removed by the next wri
 The first build (a roll-up of the whole chain every 8 files) rewrote ep2's 150 MB cross-document space about every
 eighth commit; its chain had reached seq 1,010 after three runs.
 
+**Rows stay where they were written (2026-11-28).** The user: "Where possible they should stay where written, but we
+may have a problem with the number of kernel buffer arguments available and need to merge them on occasion to free up
+slots." A write no longer merges while the chain, with the file it adds, holds at most `kept::MAX_FILES` (8) files:
+each file is a block a launch reading the chain binds, and a launch binds at most 30 (`delta_twins::MAX_SLOTS`), so a
+quarter of them leaves room for two chains and an operation's own blocks. Past it, the write merges the newest files,
+as few as bring the chain back to the bound and each next one that weighs no more than twice what joins it (the
+geometric rule above, without the 64 KB floor that made every small write merge). The whole-chain roll-up of replaced
+rows is unchanged. A merge's move of an entry (`KeptW::copy`) is the chain outgrowing the blocks a launch binds, or its
+bytes mostly replaced: its rows move once into one file and the files they leave are swept (0353 rule 5; marked
+`copy: growth`). Checked by `kept_facts::tests::a_space_appends_and_rolls_up`: 64 small writes append a file each
+until the bound, nothing moved, and the big first file never moves; a replacement appends until what was replaced
+passes 1 MB and outweighs the rest, then every file merges into one.
+
 ### K5. SQLite holds metadata only
 
 `facts_chain(space, seq, name, tag)`: which files a space's chain has, in order, replaced in the transaction that

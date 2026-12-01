@@ -266,6 +266,10 @@ pub trait ProgramFields {
     fn tapes(&self) -> BTreeMap<String, BTreeSet<usize>> {
         field(self, &["tape_column"], |f| f.tapes())
     }
+    /// The columns declared `doc` (decision 0729), by relation.
+    fn docs(&self) -> BTreeMap<String, BTreeSet<usize>> {
+        field(self, &["doc_column"], |f| f.docs())
+    }
     fn lattice(&self) -> BTreeMap<String, LatticeDecl> {
         field(self, &["lattice", "lattice_merge", "lattice_widen"], |f| f.lattice())
     }
@@ -791,6 +795,7 @@ impl std::fmt::Debug for Shown<'_> {
             .field("nullary", &p.nullary())
             .field("qualifiers", &p.qualifiers())
             .field("tapes", &p.tapes())
+            .field("docs", &p.docs())
             .field("shapes", &p.shapes())
             .field("lattice", &p.lattice())
             .field("kindsets", &p.kindsets())

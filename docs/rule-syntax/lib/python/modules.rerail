@@ -41,9 +41,9 @@ py_from_import(i, m, x) :- kind(i, "import_from_statement"), py_import(i, m), py
 // The module names asked about. (Every relation a rule reads per document is made per document first, so the
 // cross-file part reads no base relation and a file's rows stay memoised.)
 // What a file imports, by its document d: the cross-file part reads these, and no node id crosses (decision 0677).
-.decl py_imported(d: doc, q: symbol)
+.decl py_imported(d: doc, q: symbol) staged  // every file's, read at `_` (decision 0729, RR326)
 py_imported(d, q) :- py_import(i, q), docof(i, d).
-.decl py_from_imported(d: doc, m: symbol, x: symbol)
+.decl py_from_imported(d: doc, m: symbol, x: symbol) staged
 py_from_imported(d, m, x) :- py_from_import(i, m, x), docof(i, d).
 .decl py_want(q: symbol) cross_file staged // every file's imports, as one set (decision 0652)
 py_want(q) :- py_imported(_, q).
@@ -120,8 +120,9 @@ py_file_at(q, l, d, x) :- py_try(q, l, b, top), py_qlast(q, pt, x), d = cat(b, "
 py_file_at(q, l, b, top) :- py_try(q, l, b, top), !contains(".", q).
 
 // Each candidate directory is listed. Asked here, by the directory alone: in the rules below the entry's name is
-// computed from what also gives the directory, so their reads ask for nothing (`rr::lower`'s world demand).
-.decl py_listed(d: symbol)
+// computed from what also gives the directory, so their reads ask for nothing (`rr::lower`'s world demand). A listing
+// is the run's, no document's: the cross part's (decision 0729 rule 3).
+.decl py_listed(d: symbol) cross_file
 py_listed(d) :- py_file_at(_, _, d, _), dir_entry(d, _, _).
 
 // py_at(q, f, layer): a file of q in that layer.

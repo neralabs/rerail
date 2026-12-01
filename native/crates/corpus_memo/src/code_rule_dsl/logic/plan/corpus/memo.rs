@@ -799,32 +799,29 @@ pub struct Entry {
 /// or goes. A key is in each entry, so a key a collision moved only misses the memo. Guests (decision 0055) take
 /// `2^30..2^31`, so every key's `key << 32` stays positive.
 pub fn doc_keys(paths: &[String]) -> Vector<i64> {
-    const SPAN: u64 = (1 << 30) - 1;
-    let hashed: Vec<u64> = paths
+    // The key's one definition: `rerail_blocks::blob::doc_key`, which the delta executor's document set takes too.
+    let hashed: Vec<i64> = paths
         .iter()
-        .map(|path| {
-            let hash: [u8; 32] = Sha256::digest(path.as_bytes()).into();
-            u64::from_le_bytes(hash[..8].try_into().expect("8 bytes")) % SPAN + 1
-        })
+        .map(|path| rerail_blocks::blob::doc_key(path))
         .collect();
     let mut order: Vec<usize> = (0..paths.len()).collect();
     order.sort_by(|&a, &b| paths[a].cmp(&paths[b]));
-    let hashes: HashSet<u64> = hashed.iter().copied().collect();
-    let mut taken: HashSet<u64> = HashSet::with_capacity(paths.len());
+    let hashes: HashSet<i64> = hashed.iter().copied().collect();
+    let mut taken: HashSet<i64> = HashSet::with_capacity(paths.len());
     let mut keys = vec![0i64; paths.len()];
     let mut moved = Vec::new();
     for &i in &order {
         match taken.insert(hashed[i]) {
-            true => keys[i] = hashed[i] as i64,
+            true => keys[i] = hashed[i],
             false => moved.push(i),
         }
     }
     for i in moved {
-        let mut key = hashed[i] % SPAN + 1;
+        let mut key = rerail_blocks::blob::next_key(hashed[i]);
         while hashes.contains(&key) || !taken.insert(key) {
-            key = key % SPAN + 1;
+            key = rerail_blocks::blob::next_key(key);
         }
-        keys[i] = key as i64;
+        keys[i] = key;
     }
     keys.into_iter().collect()
 }
@@ -1157,7 +1154,7 @@ pub fn foreign_symbol(entries: &[&Entry], syms: &Syms, atoms: usize) -> Option<(
             if (at.is_empty() && path_at.is_empty()) || *w == 0 {
                 continue;
             }
-            if let Some(v) = rows.chunks_exact(*w).flat_map(|row| at.iter().map(move |&c| row[c]).chain(path_at.iter().map(move |&c| row[c] >> 32))).find(|&v| v < 0 || v as u64 >= atoms as u64) {
+            if let Some(v) = rows.chunks_exact(*w).flat_map(|row| at.iter().map(move |&c| row[c]).chain(path_at.iter().map(move |&c| i64::from(rerail_blocks::located::path_atom(row[c]))))).find(|&v| v < 0 || v as u64 >= atoms as u64) {
                 return Some((key.clone(), v));
             }
         }

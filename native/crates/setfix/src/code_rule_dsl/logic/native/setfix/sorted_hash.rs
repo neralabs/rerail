@@ -11,24 +11,12 @@ pub(super) struct SortedHash {
     ids: Box<[u32]>,
 }
 
-#[inline]
-fn mix(mut h: u64) -> u64 {
-    // splitmix64's finalizer: every bit of the key reaches the high bits a probe is placed by.
-    h ^= h >> 30;
-    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    h ^= h >> 27;
-    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
-    h ^ (h >> 31)
-}
-
-/// A key's hash: its values in the index's column order.
+/// A key's hash: its values in the index's column order, by the one key hash every index and kernel uses
+/// (`rerail_blocks::key_hash`: the block's index, both device engines and the JIT), so the CPU classes' hashed probe
+/// and the device's read one layout. Both its halves see every bit of the key, so its high bits place a probe.
 #[inline]
 pub(super) fn hash_key(key: impl IntoIterator<Item = i64>) -> u64 {
-    let mut h = 0x9E37_79B9_7F4A_7C15u64;
-    for v in key {
-        h = (h.rotate_left(23) ^ v as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-    mix(h)
+    key.into_iter().fold(rerail_blocks::SEED, rerail_blocks::mix)
 }
 
 impl SortedHash {
@@ -113,5 +101,19 @@ mod tests {
         }
         assert!(ix.candidates(hash_key([-1, -1])).iter().all(|&c| rows[c as usize] != [-1, -1]));
         assert_eq!(ix.bytes(), 12 * rows.len());
+    }
+
+    /// A key's hash is the one every index and kernel computes (`rerail_blocks::key_hash`), and its high bits spread:
+    /// keys differing in one column land in many of the 256 places a probe is placed among by its top byte.
+    #[test]
+    fn the_sorted_hash_is_the_one_key_hash() {
+        for k in [[0i64, 0], [1, 2], [-1, i64::MAX], [7 << 32, 3]] {
+            assert_eq!(hash_key(k), rerail_blocks::key_hash(&k));
+        }
+        let mut seen = [false; 256];
+        for i in 0..4096i64 {
+            seen[(hash_key([i, 5]) >> 56) as usize] = true;
+        }
+        assert!(seen.iter().filter(|&&s| s).count() > 240, "the top byte spreads");
     }
 }

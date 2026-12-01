@@ -31,7 +31,7 @@
 //! behind a lock.
 
 #[cfg(target_os = "macos")]
-use metal::{Buffer, BufferRef, CommandQueue, ComputePipelineState, Device};
+use metal::{CommandQueue, ComputePipelineState, Device};
 /// The pool's buffers: the device layer's (decision 0440 step B), Metal's to the kernels not yet on it.
 type DeviceBuffer = rerail_device::device::Buffer;
 use std::collections::HashMap;
@@ -42,44 +42,93 @@ const SMALLEST: usize = 16 << 10;
 /// The smallest buffer counted as a slab: kept idle under the slab allowance.
 pub const SLAB_MIN: usize = 16 << 20;
 
-/// A CPU device's largest class kept idle for its next lease: a program's descriptors, items, phases, scans, sorts,
-/// segments and size script, each a lease of a few KB at each of the join program's launches. Made and given back,
-/// each lease was a zeroed allocation (the CPU backend zeroes new buffers, as Metal does) and its pages' commit:
-/// `Held::new`'s leases 1.08 s of the head's 66.8 s on CPU on m3's `all`. A larger one is made and given back
-/// (`lease`): kept, those held 1.4 GB idle.
-const CPU_POOLED_MAX: usize = 1 << 20;
+/// A region's bytes (`Region`): a pooled buffer whose chunks are the leases below `SLAB_MIN`.
+const REGION_BYTES: usize = 64 << 20;
 
-/// The most a CPU device's idle leases hold (all of them under `CPU_POOLED_MAX`), over all its shards.
-const CPU_IDLE_MAX: usize = 64 << 20;
-
-/// The shards of a CPU device's idle small leases (`Small`): a thread takes and gives back in its own, so the join
-/// program's workers leasing at each launch meet at no one lock (the pool's was 0.37 s of lock and wake on m3's `all`).
-const SMALL_SHARDS: usize = 16;
-
-/// A shard of a CPU device's idle small leases, by class, and the bytes they hold.
-#[derive(Default)]
-struct Small {
-    idle: HashMap<usize, Vec<DeviceBuffer>>,
-    held: usize,
+/// A region (decision 0749): a block over one pooled buffer of `REGION_BYTES`, whose chunks are the leases below
+/// `SLAB_MIN`. A kernel is passed whole blocks: a lease in it is bound as the region's one buffer at the lease's
+/// offset (`DeviceBuffer::range`), never as a buffer of its own over the same pages, and a reference to a lease names
+/// the region (`Ledger::named`). So a launch binds a few regions, however many leases it reaches (before, 30 to 141
+/// buffers a join program's launch, all but 1 to 9 of them leases).
+struct Region {
+    /// Its shard of `Memory::regions`.
+    shard: usize,
+    block: rerail_blocks::Block,
+    /// The block's buffer, all of it: its backing lease's.
+    buffer: DeviceBuffer,
+    /// Its chunks leased now.
+    live: std::sync::atomic::AtomicUsize,
 }
 
+impl Region {
+    /// A chunk of `class` bytes, and whether it reads zero.
+    fn chunk(&self, class: usize) -> Option<(usize, bool)> {
+        let got = self.block.try_alloc_chunk_fresh(class, rerail_blocks::block::PAGE)?;
+        self.live.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Some(got)
+    }
+}
+
+/// A lease of `class` bytes below `SLAB_MIN`: a chunk of a region of `on`'s (`Region`), a new region leased when none
+/// has room.
+fn region_lease(on: &std::sync::Arc<Memory>, class: usize) -> Result<Pooled, String> {
+    let shard = lease_shard();
+    let mut regions = on.regions[shard].lock().expect("the regions");
+    let found = regions.iter().find_map(|r| r.chunk(class).map(|c| (r.clone(), c)));
+    let (region, (at, fresh)) = match found {
+        Some(f) => f,
+        None => {
+            let backing = lease(REGION_BYTES)?;
+            let dirty = !backing.fresh();
+            let buffer = backing.device_buffer().clone();
+            let block = rerail_blocks::Block::over_with(rerail_blocks::block::kind::SCRATCH, Box::new(backing), dirty).with_free_list();
+            let r = std::sync::Arc::new(Region { shard, block, buffer, live: Default::default() });
+            let c = r.chunk(class).ok_or_else(|| format!("a lease of {class} bytes in a new region of {REGION_BYTES}"))?;
+            regions.push(r.clone());
+            (r, c)
+        }
+    };
+    drop(regions);
+    let buffer = region.buffer.range(at as u64, class as u64);
+    if let Some(hook) = LEASE_HOOK.get() {
+        hook(buffer.contents() as usize, class);
+    }
+    let mut p = Pooled::of(buffer, true, fresh, None);
+    p.region = Some((region, at));
+    Ok(p)
+}
+
+/// A region's chunk back, once no queued work reaches it; a region left empty is let go, its buffer back to the pool,
+/// which keeps it idle under the budget as any slab.
+fn region_return(on: &Memory, region: std::sync::Arc<Region>, at: usize, class: usize) {
+    region.block.free_chunk_resident(at, class);
+    if region.live.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
+        let mut regions = on.regions[region.shard].lock().expect("the regions");
+        // Empty still under the lock: a lease of this shard takes its chunks under it.
+        if region.live.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            regions.retain(|r| !std::sync::Arc::ptr_eq(r, &region));
+        }
+    }
+}
+
+/// The shards of the regions (`Region`): a thread leases from its own, so the join program's workers leasing at each
+/// launch meet at no one lock (one pool lock was 0.37 s of lock and wake on m3's `all`), and a launch's leases, one
+/// thread's, lie in few regions.
+const LEASE_SHARDS: usize = 16;
+
 thread_local! {
-    /// This thread's shard of the small leases (`Small`), given out in turn.
-    static SMALL_SHARD: usize = {
+    /// This thread's shard of the regions, given out in turn.
+    static LEASE_SHARD: usize = {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % SMALL_SHARDS
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % LEASE_SHARDS
     };
 }
 
 /// The shard of the calling thread (its first, where its thread-locals are gone).
-fn small_shard() -> usize {
-    SMALL_SHARD.try_with(|s| *s).unwrap_or(0)
+fn lease_shard() -> usize {
+    LEASE_SHARD.try_with(|s| *s).unwrap_or(0)
 }
 
-/// Whether `b` is a CPU device's small lease (`CPU_POOLED_MAX`), kept in the shards (`Small`), not the pool.
-fn small(b: &DeviceBuffer) -> bool {
-    matches!(b, DeviceBuffer::Cpu(_)) && b.length() as usize <= CPU_POOLED_MAX
-}
 /// The device's memory and pipelines on this machine (decision 0442: the machine's): the cap on idle slabs, the
 /// bytes leased, the pipelines made, the buffer pool.
 #[derive(Default)]
@@ -91,8 +140,8 @@ pub(crate) struct Memory {
     #[cfg(target_os = "macos")]
     pipelines: Mutex<HashMap<String, Slot>>,
     pool: Mutex<Pool>,
-    /// A CPU device's idle small leases (`Small`), by shard.
-    small: [Mutex<Small>; SMALL_SHARDS],
+    /// The regions the leases below `SLAB_MIN` are chunks of (`Region`), by shard (`lease_shard`).
+    regions: [Mutex<Vec<std::sync::Arc<Region>>>; LEASE_SHARDS],
     /// The admissions' bytes reserved and not yet leased (`reserve`, Q203): counted with the leases.
     reserved: std::sync::atomic::AtomicUsize,
     /// What threads keep on the device between strata (`Kept`), now and at most, for the profile and a refusal.
@@ -156,7 +205,9 @@ impl Memory {
     /// Releases idle buffers until they fit what `budgets` leave with `need` more leased (`Pool::trim`).
     fn trim(&self, budgets: &crate::budget::Budgets, need: usize) {
         let room = self.idle_room(budgets, other(), need);
-        self.pool.lock().expect("the pool").trim(room, self.slab_idle_limit());
+        // Released after the pool's lock (`Pool::trim`).
+        let gone = self.pool.lock().expect("the pool").trim(room, self.slab_idle_limit());
+        drop(gone);
     }
 }
 
@@ -312,42 +363,13 @@ pub struct Layer {
 pub fn layer() -> Option<Layer> {
     crate::blocks::install();
     let one = rerail_device::shared::get()?;
+    rerail_blocks::ledger::hold_give_backs(rerail_device::device::populates(&one.device));
     Some(Layer { device: &one.device, queue: &one.queue, max_buffer: one.device.max_buffer_length() })
 }
 
 /// The process's device in the device layer, whatever its backend.
 pub fn device() -> Result<&'static rerail_device::device::Device, String> {
     layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
-}
-
-/// The host as a device (`rerail_gpu::shared::host`): the CPU's, its queue's work run on the flushing thread. What
-/// a run bound to the CPU runs the device's join programs on (`on_host`), beside the process's device.
-pub fn host_layer() -> Layer {
-    crate::blocks::install();
-    let one = rerail_device::shared::host();
-    Layer { device: &one.device, queue: &one.queue, max_buffer: one.device.max_buffer_length() }
-}
-
-/// Whether the device's join programs run on the host here (`on_host`): the run's context's.
-#[derive(Clone, Copy, Default)]
-struct OnHost(bool);
-
-/// The device's join programs run on the host (`host_layer`) until the guard drops: on this thread, and in every job
-/// taken here. A run bound to the CPU's.
-pub fn on_host() -> rerail_context::Bound {
-    rerail_context::bind(OnHost(true))
-}
-
-/// Whether the device's join programs run on the host here.
-pub fn is_on_host() -> bool {
-    // Read where the context holds it (`read_bound`): `bound`'s clone of the run's chain, which every thread shares,
-    // was a count written at every lease of the join program's launches.
-    rerail_context::read_bound::<OnHost, _>(|h| h.0)
-}
-
-/// The device the join programs run on here: the host's (`on_host`), else the process's.
-pub fn join_layer() -> Option<Layer> {
-    if is_on_host() { Some(host_layer()) } else { layer() }
 }
 
 /// Holds what a queue's work reaches: the block or pooled lease each buffer lies in (by its contents' address), on
@@ -378,7 +400,7 @@ impl Queue {
         Queue::on(layer().ok_or("no device")?)
     }
 
-    /// One submission on `layer`'s queue (the process's, or the host's: `host_layer`).
+    /// One submission on `layer`'s queue (the process's).
     pub fn on(layer: Layer) -> Result<Queue, String> {
         let fence = rerail_blocks::ledger::Fence::new();
         let queue = rerail_device::device::ComputeQueue::watched(layer.queue, std::sync::Arc::new(Holds(fence.clone())));
@@ -496,7 +518,7 @@ pub fn pipeline<E>(key: &str, make: impl FnOnce() -> Result<ComputePipelineState
 #[derive(Default)]
 struct Pool {
     /// Idle buffers by class, each with when it came back (a count), the oldest first.
-    idle: HashMap<usize, Vec<(u64, DeviceBuffer)>>,
+    idle: HashMap<usize, Vec<(u64, Idle)>>,
     /// Bytes idle: all, and in slabs.
     held: usize,
     held_slabs: usize,
@@ -512,6 +534,30 @@ struct Pool {
     files_idle: usize,
 }
 
+/// An idle buffer of the pool, with the ledger its leases hold it by (`Tracked::on`): one from when the buffer is made
+/// to when it is released, still found by its address while it waits for its next lease. A lease made a ledger of its
+/// own, and its return let it go: two writes a lease of the list every bind reads (`ledger::BLOCKS`), whose waits were
+/// 60 of the 662 samples of `flow0`'s fixpoint on a Mac. Dropped (released), it forgets its ledger, then its buffer
+/// goes.
+struct Idle {
+    buffer: Option<DeviceBuffer>,
+    ledger: Option<std::sync::Arc<rerail_blocks::ledger::Ledger>>,
+}
+
+impl Idle {
+    fn lease(mut self) -> (DeviceBuffer, Option<std::sync::Arc<rerail_blocks::ledger::Ledger>>) {
+        (self.buffer.take().expect("an idle buffer"), self.ledger.take())
+    }
+}
+
+impl Drop for Idle {
+    fn drop(&mut self) {
+        if let Some(l) = self.ledger.take() {
+            rerail_blocks::ledger::forget(&l);
+        }
+    }
+}
+
 fn class(bytes: usize) -> usize {
     let bytes = bytes.max(SMALLEST);
     if bytes <= 1 << 20 {
@@ -523,41 +569,47 @@ fn class(bytes: usize) -> usize {
 }
 
 impl Pool {
-    /// Releases the least recently returned idle buffers until they fit `room` (what the budget leaves: `Memory::
-    /// idle_room`), and the slabs `slab_limit` (the slab cap, when set).
-    fn trim(&mut self, room: usize, slab_limit: usize) {
+    /// Takes the least recently returned idle buffers out until they fit `room` (what the budget leaves: `Memory::
+    /// idle_room`), and the slabs `slab_limit` (the slab cap, when set). They are released where the caller drops them,
+    /// after the pool's lock: a release unmaps its memory, and every lease and return waited for it (the data layer's
+    /// rules on a Mac: 122 of the 662 samples of `flow0`'s fixpoint in this lock's waits).
+    #[must_use = "the buffers taken out are released when dropped, after the pool's lock"]
+    fn trim(&mut self, room: usize, slab_limit: usize) -> Vec<Idle> {
+        let mut gone = Vec::new();
         while self.held > room || self.held_slabs > slab_limit {
-            if !self.release_oldest(self.held <= room) {
-                break;
+            match self.release_oldest(self.held <= room) {
+                Some(b) => gone.push(b),
+                None => break,
             }
         }
+        gone
     }
 
-    /// Releases the least recently returned idle buffer (a slab's, with `slabs_only`): whether there was one.
-    fn release_oldest(&mut self, slabs_only: bool) -> bool {
+    /// Takes out the least recently returned idle buffer (a slab's, with `slabs_only`), where there is one.
+    fn release_oldest(&mut self, slabs_only: bool) -> Option<Idle> {
         let oldest = self
             .idle
             .iter()
             .filter(|(c, v)| !v.is_empty() && (!slabs_only || **c >= SLAB_MIN))
             .min_by_key(|(_, v)| v[0].0)
             .map(|(c, _)| *c);
-        let Some(c) = oldest else { return false };
-        self.idle.get_mut(&c).unwrap().remove(0);
+        let c = oldest?;
+        let (_, b) = self.idle.get_mut(&c).unwrap().remove(0);
         self.released += 1;
         self.held -= c;
         if c >= SLAB_MIN {
             self.held_slabs -= c;
         }
-        true
+        Some(b)
     }
 
-    fn take(&mut self, class: usize) -> Option<DeviceBuffer> {
+    fn take(&mut self, class: usize) -> Option<(DeviceBuffer, Option<std::sync::Arc<rerail_blocks::ledger::Ledger>>)> {
         let b = self.idle.get_mut(&class).and_then(Vec::pop)?.1;
         self.held -= class;
         if class >= SLAB_MIN {
             self.held_slabs -= class;
         }
-        Some(b)
+        Some(b.lease())
     }
 }
 
@@ -579,6 +631,8 @@ pub struct Pooled {
     /// The ledger of `rerail-metal` its lease counted against (`other_ledger`), which its return trims the pool by:
     /// taken where it was leased, as `on` is, so a drop on a thread with no run reads no machine's.
     other: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+    /// The region it is a chunk of, and its offset there (`region_lease`); none for a buffer of its own.
+    region: Option<(std::sync::Arc<Region>, usize)>,
 }
 
 /// A lease's buffer on its way back to the pool, once no queued work reaches it (`Pooled::held`).
@@ -586,21 +640,20 @@ struct Back {
     on: std::sync::Arc<Memory>,
     budgets: std::sync::Arc<crate::budget::Budgets>,
     buffer: DeviceBuffer,
+    /// The region it is a chunk of, and its offset there: it goes back to the region.
+    region: Option<(std::sync::Arc<Region>, usize)>,
     /// Its lease's ledger (`Pooled::other`).
     other: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+    /// The ledger its leases hold it by, kept with it while it is idle (`Idle`).
+    ledger: Option<std::sync::Arc<rerail_blocks::ledger::Ledger>>,
 }
 
 impl Drop for Back {
     fn drop(&mut self) {
         let b = self.buffer.clone();
         let class = b.length() as usize;
-        if small(&b) {
-            // To this thread's shard, while it has room; else let go.
-            let mut s = self.on.small[small_shard()].lock().expect("a small shard");
-            if s.held + class <= CPU_IDLE_MAX / SMALL_SHARDS {
-                s.held += class;
-                s.idle.entry(class).or_default().push(b);
-            }
+        if let Some((region, at)) = self.region.take() {
+            region_return(&self.on, region, at, class);
             return;
         }
         let mut p = self.on.pool.lock().expect("the pool");
@@ -610,25 +663,26 @@ impl Drop for Back {
         if class >= SLAB_MIN {
             p.held_slabs += class;
         }
-        p.idle.entry(class).or_default().push((at, b));
+        p.idle.entry(class).or_default().push((at, Idle { buffer: Some(b), ledger: self.ledger.take() }));
         let room = self.on.idle_room(&self.budgets, self.other.as_ref().map_or(0, |l| l.load(std::sync::atomic::Ordering::Acquire)), 0);
-        p.trim(room, self.on.slab_idle_limit());
+        let gone = p.trim(room, self.on.slab_idle_limit());
+        drop(p);
+        drop(gone);
     }
 }
 
 impl Pooled {
-    /// A lease of `buffer`, held by a ledger of its own where the host reaches its memory.
-    fn of(buffer: DeviceBuffer, keep: bool, fresh: bool) -> Pooled {
+    /// A lease of `buffer`, held by a ledger where the host reaches its memory: the one it kept idle (`Idle`), else
+    /// one of its own.
+    fn of(buffer: DeviceBuffer, keep: bool, fresh: bool, ledger: Option<std::sync::Arc<rerail_blocks::ledger::Ledger>>) -> Pooled {
         let base = buffer.contents().cast::<u8>();
-        let held = (!base.is_null()).then(|| rerail_blocks::ledger::Tracked::new(None, base, buffer.length() as usize));
-        Pooled { on: dev(), budgets: crate::budget::budgets(), buffer: Some(buffer), keep, fresh, held, other: other_ledger() }
+        let held = (!base.is_null()).then(|| match ledger {
+            Some(l) => rerail_blocks::ledger::Tracked::on(None, l),
+            None => rerail_blocks::ledger::Tracked::new(None, base, buffer.length() as usize),
+        });
+        Pooled { on: dev(), budgets: crate::budget::budgets(), buffer: Some(buffer), keep, fresh, held, other: other_ledger(), region: None }
     }
 
-    /// The lease's buffer as Metal's (the pool is Metal's while `get` is: the process's device is Metal).
-    #[cfg(target_os = "macos")]
-    pub fn buffer(&self) -> &Buffer {
-        self.device_buffer().metal().expect("a pooled buffer is Metal's")
-    }
 
     /// The lease's buffer in the device layer.
     pub fn device_buffer(&self) -> &DeviceBuffer {
@@ -806,26 +860,39 @@ pub fn return_deferrable(path: std::path::PathBuf, slab_len: usize) {
     }
 }
 
-#[cfg(target_os = "macos")]
 impl std::ops::Deref for Pooled {
-    type Target = BufferRef;
-    fn deref(&self) -> &BufferRef {
-        self.buffer()
+    type Target = DeviceBuffer;
+    fn deref(&self) -> &DeviceBuffer {
+        self.device_buffer()
     }
 }
 
 impl Drop for Pooled {
     fn drop(&mut self) {
         let Some(b) = self.buffer.take() else { return };
-        self.on.live.fetch_sub(b.length() as usize, std::sync::atomic::Ordering::Relaxed);
+        let region = self.region.take();
+        // A region's chunk: its region's lease counts the bytes.
+        if region.is_none() {
+            self.on.live.fetch_sub(b.length() as usize, std::sync::atomic::Ordering::Relaxed);
+        }
         if let Some(hook) = LEASE_HOOK.get() {
             hook(b.contents() as usize, 0);
         }
         // Released to the device instead (`release`): its command buffers retain it. Else back to the pool once no
-        // queued work reaches it: the next lease's host writes are never ordered before a queued kernel's reads.
-        let back = self.keep.then(|| Back { on: self.on.clone(), budgets: self.budgets.clone(), buffer: b, other: self.other.clone() });
+        // queued work reaches it: the next lease's host writes are never ordered before a queued kernel's reads. A
+        // region's chunk goes back to its region either way.
+        let mut back = (self.keep || region.is_some()).then(|| Back { on: self.on.clone(), budgets: self.budgets.clone(), buffer: b, region, other: self.other.clone(), ledger: None });
         match self.held.take() {
-            Some(mut held) => *held = back,
+            Some(mut held) => {
+                // Back to the pool, its ledger with it (`Idle`); else to the device, its ledger forgotten.
+                // A region's chunk's own ledger goes with it (its memory is its region's block's, decision 0749).
+                let pooled = back.as_ref().is_some_and(|b| b.region.is_none());
+                if let Some(back) = back.as_mut().filter(|_| pooled) {
+                    back.ledger = Some(held.ledger().clone());
+                }
+                held.keep_ledger(pooled);
+                *held = back;
+            }
             None => drop(back),
         }
     }
@@ -838,24 +905,11 @@ fn traced_new(bytes: usize) {
     }
 }
 
-/// An idle buffer of `class` bytes from the calling thread's shard (`Small`): a CPU device's small lease given back.
-fn take_small(class: usize) -> Option<DeviceBuffer> {
-    if class > CPU_POOLED_MAX {
-        return None;
-    }
-    let on = dev();
-    let mut s = on.small[small_shard()].lock().expect("a small shard");
-    let b = s.idle.get_mut(&class).and_then(Vec::pop)?;
-    s.held -= class;
-    Some(b)
-}
-
 /// A buffer of at least `bytes`. Its contents are a previous lease's: every reader writes it first.
 pub fn lease(bytes: usize) -> Result<Pooled, String> {
     // The process's device's memory, which the host's work reads in place too; the host's where it has none.
     let shared = match layer() {
         Some(l) => l,
-        None if is_on_host() => host_layer(),
         None => return Err("no device".to_owned()),
     };
     let class = class(bytes);
@@ -866,40 +920,40 @@ pub fn lease(bytes: usize) -> Result<Pooled, String> {
         traced_new(bytes);
         let b = rerail_device::device::alloc_uninitialized_array_sync::<u8>(shared.device, bytes);
         leased(&b);
-        return Ok(Pooled::of(b, false, true));
+        return Ok(Pooled::of(b, false, true, None));
+    }
+    if class < SLAB_MIN {
+        return region_lease(&dev(), class);
     }
     // A CPU device's memory (the host's, or the process's device when it is the CPU) is the allocator's, which keeps
     // what is given back for its next request and returns its pages to the system once they sit unused
     // (`dirty_decay_ms`): a lease of it is made and given back, never kept idle here. Kept, the pool held the freed
     // leases to the budget, their pages written and resident, on top of the allocator's: 1.4 GB of a 4.8 GB peak on
-    // all at an 8 GB budget, for about 1% of the run's instructions (2026-11-27, m3, the CPU device). A small one
-    // (`CPU_POOLED_MAX`) is kept, to `CPU_IDLE_MAX`, in the calling thread's shard (`Small`): the join program's
-    // launches each lease several.
+    // all at an 8 GB budget, for about 1% of the run's instructions (2026-11-27, m3, the CPU device). The small ones
+    // are its regions' chunks (`region_lease`).
     if shared.device.is_cpu() {
-        if let Some(b) = take_small(class) {
-            leased(&b);
-            return Ok(Pooled::of(b, true, false));
-        }
         traced_new(class);
         let b = crate::score::phase("new buffer", || rerail_device::device::alloc_uninitialized_array_sync::<u8>(shared.device, class));
         leased(&b);
-        return Ok(Pooled::of(b, class <= CPU_POOLED_MAX, true));
+        return Ok(Pooled::of(b, false, true, None));
     }
     let st_ = dev();
     let mut p = st_.pool.lock().expect("the pool");
-    if let Some(b) = p.take(class) {
+    if let Some((b, ledger)) = p.take(class) {
         p.reused += 1;
+        drop(p);
         leased(&b);
-        return Ok(Pooled::of(b, true, false));
+        return Ok(Pooled::of(b, true, false, ledger));
     }
     p.made += 1;
     // A new buffer: idle ones give way to it first, so the budget holds both.
-    p.trim(st_.idle_room(&crate::budget::budgets(), other(), class), st_.slab_idle_limit());
+    let gone = p.trim(st_.idle_room(&crate::budget::budgets(), other(), class), st_.slab_idle_limit());
     drop(p);
+    drop(gone);
     traced_new(class);
     let b = crate::score::phase("new buffer", || rerail_device::device::alloc_uninitialized_array_sync::<u8>(shared.device, class));
     leased(&b);
-    Ok(Pooled::of(b, true, true))
+    Ok(Pooled::of(b, true, true, None))
 }
 
 /// What else holds the device's budget beside relational work (the buffer pool's reservations, `rerail-metal`'s
@@ -961,17 +1015,13 @@ pub fn lease_within(bytes: usize) -> Result<Pooled, String> {
         dev().reserved.fetch_sub(need, std::sync::atomic::Ordering::Relaxed);
         return lease(bytes);
     }
-    // A small CPU lease the calling thread's shard holds idle, where the budget holds it: taken without making room.
-    // `make_room` trims the pool under its one lock, which every join worker met at each lease (0.11 s of the head's
-    // on-CPU 55.9 s on m3's `all`, 2026-11-29); an idle small buffer adds no memory, and one past the budget makes
-    // room (and warns) as before.
-    if need <= CPU_POOLED_MAX
-        && layer().or_else(|| is_on_host().then(host_layer)).is_some_and(|l| l.device.is_cpu())
+    // A region's chunk, where the budget holds it: taken without making room. `make_room` trims the pool under its
+    // one lock, which every join worker met at each lease (0.11 s of the head's on-CPU 55.9 s on m3's `all`,
+    // 2026-11-29); a chunk of a region held adds no memory, and one past the budget makes room (and warns) as before.
+    if need < SLAB_MIN
         && other() + dev().live.load(std::sync::atomic::Ordering::Relaxed) + reserved() + need <= crate::budget::metal()
-        && let Some(b) = take_small(need)
     {
-        leased(&b);
-        return Ok(Pooled::of(b, true, false));
+        return lease(bytes);
     }
     if let Err(why) = room_for(need, "a lease") {
         past_budget(&why, past_by(need));
@@ -1119,12 +1169,15 @@ pub fn drop_idle() {
     let st_ = dev();
     let mut p = st_.pool.lock().expect("the pool");
     p.released += p.idle.values().map(|v| v.len() as u64).sum::<u64>();
-    p.idle.clear();
+    // Released after the pool's lock (`Pool::trim`).
+    let idle = std::mem::take(&mut p.idle);
     p.held = 0;
     p.held_slabs = 0;
     drop(p);
-    for shard in &st_.small {
-        *shard.lock().expect("a small shard") = Small::default();
+    drop(idle);
+    // The regions no lease holds a chunk of, their buffers back to the pool.
+    for shard in &st_.regions {
+        shard.lock().expect("the regions").retain(|r| r.live.load(std::sync::atomic::Ordering::Acquire) > 0);
     }
     #[cfg(target_os = "macos")]
     dev().pipelines.lock().expect("the pipelines").clear();
@@ -1136,9 +1189,12 @@ pub fn drop_free() {
     let st_ = dev();
     let mut p = st_.pool.lock().expect("the pool");
     p.released += p.idle.values().map(|v| v.len() as u64).sum::<u64>();
-    p.idle.clear();
+    // Released after the pool's lock (`Pool::trim`).
+    let idle = std::mem::take(&mut p.idle);
     p.held = 0;
     p.held_slabs = 0;
+    drop(p);
+    drop(idle);
 }
 
 /// Held by each test that leases from the pool, or counts its live leases: the budget tests count every live lease
@@ -1151,32 +1207,70 @@ pub(crate) fn big_leases() -> std::sync::MutexGuard<'static, ()> {
 
 #[cfg(test)]
 mod tests {
+    use rerail_blocks::relation::RelationW;
     use super::*;
+
+    /// Whether the pool holds an idle buffer at `at`.
+    fn idle_at(at: usize) -> bool {
+        dev().pool.lock().unwrap().idle.values().flatten().any(|(_, b)| b.buffer.as_ref().is_some_and(|b| b.contents() as usize == at))
+    }
 
     /// Decision 0487 steps 2 and 3: what the process's queue reaches is held by the submission's fence, with no caller
     /// registering it; a pooled lease dropped before that work completes is still its ledger's (not back in the pool,
-    /// where the next lease's host writes would overtake the work) until the work completes.
+    /// where the next lease's host writes would overtake the work) until the work completes. Back in the pool, it keeps
+    /// its ledger, quiet (`Idle`), and the next lease of it holds it by that one. Idle, it is no live block's memory
+    /// (`placed_at`: what a launch's capture names), and leased again it is.
     #[test]
     fn a_lease_the_queue_reaches_goes_back_after_its_work() {
         if layer().is_none() {
             return;
         }
         let _big = big_leases();
+        // A small lease: a chunk of its region's block (decision 0749), whose ledger outlives it; its own goes with it.
         let p = lease(1 << 16).unwrap();
         let at = p.host() as usize;
         let q = Queue::new().unwrap();
         q.enqueue_fill_array(p.device_buffer(), &7u32, 0, Some(16));
         assert!(!rerail_blocks::ledger::of_address(at).expect("a lease is its ledger's").quiet(), "the fill holds the lease");
+        let own = |at: usize| rerail_blocks::ledger::of_address(at).is_some_and(|l| l.base() == at);
         drop(p);
-        assert!(rerail_blocks::ledger::of_address(at).is_some(), "dropped under the work, it is held");
+        assert!(own(at), "dropped under the work, it is held");
         let done = q.flush();
         done.await_().unwrap();
-        assert!(rerail_blocks::ledger::of_address(at).is_none(), "back in the pool once the work completed");
+        assert!(!own(at), "back in its region once the work completed");
         // Unbound, a lease goes back at once.
         let p = lease(1 << 16).unwrap();
         let at = p.host() as usize;
         drop(p);
-        assert!(rerail_blocks::ledger::of_address(at).is_none());
+        assert!(!own(at));
+        // A pool buffer's lease (decision 0745): back in the pool once its work completes, keeping its one ledger, which
+        // the next lease of it holds it by. A CPU device's are the allocator's, never kept idle.
+        if layer().is_some_and(|l| l.device.is_cpu()) {
+            return;
+        }
+        let p = lease(SLAB_MIN).unwrap();
+        let at = p.host() as usize;
+        let q = Queue::new().unwrap();
+        q.enqueue_fill_array(p.device_buffer(), &7u32, 0, Some(16));
+        let ledger = rerail_blocks::ledger::of_address(at).expect("a lease is its ledger's");
+        assert!(!ledger.quiet(), "the fill holds the lease");
+        assert!(rerail_blocks::ledger::placed_at(at).is_some(), "a lease is placed");
+        drop(p);
+        assert!(!idle_at(at), "dropped under the work, it is held, not back in the pool");
+        let done = q.flush();
+        done.await_().unwrap();
+        assert!(idle_at(at), "back in the pool once the work completed");
+        let kept = rerail_blocks::ledger::of_address(at).expect("an idle buffer keeps its ledger");
+        assert!(std::sync::Arc::ptr_eq(&kept, &ledger) && kept.quiet(), "its one ledger, quiet");
+        assert!(rerail_blocks::ledger::placed_at(at).is_none(), "an idle buffer is no live block's memory");
+        // Unbound, a lease goes back at once, held by the same ledger again.
+        let p = lease(SLAB_MIN).unwrap();
+        let at = p.host() as usize;
+        assert!(rerail_blocks::ledger::of_address(at).is_some_and(|l| std::sync::Arc::ptr_eq(&l, &ledger)) || p.fresh(), "a lease of an idle buffer holds it by its ledger");
+        assert!(rerail_blocks::ledger::placed_at(at).is_some(), "leased again, it is placed");
+        drop(p);
+        assert!(idle_at(at));
+        assert!(rerail_blocks::ledger::placed_at(at).is_none(), "idle again, it is not");
     }
 
     /// A bounded lease past the Metal budget is taken, with a warning counted (decision 0728: the budget is a warning
@@ -1275,6 +1369,7 @@ mod tests {
         if !layer().is_some_and(|l| l.device.is_cpu()) {
             return;
         }
+        let _big = big_leases();
         // 23 MiB: a class (24 MiB) no other test leases.
         let class = class(23 << 20);
         let idle_of_class = || dev().pool.lock().unwrap().idle.get(&class).map_or(0, Vec::len);
@@ -1288,6 +1383,8 @@ mod tests {
         if layer().is_none() {
             return;
         }
+        // A small lease may take a new region (decision 0749), a lease of its own the budget tests count.
+        let _big = big_leases();
         // Other tests lease from the same pool at the same time, so only the sizes and the zeroing are this test's.
         let a = lease(20_000).unwrap();
         assert_eq!(a.length(), 32 << 10);
@@ -1329,18 +1426,18 @@ mod tests {
         }
         let _big = big_leases();
         set_slab_idle_limit(1 << 30);
-        let spec = Spec { widths: vec![4, 4], order: vec![0, 1], indexes: vec![vec![1]], min_log: 10 };
+        let spec = Spec { widths: vec![4, 4], sort: Some(0), indexes: vec![vec![1]], min_log: 10 };
         let lock = Mutex::new(());
         // 23 MiB: a class (24 MiB) no other test leases.
         let b = lease_block(kind::FACTS, 23 << 20).unwrap();
-        let first = b.device_buffer(layer().unwrap().device).unwrap().device_address();
+        let first = b.device_buffer(layer().unwrap().device).unwrap();
         let r = Relation::create(&b, &spec, None);
         RelW { block: &b, rel: r, lock: &lock }.extend(&(0..20_000).flat_map(|i| [i % 300, i % 7]).collect::<Vec<_>>());
         relation::freeze(&b, r, &spec, None);
         assert_eq!(View::full(r).live_len(), 2_100);
         drop(b);
         let b = lease_block(kind::FACTS, 23 << 20).unwrap();
-        assert_eq!(b.device_buffer(layer().unwrap().device).unwrap().device_address(), first, "the slab came back, with its buffer");
+        assert!(b.device_buffer(layer().unwrap().device).unwrap().whole().same(&first.whole()), "the slab came back, with its buffer");
         let r = Relation::create(&b, &spec, None);
         assert_eq!(r.rows.len(), 0);
         assert!(!r.is_frozen(), "a new relation in a recycled slab reads fresh");
@@ -1356,14 +1453,14 @@ mod tests {
         set_slab_idle_limit(1 << 30);
         // 27 MiB: a class (28 MiB) no other test leases.
         let l = lease(27 << 20).unwrap();
-        let addr = l.gpu_address();
+        let mine = l.device_buffer().whole();
         let cmd = sh.queue.new_command_buffer();
         l.after(cmd);
         cmd.commit();
         cmd.wait_until_completed();
         let t = std::time::Instant::now();
         loop {
-            let back = dev().pool.lock().unwrap().idle.get(&class(27 << 20)).is_some_and(|v| v.iter().any(|(_, b)| b.device_address() == Some(addr)));
+            let back = dev().pool.lock().unwrap().idle.get(&class(27 << 20)).is_some_and(|v| v.iter().any(|(_, b)| b.whole().same(&mine)));
             if back {
                 break;
             }
@@ -1381,7 +1478,7 @@ mod tests {
             return;
         }
         let _big = big_leases();
-        let spec = Spec { widths: vec![4, 4], order: vec![0, 1], indexes: vec![vec![1]], min_log: 10 };
+        let spec = Spec { widths: vec![4, 4], sort: Some(0), indexes: vec![vec![1]], min_log: 10 };
         let lock = Mutex::new(());
         let b = lease_block(kind::FACTS, 17 << 20).unwrap();
         let off = {
@@ -1429,10 +1526,9 @@ mod tests {
         };
         assert_eq!(live(), before + class(SLAB_MIN), "a deferrable lease counts in the budget while open");
         journal::init(d.block(), 8);
-        let src = rerail_blocks::Block::anon(kind::SCRATCH, 1 << 20);
-        let start = src.alloc(4096, 64);
-        unsafe { std::ptr::write_bytes(src.ptr::<u8>(start), 0x5a, 4096) };
-        journal::add(d.block(), &src, start, start + 4096, start, 7, 0xfeed);
+        // An entry written where it is kept, by its maker.
+        let at = journal::place(d.block(), 4096, 64, 7, 0xfeed).expect("room for the entry");
+        unsafe { std::ptr::write_bytes(d.block().ptr::<u8>(at), 0x5a, 4096) };
         let slab_len = d.slab_len();
         let sealed = d.seal();
         assert_eq!(live(), before, "the seal takes it out of the budget");

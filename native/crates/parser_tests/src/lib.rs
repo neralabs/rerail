@@ -18,3 +18,5 @@ mod json_tests;
 mod metal_tests;
 #[cfg(test)]
 mod rr_tests;
+#[cfg(test)]
+mod uglycl_tests;

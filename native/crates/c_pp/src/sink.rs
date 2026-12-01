@@ -309,14 +309,16 @@ impl Sink for TextSink {
     }
 }
 
-/// Expansion `id` of macro `name`: where the macro is defined and where it is called (file, position), and the
-/// expansion it was called from (`parent`, 0 for none).
+/// Expansion `id` of macro `name`: where the macro is defined and where it is called (file, position), where the
+/// call ends in that file (past its last token: its `)`, or the name of an object-like macro; the call's start where
+/// its last token came from an expansion), and the expansion it was called from (`parent`, 0 for none).
 #[derive(Clone, Copy, Debug)]
 pub struct Expansion<'a> {
     pub id: u32,
     pub name: &'a [u8],
     pub defined: (u32, u32),
     pub called: (u32, u32),
+    pub ends: u32,
     pub parent: u32,
 }
 

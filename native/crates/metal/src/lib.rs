@@ -66,13 +66,6 @@ pub fn device() -> Result<metal::Device, Error> {
 }
 
 
-/// Whether the device's compiler is NVRTC, which does not compile the label passes' sweep in bounded time
-/// (`label_sweep`: not done after 500 s on a DGX Spark; 1.6 s with the CPU's compiler). The sweep has not run on CUDA
-/// yet, so it is not compiled ahead there: a compile before every test run must end.
-pub fn nvrtc_unbounded() -> bool {
-    rerail_gpu::device::backend() == "CUDA" && !every_kernel_ahead()
-}
-
 /// `RERAIL_KERNELS_ALL=1`, a measurement aid: the kernels a device's compiler does not compile in bounded time are
 /// kept in the lists to compile ahead (`kernels compile --only <name> --within <s>` then times them, bounded).
 pub fn every_kernel_ahead() -> bool {

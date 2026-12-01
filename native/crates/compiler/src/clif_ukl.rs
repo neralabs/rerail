@@ -4,8 +4,9 @@
 //! - **Values:** each a local of its type's unsigned C type, declared once. Arithmetic is on the
 //!   type's width (32 bits below it: no promotion to `int`), its shifts' counts masked as Cranelift's are. Casts are
 //!   C casts (OpenCL C 1.2 has no other).
-//! - **Memory:** an address is the device's address of a byte of the batch's one arena, and each access is the
-//!   arena's pointer at the address's offset from the arena's first byte (`hb`). An integer cast to a pointer is never
+//! - **Memory:** an address is a byte of the batch's one arena, named by its offset from the arena's base (`hb`, a
+//!   constant of the caller's, never a device's address: decision 0749), and each access is the arena's pointer at
+//!   that offset. An integer cast to a pointer is never
 //!   accessed: the device compiler took two such pointers to one byte as different objects and read a byte back from
 //!   before its store (`!(1/0)` was true; 0348, stage 5).
 //! - **The context** (each function's first parameter) is a column of the batch's table: a field is its 8-byte
@@ -54,7 +55,7 @@ fn ty(t: ir::Type) -> Result<(&'static str, &'static str, u32), String> {
 
 /// What every translation starts with: the library's backend and its word loads and stores.
 const PRELUDE: &str = "#include <ukl/backend.h>\n#include <ukl/memory.h>\n\n\
-// The batch's launch: its contexts' count, the device's address of the arena's first byte (`hb`): each access is\n\
+// The batch's launch: its contexts' count, the arena's base as its addresses name it (`hb`): each access is\n\
 // the arena's pointer at an address's offset from it; and the contexts' table's row bytes (`cs`, 0408 L2).\n\
 typedef struct PpBatch { uint64_t hb; uint32_t count; uint32_t pad; uint64_t cs; } PpBatch;\n\
 UKL_REFLECT_STRUCT(PpBatch, hb, count, pad, cs)\n\n";
@@ -144,7 +145,7 @@ pub fn translate(funcs: &[(u32, ir::Function)], entries: &[(u32, &str)], reads: 
         writeln!(
             out,
             "// The entry over a batch: each worker takes contexts by ticket until none is left.\n\
-             DEFINE_KERNEL2(pp, {n}, RWBUFFER, uint64_t, ctxs, \"[count + 1]\", RWBUFFER, uint64_t, results, \"[count]\",\n\
+             UKL_DEFINE_KERNEL(pp, {n}, RWBUFFER, uint64_t, ctxs, \"[count + 1]\", RWBUFFER, uint64_t, results, \"[count]\",\n\
              \x20              RWBUFFER, uint32_t, ticket, \"[1]\", RWBUFFER, uint8_t, heap, \"[arena]\", ARGS, PpBatch, p, )\n\
              {{\n\
              \x20 for (uint32_t k = 0u; k < p.count; k++) {{\n\

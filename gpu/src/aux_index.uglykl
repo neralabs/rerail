@@ -99,10 +99,10 @@ UKL_INLINE uint32_t aux_lower_bound(ROBUFFER(uint32_t) a, uint32_t n, uint32_t x
 UKL_INLINE uint32_t aux_round(uint32_t x, uint32_t m) { return (x + m - 1u) / m * m; }
 
 // `0..nodes`.
-DEFINE_KERNEL2(aux, aux_iota,
-               ARGS,     ScArgs,   args,     ,
-               RWBUFFER, uint32_t, iota,     "[nodes]",
-               GID0,     uint32_t, p,        )
+UKL_DEFINE_KERNEL(aux, aux_iota,
+                  ARGS,     ScArgs,   args,     ,
+                  RWBUFFER, uint32_t, iota,     "[nodes]",
+                  GID0,     uint32_t, p,        )
 {
     if (p < args.nodes)
         iota[p] = p;
@@ -113,35 +113,35 @@ DEFINE_KERNEL2(aux, aux_iota,
 // Each node: whether it is a leaf, its code's sort key (document, code), its number (the sorts' values), and the
 // every-8th named children it has (its family's entries in SIBLINGS), and, where it is not named, its named children
 // (COUNTS' strays).
-DEFINE_KERNEL2(aux, aux_nodes,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, ScDoc,    docs,     "[docs]",
-               ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
-               ROBUFFER, uint8_t,  tapes,    "[bytes]",
-               ROBUFFER, uint32_t, views,    "[docs * 32]",
-               ROBUFFER, uint32_t, named,    "[words]",
-               RWBUFFER, uint32_t, leaf,     "[nodes]",
-               RWBUFFER, uint32_t, codeKey,  "[nodes]",
-               RWBUFFER, uint32_t, iota,     "[nodes]",
-               RWBUFFER, uint32_t, sibN,     "[nodes]",
-               RWBUFFER, uint32_t, strayN,   "[nodes]",
-               RWBUFFER, uint32_t, bad,      "[4]",
-               GID0,     uint32_t, g,        )
+UKL_DEFINE_KERNEL(aux, aux_nodes,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, ScDoc,    docs,     "[docs]",
+                  ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
+                  ROBUFFER, uint8_t,  tapes,    "[bytes]",
+                  ROBUFFER, uint32_t, views,    "[docs * 32]",
+                  ROBUFFER, uint32_t, named,    "[words]",
+                  RWBUFFER, uint32_t, leaf,     "[nodes]",
+                  RWBUFFER, uint32_t, codeKey,  "[nodes]",
+                  RWBUFFER, uint32_t, iota,     "[nodes]",
+                  RWBUFFER, uint32_t, sibN,     "[nodes]",
+                  RWBUFFER, uint32_t, strayN,   "[nodes]",
+                  RWBUFFER, uint32_t, bad,      "[4]",
+                  GID0,     uint32_t, g,        )
 {
     if (g >= args.nodes)
         return;
     uint32_t d = aux_doc_of(nodeAt, args.docs, g), i = g - nodeAt[d];
     UKL_GLOBAL const uint8_t* t = tapes + docs[d].tape;
     UKL_GLOBAL const uint32_t* v = views + 32u * d;
-    uint32_t end = clif_tape_end_of(t, v, i), code = clif_tape_number(t, v, i);
+    uint32_t end = clif_tape_end_of(t, v, t, i), code = clif_tape_number(t, v, t, i);
     if (code >= 65536u || args.docs >= AUX_PAD_DOC)
         bad[1] = 1u;
     leaf[g] = end == i + 1u ? 1u : 0u;
     codeKey[g] = (d << 16) | (code & 0xffffu);
     iota[g] = g;
     uint32_t k = 0u;
-    for (uint32_t c = i + 1u; c < end; c = clif_tape_end_of(t, v, c))
-        k += aux_is_named(named, docs[d], clif_tape_number(t, v, c));
+    for (uint32_t c = i + 1u; c < end; c = clif_tape_end_of(t, v, t, c))
+        k += aux_is_named(named, docs[d], clif_tape_number(t, v, t, c));
     sibN[g] = k > UKL_AUX_K ? (k - 1u) / UKL_AUX_K : 0u;
     strayN[g] = aux_is_named(named, docs[d], code) != 0u ? 0u : k;
 }
@@ -150,20 +150,20 @@ DEFINE_KERNEL2(aux, aux_nodes,
 
 // Each leaf (`l` below the leaves' count, `leafAt[nodes]`): its text's hash, the sort's key; past the leaves, a key
 // that sorts last. Its document, and a padding document past them.
-DEFINE_KERNEL2(aux, aux_leaf_hash,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, ScDoc,    docs,     "[docs]",
-               ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
-               ROBUFFER, uint8_t,  tapes,    "[bytes]",
-               ROBUFFER, uint32_t, views,    "[docs * 32]",
-               ROBUFFER, uint8_t,  sources,  "[bytes]",
-               ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
-               ROBUFFER, uint32_t, leafNode, "[nodes]",
-               RWBUFFER, uint64_t, hashKey,  "[nodes]",
-               RWBUFFER, uint64_t, leafHash, "[nodes]",
-               RWBUFFER, uint32_t, leafDoc,  "[nodes]",
-               RWBUFFER, uint32_t, iota,     "[nodes]",
-               GID0,     uint32_t, l,        )
+UKL_DEFINE_KERNEL(aux, aux_leaf_hash,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, ScDoc,    docs,     "[docs]",
+                  ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
+                  ROBUFFER, uint8_t,  tapes,    "[bytes]",
+                  ROBUFFER, uint32_t, views,    "[docs * 32]",
+                  ROBUFFER, uint8_t,  sources,  "[bytes]",
+                  ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
+                  ROBUFFER, uint32_t, leafNode, "[nodes]",
+                  RWBUFFER, uint64_t, hashKey,  "[nodes]",
+                  RWBUFFER, uint64_t, leafHash, "[nodes]",
+                  RWBUFFER, uint32_t, leafDoc,  "[nodes]",
+                  RWBUFFER, uint32_t, iota,     "[nodes]",
+                  GID0,     uint32_t, l,        )
 {
     if (l >= args.nodes)
         return;
@@ -176,7 +176,7 @@ DEFINE_KERNEL2(aux, aux_leaf_hash,
     uint32_t g = leafNode[l], d = aux_doc_of(nodeAt, args.docs, g), i = g - nodeAt[d];
     UKL_GLOBAL const uint8_t* t = tapes + docs[d].tape;
     UKL_GLOBAL const uint32_t* v = views + 32u * d;
-    uint32_t s = clif_tape_start(t, v, i), e = clif_tape_end(t, v, i);
+    uint32_t s = clif_tape_start(t, v, t, i), e = clif_tape_end(t, v, t, i);
     uint64_t h = ukl_aux_text_hash(sources, docs[d].src + s, e - s);
     hashKey[l] = h;
     leafHash[l] = h;
@@ -184,12 +184,12 @@ DEFINE_KERNEL2(aux, aux_leaf_hash,
 }
 
 // Each row of the leaves sorted by hash: its leaf's document, the second sort's key.
-DEFINE_KERNEL2(aux, aux_gather_doc,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, uint32_t, order,    "[nodes]",
-               ROBUFFER, uint32_t, of,       "[nodes]",
-               RWBUFFER, uint32_t, key,      "[nodes]",
-               GID0,     uint32_t, p,        )
+UKL_DEFINE_KERNEL(aux, aux_gather_doc,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, uint32_t, order,    "[nodes]",
+                  ROBUFFER, uint32_t, of,       "[nodes]",
+                  RWBUFFER, uint32_t, key,      "[nodes]",
+                  GID0,     uint32_t, p,        )
 {
     if (p < args.nodes)
         key[p] = of[order[p]];
@@ -197,15 +197,15 @@ DEFINE_KERNEL2(aux, aux_gather_doc,
 
 // Each row of the leaves sorted by (document, hash, leaf): whether it starts a term (its document's or hash
 // differs from the row before), and its row number (the compaction's value).
-DEFINE_KERNEL2(aux, aux_term_heads,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
-               ROBUFFER, uint32_t, o,        "[nodes]",
-               ROBUFFER, uint64_t, leafHash, "[nodes]",
-               ROBUFFER, uint32_t, leafDoc,  "[nodes]",
-               RWBUFFER, uint32_t, head,     "[nodes]",
-               RWBUFFER, uint32_t, iota,     "[nodes]",
-               GID0,     uint32_t, p,        )
+UKL_DEFINE_KERNEL(aux, aux_term_heads,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
+                  ROBUFFER, uint32_t, o,        "[nodes]",
+                  ROBUFFER, uint64_t, leafHash, "[nodes]",
+                  ROBUFFER, uint32_t, leafDoc,  "[nodes]",
+                  RWBUFFER, uint32_t, head,     "[nodes]",
+                  RWBUFFER, uint32_t, iota,     "[nodes]",
+                  GID0,     uint32_t, p,        )
 {
     if (p >= args.nodes)
         return;
@@ -216,18 +216,18 @@ DEFINE_KERNEL2(aux, aux_term_heads,
 
 // Each term (`r` below the terms' count, `runOf[nodes]`): its count and first leaf, the frequency order's key
 // (fewer last, then later first); its document. Past the terms, keys that sort last. The term's end in the rows.
-DEFINE_KERNEL2(aux, aux_term_runs,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
-               ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
-               ROBUFFER, uint32_t, o,        "[nodes]",
-               ROBUFFER, uint32_t, leafDoc,  "[nodes]",
-               ROBUFFER, uint32_t, runOf,    "[nodes + 1]",
-               RWBUFFER, uint32_t, runStart, "[nodes + 1]",
-               RWBUFFER, uint64_t, freqKey,  "[nodes]",
-               RWBUFFER, uint32_t, runDoc,   "[nodes]",
-               RWBUFFER, uint32_t, iota,     "[nodes]",
-               GID0,     uint32_t, r,        )
+UKL_DEFINE_KERNEL(aux, aux_term_runs,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
+                  ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
+                  ROBUFFER, uint32_t, o,        "[nodes]",
+                  ROBUFFER, uint32_t, leafDoc,  "[nodes]",
+                  ROBUFFER, uint32_t, runOf,    "[nodes + 1]",
+                  RWBUFFER, uint32_t, runStart, "[nodes + 1]",
+                  RWBUFFER, uint64_t, freqKey,  "[nodes]",
+                  RWBUFFER, uint32_t, runDoc,   "[nodes]",
+                  RWBUFFER, uint32_t, iota,     "[nodes]",
+                  GID0,     uint32_t, r,        )
 {
     if (r > args.nodes)
         return;
@@ -250,13 +250,13 @@ DEFINE_KERNEL2(aux, aux_term_runs,
 }
 
 // Each term in frequency order: its number in its document, at the term.
-DEFINE_KERNEL2(aux, aux_numbers,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, uint32_t, runOf,    "[nodes + 1]",
-               ROBUFFER, uint32_t, freq,     "[nodes]",
-               ROBUFFER, uint32_t, runDoc,   "[nodes]",
-               RWBUFFER, uint32_t, number,   "[nodes]",
-               GID0,     uint32_t, q,        )
+UKL_DEFINE_KERNEL(aux, aux_numbers,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, uint32_t, runOf,    "[nodes + 1]",
+                  ROBUFFER, uint32_t, freq,     "[nodes]",
+                  ROBUFFER, uint32_t, runDoc,   "[nodes]",
+                  RWBUFFER, uint32_t, number,   "[nodes]",
+                  GID0,     uint32_t, q,        )
 {
     uint32_t runs = runOf[args.nodes];
     if (q >= runs)
@@ -270,24 +270,24 @@ UKL_INLINE uint32_t aux_byte(ROBUFFER(uint8_t) sources, ROBUFFER(ScDoc) docs, ui
 
 // Each row of the sorted leaves: its leaf's term number, whether it escapes; and its text against its term's first
 // leaf's (a mismatch: two texts of one hash, `bad[0]`).
-DEFINE_KERNEL2(aux, aux_leaf_terms,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, ScDoc,    docs,     "[docs]",
-               ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
-               ROBUFFER, uint8_t,  tapes,    "[bytes]",
-               ROBUFFER, uint32_t, views,    "[docs * 32]",
-               ROBUFFER, uint8_t,  sources,  "[bytes]",
-               ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
-               ROBUFFER, uint32_t, leafNode, "[nodes]",
-               ROBUFFER, uint32_t, leafDoc,  "[nodes]",
-               ROBUFFER, uint32_t, o,        "[nodes]",
-               ROBUFFER, uint32_t, runOf,    "[nodes + 1]",
-               ROBUFFER, uint32_t, runStart, "[nodes + 1]",
-               ROBUFFER, uint32_t, number,   "[nodes]",
-               RWBUFFER, uint32_t, leafTerm, "[nodes]",
-               RWBUFFER, uint32_t, esc,      "[nodes]",
-               RWBUFFER, uint32_t, bad,      "[4]",
-               GID0,     uint32_t, p,        )
+UKL_DEFINE_KERNEL(aux, aux_leaf_terms,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, ScDoc,    docs,     "[docs]",
+                  ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
+                  ROBUFFER, uint8_t,  tapes,    "[bytes]",
+                  ROBUFFER, uint32_t, views,    "[docs * 32]",
+                  ROBUFFER, uint8_t,  sources,  "[bytes]",
+                  ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
+                  ROBUFFER, uint32_t, leafNode, "[nodes]",
+                  ROBUFFER, uint32_t, leafDoc,  "[nodes]",
+                  ROBUFFER, uint32_t, o,        "[nodes]",
+                  ROBUFFER, uint32_t, runOf,    "[nodes + 1]",
+                  ROBUFFER, uint32_t, runStart, "[nodes + 1]",
+                  ROBUFFER, uint32_t, number,   "[nodes]",
+                  RWBUFFER, uint32_t, leafTerm, "[nodes]",
+                  RWBUFFER, uint32_t, esc,      "[nodes]",
+                  RWBUFFER, uint32_t, bad,      "[4]",
+                  GID0,     uint32_t, p,        )
 {
     if (p >= args.nodes)
         return;
@@ -306,8 +306,8 @@ DEFINE_KERNEL2(aux, aux_leaf_terms,
     UKL_GLOBAL const uint8_t* t = tapes + docs[d].tape;
     UKL_GLOBAL const uint32_t* v = views + 32u * d;
     uint32_t a = leafNode[l] - nodeAt[d], b = leafNode[h] - nodeAt[d];
-    uint32_t as = clif_tape_start(t, v, a), al = clif_tape_end(t, v, a) - as;
-    uint32_t bs = clif_tape_start(t, v, b), bl = clif_tape_end(t, v, b) - bs;
+    uint32_t as = clif_tape_start(t, v, t, a), al = clif_tape_end(t, v, t, a) - as;
+    uint32_t bs = clif_tape_start(t, v, t, b), bl = clif_tape_end(t, v, t, b) - bs;
     uint32_t same = al == bl ? 1u : 0u;
     for (uint32_t k = 0u; same != 0u && k < al; k++)
         same = aux_byte(sources, docs, d, as + k) == aux_byte(sources, docs, d, bs + k) ? 1u : 0u;
@@ -318,12 +318,12 @@ DEFINE_KERNEL2(aux, aux_leaf_terms,
 // ---- the codes ----
 
 // Each row of the nodes sorted by (document, code): whether it starts a code, and its row number.
-DEFINE_KERNEL2(aux, aux_code_heads,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, uint32_t, key,      "[nodes]",
-               RWBUFFER, uint32_t, head,     "[nodes]",
-               RWBUFFER, uint32_t, iota,     "[nodes]",
-               GID0,     uint32_t, p,        )
+UKL_DEFINE_KERNEL(aux, aux_code_heads,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, uint32_t, key,      "[nodes]",
+                  RWBUFFER, uint32_t, head,     "[nodes]",
+                  RWBUFFER, uint32_t, iota,     "[nodes]",
+                  GID0,     uint32_t, p,        )
 {
     if (p >= args.nodes)
         return;
@@ -333,16 +333,16 @@ DEFINE_KERNEL2(aux, aux_code_heads,
 
 // Each code (`c` below the codes' count, `codeOf[nodes]`): its document, whether it is rare and its rare nodes; past
 // the codes, none. The codes' end in the rows.
-DEFINE_KERNEL2(aux, aux_code_runs,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
-               ROBUFFER, uint32_t, key,      "[nodes]",
-               ROBUFFER, uint32_t, codeOf,   "[nodes + 1]",
-               RWBUFFER, uint32_t, codeStart,"[nodes + 1]",
-               RWBUFFER, uint32_t, codeDoc,  "[nodes]",
-               RWBUFFER, uint32_t, rare,     "[nodes]",
-               RWBUFFER, uint32_t, rareN,    "[nodes]",
-               GID0,     uint32_t, c,        )
+UKL_DEFINE_KERNEL(aux, aux_code_runs,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
+                  ROBUFFER, uint32_t, key,      "[nodes]",
+                  ROBUFFER, uint32_t, codeOf,   "[nodes + 1]",
+                  RWBUFFER, uint32_t, codeStart,"[nodes + 1]",
+                  RWBUFFER, uint32_t, codeDoc,  "[nodes]",
+                  RWBUFFER, uint32_t, rare,     "[nodes]",
+                  RWBUFFER, uint32_t, rareN,    "[nodes]",
+                  GID0,     uint32_t, c,        )
 {
     if (c > args.nodes)
         return;
@@ -369,23 +369,23 @@ DEFINE_KERNEL2(aux, aux_code_runs,
 // ---- the layout ----
 
 // Each document: its counts, its firsts in the batch's arrays, its sections' offsets and lengths, and its bytes.
-DEFINE_KERNEL2(aux, aux_layout,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, ScDoc,    docs,     "[docs]",
-               ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
-               ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
-               ROBUFFER, uint32_t, runOf,    "[nodes + 1]",
-               ROBUFFER, uint32_t, runDoc,   "[nodes]",
-               ROBUFFER, uint32_t, escAt,    "[nodes + 1]",
-               ROBUFFER, uint32_t, sibAt,    "[nodes + 1]",
-               ROBUFFER, uint32_t, strayAt,  "[nodes + 1]",
-               ROBUFFER, uint32_t, codeOf,   "[nodes + 1]",
-               ROBUFFER, uint32_t, codeDoc,  "[nodes]",
-               ROBUFFER, uint32_t, rareAt,   "[nodes + 1]",
-               ROBUFFER, uint32_t, rareNAt,  "[nodes + 1]",
-               RWBUFFER, uint32_t, info,     "[docs * 33]",
-               RWBUFFER, uint32_t, size,     "[docs + 1]",
-               GID0,     uint32_t, d,        )
+UKL_DEFINE_KERNEL(aux, aux_layout,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, ScDoc,    docs,     "[docs]",
+                  ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
+                  ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
+                  ROBUFFER, uint32_t, runOf,    "[nodes + 1]",
+                  ROBUFFER, uint32_t, runDoc,   "[nodes]",
+                  ROBUFFER, uint32_t, escAt,    "[nodes + 1]",
+                  ROBUFFER, uint32_t, sibAt,    "[nodes + 1]",
+                  ROBUFFER, uint32_t, strayAt,  "[nodes + 1]",
+                  ROBUFFER, uint32_t, codeOf,   "[nodes + 1]",
+                  ROBUFFER, uint32_t, codeDoc,  "[nodes]",
+                  ROBUFFER, uint32_t, rareAt,   "[nodes + 1]",
+                  ROBUFFER, uint32_t, rareNAt,  "[nodes + 1]",
+                  RWBUFFER, uint32_t, info,     "[docs * 33]",
+                  RWBUFFER, uint32_t, size,     "[docs + 1]",
+                  GID0,     uint32_t, d,        )
 {
     if (d >= args.docs)
         return;
@@ -436,11 +436,11 @@ DEFINE_KERNEL2(aux, aux_layout,
 }
 
 // The output's words zeroed (the padding between and inside sections).
-DEFINE_KERNEL2(aux, aux_zero,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, uint32_t, outAt,    "[docs + 1]",
-               RWBUFFER, uint32_t, out,      "[bytes / 4]",
-               GID0,     uint32_t, w,        )
+UKL_DEFINE_KERNEL(aux, aux_zero,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, uint32_t, outAt,    "[docs + 1]",
+                  RWBUFFER, uint32_t, out,      "[bytes / 4]",
+                  GID0,     uint32_t, w,        )
 {
     if (w < outAt[args.docs] / 4u)
         out[w] = 0u;
@@ -450,16 +450,16 @@ DEFINE_KERNEL2(aux, aux_zero,
 
 // Each document: its header, its directory, each section's head, LEAVES' last base, NAMES' chunk bases, RARE's
 // closing entry, NAMED, COMMENTS' head and codes.
-DEFINE_KERNEL2(aux, aux_header,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, ScDoc,    docs,     "[docs]",
-               ROBUFFER, uint32_t, named,    "[words]",
-               ROBUFFER, uint32_t, info,     "[docs * 33]",
-               ROBUFFER, uint32_t, outAt,    "[docs + 1]",
-               ROBUFFER, uint32_t, escAt,    "[nodes + 1]",
-               ROBUFFER, uint32_t, escLeaf,  "[nodes]",
-               RWBUFFER, uint32_t, out,      "[bytes / 4]",
-               GID0,     uint32_t, d,        )
+UKL_DEFINE_KERNEL(aux, aux_header,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, ScDoc,    docs,     "[docs]",
+                  ROBUFFER, uint32_t, named,    "[words]",
+                  ROBUFFER, uint32_t, info,     "[docs * 33]",
+                  ROBUFFER, uint32_t, outAt,    "[docs + 1]",
+                  ROBUFFER, uint32_t, escAt,    "[nodes + 1]",
+                  ROBUFFER, uint32_t, escLeaf,  "[nodes]",
+                  RWBUFFER, uint32_t, out,      "[bytes / 4]",
+                  GID0,     uint32_t, d,        )
 {
     if (d >= args.docs)
         return;
@@ -542,15 +542,15 @@ DEFINE_KERNEL2(aux, aux_header,
 
 // Each 256-node block of the batch (`args.blocks` of them; `blockAt` each document's first): its leaf bitmap and the
 // leaves before it.
-DEFINE_KERNEL2(aux, aux_leaves,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
-               ROBUFFER, uint32_t, blockAt,  "[docs + 1]",
-               ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
-               ROBUFFER, uint32_t, info,     "[docs * 33]",
-               ROBUFFER, uint32_t, outAt,    "[docs + 1]",
-               RWBUFFER, uint32_t, out,      "[bytes / 4]",
-               GID0,     uint32_t, gb,       )
+UKL_DEFINE_KERNEL(aux, aux_leaves,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
+                  ROBUFFER, uint32_t, blockAt,  "[docs + 1]",
+                  ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
+                  ROBUFFER, uint32_t, info,     "[docs * 33]",
+                  ROBUFFER, uint32_t, outAt,    "[docs + 1]",
+                  RWBUFFER, uint32_t, out,      "[bytes / 4]",
+                  GID0,     uint32_t, gb,       )
 {
     if (gb >= args.blocks)
         return;
@@ -571,16 +571,16 @@ DEFINE_KERNEL2(aux, aux_leaves,
 }
 
 // Each leaf: four leaves' names in a word (by the first of the four), and an escaped leaf's entry.
-DEFINE_KERNEL2(aux, aux_names,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
-               ROBUFFER, uint32_t, leafDoc,  "[nodes]",
-               ROBUFFER, uint32_t, leafTerm, "[nodes]",
-               ROBUFFER, uint32_t, escAt,    "[nodes + 1]",
-               ROBUFFER, uint32_t, info,     "[docs * 33]",
-               ROBUFFER, uint32_t, outAt,    "[docs + 1]",
-               RWBUFFER, uint32_t, out,      "[bytes / 4]",
-               GID0,     uint32_t, l,        )
+UKL_DEFINE_KERNEL(aux, aux_names,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, uint32_t, leafAt,   "[nodes + 1]",
+                  ROBUFFER, uint32_t, leafDoc,  "[nodes]",
+                  ROBUFFER, uint32_t, leafTerm, "[nodes]",
+                  ROBUFFER, uint32_t, escAt,    "[nodes + 1]",
+                  ROBUFFER, uint32_t, info,     "[docs * 33]",
+                  ROBUFFER, uint32_t, outAt,    "[docs + 1]",
+                  RWBUFFER, uint32_t, out,      "[bytes / 4]",
+                  GID0,     uint32_t, l,        )
 {
     if (l >= leafAt[args.nodes])
         return;
@@ -603,23 +603,23 @@ DEFINE_KERNEL2(aux, aux_names,
 }
 
 // Each term: its entry, at its number, and its number at its place in hash order.
-DEFINE_KERNEL2(aux, aux_vocab,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, ScDoc,    docs,     "[docs]",
-               ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
-               ROBUFFER, uint8_t,  tapes,    "[bytes]",
-               ROBUFFER, uint32_t, views,    "[docs * 32]",
-               ROBUFFER, uint32_t, leafNode, "[nodes]",
-               ROBUFFER, uint64_t, leafHash, "[nodes]",
-               ROBUFFER, uint32_t, o,        "[nodes]",
-               ROBUFFER, uint32_t, runOf,    "[nodes + 1]",
-               ROBUFFER, uint32_t, runStart, "[nodes + 1]",
-               ROBUFFER, uint32_t, runDoc,   "[nodes]",
-               ROBUFFER, uint32_t, number,   "[nodes]",
-               ROBUFFER, uint32_t, info,     "[docs * 33]",
-               ROBUFFER, uint32_t, outAt,    "[docs + 1]",
-               RWBUFFER, uint32_t, out,      "[bytes / 4]",
-               GID0,     uint32_t, r,        )
+UKL_DEFINE_KERNEL(aux, aux_vocab,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, ScDoc,    docs,     "[docs]",
+                  ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
+                  ROBUFFER, uint8_t,  tapes,    "[bytes]",
+                  ROBUFFER, uint32_t, views,    "[docs * 32]",
+                  ROBUFFER, uint32_t, leafNode, "[nodes]",
+                  ROBUFFER, uint64_t, leafHash, "[nodes]",
+                  ROBUFFER, uint32_t, o,        "[nodes]",
+                  ROBUFFER, uint32_t, runOf,    "[nodes + 1]",
+                  ROBUFFER, uint32_t, runStart, "[nodes + 1]",
+                  ROBUFFER, uint32_t, runDoc,   "[nodes]",
+                  ROBUFFER, uint32_t, number,   "[nodes]",
+                  ROBUFFER, uint32_t, info,     "[docs * 33]",
+                  ROBUFFER, uint32_t, outAt,    "[docs + 1]",
+                  RWBUFFER, uint32_t, out,      "[bytes / 4]",
+                  GID0,     uint32_t, r,        )
 {
     if (r >= runOf[args.nodes])
         return;
@@ -629,7 +629,7 @@ DEFINE_KERNEL2(aux, aux_vocab,
     UKL_GLOBAL const uint8_t* t = tapes + docs[d].tape;
     UKL_GLOBAL const uint32_t* v = views + 32u * d;
     uint32_t i = leafNode[first] - nodeAt[d];
-    uint32_t s = clif_tape_start(t, v, i), e = clif_tape_end(t, v, i);
+    uint32_t s = clif_tape_start(t, v, t, i), e = clif_tape_end(t, v, t, i);
     uint64_t h = leafHash[first];
     W(16u + 16u * x, (uint32_t)h);
     W(20u + 16u * x, (uint32_t)(h >> 32));
@@ -648,18 +648,18 @@ UKL_INLINE uint32_t aux_is_comment(ROBUFFER(uint32_t) named, ScDoc doc, uint32_t
 
 // Each node with every-8th named children: its family's entries (parent, child), in order, and each entry's comments
 // among the named children before it (COMMENTS).
-DEFINE_KERNEL2(aux, aux_siblings,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, ScDoc,    docs,     "[docs]",
-               ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
-               ROBUFFER, uint8_t,  tapes,    "[bytes]",
-               ROBUFFER, uint32_t, views,    "[docs * 32]",
-               ROBUFFER, uint32_t, named,    "[words]",
-               ROBUFFER, uint32_t, sibAt,    "[nodes + 1]",
-               ROBUFFER, uint32_t, info,     "[docs * 33]",
-               ROBUFFER, uint32_t, outAt,    "[docs + 1]",
-               RWBUFFER, uint32_t, out,      "[bytes / 4]",
-               GID0,     uint32_t, g,        )
+UKL_DEFINE_KERNEL(aux, aux_siblings,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, ScDoc,    docs,     "[docs]",
+                  ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
+                  ROBUFFER, uint8_t,  tapes,    "[bytes]",
+                  ROBUFFER, uint32_t, views,    "[docs * 32]",
+                  ROBUFFER, uint32_t, named,    "[words]",
+                  ROBUFFER, uint32_t, sibAt,    "[nodes + 1]",
+                  ROBUFFER, uint32_t, info,     "[docs * 33]",
+                  ROBUFFER, uint32_t, outAt,    "[docs + 1]",
+                  RWBUFFER, uint32_t, out,      "[bytes / 4]",
+                  GID0,     uint32_t, g,        )
 {
     if (g >= args.nodes || sibAt[g + 1u] == sibAt[g])
         return;
@@ -669,9 +669,9 @@ DEFINE_KERNEL2(aux, aux_siblings,
     UKL_GLOBAL const uint8_t* t = tapes + docs[d].tape;
     UKL_GLOBAL const uint32_t* v = views + 32u * d;
     uint32_t counts = outAt[d] + f[I_SEC + 7u] + 16u + 8u * docs[d].comment_words;
-    uint32_t end = clif_tape_end_of(t, v, i), at = sibAt[g] - f[I_SIB0], k = 0u, q = 0u;
-    for (uint32_t c = i + 1u; c < end; c = clif_tape_end_of(t, v, c)) {
-        uint32_t code = clif_tape_number(t, v, c);
+    uint32_t end = clif_tape_end_of(t, v, t, i), at = sibAt[g] - f[I_SIB0], k = 0u, q = 0u;
+    for (uint32_t c = i + 1u; c < end; c = clif_tape_end_of(t, v, t, c)) {
+        uint32_t code = clif_tape_number(t, v, t, c);
         if (aux_is_named(named, docs[d], code) == 0u)
             continue;
         if (k > 0u && k % UKL_AUX_K == 0u) {
@@ -686,18 +686,18 @@ DEFINE_KERNEL2(aux, aux_siblings,
 }
 
 // Each code: its count, and where it is rare its RARE entry.
-DEFINE_KERNEL2(aux, aux_counts,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, uint32_t, key,      "[nodes]",
-               ROBUFFER, uint32_t, codeOf,   "[nodes + 1]",
-               ROBUFFER, uint32_t, codeStart,"[nodes + 1]",
-               ROBUFFER, uint32_t, codeDoc,  "[nodes]",
-               ROBUFFER, uint32_t, rareAt,   "[nodes + 1]",
-               ROBUFFER, uint32_t, rareNAt,  "[nodes + 1]",
-               ROBUFFER, uint32_t, info,     "[docs * 33]",
-               ROBUFFER, uint32_t, outAt,    "[docs + 1]",
-               RWBUFFER, uint32_t, out,      "[bytes / 4]",
-               GID0,     uint32_t, c,        )
+UKL_DEFINE_KERNEL(aux, aux_counts,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, uint32_t, key,      "[nodes]",
+                  ROBUFFER, uint32_t, codeOf,   "[nodes + 1]",
+                  ROBUFFER, uint32_t, codeStart,"[nodes + 1]",
+                  ROBUFFER, uint32_t, codeDoc,  "[nodes]",
+                  ROBUFFER, uint32_t, rareAt,   "[nodes + 1]",
+                  ROBUFFER, uint32_t, rareNAt,  "[nodes + 1]",
+                  ROBUFFER, uint32_t, info,     "[docs * 33]",
+                  ROBUFFER, uint32_t, outAt,    "[docs + 1]",
+                  RWBUFFER, uint32_t, out,      "[bytes / 4]",
+                  GID0,     uint32_t, c,        )
 {
     if (c >= codeOf[args.nodes])
         return;
@@ -715,19 +715,19 @@ DEFINE_KERNEL2(aux, aux_counts,
 }
 
 // Each row of the nodes sorted by (document, code) whose code is rare: the node, in RARE's nodes.
-DEFINE_KERNEL2(aux, aux_rare_nodes,
-               ARGS,     ScArgs,   args,     ,
-               ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
-               ROBUFFER, uint32_t, co,       "[nodes]",
-               ROBUFFER, uint32_t, codeOf,   "[nodes + 1]",
-               ROBUFFER, uint32_t, codeStart,"[nodes + 1]",
-               ROBUFFER, uint32_t, codeDoc,  "[nodes]",
-               ROBUFFER, uint32_t, rareAt,   "[nodes + 1]",
-               ROBUFFER, uint32_t, rareNAt,  "[nodes + 1]",
-               ROBUFFER, uint32_t, info,     "[docs * 33]",
-               ROBUFFER, uint32_t, outAt,    "[docs + 1]",
-               RWBUFFER, uint32_t, out,      "[bytes / 4]",
-               GID0,     uint32_t, p,        )
+UKL_DEFINE_KERNEL(aux, aux_rare_nodes,
+                  ARGS,     ScArgs,   args,     ,
+                  ROBUFFER, uint32_t, nodeAt,   "[docs + 1]",
+                  ROBUFFER, uint32_t, co,       "[nodes]",
+                  ROBUFFER, uint32_t, codeOf,   "[nodes + 1]",
+                  ROBUFFER, uint32_t, codeStart,"[nodes + 1]",
+                  ROBUFFER, uint32_t, codeDoc,  "[nodes]",
+                  ROBUFFER, uint32_t, rareAt,   "[nodes + 1]",
+                  ROBUFFER, uint32_t, rareNAt,  "[nodes + 1]",
+                  ROBUFFER, uint32_t, info,     "[docs * 33]",
+                  ROBUFFER, uint32_t, outAt,    "[docs + 1]",
+                  RWBUFFER, uint32_t, out,      "[bytes / 4]",
+                  GID0,     uint32_t, p,        )
 {
     if (p >= args.nodes)
         return;

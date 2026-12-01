@@ -227,9 +227,9 @@ pub type W64 = WT<FixedPointAccum64>;
 pub type W32 = WT<FixedPointAccum32>;
 pub type W = W32;
 
-unsafe impl Pod for FixedPointAccum32 {}
-unsafe impl Pod for FixedPointAccum64 {}
-unsafe impl<F: Accum + Pod> Pod for WT<F> {}
+crate::memory_region::pod_struct!(FixedPointAccum32 { rep });
+crate::memory_region::pod_struct!(FixedPointAccum64 { hl });
+crate::memory_region::pod_struct!(WT<F> where [F: Accum + Pod] { v, c });
 
 /// Version of W with an index field; index is used in local GPU memory for metadata.
 #[repr(C)]
@@ -888,15 +888,15 @@ impl Default for TreeDepthInfo {
     }
 }
 
-unsafe impl Pod for WIndexed {}
-unsafe impl Pod for PartitionIndex {}
-unsafe impl Pod for PartitionSplit {}
-unsafe impl Pod for IndexedPartitionSplit {}
-unsafe impl Pod for RowPartitionInfo {}
-unsafe impl Pod for PartitionInfo {}
-unsafe impl Pod for UpdateWorkEntry {}
-unsafe impl Pod for TreeTrainingInfo {}
-unsafe impl Pod for TreeDepthInfo {}
+crate::memory_region::pod_struct!(WIndexed { w, index });
+crate::memory_region::pod_struct!(PartitionIndex { index });
+crate::memory_region::pod_struct!(PartitionSplit { score, feature, value, left, right, subset });
+crate::memory_region::pod_struct!(IndexedPartitionSplit { split, index });
+crate::memory_region::pod_struct!(RowPartitionInfo { partition_ });
+crate::memory_region::pod_struct!(PartitionInfo { left, right });
+crate::memory_region::pod_struct!(UpdateWorkEntry { row, partition, small_side_index, decoded_row });
+crate::memory_region::pod_struct!(TreeTrainingInfo { num_rows, max_depth, num_active_features, num_features, max_num_active_partitions, num_active_buckets, feature_sampling, feature_vector_sampling, max_num_finished_partitions, split_criterion });
+crate::memory_region::pod_struct!(TreeDepthInfo { depth, prev_num_finished_partitions, prev_num_active_partitions, num_finished_partitions, num_active_partitions, num_small_side_rows, status });
 
 pub fn print_tree_depth_info(info: &TreeDepthInfo) -> String {
     format!("{info:?}")

@@ -79,7 +79,7 @@ const NIL: u32 = u32::MAX;
 #[repr(C)]
 struct Post { head: u32, len: u32, dlen: u32, wave: u32 }
 // SAFETY: `repr(C)`, four `u32`s.
-unsafe impl rerail_blocks::Pod for Post {}
+rerail_blocks::pod_struct!(Post { head, len, dlen, wave });
 /// A hash index of a relation on a key-column set. A key's rows are chained newest first through `next` (one slot
 /// per row), so a posting costs no allocation, and since a wave's new rows are the newest, a key's delta rows are a
 /// prefix of its chain.
@@ -99,7 +99,7 @@ impl Index {
             }
             None => {
                 self.next.push(NIL);
-                self.table.insert_unique(h, Post { head: id, len: 1, dlen: 1, wave }, |p| hash_vals(cols.iter().map(|&c| data[p.head as usize * k + c])));
+                self.table.insert_unique(h, Post { head: id, len: 1, dlen: 1, wave });
             }
         }
     }
@@ -142,7 +142,7 @@ impl Rel {
         self.data.extend_from_slice(row);
         self.n += 1;
         let data = &self.data;
-        self.set.insert_unique(h, id, |&i| hash_vals(data[i as usize * k..][..k].iter().copied()));
+        self.set.insert_unique(h, id);
         for ix in &mut self.idx { ix.add(data, k, id, self.wave + 1); }
         true
     }
@@ -755,7 +755,7 @@ impl Csr {
         for id in 0..rel.n {
             match table.find_mut(hashes[id], |&[rep, _, _]| same(rep as usize, id)) {
                 Some(e) => e[2] += 1,
-                None => { table.insert_unique(hashes[id], [id as u32, 0, 1], |&[rep, _, _]| hashes[rep as usize]); }
+                None => { table.insert_unique(hashes[id], [id as u32, 0, 1]); }
             }
         }
         let mut at = 0;

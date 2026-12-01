@@ -30,7 +30,7 @@ fn main() {
 #include <ukl/backend.h>
 typedef struct FillP { uint32_t at; uint32_t n; uint32_t seed; uint32_t pad; } FillP;
 UKL_REFLECT_STRUCT(FillP, at, n, seed, pad)
-DEFINE_KERNEL2(deferrable, fill, RWBUFFER, uint32_t, p, "[block]", ARGS, FillP, a, , GID0, uint32_t, i, )
+UKL_DEFINE_KERNEL(deferrable, fill, RWBUFFER, uint32_t, p, "[block]", ARGS, FillP, a, , GID0, uint32_t, i, )
 {
     if (i < a.n) p[a.at + i] = (i * 2654435761u) ^ a.seed;
 }
@@ -44,7 +44,7 @@ DEFINE_KERNEL2(deferrable, fill, RWBUFFER, uint32_t, p, "[block]", ARGS, FillP, 
         pad: u32,
     }
     // SAFETY: `#[repr(C)]` u32s.
-    unsafe impl rerail_gpu::Pod for FillP {}
+    rerail_gpu::pod_struct!(FillP { at, n, seed, pad });
     let dir = std::path::PathBuf::from(std::env::args().nth(1).expect("a directory for the slabs' files"));
     rerail_blocks::mapped::make_folder(&dir).unwrap();
     // MSYNC=0: no msync, the OS writes back alone; RELEASE=0: the wrap is kept until the block is unmapped.
@@ -118,7 +118,7 @@ DEFINE_KERNEL2(deferrable, fill, RWBUFFER, uint32_t, p, "[block]", ARGS, FillP, 
                 })
                 .copy();
                 let wrap_len = b.used().div_ceil(16384) * 16384;
-                Buffer::Native(device.new_buffer_with_bytes_no_copy(b.base_ptr().cast(), wrap_len as u64, metal::MTLResourceOptions::StorageModeShared, Some(&d)))
+                Buffer::from(rerail_device::device::Whole::Native(device.new_buffer_with_bytes_no_copy(b.base_ptr().cast(), wrap_len as u64, metal::MTLResourceOptions::StorageModeShared, Some(&d))))
             } else {
                 b.device_buffer(&shared.device).unwrap()
             };

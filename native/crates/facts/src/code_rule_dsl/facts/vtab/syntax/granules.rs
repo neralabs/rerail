@@ -188,6 +188,11 @@ pub const OWNER: u8 = 8;
 pub const SPREAD: u8 = 16;
 /// A comment (`core_rr::is_comment`): no lexeme (`ranks::Item::Lexeme`).
 pub const COMMENT: u8 = 32;
+/// `name`'s kinds (`core_rr::name_flags`, of a kind and its language's family): its text of name characters, less its
+/// spaces; its text whole. Set in the dialect's table by family (`Dialect::granule_kind`), not by `kind_flags`.
+pub const NAME: u8 = 64;
+pub const VARIABLE: u8 = 128;
+const _: () = assert!(NAME == rerail_clif::view_reads::KIND_NAME && VARIABLE == rerail_clif::view_reads::KIND_VARIABLE);
 
 /// Declarations named by what they bind.
 fn binds(kind: &str) -> bool {
@@ -801,7 +806,7 @@ struct Kid {
 }
 
 // SAFETY: `#[repr(C)]`, three `u32`s: every byte a named field, no address.
-unsafe impl rerail_blocks::Pod for Kid {}
+rerail_blocks::pod_struct!(Kid { granule, before });
 
 /// `v`'s `u32`s.
 fn words<T: rerail_blocks::Pod>(v: &[T]) -> &[u32] {

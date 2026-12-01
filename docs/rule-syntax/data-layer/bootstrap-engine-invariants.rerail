@@ -405,14 +405,14 @@ BEI(c, "BEI032", "bootstrap lifecycle effects must not use dynamic connection di
 // BootstrapDataPrimitiveKind.X in one of the coordinator's install functions; a member that is not is reported at
 // line 1 of the coordinator.
 BEI(@place("l3200_metadata/bootstrap_coordinator.py", 1), "BEI038", cat("no lazy install family for BootstrapDataPrimitiveKind.", x)) :-
-    bei_kind_member(x), doc(_, "l3200_metadata/bootstrap_coordinator.py", _), !bei_installed(x).
+    bei_kind_member(_, x), doc(_, "l3200_metadata/bootstrap_coordinator.py", _), !bei_installed(_, x).
 // bei_installed(x): an install function of the coordinator names BootstrapDataPrimitiveKind.x. Found in that file,
-// by the member's name; the cross-file part joins the names (decision 0677).
-.decl bei_installed(x: symbol) staged
-bei_installed(x) :- doc(dc, "l3200_metadata/bootstrap_coordinator.py", _), bei_install_fn(f), docof(f, dc), def_walk(n, f),
+// by the member's name, with its document (decision 0729, RR326); the cross-file part joins the names (decision 0677).
+.decl bei_installed(d: doc, x: symbol) staged
+bei_installed(dc, x) :- doc(dc, "l3200_metadata/bootstrap_coordinator.py", _), bei_install_fn(f), docof(f, dc), def_walk(n, f),
     bei_kind_ref(n, "BootstrapDataPrimitiveKind", x).
-.decl bei_kind_member(x: symbol) staged  // a member of the enum: `X = …` or `X: T …` directly in its body
-bei_kind_member(x) :- doc(d, "l3200_metadata/bootstrap_data_plan.py", _), kind(k, "class_definition"), docof(k, d),
+.decl bei_kind_member(d: doc, x: symbol) staged  // a member of the enum: `X = …` or `X: T …` directly in its body
+bei_kind_member(d, x) :- doc(d, "l3200_metadata/bootstrap_data_plan.py", _), kind(k, "class_definition"), docof(k, d),
     def_name(k, "BootstrapDataPrimitiveKind"), field(k, "body", b), body_stmt(b, s, _), child(s, a, 0),
     assign_target(a, t), kind(t, "identifier"), text(t, x).
 .decl bei_install_fn(f: node)

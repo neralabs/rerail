@@ -13,7 +13,6 @@ accel/src/gpu/shared.rs::BIG	stays	a test lock
 accel/src/gpu/shared.rs::EVICTORS	stays	code registered at load (the pool's evictors, hooks set once each by the crates above)
 accel/src/gpu/shared.rs::LEASE_HOOK	stays	code registered at load (a hook)
 accel/src/gpu/shared.rs::OTHER_RESERVED	stays	code registered at load (a hook)
-accel/src/gpu/shared.rs::OUT_OF_MEMORY_HOOK	stays	code registered at load (a hook)
 accel/src/gpu/shared.rs::SHARED	stays	the device and its one queue: the forest's, one per process (code registered at load)
 accel/src/models.rs::MODELS	stays	code registered at load (the learned models, rerail-accel-gpu's)
 accel/src/price.rs::FIRST_PRICE	stays	code registered at load (a hook)
@@ -94,7 +93,6 @@ native/crates/device_metal/src/code_rule_dsl/device_metal.rs::LOAD	stays	code re
 native/crates/device_metal/src/code_rule_dsl/device_metal.rs::METAL	stays	code registered at load
 native/crates/device_metal/src/code_rule_dsl/logic/native/setfix/device.rs::TICKETS	stays	a ticket counter: append-only
 native/crates/device_metal/src/code_rule_dsl/logic/native/setfix/device.rs::WAVES	stays	an id counter: append-only, unique across threads
-native/crates/device_metal/src/code_rule_dsl/transducer/packed/metal_join.rs::SOURCE	stays	computed once from the engine's own source
 native/crates/device_metal/src/code_rule_dsl/transducer/packed/metal_label_passes.rs::SOURCES	stays	computed once from the engine's own source
 native/crates/device_metal/src/code_rule_dsl/transducer/packed/metal_program_backend.rs::EVICTOR	stays	registers the workspaces' evictor once (code registered at load, a hook)
 native/crates/device_metal/src/code_rule_dsl/transducer/packed/metal_program_backend.rs::VIEW_PIECES	stays	computed once from the engine's own source (was metal_label_passes.rs::TAPE_VIEWS)
@@ -443,3 +441,34 @@ native/src/lib.rs::SQLITE_ALLOCATOR	stays	code registered at load
 native/src/main_instance.rs::HANDLED	stays	a test's signal handler's flag: a handler reaches no state but a static (the hub's, 221152067f)
 native/src/os_warning.rs::ONCE	stays	the macOS allocator warning written once a process (a message, no data)
 native/src/process.rs::LAUNCHED	stays	this process's children's handles (Windows): an OS object of the process
+accel/src/gpu/shared.rs::PAST	run	the Metal budget passed and the most bytes past it (decision 0728): a warning the run's profile names
+accel/src/gpu/shared.rs::REFUSAL_HOOK	stays	code registered at load (the heap sampler's hook told of each pass of the Metal budget)
+native/crates/blocks/src/descriptor.rs::FIXED	stays	the binary's own memory (the codes' directory, decision 0697): the process's, never let go
+native/crates/blocks/src/descriptor.rs::FREE	machine	the host's table of descriptors (decision 0740): one per address space
+native/crates/blocks/src/descriptor.rs::NEXT	machine	the host's table of descriptors (decision 0740): one per address space
+native/crates/blocks/src/descriptor.rs::TABLE	machine	the host's table of descriptors (decision 0740): one per address space
+native/crates/blocks/src/ledger.rs::SEQ	stays	an id counter: append-only, the same meaning in every run
+native/crates/blocks/src/ledger.rs::SHARES_PAGE_TABLES	stays	whether the device reads through the CPU's page tables: a constant of the machine
+native/crates/device_metal/src/code_rule_dsl/logic/native/setfix/device.rs::INDEX_BUILDS	run	indexes built ahead and by a stratum's batch: a run's measurement
+native/crates/device_metal/src/code_rule_dsl/logic/native/setfix/device.rs::SHOWN	stays	a diagnostic's record of the shapes it printed (RERAIL_SHAPES_WHY), once a process
+native/crates/device_metal/src/code_rule_dsl/logic/native/setfix/device.rs::STRATUM_BUILDS	stays	a test hook (`test-hooks`)
+native/crates/device_metal/src/code_rule_dsl/transducer/packed/metal_join.rs::EVICTOR	machine	starts the device's idle reservations' evictor once
+native/crates/device_metal/src/code_rule_dsl/transducer/packed/metal_join.rs::IDLE_RESERVED	machine	the device's reservations let go, taken again by the next of the same
+native/crates/device_metal/src/code_rule_dsl/transducer/packed/metal_join.rs::ON	stays	whether heads' made texts are found on the device (RERAIL_TEXT_HEADS): the process's environment, read once
+native/crates/device_metal/src/code_rule_dsl/transducer/packed/metal_join.rs::TABLE	machine	the host's table of descriptors as the CPU device binds it (decision 0740)
+native/crates/facts/src/code_rule_dsl/facts/vtab/syntax/forms.rs::FORMS	stays	code registered at load (the languages' forms, boot's)
+native/crates/join_classes/src/rowprog.rs::EMPTY	stays	a constant: the record of no program
+native/crates/lean_tapes/src/code_rule_dsl/tape/uglykl.rs::TABLE	stays	computed once from the engine's constants (the preprocessor tape's kinds and fields)
+native/crates/observe/src/git_workspace.rs::BEFORE_TRACKED_FILE_READ	stays	a test hook (`cfg(test)`)
+native/crates/prof/src/code_rule_dsl/logic/profile/memory.rs::TOLD	run	the Metal budget's passes the heap sampler told: a run's profile's
+native/crates/rr/src/code_rule_dsl/logic/rr/document_rules.rs::BASE	stays	computed once from core.rerail's declarations
+native/crates/rr/src/code_rule_dsl/logic/rr/document_rules.rs::KEYED	stays	computed once from core.rerail's declarations
+native/crates/rr/src/code_rule_dsl/logic/rr/place_type.rs::DECLS	stays	computed once from core.rerail's declarations
+native/crates/setfix/src/code_rule_dsl/logic/native/setfix.rs::SETTLED_AS_CAME	stays	a test's counter
+native/crates/setfix/src/code_rule_dsl/logic/native/setfix.rs::SETTLE_ORDERS	run	the orders rows settled in, which the lab prints: a run's measurement
+native/crates/setfix/src/code_rule_dsl/logic/native/setfix.rs::TEST_WRITE_BACK	stays	a test hook (`test-hooks`)
+native/crates/setfix/src/code_rule_dsl/logic/native/setfix/class_site.rs::PLANNED	stays	a test's record (`cfg(test)`)
+native/crates/setfix/src/code_rule_dsl/logic/native/setfix/class_site.rs::SEEN	stays	a diagnostic's record of the rules it printed (RERAIL_CLASS_FIT), once a process
+native/crates/uglycl/src/lib.rs::LANG	stays	computed once from the grammar's constants
+native/crates/ukl_rust/src/stage_prof.rs::GLOBAL	run	the stage profile's file and tables (RERAIL_STAGE_PROF): a run's measurement
+native/crates/ukl_rust/src/stage_prof.rs::ON	stays	whether items tally (RERAIL_STAGE_TALLY): the process's environment, read once

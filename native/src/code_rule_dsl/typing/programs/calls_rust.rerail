@@ -92,21 +92,21 @@ rs_same(n, c + 1) :- child(p, n, _), node(_, p, _, b, e), node(_, n, _, b, e), r
 modn(r, q) :- node(d, r, "source_file", _, _), doc(d, _, q).
 modn(m, @dot(q, x)) :- kind(m, "mod_item"), field(m, "body", _), nm(m, x), nearest(m, p, modk), modn(p, q).
 // modq(q): q is a module of the crate.
-.decl modq(q: symbol) staged
-modq(q) :- modn(m, q).
+.decl modq(d: doc, q: symbol) staged
+modq(d, q) :- modn(m, q), docof(m, d).
 // `mod x;` in module p names the file module `<p>.x`; an inline `mod x { }` is its own.
-.decl moddecl(p: symbol, x: symbol) staged
-moddecl(q, x) :- kind(md, "mod_item"), !field(md, "body", _), nm(md, x), nearest(md, p, modk), modn(p, q).
-.decl modinline(p: symbol, x: symbol, c: symbol) staged
-modinline(q, x, c) :- kind(m, "mod_item"), field(m, "body", _), nm(m, x), nearest(m, p, modk), modn(p, q), modn(m, c).
+.decl moddecl(d: doc, p: symbol, x: symbol) staged
+moddecl(d, q, x) :- kind(md, "mod_item"), !field(md, "body", _), nm(md, x), nearest(md, p, modk), modn(p, q), docof(md, d).
+.decl modinline(d: doc, p: symbol, x: symbol, c: symbol) staged
+modinline(d, q, x, c) :- kind(m, "mod_item"), field(m, "body", _), nm(m, x), nearest(m, p, modk), modn(p, q), modn(m, c), docof(m, d).
 // Cross-file: `mod x;` names the module of another file, by its name (decision 0652).
 .decl modchild(p: symbol, x: symbol, c: symbol) cross_file staged
-modchild(p, x, c) :- moddecl(p, x), modq(c), c = @dot(p, x).
-modchild(p, x, c) :- modinline(p, x, c).
+modchild(p, x, c) :- moddecl(_, p, x), modq(_, c), c = @dot(p, x).
+modchild(p, x, c) :- modinline(_, p, x, c).
 .decl modpar(c: symbol, p: symbol)
 modpar(c, p) :- modchild(p, _, c).
 .decl inmod(c: symbol, m: symbol)
-inmod(m, m) :- modq(m).
+inmod(m, m) :- modq(_, m).
 inmod(c, m) :- inmod(c, p), modpar(p, m).
 .decl isvis(v: node)
 isvis(v) :- child(v, vm, _), kind(vm, "visibility_modifier").
@@ -117,17 +117,17 @@ iparent(v, s) :- child(s, v, _), kind(s, "source_file").
 iparent(v, s) :- child(s, v, _), kind(s, "block").
 iparent(v, m) :- child(b, v, _), kind(b, "declaration_list"), field(m, "body", b), kind(m, "mod_item").
 // item_l(s, x, k, v): scope s binds x to its own item v of kind k.
-.decl item_l(s: symbol, x: symbol, k: symbol, v: symbol)
-item_l(ss, x, "fn", vs) :- kind(v, "function_item"), iparent(v, s), nm(v, x), rs_ss(s, ss), rs_ss(v, vs).
-item_l(ss, x, "struct", vs) :- kind(v, "struct_item"), iparent(v, s), nm(v, x), rs_ss(s, ss), rs_ss(v, vs).
-item_l(ss, x, "enum", vs) :- kind(v, "enum_item"), iparent(v, s), nm(v, x), rs_ss(s, ss), rs_ss(v, vs).
-item_l(ss, x, "trait", vs) :- kind(v, "trait_item"), iparent(v, s), nm(v, x), rs_ss(s, ss), rs_ss(v, vs).
+.decl item_l(d: doc, s: symbol, x: symbol, k: symbol, v: symbol)
+item_l(d, ss, x, "fn", vs) :- kind(v, "function_item"), iparent(v, s), nm(v, x), rs_ss(s, ss), rs_ss(v, vs), docof(v, d).
+item_l(d, ss, x, "struct", vs) :- kind(v, "struct_item"), iparent(v, s), nm(v, x), rs_ss(s, ss), rs_ss(v, vs), docof(v, d).
+item_l(d, ss, x, "enum", vs) :- kind(v, "enum_item"), iparent(v, s), nm(v, x), rs_ss(s, ss), rs_ss(v, vs), docof(v, d).
+item_l(d, ss, x, "trait", vs) :- kind(v, "trait_item"), iparent(v, s), nm(v, x), rs_ss(s, ss), rs_ss(v, vs), docof(v, d).
 // modsite(s, x): scope s declares module x.
-.decl modsite(s: symbol, x: symbol)
-modsite(ss, x) :- kind(v, "mod_item"), iparent(v, s), nm(v, x), rs_ss(s, ss).
-.decl item(s: symbol, x: symbol, k: symbol, v: symbol) staged
-item(s, x, k, v) :- item_l(s, x, k, v).
-item(s, x, "mod", c) :- modsite(s, x), modchild(s, x, c).
+.decl modsite(d: doc, s: symbol, x: symbol)
+modsite(d, ss, x) :- kind(v, "mod_item"), iparent(v, s), nm(v, x), rs_ss(s, ss), docof(v, d).
+.decl item(d: doc, s: symbol, x: symbol, k: symbol, v: symbol) staged
+item(d, s, x, k, v) :- item_l(d, s, x, k, v).
+item(d, s, x, "mod", c) :- modsite(d, s, x), modchild(s, x, c).
 .decl pubitem(s: symbol, x: symbol)
 pubitem(ss, x) :- kind(v, k), itemk(k), iparent(v, s), nm(v, x), isvis(v), rs_ss(s, ss).
 // `uent_n(s, x, pre, y, u)`: use declaration u binds x in s to member y of what path `pre` denotes.
@@ -204,44 +204,44 @@ lglob(p, x, m) :- lwalk(p, x, m), modn(m, _), !bound_here(m, x).
 // What each file says of its paths, by term: its first segment is bound in scope s (`rfound`) or comes from a glob
 // import into module m (`rglob`); it is `crate` (`rcrate`), `self` (`rmod`), `super` (`rsuper`), `Self` (`rself`,
 // the impl type's base path), or a member y of path p (`rscoped`).
-.decl rfound(p: symbol, s: symbol, x: symbol) staged
-rfound(pt, ss, x) :- lfound(p, x, s), rs_tm(p, pt), rs_ss(s, ss).
-.decl rglob(p: symbol, m: symbol, x: symbol) staged
-rglob(pt, q, x) :- lglob(p, x, m), modn(m, q), rs_tm(p, pt).
-.decl rcrate(p: symbol, m: symbol) staged
-rcrate(pt, x) :- kind(p, "crate"), text(p, x), rs_tm(p, pt).
-.decl rmod(p: symbol, m: symbol) staged
-rmod(pt, q) :- kind(p, "self"), field(_, "path", p), nearest(p, m, modk), modn(m, q), rs_tm(p, pt).
-rmod(pt, q) :- kind(p, "self"), kind(w, "use_wildcard"), child(w, p, 0), nearest(p, m, modk), modn(m, q), rs_tm(p, pt).
-.decl rsuper(p: symbol, m: symbol) staged
-rsuper(pt, q) :- kind(p, "super"), nearest(p, m, modk), modn(m, q), rs_tm(p, pt).
+.decl rfound(d: doc, p: symbol, s: symbol, x: symbol) staged
+rfound(d, pt, ss, x) :- lfound(p, x, s), rs_tm(p, pt), rs_ss(s, ss), docof(p, d).
+.decl rglob(d: doc, p: symbol, m: symbol, x: symbol) staged
+rglob(d, pt, q, x) :- lglob(p, x, m), modn(m, q), rs_tm(p, pt), docof(p, d).
+.decl rcrate(d: doc, p: symbol, m: symbol) staged
+rcrate(d, pt, x) :- kind(p, "crate"), text(p, x), rs_tm(p, pt), docof(p, d).
+.decl rmod(d: doc, p: symbol, m: symbol) staged
+rmod(d, pt, q) :- kind(p, "self"), field(_, "path", p), nearest(p, m, modk), modn(m, q), rs_tm(p, pt), docof(p, d).
+rmod(d, pt, q) :- kind(p, "self"), kind(w, "use_wildcard"), child(w, p, 0), nearest(p, m, modk), modn(m, q), rs_tm(p, pt), docof(p, d).
+.decl rsuper(d: doc, p: symbol, m: symbol) staged
+rsuper(d, pt, q) :- kind(p, "super"), nearest(p, m, modk), modn(m, q), rs_tm(p, pt), docof(p, d).
 .decl selfk(kind: symbol)
 selfk("identifier"). selfk("type_identifier").
-.decl rself(p: symbol, b: symbol) staged
-rself(pt, bt) :- kind(p, k), selfk(k), text(p, "Self"), nearest(p, i, implk), kind(i, "impl_item"), field(i, "type", t),
-    tbase(t, b), rs_tm(p, pt), rs_tm(b, bt).
+.decl rself(d: doc, p: symbol, b: symbol) staged
+rself(d, pt, bt) :- kind(p, k), selfk(k), text(p, "Self"), nearest(p, i, implk), kind(i, "impl_item"), field(i, "type", t),
+    tbase(t, b), rs_tm(p, pt), rs_tm(b, bt), docof(p, d).
 .decl scopedk(kind: symbol)
 scopedk("scoped_identifier"). scopedk("scoped_type_identifier").
-.decl rscoped(n: symbol, p: symbol, y: symbol) staged
-rscoped(nt, pt, y) :- kind(n, k), scopedk(k), field(n, "path", p), nm(n, y), rs_tm(n, nt), rs_tm(p, pt).
+.decl rscoped(d: doc, n: symbol, p: symbol, y: symbol) staged
+rscoped(d, nt, pt, y) :- kind(n, k), scopedk(k), field(n, "path", p), nm(n, y), rs_tm(n, nt), rs_tm(p, pt), docof(n, d).
 
 // Cross-file: a path resolves to what any file of the crate defines (decision 0652).
 .decl res(p: symbol, k: symbol, v: symbol) cross_file staged
-res(p, k, v) :- rfound(p, s, x), item(s, x, k, v).
-res(p, k, v) :- rfound(p, s, x), ures(s, x, k, v).
-res(p, k, v) :- rglob(p, m, x), globx(m, x, k, v).
+res(p, k, v) :- rfound(_, p, s, x), item(_, s, x, k, v).
+res(p, k, v) :- rfound(_, p, s, x), ures(s, x, k, v).
+res(p, k, v) :- rglob(_, p, m, x), globx(m, x, k, v).
 // `crate` names the module named `crate`.
-res(p, "mod", m) :- rcrate(p, m), modq(m).
-res(p, "mod", m) :- rmod(p, m).
-res(p, "mod", q) :- rsuper(p, m), modpar(m, q).
+res(p, "mod", m) :- rcrate(_, p, m), modq(_, m).
+res(p, "mod", m) :- rmod(_, p, m).
+res(p, "mod", q) :- rsuper(_, p, m), modpar(m, q).
 // `Self` in an impl is the impl's type.
-res(p, k, v) :- rself(p, b), res(b, k, v).
-res(n, k, v) :- rscoped(n, p, y), res(p, kp, e), member(kp, e, y, k, v).
+res(p, k, v) :- rself(_, p, b), res(b, k, v).
+res(n, k, v) :- rscoped(_, n, p, y), res(p, kp, e), member(kp, e, y, k, v).
 .decl ures(s: symbol, x: symbol, k: symbol, v: symbol) staged
 ures(s, x, k, v) :- uent(s, x, p, y), res(p, kp, e), member(kp, e, y, k, v).
 // What a module exports to paths through it (visibility not checked) and to glob imports (checked).
 .decl mexport(m: symbol, y: symbol, k: symbol, v: symbol)
-mexport(m, y, k, v) :- item(m, y, k, v).
+mexport(m, y, k, v) :- item(_, m, y, k, v).
 mexport(m, y, k, v) :- ures(m, y, k, v).
 mexport(m, y, k, v) :- globx(m, y, k, v).
 .decl mpub(m: symbol, y: symbol)
@@ -266,30 +266,33 @@ tbase(t, b) :- kind(t, "generic_type"), field(t, "type", u), tbase(u, b).
 // Associated items: impl blocks of the type (inherent and trait impls), the trait's default methods it does not
 // override, enum variants; a trait's own methods are `traitfn`. Each file states its impls' type and trait paths,
 // their functions, its traits' functions (`function_item` a default one) and its enums' variants.
-.decl impl_ty(i: symbol, b: symbol)
-impl_ty(is, bt) :- kind(i, "impl_item"), field(i, "type", tn), tbase(tn, b), rs_ss(i, is), rs_tm(b, bt).
-.decl impl_tr(i: symbol, b: symbol)
-impl_tr(is, bt) :- kind(i, "impl_item"), field(i, "trait", tn), tbase(tn, b), rs_ss(i, is), rs_tm(b, bt).
-.decl impl_fn(i: symbol, y: symbol, f: symbol)
-impl_fn(is, y, fs) :- kind(i, "impl_item"), field(i, "body", b), child(b, f, _), kind(f, "function_item"), nm(f, y),
-    rs_ss(i, is), rs_ss(f, fs).
+.decl impl_ty(d: doc, i: symbol, b: symbol) staged
+impl_ty(d, is, bt) :- kind(i, "impl_item"), field(i, "type", tn), tbase(tn, b), rs_ss(i, is), rs_tm(b, bt), docof(i, d).
+.decl impl_tr(d: doc, i: symbol, b: symbol) staged
+impl_tr(d, is, bt) :- kind(i, "impl_item"), field(i, "trait", tn), tbase(tn, b), rs_ss(i, is), rs_tm(b, bt), docof(i, d).
+.decl impl_fn(d: doc, i: symbol, y: symbol, f: symbol) staged
+impl_fn(d, is, y, fs) :- kind(i, "impl_item"), field(i, "body", b), child(b, f, _), kind(f, "function_item"), nm(f, y),
+    rs_ss(i, is), rs_ss(f, fs), docof(i, d).
 .decl traitfnk(kind: symbol)
 traitfnk("function_item"). traitfnk("function_signature_item").
-.decl trait_fn(tr: symbol, y: symbol, f: symbol, k: symbol)
-trait_fn(ts, y, fs, k) :- kind(tr, "trait_item"), field(tr, "body", b), child(b, f, _), kind(f, k), traitfnk(k), nm(f, y),
-    rs_ss(tr, ts), rs_ss(f, fs).
-.decl variant(e: symbol, y: symbol, v: symbol) staged
-variant(es, y, vs) :- kind(e, "enum_item"), field(e, "body", b), child(b, v, _), kind(v, "enum_variant"), nm(v, y),
-    rs_ss(e, es), rs_ss(v, vs).
-.decl impl_of(i: symbol, t: symbol)
-impl_of(i, t) :- impl_ty(i, b), res(b, k, t), tyk(k).
-.decl impl_trait(i: symbol, tr: symbol)
-impl_trait(i, tr) :- impl_tr(i, b), res(b, "trait", tr).
-.decl assoc(t: symbol, y: symbol, k: symbol, v: symbol)
-assoc(t, y, "fn", f) :- impl_of(i, t), impl_fn(i, y, f).
-assoc(t, y, "fn", f) :- impl_of(i, t), impl_trait(i, tr), trait_fn(tr, y, f, "function_item"), !impl_fn(i, y, _).
-assoc(e, y, "variant", v) :- variant(e, y, v).
-assoc(tr, y, "traitfn", f) :- trait_fn(tr, y, f, _).
+.decl trait_fn(d: doc, tr: symbol, y: symbol, f: symbol, k: symbol) staged
+trait_fn(d, ts, y, fs, k) :- kind(tr, "trait_item"), field(tr, "body", b), child(b, f, _), kind(f, k), traitfnk(k), nm(f, y),
+    rs_ss(tr, ts), rs_ss(f, fs), docof(tr, d).
+.decl variant(d: doc, e: symbol, y: symbol, v: symbol) staged
+variant(d, es, y, vs) :- kind(e, "enum_item"), field(e, "body", b), child(b, v, _), kind(v, "enum_variant"), nm(v, y),
+    rs_ss(e, es), rs_ss(v, vs), docof(e, d).
+// An impl's type and trait, and a type's associated items, are resolved with `res` and in its recursion (`member`
+// reads `assoc`): cross-file, made by its stage (decision 0729 rules 3 and 4), over the files' impl and trait items,
+// relations of names each file's rows give the stage.
+.decl impl_of(i: symbol, t: symbol) cross_file staged
+impl_of(i, t) :- impl_ty(_, i, b), res(b, k, t), tyk(k).
+.decl impl_trait(i: symbol, tr: symbol) cross_file staged
+impl_trait(i, tr) :- impl_tr(_, i, b), res(b, "trait", tr).
+.decl assoc(t: symbol, y: symbol, k: symbol, v: symbol) cross_file staged
+assoc(t, y, "fn", f) :- impl_of(i, t), impl_fn(_, i, y, f).
+assoc(t, y, "fn", f) :- impl_of(i, t), impl_trait(i, tr), trait_fn(_, tr, y, f, "function_item"), !impl_fn(_, i, y, _).
+assoc(e, y, "variant", v) :- variant(_, e, y, v).
+assoc(tr, y, "traitfn", f) :- trait_fn(_, tr, y, f, _).
 
 // ---- calls ----------------------------------------------------------------------------------------------------
 .decl callee(c: node, e: node)

@@ -519,7 +519,7 @@ pub fn metadata_only(program: &Version) -> bool {
             || super::source_languages::is_input(rel)
             // A declared relation with no producers is empty, unless a phase can supply it.
             || (program.declares(rel) && !rel.contains("__") && !program.has_input(rel))
-            || matches!(rel.as_str(), "git_view_revision_of" | "git_revision_of" | "git_object_of" | "git_inventory_child_of")
+            || crate::code_rule_dsl::logic::plan::phased::git::ANSWERS.contains(&rel.as_str())
     })
 }
 
@@ -538,14 +538,15 @@ pub fn prime_root(root: &Path) -> super::Result<rerail_blocks::vector::Vector<[u
     if let Some(row) = outputs.rows("git_root_tree_error").first() {
         return Err(super::Error::Plan(format!("cannot inventory Git tree {}: {}", row.get(0).text().unwrap_or(""), row.get(1).text().unwrap_or("unknown error"))));
     }
-    let invalid = || super::Error::Plan("invalid Git root tree fact".to_owned());
+    let invalid_in = |what: String| super::Error::Plan(format!("invalid Git root tree fact: {what}"));
+    let invalid = || invalid_in("an entry's name or target".to_owned());
     let stamps = outputs.rows("git_root_tree_storage");
-    let stamp = stamps.first().and_then(|row| row.get(0).text()).ok_or_else(invalid)?;
+    let stamp = stamps.first().and_then(|row| row.get(0).text()).ok_or_else(|| invalid_in(format!("git_root_tree_storage has {} rows, none with a text stamp", stamps.len())))?;
     let mut entries = Vec::new();
     for (relation, bytes) in [("git_tree_entry", false), ("git_tree_entry_bytes", true)] {
         for row in outputs.rows(relation) {
             let (Cell::Text(name), Some(mode), Cell::Text(target)) = (row.get(2), row.get(3).int(), row.get(4))
-                else { return Err(invalid()) };
+                else { return Err(invalid_in(format!("a {relation} row whose name, mode or target is not of its type: {:?}", (row.get(2), row.get(3), row.get(4))))) };
             let name = if bytes { snapshot::raw_entry_name(name).ok_or_else(invalid)? } else { name.as_bytes().to_vec() };
             let target = gix::ObjectId::from_hex(target.as_bytes()).map_err(|_| invalid())?;
             entries.push(RawTreeEntry { name, mode: mode as u16, target });

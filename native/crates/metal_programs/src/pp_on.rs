@@ -3,10 +3,10 @@
 //! backend), over a batch of TUs, one a worker, each taken by ticket.
 //!
 //! Each TU's machine is laid out as on the CPU (`pp_words::prepare`), its buffers placed in one arena block a batch,
-//! at the arena's addresses, which the code reads as the CPU's reads pointers: the device's address of the arena's
-//! first byte and up, or, on a device whose buffers have none (OpenCL 1.2), a base of its own (`NO_ADDRESS`): the code
-//! reads each as an offset from it. When the batch is done, each buffer the words write is copied back and the machine
-//! finished (`pp_words::complete`), as the CPU's run finishes.
+//! each named as the CPU's names a pointer, but by its offset in the arena from a base of its own (`ARENA_BASE`), never
+//! a device's address (decision 0749): the code reads each as the arena's pointer at that offset. When the batch is
+//! done, each buffer the words write is copied back and the machine finished (`pp_words::complete`), as the CPU's run
+//! finishes.
 //!
 //! - **Rooms by use (stage L1):** every room is pages the device takes, so each TU runs first at
 //!   the smallest of `Bounds::rung`'s rungs. A run refused past a room's bound runs again at the
@@ -49,9 +49,10 @@ struct Back {
 const FIRST_ARENA: usize = 64 << 20;
 const MAX_ARENA: usize = 256 << 20;
 
-/// The arena's base on a device whose buffers have no address of the device's: any 16-aligned value the words never
-/// take for another, its offsets the arena's. Not 0, which the words read as no pointer.
-const NO_ADDRESS: u64 = 1 << 40;
+/// The arena's base as its words name it (decision 0749: an offset in the arena, the same on every device): any
+/// 16-aligned value the words never take for another, its offsets the arena's. Not 0, which the words read as no
+/// pointer.
+const ARENA_BASE: u64 = 1 << 40;
 
 /// The kernel's launch: `PpBatch` (`clif_ukl`).
 #[repr(C)]
@@ -64,7 +65,7 @@ struct PpBatch {
     cs: u64,
 }
 // SAFETY: plain integers, no padding.
-unsafe impl rerail_device::Pod for PpBatch {}
+rerail_device::pod_struct!(PpBatch { hb, count, pad, cs });
 
 /// `jobs` run by `source`'s kernel `pp_batch`, on `workers` threads (at most the jobs), each from
 /// the smallest rung up.
@@ -122,14 +123,14 @@ fn fitted(kernel: &Kernel, jobs: &[Job<'_>], workers: usize) -> Result<Ran, Erro
 /// The batch in an arena of `size` bytes, or `None` where it does not fit.
 fn laid_out(kernel: &Kernel, jobs: &[Job<'_>], workers: usize, size: usize) -> Result<Option<Ran>, Error> {
     let arena = crate::pool::lease(size)?;
-    let (base, hb) = (arena.host(), arena.device_buffer().device_address().unwrap_or(NO_ADDRESS));
+    let (base, hb) = (arena.host(), ARENA_BASE);
     let mut used = 0usize;
     let mut full = false;
     let mut backs: Vec<Back> = Vec::new();
     let mut prepared = Vec::with_capacity(jobs.len());
     let table_at;
     {
-        // Each buffer at the next 16 bytes, its written part copied in; its address the arena's.
+        // Each buffer at the next 16 bytes, its written part copied in; named by its offset from the arena's base.
         let mut place = |b: Buf| -> u64 {
             let at = used.next_multiple_of(16);
             if at + b.room + 16 > size {

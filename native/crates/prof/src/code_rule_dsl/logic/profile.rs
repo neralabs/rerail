@@ -1772,6 +1772,9 @@ struct WavesUnderWay(std::sync::atomic::AtomicUsize);
 thread_local! {
     /// This thread works behind the run (the store's writer): what it sends to SQLite no wave waits for.
     static BEHIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// This thread prepares the run's work ahead of it (a phase prepared ahead, decision 0734): the run's, beside its
+    /// phases' runs and before their waves, so it writes nothing (decision 0104), as a run's own threads do.
+    static AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `f`, which reads the store inside the waves (decision 0104's one exception, decision 0298 §5: a reached
@@ -2096,6 +2099,16 @@ impl Drop for Waves {
 /// Marks this thread as working behind the run (the store's writer).
 pub fn behind_the_run() {
     BEHIND.with(|b| b.set(true));
+}
+
+/// This thread, for the rest of its life, prepares the run's work ahead of it (`AHEAD`): a phase prepared ahead.
+pub fn ahead_of_the_run() {
+    AHEAD.with(|a| a.set(true));
+}
+
+/// Whether this thread prepares the run's work ahead of it (`ahead_of_the_run`).
+pub fn is_ahead_of_the_run() -> bool {
+    AHEAD.with(std::cell::Cell::get)
 }
 
 /// Runs `f` behind the run on this thread, which is then as it was: work after the command's end (its cost
@@ -3503,6 +3516,39 @@ pub struct Report {
     /// Why the device refused the stratum (at open, or at run time: a table past its budget), which then ran on the
     /// CPU; `None` when it ran here.
     pub refused: Option<String>,
+    /// Rules the device's join classes ran (decision 0724 step 4), each its class's one chain of launches.
+    pub classes: u32,
+    /// Heads the join classes' launch sorted into their first order on the device, which the store took as they lie.
+    pub sorted_heads: u32,
+    /// The indexes its join classes built in their own launch (the fixes' "index builds in the classes"): those its
+    /// probes read and the rows a head holds, none of them built before.
+    pub class_indexes: u32,
+    /// Why the join classes did not run the stratum (a rule of no class on the device): the join program ran it.
+    pub classes_refused: Option<&'static str>,
+    /// Each recursive set head's dedup statistics, as its last round left them (decision 0747).
+    pub dedups: Vec<DedupStats>,
+}
+
+/// A set head's dedup statistics (decision 0747, the device's `Words::stats`): its last round's rows in, firsts (its
+/// distinct rows), held hits (firsts its relation held), kept rows, and rows its held filter passed in its hash pass;
+/// its rounds; and the estimates its hash pass makes before any probe: its distinct rows (its HyperLogLog registers),
+/// its relation's rows (its held filter's bits), and its distinct rows its relation holds (its distinct rows, as a
+/// share of its rows its held filter passed).
+#[derive(Clone, Debug, Default)]
+pub struct DedupStats {
+    pub head: usize,
+    pub rows_in: u32,
+    pub firsts: u32,
+    pub held: u32,
+    pub kept: u32,
+    pub may_held: u32,
+    pub rounds: u32,
+    /// Its map's codec (decision 0747, step 3; the device's `SET_*`): 0 a row id and fingerprint a place, 1 a row packed
+    /// into 31 bits, 2 into 63.
+    pub codec: u32,
+    pub distinct: Option<usize>,
+    pub held_keys: Option<f64>,
+    pub overlap: Option<f64>,
 }
 
 /// A count in three significant figures, with k, M or G.

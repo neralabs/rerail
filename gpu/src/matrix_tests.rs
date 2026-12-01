@@ -6,7 +6,6 @@
 use crate::device::{Buffer, ComputeQueue};
 use crate::kernels::{alloc, buffer_of, launch, program_with, read, Program};
 use crate::library_tests::{setup, Rng};
-use crate::Pod;
 
 const TESTS: &str = include_str!("matrix_tests.uglykl");
 
@@ -27,11 +26,11 @@ const UNITS: &str = r#"
         ukl_mma_##T(&c, &a, &b, at __UKL_ARGS);                                                                         \
         ukl_mma_store_c_##C(&c, (UKL_GLOBAL CT*)out, 16u, UKL_ROW_MAJOR, at);                                           \
     }
-DEFINE_KERNEL2(tests, t_mma_units,
-               ROBUFFER, uint64_t, mem, "[1024]",
-               RWBUFFER, uint32_t, out, "[256]",
-               ROBUFFER, uint32_t, sel, "[1]",
-               LID0,     uint32_t, lid, )
+UKL_DEFINE_KERNEL(tests, t_mma_units,
+                  ROBUFFER, uint64_t, mem, "[1024]",
+                  RWBUFFER, uint32_t, out, "[256]",
+                  ROBUFFER, uint32_t, sel, "[1]",
+                  LID0,     uint32_t, lid, )
 {
     UklMmaAt at = ukl_mma_at(lid);
     const uint32_t which = sel[0];
@@ -52,7 +51,7 @@ struct MmaArgs {
     tile: u32,
     shared_mem: u32,
 }
-unsafe impl Pod for MmaArgs {}
+crate::pod_struct!(MmaArgs { k, la, lb, lc, tile, shared_mem });
 
 const ROW: u32 = 0;
 const COL: u32 = 1;
@@ -522,7 +521,7 @@ struct RateArgs {
     reps: u32,
     which: u32,
 }
-unsafe impl Pod for RateArgs {}
+crate::pod_struct!(RateArgs { reps, which });
 
 /// Decision 0617 step 6, a measurement: each type's products a second, on the device's unit where it has one, by
 /// the emulation with the device's dot products (`<ukl/dot.h>`'s native forms), and by the emulation with their

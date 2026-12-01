@@ -818,9 +818,11 @@ impl<'a> Pp<'a> {
         {
             let def = &self.defs[d as usize];
             let (call_file, call_at) = self.root_at(&name);
+            // Past the call's last token where it was read from the call's file, else at the call.
+            let ends = if end.exp == 0 && end.buf != 0 && end.buf - 1 == call_file { self.files[call_file as usize].orig(end.end) } else { call_at };
             let (df, da) = (def.file, self.files.get(def.file as usize).map_or(def.at, |f| f.orig(def.at)));
             let nm = self.syms.text(def.name);
-            self.sink.expansion(crate::sink::Expansion { id, name: nm, defined: (df, da), called: (call_file, call_at), parent: name.exp });
+            self.sink.expansion(crate::sink::Expansion { id, name: nm, defined: (df, da), called: (call_file, call_at), ends: ends.max(call_at), parent: name.exp });
         }
         let body = self.defs[d as usize].body.clone();
         let mut pre: Vec<Option<Vec<Tk>>> = vec![None; args.len()];

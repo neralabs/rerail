@@ -57,8 +57,10 @@ pub struct TapeView {
     /// reference (`source_place`). A source in a room of its own (decision 0353 step 7, row 13: loaded there, read
     /// where it lies) may be in another slab than its tape, named by its own block as a document is.
     pub source_high: u32,
-    /// Unused: the view is a whole number of words (8 bytes), as its high words make it.
-    pub spare: u32,
+    /// The document's first node cell in its batch's growth plus one (decision 0724 §9: a node's or a stored token's
+    /// cell is its document's base and its tape position), 0 where its cells are its key above its low bits. Per
+    /// batch, as the row's view is: a projection shared between batches holds no numbering.
+    pub cells: u32,
 }
 const _: () = assert!(std::mem::size_of::<TapeView>() == 136);
 
@@ -112,7 +114,7 @@ pub fn ukl() -> String {
         ("uint32_t", "presence", offset_of!(TapeView, presence)),
         ("uint32_t", "at_high", offset_of!(TapeView, at_high)),
         ("uint32_t", "source_high", offset_of!(TapeView, source_high)),
-        ("uint32_t", "spare", offset_of!(TapeView, spare)),
+        ("uint32_t", "cells", offset_of!(TapeView, cells)),
     ];
     let mut s = String::from("#include <ukl/backend.h>\ntypedef struct TapeView {\n");
     for (ty, name, _) in fields.iter() {
@@ -198,14 +200,24 @@ pub mod cache {
     pub const MISSES: i32 = 36;
     pub const PROMOTED: i32 = 40;
     pub const ROTATED: i32 = 44;
-    /// The statistics mode (1: the counts below kept too, for tuning a cache's size), and its counts: lookups that
-    /// found their entry complete, ones that found it being written and waited for it, and blocks decoded into an
-    /// entry of their own while another thread decoded the same one (a wait run out).
-    pub const STATS: i32 = 48;
+    /// The statistics, always kept (decision 0749, step 3'd). Sampled, each counting one of 16 (the lookups whose
+    /// key's slot hash has its low 4 bits zero, `SAMPLE`): lookups, those that found their entry complete, and those
+    /// hits on an entry of a generation older than the batch's first (`FIRST`: carried from an earlier batch).
+    /// Exact: lookups that waited for an entry being written and found it, blocks decoded into an entry of their own
+    /// while another thread decoded the same one (a wait run out), and the bytes the misses took (a u64, its low
+    /// word first, its carry added to its high one).
+    pub const LOOKUPS: i32 = 48;
     pub const HITS: i32 = 52;
     pub const WAITED: i32 = 56;
     pub const DUPLICATES: i32 = 60;
-    pub const HEAD: usize = 64;
+    pub const CARRIED: i32 = 64;
+    pub const BYTES: i32 = 68;
+    /// The first epoch of the batch reading it now (`begin`): a hit on an older generation's entry is carried.
+    pub const FIRST: i32 = 76;
+    pub const HEAD: usize = 128;
+    /// A lookup is sampled where its key's slot hash (`h`) has these bits zero: one of 16.
+    pub const SAMPLE: u32 = 15;
+    pub const SAMPLED: u32 = SAMPLE + 1;
     /// A generation's u32s: the epoch it holds (0 while it is cleared), its entries taken, its arena's bytes taken,
     /// and its writers (threads between taking an entry and completing it); its index after, then its entries'
     /// offsets in its arena (a u32 each, by number), then the arena.
@@ -268,8 +280,6 @@ pub mod cache {
         pub max: u32,
         /// Index slots a generation, a power of two of at least twice the entries.
         pub slots: u32,
-        /// Whether its lookups keep the statistics mode's counts (`STATS`).
-        pub stats: bool,
     }
 
     impl Spec {
@@ -285,7 +295,7 @@ pub mod cache {
             let max = max.next_multiple_of(ALIGN);
             let entries = entries.clamp(1, NUMBER - 1);
             let arena = u32::try_from(arena.max(max).next_multiple_of(ALIGN)).unwrap_or(u32::MAX / ALIGN as u32 * ALIGN as u32);
-            Spec { gens: gens.max(3), entries, arena, max: u32::try_from(max).unwrap_or(u32::MAX), slots: (2 * entries).next_power_of_two().max(8), stats: false }
+            Spec { gens: gens.max(3), entries, arena, max: u32::try_from(max).unwrap_or(u32::MAX), slots: (2 * entries).next_power_of_two().max(8) }
         }
         /// A cache for `blocks` blocks of at most `entry` bytes decoded, in at most `budget` bytes (decision 0353
         /// step 4b): three generations, each of four times the blocks (64 at least) where the budget allows, else
@@ -300,16 +310,10 @@ pub mod cache {
             Spec::new(gens, u32::try_from(want.min(fits).max(1)).unwrap_or(u32::MAX), entry)
         }
         /// `sized` within the run's budget for a batch's cache (`RERAIL_ZCACHE_MB`, else 48 MB: an eighth of a
-        /// chunk's), in the statistics mode with `RERAIL_ZCACHE_STATS=1`: the views' directory's and the residency
-        /// table's.
+        /// chunk's): the views' directory's and the residency table's.
         pub fn configured(blocks: usize, entry: usize) -> Spec {
             let mb = std::env::var("RERAIL_ZCACHE_MB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(48);
-            let spec = Spec::sized(blocks, entry, mb << 20);
-            if std::env::var_os("RERAIL_ZCACHE_STATS").is_some_and(|v| v == "1") { spec.with_stats() } else { spec }
-        }
-        /// The same cache in the statistics mode.
-        pub fn with_stats(self) -> Spec {
-            Spec { stats: true, ..self }
+            Spec::sized(blocks, entry, mb << 20)
         }
         /// The most bytes an entry takes.
         pub fn entry_bytes(&self) -> usize {
@@ -340,7 +344,7 @@ pub mod cache {
             let word = |at: i32| get(at).ok_or_else(|| format!("a cache of {} bytes, shorter than its header", buf.len()));
             let (stride, first) = (word(GEN_STRIDE)? as usize, word(FIRST_ENTRY)? as usize);
             let max = word(MAX)?;
-            let mut spec = Spec { gens: word(GENS)?, entries: word(ENTRIES)?, arena: 0, max, slots: word(SLOTS)?, stats: word(STATS)? != 0 };
+            let mut spec = Spec { gens: word(GENS)?, entries: word(ENTRIES)?, arena: 0, max, slots: word(SLOTS)? };
             spec.arena = u32::try_from(stride.saturating_sub(first)).unwrap_or(0);
             if spec.gens < 3 || max == 0 || !(max as usize).is_multiple_of(ALIGN) || spec.arena < max || !spec.slots.is_power_of_two() || spec.entries == 0 || spec.entries >= NUMBER || spec.slots < 2 * spec.entries || spec.slots > SLOTS_MAX {
                 return Err(format!("a cache's shape overwritten: {spec:?}"));
@@ -382,7 +386,7 @@ pub mod cache {
             put(GEN_STRIDE as usize, word(self.gen_stride())?);
             put(FIRST_ENTRY as usize, word(self.first_entry())?);
             put(DEAD as usize, word(self.dead())?);
-            put(STATS as usize, u32::from(self.stats));
+            put(FIRST as usize, epoch);
             for k in 0..self.gens {
                 // Live at `epoch - k` for k < gens - 1; the spare at `epoch + 1`.
                 let stamp = if k + 1 < self.gens { epoch - k } else { epoch + 1 };
@@ -393,18 +397,36 @@ pub mod cache {
         }
     }
 
+    /// A batch begins to read the cache at `cache` (its first byte), kept from an earlier one: a hit on an entry
+    /// older than now is carried (`FIRST`). Its counts go on from the earlier batch's.
+    ///
+    /// # Safety
+    /// `cache` is a live cache (`Spec::init`).
+    pub unsafe fn begin(cache: *mut u8) {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        // SAFETY: the header's words, which the caller vouches for.
+        let word = |at: i32| unsafe { &*cache.add(at as usize).cast::<AtomicU32>() };
+        word(FIRST).store(word(EPOCH).load(SeqCst), SeqCst);
+    }
+
     /// A cache's counts, read from its header (`cache` the cache's first byte): after the threads that use it are
-    /// done, or as a sample while they run.
+    /// done, or as a sample while they run. The sampled ones as counted, one of 16 (`SAMPLED`).
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct Counts {
+        /// Blocks decoded: lookups that took an entry of their own.
         pub misses: u32,
         pub promoted: u32,
         pub rotated: u32,
         pub failed: u32,
-        /// The statistics mode's (0 without it).
+        /// Sampled: lookups, hits on a complete entry, and of those, hits carried from an earlier batch.
+        pub lookups: u32,
         pub hits: u32,
+        pub carried: u32,
+        /// Lookups that waited for an entry being written, and blocks decoded twice (a wait run out).
         pub waited: u32,
         pub duplicates: u32,
+        /// The bytes the misses' entries took.
+        pub bytes: u64,
     }
 
     impl Counts {
@@ -423,16 +445,59 @@ pub mod cache {
         pub unsafe fn read(cache: *const u8) -> Counts {
             // SAFETY: the header's words, 4-aligned in a buffer the caller vouches for.
             let word = |at: i32| unsafe { (*cache.add(at as usize).cast::<std::sync::atomic::AtomicU32>()).load(std::sync::atomic::Ordering::Relaxed) };
-            Counts { misses: word(MISSES), promoted: word(PROMOTED), rotated: word(ROTATED), failed: word(FAILED), hits: word(HITS), waited: word(WAITED), duplicates: word(DUPLICATES) }
+            Counts {
+                misses: word(MISSES),
+                promoted: word(PROMOTED),
+                rotated: word(ROTATED),
+                failed: word(FAILED),
+                lookups: word(LOOKUPS),
+                hits: word(HITS),
+                carried: word(CARRIED),
+                waited: word(WAITED),
+                duplicates: word(DUPLICATES),
+                bytes: u64::from(word(BYTES + 4)) << 32 | u64::from(word(BYTES)),
+            }
         }
-        /// Each count by its name in the profile (`zcache.*`).
-        pub fn named(&self) -> [(&'static str, u32); 7] {
-            [("zcache.misses", self.misses), ("zcache.promoted", self.promoted), ("zcache.rotated", self.rotated), ("zcache.failed", self.failed), ("zcache.hits", self.hits), ("zcache.waited", self.waited), ("zcache.duplicates", self.duplicates)]
+        /// What was counted since `before` (an earlier read of the same cache): a batch's own counts, where it
+        /// reads a cache kept from another (`begin`).
+        pub fn since(&self, before: &Counts) -> Counts {
+            Counts {
+                misses: self.misses.wrapping_sub(before.misses),
+                promoted: self.promoted.wrapping_sub(before.promoted),
+                rotated: self.rotated.wrapping_sub(before.rotated),
+                failed: self.failed.wrapping_sub(before.failed),
+                lookups: self.lookups.wrapping_sub(before.lookups),
+                hits: self.hits.wrapping_sub(before.hits),
+                carried: self.carried.wrapping_sub(before.carried),
+                waited: self.waited.wrapping_sub(before.waited),
+                duplicates: self.duplicates.wrapping_sub(before.duplicates),
+                bytes: self.bytes.wrapping_sub(before.bytes),
+            }
         }
-        /// Lookups that found their block (complete or waited for) of all lookups that kept counts.
+        /// Each count by its name in the profile (`zcache.*`): the sampled ones scaled to all lookups (`SAMPLED`
+        /// times), the bytes in KiB, and the hit rate in thousandths (`hit_ratio`).
+        pub fn named(&self) -> [(&'static str, u64); 11] {
+            let all = |n: u32| u64::from(n) * u64::from(SAMPLED);
+            [
+                ("zcache.misses", self.misses.into()),
+                ("zcache.decoded_kb", self.bytes >> 10),
+                ("zcache.duplicates", self.duplicates.into()),
+                ("zcache.failed", self.failed.into()),
+                ("zcache.waited", self.waited.into()),
+                ("zcache.promoted", self.promoted.into()),
+                ("zcache.rotated", self.rotated.into()),
+                ("zcache.lookups", all(self.lookups)),
+                ("zcache.hits", all(self.hits)),
+                ("zcache.carried", all(self.carried)),
+                ("zcache.hit_permille", (self.hit_ratio() * 1000.0).round() as u64),
+            ]
+        }
+        /// Lookups that found their block, complete or waited for, of all lookups: the sampled hits scaled, with the
+        /// waits, over the sampled lookups scaled (the exact counts where no lookup was sampled).
         pub fn hit_ratio(&self) -> f64 {
-            let found = f64::from(self.hits) + f64::from(self.waited);
-            found / (found + f64::from(self.misses) + f64::from(self.failed)).max(1.0)
+            let found = f64::from(self.hits) * f64::from(SAMPLED) + f64::from(self.waited);
+            let all = (f64::from(self.lookups) * f64::from(SAMPLED)).max(found + f64::from(self.misses) + f64::from(self.failed));
+            found / all.max(1.0)
         }
     }
 }
@@ -455,6 +520,7 @@ pub mod at {
     pub const LINE_COUNT: i32 = offset_of!(TapeView, line_count) as i32;
     pub const SOURCE_LEN: i32 = offset_of!(TapeView, source_len) as i32;
     pub const PRESENCE: i32 = offset_of!(TapeView, presence) as i32;
+    pub const CELLS: i32 = offset_of!(TapeView, cells) as i32;
 }
 
 #[cfg(test)]

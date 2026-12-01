@@ -1,6 +1,6 @@
 //! Generic structures in blocks, after MLDB's mapped structures (`mldb/plugins/behavior/mapped_value.h`,
 //! `mldb/utils/lightweight_hash.h`, `mldb/plugins/tabular/frozen_tables.h`): each one region of a block (its
-//! descriptor first, its arrays after it), reached by self-relative spans (`refs::Span`), so the host, the JIT and the
+//! descriptor first, its arrays after it), reached by self-relative spans (`RelSpan`), so the host, the JIT and the
 //! kernels read one layout where it lies. A [`Room`] hands out the region; a structure that outgrows it takes a
 //! bigger one from the same room and gives the old one back to its block's free list, as a vector's growth does.
 //!
@@ -18,12 +18,11 @@
 //! `rerail_vector::vector::Vector`, in the region a room gives (a relation's block: the facts layer's `Home`).
 
 use crate::block::Block;
-use crate::refs::Span;
+use rerail_delta_core::flat::RelSpan;
 use crate::region::Mutable;
 use crate::{Pod, structure};
 use std::marker::PhantomData;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
 
 
 /// What keeps a region's block leased while a structure holds the region (a facts layer's block handle).
@@ -175,18 +174,31 @@ struct Mem {
     base: *mut u8,
 }
 
-// SAFETY: `base` is its region's first byte, and the region is `Send` and `Sync`: what reads or writes through it is
-// the structure's (`BlockHash`, `BlockSorted`, …), whose own impls state when that crosses threads.
+// SAFETY: `base` is `region`'s first byte, and `Region` is `Send` and `Sync`: its bytes are reached only as the
+// structure holding it allows (written through its `&mut self`, or read only once frozen), as each one's own
+// `Send` and `Sync` say.
 unsafe impl Send for Mem {}
 unsafe impl Sync for Mem {}
 
 impl Mem {
+    /// A region of `bytes` for a structure, as its room hands it: not zeroed, so the structure writes each byte
+    /// before it reads it (its descriptor whole, its arrays as they fill).
     fn new(room: &dyn Room, bytes: usize, align: usize, name: &'static str) -> Mem {
         let bytes = bytes.max(8);
         let mut region = room.region(bytes, align, name);
         // Not zeroed (`Room`): its structure writes each byte before it reads it, its descriptor's every field first.
         let base = region.as_mut_ptr();
         Mem { region, base }
+    }
+
+    /// Points the span at `s` (in its region) at the `n` `T`s from `target` (in its region), as `Block::span`.
+    ///
+    /// # Safety
+    /// `s` is a span in its region that nothing else writes meanwhile.
+    unsafe fn span<T>(&self, s: *const RelSpan<T>, target: *const T, n: usize) {
+        // SAFETY: its region's bytes, which it holds.
+        let region = unsafe { rerail_delta_core::flat::Region::from_raw(self.base, self.region.len()) };
+        unsafe { &*s }.set(&region, target, n).unwrap_or_else(|e| panic!("a span in a structure's region to {n} items: {e:?}"));
     }
 
     #[inline]
@@ -284,6 +296,56 @@ pub fn hash_bytes(b: &[u8]) -> u64 {
     crate::mix(h, b.len() as i64)
 }
 
+/// `hash_bytes` of bytes given a piece at a time, so a value read as it streams (a string's unescaped characters) is
+/// hashed with nothing gathered: the same hash as of the pieces joined.
+#[derive(Clone, Copy, Debug)]
+pub struct HashBytes {
+    h: u64,
+    word: [u8; 8],
+    n: usize,
+    len: usize,
+}
+
+impl Default for HashBytes {
+    fn default() -> HashBytes {
+        HashBytes { h: crate::SEED, word: [0; 8], n: 0, len: 0 }
+    }
+}
+
+impl HashBytes {
+    pub fn push(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.word[self.n] = b;
+            self.n += 1;
+            if self.n == 8 {
+                self.h = crate::mix(self.h, i64::from_le_bytes(self.word));
+                self.n = 0;
+            }
+        }
+        self.len += bytes.len();
+    }
+
+    /// The bytes' length so far.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn finish(&self) -> u64 {
+        let mut h = self.h;
+        if self.n > 0 {
+            let mut w = [0u8; 8];
+            // copy: not block data: the hash's last partial word.
+            w[..self.n].copy_from_slice(&self.word[..self.n]);
+            h = crate::mix(h, i64::from_le_bytes(w));
+        }
+        crate::mix(h, self.len as i64)
+    }
+}
+
 structure! {
     /// A hash map's descriptor: `2^log` buckets (keys and values each an array, `kbytes` and `vbytes` an entry), then
     /// the guard key's bucket at index `2^log`, full when `guard` is 1. `len` counts the keys, the guard's too.
@@ -294,8 +356,8 @@ structure! {
         pub vbytes: u32,
         pub guard: u32,
         pub pad: u32,
-        pub keys: Span<u8>,
-        pub vals: Span<u8>,
+        pub keys: RelSpan<u8>,
+        pub vals: RelSpan<u8>,
     }
 }
 
@@ -329,19 +391,20 @@ impl<K: Key, V: Pod + Copy> BlockHash<K, V> {
         let (kat, vat) = (up8(size_of::<HashDesc>()), up8(size_of::<HashDesc>()) + up8(n * size_of::<K>()));
         let mem = Mem::new(room, vat + n * size_of::<V>(), align_of::<K>().max(align_of::<V>()), "a hash map");
         let (d, keys, vals) = (mem.at::<HashDesc>(0), mem.at::<K>(kat), mem.at::<V>(vat));
-        // SAFETY: the region was just taken for these.
+        // SAFETY: the region was just taken for these; each field of its descriptor written here.
         unsafe {
             for i in 0..n {
                 keys.add(i).write(K::GUARD);
             }
+            ((*d).len, (*d).guard, (*d).pad) = (0, 0, 0);
             (*d).log = log;
             (*d).len = 0;
             (*d).guard = 0;
             (*d).pad = 0;
             (*d).kbytes = size_of::<K>() as u32;
             (*d).vbytes = size_of::<V>() as u32;
-            Span::set(&raw const (*d).keys, keys.cast::<u8>(), n * size_of::<K>());
-            Span::set(&raw const (*d).vals, vals.cast::<u8>(), n * size_of::<V>());
+            mem.span(&raw const (*d).keys, keys.cast::<u8>(), n * size_of::<K>());
+            mem.span(&raw const (*d).vals, vals.cast::<u8>(), n * size_of::<V>());
         }
         mem
     }
@@ -685,8 +748,8 @@ structure! {
         pub kbytes: u32,
         pub vbytes: u32,
         pub pad: u32,
-        pub keys: Span<u8>,
-        pub vals: Span<u8>,
+        pub keys: RelSpan<u8>,
+        pub vals: RelSpan<u8>,
     }
 }
 
@@ -728,12 +791,11 @@ impl<K: Pod + Copy + Ord, V: Pod + Copy> BlockSorted<K, V> {
                 }
             }
             len = w;
-            (*d).len = len as u32;
+            ((*d).len, (*d).pad) = (len as u32, 0);
             (*d).kbytes = size_of::<K>() as u32;
             (*d).vbytes = size_of::<V>() as u32;
-            (*d).pad = 0;
-            Span::set(&raw const (*d).keys, keys.cast::<u8>(), len * size_of::<K>());
-            Span::set(&raw const (*d).vals, vals.cast::<u8>(), len * size_of::<V>());
+            mem.span(&raw const (*d).keys, keys.cast::<u8>(), len * size_of::<K>());
+            mem.span(&raw const (*d).vals, vals.cast::<u8>(), len * size_of::<V>());
         }
         BlockSorted { mem: Arc::new(mem), _t: PhantomData }
     }
@@ -864,8 +926,8 @@ structure! {
     pub struct StringsDesc {
         pub len: u32,
         pub pad: u32,
-        pub ends: Span<u64>,
-        pub bytes: Span<u8>,
+        pub ends: RelSpan<u64>,
+        pub bytes: RelSpan<u8>,
     }
 }
 
@@ -898,10 +960,12 @@ impl BlockStrings {
         let d = mem.at::<StringsDesc>(0);
         // SAFETY: the region was just taken for these.
         unsafe {
-            (*d).len = 0;
-            (*d).pad = 0;
-            Span::set(&raw const (*d).ends, mem.at::<u64>(eat), 0);
-            Span::set(&raw const (*d).bytes, mem.at::<u8>(bat), 0);
+            // At their room, none of it used yet: an append grows each in place (`set_len`).
+            mem.span(&raw const (*d).ends, mem.at::<u64>(eat), strings);
+            mem.span(&raw const (*d).bytes, mem.at::<u8>(bat), bytes);
+            (*d).ends.set_len(0);
+            (*d).bytes.set_len(0);
+            ((*d).len, (*d).pad) = (0, 0);
         }
         mem
     }
@@ -957,8 +1021,8 @@ impl BlockStrings {
                 // copy: growth: as above
                 std::ptr::copy_nonoverlapping(self.bytes().as_ptr(), (*d).bytes.as_ptr().cast_mut(), used);
                 (*d).len = n as u32;
-                (*d).ends.len.store(n as u64, Relaxed);
-                (*d).bytes.len.store(used as u64, Relaxed);
+                (*d).ends.set_len(n);
+                (*d).bytes.set_len(used);
             }
             (self.mem, self.cap) = (Arc::new(mem), cap);
         }
@@ -969,8 +1033,8 @@ impl BlockStrings {
             std::ptr::copy_nonoverlapping(s.as_ptr(), (*d).bytes.as_ptr().cast_mut().add(used), s.len());
             *(*d).ends.as_ptr().cast_mut().add(n) = (used + s.len()) as u64;
             (*d).len = n as u32 + 1;
-            (*d).ends.len.store(n as u64 + 1, Relaxed);
-            (*d).bytes.len.store((used + s.len()) as u64, Relaxed);
+            (*d).ends.set_len(n + 1);
+            (*d).bytes.set_len(used + s.len());
         }
         n
     }
@@ -996,8 +1060,8 @@ impl BlockStrings {
         // SAFETY: its descriptor.
         unsafe {
             (*d).len = 0;
-            (*d).ends.len.store(0, Relaxed);
-            (*d).bytes.len.store(0, Relaxed);
+            (*d).ends.set_len(0);
+            (*d).bytes.set_len(0);
         }
     }
 }
@@ -1257,7 +1321,7 @@ impl std::fmt::Debug for BlockInterner {
     }
 }
 
-/// `n` `T`s in one region, zeroed, fixed in length (a `Box<[T]>`'s place): read and written as a slice; an array of
+/// `n` `T`s in one region, each written as it is made (`from_iter`), fixed in length (a `Box<[T]>`'s place): read and written as a slice; an array of
 /// atomics is written through `&self`.
 pub struct BlockArray<T: Pod> {
     mem: Mem,
@@ -1283,10 +1347,11 @@ impl<T: Pod> BlockArray<T> {
 impl<T: Pod + Copy> BlockArray<T> {
     /// The `T`s of `items` (exactly `n`).
     pub fn from_iter(room: &dyn Room, n: usize, items: impl IntoIterator<Item = T>) -> Self {
-        let mut a = BlockArray::unwritten(room, n);
+        let a = BlockArray::unwritten(room, n);
         let mut i = 0;
         for v in items.into_iter().take(n) {
-            a[i] = v;
+            // SAFETY: below its `n`; each `T` written once, before any read.
+            unsafe { a.mem.at::<T>(0).add(i).write(v) };
             i += 1;
         }
         assert_eq!(i, n, "an array of {n} given {i}");
@@ -1320,7 +1385,8 @@ unsafe impl<T: Pod + Send> Send for Rec<T> {}
 unsafe impl<T: Pod + Sync> Sync for Rec<T> {}
 
 impl<T: Pod> Rec<T> {
-    /// A zeroed record, filled by `fill` (the record, and the `bytes_after` zeroed bytes after it for its children).
+    /// A record, filled by `fill`: the record, and the `bytes_after` bytes after it for its children, not zeroed, so
+    /// `fill` writes every byte that is read.
     pub fn new(room: &dyn Room, bytes_after: usize, fill: impl FnOnce(*mut T, *mut u8)) -> Self {
         let at = up8(size_of::<T>());
         let mem = Mem::new(room, at + bytes_after, align_of::<T>(), "a record");
@@ -1372,8 +1438,11 @@ impl<T: Pod> std::panic::RefUnwindSafe for Rec<T> {}
 
 /// A hash table of plain values in a block, hashed by what the caller computes (`hashbrown::HashTable`'s place): a
 /// value's slot found by its hash and the caller's equality, as a set of row ids is, whose rows lie elsewhere. Each
-/// slot is a tag of its value's hash (0: empty) and the value, in two arrays in the run's room. It grows (every value
-/// placed again by the caller's hash) past three quarters full.
+/// slot is a tag of its value's hash (`tag`; 0: empty) and the value, in two arrays in the run's room. A value's
+/// home slot is read from its tag (the tag's top bits), so growth past three quarters full, and a removal's shift, place
+/// each value again by its tag alone: nothing the values name is read again (a set of row ids hashed by rows that lie
+/// in hundreds of segments read every row once more each time it doubled). The tag is the hash mixed (`tag`), so any
+/// 64-bit hash whose bits vary serves.
 pub struct IdTable<T: Pod + Copy> {
     tags: crate::vector::Vector<u32>,
     vals: crate::vector::Vector<T>,
@@ -1421,10 +1490,19 @@ impl<T: Pod + Copy> IdTable<T> {
         self.tags.len()
     }
 
+    /// The tag of hash `h`: its bits mixed into the high half by one multiply, so every bit of `h` reaches the tag
+    /// and the home slot read from it. Fx's `finish` rotates its mixed bits into the low half, and the high half it
+    /// leaves depends on the low bits of its input alone: rows that differ in a node's document (its high bits) took
+    /// one home, and growth and lookups walked their runs. Never 0, the empty slot's.
     #[inline]
     fn tag(h: u64) -> u32 {
-        // Never 0, the empty slot's.
-        (h >> 32) as u32 | 1
+        (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32 | 1
+    }
+
+    /// The home slot of a value of tag `tag`: the tag's top bits, as many as the slots take (a power of two).
+    #[inline]
+    fn home(&self, tag: u32) -> usize {
+        ((u64::from(tag) * self.tags.len() as u64) >> 32) as usize
     }
 
     /// The slot of a value equal to `eq`'s, by its hash `h`.
@@ -1434,7 +1512,7 @@ impl<T: Pod + Copy> IdTable<T> {
             return None;
         }
         let (mask, tag) = (self.tags.len() - 1, Self::tag(h));
-        let mut i = h as usize & mask;
+        let mut i = self.home(tag);
         loop {
             let t = self.tags[i];
             if t == 0 {
@@ -1455,43 +1533,43 @@ impl<T: Pod + Copy> IdTable<T> {
         self.slot(h, eq).map(|i| &mut self.vals[i])
     }
 
-    /// `v`, which it does not hold, put in by its hash `h`; `hasher` hashes the values it holds when it grows.
-    pub fn insert_unique(&mut self, h: u64, v: T, hasher: impl Fn(&T) -> u64) -> &mut T {
+    /// `v`, which it does not hold, put in by its hash `h`.
+    pub fn insert_unique(&mut self, h: u64, v: T) -> &mut T {
         if 4 * (self.len + 1) > 3 * self.tags.len() {
-            self.grow(&hasher);
+            self.grow();
         }
-        let i = self.place(h, v);
+        let i = self.place(Self::tag(h), v);
         self.len += 1;
         &mut self.vals[i]
     }
 
-    fn place(&mut self, h: u64, v: T) -> usize {
+    fn place(&mut self, tag: u32, v: T) -> usize {
         let mask = self.tags.len() - 1;
-        let mut i = h as usize & mask;
+        let mut i = self.home(tag);
         while self.tags[i] != 0 {
             i = (i + 1) & mask;
         }
-        self.tags[i] = Self::tag(h);
+        self.tags[i] = tag;
         self.vals[i] = v;
         i
     }
 
-    /// Twice the slots (8 at least), every value placed again by `hasher`.
+    /// Twice the slots (8 at least), every value placed again by its tag. The old slots are walked in order, and a
+    /// home doubles with the slots, so the new slots are written in order too.
     #[cold]
-    fn grow(&mut self, hasher: &impl Fn(&T) -> u64) {
+    fn grow(&mut self) {
         let (tags, vals) = (std::mem::take(&mut self.tags), std::mem::take(&mut self.vals));
         self.make((2 * tags.len()).max(8));
         for (i, &t) in tags.iter().enumerate() {
             if t != 0 {
-                let v = vals[i];
-                self.place(hasher(&v), v);
+                self.place(t, vals[i]);
             }
         }
     }
 
-    /// A value equal to `eq`'s taken out (backward shift, so no slot is a tombstone); `hasher` places the values
-    /// after it again.
-    pub fn remove(&mut self, h: u64, eq: impl FnMut(&T) -> bool, hasher: impl Fn(&T) -> u64) -> Option<T> {
+    /// A value equal to `eq`'s taken out (backward shift, so no slot is a tombstone): the values after it in its run
+    /// placed again by their tags.
+    pub fn remove(&mut self, h: u64, eq: impl FnMut(&T) -> bool) -> Option<T> {
         let mut i = self.slot(h, eq)?;
         let v = self.vals[i];
         let mask = self.tags.len() - 1;
@@ -1500,9 +1578,9 @@ impl<T: Pod + Copy> IdTable<T> {
         // The values after it in its run placed again.
         i = (i + 1) & mask;
         while self.tags[i] != 0 {
-            let w = self.vals[i];
+            let (t, w) = (self.tags[i], self.vals[i]);
             self.tags[i] = 0;
-            self.place(hasher(&w), w);
+            self.place(t, w);
             i = (i + 1) & mask;
         }
         Some(v)
@@ -1516,6 +1594,12 @@ impl<T: Pod + Copy> IdTable<T> {
     /// Each value held, in slot order.
     pub fn iter(&self) -> impl Iterator<Item = &T> + '_ {
         self.tags.iter().zip(self.vals.iter()).filter(|(t, _)| **t != 0).map(|(_, v)| v)
+    }
+
+    /// The longest run of slots in use: how far a lookup can probe.
+    #[cfg(test)]
+    fn longest_run(&self) -> usize {
+        self.tags.iter().fold((0, 0), |(run, most), &t| if t != 0 { (run + 1, most.max(run + 1)) } else { (0, most) }).1
     }
 
     /// Each value held, to change in place (its hash, which placed it, kept).
@@ -1532,34 +1616,21 @@ impl<T: Pod + Copy> Clone for IdTable<T> {
 
 #[cfg(test)]
 mod tests {
+    /// `HashBytes` of pieces is `hash_bytes` of them joined, at every split and length (a word's partial tail too).
+    #[test]
+    fn a_streamed_hash_is_the_hash_of_the_bytes_joined() {
+        let bytes: Vec<u8> = (0..40u8).map(|b| b.wrapping_mul(37)).collect();
+        for n in 0..bytes.len() {
+            for cut in 0..=n {
+                let mut h = super::HashBytes::default();
+                h.push(&bytes[..cut]);
+                h.push(&bytes[cut..n]);
+                assert_eq!((h.finish(), h.len()), (super::hash_bytes(&bytes[..n]), n), "{n} bytes cut at {cut}");
+            }
+        }
+    }
+
     use super::*;
-
-    /// A structure made with no room inside an owner's scope (`within`) takes the owner's room; outside it, the
-    /// thread's stack; the scope before comes back at its end, nested or after a panic.
-    #[test]
-    fn a_structure_made_within_an_owner_takes_its_room() {
-        let owner = Arc::new(Block::anon(crate::block::kind::FACTS, 1 << 20));
-        let room: Arc<dyn Room> = Arc::new(InBlock(owner.clone()));
-        let in_owner = || {
-            let r = default_room().region(64, 8, "a test's");
-            Arc::ptr_eq(place_of(&r).expect("placed").0, &owner)
-        };
-        assert!(within(&room, in_owner), "the owner's block");
-        assert!(within(&room, || within(&room, in_owner) && in_owner()), "nested, and the outer scope after");
-        assert!(!in_owner(), "outside the scope, the thread's stack");
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| within(&room, || panic!("inside"))));
-        assert!(!in_owner(), "a panic's end restores the scope before");
-    }
-
-    /// What is made `long` lies in the thread's long-lived room (decision 0342, amended 2026-11-24), and the stack
-    /// is the room again after it.
-    #[test]
-    fn what_is_made_long_lies_in_the_threads_long_room() {
-        let r = long(|| default_room().region(64, 8, "a test's"));
-        assert!(r.owner().downcast_ref::<crate::long::InLong>().is_some(), "made long: a long room's slot");
-        let s = default_room().region(64, 8, "a test's");
-        assert!(s.owner().downcast_ref::<crate::scratch::OnStack>().is_some(), "after it: the stack");
-    }
 
     /// An id table in a block (`IdTable`, a set of row ids found by their rows' hashes) finds each id through growth,
     /// removals that move ids probed past the removed one back, and an id written again in its slot; ids whose hashes
@@ -1573,11 +1644,11 @@ mod tests {
         let mut set: IdTable<u32> = IdTable::new();
         for id in 0..3000u32 {
             assert_eq!(set.find(hash(&id), |&i| row(i) == row(id)), None);
-            set.insert_unique(hash(&id), id, hash);
+            set.insert_unique(hash(&id), id);
         }
         assert_eq!(set.len(), 3000);
         for id in (0..3000u32).step_by(3) {
-            assert_eq!(set.remove(hash(&id), |&i| row(i) == row(id), hash), Some(id));
+            assert_eq!(set.remove(hash(&id), |&i| row(i) == row(id)), Some(id));
         }
         assert_eq!(set.len(), 2000);
         for id in 0..3000u32 {
@@ -1587,21 +1658,31 @@ mod tests {
         assert!(set.find_mut(hash(&1), |&i| i == 1).map(|v| *v = 1).is_some());
         assert!(set.find_mut(hash(&0), |&i| i == 0).is_none(), "a removed id is not held");
     }
+
+    /// Rows that differ only in a node's document (an id's high bits), hashed by Fx (whose `finish` leaves its high half
+    /// unmixed), spread over the slots: no run of used slots grows long. Placed by the hash's high half as it came,
+    /// they shared a handful of homes.
+    #[test]
+    fn an_id_table_spreads_fx_hashes_of_ids_that_differ_in_their_high_bits() {
+        use std::hash::Hasher as _;
+        let hash = |d: u64| {
+            let mut h = rustc_hash::FxHasher::default();
+            h.write_i64((d << 32 | 5 << 18) as i64);
+            h.finish()
+        };
+        let mut set: IdTable<u32> = IdTable::new();
+        for d in 0..20_000u32 {
+            set.insert_unique(hash(u64::from(d)), d);
+        }
+        assert!(set.longest_run() < 200, "a run of {} slots", set.longest_run());
+        for d in (0..20_000u32).step_by(7) {
+            assert_eq!(set.find(hash(u64::from(d)), |&i| i == d).copied(), Some(d));
+        }
+    }
     use crate::block::kind;
 
     fn room() -> Arc<dyn Room> {
         Arc::new(InBlock(Arc::new(Block::anon(kind::FACTS, 1 << 24).with_free_list())))
-    }
-
-    /// A region past half a new block's size, just over a power of two (the strings' table: 33,554,500 bytes), takes
-    /// a block of its own that holds the free list's chunk for it, aligned to its size.
-    #[test]
-    fn an_anonymous_room_holds_a_region_past_a_power_of_two() {
-        let room = FreeRoom::large();
-        for bytes in [(32 << 20) + 68, (64 << 20) + 1, 100] {
-            let r = room.region(bytes, 8, "a test's region");
-            assert_eq!(r.len(), bytes);
-        }
     }
 
     #[test]
@@ -1653,5 +1734,43 @@ mod tests {
         }
         assert_eq!(t.intern(""), 1200);
         assert_eq!(t.get(1200), "");
+    }
+
+    /// A structure made with no room inside an owner's scope (`within`) takes the owner's room; outside it, the
+    /// thread's stack; the scope before comes back at its end, nested or after a panic.
+    #[test]
+    fn a_structure_made_within_an_owner_takes_its_room() {
+        let owner = Arc::new(Block::anon(crate::block::kind::FACTS, 1 << 20));
+        let room: Arc<dyn Room> = Arc::new(InBlock(owner.clone()));
+        let in_owner = || {
+            let r = default_room().region(64, 8, "a test's");
+            Arc::ptr_eq(place_of(&r).expect("placed").0, &owner)
+        };
+        assert!(within(&room, in_owner), "the owner's block");
+        assert!(within(&room, || within(&room, in_owner) && in_owner()), "nested, and the outer scope after");
+        assert!(!in_owner(), "outside the scope, the thread's stack");
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| within(&room, || panic!("inside"))));
+        assert!(!in_owner(), "a panic's end restores the scope before");
+    }
+
+    /// What is made `long` lies in the thread's long-lived room (decision 0342, amended 2026-11-24), and the stack
+    /// is the room again after it.
+    #[test]
+    fn what_is_made_long_lies_in_the_threads_long_room() {
+        let r = long(|| default_room().region(64, 8, "a test's"));
+        assert!(r.owner().downcast_ref::<crate::long::InLong>().is_some(), "made long: a long room's slot");
+        let s = default_room().region(64, 8, "a test's");
+        assert!(s.owner().downcast_ref::<crate::scratch::OnStack>().is_some(), "after it: the stack");
+    }
+
+    /// A region past half a new block's size, just over a power of two (the strings' table: 33,554,500 bytes), takes
+    /// a block of its own that holds the free list's chunk for it, aligned to its size.
+    #[test]
+    fn an_anonymous_room_holds_a_region_past_a_power_of_two() {
+        let room = FreeRoom::large();
+        for bytes in [(32 << 20) + 68, (64 << 20) + 1, 100] {
+            let r = room.region(bytes, 8, "a test's region");
+            assert_eq!(r.len(), bytes);
+        }
     }
 }

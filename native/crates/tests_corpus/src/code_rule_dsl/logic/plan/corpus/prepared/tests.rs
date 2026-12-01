@@ -139,7 +139,7 @@ use rerail_blocks::vector::Vector;
         crate::code_rule_dsl::logic::program_facts::write_version(&mut facts, "rule", &program);
         let document = crate::code_rule_dsl::logic::program_text::document(&facts, &[]).unwrap();
         let query = format!(
-            "{document}\n.decl negated(rel: symbol)\nnegated(rel) :- body(\"rule\", _, _, l), lit_atom(\"rule\", l, a), atom(\"rule\", a, rel, 1, _).\n.output negated\n"
+            "{document}\n.decl negated(rel: symbol) cross_file\nnegated(rel) :- body(\"rule\", _, _, l), lit_atom(\"rule\", l, a), atom(\"rule\", a, rel, 1, _).\n.output negated\n"
         );
         // Run as any rule is, over a corpus of one file: the program's facts are the query's own.
         let path = dir.join("query.rerail");

@@ -51,9 +51,10 @@ pos_top(r, s) :- pos_file(d, r), modnode(d, m), child(m, w, _), kind(w, "decorat
 // pos_class(r, c, x): a module-level class x of file r.
 .decl pos_class(r: symbol, c: node, x: symbol)
 pos_class(r, c, x) :- pos_top(r, c), kind(c, "class_definition"), def_name(c, x).
-// pos_member(r, "PostOpKind.X"): enum member X of a module-level class: `X = …` or `X: T …` in its body.
-.decl pos_member(r: symbol, enum: symbol, m: symbol)
-pos_member(r, e, @dot(e, x)) :- pos_class(r, c, e), field(c, "body", b), child(b, st, _), asgstmt(a, st),
+// pos_member(_, d, r, "PostOpKind.X"): enum member X of a module-level class of file r (document d): `X = …` or `X: T …`
+// in its body.
+.decl pos_member(d: doc, r: symbol, enum: symbol, m: symbol)
+pos_member(d, r, e, @dot(e, x)) :- pos_class(r, c, e), docof(c, d), field(c, "body", b), child(b, st, _), asgstmt(a, st),
     assign_target(a, t), kind(t, "identifier"), text(t, x).
 // pos_top_assign(r, a, x): module-level `x = …` or `x: T = …`.
 .decl pos_top_assign(r: symbol, a: node, x: symbol)
@@ -102,16 +103,16 @@ pos_verify_line(f, l) :- pos_verifier(f), within(c, f), call_name(c, x),
 .decl pos_bypass(why: symbol) cross_file staged
 pos_bypass(w) :- pos_module_bypass(_, w).
 pos_bypass("verifier missing") :- !pos_has_verifier(_).
-.decl pos_has_verifier(d: doc)
+.decl pos_has_verifier(d: doc) staged
 pos_has_verifier(d) :- pos_verifier(f), docof(f, d).
-.decl pos_module_bypass(d: doc, why: symbol)
+.decl pos_module_bypass(d: doc, why: symbol) staged
 pos_module_bypass(d, "boolean opt-out") :- pos_top_assign("allowlist", a, "ENFORCE_POST_OP_RUNTIME_ALLOWLIST"),
     docof(a, d).
 pos_module_bypass(d, "no signature verification") :- pos_verifier(f), !pos_verify_line(f, _), docof(f, d).
 pos_module_bypass(d, "early return") :- pos_verifier(f), pos_verify_line(f, _), v = min l : { pos_verify_line(f, l) },
     within(r, f), kind(r, "return_statement"), node_line_number(r, k), k < v, docof(f, d).
 .violation POSTOP203(at: node, why: symbol) "assert_post_op_symbol_signed: runtime post-op signature enforcement: {why}"
-POSTOP203(@place("l2070_batching/post_op.py", 1), w) :- pos_bypass(w), pos_allow_read(_), !pos_allow_broken().
+POSTOP203(@place("l2070_batching/post_op.py", 1), w) :- pos_bypass(w), pos_allow_read(_), !pos_allow_broken(_).
 
 // ---- the signed runtime registry ------------------------------------------------------------------------------------
 // pos_signed(e): an entry of the first module-level SIGNED_POST_OP_SYMBOLS assignment: a set, list or tuple of
@@ -128,12 +129,13 @@ pos_signed_assign(v) :- pos_signed_first(a), assign_value(a, v0), unparen(v0, v)
 // pos_signed_display(v): the value is a set, list or tuple display.
 .decl pos_signed_display(v: node)
 pos_signed_display(v) :- pos_signed_value(v), (kind(v, "set") ; kind(v, "list") ; kind(v, "tuple")).
-// pos_allow_broken(): the plugin's reader of the allowlist file raises, so the file gives no facts at all.
+// pos_allow_broken(f): the plugin's reader of the allowlist file raises, so the file gives no facts at all.
 // Cross-file: a gate over the allowlist file, read by every file's rules (decision 0652). Its causes are all that
-// file's, found there by its document (pos_allow_fault); the cross-file part reads that (decision 0677).
-.decl pos_allow_broken() cross_file
-pos_allow_broken() :- pos_allow_fault(_).
-.decl pos_allow_fault(d: doc)  // allowlist module d's reader raises
+// file's, found there by its document (pos_allow_fault); the cross-file part reads that (decision 0677). A name, not a
+// nullary flag: staged before the program and read by each file's rules in that file (decision 0729 rule 4).
+.decl pos_allow_broken(f: symbol) cross_file staged
+pos_allow_broken("allowlist") :- pos_allow_fault(_).
+.decl pos_allow_fault(d: doc) staged  // allowlist module d's reader raises
 pos_allow_fault(d) :- pos_allow_read(d), !pos_has(d, "symbols").
 pos_allow_fault(d) :- pos_allow_read(d), !pos_has(d, "display").
 pos_allow_fault(d) :- pos_allow_read(d), pos_signed_display(v), docof(v, d), child(v, c, _),
@@ -144,13 +146,17 @@ pos_allow_fault(d) :- pos_allow_read(d), !pos_has(d, "signature").
 pos_has(d, "symbols") :- pos_signed_first(a), docof(a, d).
 pos_has(d, "display") :- pos_signed_display(v), docof(v, d).
 pos_has(d, "signature") :- pos_sig_at(a, _), docof(a, d).
-.violation FACT_EXTRACTION_FAILED(at: node) code "FACT-EXTRACTION-FAILED"
+.violation FACT_EXTRACTION_FAILED(at: node) cross_file code "FACT-EXTRACTION-FAILED"
     "post_op_side_effects could not extract the runtime allowlist from l2070_batching/post_op_allowlist.py"
-FACT_EXTRACTION_FAILED(@place("l2070_batching/post_op_allowlist.py", 1)) :- pos_allow_broken().
+FACT_EXTRACTION_FAILED(@place("l2070_batching/post_op_allowlist.py", 1)) :- pos_allow_broken(_).
 .decl pos_earlier_assign(a: node, x: symbol)
 pos_earlier_assign(a, x) :- pos_top_assign(r, a, x), pos_top_assign(r, b, x), earlier(b, a).
-.decl pos_signed(e: symbol)
-pos_signed(e) :- pos_signed_display(v), child(v, c, _), str_const(c, e), pos_allow_read(_), !pos_allow_broken().
+// pos_signed_at(d, e): the entries as allowlist module d writes them, its own rows (RR326: read at `_`); pos_signed(e):
+// those the plugin reads, when no reader of the list raises. Apart, so a file's rows read no relation of the run's.
+.decl pos_signed_at(d: doc, e: symbol) staged
+pos_signed_at(d, e) :- pos_signed_display(v), child(v, c, _), str_const(c, e), docof(v, d), pos_allow_read(d).
+.decl pos_signed(e: symbol) cross_file staged
+pos_signed(e) :- pos_signed_at(_, e), !pos_allow_broken(_).
 
 // POSTOP204: broad authority.
 .decl pos_broad(e: symbol)
@@ -163,43 +169,43 @@ POSTOP204(@place("l2070_batching/post_op.py", 1), e) :- pos_signed(e),
     ( !glob("{assertion.,decoder.DomainPostOpDecoderKind.,materializer.}**", e) ; pos_broad(e) ).
 
 // POSTOP205 / POSTOP206: the registry equals the closed interpreter's symbols.
-.decl pos_reachable(e: symbol)
-pos_reachable(e) :- pos_top("post_op", f), kind(f, "function_definition"), def_name(f, "post_op_runtime_symbol"),
-    within(s, f), str_part(s, _, e, _, _), glob("{assertion.,materializer.}**", e).
-pos_reachable(cat("decoder.", m)) :- pos_member("specs", "DomainPostOpDecoderKind", m).
+.decl pos_reachable(d: doc, e: symbol) staged  // by its document (RR326): read at `_`
+pos_reachable(d, e) :- pos_top("post_op", f), kind(f, "function_definition"), def_name(f, "post_op_runtime_symbol"),
+    within(s, f), str_part(s, _, e, _, _), glob("{assertion.,materializer.}**", e), docof(f, d).
+pos_reachable(d, cat("decoder.", m)) :- pos_member(d, "specs", "DomainPostOpDecoderKind", m).
 .violation POSTOP205(at: node, entry: symbol) "{entry}: reachable exact post-op operation is absent from the signed runtime registry"
-POSTOP205(@place("l2070_batching/post_op.py", 1), e) :- pos_reachable(e), !pos_signed(e).
+POSTOP205(@place("l2070_batching/post_op.py", 1), e) :- pos_reachable(_, e), !pos_signed(e).
 .violation POSTOP206(at: node, entry: symbol) "{entry}: signed runtime symbol has no reachable closed interpreter operation"
-POSTOP206(@place("l2070_batching/post_op.py", 1), e) :- pos_signed(e), !pos_reachable(e).
+POSTOP206(@place("l2070_batching/post_op.py", 1), e) :- pos_signed(e), !pos_reachable(_, e).
 
 // ---- the three signatures -------------------------------------------------------------------------------------------
 // Python's base64.b64decode drops characters outside the alphabet, so "…==\n\t!!!" still verifies: strip them.
 // POSTOP202: the runtime registry, signed as "post_op_runtime_allowlist" with ALLOWLIST_SIGNATURE: the first
 // module-level `ALLOWLIST_SIGNATURE: str = "…"` (or `= NEEDS_SIGNING` / `= UNSIGNED`); none reads as unsigned.
 allow_entry("pos_runtime", e) :- pos_signed(e).
-.decl pos_runtime_sig(s: symbol, i: number)
-pos_runtime_sig(s, i) :- pos_sig_at(a, s), visit_index(a, i), docof(a, d), pos_allow_read(d).
+.decl pos_runtime_sig(d: doc, s: symbol, i: number)
+pos_runtime_sig(d, s, i) :- pos_sig_at(a, s), visit_index(a, i), docof(a, d), pos_allow_read(d).
 .decl pos_sig_at(a: node, s: symbol)
 pos_sig_at(a, s) :- pos_top_assign("allowlist", a, "ALLOWLIST_SIGNATURE"), field(a, "type", _),
     assign_value(a, v), (str_const(v, s) ; kind(v, "identifier"), text(v, s), unsigned_sig(s)).
-.decl pos_runtime_sig_ok(s: symbol)
-pos_runtime_sig_ok(s) :- pos_runtime_sig(s, i), i = min j : { pos_runtime_sig(_, j) }, !pos_allow_broken().
-allow_sig("pos_runtime", "post_op_runtime_allowlist", @replace_all(s, "[^A-Za-z0-9+/=]", "")) :- pos_runtime_sig_ok(s).
-allow_sig("pos_runtime", "post_op_runtime_allowlist", "NEEDS_SIGNING") :- !pos_runtime_sig_ok(_).
+.decl pos_runtime_sig_ok(d: doc, s: symbol) staged  // by the allowlist module's document (RR326)
+pos_runtime_sig_ok(d, s) :- pos_runtime_sig(d, s, i), i = min j : { pos_runtime_sig(d, _, j) }, !pos_allow_broken(_).
+allow_sig("pos_runtime", "post_op_runtime_allowlist", @replace_all(s, "[^A-Za-z0-9+/=]", "")) :- pos_runtime_sig_ok(_, s).
+allow_sig("pos_runtime", "post_op_runtime_allowlist", "NEEDS_SIGNING") :- !pos_runtime_sig_ok(_, _).
 .violation POSTOP202(at: node) "runtime post-op allowlist signature is invalid; exact executable post-op symbols require the maintainer signing key"
 POSTOP202(@place("l2070_batching/post_op.py", 1)) :- !allow_status("pos_runtime", "valid").
 
 // POSTOP201: the post-op surface, signed as "post_op_surface" with POST_OP_SURFACE_SIGNATURE.
-.decl pos_surface(e: symbol)
-pos_surface(m) :- pos_member("post_op", e, m), (e = "PostOpKind" ; e = "PostOpBehavior").
-pos_surface(m) :- pos_member("specs", "DomainPostOpDecoderKind", m).
-pos_surface(cat("post_op_factory.", x)) :- pos_top("post_op", f), kind(f, "function_definition"), !op(f, "async"),
+.decl pos_surface(d: doc, e: symbol) staged  // by its document (RR326): read at `_`
+pos_surface(d, m) :- pos_member(d, "post_op", e, m), (e = "PostOpKind" ; e = "PostOpBehavior").
+pos_surface(d, m) :- pos_member(d, "specs", "DomainPostOpDecoderKind", m).
+pos_surface(d, cat("post_op_factory.", x)) :- pos_top("post_op", f), kind(f, "function_definition"), !op(f, "async"), docof(f, d),
     def_name(f, x), suffix("_post_op", x).
-pos_surface(cat("post_op_spec.", x)) :- pos_class("specs", c, x), suffix("Spec", x), pos_dataclass(c).
+pos_surface(d, cat("post_op_spec.", x)) :- pos_class("specs", c, x), suffix("Spec", x), pos_dataclass(c), docof(c, d).
 // pos_dataclass(c): decorated `@dataclass` or `@dataclass(…)`, by bare name.
 .decl pos_dataclass(c: node)
 pos_dataclass(c) :- decorator(c, e), (g = e ; field(e, "function", g)), kind(g, "identifier"), text(g, "dataclass").
-allow_entry("pos_surface", e) :- pos_surface(e).
+allow_entry("pos_surface", e) :- pos_surface(_, e).
 allow_sig("pos_surface", "post_op_surface", s) :- option("surfaceSignature", s).
 allow_sig("pos_surface", "post_op_surface",
     "emKOwGOeajpPhSrYX3SEMcDDgJEjK05SpABfUYhg2WFXVJH4GzV55DwdK9Ddy6zisH4M5r1bh1T8OOkaWQYqBg==") :-
@@ -210,8 +216,9 @@ POSTOP201(@place("l2070_batching/post_op.py", 1)) :- !allow_status("pos_surface"
 // POSTOP001 / POSTOP002: every PostOpKind / PostOpBehavior member (of post_op.py or post_op_specs.py) has a fate.
 // The signed record is "member=fate" for every member, signed as "post_op_side_effects". A member without an
 // override is audit_required. When the record does not verify, no override is trusted.
-.decl pos_enum_member(m: symbol)
-pos_enum_member(m) :- pos_member(r, e, m), (r = "post_op" ; r = "specs"), (e = "PostOpKind" ; e = "PostOpBehavior").
+// A finding at a path that negates it binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl pos_enum_member(d: doc, m: symbol) cross_file staged  // by its document (RR326): read at `_`
+pos_enum_member(d, m) :- pos_member(d, r, e, m), (r = "post_op" ; r = "specs"), (e = "PostOpKind" ; e = "PostOpBehavior").
 // POST_OP_FATE_OVERRIDES, or the option fateOverrides ("member=fate" items).
 .decl pos_override(m: symbol, fate: symbol)
 pos_override(m, f) :- option("fateOverrides", s), match("(?<m>[^=]*)=(?<f>.*)", s).
@@ -227,8 +234,8 @@ pos_default_override("PostOpKind.MATERIALIZE_RESULT", "keep_terminal").
 pos_debt("audit_required"). pos_debt("delete_after_inline"). pos_debt("move_to_domain_step").
 pos_debt("move_to_plan_effect"). pos_debt("move_to_sql").
 .decl pos_fate(m: symbol, fate: symbol)   // under the overrides as written
-pos_fate(m, f) :- pos_enum_member(m), pos_override(m, f).
-pos_fate(m, "audit_required") :- pos_enum_member(m), !pos_override(m, _).
+pos_fate(m, f) :- pos_enum_member(_, m), pos_override(m, f).
+pos_fate(m, "audit_required") :- pos_enum_member(_, m), !pos_override(m, _).
 allow_entry("pos_fates", cat(m, "=", f)) :- pos_fate(m, f).
 allow_sig("pos_fates", "post_op_side_effects", s) :- option("fatesSignature", s).
 allow_sig("pos_fates", "post_op_side_effects",
@@ -237,16 +244,21 @@ allow_sig("pos_fates", "post_op_side_effects",
 .decl pos_trusted(m: symbol, fate: symbol)
 pos_trusted(m, f) :- pos_override(m, f), allow_status("pos_fates", "valid").
 .violation POSTOP001(at: node, member: symbol) "{member}: post-op fate override no longer exists; remove it and re-sign"
-POSTOP001(@place("l2070_batching/post_op.py", 1), m) :- pos_trusted(m, _), !pos_enum_member(m).
+POSTOP001(@place("l2070_batching/post_op.py", 1), m) :- pos_trusted(m, _), !pos_enum_member(_, m).
 .violation POSTOP002(at: node, member: symbol, fate: symbol) "{member}: post-op fate is {fate}; burn it down before approving"
-POSTOP002(@place("l2070_batching/post_op.py", 1), m, f) :- pos_enum_member(m), pos_trusted(m, f), pos_debt(f).
-POSTOP002(@place("l2070_batching/post_op.py", 1), m, "audit_required") :- pos_enum_member(m), !pos_trusted(m, _).
+POSTOP002(@place("l2070_batching/post_op.py", 1), m, f) :- pos_enum_member(_, m), pos_trusted(m, f), pos_debt(f).
+POSTOP002(@place("l2070_batching/post_op.py", 1), m, "audit_required") :- pos_enum_member(_, m), !pos_trusted(m, _).
 
 // POSTOP000: the fate record does not verify and the plugin's list of findings is otherwise empty (FACT-EXTRACTION-FAILED
-// is the fact engine's, not the plugin's, so it does not count). pos_any collects the other codes.
-.decl pos_any()
-pos_any() :- POSTOP200(_, _, _). pos_any() :- POSTOP203(_, _). pos_any() :- POSTOP204(_, _).
-pos_any() :- POSTOP205(_, _). pos_any() :- POSTOP206(_, _). pos_any() :- POSTOP202(_).
-pos_any() :- POSTOP201(_). pos_any() :- POSTOP001(_, _). pos_any() :- POSTOP002(_, _, _).
+// is the fact engine's, not the plugin's, so it does not count). pos_any collects the other codes, of every file: a
+// finding of the run negates it, binding no document (decision 0729, RR324), so it is made by a stage, by code (a
+// name, not a nullary flag: rule 4).
+.decl pos_any(c: symbol) cross_file staged
+// pos_found(d, c): a finding of code c at a node of document d, each file's (RR326).
+.decl pos_found(d: doc, c: symbol) staged
+pos_found(d, "POSTOP200") :- POSTOP200(n, _, _), docof(n, d).
+pos_any("POSTOP200") :- pos_found(_, "POSTOP200"). pos_any("POSTOP203") :- POSTOP203(_, _). pos_any("POSTOP204") :- POSTOP204(_, _).
+pos_any("POSTOP205") :- POSTOP205(_, _). pos_any("POSTOP206") :- POSTOP206(_, _). pos_any("POSTOP202") :- POSTOP202(_).
+pos_any("POSTOP201") :- POSTOP201(_). pos_any("POSTOP001") :- POSTOP001(_, _). pos_any("POSTOP002") :- POSTOP002(_, _, _).
 .violation POSTOP000(at: node) "allowlist signature is invalid; rerun the signing command before treating this as clean"
-POSTOP000(@place("l2070_batching/post_op.py", 1)) :- !allow_status("pos_fates", "valid"), !pos_any().
+POSTOP000(@place("l2070_batching/post_op.py", 1)) :- !allow_status("pos_fates", "valid"), !pos_any(_).

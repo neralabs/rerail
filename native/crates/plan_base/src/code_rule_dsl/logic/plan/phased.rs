@@ -18,6 +18,9 @@ pub mod git {
     pub const SOURCE_BLOB: &str = "git_selected_source_blob";
     pub const SELECTED_DIRECTORY: &str = "git_selected_directory";
     pub const INPUTS: [&str; 9] = [ROOT, VIEW, REPOSITORY, LOCATION, TREE, COMMIT, SELECTION, SOURCE_BLOB, SELECTED_DIRECTORY];
+    /// The relations the runner answers from Git's objects, asked by a request each (`corpus::git`): rows of the
+    /// repository, of no document.
+    pub const ANSWERS: [&str; 4] = ["git_view_revision_of", "git_revision_of", "git_object_of", "git_inventory_child_of"];
 }
 
 /// The analysis history's inputs (`corpus::analysis_history`).
@@ -36,6 +39,9 @@ pub mod source_languages {
     pub const SUFFIX: &str = "git_inventory_host_suffix";
     pub const NAME: &str = "git_inventory_host_name";
     pub const PATH: &str = "workspace_language_path";
+    /// The engine's own source-language facts (`corpus::inputs`): its grammars' suffixes, the registry's version and
+    /// the stored tapes' version, bound as facts where a program reads them. The run's rows, of no document.
+    pub const ENGINE: [&str; 3] = ["source_grammar_suffix", "source_grammar_registry", "source_tape_version"];
 
     pub fn is_input(relation: &str) -> bool {
         matches!(relation, REGISTRY | SUFFIX | NAME | PATH)
@@ -135,9 +141,30 @@ pub struct DeclaredKeys(pub std::sync::Arc<Vec<(String, Keyed)>>);
 #[derive(Default)]
 struct KeyFiles(std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, (Option<std::time::SystemTime>, u64, std::sync::Arc<Vec<(String, Keyed)>>)>>);
 
+/// The keys each file declares as the run read it (`declared_in`): a file is looked at once a run. A one-file edit of
+/// callreal asked a file's keys for each setting of each file's memo entry, a `stat` each: 75 ms of its 4 s of CPU.
+#[derive(Default)]
+struct RunKeyFiles(std::sync::Mutex<std::collections::HashMap<(std::path::PathBuf, String), std::sync::Arc<Vec<(String, Keyed)>>>>);
+
 /// The keys the directive `directive` of the `.rerail` file at `path` declares (`.export` items with a key, or every
-/// `.keyed` item): none for a file that is not there or does not parse.
+/// `.keyed` item): none for a file that is not there or does not parse. As the run first read it (`RunKeyFiles`).
 fn declared_in(path: &std::path::Path, directive: &str) -> std::sync::Arc<Vec<(String, Keyed)>> {
+    // Outside a run (a caller with none), the file's state as the process holds it.
+    if rerail_prof::code_rule_dsl::logic::profile::run_own().is_none() {
+        return declared_in_file(path, directive);
+    }
+    let run = rerail_prof::code_rule_dsl::logic::profile::local::<RunKeyFiles>();
+    let at = (path.to_path_buf(), directive.to_owned());
+    if let Some(keys) = run.0.lock().expect("the run's declared keys").get(&at) {
+        return std::sync::Arc::clone(keys);
+    }
+    let keys = declared_in_file(path, directive);
+    run.0.lock().expect("the run's declared keys").insert(at, std::sync::Arc::clone(&keys));
+    keys
+}
+
+/// `declared_in` from the file, read once a process for each state of it (`KeyFiles`).
+fn declared_in_file(path: &std::path::Path, directive: &str) -> std::sync::Arc<Vec<(String, Keyed)>> {
     let meta = std::fs::metadata(path).ok();
     let stamp = (meta.as_ref().and_then(|m| m.modified().ok()), meta.as_ref().map_or(0, |m| m.len()));
     let files = rerail_prof::code_rule_dsl::logic::profile::shared::<KeyFiles>();
@@ -213,4 +240,26 @@ pub fn bind_keys(more: impl IntoIterator<Item = (String, Keyed)>) -> rerail_prof
     }
     all.sort();
     rerail_prof::code_rule_dsl::logic::profile::bind(DeclaredKeys(std::sync::Arc::new(all)))
+}
+
+#[cfg(test)]
+mod tests {
+    /// A file's declared keys are read once a run (`declared_in`): a run that asks them again reads no file, and a
+    /// later run reads the file as it is then. Outside a run, the file as it is.
+    #[test]
+    fn a_files_declared_keys_are_read_once_a_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("core.rerail");
+        let keys = |p: &std::path::Path| super::declared_in(p, "keyed").iter().map(|(r, k)| format!("{r} {k:?}")).collect::<Vec<_>>();
+        std::fs::write(&path, ".keyed a by_path\n").unwrap();
+        assert_eq!(keys(&path), vec![format!("a {:?}", super::Keyed::ByPath(None))]);
+        {
+            let _run = rerail_prof::code_rule_dsl::logic::profile::test_run();
+            let first = keys(&path);
+            std::fs::write(&path, ".keyed a by_path, b whole\n").unwrap();
+            assert_eq!(keys(&path), first, "the run reads the file once");
+        }
+        let _run = rerail_prof::code_rule_dsl::logic::profile::test_run();
+        assert_eq!(keys(&path).len(), 2, "a later run reads it as it is");
+    }
 }

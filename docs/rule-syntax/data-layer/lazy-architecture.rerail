@@ -383,8 +383,8 @@ la_ffind("LA-012", f, l) :- la_fact(f, _, _, _, _), !la_legacy(f), la_first(f, "
 .decl la_defer(d: doc, s: symbol, k: number, j: number, l: number, t: symbol)
 la_defer(d, s, k, j, l, t) :- la_fact(f, d, s, _, x), suffix("_lazy", x), !la_pure(f), node_line_number(f, k),
     la_deferred(f, c, t), visit_index(c, j), node_line_number(c, l).
-la_hit("LA-009", d, l, s) :- la_defer(d, s, k, i, l, t), la_eager_delegate(t),
-    i = min j : { la_defer(d, s, k, j, _, t2), la_eager_delegate(t2) }.
+la_hit("LA-009", d, l, s) :- la_defer(d, s, k, i, l, t), la_eager_delegate(_, t),
+    i = min j : { la_defer(d, s, k, j, _, t2), la_eager_delegate(_, t2) }.
 la_ffind("LA-002", f, l) :- la_at(f, "intent", _), la_at(f, "io", l).
 la_ffind("LA-003", f, l) :- la_fact(f, d, _, _, _), la_in(d, "feature"), la_is(f, "public"), !la_lazy(f),
     la_at(f, "io", l), !la_at(f, "intent", _).
@@ -410,11 +410,11 @@ la_server_phase("lower"). la_server_phase("compile"). la_server_phase("preproces
 la_server_phase("post_op").
 // la_eager_delegate(s): fact s does plan I/O itself, or calls something whose symbol ends in a plan I/O name. The
 // linter looks a deferred symbol up in every file's facts (facts_by_symbol): this is the set of those names, each
-// file's own, and a deferring file reads it by name (a stage, decision 0709; decision 0695).
-.decl la_eager_delegate(s: symbol) staged
-la_eager_delegate(s) :- la_fact(t, _, s, _, _), la_canon(t), la_has(t, "io").
-la_eager_delegate(s) :- la_fact(t, _, s, _, _), la_canon(t), la_call(t, c), la_func(c, g),
-    la_local_last(t, g, x), la_set("PLAN_IO_NAMES", x).
+// file's own, by its document (RR326), and a deferring file reads it by name at `_` (a stage, decision 0709; 0695).
+.decl la_eager_delegate(d: doc, s: symbol) staged
+la_eager_delegate(d, s) :- la_fact(t, _, s, _, _), la_canon(t), la_has(t, "io"), docof(t, d).
+la_eager_delegate(d, s) :- la_fact(t, _, s, _, _), la_canon(t), la_call(t, c), la_func(c, g),
+    la_local_last(t, g, x), la_set("PLAN_IO_NAMES", x), docof(t, d).
 
 // LA-008: in a transaction module, f (the last fact named f) and f_async: f uses grammar calls, f_async async
 // plan or grammar calls, each directly or down its calls. At f.
@@ -467,7 +467,7 @@ allow_sig("lazy_architecture", "lint_lazy_architecture", s) :- la_script_line(_,
 LA(@place(p, l), c, s) :- la_find(c, p, _, s), !la_allowed(cat(c, "::", s)), l = min k : { la_find(c, p, k, s) }.
 
 // The plugin checks the signature before reporting; a list that fails it is the only finding.
-.violation LA_000(at: node) code "LA-000" "The lazy-architecture allowlist has been modified without re-signing."
+.violation LA_000(at: node) cross_file code "LA-000" "The lazy-architecture allowlist has been modified without re-signing."
 LA_000(@place("scripts/lint_lazy_architecture.py", 1)) :- allow_sig("lazy_architecture", _, _),
     !allow_status("lazy_architecture", "valid").
 .gate LA_000
@@ -487,7 +487,7 @@ LA_budget(@place(".ratchet-baselines/lint_lazy_architecture.json", 1), c) :- la_
 .decl la_over(c: symbol) cross_file staged
 la_over(c) :- la_ceil(c, n), count : { la_hit(c, _, _, _) } > n.
 // Like the signature check, only where the script itself is present.
-.violation LA_000_budget(at: node) code "LA-000" "Could not load the lazy-architecture budget."
+.violation LA_000_budget(at: node) cross_file code "LA-000" "Could not load the lazy-architecture budget."
 .gate LA_000_budget
 LA_000_budget(@place(".ratchet-baselines/lint_lazy_architecture.json", 1)) :- allow_sig("lazy_architecture", _, _),
     la_set("RULES", c), !la_ceil(c, _).

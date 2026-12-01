@@ -7,8 +7,8 @@ use crate::code_rule_dsl::logic::program_image::Builder;
 use crate::code_rule_dsl::logic::program_image::build::T;
 use crate::code_rule_dsl::logic::program_image::manager::{Cx, ProgramPass, ProgramW};
 use crate::code_rule_dsl::logic::plan::body;
-use crate::code_rule_dsl::logic::program_image::{Cell, Lit as L, LitRef, RuleRef, Slot, TermRef, Version};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use crate::code_rule_dsl::logic::program_image::{Cell, Lit as L, LitRef, RuleId, RuleRef, Slot, TermRef, Version};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod factorize;
 mod push;
@@ -32,12 +32,12 @@ pub(super) fn t_of<'a>(v: &'a Version, rule: RuleRef<'a>, t: TermRef<'a>) -> T<'
     }
 }
 
-/// One round of `locate_all`: every relation the chunks hand on (an export, or a file-local output) given a location
-/// column, so each of its rows names its document (decision 0052). A relation without one, `r(p, l)`, is derived by
-/// the chunks as `r_at(d, p, l)` (`r_at_` where the program has an `r_at` of its own), `d` a document its rules bind
-/// (from `node`, `doc`, `tape_line`, …, a document column left unnamed included, a node through `node(d, n, …)`, or a
-/// file's path through `doc(d, p, …)`, decision 0665), and the cross-file part reads `r(p, l) :- r_at(_, p, l)`. A relation that file-local rules also read, a lattice, or
-/// one whose rule binds no location is left, and named in `blocked`: its rows are not attributable.
+/// `locate_all`: every relation the chunks hand on (an export, or a file-local output) given a location column, so each
+/// of its rows names its document (decision 0052). A relation without one, `r(p, l)`, is derived by the chunks as
+/// `r_at(d, p, l)` (`r_at_` where the program has an `r_at` of its own), `d` a document its rules bind (a document
+/// column, one left unnamed, or a node through `docof`), and the cross-file part reads `r(p, l) :- r_at(_, p, l)`.
+/// Decision 0729's key (rule 2) leaves few such: a relation whose rule binds no document is left, named in `blocked`,
+/// and the run keeps no per-file memo. Nothing is moved to the cross-file part: placement is declared.
 #[derive(Default)]
 pub struct Locate {
     pub located: Vec<String>,
@@ -52,67 +52,11 @@ impl Locate {
 }
 
 /// Every relation the chunks hand on made to name its document per row, so a file's rows can be memoised (decision
-/// 0052): `Locate`, and a relation a round leaves (its rows name no document) moved to the cross-file part
-/// (`MoveCrossFile`, decision 0290), with every file-local relation that reads it, and the program located again,
-/// until every row handed on is located. The chunks then hand on only located rows, and the per-file memo holds for the
-/// rest of the program. The relations located; the `Err` names the moved relations where a round blocks one the moves
-/// cannot place, which none is.
-///
-/// A move makes cross-file rules of the moved relations' file-local ones: each is pushed as every cross-file rule is
-/// (`PushLocalJoins`, its helpers added to `pushed`'s), so its file-local joins stay in the chunks and the cross part
-/// reads no base relation and no node (decisions 0677, 0727): a combined run's `violation`, moved for a policy's
-/// `@place` rule, keeps every other finding's location lookups per file.
-pub fn locate_all(p: &mut crate::code_rule_dsl::logic::program_image::manager::Pipeline<'_>, pushed: &mut PushLocalJoins) -> Result<Vec<String>, Vec<String>> {
-    let mut moved: Vec<String> = Vec::new();
-    let mut located: Vec<String> = Vec::new();
-    // Whether a move since the last push left cross-file rules unpushed. The moves come first, every round of them,
-    // and one push after (a push a round made the data layer's preparation a push per moved relation: minutes); the
-    // push's helpers are file-local, located in turn (a round more), and pushed again only where that moved more.
-    let mut unpushed = false;
-    loop {
-        let mut locate = Locate::default();
-        p.program(&mut locate);
-        located.extend(locate.located);
-        if locate.blocked.is_empty() {
-            if !unpushed {
-                return Ok(located);
-            }
-            unpushed = false;
-            let mut again = PushLocalJoins { leave: pushed.made.clone(), ..PushLocalJoins::default() };
-            p.program(&mut again);
-            for m in again.made {
-                if !pushed.made.contains(&m) {
-                    pushed.made.push(m);
-                }
-            }
-            continue;
-        }
-        let fresh: Vec<String> = locate.blocked.into_iter().filter(|r| !moved.contains(r)).collect();
-        if fresh.is_empty() {
-            moved.sort();
-            return Err(moved);
-        }
-        moved.extend(fresh.iter().cloned());
-        p.program(&mut MoveCrossFile(fresh));
-        unpushed = true;
-    }
-}
-
-/// A round of `locate_all`'s move: the relations a round of `Locate` left, their rows naming no document,
-/// qualified `CROSS_FILE` (decision 0290). The split then holds them cross-file, with their file-local readers, and the
-/// program is located again (`preparation::run`).
-pub struct MoveCrossFile(pub Vec<String>);
-
-impl ProgramPass for MoveCrossFile {
-    const NAME: &'static str = "move the relations naming no document to the cross-file part";
-    fn settings(&self) -> Vec<u8> {
-        self.0.join("\n").into_bytes()
-    }
-    fn run(&mut self, _cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
-        let words: Vec<(&str, &str)> = self.0.iter().flat_map(|r| [(r.as_str(), super::CROSS_FILE), (r.as_str(), super::MOVED_CROSS_FILE)]).collect();
-        w.on()?.fields().add_qualifiers(&words);
-        Ok(())
-    }
+/// 0052): `Locate`, once. The relations located, or those left.
+pub fn locate_all(p: &mut crate::code_rule_dsl::logic::program_image::manager::Pipeline<'_>) -> Result<Vec<String>, Vec<String>> {
+    let mut locate = Locate::default();
+    p.program(&mut locate);
+    locate.result()
 }
 
 /// How a located rule names its document.
@@ -124,15 +68,6 @@ enum Doc {
     Unnamed(usize, usize),
     /// Through a node it binds, by `docof`.
     Through(Slot),
-    /// Through a file's path it binds or writes out (decision 0665): body literal `.0`'s column `.1`, by
-    /// `doc(d, p, …)` of `.2` columns.
-    ByPath(usize, usize, usize),
-    /// Through a node it leaves unnamed (decision 0680): body literal `.0`'s node column `.1`, `_`, named and read by
-    /// `docof`.
-    Wild(usize, usize),
-    /// Through a relation of values it reads (decision 0680): body literal `.0`, read from that relation's located
-    /// twin at the document.
-    Twin(usize),
 }
 
 /// A rule of the located program, in order: kept, made from a target's rule, or a target read from its located form.
@@ -140,10 +75,6 @@ enum Item<'v> {
     Keep(RuleRef<'v>),
     Made { rule: RuleRef<'v>, at: usize, doc: Doc },
     ReadAt { rel: String, at: usize, width: usize },
-    /// A target its file-local rules also read, keyed by a file's path in column `col` (decision 0665): it stays, and
-    /// `at` is derived beside it, `r_at(d, …) :- r(…), doc(d, p, …)` of `doc_width` columns; the cross-file part
-    /// reads `r_at(_, …)` for it.
-    Relay { rel: String, at: usize, width: usize, col: usize, doc_width: usize },
 }
 
 impl ProgramPass for Locate {
@@ -164,31 +95,14 @@ impl ProgramPass for Locate {
             .iter()
             .map(String::as_str)
             .chain(f.outputs().filter(|o| file_local.contains(*o) && !f.qualified(o, crate::code_rule_dsl::logic::plan::fields::PART_OUT)))
-            .filter(|r| local.contains(r) && locations.get(*r).is_none_or(|v| v.is_empty()))
+            // An output of the run's values alone (`views`) is the cross part's, written once: no file's rows to locate.
+            .filter(|r| local.contains(r) && !views.contains(*r) && locations.get(*r).is_none_or(|v| v.is_empty()))
             .map(str::to_owned)
             .collect();
-        // A covered view of values a cross-file rule reads whose rows over every file are the union of each chunk's
-        // (`FileLocal::relayed_views`, decisions 0680, 0708) is relayed by its located twin where each of its rules
-        // finds its document: the family is derived once, in the chunks, and the cross part reads values with their
-        // document. Where a rule finds none, its rows name no document, and the cross part derives its own
-        // (`crossing`'s `projected`): such a view is left, not blocked.
-        let view_targets: BTreeSet<String> = split.relayed_views.iter().filter(|q| local.contains(q.as_str()) && !targets.contains(*q)).cloned().collect();
-        let targets: BTreeSet<String> = targets.into_iter().chain(view_targets.iter().cloned()).collect();
         // A node places its row by `docof`, a base relation of every program that answers every id (a node, a line, a
         // comment no node is, a match), made an input where the program does not read it (`needs_docof`). `node`
         // holds nodes alone: a comment's row placed through it was dropped.
         let docof_read = f.is_input("docof");
-        // `doc`'s width, where it is an input: a path key's row names its document through it (decision 0665).
-        let doc_width = f.columns("doc").filter(|_| f.is_input("doc")).map(|c| c.len());
-        // The columns a row's document is found through, by `doc(d, p, …)`: `doc`'s path, and the path keys that hold a
-        // path as it is (`FileLocal::paths`). A name built from a path (`cat(p, "::", q)`) is a key the split places by,
-        // but `doc` holds no such name: a row relayed by one was found in no document, and dropped.
-        let path_keys = |rel: &str| -> rerail_blocks::vector::Vector<usize> {
-            match super::path_key_column(rel) {
-                Some(c) if !f.derives(rel) => rerail_blocks::vector![c],
-                _ => split.paths.get(rel).cloned().unwrap_or_default(),
-            }
-        };
         let node_typed = |rel: &str, c: usize| f.column_type(rel, c) == Some("node");
         let doc_type = f.column_type("node", 0).unwrap_or("int");
         // How many rules of a file-local head read each relation (not their own): a target read so is blocked.
@@ -203,9 +117,7 @@ impl ProgramPass for Locate {
         let mut ats: Vec<(String, Vec<(String, String)>)> = Vec::new();
         let mut names: HashSet<String> = f.decls().iter().map(|d| v.text(d.name()).to_owned()).collect();
         // The relayed targets, by name, with their `at`'s name: the cross-file part's reads of each are made reads of it.
-        // `rewired`: a relay an earlier round made is read by a cross-file rule a later round's move made (0290).
         let mut relayed: HashMap<String, String> = HashMap::new();
-        let mut rewired = false;
         // A request (`WORLD`'s, a language's or the engine's) is asked by the cross-file part's fixpoint, a load's in its cone of requests
         // (decision 0065 §2a), which reads no base relation: located, its rule would read `doc` there. It is left, and
         // moved there with its readers, as a relation whose rows name no document is. C's `c_pp_tu_req(tu, spec)` over
@@ -249,9 +161,8 @@ impl ProgramPass for Locate {
                 doc_cols.remove(&x);
             }
         }
-        // How a rule of a located relation names its document, where `twin_ok` holds the relations of values it may
-        // read it through.
-        let find_doc = |rule: RuleRef<'_>, twin_ok: &BTreeSet<String>| -> Option<Doc> {
+        // How a rule of a located relation names its document.
+        let find_doc = |rule: RuleRef<'_>| -> Option<Doc> {
             let positive = || {
                 rule.body().enumerate().filter_map(|(i, l)| match l.view() {
                     L::Atom(a) if !a.neg() => Some((i, a)),
@@ -276,46 +187,9 @@ impl ProgramPass for Locate {
                 return Some(Doc::Unnamed(i, c));
             }
             // A node that places its read's row: a node column of an input, or of a derived relation located by the
-            // split. A node a relation of values holds, one with no location column (`spot(s)`, a place of any path),
-            // is no document of its row: its row's is its located form's (`Doc::Twin`, decision 0680).
+            // split.
             let places = |rel: &str, c: usize| node_typed(rel, c) && (!f.derives(rel) || locations.get(rel).is_some_and(|cs| !cs.is_empty()));
-            if let Some(n) = positive().find_map(|(_, a)| a.args().enumerate().find_map(|(c, t)| t.var().filter(|_| places(v.rel_name(a.rel()), c)))) {
-                return Some(Doc::Through(n));
-            }
-            if let Some(w) = doc_width
-                && let Some((i, c)) = positive().find_map(|(i, a)| path_keys(v.rel_name(a.rel())).into_iter().find(|&c| matches!(a.args().nth(c), Some(TermRef::Var(_) | TermRef::Str(_)))).map(|c| (i, c)))
-            {
-                return Some(Doc::ByPath(i, c, w));
-            }
-            // A node left unnamed: each row of its relation is its node's document's (decision 0680).
-            if let Some((i, c)) = positive().find_map(|(i, a)| a.args().enumerate().find(|(c, t)| matches!(t, TermRef::Wild) && node_typed(v.rel_name(a.rel()), *c)).map(|(c, _)| (i, c))) {
-                return Some(Doc::Wild(i, c));
-            }
-            positive().find_map(|(i, a)| twin_ok.contains(v.rel_name(a.rel())).then_some(Doc::Twin(i)))
-        };
-        // The relations of values a located rule may read its document through (decision 0680): file-local, derived,
-        // with no location column (each row one document's), each rule of which finds its document. The greatest such.
-        let mut twin_ok: BTreeSet<String> = by_head
-            .keys()
-            .copied()
-            .filter(|q| file_local.contains(*q) && f.derives(q) && !f.lattice(q) && f.columns(q).is_some() && locations.get(*q).is_none_or(|c| c.is_empty()))
-            .map(str::to_owned)
-            .collect();
-        loop {
-            let bad: Vec<String> = twin_ok.iter().filter(|q| by_head[q.as_str()].iter().any(|&r| find_doc(r, &twin_ok).is_none())).cloned().collect();
-            if bad.is_empty() {
-                break;
-            }
-            for q in bad {
-                twin_ok.remove(&q);
-            }
-        }
-        // The relation a rule's twin read names, where its document is found so.
-        let twin_read = |rule: RuleRef<'_>, doc: Doc| -> Option<String> {
-            match doc {
-                Doc::Twin(i) => rule.body().nth(i).and_then(|l| l.atom()).map(|a| v.rel_name(a.rel()).to_owned()),
-                _ => None,
-            }
+            positive().find_map(|(_, a)| a.args().enumerate().find_map(|(c, t)| t.var().filter(|_| places(v.rel_name(a.rel()), c)))).map(Doc::Through)
         };
         let alloc = |rel: &str, names: &mut HashSet<String>, ats: &mut Vec<(String, Vec<(String, String)>)>, cols: &[(&str, &str)]| -> usize {
             let mut at = format!("{rel}_at");
@@ -329,98 +203,32 @@ impl ProgramPass for Locate {
             ats.len() - 1
         };
         let mut at_of: HashMap<String, usize> = HashMap::new();
-        let mut wanted: Vec<String> = Vec::new();
         // An output read by file-local rules is looked at again once the other targets are (`again`): a reader the
         // round places through its twin (`resolved(k, q) :- answer(k, q)`, made `resolved_at`'s) no longer reads it,
         // so it is located itself, its node-holding body left in the chunks. Blocked only if a reader still reads it.
         let mut queue: std::collections::VecDeque<(String, bool)> = targets.iter().map(|r| (r.clone(), false)).collect();
         while let Some((rel, again)) = queue.pop_front() {
             let rel = &rel;
-            let left = view_targets.contains(rel);
             if requests.contains(rel.as_str()) {
-                if !left {
-                    self.blocked.push(rel.clone());
-                }
+                self.blocked.push(rel.clone());
                 continue;
             }
             let read_locally = readers.get(rel.as_str()).is_some_and(|&n| n > 0) || f.qualified(rel, crate::code_rule_dsl::logic::plan::fields::PART_LOCAL_READ);
-            // Read locally but keyed by a path: each row's document is its path's (decision 0665).
-            let key = split.paths.get(rel.as_str()).and_then(|c| c.first().copied()).filter(|_| read_locally && !f.lattice(rel));
-            // A relay made in an earlier round (`r_at…(d, …) :- r(…), doc(…)`) is not made again: a cross-file rule that
-            // reads the target now (a reader a later round's move took to the cross-file part, `MoveCrossFile`) reads it.
-            // Looked for where it is read (`key`) alone, its name made once.
-            let earlier = key.and_then(|_| {
-                let at = format!("{rel}_at");
-                rules.iter().find(|r| head(r).starts_with(&at) && {
-                    let read = reads(r);
-                    read.contains(rel.as_str()) && read.contains("doc")
-                })
-            });
-            if let (Some(_), Some(r)) = (key, earlier) {
-                relayed.insert(rel.clone(), head(r).to_owned());
-                rewired = true;
-                continue;
-            }
-            if let (Some(col), Some(doc_width), Some(cols)) = (key, doc_width, f.columns(rel)) {
-                let mut at = format!("{rel}_at");
-                while names.contains(&at) {
-                    at.push('_');
-                }
-                let mut at_cols = vec![("d".to_owned(), doc_type.to_owned())];
-                at_cols.extend(cols.iter().map(|(n, t)| ((*n).to_owned(), (*t).to_owned())));
-                names.insert(at.clone());
-                let k = ats.len();
-                relayed.insert(rel.clone(), at.clone());
-                ats.push((at, at_cols));
-                at_of.insert(rel.clone(), k);
-                items.push(Item::Relay { rel: rel.clone(), at: k, width: cols.len(), col, doc_width });
-                self.located.push(rel.clone());
-                continue;
-            }
             if read_locally && !again && outputs.contains(rel.as_str()) {
                 queue.push_back((rel.clone(), true));
                 continue;
             }
             let Some(cols) = f.columns(rel).filter(|_| !f.lattice(rel) && !(read_locally && outputs.contains(rel.as_str()))) else {
-                if !left {
-                    self.blocked.push(rel.clone());
-                }
+                self.blocked.push(rel.clone());
                 continue;
             };
             let of_rel: Vec<RuleRef<'_>> = items.iter().filter_map(|i| if let Item::Keep(r) = i { Some(*r) } else { None }).filter(|r| head(r) == rel).collect();
-            let Some(made) = of_rel.iter().map(|&rule| find_doc(rule, &twin_ok).map(|doc| (rule, doc))).collect::<Option<Vec<(RuleRef<'_>, Doc)>>>() else {
-                if !left {
-                    self.blocked.push(rel.clone());
-                }
+            let Some(made) = of_rel.iter().map(|&rule| find_doc(rule).map(|doc| (rule, doc))).collect::<Option<Vec<(RuleRef<'_>, Doc)>>>() else {
+                self.blocked.push(rel.clone());
                 continue;
             };
-            // A covered view is relayed only where the twins it is placed through read no covered view but one of them or
-            // a relayed one: each twin's rules are new readers of what they read, and a covered view's cover would not
-            // hold them (`pt_callee_t` through `pt_callee`'s twin, a reader of `pt_wsmod`). Left to the cross part's own
-            // copy.
-            if left {
-                let mut chain: BTreeSet<String> = BTreeSet::from([rel.clone()]);
-                let mut work: Vec<String> = made.iter().filter_map(|&(rule, doc)| twin_read(rule, doc)).collect();
-                while let Some(q) = work.pop() {
-                    if chain.insert(q.clone()) {
-                        for &rule in by_head.get(q.as_str()).into_iter().flatten() {
-                            work.extend(find_doc(rule, &twin_ok).and_then(|doc| twin_read(rule, doc)));
-                        }
-                    }
-                }
-                let foreign = chain.iter().filter(|q| *q != rel).flat_map(|q| by_head.get(q.as_str()).into_iter().flatten()).any(|r| {
-                    r.body().filter_map(|l| match l.view() {
-                        L::Atom(a) | L::Agg { atom: a, .. } => Some(v.rel_name(a.rel())),
-                        _ => None,
-                    }).any(|x| views.contains(x) && !chain.contains(x) && !view_targets.contains(x))
-                });
-                if foreign {
-                    continue;
-                }
-            }
             let k = alloc(rel, &mut names, &mut ats, &cols);
             at_of.insert(rel.clone(), k);
-            wanted.extend(made.iter().filter_map(|&(rule, doc)| twin_read(rule, doc)));
             if read_locally {
                 // Read by file-local rules too, its rows of values (decision 0680): kept, its located twin made beside
                 // it, and the cross-file part's readers read the twin, as a relay's.
@@ -441,28 +249,11 @@ impl ProgramPass for Locate {
             items.push(Item::ReadAt { rel: rel.clone(), at: k, width: cols.len() });
             self.located.push(rel.clone());
         }
-        // The located twins the located rules read their documents through (decision 0680), each made beside its
-        // relation from its rules, as a target's located form is; and those their rules read through, in turn.
-        while let Some(q) = wanted.pop() {
-            if at_of.contains_key(&q) {
-                continue;
-            }
-            let cols = f.columns(&q).expect("a twin's columns");
-            let k = alloc(&q, &mut names, &mut ats, &cols);
-            at_of.insert(q.clone(), k);
-            for &rule in by_head.get(q.as_str()).into_iter().flatten() {
-                let doc = find_doc(rule, &twin_ok).expect("a twin's rule finds its document");
-                wanted.extend(twin_read(rule, doc));
-                items.push(Item::Made { rule, at: k, doc });
-            }
-            self.located.push(q);
-        }
-        // A twin's own rules stay (decision 0680), read or not: the split reads its family's rows by them.
-        if self.located.is_empty() && !rewired {
+        if self.located.is_empty() {
             return Ok(());
         }
         let input = w.input().clone();
-        let needs_docof = !docof_read && items.iter().any(|i| matches!(i, Item::Made { doc: Doc::Through(..) | Doc::Wild(..), .. }));
+        let needs_docof = !docof_read && items.iter().any(|i| matches!(i, Item::Made { doc: Doc::Through(..), .. }));
         let b = w.derive()?;
         if needs_docof {
             if !f.declared("docof") {
@@ -481,15 +272,56 @@ impl ProgramPass for Locate {
         let read_back: Vec<(&str, &str)> = items.iter().filter_map(|i| if let Item::ReadAt { rel, .. } = i { Some((rel.as_str(), super::READ_LOCATED)) } else { None }).collect();
         b.fields().add_qualifiers(&read_back);
         const D: &str = "__located_d";
-        // A node a located rule left unnamed (`Doc::Wild`).
-        const N: &str = "__located_n";
+        // A relayed target's rows, as one relation of the cross part's own (`<target>_of_at`), projected from its
+        // located form: what a read that counts rows needs (an aggregate's, a native rank's), where a located form's
+        // rows, one a document, would count a row of two files twice.
+        let mut of_at: HashMap<String, String> = HashMap::new();
+        let mut project = |b: &mut Builder<'_>, names: &mut HashSet<String>, read: &str| -> Result<String, String> {
+            if let Some(p) = of_at.get(read) {
+                return Ok(p.clone());
+            }
+            let at = relayed.get(read).ok_or_else(|| format!("{read}: not a relayed target"))?;
+            let mut p = format!("{read}_of_at");
+            while names.contains(&p) {
+                p.push('_');
+            }
+            names.insert(p.clone());
+            let cols = f.columns(read).ok_or_else(|| format!("{read}: a relayed target's columns"))?;
+            b.fields().declare(&p, &cols);
+            let vars: Vec<String> = (0..cols.len()).map(|i| format!("__c{i}")).collect();
+            let vars: Vec<T<'_>> = vars.iter().map(|c| T::Var(c.as_str())).collect();
+            let mut args = vec![T::Wild];
+            args.extend(vars.iter().cloned());
+            b.rule().head(p.as_str(), &vars).atom(at.as_str(), &args).finish()?;
+            // It stays in the cross part, as a target read back from its located form does (decision 0665).
+            b.fields().add_qualifiers(&[(p.as_str(), super::READ_LOCATED)]);
+            of_at.insert(read.to_owned(), p.clone());
+            Ok(p)
+        };
+        /// An aggregate's atom renamed to its relation's projection.
+        struct Counted<'a>(&'a HashMap<String, String>, &'a Version);
+        impl crate::code_rule_dsl::logic::program_image::build::Rewrite for Counted<'_> {
+            fn atom_as(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>) -> Option<(String, bool, bool)> {
+                self.0.get(self.1.rel_name(a.rel())).map(|p| (p.clone(), a.neg(), a.gated()))
+            }
+        }
         for item in items {
             match item {
-                Item::Keep(r) if (!local.contains(head(&r)) || (projected.contains(head(&r)) && !view_targets.contains(head(&r)))) && r.body().filter_map(|l| l.atom()).any(|a| relayed.contains_key(v.rel_name(a.rel()))) => {
-                    // A cross-file rule reading a relayed target reads its located form. So does a covered view the cross
-                    // part derives its own of (decision 0708, `crossing`'s `projected`), and a chunk's located form holds
-                    // the target's rows, each with its document. A view only the chunks derive, or one relayed itself
-                    // (`view_targets`), reads the target in its own chunk.
+                Item::Keep(r) if (!local.contains(head(&r)) || projected.contains(head(&r))) && r.body().filter_map(|l| l.atom()).any(|a| relayed.contains_key(v.rel_name(a.rel()))) => {
+                    // A cross-file rule reading a relayed target reads its located form: a chunk's located form holds the
+                    // target's rows, each with its document.
+                    // An aggregate over one counts its rows: it reads the target's projection (`project`), not the
+                    // located form (decision 0727's `rf_global_class`, `count { rf_named_class(x, _, _) }`). Left
+                    // naming the target, it kept the target an export with no location column, and the memo off.
+                    let mut counted: HashMap<String, String> = HashMap::new();
+                    for l in r.body() {
+                        if let L::Agg { atom: a, .. } = l.view()
+                            && relayed.contains_key(v.rel_name(a.rel()))
+                        {
+                            let read = v.rel_name(a.rel());
+                            counted.insert(read.to_owned(), project(b, &mut names, read)?);
+                        }
+                    }
                     let args: Vec<T<'_>> = r.head().args().map(|t| t_of(&input, r, t)).collect();
                     let mut rb = b.rule().source(r.id()).head(head(&r), &args);
                     for l in r.body() {
@@ -499,6 +331,7 @@ impl ProgramPass for Locate {
                                 args.extend(a.args().map(|t| t_of(&input, r, t)));
                                 rb.atom_with(relayed[v.rel_name(a.rel())].as_str(), &args, a.neg(), a.gated())
                             }
+                            L::Agg { atom: a, .. } if counted.contains_key(v.rel_name(a.rel())) => rb.lit_with(&input, r, l, &mut Counted(&counted, v)),
                             _ => rb.lit(&input, r, l),
                         };
                     }
@@ -507,19 +340,10 @@ impl ProgramPass for Locate {
                 Item::Keep(r) => {
                     b.keep(&input, r);
                 }
-                Item::Relay { rel, at, width, col, doc_width } => {
-                    let cols: Vec<String> = (0..width).map(|i| format!("__c{i}")).collect();
-                    let vars: Vec<T<'_>> = cols.iter().map(|c| T::Var(c.as_str())).collect();
-                    let mut args = vec![T::Var(D)];
-                    args.extend(vars.iter().cloned());
-                    let mut doc = vec![T::Var(D), vars[col].clone()];
-                    doc.extend((2..doc_width).map(|_| T::Wild));
-                    b.rule().head(ats[at].0.as_str(), &args).atom(rel.as_str(), &vars).atom("doc", &doc).finish()?;
-                }
                 Item::Made { rule, at, doc } => {
                     let mut args: Vec<T<'_>> = vec![match doc {
                         Doc::Var(s) => T::VarAtom(rule.var(s)),
-                        Doc::Unnamed(..) | Doc::Through(..) | Doc::ByPath(..) | Doc::Wild(..) | Doc::Twin(_) => T::Var(D),
+                        Doc::Unnamed(..) | Doc::Through(..) => T::Var(D),
                     }];
                     args.extend(rule.head().args().map(|t| t_of(&input, rule, t)));
                     let mut rb = b.rule().source(rule.id()).head(ats[at].0.as_str(), &args);
@@ -529,26 +353,8 @@ impl ProgramPass for Locate {
                                 let args: Vec<T<'_>> = a.args().enumerate().map(|(k, t)| if k == c { T::Var(D) } else { t_of(&input, rule, t) }).collect();
                                 rb.atom_with(a.rel(), &args, a.neg(), a.gated())
                             }
-                            (Doc::Wild(j, c), L::Atom(a)) if j == i => {
-                                let args: Vec<T<'_>> = a.args().enumerate().map(|(k, t)| if k == c { T::Var(N) } else { t_of(&input, rule, t) }).collect();
-                                rb.atom_with(a.rel(), &args, a.neg(), a.gated())
-                            }
-                            (Doc::Twin(j), L::Atom(a)) if j == i => {
-                                let mut args = vec![T::Var(D)];
-                                args.extend(a.args().map(|t| t_of(&input, rule, t)));
-                                rb.atom_with(ats[at_of[v.rel_name(a.rel())]].0.as_str(), &args, a.neg(), a.gated())
-                            }
                             _ => rb.lit(&input, rule, l),
                         };
-                    }
-                    if let Doc::ByPath(i, c, width) = doc {
-                        let path = rule.body().nth(i).and_then(|l| l.atom()).and_then(|a| a.args().nth(c)).expect("the path key's term");
-                        let mut args = vec![T::Var(D), t_of(&input, rule, path)];
-                        args.extend((2..width).map(|_| T::Wild));
-                        rb = rb.atom("doc", &args);
-                    }
-                    if let Doc::Wild(..) = doc {
-                        rb = rb.atom("docof", &[T::Var(N), T::Var(D)]);
                     }
                     if let Doc::Through(n) = doc {
                         rb = rb.atom("docof", &[T::VarAtom(rule.var(n)), T::Var(D)]);
@@ -570,7 +376,6 @@ impl ProgramPass for Locate {
         // kept it an export without a location column, and the run's memo was off: p297's `rr_rankq29` on the
         // 300-file bench, a relation of the format strings' values (`brace_arg(v, k, "")`, `v` a symbol).
         let ranks = b.about_rows("native_rank");
-        let mut projected: HashMap<String, String> = HashMap::new();
         let mut out = crate::code_rule_dsl::logic::program_image::Rows::new();
         let mut changed = false;
         for row in ranks.as_ref().iter() {
@@ -582,28 +387,10 @@ impl ProgramPass for Locate {
             for c in [2, 3].into_iter().filter(|_| !rank_local) {
                 let Some(Cell::Str(a)) = row.get(c) else { continue };
                 let read = b.text(*a).to_owned();
-                let Some(at) = relayed.get(&read).cloned() else { continue };
-                let through = match projected.get(&read) {
-                    Some(p) => p.clone(),
-                    None => {
-                        let mut p = format!("{read}_of_at");
-                        while names.contains(&p) {
-                            p.push('_');
-                        }
-                        names.insert(p.clone());
-                        let cols = f.columns(&read).ok_or_else(|| format!("{read}: a relayed target's columns"))?;
-                        b.fields().declare(&p, &cols);
-                        let vars: Vec<String> = (0..cols.len()).map(|i| format!("__c{i}")).collect();
-                        let vars: Vec<T<'_>> = vars.iter().map(|c| T::Var(c.as_str())).collect();
-                        let mut args = vec![T::Wild];
-                        args.extend(vars.iter().cloned());
-                        b.rule().head(p.as_str(), &vars).atom(at.as_str(), &args).finish()?;
-                        // It stays in the cross part, as a target read back from its located form does (decision 0665).
-                        b.fields().add_qualifiers(&[(p.as_str(), super::READ_LOCATED)]);
-                        projected.insert(read.clone(), p.clone());
-                        p
-                    }
-                };
+                if !relayed.contains_key(&read) {
+                    continue;
+                }
+                let through = project(b, &mut names, &read)?;
                 row[c] = Cell::Str(b.atom(&through));
                 changed = true;
             }
@@ -670,30 +457,145 @@ pub(super) struct Round<'v> {
     pub(super) nullary: Vec<String>,
 }
 
+impl Round<'_> {
+    /// It declares no relation away and qualifies none: its program is its rules and declarations alone.
+    fn plain(&self) -> bool {
+        self.undeclared.is_empty() && self.no_inline.is_empty() && self.strategy.is_empty() && self.nullary.is_empty()
+    }
+}
+
 pub(super) fn write(b: &mut Builder<'_>, input: &Version, round: &Round<'_>) -> Result<(), String> {
-    write_onto(b, input, round, false, true)
+    write_onto(b, input, round, false, true).map(drop)
 }
 
 /// `write`, into a derivation of `input` that is itself a derivation (`first` false): its rules' sources are its
 /// own rules' sources, as `product_demand::Program::derive` records them.
 pub(super) fn write_derived(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, first: bool) -> Result<(), String> {
-    write_onto(b, input, round, false, first)
+    write_onto(b, input, round, false, first).map(drop)
 }
 
 /// A round's program as an overlay of `input` holding only what the round changes (the rules it rewrites or drops
 /// removed, the ones it makes added), and its split, carried from `input`'s across that edit: a round costs its
 /// change, where a derivation of the whole program split it whole.
-pub(super) fn candidate(input: &std::sync::Arc<Version>, round: &Round<'_>) -> Result<(std::sync::Arc<Version>, std::sync::Arc<FileLocal>), String> {
+pub(super) fn candidate(input: &std::sync::Arc<Version>, round: &Round<'_>) -> Result<Candidate, String> {
     let mut b = Builder::on(input);
-    write_onto(&mut b, input, round, true, true)?;
-    let candidate = b.finish_overlay()?;
-    let split = crate::code_rule_dsl::logic::program_image::manager::carried::<FileLocal>(input, &candidate)?;
-    Ok((candidate, split))
+    let ids = write_onto(&mut b, input, round, true, true)?;
+    let v = b.finish_overlay()?;
+    let split = crate::code_rule_dsl::logic::program_image::manager::carried::<FileLocal>(input, &v)?;
+    let mut rules: HashMap<String, Vec<RuleId>> = HashMap::new();
+    for (m, id) in round.rules.iter().zip(ids) {
+        rules.entry(made_key(input, m)).or_default().push(id);
+    }
+    Ok(Candidate { v, split, rules, decls: round.decls.iter().cloned().collect(), plain: round.plain() })
+}
+
+/// A round's candidate program (`candidate`), with what the next round's is written against (`candidate_after`).
+pub(super) struct Candidate {
+    pub(super) v: std::sync::Arc<Version>,
+    pub(super) split: std::sync::Arc<FileLocal>,
+    /// Its round's rules by content (`made_key`), each with its id in `v`.
+    rules: HashMap<String, Vec<RuleId>>,
+    decls: BTreeMap<String, Vec<(String, String)>>,
+    /// Its round declares no relation away and qualifies none (`Round::plain`).
+    plain: bool,
+}
+
+/// A round's program as an edit of the last round's candidate (`prev`, of the same `input`): its rules of the same
+/// content kept there, the others removed, and its new ones added, and its split carried from `prev`'s. Two rounds of
+/// a push differ by the rules held back a level, where each differs from `input` by the whole push: carried from
+/// `input`, every round of `points_to`'s push changed 132 of its 669 relations, and its split was made whole.
+pub(super) fn candidate_after(input: &std::sync::Arc<Version>, prev: &Candidate, round: &Round<'_>) -> Result<Candidate, String> {
+    if !prev.plain || !round.plain() {
+        return candidate(input, round);
+    }
+    let mut left = prev.rules.clone();
+    let mut rules: HashMap<String, Vec<RuleId>> = HashMap::new();
+    let mut new: Vec<(String, &Made<'_>)> = Vec::new();
+    for m in &round.rules {
+        let key = made_key(input, m);
+        match left.get_mut(&key).and_then(|ids| ids.pop()) {
+            Some(id) => rules.entry(key).or_default().push(id),
+            None => new.push((key, m)),
+        }
+    }
+    let mut b = Builder::on(&prev.v);
+    for id in left.into_values().flatten() {
+        b.remove(id);
+    }
+    let decls: BTreeMap<String, Vec<(String, String)>> = round.decls.iter().cloned().collect();
+    for rel in prev.decls.keys().filter(|rel| !decls.contains_key(*rel)) {
+        b.fields().undeclare(rel);
+    }
+    for (rel, cols) in decls.iter().filter(|(rel, cols)| prev.decls.get(*rel) != Some(*cols)) {
+        let cols: Vec<(&str, &str)> = cols.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+        b.fields().declare(rel, &cols);
+    }
+    for (key, m) in new {
+        let id = if m.kept { b.keep_into(input, m.src) } else { write_made(&mut b, input, m, true)? };
+        rules.entry(key).or_default().push(id);
+    }
+    let v = b.finish_overlay()?;
+    assert!(!cfg!(debug_assertions) || v.rules().count() == round.rules.len(), "a round's program written as an edit of the last's holds {} rules, the round {}", v.rules().count(), round.rules.len());
+    let split = crate::code_rule_dsl::logic::program_image::manager::carried::<FileLocal>(&prev.v, &v)?;
+    if std::env::var_os("RERAIL_SPLIT_CHECK").is_some() {
+        let fresh = candidate(input, round)?;
+        let shown = |v: &Version| {
+            let mut r: Vec<String> = v.rules().map(|r| v.show_rule(r)).collect();
+            r.sort();
+            r
+        };
+        assert_eq!(shown(&v), shown(&fresh.v), "a round's program written as an edit of the last's differs from it written from its input");
+        assert_eq!(split.local, fresh.split.local, "a round's split carried from the last's differs from one carried from its input");
+    }
+    Ok(Candidate { v, split, rules, decls, plain: true })
+}
+
+/// A rule of a round by its content: two rounds' rules of one key are the same rule of `input`'s terms.
+fn made_key(input: &Version, m: &Made<'_>) -> String {
+    use std::fmt::Write;
+    let mut s = format!("{}{}", if m.kept { 'k' } else { 'm' }, m.src.id().0);
+    if m.kept {
+        return s;
+    }
+    let terms = |s: &mut String, args: &[NOwned<'_>]| {
+        for a in args {
+            let _ = write!(s, "{:?},", t_from(input, m.src, a));
+        }
+    };
+    match &m.head {
+        None => s.push_str("|="),
+        Some((rel, args)) => {
+            let _ = write!(s, "|{rel}(");
+            terms(&mut s, args);
+        }
+    }
+    for it in &m.body {
+        match it {
+            BodyItem::Orig(l) => {
+                let _ = write!(s, ";o{}", l.node());
+            }
+            BodyItem::New(rel, args) => {
+                let _ = write!(s, ";n{rel}(");
+                terms(&mut s, args);
+            }
+            BodyItem::Not(rel, args) => {
+                let _ = write!(s, ";!{rel}(");
+                terms(&mut s, args);
+            }
+            BodyItem::Count { var, rel, width } => {
+                let _ = write!(s, ";#{var},{rel},{width}");
+            }
+            BodyItem::Cmp(l, op, r) => {
+                let _ = write!(s, ";c{:?}{op:?}{:?}", t_from(input, m.src, l), t_from(input, m.src, r));
+            }
+        }
+    }
+    s
 }
 
 /// `write`, into a derivation of `input` (`onto` false: every rule written, in order), or onto an edit of it (`onto`:
 /// the rules kept are there already, and the others are removed).
-fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: bool, first: bool) -> Result<(), String> {
+fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: bool, first: bool) -> Result<Vec<RuleId>, String> {
     if onto {
         let kept: HashSet<u32> = round.rules.iter().filter(|m| m.kept).map(|m| m.src.id().0).collect();
         let gone: Vec<_> = input.rules().map(|r| r.id()).filter(|id| !kept.contains(&id.0)).collect();
@@ -708,46 +610,19 @@ fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: boo
     for rel in &round.undeclared {
         b.fields().undeclare(rel);
     }
+    let mut ids = Vec::with_capacity(round.rules.len());
     for m in &round.rules {
         if m.kept {
-            if !onto && first {
-                b.keep(input, m.src);
+            ids.push(if !onto && first {
+                b.keep(input, m.src)
             } else if !onto {
-                b.copy_as_is(input, m.src);
-            }
+                b.copy_as_is(input, m.src)
+            } else {
+                m.src.id()
+            });
             continue;
         }
-        let source = if first { Some(m.src.id()) } else { m.src.source() };
-        let mut rb = b.rule();
-        if let Some(id) = source {
-            rb = rb.source(id);
-        }
-        rb = match &m.head {
-            None => rb.head_from(input, m.src, m.src.head()),
-            Some((rel, args)) => {
-                let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
-                rb.head(rel.as_str(), &args)
-            }
-        };
-        for it in &m.body {
-            rb = match it {
-                BodyItem::Orig(l) => rb.lit(input, m.src, *l),
-                BodyItem::New(rel, args) => {
-                    let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
-                    rb.atom(rel.as_str(), &args)
-                }
-                BodyItem::Not(rel, args) => {
-                    let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
-                    rb.not(rel.as_str(), &args)
-                }
-                BodyItem::Count { var, rel, width } => {
-                    let wild = vec![T::Wild; *width];
-                    rb.agg(T::Var(var.as_str()), &crate::code_rule_dsl::logic::front::ast::AggOp::Count, None, rel.as_str(), &wild)
-                }
-                BodyItem::Cmp(l, op, r) => rb.cmp(t_from(input, m.src, l), *op, t_from(input, m.src, r)),
-            };
-        }
-        rb.finish()?;
+        ids.push(write_made(b, input, m, first)?);
     }
     if !round.nullary.is_empty() {
         b.fields().add_nullary(&round.nullary);
@@ -760,7 +635,42 @@ fn write_onto(b: &mut Builder<'_>, input: &Version, round: &Round<'_>, onto: boo
         let words: Vec<(&str, &str)> = round.strategy.iter().map(|k| (k.as_str(), super::STRATEGY)).collect();
         b.fields().add_qualifiers(&words);
     }
-    Ok(())
+    Ok(ids)
+}
+
+/// A rule a round makes (`Made`, not kept), written into `b`: its id there.
+fn write_made(b: &mut Builder<'_>, input: &Version, m: &Made<'_>, first: bool) -> Result<RuleId, String> {
+    let source = if first { Some(m.src.id()) } else { m.src.source() };
+    let mut rb = b.rule();
+    if let Some(id) = source {
+        rb = rb.source(id);
+    }
+    rb = match &m.head {
+        None => rb.head_from(input, m.src, m.src.head()),
+        Some((rel, args)) => {
+            let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
+            rb.head(rel.as_str(), &args)
+        }
+    };
+    for it in &m.body {
+        rb = match it {
+            BodyItem::Orig(l) => rb.lit(input, m.src, *l),
+            BodyItem::New(rel, args) => {
+                let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
+                rb.atom(rel.as_str(), &args)
+            }
+            BodyItem::Not(rel, args) => {
+                let args: Vec<T<'_>> = args.iter().map(|n| t_from(input, m.src, n)).collect();
+                rb.not(rel.as_str(), &args)
+            }
+            BodyItem::Count { var, rel, width } => {
+                let wild = vec![T::Wild; *width];
+                rb.agg(T::Var(var.as_str()), &crate::code_rule_dsl::logic::front::ast::AggOp::Count, None, rel.as_str(), &wild)
+            }
+            BodyItem::Cmp(l, op, r) => rb.cmp(t_from(input, m.src, l), *op, t_from(input, m.src, r)),
+        };
+    }
+    rb.finish()
 }
 
 /// A variable of `rule` by its name (the passes read variables by name, so their sets and searches run in a fixed

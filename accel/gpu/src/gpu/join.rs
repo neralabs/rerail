@@ -22,7 +22,7 @@
 //! Every scan is the UKL library's multi-level exclusive scan (`Scan`): 1,024 values a threadgroup, the threadgroups'
 //! sums scanned again in place into their offsets. Every loop is bounded.
 //!
-//! **Launches** (`Pass`): every kernel runs threadgroups of 256 threads (`GROUP`) over its buffers, bound in the
+//! **Launches** (`Pass`): every kernel runs threadgroups of the device's barrier width, 256 unless it needs fewer (`group()`), over its buffers, bound in the
 //! order the kernel declares them, and one parameter block, its `ARGS` row `a`: a `JoinP` (`join_common.h`) of up
 //! to eight words and eight longs, or a caller's own structure (`Pass::run_bytes`).
 
@@ -36,10 +36,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// What every join kernel's source starts with (`join_common.h`): `JoinP`, the threadgroup's prefix sum.
-pub const COMMON: &str = include_str!("join_common.h");
+/// What every join kernel shares (`<ukl/join_common.h>`, the UKL library's): `JoinP`, the threadgroup's prefix sum. A
+/// kernel file includes it itself; a kernel written here in Rust starts with this.
+pub const COMMON: &str = "#include <ukl/join_common.h>\n";
 
-/// The joins' fixed kernels: the scans, the pairs' keys, the column span, the fused sort and probe.
+/// The joins' fixed kernels: the scans, the pairs' keys, the column span, the fused sort and probe. The screen's reads
+/// are written here (`screen_reads`), after `join.uglykl`'s own includes.
 fn fixed_source() -> String {
     format!("{COMMON}{}{}", screen_reads(), include_str!("join.uglykl"))
 }
@@ -47,7 +49,7 @@ fn fixed_source() -> String {
 /// The radix sort's, the gather's and the column statistics' kernels for a column of `col`, its sort word
 /// `col.key()`.
 fn sort_source(col: Width) -> String {
-    format!("#define COL_T {}\n#define KEY_T {}\n{COMMON}{}", col.ty(), col.key().ty(), include_str!("join_sort.uglykl"))
+    format!("#define COL_T {}\n#define KEY_T {}\n{}", col.ty(), col.key().ty(), include_str!("join_sort.uglykl"))
 }
 
 /// Rows a threadgroup takes in the sort and the scans: 256 threads, four rows each.
@@ -100,14 +102,12 @@ pub struct Column {
     pub rows: usize,
 }
 
-/// The device the join programs run on here (`shared::join_layer`): the host's where they run on the host
-/// (`shared::on_host`), else the process's (`shared::device`).
+/// The device the join programs run on: the process's (`shared::device`).
 pub fn device() -> Result<&'static rerail_device::device::Device, String> {
-    shared::join_layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
+    shared::layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
 }
 
-/// `b` as the join programs' device binds it (`device`): a pooled lease of the process's GPU as the host's wrap of
-/// it by its address, where they run on the host (`shared::on_host`).
+/// `b` as the join programs' device binds it (`device`).
 fn bound_here(b: &Buffer) -> Buffer {
     match device() {
         Ok(d) => rerail_device::device::on_device(d, b),
@@ -130,8 +130,11 @@ pub fn say_failure(why: &str) {
     });
 }
 
-/// The threads of a join kernel's group: every launch's (`Pass::run*`) but a SIMD group's (`Pass::run_bytes_simd`).
-pub const GROUP: u64 = 256;
+/// The threads of a join kernel's group: every launch's (`Pass::run*`) but a SIMD group's (`Pass::run_bytes_simd`). The
+/// device's barrier width (`JOIN_TG`, `UKL_MAX_BARRIER_WIDTH`): 256 unless it needs fewer.
+pub fn group() -> u64 {
+    device().map_or(256, |d| u64::from(d.max_barrier_width()))
+}
 
 /// The groups a chain's phase is launched at where the GPU has no indirect dispatch (decision 0674): each runs the
 /// phase's virtual groups `g`, `g + CHAIN_GROUPS`, … below its count (the shims' re-dispatcher). The same for every
@@ -222,26 +225,22 @@ fn pipes() -> Arc<Pipes> {
 /// source is compiled once, into one library, and each of its kernels made from that library. A kernel that does not
 /// compile is fatal (decision 0382): the run stops, naming it, and no caller runs another path on it.
 pub fn pipeline(variant: &str, name: &str, source: impl FnOnce() -> String) -> Result<Arc<Pipe>, String> {
-    let host = shared::is_on_host();
-    let key = format!("join {}{variant} {name}", if host { "host " } else { "" });
+    let key = format!("join {variant} {name}");
     if let Some(p) = pipes().0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
         return Ok(Arc::clone(p));
     }
     device()?;
-    let function = match host {
-        true => rerail_accel::score::phase("compile", || super::kernels::host_function(&source(), name)),
-        false => rerail_accel::score::phase("compile", || super::kernels::function_fixed(&source(), name, None)),
-    };
-    // Launched at `GROUP` threads a group: a pipeline that allows fewer (its registers, its group's memory) is fatal,
+    let function = rerail_accel::score::phase("compile", || super::kernels::function_fixed(&source(), name, None));
+    // Launched at `group()` threads a group: a pipeline that allows fewer (its registers, its group's memory) is fatal,
     // as a kernel that does not compile is.
     if let Some(most) = function.max_threads_per_group() {
-        assert!(most >= GROUP, "the kernel {name} ({variant}) allows {most} threads a group, under the {GROUP} it is launched with");
+        assert!(most >= group(), "the kernel {name} ({variant}) allows {most} threads a group, under the {} it is launched with", group());
     }
     let mut args: Vec<_> = function.get_argument_info().to_vec();
     args.sort_by_key(|a| a.compute_function_arg_index);
     let bound: Vec<_> = args.iter().filter(|a| a.disposition == GridComputeFunctionArgumentDisposition::Buffer && a.name != "a").collect();
     let buffers = bound.iter().map(|a| a.name.clone()).collect();
-    let writes = bound.iter().map(|a| a.ty.access != rerail_device::compute_kernel::MemoryRegionAccess::Read).collect();
+    let writes = bound.iter().map(|a| a.pins_written()).collect();
     // One a kernel for the process (the pipes are the machine's, decision 0442): a pin's operation names it.
     let op: &'static str = Box::leak(name.to_owned().into_boxed_str());
     let pipe = Arc::new(Pipe { args: args.iter().any(|a| a.name == "a"), function, buffers, writes, op, name: name.to_owned() });
@@ -570,6 +569,15 @@ impl Held {
         self.asked
     }
 
+    /// A buffer holding `bytes`, written by the host in one copy (`of`'s, a value at a time, was a seventh of a chunk's
+    /// device programs' host side at a unit a time: decision 0724 §9, 200 files, 2026-11-28).
+    pub fn of_bytes(bytes: &[u8]) -> Result<Held, String> {
+        let held = Held::new(bytes.len())?;
+        // SAFETY: the buffer holds at least `bytes.len()` bytes, and nothing else refers to it now.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), held.buffer.contents().cast::<u8>(), bytes.len()) };
+        Ok(held)
+    }
+
     /// A buffer holding `values`, written by the host.
     pub fn of<T: Copy>(values: impl ExactSizeIterator<Item = T>) -> Result<Held, String> {
         let n = values.len();
@@ -583,7 +591,7 @@ impl Held {
     }
 }
 
-/// A launch's grid: `groups` threadgroups of `threads`, or as many of `GROUP` as three words of a buffer say when it
+/// A launch's grid: `groups` threadgroups of `threads`, or as many of `group()` as three words of a buffer say when it
 /// runs (at most `most`).
 enum Grid<'a> {
     Groups(usize, u64),
@@ -597,6 +605,17 @@ pub enum Reach {
     Read,
     Write,
     Fixed,
+}
+
+/// A launch's tail (`Pass::launch_with`): its kernel, buffers and parameter block, and the counts the launch before it
+/// writes for it, at most `most`.
+struct Tail<'a> {
+    pipe: &'a Pipe,
+    buffers: &'a [(&'a Buffer, u64)],
+    bytes: &'a [u8],
+    counts: &'a Buffer,
+    offset: u64,
+    most: usize,
 }
 
 /// The launches of one submission on the process's queue, in order: each sees the last's writes. Committed by
@@ -624,7 +643,7 @@ pub struct Pass {
 
 impl Pass {
     pub fn new() -> Result<Pass, String> {
-        Ok(Pass { queue: shared::Queue::on(shared::join_layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
+        Ok(Pass { queue: shared::Queue::on(shared::layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
     }
 
     fn pointer(&self) -> usize {
@@ -642,7 +661,7 @@ impl Pass {
 
     /// `launch`, each buffer bound at its offset.
     fn launch_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], grid: Grid<'_>) {
-        self.dispatch_at(pipe, buffers, bytes, grid, None);
+        self.launch_with(pipe, buffers, bytes, grid, None, None);
     }
 
     /// A chain (decision 0674): `pipe` dispatched once a phase, in order, phase `p`'s threadgroups the three words at
@@ -650,54 +669,87 @@ impl Pass {
     /// between two (Metal's over buffers: its blocks are reached by address, which no binding tracks), so each
     /// dispatch, its counts' read too, sees the writes of those before it; the CPU's, CUDA's and OpenCL's queues run
     /// in order. One launch in the ledger, however many phases (the user's); its resident buffers declared once, on
-    /// the encoder its dispatches share. Where a GPU has no indirect dispatch, each phase is `CHAIN_GROUPS` groups
-    /// that run its count's groups between them (the shims' re-dispatcher).
+    /// the encoder its dispatches share. Where a GPU has no indirect dispatch, each phase runs as the device's indirect
+    /// launches do (`rerail_device::device::indirect`, decision 0731: a device-side enqueue, else `CHAIN_GROUPS` groups
+    /// that run its count's groups between them, the shims' re-dispatcher).
     pub fn chain_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], counts: &Buffer, offsets: &[u64]) {
         for (p, &offset) in offsets.iter().enumerate() {
             if p > 0 && self.error.borrow().is_none() {
                 self.queue.memory_barrier();
             }
-            self.dispatch_at(pipe, buffers, bytes, Grid::Indirect { grid: counts, offset, most: CHAIN_GROUPS }, Some(p == 0));
+            self.launch_with(pipe, buffers, bytes, Grid::Indirect { grid: counts, offset, most: CHAIN_GROUPS }, None, Some(p == 0));
         }
     }
 
-    /// `launch_at`, or a chain's dispatch (`chained`: whether it is its chain's first, the one charged).
-    fn dispatch_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], grid: Grid<'_>, chained: Option<bool>) {
-        if self.error.borrow().is_some() {
-            return;
+    /// `chain_at` going on from the chain before it in this pass, in the same launch: its phases after that chain's
+    /// (a memory barrier before each), none charged. A stratum's rules' chains, one launch (decision 0603): no host
+    /// step between them, as between a chain's own phases.
+    pub fn chain_on(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], counts: &Buffer, offsets: &[u64]) {
+        for &offset in offsets {
+            if self.error.borrow().is_none() {
+                self.queue.memory_barrier();
+            }
+            self.launch_with(pipe, buffers, bytes, Grid::Indirect { grid: counts, offset, most: CHAIN_GROUPS }, None, Some(false));
         }
-        // Held once a chain, at its first dispatch: every later one binds the same buffers in the same pass, whose
-        // fence holds them already (each phase's region lookups were 0.3 s of the join program's staging on m3's `all`).
+    }
+
+    /// A launch's buffers held and its charge to the budget, before it is enqueued: past the budget, the hard failure
+    /// (decision 0601). A chain's dispatch (`chained`: whether it is its chain's first) is charged as the chain's: its
+    /// buffers held once, at its first dispatch (every later one binds the same buffers in the same pass, whose fence
+    /// holds them already: each phase's region lookups were 0.3 s of the join program's staging on m3's `all`).
+    fn charge(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], grid: &Grid<'_>, chained: Option<bool>) {
         if chained != Some(false) {
             for (i, (b, _)) in buffers.iter().enumerate() {
                 self.holds(b, pipe.op, i, pipe.writes.get(i).copied().unwrap_or(true));
             }
         }
-        // Charged before it is enqueued: past the budget, the hard failure (decision 0601).
-        let (shape, indirect) = match &grid {
+        let (shape, indirect) = match grid {
             Grid::Groups(groups, threads) => ([*groups as u64 * threads, 1, 1], false),
             Grid::Indirect { .. } => ([0; 3], true),
         };
-        let group = match &grid {
+        let group = match grid {
             Grid::Groups(_, threads) => [*threads, 1, 1],
-            Grid::Indirect { .. } => [GROUP, 1, 1],
+            Grid::Indirect { .. } => [group(), 1, 1],
         };
         let bound = buffers.iter().map(|(b, _)| (b.contents() as usize, b.length())).collect();
         match chained {
             None => launch::attempt(self.pointer(), &pipe.name, shape, group, indirect, bound),
             Some(first) => launch::attempt_chained(self.pointer(), &pipe.name, shape, group, bound, first),
         }
+    }
+
+    /// `launch_at`, and `tail` (its kernel, buffers, parameter block, and the counts this launch writes for it) as its
+    /// tail (`Launch::run_tailed`, decision 0731): two launches in the ledger and the dispatches, as the two made in
+    /// turn are, however the device runs them.
+    /// `chained`: a chain's dispatch (`chain_at`), whether its chain's first; a chain is one launch.
+    fn launch_with(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], grid: Grid<'_>, tail: Option<Tail<'_>>, chained: Option<bool>) {
+        if self.error.borrow().is_some() {
+            return;
+        }
+        self.charge(pipe, buffers, &grid, chained);
+        // A chain is one launch (decision 0674): counted at its first dispatch. A tail is a launch of its own.
+        let launches = usize::from(chained != Some(false)) + usize::from(tail.is_some());
+        if let Some(t) = &tail {
+            self.charge(t.pipe, t.buffers, &Grid::Indirect { grid: t.counts, offset: t.offset, most: t.most }, None);
+        }
         let made = (|| {
-            if buffers.len() != pipe.buffers.len() {
-                return Err(format!("the kernel {} takes {} buffers, given {}", pipe.name, pipe.buffers.len(), buffers.len()));
+            macro_rules! bound {
+                ($pipe:expr, $buffers:expr, $bytes:expr) => {{
+                    let (pipe, buffers, bytes) = ($pipe, $buffers, $bytes);
+                    if buffers.len() != pipe.buffers.len() {
+                        return Err(format!("the kernel {} takes {} buffers, given {}", pipe.name, pipe.buffers.len(), buffers.len()));
+                    }
+                    let mut l = rerail_gpu::kernels::launch(&self.queue, &pipe.function);
+                    for (name, (b, at)) in pipe.buffers.iter().zip(buffers) {
+                        l = l.buffer_at(name, b, *at);
+                    }
+                    if pipe.args {
+                        l = l.bytes("a", bytes);
+                    }
+                    l
+                }};
             }
-            let mut l = rerail_gpu::kernels::launch(&self.queue, &pipe.function);
-            for (name, (b, at)) in pipe.buffers.iter().zip(buffers) {
-                l = l.buffer_at(name, b, *at);
-            }
-            if pipe.args {
-                l = l.bytes("a", bytes);
-            }
+            let mut l = bound!(pipe, buffers, bytes);
             // Made resident once a span (`residency_span`, Metal's encoder): those added since, or all in a new one.
             let span = self.queue.residency_span();
             let (was, done) = self.applied.get();
@@ -706,25 +758,40 @@ impl Pass {
                 l = if *reach == Reach::Write { l.uses(b) } else { l.uses_read(b) };
             }
             self.applied.set((span, resident.len()));
-            match grid {
-                Grid::Groups(groups, threads) => l.run(&[groups.max(1) as u64, 1, 1], &[threads, 1, 1]),
-                Grid::Indirect { grid, offset, most } => l.run_indirect(grid, offset, &[most.max(1) as u64, 1, 1], &[GROUP, 1, 1]),
+            match (grid, tail) {
+                (Grid::Groups(groups, threads), None) => l.run(&[groups.max(1) as u64, 1, 1], &[threads, 1, 1]),
+                (Grid::Indirect { grid, offset, most }, None) => l.run_indirect(grid, offset, &[most.max(1) as u64, 1, 1], &[group(), 1, 1]),
+                (Grid::Groups(groups, threads), Some(t)) => {
+                    let mut bad = None;
+                    let r = l.run_tailed(&[groups.max(1) as u64, 1, 1], &[threads, 1, 1], &t.pipe.function, || {
+                        if t.buffers.len() != t.pipe.buffers.len() {
+                            bad = Some(format!("the kernel {} takes {} buffers, given {}", t.pipe.name, t.pipe.buffers.len(), t.buffers.len()));
+                        }
+                        let mut tl = rerail_gpu::kernels::launch(&self.queue, &t.pipe.function);
+                        for (name, (b, at)) in t.pipe.buffers.iter().zip(t.buffers) {
+                            tl = tl.buffer_at(name, b, *at);
+                        }
+                        if t.pipe.args {
+                            tl = tl.bytes("a", t.bytes);
+                        }
+                        tl
+                    }, t.counts, t.offset, &[t.most.max(1) as u64, 1, 1], &[group(), 1, 1]);
+                    bad.map_or(r, Err)
+                }
+                (Grid::Indirect { .. }, Some(_)) => Err("an indirect launch with a tail".to_string()),
             }
             .map_err(|e| format!("the kernel {}: {e}", pipe.name))
         })();
         if let Err(e) = made {
             *self.error.borrow_mut() = Some(e);
         }
-        // A chain is one launch (decision 0674): counted at its first dispatch.
-        if chained != Some(false) {
-            self.dispatches.set(self.dispatches.get() + 1);
-        }
+        self.dispatches.set(self.dispatches.get() + launches);
     }
 
     /// `groups` threadgroups of 256 threads over `buffers`, `bytes` its parameter block (the kernel's `ARGS`
     /// structure, laid out as the kernel's).
     pub fn run_bytes(&self, pipe: &Pipe, buffers: &[&Buffer], bytes: &[u8], groups: usize) {
-        self.launch(pipe, buffers, bytes, Grid::Groups(groups, GROUP));
+        self.launch(pipe, buffers, bytes, Grid::Groups(groups, group()));
     }
 
     /// `run_bytes` in threadgroups of one SIMD group (`simd_group` threads), `groups` of them: a kernel
@@ -736,7 +803,7 @@ impl Pass {
 
     /// `run_bytes`, each buffer bound at its offset (a structure inside a block: decision 0478 step 2c).
     pub fn run_bytes_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], groups: usize) {
-        self.launch_at(pipe, buffers, bytes, Grid::Groups(groups, GROUP));
+        self.launch_at(pipe, buffers, bytes, Grid::Groups(groups, group()));
     }
 
     /// `run_bytes_simd`, each buffer bound at its offset.
@@ -755,6 +822,14 @@ impl Pass {
         self.launch_at(pipe, buffers, bytes, Grid::Indirect { grid, offset, most });
     }
 
+    /// `run_bytes_at` of one group, then `tail` (`tail_buffers`, `tail_bytes`) indirectly at the three words at
+    /// `offset` of `grid`, at most `most`, which the first writes: on a device with tail launches the first launches
+    /// it itself once it has written them (`ukl_tail_launch`, decision 0731), else the two launches in turn.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_bytes_tailed_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], tail: &Pipe, tail_buffers: &[(&Buffer, u64)], tail_bytes: &[u8], grid: &Buffer, offset: u64, most: usize) {
+        self.launch_with(pipe, buffers, bytes, Grid::Groups(1, group()), Some(Tail { pipe: tail, buffers: tail_buffers, bytes: tail_bytes, counts: grid, offset, most }), None);
+    }
+
     /// `run` of `params`, its threadgroups the three words at `offset` of `grid`, at most `most`.
     pub fn run_indirect(&self, pipe: &Pipe, buffers: &[&Buffer], params: &[u32], grid: &Buffer, offset: u64, most: usize) {
         self.launch(pipe, buffers, &join_p(params, &[]), Grid::Indirect { grid, offset, most });
@@ -762,7 +837,7 @@ impl Pass {
 
     /// `groups` threadgroups of 256 threads over `buffers`, `params` and `longs` its `JoinP`.
     pub fn run(&self, pipe: &Pipe, buffers: &[&Buffer], params: &[u32], longs: &[i64], groups: usize) {
-        self.launch(pipe, buffers, &join_p(params, longs), Grid::Groups(groups, GROUP));
+        self.launch(pipe, buffers, &join_p(params, longs), Grid::Groups(groups, group()));
     }
 
     /// Launches of the UKL library's (`rerail_gpu::library`) on this pass's queue, in order with its own: `call`
@@ -1077,12 +1152,12 @@ UKL_INLINE void join_screen_add(UKL_GLOBAL uint8_t* f, uint32_t at, uint64_t key
 fn screen_source(key: Width) -> String {
     format!(
         r#"{COMMON}{reads}
-DEFINE_KERNEL2(join, screen_bloom,
-               ROBUFFER, {k}, rkeys, "[a.p0]",
-               ROBUFFER, uint32_t, nruns, "[1]",
-               RWBUFFER, uint8_t, f, "[screen]",
-               ARGS, JoinP, a, ,
-               GID0, uint32_t, r, )
+UKL_DEFINE_KERNEL(join, screen_bloom,
+                  ROBUFFER, {k}, rkeys, "[a.p0]",
+                  ROBUFFER, uint32_t, nruns, "[1]",
+                  RWBUFFER, uint8_t, f, "[screen]",
+                  ARGS, JoinP, a, ,
+                  GID0, uint32_t, r, )
 {{
   if (r >= a.p0 || r >= nruns[0]) return;
   join_screen_add(f, 0u, (uint64_t)rkeys[r] + (uint64_t)a.b0);
@@ -1104,8 +1179,9 @@ fn screen_words(rows: usize) -> Option<usize> {
     (rows <= MOST * 16).then(|| (rows / 8).next_power_of_two().clamp(32, MOST))
 }
 
+/// The groups of a kernel of a thread a row over `n` rows.
 pub fn groups(n: usize) -> usize {
-    n.div_ceil(256).max(1)
+    n.div_ceil(group() as usize).max(1)
 }
 
 impl Drop for Keyed {
@@ -1521,7 +1597,7 @@ UKL_INLINE bool probe_find(uint64_t key, UKL_GLOBAL const {kt}* rkeys, uint32_t 
 }}
 
 // Each left row's pairs. p0: the left rows; p1: the screen's offset (`NO_SCREEN`: none).
-DEFINE_KERNEL2(join, probe_count,
+UKL_DEFINE_KERNEL(join, probe_count,
 {head}               RWBUFFER, uint32_t, counts, "[a.p0]",
                ARGS, JoinP, a, ,
                GID0, uint32_t, t, )
@@ -1536,7 +1612,7 @@ DEFINE_KERNEL2(join, probe_count,
 }}
 
 // Each left row's pairs at its offset, those within the space of p1 pairs. p0: the left rows; p2: the screen's offset.
-DEFINE_KERNEL2(join, probe_scatter,
+UKL_DEFINE_KERNEL(join, probe_scatter,
 {head}               ROBUFFER, uint32_t, offsets, "[a.p0]",
                RWBUFFER, uint32_t, out, "[2 * a.p1]",
                ARGS, JoinP, a, ,
@@ -1829,10 +1905,9 @@ impl ProbeOne {
 
 // ---- One dispatch for a batch's small sorts, one for its probes (decision 0100 §9). ----
 //
-// Each job's buffers are reached through device addresses in a table the host writes (`Buffer::device_address`),
-// and made resident with the launches: a batch of any number of joins costs the host two launches. A device without
-// addresses for its allocations (OpenCL without Intel's unified shared memory) takes the radix sort and the probe
-// join instead (`Fused::can`).
+// Each job's buffers are references in a table the host writes (decision 0749: each its block's descriptor and an
+// offset), resolved against the blocks the launches bind (`<ukl/blocks.h>`), and made resident with them: a batch of
+// any number of joins costs the host two launches.
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -1882,20 +1957,60 @@ pub struct Fused {
     probes: Vec<ProbeDesc>,
     /// Per threadgroup of the probe dispatch: (probe, arena block, block in the probe, 0).
     table: Vec<[u32; 4]>,
-    /// Every buffer the tables point to, made resident with one call.
+    /// Every buffer the tables refer to, made resident with one call, and its block bound.
     used: Vec<Buffer>,
 }
 
+/// The blocks of `used` as a kernel binds them (decision 0749): each block once, by its whole wrap (a lease is a range
+/// of its region's buffer: the whole begins at or before every lease of it, so a reference into any resolves at an
+/// offset from its first byte, which a backend binding a range alone, an OpenCL sub-buffer, could not reach before
+/// it), and their row (`blkd`: each block's descriptor and that buffer's offset from the block's first byte). More
+/// blocks than a launch binds, or a block reached through two wraps neither covering the other, is an error.
+fn bound_blocks(used: &[Buffer]) -> Result<(Vec<Buffer>, Held), String> {
+    let mut blocks: Vec<(u32, u64, Buffer)> = Vec::new();
+    for b in used {
+        let whole = b.whole();
+        let c = whole.contents() as usize;
+        let (d, base) = rerail_blocks::ledger::of_address(b.contents() as usize).ok_or("a fused join's buffer in no block (decision 0740)")?.named();
+        let off = (c - base) as u64;
+        match blocks.iter_mut().find(|s| s.0 == d) {
+            None => blocks.push((d, off, whole)),
+            Some(s) if s.2.same(&whole) => {}
+            Some(s) => {
+                let (end, was_end) = (off + whole.length(), s.1 + s.2.length());
+                if off <= s.1 && end >= was_end {
+                    *s = (d, off, whole);
+                } else if !(s.1 <= off && was_end >= end) {
+                    return Err(format!("block {d}: two wraps, neither covering the other (decision 0749)"));
+                }
+            }
+        }
+    }
+    if blocks.len() > rerail_gpu::kernels::BLOCK_SLOTS {
+        return Err(format!("a fused batch reaches {} blocks, past the {} a launch binds (decision 0749)", blocks.len(), rerail_gpu::kernels::BLOCK_SLOTS));
+    }
+    let row = Held::zeroed(8 * rerail_gpu::kernels::BLOCK_SLOTS)?;
+    // SAFETY: the row's `2 * BLOCK_SLOTS` words, the host's alone before the submission is committed.
+    let words = unsafe { std::slice::from_raw_parts_mut(row.buffer.contents().cast::<u32>(), 2 * rerail_gpu::kernels::BLOCK_SLOTS) };
+    for (k, (d, off, _)) in blocks.iter().enumerate() {
+        words[2 * k] = *d;
+        words[2 * k + 1] = u32::try_from(*off).map_err(|_| "a buffer's offset in its block past 32 bits")?;
+    }
+    Ok((blocks.into_iter().map(|s| s.2).collect(), row))
+}
+
 impl Fused {
-    /// Whether the process's device can run the fused sorts and probes: their tables hold the addresses of leased
-    /// buffers, which the device allocated (`Device::allocations_have_addresses`).
+    /// Whether the process has a device to run the fused sorts and probes on: their tables hold references, which
+    /// every device resolves against the blocks it is passed (decision 0749).
     pub fn can() -> bool {
-        device().is_ok_and(|d| d.allocations_have_addresses())
+        device().is_ok()
     }
 
-    fn addr(&mut self, b: &Buffer) -> u64 {
+    /// `b`'s reference (decision 0740): its block's descriptor and its first byte's offset there, the block bound with
+    /// the dispatch.
+    fn refer(&mut self, b: &Buffer) -> u64 {
         self.used.push(b.clone());
-        b.device_address().expect("a fused join on a device with addresses (`Fused::can`)")
+        rerail_blocks::descriptor::of_address(b.contents() as usize).expect("a fused join's buffer, in a block (decision 0740)")
     }
 
     /// `columns` (raw 64-bit, at most `SMALL` rows, one to three) to be sorted by column 0 in the batch's sort
@@ -1913,14 +2028,14 @@ impl Fused {
         let others: Vec<Column> = (1..k).map(|_| Held::new(8 * n.max(1)).map(|b| Column { buffer: b, width: Width::W64, base: 0, bits: 64, rows: n })).collect::<Result<_, _>>()?;
         let mut d = SortDesc { n: n as u32, m: n.next_power_of_two().max(2) as u32, k: k as u32, ..Default::default() };
         for (i, c) in columns.iter().enumerate() {
-            d.c[i] = self.addr(&c.buffer.buffer);
+            d.c[i] = self.refer(&c.buffer.buffer);
         }
-        d.perm = self.addr(&perm.buffer);
-        d.starts = self.addr(&starts.buffer);
-        d.rkeys = self.addr(&rkeys.buffer);
-        d.nruns = self.addr(&nruns.buffer);
+        d.perm = self.refer(&perm.buffer);
+        d.starts = self.refer(&starts.buffer);
+        d.rkeys = self.refer(&rkeys.buffer);
+        d.nruns = self.refer(&nruns.buffer);
         for (i, c) in others.iter().enumerate() {
-            d.o[i] = self.addr(&c.buffer.buffer);
+            d.o[i] = self.refer(&c.buffer.buffer);
         }
         self.sorts.push(d);
         let bytes = 4 * n + (n + 1) * 12 + others.iter().map(Column::bytes).sum::<usize>();
@@ -1960,21 +2075,21 @@ impl Fused {
             return Ok(ProbeOne { nl, first, blocks });
         }
         let mut d = ProbeDesc { nl: nl as u32, k: k as u32, kw: right.key.bytes() as u32, kbase: right.base, ..Default::default() };
-        d.rkeys = self.addr(&right.rkeys.buffer);
-        d.starts = self.addr(&right.starts.buffer);
-        d.nruns = self.addr(&right.nruns.buffer);
-        d.perm = self.addr(&right.perm.buffer);
+        d.rkeys = self.refer(&right.rkeys.buffer);
+        d.starts = self.refer(&right.starts.buffer);
+        d.nruns = self.refer(&right.nruns.buffer);
+        d.perm = self.refer(&right.perm.buffer);
         d.screen_at = NO_SCREEN;
         if let Some(f) = &right.screen {
-            d.screen = self.addr(&f.held.buffer);
+            d.screen = self.refer(&f.held.buffer);
             d.screen_at = f.at;
         }
         for (i, c) in left.iter().enumerate() {
-            d.l[i] = self.addr(&c.buffer.buffer);
+            d.l[i] = self.refer(&c.buffer.buffer);
             d.lbase[i] = c.base;
         }
         for (i, c) in right.others.iter().enumerate() {
-            d.r[i] = self.addr(&c.buffer.buffer);
+            d.r[i] = self.refer(&c.buffer.buffer);
             d.rbase[i] = c.base;
             d.rw[i] = c.width.bytes() as u32;
         }
@@ -1998,32 +2113,38 @@ impl Fused {
         for b in &self.used {
             pass.use_read_write(b);
         }
+        // The blocks every job's references name, bound with each launch (`UKL_BLOCKS`): a slot past them its first's.
+        let (blocks, row) = bound_blocks(&self.used)?;
+        let slots: Vec<&Buffer> = match blocks.first() {
+            Some(first) => (0..rerail_gpu::kernels::BLOCK_SLOTS).map(|k| blocks.get(k).unwrap_or(first)).chain([&row.buffer]).collect(),
+            None => Vec::new(),
+        };
         if !self.sorts.is_empty() {
             let pipe = fixed("sort_all")?;
             let t = table(raw(self.sorts.as_ptr().cast(), std::mem::size_of_val(&self.sorts[..])))?;
-            pass.run(&pipe, &[&t.buffer], &[], &[], self.sorts.len());
+            let mut bufs = vec![&t.buffer];
+            bufs.extend(slots.iter().copied());
+            pass.run(&pipe, &bufs, &[], &[], self.sorts.len());
             keep.push(t);
         }
         if !self.table.is_empty() {
             let pipe = fixed("probe_all")?;
             let jobs = table(raw(self.probes.as_ptr().cast(), std::mem::size_of_val(&self.probes[..])))?;
             let tab = table(raw(self.table.as_ptr().cast(), std::mem::size_of_val(&self.table[..])))?;
-            pass.run(
-                &pipe,
-                &[&jobs.buffer, &tab.buffer, &arena.pairs.buffer, &arena.head.buffer, &arena.blocks.buffer, &arena.flags.buffer],
-                &[arena.cap as u32],
-                &[],
-                self.table.len(),
-            );
+            let mut bufs = vec![&jobs.buffer, &tab.buffer, &arena.pairs.buffer, &arena.head.buffer, &arena.blocks.buffer, &arena.flags.buffer];
+            bufs.extend(slots.iter().copied());
+            pass.run(&pipe, &bufs, &[arena.cap as u32], &[], self.table.len());
             keep.push(jobs);
             keep.push(tab);
         }
+        keep.push(row);
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use rerail_blocks::bloom::BloomW;
     use super::*;
 
     fn rows(n: usize, seed: u64, modulus: i64, high: i64) -> Vec<i64> {
@@ -2089,7 +2210,7 @@ mod tests {
             return;
         }
         const SRC: &str = "#include <ukl/backend.h>\n#include <ukl/chain.h>\n\
-DEFINE_KERNEL2(chaintest, chain_test,\n\
+UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
     RWBUFFER, uint32_t, ctl, \"[4 + 4 * 256]\",\n\
     RWBUFFER, uint32_t, done, \"[256]\",\n\
     RWBUFFER, uint32_t, seen, \"[5 * 2048]\",\n\
@@ -2270,6 +2391,42 @@ DEFINE_KERNEL2(chaintest, chain_test,\n\
     /// others between them; 16 and 64-bit sorts) finds the host join's pairs with the filter and without it. The
     /// filter at its most words (`screen_words`' clamp, 4,000,000 rows) is the same kernel at another size: its sizes
     /// are held below, not sorted here (a sort of millions on the CPU backend took 155 s, a test's seconds many times).
+    /// A small sort in the batch's sort dispatch (`sort_all`, at most `SMALL` rows), probed in its probe dispatch
+    /// (`probe_all`): its runs are the key's distinct values, and its pairs the host join's. Sizes about a
+    /// threadgroup's rows and a group's: 1, 3, 539 and `SMALL` rows.
+    #[test]
+    fn a_fused_small_sort_and_probe_find_the_hosts_pairs() {
+        if device().is_err() || !Fused::can() {
+            return;
+        }
+        for (n, modulus) in [(1usize, 5i64), (3, 5), (539, 200), (SMALL, 3000)] {
+            let right = rows(n, 7 + n as u64, modulus, -1000);
+            let left = rows(4 * n + 100, 11 + n as u64, modulus, -1000);
+            let mut want = rerail_accel::rows::join(&[&left], &[&right]);
+            want.sort_unstable();
+            let mut distinct = right.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            let _evaluation = launch::LaunchScope::enter();
+            let pass = Pass::new().unwrap();
+            let mut fused = Fused::default();
+            let (rcol, lcol) = (rerail_accel::col::Col::from(rerail_blocks::vector::Vector::from(&right[..])), rerail_accel::col::Col::from(rerail_blocks::vector::Vector::from(&left[..])));
+            let (sorted, _held) = fused.sort(vec![Column::raw(&rcol).unwrap()]).unwrap();
+            let mut arena = Arena::new(2 * left.len() + want.len(), probe_blocks(left.len())).unwrap();
+            let probed = [Column::raw(&lcol).unwrap()];
+            let one = fused.probe(&probed, &sorted, &mut arena).unwrap();
+            let mut keep = Vec::new();
+            fused.dispatch(&pass, &arena, &mut keep).unwrap();
+            pass.commit_wait().unwrap();
+            assert_eq!(sorted.runs(), distinct.len(), "{n} rows: the sort's runs");
+            assert_eq!(sorted.run_keys(), distinct, "{n} rows: the runs' keys");
+            let mut got = one.pairs(&arena).expect("the pairs fit");
+            got.sort_unstable();
+            assert_eq!(got.len(), want.len(), "{n} rows: a fused probe's pairs");
+            assert_eq!(got, want, "{n} rows: a fused probe");
+        }
+    }
+
     #[test]
     fn a_screened_probe_finds_the_hosts_pairs() {
         assert_eq!(screen_words(4_000_000), Some(1 << 19));

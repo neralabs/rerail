@@ -18,6 +18,7 @@ pub(super) const FACT: u32 = u32::MAX;
 pub(super) const LANES: usize = 4;
 
 const COMMON: &str = r#"
+#include <ukl/tape_view.h>
 // A binding: mode 1 one node `a`, mode 2 the `n` children of node `a` from its child `from`.
 typedef struct Var { uint32_t mode,a,from,n,multi; } Var;
 // The item's document (decision 0032): nodes are the batch's numbering, read at `node - d.node_base`.
@@ -116,7 +117,7 @@ pub(super) fn source(patterns: &[&PackedPattern], first: usize, format: u32) -> 
     let (lanes, per) = (LANES, 64 / LANES);
     let _ = write!(
         out,
-        r#"DEFINE_KERNEL2(label_patterns, {KERNEL},
+        r#"UKL_DEFINE_KERNEL(label_patterns, {KERNEL},
                ROBUFFER, DocView,  docs,        "[shape.fileCount]",
                ROBUFFER, uint32_t, head,        "[2 + labels * shape.words]",
                RWBUFFER, uint32_t, scratch,     "[rows * shape.words]",

@@ -578,11 +578,20 @@ impl<'v> Body<'v> {
                 d.u64(2);
                 d.u64(i as u64);
             }
-            TermRef::Branded(b) => {
-                d.u64(6);
-                d.u64(b.class as u64);
-                d.u64(u64::from(b.atom));
-            }
+            // A name is the store's, numbered as the run's threads interned it: written by its text's hash (decision
+            // 0742 §3), so the rule's key is the same run to run. A kind or field is the grammar's, the same in every
+            // store.
+            TermRef::Branded(b) => match (b.class, crate::code_rule_dsl::logic::native::setfix::name_text_hash(b.atom)) {
+                (super::super::front::Class::Name, Some(h)) => {
+                    d.u64(7);
+                    d.u64(h);
+                }
+                _ => {
+                    d.u64(6);
+                    d.u64(b.class as u64);
+                    d.u64(u64::from(b.atom));
+                }
+            },
             TermRef::Str(a) => {
                 d.u64(3);
                 d.str(self.v.text(a));
