@@ -3261,7 +3261,7 @@ impl ClassStratum {
     fn runs(&self) -> (Vec<rerail_join_classes::device::RuleRun<'_>>, Vec<rerail_join_classes::device::HeadRun<'_>>) {
         use rerail_join_classes::device::{HeadRun, RuleRun};
         let runs = self.cs.iter().zip(&self.of).zip(&self.most).map(|(((_, c, _), &at), &most)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most, atoms: self.atoms.as_ref().filter(|_| c.texts), automata: self.automata.as_ref().filter(|_| c.automata).map(|a| a.0.block()), kept: self.automata.as_ref().filter(|_| c.automata || c.kept).map(|a| (a.1.kept().block(), a.1.kept().at())) }).collect();
-        let hruns = self.heads.iter().map(|(_, _, hb, held)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block) }).collect();
+        let hruns = self.heads.iter().map(|(_, _, hb, held)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block), rows: 0 }).collect();
         (runs, hruns)
     }
 
@@ -5278,7 +5278,8 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
     let kept = names.atoms.kept();
     let runs = |seed: bool| cs.iter().filter(|c| c.1 == seed).map(|(_, _, c, i)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: *i, guess: 0, atoms: atoms.as_ref().filter(|_| c.texts), automata: automata.as_ref().filter(|_| c.automata).map(|a| a.block()), kept: (c.automata || c.kept).then(|| (kept.block(), kept.at())) }).collect::<Vec<_>>();
     let (sr, dr) = (runs(true), runs(false));
-    let hruns: Vec<HeadRun<'_>> = blocks.iter().map(|b| HeadRun { block: &b.facts.block, rel: b.relation(), held: None }).collect();
+    // Each head's rows as measured before its run (decision 0747 step 5, `set_rows_before`): its room made at once.
+    let hruns: Vec<HeadRun<'_>> = blocks.iter().zip(heads).map(|(b, &h)| HeadRun { block: &b.facts.block, rel: b.relation(), held: None, rows: set_rows_before(&store.rels[h]) }).collect();
     let maps = comp.maps.borrow().clone();
     // A narrow seed round hands the component back to the CPU (decision 0657), where its heads keep no levels: its
     // first launch the seed round alone, its work the rows its parts made; the CPU's waves go on from its rows.

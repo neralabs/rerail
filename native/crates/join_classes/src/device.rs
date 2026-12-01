@@ -606,7 +606,7 @@ pub struct Ran {
 /// (`run_stratum`); `Ran::rows` counts its rows.
 #[cfg(feature = "device")]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
-    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None }], &[HeadRun { block: head_block, rel: head, held }])?;
+    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None }], &[HeadRun { block: head_block, rel: head, held, rows: 0 }])?;
     Ok(Ran { rows: s.rows[0], over: s.over, counts: s.counts.into_iter().next().unwrap_or_default(), passed: s.passed.into_iter().next().unwrap_or_default(), launches: s.launches, seconds: s.seconds })
 }
 
@@ -834,6 +834,10 @@ pub struct HeadRun<'a> {
     pub block: &'a Block,
     pub rel: &'a Relation,
     pub held: Option<&'a Block>,
+    /// The rows a recursive head reaches, as measured before its run (an earlier chunk's, filed under its table:
+    /// `joins::set_rows`, decision 0747 step 5); 0 where none is known. Its room and maps are made that size at once,
+    /// not grown to it a launch at a time (`run_rounds`).
+    pub rows: usize,
 }
 
 /// What a stratum's run did: each head's rows written, each rule's parts' rows out (as `Ran::counts`), whether a sum
@@ -1214,11 +1218,12 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
     let device = rerail_accel_gpu::gpu::join::device()?;
     let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
     // A component's rows grow round on round: each rule's queues and each head's rows its room first a few rounds'
-    // worth (`ROUND_ROOM`, or four times its seeds' scans), so few rounds stop at a room.
+    // worth (`ROUND_ROOM`, or four times its seeds' scans), or the rows it is known to reach (`HeadRun::rows`), so
+    // few rounds stop at a room.
     let mut caps: Vec<usize> = preps.iter().zip(&all).map(|(p, r)| p.rows.max(r.guess).max(ROUND_ROOM).next_power_of_two()).collect();
     for (h, head) in heads.iter().enumerate() {
         let seeded: usize = preps[..seeds.len()].iter().zip(seeds).filter(|(_, r)| r.head == h).map(|(p, _)| p.rows).sum();
-        let want = (4 * seeded).max(ROUND_ROOM) as u64;
+        let want = (4 * seeded).max(ROUND_ROOM).max(head.rows) as u64;
         if u64::from(head.rel.rows.reserved()) < want && !head.rel.rows.try_reserve(head.block, want) {
             return Err(format!("a head's block cannot hold {want} rows"));
         }
@@ -1676,7 +1681,7 @@ mod tests {
             RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None, automata: None, kept: None },
             RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None, automata: None, kept: None },
         ];
-        let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true).expect("runs");
+        let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None, rows: 0 }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true).expect("runs");
         eprintln!("closure of {n}: rounds {}, launches {}, rows {:?}, counts {:?}", ran.rounds, ran.launches, ran.rows, ran.counts);
         assert_eq!(device_rows(t, 2), want, "the closure, each row once");
         assert_eq!(ran.rows, vec![want.len() as u32]);
@@ -1743,7 +1748,7 @@ mod tests {
             parts.push(ClassPart::text_test(subject, tab as u64, 2, 2, 0, want, None).unwrap());
             parts.push(ClassPart::emit(offset(&hb, h), &[0]).unwrap());
             let chain: &[&str] = if made { &["Scan", "MadeText", "Func"] } else { &["Scan", "Func"] };
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None }], &[HeadRun { block: &hb, rel: h, held: None }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0 }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want_rows.len(), ran.counts);
             assert_eq!(device_rows(h, 1), want_rows, "{what}");
             let kept = ran.counts[0][chain.len() - 1];
@@ -1870,7 +1875,7 @@ mod tests {
                 }
             };
             parts.push(ClassPart::emit(offset(&hb, h), &slots).unwrap());
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None }], &[HeadRun { block: &hb, rel: h, held: None }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0 }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want.len(), ran.counts);
             assert_eq!(device_rows(h, slots.len()), want, "{what}");
             let c = &ran.counts[0];
