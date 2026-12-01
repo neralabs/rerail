@@ -62,6 +62,8 @@ const PK_DEDUP_KEY: u32 = 32;
 const PK_SET_PLACE: u32 = 33;
 /// A split dedup's rows into its parts' lists (`dedup::ByHash`, the CPU's).
 const PK_DEDUP_PART: u32 = 34;
+/// The CPU's wide sort's buckets each sorted where they lie (`wide_buckets`).
+const PK_WIDE_BUCKETS: u32 = 35;
 const PK_DEDUP_CLEAR: u32 = 6;
 const PK_DEDUP_CLAIM: u32 = 7;
 const PK_MAP: u32 = 8;
@@ -3140,14 +3142,102 @@ unsafe fn radix_hist_tile(keys: *const u32, hist: *mut u32, n: u32, shift: u32, 
     }
 }
 
-/// A wide sort's pass's shift word (`metal_join::wide_shift`): its digit's first bit, and its digit's bits (bits
-/// 8..16; a byte where none are given, a GPU's).
+/// A wide sort's pass's shift word (`metal_join::wide_shift`, `wide_top`): its digit's first bit, its digit's bits
+/// (bits 8..16; a byte where none are given, a GPU's), and whether it is a pass by the top digit (`WIDE_TOP`).
 #[inline(always)]
-fn wide_digit(w: u32) -> (u32, u32) {
-    match w >> 8 {
-        0 => (w, 8),
-        b => (w & 255, b),
+fn wide_digit(w: u32) -> (u32, u32, bool) {
+    match (w >> 8) & 255 {
+        0 => (w & 255, 8, false),
+        b => (w & 255, b, w & WIDE_TOP != 0),
     }
+}
+
+/// A wide sort's pass by its keys' top digit (`metal_join::wide_top`): its buckets then sorted where they lie.
+const WIDE_TOP: u32 = 1 << 16;
+
+/// Tile item `g`'s share of a wide sort's buckets (`PK_WIDE_BUCKETS`, `D` digits), after its pass by their top digit
+/// (`WIDE_TOP`): each bucket (its digit's keys, from its scanned histogram's first tile's offset) sorted where it lies,
+/// in the second pair. A bucket is a cache's few keys, so its sort takes them there, not in passes through the whole.
+unsafe fn wide_buckets<const D: usize>(wa: WideAt, n: u32, tiles: u32, g: u32) {
+    let keys = wa.keys[1];
+    let (t, g) = (tiles.max(1) as usize, g as usize);
+    let at = |d: usize| if d < D { *wa.hist.add(d * t) as usize } else { n as usize };
+    for d in D * g / t..D * (g + 1) / t {
+        let (a, b) = (at(d), at(d + 1));
+        if b > a + 1 {
+            sort_bucket(core::slice::from_raw_parts_mut(keys.add(a), b - a));
+        }
+    }
+}
+
+/// The keys under which a bucket is sorted whole, its distinct keys not counted.
+const BUCKET_COUNTED: usize = 64;
+/// A counted bucket's table's places at most (`sort_counted`).
+const BUCKET_SLOTS: usize = 1024;
+
+/// A bucket sorted: where its distinct keys are a quarter of it at most, they are counted, sorted, and each written as
+/// many times as it came (`sort_counted`); else its keys sorted.
+fn sort_bucket(s: &mut [u64]) {
+    // In order already (one key's copies, most often, in a round of many): left as it lies.
+    if s.is_sorted() {
+        return;
+    }
+    if s.len() < BUCKET_COUNTED || !sort_counted(s) {
+        s.sort_unstable();
+    }
+}
+
+/// `s`'s distinct keys counted in a table of half its keys' places (at most `BUCKET_SLOTS`, only those cleared), then
+/// sorted in `s`'s first places and each written back as many times as it came, from the last: key `i`'s copies start
+/// at its earlier keys' counts, at least `i`, so no key is written over before it is read. `false`, `s` unchanged,
+/// where they pass half its places.
+fn sort_counted(s: &mut [u64]) -> bool {
+    use core::mem::MaybeUninit;
+    let cap = (s.len() / 2).next_power_of_two().min(BUCKET_SLOTS);
+    let bits = cap.trailing_zeros();
+    let mut keys = [const { MaybeUninit::<u64>::uninit() }; BUCKET_SLOTS];
+    let mut counts = [const { MaybeUninit::<u32>::uninit() }; BUCKET_SLOTS];
+    for c in &mut counts[..cap] {
+        c.write(0);
+    }
+    // SAFETY: places below `cap` are written (their counts cleared above, a key with each count).
+    let place = |keys: &[MaybeUninit<u64>], counts: &[MaybeUninit<u32>], k: u64| -> usize {
+        let mut i = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - bits)) as usize;
+        while unsafe { counts[i].assume_init() } != 0 && unsafe { keys[i].assume_init() } != k {
+            i = (i + 1) & (cap - 1);
+        }
+        i
+    };
+    let mut distinct = 0usize;
+    for &k in s.iter() {
+        let i = place(&keys, &counts, k);
+        let c = unsafe { counts[i].assume_init() };
+        if c == 0 {
+            distinct += 1;
+            if 2 * distinct > cap {
+                return false;
+            }
+            keys[i].write(k);
+        }
+        counts[i].write(c + 1);
+    }
+    let mut m = 0;
+    for i in 0..cap {
+        if unsafe { counts[i].assume_init() } != 0 {
+            s[m] = unsafe { keys[i].assume_init() };
+            m += 1;
+        }
+    }
+    s[..m].sort_unstable();
+    let mut end = s.len();
+    for i in (0..m).rev() {
+        let k = s[i];
+        let c = unsafe { counts[place(&keys, &counts, k)].assume_init() } as usize;
+        s[end - c..end].fill(k);
+        end -= c;
+    }
+    debug_assert_eq!(end, 0);
+    true
 }
 
 /// The wide sort's (64-bit keys, `SortWords::wide`) tile histogram of `D` digits, as `radix_hist_tile`'s.
@@ -4049,6 +4139,25 @@ impl Prog {
             }
             return true;
         }
+        if kind == PK_WIDE_BUCKETS {
+            let sp = &*self.sorts.add(x as usize);
+            let w = |k: usize| core::ptr::addr_of!(sp.w).cast::<u32>().add(k).read_volatile();
+            let (n, tiles, wide) = (w(0), w(2), w(3));
+            let tstep = step / TG;
+            let mut tile = g;
+            while tile < tiles {
+                let wa = wide_at(self.counts.add(wide as usize - 1), n);
+                match wide_digit(sp.w[1]).1 {
+                    11 => wide_buckets::<2048>(wa, n, tiles, tile),
+                    _ => wide_buckets::<256>(wa, n, tiles, tile),
+                }
+                if tstep == 0 || tile + tstep >= tiles {
+                    break;
+                }
+                tile += tstep;
+            }
+            return true;
+        }
         if kind == PK_RADIX_HIST || kind == PK_RADIX_SCATTER {
             let sp = &*self.sorts.add(x as usize);
             let w = |k: usize| core::ptr::addr_of!(sp.w).cast::<u32>().add(k).read_volatile();
@@ -4063,8 +4172,9 @@ impl Prog {
                         break;
                     }
                     let wa = wide_at(self.counts.add(wide as usize - 1), n);
-                    let (shift, bits) = wide_digit(shift);
-                    let from = ((shift / bits) % 2) as usize;
+                    let (shift, bits, top) = wide_digit(shift);
+                    // A top digit's pass is its sort's one: from the first pair.
+                    let from = if top { 0 } else { ((shift / bits) % 2) as usize };
                     match (kind == PK_RADIX_HIST, bits) {
                         (true, 11) => radix_hist_tile64::<2048>(wa.keys[from], wa.hist, n, shift, tiles, tile),
                         (true, _) => radix_hist_tile64::<256>(wa.keys[from], wa.hist, n, shift, tiles, tile),

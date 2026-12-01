@@ -3652,7 +3652,14 @@ impl Batch {
         // `queue` ends a level before it would.
         assert!(wide_bits + rank_bits <= 64, "a level's wide sort past 64 bits: {wide_bits} and {rank_bits} of rank");
         // None where every one's rows come sorted (`SortKey::presorted`): their keys lie in their order already.
-        let wide_passes = if wide_jobs.iter().all(|&i| jobs[i].presorted) { 0 } else { (wide_bits + rank_bits).div_ceil(wide_digit_bits()).max(1) as usize };
+        // On the CPU's program one pass, by the keys' top digit, its buckets then sorted where they lie (`wide_top`).
+        let wide_passes = if wide_jobs.iter().all(|&i| jobs[i].presorted) {
+            0
+        } else if wide_by_top() {
+            1
+        } else {
+            (wide_bits + rank_bits).div_ceil(wide_digit_bits()).max(1) as usize
+        };
         for (rank, &i) in wide_jobs.iter().enumerate() {
             let shift = if rank_bits == 0 { 64 } else { wide_bits };
             let p = jobs[i].p.as_mut().expect("a sorted dedup's key");
@@ -3916,8 +3923,17 @@ impl Batch {
             for pass in 0..wide_passes {
                 debug_assert_eq!(prog.sorts.len(), wide_first + pass, "the wide sort's passes where its size script set them");
                 let x = prog.sorts.len() as u32;
-                prog.sorts.push(SortPass { keys: 0, values: 0, hist: 0, out_keys: 0, out_values: 0, w: SortWords { n: 0, shift: wide_shift(pass as u32), tiles: tiles as u32, wide: 0 }, pad2: 0 });
-                for kind in [PK_RADIX_HIST, PK_RADIX_SCATTER] {
+                let shift = if wide_by_top() {
+                    wide_top(wide_bits + rank_bits)
+                } else if join_on_cpu() {
+                    wide_shift(pass as u32) | wide_digit_bits() << 8
+                } else {
+                    wide_shift(pass as u32)
+                };
+                prog.sorts.push(SortPass { keys: 0, values: 0, hist: 0, out_keys: 0, out_values: 0, w: SortWords { n: 0, shift, tiles: tiles as u32, wide: 0 }, pad2: 0 });
+                // On the CPU's program its buckets sorted after its one pass: a tile's share of its digits an item.
+                let bucketed = wide_by_top().then_some(PK_WIDE_BUCKETS);
+                for kind in [PK_RADIX_HIST, PK_RADIX_SCATTER].into_iter().chain(bucketed) {
                     if kind == PK_RADIX_SCATTER {
                         prog.scan_sized_phases(ws.hist, wide_digits() * tiles);
                     }
@@ -5233,12 +5249,41 @@ fn wide_digits() -> usize {
     1 << wide_digit_bits()
 }
 
-/// The wide sort's pass `pass`'s shift word: its digit's first bit, and on the CPU's program its digit's bits at bits
-/// 8..16 (`join_program::wide_digit`; a GPU's are a byte, its word the shift alone).
+/// The wide sort's pass `pass`'s shift word on a GPU: its digit's first bit, a byte a digit.
 fn wide_shift(pass: u32) -> u32 {
-    let bits = wide_digit_bits();
-    (bits * pass) | if join_on_cpu() { bits << 8 } else { 0 }
+    wide_digit_bits() * pass
 }
+
+/// The CPU's wide sort's one pass's shift word, its keys `bits` wide: its top digit's first bit, the digit's bits at
+/// bits 8..16, and bit 16 (`join_program::WIDE_TOP`): a pass by the top digit, its buckets sorted after it where they
+/// lie (`PK_WIDE_BUCKETS`). Profiled on a run's own keys (decision 0747), its 5 passes of 11 bits took 17.7 ns a key
+/// and this 7.4, the duplicates of a round each its digit's write place's chain in a pass.
+fn wide_top(bits: u32) -> u32 {
+    let d = wide_digit_bits();
+    bits.saturating_sub(d) | d << 8 | 1 << 16
+}
+
+/// Whether the wide sort is a pass by its top digit and its buckets (`wide_top`): the CPU's program's, unless a test
+/// thread put back its passes of 11 bits (`set_wide_by_passes`, to measure them).
+fn wide_by_top() -> bool {
+    #[cfg(feature = "test-hooks")]
+    if WIDE_BY_PASSES.get() {
+        return false;
+    }
+    join_on_cpu()
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static WIDE_BY_PASSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A test thread's CPU wide sorts in passes of 11 bits, not by their top digit (`wide_by_top`).
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn set_wide_by_passes(on: bool) {
+    WIDE_BY_PASSES.set(on);
+}
+
 /// `join_stages.uglykl`'s `IX_LIVE`: an index's rows its relation's length on the device.
 const IX_LIVE: u32 = 0x8000_0000;
 /// The scan's tile (`UKL_SCAN_TILE`): a group's values.
@@ -5253,6 +5298,8 @@ const PK_RADIX_SCATTER: u32 = 4;
 const PK_DEDUP_KEY: u32 = 32;
 /// A split dedup's rows into its parts' lists (decision 0747, the CPU's: `rerail_ukl_rust::join_program::dedup`).
 const PK_DEDUP_PART: u32 = 34;
+/// The CPU's wide sort's buckets each sorted where they lie, after its pass by their top digit (`wide_top`).
+const PK_WIDE_BUCKETS: u32 = 35;
 /// A held map's dedup read behind its held filter (`LatMap::filtered`): its words' `sorted` bit 8, past its codec (the
 /// join program's `dedup::DEDUP_FILTERED`, the kernels' `DEDUP_FILTERED`).
 const DEDUP_FILTERED: u32 = 1 << 8;

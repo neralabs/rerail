@@ -899,19 +899,31 @@ head v0 v2");
         let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
         let step = format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2");
         let mut rows = Vec::new();
-        for (way, off) in [("SortedRun", false), ("ByHash", true)] {
+        // The process's CPU time (every thread's): a measure where the machine's load swings its wall time.
+        let cpu = || {
+            let mut u = std::mem::MaybeUninit::<libc::rusage>::uninit();
+            // SAFETY: getrusage fills the one rusage.
+            let u = unsafe { libc::getrusage(libc::RUSAGE_SELF, u.as_mut_ptr()); u.assume_init() };
+            let s = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 * 1e-6;
+            s(u.ru_utime) + s(u.ru_stime)
+        };
+        for (way, off, passes) in [("SortedRun", false, false), ("SortedRun", false, true), ("ByHash", true, false)] {
             super::sorted_run_off(off);
-            let mut best = f64::MAX;
+            crate::code_rule_dsl::transducer::packed::metal_join::set_wide_by_passes(passes);
+            let (mut best, mut best_cpu) = (f64::MAX, f64::MAX);
             for i in 0..3 {
-                let t = std::time::Instant::now();
-                let Some((r, chosen, _)) = one_rule_run(&format!("t{way}{i}"), &format!("q_t{way}{i}"), &e, &step) else { return };
+                let (t, c) = (std::time::Instant::now(), cpu());
+                let Some((r, chosen, _)) = one_rule_run(&format!("t{way}{passes}{i}"), &format!("q_t{way}{passes}{i}"), &e, &step) else { return };
                 best = best.min(t.elapsed().as_secs_f64());
+                best_cpu = best_cpu.min(cpu() - c);
                 assert!(chosen.iter().any(|c| c.contains(way)), "chosen: {chosen:?}");
                 rows.push(r);
             }
-            println!("{way}: {:.1} ms (best of 3), {} rows", best * 1e3, rows.last().map_or(0, Vec::len));
+            let sort = if way == "ByHash" { "" } else if passes { " (sorted in passes)" } else { " (sorted by its top digit)" };
+            println!("{way}{sort}: {:.1} ms wall, {:.1} ms CPU (best of 3), {} rows", best * 1e3, best_cpu * 1e3, rows.last().map_or(0, Vec::len));
         }
         super::sorted_run_off(false);
+        crate::code_rule_dsl::transducer::packed::metal_join::set_wide_by_passes(false);
         assert!(rows.windows(2).all(|w| w[0] == w[1]));
         assert_eq!(rows[0].len(), 7260);
     }

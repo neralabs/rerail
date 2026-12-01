@@ -435,6 +435,9 @@ pub(super) trait Within<C: Codec> {
         let (a, z) = ((4 * t0 as u64).min(end) as u32, (4 * t1 as u64).min(end) as u32);
         fill_u32(cx.h, a, z, NONE)
     }
+    /// Whether its candidates lie sorted by their keys, a first where its key differs from the one before (`Sort`):
+    /// its mark is then `mark_sorted`'s.
+    const SORTED: bool = false;
     /// Rows `x0..x1` made ready to tell their firsts (`PK_DEDUP_CLAIM`, `PK_DEDUP_KEY`).
     unsafe fn prepare<S: Split>(cx: &Cx, x0: u32, x1: u32);
     /// Positions `x..x + n`: the lanes that are their key's first.
@@ -517,6 +520,7 @@ impl<const SLOT: u32> Within<RowKeys<SLOT>> for One {
 pub(super) struct Sort;
 
 impl Within<Bitmap> for Sort {
+    const SORTED: bool = true;
     unsafe fn prepare<S: Split>(cx: &Cx, x0: u32, x1: u32) {
         let (k, p) = (cx.keys(false), cx.head_key());
         let (mut x, end) = (x0, x1.min(cx.n()));
@@ -840,6 +844,9 @@ impl Held<Bitmap> for SortedRun {
 /// Positions `x0..x1` (all below its cap's end): each kept (1) where it is its key's first and its relation holds no
 /// equal row.
 unsafe fn mark<C: Codec, W: Within<C>, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
+    if W::SORTED {
+        return mark_sorted::<C, H>(cx, x0, x1);
+    }
     let x1 = x1.min(cx.d.cap.saturating_add(1));
     let n = cx.n();
     fill_u32(cx.c, x0.max(n), x1, 0);
@@ -868,6 +875,67 @@ unsafe fn mark<C: Codec, W: Within<C>, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
     count_held(cx, held);
     // Its candidates that were their key's first, and of those the ones its relation held (`stage_prof`: kinds past
     // the program's, no time).
+    if prof {
+        let now = crate::stage_prof::counts();
+        let read = prof_read(cx.d);
+        crate::stage_prof::add(PROF_FIRSTS, read, now, firsts + held);
+        crate::stage_prof::add(PROF_HELD, read, now, held);
+    }
+}
+
+/// `mark` of sorted candidates (`Within::SORTED`): blocks of 64 positions, each one's first (its key not the one
+/// before) written by a plain compare that LLVM vectorizes, the block's firsts or'd; only a block that has one reads its
+/// relation's rows (`Held::held_in_order`, `N` lanes at a time). Its firsts are few beside its rows (a round's
+/// duplicates): 0.85 ns a row in lanes, 0.50 so, on a run's own keys (decision 0747).
+unsafe fn mark_sorted<C: Codec, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
+    let x1 = x1.min(cx.d.cap.saturating_add(1));
+    let n = cx.n();
+    fill_u32(cx.c, x0.max(n), x1, 0);
+    let (x0, end) = (x0.min(n) as usize, x1.min(n) as usize);
+    let (k, c) = (cx.keys(true) as *const u64, cx.c);
+    let prof = crate::stage_prof::on();
+    let (mut firsts, mut held, mut cur) = (0u64, 0u64, u32::MAX);
+    let mut b = x0;
+    while b < end {
+        let e = (b + 64).min(end);
+        let mut any = 0u32;
+        let mut i = b;
+        if i == 0 {
+            *c = 1;
+            any = 1;
+            i = 1;
+        }
+        while i < e {
+            let f = u32::from(*k.add(i) != *k.add(i - 1));
+            *c.add(i) = f;
+            any |= f;
+            i += 1;
+        }
+        if any != 0 {
+            let mut x = b;
+            while x < e {
+                let m = (e - x).min(N);
+                let mut f = [0u32; N];
+                core::ptr::copy_nonoverlapping(c.add(x), f.as_mut_ptr(), m);
+                let mut keep: Lanes = Simd::from_array(f).simd_ne(Simd::splat(0));
+                if H::ANY && keep.any() {
+                    let h = H::held_in_order(cx, &C::keys(cx, x as u32, m as u32), keep, &mut cur);
+                    if h.any() {
+                        held += u64::from(h.to_bitmask().count_ones());
+                        keep &= !h;
+                        let kept: [u32; N] = keep.select(Simd::splat(1), Simd::splat(0)).to_array();
+                        core::ptr::copy_nonoverlapping(kept.as_ptr(), c.add(x), m);
+                    }
+                }
+                if prof {
+                    firsts += u64::from(keep.to_bitmask().count_ones());
+                }
+                x += m;
+            }
+        }
+        b = e;
+    }
+    count_held(cx, held);
     if prof {
         let now = crate::stage_prof::counts();
         let read = prof_read(cx.d);

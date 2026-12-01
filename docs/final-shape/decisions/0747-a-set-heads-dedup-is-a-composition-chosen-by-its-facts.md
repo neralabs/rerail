@@ -142,3 +142,39 @@ every 1,024-key tile wrote and read 256 counts across a table of every tile's, i
 Breaking the lanes' merge, or each part's least in the lanes' key, fails `SortedRun`'s closure test. `setfix::device`
 passes 87/87, also split every round, and `metal_join::tests` 15/15 on the CPU's program, its index sorts' buckets the
 host's.
+
+**The CPU's wide sort is a pass by its keys' top digit, then each bucket sorted where it lies** (`metal_join::wide_top`,
+`PK_WIDE_BUCKETS`, `join_program::wide_buckets`). A bucket whose distinct keys are a quarter of it at most is counted
+in a small table, its keys sorted and each written back as many times as it came (`sort_counted`). The array it leaves
+is the passes' own, so the mark, the scatter and each job's range are unchanged. A GPU's sort keeps its passes.
+
+- **Why.** A run's rounds are at most 240,640 keys (1.9 MB, in L2), with about 350 distinct keys each, in no order.
+  The 11-bit passes' scatter was a chain on each digit's write place, since keys of one digit came close together.
+  On random keys of the same rounds the passes took 10.8 ns a key, on the run's own 17.5.
+- **The spike** (`tmp/spikes/scatter`, on the 125 rounds' keys dumped from the timing test; one thread, CPU time,
+  best of 9) put the options, in ns a key on the run's keys and on random keys:
+  - the passes: 17.7 and 10.8;
+  - the top digit and its buckets: 7.2–7.4 and 9.2;
+  - each tile's duplicates dropped first: 1.6 and 12.2;
+  - constant digits skipped: 14.6;
+  - four interleaved scatter streams: 10.4 and 12.7;
+  - prefetching: 19.8;
+  - write-combining: 29.2.
+
+  Instruments' CPU counters on the passes: 65% of slots stalled in the back end, 1% each on delivery and discards.
+- **In the engine** (a profiling build, thread cycles of three runs): the wide sort 144.3 → 51.8 ms (histograms 38.8 →
+  8.4, scatter 105.5 → 25.7, buckets 17.7). The process's CPU time a run, best of 3, in two runs:
+  - by the top digit: 1,060–1,080 ms;
+  - in passes (`set_wide_by_passes`): 1,124–1,134 ms;
+  - `ByHash`: 1,181–1,184 ms.
+- **Not measurable in the engine.** Two changes made no difference the engine's figures could show:
+  - `mark_sorted`: a sorted dedup's mark in blocks of 64, the held rows read only in a block with a first. The spike
+    put it at 0.85 → 0.50 ns a row.
+  - A bucket already in order is left as it lies.
+- **The stage profiler's cost.** It reads its counters by a system call around each item (`thread_selfcounts`), and a
+  mark item is 256 rows: about 3,500 cycles an item measured, of which its loop is about 900. Its figures for cheap
+  phases (the marks and keys above, here and in the table before) are mostly that. A sample without it puts the
+  program's dispatch at 18 samples (`join_phase`) and rayon's at about 70, against the join's 1,800 and SQLite's 4,200.
+
+Breaking `sort_counted`'s copies, or `mark_sorted`'s held rows, fails `SortedRun`'s closure test. `setfix::device`,
+`the_join_programs_rust` and `metal_join::tests` pass 102/102, also split every round.
