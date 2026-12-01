@@ -156,12 +156,12 @@ export function changelogBullets({ path, pack, text, until }) {
 }
 
 /**
- * Paths no overlap counts, as a change to them is no sign an entry's behaviour changed: where entries live,
- * documentation and tests (a `docs/`, `test/` or `tests/` folder at any depth, every Markdown file, the changelogs
- * included, and context7.json). A path that ships with core always counts (shipsWithCore: `docs/rule-syntax/lib/`, the
- * root README.md, skills/, package-lock.json): what ships is the signal.
+ * Paths no overlap counts, as a change to them says nothing about an entry's behaviour: where entries live, every
+ * Markdown file (the changelogs included) and the lockfile, always; and documentation and tests (a `docs/`, `test/` or
+ * `tests/` folder at any depth, and context7.json) unless they ship with core, as `docs/rule-syntax/lib/`'s code does.
  */
-const unshared = (path) => !shipsWithCore(path) && (/^\.(?:changelog|changeset)\//u.test(path) || /(?:^|\/)(?:docs|tests?)\//u.test(path) || /\.md$/u.test(path) || path === "context7.json");
+const unshared = (path) =>
+  /^\.(?:changelog|changeset)\//u.test(path) || /\.md$/u.test(path) || path === "package-lock.json" || (!shipsWithCore(path) && (/(?:^|\/)(?:docs|tests?)\//u.test(path) || path === "context7.json"));
 
 /**
  * The bullets of `changelog` since the stable release, read in the Release commit's `text` (before any edit a previous
@@ -221,7 +221,7 @@ const inFull = ({ path, shown }) => `${shown.text}\n${shown.moved ? `\nA previou
 function overlapText(number, listed) {
   const title = `# Entries since stable that #${number} may have made false\n\n`;
   if (listed.length === 0) return `${title}None.\n`;
-  const intro = `Each is a bullet since the stable release whose pull request changed a file #${number} changed later (documentation, tests and Markdown only when they ship with core). Give each its own finding, item \`#${number}: earlier-entries <k>\`, <k> its number here.\n\n`;
+  const intro = `Each is a bullet since the stable release whose pull request changed a file #${number} changed later (no Markdown or lockfile; documentation and tests only when they ship with core). Give each its own finding, item \`#${number}: earlier-entries <k>\`, <k> its number here.\n\n`;
   const bullets = listed.map(({ bullet, from, shared }, index) => `## ${index + 1}. ${placed(bullet)}: from ${from.join(", ")}\n\nShared paths: ${shared.map((path) => `\`${path}\``).join(", ")}\n\n${inFull(bullet)}`);
   return `${title}${intro}${bullets.join("\n")}`;
 }

@@ -52,8 +52,8 @@ The context the plan step wrote, in `<out>/context/`:
 - `prs/<n>.json`: the title, body, files and merge commit of each pull request in `prs`, and on a full pass of every
   pull request merged since the stable release.
 - `overlap/<n>.md`: for each pull request in `prs`, the entries since stable whose pull requests changed a file it
-  changed later (documentation, tests and Markdown only when they ship with core), which it may have made false,
-  numbered, each in full; "None." when there are none.
+  changed later (no Markdown or lockfile; documentation and tests only when they ship with core), which it may have
+  made false, numbered, each in full; "None." when there are none.
 - `unmatched.md`: the bullets since stable in the Release commit that no entry file added since then reads as
   (written by hand, generated from a pack's rules, or from a changeset older than the stable release), each in full.
 - `shipping-prs.md`: each pull request merged since the stable release and what it ships.

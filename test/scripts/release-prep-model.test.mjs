@@ -240,7 +240,7 @@ describe("overlapContext", () => {
   });
 
   it("counts no shared documentation, test, Markdown or context7.json path as overlap: shared code is the signal", () => {
-    const quiet = ["docs/a.md", "test/a.test.ts", "e2e/tests/b.ts", "packs/php/tests/c.php", "plugins/p/skills/x/SKILL.md", "packs/php/README.md", "context7.json"];
+    const quiet = ["docs/a.md", "docs/a.png", "test/a.test.ts", "e2e/tests/b.ts", "packs/php/tests/c.php", "plugins/p/skills/x/SKILL.md", "packs/php/README.md", "context7.json", "README.md", "skills/x/SKILL.md", "src/README.md", "package-lock.json"];
     const run = (shared) => {
       const commits = [{ sha: "p".repeat(40), subject: "Touch (#9)", files: shared }, { sha: "e".repeat(40), subject: "Entry (#1)", files: [".changelog/fixed-x.md", ...shared] }];
       const changelogs = [{ path: "CHANGELOG.md", pack: null, until: null, text: "## 1.0.1 (unreleased)\n\n### Fixed\n\n- X.\n" }].map(unedited);
@@ -248,8 +248,8 @@ describe("overlapContext", () => {
     };
     expect(run(quiet)).toMatch(/\n\nNone\.\n$/u);
     expect(run([...quiet, "src/a.ts", "package.json"])).toContain("Shared paths: `package.json`, `src/a.ts`\n");
-    // A path that ships with core always counts, under docs/ or Markdown though it is, and so does the lockfile.
-    expect(run([...quiet, "docs/rule-syntax/lib/x.js", "README.md", "skills/x/SKILL.md", "package-lock.json"])).toContain("Shared paths: `README.md`, `docs/rule-syntax/lib/x.js`, `package-lock.json`, `skills/x/SKILL.md`\n");
+    // Under docs/, test/ or tests/, a path that ships with core counts; Markdown and the lockfile never do, shipped or not.
+    expect(run([...quiet, "docs/rule-syntax/lib/x.js", "tests/b.py"])).toContain("Shared paths: `docs/rule-syntax/lib/x.js`, `tests/b.py`\n");
   });
 
   it("shows a bullet as the work tree reads it when its section has as many bullets as in the Release commit", () => {

@@ -60,12 +60,12 @@ settle, item `stale <n>: not reached`.
 2. **`earlier-entries`.** Does this PR make an entry since stable false, or say the same as one? Fix that bullet,
    in the first section or a release candidate's dated section: it is what stable users read.
    - First `context/overlap/<n>.md`: the earlier entries whose pull requests changed a file this PR changed later,
-     numbered, each in full with its file, section, pull request and the shared paths. Documentation, tests and
-     Markdown count only when they ship with core. Entries from PRs merged after this one are not listed: their own
-     check reads the code with this PR in it. A bullet a previous run may have edited is shown as the Release commit
-     wrote it, with the file to find it in: judge it as it reads there now. Give each its own finding, item
-     `#<n>: earlier-entries <k>`, `k` its number there: `ok` with what you compared in the shared paths, `fixed` when
-     your edit fixes the bullet, or `needs-you`. A listed bullet with no finding counts as not checked.
+     numbered, each in full with its file, section, pull request and the shared paths. Markdown and `package-lock.json`
+     never count; documentation and tests only when they ship with core. Entries from PRs merged after this one are not
+     listed: their own check reads the code with this PR in it. A bullet a previous run may have edited is shown as the
+     Release commit wrote it, with the file to find it in: judge it as it reads there now. Give each its own finding,
+     item `#<n>: earlier-entries <k>`, `k` its number there: `ok` with what you compared in the shared paths, `fixed`
+     when your edit fixes the bullet, or `needs-you`. A listed bullet with no finding counts as not checked.
    - Then scan the rest of the entries since stable, and the bullets `context/unmatched.md` lists (tied to no pull
      request, so no overlap names them), for one this PR made false or repeats. Give the scan one finding, item
      exactly `#<n>: earlier-entries`.
