@@ -58,6 +58,8 @@ pub struct BlockProbe<'a> {
     index: Option<usize>,
     cols: Vec<ColRead>,
     dead: &'a [u64],
+    /// The candidates its lookups gave, and the keys looked up (a profile's: `Ran::cands`).
+    seen: &'a core::cell::Cell<[u64; 2]>,
 }
 
 impl BlockProbe<'_> {
@@ -82,6 +84,9 @@ impl Probed for BlockProbe<'_> {
     #[inline(always)]
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         let any_dead = self.dead.iter().any(|&w| w != 0);
+        let before = spans.len();
+        let s0: u64 = spans.iter().map(|&(_, a, b)| u64::from(b - a)).sum();
+        let _count = Count { spans: &*spans as *const Vec<(u16, u32, u32)>, before, s0, n: n as u64, seen: self.seen };
         let Some(index) = self.index.filter(|_| nkeys > 0) else {
             let len = self.rel.rows.len();
             for j in 0..n as u16 {
@@ -106,6 +111,26 @@ impl Probed for BlockProbe<'_> {
                 }
             }
         }
+    }
+}
+
+/// Adds a `spans` call's candidates and keys to its probe's count when it ends.
+struct Count<'a> {
+    spans: *const Vec<(u16, u32, u32)>,
+    before: usize,
+    s0: u64,
+    n: u64,
+    seen: &'a core::cell::Cell<[u64; 2]>,
+}
+
+impl Drop for Count<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the spans the call wrote, which outlive it.
+        let spans = unsafe { &*self.spans };
+        let all: u64 = spans.iter().map(|&(_, a, b)| u64::from(b - a)).sum();
+        let _ = self.before;
+        let [c, k] = self.seen.get();
+        self.seen.set([c + all - self.s0, k + self.n]);
     }
 }
 
@@ -217,13 +242,13 @@ fn dead_of<'b>(b: &'b Block, p: &ClassPart, rel: &'b Relation) -> &'b [u64] {
 }
 
 /// A probe's part of record `p` over its relation in `b` (`ClassPart::probe`'s inverse).
-fn probe<'b>(b: &'b Block, p: &ClassPart) -> ProbeSetup<'b, SLOTS, Blocked> {
+fn probe<'b>(b: &'b Block, p: &ClassPart, seen: &'b core::cell::Cell<[u64; 2]>) -> ProbeSetup<'b, SLOTS, Blocked> {
     let rel = rel_at(b, p.rel);
     let nk = p.nkeys as usize;
     let all = &p.cols[..p.ncols as usize];
     let keys = (0..nk).map(|i| (val(p, p.key[i]), all[i] as usize)).collect();
     let index = (nk > 0).then_some(p.index as usize);
-    let probed = BlockProbe { rel, index, cols: all.iter().map(|&c| rel.rows.reader(c as usize)).collect(), dead: dead_of(b, p, rel) };
+    let probed = BlockProbe { rel, index, cols: all.iter().map(|&c| rel.rows.reader(c as usize)).collect(), dead: dead_of(b, p, rel), seen };
     ProbeSetup::over(probed, keys, prog(p))
 }
 
@@ -233,6 +258,9 @@ pub struct Ran {
     pub rows: Vec<i64>,
     pub emit: Vec<usize>,
     pub book: Texts,
+    /// Each step's rows in (the class's counts), and each part's candidates and keys looked up.
+    pub counts: Vec<u64>,
+    pub cands: Vec<[u64; 2]>,
 }
 
 /// A class run over the blocks' site: its parts, each step's rows in, its emit; false where none of its chain is built.
@@ -246,6 +274,7 @@ pub fn run(c: &Capture, atoms: *const u8, class: Runner<'_>) -> Result<Ran, Stri
     let book = Book::of_ids();
     let block = |k: usize| -> Result<&Block, String> { c.part_block[k].map(|b| &c.blocks[b]).ok_or_else(|| format!("part {k} ({}) reads no block", c.chain[k])) };
     let n = c.parts.len().checked_sub(1).ok_or("no parts")?;
+    let seen: Vec<core::cell::Cell<[u64; 2]>> = (0..n).map(|_| Default::default()).collect();
     let mut parts: Vec<Part<'_, Blocked>> = Vec::with_capacity(n);
     for (k, p) in c.parts[..n].iter().enumerate() {
         let name = c.chain[k].as_str();
@@ -261,12 +290,12 @@ pub fn run(c: &Capture, atoms: *const u8, class: Runner<'_>) -> Result<Ran, Stri
                 let rows = BlockRows { rel, from: p.from, to, dead: dead_of(b, p, rel) };
                 Part::Scan(ScanSetup::over(rows, p.cols[..p.ncols as usize].iter().map(|&c| c as usize).collect(), prog(p)))
             }
-            "Probe" => Part::Probe(probe(block(k)?, p)),
-            "Semi" => Part::Semi(probe(block(k)?, p)),
-            "Anti" => Part::Anti(probe(block(k)?, p)),
+            "Probe" => Part::Probe(probe(block(k)?, p, &seen[k])),
+            "Semi" => Part::Semi(probe(block(k)?, p, &seen[k])),
+            "Anti" => Part::Anti(probe(block(k)?, p, &seen[k])),
             "Agg" => {
                 let col = (p.agg_kind != 0).then_some(p.agg_col as usize);
-                Part::Agg(AggSetup { probe: probe(block(k)?, p), kind: p.agg_kind, col, bind: p.agg_bind != 0, slot: p.agg_slot as usize, over: Default::default() })
+                Part::Agg(AggSetup { probe: probe(block(k)?, p, &seen[k]), kind: p.agg_kind, col, bind: p.agg_bind != 0, slot: p.agg_slot as usize, over: Default::default() })
             }
             "Filter" => Part::Filter(FilterSetup::new(prog(p))),
             "Map" => Part::Map(MapSetup { binds: (0..p.nbinds as usize).map(|i| (read(p, p.bind_src[i]), p.bind_slot[i] as usize)).collect() }),
@@ -321,7 +350,7 @@ pub fn run(c: &Capture, atoms: *const u8, class: Runner<'_>) -> Result<Ran, Stri
         return Err(format!("no class built of {}", c.chain.join(",")));
     }
     drop(parts);
-    Ok(Ran { rows: sink.rows.into_inner(), emit, book })
+    Ok(Ran { rows: sink.rows.into_inner(), emit, book, counts: counts.iter().map(core::cell::Cell::get).collect(), cands: seen.iter().map(core::cell::Cell::get).collect() })
 }
 
 /// A head's row as compared: each column a number, or a made text's bytes.

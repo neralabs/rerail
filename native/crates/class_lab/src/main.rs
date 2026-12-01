@@ -80,6 +80,13 @@ fn main() {
                     *s += v;
                 }
                 println!("{:>10.1} {:>10.1} {:>10.1} {:>7.2} {:>9}  {:<5} {} | {chain}", c.walk_ns as f64 / 1e3, c.class_ns as f64 / 1e3, best as f64 / 1e3, best as f64 / c.walk_ns.max(1) as f64, l.len(), if ok { "same" } else { "DIFF" }, c.name);
+                if args.iter().any(|a| a == "--steps") {
+                    for (k, name) in c.chain.iter().enumerate() {
+                        let [cands, keys] = r.cands.get(k).copied().unwrap_or_default();
+                        let per = if keys > 0 { format!(", {cands} candidates for {keys} keys ({:.1} a key)", cands as f64 / keys as f64) } else { String::new() };
+                        println!("      {k:>2} {name:<10} rows in {:>9}{per}", r.counts.get(k).copied().unwrap_or(0));
+                    }
+                }
                 if !ok {
                     println!("      walk {} rows, lab {} rows; first differing: walk {:?} lab {:?}", w.len(), l.len(), w.iter().zip(&l).find(|(a, b)| a != b).map(|x| x.0), w.iter().zip(&l).find(|(a, b)| a != b).map(|x| x.1));
                 }
