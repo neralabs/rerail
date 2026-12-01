@@ -635,6 +635,8 @@ struct Sums {
     text_dict: [usize; 2],
     text_dict_fixed: [usize; 2],
     text_dict_files: usize,
+    // Format 16 as it is, with the text beside it: raw, LZ4 HC, LZ4 HC with a dictionary over the text's pieces.
+    f16_text: [usize; 3],
     took_sais: Duration,
     took_sorted: Duration,
     took_encode: Duration,
@@ -860,6 +862,18 @@ fn measure(name: &str, src: &[u8], t: &[u8], lang: &f16::Lang, s: &mut Sums, ver
     }
     let mut all_text = text_pieces.clone();
     all_text.extend(pool_pieces.iter().cloned());
+    {
+        // Format 16 keeps its tree raw; the text is the lead, name and tail ids and the pools.
+        let mut f16_text: Vec<Vec<u8>> = text_by_col[2..5].iter().flatten().cloned().collect();
+        f16_text.extend(pool_pieces.iter().cloned());
+        let index = f16_text.len() * 13;
+        let raw: usize = f16_text.iter().map(Vec::len).sum();
+        let hc = stored_all(&f16_text, &[], true);
+        let d = with_dictionary(&f16_text).hc;
+        s.f16_text[0] += t.len() + raw;
+        s.f16_text[1] += t.len() + index + hc;
+        s.f16_text[2] += t.len() + index + d.min(hc);
+    }
     let dr = with_dictionary(&all_text);
     s.took_sais += dr.took_sais;
     s.took_sorted += dr.took_sorted;
@@ -944,6 +958,15 @@ fn report(what: &str, s: &Sums) {
             pct(s.text_dict_fixed[h], today_src)
         );
     }
+    eprintln!(
+        "format 16 with text: raw {} B ({} on format 16 + source); text LZ4 HC {} B ({}); text LZ4 HC with a dictionary {} B ({})",
+        s.f16_text[0],
+        pct(s.f16_text[0], s.tape + s.source),
+        s.f16_text[1],
+        pct(s.f16_text[1], s.tape + s.source),
+        s.f16_text[2],
+        pct(s.f16_text[2], s.tape + s.source)
+    );
     eprintln!(
         "times: block form encode {:.1?} decode {:.1?} ({:.2} ns a node); dictionaries' groups by libsais {:.1?}, by the sort to the d-mer {:.1?}",
         s.took_encode,
