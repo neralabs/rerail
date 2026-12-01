@@ -463,6 +463,29 @@ describe("rerail scrub alongside running sessions", () => {
       live.$client.close();
     }
   });
+
+  // A `rerail feedback` note an earlier build stored as the coding agent wrote it.
+  it("redacts a key in a feedback note's reason, erases its old text from the file, counts the note, and a second run changes nothing", async () => {
+    const { home, token, live, printed } = await scrubFixture();
+    try {
+      live.$client.prepare(
+        "INSERT INTO steer_feedback (id, rule_id, repository_id, reason, rerail_version, recorded_at) VALUES ('n1', 'acme:no-log', 'r1', ?, '0.2.2', 1)",
+      ).run(`Kept the log: the user runs GITHUB_TOKEN=${token} npm run deploy`);
+      const reason = live.$client.prepare("SELECT reason FROM steer_feedback WHERE id = 'n1'").pluck();
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const scrubbed = reason.get();
+      expect(scrubbed).toMatch(/^Kept the log: the user runs GITHUB_TOKEN=\[redacted:github-token:[0-9a-f]{6}\] npm run deploy$/u);
+      expect(databaseBytes(join(home, "rerail.sqlite"))).not.toContain(token);
+      expect(printed()).toContain(", 1 feedback note.\n");
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(reason.get()).toBe(scrubbed);
+      expect(printed()).toContain(", 0 feedback notes.\n");
+    } finally {
+      live.$client.close();
+    }
+  });
 });
 
 describe("rewriting a file other processes append to", () => {

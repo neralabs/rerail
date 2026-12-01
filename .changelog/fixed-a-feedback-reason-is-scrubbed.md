@@ -1,0 +1,1 @@
+`rerail feedback` stores a reason with the secrets it holds redacted, as every other write is, so `rerail feedback list` no longer prints a key the coding agent quoted. `rerail scrub` redacts the reasons earlier versions stored and counts them in its summary.
