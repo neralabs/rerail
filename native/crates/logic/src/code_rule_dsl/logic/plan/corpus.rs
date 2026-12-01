@@ -7009,12 +7009,16 @@ fn run_observed_within(
                                         return Err(Error::Plan(format!("decision 0734: {rel}'s entry for {path} has {w} columns, the program's {}", nodes.len())));
                                     }
                                     // A per-file relation's node is one of its file's: one that stays located (no
-                                    // document of the chunk's) would bind rows no rule of the chunk joins.
+                                    // document of the chunk's) would bind rows no rule of the chunk joins. A span of
+                                    // its file (`docof`'s rows hold them too) stays located, as `cell_of` leaves a
+                                    // span, and is that file's, as the program names it.
                                     for (i, v) in values.iter_mut().enumerate() {
                                         if nodes[i % w] {
                                             let cell = c.cell_of(*v);
-                                            if rerail_blocks::located::is_located(cell) {
-                                                return Err(Error::Plan(format!("decision 0734: {rel}'s entry for {path} names node {cell:#x}, of no document of the chunk's")));
+                                            let located = rerail_blocks::located::Located(cell);
+                                            let own_span = located.key() as i64 == *d && crate::code_rule_dsl::facts::vtab::syntax::granules::span_of(located.low()).is_some();
+                                            if rerail_blocks::located::is_located(cell) && !own_span {
+                                                return Err(Error::Plan(format!("decision 0734: {rel}'s entry for {path} (document {d:#x}) names node {cell:#x}, of no document of the chunk's")));
                                             }
                                             *v = cell;
                                         }
