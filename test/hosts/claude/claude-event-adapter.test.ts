@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { claudeHookEvents } from "../../../src/hosts/claude/claude-event-adapter.js";
 import { AdapterEventSchema } from "../../../src/runtime/index.js";
@@ -8,8 +8,9 @@ import { AdapterEventSchema } from "../../../src/runtime/index.js";
  * tools does, what a Write or Edit result says the file held, its subagents' starts and stops, and the session that
  * started this one.
  */
-const ROOT = join("/", "repo", "main");
-const WORKTREE = join("/", "repo", "w1");
+// A hook's folders are absolute in the platform's form: on Windows they have a drive.
+const ROOT = resolve("/", "repo", "main");
+const WORKTREE = resolve("/", "repo", "w1");
 
 afterEach(() => {
   vi.unstubAllEnvs();

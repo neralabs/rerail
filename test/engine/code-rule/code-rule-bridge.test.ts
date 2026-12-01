@@ -3550,6 +3550,42 @@ describe("CodeRuleBridge", () => {
     ]);
   });
 
+  // A walk can follow an edit at once (Linux tells of a write as it is made). One that read the file while the edit
+  // tool's result was reading it found the call already ended and the file no longer pending, took the edit for a
+  // change no result had checked, and audited it a second time: a steer from that audit named no tool call.
+  it("audits an edit tool's write once, by its result, when a walk reads the file while the result does", async () => {
+    const root = await workspace();
+    const path = join(root, "src", "a.py");
+    await writeFile(path, "x = 1\n");
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const attributed = Promise.withResolvers<void>();
+    const bridge = createBridge(root, auditor(auditGeneratedEdits), {
+      // Asked of each change a walk attributes: the walk took the edit for a change of its own.
+      declaredWriters: written => {
+        if (written === path) attributed.resolve();
+        return [];
+      },
+    });
+    await bridge.openWorkspace("session-1");
+    await bridge.checkpoint("turn");
+    await bridge.begin("write-1", effectOf("write", { path: ["src/a.py"] }), { path: ["src/a.py"] });
+    await writeFile(path, "x = 2\n");
+    await awaitClockAfter(path);
+    const opening = holdDiscovery("opens", path);
+    const finishing = bridge.finish("write-1");
+    await opening.entered;
+    // The result waits to open the file while a walk reads the folder: the walk either attributes the edit, or ends.
+    const listing = holdDiscovery("directories", root);
+    const turn = bridge.checkpoint("turn");
+    await listing.entered;
+    listing.release();
+    await Promise.race([attributed.promise, bridge.settleWalk()]);
+    opening.release();
+    await finishing;
+    await turn;
+    expect(audited(auditGeneratedEdits)).toEqual([{ mode: undefined, edits: [{ path: "src/a.py", generatedText: "x = 2\n", readError: undefined }] }]);
+  });
+
   // A walk that began while a command ran left the file the command wrote to the walk after it, but read the clock as it
   // began only after the command had ended. Taken as answered by that walk, the command's run was forgotten, so the walk
   // after took its write for another writer's: audited in Log, as if the agent wrote none of it.

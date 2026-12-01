@@ -322,8 +322,10 @@ interface CallPlace {
 }
 ```
 
-It holds what `NamedWrites` and each session's `ToolCallWindows` hold today: running calls, and finished calls until
-every reader has read past their end. Caps are `MAX_FINISHED_CALLS` per agent and `MAX_NAMED_FILES` per clone.
+It holds what `NamedWrites` and each session's `ToolCallWindows` hold today: running calls, and finished calls: a
+released session's for `RELEASED_CALLS_MS` after its release, past every read still due. Caps are `MAX_FINISHED_CALLS`
+per agent, `MAX_KEPT_CALLS` and `MAX_NAMED_FILES` per clone. A call that reaches a checkout of another clone is recorded
+in that clone's claims too (`claimsOfCheckout`).
 
 Registrations landed apart from the claims, as **`CheckoutRegistrations`**
 (`src/engine/code-rule/attribution/registrations.ts`): one for the daemon, on `RepositoryWorktreeWalks.registrations`,

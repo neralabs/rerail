@@ -2061,276 +2061,422 @@ fn run_serial_io(programs: &[&BlockNative], files: &[BatchFile<'_>], sources: &[
     let refs: Vec<&BlockNative> = forms.iter().collect();
     let (source_key, source, sw, counted) = serial_source(&refs, io.map(|io| (io.stores, io.slots)));
     let source: &str = &source;
-    let fit = |n: usize| u32::try_from(n).map_err(|_| Error::BackendCapacity);
     let (slabs, slab_of) = crate::slabs::source_slabs(sources).ok_or(Error::BackendCapacity)?;
     if files.is_empty() {
         return Ok((SerialRun { run: BatchRun { files: Vec::new(), launches: 0, seconds: 0.0 }, segments: 0, reruns: 0, dropped: 0, rounds: 0, first_seconds: 0.0, rerun_seconds: 0.0, sink_seconds: 0.0 }, None));
     }
-    // The file table: `groups` is the file's words an output (its blocks), `group0` its first
-    // segment, `halo_base` its segments.
-    let (mut rows, mut segs) = (Vec::with_capacity(files.len()), Vec::<[u32; 4]>::new());
-    let (mut out_base, mut pos_base, mut tot_base) = (io.map_or(0, |io| io.offset), 0usize, 0usize);
-    for (i, file) in files.iter().enumerate() {
-        let n = forms.get(file.program).ok_or(Error::BackendFailure)?;
-        let len = file.bytes.len();
-        let blocks = blocks_of(len, n.delay);
-        let count = blocks.div_ceil(segments.blocks);
-        rows.push(FileRow {
-            src16: fit(sources[i].offset / 16)?,
-            len: fit(len)?,
-            program: fit(file.program)?,
-            group0: fit(segs.len())?,
-            groups: fit(blocks)?,
-            out_base: fit(out_base)?,
-            state_base: 0,
-            halo_base: fit(count)?,
-            ext_base: 0,
-            pos_base: fit(pos_base)?,
-            slab: slab_of[i],
-            tot_base: fit(tot_base)?,
-            slot_base: io.map_or(0, |io| io.slot_base[i]),
-        });
-        for s in 0..count {
-            segs.push([fit(i)?, fit(s * segments.blocks)?, fit(((s + 1) * segments.blocks).min(blocks))?, fit(s)?]);
-        }
-        out_base += n.outputs.len() * blocks;
-        // The extracts' positions, and with records a code a token after them.
-        pos_base += (n.extracts.len() + usize::from(n.records.is_some())) * len.max(1);
-        tot_base += rerail_compiler::native_cpu_block::counted(n).len();
-    }
+    let table = SegmentTable::of(&forms, files, sources, &slab_of, segments, io)?;
+    let (rows, segs) = (&table.rows, &table.segs);
     let total = segs.len();
-    let table = crate::pool::upload(&rows)?;
-    let seg_table = crate::pool::upload(&segs)?;
+    let row_table = crate::pool::upload(rows)?;
+    let seg_table = crate::pool::upload(segs)?;
     let owned = match io {
         Some(_) => None,
-        None => Some(crate::pool::zeroed::<u64>(out_base.max(1))?),
+        None => Some(crate::pool::zeroed::<u64>(table.out_base.max(1))?),
     };
     let out = match (io, &owned) {
         (Some(io), _) => io.out,
         (None, Some(o)) => o,
         (None, None) => unreachable!("an output buffer, given or owned"),
     };
-    let records = crate::pool::zeroed::<u64>(total * 2 * sw)?;
-    let list = crate::pool::zeroed::<u32>(total)?;
-    let given = crate::pool::zeroed::<u64>(total * sw)?;
-    let listed = crate::pool::zeroed::<u32>(1)?;
-    let counts = crate::pool::zeroed::<u32>(total * counted)?;
-    let bases = crate::pool::zeroed::<u32>(total * counted)?;
-    // Slack for tier 2's reads in place: an 8-byte load at the last count, two slots past the
-    // last position.
-    let tot = crate::pool::zeroed::<u32>(tot_base + 2)?;
-    let positions = crate::pool::zeroed::<u32>(pos_base + 2)?;
     let shape = shape_of(source_key, &refs);
-    let (most, depth, stride, with_groups) = (shape.most, shape.depth, shape.stride, &shape.with_groups);
-    let tables = crate::pool::zeroed::<u32>(total * 2 * most)?;
-    let cins = crate::pool::zeroed::<u64>(total)?;
-    let cws = crate::pool::zeroed::<u64>(total)?;
-    let gtabs = crate::pool::zeroed::<u32>(total * stride)?;
-    let marks = crate::pool::zeroed::<u32>(total)?;
-    // Segments run again in all, and the most one thread ran.
-    let hopped = crate::pool::zeroed::<u32>(3)?;
-    // Each file's refusal while its starts are found (`serial_check`): refused, then each
-    // parity's first listed and first total; and its tokens coded before the first refused, as
-    // `~n` (`records_source`).
-    let refusal = crate::pool::zeroed::<u32>(rows.len() * 6)?;
+    let bufs = SerialBuffers::new(&table, sw, counted, &shape)?;
     assert!(2 * segments.warm < segments.blocks, "a segment is longer than its two warm-ups");
-    let cone = kernel(source_key, source, if lanes_on() { "lanes_cone" } else { "serial_cone" })?;
-    let cone_prefix = kernel(source_key, source, "serial_cone_prefix")?;
-    let group_pass = kernel(source_key, source, "lanes_group")?;
+    let kernels = SerialKernels::new(source_key, source, segments)?;
     let lanes = lanes_on();
-    if lanes {
-        // The lanes: the warm-up, the segment, and the block after it for the delayed outputs.
-        assert!(segments.warm >= 1 && segments.blocks + 2 * segments.warm < GROUP, "a segment and its two warm-ups fit a SIMD group");
-    }
-    let lanes_run = kernel(source_key, source, "lanes_run").inspect_err(|e| eprintln!("lanes: pipeline: {e:?}"))?;
-    let lanes_again = kernel(source_key, source, "lanes_again").inspect_err(|e| eprintln!("lanes: again: {e:?}"))?;
-    let run = kernel(source_key, source, "serial_run").inspect_err(|e| eprintln!("serial: pipeline: {e:?}"))?;
-    let check = kernel(source_key, source, "serial_check").inspect_err(|e| eprintln!("serial: check: {e:?}"))?;
-    let count = kernel(source_key, source, "serial_count")?;
-    let prefix = kernel(source_key, source, "serial_prefix")?;
-    let write = kernel(source_key, source, "serial_write")?;
-    let lanes_write = kernel(source_key, source, "lanes_write")?;
-    let records_pass = kernel(source_key, source, "serial_records")?;
-    let mut common: Vec<(u64, &metal::BufferRef, u64)> = vec![(1, out.buffer(), 0), (2, table.buffer(), 0), (3, seg_table.buffer(), 0)];
+    let mut common: Vec<(u64, &metal::BufferRef, u64)> = vec![(1, out.buffer(), 0), (2, row_table.buffer(), 0), (3, seg_table.buffer(), 0)];
     for (k, &at) in SLAB_BUFFERS.iter().enumerate() {
         common.push((at, slabs.get(k).unwrap_or(&slabs[0]).buffer(), 0));
     }
-    let with = |extra: &[(u64, &'static str)]| -> Vec<(u64, &metal::BufferRef, u64)> {
-        let mut b = common.clone();
-        for &(at, name) in extra {
-            let buffer = match name {
-                "records" => records.buffer(),
-                "list" => list.buffer(),
-                "given" => given.buffer(),
-                "listed" => listed.buffer(),
-                "counts" => counts.buffer(),
-                "bases" => bases.buffer(),
-                "tot" => tot.buffer(),
-                "tables" => tables.buffer(),
-                "cins" => cins.buffer(),
-                "cws" => cws.buffer(),
-                "marks" => marks.buffer(),
-                "gtabs" => gtabs.buffer(),
-                "hopped" => hopped.buffer(),
-                "refusal" => refusal.buffer(),
-                _ => positions.buffer(),
-            };
-            b.push((at, buffer, 0));
-        }
-        b
-    };
-    let groups = |n: usize| n.div_ceil(THREADS).max(1);
-    let args = |a: u32, b: u32| vec![(7u64, bytes_of(&[a, b, fit(segments.warm).unwrap_or(0), 0u32]))];
-    let at_round = |a: u32, b: u32, round: usize| vec![(7u64, bytes_of(&[a, b, fit(segments.warm).unwrap_or(0), round as u32]))];
-    let run_buffers = with(&[(4, "records"), (5, "list"), (6, "given"), (10, "cins"), (12, "marks"), (13, "hopped"), (14, "cws")]);
-    let check_buffers = with(&[(4, "records"), (5, "list"), (6, "given"), (9, "listed"), (12, "marks"), (15, "counts"), (20, "refusal")]);
-    let mut first = Vec::new();
-    for l in 1..=depth {
-        let cone_groups = if lanes_on() { groups(total * GROUP) } else { groups(total) };
-        first.push(Pass { pipeline: &cone, buffers: with(&[(10, "cins"), (11, "tables"), (14, "cws")]), args: args(fit(total)?, fit(l)?), groups: cone_groups, threads: THREADS });
-        if with_groups.contains(&l) {
-            first.push(Pass { pipeline: &group_pass, buffers: with(&[(10, "cins"), (14, "cws"), (19, "gtabs")]), args: args(fit(total)?, fit(l)?), groups: groups(total * GROUP_STATES * GROUP), threads: THREADS });
-        }
-        first.push(Pass { pipeline: &cone_prefix, buffers: with(&[(10, "cins"), (11, "tables"), (14, "cws"), (19, "gtabs")]), args: args(0, fit(l)?), groups: files.len(), threads: PREFIX_THREADS });
-    }
-    if lanes {
-        first.push(Pass { pipeline: &lanes_run, buffers: with(&[(4, "records"), (10, "cins"), (14, "cws"), (15, "counts")]), args: args(fit(total)?, 0), groups: groups(total * GROUP), threads: THREADS });
-    } else {
-        first.push(Pass { pipeline: &run, buffers: run_buffers.clone(), args: args(fit(total)?, 0), groups: groups(total), threads: THREADS });
-    }
-    first.push(Pass { pipeline: &check, buffers: check_buffers.clone(), args: at_round(fit(total)?, 0, 1), groups: groups(total), threads: THREADS });
-    if std::env::var("RERAIL_SERIAL_TIMES").is_ok() {
-        // Each pass alone, for its time; then the run proper.
-        // Each kernel's GPU time, and the threads a threadgroup its registers allow (1,024 at
-        // most: fewer when its registers are many).
-        let times: Vec<String> = first
-            .iter()
-            .map(|p| {
-                let ms = encode_passes(std::slice::from_ref(p)).map(|s| s * 1e3).unwrap_or(f64::NAN);
-                format!("{} {ms:.3} ms ({} threads)", p.pipeline.label(), p.pipeline.max_total_threads_per_threadgroup())
-            })
-            .collect();
-        eprintln!("serial: {} segments; {}", total, times.join(", "));
-        unsafe { std::ptr::write_bytes(listed.host().cast::<u32>(), 0, 1) };
-        unsafe { std::ptr::write_bytes(cins.host().cast::<u64>(), 0, total) };
-        unsafe { std::ptr::write_bytes(cws.host().cast::<u64>(), 0, total) };
-    }
+    let launch = SerialLaunch { common, bufs: &bufs, kernels: &kernels, total, files: files.len(), warm: fit(segments.warm).unwrap_or(0) };
+    let first = launch.first(shape.depth, &shape.with_groups, lanes)?;
+    print_pass_times(&first, total, &bufs);
     let first_seconds = encode_passes(&first)?;
-    if listed.read::<u32>(1)[0] > 0 && exact_unset() && !settled(source_key) {
-        learn(source_key, &forms, &rows, &segs, &records.read::<u64>(total * 2 * sw), sw);
+    if bufs.listed.read::<u32>(1)[0] > 0 && exact_unset() && !settled(source_key) {
+        learn(source_key, &forms, rows, segs, &bufs.records.read::<u64>(total * 2 * sw), sw);
     }
-    if std::env::var("RERAIL_SERIAL_DEBUG").is_ok() {
-        let lv = Levels::of(&forms[0]);
-        let sizes: Vec<String> = (1..=lv.depth).map(|l| format!("L{l}: {:?}", lv.at(l).iter().map(|&(_, at)| format!("{:?}", forms[0].insts[at])).collect::<Vec<_>>())).collect();
-        eprintln!("serial: {} scans, depth {}; {}", lv.scans.len(), lv.depth, sizes.join("; "));
-    }
-    if std::env::var("RERAIL_SERIAL_DEBUG").is_ok() {
-        // Which parts of the state the first pass's starts got wrong, over the segments.
-        let rec = records.read::<u64>(total * 2 * sw);
-        let state = State::of(&forms[0]);
-        let mut wrong = vec![0usize; state.parts.len()];
-        let mut any = 0usize;
-        for t in 1..total {
-            if segs[t][3] == 0 {
-                continue;
-            }
-            let (mine, end) = (&rec[t * 2 * sw..], &rec[(t - 1) * 2 * sw + sw..]);
-            let mut differs = false;
-            for (i, &(_, bits, w, first, _)) in state.parts.iter().enumerate() {
-                let m = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
-                if (mine[w] >> first) & m != (end[w] >> first) & m {
-                    wrong[i] += 1;
-                    differs = true;
-                }
-            }
-            any += usize::from(differs);
-            if differs && any <= 6 {
-                let row = &rows[segs[t][0] as usize];
-                let at = segs[t][1] as usize * 64;
-                let bytes = files[segs[t][0] as usize].bytes;
-                let lo = at.saturating_sub(48);
-                eprintln!("serial: segment {t} (file {}, byte {at}): {:?} | {:?}", segs[t][0], String::from_utf8_lossy(&bytes[lo..at.min(bytes.len())]), String::from_utf8_lossy(&bytes[at.min(bytes.len())..(at + 16).min(bytes.len())]));
-                let _ = row;
-            }
-        }
-        let parts: Vec<String> = state.parts.iter().zip(&wrong).filter(|(_, n)| **n > 0).map(|(&(at, bits, _, _, scan), n)| format!("%{at}{}/{bits}={:?}:{n}", if scan { "c" } else { "s" }, forms[0].insts[at])).collect();
-        eprintln!("serial: {any} of {total} starts wrong; {}", parts.join(" "));
-        if let Ok(at) = std::env::var("RERAIL_SERIAL_DEBUG").map(|v| v.parse::<usize>().unwrap_or(0)) && at > 0 {
-            let mut inside = vec![false; forms[0].insts.len()];
-            inside[at] = true;
-            for x in (0..=at).rev() {
-                if inside[x] {
-                    for o in forms[0].insts[x].operands() {
-                        inside[o] = true;
-                    }
-                }
-            }
-            for (x, i) in forms[0].insts.iter().enumerate().filter(|(x, _)| inside[*x]) {
-                eprintln!("  %{x} = {i:?}");
-            }
-        }
-    }
-    let (mut rerun_seconds, mut reruns, mut rounds, mut launches) = (0.0, 0usize, 1usize, 1usize);
-    loop {
-        let n = listed.read::<u32>(1)[0] as usize;
-        if n == 0 {
-            break;
-        }
-        if rounds > total {
-            return Err(Error::BackendFailure);
-        }
-        reruns += n;
-        rounds += 1;
-        if std::env::var("RERAIL_SERIAL_DEBUG").is_ok() && rounds < 8 {
-            let l = list.read::<u32>(n.min(8));
-            eprintln!("serial: round {rounds}: {n} listed, first {l:?}; hops so far {:?}", hopped.read::<u32>(2));
-        }
-        // SAFETY: one word, written between launches, when no kernel runs.
-        unsafe { std::ptr::write_bytes(listed.host().cast::<u32>(), 0, 1) };
-        // The list and the starts it gives are read by the run before the check writes them.
-        let again = [
-            if lanes {
-                Pass { pipeline: &lanes_again, buffers: [run_buffers.clone(), with(&[(15, "counts"), (20, "refusal")])].concat(), args: at_round(fit(n)?, 1, rounds - 1), groups: groups(n * GROUP), threads: THREADS }
-            } else {
-                Pass { pipeline: &run, buffers: run_buffers.clone(), args: at_round(fit(n)?, 1, rounds - 1), groups: groups(n), threads: THREADS }
-            },
-            Pass { pipeline: &check, buffers: check_buffers.clone(), args: at_round(fit(total)?, 0, rounds), groups: groups(total), threads: THREADS },
-        ];
-        rerun_seconds += encode_passes(&again)?;
-        launches += 1;
-    }
-    // In lanes form the runs counted their segments: the positions are a prefix and a write.
-    let mut sinks = Vec::new();
-    if !lanes {
-        sinks.push(Pass { pipeline: &count, buffers: with(&[(4, "counts"), (8, "tot")]), args: args(fit(total)?, 0), groups: groups(total), threads: THREADS });
-    }
-    sinks.push(Pass { pipeline: &prefix, buffers: with(&[(4, "counts"), (5, "bases"), (8, "tot")]), args: args(0, 0), groups: files.len(), threads: GROUP });
-    if lanes {
-        sinks.push(Pass { pipeline: &lanes_write, buffers: with(&[(5, "bases"), (6, "positions")]), args: args(fit(total)?, 0), groups: groups(total * GROUP), threads: THREADS });
-    } else {
-        sinks.push(Pass { pipeline: &write, buffers: with(&[(5, "bases"), (6, "positions")]), args: args(fit(total)?, 0), groups: groups(total), threads: THREADS });
-    }
-    if forms.iter().any(|n| n.records.is_some()) {
-        sinks.push(Pass { pipeline: &records_pass, buffers: with(&[(6, "positions"), (8, "tot"), (9, "tot"), (20, "refusal")]), args: args(fit(files.len())?, 0), groups: groups(files.len() * RECORD_LANES), threads: THREADS });
-    }
-    let sink_seconds = encode_passes(&sinks)?;
+    debug_starts(&forms, rows, segs, files, &bufs.records, sw);
+    let (rerun_seconds, reruns, rounds, mut launches) = launch.settle(lanes)?;
+    let sink_seconds = encode_passes(&launch.sinks(lanes, forms.iter().any(|n| n.records.is_some()))?)?;
     launches += 1;
-    let mut results = Vec::with_capacity(files.len());
     let times = (first_seconds, rerun_seconds, sink_seconds);
-    let dropped = hopped.read::<u32>(3)[2] as usize;
+    let dropped = bufs.hopped.read::<u32>(3)[2] as usize;
     let serial = |files: Vec<BlockRun>| SerialRun { run: BatchRun { files, launches, seconds: times.0 + times.1 + times.2 }, segments: total, reruns, dropped, rounds, first_seconds, rerun_seconds, sink_seconds };
     if !read {
         let placed = rows
             .iter()
             .map(|r| ResidentFile { out_base: r.out_base as usize, blocks: r.groups as usize, pos_base: r.pos_base as usize, capacity: (r.len as usize).max(1), tot_base: r.tot_base as usize })
             .collect();
-        return Ok((serial(Vec::new()), Some(Kept { out: owned, tot, positions, files: placed, sources: sources.to_vec() })));
+        return Ok((serial(Vec::new()), Some(Kept { out: owned, tot: bufs.tot, positions: bufs.positions, files: placed, sources: sources.to_vec() })));
     }
-    let words = out.read::<u64>(out_base.max(1));
-    let tot = tot.read::<u32>(tot_base.max(1));
-    let positions = positions.read::<u32>(pos_base.max(1));
-    let refused = refusal.read::<u32>(rows.len() * 6);
-    for (i, row) in rows.iter().enumerate() {
+    Ok((serial(read_files(&forms, &table, out, &bufs)), None))
+}
+
+/// A serial run's file table: each file's row (`groups` is the file's words an output, its
+/// blocks; `group0` its first segment; `halo_base` its segments), the segments (file, first
+/// block, end, index in the file), and the ends of the output words, positions and counts.
+struct SegmentTable {
+    rows: Vec<FileRow>,
+    segs: Vec<[u32; 4]>,
+    out_base: usize,
+    pos_base: usize,
+    tot_base: usize,
+}
+
+impl SegmentTable {
+    fn of(forms: &[BlockNative], files: &[BatchFile<'_>], sources: &[std::sync::Arc<crate::slabs::ResidentSource>], slab_of: &[u32], segments: Segments, io: Option<&Io<'_>>) -> Result<Self, Error> {
+        let (mut rows, mut segs) = (Vec::with_capacity(files.len()), Vec::<[u32; 4]>::new());
+        let (mut out_base, mut pos_base, mut tot_base) = (io.map_or(0, |io| io.offset), 0usize, 0usize);
+        for (i, file) in files.iter().enumerate() {
+            let n = forms.get(file.program).ok_or(Error::BackendFailure)?;
+            let len = file.bytes.len();
+            let blocks = blocks_of(len, n.delay);
+            let count = blocks.div_ceil(segments.blocks);
+            rows.push(FileRow {
+                src16: fit(sources[i].offset / 16)?,
+                len: fit(len)?,
+                program: fit(file.program)?,
+                group0: fit(segs.len())?,
+                groups: fit(blocks)?,
+                out_base: fit(out_base)?,
+                state_base: 0,
+                halo_base: fit(count)?,
+                ext_base: 0,
+                pos_base: fit(pos_base)?,
+                slab: slab_of[i],
+                tot_base: fit(tot_base)?,
+                slot_base: io.map_or(0, |io| io.slot_base[i]),
+            });
+            for s in 0..count {
+                segs.push([fit(i)?, fit(s * segments.blocks)?, fit(((s + 1) * segments.blocks).min(blocks))?, fit(s)?]);
+            }
+            out_base += n.outputs.len() * blocks;
+            // The extracts' positions, and with records a code a token after them.
+            pos_base += (n.extracts.len() + usize::from(n.records.is_some())) * len.max(1);
+            tot_base += rerail_compiler::native_cpu_block::counted(n).len();
+        }
+        Ok(SegmentTable { rows, segs, out_base, pos_base, tot_base })
+    }
+}
+
+/// A serial run's buffers past the file table and the output words, each bound by the name the
+/// passes give it (`SerialBuffers::named`).
+struct SerialBuffers {
+    records: crate::pool::Block,
+    list: crate::pool::Block,
+    given: crate::pool::Block,
+    listed: crate::pool::Block,
+    counts: crate::pool::Block,
+    bases: crate::pool::Block,
+    tot: crate::pool::Block,
+    positions: crate::pool::Block,
+    tables: crate::pool::Block,
+    cins: crate::pool::Block,
+    cws: crate::pool::Block,
+    gtabs: crate::pool::Block,
+    marks: crate::pool::Block,
+    hopped: crate::pool::Block,
+    refusal: crate::pool::Block,
+}
+
+impl SerialBuffers {
+    fn new(table: &SegmentTable, sw: usize, counted: usize, shape: &Shape) -> Result<Self, Error> {
+        let total = table.segs.len();
+        Ok(SerialBuffers {
+            records: crate::pool::zeroed::<u64>(total * 2 * sw)?,
+            list: crate::pool::zeroed::<u32>(total)?,
+            given: crate::pool::zeroed::<u64>(total * sw)?,
+            listed: crate::pool::zeroed::<u32>(1)?,
+            counts: crate::pool::zeroed::<u32>(total * counted)?,
+            bases: crate::pool::zeroed::<u32>(total * counted)?,
+            // Slack for tier 2's reads in place: an 8-byte load at the last count, two slots past
+            // the last position.
+            tot: crate::pool::zeroed::<u32>(table.tot_base + 2)?,
+            positions: crate::pool::zeroed::<u32>(table.pos_base + 2)?,
+            tables: crate::pool::zeroed::<u32>(total * 2 * shape.most)?,
+            cins: crate::pool::zeroed::<u64>(total)?,
+            cws: crate::pool::zeroed::<u64>(total)?,
+            gtabs: crate::pool::zeroed::<u32>(total * shape.stride)?,
+            marks: crate::pool::zeroed::<u32>(total)?,
+            // Segments run again in all, and the most one thread ran.
+            hopped: crate::pool::zeroed::<u32>(3)?,
+            // Each file's refusal while its starts are found (`serial_check`): refused, then each
+            // parity's first listed and first total; and its tokens coded before the first
+            // refused, as `~n` (`records_source`).
+            refusal: crate::pool::zeroed::<u32>(table.rows.len() * 6)?,
+        })
+    }
+
+    /// The buffer a pass binds as `name`; any other name is the positions.
+    fn named(&self, name: &str) -> &metal::BufferRef {
+        match name {
+            "records" => self.records.buffer(),
+            "list" => self.list.buffer(),
+            "given" => self.given.buffer(),
+            "listed" => self.listed.buffer(),
+            "counts" => self.counts.buffer(),
+            "bases" => self.bases.buffer(),
+            "tot" => self.tot.buffer(),
+            "tables" => self.tables.buffer(),
+            "cins" => self.cins.buffer(),
+            "cws" => self.cws.buffer(),
+            "marks" => self.marks.buffer(),
+            "gtabs" => self.gtabs.buffer(),
+            "hopped" => self.hopped.buffer(),
+            "refusal" => self.refusal.buffer(),
+            _ => self.positions.buffer(),
+        }
+    }
+}
+
+/// A serial run's pipelines, from its source.
+struct SerialKernels {
+    cone: metal::ComputePipelineState,
+    cone_prefix: metal::ComputePipelineState,
+    group_pass: metal::ComputePipelineState,
+    lanes_run: metal::ComputePipelineState,
+    lanes_again: metal::ComputePipelineState,
+    run: metal::ComputePipelineState,
+    check: metal::ComputePipelineState,
+    count: metal::ComputePipelineState,
+    prefix: metal::ComputePipelineState,
+    write: metal::ComputePipelineState,
+    lanes_write: metal::ComputePipelineState,
+    records_pass: metal::ComputePipelineState,
+}
+
+impl SerialKernels {
+    fn new(source_key: u64, source: &str, segments: Segments) -> Result<Self, Error> {
+        let cone = kernel(source_key, source, if lanes_on() { "lanes_cone" } else { "serial_cone" })?;
+        let cone_prefix = kernel(source_key, source, "serial_cone_prefix")?;
+        let group_pass = kernel(source_key, source, "lanes_group")?;
+        if lanes_on() {
+            // The lanes: the warm-up, the segment, and the block after it for the delayed outputs.
+            assert!(segments.warm >= 1 && segments.blocks + 2 * segments.warm < GROUP, "a segment and its two warm-ups fit a SIMD group");
+        }
+        Ok(SerialKernels {
+            cone,
+            cone_prefix,
+            group_pass,
+            lanes_run: kernel(source_key, source, "lanes_run").inspect_err(|e| eprintln!("lanes: pipeline: {e:?}"))?,
+            lanes_again: kernel(source_key, source, "lanes_again").inspect_err(|e| eprintln!("lanes: again: {e:?}"))?,
+            run: kernel(source_key, source, "serial_run").inspect_err(|e| eprintln!("serial: pipeline: {e:?}"))?,
+            check: kernel(source_key, source, "serial_check").inspect_err(|e| eprintln!("serial: check: {e:?}"))?,
+            count: kernel(source_key, source, "serial_count")?,
+            prefix: kernel(source_key, source, "serial_prefix")?,
+            write: kernel(source_key, source, "serial_write")?,
+            lanes_write: kernel(source_key, source, "lanes_write")?,
+            records_pass: kernel(source_key, source, "serial_records")?,
+        })
+    }
+}
+
+/// Threadgroups of `THREADS` for `n` threads, one at least.
+fn thread_groups(n: usize) -> usize {
+    n.div_ceil(THREADS).max(1)
+}
+
+/// A serial run's passes: the bindings every pass takes (the output words, the file table, the
+/// segments, the slabs), the run's buffers and pipelines, its segments and files, and the
+/// segments' warm-up.
+struct SerialLaunch<'a> {
+    common: Vec<(u64, &'a metal::BufferRef, u64)>,
+    bufs: &'a SerialBuffers,
+    kernels: &'a SerialKernels,
+    total: usize,
+    files: usize,
+    warm: u32,
+}
+
+impl<'a> SerialLaunch<'a> {
+    /// The common bindings, then each of `extra` by its name.
+    fn with(&self, extra: &[(u64, &'static str)]) -> Vec<(u64, &'a metal::BufferRef, u64)> {
+        let mut b = self.common.clone();
+        b.extend(extra.iter().map(|&(at, name)| (at, self.bufs.named(name), 0)));
+        b
+    }
+
+    fn args(&self, a: u32, b: u32) -> Vec<(u64, Vec<u8>)> {
+        self.at_round(a, b, 0)
+    }
+
+    fn at_round(&self, a: u32, b: u32, round: usize) -> Vec<(u64, Vec<u8>)> {
+        vec![(7u64, bytes_of(&[a, b, self.warm, round as u32]))]
+    }
+
+    fn run_buffers(&self) -> Vec<(u64, &'a metal::BufferRef, u64)> {
+        self.with(&[(4, "records"), (5, "list"), (6, "given"), (10, "cins"), (12, "marks"), (13, "hopped"), (14, "cws")])
+    }
+
+    fn check_buffers(&self) -> Vec<(u64, &'a metal::BufferRef, u64)> {
+        self.with(&[(4, "records"), (5, "list"), (6, "given"), (9, "listed"), (12, "marks"), (15, "counts"), (20, "refusal")])
+    }
+
+    /// The first pass: each level's cones (with its fixed point, where it has one) and prefix,
+    /// the runs from the speculated starts, and the first check.
+    fn first(&self, depth: usize, with_groups: &std::collections::BTreeSet<usize>, lanes: bool) -> Result<Vec<Pass<'a>>, Error> {
+        let (k, total) = (self.kernels, self.total);
+        let mut first = Vec::new();
+        for l in 1..=depth {
+            let cone_groups = if lanes_on() { thread_groups(total * GROUP) } else { thread_groups(total) };
+            first.push(Pass { pipeline: &k.cone, buffers: self.with(&[(10, "cins"), (11, "tables"), (14, "cws")]), args: self.args(fit(total)?, fit(l)?), groups: cone_groups, threads: THREADS });
+            if with_groups.contains(&l) {
+                first.push(Pass { pipeline: &k.group_pass, buffers: self.with(&[(10, "cins"), (14, "cws"), (19, "gtabs")]), args: self.args(fit(total)?, fit(l)?), groups: thread_groups(total * GROUP_STATES * GROUP), threads: THREADS });
+            }
+            first.push(Pass { pipeline: &k.cone_prefix, buffers: self.with(&[(10, "cins"), (11, "tables"), (14, "cws"), (19, "gtabs")]), args: self.args(0, fit(l)?), groups: self.files, threads: PREFIX_THREADS });
+        }
+        if lanes {
+            first.push(Pass { pipeline: &k.lanes_run, buffers: self.with(&[(4, "records"), (10, "cins"), (14, "cws"), (15, "counts")]), args: self.args(fit(total)?, 0), groups: thread_groups(total * GROUP), threads: THREADS });
+        } else {
+            first.push(Pass { pipeline: &k.run, buffers: self.run_buffers(), args: self.args(fit(total)?, 0), groups: thread_groups(total), threads: THREADS });
+        }
+        first.push(Pass { pipeline: &k.check, buffers: self.check_buffers(), args: self.at_round(fit(total)?, 0, 1), groups: thread_groups(total), threads: THREADS });
+        Ok(first)
+    }
+
+    /// Runs again the segments the last check listed, each from its predecessor's end, and checks
+    /// again, until no start differs: the seconds, the segments run again, the checks, and the
+    /// launches with the first pass's.
+    fn settle(&self, lanes: bool) -> Result<(f64, usize, usize, usize), Error> {
+        let (k, bufs, total) = (self.kernels, self.bufs, self.total);
+        let (mut rerun_seconds, mut reruns, mut rounds, mut launches) = (0.0, 0usize, 1usize, 1usize);
+        loop {
+            let n = bufs.listed.read::<u32>(1)[0] as usize;
+            if n == 0 {
+                break;
+            }
+            if rounds > total {
+                return Err(Error::BackendFailure);
+            }
+            reruns += n;
+            rounds += 1;
+            if std::env::var("RERAIL_SERIAL_DEBUG").is_ok() && rounds < 8 {
+                let l = bufs.list.read::<u32>(n.min(8));
+                eprintln!("serial: round {rounds}: {n} listed, first {l:?}; hops so far {:?}", bufs.hopped.read::<u32>(2));
+            }
+            // SAFETY: one word, written between launches, when no kernel runs.
+            unsafe { std::ptr::write_bytes(bufs.listed.host().cast::<u32>(), 0, 1) };
+            // The list and the starts it gives are read by the run before the check writes them.
+            let again = [
+                if lanes {
+                    Pass { pipeline: &k.lanes_again, buffers: [self.run_buffers(), self.with(&[(15, "counts"), (20, "refusal")])].concat(), args: self.at_round(fit(n)?, 1, rounds - 1), groups: thread_groups(n * GROUP), threads: THREADS }
+                } else {
+                    Pass { pipeline: &k.run, buffers: self.run_buffers(), args: self.at_round(fit(n)?, 1, rounds - 1), groups: thread_groups(n), threads: THREADS }
+                },
+                Pass { pipeline: &k.check, buffers: self.check_buffers(), args: self.at_round(fit(total)?, 0, rounds), groups: thread_groups(total), threads: THREADS },
+            ];
+            rerun_seconds += encode_passes(&again)?;
+            launches += 1;
+        }
+        Ok((rerun_seconds, reruns, rounds, launches))
+    }
+
+    /// The positions and totals from the finished output words, and the records where a program
+    /// has them. In lanes form the runs counted their segments: the positions are a prefix and a
+    /// write.
+    fn sinks(&self, lanes: bool, records: bool) -> Result<Vec<Pass<'a>>, Error> {
+        let (k, total) = (self.kernels, self.total);
+        let mut sinks = Vec::new();
+        if !lanes {
+            sinks.push(Pass { pipeline: &k.count, buffers: self.with(&[(4, "counts"), (8, "tot")]), args: self.args(fit(total)?, 0), groups: thread_groups(total), threads: THREADS });
+        }
+        sinks.push(Pass { pipeline: &k.prefix, buffers: self.with(&[(4, "counts"), (5, "bases"), (8, "tot")]), args: self.args(0, 0), groups: self.files, threads: GROUP });
+        if lanes {
+            sinks.push(Pass { pipeline: &k.lanes_write, buffers: self.with(&[(5, "bases"), (6, "positions")]), args: self.args(fit(total)?, 0), groups: thread_groups(total * GROUP), threads: THREADS });
+        } else {
+            sinks.push(Pass { pipeline: &k.write, buffers: self.with(&[(5, "bases"), (6, "positions")]), args: self.args(fit(total)?, 0), groups: thread_groups(total), threads: THREADS });
+        }
+        if records {
+            sinks.push(Pass { pipeline: &k.records_pass, buffers: self.with(&[(6, "positions"), (8, "tot"), (9, "tot"), (20, "refusal")]), args: self.args(fit(self.files)?, 0), groups: thread_groups(self.files * RECORD_LANES), threads: THREADS });
+        }
+        Ok(sinks)
+    }
+}
+
+/// With `RERAIL_SERIAL_TIMES`: each pass of `first` alone, for its time, then what they wrote
+/// that the run proper reads cleared.
+fn print_pass_times(first: &[Pass<'_>], total: usize, bufs: &SerialBuffers) {
+    if std::env::var("RERAIL_SERIAL_TIMES").is_err() {
+        return;
+    }
+    // Each kernel's GPU time, and the threads a threadgroup its registers allow (1,024 at most:
+    // fewer when its registers are many).
+    let times: Vec<String> = first
+        .iter()
+        .map(|p| {
+            let ms = encode_passes(std::slice::from_ref(p)).map(|s| s * 1e3).unwrap_or(f64::NAN);
+            format!("{} {ms:.3} ms ({} threads)", p.pipeline.label(), p.pipeline.max_total_threads_per_threadgroup())
+        })
+        .collect();
+    eprintln!("serial: {} segments; {}", total, times.join(", "));
+    unsafe { std::ptr::write_bytes(bufs.listed.host().cast::<u32>(), 0, 1) };
+    unsafe { std::ptr::write_bytes(bufs.cins.host().cast::<u64>(), 0, total) };
+    unsafe { std::ptr::write_bytes(bufs.cws.host().cast::<u64>(), 0, total) };
+}
+
+/// With `RERAIL_SERIAL_DEBUG`: the first program's levels, then which parts of the state the
+/// first pass's starts got wrong over the segments; with a number, that instruction's cone.
+fn debug_starts(forms: &[BlockNative], rows: &[FileRow], segs: &[[u32; 4]], files: &[BatchFile<'_>], records: &crate::pool::Block, sw: usize) {
+    if std::env::var("RERAIL_SERIAL_DEBUG").is_err() {
+        return;
+    }
+    let total = segs.len();
+    let lv = Levels::of(&forms[0]);
+    let sizes: Vec<String> = (1..=lv.depth).map(|l| format!("L{l}: {:?}", lv.at(l).iter().map(|&(_, at)| format!("{:?}", forms[0].insts[at])).collect::<Vec<_>>())).collect();
+    eprintln!("serial: {} scans, depth {}; {}", lv.scans.len(), lv.depth, sizes.join("; "));
+    let rec = records.read::<u64>(total * 2 * sw);
+    let state = State::of(&forms[0]);
+    let mut wrong = vec![0usize; state.parts.len()];
+    let mut any = 0usize;
+    for t in 1..total {
+        if segs[t][3] == 0 {
+            continue;
+        }
+        let (mine, end) = (&rec[t * 2 * sw..], &rec[(t - 1) * 2 * sw + sw..]);
+        let mut differs = false;
+        for (i, &(_, bits, w, first, _)) in state.parts.iter().enumerate() {
+            let m = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            if (mine[w] >> first) & m != (end[w] >> first) & m {
+                wrong[i] += 1;
+                differs = true;
+            }
+        }
+        any += usize::from(differs);
+        if differs && any <= 6 {
+            let row = &rows[segs[t][0] as usize];
+            let at = segs[t][1] as usize * 64;
+            let bytes = files[segs[t][0] as usize].bytes;
+            let lo = at.saturating_sub(48);
+            eprintln!("serial: segment {t} (file {}, byte {at}): {:?} | {:?}", segs[t][0], String::from_utf8_lossy(&bytes[lo..at.min(bytes.len())]), String::from_utf8_lossy(&bytes[at.min(bytes.len())..(at + 16).min(bytes.len())]));
+            let _ = row;
+        }
+    }
+    let parts: Vec<String> = state.parts.iter().zip(&wrong).filter(|(_, n)| **n > 0).map(|(&(at, bits, _, _, scan), n)| format!("%{at}{}/{bits}={:?}:{n}", if scan { "c" } else { "s" }, forms[0].insts[at])).collect();
+    eprintln!("serial: {any} of {total} starts wrong; {}", parts.join(" "));
+    if let Ok(at) = std::env::var("RERAIL_SERIAL_DEBUG").map(|v| v.parse::<usize>().unwrap_or(0)) && at > 0 {
+        let mut inside = vec![false; forms[0].insts.len()];
+        inside[at] = true;
+        for x in (0..=at).rev() {
+            if inside[x] {
+                for o in forms[0].insts[x].operands() {
+                    inside[o] = true;
+                }
+            }
+        }
+        for (x, i) in forms[0].insts.iter().enumerate().filter(|(x, _)| inside[*x]) {
+            eprintln!("  %{x} = {i:?}");
+        }
+    }
+}
+
+/// Each file's outputs, positions, totals and record codes, read back from a finished run.
+fn read_files(forms: &[BlockNative], table: &SegmentTable, out: &crate::pool::Block, bufs: &SerialBuffers) -> Vec<BlockRun> {
+    let words = out.read::<u64>(table.out_base.max(1));
+    let tot = bufs.tot.read::<u32>(table.tot_base.max(1));
+    let positions = bufs.positions.read::<u32>(table.pos_base.max(1));
+    let refused = bufs.refusal.read::<u32>(table.rows.len() * 6);
+    let mut results = Vec::with_capacity(table.rows.len());
+    for (i, row) in table.rows.iter().enumerate() {
         let n = &forms[row.program as usize];
         let len = row.len as usize;
         let blocks = row.groups as usize;
@@ -2361,5 +2507,5 @@ fn run_serial_io(programs: &[&BlockNative], files: &[BatchFile<'_>], sources: &[
         };
         results.push(BlockRun { outputs, positions: file_positions, totals, codes });
     }
-    Ok((serial(results), None))
+    results
 }

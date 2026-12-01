@@ -142,11 +142,12 @@ function backgroundPath(storageRoot: string, sessionId: string): string {
  * the session's background commands (`background-ended`), and the session's record kept one such row per turn. The
  * hook knows which sessions started one (the file at `path`), so the others' `Stop` sends none: a call that runs in the
  * background makes the file, and the `background-ended` that ends it removes it, before it is sent, so a command a
- * subagent leaves running meanwhile makes it again.
+ * subagent leaves running meanwhile makes it again. A file that cannot be made leaves the session's later `Stop` without
+ * its `background-ended`, nothing else: the call is sent all the same.
  */
 async function withBackgroundKnown(events: readonly AdapterEvent[], path: string): Promise<readonly AdapterEvent[]> {
   if (events.some(event => event.kind === "call" && event.effect?.kind === "command" && event.effect.background)) {
-    await writeLedgerFile(path, dirname(path), "");
+    await writeLedgerFile(path, dirname(path), "").catch(() => undefined);
   }
   if (!events.some(event => event.kind === "background-ended")) return events;
   if (await readLedgerFile(path, dirname(path)) === undefined) return events.filter(event => event.kind !== "background-ended");

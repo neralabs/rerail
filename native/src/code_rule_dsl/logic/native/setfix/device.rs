@@ -409,11 +409,26 @@ fn witness_stage(j: &JoinRule, i: usize, bound: &[bool]) -> Option<PStage> {
 
 /// `j`'s device plan, or the step the device cannot run.
 pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str) -> Result<Plan, String> {
-    let mut bound = vec![false; j.nslots];
-    // Where each slot's value came from: a column of an input relation (a text test's terms are its symbols).
-    let mut origin: Vec<Option<(Arc<InRel>, usize)>> = vec![None; j.nslots];
-    // Slots a `let` filled with a constant (a text stage reads the constant).
-    let mut known: HashMap<usize, i64> = HashMap::new();
+    record_binders(j);
+    ARENA.with_borrow_mut(Vec::clear);
+    let mut c = Compiler {
+        j,
+        bound: vec![false; j.nslots],
+        origin: vec![None; j.nslots],
+        known: HashMap::new(),
+        mapped: HashMap::new(),
+        deferred: HashMap::new(),
+        stages: Vec::new(),
+    };
+    let mut i = 0;
+    while i < j.steps.len() {
+        i = c.step(i)?;
+    }
+    c.plan(spec)
+}
+
+/// Names, in `BINDER`, the step that first binds each of `j`'s slots.
+fn record_binders(j: &JoinRule) {
     BINDER.with_borrow_mut(|b| {
         b.clear();
         b.resize(j.nslots, "nothing");
@@ -431,553 +446,592 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str) -> Result<Plan
             }
         }
     });
-    ARENA.with_borrow_mut(Vec::clear);
-    // Slots whose texts are text functions of an input column's symbols, made once per symbol: the column, the slot
-    // that bound the symbol, and the functions.
-    let mut mapped: HashMap<usize, (Arc<InRel>, usize, usize, Vec<TextOp>)> = HashMap::new();
-    // `cat`s held back, by the slot they bind: each read only by an `eq` or `ne` after, which compares names.
-    let mut deferred: HashMap<usize, (Key, Key, u32)> = HashMap::new();
-    let mut stages = Vec::new();
-    let mut i = 0;
-    while i < j.steps.len() {
+}
+
+/// Sets `d`'s keys: each key column with the slot or constant it is read by.
+fn set_keys(d: &mut mj::Stage, keys: &[(usize, Key)]) {
+    for (k, &(c, key)) in keys.iter().enumerate() {
+        d.key_rcol[k] = c as u32;
+        match key {
+            Key::Slot(s) => { d.key_kind[k] = mj::SLOT; d.key_slot[k] = s as u32; }
+            Key::Const(v) => { d.key_kind[k] = mj::CONST; d.key_const[k] = v; }
+        }
+    }
+    d.nkeys = keys.len() as u32;
+}
+
+/// Sets `d`'s tests: the column pairs that must be equal.
+fn set_tests(d: &mut mj::Stage, tests: &[(usize, usize)]) {
+    for (k, &(a, b)) in tests.iter().enumerate() {
+        d.test_a[k] = a as u32;
+        d.test_b[k] = b as u32;
+    }
+    d.ntests = tests.len() as u32;
+}
+
+/// A rule's device plan as `compile` makes it, a step at a time: what it knows of each slot after the steps so far,
+/// and their stages.
+struct Compiler<'j> {
+    j: &'j JoinRule,
+    bound: Vec<bool>,
+    /// Where each slot's value came from: a column of an input relation (a text test's terms are its symbols).
+    origin: Vec<Option<(Arc<InRel>, usize)>>,
+    /// Slots a `let` filled with a constant (a text stage reads the constant).
+    known: HashMap<usize, i64>,
+    /// Slots whose texts are text functions of an input column's symbols, made once per symbol: the column, the slot
+    /// that bound the symbol, and the functions.
+    mapped: HashMap<usize, (Arc<InRel>, usize, usize, Vec<TextOp>)>,
+    /// `cat`s held back, by the slot they bind: each read only by an `eq` or `ne` after, which compares names.
+    deferred: HashMap<usize, (Key, Key, u32)>,
+    stages: Vec<PStage>,
+}
+
+impl<'j> Compiler<'j> {
+    /// Slot `out` bound from here on.
+    fn mark_bound(&mut self, out: usize) {
+        if out >= self.bound.len() {
+            self.bound.resize(out + 1, false);
+        }
+        self.bound[out] = true;
+    }
+
+    /// Whether `x` is a made text: an arena text, or a held cat's.
+    fn made(&self, x: usize) -> bool {
+        self.deferred.contains_key(&x) || is_arena(x)
+    }
+
+    /// The stages of step `i` (and of the steps it takes with it): the step after them.
+    fn step(&mut self, i: usize) -> Result<usize, String> {
+        let j = self.j;
         let step = &j.steps[i];
         // The rest of the body as one witness per binding, where it takes that shape (decision 0277).
-        if matches!(step, Step::Atom { .. }) && let Some(w) = witness_stage(j, i, &bound) {
-            stages.push(w);
-            i = j.steps.len();
-            continue;
+        if matches!(step, Step::Atom { .. }) && let Some(w) = witness_stage(j, i, &self.bound) {
+            self.stages.push(w);
+            return Ok(j.steps.len());
         }
         match step {
             Step::Unused { .. } => {
-                stages.push(PStage { first: i, span: 1, kind: Kind::Pass, desc: mj::Stage::default(), npassed: 0 });
-                i += 1;
+                self.stages.push(PStage { first: i, span: 1, kind: Kind::Pass, desc: mj::Stage::default(), npassed: 0 });
+                Ok(i + 1)
             }
-            Step::Atom { src, neg, keys, binds: atom_binds, tests } => {
-                let own = match src {
-                    Src::In(rel, _) => {
-                        readable(rel, keys.len())?;
-                        None
-                    }
-                    Src::Delta(r) => Some((*r, true)),
-                    Src::Full(r) => Some((*r, false)),
-                    Src::FullMulti(..) => return Err("an atom over the component's own relation by several indexes".into()),
-                };
-                if keys.len() > mj::MAX_KEYS || tests.len() > mj::MAX_TESTS || atom_binds.len() > mj::MAX_BINDS {
-                    return Err("an atom with more keys, tests or binds than a stage holds".into());
-                }
-                // An own column of arena texts (decision 0307) is read as the binding's text, never matched by value:
-                // one text made in two rounds has two values.
-                if let Some((rel, _)) = own && OWN_TEXTS.with_borrow(|o| o.iter().any(|&(r, _)| r == rel)) {
-                    let text = |c: usize| own_text(rel, c);
-                    if keys.iter().any(|&(c, _)| text(c)) || tests.iter().any(|&(a, b)| text(a) || text(b)) || j.fused[i].is_some() || *neg {
-                        return Err("a made text across rounds matched, tested or negated (decision 0307: read only as a text)".into());
-                    }
-                    for &(_, s) in atom_binds.iter().filter(|&&(c, _)| text(c)) {
-                        ARENA.with_borrow_mut(|x| x.push(s));
-                    }
-                }
-                let mut d = mj::Stage { mode: if *neg { mj::ANTI } else if atom_binds.is_empty() { mj::SEMI } else { mj::JOIN }, ..mj::Stage::default() };
-                for (k, &(c, key)) in keys.iter().enumerate() {
-                    d.key_rcol[k] = c as u32;
-                    match key {
-                        Key::Slot(s) => { d.key_kind[k] = mj::SLOT; d.key_slot[k] = s as u32; }
-                        Key::Const(v) => { d.key_kind[k] = mj::CONST; d.key_const[k] = v; }
-                    }
-                }
-                d.nkeys = keys.len() as u32;
-                for (k, &(a, b)) in tests.iter().enumerate() {
-                    d.test_a[k] = a as u32;
-                    d.test_b[k] = b as u32;
-                }
-                d.ntests = tests.len() as u32;
-                let mut span = 1;
-                let mut npassed = 0;
-                match j.fused[i].as_deref() {
-                    Some(f) if d.mode == mj::JOIN => {
-                        program(&mut d, f, mj::RIGHT)?;
-                        binds(&mut d, f, false);
-                        for &(s, _) in &f.binds { bound[s] = true; }
-                        span += f.steps;
-                        npassed = f.steps;
-                    }
-                    _ => {
-                        for (k, &(c, s)) in atom_binds.iter().enumerate() {
-                            d.bind_slot[k] = s as u32;
-                            d.bind_kind[k] = mj::BIND_RIGHT;
-                            d.bind_idx[k] = c as u32;
-                            bound[s] = true;
-                        }
-                        d.nbinds = atom_binds.len() as u32;
-                    }
-                }
-                if !*neg {
-                    for &(c, s) in atom_binds.iter() {
-                        if s >= origin.len() {
-                            origin.resize(s + 1, None);
-                        }
-                        origin[s] = match src { Src::In(rel, _) => Some((rel.clone(), c)), _ => None };
-                    }
-                }
-                let cols = keys.iter().map(|&(c, _)| c).collect();
-                let kind = match (own, src) {
-                    (Some((rel, delta)), _) => Kind::Own { rel, delta, cols },
-                    (None, Src::In(rel, _)) => Kind::Atom { rel: rel.clone(), cols },
-                    (None, _) => unreachable!("an own source has its relation"),
-                };
-                stages.push(PStage { first: i, span, kind, desc: d, npassed });
-                i += span;
-            }
-            Step::Scalar { src, keys, tests, col, kind, out, bind, .. } => {
-                // An aggregate: each binding's matching rows folded where they lie, in the relation's sort by the
-                // keys (one row out per binding with a value). A sum past 64 bits is refused at run time.
-                use crate::code_rule_dsl::logic::analysis::scalars::Kind as K;
-                let fold = match kind {
-                    K::Count => mj::AGG_COUNT,
-                    K::Sum => mj::AGG_SUM,
-                    K::Min => mj::AGG_MIN,
-                    K::Max => mj::AGG_MAX,
-                    #[allow(unreachable_patterns)]
-                    _ => return Err("an aggregate the device does not fold".into()),
-                };
-                if keys.len() > mj::MAX_KEYS || tests.len() > mj::MAX_TESTS {
-                    return Err("an aggregate with more keys or tests than a stage holds".into());
-                }
-                let mut d = mj::Stage { mode: mj::AGG, ..mj::Stage::default() };
-                for (k, &(c, key)) in keys.iter().enumerate() {
-                    d.key_rcol[k] = c as u32;
-                    match key {
-                        Key::Slot(s) => { d.key_kind[k] = mj::SLOT; d.key_slot[k] = s as u32; }
-                        Key::Const(v) => { d.key_kind[k] = mj::CONST; d.key_const[k] = v; }
-                    }
-                }
-                d.nkeys = keys.len() as u32;
-                for (k, &(a, b)) in tests.iter().enumerate() {
-                    d.test_a[k] = a as u32;
-                    d.test_b[k] = b as u32;
-                }
-                d.ntests = tests.len() as u32;
-                d.agg = [fold | (u32::from(*bind) << 8), col.map_or(mj::NONE, |c| c as u32)];
-                d.bind_slot[0] = *out as u32;
-                if *bind {
-                    if *out >= bound.len() {
-                        bound.resize(*out + 1, false);
-                    }
-                    bound[*out] = true;
-                }
-                let cols = keys.iter().map(|&(c, _)| c).collect();
-                let kind = match src {
-                    Src::In(rel, _) => {
-                        readable(rel, keys.len())?;
-                        Kind::Atom { rel: rel.clone(), cols }
-                    }
-                    Src::Delta(r) => Kind::Own { rel: *r, delta: true, cols },
-                    Src::Full(r) => Kind::Own { rel: *r, delta: false, cols },
-                    Src::FullMulti(..) => return Err("an aggregate over the component's own relation by several indexes".into()),
-                };
-                stages.push(PStage { first: i, span: 1, kind, desc: d, npassed: 0 });
-                i += 1;
-            }
+            Step::Atom { src, neg, keys, binds: atom_binds, tests } => self.atom(i, src, *neg, keys, atom_binds, tests),
+            Step::Scalar { .. } => self.scalar(i, step),
             Step::Test { op, s, p, want, .. }
-                if literal_test(op).is_some() && (matches!(p, Key::Slot(_)) || [s, p].iter().any(|k| matches!(k, Key::Slot(x) if deferred.contains_key(x) || is_arena(*x)))) =>
+                if literal_test(op).is_some() && (matches!(p, Key::Slot(_)) || [s, p].iter().any(|k| matches!(k, Key::Slot(x) if self.made(*x)))) =>
             {
                 // A literal test whose pattern is bound (or a cat's text): the two texts compared on the device a
                 // word at a time, pairwise, as `strings::test` does (a pattern holding the set separator refused).
                 let op = literal_test(op).expect("a literal test") | mj::TEXT_SPLIT;
-                stages.push(textop(i, op, *want, *p, *s, &deferred, &origin, &known)?);
-                i += 1;
+                self.stages.push(textop(i, op, *want, *p, *s, &self.deferred, &self.origin, &self.known)?);
+                Ok(i + 1)
             }
-            Step::Test { op, s: Key::Slot(x), matcher, want, .. } if is_arena(*x) || deferred.contains_key(x) => {
+            Step::Test { op, s: Key::Slot(x), matcher, want, .. } if self.made(*x) => {
                 // A text test by automaton of a made text (an arena text, a held cat's): its table walked per row, a
                 // SIMD group a row, 32 bytes at a time (`ROWTEXT`).
                 let Some(m) = matcher else { return Err(format!("the text test @{op} of a pattern that is not a constant has no device form")) };
                 let table = crate::code_rule_dsl::text::table::table(&m.plans).map_err(|e| format!("the text test @{op} has no device form: {e}"))?;
                 let key = m.plans.iter().map(|p| p.key.0.as_str()).collect::<Vec<_>>().join(",");
-                stages.push(row_stage(i, mj::ROW_TEST | u32::from(*want) << 8, Key::Slot(*x), Key::Slot(*x), RowAuto::Test { table, key }, &deferred, &origin, &known)?);
-                i += 1;
+                self.stages.push(row_stage(i, mj::ROW_TEST | u32::from(*want) << 8, Key::Slot(*x), Key::Slot(*x), RowAuto::Test { table, key }, &self.deferred, &self.origin, &self.known)?);
+                Ok(i + 1)
             }
-            Step::Test { op, s, matcher, want, .. } => {
-                // A text test with constant patterns, of a slot an input relation's column bound: its verdicts per
-                // distinct symbol of the column, made on the device by the test's automaton (`text::table`).
-                let Some(m) = matcher else { return Err(format!("the text test @{op} of a pattern that is not a constant has no device form")) };
-                let Key::Slot(x) = *s else { return Err(format!("the text test @{op} of a constant has no device form")) };
-                let Some((rel, col)) = origin.get(x).cloned().flatten() else {
-                    return Err(format!("the text test @{op} of a slot no input relation's column bound has no device form"));
-                };
-                let table = crate::code_rule_dsl::text::table::table(&m.plans).map_err(|e| format!("the text test @{op} has no device form: {e}"))?;
-                let key = m.plans.iter().map(|p| p.key.0.as_str()).collect::<Vec<_>>().join(",");
-                let mut d = mj::Stage { mode: mj::TEXT, ..mj::Stage::default() };
-                d.agg = [x as u32, u32::from(*want)];
-                stages.push(PStage { first: i, span: 1, kind: Kind::Text { rel, col, table, key }, desc: d, npassed: 0 });
-                i += 1;
+            Step::Test { op, s, matcher, want, .. } => self.text_test(i, op, *s, matcher.as_deref(), *want),
+            Step::Let { .. } | Step::DocOf { bind: true, .. } => self.map(i),
+            _ if joined(step).is_some() => self.cat(i, step),
+            Step::Eq { a, b } | Step::Ne { a, b } if [a, b].iter().any(|k| matches!(k, Key::Slot(s) if self.made(*s))) => {
+                self.stages.push(textop(i, mj::TEXT_EQ, matches!(step, Step::Eq { .. }), *a, *b, &self.deferred, &self.origin, &self.known)?);
+                Ok(i + 1)
             }
-            Step::Let { .. } | Step::DocOf { bind: true, .. } => {
-                // Consecutive binds of slots: one map, each bind reading the slots as the ones before it left them.
-                let mut d = mj::Stage::default();
-                let mut n = 0;
-                while let Some(s) = j.steps.get(i + n) {
-                    let (out, src, doc) = match *s {
-                        Step::Let { a, b } => (a, b, false),
-                        Step::DocOf { out, n: src, bind: true } => (out, src, true),
-                        _ => break,
-                    };
-                    if n == mj::MAX_BINDS {
-                        break;
-                    }
-                    d.bind_slot[n] = out as u32;
-                    d.bind_idx[n] = n as u32;
-                    match src {
-                        Key::Slot(x) => {
-                            d.bind_kind[n] = mj::BIND_COLUMN;
-                            d.col_kind[n] = mj::LEFT;
-                            d.col_idx[n] = x as u32;
-                            d.col_doc[n] = u32::from(doc);
-                        }
-                        Key::Const(c) => {
-                            d.bind_kind[n] = mj::BIND_PARAM;
-                            d.par_kind[n] = mj::CONST;
-                            d.par_const[n] = c;
-                            d.par_doc[n] = u32::from(doc);
-                        }
-                    }
-                    bound[out] = true;
-                    if out >= origin.len() {
-                        origin.resize(out + 1, None);
-                    }
-                    origin[out] = match (doc, src) { (false, Key::Slot(x)) => origin.get(x).cloned().flatten(), _ => None };
-                    if matches!(src, Key::Slot(x) if is_arena(x)) {
-                        if doc {
-                            return Err("a document of an arena text has no device form".into());
-                        }
-                        ARENA.with_borrow_mut(|a| a.push(out));
-                    }
-                    match (doc, src) {
-                        (false, Key::Const(c)) => known.insert(out, c),
-                        (false, Key::Slot(x)) => known.get(&x).copied().and_then(|c| known.insert(out, c)),
-                        _ => known.remove(&out),
-                    };
-                    n += 1;
-                }
-                d.nbinds = n as u32;
-                stages.push(PStage { first: i, span: n, kind: Kind::Map, desc: d, npassed: 0 });
-                i += n;
-            }
-            _ if joined(step).is_some() => {
-                let (out, a, b, bind, form) = joined(step).expect("a joined text");
-                // A text made of two names. Read only by comparisons (`eq`, `ne`, literal tests, `str_cmp`,
-                // `strlen`), it is held: compared where it is read, from its parts. Read by the head or a text
-                // function, it is made into the batch's arena (`TEXTFN_COPY`), as a text function's text is. Bound
-                // already, it is that comparison here.
-                let later: Vec<&Step> = j.steps[i + 1..].iter().filter(|s| mentions(s, out)).collect();
-                let in_head = j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == out));
-                let in_head_cat = j.out.iter().any(|t| matches!(*t, Term::Cat(x, y) if x == out || y == out));
-                let made = [a, b].iter().any(|k| matches!(k, Key::Slot(s) if deferred.contains_key(s) || is_arena(*s)));
-                // Read as its parts: comparisons, and what reads a text a SIMD group a row (`ROWTEXT`: a text test by
-                // automaton, a regex's replacement, a cat).
-                let compares = |s: &&Step| {
-                    matches!(s, Step::Eq { .. } | Step::Ne { .. } | Step::Func { name: "str_cmp" | "rr_strlen", bind: true, .. })
-                        || matches!(s, Step::Test { op, .. } if literal_test(op).is_some())
-                        || matches!(s, Step::Test { p, matcher: Some(_), .. } if !matches!(p, Key::Slot(x) if *x == out))
-                        || matches!(s, Step::Func { name: "replace_all" | "rx_replace", args, bind: true, .. } if arena_reader(s, out))
-                        || joined(s).is_some_and(|(o, ..)| o != out)
-                };
-                if made {
-                    // A cat of a made text (an arena text, a held cat's): made per row into the arena, a SIMD group a
-                    // row (`ROWTEXT`).
-                    if !bind {
-                        return Err("a cat of a made text compared with a bound slot has no device form".into());
-                    }
-                    if in_head_cat {
-                        return Err("cat of a made text in the head has no device form".into());
-                    }
-                    if let Some(s) = later.iter().find(|s| !arena_reader(s, out)) {
-                        return Err(format!("a cat's text read by {} has no device form", step_name(s)));
-                    }
-                    let op = if form == mj::CAT_PLAIN { mj::ROW_CONCAT } else { mj::ROW_CAT };
-                    let mut st = row_stage(i, op, a, b, RowAuto::None, &deferred, &origin, &known)?;
-                    st.desc.bind_slot[0] = out as u32;
-                    stages.push(st);
-                    if out >= bound.len() {
-                        bound.resize(out + 1, false);
-                    }
-                    bound[out] = true;
-                    ARENA.with_borrow_mut(|x| x.push(out));
-                } else if bind && !in_head && !in_head_cat && later.iter().all(compares) {
-                    deferred.insert(out, (a, b, form));
-                    stages.push(PStage { first: i, span: 1, kind: Kind::Pass, desc: mj::Stage::default(), npassed: 0 });
-                } else if bind {
-                    if in_head_cat {
-                        return Err("cat of a made text has no device form".into());
-                    }
-                    if let Some(s) = later.iter().find(|s| !arena_reader(s, out)) {
-                        return Err(format!("a cat's text read by {} has no device form", step_name(s)));
-                    }
-                    stages.push(copy_stage(i, out, a, b, form, &origin, &known)?);
-                    if out >= bound.len() {
-                        bound.resize(out + 1, false);
-                    }
-                    bound[out] = true;
-                    ARENA.with_borrow_mut(|x| x.push(out));
-                } else {
-                    let mut held = HashMap::new();
-                    held.insert(usize::MAX, (a, b, form));
-                    stages.push(textop(i, mj::TEXT_EQ, true, Key::Slot(usize::MAX), Key::Slot(out), &held, &origin, &known)?);
-                }
-                i += 1;
-            }
-            Step::Eq { a, b } | Step::Ne { a, b } if [a, b].iter().any(|k| matches!(k, Key::Slot(s) if deferred.contains_key(s) || is_arena(*s))) => {
-                stages.push(textop(i, mj::TEXT_EQ, matches!(step, Step::Eq { .. }), *a, *b, &deferred, &origin, &known)?);
-                i += 1;
-            }
-            Step::Lt { .. } | Step::Eq { .. } | Step::Ne { .. } | Step::Doc { .. } | Step::DocOf { bind: false, .. } | Step::In { .. } => {
-                // The filters over the bindings: the row program `rowcode` makes for an atom's, with every slot
-                // bound so far a column of its own.
-                let slots: Vec<(usize, usize)> = (0..bound.len()).filter(|&s| bound[s] && !deferred.contains_key(&s)).map(|s| (s, s)).collect();
-                // Up to the first step that reads a held cat's text (its own stage).
-                let stop = (i..j.steps.len())
-                    .find(|&k| deferred.keys().copied().chain(ARENA.with_borrow(Clone::clone)).any(|x| mentions(&j.steps[k], x)))
-                    .unwrap_or(j.steps.len());
-                let Some(f) = rowcode::fused(&slots, &j.steps[i..stop]) else { return Err(format!("{} has no device form", step_name(step))) };
-                let mut d = mj::Stage { mode: mj::FILTER, ..mj::Stage::default() };
-                program(&mut d, &f, mj::LEFT)?;
-                binds(&mut d, &f, true);
-                for &(s, _) in &f.binds { bound[s] = true; }
-                stages.push(PStage { first: i, span: f.steps, kind: Kind::Filter, desc: d, npassed: f.steps });
-                i += f.steps;
-            }
-            Step::Func { name, args, out, bind: true, .. } if matches!(caps::device_fn(name), Some(caps::DeviceFn::Names { .. })) => {
-                // A function of names: the order of two (compared a word of eight bytes at a time) or one's
-                // characters, their texts those of the columns that bound the slots (and the constants').
-                let Some(caps::DeviceFn::Names { f, .. }) = caps::device_fn(name) else { unreachable!("a function of names") };
-                let f = match f { caps::Names::Cmp => mj::NAMES_CMP, caps::Names::Len => mj::NAMES_LEN };
-                let y = args.get(1).copied().unwrap_or(args[0]);
-                let mut st = text_stage(mj::STRCMP, i, f, args[0], y, &deferred, &origin, &known)?;
-                st.desc.bind_slot[0] = *out as u32;
-                if *out >= bound.len() {
-                    bound.resize(*out + 1, false);
-                }
-                bound[*out] = true;
-                stages.push(st);
-                i += 1;
-            }
-            Step::Func { name, args, out, bind: true, .. } if per_symbol(name, args, &known, &origin, &mapped, &deferred).is_some() => {
-                // A text function of constant arguments of an input column's symbol (or of such a function's text):
-                // made once per distinct symbol of the column, 32 bytes at a time, the binding's copied into the arena.
-                let (op, x) = per_symbol(name, args, &known, &origin, &mapped, &deferred).expect("a text function per symbol");
-                let later: Vec<&Step> = j.steps[i + 1..].iter().filter(|s| mentions(s, *out)).collect();
-                if let Some(s) = later.iter().find(|s| !arena_reader(s, *out)) {
-                    return Err(format!("the function {name}'s text read by {} has no device form", step_name(s)));
-                }
-                if j.out.iter().any(|t| matches!(*t, Term::Cat(a, b) if a == *out || b == *out)) {
-                    return Err(format!("cat of the function {name}'s text has no device form"));
-                }
-                let (rel, col, src, mut ops) = match mapped.get(&x) {
-                    Some(m) => m.clone(),
-                    None => {
-                        let (rel, col) = origin[x].clone().expect("an input column's symbol");
-                        (rel, col, x, Vec::new())
-                    }
-                };
-                ops.extend(op);
-                let mut d = mj::Stage { mode: mj::ROWTEXT, ..mj::Stage::default() };
-                d.key_kind[0] = mj::SLOT;
-                d.key_slot[0] = src as u32;
-                d.agg = [mj::ROW_MAP | mj::TEXTFN_COPY << 16, mj::OPND_SYM];
-                d.bind_slot[0] = *out as u32;
-                if *out >= bound.len() {
-                    bound.resize(*out + 1, false);
-                }
-                bound[*out] = true;
-                ARENA.with_borrow_mut(|a| a.push(*out));
-                mapped.insert(*out, (rel.clone(), col, src, ops.clone()));
-                stages.push(PStage { first: i, span: 1, kind: Kind::Mapped { rel, col, ops }, desc: d, npassed: 0 });
-                i += 1;
-            }
-            Step::Func { name: name @ ("replace_all" | "rx_replace"), args, out, bind: true, .. }
-                if args.len() == 3 && matches!(args[0], Key::Slot(x) if is_arena(x) || deferred.contains_key(&x)) =>
-            {
-                // A regex's replacement in a made text (an arena text, a held cat's): per row, a SIMD group a row, 32
-                // bytes at a time (`ROWTEXT`), into the arena.
-                let konst = |k: Key| match k {
-                    Key::Const(c) => Some(c),
-                    Key::Slot(x) => known.get(&x).copied(),
-                };
-                let (Some(pattern), Some(with)) = (konst(args[1]), konst(args[2])) else {
-                    return Err(format!("the function {name} of a regex or replacement that is not a constant has no device form"));
-                };
-                let later: Vec<&Step> = j.steps[i + 1..].iter().filter(|s| mentions(s, *out)).collect();
-                if let Some(s) = later.iter().find(|s| !arena_reader(s, *out)) {
-                    return Err(format!("the function {name}'s text read by {} has no device form", step_name(s)));
-                }
-                if j.out.iter().any(|t| matches!(*t, Term::Cat(a, b) if a == *out || b == *out)) {
-                    return Err(format!("cat of the function {name}'s text has no device form"));
-                }
-                let mut st = row_stage(i, mj::ROW_REPLACE, args[0], Key::Const(with), RowAuto::Replace { pattern, with }, &deferred, &origin, &known)?;
-                st.desc.bind_slot[0] = *out as u32;
-                stages.push(st);
-                if *out >= bound.len() {
-                    bound.resize(*out + 1, false);
-                }
-                bound[*out] = true;
-                ARENA.with_borrow_mut(|a| a.push(*out));
-                i += 1;
+            Step::Lt { .. } | Step::Eq { .. } | Step::Ne { .. } | Step::Doc { .. } | Step::DocOf { bind: false, .. } | Step::In { .. } => self.filter(i, step),
+            Step::Func { name, args, out, bind: true, .. } if matches!(caps::device_fn(name), Some(caps::DeviceFn::Names { .. })) => self.names_fn(i, name, args, *out),
+            Step::Func { name, args, out, bind: true, .. } if per_symbol(name, args, &self.known, &self.origin, &self.mapped, &self.deferred).is_some() => self.symbol_fn(i, name, args, *out),
+            Step::Func { name: name @ ("replace_all" | "rx_replace"), args, out, bind: true, .. } if args.len() == 3 && matches!(args[0], Key::Slot(x) if self.made(x)) => {
+                self.replace(i, name, args, *out)
             }
             Step::Func { name: name @ ("replace_all" | "rx_replace"), .. } => {
-                return Err(format!("the function {name} of a text no input relation's column bound, or of a regex or replacement not a constant, has no device form (it is made per distinct name)"));
+                Err(format!("the function {name} of a text no input relation's column bound, or of a regex or replacement not a constant, has no device form (it is made per distinct name)"))
             }
-            Step::Func { name, args, out, bind: true, .. } if text_function(name).is_some() => {
-                // A text function: its text made into the batch's arena (or a range of its argument's), its value
-                // where the text is. Read by text tests, `str_cmp`, `strlen`, other text functions and the head (as a
-                // symbol), as a held cat's text is.
-                let (f, ntexts, nnums) = text_function(name).expect("a text function");
-                if args.len() != ntexts + nnums {
-                    return Err(format!("the function {name} of {} arguments", args.len()));
-                }
-                let later: Vec<&Step> = j.steps[i + 1..].iter().filter(|s| mentions(s, *out)).collect();
-                if let Some(s) = later.iter().find(|s| !arena_reader(s, *out)) {
-                    return Err(format!("the function {name}'s text read by {} has no device form", step_name(s)));
-                }
-                if j.out.iter().any(|t| matches!(*t, Term::Cat(x, y) if x == *out || y == *out)) {
-                    return Err(format!("cat of the function {name}'s text has no device form"));
-                }
-                let mut d = mj::Stage { mode: mj::ROWTEXT, ..mj::Stage::default() };
-                let mut xk = mj::OPND_SYM;
-                let kind = if ntexts > 0 {
-                    // X (keys 0, 1), Y and Z (keys 2 and 4).
-                    let mut keys = vec![args[0], args[0]];
-                    if ntexts == 3 {
-                        keys.extend([args[1], args[1], args[2]]);
-                    }
-                    if let Key::Slot(x) = args[0] {
-                        if is_arena(x) {
-                            xk = mj::OPND_ARENA;
-                        } else if let Some(&(pa, pb, form)) = deferred.get(&x) {
-                            // A held cat's text: read from its parts.
-                            keys[0] = pa;
-                            keys[1] = pb;
-                            xk = if form == mj::CAT_PLAIN { mj::OPND_PLAIN } else { mj::OPND_DOT };
-                        }
-                    }
-                    if args[1..ntexts].iter().any(|k| matches!(k, Key::Slot(x) if is_arena(*x) || deferred.contains_key(x))) {
-                        return Err(format!("the function {name}'s pattern or replacement made by the rule has no device form"));
-                    }
-                    text_keys(&mut d, &keys, &origin, &known, &format!("the function {name}"))?
-                } else {
-                    Kind::Names { cols: Vec::new(), consts: Vec::new() }
-                };
-                // The numbers (keys 5 and 6).
-                for (n, a) in args[ntexts..].iter().enumerate() {
-                    let k = 5 + n;
-                    let a = match *a {
-                        Key::Slot(x) => known.get(&x).map_or(Key::Slot(x), |&c| Key::Const(c)),
-                        c => c,
-                    };
-                    match a {
-                        Key::Slot(x) if is_arena(x) || deferred.contains_key(&x) => return Err(format!("the function {name} of a text where a number is")),
-                        Key::Slot(x) => {
-                            d.key_kind[k] = mj::SLOT;
-                            d.key_slot[k] = x as u32;
-                        }
-                        Key::Const(c) => {
-                            d.key_kind[k] = mj::CONST;
-                            d.key_const[k] = c;
-                        }
-                    }
-                }
-                d.agg = [mj::ROW_MAP | f << 16, xk];
-                d.bind_slot[0] = *out as u32;
-                if *out >= bound.len() {
-                    bound.resize(*out + 1, false);
-                }
-                bound[*out] = true;
-                ARENA.with_borrow_mut(|a| a.push(*out));
-                stages.push(PStage { first: i, span: 1, kind, desc: d, npassed: 0 });
-                i += 1;
-            }
-            Step::Func { name, kinds, args, out, bind, .. } => {
-                // Integer arithmetic: a filter of its own whose bind computes the value (`mj::BIND_ARITH`); a row
-                // where it has none is dropped, as on the CPU.
-                let op = arith_op(name).filter(|_| kinds.iter().all(|k| *k == crate::code_rule_dsl::logic::strings::functions::Kind::Number) && args.len() == 2);
-                let Some(op) = op else { return Err(format!("the function {name} has no device form")) };
-                if !*bind {
-                    return Err(format!("the function {name}'s value tested (not bound) has no device form"));
-                }
-                let mut d = mj::Stage { mode: mj::FILTER, ..mj::Stage::default() };
-                let mut ops = [0u32; 2];
-                let mut sources = 0u32;
-                for (k, a) in args.iter().enumerate() {
-                    match *a {
-                        Key::Slot(x) => {
-                            if !bound.get(x).copied().unwrap_or(false) {
-                                return Err(format!("the function {name} of an unbound slot"));
-                            }
-                            let c = d.ncols as usize;
-                            d.col_kind[c] = mj::LEFT;
-                            d.col_idx[c] = x as u32;
-                            d.ncols += 1;
-                            ops[k] = c as u32;
-                        }
-                        Key::Const(v) => {
-                            let p = d.nparams as usize;
-                            d.par_kind[p] = mj::CONST;
-                            d.par_const[p] = v;
-                            d.nparams += 1;
-                            ops[k] = p as u32;
-                            sources |= 1 << k;
-                        }
-                    }
-                }
-                d.arith[0] = [op, ops[0], ops[1], sources];
-                d.bind_slot[0] = *out as u32;
-                d.bind_kind[0] = mj::BIND_ARITH;
-                d.bind_idx[0] = 0;
-                d.nbinds = 1;
-                d.npassed = 1;
-                if *out >= bound.len() {
-                    bound.resize(*out + 1, false);
-                }
-                bound[*out] = true;
-                stages.push(PStage { first: i, span: 1, kind: Kind::Filter, desc: d, npassed: 1 });
-                i += 1;
-            }
-            other => return Err(format!("{} has no device form", step_name(other))),
+            Step::Func { name, args, out, bind: true, .. } if text_function(name).is_some() => self.text_fn(i, name, args, *out),
+            Step::Func { name, kinds, args, out, bind, .. } => self.arith(i, name, kinds, args, *out, *bind),
+            other => Err(format!("{} has no device form", step_name(other))),
         }
     }
-    let mut head = Vec::new();
-    let mut head_slots = Vec::new();
-    let mut arena = Vec::new();
-    let mut nslots = j.nslots;
-    for t in &j.out {
-        match *t {
-            Term::Slot(s) => {
-                head.push(None);
-                head_slots.push(s);
-                arena.push(is_arena(s));
+
+    /// An atom's join stage (an anti- or semi-join where it binds nothing), with the filters fused after it.
+    fn atom(&mut self, i: usize, src: &Src, neg: bool, keys: &[(usize, Key)], atom_binds: &[(usize, usize)], tests: &[(usize, usize)]) -> Result<usize, String> {
+        let j = self.j;
+        let own = match src {
+            Src::In(rel, _) => {
+                readable(rel, keys.len())?;
+                None
             }
-            Term::Const(c) => {
-                head.push(Some(c));
-                head_slots.push(0);
-                arena.push(false);
+            Src::Delta(r) => Some((*r, true)),
+            Src::Full(r) => Some((*r, false)),
+            Src::FullMulti(..) => return Err("an atom over the component's own relation by several indexes".into()),
+        };
+        if keys.len() > mj::MAX_KEYS || tests.len() > mj::MAX_TESTS || atom_binds.len() > mj::MAX_BINDS {
+            return Err("an atom with more keys, tests or binds than a stage holds".into());
+        }
+        // An own column of arena texts (decision 0307) is read as the binding's text, never matched by value:
+        // one text made in two rounds has two values.
+        if let Some((rel, _)) = own && OWN_TEXTS.with_borrow(|o| o.iter().any(|&(r, _)| r == rel)) {
+            let text = |c: usize| own_text(rel, c);
+            if keys.iter().any(|&(c, _)| text(c)) || tests.iter().any(|&(a, b)| text(a) || text(b)) || j.fused[i].is_some() || neg {
+                return Err("a made text across rounds matched, tested or negated (decision 0307: read only as a text)".into());
             }
-            Term::Cat(x, y) => {
-                // `cat` in the head: made into the arena, in a slot of its own after the steps (a stage that counts
-                // no step).
-                let mut st = copy_stage(j.steps.len(), nslots, Key::Slot(x), Key::Slot(y), mj::CAT_DOT, &origin, &known)?;
-                st.span = 0;
-                stages.push(st);
-                head.push(None);
-                head_slots.push(nslots);
-                arena.push(true);
-                nslots += 1;
+            for &(_, s) in atom_binds.iter().filter(|&&(c, _)| text(c)) {
+                ARENA.with_borrow_mut(|x| x.push(s));
             }
         }
+        let mut d = mj::Stage { mode: if neg { mj::ANTI } else if atom_binds.is_empty() { mj::SEMI } else { mj::JOIN }, ..mj::Stage::default() };
+        set_keys(&mut d, keys);
+        set_tests(&mut d, tests);
+        let mut span = 1;
+        let mut npassed = 0;
+        match j.fused[i].as_deref() {
+            Some(f) if d.mode == mj::JOIN => {
+                program(&mut d, f, mj::RIGHT)?;
+                binds(&mut d, f, false);
+                for &(s, _) in &f.binds { self.bound[s] = true; }
+                span += f.steps;
+                npassed = f.steps;
+            }
+            _ => {
+                for (k, &(c, s)) in atom_binds.iter().enumerate() {
+                    d.bind_slot[k] = s as u32;
+                    d.bind_kind[k] = mj::BIND_RIGHT;
+                    d.bind_idx[k] = c as u32;
+                    self.bound[s] = true;
+                }
+                d.nbinds = atom_binds.len() as u32;
+            }
+        }
+        if !neg {
+            for &(c, s) in atom_binds {
+                if s >= self.origin.len() {
+                    self.origin.resize(s + 1, None);
+                }
+                self.origin[s] = match src { Src::In(rel, _) => Some((rel.clone(), c)), _ => None };
+            }
+        }
+        let cols = keys.iter().map(|&(c, _)| c).collect();
+        let kind = match (own, src) {
+            (Some((rel, delta)), _) => Kind::Own { rel, delta, cols },
+            (None, Src::In(rel, _)) => Kind::Atom { rel: rel.clone(), cols },
+            (None, _) => unreachable!("an own source has its relation"),
+        };
+        self.stages.push(PStage { first: i, span, kind, desc: d, npassed });
+        Ok(i + span)
     }
-    let key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = rustc_hash::FxHasher::default();
-        spec.hash(&mut h);
-        h.finish()
-    };
-    Ok(Plan { stages, head, head_slots, arena, nslots, nsteps: j.steps.len(), key })
+
+    /// An aggregate: each binding's matching rows folded where they lie, in the relation's sort by the keys (one row
+    /// out per binding with a value). A sum past 64 bits is refused at run time.
+    fn scalar(&mut self, i: usize, step: &Step) -> Result<usize, String> {
+        use crate::code_rule_dsl::logic::analysis::scalars::Kind as K;
+        let Step::Scalar { src, keys, tests, col, kind, out, bind, .. } = step else { unreachable!("an aggregate step") };
+        let fold = match kind {
+            K::Count => mj::AGG_COUNT,
+            K::Sum => mj::AGG_SUM,
+            K::Min => mj::AGG_MIN,
+            K::Max => mj::AGG_MAX,
+            #[allow(unreachable_patterns)]
+            _ => return Err("an aggregate the device does not fold".into()),
+        };
+        if keys.len() > mj::MAX_KEYS || tests.len() > mj::MAX_TESTS {
+            return Err("an aggregate with more keys or tests than a stage holds".into());
+        }
+        let mut d = mj::Stage { mode: mj::AGG, ..mj::Stage::default() };
+        set_keys(&mut d, keys);
+        set_tests(&mut d, tests);
+        d.agg = [fold | (u32::from(*bind) << 8), col.map_or(mj::NONE, |c| c as u32)];
+        d.bind_slot[0] = *out as u32;
+        if *bind {
+            self.mark_bound(*out);
+        }
+        let cols = keys.iter().map(|&(c, _)| c).collect();
+        let kind = match src {
+            Src::In(rel, _) => {
+                readable(rel, keys.len())?;
+                Kind::Atom { rel: rel.clone(), cols }
+            }
+            Src::Delta(r) => Kind::Own { rel: *r, delta: true, cols },
+            Src::Full(r) => Kind::Own { rel: *r, delta: false, cols },
+            Src::FullMulti(..) => return Err("an aggregate over the component's own relation by several indexes".into()),
+        };
+        self.stages.push(PStage { first: i, span: 1, kind, desc: d, npassed: 0 });
+        Ok(i + 1)
+    }
+
+    /// A text test with constant patterns, of a slot an input relation's column bound: its verdicts per distinct
+    /// symbol of the column, made on the device by the test's automaton (`text::table`).
+    fn text_test(&mut self, i: usize, op: &str, s: Key, matcher: Option<&crate::code_rule_dsl::logic::strings::Matcher>, want: bool) -> Result<usize, String> {
+        let Some(m) = matcher else { return Err(format!("the text test @{op} of a pattern that is not a constant has no device form")) };
+        let Key::Slot(x) = s else { return Err(format!("the text test @{op} of a constant has no device form")) };
+        let Some((rel, col)) = self.origin.get(x).cloned().flatten() else {
+            return Err(format!("the text test @{op} of a slot no input relation's column bound has no device form"));
+        };
+        let table = crate::code_rule_dsl::text::table::table(&m.plans).map_err(|e| format!("the text test @{op} has no device form: {e}"))?;
+        let key = m.plans.iter().map(|p| p.key.0.as_str()).collect::<Vec<_>>().join(",");
+        let mut d = mj::Stage { mode: mj::TEXT, ..mj::Stage::default() };
+        d.agg = [x as u32, u32::from(want)];
+        self.stages.push(PStage { first: i, span: 1, kind: Kind::Text { rel, col, table, key }, desc: d, npassed: 0 });
+        Ok(i + 1)
+    }
+
+    /// Consecutive binds of slots from `i` (`let`, `docof`): one map, each bind reading the slots as the ones before
+    /// it left them.
+    fn map(&mut self, i: usize) -> Result<usize, String> {
+        let j = self.j;
+        let mut d = mj::Stage::default();
+        let mut n = 0;
+        while let Some(s) = j.steps.get(i + n) {
+            let (out, src, doc) = match *s {
+                Step::Let { a, b } => (a, b, false),
+                Step::DocOf { out, n: src, bind: true } => (out, src, true),
+                _ => break,
+            };
+            if n == mj::MAX_BINDS {
+                break;
+            }
+            d.bind_slot[n] = out as u32;
+            d.bind_idx[n] = n as u32;
+            match src {
+                Key::Slot(x) => {
+                    d.bind_kind[n] = mj::BIND_COLUMN;
+                    d.col_kind[n] = mj::LEFT;
+                    d.col_idx[n] = x as u32;
+                    d.col_doc[n] = u32::from(doc);
+                }
+                Key::Const(c) => {
+                    d.bind_kind[n] = mj::BIND_PARAM;
+                    d.par_kind[n] = mj::CONST;
+                    d.par_const[n] = c;
+                    d.par_doc[n] = u32::from(doc);
+                }
+            }
+            self.bind_mapped(out, src, doc)?;
+            n += 1;
+        }
+        d.nbinds = n as u32;
+        self.stages.push(PStage { first: i, span: n, kind: Kind::Map, desc: d, npassed: 0 });
+        Ok(i + n)
+    }
+
+    /// Slot `out` bound by a map from `src` (its document, with `doc`): where its value came from, whether it is an
+    /// arena text, and its constant.
+    fn bind_mapped(&mut self, out: usize, src: Key, doc: bool) -> Result<(), String> {
+        self.bound[out] = true;
+        if out >= self.origin.len() {
+            self.origin.resize(out + 1, None);
+        }
+        self.origin[out] = match (doc, src) { (false, Key::Slot(x)) => self.origin.get(x).cloned().flatten(), _ => None };
+        if matches!(src, Key::Slot(x) if is_arena(x)) {
+            if doc {
+                return Err("a document of an arena text has no device form".into());
+            }
+            ARENA.with_borrow_mut(|a| a.push(out));
+        }
+        let known = &mut self.known;
+        match (doc, src) {
+            (false, Key::Const(c)) => known.insert(out, c),
+            (false, Key::Slot(x)) => known.get(&x).copied().and_then(|c| known.insert(out, c)),
+            _ => known.remove(&out),
+        };
+        Ok(())
+    }
+
+    /// A text made of two names (`joined`). Read only by comparisons (`eq`, `ne`, literal tests, `str_cmp`,
+    /// `strlen`), it is held: compared where it is read, from its parts. Read by the head or a text function, it is
+    /// made into the batch's arena (`TEXTFN_COPY`), as a text function's text is. Bound already, it is that
+    /// comparison here.
+    fn cat(&mut self, i: usize, step: &Step) -> Result<usize, String> {
+        let j = self.j;
+        let (out, a, b, bind, form) = joined(step).expect("a joined text");
+        let later: Vec<&Step> = j.steps[i + 1..].iter().filter(|s| mentions(s, out)).collect();
+        let in_head = j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == out));
+        let in_head_cat = j.out.iter().any(|t| matches!(*t, Term::Cat(x, y) if x == out || y == out));
+        let made = [a, b].iter().any(|k| matches!(k, Key::Slot(s) if self.made(*s)));
+        // Read as its parts: comparisons, and what reads a text a SIMD group a row (`ROWTEXT`: a text test by
+        // automaton, a regex's replacement, a cat).
+        let compares = |s: &&Step| {
+            matches!(s, Step::Eq { .. } | Step::Ne { .. } | Step::Func { name: "str_cmp" | "rr_strlen", bind: true, .. })
+                || matches!(s, Step::Test { op, .. } if literal_test(op).is_some())
+                || matches!(s, Step::Test { p, matcher: Some(_), .. } if !matches!(p, Key::Slot(x) if *x == out))
+                || matches!(s, Step::Func { name: "replace_all" | "rx_replace", args, bind: true, .. } if arena_reader(s, out))
+                || joined(s).is_some_and(|(o, ..)| o != out)
+        };
+        if made {
+            // A cat of a made text (an arena text, a held cat's): made per row into the arena, a SIMD group a
+            // row (`ROWTEXT`).
+            if !bind {
+                return Err("a cat of a made text compared with a bound slot has no device form".into());
+            }
+            if in_head_cat {
+                return Err("cat of a made text in the head has no device form".into());
+            }
+            if let Some(s) = later.iter().find(|s| !arena_reader(s, out)) {
+                return Err(format!("a cat's text read by {} has no device form", step_name(s)));
+            }
+            let op = if form == mj::CAT_PLAIN { mj::ROW_CONCAT } else { mj::ROW_CAT };
+            let mut st = row_stage(i, op, a, b, RowAuto::None, &self.deferred, &self.origin, &self.known)?;
+            st.desc.bind_slot[0] = out as u32;
+            self.stages.push(st);
+            self.mark_bound(out);
+            ARENA.with_borrow_mut(|x| x.push(out));
+        } else if bind && !in_head && !in_head_cat && later.iter().all(compares) {
+            self.deferred.insert(out, (a, b, form));
+            self.stages.push(PStage { first: i, span: 1, kind: Kind::Pass, desc: mj::Stage::default(), npassed: 0 });
+        } else if bind {
+            if in_head_cat {
+                return Err("cat of a made text has no device form".into());
+            }
+            if let Some(s) = later.iter().find(|s| !arena_reader(s, out)) {
+                return Err(format!("a cat's text read by {} has no device form", step_name(s)));
+            }
+            self.stages.push(copy_stage(i, out, a, b, form, &self.origin, &self.known)?);
+            self.mark_bound(out);
+            ARENA.with_borrow_mut(|x| x.push(out));
+        } else {
+            let mut held = HashMap::new();
+            held.insert(usize::MAX, (a, b, form));
+            self.stages.push(textop(i, mj::TEXT_EQ, true, Key::Slot(usize::MAX), Key::Slot(out), &held, &self.origin, &self.known)?);
+        }
+        Ok(i + 1)
+    }
+
+    /// The filters over the bindings from `i`: the row program `rowcode` makes for an atom's, with every slot bound
+    /// so far a column of its own.
+    fn filter(&mut self, i: usize, step: &Step) -> Result<usize, String> {
+        let j = self.j;
+        let slots: Vec<(usize, usize)> = (0..self.bound.len()).filter(|&s| self.bound[s] && !self.deferred.contains_key(&s)).map(|s| (s, s)).collect();
+        // Up to the first step that reads a held cat's text (its own stage).
+        let stop = (i..j.steps.len())
+            .find(|&k| self.deferred.keys().copied().chain(ARENA.with_borrow(Clone::clone)).any(|x| mentions(&j.steps[k], x)))
+            .unwrap_or(j.steps.len());
+        let Some(f) = rowcode::fused(&slots, &j.steps[i..stop]) else { return Err(format!("{} has no device form", step_name(step))) };
+        let mut d = mj::Stage { mode: mj::FILTER, ..mj::Stage::default() };
+        program(&mut d, &f, mj::LEFT)?;
+        binds(&mut d, &f, true);
+        for &(s, _) in &f.binds { self.bound[s] = true; }
+        self.stages.push(PStage { first: i, span: f.steps, kind: Kind::Filter, desc: d, npassed: f.steps });
+        Ok(i + f.steps)
+    }
+
+    /// A function of names: the order of two (compared a word of eight bytes at a time) or one's characters, their
+    /// texts those of the columns that bound the slots (and the constants').
+    fn names_fn(&mut self, i: usize, name: &str, args: &[Key], out: usize) -> Result<usize, String> {
+        let Some(caps::DeviceFn::Names { f, .. }) = caps::device_fn(name) else { unreachable!("a function of names") };
+        let f = match f { caps::Names::Cmp => mj::NAMES_CMP, caps::Names::Len => mj::NAMES_LEN };
+        let y = args.get(1).copied().unwrap_or(args[0]);
+        let mut st = text_stage(mj::STRCMP, i, f, args[0], y, &self.deferred, &self.origin, &self.known)?;
+        st.desc.bind_slot[0] = out as u32;
+        self.mark_bound(out);
+        self.stages.push(st);
+        Ok(i + 1)
+    }
+
+    /// Refuses a function's text `out` read after `i` by a step that does not read arena texts, or in a head `cat`.
+    fn arena_text_readers(&self, i: usize, name: &str, out: usize) -> Result<(), String> {
+        let j = self.j;
+        let later: Vec<&Step> = j.steps[i + 1..].iter().filter(|s| mentions(s, out)).collect();
+        if let Some(s) = later.iter().find(|s| !arena_reader(s, out)) {
+            return Err(format!("the function {name}'s text read by {} has no device form", step_name(s)));
+        }
+        if j.out.iter().any(|t| matches!(*t, Term::Cat(a, b) if a == out || b == out)) {
+            return Err(format!("cat of the function {name}'s text has no device form"));
+        }
+        Ok(())
+    }
+
+    /// A text function of constant arguments of an input column's symbol (or of such a function's text): made once
+    /// per distinct symbol of the column, 32 bytes at a time, the binding's copied into the arena.
+    fn symbol_fn(&mut self, i: usize, name: &str, args: &[Key], out: usize) -> Result<usize, String> {
+        let (op, x) = per_symbol(name, args, &self.known, &self.origin, &self.mapped, &self.deferred).expect("a text function per symbol");
+        self.arena_text_readers(i, name, out)?;
+        let (rel, col, src, mut ops) = match self.mapped.get(&x) {
+            Some(m) => m.clone(),
+            None => {
+                let (rel, col) = self.origin[x].clone().expect("an input column's symbol");
+                (rel, col, x, Vec::new())
+            }
+        };
+        ops.extend(op);
+        let mut d = mj::Stage { mode: mj::ROWTEXT, ..mj::Stage::default() };
+        d.key_kind[0] = mj::SLOT;
+        d.key_slot[0] = src as u32;
+        d.agg = [mj::ROW_MAP | mj::TEXTFN_COPY << 16, mj::OPND_SYM];
+        d.bind_slot[0] = out as u32;
+        self.mark_bound(out);
+        ARENA.with_borrow_mut(|a| a.push(out));
+        self.mapped.insert(out, (rel.clone(), col, src, ops.clone()));
+        self.stages.push(PStage { first: i, span: 1, kind: Kind::Mapped { rel, col, ops }, desc: d, npassed: 0 });
+        Ok(i + 1)
+    }
+
+    /// A regex's replacement in a made text (an arena text, a held cat's): per row, a SIMD group a row, 32 bytes at a
+    /// time (`ROWTEXT`), into the arena.
+    fn replace(&mut self, i: usize, name: &str, args: &[Key], out: usize) -> Result<usize, String> {
+        let konst = |k: Key| match k {
+            Key::Const(c) => Some(c),
+            Key::Slot(x) => self.known.get(&x).copied(),
+        };
+        let (Some(pattern), Some(with)) = (konst(args[1]), konst(args[2])) else {
+            return Err(format!("the function {name} of a regex or replacement that is not a constant has no device form"));
+        };
+        self.arena_text_readers(i, name, out)?;
+        let mut st = row_stage(i, mj::ROW_REPLACE, args[0], Key::Const(with), RowAuto::Replace { pattern, with }, &self.deferred, &self.origin, &self.known)?;
+        st.desc.bind_slot[0] = out as u32;
+        self.stages.push(st);
+        self.mark_bound(out);
+        ARENA.with_borrow_mut(|a| a.push(out));
+        Ok(i + 1)
+    }
+
+    /// A text function: its text made into the batch's arena (or a range of its argument's), its value where the text
+    /// is. Read by text tests, `str_cmp`, `strlen`, other text functions and the head (as a symbol), as a held cat's
+    /// text is.
+    fn text_fn(&mut self, i: usize, name: &str, args: &[Key], out: usize) -> Result<usize, String> {
+        let (f, ntexts, nnums) = text_function(name).expect("a text function");
+        if args.len() != ntexts + nnums {
+            return Err(format!("the function {name} of {} arguments", args.len()));
+        }
+        self.arena_text_readers(i, name, out)?;
+        let mut d = mj::Stage { mode: mj::ROWTEXT, ..mj::Stage::default() };
+        let (kind, xk) = if ntexts > 0 { self.text_args(&mut d, name, &args[..ntexts])? } else { (Kind::Names { cols: Vec::new(), consts: Vec::new() }, mj::OPND_SYM) };
+        // The numbers (keys 5 and 6).
+        for (n, a) in args[ntexts..].iter().enumerate() {
+            let k = 5 + n;
+            let a = match *a {
+                Key::Slot(x) => self.known.get(&x).map_or(Key::Slot(x), |&c| Key::Const(c)),
+                c => c,
+            };
+            match a {
+                Key::Slot(x) if self.made(x) => return Err(format!("the function {name} of a text where a number is")),
+                Key::Slot(x) => {
+                    d.key_kind[k] = mj::SLOT;
+                    d.key_slot[k] = x as u32;
+                }
+                Key::Const(c) => {
+                    d.key_kind[k] = mj::CONST;
+                    d.key_const[k] = c;
+                }
+            }
+        }
+        d.agg = [mj::ROW_MAP | f << 16, xk];
+        d.bind_slot[0] = out as u32;
+        self.mark_bound(out);
+        ARENA.with_borrow_mut(|a| a.push(out));
+        self.stages.push(PStage { first: i, span: 1, kind, desc: d, npassed: 0 });
+        Ok(i + 1)
+    }
+
+    /// A text function's text arguments (`texts`: X, then Y and Z) as `d`'s keys: X at keys 0 and 1 (a held cat's
+    /// parts, or the text twice), Y and Z at keys 2 and 4. The stage's kind, and how X is read.
+    fn text_args(&self, d: &mut mj::Stage, name: &str, texts: &[Key]) -> Result<(Kind, u32), String> {
+        let mut xk = mj::OPND_SYM;
+        let mut keys = vec![texts[0], texts[0]];
+        if texts.len() == 3 {
+            keys.extend([texts[1], texts[1], texts[2]]);
+        }
+        if let Key::Slot(x) = texts[0] {
+            if is_arena(x) {
+                xk = mj::OPND_ARENA;
+            } else if let Some(&(pa, pb, form)) = self.deferred.get(&x) {
+                // A held cat's text: read from its parts.
+                keys[0] = pa;
+                keys[1] = pb;
+                xk = if form == mj::CAT_PLAIN { mj::OPND_PLAIN } else { mj::OPND_DOT };
+            }
+        }
+        if texts[1..].iter().any(|k| matches!(k, Key::Slot(x) if self.made(*x))) {
+            return Err(format!("the function {name}'s pattern or replacement made by the rule has no device form"));
+        }
+        Ok((text_keys(d, &keys, &self.origin, &self.known, &format!("the function {name}"))?, xk))
+    }
+
+    /// Integer arithmetic: a filter of its own whose bind computes the value (`mj::BIND_ARITH`); a row where it has
+    /// none is dropped, as on the CPU.
+    fn arith(&mut self, i: usize, name: &str, kinds: &[crate::code_rule_dsl::logic::strings::functions::Kind], args: &[Key], out: usize, bind: bool) -> Result<usize, String> {
+        let op = arith_op(name).filter(|_| kinds.iter().all(|k| *k == crate::code_rule_dsl::logic::strings::functions::Kind::Number) && args.len() == 2);
+        let Some(op) = op else { return Err(format!("the function {name} has no device form")) };
+        if !bind {
+            return Err(format!("the function {name}'s value tested (not bound) has no device form"));
+        }
+        let mut d = mj::Stage { mode: mj::FILTER, ..mj::Stage::default() };
+        let mut ops = [0u32; 2];
+        let mut sources = 0u32;
+        for (k, a) in args.iter().enumerate() {
+            match *a {
+                Key::Slot(x) => {
+                    if !self.bound.get(x).copied().unwrap_or(false) {
+                        return Err(format!("the function {name} of an unbound slot"));
+                    }
+                    let c = d.ncols as usize;
+                    d.col_kind[c] = mj::LEFT;
+                    d.col_idx[c] = x as u32;
+                    d.ncols += 1;
+                    ops[k] = c as u32;
+                }
+                Key::Const(v) => {
+                    let p = d.nparams as usize;
+                    d.par_kind[p] = mj::CONST;
+                    d.par_const[p] = v;
+                    d.nparams += 1;
+                    ops[k] = p as u32;
+                    sources |= 1 << k;
+                }
+            }
+        }
+        d.arith[0] = [op, ops[0], ops[1], sources];
+        d.bind_slot[0] = out as u32;
+        d.bind_kind[0] = mj::BIND_ARITH;
+        d.bind_idx[0] = 0;
+        d.nbinds = 1;
+        d.npassed = 1;
+        self.mark_bound(out);
+        self.stages.push(PStage { first: i, span: 1, kind: Kind::Filter, desc: d, npassed: 1 });
+        Ok(i + 1)
+    }
+
+    /// The plan: the stages, then the head's columns (a head `cat` made into the arena, in a slot of its own).
+    fn plan(mut self, spec: &str) -> Result<Plan, String> {
+        let j = self.j;
+        let mut head = Vec::new();
+        let mut head_slots = Vec::new();
+        let mut arena = Vec::new();
+        let mut nslots = j.nslots;
+        for t in &j.out {
+            match *t {
+                Term::Slot(s) => {
+                    head.push(None);
+                    head_slots.push(s);
+                    arena.push(is_arena(s));
+                }
+                Term::Const(c) => {
+                    head.push(Some(c));
+                    head_slots.push(0);
+                    arena.push(false);
+                }
+                Term::Cat(x, y) => {
+                    // `cat` in the head: made into the arena, in a slot of its own after the steps (a stage that
+                    // counts no step).
+                    let mut st = copy_stage(j.steps.len(), nslots, Key::Slot(x), Key::Slot(y), mj::CAT_DOT, &self.origin, &self.known)?;
+                    st.span = 0;
+                    self.stages.push(st);
+                    head.push(None);
+                    head_slots.push(nslots);
+                    arena.push(true);
+                    nslots += 1;
+                }
+            }
+        }
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = rustc_hash::FxHasher::default();
+            spec.hash(&mut h);
+            h.finish()
+        };
+        Ok(Plan { stages: self.stages, head, head_slots, arena, nslots, nsteps: j.steps.len(), key })
+    }
 }
 
 /// Whether `step` binds slot `x`.

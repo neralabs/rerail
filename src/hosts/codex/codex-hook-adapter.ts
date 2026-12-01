@@ -1,5 +1,8 @@
+import { rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { answeredFacts, hookText, type AdapterDelivery, type RerailEventLoop } from "../../engine/adapter-contract.js";
-import { codexHookEvents } from "./codex-event-adapter.js";
+import { readLedgerFile, writeLedgerFile } from "../../engine/storage/ledger-paths.js";
+import { codexHookEvents, shellPatchCall, shellPatchResults } from "./codex-event-adapter.js";
 import {
   deliveryConflicts,
   deliveryRules,
@@ -60,6 +63,13 @@ export function codexHookOutput(hook: string, deliveries: readonly HeldDelivery[
   return steerHookOutput(hook, deliveries, CONTEXT_EVENTS, steerLines, note);
 }
 
+/** The ids of the shell patch calls waiting in `path` for their result (`shellPatchCall`). */
+async function openPatches(path: string): Promise<string[]> {
+  const text = await readLedgerFile(path, dirname(path));
+  const parsed: unknown = text === undefined ? [] : JSON.parse(text);
+  return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+}
+
 export async function handleCodexEvent(
   input: HookInput,
   eventLoop: RerailEventLoop,
@@ -68,10 +78,18 @@ export async function handleCodexEvent(
   const hook = requiredText(input, "hook_event_name");
   const sessionId = requiredText(input, "session_id");
   const deliveries: AdapterDelivery[] = [];
-  for (const event of codexHookEvents(input)) deliveries.push(...await eventLoop.ingest(event));
+  const path = pendingPath(storageRoot, "codex", sessionId);
+  // The session's shell patches wait for their result beside its held steers (`<digest>.patches`), read and written
+  // under its lock. They end before this hook's own event: taken first, so no other hook ends them again.
+  const patches = join(dirname(path), `${basename(path, ".json")}.patches`);
+  const open = await openPatches(patches);
+  if (open.length > 0) await rm(patches, { force: true });
+  for (const event of [...shellPatchResults(input, open), ...codexHookEvents(input)]) deliveries.push(...await eventLoop.ingest(event));
+  // Read again: a hook of the session may have written the file while this one's events went out without the lock.
+  const patchCall = shellPatchCall(input);
+  if (patchCall !== undefined) await writeLedgerFile(patches, dirname(patches), JSON.stringify([...await openPatches(patches), patchCall]));
   // Left for a daemon that is not reading: the session's held steers wait in their file for the next hook it answers.
   if (eventLoop.untaken === true) return {};
-  const path = pendingPath(storageRoot, "codex", sessionId);
   // The daemon's answer carries the note's link and rules and the steers' links; an older daemon's is read after it. A
   // steer held for a later event keeps this answer's links, so that event's answer need carry none.
   const answered = answeredFacts(eventLoop);

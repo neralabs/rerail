@@ -10,6 +10,7 @@ import { appendFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CheckoutCodeRuleRouter } from "../../../src/engine/code-rule/checkout-code-rule-router.js";
+import { shellWord } from "../../../src/engine/command-line.js";
 import { BREAKS, CLEAN, RULE, type Scene, type SceneOptions, scene } from "./support/attribution-scene.js";
 import { after } from "./support/slices.js";
 
@@ -90,8 +91,9 @@ describe("a change made by a command", () => {
     const a = await s.session("a", s.main);
     const b = await s.session("b", s.worktrees[0]);
     const file = join(s.worktrees[0], "src", "made.py");
-    // The hook names the main checkout: the command `cd`s itself.
-    const told = await a.run(`cd ${s.worktrees[0]} && python3 gen.py`, () => writeFile(file, BREAKS), { touches: file });
+    // The hook names the main checkout: the command `cd`s itself. The folder is one quoted word, as a POSIX shell reads a
+    // Windows path's backslashes as escapes.
+    const told = await a.run(`cd ${shellWord("posix", s.worktrees[0])} && python3 gen.py`, () => writeFile(file, BREAKS), { touches: file });
     expect([...told.steers, ...(await a.next()).steers]).toHaveLength(1);
     expect([...(await b.turnEnd()).steers, ...(await b.next()).steers]).toEqual([]);
     expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: "a", mode: "steer" })]);

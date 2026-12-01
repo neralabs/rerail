@@ -6,7 +6,7 @@
  * never by the agent's name. OMP's and Pi's subagents are sessions of their own, so their lineage, not an `agentId`,
  * says who started them: OMP sees the spawn in its own process, Pi's child `pi` inherits its environment.
  */
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ADAPTER_CAPABILITIES, type AdapterEvent, RERAIL_HOSTS, type RerailHost } from "../../src/engine/index.js";
 import { claudeHookEvents } from "../../src/hosts/claude/index.js";
@@ -14,9 +14,11 @@ import { codexHookEvents } from "../../src/hosts/codex/index.js";
 import { cursorHookEvent } from "../../src/hosts/cursor/index.js";
 import { noteSubagentSpawn, ompCallEvent, ompSession } from "../../src/hosts/omp/index.js";
 import { passLineage, piCallEvent, piSession } from "../../src/hosts/pi/index.js";
+import { hostShell } from "../../src/harness/index.js";
 
-const ROOT = join("/", "repo", "main");
-const WORKTREE = join("/", "repo", "w1");
+// A hook's folders are absolute in the platform's form: on Windows they have a drive.
+const ROOT = resolve("/", "repo", "main");
+const WORKTREE = resolve("/", "repo", "w1");
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -110,7 +112,7 @@ describe.each(HARNESSES)("$host's adapter", harness => {
     vi.stubEnv("CLAUDE_PROJECT_DIR", "");
     const { tool, input } = harness.shell("python3 gen.py > src/out.py");
     expectCall(harness.call({ id: "t", tool, input, cwd: ROOT }), "effect", {
-      kind: "command", command: "python3 gen.py > src/out.py", shell: "posix", background: false,
+      kind: "command", command: "python3 gen.py > src/out.py", shell: hostShell(harness.host), background: false,
     });
   });
 

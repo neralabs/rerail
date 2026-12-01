@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, count, desc, eq, getTableColumns, getTableName, inArray, or, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, getTableColumns, getTableName, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 import { LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
@@ -1182,7 +1182,10 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
   }
 
   interrupt(sessionId: string): void {
-    const running = and(eq(audits.status, "running"), or(eq(audits.sessionId, sessionId), eq(audits.recordedBy, sessionId)));
+    // What the session runs: its own audits, and those it runs for the repository or another session's change. A
+    // writer audit another session runs for this one is that session's run, so this session's open leaves it be.
+    const runs = or(and(eq(audits.sessionId, sessionId), isNull(audits.recordedBy)), eq(audits.recordedBy, sessionId));
+    const running = and(eq(audits.status, "running"), runs);
     const finishedAt = Date.now();
     // Read first: an update takes the write lock even when it matches no row, and every evaluator's open asks this of a
     // session that mostly runs nothing. A start still waiting for the lock is no row yet, so the writer then writes.

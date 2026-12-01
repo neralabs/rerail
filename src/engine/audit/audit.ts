@@ -323,6 +323,9 @@ export interface AuditRecorder {
   progress(auditId: string, result: Pick<AuditResult, "violations" | "failures" | "unlistedFailureCount">): void;
   appendResultPage?(auditId: string, pageIndex: number, result: Pick<AuditResult, "violations" | "failures">): void;
   finishResultPages?(auditId: string, status: AuditStatus, unlistedFailureCount?: number): void;
-  /** Marks interrupted the audits left running that `sessionId` ran: its own, and those it ran for the repository or another session. */
+  /**
+   * Marks interrupted the audits left running that `sessionId` runs: its own, and those it runs for the repository or
+   * for another session's change. A writer audit another session runs for `sessionId`'s change is that session's run.
+   */
   interrupt(sessionId: string): void;
 }

@@ -1,4 +1,4 @@
-import { isAbsolute, resolve } from "node:path";
+import { resolve } from "node:path";
 import { ADAPTER_CAPABILITIES, type CallEffect, type RerailHost } from "../engine/adapter-contract.js";
 import type { Shell } from "../engine/command-line.js";
 
@@ -47,9 +47,13 @@ export function namedPaths(input: unknown): string[] {
   return [...new Set(paths.filter(path => path.trim() !== "" && !/[\0\r\n]/u.test(path)))];
 }
 
-/** An edit tool's call: the files its input names, each absolute from `folder`; one that names none may write anything. */
+/**
+ * An edit tool's call: the files its input names, each absolute from `folder`; one that names none may write anything.
+ * Every path is resolved, absolute ones too, so a path takes the platform's form: on Windows `/abs/b.py` from `D:\repo`
+ * is `D:\abs\b.py`, the path the checkout's watcher reports.
+ */
 export function editEffect(input: unknown, folder: string): CallEffect {
-  const files = namedPaths(input).map(path => (isAbsolute(path) ? path : resolve(folder, path)));
+  const files = namedPaths(input).map(path => resolve(folder, path));
   return files.length > 0 ? { kind: "edit", files } : { kind: "other" };
 }
 

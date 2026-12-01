@@ -14,9 +14,13 @@
  */
 import type { AgentRef } from "../../adapter-contract.js";
 import type { SteerMetadata } from "../code-rule.js";
+import { AUDIT_MAX_FILES } from "../code-rule-enforcer.js";
 
-/** The most files whose last handed change the readers keep; past this the oldest go, and a change there may be handed again. */
-export const MAX_HANDED_FILES = 100_000;
+/**
+ * The most files whose last handed change the readers keep; past this the oldest go, and a change there may be handed
+ * again. As many as one walk reads, so a checkout walked whole keeps every file's.
+ */
+export const MAX_HANDED_FILES = AUDIT_MAX_FILES;
 
 /** One checkout's reader: its folder (physical), what it holds of it, and the sessions sharing it, in the order they joined. */
 export interface CheckoutReader<State, Member> {

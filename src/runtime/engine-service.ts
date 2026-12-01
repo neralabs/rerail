@@ -411,11 +411,13 @@ function suspendedSessions(state: EngineRoutingState, runtimeKey: string): Suspe
 /**
  * Takes the suspended session `sessionId` out of the service, and ends the wait for the write lock its open for a scan
  * met (`retryResume`): a session opened or ended otherwise needs no such open, and the wait's worker would go on until
- * the lock is given back.
+ * the lock is given back. Its suspension no longer keeps its steers (`SessionSuspension.steerOwner`): a runtime that
+ * took it back owns them already, and an ended session has none.
  */
 function takeSuspended(state: EngineRoutingState, sessionId: string): SuspendedEntry | undefined {
   const entry = state.suspended.get(sessionId);
   state.suspended.delete(sessionId);
+  if (entry !== undefined) state.worktreeWalks.readers.disown(sessionId, entry.suspension.steerOwner);
   state.resumeRetries.get(sessionId)?.abort();
   state.resumeRetries.delete(sessionId);
   return entry;
@@ -923,6 +925,7 @@ function failScans(suspension: SessionSuspension, reason: string): void {
 function endSuspended(state: EngineRoutingState): void {
   const entries = [...state.suspended.values()];
   state.suspended.clear();
+  for (const { suspension } of entries) state.worktreeWalks.readers.disown(suspension.descriptor.sessionId, suspension.steerOwner);
   endEntries(entries);
 }
 
@@ -1652,15 +1655,16 @@ export async function ingestEngineEvent(
 /**
  * The daemon's whole answer to `event`: its deliveries and, from a daemon that has them, the facts a hook builds the
  * session-start note and a steer's link from (`EVENT_ANSWER_HEADER`). Sent over a connection of `agent`'s, or of its own
- * (`false`) that closes after the answer.
+ * (`false`) that closes after the answer. `written` is called once the request is written.
  */
 export async function ingestEngineEventAnswer(
   endpoint: EngineEndpoint,
   event: AdapterEvent,
   configuration?: EngineRuntimeConfiguration,
   agent: Agent | false = false,
+  written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
-  return await postEngineEvent(endpoint, event, configuration, { agent, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_FACTS) } });
+  return await postEngineEvent(endpoint, event, configuration, { agent, headers: { [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_FACTS) } }, written);
 }
 
 async function postEngineEvent(
@@ -1668,9 +1672,12 @@ async function postEngineEvent(
   event: AdapterEvent,
   configuration: EngineRuntimeConfiguration | undefined,
   call: EngineCall,
+  written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
   const body = engineRequestBody(event, configuration);
   const { sent, answer } = postEngine(endpoint, call, EVENTS_PATH, body);
+  // Once the whole body is handed to the connection.
+  if (written !== undefined) sent.once("finish", written);
   sent.setTimeout(answerWaitMs(endpoint), () => sent.destroy(new Error("Kernel request timed out")));
   const { status, text } = await answer;
   if (status !== 200) throw failedAnswer(status, text);
@@ -1781,8 +1788,8 @@ async function handEngineReceipt(
  * again. A connection kept open between requests never keeps the hook's process alive.
  */
 export interface EngineLink {
-  /** The daemon's whole answer to `event`, its facts included (`ingestEngineEventAnswer`). */
-  ingest(event: AdapterEvent, configuration?: EngineRuntimeConfiguration): Promise<RerailEventSuccessFrame>;
+  /** The daemon's whole answer to `event`, its facts included (`ingestEngineEventAnswer`); `written` once it is sent. */
+  ingest(event: AdapterEvent, configuration?: EngineRuntimeConfiguration, written?: () => void): Promise<RerailEventSuccessFrame>;
   /**
    * Hands `receipt` to the service that answered the events (`handEngineReceipt`); false when it did not take it.
    * `signal` ends the wait for its answer.
@@ -1793,7 +1800,7 @@ export interface EngineLink {
 export function engineLink(endpoint: EngineEndpoint): EngineLink {
   const agent = new Agent({ keepAlive: true });
   return {
-    ingest: (event, configuration) => ingestEngineEventAnswer(endpoint, event, configuration, agent),
+    ingest: (event, configuration, written) => ingestEngineEventAnswer(endpoint, event, configuration, agent, written),
     handReceipt: (receipt, configuration, signal) => handEngineReceipt((path, body) => postEngine(endpoint, { agent }, path, body), receipt, configuration, signal),
   };
 }

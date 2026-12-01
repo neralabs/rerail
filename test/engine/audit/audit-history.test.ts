@@ -632,10 +632,16 @@ describe("derived audit history", () => {
       expect(opened.prepare("SELECT session_id, last_steered_at FROM rule_violation_rollup").all()).toEqual([{ session_id: "s1", last_steered_at: 200 }]);
       // The step dropped the triggers, and the DDL created this build's again.
       expect(opened.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all()).toEqual(current);
+      // The store opens a record writer of its own beside the database it is given; closing it closes both, so the
+      // folder's removal finds no file held on Windows.
       const store = new SqliteAuditStore(path, database);
-      expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ distinctViolations: 1, loggedViolations: 0, audits: 1, unattributedViolations: 2 });
-      opened.prepare("DELETE FROM audits WHERE audit_id = 'damaged'").run();
-      expectMatchesOracle(path, opened);
+      try {
+        expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ distinctViolations: 1, loggedViolations: 0, audits: 1, unattributedViolations: 2 });
+        opened.prepare("DELETE FROM audits WHERE audit_id = 'damaged'").run();
+        expectMatchesOracle(path, opened);
+      } finally {
+        store.close();
+      }
     } finally {
       database.$client.close();
     }

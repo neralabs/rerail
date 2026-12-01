@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { CallEffect } from "../../../src/engine/index.js";
@@ -189,17 +189,18 @@ describe("Cursor plugin contract", () => {
   });
 
   describe("reads what each tool call does", () => {
-    const folder = join("/", "repo", "w1");
+    // A hook's folder is absolute in the platform's form: on Windows it has a drive. Paths resolve in that form too.
+    const folder = resolve("/", "repo", "w1");
     const edit = (...files: string[]): CallEffect => ({ kind: "edit", files });
 
     it.each<[string, unknown, CallEffect]>([
       ["Write", { path: "src/a.ts", contents: "x" }, edit(join(folder, "src", "a.ts"))],
-      ["Edit", { file_path: "/abs/a.ts", old_string: "a", new_string: "b" }, edit("/abs/a.ts")],
+      ["Edit", { file_path: "/abs/a.ts", old_string: "a", new_string: "b" }, edit(resolve("/abs/a.ts"))],
       ["MultiEdit", { file_path: "src/a.ts", edits: [] }, edit(join(folder, "src", "a.ts"))],
       ["StrReplace", { path: "src/a.ts", old_string: "a", new_string: "b" }, edit(join(folder, "src", "a.ts"))],
       ["Delete", { path: "src/a.ts" }, edit(join(folder, "src", "a.ts"))],
       ["ApplyPatch", { patch: "*** Begin Patch\n*** Add File: src/b.ts\n+x\n*** End Patch\n" }, edit(join(folder, "src", "b.ts"))],
-      ["Write", { path: "file:///repo/w1/src/my%20file.ts" }, edit("/repo/w1/src/my file.ts")],
+      ["Write", { path: "file:///repo/w1/src/my%20file.ts" }, edit(resolve("/repo/w1/src/my file.ts"))],
       ["Write", {}, { kind: "other" }],
       ["Shell", { command: "npm test" }, { kind: "command", command: "npm test", shell: hostShell("cursor", "linux"), background: false }],
       ["Terminal", { command: "ls" }, { kind: "command", command: "ls", shell: hostShell("cursor", "linux"), background: false }],
@@ -223,7 +224,7 @@ describe("Cursor plugin contract", () => {
 
     it("resolves a call's relative path from its folder, or without one from the workspace root", () => {
       const call = { conversation_id: "c", generation_id: "g", hook_event_name: "preToolUse", tool_use_id: "t", tool_name: "Write", tool_input: { path: "a.ts" } };
-      const root = join("/", "repo");
+      const root = resolve("/", "repo");
       expect(cursorHookEvent({ ...call, cwd: folder, workspace_roots: [root] })).toMatchObject({ kind: "call", effect: edit(join(folder, "a.ts")) });
       expect(cursorHookEvent({ ...call, workspace_roots: [root] })).toMatchObject({ kind: "call", effect: edit(join(root, "a.ts")) });
     });

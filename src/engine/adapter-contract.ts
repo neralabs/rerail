@@ -610,8 +610,17 @@ export interface HeldSession {
   readonly sessionNote?: SessionNoteRules;
 }
 
+/** What a hook that hands an event on is told of it as it goes (`RerailEventLoop.ingest`). */
+export interface EventHandover {
+  /**
+   * Called once the event's request is written to the daemon, so a hook that will not wait for the answer knows the
+   * event left it. A loop that sends no request (the daemon not reading, a runtime in the hook's process) never calls it.
+   */
+  readonly written?: () => void;
+}
+
 export interface RerailEventLoop {
-  ingest(event: AdapterEvent): Promise<readonly AdapterDelivery[]>;
+  ingest(event: AdapterEvent, handover?: EventHandover): Promise<readonly AdapterDelivery[]>;
   /** The {@link EventAnswerFacts} of the answers to the events ingested so far; absent where answers carry none. */
   answerFacts?(): EventAnswerFacts;
   /**

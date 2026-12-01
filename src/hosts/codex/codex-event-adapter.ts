@@ -1,7 +1,9 @@
+import { resolve } from "node:path";
 import {
   hookText, stopContinuation, type AdapterDelivery, type AdapterEvent, type AdapterSession, type AgentRef, type CallEffect, type RerailEventLoop,
 } from "../../engine/adapter-contract.js";
 import { commandEffect, editEffect, hostShell } from "../../harness/tool-inputs.js";
+import { shellPatch, type ShellPatch } from "./codex-shell-patch.js";
 
 export type CodexHookInput = Readonly<Record<string, unknown>>;
 
@@ -29,23 +31,49 @@ const CODEX_TOOLS: Readonly<Record<string, "edit" | "command" | "read">> = {
   Read: "read",
 };
 
-/** What a Codex tool call does, read from its tool's name and its input; a relative path is read from `cwd`. */
+/**
+ * What a Codex tool call does, read from its tool's name and its input; a relative path is read from `cwd`. A shell
+ * call that is a patch Codex applies itself (`shellPatch`) writes the files its patch names, read from the folder its
+ * `cd` moves to.
+ */
 export function codexCallEffect(toolName: string, input: unknown, cwd: string): CallEffect {
   switch (Object.hasOwn(CODEX_TOOLS, toolName) ? CODEX_TOOLS[toolName] : undefined) {
     case "edit": return editEffect(input, cwd);
-    case "command": return commandEffect(commandInput(input), hostShell("codex"));
+    case "command": {
+      const patch = shellCallPatch(toolName, input);
+      if (patch !== undefined) return editEffect({ patch: patch.patch }, patch.folder === undefined ? cwd : resolve(cwd, patch.folder));
+      return commandEffect(commandInput(input), hostShell("codex"));
+    }
     case "read": return { kind: "read" };
     default: return { kind: "other" };
   }
 }
 
 /**
- * A shell tool's input as `commandEffect` reads it, its command in `command` as one line: `exec_command` names it `cmd`,
- * and `local_shell` gives it as an array of words, joined here.
+ * The tool a Codex call ran: `apply_patch` for a shell tool's call that is a patch Codex applies itself, though its hooks
+ * name it `Bash`; else the tool its hook names.
+ */
+export function codexToolName(toolName: string, input: unknown): string {
+  return shellCallPatch(toolName, input) === undefined ? toolName : "apply_patch";
+}
+
+/** The patch a shell tool's call applies, when Codex applies it itself (`shellPatch`). */
+function shellCallPatch(toolName: string, input: unknown): ShellPatch | undefined {
+  return Object.hasOwn(CODEX_TOOLS, toolName) && CODEX_TOOLS[toolName] === "command" ? shellPatch(shellCommand(input)) : undefined;
+}
+
+/** A shell tool's command as its input gives it: `exec_command` names it `cmd`, the others `command`. */
+function shellCommand(input: unknown): unknown {
+  if (input === null || typeof input !== "object") return undefined;
+  return "command" in input ? input.command : "cmd" in input ? input.cmd : undefined;
+}
+
+/**
+ * A shell tool's input as `commandEffect` reads it, its command in `command` as one line: `local_shell` gives it as an
+ * array of words, joined here.
  */
 function commandInput(input: unknown): unknown {
-  if (input === null || typeof input !== "object") return input;
-  const command: unknown = "command" in input ? input.command : "cmd" in input ? input.cmd : undefined;
+  const command = shellCommand(input);
   if (Array.isArray(command)) return command.every(word => typeof word === "string") ? { command: command.join(" ") } : input;
   return typeof command === "string" ? { command } : input;
 }
@@ -89,7 +117,7 @@ export function codexHookEvents(input: CodexHookInput, environment: NodeJS.Proce
       toolCallId: toolUseId,
       sessionId,
       session: descriptor,
-      toolName,
+      toolName: codexToolName(toolName, input.tool_input),
       input: input.tool_input,
       cwd: descriptor.cwd,
       effect: codexCallEffect(toolName, input.tool_input, descriptor.cwd),
@@ -103,7 +131,7 @@ export function codexHookEvents(input: CodexHookInput, environment: NodeJS.Proce
       toolCallId: toolUseId,
       sessionId,
       session: descriptor,
-      toolName: requiredText(input, "tool_name"),
+      toolName: codexToolName(requiredText(input, "tool_name"), input.tool_input),
       output: input.tool_response,
     }];
   }
@@ -131,6 +159,35 @@ export function codexHookEvents(input: CodexHookInput, environment: NodeJS.Proce
     return events;
   }
   throw new Error(`Unsupported Codex hook event: ${hook}`);
+}
+
+/**
+ * The call this hook begins when it is a shell patch Codex applies itself (`shellPatch`): Codex sends no PostToolUse for
+ * one, so its result is left to the session's next hook (`shellPatchResults`).
+ */
+export function shellPatchCall(input: CodexHookInput): string | undefined {
+  if (requiredText(input, "hook_event_name") !== "PreToolUse") return undefined;
+  return shellCallPatch(requiredText(input, "tool_name"), input.tool_input) === undefined ? undefined : requiredText(input, "tool_use_id");
+}
+
+/**
+ * The results of the shell patches `open` (`shellPatchCall`), which this hook of their session brings: Codex applies a
+ * patch before the model sees that it did, so by the session's next hook it is written. A call the model made beside
+ * the patch, in the same response, may hook first and finish it a moment early. A shell call Codex runs after all has
+ * its own PostToolUse, so this one, when it is that, leaves its call to it.
+ */
+export function shellPatchResults(input: CodexHookInput, open: readonly string[]): AdapterEvent[] {
+  const descriptor = session(input);
+  const answered = requiredText(input, "hook_event_name") === "PostToolUse" ? requiredText(input, "tool_use_id") : undefined;
+  return open.filter(toolCallId => toolCallId !== answered).map(toolCallId => ({
+    kind: "result",
+    eventId: `${descriptor.sessionId}:tool-result:${toolCallId}`,
+    toolCallId,
+    sessionId: descriptor.sessionId,
+    session: descriptor,
+    toolName: "apply_patch",
+    output: null,
+  }));
 }
 
 export function createCodexEventHandler(eventLoop: RerailEventLoop) {

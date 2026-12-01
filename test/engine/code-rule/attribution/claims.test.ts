@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type ClaimingCall, MAX_FINISHED_CALLS, RepositoryClaims } from "../../../../src/engine/code-rule/attribution/claims.js";
+import { type ClaimingCall, MAX_FINISHED_CALLS, MAX_KEPT_CALLS, RELEASED_CALLS_MS, RepositoryClaims } from "../../../../src/engine/code-rule/attribution/claims.js";
 
 const MAIN = "/repo/main";
 const W1 = "/repo/w1";
@@ -95,13 +95,57 @@ describe("RepositoryClaims", () => {
     expect(claimants(claims, `${MAIN}/a.py`, 10)).toEqual(["a"]);
   });
 
+  it(`keeps at most ${MAX_KEPT_CALLS} finished calls across every agent, forgetting those that ended first`, () => {
+    const claims = new RepositoryClaims();
+    const agents = MAX_KEPT_CALLS / MAX_FINISHED_CALLS + 1;
+    for (let agent = 0; agent < agents; agent += 1) {
+      for (let call = 0; call < MAX_FINISHED_CALLS; call += 1) {
+        const at = (agent * MAX_FINISHED_CALLS + call) * 10;
+        claims.begin({ sessionId: `s${agent}` }, `call-${call}`, at, command([MAIN]));
+        claims.finish({ sessionId: `s${agent}` }, `call-${call}`, at + 1, "ok");
+      }
+    }
+    // The first agent's calls ended first: every one went, and the next agent's first call is kept.
+    expect(claimants(claims, `${MAIN}/a.py`, (MAX_FINISHED_CALLS - 1) * 10)).toEqual([]);
+    expect(claimants(claims, `${MAIN}/a.py`, MAX_FINISHED_CALLS * 10)).toEqual(["s1"]);
+  });
+
   it("forgets a released session's homes, not what its calls covered", () => {
     const claims = new RepositoryClaims();
     claims.home(A, MAIN);
     claims.begin(A, "bash", 10, command([]));
     claims.finish(A, "bash", 20, "ok");
-    claims.release("a");
+    claims.release("a", 30);
     expect(claims.claimsOn({ path: `${MAIN}/a.py`, checkout: MAIN, stamp: 15 })).toEqual({ agents: [], covering: [A] });
+  });
+
+  it(`forgets a released session's calls ${RELEASED_CALLS_MS} ms after its release, running or finished`, () => {
+    const claims = new RepositoryClaims();
+    claims.begin(A, "bash", 10, command([MAIN]));
+    claims.finish(A, "bash", 20, "ok");
+    claims.begin(A, "server", 25, command([MAIN]));
+    claims.release("a", 30);
+    claims.begin(B, "lint", 30 + RELEASED_CALLS_MS - 1, command([W1]));
+    expect(claimants(claims, `${MAIN}/a.py`, 15)).toEqual(["a"]);
+    claims.begin(B, "test", 30 + RELEASED_CALLS_MS, command([W1]));
+    expect(claims.claimsOn({ path: `${MAIN}/a.py`, checkout: MAIN, stamp: 15 })).toEqual({ agents: [], covering: [] });
+    expect(claims.claimsOn({ path: `${MAIN}/a.py`, checkout: MAIN, stamp: 26 })).toEqual({ agents: [], covering: [] });
+  });
+
+  it("keeps the calls of a session released and back before they would go", () => {
+    const claims = new RepositoryClaims();
+    claims.begin(A, "bash", 10, command([MAIN]));
+    claims.finish(A, "bash", 20, "ok");
+    claims.release("a", 30);
+    // A suspended session that opens again works where it started.
+    claims.home(A, MAIN);
+    claims.begin(B, "lint", 30 + RELEASED_CALLS_MS, command([W1]));
+    expect(claimants(claims, `${MAIN}/a.py`, 15)).toEqual(["a"]);
+    // Its subagent's call brings it back too, though it has no home in this repository.
+    claims.release("a", 40);
+    claims.begin({ sessionId: "a", agentId: "x" }, "edit", 50, edit(`${MAIN}/b.py`));
+    claims.begin(B, "test", 40 + RELEASED_CALLS_MS, command([W1]));
+    expect(claimants(claims, `${MAIN}/a.py`, 15)).toEqual(["a"]);
   });
 
   it("with no stamp, gives a change to the calls that ran at some time since the read that last saw the file", () => {
@@ -154,7 +198,7 @@ describe("RepositoryClaims", () => {
   it("forgets a session's lineage when it is released", () => {
     const claims = new RepositoryClaims();
     claims.dispatched("b", A);
-    claims.release("b");
+    claims.release("b", 5);
     claims.begin(A, "starts-b", 10, command([MAIN]));
     claims.begin(B, "script", 12, command([MAIN]));
     expect(claimants(claims, `${MAIN}/src/made.py`, 13).sort()).toEqual(["a", "b"]);
@@ -166,7 +210,7 @@ describe("RepositoryClaims", () => {
     claims.home(A, MAIN);
     claims.home({ sessionId: "a", agentId: "sub" }, W1);
     expect([claims.live("a"), claims.live("b")]).toEqual([true, false]);
-    claims.release("a");
+    claims.release("a", 20);
     expect(claims.live("a")).toBe(false);
   });
 });

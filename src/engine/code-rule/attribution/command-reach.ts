@@ -1,12 +1,14 @@
-import { isAbsolute, resolve, sep } from "node:path";
+import { statSync } from "node:fs";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import type { Shell } from "../../command-line.js";
 
 /**
  * Where a command runs and which files it writes by name, read from its text (docs/attribution-registry.md,
  * "Attribution order"): each folder a part of it runs in, as a leading `cd`, `pushd` or `git -C` moves it from the folder
- * the call started in, and each file a redirect, `tee`, `sed -i`, `perl -i`, a copy's or move's destination, `touch`,
- * `truncate`, `rm` or `dd of=` names. A command it cannot read says nothing more than the folder it started in: it never
- * guesses, so a script that writes without naming its output names no file.
+ * the call started in (a subshell's only within it), and each file a redirect, `tee`, `sed -i`, `perl -i`, a copy's or
+ * move's destination (each source's name in a destination folder), `touch`, `truncate`, `rm` or `dd of=` names. A
+ * command it cannot read says nothing more than the folder it started in: it never guesses, so a script that writes
+ * without naming its output names no file, and after a `cd` it cannot follow no relative file is named.
  */
 export interface CommandReach {
   /** Each folder (absolute) a part of the command runs in, in order, without repeats. */
@@ -15,10 +17,15 @@ export interface CommandReach {
   readonly targets: readonly string[];
 }
 
-/** One simple command: its words, and the files its output redirects name. */
-interface Part {
-  readonly words: readonly string[];
-  readonly redirects: readonly string[];
+/** One simple command: its words, and the files its output redirects name; or where a subshell, `( … )`, opens or closes. */
+type Part =
+  | { readonly words: readonly string[]; readonly redirects: readonly string[]; readonly subshell?: undefined }
+  | { readonly subshell: "open" | "close" };
+
+/** Where a part runs: the folder, and whether a `cd` Rerail could not follow left it not knowing (`lost`). */
+interface Place {
+  readonly at: string;
+  readonly lost: boolean;
 }
 
 /** The reach of `command`, run in `shell` from `folder` (absolute). */
@@ -26,21 +33,33 @@ export function commandReach(command: string, shell: Shell, folder: string): Com
   const parts = shell === "powershell" ? powershellParts(command) : posixParts(command);
   const folders: string[] = [];
   const targets: string[] = [];
-  let at = folder;
+  let place: Place = { at: folder, lost: false };
+  // A subshell's `cd` moves only the subshell: what follows it runs where it began.
+  const outside: Place[] = [];
   for (const part of parts) {
-    const words = withoutPrefixes(part.words);
+    if (part.subshell === "open") outside.push(place);
+    if (part.subshell !== undefined) {
+      if (part.subshell === "close") place = outside.pop() ?? place;
+      continue;
+    }
+    // An empty word (`sed -i '' …`) names nothing: as a file it would be the folder itself.
+    const words = withoutPrefixes(part.words.filter(word => word !== ""));
     const name = (words[0] ?? "").toLowerCase();
     if (CHANGE_FOLDER.has(name)) {
       const to = words.slice(1).find(word => !word.startsWith("-"));
-      // `cd` alone, or to a folder named by a variable, leaves Rerail not knowing where the rest runs: it stays put.
-      if (to !== undefined && !to.includes("$") && to !== "~" && !to.startsWith("~/")) at = resolve(at, to);
+      // `cd` alone, `cd -`, or to a folder named by a variable or `~`, leaves Rerail not knowing where the rest runs: it
+      // names no folder or relative file there, as it would have to guess (`lost`), until a `cd` to an absolute folder.
+      if (to === undefined || to.includes("$") || to === "~" || to.startsWith("~/")) place = { ...place, lost: true };
+      else if (isAbsolute(to)) place = { at: resolve(to), lost: false };
+      else if (!place.lost) place = { at: resolve(place.at, to), lost: false };
       continue;
     }
-    const runsIn = name === "git" ? gitFolder(words, at) : at;
-    if (words.length > 0 || part.redirects.length > 0) folders.push(runsIn);
-    for (const target of [...part.redirects, ...writeTargets(name, words)]) {
-      if (target.includes("$") || target === "/dev/null" || target.startsWith("/dev/")) continue;
-      targets.push(isAbsolute(target) ? target : resolve(runsIn, target));
+    const runsIn = name === "git" ? gitFolder(words, place) : place.lost ? undefined : place.at;
+    if (runsIn !== undefined && (words.length > 0 || part.redirects.length > 0)) folders.push(runsIn);
+    for (const target of [...part.redirects, ...writeTargets(name, words, runsIn)]) {
+      if (target === "" || target.includes("$") || target.startsWith("/dev/")) continue;
+      if (isAbsolute(target)) targets.push(target);
+      else if (runsIn !== undefined) targets.push(resolve(runsIn, target));
     }
   }
   return { folders: [...new Set(folders.length === 0 ? [folder] : folders)], targets: [...new Set(targets)] };
@@ -68,11 +87,13 @@ function withoutPrefixes(words: readonly string[]): readonly string[] {
   return words.slice(start);
 }
 
-/** The folder `git -C <folder> …` runs in. */
-function gitFolder(words: readonly string[], at: string): string {
+/** The folder `git -C <folder> …` runs in from `place`; undefined where Rerail cannot tell it without guessing. */
+function gitFolder(words: readonly string[], place: Place): string | undefined {
   const index = words.indexOf("-C");
   const folder = index >= 0 ? words[index + 1] : undefined;
-  return folder === undefined || folder.includes("$") ? at : resolve(at, folder);
+  if (folder !== undefined && !folder.includes("$") && isAbsolute(folder)) return resolve(folder);
+  if (place.lost) return undefined;
+  return folder === undefined || folder.includes("$") ? place.at : resolve(place.at, folder);
 }
 
 /** The arguments of `words` that are not options. */
@@ -83,8 +104,8 @@ function operands(words: readonly string[]): string[] {
   return end < 0 ? before : [...before, ...rest.slice(end + 1)];
 }
 
-/** The files the command `name` (with `words`) writes by name, as its arguments say. */
-function writeTargets(name: string, words: readonly string[]): string[] {
+/** The files the command `name` (with `words`), run in `runsIn` (undefined where unknown), writes by name, as its arguments say. */
+function writeTargets(name: string, words: readonly string[], runsIn: string | undefined): string[] {
   switch (name) {
     case "tee":
     case "touch":
@@ -101,10 +122,8 @@ function writeTargets(name: string, words: readonly string[]): string[] {
     case "install":
     case "ln":
     case "copy-item":
-    case "move-item": {
-      const destination = operands(words).at(-1);
-      return destination === undefined || operands(words).length < 2 ? [] : [destination];
-    }
+    case "move-item":
+      return copyTargets(operands(words), runsIn);
     case "sed":
     case "perl":
       return inPlaceFiles(words);
@@ -113,6 +132,20 @@ function writeTargets(name: string, words: readonly string[]): string[] {
     default:
       return [];
   }
+}
+
+/**
+ * What a copy, move, install or link with `operands` (its sources, then its destination) writes, run in `runsIn`: into
+ * a destination that is a folder (one that exists, ends in a separator, or takes several sources) each source's name
+ * there, not the whole folder; else the destination itself.
+ */
+function copyTargets(operands: readonly string[], runsIn: string | undefined): string[] {
+  const destination = operands.at(-1);
+  const sources = operands.slice(0, -1);
+  if (destination === undefined || sources.length === 0) return [];
+  const at = isAbsolute(destination) ? destination : runsIn === undefined ? undefined : resolve(runsIn, destination);
+  const folder = sources.length > 1 || /[\\/]$/u.test(destination) || (at !== undefined && statSync(at, { throwIfNoEntry: false })?.isDirectory() === true);
+  return folder ? sources.map(source => join(destination, basename(source))) : [destination];
 }
 
 /** A PowerShell cmdlet's `-Path`/`-FilePath`/`-LiteralPath` value, else its operands. */
@@ -207,6 +240,9 @@ function posixParts(command: string): Part[] {
         continue;
       }
       endPart();
+      // A subshell, `( … )` or `$( … )`, moves only itself: where it opens and closes is kept.
+      if (character === "(") parts.push({ subshell: "open" });
+      else if (character === ")") parts.push({ subshell: "close" });
       index += 1;
     } else if (character === ">" || character === "<") {
       // A file descriptor before it (`2>`) is part of the operator, not a word.

@@ -1,7 +1,8 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -24,6 +25,28 @@ import { denyAccess, restoreAccess } from "../../support/platform/deny-access.js
 import { editSteer, steeredRules } from "../../support/steers.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../../support/native-daemon.js";
 import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
+
+/**
+ * How long each event's request waits before it goes out on the hook's engine link (`engineLink`): none, unless a test
+ * sets it, as for a hook slow to reach the daemon.
+ */
+const links = vi.hoisted(() => ({ beforeSendMs: 0 }));
+vi.mock("../../../src/runtime/engine-service.js", async () => {
+  const actual = await vi.importActual<typeof import("../../../src/runtime/engine-service.js")>("../../../src/runtime/engine-service.js");
+  return {
+    ...actual,
+    engineLink: (...args: Parameters<typeof actual.engineLink>) => {
+      const link = actual.engineLink(...args);
+      return {
+        ...link,
+        ingest: async (...request: Parameters<typeof link.ingest>) => {
+          if (links.beforeSendMs > 0) await delay(links.beforeSendMs);
+          return await link.ingest(...request);
+        },
+      };
+    },
+  };
+});
 
 /**
  * The daemon's waits (`daemon-waits.ts`) as the hook reads them, each as it waits: the product's, unless a test sets
@@ -1230,6 +1253,25 @@ describe("Claude Code one-shot hook", () => {
     expect(await kinds({ hook_event_name: "SessionEnd", reason: "exit" })).toEqual(["session-end"]);
     expect(await stop("p5", [])).toEqual(["turn-end"]);
   });
+
+  // The marker was written before the call was sent, so a marker that could not be written dropped the call.
+  it("sends a call that asks for the background when the session's marker cannot be written", async () => {
+    const root = await temporaryDirectory();
+    const storageRoot = join(root, "sessions");
+    const background = (id: string): HookInput => ({
+      session_id: "claude-session", cwd: root, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: id,
+      tool_input: { command: "npm run dev", run_in_background: true },
+    });
+    await handleClaudeEvent(background("t1"), scriptedLoop({}), storageRoot);
+    const marker = (await readdir(storageRoot, { recursive: true })).find(path => path.endsWith(".background"));
+    if (marker === undefined) throw new Error("expected the session's background marker");
+    // A folder where the marker goes: writing it fails.
+    await rm(join(storageRoot, marker));
+    await mkdir(join(storageRoot, marker));
+    const loop = scriptedLoop({});
+    await handleClaudeEvent(background("t2"), loop, storageRoot);
+    expect(loop.events.map(event => event.kind)).toEqual(["call"]);
+  });
 });
 
 describe("a Claude Code hook while the daemon is not reading", () => {
@@ -1260,5 +1302,66 @@ describe("a Claude Code hook while the daemon is not reading", () => {
     // A session resumed under the same id: before, its first answer carried the steer held for the session that ended.
     const call = { ...common, hook_event_name: "PreToolUse", tool_name: "Read", tool_use_id: "tool-1", tool_input: {} };
     expect(await handleClaudeEvent(call, scriptedLoop({}), storageRoot, { NO_COLOR: "1" })).toEqual({});
+  });
+});
+
+// The hook stopped waiting 500 ms after it began to send a session's end, whether or not the request was out, and its
+// process ended at once: a request still connecting was lost, and a failure that came later was recorded nowhere. Real
+// time throughout: the wait under test is the hook's own against a real socket, which fake timers would not drive.
+describe.skipIf(process.platform === "win32")("a Claude Code session's end handed to the daemon", () => {
+  /** An engine socket at `root` that answers each event 500 `answerMs` after its request is read, and the requests read. */
+  async function slowEngine(root: string, answerMs: number) {
+    const socketPath = join(root, "engine.sock");
+    const read: string[] = [];
+    const server = createHttpServer((request, response) => {
+      request.resume();
+      request.on("end", () => {
+        read.push(request.url ?? "");
+        void delay(answerMs).then(() => response.writeHead(500).end("the daemon broke"));
+      });
+    });
+    server.listen(socketPath);
+    await once(server, "listening");
+    const close = async (): Promise<void> => {
+      server.closeAllConnections();
+      server.close();
+      await once(server, "close");
+    };
+    return { read, close, options: { ...daemonHookOptions(root, { keepDatabase: true }), kernelSocketPath: socketPath } };
+  }
+
+  const failures = async (): Promise<{ event: string; reason: string }[]> => {
+    const log = await readFile(join(process.env.RERAIL_HOME!, "hook-failures.jsonl"), "utf8").catch(() => "");
+    return log.split("\n").filter(line => line !== "").map(line => JSON.parse(line) as { event: string; reason: string });
+  };
+
+  afterEach(() => {
+    links.beforeSendMs = 0;
+  });
+
+  it("records in the hook failure log a daemon's failure that comes after the hook stopped waiting", async () => {
+    const root = await temporaryDirectory();
+    const engine = await slowEngine(root, 600);
+    try {
+      expect(await runClaudeHook({ session_id: "ending", cwd: root, hook_event_name: "SessionEnd", reason: "exit" }, engine.options)).toEqual({});
+      await vi.waitFor(async () => expect(await failures()).toContainEqual(
+        expect.objectContaining({ event: "SessionEnd", reason: expect.stringContaining("the daemon broke") }),
+      ), { timeout: 5_000, interval: 20 });
+    } finally {
+      await engine.close();
+    }
+  });
+
+  it("stops waiting for a session's end only once its request is written to the daemon", async () => {
+    const root = await temporaryDirectory();
+    const engine = await slowEngine(root, 2_000);
+    // The request goes out after the hook's whole wait for the answer.
+    links.beforeSendMs = 700;
+    try {
+      expect(await runClaudeHook({ session_id: "ending", cwd: root, hook_event_name: "SessionEnd", reason: "exit" }, engine.options)).toEqual({});
+      expect(engine.read).toEqual(["/events"]);
+    } finally {
+      await engine.close();
+    }
   });
 });

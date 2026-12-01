@@ -2541,6 +2541,12 @@ export class CodeRuleBridge {
   readonly #dispatchedBy: AgentRef | undefined;
   /** The subagent each call still open was made by (undefined for the session's own agent), until it finishes. */
   readonly #callAgents = new Map<string, string | undefined>();
+  /** The claims of the repository owning a checkout (`claimsOfCheckout`), where a call that reaches it is recorded too. */
+  readonly #claimsOfCheckout: ((checkout: string) => RepositoryClaims | undefined) | undefined;
+  /** For each call still open, the other repositories' claims it is recorded in too (`#claimElsewhere`). */
+  readonly #elsewhereCalls = new Map<string, readonly RepositoryClaims[]>();
+  /** Every other repository's claims a call of the session was recorded in: its interrupts and its release reach them. */
+  readonly #elsewhere = new Set<RepositoryClaims>();
   /** The calls begun before the session was known, with how each ended, until `openWorkspace` names it (`#beginClaim`). */
   readonly #earlyCalls = new Map<string, { readonly at: number; readonly call: ClaimingCall; readonly agentId: string | undefined; end: { at: number; outcome: CallOutcome } | undefined }>();
   /**
@@ -2671,6 +2677,13 @@ export class CodeRuleBridge {
        */
       claims?: RepositoryClaims | (() => RepositoryClaims);
       /**
+       * The calls of every agent of the repository whose checkout has its top folder at `checkout` (absolute), as the
+       * sessions reading that checkout hold them; undefined where no repository is known for it. A call that reaches a
+       * checkout of another repository is recorded in its claims too, as its reader weighs those; one where none is
+       * known, in none there.
+       */
+      claimsOfCheckout?: (checkout: string) => RepositoryClaims | undefined;
+      /**
        * The checkouts the session works in (`CheckoutRegistrations`), shared with its runtime, which registers the one
        * it starts in and lets go of them all as it closes; the bridge's own otherwise. Each call registers the checkout
        * of its folder and of each file an edit tool names, and the walk of other checkouts reads those registered.
@@ -2754,6 +2767,7 @@ export class CodeRuleBridge {
     this.#worktreeWalkGapMs = options.worktreeWalkGapMs;
     this.#worktreeWalks = options.worktreeWalks;
     this.#claims = options.claims;
+    this.#claimsOfCheckout = options.claimsOfCheckout;
     this.#checkouts = options.checkouts ?? ownCheckouts();
     this.#placeReached = options.placeReached;
     this.#declaredWriters = options.declaredWriters;
@@ -2795,7 +2809,7 @@ export class CodeRuleBridge {
       // The session works where it started: its calls in that checkout outrank those of agents that reached in.
       this.#sharedClaims().home({ sessionId }, folder);
       if (this.#dispatchedBy !== undefined) this.#sharedClaims().dispatched(sessionId, this.#dispatchedBy);
-      this.#claimEarlyCalls();
+      this.#claimEarlyCalls(root);
       this.#revision = 0;
       this.#lastResponse = emptyResponse(0);
       this.#readToldGaps(sessionId);
@@ -2918,6 +2932,7 @@ export class CodeRuleBridge {
     this.#rewindable.clear();
     this.#commands.clear();
     this.#callAgents.clear();
+    this.#elsewhereCalls.clear();
     this.#agentsOfPath.clear();
     this.#adopted.clear();
     this.#background.clear();
@@ -3090,7 +3105,10 @@ export class CodeRuleBridge {
     const call = await this.#claimingCall(discovery.root, effect, cwd);
     discovery.toolCalls.begin(this.#callKey(toolCallId), at, { command: effect.kind === "command", paths: named });
     this.#beginClaim(toolCallId, at, call, agentId);
-    await this.#registerWorked(discovery.root, [...(cwd === undefined ? [] : [cwd]), ...call.folders], call.named);
+    // A placement refused (the runtime is stopping) leaves the other repositories' look-ups out too: they would ask Git.
+    if (await this.#registerWorked(discovery.root, [...(cwd === undefined ? [] : [cwd]), ...call.folders], call.named)) {
+      this.#claimElsewhere(discovery.root, toolCallId, at, call);
+    }
     this.refreshCodeRules();
     this.#auditor.refreshOwners?.(paths);
     // The rules of a checkout no lane opened yet compile off the daemon's thread, before the capture asks for them.
@@ -3146,7 +3164,9 @@ export class CodeRuleBridge {
     const claiming = await this.#claimingCall(root, effect ?? UNKNOWN_EFFECT, call.cwd);
     (this.#discovery?.toolCalls ?? this.#unwatched).begin(this.#callKey(toolCallId), at, { command: effect?.kind === "command", unwatched: true, paths: named });
     this.#beginClaim(toolCallId, at, claiming, call.agentId);
-    await this.#registerWorked(root, [...(call.cwd === undefined ? [] : [call.cwd]), ...claiming.folders], claiming.named);
+    if (await this.#registerWorked(root, [...(call.cwd === undefined ? [] : [call.cwd]), ...claiming.folders], claiming.named)) {
+      this.#claimElsewhere(root, toolCallId, at, claiming);
+    }
   }
 
   /**
@@ -3163,24 +3183,64 @@ export class CodeRuleBridge {
     this.#sharedClaims().begin(this.#agent(agentId), toolCallId, at, call);
   }
 
-  /** Ends the call in the repository's claims with `outcome`, as the agent that made it. */
+  /**
+   * Records the call `toolCallId`, begun in the repository's claims at `at` (`#beginClaim`), in the claims of each other
+   * repository whose checkout it reaches: that of a folder it runs in, a file it writes by name, or one an edit tool
+   * names. The reader of that checkout weighs those claims, not this session's. Asked once `#registerWorked` placed
+   * what the call reached, so each folder's checkout is the one it is now; a call that ended meanwhile is left out, and
+   * one made before the session was known is recorded as `openWorkspace` names it (`#claimEarlyCalls`).
+   */
+  #claimElsewhere(root: string, toolCallId: string, at: number, call: ClaimingCall): void {
+    const claimsOf = this.#claimsOfCheckout;
+    if (claimsOf === undefined || this.#sessionId === undefined || !this.#callAgents.has(toolCallId)) return;
+    const checkouts = new Set([
+      ...call.folders.map(folder => this.#checkoutOfFolder(root, folder)),
+      ...[...call.targets, ...call.named].flatMap(file => this.#owningCheckout(root, sessionPath(root, file)) ?? []),
+    ]);
+    const own = this.#sharedClaims();
+    const elsewhere = [...new Set([...checkouts].flatMap(checkout => claimsOf(checkout) ?? []))].filter(claims => claims !== own);
+    if (elsewhere.length === 0) return;
+    const agent = this.#agent(this.#callAgents.get(toolCallId));
+    for (const claims of elsewhere) {
+      claims.begin(agent, toolCallId, at, call);
+      this.#elsewhere.add(claims);
+    }
+    this.#elsewhereCalls.set(toolCallId, elsewhere);
+  }
+
+  /** Ends the call in the repository's claims, and each other it is recorded in, with `outcome`, as the agent that made it. */
   #finishClaim(toolCallId: string, at: number, outcome: CallOutcome): void {
     if (this.#sessionId === undefined) {
       const early = this.#earlyCalls.get(toolCallId);
       if (early !== undefined) early.end = { at, outcome };
       return;
     }
-    const agentId = this.#callAgents.get(toolCallId);
+    const agent = this.#agent(this.#callAgents.get(toolCallId));
     this.#callAgents.delete(toolCallId);
-    this.#sharedClaims().finish(this.#agent(agentId), toolCallId, at, outcome);
+    for (const claims of [this.#sharedClaims(), ...this.#elsewhereCalls.get(toolCallId) ?? []]) claims.finish(agent, toolCallId, at, outcome);
+    this.#elsewhereCalls.delete(toolCallId);
   }
 
-  /** Registers with the repository's claims each call made before the session was known, as `openWorkspace` names it. */
-  #claimEarlyCalls(): void {
+  /**
+   * The session's calls still running end at `at`, interrupted, in the repository's claims and each other they are
+   * recorded in, but those of `running` (`RepositoryClaims.interrupt`).
+   */
+  #interruptClaims(at: number, running: ReadonlySet<string> = new Set()): void {
+    if (this.#sessionId === undefined) return;
+    for (const claims of [this.#sharedClaims(), ...this.#elsewhere]) claims.interrupt(this.#sessionId, at, running);
+    for (const toolCallId of [...this.#elsewhereCalls.keys()]) if (!running.has(toolCallId)) this.#elsewhereCalls.delete(toolCallId);
+  }
+
+  /**
+   * Registers with the repository's claims each call made before the session was known, as `openWorkspace` names it,
+   * and with those of each other repository it reached from `root`, the reader's folder.
+   */
+  #claimEarlyCalls(root: string): void {
     const early = [...this.#earlyCalls];
     this.#earlyCalls.clear();
     for (const [toolCallId, { at, call, agentId, end }] of early) {
       this.#beginClaim(toolCallId, at, call, agentId);
+      this.#claimElsewhere(root, toolCallId, at, call);
       if (end !== undefined) this.#finishClaim(toolCallId, end.at, end.outcome);
     }
   }
@@ -3207,12 +3267,12 @@ export class CodeRuleBridge {
    * where it runs by the folder its hook names, or where a leading `cd`, `pushd` or `git -C` moves its command, and that
    * of each of `files` (absolute) an edit tool names. A place outside every checkout registered is placed first
    * (`placeReached`), so its look-up starts no Git the daemon waits on; a placement refused (its runtime is stopping)
-   * leaves the look-ups out, as they would ask Git on the daemon's thread. Only a checkout that may run rules is
-   * registered (`workingCheckout`), and asking records a started clone's worktree (`recordStartedWorktree`).
+   * leaves the look-ups out, as they would ask Git on the daemon's thread, and answers false. Only a checkout that may
+   * run rules is registered (`workingCheckout`), and asking records a started clone's worktree (`recordStartedWorktree`).
    */
-  async #registerWorked(root: string, folders: readonly string[], files: readonly string[]): Promise<void> {
+  async #registerWorked(root: string, folders: readonly string[], files: readonly string[]): Promise<boolean> {
     const auditor = this.#auditor;
-    if (auditor.workingCheckout === undefined || folders.length + files.length === 0) return;
+    if (auditor.workingCheckout === undefined || folders.length + files.length === 0) return true;
     const real = await Promise.all(folders.map(folder => realpath(folder).catch(() => resolve(folder))));
     // A folder is looked up as a file in it would be: a checkout's top folder is its own, not its parent's.
     const asked = [...new Set([...real.map(folder => join(folder, CALL_FOLDER_PROBE)), ...files])];
@@ -3221,7 +3281,7 @@ export class CodeRuleBridge {
     const place = this.#placeReached;
     if (place !== undefined) {
       const placed = await Promise.allSettled(reached.map(async path => await place(await existingFolderAbove(path))));
-      if (placed.some(result => result.status === "rejected")) return;
+      if (placed.some(result => result.status === "rejected")) return false;
     }
     // A folder looked up while plain may be a checkout's by now (`git worktree add` since): its answer is asked again.
     auditor.refreshOwners?.(reached);
@@ -3235,6 +3295,7 @@ export class CodeRuleBridge {
     const discovery = this.#discovery;
     const added = this.#checkouts.registered().size > before;
     if (added && discovery !== undefined && !this.#abandoned(discovery)) this.#syncWorktrees(discovery);
+    return true;
   }
 
   /**
@@ -3316,7 +3377,8 @@ export class CodeRuleBridge {
       case "edit":
         return { ...none, kind: "edit", named: effect.files.map(file => resolve(root, file)) };
       case "command": {
-        const start = folder ?? root;
+        // A command whose hook names no folder runs where the session does, not at the top of its checkout.
+        const start = folder ?? this.#folder ?? root;
         const reach = commandReach(effect.command, effect.shell, start);
         const moved = folder !== undefined || reach.folders.some(at => at !== start);
         return { ...none, kind: "command", targets: reach.targets, folders: moved ? reach.folders : [] };
@@ -3392,24 +3454,38 @@ export class CodeRuleBridge {
   async #finishEdit(discovery: SourceDiscovery, toolCallId: string, failed: boolean, options: FinishOptions): Promise<readonly CodeRuleResponse[]> {
     this.#assertDiscovery(discovery);
     const pending = this.#pending.get(toolCallId);
-    this.#pending.delete(toolCallId);
-    if (pending === undefined || failed) return [];
-    this.refreshCodeRules();
-    this.#auditor.refreshOwners?.(pending.paths);
-    this.#reportIgnoredEdits(discovery.root, pending.paths);
-    await this.#noteIgnoreRules(pending.paths);
-    const { edits, uncaptured, notFromCapture } = await this.#readEdits(discovery, pending, options.reported);
+    if (pending === undefined || failed) {
+      this.#pending.delete(toolCallId);
+      return [];
+    }
+    const { edits, uncaptured, notFromCapture } = await this.#handFinished(discovery, pending, options.reported)
+      .finally(() => this.#pending.delete(toolCallId));
     if (edits.length === 0) return [];
-    const writer = [this.#agent(pending.agentId)];
-    for (const edit of edits) this.#agentsOfPath.set(edit.path, writer);
-    // Checked here, by its own result: no reader hands the change again, whichever reads its file.
-    this.#markHanded(discovery.root, edits);
     // Kept before the audit starts, so a steer its evaluation publishes finds it.
     if (options.rewindable === true) {
       const after = new Map([...pending.preimages.keys()].map(path => [path, this.#observedSource(path)?.digest]));
       this.#rewindable.set(toolCallId, { revision: this.#revision + 1, preimages: pending.preimages, after, fromCapture: notFromCapture.size === 0 });
     }
+    const writer = [this.#agent(pending.agentId)];
     return [await this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer })];
+  }
+
+  /**
+   * Reads a finished call's edits (`#readEdits`) and marks them handed while the call is still pending, so its files
+   * stay out of every walk until then (`#toolChanges`): a walk that read them in between would find the call ended,
+   * take the edit for a change no result checked, and have it audited a second time.
+   */
+  async #handFinished(discovery: SourceDiscovery, pending: PendingEdit, reported: readonly ReportedPreimage[] | undefined) {
+    this.refreshCodeRules();
+    this.#auditor.refreshOwners?.(pending.paths);
+    this.#reportIgnoredEdits(discovery.root, pending.paths);
+    await this.#noteIgnoreRules(pending.paths);
+    const read = await this.#readEdits(discovery, pending, reported);
+    const writer = [this.#agent(pending.agentId)];
+    for (const edit of read.edits) this.#agentsOfPath.set(edit.path, writer);
+    // Checked here, by its own result: no reader hands the change again, whichever reads its file.
+    this.#markHanded(discovery.root, read.edits);
+    return read;
   }
 
   /** Ends the window in which `rewind` may roll the call's edit back. */
@@ -3639,7 +3715,7 @@ export class CodeRuleBridge {
     const at = await this.#toolCallClock();
     if (discovery.toolCalls.finishAll(at, this.#callPrefix, new Set([...this.#background].map(id => this.#callKey(id))))) this.#callsEndedAt = at;
     // A call still open at the turn's end was interrupted: its result never checked it, so it names no write.
-    if (this.#sessionId !== undefined) this.#sharedClaims().interrupt(this.#sessionId, at, this.#background);
+    this.#interruptClaims(at, this.#background);
     await this.#awaitDiscovery(discovery, checkpoint, checkpoint);
     await this.#noteIgnoreRules([]);
     // Once the edits queued so far reached the auditor, runs waiting for their checkout to go quiet start now.
@@ -3739,8 +3815,9 @@ export class CodeRuleBridge {
       if (discovery.cancelled) this.#shareOwnObservations(discovery);
       const at = await this.#toolCallClock();
       if (this.#sessionId !== undefined) {
-        this.#sharedClaims().interrupt(this.#sessionId, at);
-        this.#sharedClaims().release(this.#sessionId);
+        this.#interruptClaims(at);
+        for (const claims of [this.#sharedClaims(), ...this.#elsewhere]) claims.release(this.#sessionId, at);
+        this.#elsewhere.clear();
       }
       const left = this.#leaveReader(at);
       this.#sessionId = undefined;

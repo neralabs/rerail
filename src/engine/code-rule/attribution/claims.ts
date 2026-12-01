@@ -16,16 +16,23 @@ import { reaches } from "./command-reach.js";
 export class RepositoryClaims {
   /** Each agent's calls still running, by agent key, then by call id. */
   readonly #running = new Map<string, Map<string, RunningCall>>();
-  /** Each agent's finished calls, oldest first, at most `MAX_FINISHED_CALLS` an agent. */
+  /** Each agent's finished calls, oldest first, at most `MAX_FINISHED_CALLS` an agent and `MAX_KEPT_CALLS` in all. */
   readonly #finished = new Map<string, FinishedCall[]>();
+  /** How many finished calls `#finished` holds, across every agent. */
+  #finishedCount = 0;
   /** The folders each agent works in (its start folder; a subagent's isolated worktree). */
   readonly #homes = new Map<string, Set<string>>();
   /** The agent that started each session (its lineage, `AdapterSession.dispatchedBy`), by session id. */
   readonly #startedBy = new Map<string, AgentRef>();
+  /** When each released session, not back since, was released: its calls go `RELEASED_CALLS_MS` later. */
+  readonly #released = new Map<string, number>();
+  /** The latest time a call began or ended, or a session was released at: the registry's now, on the calls' clock. */
+  #now = Number.NEGATIVE_INFINITY;
 
   /** `agent` works in `folder`: its calls in that folder's checkout outrank those of agents that reached in. */
   home(agent: AgentRef, folder: string): void {
     const key = agentKey(agent);
+    this.#released.delete(sessionOf(key));
     let homes = this.#homes.get(key);
     if (homes === undefined) this.#homes.set(key, (homes = new Set()));
     homes.add(folder);
@@ -51,6 +58,8 @@ export class RepositoryClaims {
   /** `agent` begins call `callId` at `at`. A call begun twice keeps its first start. */
   begin(agent: AgentRef, callId: string, at: number, call: ClaimingCall): void {
     const key = agentKey(agent);
+    this.#released.delete(sessionOf(key));
+    this.#forgetReleased(at);
     let calls = this.#running.get(key);
     if (calls === undefined) this.#running.set(key, (calls = new Map()));
     if (!calls.has(callId)) calls.set(callId, { ...call, start: at, agent });
@@ -67,7 +76,10 @@ export class RepositoryClaims {
     let finished = this.#finished.get(key);
     if (finished === undefined) this.#finished.set(key, (finished = []));
     finished.push({ ...call, end: at, outcome });
-    if (finished.length > MAX_FINISHED_CALLS) finished.splice(0, finished.length - MAX_FINISHED_CALLS);
+    this.#finishedCount += 1;
+    if (finished.length > MAX_FINISHED_CALLS) this.#finishedCount -= finished.splice(0, finished.length - MAX_FINISHED_CALLS).length;
+    while (this.#finishedCount > MAX_KEPT_CALLS) this.#dropOldestFinished();
+    this.#forgetReleased(at);
   }
 
   /**
@@ -82,10 +94,41 @@ export class RepositoryClaims {
     }
   }
 
-  /** The session is gone: its homes and its lineage go; its finished calls stay for the walks still to read past them. */
-  release(session: string): void {
+  /**
+   * The session is gone at `at`: its homes and its lineage go. Its calls stay for the readers still to read past them,
+   * `RELEASED_CALLS_MS`, then go too, unless the session is back by then (a call or a home of its).
+   */
+  release(session: string, at: number): void {
     for (const key of [...this.#homes.keys()]) if (sessionOf(key) === session) this.#homes.delete(key);
     this.#startedBy.delete(session);
+    this.#released.set(session, at);
+    this.#forgetReleased(at);
+  }
+
+  /** Forgets the calls of each session released `RELEASED_CALLS_MS` or more before `at` (or the latest time seen). */
+  #forgetReleased(at: number): void {
+    this.#now = Math.max(this.#now, at);
+    for (const [session, released] of [...this.#released]) {
+      if (this.#now - released < RELEASED_CALLS_MS) continue;
+      this.#released.delete(session);
+      for (const key of [...this.#running.keys()]) if (sessionOf(key) === session) this.#running.delete(key);
+      for (const [key, finished] of [...this.#finished]) {
+        if (sessionOf(key) !== session) continue;
+        this.#finished.delete(key);
+        this.#finishedCount -= finished.length;
+      }
+    }
+  }
+
+  /** Drops the finished call that ended first, of whichever agent: the registry holds `MAX_KEPT_CALLS` at most. */
+  #dropOldestFinished(): void {
+    let oldest: [string, FinishedCall[]] | undefined;
+    for (const entry of this.#finished) if (oldest === undefined || entry[1][0]!.end < oldest[1][0]!.end) oldest = entry;
+    if (oldest === undefined) return;
+    const [key, finished] = oldest;
+    finished.shift();
+    this.#finishedCount -= 1;
+    if (finished.length === 0) this.#finished.delete(key);
   }
 
   /**
@@ -99,6 +142,13 @@ export class RepositoryClaims {
     // A folder reaches its own checkout, and every checkout nested below it, as a command run there writes anywhere under it.
     const inCheckout = (folders: Iterable<string> | undefined): boolean =>
       [...(folders ?? [])].some(folder => checkoutOf(folder) === change.checkout || reaches(folder, change.checkout));
+    // Whether an agent's home is in the change's checkout, asked once an agent however many of its calls ran then.
+    const homed = new Map<string, boolean>();
+    const atHome = (key: string): boolean => {
+      let found = homed.get(key);
+      if (found === undefined) homed.set(key, (found = inCheckout(this.#homes.get(key))));
+      return found;
+    };
     const covering = new Map<string, AgentRef>();
     const rank: Array<Map<string, AgentRef>> = [new Map(), new Map(), new Map(), new Map()];
     for (const call of this.#calls()) {
@@ -107,7 +157,7 @@ export class RepositoryClaims {
       covering.set(key, call.agent);
       // A read writes nothing, and a dispatch's writes are the dispatched agent's own calls: either only covers the stamp.
       if (call.kind === "read" || call.kind === "dispatch") continue;
-      const tier = inCheckout(this.#homes.get(key)) ? 2 : 3;
+      const tier = atHome(key) ? 2 : 3;
       if (call.kind === "edit") {
         // An edit tool writes only the files it names: one whose result did not check it claims them by time alone.
         if (call.named.includes(change.path)) rank[call.end !== undefined && call.outcome === "ok" ? 0 : tier]!.set(key, call.agent);
@@ -115,12 +165,12 @@ export class RepositoryClaims {
       }
       // A call that names no folder runs in its agent's home.
       if (call.targets.some(target => reaches(target, change.path))) rank[1]!.set(key, call.agent);
-      else if (inCheckout(call.folders.length > 0 ? call.folders : this.#homes.get(key))) rank[tier]!.set(key, call.agent);
+      else if (call.folders.length > 0 ? inCheckout(call.folders) : atHome(key)) rank[tier]!.set(key, call.agent);
     }
     for (const agent of declared) {
       const key = agentKey(agent);
       covering.set(key, agent);
-      rank[inCheckout(this.#homes.get(key)) ? 2 : 3]!.set(key, agent);
+      rank[atHome(key) ? 2 : 3]!.set(key, agent);
     }
     // Presence alone (rank 3, homed or reached in) never claims for an agent that started another claimant there: a
     // subagent's main agent, or the session whose command started this one.
@@ -190,6 +240,19 @@ export interface Claims {
 
 /** The most finished calls kept for an agent; past this the oldest go, and a change made in one is judged without it. */
 export const MAX_FINISHED_CALLS = 1_000;
+
+/**
+ * The most finished calls kept across every agent of the repository, which each change's attribution weighs; past this
+ * the calls that ended first go, whoever made them.
+ */
+export const MAX_KEPT_CALLS = 10_000;
+
+/**
+ * How long a released session's calls are kept, on the calls' clock (milliseconds). A reader reads what a call wrote
+ * at the notice of it, within seconds, and the walk of the other worktrees rereads each every `WORKTREE_FULL_WALK_MS`:
+ * twice that is past every read still due, so a change found later is judged without them.
+ */
+export const RELEASED_CALLS_MS = 1_200_000;
 
 interface RunningCall extends ClaimingCall {
   readonly agent: AgentRef;

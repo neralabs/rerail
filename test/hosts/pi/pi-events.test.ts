@@ -1,8 +1,9 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { passLineage, piCallEvent, piSession } from "../../../src/hosts/pi/pi-events.js";
 
-const ROOT = join("/", "repo", "main");
+// A session's folder is absolute in the platform's form: on Windows it has a drive.
+const ROOT = resolve("/", "repo", "main");
 
 /** The effect Pi's adapter gives a call of `toolName` with `input`, in a session at `ROOT`. */
 function effectOf(toolName: string, input: unknown): unknown {
@@ -21,7 +22,7 @@ describe("Pi's call events", () => {
 
   it("says edit and write write the file they name, relative ones from the session's folder", () => {
     expect(effectOf("edit", { path: "src/a.py", oldText: "x = 0", newText: "x = 1" })).toEqual({ kind: "edit", files: [join(ROOT, "src", "a.py")] });
-    expect(effectOf("write", { path: join("/", "elsewhere", "b.py"), content: "y = 1\n" })).toEqual({ kind: "edit", files: [join("/", "elsewhere", "b.py")] });
+    expect(effectOf("write", { path: resolve("/", "elsewhere", "b.py"), content: "y = 1\n" })).toEqual({ kind: "edit", files: [resolve("/", "elsewhere", "b.py")] });
   });
 
   it("says an edit naming no file, or a shell call with no command, may write anything", () => {

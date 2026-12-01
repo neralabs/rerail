@@ -3,6 +3,7 @@ import { hookText, type RerailEventLoop } from "../../engine/adapter-contract.js
 import { claudeWorkspace } from "./claude-event-adapter.js";
 import { handleClaudeEvent, supportsClaudeHook } from "./claude-hook-adapter.js";
 import { endsOnceWritten, serveHook, serveHookEntry, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
+import { recordHookFailure } from "../../harness/hook-failures.js";
 import { answerAutostartOff, hookRerailStarted, runHostHook, withDaemonDeadline, type HookOptions } from "../../harness/hook-host.js";
 
 export { claudeHookOutput, handleClaudeEvent } from "./claude-hook-adapter.js";
@@ -11,23 +12,32 @@ export { serveHook };
 const { required: requiredText } = hookText("Claude");
 
 /**
- * How long a session's end waits for the daemon's answer once it is sent. Claude Code cancels a SessionEnd hook that
- * runs past 1.5 s and tells the person it failed; the daemon records and closes the session whether its hook still
- * waits or not, as it did for the hooks Claude Code cancelled.
+ * How long a session's end waits for the daemon's answer once its request is written. Claude Code cancels a SessionEnd
+ * hook that runs past 1.5 s and tells the person it failed; the daemon records and closes the session whether its hook
+ * still waits or not, as it did for the hooks Claude Code cancelled.
  */
 export const SESSION_END_ANSWER_MS = 500;
 
 /**
- * `eventLoop` whose events the hook stops waiting for after `SESSION_END_ANSWER_MS`, answering them as with nothing to
- * deliver: a session's end, which delivers nothing. `handed.left` says it stopped waiting for one.
+ * `eventLoop` whose events the hook stops waiting for `SESSION_END_ANSWER_MS` after their request is written to the
+ * daemon, answering them as with nothing to deliver: a session's end, which delivers nothing. A request that fails
+ * before it is written fails the hook, which records it as any event no daemon took (`runHostHook`); a loop that writes
+ * no request (the daemon not reading) is waited for whole. `handed.left` says it stopped waiting for one; a failure
+ * that comes after, while the hook's process still runs, goes to the hook failure log.
  */
 function handingOver(eventLoop: RerailEventLoop, handed: { left: boolean }): RerailEventLoop {
   return {
     ...eventLoop,
     ingest: async event => {
-      const answer = eventLoop.ingest(event);
+      const written = Promise.withResolvers<void>();
+      const answer = eventLoop.ingest(event, { written: written.resolve });
+      // Until the request is written, or answered first: a failure before then is the hook's own.
+      await Promise.race([answer, written.promise]);
       if (await Promise.race([answer.then(() => true), delay(SESSION_END_ANSWER_MS, false, { ref: false })])) return await answer;
       handed.left = true;
+      void answer.catch((error: unknown) => {
+        recordHookFailure({ host: "claude-code", event: "SessionEnd", reason: error instanceof Error ? error.message : String(error) });
+      });
       return [];
     },
   };

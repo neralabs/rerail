@@ -25,6 +25,11 @@ describe("editEffect", () => {
     });
   });
 
+  it("gives an absolute path in the platform's form, as the checkout's watcher names it", () => {
+    // On Windows `/abs/b.py` from a folder on `D:` is `D:\abs\b.py`; everywhere, `..` and `.` are resolved away.
+    expect(editEffect({ path: "/abs/../abs/./b.py" }, folder)).toEqual({ kind: "edit", files: [resolve(folder, "/abs/b.py")] });
+  });
+
   it("says an edit whose input names no file may write anything", () => {
     expect(editEffect({ input: "patch body\nwith no file header\n" }, folder)).toEqual({ kind: "other" });
   });

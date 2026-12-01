@@ -172,6 +172,20 @@ describe("attribution over the API", () => {
       .toMatchObject({ agentId: "", untilAt: null });
   });
 
+  it("counts a claim among the writers of a change only in its session's repository", async () => {
+    // A person may claim any file for any session: a session of repository Y claims a file of this checkout's.
+    sessionStore.openSession({ host: "codex", sessionId: "in-y", cwd: "/elsewhere" }, Date.now(), "y");
+    const path = join(root, "gen.ts");
+    expect(await (await put("/api/provenance/claims", { sessionId: "in-y", paths: [path] })).json()).toEqual({ claims: 1 });
+    expect(await (await put("/api/provenance/claims", { sessionId: WRITER.sessionId, agentId: "sub-1", paths: [path] })).json()).toEqual({ claims: 1 });
+    const now = Date.now();
+
+    expect(sessionStore.declaredWriters(path, now, "repo")).toEqual([]);
+    expect(sessionStore.declaredWriters(path, now, "y")).toEqual([{ sessionId: "in-y" }]);
+    // Sessions of a checkout no repository is recorded for count for changes of such a checkout only.
+    expect(sessionStore.declaredWriters(path, now, null)).toEqual([{ sessionId: WRITER.sessionId, agentId: "sub-1" }]);
+  });
+
   it("refuses a claim on a relative path or on no path", async () => {
     expect((await put("/api/provenance/claims", { sessionId: WRITER.sessionId, paths: ["src/gen.ts"] })).status).toBe(400);
     expect((await put("/api/provenance/claims", { sessionId: WRITER.sessionId, paths: [] })).status).toBe(400);

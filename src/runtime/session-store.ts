@@ -833,12 +833,16 @@ export class SqliteSessionStore {
   /**
    * The agents programs declared wrote `path` (absolute) as of `stamp` (`provenance_claims`, `rerail provenance claim`):
    * a claim covers the minute before it was made, as a program declares what it has just written, and runs until its
-   * `until_at`, with none until the session's record goes.
+   * `until_at`, with none until the session's record goes. Only claims of sessions of `repositoryId`, the repository
+   * of the change's checkout (null for a checkout the catalog does not know, as its sessions' is), count: a session of
+   * another repository is never a writer of this one's change.
    */
-  declaredWriters(path: string, stamp: number): AgentRef[] {
+  declaredWriters(path: string, stamp: number, repositoryId: string | null): AgentRef[] {
     const rows = this.#database.all<{ sessionId: string; agentId: string }>(sql`
-      SELECT DISTINCT session_id AS sessionId, agent_id AS agentId FROM provenance_claims
-      WHERE path = ${path} AND from_at - ${DECLARED_LOOKBACK_MS} <= ${stamp} AND (until_at IS NULL OR until_at >= ${stamp})
+      SELECT DISTINCT claim.session_id AS sessionId, claim.agent_id AS agentId
+      FROM provenance_claims AS claim JOIN sessions ON sessions.session_id = claim.session_id
+      WHERE claim.path = ${path} AND claim.from_at - ${DECLARED_LOOKBACK_MS} <= ${stamp} AND (claim.until_at IS NULL OR claim.until_at >= ${stamp})
+        AND sessions.repository_id IS ${repositoryId}
     `);
     return rows.map(row => ({ sessionId: row.sessionId, ...(row.agentId === "" ? {} : { agentId: row.agentId }) }));
   }
@@ -857,6 +861,16 @@ export class SqliteSessionStore {
    */
   storedSession(sessionId: string): StoredSessionSummary | undefined {
     return listSessions(this.#database, { sessionId })[0];
+  }
+
+  /**
+   * The agent that started `sessionId` as its row holds it on disk: what its host told at an open, or what a launcher
+   * recorded since (`provenance_dispatch`). A session whose host tells none takes it from here when it opens again.
+   */
+  storedLineage(sessionId: string): AgentRef | undefined {
+    const row = this.#database.select({ by: sessions.dispatchedBySessionId, agent: sessions.dispatchedByAgentId })
+      .from(sessions).where(eq(sessions.sessionId, sessionId)).get();
+    return row === undefined ? undefined : dispatchedRef(row.by, row.agent) ?? undefined;
   }
 
   linkWork(link: WorkLink, createdAt = Date.now()): void {

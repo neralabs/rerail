@@ -1,9 +1,10 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ompCallEvent, ompSession } from "../../../src/hosts/omp/omp-events.js";
 import { noteSubagentSpawn, takeSubagentSpawn } from "../../../src/hosts/omp/omp-lineage.js";
 
-const ROOT = join("/", "repo", "main");
+// A session's folder is absolute in the platform's form: on Windows it has a drive.
+const ROOT = resolve("/", "repo", "main");
 
 /** Takes every spawn still pending, so each case starts with none. */
 function drainSpawns(): void {

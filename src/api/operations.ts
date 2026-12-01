@@ -1,11 +1,12 @@
-import { isAbsolute } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, isAbsolute } from "node:path";
 import { createInsertSchema, createSelectSchema } from "drizzle-zod";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { SECRET_FILE_FINDING_MESSAGE, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
 import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
 import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery } from "../engine/audit/audit-store.js";
-import { checkoutRealpath, withinCheckout } from "../engine/catalog/checkout-control.js";
+import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
 import { RERAIL_HOSTS } from "../engine/adapter-contract.js";
 import { internalTesting } from "../engine/internal-testing.js";
 import { agentTranscriptPayload } from "../engine/transcript-boundary.js";
@@ -294,6 +295,24 @@ function requireSession(stores: RerailApiStores, caller: ApiCaller, sessionId: s
 /** A coding agent's call on a session it may not read answers as {@link requireSession}; a person's goes through as ever. */
 function guardSession(stores: RerailApiStores, caller: ApiCaller, sessionId: string): void {
   if (caller.kind === "agent") requireSession(stores, caller, sessionId);
+}
+
+/**
+ * Refuses a coding agent's claim on a file outside the repository it works in: a claim counts the claimed session's
+ * agent among the writers of the file's changes, which an agent must not be for another repository's. Each path is
+ * taken through its links to where it is; a file not written yet is looked up from its deepest folder that exists.
+ */
+function guardClaimedPaths(stores: RerailApiStores, caller: ApiCaller, paths: readonly string[]): void {
+  if (caller.kind === "person") return;
+  const own = callerRepositoryKey(stores, caller);
+  const checkoutOf = stores.checkouts();
+  for (const path of paths) {
+    let folder = dirname(physicalPath(path));
+    while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
+    if (own === undefined || checkoutOf(folder)?.repositoryKey !== own) {
+      throw new ApiError(403, "agent-not-permitted", `a coding agent claims only files of the repository it works in${own === undefined ? "" : `, ${own}`}; ${path} is not in it`);
+    }
+  }
 }
 
 function sessionResponse(stores: RerailApiStores, caller: ApiCaller, sessionId: string): z.infer<typeof sessionResponseSchema> | null {
@@ -889,7 +908,7 @@ export const operations: readonly Operation[] = [
     id: "provenance_claims_add",
     method: "PUT",
     path: "/api/provenance/claims",
-    summary: "Record that an agent wrote the given files, for a program that writes for it (a code generator, a formatter daemon, a dev server): a change to one of them from a minute before the claim on, until `until` when given, counts that agent among the agents that may have made it. It adds a claimant and never takes a change away from the agent whose edit tool or command named the file.",
+    summary: "Record that an agent wrote the given files, for a program that writes for it (a code generator, a formatter daemon, a dev server): a change to one of them from a minute before the claim on, until `until` when given, counts that agent among the agents that may have made it, where the file is in the claimed session's repository. It adds a claimant and never takes a change away from the agent whose edit tool or command named the file. A coding agent may claim only files of its own repository.",
     body: z.object({
       sessionId: z.string().min(1).describe("The session the files are claimed for; a coding agent may name only a session of its own repository."),
       agentId: z.string().min(1).optional().describe("The subagent that wrote them; absent for the session's own agent."),
@@ -899,8 +918,10 @@ export const operations: readonly Operation[] = [
     output: z.object({ claims: z.number().int().nonnegative().describe("Claims recorded: one per distinct path.") }),
     handler: async (stores, input, caller) => {
       guardSession(stores, caller, input.sessionId);
+      const paths = [...new Set(input.paths)];
+      guardClaimedPaths(stores, caller, paths);
       const now = Date.now();
-      const rows = [...new Set(input.paths)].map(path => ({
+      const rows = paths.map(path => ({
         sessionId: input.sessionId, agentId: input.agentId ?? "", path, fromAt: now, untilAt: input.until ?? null, source: "api", createdAt: now,
       }));
       await writtenWhenFree(stores, database => database.insert(provenanceClaims).values(rows).run());
@@ -911,7 +932,7 @@ export const operations: readonly Operation[] = [
     id: "provenance_dispatch",
     method: "PUT",
     path: "/api/provenance/dispatch",
-    summary: "Record the agent that started a session (its lineage), for a launcher that does not pass RERAIL_SESSION_ID on. Lineage adds no claims: it labels the session and tells an orchestrator that reached into its worker's checkout from the worker that works there.",
+    summary: "Record the agent that started a session (its lineage), for a launcher that does not pass RERAIL_SESSION_ID on. Lineage adds no claims: it labels the session in history and, from the session's next start or reopen (after idle suspension or a daemon restart), tells an orchestrator that reached into its worker's checkout from the worker that works there. A session open now goes on without it until it reopens.",
     body: z.object({
       sessionId: z.string().min(1).describe("The session that was started."),
       by: agentRefSchema.describe("The agent that started it."),

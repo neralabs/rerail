@@ -1,18 +1,25 @@
-import { join } from "node:path";
+import { mkdir, mkdtemp, realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commandReach, reaches } from "../../../../src/engine/code-rule/attribution/command-reach.js";
+import { removeFolder } from "../../../support/platform/remove-folder.js";
 
-const MAIN = join("/", "repo", "main");
-const W1 = join("/", "repo", "w1");
+// A call's folders are absolute in the platform's form: on Windows they have a drive.
+const MAIN = resolve("/", "repo", "main");
+const W1 = resolve("/", "repo", "w1");
 
 describe("a command's reach", () => {
   it.each([
     ["a plain command runs where it starts", "npm test", [MAIN], []],
     ["a leading cd moves the rest", "cd ../w1 && python3 gen.py", [W1], []],
-    ["an absolute cd moves the rest", `cd ${W1}; make`, [W1], []],
+    // A POSIX shell reads a backslash as an escape, so a Windows path in one is written with forward slashes.
+    ["an absolute cd moves the rest", `cd ${W1.replaceAll("\\", "/")}; make`, [W1], []],
     ["pushd moves the rest", "pushd ../w1 && make", [W1], []],
     ["git -C runs Git there", "git -C ../w1 status", [W1], []],
     ["a cd to a variable is not followed", "cd $WT && make", [MAIN], []],
+    // A subshell's cd moves the subshell alone: what follows runs where the command started.
+    ["a cd in a subshell moves only the subshell", "(cd ../w1 && make) && make lint", [W1, MAIN], []],
   ] as const)("%s", (_name, command, folders, targets) => {
     expect(commandReach(command, "posix", MAIN)).toEqual({ folders, targets });
   });
@@ -26,10 +33,18 @@ describe("a command's reach", () => {
     ["sed -i", "sed -i 's/a/b/' src/a.py src/b.py", [join(MAIN, "src", "a.py"), join(MAIN, "src", "b.py")]],
     ["sed -i with -e", "sed -i -e 's/a/b/' src/a.py", [join(MAIN, "src", "a.py")]],
     ["perl -pi -e", "perl -pi -e 's/a/b/' src/a.py", [join(MAIN, "src", "a.py")]],
-    ["a copy's destination", "cp -r template/ src/", [join(MAIN, "src")]],
+    ["a copy's destination folder, by its trailing slash", "cp a.ts src/", [join(MAIN, "src", "a.ts")]],
+    ["a recursive copy into a folder", "cp -r template/ src/", [join(MAIN, "src", "template")]],
+    ["a copy of several files into a folder", "cp a.ts b.ts out", [join(MAIN, "out", "a.ts"), join(MAIN, "out", "b.ts")]],
     ["a move's destination", "mv old.py src/new.py", [join(MAIN, "src", "new.py")]],
     ["touch", "touch src/a.py", [join(MAIN, "src", "a.py")]],
     ["dd of=", "dd if=/dev/zero of=blob.bin count=1", [join(MAIN, "blob.bin")]],
+    // BSD sed takes the backup suffix as its own word: an empty one names no file, nor the folder the command runs in.
+    ["BSD sed -i with an empty suffix and -e", "sed -i '' -e 's/a/b/' src/a.py", [join(MAIN, "src", "a.py")]],
+    ["BSD sed -i with an empty suffix", "sed -i '' 's/a/b/' src/a.py", [join(MAIN, "src", "a.py")]],
+    ["a redirect after a subshell's cd, where the command started", "(cd ../w1; make) > build.log", [join(MAIN, "build.log")]],
+    ["an absolute file after a cd it cannot follow", `cd "$WT" && touch ${join(W1, "a.py").replaceAll("\\", "/")}`, [join(W1, "a.py")]],
+    ["a relative file after a cd it can follow again", `cd "$WT"; cd ${W1.replaceAll("\\", "/")}; touch a.py`, [join(W1, "a.py")]],
   ] as const)("names the file %s writes", (_name, command, targets) => {
     expect(commandReach(command, "posix", MAIN).targets).toEqual(targets);
   });
@@ -41,8 +56,27 @@ describe("a command's reach", () => {
     ["a descriptor duplication", "make 2>&1"],
     ["an input redirect", "wc -l < src/a.py"],
     ["a quoted >", "echo 'a > b'"],
+    // After a cd Rerail cannot follow, a relative name could be anywhere: it guesses none.
+    ["a relative file after a cd to a variable", "cd \"$WT\" && echo x > src/a.py"],
+    ["a relative file after a cd home", "cd ~ && touch notes.txt"],
+    ["a relative file after a bare cd, then a relative cd", "cd; cd repo && sed -i 's/a/b/' a.py"],
+    ["git -C relative after a cd it cannot follow", "cd $WT && git -C sub checkout -- . > out.txt"],
   ] as const)("names no file for %s", (_name, command) => {
     expect(commandReach(command, "posix", MAIN).targets).toEqual([]);
+  });
+
+  it("names each source's name in a destination folder that exists", async () => {
+    const folder = await realpath(await mkdtemp(join(tmpdir(), "rerail-reach-")));
+    try {
+      await mkdir(join(folder, "src"));
+      expect(commandReach("cp a.ts src", "posix", folder).targets).toEqual([join(folder, "src", "a.ts")]);
+      expect(commandReach("mv lib/b.ts src", "posix", folder).targets).toEqual([join(folder, "src", "b.ts")]);
+      expect(commandReach("install -D tool.sh src", "posix", folder).targets).toEqual([join(folder, "src", "tool.sh")]);
+      // A destination that is not a folder is the file the copy writes.
+      expect(commandReach("cp a.ts src/new.ts", "posix", folder).targets).toEqual([join(folder, "src", "new.ts")]);
+    } finally {
+      await removeFolder(folder);
+    }
   });
 
   it("reads a PowerShell command's location and writes", () => {
