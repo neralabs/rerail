@@ -1,0 +1,19 @@
+.policy "ruff-fix002-line-contains-todo" revision 3
+.description "Resolve the missing feature, optimization or refactoring a TODO comment marks before shipping, then remove the comment."
+.language python
+.mode steer
+.scope include "**/*"
+
+// Ruff FIX002 (flake8-fixme): a comment holding the task tag `TODO`, in any case, as the first task directive
+// across its `#`-separated segments (python/misc-comments): another task tag first wins. Reported at the tag, as
+// Ruff does.
+//   # TODO: something           ← FIX002
+//   # a # todo                  ← FIX002: after another `#`
+//   # FIXME # TODO              not reported: FIXME is the first task directive
+//   # TODOS                     not reported: not the whole word
+#include "python/misc-comments.rerail"
+
+.violation FIX002(at: span, d: symbol) code "FIX002"
+    "Do the work this `{d}` comment describes, then remove the `{d}` note; if the work belongs in a separate change or the note documents planned work on purpose, leave it."
+    suppress ruff "FIX002"
+FIX002(D, d) :- fixme_tag(_, "todo", D), text(D, d).

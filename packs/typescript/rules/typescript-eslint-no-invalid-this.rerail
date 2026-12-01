@@ -1,0 +1,131 @@
+.policy "typescript-eslint-no-invalid-this" revision 4
+.description "Avoid this outside classes, methods and functions that receive one in TypeScript; there it is undefined in strict mode."
+.language typescript
+.mode steer
+.scope include "**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"
+
+#include "tsx/eslint-a-globals.rerail"
+//   default_this(f) (isDefaultThisBinding), anonymous, capital_id; and this_owner, program, source_type,
+//   strict_scope, call_arg, function_kind
+#include "tsx/eslint-a-text.rerail"
+//   js_comment
+
+// typescript-eslint's no-invalid-this: ESLint's rule, where `this` is undefined, plus TypeScript's ways of
+// giving a function a `this`. In strict code (a module, a class, "use strict") `this` is invalid
+//   at the top level of a module:             export const x = this;
+//   in a function called with the default binding:   function f() { return this.a; }
+// and valid in a method, a field initializer, a static block, a function that declares `this: T`, one named
+// with a capital (a constructor, unless capIsConstructor is false), one bound with call/apply/bind or assigned to a
+// member, or one with a `@this` comment. An arrow has its enclosing `this`. Sloppy functions are not checked.
+// A `function` passed straight as a call's or `new`'s argument is reported at the same places, but its steer says
+// to declare `this` (Mocha, Cypress and many libraries bind one for such callbacks); elsewhere `this` is undefined.
+.violation no_invalid_this(at: node, msg: symbol) code "@typescript-eslint/no-invalid-this" "{msg}"
+    suppress eslint "@typescript-eslint/no-invalid-this"
+no_invalid_this(t, "Pass the value in as a parameter instead of using `this`, which is undefined here.") :-
+    invalid_this(t, s), !callback(s).
+no_invalid_this(t, "`this` here is whatever the function this callback is passed to binds, and undefined if it binds none. If it binds one (a Mocha test or hook, a Cypress command, a library callback), keep the `function` (an arrow function would lose that `this`) and declare its type as the first parameter: `function (this: Mocha.Context)`. Otherwise pass the value in as a parameter.") :-
+    invalid_this(t, s), callback(s).
+.decl invalid_this(t: node, s: node)  // t's `this` is undefined in its frame s
+invalid_this(t, s) :- kind(t, "this"), !field(_, "pattern", t), !type_this(t), this_owner(t, s), invalid_frame(s).
+// type_this(t): `this` in a type, which is no ThisExpression: `m(): this is T`, `asserts this`.
+.decl type_this(t: node)
+type_this(t) :- kind(t, "this"), child(p, t, _), (kind(p, "type_predicate") ; kind(p, "asserts")).
+// callback(f): a `function` (or generator) expression that is itself an argument of a call or `new`.
+.decl callback(f: node)
+callback(f) :- (kind(f, "function_expression") ; kind(f, "generator_function")), child(a, f, _), kind(a, "arguments").
+
+// invalid_frame(s): the frame's `this` is undefined. A field value or static block never is.
+.decl invalid_frame(s: node)
+invalid_frame(p) :- program(d, p), (source_type(d, "module") ; option("globalReturn", "true"), strict_scope(p)).
+invalid_frame(f) :- function_node(f), strict_scope(f), default_this(f), !ts_bound(f).
+invalid_frame(f) :- function_node(f), strict_scope(f), no_cap_constructor(), !default_this(f), !bound_but_capital(f),
+    !kind(f, "arrow_function"), !ts_bound(f).
+
+// capIsConstructor false: ESLint's isDefaultThisBinding no longer takes a capitalised name (`function Foo() {}`,
+// `Foo = function () {}`, `var Foo = function () {}`, a capitalised parameter's default) for a constructor.
+// bound_but_capital(f): f is bound by something else (tsx/eslint-a-globals' bound_this without those).
+.decl no_cap_constructor()
+no_cap_constructor() :- option("capIsConstructor", "false").
+.decl bound_but_capital(f: node)
+bound_but_capital(f) :- function_node(f), field(f, "parameters", ps), child(ps, p, _), field(p, "pattern", t),
+    kind(t, "this").
+bound_but_capital(f) :- this_tag(f).
+bound_but_capital(f) :- reaches(f, n), bound_context(f, n), !capital_context(f, n).
+.decl capital_context(f: node, n: node)
+capital_context(f, n) :- reaches(f, n), anonymous(f), field(a, "right", w), deparen(w, n),
+    (kind(a, "assignment_expression") ; kind(a, "assignment_pattern")), field(a, "left", l), capital_id(l).
+capital_context(f, n) :- reaches(f, n), anonymous(f), kind(v, "variable_declarator"), field(v, "value", w),
+    deparen(w, n), field(v, "name", l), capital_id(l).
+capital_context(f, n) :- reaches(f, n), anonymous(f), (kind(p, "required_parameter") ; kind(p, "optional_parameter")),
+    field(p, "value", w), deparen(w, n), field(p, "pattern", l), capital_id(l).
+
+// ts_bound(f): a binding ESLint sees that default_this misses (a TypeScript parameter's capitalised default is
+// eslint-a-globals' now): getJSDocComment climbs from f to the first ancestor with a comment before it, stopping at
+// a function, method or property.
+//   /** @this Obj */ return function () { this; };    a JSDoc comment before the statement f's value starts
+.decl ts_bound(f: node)
+ts_bound(f) :- kind(f, "function_expression"), !call_arg(_, f, _), within_stop(f, x, jsdoc_stop), kind(x, k), !jsdoc_stop(k),
+    next_sibling(c, x), js_comment(c, "Block", v), match("\\*[\\s\\S]*@this[\\s\\S]*", v).
+.decl jsdoc_stop(k: symbol)
+jsdoc_stop(k) :- function_kind(k).
+jsdoc_stop("pair"). jsdoc_stop("method_definition").
+
+// ---- tests ------------------------------------------------------------------------------------------------------
+
+// A `function` passed as an argument gets the callback steer; the rest keep the general message.
+.test a_callback_argument_is_steered_to_declare_this exactly
+    .fixture "a.test.ts" ```
+        suite('toolbox', function () {
+          test('x', function () { this.toolbox.render(); });
+        });
+        new SyntheticModule(['x'], function () {
+          this.setExport('x', 1);
+        });
+        it('x', function () {
+          [1].forEach(() => this.skip());
+          const o = { [this.key]() {} };
+        });
+        class C { m() { return [1].map(function () { return this; }); } }
+        function plain() { return this; }
+        run(() => { function g() { return this; } return g; });
+        test('x', function (this: Mocha.Context) { this.skip(); });
+        [1].map(function () { return this.y; }, ctx);
+        wrap(function Foo() { this.a = 1; });
+        ```
+    .expect "@typescript-eslint/no-invalid-this" at "a.test.ts":2
+    .expect "@typescript-eslint/no-invalid-this" at "a.test.ts":5
+    .expect "@typescript-eslint/no-invalid-this" at "a.test.ts":8
+    .expect "@typescript-eslint/no-invalid-this" at "a.test.ts":9
+    .expect "@typescript-eslint/no-invalid-this" at "a.test.ts":11
+    .expect "@typescript-eslint/no-invalid-this" at "a.test.ts":12
+    .expect "@typescript-eslint/no-invalid-this" at "a.test.ts":13
+    .expect count no_invalid_this = 7
+    .expect callback_this_lines(2)
+    .expect callback_this_lines(5)
+    .expect callback_this_lines(8)
+    .expect callback_this_lines(9)
+    .expect callback_this_lines(11)
+    .expect general_this_lines(12)
+    .expect general_this_lines(13)
+    .decl callback_this_lines(l: number)  // the lines whose message is the callback steer
+    callback_this_lines(l) :- no_invalid_this(t, m), match("`this` here is whatever the function[\\s\\S]*", m), line(t, l).
+    .decl general_this_lines(l: number)
+    general_this_lines(l) :- no_invalid_this(t, m), match("Pass the value in as a parameter[\\s\\S]*", m), line(t, l).
+    .expect count callback_this_lines = 5
+    .expect count general_this_lines = 2
+.end
+
+// capIsConstructor false: a capitalised function is no constructor; a callback keeps its steer.
+.test cap_is_constructor_off exactly
+    .given no_cap_constructor
+    no_cap_constructor().
+    .fixture "a.ts" ```
+        wrap(function Foo() { this.a = 1; });
+        function Bar() { this.b = 1; }
+        const Baz = function () { this.c = 1; };
+        o.Qux = function () { this.d = 1; };
+        ```
+    .expect "@typescript-eslint/no-invalid-this" at "a.ts":1
+    .expect "@typescript-eslint/no-invalid-this" at "a.ts":2
+    .expect "@typescript-eslint/no-invalid-this" at "a.ts":3
+.end

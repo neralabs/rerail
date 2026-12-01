@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import semver from "semver";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { changesPackage, coreChanges, lockChangesCore, matrixChanges, publishRetryRefusal, retrySummary, shipsWithCore } from "../../scripts/release/core-paths.mjs";
-import { admitsRefusingCore, CHANGE_TYPES, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, setLockVersion, setPackageVersion, setPluginVersion, shippedLanguages, shippedRuleKeys, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
+import { admitsRefusingCore, CHANGE_TYPES, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, setLockVersion, setPackageVersion, setPluginVersion, shippedLanguages, shippedRuleKeys, statedCore, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
 import { RELEASE_NOTE_WORDS, releaseNoteRefusal } from "../../scripts/release/release-notes.mjs";
 import { compareVersions, distTagReport, nextTrails, parseDistTagList, parseExpectation, publishRefusal, raiseNext, readDistTagsOrNone, releaseChannel } from "../../scripts/release/dist-tags.mjs";
 import { linkFolder } from "../support/platform/links.ts";
@@ -25,7 +25,7 @@ describe("shipsWithCore", () => {
     for (const path of ["src/cli/cli.ts", "native/src/lib.rs", "languages/python.json", "ui/src/App.tsx", "package.json", "Cargo.lock", "scripts/build/copy-ui.mjs", "skills/rerail/SKILL.md", "README.md"]) {
       expect(shipsWithCore(path), path).toBe(true);
     }
-    for (const path of ["packs/python/rules/x.json", "docs/pack-format.md", "scripts/build/docs-site.mjs", ".github/workflows/ci.yml", ".changeset/a.md", ".changelog/a.md", "test/scripts/x.test.mjs", "integration/x.test.ts", "e2e/smoke.spec.ts", "scripts/release/core.mjs", "scripts/dev/rerail-dev.mjs", "scripts/pack-data/derive.ts", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", ".cursor-plugin/marketplace.json", ".claude/skills/release-prep/SKILL.md", ".claude/agents/release-prep.md"]) {
+    for (const path of ["packs/python/rules/x.rerail", "packs/python/rules/lib/x.rerail", "packs/python/candidates/rules/x.json", "docs/pack-format.md", "scripts/build/docs-site.mjs", ".github/workflows/ci.yml", ".changeset/a.md", ".changelog/a.md", "test/scripts/x.test.mjs", "integration/x.test.ts", "e2e/smoke.spec.ts", "scripts/release/core.mjs", "scripts/dev/rerail-dev.mjs", "scripts/pack-data/derive.ts", "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", ".cursor-plugin/marketplace.json", ".claude/skills/release-prep/SKILL.md", ".claude/agents/release-prep.md"]) {
       expect(shipsWithCore(path), path).toBe(false);
     }
   });
@@ -34,7 +34,7 @@ describe("shipsWithCore", () => {
     for (const path of ["docs/rule-syntax/lib/core.rerail", "docs/rule-syntax/lib/python/calls.rerail", "native/src/code_rule_dsl/typing/programs/sources.rerail"]) {
       expect(shipsWithCore(path), path).toBe(true);
     }
-    for (const path of ["docs/rule-syntax/packs/python/bandit-b308-mark-safe.rerail", "docs/rule-syntax/README.md", "docs/rule-syntax/library.md", "docs/rule-syntax/lib-notes.md"]) {
+    for (const path of ["docs/rule-syntax/packs/rr/rr-input-outside-repository.rerail", "docs/rule-syntax/packs/python/originals/bandit-b308-mark-safe.json", "docs/rule-syntax/README.md", "docs/rule-syntax/library.md", "docs/rule-syntax/lib-notes.md"]) {
       expect(shipsWithCore(path), path).toBe(false);
     }
   });
@@ -629,6 +629,21 @@ describe("coreFloor", () => {
   it("is the release that first reads dimensions for a pack giving a rule them, and newer than .rerail's", () => {
     expect(coreFloor([], ["python"], [], [], ["django-practice-enqueue-on-commit"])).toBe(DIMENSIONS_SINCE);
     expect(coreFloor([], ["python"], [], ["django-practice-enqueue-on-commit"], ["django-practice-enqueue-on-commit"])).toBe(DIMENSIONS_SINCE);
+  });
+
+  it("is the core a pack's package.json states its .rerail rules need, where that is the newest", () => {
+    expect(coreFloor([], ["typescript"], [], ["eslint-curly"], [], "0.2.3")).toBe("0.2.3");
+    expect(coreFloor(["held"], ["java"], [], [], [], "0.1.0")).toBe([HELD_OFF_SINCE, java].sort(semver.compare).at(-1));
+  });
+});
+
+describe("statedCore", () => {
+  it("is package.json's rerail.core, or undefined without one", () => {
+    expect(statedCore({ rerail: { core: "0.2.3" } })).toBe("0.2.3");
+    expect(statedCore({ peerDependencies: { "@neralabs/rerail": ">=0.2.1-0" } })).toBeUndefined();
+    expect(statedCore(undefined)).toBeUndefined();
+    // A value check 5 refuses states nothing, so no range is raised to it.
+    expect(statedCore({ rerail: { core: "0.2" } })).toBeUndefined();
   });
 });
 

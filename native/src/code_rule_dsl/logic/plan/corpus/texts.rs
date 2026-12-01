@@ -50,11 +50,26 @@ pub struct Given<'a> {
 }
 
 impl Given<'_> {
-    /// `path`'s text where the run holds it as the file is now; else `None`, and the caller reads the file.
+    /// `path`'s text: where the run holds it as the file is now, that text; else, for a file of a grammar, the file
+    /// read now and decoded as the host decodes it (`decode`), so one non-UTF-8 byte in a literal fails no run;
+    /// else (a text-only file, or one that cannot be read) `None`, and the caller reads the file.
     /// `take`: the caller is its last reader (its wave), not a look before it.
     pub fn text(&self, path: &Path, take: bool) -> Option<String> {
-        self.own.text(path, take).or_else(|| self.handed?.text(path, false))
+        self.own.text(path, take).or_else(|| self.handed?.text(path, false)).or_else(|| read_grammar_file(path))
     }
+}
+
+/// A source file's text as the host decodes it (`workspace::index`, the JSON engine's read): bytes that are not
+/// UTF-8 become replacement characters.
+pub fn decode(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+}
+
+/// The text of the file at `path` when it is of a grammar (`decode`); `None` for a text-only file, or one that
+/// cannot be read.
+fn read_grammar_file(path: &Path) -> Option<String> {
+    crate::code_rule_dsl::language::label_of_path(path.to_str()?)?;
+    std::fs::read(path).ok().map(decode)
 }
 
 #[cfg(test)]
@@ -79,16 +94,34 @@ mod tests {
         assert_eq!(inner.text(&a, true).as_deref(), Some("x = 1\n"), "a run handed the texts borrows");
         assert_eq!(mine.text(&a, false).as_deref(), Some("x = 1\n"), "a look before the wave leaves it");
         assert_eq!(mine.text(&a, true).as_deref(), Some("x = 1\n"), "the run's wave takes it");
-        assert_eq!(mine.text(&a, true), None, "taken");
+        assert_eq!(outer.text(&a, true), None, "taken");
+        assert_eq!(mine.text(&a, true).as_deref(), Some("x = 1\n"), "not held: a file of a grammar is read");
         assert_eq!(inner.text(&dir.join("c.bin"), false), None, "not UTF-8: not kept");
         // Changed since it was read: not used, and dropped.
         std::thread::sleep(std::time::Duration::from_millis(5));
         std::fs::write(&b, "y = 3\n").unwrap();
-        assert_eq!(mine.text(&b, true), None);
+        assert_eq!(mine.text(&b, true).as_deref(), Some("y = 3\n"), "read again");
+        assert_eq!(outer.text(&b, true), None);
         std::fs::write(&b, "y = 2\n").unwrap();
         outer.keep(&b, stat(&b), b"y = 2\n".to_vec());
         assert_eq!(outer.release(), (1, 6), "what no wave took");
-        assert_eq!(inner.text(&b, false), None, "released");
+        assert_eq!(outer.text(&b, false), None, "released");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_of_a_grammar_with_bytes_that_are_not_utf8_is_read_as_the_host_decodes_it() {
+        let dir = std::env::temp_dir().join(format!("rerail-texts-lossy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (py, bin) = (dir.join("a.py"), dir.join("c.bin"));
+        std::fs::write(&py, b"a = '\xf0\xf0'\nb = None\n").unwrap();
+        std::fs::write(&bin, [0xff, 0xfe]).unwrap();
+        let own = Sources::default();
+        let stat = |p: &Path| FileStat::of(&std::fs::metadata(p).unwrap());
+        own.keep(&py, stat(&py), std::fs::read(&py).unwrap());
+        let given = Given { own: &own, handed: None };
+        assert_eq!(given.text(&py, true).as_deref(), Some("a = '\u{fffd}\u{fffd}'\nb = None\n"), "replacement characters");
+        assert_eq!(given.text(&bin, true), None, "a text-only file: its caller reads it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

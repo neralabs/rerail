@@ -30,5 +30,8 @@
     "@neralabs/rerail": {
       "optional": true
     }
+  },
+  "rerail": {
+    "core": "0.2.3"
   }
 }

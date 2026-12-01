@@ -1,0 +1,25 @@
+.policy "eslint-no-unsafe-negation" revision 5
+.description "Don't negate the left operand of in or instanceof in JavaScript; negate the whole parenthesized check, since the operator applies to the negated value."
+.language typescript
+.mode steer
+// JavaScript files only, as the JSON port: TypeScript's compiler reports these (typescript-eslint's
+// eslint-recommended config turns the rule off for TypeScript files).
+.scope include "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
+
+// ESLint's no-unsafe-negation: `!` binds tighter than `in` and `instanceof`, so `!key in obj` is
+// `(!key) in obj`, a test of "true" or "false" as a key. Reported at the negation.
+//   !key in obj   !obj instanceof Foo                → reported
+//   !(key in obj)   (!key) in obj  (written on purpose)   fine
+// enforceForOrderingRelations "true" also reports < > <= >=:   !a < b
+// ESLint only suggests (hasSuggestions, no fixable) negating the whole test, `!(key in obj)`, or keeping the
+// meaning, `(!key) in obj`; so no fix is offered.
+.violation no_unsafe_negation(at: node, o: symbol) code "no-unsafe-negation"
+    "Unexpected negating the left operand of '{o}' operator."
+    suppress eslint "no-unsafe-negation"
+    suppress oxlint "no-unsafe-negation"
+    suppress biome "lint/suspicious/noUnsafeNegation"
+no_unsafe_negation(l, o) :- kind(n, "binary_expression"), op(n, o), negation_op(o), field(n, "left", l),
+    kind(l, "unary_expression"), op(l, "!").
+.decl negation_op(o: symbol)  // the operators whose left operand must not be a bare negation
+negation_op("in"). negation_op("instanceof").
+negation_op(o) :- option("enforceForOrderingRelations", "true"), (o = "<" ; o = ">" ; o = "<=" ; o = ">=").

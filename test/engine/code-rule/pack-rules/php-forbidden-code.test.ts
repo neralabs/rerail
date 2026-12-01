@@ -10,43 +10,15 @@
  *
  * Each case asserts exactly which lines the rule reports.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../src/engine/native/native.js";
-import { readRuleDocument } from "../../../../src/engine/catalog/rule-documents.js";
-import { repositoryPath } from "../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
 const RULE_ID = "psalm-forbidden-code";
-const RULE_PATH = repositoryPath("packs", "php", "rules", `${RULE_ID}.json`);
-
-const evaluationSchema = z.object({
-  violations: z.array(z.object({ path: z.string(), message: z.string(), span: z.object({ startLine: z.number().int().nonnegative() }) })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-function compile(): NativeCompiledCodeRuleDsl {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  const document = readRuleDocument(RULE_PATH);
-  return runtime.compile(JSON.stringify(document.rule), "json", capabilities);
-}
 
 /** The 1-based lines the rule reports in `source`. */
-function reportedLines(source: string): number[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "php", path: "src/debug.php", source }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(compile().evaluate(input, "report")));
-  expect(result.failures).toEqual([]);
-  return result.violations.map(violation => violation.span.startLine + 1).sort((a, b) => a - b);
+async function reportedLines(source: string): Promise<number[]> {
+  const findings = await packRuleFindings("php", RULE_ID, [{ path: "src/debug.php", source }]);
+  return findings.map(finding => startOf(finding)[0]).sort((a, b) => a - b);
 }
 
 const php = (...lines: string[]) => ["<?php", ...lines, ""].join("\n");
@@ -124,12 +96,12 @@ const REPORTED: ReadonlyArray<[string, string, number[]]> = [
   ["a backtick command", php("$out = `ls`;"), [2]],
 ];
 
-describe(RULE_ID, () => {
-  it.each(SILENT)("stays silent on %s", (_name, source) => {
-    expect(reportedLines(source)).toEqual([]);
+describe(RULE_ID, { timeout: PACK_RULE_TIMEOUT }, () => {
+  it.each(SILENT)("stays silent on %s", async (_name, source) => {
+    expect(await reportedLines(source)).toEqual([]);
   });
 
-  it.each(REPORTED)("reports %s", (_name, source, lines) => {
-    expect(reportedLines(source)).toEqual(lines);
+  it.each(REPORTED)("reports %s", async (_name, source, lines) => {
+    expect(await reportedLines(source)).toEqual(lines);
   });
 });

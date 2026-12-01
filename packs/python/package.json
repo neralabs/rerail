@@ -33,6 +33,9 @@
       "optional": true
     }
   },
+  "rerail": {
+    "core": "0.2.3"
+  },
   "publishConfig": {
     "access": "public"
   }

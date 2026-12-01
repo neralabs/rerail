@@ -1,0 +1,113 @@
+.policy "react-no-deprecated" revision 2
+.description "Replace deprecated React APIs, such as ReactDOM.render, React.createClass, React.PropTypes and unprefixed componentWillMount, with their current equivalents."
+.language typescript
+.mode steer
+.scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
+
+// react/no-deprecated: a use of an API React deprecated (every entry applies at the latest React, which the
+// recording assumes). Four forms; a member expression is named by its text, an import or destructuring by its key:
+//   React.createClass(…)   ReactDOM.render(…)   this.transferPropsTo()      a member expression, by its text
+//   import { render } from "react-dom";                                     an import specifier: "render"
+//   const { PropTypes } = React;   const { render } = require("react-dom"); a destructured property: its key
+//   class A extends React.Component { componentWillMount() {} }             a lifecycle member of a component
+// React's name is the pragma (`/** @jsx Foo */` makes it Foo.createClass); the other modules' names are fixed.
+// The replacement each message names depends only on the API's last name (its key), as in the JSON.
+#include "tsx/react-class.rerail"
+
+.violation api(at: node, old: symbol, new: symbol)
+    code "react/no-deprecated"
+    "Replace {old} with {new}; React has removed it."
+    suppress eslint "react/no-deprecated"
+.violation lifecycle(at: node, name: symbol, new: symbol)
+    code "react/no-deprecated"
+    "Move the logic of {name} to {new}, or rename it UNSAFE_{name} if it must stay; the unprefixed name is deprecated."
+    suppress eslint "react/no-deprecated"
+api(at, old, new) :- use(at, old, key), replacement(key, new).
+// The member's key name (react-class's member_named): `#componentWillMount() {}`, `[componentWillMount]() {}` and
+// a spec's shorthand `{ componentWillMount }` count; a string key `"componentWillMount"() {}` does not.
+lifecycle(at, x, new) :- react_component(k), member_named(k, x, m), lifecycle_new(x, new), docof(k, d),
+    member_key(m, at), react_doc(d).
+
+// use(at, old, key): at uses a deprecated API, named old; key is its last name.
+.decl use(at: node, old: symbol, key: symbol)
+// A member expression whose text is a deprecated name. JSX tag names and TypeScript type queries are not
+// ESTree MemberExpressions: <React.DOM.div/> and `typeof React.PropTypes` are not reported.
+use(n, t, key) :- kind(n, "member_expression"), text(n, t), docof(n, d), react_doc(d), deprecated(d, t),
+    !in_name(n), field(n, "property", p), text(p, key).
+// import { render } from "react-dom": the module's API "ReactDOM.render", named "render".
+use(sp, x, x) :- kind(i, "import_statement"), field(i, "source", s), str(s, src), module_alias(src, m),
+    has(i, sp, "import_specifier"), field(sp, "name", nm), text(nm, x), docof(i, d), react_doc(d),
+    deprecated(d, cat(m, ".", x)).
+// const { render } = ReactDOM;   const { render } = require("react-dom");   other modules: the pragma's name.
+use(p, x, x) :- kind(v, "variable_declarator"), field(v, "name", o), kind(o, "object_pattern"), field(v, "value", e),
+    destructured_module(e, m), child(o, p, _), prop_key(p, x), docof(v, d), react_doc(d),
+    deprecated(d, cat(m, ".", x)).
+.decl destructured_module(e: node, m: symbol)
+destructured_module(e, m) :- kind(e, "call_expression"), call_arg(e, a, 0), str(a, src), module_alias(src, m).
+destructured_module(e, m) :- kind(e, "identifier"), text(e, m), module_alias(_, m).
+.decl prop_key(p: node, x: symbol)  // { x }, { x = 1 }, { x: y }, { [x]: y }; not ...rest
+prop_key(p, x) :- kind(p, "shorthand_property_identifier_pattern"), text(p, x).
+prop_key(p, x) :- kind(p, "object_assignment_pattern"), field(p, "left", l), text(l, x).
+prop_key(p, x) :- kind(p, "pair_pattern"), field(p, "key", k), estree_name(k, x).
+.decl in_name(n: node)  // n is (inside) a JSX tag name or a type query
+in_name(n) :- estree_parent(n, p), (kind(p, "jsx_opening_element") ; kind(p, "jsx_closing_element") ;
+    kind(p, "jsx_self_closing_element") ; kind(p, "type_query")).
+in_name(n) :- estree_parent(n, p), kind(p, "member_expression"), in_name(p).
+.decl member_key(m: node, k: node)  // getPropertyNameNode: the member's key
+member_key(m, k) :- (field(m, "name", k) ; field(m, "property", k) ; field(m, "key", k)).
+member_key(m, m) :- kind(m, "shorthand_property_identifier").
+
+// The modules whose imports and destructurings are checked, and the name the plugin gives each (MODULES).
+.decl module_alias(src: symbol, m: symbol)
+module_alias("react", "React"). module_alias("react-addons-perf", "ReactPerf"). module_alias("react-dom", "ReactDOM").
+module_alias("react-dom/server", "ReactDOMServer").
+destructured_module(e, "ReactPerf") :- kind(e, "identifier"), text(e, "Perf").
+
+// deprecated(d, t): in document d, the name t is deprecated. "React.x" entries follow the pragma: with `@jsx Foo`,
+// Foo.render is deprecated and React.render is not.
+.decl deprecated(d: number, t: symbol)
+deprecated(d, cat(p, ".", x)) :- pragma(d, p), pragma_api(x).
+deprecated(d, t) :- doc(d, _, _), fixed_api(t).
+// The plugin's table (getDeprecated).
+.decl pragma_api(x: symbol)
+pragma_api("renderComponent"). pragma_api("renderComponentToString"). pragma_api("renderComponentToStaticMarkup").
+pragma_api("isValidComponent"). pragma_api("PropTypes.component"). pragma_api("PropTypes.renderable").
+pragma_api("isValidClass"). pragma_api("addons.classSet"). pragma_api("addons.cloneWithProps"). pragma_api("render").
+pragma_api("unmountComponentAtNode"). pragma_api("findDOMNode"). pragma_api("renderToString").
+pragma_api("renderToStaticMarkup"). pragma_api("addons.LinkedStateMixin"). pragma_api("createClass").
+pragma_api("addons.TestUtils"). pragma_api("PropTypes"). pragma_api("DOM").
+.decl fixed_api(t: symbol)
+fixed_api("this.transferPropsTo"). fixed_api("ReactPerf.printDOM"). fixed_api("Perf.printDOM").
+fixed_api("ReactPerf.getMeasurementsSummaryMap"). fixed_api("Perf.getMeasurementsSummaryMap").
+fixed_api("ReactDOM.render"). fixed_api("ReactDOM.hydrate"). fixed_api("ReactDOM.unmountComponentAtNode").
+fixed_api("ReactDOMServer.renderToNodeStream").
+// replacement(key, new): what the message names in place of the API whose last name is key.
+.decl replacement(key: symbol, new: symbol)
+replacement("renderComponent", "createRoot(container).render(element) from react-dom/client").
+replacement("render", "createRoot(container).render(element) from react-dom/client").
+replacement("hydrate", "hydrateRoot(container, element) from react-dom/client").
+replacement("unmountComponentAtNode", "root.unmount() on the root that createRoot returned").
+replacement("renderComponentToString", "renderToString from react-dom/server").
+replacement("renderToString", "renderToString from react-dom/server").
+replacement("renderComponentToStaticMarkup", "renderToStaticMarkup from react-dom/server").
+replacement("renderToStaticMarkup", "renderToStaticMarkup from react-dom/server").
+replacement("renderToNodeStream", "renderToPipeableStream from react-dom/server").
+replacement("isValidComponent", "isValidElement from react").
+replacement("isValidClass", "a check that the class extends React.Component").
+replacement("component", "PropTypes.element from the prop-types package").
+replacement("renderable", "PropTypes.node from the prop-types package").
+replacement("PropTypes", "PropTypes from the prop-types package").
+replacement("transferPropsTo", "spreading this.props onto the child element").
+replacement("classSet", "the classnames package").
+replacement("cloneWithProps", "cloneElement from react").
+replacement("LinkedStateMixin", "an explicit value prop and onChange handler").
+replacement("TestUtils", "act from react with a testing library such as @testing-library/react").
+replacement("findDOMNode", "a ref on the element").
+replacement("createClass", "a class extending React.Component, or the create-react-class package").
+replacement("DOM", "JSX or createElement from react").
+replacement("printDOM", "printOperations").
+replacement("getMeasurementsSummaryMap", "getWasted").
+.decl lifecycle_new(x: symbol, new: symbol)
+lifecycle_new("componentWillMount", "componentDidMount or the constructor").
+lifecycle_new("componentWillReceiveProps", "componentDidUpdate or getDerivedStateFromProps").
+lifecycle_new("componentWillUpdate", "componentDidUpdate with getSnapshotBeforeUpdate").

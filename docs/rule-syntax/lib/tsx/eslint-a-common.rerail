@@ -110,13 +110,14 @@ call_arg_count(c, k) :- (kind(c, "call_expression") ; kind(c, "new_expression"))
     kind(al, "arguments"), k = count : { child(al, o, _), !not_stmt(o) }.
 
 // ---- arrows --------------------------------------------------------------------------------------------------------
-// arrow_op(f, m): where arrow function f's `=>` is, for a finding: the source line it is on (a finding is keyed by
-// its line). The tape keeps no `=>` (the kind implies it): it is in the source before the body, so its line is the
-// body's less the line breaks after it.
+// arrow_op(f, m): arrow function f's `=>`, where ESLint reports an arrow. The tape keeps no `=>` (the kind implies
+// it): it is the last `=>` in f's source before its body, as a regex finds it (`(a = () => 1) => a` at the second).
 .decl arrow_op(f: node, m: span)
-arrow_op(f, m) :- kind(f, "arrow_function"), field(f, "body", b), structural_before(b, g), match("(?s).*=>.*", g),
-    w = @replace_all(g, "(?s)^.*=>", ""), line(b, lb), l = lb - (strlen(w) - strlen(@replace_all(w, "\\n", ""))), node(d, f, _, _, _),
-    src_line(d, l, m).
+arrow_op(f, m) :- arrow_arrow(f, _, _, _), l = max x : { arrow_arrow(f, _, x, _) },
+    c = max y : { arrow_arrow(f, _, l, y) }, arrow_arrow(f, m, l, c).
+.decl arrow_arrow(f: node, m: span, l: number, c: number)  // a `=>` m in f's source before its body, at line l, col c
+arrow_arrow(f, m, l, c) :- kind(f, "arrow_function"), field(f, "body", b), match_all("=>", f, m), line(m, l),
+    col(m, c), line(b, lb), col(b, cb), (l < lb ; l = lb, c < cb).
 
 // ---- tokens --------------------------------------------------------------------------------------------------------
 // token_text(n, s): `a  /* x */ + b` and `a+b` both give "a + b": comments and spacing drop out, as when ESLint

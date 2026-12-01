@@ -193,6 +193,9 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/native/setfix/device.rs", "BINDER"),
     // This thread's run's binding (CPU or Metal).
     ("code_rule_dsl/logic/plan/placement.rs", "DEVICE"),
+    // The guests this thread's runs make while a `Recording` lives (decision 0725), read back to place their
+    // findings in the file: state of the run in progress, gone when the recording ends.
+    ("code_rule_dsl/logic/plan/corpus/guests.rs", "RECORDED"),
     // Profiling: the placements a recording run made, and the writer's jobs by kind.
     ("code_rule_dsl/logic/plan/placement.rs", "RECORDED"),
     ("content_store/write_back.rs", "BY_KIND"),
@@ -379,6 +382,9 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/plan/corpus/phases.rs", "BATCH"),
     // With them, the memo plans of the batch's runs so far, by root (O-store-single-program): dropped with the batch.
     ("code_rule_dsl/logic/plan/corpus/phases.rs", "BATCH_PLANS"),
+    // And the batch's phase runs, by the shared run (decision 0728): each phase once for the batch's programs, dropped
+    // with the batch.
+    ("code_rule_dsl/logic/plan/corpus/phases.rs", "BATCH_PHASES"),
     // A registry of an open thing: the holders of the rule files' shared tape-cache handle, and the handle.
     ("code_rule_dsl/logic/plan/corpus/phases.rs", "READING"),
     ("content_store/observe.rs", "OBSERVERS"),

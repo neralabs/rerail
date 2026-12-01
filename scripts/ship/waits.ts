@@ -642,6 +642,15 @@ function stepFile(settings: WaitsSettings): string {
   return file;
 }
 
+/** The installed pack holding `rule` and the rule's document there: packs-src/<pack>/rules/<rule>.rerail, or <rule>.json. */
+function installedRuleDocument(home: Home, rule: string): [string, string] {
+  for (const pack of readdirSync(join(home.dir, "packs-src"))) {
+    const document = [`${rule}.rerail`, `${rule}.json`].map((name) => join(home.packSource(pack), "rules", name)).find((path) => existsSync(path));
+    if (document !== undefined) return [pack, document];
+  }
+  throw new Error(`no installed pack holds rule ${rule}`);
+}
+
 /**
  * The step benchmarks' sequence (waits-steps.ts) in one shape, on a fresh home with the page cache dropped: each step,
  * then a repository scan (W5, its wall time and findings); a file edit is made as the agent's Write through the hooks
@@ -669,9 +678,7 @@ function stepsGroup(settings: WaitsSettings, side: WaitSide, rep: number, phase:
         const { verdict, late, unmatched, failure } = editVerdicts(home, [timing(file, pre, post)], since);
         out.push(measured("W1", scenario, { verdict_ms: unmatched > 0 ? [] : verdict }, { late: late[0] === 1, steered: post.steered }, null, failure ?? (unmatched > 0 ? "the edit had no finished check within 60 s" : null)));
       } else if (step === "rule") {
-        const pack = readdirSync(join(home.dir, "packs-src")).find((p) => existsSync(join(home.packSource(p), "rules", `${rule}.json`)));
-        if (pack === undefined) throw new Error(`no installed pack holds rule ${rule}`);
-        const document = join(home.packSource(pack), "rules", `${rule}.json`);
+        const [pack, document] = installedRuleDocument(home, rule);
         writeFileSync(document, editRuleDocument(readFileSync(document, "utf8")));
         const t0 = performance.now();
         home.addPack(pack);

@@ -1,0 +1,35 @@
+.policy "ruff-n803-invalid-argument-name" revision 3
+.description "Name function parameters in lowercase snake_case, as PEP 8 recommends, so they read differently from classes and constants."
+.language python
+.mode steer
+.scope include "**/*"
+
+// Ruff N803 (pep8-naming): a parameter of a def or lambda whose name, NFKC-normalised, has a letter that is not
+// lowercase (str::is_lowercase: `A`, `日`). A method marked `@override` is exempt (its signature follows the base
+// class); `@override` on a plain function is not. Names matching `pep8-naming.ignore-names` are exempt.
+//   def f(a, A): ...                 ← N803 at `A`
+//   class C(B):
+//       @override
+//       def m(self, A): ...          not reported
+//   def g(*  # a comment
+//         args): ...                 not reported: the name is `args`, not the comment before it
+#include "python/python-19.rerail"
+
+.violation N803(at: node, msg: symbol) code "N803" "{msg}"
+    suppress ruff "N803"
+N803(p, cat(cat("Rename parameter `", t), "` to lowercase snake_case and update callers that pass it by keyword; if this method overrides a superclass method, mark it `@typing.override` instead.")) :-
+    bad_param(f, p, t), kind(f, "function_definition").
+N803(p, cat(cat("Rename lambda parameter `", t), "` to lowercase snake_case and update its uses in the lambda body.")) :-
+    bad_param(f, p, t), kind(f, "lambda").
+// bad_param(f, p, t): parameter p of f breaks the convention; t is its name as written.
+.decl bad_param(f: node, p: node, t: symbol)
+bad_param(f, p, t) :- n803_param(f, p, nm), pep8_name(nm, x), !pep8_lower(nm, x), !pep8_ignored(nm, x),
+    !(in_class(f, _), typing_dec(f, "override")), text(nm, t).
+// n803_param(f, p, nm): nm names parameter p of def or lambda f. Ruff reports at the parameter, which for a splat
+// starts at its `*` or `**`. sig_param reads a splat's first child as its name, which is a comment in `*  # c` +
+// newline + `args`; the name is the splat's identifier then.
+.decl n803_param(f: node, p: node, nm: node)
+n803_param(f, p, nm) :- (kind(f, "function_definition") ; kind(f, "lambda")), sig_param(f, p, nm, _, _, _, _),
+    kind(nm, "identifier").
+n803_param(f, p, nm) :- (kind(f, "function_definition") ; kind(f, "lambda")), sig_param(f, p, c, _, _, _, _),
+    kind(c, "comment"), child(s, c, _), child(s, nm, _), kind(nm, "identifier").

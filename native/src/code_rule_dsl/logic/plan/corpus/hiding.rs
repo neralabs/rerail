@@ -99,6 +99,40 @@ impl Fact {
     }
 }
 
+/// The clone `hide` makes of `rule` for the variables `maybe` that may be a guest's nodes (O110), over the guests'
+/// nodes alone where a negation tests one: each such node is at least the first guest document's first node
+/// (`GUEST_KEYS << 32`). The rule as it is covers the host's rows; the clone names its kinds in the guest's grammar,
+/// where a host's node has none, so a negation in it held for every host node run through it: `h(k), !kind(k,
+/// "property_identifier")`, `k` filled from `value` (whose requests reach tsx/names.rerail's eslintDirective guests),
+/// held for a property identifier too. A clone's head is the rule's own, so nothing else keeps those rows out. A
+/// positive test in the guest's grammar fails on a host's node by itself, and a clone left as its rule is is merged
+/// back into it: a variable no negation reads is left as it is, and so is a document (an annotation's node is its
+/// host file's, `docof`, so its document is the host's).
+fn guests_only<'a>(
+    rule: &crate::code_rule_dsl::logic::front::Rule,
+    maybe: impl Iterator<Item = &'a String>,
+    decls: &BTreeMap<Name, crate::code_rule_dsl::logic::front::List<(Name, Name)>>,
+) -> crate::code_rule_dsl::logic::front::Rule {
+    use crate::code_rule_dsl::facts::vtab::syntax::GUEST_KEYS;
+    let negated = |v: &str| rule.body.iter().any(|l| matches!(l, Literal::Atom(a) if a.neg && a.args.iter().any(|t| matches!(t, Term::Var(x) if x.as_str() == v))));
+    let mut clone = rule.clone();
+    for v in maybe.filter(|v| negated(v) && node_variable(rule, v, decls)) {
+        clone.body.push(Literal::Cmp { l: Term::Var(v.as_str().into()), op: ">=", r: Term::Int(i64::from(GUEST_KEYS) << 32) });
+    }
+    clone
+}
+
+/// Whether `rule` reads `v` in a column declared a node (else a document's key, a location's other column).
+fn node_variable(rule: &crate::code_rule_dsl::logic::front::Rule, v: &str, decls: &BTreeMap<Name, crate::code_rule_dsl::logic::front::List<(Name, Name)>>) -> bool {
+    let atoms = rule.body.iter().filter_map(|l| match l {
+        Literal::Atom(a) | Literal::Agg { atom: a, .. } => Some(a),
+        _ => None,
+    });
+    std::iter::once(&rule.head).chain(atoms).any(|a| {
+        a.args.iter().enumerate().any(|(c, t)| matches!(t, Term::Var(x) if x.as_str() == v) && decls.get(a.rel.as_str()).and_then(|d| d.get(c)).is_some_and(|(_, ty)| ty == "node"))
+    })
+}
+
 /// Bounds `prog`'s unscoped location variables to its shown documents (`bound`), and names the kinds and fields of
 /// scoped nodes in their grammar.
 pub(super) fn hide(prog: &mut Program, bound: u32) {
@@ -183,9 +217,10 @@ pub(super) fn hide(prog: &mut Program, bound: u32) {
                 .map(|(v, f)| ((*v).to_owned(), Fact { definite: true, ..f.clone() }))
                 .collect();
             if !maybe.is_empty() && split.insert(i) {
+                let clone = guests_only(rule, maybe.keys(), &prog.decls);
                 let mut seed = seeds[i].clone();
                 seed.extend(maybe);
-                copies.push((rule.clone(), seed));
+                copies.push((clone, seed));
                 changed = true;
             }
             let grammar_of = |v: &str| facts.get(v).filter(|f| f.scoped && f.definite).and_then(|f| f.grammar.clone()).filter(|g| !g.is_empty());
