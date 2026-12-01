@@ -281,41 +281,17 @@ impl Text {
     pub fn lower_in(self, src: &str, library: &Library, scoped: &Scoped, store: Option<&crate::content_store::ContentStore>) -> Result<Option<Program>, Error> {
         let Read::Modular { files, own } = self.0 else { return Ok(None) };
         let key = program_key(src, &scoped.keys);
-        if let Some((bytes, id)) = images::read(store, key)
-            && let Ok(program) = super::program_image::Version::open(&bytes).and_then(|v| v.program(&Default::default()))
-        {
-            if let (Some(store), Some(id)) = (store, id) {
-                renew_image(store, id);
-            }
-            crate::code_rule_dsl::prof::count("rr.program_image_read", 1);
+        if let Some(program) = cached_program(store, key) {
             return Ok(Some(program));
         }
         let checked: Vec<syntax::Statement> = own.iter().filter(|(item, _)| !matches!(item, syntax::Item::Clause { body, .. } if body.is_empty())).cloned().collect();
         let reads_core = files.first().is_some_and(|(path, _, _)| path.ends_with("core.rerail"));
         check_names(&vec![(PathBuf::from("<program>"), checked)], reads_core)?;
         closed_program(&files, &own)?;
-        let own: Vec<syntax::Statement> = own.into_iter().filter(|(item, _)| !matches!(item, syntax::Item::Include(_))).collect();
+        let own = expanded_edits(&files, own.into_iter().filter(|(item, _)| !matches!(item, syntax::Item::Include(_))).collect());
         let m = lower::lower_module_seeded(own, &scoped.seeds)?;
         let mut program = lower::link_seeded(m, &scoped.seeds, core_names(), Some((&library.program, &library.spans)))?;
-        // A text that adds to library relations asks of the library (decision 0089 §3): its request's cone, the library
-        // relations that read what it adds, and the helpers they read, are copied from the linked library, made once
-        // (decision 0246 §2: a cone is made at link time). The run's `own_part` then holds them as the request. A fact
-        // adds as a rule does (`lit_repr_threshold(16384).`, `npy_replacement(…).`): left out, the library's readers
-        // read the library's relation without it, and found nothing (or every guarded case) in a pack.
-        let declared: BTreeSet<String> = files.iter().flat_map(|(_, _, statements)| statements.iter()).filter_map(|(item, _)| match item {
-            syntax::Item::Decl { name, .. } | syntax::Item::Violation { name, .. } => Some(name.clone()),
-            _ => None,
-        }).collect();
-        let asked: BTreeSet<String> = program.rules.iter().map(|r| r.head.rel.to_string()).chain(program.facts.keys().cloned()).filter(|h| declared.contains(h) && !core_names().contains(h)).collect();
-        if !asked.is_empty() {
-            // The attributes on request made again over the program with its cone (decision 0174): its cone's readers
-            // ask too, through copies of their own.
-            lower::undo_on_request(&mut program);
-            with_cone(&mut program, &library.program, &asked, &declared);
-            for round in lower::ON_REQUEST {
-                lower::sources_on_request(&mut program, round);
-            }
-        }
+        ask_of_library(&mut program, &files, library);
         if let Ok(bytes) = encode_program(&program)
             && keep_image(store, "a program image", key, bytes)
         {
@@ -356,7 +332,7 @@ impl Text {
             _ => true,
         };
         let mut statements: Vec<syntax::Statement> = files.iter().flat_map(|(_, _, statements)| statements.iter().filter(|(item, _)| kept(item)).cloned()).collect();
-        statements.extend(own);
+        statements.extend(expanded_edits(&files, own));
         lower::lower(statements)
     }
 }
@@ -550,6 +526,47 @@ fn closed_program(files: &[(PathBuf, [u8; 32], std::sync::Arc<Vec<syntax::Statem
     closed_heads("the program", own, &open)
 }
 
+/// A program's own statements, its fixes' library edits expanded by the `.edit` relations of the library files it
+/// includes and its own (`lower::edits`).
+fn expanded_edits(files: &[(PathBuf, [u8; 32], std::sync::Arc<Vec<syntax::Statement>>)], own: Vec<syntax::Statement>) -> Vec<syntax::Statement> {
+    let rules = lower::edits::rules(files.iter().flat_map(|(_, _, statements)| statements.iter()).chain(&own));
+    lower::edits::expand(own, &rules)
+}
+
+/// The program image `store` holds under `key`, its source renewed; `None` where it holds none that opens.
+fn cached_program(store: Option<&crate::content_store::ContentStore>, key: crate::content_store::HashKey) -> Option<Program> {
+    let (bytes, id) = images::read(store, key)?;
+    let program = super::program_image::Version::open(&bytes).and_then(|v| v.program(&Default::default())).ok()?;
+    if let (Some(store), Some(id)) = (store, id) {
+        renew_image(store, id);
+    }
+    crate::code_rule_dsl::prof::count("rr.program_image_read", 1);
+    Some(program)
+}
+
+/// A text that adds to library relations asks of the library (decision 0089 §3): its request's cone, the library
+/// relations that read what it adds, and the helpers they read, are copied from the linked library, made once
+/// (decision 0246 §2: a cone is made at link time). The run's `own_part` then holds them as the request. A fact
+/// adds as a rule does (`lit_repr_threshold(16384).`, `npy_replacement(…).`): left out, the library's readers
+/// read the library's relation without it, and found nothing (or every guarded case) in a pack.
+fn ask_of_library(program: &mut Program, files: &[(PathBuf, [u8; 32], std::sync::Arc<Vec<syntax::Statement>>)], library: &Library) {
+    let declared: BTreeSet<String> = files.iter().flat_map(|(_, _, statements)| statements.iter()).filter_map(|(item, _)| match item {
+        syntax::Item::Decl { name, .. } | syntax::Item::Violation { name, .. } => Some(name.clone()),
+        _ => None,
+    }).collect();
+    let asked: BTreeSet<String> = program.rules.iter().map(|r| r.head.rel.to_string()).chain(program.facts.keys().cloned()).filter(|h| declared.contains(h) && !core_names().contains(h)).collect();
+    if asked.is_empty() {
+        return;
+    }
+    // The attributes on request made again over the program with its cone (decision 0174): its cone's readers ask
+    // too, through copies of their own.
+    lower::undo_on_request(program);
+    with_cone(program, &library.program, &asked, &declared);
+    for round in lower::ON_REQUEST {
+        lower::sources_on_request(program, round);
+    }
+}
+
 /// `library_modules`, with each module's files and its key; their images read from and kept in `store` (decision
 /// 0264), and read from the shipped bundle first.
 #[allow(clippy::type_complexity)]
@@ -682,8 +699,14 @@ fn image_lease() -> i64 {
 /// the run (decisions 0104, 0240 §1), and dropped where its queue is full, as a tape is (the next run lowers it
 /// again). Whether it was queued.
 fn keep_image(store: Option<&crate::content_store::ContentStore>, what: &'static str, key: crate::content_store::HashKey, bytes: Vec<u8>) -> bool {
-    use crate::content_store::write_back::{Key, Syms};
     images::export(key, &bytes);
+    keep_image_here(store, what, key, bytes)
+}
+
+/// `keep_image`, not exported to a bundle (`images::export`): an image that names this machine's files, such as a
+/// rule file's description (`images::Descriptions`), which names its absolute path.
+fn keep_image_here(store: Option<&crate::content_store::ContentStore>, what: &'static str, key: crate::content_store::HashKey, bytes: Vec<u8>) -> bool {
+    use crate::content_store::write_back::Syms;
     let Some(store) = store else { return false };
     // A record of its own (decision 0306), dropped where the queue is full: the image in its byte area.
     fn apply(cx: &crate::content_store::record::Apply<'_>, body: crate::content_store::record::codec::Body) -> crate::content_store::StoreResult<()> {
@@ -691,8 +714,12 @@ fn keep_image(store: Option<&crate::content_store::ContentStore>, what: &'static
         let id = cx.store.put_source(cx.bytes, &[key])?;
         cx.store.pin_source(id, IMAGE_OWNER, image_lease())
     }
-    let queued = Key::of(&[what.as_bytes(), &key.sha256_bytes().unwrap_or_default()]);
-    store.queue_record(Syms::None, what, vec![queued], &key, Some(bytes), apply, true)
+    store.queue_record(Syms::None, what, vec![image_write(what, key)], &key, Some(bytes), apply, true)
+}
+
+/// The writer's key of the image `keep_image_here` keeps as `what` under `key`.
+fn image_write(what: &str, key: crate::content_store::HashKey) -> crate::content_store::write_back::Key {
+    crate::content_store::write_back::Key::of(&[what.as_bytes(), &key.sha256_bytes().unwrap_or_default()])
 }
 
 /// The text tests' compiled groups of automata as images (decisions 0075, 0264): each under its key, read from the
@@ -730,10 +757,10 @@ impl crate::code_rule_dsl::text::vocabulary::DfaCache for ImageDfas {
     }
 }
 
-/// Phase 0's graph of a seed as an image (decision 0246): read from the shipped bundle, else `store` (the engine
-/// build's, `image_store`, opened once by the caller for all its seeds), its lease renewed; `phase0::graphs` checks it
-/// holds before it takes it.
-pub(in crate::code_rule_dsl) fn graph_image(store: Option<&crate::content_store::ContentStore>, key: crate::content_store::HashKey) -> Option<Vec<u8>> {
+/// An image kept under `key` (phase 0's graph of a seed, decision 0246; a rule file's description): read from the
+/// shipped bundle, else `store` (the engine build's, `image_store`, opened once by the caller for all its keys), its
+/// lease renewed. `phase0::graphs` checks a graph holds before it takes it.
+pub(in crate::code_rule_dsl) fn read_image(store: Option<&crate::content_store::ContentStore>, key: crate::content_store::HashKey) -> Option<Vec<u8>> {
     let (bytes, id) = images::read(store, key)?;
     if let (Some(store), Some(id)) = (store, id) {
         renew_image(store, id);
@@ -741,7 +768,7 @@ pub(in crate::code_rule_dsl) fn graph_image(store: Option<&crate::content_store:
     Some(bytes.into_owned())
 }
 
-/// Keeps a graph's image (`graph_image`) where none is kept under its key yet. A seed's key names the seed, not the
+/// Keeps a graph's image (`read_image`) where none is kept under its key yet. A seed's key names the seed, not the
 /// files its graph reached, so an edited library gives the same key another graph: the store's alias holds one
 /// image, and the first stays. A run then finds it does not hold (`Graph::holds`) and derives the graph, as without
 /// images. The shipped bundle's graphs are its library's; exported, the last derived is the one written.
@@ -1203,7 +1230,7 @@ pub struct LibraryFile {
 
 impl LibraryFile {
     /// The file as it is now, by phase 0's observer: one `stat`, and a read only when it changed.
-    fn now(path: &Path) -> Self {
+    pub(in crate::code_rule_dsl) fn now(path: &Path) -> Self {
         Self { path: path.to_owned(), sha256: super::plan::corpus::observe(|o| o.digest(path)) }
     }
 
@@ -1224,8 +1251,9 @@ impl LibraryFile {
 /// reused while every file it read hashes the same, so only an edit to a file it read (or a
 /// file appearing where an include looked) reads and lowers it again.
 /// The relations `core.rerail` declares for libraries to derive: the engine reads them (decision 0055's embeds).
-/// And the documents they load (t21 E2).
-pub const LIBRARY_DERIVED: [&str; 3] = ["embed", "embed_value", "load"];
+/// And the documents they load (t21 E2), and the values a rule states its options take (`option_takes`, which
+/// `describeRr` reads; decision 0720 §1).
+pub const LIBRARY_DERIVED: [&str; 4] = ["embed", "embed_value", "load", "option_takes"];
 /// The library's programs the engine adds to a run itself (decision 0076's import components).
 const ENGINE_FILES: [&str; 1] = ["components.rerail"];
 
@@ -1532,6 +1560,45 @@ pub struct GuestAsks {
     pub files: Option<Vec<PathBuf>>,
     /// Its own clauses ask too: what it asks for is its own.
     pub own: bool,
+}
+
+/// Whether `src`'s own clauses add rules or facts to a relation a library file it includes declares, not `extensible`
+/// (decision 0263, `closed_program`). Read alone (`read_file`), its program is its own, libraries and all, and the
+/// clauses extend its copy; in a pack the libraries are held once for every program, and such a program is refused
+/// (`tools::policy_groups` runs it alone, decision 0728).
+pub fn adds_to_closed(src: &str) -> Result<bool, Error> {
+    Ok(match read_text(src)?.0 {
+        Read::Plain(_) => false,
+        Read::Modular { files, own } => closed_program(&files, &own).is_err(),
+    })
+}
+
+/// What a batch reads of a policy's text before its run (`tools::policy_groups`): its header (`text_header`), its
+/// guest requests (`guest_asks`), and whether its own clauses add to a library's closed relation (`adds_to_closed`).
+#[derive(Clone)]
+pub struct Grouping {
+    pub header: Program,
+    pub asks: GuestAsks,
+    pub alone: bool,
+}
+
+/// `src`'s `Grouping`, kept by the thread's session (`session::kept_grouping`) by the text while every library file
+/// it includes reads as it did (one `stat` each, `LibraryFile::now`): a resident session's every check reads the same
+/// policies, and read each again, three times, at every check (decision 0728). Outside a session, read each time.
+pub fn grouping(src: &str) -> Result<Grouping, Error> {
+    use super::plan::corpus::session;
+    use sha2::Digest as _;
+    let key: [u8; 32] = sha2::Sha256::digest(src.as_bytes()).into();
+    if let Some(kept) = session::kept_grouping(&key, |(files, _)| files.iter().all(|file| LibraryFile::now(&file.path) == *file)) {
+        return Ok(kept);
+    }
+    let files: Vec<LibraryFile> = match read_text(src)?.0 {
+        Read::Plain(_) => Vec::new(),
+        Read::Modular { files, .. } => files.iter().map(|(path, digest, _)| LibraryFile { path: path.clone(), sha256: Some(*digest) }).collect(),
+    };
+    let grouping = Grouping { header: text_header(src)?, asks: guest_asks(src)?, alone: adds_to_closed(src)? };
+    session::keep_grouping(key, (files, grouping.clone()));
+    Ok(grouping)
 }
 
 /// `src`'s guest requests (`GuestAsks`), read from its statements and its includes'.

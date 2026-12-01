@@ -1,6 +1,7 @@
 //! Blade's semantics through compiled code rules: what each predicate finds in a template's
 //! embedded PHP, its compiled view (`ast.embedded: compiled-view`).
 
+use crate::code_rule_dsl::fixtures::oracle;
 use crate::code_rule_dsl::test_support::*;
 use serde_json::{Value as Json, json};
 
@@ -582,8 +583,8 @@ fn a_paren_on_the_next_line_is_not_arguments() {
     }
 }
 
-/// Lines (1-based) a shipped Blade pack rule reports on `source`, which must evaluate without a
-/// failure.
+/// Lines (1-based) a Blade pack rule's JSON document (as the pack shipped it,
+/// `fixtures/blade/blade/json-rules/`) reports on `source`, which must evaluate without a failure.
 fn pack_rule_lines(document: &str, source: &str) -> Vec<u64> {
     let compiled = crate::code_rule_dsl::CodeRuleDslRuntime::compile(
         document.to_owned(),
@@ -606,9 +607,9 @@ fn pack_rule_lines(document: &str, source: &str) -> Vec<u64> {
 /// in `<script>`. Forte reads each as Blade.
 #[test]
 fn directives_in_elements_tags_and_scripts_are_reported() {
-    let debug = include_str!("../../../../packs/blade/rules/blade-parser-debug-directive.json");
-    let dump = include_str!("../../../../packs/blade/rules/tlint-no-dump-directives.json");
-    let ray = include_str!("../../../../packs/blade/rules/tlint-no-ray-directive.json");
+    let debug = oracle!("blade/blade/json-rules/blade-parser-debug-directive.json");
+    let dump = oracle!("blade/blade/json-rules/tlint-no-dump-directives.json");
+    let ray = oracle!("blade/blade/json-rules/tlint-no-ray-directive.json");
     for (source, line) in [
         ("<div>\n@dump($x)\n</div>\n", 2),
         (
@@ -626,10 +627,9 @@ fn directives_in_elements_tags_and_scripts_are_reported() {
     let ray_source = "<div>\n    @if ($d)\n        @ray($f)\n    @endif\n</div>\n";
     assert_eq!(pack_rule_lines(ray, ray_source), [3]);
     let spacing = "<input @if($a == 1) checked @endif>\n<div class=\"x @if($a) y @endif\">z</div>\n@if($b)\nx\n@endif\n<script>\nvar n = '{{$prefix}}';\n</script>\n<p>{{$prefix}}</p>\n";
-    let space_after =
-        include_str!("../../../../packs/blade/rules/tlint-space-after-blade-directives.json");
+    let space_after = oracle!("blade/blade/json-rules/tlint-space-after-blade-directives.json");
     let render_content =
-        include_str!("../../../../packs/blade/rules/tlint-spaces-around-blade-render-content.json");
+        oracle!("blade/blade/json-rules/tlint-spaces-around-blade-render-content.json");
     assert_eq!(pack_rule_lines(space_after, spacing), [1, 2, 3]);
     assert_eq!(pack_rule_lines(render_content, spacing), [7, 9]);
 }

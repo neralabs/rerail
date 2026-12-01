@@ -32,10 +32,11 @@ async function repository(files: Readonly<Record<string, string>>): Promise<stri
 
 let ruleCatalog: RuleCatalog;
 let ports: Map<string, Port>;
+// Reading the pack's .rerail rules starts the engine's describe child, which takes many seconds on a loaded machine.
 beforeAll(() => {
   ruleCatalog = readRuleCatalog([fileURLToPath(new URL("../../../../packs/python", import.meta.url))]);
   ports = new Map(portsOf(ruleCatalog, ["python"]).map(port => [port.ruleId, port]));
-});
+}, 300_000);
 
 /** The verdicts on `ruleIds` of the Bandit config at `root`, with the notes reading it gave. */
 function read(root: string, ...ruleIds: string[]): { verdicts: (PortVerdict | undefined)[]; notes: string[] } | undefined {

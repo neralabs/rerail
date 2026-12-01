@@ -53,9 +53,15 @@ ann_classmethod(f) :- decorator(f, e), ruff_qual(e, "builtins.classmethod").
 ann_overload(f) :- decorator(f, e), annt_typing(e, "overload").
 .decl ann_override(f: node)
 ann_override(f) :- decorator(f, e), annt_typing(e, "override").
-// annt_typing(e, x): e resolves to typing.x or typing_extensions.x.
+// annt_typing(e, x): e resolves to typing.x or typing_extensions.x. Ruff checks a def's annotations and decorators
+// after the module is visited, so a name rebound by something other than an import after its last import is
+// that, not the import (`from typing import Any as Late` … `Late = object`: `a: Late` is no Any).
 .decl annt_typing(e: node, x: symbol)
-annt_typing(e, x) :- ruff_qual(e, q), split_dot(q, m, x), (m = "typing" ; m = "typing_extensions").
+annt_typing(e, x) :- ruff_qual(e, q), split_dot(q, m, x), (m = "typing" ; m = "typing_extensions"),
+    !annt_rebound_late(e).
+.decl annt_rebound_late(e: node)
+annt_rebound_late(e) :- unparen(e, m), (kind(m, "identifier"), h = m ; chain_root(m, h)), text(h, x), look(h, x, s),
+    binding(s, x, b, f), f != "import", h < b, count : { binding(s, x, a, "import"), b < a } = 0.
 
 // The overload implementation: the definition visited just before f is an @overload def of the same name.
 .decl annt_unit_kind(k: symbol)

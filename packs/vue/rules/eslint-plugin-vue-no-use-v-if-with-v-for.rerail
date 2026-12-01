@@ -1,0 +1,63 @@
+.policy "eslint-plugin-vue-no-use-v-if-with-v-for" revision 2
+.description "Don't put v-if on the same element as v-for; filter the list in a computed property or move the condition to a wrapper element."
+.language vue
+.mode steer
+.scope include "**/*.vue"
+#include "vue/vue-01.rerail"
+//   vdir(e, a, d, arg), vjs(n), vts(n)
+
+// eslint-plugin-vue's no-use-v-if-with-v-for: a v-if on an element that also has v-for. When the condition reads one
+// of that v-for's own variables, the list should be filtered by a computed property instead (shouldUseComputed;
+// option allowUsingIterationVar: true allows it); otherwise the v-if belongs on a wrapper (movedToWrapper).
+//   <li v-for="u in users" v-if="u.active">      reported: replace 'users' with a computed property
+//   <li v-for="u in users" v-if="shown">         reported: move the v-if to a wrapper element
+// The template's code is the component's view (vue/vue-01): an element's v-for is the statement `(list), (u) => {…};`
+// standing at the element, its aliases the arrow's parameters. The view gives v-if Vue 3's priority, outside the
+// loop, so its `u` reads no alias there; vue-eslint-parser scopes it inside the v-for: a name the v-if's code does not
+// bind itself reads the alias of that name.
+.violation v_if_with_v_for(at: node, msg: symbol) code "vue/no-use-v-if-with-v-for" "{msg}"
+    suppress eslint "vue/no-use-v-if-with-v-for"
+v_if_with_v_for(a, "This 'v-if' should be moved to the wrapper element.") :- v_if(e, a), !uses_alias(a, e).
+v_if_with_v_for(a, cat("Replace '", t, "' in this v-for with a computed property that returns the filtered list, and drop the v-if.")) :-
+    uses_alias(a, e), !option("allowUsingIterationVar", "true"), vfor_src(e, t, "variable").
+v_if_with_v_for(a, cat("Replace the '", t, "' expression in this v-for with a computed property that returns the filtered list, and drop the v-if.")) :-
+    uses_alias(a, e), !option("allowUsingIterationVar", "true"), vfor_src(e, t, "expression").
+.decl v_if(e: node, a: node)
+v_if(e, a) :- vdir(e, a, "if", _), vdir(e, _, "for", _).
+// uses_alias(a, e): v-if a reads a variable e's own v-for declares.
+.decl uses_alias(a: node, e: node)
+uses_alias(a, e) :- v_if(e, a), if_reads(a, x), alias(e, x).
+
+// alias(e, x): e's v-for declares x, a name in the parameters of the arrow the view writes for e, outside a
+// destructuring default (`{ a = b }`: b binds nothing). The TypeScript view gives its parameters `ref` rows too.
+.decl alias(e: node, x: symbol)
+alias(e, x) :- vjs(p), kind(p, "identifier"), alias_name(p, e, x).
+alias(e, x) :- vjs(p), kind(p, "shorthand_property_identifier_pattern"), alias_name(p, e, x).
+alias(e, x) :- vts(p), kind(p, "identifier"), alias_name(p, e, x).
+alias(e, x) :- vts(p), kind(p, "shorthand_property_identifier_pattern"), alias_name(p, e, x).
+.decl alias_name(p: node, e: node, x: symbol)
+alias_name(p, e, x) :- within(p, ps), field(f, "parameters", ps), kind(f, "arrow_function"), host_node(f, e),
+    v_if(e, _), !in_default(p, ps), text(p, x).
+.decl in_default(p: node, ps: node)
+in_default(p, ps) :- field(f, "parameters", ps), kind(f, "arrow_function"), host_node(f, e), v_if(e, _),
+    field(q, "right", r), within(q, ps), (p = r ; within(p, r)).
+// if_reads(a, x): an identifier of v-if a's code reads x, and nothing inside that code declares it.
+.decl if_reads(a: node, x: symbol)
+if_reads(a, x) :- vjs(r), kind(r, "identifier"), ref(r, x, "value"), host_node(r, h), v_if(_, a), in_attr(h, a),
+    !bound_in(r, a).
+if_reads(a, x) :- vts(r), kind(r, "identifier"), ref(r, x, "value"), host_node(r, h), v_if(_, a), in_attr(h, a),
+    !bound_in(r, a).
+.decl in_attr(h: node, a: node)
+in_attr(h, a) :- v_if(_, a), (h = a ; within(h, a)).
+.decl bound_in(r: node, a: node)
+bound_in(r, a) :- ref_site(r, s), host_node(s, h), in_attr(h, a).
+// vfor_src(e, t, k): the list of e's v-for, `(list)` of the view's `(list), (u) => {…};`: an identifier's name
+// ("variable"), else its text ("expression"); its parentheses are no part of it.
+.decl vfor_src(e: node, t: symbol, k: symbol)
+vfor_src(e, t, "variable") :- vjs(s), vfor_list(s, e, x), kind(x, "identifier"), text(x, t).
+vfor_src(e, t, "expression") :- vjs(s), vfor_list(s, e, x), !kind(x, "identifier"), text(x, t).
+vfor_src(e, t, "variable") :- vts(s), vfor_list(s, e, x), kind(x, "identifier"), text(x, t).
+vfor_src(e, t, "expression") :- vts(s), vfor_list(s, e, x), !kind(x, "identifier"), text(x, t).
+.decl vfor_list(s: node, e: node, x: node)
+vfor_list(s, e, x) :- kind(s, "expression_statement"), host_node(s, e), v_if(e, _), child(s, q, 0),
+    kind(q, "sequence_expression"), child(q, p, 0), deparen(p, x).

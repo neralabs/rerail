@@ -38,7 +38,7 @@ export const packs: readonly string[] = existsSync(PACKS)
 const packJson = z.object({ rules: z.array(z.object({ id: z.string(), document: z.string() })) });
 
 /** The rules pack.json lists, read when tests are collected; an unreadable pack.json lists none and fails check 1. */
-function listedRules(id: string): { id: string; document: string }[] {
+export function listedRules(id: string): { id: string; document: string }[] {
   try {
     const parsed = packJson.safeParse(JSON.parse(readFileSync(join(PACKS, id, "pack.json"), "utf8")));
     return parsed.success ? parsed.data.rules : [];

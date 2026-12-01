@@ -7,42 +7,13 @@
  *
  * Each case below is one handler; the test asserts exactly which lines the rule reports.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../../../../src/engine/native/native.js";
-import { readRuleDocument } from "../../../../src/engine/catalog/rule-documents.js";
-import { repositoryPath } from "../../../support/oracles.js";
-
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
-const RULE_PATH = repositoryPath("packs", "python", "rules", "ruff-b030-except-with-non-exception-classes.json");
-
-const evaluationSchema = z.object({
-  violations: z.array(z.object({ path: z.string(), message: z.string(), span: z.object({ startLine: z.number().int().nonnegative() }) })).default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-function compile(): NativeCompiledCodeRuleDsl {
-  if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-  const document = readRuleDocument(RULE_PATH);
-  return runtime.compile(JSON.stringify(document.rule), "json", capabilities);
-}
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../support/engine/pack-rerail-rule.js";
 
 /** The 1-based lines the rule reports in `source`. */
-function reportedLines(compiled: NativeCompiledCodeRuleDsl, source: string): number[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "python", path: "src/handlers.py", source }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(compiled.evaluate(input, "report")));
-  expect(result.failures).toEqual([]);
-  return result.violations.map(violation => violation.span.startLine + 1).sort((a, b) => a - b);
+async function reportedLines(source: string): Promise<number[]> {
+  const findings = await packRuleFindings("python", "ruff-b030-except-with-non-exception-classes", [{ path: "src/handlers.py", source }]);
+  return findings.map(finding => startOf(finding)[0]).sort((a, b) => a - b);
 }
 
 /** A try statement whose single handler is `handler`, so the handler is on line 3. */
@@ -67,14 +38,12 @@ const REPORTED: ReadonlyArray<[string, string]> = [
   ["a number without a binding", "except 1"],
 ];
 
-describe("ruff-b030-except-with-non-exception-classes", () => {
-  const compiled = compile();
-
-  it.each(SILENT)("does not report %s", (_name, handler) => {
-    expect(reportedLines(compiled, handle(handler))).toEqual([]);
+describe("ruff-b030-except-with-non-exception-classes", { timeout: PACK_RULE_TIMEOUT }, () => {
+  it.each(SILENT)("does not report %s", async (_name, handler) => {
+    expect(await reportedLines(handle(handler))).toEqual([]);
   });
 
-  it.each(REPORTED)("reports %s", (_name, handler) => {
-    expect(reportedLines(compiled, handle(handler))).toEqual([3]);
+  it.each(REPORTED)("reports %s", async (_name, handler) => {
+    expect(await reportedLines(handle(handler))).toEqual([3]);
   });
 });

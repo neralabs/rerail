@@ -46,8 +46,9 @@ Each pack lives in `packs/<id>/`. A private pack publishes none of it:
 | --- | --- | --- |
 | `package.json` | npm package `@neralabs/rerail-pack-<id>`; core version range as a peer dependency; no dependencies | yes |
 | `pack.json` | The pack (`rerail.rule-pack/v1`): match, and each rule's document, title, group, mode and examples | yes |
-| `rules/<id>.json` | Rule documents, each named for its rule id ([rule ids](../docs/pack-format.md#packjson)): code rules (`rerail.policy/v1`) or [conversation rules](../docs/pack-format.md#packjson) | yes |
-| `rules/<id>.rerail`, `rules/lib/` | Code rules written in `.rerail`, and library files only the pack's rules include ([rules written in .rerail](../docs/pack-format.md#rules-written-in-rerail)) | yes |
+| `rules/<id>.rerail`, `rules/<id>.<part>.rerail`, `rules/lib/` | Rules written in `.rerail`, each named for its rule id, a rule's other documents (its `parts`), and library files only the pack's rules include ([rules written in .rerail](../docs/pack-format.md#rules-written-in-rerail)). Every pack here ships its rules so; the JSON rules the packs shipped before are kept, for the translation suite, in `docs/rule-syntax/packs/<id>/originals/` | yes |
+| `rules/<id>.json` | Rule documents, each named for its rule id ([rule ids](../docs/pack-format.md#packjson)): code rules (`rerail.policy/v1`) or [conversation rules](../docs/pack-format.md#packjson); the format a candidate is written in | yes |
+| `cases/<id>/` | Fixtures a `.rerail` rule's tests read | no |
 | `upstream/<tool>/authored/<id>/` | The cases a `.rerail` rule's tests read: pack test data, not in git, one archive per tool in S3 that `upstream/<tool>/test-data.lock` names and `npm run fixtures:pull` fetches | no |
 | `LICENSE`, `NOTICE`, `README.md` | The pack's licence, notice and description | yes |
 | `licenses/<project>/` | Upstream licence, verbatim, and `UPSTREAM.md`: per upstream repository, its source, the patterns of the files taken and how, and what is not copied ([format](../docs/pack-format.md#upstreammd)) | yes |

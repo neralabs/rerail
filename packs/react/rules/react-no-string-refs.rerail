@@ -1,0 +1,33 @@
+.policy "react-no-string-refs" revision 2
+.description "Use callback refs or createRef instead of string refs; string refs are deprecated and removed in React 19."
+.language typescript
+.mode steer
+.scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
+
+// react/no-string-refs: a `ref` prop whose value is a string, written as ref="x" or ref={"x"}.
+//   <div ref="hello" />   <div ref={'hello'} />            reported, at the prop
+//   <div ref={this.hello} />   <div ref={`hello`} />     not (templates only with noTemplateLiterals, not in the JSON)
+// Before React 18.3 the plugin also reports reads of this.refs; the recording assumes the latest React.
+#include "tsx/react-class.rerail"
+
+.violation no_string_refs(at: node)
+    code "react/no-string-refs"
+    "Replace this string ref with a callback ref or createRef(); string refs are removed in React 19."
+    suppress eslint "react/no-string-refs"
+    suppress oxlint "no-string-refs"
+    suppress biome "lint/nursery/noReactStringRefs"
+// ESTree has no parentheses and no comments, so ref={("x")} and ref={/* c */ "x"} are strings too (prop_value
+// skips the comments in the braces).
+no_string_refs(a) :- jsx_prop(o, "ref", a), prop_value(a, v), deparen(v, s), kind(s, "string"), docof(a, d),
+    react_doc(d).
+
+// Review (react-04): a comment before the string in the braces (ESLint reports it).
+.test review_comment_before_the_string exactly
+    .fixture "src/sr-comment.jsx" ```
+        export const a = <div ref={/* legacy */ "a"} />;
+        export const b = <div ref={/* a */ ("b") /* c */} />;
+        export const c = <div ref={/* a */ this.c} />;
+        ```
+    .expect "react/no-string-refs" at "src/sr-comment.jsx":1
+    .expect "react/no-string-refs" at "src/sr-comment.jsx":2
+.end

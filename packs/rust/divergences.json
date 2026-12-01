@@ -1,25 +1,9 @@
 [
   {
-    "rule": "clippy-double-parens",
-    "source": "fixtures",
-    "path": "tests/ui/double_parens.rs",
-    "line": 64,
-    "kind": "rerail-unknown",
-    "evidence": "The finding is inside the token tree of `assert_eq!` (line 64): Clippy lints the code the macro expands to, while tree-sitter-rust parses a macro's input and a macro_rules! body as token trees, which a syntax-level reader does not expand."
-  },
-  {
     "rule": "clippy-unnested-or-patterns",
     "source": "fixtures",
     "path": "tests/ui/unnested_or_patterns.rs",
     "line": 15,
-    "kind": "rerail-unknown",
-    "evidence": "tree-sitter-rust 0.24.2 does not parse `box` patterns (`#![feature(box_patterns)]`, unstable): the pattern is an ERROR region, and the engine drops witnesses that meet one (source-partial); the runner lists the file under syntax-error files (T1)."
-  },
-  {
-    "rule": "clippy-unnested-or-patterns",
-    "source": "fixtures",
-    "path": "tests/ui/unnested_or_patterns2.rs",
-    "line": 18,
     "kind": "rerail-unknown",
     "evidence": "tree-sitter-rust 0.24.2 does not parse `box` patterns (`#![feature(box_patterns)]`, unstable): the pattern is an ERROR region, and the engine drops witnesses that meet one (source-partial); the runner lists the file under syntax-error files (T1)."
   },

@@ -218,11 +218,17 @@ fn_label(f, "") :- function_node(f), !fn_holder(f, _), !fn_id(f, _).
 fn_id(f, x) :- function_node(f), !kind(f, "method_definition"), field(f, "name", n), text(n, x).
 
 // ---- where ESLint reports a function ------------------------------------------------------------------------------
-// fn_head(f, at): getFunctionHeadLoc's start. A held function starts at its holder (`static async m`), an arrow
-// at its `=>`, any other function at itself.
+// fn_head(f, at): getFunctionHeadLoc's start. A held function starts at its holder (`static async m`), a decorated
+// method at its first decorator (ESTree's MethodDefinition starts there; tree-sitter puts the decorators beside the
+// member), an arrow at its `=>`, any other function at itself.
+//   class A { @a() @b set foo(v) {} }    at `@a()`
 .decl fn_head(f: node, at: loc)
-fn_head(f, h) :- fn_holder(f, h).
-// The tape keeps no `=>` (the arrow's kind implies it): it is the last `=>` in the arrow's source before its body.
+fn_head(f, h) :- fn_holder(f, h), !fn_decorated(h, _).
+fn_head(f, d) :- fn_holder(f, h), fn_decorated(h, _), k = min j : { fn_decorated(h, j) }, child(l, h, _), child(l, d, k).
+.decl fn_decorated(m: node, j: number)  // the j-th child of m's list is a decorator of method m
+fn_decorated(m, j) :- kind(m, "method_definition"), child(l, m, i), child(l, d, j), j < i, kind(d, "decorator"),
+    count : { child(l, o, k), j < k, k < i, !kind(o, "decorator"), !kind(o, "comment") } = 0.
+// An arrow is reported at its `=>` token (arrow_op).
 fn_head(f, m) :- kind(f, "arrow_function"), !fn_holder(f, _), arrow_op(f, m).
 fn_head(f, f) :- function_node(f), !kind(f, "arrow_function"), !fn_holder(f, _).
 // fn_start(f, at): the start of ESTree's function node. For a method that is its FunctionExpression, which

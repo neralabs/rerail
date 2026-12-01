@@ -1,0 +1,206 @@
+{
+  "format": "rerail.translation-parity/v1",
+  "pack": "python",
+  "differences": {
+    "fixes": {
+      "ruff-air301-airflow3-removal": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's AIR301 is fixable (rules reference https://docs.astral.sh/ruff/rules/airflow3-removal/: \"Fix is sometimes available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 64
+        }
+      },
+      "ruff-air311-airflow3-suggested-update": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's AIR311 is fixable (rules reference https://docs.astral.sh/ruff/rules/airflow3-suggested-update/: \"Fix is sometimes available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 1
+        }
+      },
+      "ruff-async105-trio-sync-call": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's ASYNC105 is fixable (rules reference https://docs.astral.sh/ruff/rules/trio-sync-call/: \"Fix is sometimes available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 44
+        }
+      },
+      "ruff-c413-unnecessary-call-around-sorted": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's C413 is fixable (rules reference https://docs.astral.sh/ruff/rules/unnecessary-call-around-sorted/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 5
+        }
+      },
+      "ruff-c420-unnecessary-dict-comprehension-for-iterable": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's C420 is fixable (rules reference https://docs.astral.sh/ruff/rules/unnecessary-dict-comprehension-for-iterable/: \"Fix is sometimes available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 23
+        }
+      },
+      "ruff-g010-logging-warn": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's G010 is fixable (rules reference https://docs.astral.sh/ruff/rules/logging-warn/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 16
+        }
+      },
+      "ruff-npy001-numpy-deprecated-type-alias": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's NPY001 is fixable (rules reference https://docs.astral.sh/ruff/rules/numpy-deprecated-type-alias/: \"Fix is sometimes available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 10
+        }
+      },
+      "ruff-npy003-numpy-deprecated-function": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's NPY003 is fixable (rules reference https://docs.astral.sh/ruff/rules/numpy-deprecated-function/: \"Fix is sometimes available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 21
+        }
+      },
+      "ruff-perf101-unnecessary-list-cast": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's PERF101 is fixable (rules reference https://docs.astral.sh/ruff/rules/unnecessary-list-cast/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 16
+        }
+      },
+      "ruff-sim118-in-dict-keys": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's SIM118 is fixable (rules reference https://docs.astral.sh/ruff/rules/in-dict-keys/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 18
+        }
+      },
+      "ruff-sim208-double-negation": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's SIM208 is fixable (rules reference https://docs.astral.sh/ruff/rules/double-negation/: \"Fix is sometimes available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 9
+        }
+      },
+      "ruff-sim300-yoda-conditions": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's SIM300 is fixable (rules reference https://docs.astral.sh/ruff/rules/yoda-conditions/: \"Fix is sometimes available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 49
+        }
+      },
+      "ruff-sim910-dict-get-with-none-default": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's SIM910 is fixable (rules reference https://docs.astral.sh/ruff/rules/dict-get-with-none-default/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 15
+        }
+      },
+      "ruff-tc005-empty-type-checking-block": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's TC005 is fixable (rules reference https://docs.astral.sh/ruff/rules/empty-type-checking-block/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 14
+        }
+      },
+      "ruff-td006-invalid-todo-capitalization": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's TD006 is fixable (rules reference https://docs.astral.sh/ruff/rules/invalid-todo-capitalization/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 9
+        }
+      },
+      "ruff-up001-useless-metaclass-type": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's UP001 is fixable (rules reference https://docs.astral.sh/ruff/rules/useless-metaclass-type/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, removing the statement. Before a `;` (`__metaclass__ = type; x = 1`) it offers none. At ruff/rerail/probes/UP001-parenthesized-target.py 2:5 and 3:5 the fix check reports the finding left: removing the statement moves the next `__metaclass__ = type` statement up to the same line and column, a different finding that Ruff fixes too. (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 8
+        }
+      },
+      "ruff-up003-type-of-primitive": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's UP003 is fixable (rules reference https://docs.astral.sh/ruff/rules/type-of-primitive/: \"Fix is sometimes available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 27
+        }
+      },
+      "ruff-up005-deprecated-unittest-alias": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's UP005 is fixable (rules reference https://docs.astral.sh/ruff/rules/deprecated-unittest-alias/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 13
+        }
+      },
+      "ruff-up009-utf8-encoding-declaration": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's UP009 is fixable (rules reference https://docs.astral.sh/ruff/rules/utf8-encoding-declaration/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). At UP009_utf8_utf8.py the file has two coding lines: the fix removes line 1 and the second declaration becomes line 1, which the rule reports again, as Ruff does before its next fix pass removes it too. (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 8
+        }
+      },
+      "ruff-up011-lru-cache-without-parameters": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's UP011 is fixable (rules reference https://docs.astral.sh/ruff/rules/lru-cache-without-parameters/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 12
+        }
+      },
+      "ruff-up025-unicode-kind-prefix": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's UP025 is fixable (rules reference https://docs.astral.sh/ruff/rules/unicode-kind-prefix/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). Where a string ends right before the u-prefixed one (`\"\"u\"\"`, Ruff issue 18895, fixture UP025.py lines 31-34) the translation offers no fix, since dropping the u would open a triple-quoted string. (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 49
+        }
+      },
+      "ruff-up039-unnecessary-class-parentheses": {
+        "right": "translation",
+        "reason": "Ruff 0.16.9's UP039 is fixable (rules reference https://docs.astral.sh/ruff/rules/unnecessary-class-parentheses/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures translationOnly": 16
+        }
+      }
+    },
+    "messages": {
+      "ruff-c416-unnecessary-comprehension": {
+        "right": "translation",
+        "reason": "In a string annotation (ruff/rerail/probes/C403-string-annotations.py) the original's `$IT` renders empty, giving `list()`, which would build an empty list; the translation renders the iterable as written (`list(xs)`), what the original's message means and what Ruff's fix writes. The text is otherwise the original's. (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures": 9
+        }
+      },
+      "ruff-pth201-path-constructor-current-directory": {
+        "right": "unknown",
+        "reason": "The original's message renders a capture that spans several lines as its first line followed by `…` (the JSON engine's rendering of a multi-line `$X`); the translation renders the whole captured text. The template text is the original's word for word. Whether the product should cut a multi-line interpolation is the engine's call, not this rule's. (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures": 2
+        }
+      },
+      "ruff-ruf001-ambiguous-unicode-character-string": {
+        "right": "unknown",
+        "reason": "At ruff/fastapi/FAST003.py:262 and ruff/ruff/confusables.py:31, 38 and 41 each side names the right character for its own finding, but the two sides' columns for characters outside the Basic Multilingual Plane (`𝑞𝑢𝑒𝑟𝑦`) differ by one character, so the parity check pairs findings at a shared column that name neighbouring characters. The engine change that gives an `at: loc` finding its own column should settle it; not re-measured. (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures": 9
+        }
+      },
+      "ruff-ruf019-unnecessary-key-check": {
+        "right": "unknown",
+        "reason": "The original's message renders a capture that spans several lines as its first line followed by `…` (the JSON engine's rendering of a multi-line `$X`); the translation renders the whole captured text. The template text is the original's word for word. Whether the product should cut a multi-line interpolation is the engine's call, not this rule's. (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures": 1
+        }
+      },
+      "ruff-tid252-relative-imports": {
+        "right": "unknown",
+        "reason": "The original's message renders a capture that spans several lines as its first line followed by `…` (the JSON engine's rendering of a multi-line `$X`); the translation renders the whole captured text. The template text is the original's word for word. Whether the product should cut a multi-line interpolation is the engine's call, not this rule's. (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures": 1
+        }
+      },
+      "ruff-up028-yield-in-for-loop": {
+        "right": "unknown",
+        "reason": "The original's message renders a capture that spans several lines as its first line followed by `…` (the JSON engine's rendering of a multi-line `$X`); the translation renders the whole captured text. The template text is the original's word for word. Whether the product should cut a multi-line interpolation is the engine's call, not this rule's. (Observed on the examples and fixtures corpora only: samples-python's translation run exceeds the 1 h deadline, so it is not compared.)",
+        "observed": {
+          "fixtures": 2
+        }
+      }
+    }
+  }
+}

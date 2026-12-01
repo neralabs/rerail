@@ -227,17 +227,21 @@ pub fn convert_rr_with(rules: &[(std::path::PathBuf, Option<std::path::PathBuf>)
     }).collect())
 }
 
+/// A program the reader passed, typed: each variable one domain (a kind, a name, …), as a run checks when it plans
+/// (`plan::lower::domains`), pruned first, as a run is (a library's relation the outputs do not read is not planned).
+/// The error a run would stop with.
+pub fn types_checked(program: &super::logic::front::Program) -> Result<(), String> {
+    let combined = super::logic::plan::corpus::combine_read_program(program).map_err(|e| e.to_string())?;
+    super::logic::plan::lower::domains(&super::logic::front::prune(combined)).map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Check every requested rule and report every refusal. A reader success is not execution parity.
 pub fn check_rr(paths: &[std::path::PathBuf]) -> serde_json::Value {
     serde_json::Value::Array(paths.iter().map(|path| {
         match super::logic::rr::read_file(path) {
-            // A program the reader passes still has to type: each variable one domain (a kind, a name, …), as a run
-            // checks when it plans (`plan::lower::domains`). A run would stop there, so the check does too.
-            Ok((program, _)) if let Err(error) = super::logic::plan::corpus::combine_read_program(&program)
-                .map_err(|e| e.to_string())
-                // Pruned first, as a run is: a library's relation the outputs do not read is not planned.
-                .and_then(|combined| super::logic::plan::lower::domains(&super::logic::front::prune(combined)).map(|_| ()).map_err(|e| e.to_string())) =>
-            {
+            // A program the reader passes still has to type (`types_checked`): a run would stop there, so the check
+            // does too.
+            Ok((program, _)) if let Err(error) = types_checked(&program) => {
                 serde_json::json!({"path": path, "status": "types-failed", "error": error})
             }
             Ok((program, files)) => serde_json::json!({
@@ -288,9 +292,10 @@ fn reported(dir: &std::path::Path, root: &std::path::Path, suppressions: &super:
     Ok((kept, dropped))
 }
 
-/// A finding's row as its JSON object: `policy`, `clause`, `code`, `path`, `line`, `at`, `tag` (`null` for none),
-/// `message`, and `parameters` by name. Each value as its column holds it: a text a string, an integer or a node a
-/// number (a node's value as the run held it), NULL `null`. Nothing is parsed.
+/// A finding's row as its JSON object: `policy`, `clause`, `code`, `path`, `line`, `at`, `message`, `col` (the `at`'s
+/// byte column in its line, 0 for a place), `tag` (`null` for none), and `parameters` by name. Each value as its column
+/// holds it: a text a string, an integer or a node a number (a node's value as the run held it), NULL `null`. Nothing
+/// is parsed.
 fn diagnostic(row: &crate::code_rule_dsl::logic::plan::output::Row<'_>) -> Result<serde_json::Value, String> {
     use crate::code_rule_dsl::logic::plan::output::Value;
     let value = |c: usize| -> serde_json::Value {
@@ -435,7 +440,9 @@ fn packed(paths: &[std::path::PathBuf], root: &std::path::Path, out: &std::path:
     let alone = false;
     let packed = !alone && std::env::var("RERAIL_BATCH_PACK").map_or(true, |v| v != "off");
     let texts = if packed { program_texts(&paths.iter().map(|p| p.as_path()).collect::<Vec<_>>()).ok() } else { None };
+    timeline_mark("the batch's policies read");
     let groups = texts.as_deref().map(|texts| policy_groups(texts, root, options)).unwrap_or_default();
+    timeline_mark("the batch's policies grouped");
     let mut done: Vec<Option<KeyedRow>> = paths.iter().map(|_| None).collect();
     for group in groups.iter().filter(|g| g.members.len() > 1) {
         let Some(each) = run_pack(paths, texts.as_deref().unwrap_or_default(), group, root, out, options)? else { continue };
@@ -489,13 +496,15 @@ fn kept(found: Vec<serde_json::Value>, dropped: &mut Vec<serde_json::Value>) -> 
 /// Policies of a batch that run as one pack: one language, the same dialects with files in scope, the same guest
 /// requests (`rr::GuestAsks`), each with its own policy id (its findings are told apart by it) and findings declared.
 /// `members` index the batch's paths; `metadata` is each one's; `dialects` the runs a policy alone makes
-/// (`corpus::run_dialects`: none for a language of one dialect).
+/// (`corpus::run_dialects`: none for a language of one dialect); `alone`: a group of one policy that no pack takes
+/// (`Joined::alone`).
 struct PolicyGroup {
     members: Vec<usize>,
     ids: Vec<String>,
     metadata: Vec<serde_json::Value>,
     dialects: Vec<&'static str>,
     asks: super::logic::rr::GuestAsks,
+    alone: bool,
 }
 
 /// The batch's policies (`texts`, as `program_texts` reads them) grouped by the grammar each run reads (decision
@@ -504,54 +513,81 @@ struct PolicyGroup {
 /// (`rr::Text::header`: its directives and declarations, no clause) and its clauses' guest reads, which is all a
 /// group needs before its run. A pack makes one set of guests for all its programs, and a rule that reaches a guest
 /// reads all of them: programs that ask for different guests would each read the others'. A policy whose own clauses
-/// ask for guests runs in a group of its own. The corpus is listed once for all of them.
+/// ask for guests, or add to a library's closed relation (`Joined::alone`), runs in a group of its own. The corpus is
+/// listed once for all of them.
 /// Findings are told apart by their policy's `.policy` id, so a group holds each id once (one policy of none). A
 /// policy whose header does not read, has an id another of its grammar has, or declares no findings runs as `run_rr`
 /// runs it (and fails there with its own error).
 fn policy_groups(texts: &[String], root: &std::path::Path, options: &serde_json::Value) -> Vec<PolicyGroup> {
-    use super::logic::{plan::corpus, rr};
-    let listing: std::cell::OnceCell<corpus::CorpusFiles> = std::cell::OnceCell::new();
-    let files = || -> super::logic::plan::Result<corpus::CorpusFiles> {
-        if let Some(f) = listing.get() {
-            return Ok(f.clone());
-        }
-        let f = corpus::corpus_files(root)?;
-        let _ = listing.set(f.clone());
-        Ok(f)
-    };
+    let listing: std::cell::OnceCell<super::logic::plan::corpus::CorpusFiles> = std::cell::OnceCell::new();
+    let files = || listed(&listing, root, options);
     let mut groups: Vec<(&'static str, PolicyGroup)> = Vec::new();
     for (k, text) in texts.iter().enumerate() {
-        let own = rr::text_header(text).ok();
-        let joined = own.and_then(|own| {
-            let language = corpus::run_language(root, &own, &with_reuse(options)).ok()?;
-            // A language of several dialects (`.language typescript` over `.ts`, `.tsx` and `.js` files) is a run per
-            // dialect with files in the policy's scope, as `run_program` makes them: policies of the same dialects
-            // make the same runs, each one pack.
-            let dialects = corpus::run_dialects_in(&files, &own, &with_reuse(options)).ok()?;
-            let id = own.settings.iter().find(|(k, _)| k == "policy").and_then(|(_, t)| t.split('"').nth(1)).unwrap_or_default().to_owned();
-            let findings = own.outputs.iter().any(|o| rr::is_diagnostic(o));
-            let metadata = rr::metadata(&own).ok()?;
-            let asks = rr::guest_asks(text).ok()?;
-            findings.then_some((language, dialects, id, metadata, asks))
-        });
-        match joined {
-            Some((language, dialects, id, metadata, asks)) if !groups.iter().any(|(_, g)| g.ids.contains(&id)) => {
-                let at = match groups.iter().position(|(l, g)| *l == language && g.dialects == dialects && g.asks == asks && !asks.own) {
-                    Some(at) => at,
-                    None => {
-                        groups.push((language, PolicyGroup { members: Vec::new(), ids: Vec::new(), metadata: Vec::new(), dialects, asks }));
-                        groups.len() - 1
-                    }
-                };
-                let group = &mut groups[at].1;
-                group.members.push(k);
-                group.ids.push(id);
-                group.metadata.push(metadata);
-            }
-            _ => {}
+        let Some(joined) = Joined::of(text, root, options, &files) else { continue };
+        if groups.iter().any(|(_, g)| g.ids.contains(&joined.id)) {
+            continue;
         }
+        let group = joined.group(&mut groups);
+        group.members.push(k);
+        group.ids.push(joined.id);
+        group.metadata.push(joined.metadata);
     }
     groups.into_iter().map(|(_, g)| g).collect()
+}
+
+/// The corpus `root`'s listing for the batch's runs (`corpus::run_listing`), listed at the first ask and kept in
+/// `listing`.
+fn listed(listing: &std::cell::OnceCell<super::logic::plan::corpus::CorpusFiles>, root: &std::path::Path, options: &serde_json::Value) -> super::logic::plan::Result<super::logic::plan::corpus::CorpusFiles> {
+    if let Some(f) = listing.get() {
+        return Ok(f.clone());
+    }
+    let f = super::logic::plan::corpus::run_listing(root, options)?;
+    let _ = listing.set(f.clone());
+    Ok(f)
+}
+
+/// What groups a policy of a batch (`policy_groups`): its grammar, its dialects' runs, its id, its metadata, its guest
+/// requests, and whether it runs alone: its own clauses add rules or facts to a relation a library file it includes
+/// declares closed (decision 0263, `rr::adds_to_closed`). Alone, its program is its own, libraries and all (`rr::read_file`);
+/// in a pack the libraries are held once, every member's, and such a program is refused, which ran the whole group's
+/// policies alone (82 of the Python pack's, for one rule's two clauses; decision 0728).
+struct Joined {
+    language: &'static str,
+    dialects: Vec<&'static str>,
+    id: String,
+    metadata: serde_json::Value,
+    asks: super::logic::rr::GuestAsks,
+    alone: bool,
+}
+
+impl Joined {
+    /// Policy `text`'s, over `root` (listed by `files`) with `options`; `None` where its header does not read or it
+    /// declares no findings.
+    fn of(text: &str, root: &std::path::Path, options: &serde_json::Value, files: &dyn Fn() -> super::logic::plan::Result<super::logic::plan::corpus::CorpusFiles>) -> Option<Joined> {
+        use super::logic::{plan::corpus, rr};
+        let rr::Grouping { header: own, asks, alone } = rr::grouping(text).ok()?;
+        let language = corpus::run_language(root, &own, &with_reuse(options)).ok()?;
+        // A language of several dialects (`.language typescript` over `.ts`, `.tsx` and `.js` files) is a run per
+        // dialect with files in the policy's scope, as `run_program` makes them: policies of the same dialects make the
+        // same runs, each one pack.
+        let dialects = corpus::run_dialects_in(files, &own, &with_reuse(options)).ok()?;
+        let id = own.settings.iter().find(|(k, _)| k == "policy").and_then(|(_, t)| t.split('"').nth(1)).unwrap_or_default().to_owned();
+        let metadata = rr::metadata(&own).ok()?;
+        own.outputs.iter().any(|o| rr::is_diagnostic(o)).then_some(Joined { language, dialects, id, metadata, asks, alone })
+    }
+
+    /// Its group among `groups`: the one of its grammar, dialects and guest requests, else a new one; a new one of its
+    /// own where its own clauses ask for guests or it runs alone.
+    fn group<'g>(&self, groups: &'g mut Vec<(&'static str, PolicyGroup)>) -> &'g mut PolicyGroup {
+        let own = self.asks.own || self.alone;
+        let at = groups.iter().position(|(l, g)| *l == self.language && g.dialects == self.dialects && g.asks == self.asks && !own && !g.alone);
+        let at = at.unwrap_or_else(|| {
+            let group = PolicyGroup { members: Vec::new(), ids: Vec::new(), metadata: Vec::new(), dialects: self.dialects.clone(), asks: self.asks.clone(), alone: own };
+            groups.push((self.language, group));
+            groups.len() - 1
+        });
+        &mut groups[at].1
+    }
 }
 
 /// A pack member's findings and its run's record (`run_pack`).
@@ -708,7 +744,7 @@ fn dialect_runs(programs: &[&str], root: &std::path::Path, options: &serde_json:
         if let Some(f) = listing.get() {
             return Ok(f.clone());
         }
-        let f = corpus::corpus_files(root)?;
+        let f = corpus::run_listing(root, options)?;
         let _ = listing.set(f.clone());
         Ok(f)
     };
@@ -1780,6 +1816,43 @@ mod settings_tests {
     }
 
     #[test]
+    fn python_ast_matchers_do_not_read_a_sql_value_tape() {
+        let report = guest_policy(
+            "host_name = 1\nsql = \"SELECT guest_only FROM users\"\n",
+            "a.py",
+            r#".policy "foreign-grammar" revision 1
+.language python
+.decl sql_guest(d: number)
+sql_guest(d) :- kind(s, "string"), value(s, q), t = @parse("sql", q), tape_of(d, t).
+.violation Parsed(at: span) code "sql" "parsed"
+Parsed(@place("a.py", 1)) :- sql_guest(d), node(d, n, "identifier", _, _), text(n, "guest_only").
+.violation Host(at: node) code "host" "host"
+Host(n) :- ast(n, {"language":"python","rule":{"kind":"identifier"}}), text(n, "host_name").
+.violation Foreign(at: span) code "foreign" "foreign"
+Foreign(@place("a.py", 1)) :- sql_guest(d), ast(d, n, {"language":"python","rule":{"kind":"identifier"}}).
+"#,
+        );
+        let mut found: Vec<_> = report["diagnostics"].as_array().unwrap().iter().map(|d| (d["code"].as_str().unwrap(), d["line"].as_u64().unwrap())).collect();
+        found.sort_unstable();
+        assert_eq!(found, [("host", 1), ("sql", 1)], "the SQL identifier exists but is not a Python AST match: {report:#}");
+    }
+
+    #[test]
+    fn python_consecutive_names_functor_distinguishes_prose_from_tokens() {
+        let report = guest_policy(
+            "",
+            "a.py",
+            ".policy \"tokenizer-functor\" revision 1\n.language python\n.decl sample(s: symbol)\n\
+             sample(\"two names\"). sample(\"exceptions we've seen\"). sample(\"this is code\"). sample(\"b'x'\"). sample(\"call(x)\").\n\
+             .violation Prose(at: node, s: symbol) code \"prose\" \"{s}\"\n\
+             Prose(n, s) :- kind(n, \"module\"), sample(s), @py_consecutive_names(s) = 1.\n",
+        );
+        let mut found: Vec<_> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["message"].as_str().unwrap()).collect();
+        found.sort_unstable();
+        assert_eq!(found, ["exceptions we've seen", "two names"], "{report:#}");
+    }
+
+    #[test]
     fn blade_library_values_do_not_need_a_redundant_reader() {
         let report = guest_policy(
             "@if (1 === 1) x @endif",
@@ -2076,31 +2149,30 @@ mod pack_split_tests {
     packs! {
         the_data_layer_is_split_with_its_crossings_declared: "docs/rule-syntax/data-layer",
         the_alembic_pack_is_split_with_its_crossings_declared: "packs/alembic/rules",
-        the_blade_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/blade",
+        the_blade_pack_is_split_with_its_crossings_declared: "packs/blade/rules",
         the_celery_pack_is_split_with_its_crossings_declared: "packs/celery/rules",
-        the_complexity_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/complexity",
+        the_complexity_pack_is_split_with_its_crossings_declared: "packs/complexity/rules",
         the_django_pack_is_split_with_its_crossings_declared: "packs/django/rules",
         the_drf_pack_is_split_with_its_crossings_declared: "packs/drf/rules",
         the_fastapi_pack_is_split_with_its_crossings_declared: "packs/fastapi/rules",
-        the_published_next_pack_is_split_with_its_crossings_declared: "packs/next/rules",
+        the_next_pack_is_split_with_its_crossings_declared: "packs/next/rules",
+        the_node_pack_is_split_with_its_crossings_declared: "packs/node/rules",
+        the_php_pack_is_split_with_its_crossings_declared: "packs/php/rules",
         the_postgres_migrations_pack_is_split_with_its_crossings_declared: "packs/postgres-migrations/rules",
         the_prisma_pack_is_split_with_its_crossings_declared: "packs/prisma/rules",
+        the_react_pack_is_split_with_its_crossings_declared: "packs/react/rules",
+        the_rerail_pack_is_split_with_its_crossings_declared: "packs/rerail/rules",
         the_tanstack_query_pack_is_split_with_its_crossings_declared: "packs/tanstack-query/rules",
-        the_next_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/next",
-        the_node_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/node",
-        the_php_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/php",
         the_pydantic_pack_is_split_with_its_crossings_declared: "packs/pydantic/rules",
         the_pytest_pack_is_split_with_its_crossings_declared: "packs/pytest/rules",
         the_python_practice_pack_is_split_with_its_crossings_declared: "packs/python-practice/rules",
         the_python_security_pack_is_split_with_its_crossings_declared: "packs/python-security/rules",
-        the_react_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/react",
-        the_rerail_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/rerail",
         the_rr_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/rr",
-        the_rust_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/rust",
-        the_sql_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/sql",
+        the_rust_pack_is_split_with_its_crossings_declared: "packs/rust/rules",
+        the_sql_pack_is_split_with_its_crossings_declared: "packs/sql/rules",
         the_sqlalchemy_pack_is_split_with_its_crossings_declared: "packs/sqlalchemy/rules",
-        the_typescript_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/typescript",
-        the_vue_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/vue",
+        the_typescript_pack_is_split_with_its_crossings_declared: "packs/typescript/rules",
+        the_vue_pack_is_split_with_its_crossings_declared: "packs/vue/rules",
     }
 
     #[test]
@@ -2131,13 +2203,13 @@ mod pack_split_tests {
     }
 
     shards! {
-        "docs/rule-syntax/packs/python", 2,
+        "packs/python/rules", 2,
         the_python_pack_is_split_with_its_crossings_declared_0: 0,
         the_python_pack_is_split_with_its_crossings_declared_1: 1,
     }
 
     shards! {
-        "docs/rule-syntax/packs/javascript", 3,
+        "packs/javascript/rules", 3,
         the_javascript_pack_is_split_with_its_crossings_declared_0: 0,
         the_javascript_pack_is_split_with_its_crossings_declared_1: 1,
         the_javascript_pack_is_split_with_its_crossings_declared_2: 2,

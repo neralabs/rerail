@@ -120,8 +120,10 @@ The pull request says what the examples show and what they leave out.
 - A rule written in `.rerail` proves itself twice: its `pack.json` examples run through the `.rerail` runner, and its
   own `.test` blocks (at least one) must pass (`rerail rules test packs/<id>/rules/<rule>.rerail`). It needs no `own`
   entry: the gates count it as the pack's own. A rule that only fires across files gives its example the other files
-  it reads with `with`. A library file only the pack's rules include goes under `rules/lib/`. Block mode,
-  `.scope tool_calls`, fixes and options are not supported yet for it.
+  it reads with `with`. A library file only the pack's rules include goes under `rules/lib/`. A rule that reads
+  several languages is one `.rerail` file a language, all of one id, listed as its `document` and `parts`; one that
+  reads tool calls takes commands as examples ([Rules written in .rerail](pack-format.md#rules-written-in-rerail)).
+  Block mode is not supported yet for it.
 
 </details>
 
@@ -129,7 +131,8 @@ The pull request says what the examples show and what they leave out.
 
 Port one more rule of an already-ported tool as a candidate; a maintainer then publishes its data.
 
-Copy a document of the same tool from `packs/<id>/rules/`. No changeset: a candidate changes nothing published.
+Copy a candidate document of the same tool from `packs/<id>/candidates/rules/`, or a shipped rule's JSON original from
+`docs/rule-syntax/packs/<id>/originals/`. No changeset: a candidate changes nothing published.
 
 1. **Check it can be ported** against `packs/<id>/upstream/<tool>/gates.yaml`, the licence record and
    `packs/<id>/candidates/README.md`.
@@ -320,12 +323,17 @@ promotable list.
 
 ## Promoting a candidate
 
-Promotion moves a passing candidate into `rules/`, with evidence for the reviewer.
+Promotion moves a passing candidate into `rules/` as its `.rerail` translation, the pack's shipped rules being written
+in `.rerail` ([decision 0722](final-shape/decisions/0722-the-shipped-packs-are-their-rerail-translations.md)), with
+evidence for the reviewer.
 
 Promote from the judged commit's promotable list, after confirming `main` has not moved
 ([Candidates and promotion](../conformance/README.md#candidates-and-promotion)):
 
-1. Move the document to `rules/`; point the port entry at it.
+1. Translate the document to `rules/<rule>.rerail` ([docs/rule-syntax/packs/CONVENTIONS.md](rule-syntax/packs/CONVENTIONS.md)),
+   move the JSON document to `docs/rule-syntax/packs/<id>/originals/<rule>.json`, and point the port entry at the
+   `.rerail` file. The translation suite must find the two equivalent, or the pack's
+   `docs/rule-syntax/packs/<id>/equivalence.json` say why not (`npm run translations:check -- --pack <id> --rules <rule>`).
 2. List it in `pack.json`: off if the comment's **Starts** column says off, with its example pair if any.
 3. Move its README section; add a changeset, `added-…` (its summary may be empty: the Release pull request lists new rules).
 4. Grep for the old path: `git grep -F candidates/rules/<rule>.json`.
@@ -354,7 +362,9 @@ Promote from the judged commit's promotable list, after confirming `main` has no
 
 ### Moving a shipped rule back
 
-A shipped rule that fails a blocking check the same pull request does not fix goes back to `candidates/`.
+A shipped rule that fails a blocking check the same pull request does not fix goes back to `candidates/`: its JSON
+original moves from `docs/rule-syntax/packs/<id>/originals/` to `candidates/rules/`, its `.rerail` translation (with any
+part or table only it includes) leaves `rules/`, and its port entry points at the candidate.
 
 <details>
 <summary>Steps</summary>

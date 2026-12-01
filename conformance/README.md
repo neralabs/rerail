@@ -95,6 +95,16 @@ imported needs adding to the filter by hand (`scripts/check/check-ci-paths.mjs`)
 off as experimental, and the report flags a `pack.json` `on` that disagrees. A rule a reviewer ships off because its
 steer would do harm is listed there too, on purpose; its section in the pack's README says why.
 
+A port whose `policy` is `rules/<id>.rerail` (with the `parts` pack.json lists for it) is scored and judged through the
+`.rerail` runner the product uses (`runRerailPolicies`), not compiled: a fixture unit's files are a run's input files in
+the tool's fixtures directory, the units a set of `.rerail` rules covers run together, 500 to a run, each unit's findings
+shared back to it by path, and a sample rule runs alone over its samples as a JSON one does. A unit's recorded
+`languageOptions` reach JSON documents only: the `.rerail` engine parses a file by its extension. Its `loads` gate is the
+engine reading every document and what it includes (`reads`), each of the rule's id (`identity`), a mode a pack can ship
+(`current-contract`) and a run that reads every file type upstream lints (`in-scope`); its `compact` gate reports its
+documents' size, the expansion checks reading a JSON document's clauses; `bundled-load` reads the pack as the catalog
+does. Decision 0723 records why.
+
 ### How samples are judged
 
 The runner judges each rule by intent, on the samples labelled for it
@@ -209,7 +219,9 @@ sufficient: a reviewer still decides.
 
 To promote a candidate, in one pull request:
 
-1. move its document to `rules/<id>.json` and point its `conformance.json` port's `policy` there (pack check 1 and 2);
+1. translate its document to `rules/<id>.rerail`, the pack's shipped rules being written in `.rerail`, keep the JSON
+   document as `docs/rule-syntax/packs/<pack>/originals/<id>.json` for the translation suite, and point its
+   `conformance.json` port's `policy` at the `.rerail` file (pack check 1 and 2);
 2. list it in `pack.json` with its `document`, `title` and `group`, `"on": false` when the comment says it starts off,
    and `"mode": "log"` when upstream's recommended configuration only warns
    ([pack-format.md](../docs/pack-format.md#packjson)); an `examples` pair on its `conformance.json` port moves to that
