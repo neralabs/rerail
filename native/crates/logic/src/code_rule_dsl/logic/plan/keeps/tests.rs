@@ -52,6 +52,13 @@
         // A head variable named twice equates the read's terms, the reader's own variables as they are, though one of
         // them has the name of the rule's. The copy's `a(t)` is the reader's, written once.
         assert_eq!(unfold("o(n) :- a(t), c(t, n).", 1, &["c(n, n) :- a(n)."], 1).unwrap(), ["o($n) :- a($t), $t = $n"]);
+        // A head variable named once, read as a constant, is that constant in the copy: the atom's own column, which
+        // the planner prices from its first step (`kind(f, "function_definition")` read through `node`), not a fresh
+        // variable equal to it. Named twice, it equates as any.
+        assert_eq!(unfold("o(x) :- a(x), c(x, 3).", 1, &["c(z, k) :- b(z, k)."], 1).unwrap(), ["o($x) :- a($x), b($x, 3)"]);
+        assert_eq!(unfold("o(x) :- a(x), c(x, \"k\").", 1, &["c(z, k) :- b(z, w), a(k)."], 1).unwrap(), ["o($x) :- a($x), b($x, $w_i1_1), a(\"k\")"]);
+        // The copy's `a(x)` is the reader's, written once.
+        assert_eq!(unfold("o(x) :- a(x), c(3, x).", 1, &["c(n, n) :- a(n)."], 1).unwrap(), ["o($x) :- a($x), $x = 3"]);
     }
 
     /// The copies a read unfolds into are counted without making them (`copies`): what `unfold` makes, or `None`

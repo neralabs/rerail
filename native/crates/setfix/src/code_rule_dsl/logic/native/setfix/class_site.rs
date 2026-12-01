@@ -307,7 +307,7 @@ impl RelRows for Scanned<'_> {
     fn len(&self) -> usize {
         (self.to.get() - self.from.get()) as usize
     }
-    #[inline(always)]
+    #[inline(never)]
     fn read_range(&self, c: usize, from: u32, out: &mut [i64]) {
         let at = self.from.get() + from;
         if c >= BIND {
@@ -486,8 +486,9 @@ impl<'a> Grows<'a> {
 
 impl Ordered<'_> {
     /// Each of `n` keys' bucket of index `i` of `rel`: the keys' hashes made a column at a time over the chunk, then
-    /// each bucket read (`Relation::group`), its rows checked against the keys by the step.
-    #[inline(always)]
+    /// each bucket's rows of the key's tag (`Relation::group_of_tag`, decision 0671's marks), checked against the keys
+    /// by the step.
+    #[inline(never)]
     fn groups(&self, rel: &rerail_blocks::relation::Relation, i: usize, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         let mut hs = [rerail_blocks::SEED; CHUNK];
         for q in 0..nkeys {
@@ -496,13 +497,17 @@ impl Ordered<'_> {
             }
         }
         for (j, &h) in hs[..n].iter().enumerate() {
-            self.push_ids(j as u16, rel.group(i, h), spans);
+            rel.group_of_tag(i, h, |id| {
+                if !(self.some_dead && self.dead.of(id)) {
+                    spans.push((j as u16, id, id + 1));
+                }
+            });
         }
         counted(super::CLASS_BUCKETS);
     }
     /// Whether some row of `n` keys' each bucket of index `i` of `rel` holds the key in view columns `cols` (a view's
     /// membership test, `Form::Tested`): a key held one candidate, its answer.
-    #[inline(always)]
+    #[inline(never)]
     fn group_tests(&self, rel: &rerail_blocks::relation::Relation, i: usize, cols: &[usize], kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         let mut hs = [rerail_blocks::SEED; CHUNK];
         for q in 0..cols.len() {
@@ -511,7 +516,9 @@ impl Ordered<'_> {
             }
         }
         for (j, &h) in hs[..n].iter().enumerate() {
-            if rel.group(i, h).iter().any(|&r| cols.iter().enumerate().all(|(q, &c)| self.data.get(r, c) == kv[q * CHUNK + j])) {
+            let mut held = false;
+            rel.group_of_tag(i, h, |r| held = held || cols.iter().enumerate().all(|(q, &c)| self.data.get(r, c) == kv[q * CHUNK + j]));
+            if held {
                 spans.push((j as u16, 0, 1));
             }
         }
@@ -949,6 +956,8 @@ pub(super) struct Plan {
     texts: Vec<Option<TextPart>>,
     /// The head's slots that hold a made text (its place in the run's book), interned at the head (`Out::Made`).
     made_head: Vec<usize>,
+    /// Each joined head term's (`Term::Cat`) column and the slot its text is made into (a `made_head` slot).
+    cat_head: Vec<(usize, usize)>,
     /// Its first step's keys constants: a view's scan first reads its rows a window at a time (`ViewSetup::scan_rows`),
     /// under a budget or for each value.
     first_consts: bool,
@@ -1064,7 +1073,7 @@ fn record_prog(f: &rowcode::Fused, col: &mut dyn FnMut(usize) -> Col, par: &mut 
 /// step that binds a semi-join); its head slots and constants; and the chain of
 /// parts built (`classes::BUILT`). `None`: it walks.
 pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
-    let Chain { kinds, cut, before, steps: spans, fused, texts, made_head } = chain(j)?;
+    let Chain { kinds, cut, before, steps: spans, fused, texts, made_head, cat_head } = chain(j)?;
     let steps = &j.steps;
     let built = |kinds: Vec<Kind>| {
         let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
@@ -1087,7 +1096,7 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
         return Err("no class of its parts built");
     }
     let first_consts = matches!(&steps[0], Step::Atom { keys, .. } if keys.iter().all(|&(_, k)| matches!(k, Key::Const(_))));
-    Ok(Plan { cut, all, pcut, pall, before, steps: spans, fused, texts, made_head, first_consts })
+    Ok(Plan { cut, all, pcut, pall, before, steps: spans, fused, texts, made_head, cat_head, first_consts })
 }
 
 /// A rule's chain of parts (`chain`): each part's kind (every step's, `kinds`; an offering walk's, `cut`), the slots
@@ -1101,6 +1110,7 @@ struct Chain {
     fused: Vec<Option<rowcode::Fused>>,
     texts: Vec<Option<TextPart>>,
     made_head: Vec<usize>,
+    cat_head: Vec<(usize, usize)>,
 }
 
 /// The parts of `j`'s steps, built or not, as the device's plan of them stages them (the shape's one form): an atom
@@ -1112,9 +1122,6 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     let steps = &j.steps;
     if steps.is_empty() || j.nslots > SLOTS || steps.len() + 1 > STEPS_MOST {
         return Err("its size");
-    }
-    if j.out.iter().any(|t| matches!(t, Term::Cat(..))) {
-        return Err("a joined head");
     }
     let cut = tail(j);
     let (mut kinds, mut before, mut spans, mut fuseds, mut texts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -1160,10 +1167,31 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         }
         i += span;
     }
+    // A joined head term (`Term::Cat`, a dotted cat, as the walk's `cat`): a text made after the steps into a slot of
+    // the class's own, named at the head as a made text is (`made_head`).
+    let mut cat_head = Vec::new();
+    for (col, t) in j.out.iter().enumerate() {
+        let Term::Cat(a, b) = *t else { continue };
+        if witness.is_some() || !whole {
+            return Err("a joined head past a witness");
+        }
+        let to = ts.extra;
+        ts.extra += 1;
+        let (x, y) = (ts.op(Key::Slot(a)), ts.op(Key::Slot(b)));
+        before.push(bound.clone());
+        kinds.push(Kind::MadeText);
+        spans.push((steps.len() - 1, 0));
+        fuseds.push(None);
+        texts.push(Some(TextPart::Made { x, make: TMake::Cat { dot: true, y }, to, found: false }));
+        ts.made.push(to);
+        bound.push(to);
+        cat_head.push((col, to));
+    }
     if ts.extra > SLOTS {
         return Err("its size");
     }
-    let made_head = ts.made.iter().copied().filter(|&x| j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x))).collect();
+    let mut made_head: Vec<usize> = ts.made.iter().copied().filter(|&x| j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x))).collect();
+    made_head.extend(cat_head.iter().map(|&(_, s)| s));
     let c = if let Some((p, w)) = witness {
         // Its part's slots bound before it, its first step (the rest its probes), no program.
         let cut = [&kinds[..p], &[Kind::Witness][..]].concat();
@@ -1176,7 +1204,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
             fuseds.push(None);
             texts.push(None);
         }
-        Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds, texts, made_head }
+        Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds, texts, made_head, cat_head }
     } else {
         // Past the tail one witness: its parts each make at most one row a binding (a filter, a map, a semi- or
         // anti-join, an aggregate), so the walk's first row made ends nothing they would make; a last step there that
@@ -1192,8 +1220,9 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
                 _ => {}
             }
         }
-        let cut = one.then_some(k);
-        Chain { kinds: Some(kinds), cut, before, steps: spans, fused: fuseds, texts, made_head }
+        // A joined head's text is made of the binding's every slot: the offering walk (its last step a semi-join) walks.
+        let cut = one.then_some(k).filter(|_| cat_head.is_empty());
+        Chain { kinds: Some(kinds), cut, before, steps: spans, fused: fuseds, texts, made_head, cat_head }
     };
     Ok(c)
 }
@@ -1397,11 +1426,9 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
         let r = if of_made {
             let (x, y) = (ts.op(a), ts.op(b));
             made(ts, x, TMake::Cat { dot, y }, out, bind)
-        } else if bind && !in_head(out) && j.steps[i + 1..].iter().filter(|s| s.mentions(out)).all(|s| held_reader(s, out)) {
-            // Held: read where it is read, from its parts (the device's `deferred`).
-            if j.steps[i + 1..].iter().filter(|s| s.mentions(out)).any(|s| !held_read_here(s, out)) {
-                return Some(Err("a held cat read otherwise than compared or as a text's part"));
-            }
+        } else if bind && !in_head(out) && j.steps[i + 1..].iter().filter(|s| s.mentions(out)).all(|s| held_reader(s, out) && held_read_here(s, out)) {
+            // Held: read where it is read, from its parts (the device's `deferred`). One read otherwise (a function
+            // of it) is made, below.
             ts.held.push((out, (a, b, dot)));
             ts.last = None;
             Ok(vec![(Kind::Pass, 1, None)])
@@ -1904,11 +1931,16 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
 /// the sink's last: the head's).
 struct Ticking(RefCell<Box<StepClock>>, Vec<usize>);
 
-impl rerail_join_classes::parts::Clock for Ticking {
+/// A class's clock, ticking or not (`None`, the clock `()`'s): one type, so setfix builds each class once rather than
+/// once per clock, at a branch per step entered.
+struct Clocked<'a>(Option<&'a Ticking>);
+
+impl rerail_join_classes::parts::Clock for Clocked<'_> {
     #[inline(always)]
     fn to(&self, at: usize) -> usize {
-        let was = self.0.borrow_mut().to(self.1[at.min(self.1.len() - 1)]);
-        self.1.iter().position(|&s| s >= was).unwrap_or(self.1.len() - 1)
+        let Some(t) = self.0 else { return 0 };
+        let was = t.0.borrow_mut().to(t.1[at.min(t.1.len() - 1)]);
+        t.1.iter().position(|&s| s >= was).unwrap_or(t.1.len() - 1)
     }
 }
 
@@ -2411,11 +2443,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             _ => unreachable!("an atom's part"),
         });
     }
-    let terms = j.out.iter().map(|t| match *t {
+    let terms = j.out.iter().enumerate().map(|(col, t)| match *t {
         Term::Slot(s) if plan.made_head.contains(&s) => Out::Made(s),
         Term::Slot(s) => preset_of(s).map_or(Out::Slot(s), Out::Const),
         Term::Const(v) => Out::Const(v),
-        Term::Cat(..) => unreachable!("no class makes a joined head"),
+        Term::Cat(..) => Out::Made(plan.cat_head.iter().find(|c| c.0 == col).expect("a joined head's slot (`chain`)").1),
     }).collect();
     let rel = (collect.is_none() && !aside).then(|| &store.rels[head]);
     let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), held: Vec::new(), syms });
@@ -2511,10 +2543,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     Part::ViewScan(v) if windowed => *v.rows.borrow_mut() = Some(view_rows[at as usize..end as usize].to_vec()),
                     _ => {}
                 }
-                let ran = match &clock {
-                    Some(k) => rerail_join_classes::class::run_site(&parts, &counts, k, &emit),
-                    None => rerail_join_classes::class::run_site(&parts, &counts, &(), &emit),
-                };
+                let ran = rerail_join_classes::class::run_site(&parts, &counts, &Clocked(clock.as_ref()), &emit);
                 if !ran {
                     unreachable!("a planned class is built");
                 }
@@ -2820,6 +2849,69 @@ pub(super) struct Check {
     pub class: Option<Made>,
     pub walked: Vec<i64>,
     pub each: Option<(Vec<i64>, u64, Vec<usize>)>,
+    /// The class's run aside, its thread CPU (ns), and the thread's CPU as the walk began (s): a capture's
+    /// (`capture`).
+    pub class_ns: u64,
+    pub walk_t0: f64,
+}
+
+/// `RERAIL_CLASS_CAPTURE=<dir>`, under `RERAIL_SETFIX_CLASS=check`: each checked join run that took at least
+/// `RERAIL_CLASS_CAPTURE_MIN_US` of the walk's CPU (default 200), at most `RERAIL_CLASS_CAPTURE_EACH` of a rule's
+/// (default 2), written as a class capture (`join_classes::capture`): its device form (`device_class`), its blocks,
+/// the atoms, the walk's rows and the two's CPU. The class lab (`class-lab`) runs it again. Why one is not written
+/// (no device form, a far block) is counted on stderr once a reason.
+pub(super) fn capture(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], atoms: &crate::content_store::atoms::Atoms, walked: &[i64], walk_ns: u64, class_ns: u64) {
+    use rerail_join_classes::capture::{HeadCol, Record, write};
+    use std::sync::Mutex;
+    static TAKEN: Mutex<Option<(std::path::PathBuf, u64, usize, std::collections::HashMap<String, usize>, std::collections::HashSet<&'static str>)>> = Mutex::new(None);
+    let mut g = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_none() {
+        let Some(dir) = std::env::var_os("RERAIL_CLASS_CAPTURE") else { return };
+        let num = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        *g = Some((dir.into(), num("RERAIL_CLASS_CAPTURE_MIN_US", 200) * 1000, num("RERAIL_CLASS_CAPTURE_EACH", 2) as usize, Default::default(), Default::default()));
+    }
+    let Some((dir, min_ns, each, taken, why)) = g.as_mut() else { return };
+    if walk_ns < *min_ns {
+        return;
+    }
+    let rule = shape_key(j);
+    let k = taken.entry(rule.clone()).or_insert(0);
+    if *k >= *each {
+        return;
+    }
+    let mut refuse = |w: &'static str| {
+        if why.insert(w) {
+            eprintln!("class capture: not written: {w} ({rule})");
+        }
+    };
+    let c = match device_class(plan, j, preset, &Inputs, atoms) {
+        Ok(c) => c,
+        Err(w) => return refuse(w),
+    };
+    if c.blocks.iter().any(|b| b.far().is_some()) {
+        return refuse("a relation whose rows reach a far block");
+    }
+    let mut ins = c.blocks.iter();
+    // Each part's block, the chain's in order (its emit, past the chain, none: the replay collects its rows).
+    let mut part_block: Vec<Option<&rerail_blocks::block::Block>> = c.chain.iter().map(|name| rerail_join_classes::device::reads_block(name).then(|| ins.next().map(|b| &*b.facts.block)).flatten()).collect();
+    part_block.resize(c.parts.len(), None);
+    let head: Vec<HeadCol> = j.out.iter().enumerate().map(|(col, t)| match *t {
+        Term::Slot(s) => HeadCol::Slot(s),
+        Term::Const(v) => HeadCol::Const(v),
+        Term::Cat(..) => HeadCol::Slot(plan.cat_head.iter().find(|&&(c, _)| c == col).map_or(usize::MAX, |&(_, s)| s)),
+    }).collect();
+    let runs = atoms.runs();
+    let runs: Vec<(rerail_blocks::atoms::Run, &rerail_blocks::block::Block)> = runs.iter().map(|(r, b)| (*r, &**b)).collect();
+    let chain: Vec<&str> = c.chain.clone();
+    let rec = Record { rule: &rule, chain: &chain, head: &head, made: &plan.made_head, walk_ns, class_ns, parts: &c.parts, part_block: &part_block, runs: &runs, walked };
+    let name = format!("{:016x}-{}", {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        BuildHasherDefault::<rustc_hash::FxHasher>::default().hash_one(&rule)
+    }, *k);
+    match write(dir, &name, &rec) {
+        Ok(_) => *k += 1,
+        Err(e) => eprintln!("class capture: {name}: {e}"),
+    }
 }
 
 impl Check {
@@ -2915,13 +3007,52 @@ pub struct DeviceClass {
     /// Whether a part of it walks a text test's table (`Func`): its run binds the automata block that holds it
     /// (`text::automata`), and the store's one rolling cache its verdicts are kept in.
     pub automata: bool,
+    /// Whether a part of it keeps its texts in the store's one rolling cache (a text function's, decision 0478 step
+    /// 2e): its run binds the cache, as a text test's does.
+    pub kept: bool,
+    /// The head's columns of made texts (`Plan::made_head`'s): each the atom it is, else a value in the launch's
+    /// arena the host names once the run is done (`StratumRan::arena`).
+    pub made: Vec<usize>,
+    /// Each part's steps (`Plan::steps`: its first and how many), and the rule's steps.
+    pub steps: Vec<(usize, usize)>,
+    pub nsteps: usize,
+}
+
+impl DeviceClass {
+    /// Each step's rows in and out of `runs` runs of it on the device, as the CPU's class counts them (`step_outs`):
+    /// from its parts' rows out (`counts`, `Ran::counts`) and passed counts (`passed`, `Ran::passed`). A filter's
+    /// steps its passed bits', an atom's fused steps before its last its matches' then its bits', and any other
+    /// step the part's rows out.
+    pub fn step_counts(&self, runs: u64, counts: &[u32], passed: &[Vec<u32>]) -> Vec<[u64; 2]> {
+        let mut out = vec![[0u64; 2]; self.nsteps];
+        if let Some(o) = out.first_mut() {
+            o[0] = runs;
+        }
+        for (p, &(i, span)) in self.steps.iter().enumerate() {
+            let rows = u64::from(counts.get(p).copied().unwrap_or(0));
+            let passed = passed.get(p).map_or(&[][..], Vec::as_slice);
+            let bit = |x: usize| passed.get(x).map_or(rows, |&n| u64::from(n));
+            for q in 0..span {
+                out[i + q][1] = match self.chain[p] {
+                    "Filter" => bit(1 + q),
+                    "Map" | "Pass" => rows,
+                    _ if q + 1 < span => bit(q),
+                    _ => rows,
+                };
+            }
+        }
+        for s in 1..out.len() {
+            out[s][0] = out[s - 1][1];
+        }
+        out
+    }
 }
 
 /// `j`'s class as the device runs it (`DeviceClass`), its form the one that collects every row (`Plan::all`), with
 /// the slots `preset` holds constants: or why it has none on the device. Its parts are the device's
 /// (`join_classes/src/parts.uglykl`) and read their inputs where their blocks hold them (`device_placed`), each probe
 /// by the relation's own index of its keys, built before (decision 0707); its head's terms are slots.
-pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], comp: &dyn CompRows) -> std::result::Result<DeviceClass, &'static str> {
+pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], comp: &dyn CompRows, atoms: &crate::content_store::atoms::Atoms) -> std::result::Result<DeviceClass, &'static str> {
     use rerail_join_classes::device::ClassPart;
     let kinds = plan.kinds(true).ok_or("no class of the form that collects")?;
     let preset_of = |s: usize| preset.iter().find(|&&(p, _)| p == s).map(|&(_, v)| v);
@@ -2929,7 +3060,10 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
         Key::Const(v) => Val::Const(v),
         Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
     };
-    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false, automata: false };
+    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false, automata: false, kept: false, made: Vec::new(), steps: plan.steps.clone(), nsteps: j.steps.len() };
+    // The made texts kept in the store's one rolling cache (decision 0478 step 2e): each slot's source symbol's slot
+    // and its chain of functions (`setfix::kept_text`'s naming, the join program's `keep_text`).
+    let mut chains: std::collections::HashMap<usize, (usize, String)> = std::collections::HashMap::new();
     for (q, &kind) in kinds.iter().enumerate() {
         let (i, span) = plan.steps[q];
         let fused = plan.fused[q].as_ref();
@@ -3106,23 +3240,155 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 let word = |i: usize| u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().expect("a header word"));
                 ClassPart::text_test(x, table.automaton.at as u64 + 16, word(0), word(1), word(2), *want, test)?
             }
+            // Any other function (`TextPart::Func`): its device form (`caps::device_fn`), of the row's values, a made
+            // text's its place in the arena.
+            Kind::Func if let Some(TextPart::Func { to, found, test, made }) = plan.texts[q] => {
+                use crate::code_rule_dsl::logic::device::caps::{self, DeviceFn, Names, TextFn as F};
+                use rerail_join_classes::device::{NumFn, TextFn};
+                use rerail_join_classes::text::Opnd;
+                let Step::Func { name, args, .. } = step else { return Err("a function's part of no function") };
+                let text = |k: usize| -> Result<Opnd, &'static str> {
+                    let a = *args.get(k).ok_or("a function of fewer arguments than its form")?;
+                    Ok(match a {
+                        Key::Slot(x) if made >> k & 1 != 0 => Opnd::Made(Val::Slot(x)),
+                        a => Opnd::Sym(val(a)),
+                    })
+                };
+                let num = |k: usize| args.get(k).map(|&a| val(a)).ok_or("a function of fewer arguments than its form");
+                c.texts = true;
+                match caps::device_fn(name.as_str()).ok_or("a function the device has no form of")? {
+                    DeviceFn::Names { f, texts } => {
+                        let f = match f {
+                            Names::Cmp => NumFn::Cmp,
+                            Names::Len => NumFn::Len,
+                            Names::Instr => NumFn::Instr,
+                        };
+                        ClassPart::func_num(f, text(0)?, if texts > 1 { Some(text(1)?) } else { None }, to, test)?
+                    }
+                    dfn @ (DeviceFn::Text { .. } | DeviceFn::RegexReplace) => {
+                        // A regex's replacement or capture group: its regex and its replacement or group constants,
+                        // its automata or program made once (`text::table::replacer`, `group_program`) into the
+                        // automata block, walked where it holds them.
+                        let name_of = |k: usize| -> Result<String, &'static str> {
+                            let Some(Val::Const(v)) = args.get(k).map(|&a| val(a)) else { return Err("a regex's function of a regex or argument not a constant") };
+                            let a = crate::content_store::atoms::Sym::try_from(v).map_err(|_| "a regex's function of a regex or argument no symbol")?;
+                            let mut b = String::new();
+                            if atoms.with_str(a, |t| b.push_str(t)).is_none() {
+                                b.push_str(&atoms.value(a).ok().flatten().ok_or("a regex's function of a regex or argument no atom")?);
+                            }
+                            Ok(b)
+                        };
+                        let rx: Option<(TextFn, u64)> = match dfn {
+                            DeviceFn::RegexReplace => {
+                                let (pattern, with) = (name_of(1)?, name_of(2)?);
+                                if with.contains('$') {
+                                    return Err("a regex's replacement naming a group ($)");
+                                }
+                                let r = crate::code_rule_dsl::text::table::replacer(&pattern).map_err(|_| "a regex the device's replacement has no automata of")?;
+                                Some((TextFn::RxReplace, r.automaton.at as u64))
+                            }
+                            DeviceFn::Text { f: F::RxGroup | F::RxExtract, .. } => {
+                                use crate::code_rule_dsl::text::table::{Group, group_program};
+                                let group = if name.as_str() == "rx_extract" {
+                                    let Some(Val::Const(i)) = args.get(2).map(|&a| val(a)) else { return Err("rx_extract of a group not a constant") };
+                                    Group::Index(usize::try_from(i).map_err(|_| "rx_extract of a negative group")?)
+                                } else {
+                                    Group::Name(name_of(2)?)
+                                };
+                                let g = group_program(&name_of(1)?, &group).map_err(|_| "a capture group the device has no program of")?;
+                                // Its scratch (64 bytes a unit) within a SIMD group's (`CP_RX_WORDS`).
+                                if g.scratch * 16 > rerail_join_classes::device::RX_WORDS {
+                                    return Err("a capture group's program past a SIMD group's scratch");
+                                }
+                                Some((TextFn::RxGroup, g.automaton.at as u64))
+                            }
+                            _ => None,
+                        };
+                        c.automata |= rx.is_some();
+                        let f = match dfn {
+                            DeviceFn::Text { f, .. } => f,
+                            _ => F::Lower,
+                        };
+                        let (f, nums, set) = match f {
+                            _ if let Some((form, _)) = rx => (form, 0, false),
+                            F::Head => (TextFn::Head, 0, false),
+                            F::Dir => (TextFn::Dir, 0, false),
+                            F::Substr => (TextFn::Substr, 2, false),
+                            F::Slice => (TextFn::Slice, 2, false),
+                            F::SqlSubstr => (TextFn::SqlSubstr, 2, false),
+                            F::AsciiLower => (TextFn::AsciiLower, 0, false),
+                            F::AsciiUpper => (TextFn::AsciiUpper, 0, false),
+                            F::PkgUp => (TextFn::PkgUp, 1, false),
+                            F::Trim => (TextFn::Trim, 0, false),
+                            F::LTrim => (TextFn::LTrim, 0, false),
+                            F::TrimSet => (TextFn::TrimSet, 0, true),
+                            F::LTrimSet => (TextFn::LTrimSet, 0, true),
+                            F::RTrimSet => (TextFn::RTrimSet, 0, true),
+                            _ => return Err("a text function the device's class has no form of"),
+                        };
+                        // Kept by its chain from a source symbol, an input's column's (or a kept text of one), where
+                        // its other arguments are constants.
+                        let consts: Option<Vec<i64>> = args[1..].iter().map(|a| match *a { Key::Const(c) => Some(c), Key::Slot(_) => None }).collect();
+                        let kept = match (args.first(), consts) {
+                            (Some(&Key::Slot(x)), Some(consts)) if !test => {
+                                let from = if made & 1 == 0 && j.steps.iter().any(|s| matches!(s, Step::Atom { binds, .. } if binds.iter().any(|&(_, b)| b == x))) {
+                                    Some((x, String::new()))
+                                } else {
+                                    chains.get(&x).cloned()
+                                };
+                                from.and_then(|(src, chain)| {
+                                    let chain = format!("{chain}/{name}{consts:?}");
+                                    let id = crate::code_rule_dsl::text::automata::text_functions(&chain)?;
+                                    if !found {
+                                        chains.insert(to, (src, chain));
+                                    }
+                                    Some((id, val(Key::Slot(src))))
+                                })
+                            }
+                            _ => None,
+                        };
+                        c.kept |= kept.is_some();
+                        let (n0, n1) = (if nums > 0 { Some(num(1)?) } else { None }, if nums > 1 { Some(num(2)?) } else { None });
+                        let y = if f == TextFn::RxReplace { Some(text(2)?) } else if set { Some(text(1)?) } else { None };
+                        let part = ClassPart::func_text(f, text(0)?, y, n0, n1, to, found, test, kept)?;
+                        match rx {
+                            Some((_, at)) => part.automata_at(at),
+                            None => part,
+                        }
+                    }
+                    _ => return Err("a function the device's class has no form of"),
+                }
+            }
             _ => return Err("a part the device has no form of"),
         };
         c.parts.push(part);
     }
     let mut head = Vec::with_capacity(j.out.len());
-    for t in &j.out {
+    let mut made = Vec::new();
+    for (col, t) in j.out.iter().enumerate() {
         head.push(match *t {
-            Term::Slot(s) if plan.made_head.contains(&s) => return Err("a head term the walk makes (a text)"),
+            Term::Slot(s) if plan.made_head.contains(&s) => {
+                c.made.push(col);
+                if !made.contains(&s) {
+                    made.push(s);
+                }
+                Val::Slot(s)
+            }
             Term::Slot(s) => val(Key::Slot(s)),
             Term::Const(v) => Val::Const(v),
-            Term::Cat(..) => return Err("a head term a cat"),
+            Term::Cat(..) => {
+                let s = plan.cat_head.iter().find(|c| c.0 == col).ok_or("a joined head of no slot")?.1;
+                c.made.push(col);
+                made.push(s);
+                Val::Slot(s)
+            }
         });
     }
     c.slots = head.iter().filter_map(|v| match *v {
         Val::Slot(s) => Some(s),
         Val::Const(_) => None,
     }).collect();
-    c.parts.push(ClassPart::emit_of(0, &head)?);
+    c.parts.push(ClassPart::emit_of(0, &head)?.head_texts(&made)?);
+    c.texts |= !made.is_empty();
     Ok(c)
 }

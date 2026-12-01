@@ -1436,6 +1436,7 @@ use rerail_blocks::vector::Vector;
             assert_eq!(report.as_ref().is_some_and(|r| r.refused.is_none()), device, "{report:?}");
             if device {
                 assert!(report.as_ref().is_some_and(|r| r.made > 1000), "texts made on the device: {report:?}");
+                assert_eq!(report.as_ref().map(|r| r.classes), Some(rules.len() as u32), "each rule its class: {report:?}");
             }
             let counts = super::super::step_counts(&db, "dev_text").unwrap();
             let ranged = (super::super::step_ranged(&db, "dev_text").unwrap(), super::super::unwalked_steps(&db, "dev_text").unwrap());
@@ -1531,7 +1532,7 @@ use rerail_blocks::vector::Vector;
             super::super::run(&db, "dev_keep", 0).unwrap();
             let report = super::take_report();
             if device {
-                assert!(report.as_ref().is_some_and(|r| r.refused.is_none()), "on the device: {report:?}");
+                assert!(report.as_ref().is_some_and(|r| r.refused.is_none() && r.classes == 2), "on the device, each rule its class: {report:?}");
             }
             super::super::close(&db, "dev_keep").unwrap();
             let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
@@ -2069,7 +2070,11 @@ use rerail_blocks::vector::Vector;
         // Each case on the device, then on the CPU. The device first: a
         // text the host makes (a lower past ASCII) is kept for the runs after it (the rolling cache), so only the
         // first run is refused.
-        for (case, rules, on_device) in [("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("made keys", &keyed[..], true)] {
+        // The regexes' functions alone, replacements and capture groups: each its join class's (decision 0724), its
+        // automata or program walked where the automata block holds them.
+        let regexes: Vec<String> = rules.iter().filter(|r| r.contains("replace") || r.contains("rx_")).cloned().collect();
+        assert_eq!(regexes.len(), 13);
+        for (case, rules, on_device) in [("regexes", &regexes[..], true), ("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("made keys", &keyed[..], true)] {
             let mut got = Vec::new();
             for device in [true, false] {
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
@@ -2086,6 +2091,9 @@ use rerail_blocks::vector::Vector;
                     let r = report.as_ref().expect("a device report");
                     if on_device {
                         assert!(r.refused.is_none(), "{case}: {r:?}");
+                    }
+                    if case == "regexes" {
+                        assert_eq!(r.classes, rules.len() as u32, "{case}: each rule its class: {r:?}");
                     }
                     if case == "arena" {
                         assert!(r.made > 2000 && r.arena_reruns == 0 && r.remaps >= 1, "{case}: texts made in an arena that grew in place: {r:?}");

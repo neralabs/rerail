@@ -1,7 +1,7 @@
 //! The text parts: a text a row makes, read where its atom's bytes lie, and the tests of it.
 
 use crate::chunk::{CHUNK, Chunk};
-use crate::parts::{Step, Val};
+use crate::parts::{Next, Step, Val};
 
 /// Atom `v`'s bytes in the atoms' directory `atoms`: none for a value no run of them holds.
 #[inline(always)]
@@ -116,8 +116,8 @@ pub struct SubTextSetup {
 
 impl<const S: usize> Step<S> for SubText {
     type Setup<'a> = SubTextSetup;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &SubTextSetup, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &SubTextSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         for &r in &at[..n] {
@@ -183,8 +183,8 @@ impl TextIsSetup {
 
 impl<const S: usize> Step<S> for TextIs {
     type Setup<'a> = TextIsSetup;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextIsSetup, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &TextIsSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         // A site of atoms' ids: a `y` no atom is equals no text (the walk compares the ids).
@@ -478,8 +478,8 @@ pub fn lit_replace(x: &[u8], y: &[u8], z: &[u8]) -> Vec<u8> {
 
 impl<const S: usize> Step<S> for MadeText {
     type Setup<'a> = MadeTextSetup;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &MadeTextSetup, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &MadeTextSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let mut buf = s.buf.borrow_mut();
@@ -561,8 +561,8 @@ pub struct TextCmpSetup {
 
 impl<const S: usize> Step<S> for TextCmp {
     type Setup<'a> = TextCmpSetup;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextCmpSetup, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &TextCmpSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let (mut x, mut y) = (Vec::new(), Vec::new());
@@ -603,8 +603,8 @@ pub struct TextTestSetup {
 
 impl<const S: usize> Step<S> for TextTest {
     type Setup<'a> = TextTestSetup;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextTestSetup, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &TextTestSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let mut x = Vec::new();
@@ -647,8 +647,8 @@ pub struct TextOpSetup {
 
 impl<const S: usize> Step<S> for TextOp {
     type Setup<'a> = TextOpSetup;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &TextOpSetup, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &TextOpSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let (mut x, mut y) = (Vec::new(), Vec::new());
@@ -758,8 +758,8 @@ impl<'a> FuncSetup<'a> {
 
 impl<const S: usize> Step<S> for Func {
     type Setup<'a> = FuncSetup<'a>;
-    #[inline(always)]
-    fn run<N: FnMut(&mut Chunk<S>)>(s: &FuncSetup<'_>, c: &mut Chunk<S>, next: &mut N) {
+    #[inline(never)]
+    fn run(s: &FuncSetup<'_>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let mut buf = Vec::new();

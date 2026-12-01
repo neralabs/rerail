@@ -4619,6 +4619,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-class-lab"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rerail-blocks",
+ "rerail-join-classes",
+]
+
+[[package]]
 name = "rerail-clif"
 version = "0.1.0"
 dependencies = [

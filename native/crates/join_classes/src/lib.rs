@@ -9,11 +9,13 @@
 //! Parts read where the data lies (a relation's sealed columns a chunk at a time, `Rows::read_range`), and what a part
 //! is set up with (its columns, slots, constants) is its `Setup`, made once a run.
 
+pub mod capture;
 pub mod chunk;
 pub mod class;
 mod classes;
 pub mod device;
 pub mod parts;
+pub mod replay;
 pub mod rowprog;
 pub mod text;
 pub mod view;

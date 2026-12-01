@@ -62,6 +62,10 @@ use rerail_blocks::vector::Vector;
         let mut device = Device::default();
         println!("{:>9} {:>9} {:>10}  {:<5} capture", "cpu ms", "solve ms", "rows", "rows");
         for path in captures {
+            // A run of its own (decision 0442), as the engine's every call is: the run's settings read once as it first
+            // needs them, not from the environment at each read (outside a run, `profile::setting` reads each time; a
+            // hot path's then measured the environment).
+            let _run = rerail_prof::code_rule_dsl::logic::profile::test_run();
             let store = crate::code_rule_dsl::fixtures::temp();
             drop(crate::content_store::ContentStore::open(&store).unwrap());
             let db = Connection::open(&store).unwrap();
@@ -140,7 +144,12 @@ use rerail_blocks::vector::Vector;
             println!("  {}", path.file_name().unwrap().to_string_lossy());
             // The walk's rows, which the class's must be, whether or not the replay gives the run's.
             let mut walked: Option<Vec<Vec<String>>> = None;
+            // `RERAIL_RELATIONAL_LAB_SIDES=walk` or `class`: that side's runs alone (a profile of one side).
+            let sides = std::env::var("RERAIL_RELATIONAL_LAB_SIDES").ok();
             for (label, class) in [("walk", false), ("class", true)] {
+                if sides.as_deref().is_some_and(|s| s != label) {
+                    continue;
+                }
                 let (mut best, mut best_p) = (f64::INFINITY, f64::INFINITY);
                 let mut same = Vec::new();
                 let mut each = Vec::new();
@@ -166,6 +175,14 @@ use rerail_blocks::vector::Vector;
                     }
                 }
                 println!("    {label:<5} {best:>9.1} ms thread CPU, {best_p:>9.1} ms process CPU, best of {repeat} ({}): rows as the run's {same:?}, as the walk's", each.iter().map(|t| format!("{t:.1}")).collect::<Vec<_>>().join(", "));
+            }
+            // `RERAIL_CLASS_CAPTURE`: the stratum checked once (each class aside, then its walk), its joins' runs written
+            // as class captures for the class lab (`class_site::capture`).
+            if std::env::var_os("RERAIL_CLASS_CAPTURE").is_some() {
+                load(&db, true);
+                super::super::open(&db, &spec).unwrap();
+                super::super::checking_join_classes(|| super::super::run(&db, &name, 0)).unwrap();
+                super::super::close(&db, &name).unwrap();
             }
             // Profiled (`step_profile`): the stratum by its walks, by its classes, and by its classes counting the keys
             // they look up (apart, as counting them takes time); each join's class parts, walk against class.
@@ -354,15 +371,18 @@ use rerail_blocks::vector::Vector;
                 let look = |s: &super::super::JoinSteps| -> [u64; super::super::LOOKUPS] { std::array::from_fn(|x| s.lookups.get(i..(i + span).min(n)).map_or(0, |l| l.iter().map(|a| a[x]).sum())) };
                 let rows = if i < n { [c.rows[i][0], c.rows[(i + span).min(n) - 1][1]] } else { [c.rows.last().map_or(0, |r| r[1]); 2] };
                 let p = PartProfile { capture: capture.to_owned(), join: join.clone(), part: if span > 1 { format!("{part} {i}..{}", i + span) } else { format!("{part} {i}") }, rows, ns: [sum(&w.ns), sum(&c.ns)], lookups: [look(w), look(c)], distinct: look(k)[4] };
-                // A class part's lookups are at most its walk's: a key a chunk's rows share is looked up once.
-                if matches!(part.as_str(), "Probe" | "Semi" | "Anti" | "Agg") {
-                    assert!(p.lookups[1][0] <= p.lookups[0][0], "{capture}: {join}: {} looks up {} keys, its walk {}", p.part, p.lookups[1][0], p.lookups[0][0]);
-                }
                 let per = |l: u64, d: u64| if d == 0 { "-".to_owned() } else { format!("{:.1}", l as f64 / d as f64) };
                 println!("      {:<10} {:>5} {:>17} | {:>9.1} {:>9} {:>8} {:>8} {:>9} {:>8} {:>7} | {:>9.1} {:>9} {:>8} {:>9} {:>8} | {:>8}",
                     part, if span > 1 { format!("{i}..{}", i + span) } else { i.to_string() }, format!("{}:{}", rows[0], rows[1]),
                     p.ns[0] as f64 / 1e3, p.lookups[0][0], p.lookups[0][5], p.lookups[0][1], p.lookups[0][2], p.lookups[0][3], per(p.lookups[0][0], p.distinct),
                     p.ns[1] as f64 / 1e3, p.lookups[1][0], p.lookups[1][1], p.lookups[1][2], per(p.lookups[1][0], p.distinct), p.distinct);
+                // A class part's lookups are at most its walk's, the walk's memo's answers counted (a probe by a
+                // constant: the walk looks its key up once and answers it from its memo after): a key a chunk's rows
+                // share is looked up once.
+                if matches!(part.as_str(), "Probe" | "Semi" | "Anti" | "Agg") {
+                    let walk = p.lookups[0][0] + p.lookups[0][5];
+                    assert!(p.lookups[1][0] <= walk, "{capture}: {join}: {} looks up {} keys, its walk {} and {} from its memo; the walk's steps' lookups {:?}, the class's {:?}", p.part, p.lookups[1][0], p.lookups[0][0], p.lookups[0][5], w.lookups, c.lookups);
+                }
                 out.push(p);
             }
         }

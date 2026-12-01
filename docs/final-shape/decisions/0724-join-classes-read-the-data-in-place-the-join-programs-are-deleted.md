@@ -146,7 +146,22 @@ the CPU (8.7 s against 10.3 s process CPU).
   and a dotted cat), and the device module's `a_text_test_on_the_device_shares_its_verdicts_with_the_cpu`, now
   asserting its stratum ran as its class: a verdict the CPU kept is the one taken, and those the class made are the
   CPU's after.
+- Step 4, text functions and made heads (2026-11-30): a `Func` of setfix's `TextPart::Func` is `cp_func` too, by
+  `caps::device_fn`: a function of texts to a text (`cp_fn_text`: head, dir, substr, slice, the SQL substr, ASCII
+  lower and upper, the package's parent, the trims; the program's `TEXTFN_*` numbering) or to a number
+  (`cp_fn_num`: compare, length, instr). A text function over a symbol, or over a kept chain's text, keeps its text
+  in the store's one rolling cache by the chain's id (`text::automata::text_functions`, `setfix::kept_text`'s
+  naming), so the CPU and the device find each other's. A head's made texts (`Plan::made_head`) and a joined head
+  (`Term::Cat`, a trailing `MadeText`) are made into the launch's arena, each kept one value there (`cp_canon`: a
+  table of the arena's texts, a full table a relaunch); the emit's `cp_head_texts` takes a found one's atom, and the
+  host names the rest once the run is done (`name_texts`, `Report::made`). A held cat that is read as a text past
+  its holder is made, not held. A recursive head of made texts is refused for now (its rounds would read the texts
+  as symbols before they are named). The class runs record each step's counts as the CPU's class does
+  (`DeviceClass::step_counts`, from `step_outs`' rule): each part's rows out, and a scan's, a probe's or a filter's
+  passed counts (`cp_passed`, `CTL_PASSED`: its matches, then each passed bit's rows). Tests: the device module's
+  `text_tests_on_the_device_are_the_cpus` (each rule its class; texts made on the device; its rows and counts per
+  step the CPU's), and its kept-texts and verdict tests now asserting their classes.
 - Step 4, still to build: device forms of views (read in place through their directories, `vread`, by their own
-  indexes: a view kind is a view not in a block), `NodeText`, the other `Func` forms (the text functions); lattice heads of recursive
-  components; the generator named from `setfix::join_shape_parts`; the index builds (`ix_*`) out of
+  indexes: a view kind is a view not in a block), `NodeText`, the other `Func` forms (Unicode lower, the regex
+  replacement and extraction, `StrJoin`); lattice heads of recursive components; recursive heads of made texts; the generator named from `setfix::join_shape_parts`; the index builds (`ix_*`) out of
   `join_stages.uglykl`; then the program deleted.

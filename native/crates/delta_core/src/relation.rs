@@ -565,6 +565,31 @@ impl Relation {
         (&ix.rows.as_slice()[lo..hi], marks)
     }
 
+    /// `group`'s rows whose place's tag is the key's (`Index::marks`, decision 0671: `mark_tag` of `h`), each given
+    /// to `f`: a row of another key in the bucket is passed over on its mark, its columns unread. An index of no marks
+    /// gives every row.
+    #[inline]
+    pub fn group_of_tag(&self, i: usize, h: u64, mut f: impl FnMut(u32)) {
+        let ix = self.index_at(i);
+        let offs = ix.offs.as_slice();
+        if offs.is_empty() {
+            return;
+        }
+        let b = (h & ix.mask) as usize;
+        let (lo, hi) = (offs[b] as usize, offs[b + 1] as usize);
+        let (rows, marks) = (ix.rows.as_slice(), ix.marks.as_slice());
+        if marks.len() != rows.len() {
+            rows[lo..hi].iter().for_each(|&r| f(r));
+            return;
+        }
+        let tag = mark_tag(h);
+        for (&r, &m) in rows[lo..hi].iter().zip(&marks[lo..hi]) {
+            if m & !MARK_SAME == tag {
+                f(r);
+            }
+        }
+    }
+
     /// Index `i`'s buckets, each its rows before liveness and key equality (`group`'s, every one): none for an index
     /// of no buckets.
     pub fn buckets(&self, i: usize) -> impl Iterator<Item = &[u32]> + '_ {

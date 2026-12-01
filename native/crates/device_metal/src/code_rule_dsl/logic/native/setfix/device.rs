@@ -3019,7 +3019,7 @@ pub(in crate::code_rule_dsl) fn run(rules: &[(&Plan, &JoinRule, usize)], store: 
 }
 
 fn run_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<Vector<u64>, String> {
-    let why = match classes(rules, store) {
+    let why = match classes(rules, store, names) {
         Ok(cs) => return on_lane("stratum join classes", rules.len(), || run_classes(rules, cs, store, names, fresh)),
         Err(why) => why,
     };
@@ -3036,7 +3036,7 @@ fn run_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, fr
 /// one chain of phases (`rerail_join_classes::device::run`) reading its inputs where their blocks hold them, with the
 /// head's rows it holds already, where it holds some, in their block: or why one has none, counted (the stratum is
 /// then the join program's).
-fn classes(rules: &[(&Plan, &JoinRule, usize)], store: &Store) -> Result<Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, &'static str> {
+fn classes(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner) -> Result<Vec<(usize, super::DeviceClass, Option<crate::code_rule_dsl::facts::rows::InBlock>)>, &'static str> {
     let refuse = |why: &'static str| {
         crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", why, 1);
         Err(why)
@@ -3044,7 +3044,7 @@ fn classes(rules: &[(&Plan, &JoinRule, usize)], store: &Store) -> Result<Vec<(us
     let mut out = Vec::new();
     for k in live(rules) {
         let (_, j, h) = rules[k];
-        let c = match super::device_class(j, &[], &super::Inputs) {
+        let c = match super::device_class(j, &[], &super::Inputs, &names.atoms) {
             Ok(c) => c,
             Err(why) => return refuse(why),
         };
@@ -3103,6 +3103,8 @@ struct ClassStratum {
     /// The automata its text tests walk (their block), where a rule has one, and the store's atoms whose one rolling
     /// cache keeps their verdicts.
     automata: Option<(Arc<crate::code_rule_dsl::text::automata::Automata>, Arc<crate::content_store::atoms::Atoms>)>,
+    /// The store's atoms, which name its heads' made texts no atom was (`name_texts`).
+    store_atoms: Arc<crate::content_store::atoms::Atoms>,
 }
 
 /// The atoms' directory of the store's atoms now, for classes whose parts read or make texts (`texts`; none else).
@@ -3168,14 +3170,14 @@ impl ClassStratum {
         // A rule's queues' first room: the most rows the planner expects of a stage of it.
         let most = cs.iter().map(|(k, ..)| rules[*k].0.est.iter().flatten().fold(0.0_f64, |m, &e| m.max(e * EST_MARGIN)).ceil() as usize).collect();
         let atoms = class_atoms(cs.iter().any(|c| c.1.texts), names)?;
-        let automata = cs.iter().any(|c| c.1.automata).then(|| (crate::code_rule_dsl::text::automata::automata(), Arc::clone(&names.atoms)));
-        Ok(ClassStratum { cs, heads, of, most, atoms, automata })
+        let automata = cs.iter().any(|c| c.1.automata || c.1.kept).then(|| (crate::code_rule_dsl::text::automata::automata(), Arc::clone(&names.atoms)));
+        Ok(ClassStratum { cs, heads, of, most, atoms, automata, store_atoms: Arc::clone(&names.atoms) })
     }
 
     /// Its rules and heads as the device runs them.
     fn runs(&self) -> (Vec<rerail_join_classes::device::RuleRun<'_>>, Vec<rerail_join_classes::device::HeadRun<'_>>) {
         use rerail_join_classes::device::{HeadRun, RuleRun};
-        let runs = self.cs.iter().zip(&self.of).zip(&self.most).map(|(((_, c, _), &at), &most)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most, atoms: self.atoms.as_ref().filter(|_| c.texts), automata: self.automata.as_ref().filter(|_| c.automata).map(|a| a.0.block()), kept: self.automata.as_ref().filter(|_| c.automata).map(|a| (a.1.kept().block(), a.1.kept().at())) }).collect();
+        let runs = self.cs.iter().zip(&self.of).zip(&self.most).map(|(((_, c, _), &at), &most)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most, atoms: self.atoms.as_ref().filter(|_| c.texts), automata: self.automata.as_ref().filter(|_| c.automata).map(|a| a.0.block()), kept: self.automata.as_ref().filter(|_| c.automata || c.kept).map(|a| (a.1.kept().block(), a.1.kept().at())) }).collect();
         let hruns = self.heads.iter().map(|(_, _, hb, held)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block) }).collect();
         (runs, hruns)
     }
@@ -3187,9 +3189,15 @@ impl ClassStratum {
         if ran.over {
             return Err("a sum past 64 bits in a join class".into());
         }
-        let ClassStratum { cs, heads, .. } = self;
+        let ClassStratum { cs, heads, store_atoms, .. } = self;
         let mut out = rerail_blocks::vector![0; rules.len()];
         rep.classes = cs.len() as u32;
+        // Each rule's counts per step, as its class's on the CPU (`DeviceClass::step_counts`).
+        for ((k, c, _), (counts, passed)) in cs.iter().zip(ran.counts.iter().zip(&ran.passed)) {
+            class_counted(rules[*k].1, c, counts, passed);
+        }
+        // Every relation a class reads is read in its block, where it lies.
+        rep.in_place = cs.iter().map(|c| c.1.blocks.len() as u32).sum();
         rep.programs += ran.launches;
         rep.gpu_seconds += ran.seconds;
         rep.rows = ran.rows.iter().map(|&n| u64::from(n)).sum();
@@ -3202,6 +3210,14 @@ impl ClassStratum {
             drop(hb);
             // SAFETY: the run is done, and wrote every value of its `n` rows, within the rows reserved.
             unsafe { part.written(n) };
+            // Its columns of made texts no atom was: named now, each text one value (the classes kept it one).
+            let mut cols: Vec<usize> = cs.iter().filter(|c| rules[c.0].2 == h).flat_map(|c| c.1.made.iter().copied()).collect();
+            cols.sort_unstable();
+            cols.dedup();
+            if !cols.is_empty() {
+                let arena = ran.arena.as_ref().ok_or("a head of made texts of a launch with no arena")?;
+                rep.made += name_texts(arena, &part, n as usize, &cols, &store_atoms)? as u64;
+            }
             fresh[h].place(super::Placed::Part(part), None);
             let first = cs.iter().find(|c| rules[c.0].2 == h).map(|c| c.0).expect("a head's rule");
             out[first] = u64::from(n);
@@ -3537,7 +3553,7 @@ pub(in crate::code_rule_dsl) fn submit(rules: &[(&Plan, &JoinRule, usize)], stor
 
 fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner) -> Result<Option<u64>, String> {
     // A stratum the join classes run: its first launch encoded into the wave's batch.
-    if let Ok(cs) = classes(rules, store) {
+    if let Ok(cs) = classes(rules, store, names) {
         return submit_classes(rules, cs, store, names);
     }
     let _in = in_device();
@@ -5182,7 +5198,13 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         for k in live(rules) {
             let (_, j, h) = rules[k];
             let i = heads.iter().position(|&x| x == h).ok_or("a rule's head outside its component")?;
-            match super::device_class(j, &[], &comp) {
+            match super::device_class(j, &[], &comp, &names.atoms) {
+                Ok(c) if !c.made.is_empty() => {
+                    // Its texts named only once the run is done, where its rounds read them as symbols before.
+                    let why = "a recursive head of made texts";
+                    count(why, 1);
+                    return Ok(Err(why));
+                }
                 Ok(mut c) => {
                     c.parts.last_mut().expect("an emit's record").rel = blocks[i].at as u64;
                     cs.push((at + k, seed, c, i));
@@ -5197,7 +5219,7 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
     let atoms = class_atoms(cs.iter().any(|c| c.2.texts), names)?;
     let automata = cs.iter().any(|c| c.2.automata).then(crate::code_rule_dsl::text::automata::automata);
     let kept = names.atoms.kept();
-    let runs = |seed: bool| cs.iter().filter(|c| c.1 == seed).map(|(_, _, c, i)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: *i, guess: 0, atoms: atoms.as_ref().filter(|_| c.texts), automata: automata.as_ref().filter(|_| c.automata).map(|a| a.block()), kept: c.automata.then(|| (kept.block(), kept.at())) }).collect::<Vec<_>>();
+    let runs = |seed: bool| cs.iter().filter(|c| c.1 == seed).map(|(_, _, c, i)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: *i, guess: 0, atoms: atoms.as_ref().filter(|_| c.texts), automata: automata.as_ref().filter(|_| c.automata).map(|a| a.block()), kept: (c.automata || c.kept).then(|| (kept.block(), kept.at())) }).collect::<Vec<_>>();
     let (sr, dr) = (runs(true), runs(false));
     let hruns: Vec<HeadRun<'_>> = blocks.iter().map(|b| HeadRun { block: &b.facts.block, rel: b.relation(), held: None }).collect();
     let maps = comp.maps.borrow().clone();
@@ -5212,8 +5234,11 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
     }
     let mut made = rerail_blocks::vector![0u64; seeds.len() + deltas.len()];
     let order = cs.iter().filter(|c| c.1).chain(cs.iter().filter(|c| !c.1));
-    for ((k, ..), counts) in order.zip(&ran.counts) {
+    for ((k, _, c, _), (counts, passed)) in order.zip(ran.counts.iter().zip(&ran.passed)) {
         made[*k] = u64::from(*counts.last().unwrap_or(&0));
+        // Its counts per step, summed over the rounds, as one run's (`counted`'s).
+        let j = if *k < seeds.len() { seeds[*k].1 } else { deltas[*k - seeds.len()].1 };
+        class_counted(j, c, counts, passed);
     }
     let mut rep = Report { rules: (seeds.len() + deltas.len()) as u32, ..Report::default() };
     rep.programs += ran.launches;
@@ -5463,6 +5488,30 @@ fn fixpoint_here(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRul
 
 /// Columns `cols` of `part`'s first `n` rows, arena texts of `a`, stored as their symbols where they lie: the
 /// distinct texts interned at once. A value that is no arena text (a symbol, a lattice's top) stays as it is.
+/// `intern_texts` of a join class's head (decision 0724): the made texts of its columns `cols` in its first `n` rows,
+/// in its launch's arena (`StratumRan::arena`), named, each its symbol where its value lies: how many texts it named.
+fn name_texts(a: &rerail_join_classes::device::Arena, part: &Part, n: usize, cols: &[usize], atoms: &crate::content_store::atoms::Atoms) -> Result<usize, String> {
+    // copy: not block data: the columns' distinct texts, interned at once.
+    let mut values: Vector<i64> = cols.iter().flat_map(|&c| (0..n as u32).map(move |x| part.get(x, c))).filter(|&v| v < 0).collect();
+    values.sort_unstable();
+    values.dedup();
+    let strs = values.iter().map(|&v| {
+        let b = a.text(v).ok_or("a made text past the arena")?;
+        std::str::from_utf8(b).map_err(|_| "an arena text that is not UTF-8".to_owned())
+    }).collect::<Result<Vec<&str>, String>>()?;
+    let ids = atoms.intern_all(&strs).map_err(|e| format!("a join class's head's texts' symbols: {e}"))?;
+    let symbols: HashMap<i64, i64> = values.into_iter().zip(ids).map(|(v, id)| (v, i64::from(id))).collect();
+    for &c in cols {
+        for x in 0..n as u32 {
+            if let Some(&id) = symbols.get(&part.get(x, c)) {
+                // SAFETY: the device's work completed; this thread alone holds the relation now.
+                unsafe { part.put(x, c, id) };
+            }
+        }
+    }
+    Ok(symbols.len())
+}
+
 fn intern_texts(a: &mj::Arena, part: &Part, n: usize, cols: &[usize], names: &Interner) -> Result<(), String> {
     // copy: not block data: the columns' distinct texts, interned at once.
     let mut values: Vector<i64> = cols.iter().flat_map(|&c| (0..n as u32).map(move |x| part.get(x, c))).filter(|&v| v & mj::ARENA_TEXT != 0 && v != -1).collect();
@@ -6622,6 +6671,15 @@ fn shape_of(r: &Run<'_>, plan: &Plan) -> rerail_join_shapes::Shape {
         stages,
         head: plan.head.iter().enumerate().map(|(c, h)| if h.is_some() { None } else { plan.head_slots.get(c).map(|&s| s as u32) }).collect(),
         made_texts: plan.arena.clone(),
+    }
+}
+
+/// A class's run on the device (its parts' rows out `counts` and passed counts `passed`, `StratumRan`'s) into its
+/// rule's counts per step, one run's, as the CPU's class adds them (`class_site::run`).
+fn class_counted(j: &JoinRule, c: &super::DeviceClass, counts: &[u32], passed: &[Vec<u32>]) {
+    for (x, m) in j.counts.iter().zip(c.step_counts(1, counts, passed)) {
+        x[0].set(x[0].get() + m[0]);
+        x[1].set(x[1].get() + m[1]);
     }
 }
 
