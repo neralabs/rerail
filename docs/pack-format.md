@@ -290,8 +290,7 @@ violation codes it reports. `pack.json` restates none of it; `title`, `group`, `
 - **Tests.** The file's `.test` blocks are its own tests. Their fixtures may be written inline, or read from files
   outside `rules/` (`cases/<id>/…`) that `files` does not publish.
 - **Digest.** A rule's digest covers its text and the bytes of every file it includes, core's library among them, so
-  an edit to any of them, or a core update that changes the library, asks for the pack's approval again where it
-  needs one and checks the pack with the engine again.
+  an edit to any of them, or a core update that changes the library, checks the pack with the engine again.
 - **A pack the engine refuses.** A file the engine cannot read or check leaves the whole pack out, with the engine's
   words, as a JSON rule that does not compile does.
 - **When it runs.** After a session's writes, once the checkout is quiet or the turn ends, and in every scan: see

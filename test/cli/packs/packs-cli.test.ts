@@ -578,7 +578,7 @@ describe("a third party's pack", () => {
     for (const name of ["@acme/rerail-pack-acme-valid@1.0.0", "rerail-pack-lint@1.0.0"]) {
       expect(text.split(`${name} is not one of Rerail's packs, and Rerail has not reviewed it.`)).toHaveLength(2);
     }
-    expect(text).toContain("Its rules run in Log until a person reads them and approves this version (rerail rules approve rerail-pack-lint);");
+    expect(text).toContain("Its rules run as they are set, so in every repository that adds it, their steer text reaches the coding agent.");
     expect(text).not.toContain("valid@0.1.0 is not one of Rerail's packs");
   });
 

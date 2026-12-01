@@ -15,7 +15,6 @@ import {
   spelledCheckout,
 } from "../engine/catalog/repository-registry.js";
 import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
-import { awaitingApprovalOf } from "../engine/catalog/rule-approval.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
 import { checkouts, events, repositories, ruleAttachments, sessions } from "../engine/storage/schema.js";
@@ -290,12 +289,6 @@ const runs = (rule: EffectiveRule): boolean => rule.on && rule.configError === n
 /** The rules that are on and run in `checkout`, at any folder of its repository, as its own and its parents' settings leave them. */
 export function onRuleCount(database: RerailDatabase, checkout: CheckoutContext): number {
   return checkoutRules(database, checkout).filter(runs).length;
-}
-
-/** {@link onRuleCount}, and how many rules and packs that are on there run in Log waiting for a person's approval. */
-export function checkoutRuleCounts(database: RerailDatabase, checkout: CheckoutContext): { on: number; awaitingApproval: number } {
-  const rules = checkoutRules(database, checkout);
-  return { on: rules.filter(runs).length, awaitingApproval: awaitingApprovalOf(rules) };
 }
 
 /**

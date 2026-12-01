@@ -484,8 +484,8 @@ function installedStamp(home: string, directories: readonly string[], coreVersio
 
 /**
  * A stamp of every file the catalog's `.rerail` rules were read from: each rule file and each file it includes. The
- * `.rerail` runner reads them from disk, so an edit to any of them reloads the catalog, which gives the rule, and its
- * pack's approval, a new digest: an edit someone has not approved runs in Log, as a JSON rule's would.
+ * `.rerail` runner reads them from disk, so an edit to any of them reloads the catalog, which gives the rule a new
+ * digest, as an edit of a JSON rule does.
  */
 function rerailFilesStamp(catalog: RuleCatalog): string {
   const paths = new Set([...catalog.documents.values()].flatMap(document => (document.kind === "rerail" ? [document.rule.path, ...document.rule.includes.map(file => file.path)] : [])));

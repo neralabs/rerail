@@ -108,7 +108,7 @@ export function coreRerailLibrary(): string {
 
 /**
  * Each file `described` includes that is neither below its rule file's folder nor in core's library: a rule created by
- * you stores the first and leaves the second to core, so it can neither keep such a file nor have it approved.
+ * you stores the first and leaves the second to core, so it cannot keep such a file.
  */
 export function includesOutside(described: Pick<RerailDescription, "path" | "files">): string[] {
   const folder = physicalPath(dirname(described.path));
@@ -126,16 +126,6 @@ export function includesOutside(described: Pick<RerailDescription, "path" | "fil
  */
 export function ownRerailFiles(described: Pick<RerailDescription, "path" | "files">): Record<string, string> {
   return Object.fromEntries(ownFilesNow(described).flatMap(file => file.bytes === undefined ? [] : [[file.path, file.bytes.toString("utf8")]]));
-}
-
-/**
- * {@link ownRerailFiles} as the engine read them: undefined where one of them can't be read now, or its bytes are not
- * the ones whose SHA-256 the engine's reading holds, so a person is never shown other text than the one they approve.
- */
-export function ownRerailFilesAsRead(described: Pick<RerailDescription, "path" | "files">): Record<string, string> | undefined {
-  const files = ownFilesNow(described);
-  if (files.some(file => file.bytes === undefined || createHash("sha256").update(file.bytes).digest("hex") !== file.sha256)) return undefined;
-  return Object.fromEntries(files.map(file => [file.path, file.bytes!.toString("utf8")]));
 }
 
 /** Each file `described` reads from beside its rule file, by its `/` path relative to that folder, with its bytes now. */
@@ -156,15 +146,6 @@ function bytesAt(path: string): Buffer | undefined {
   } catch {
     return undefined;
   }
-}
-
-/**
- * `rule` as `rules approve` shows it before a person approves it: as the library stores it, its own files the bytes
- * the engine read ({@link ownRerailFilesAsRead}); undefined where one changed or went since.
- */
-export function shownRerailRuleOf(rule: Pick<RerailRule, "id" | "source" | "path" | "sha256" | "includes">): StoredRerailRule | undefined {
-  const files = ownRerailFilesAsRead({ path: rule.path, files: [{ path: rule.path, sha256: rule.sha256 }, ...rule.includes] });
-  return files === undefined ? undefined : { id: rule.id, source: rule.source, files };
 }
 
 /** `rule` as the library stores it: its file's text and the files it includes from beside it. */
@@ -194,7 +175,7 @@ export type CreatedRerailRuleRead = { readonly ok: true; readonly rule: RerailRu
 /**
  * The engine's reading of `described`'s rule, a rule outside a pack (yours or a worktree's), or why it is refused: the
  * engine's words, a limit a pack's `.rerail` rule has too, or a file it includes outside its folder and core's library
- * ({@link includesOutside}), which `rules approve` would not show. The engine refuses such an include already.
+ * ({@link includesOutside}), which the library would not store. The engine refuses such an include already.
  */
 export function createdRerailRuleOf(described: RrDescription, source: string): CreatedRerailRuleRead {
   if (!described.ok) return { ok: false, reason: described.error };

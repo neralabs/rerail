@@ -73,7 +73,7 @@ export class RrAuditRun {
 
   /**
    * The run, made as its child is about to start: a rule whose file changed since the catalog read it is left out,
-   * with a failure, so the child never reads text nobody approved. Undefined with no rule left.
+   * with a failure, so the child never reads text the catalog did not read. Undefined with no rule left.
    */
   #run(): RrRun | undefined {
     const { rules, failures } = unchangedRules(this.#placed);

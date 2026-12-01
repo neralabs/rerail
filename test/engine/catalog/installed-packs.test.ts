@@ -13,7 +13,6 @@ import { exportRulesDump, importRulesDump } from "../../../src/engine/catalog/ru
 import { PACK_COMPILE_CHECKS_FILE } from "../../../src/engine/catalog/pack-compile-checks.js";
 import { activeCoreVersion, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, readRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
 import { copyRerailRuleToLibrary, getLibraryRule } from "../../../src/engine/catalog/rule-library.js";
-import { approve, ruleSubject } from "../../../src/engine/catalog/rule-approval.js";
 import type { RuleMode } from "../../../src/engine/catalog/rule-mode.js";
 import type { RerailDatabase } from "../../../src/engine/storage/database.js";
 import { ruleSettings } from "../../../src/engine/storage/schema.js";
@@ -616,8 +615,6 @@ describe("a repository's rule configuration across installs", () => {
     installPackDirectory(v1, "tiny", undefined, "0.1.0");
     const { db, copyId } = await configuredRepository();
     const copy = getLibraryRule(db, copyId);
-    // The person's own edit: approved, so it runs in its mode.
-    approve(db, ruleSubject(copyId, copy!.payloadHash));
     const atV1 = loadRuleCatalog();
     const signatureV1 = ruleConfigurationSignature(db, atV1, REPOSITORY, []);
     const rulesV1 = effectiveRules(db, atV1);

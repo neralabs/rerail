@@ -13,7 +13,6 @@ import type * as RrRunner from "../../../../src/engine/rr/rr-runner.js";
 import { keptRerailDescriber } from "../../../../src/engine/catalog/rerail-rules/kept-rerail-descriptions.js";
 import { packCompileChecks, PACK_COMPILE_CHECKS_FILE } from "../../../../src/engine/catalog/pack-compile-checks.js";
 import type { RerailDescription } from "../../../../src/engine/catalog/rerail-rules/rerail-rule.js";
-import { packApprovalDigest } from "../../../../src/engine/catalog/rule-approval.js";
 import { catalogDigest, loadRuleCatalog, readRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
 import { setRuleSetting } from "../../../../src/engine/catalog/rule-configuration.js";
 import { readRulePack } from "../../../../src/engine/catalog/rule-packs.js";
@@ -92,7 +91,7 @@ describe("a pack's rules written in .rerail", { timeout: CHILD_TIMEOUT }, () => 
     expect(catalog.sources.has("rr-sample-print-call")).toBe(false);
   });
 
-  it("moves the rule's, the pack's and the approval's digests with a file the rule includes, and only that rule's", () => {
+  it("moves the rule's and the pack's digests with a file the rule includes, and only that rule's", () => {
     const directory = samplePack();
     const before = readRuleCatalog([directory]);
     appendFileSync(join(directory, LIBRARY), "// an edit\n");
@@ -101,7 +100,6 @@ describe("a pack's rules written in .rerail", { timeout: CHILD_TIMEOUT }, () => 
     expect(digest(after, "rr-sample-print-call")).not.toBe(digest(before, "rr-sample-print-call"));
     expect(digest(after, "rr-sample-assert")).toBe(digest(before, "rr-sample-assert"));
     expect(after.digest).not.toBe(before.digest);
-    expect(packApprovalDigest(after, after.packs.get("rr-sample")!)).not.toBe(packApprovalDigest(before, before.packs.get("rr-sample")!));
   });
 
   it("keeps the rule's digest wherever the pack is installed", () => {
@@ -110,15 +108,14 @@ describe("a pack's rules written in .rerail", { timeout: CHILD_TIMEOUT }, () => 
     expect(catalogDigest([there])).toBe(catalogDigest([here]));
   });
 
-  it("reads an installed pack again when a file its .rerail rule includes changes, so the edit waits for approval", () => {
-    // A folder install runs in Log until approved; the runner reads the files from disk, so the catalog must see an edit.
+  it("reads an installed pack again when a file its .rerail rule includes changes", () => {
+    // The runner reads the files from disk, so the catalog must see an edit.
     const installed = installPackDirectory(samplePack(), "rr-sample");
     const before = loadRuleCatalog();
     appendFileSync(join(installed, LIBRARY), "// an edit\n");
     const after = loadRuleCatalog();
     expect(after).not.toBe(before);
     expect(ruleDocumentDigest(after.documents.get("rr-sample-print-call")!)).not.toBe(ruleDocumentDigest(before.documents.get("rr-sample-print-call")!));
-    expect(packApprovalDigest(after, after.packs.get("rr-sample")!)).not.toBe(packApprovalDigest(before, before.packs.get("rr-sample")!));
     expect(loadRuleCatalog()).toBe(after);
   });
 

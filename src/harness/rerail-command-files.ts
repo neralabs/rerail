@@ -173,8 +173,8 @@ function createBody(agent: CommandFileAgent, { cli, packageRoot, shell }: AgentC
   return {
     text: createRuleInstructions({ cli, packageRoot, request: typedWords(agent, "rerail-create"), shell }),
     // `rules export --output` writes any path, so Claude Code asks before it runs; the others only read or propose a
-    // rule (`rules show` prints one). `rules approve` and `rules import` (whose `--approve` approves a whole dump) are
-    // never pre-approved: the host asks the person, whose approval it is, before it runs.
+    // rule (`rules show` prints one). `rules import` replaces the person's rules and is refused in a coding agent's
+    // session, so it is not listed.
     allowed: [`${cli} rules evidence *`, `${cli} rules show *`, `${cli} rules test *`, `${cli} rules add *`],
   };
 }

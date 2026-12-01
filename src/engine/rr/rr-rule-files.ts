@@ -1,7 +1,7 @@
 /**
- * Whether a `.rerail` rule's files on disk are still those the catalog read, approved and placed. The runner's child
- * reads the files when it runs, so a file edited since the catalog read it (before the catalog reads it again) would
- * run as the rule approved before the edit. Such a rule is left out of the run, with a failure that says which file
+ * Whether a `.rerail` rule's files on disk are still those the catalog read and placed. The runner's child reads the
+ * files when it runs, so a file edited since the catalog read it (before the catalog reads it again) would run with the
+ * placement and mode read before the edit. Such a rule is left out of the run, with a failure that says which file
  * changed.
  */
 import { createHash } from "node:crypto";
@@ -32,7 +32,7 @@ export function unchangedRules(rules: readonly RerailRuleEntry[]): { rules: Rera
     if (changed === undefined) unchanged.push(rule);
     else failures.push({
       ruleId: rule.id, clauseId: "run", code: "adapter-error", stage: "scan",
-      message: `The .rerail rule was not run: ${changed} changed since Rerail read it. It runs again once Rerail reads the rule again (and a person approves it, where its pack needs approval).`,
+      message: `The .rerail rule was not run: ${changed} changed since Rerail read it. It runs again once Rerail reads the rule again.`,
     });
   }
   return { rules: unchanged, failures };

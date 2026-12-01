@@ -8,20 +8,16 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runRuleApproveCommand } from "../../../src/cli/index.js";
 import { runRuleDraftCommand, type RuleDraftReport } from "../../../src/cli/rule-draft.js";
 import {
-  approve,
   CheckoutCatalogs,
   defaultRerailDatabasePath,
   getLibraryRule,
-  isApproved,
   listLibraryRules,
   listRepositoryRules,
   loadRuleCatalog,
   openRerailDatabase,
   recordCheckout,
-  ruleSubject,
   runRerailPolicies,
 } from "../../../src/engine/index.js";
 import { installPackDirectory } from "../../support/installed-packs.js";
@@ -115,28 +111,8 @@ function library(): string[] {
   }
 }
 
-/** Whether library rule `id` is approved as it is now. */
-function approvedNow(id: string): boolean {
-  const database = openRerailDatabase(defaultRerailDatabasePath());
-  try {
-    return isApproved(database, ruleSubject(id, getLibraryRule(database, id)!.payloadHash));
-  } finally {
-    database.$client.close();
-  }
-}
-
-/** Approve library rule `id` as it is now, as a person does. */
-function approveRule(id: string): void {
-  const database = openRerailDatabase(defaultRerailDatabasePath());
-  try {
-    approve(database, ruleSubject(id, getLibraryRule(database, id)!.payloadHash));
-  } finally {
-    database.$client.close();
-  }
-}
-
 describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () => {
-  it("stores it as your rule, runs it in Log until a person approves it, shows its file, and stores an edit of it", async () => {
+  it("stores it as your rule, runs it as it is set at once, shows its file, and stores an edit of it", async () => {
     const repo = repository({ "app/a.py": "print(1)\n" });
     const file = join(repo, "no-print.rerail");
     writeFileSync(file, printRule("local-no-print"));
@@ -145,13 +121,13 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
 
     expect(added).toMatchObject({ exit: 0, stderr: "" });
     expect(added.stdout).toContain("● Added local-no-print to ");
-    expect(added.stdout).toContain("It runs in Log until a person approves it: rerail rules approve local-no-print");
+    expect(added.stdout).not.toContain("Log");
     expect(library()).toContain("local-no-print");
     const database = openRerailDatabase(defaultRerailDatabasePath());
     try {
       const checkout = recordCheckout(database, repo);
       expect(listRepositoryRules(database, loadRuleCatalog(), checkout.repositoryKey).rules.map(rule => ({ id: rule.source.id, kind: rule.source.kind, mode: rule.mode })))
-        .toEqual([{ id: "local-no-print", kind: "library_rule", mode: "log" }]);
+        .toEqual([{ id: "local-no-print", kind: "library_rule", mode: "steer" }]);
       // The library keeps the file's text; the runner reads it from its file beside the database.
       const stored = getLibraryRule(database, "local-no-print")!.document;
       expect(stored.kind).toBe("rerail");
@@ -172,49 +148,15 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     expect((await run("show", ["local-no-print", "--repo", repo])).stdout).toBe(printRule("local-no-print", { description: "Log, never print." }));
   });
 
-  it("places it for the .rerail runner in Log, which runs it from its file, and where it steers once approved", async () => {
+  it("places it for the .rerail runner as it is set, which runs it from its file", async () => {
     const repo = repository({ "app/a.py": "x = 1\nprint(x)\n" });
     setUpTestRepository(repo);
     const file = join(repo, "no-print.rerail");
     writeFileSync(file, printRule("local-no-print"));
     expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
 
-    expect(placedRerailRules(repo)).toEqual([{ id: "local-no-print", placement: [{ folder: "", mode: "log" }] }]);
-    expect(await findingsOf(repo, "local-no-print")).toEqual([{ policy: "local-no-print", code: "P1", path: "app/a.py", line: 2 }]);
-    approveRule("local-no-print");
     expect(placedRerailRules(repo)).toEqual([{ id: "local-no-print", placement: [{ folder: "", mode: "steer" }] }]);
-  });
-
-  it("is approved as its file's text, which rules approve prints first", async () => {
-    const repo = repository();
-    const file = join(repo, "no-print.rerail");
-    writeFileSync(file, printRule("approved-no-print"));
-    expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
-
-    let output = "";
-    runRuleApproveCommand(["approved-no-print", "--repo", repo], () => "usage", { stdout: { write: text => (output += text) } }, defaultRerailDatabasePath());
-
-    expect(output).toBe(`● approved-no-print (code rule written in .rerail) has this content:\n${printRule("approved-no-print")}● Approved rule approved-no-print: it runs in the mode it is set to from the next edit.\n`);
-  });
-
-  it("is approved as its file's text then each file it includes from beside it, an invisible character written as its escape", async () => {
-    const repo = repository({ "lib/extra.rerail": ".decl extra_unused(n: node)\n" });
-    const file = join(repo, "no-print.rerail");
-    // U+202E turns the text after it around on a terminal, so what a person reads would not be what runs.
-    const source = printRule("approved-no-print").replace(".violation", '// a right-to-left override: \u202e\n#include "lib/extra.rerail"\n.violation');
-    writeFileSync(file, source);
-    expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
-
-    let output = "";
-    runRuleApproveCommand(["approved-no-print", "--repo", repo], () => "usage", { stdout: { write: text => (output += text) } }, defaultRerailDatabasePath());
-
-    expect(output).toBe([
-      "● approved-no-print (code rule written in .rerail) has this content:\n",
-      source.replace("\u202e", "\\u202e"),
-      "── lib/extra.rerail, which it includes ──\n.decl extra_unused(n: node)\n",
-      "● Approved rule approved-no-print: it runs in the mode it is set to from the next edit.\n",
-    ].join(""));
-    expect(output).not.toContain("\u202e");
+    expect(await findingsOf(repo, "local-no-print")).toEqual([{ policy: "local-no-print", code: "P1", path: "app/a.py", line: 2 }]);
   });
 
   it.each([
@@ -278,36 +220,30 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     expect(`${added.stdout}${added.stderr}`).toContain("b\\q.py");
   });
 
-  it("saves a coding agent's edit of your approved rule as a copy, which waits for a person's approval", async () => {
+  it("stores a coding agent's edit of your rule in place, as a person's", async () => {
     const repo = repository();
     const file = join(repo, "no-print.rerail");
     writeFileSync(file, printRule("local-no-print"));
     expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
-    approveRule("local-no-print");
 
     vi.stubEnv("CLAUDECODE", "1");
     try {
       writeFileSync(file, printRule("local-no-print", { description: "Log, never print." }));
       const added = await run("add", [file, "--repo", repo]);
       expect(added.exit).toBe(0);
-      expect(added.stdout).toContain("● local-no-print is approved, so this edit is saved as local-no-print-copy");
+      expect(added.stdout).toContain("● Added local-no-print to ");
     } finally {
       vi.unstubAllEnvs();
     }
-    expect(library()).toContain("local-no-print-copy");
-    const copy = await run("show", ["local-no-print-copy", "--repo", repo]);
-    expect(copy.stdout).toBe(printRule("local-no-print-copy", { description: "Log, never print." }));
-    // The approved rule is unchanged until a person approves the copy.
-    expect((await run("show", ["local-no-print", "--repo", repo])).stdout).toBe(printRule("local-no-print"));
-    expect(approvedNow("local-no-print")).toBe(true);
+    expect(library().filter(id => id.startsWith("local-no-print"))).toEqual(["local-no-print"]);
+    expect((await run("show", ["local-no-print", "--repo", repo])).stdout).toBe(printRule("local-no-print", { description: "Log, never print." }));
   });
 
-  it("tests a coding agent's edit of your approved rule without writing beside the database, placing it where rules add would", async () => {
+  it("tests a coding agent's edit of your rule without writing beside the database, placing it where rules add would", async () => {
     const repo = repository();
     const file = join(repo, "no-print.rerail");
     writeFileSync(file, printRule("tested-no-print"));
     expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
-    approveRule("tested-no-print");
     const createdRules = join(dirname(defaultRerailDatabasePath()), "created-rules");
     const before = readdirSync(createdRules).sort();
 
@@ -326,27 +262,6 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     expect(readdirSync(createdRules).sort()).toEqual(before);
   });
 
-  it("stores a coding agent's add of your approved rule, unchanged, as that rule, which stays approved and gets no copy", async () => {
-    const repo = repository();
-    const file = join(repo, "no-print.rerail");
-    writeFileSync(file, printRule("unchanged-no-print"));
-    expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
-    approveRule("unchanged-no-print");
-
-    vi.stubEnv("CLAUDECODE", "1");
-    let added: Awaited<ReturnType<typeof run>>;
-    try {
-      added = await run("add", [file, "--repo", repo]);
-    } finally {
-      vi.unstubAllEnvs();
-    }
-
-    expect(added).toMatchObject({ exit: 0, stderr: "" });
-    expect(added.stdout).toContain("● Added unchanged-no-print to ");
-    expect(added.stdout).not.toContain("runs in Log");
-    expect(library().filter(id => id.startsWith("unchanged-no-print"))).toEqual(["unchanged-no-print"]);
-    expect(approvedNow("unchanged-no-print")).toBe(true);
-  });
 });
 
 describe("an edited copy of a pack's .rerail rule", { timeout: CHILD_TIMEOUT }, () => {
@@ -390,7 +305,7 @@ describe("an edited copy of a pack's .rerail rule", { timeout: CHILD_TIMEOUT }, 
     expect(copy.stdout).toContain("Log it instead.");
     expect(copy.stderr).toContain("(lib/sample-calls.rerail)");
     expect(placedRerailRules(repo).find(rule => rule.id === "rr-sample-print-call-copy")).toEqual({
-      id: "rr-sample-print-call-copy", placement: [{ folder: "", mode: "log" }],
+      id: "rr-sample-print-call-copy", placement: [{ folder: "", mode: "steer" }],
     });
     // The copy runs from its own files, the pack's lib/ among them, and reports under its own id.
     writeFileSync(join(repo, "main.py"), 'print("starting")\n');

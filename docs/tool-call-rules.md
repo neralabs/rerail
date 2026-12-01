@@ -433,8 +433,7 @@ repository:
 rerail rules add no-force-push.draft.json
 ```
 
-It runs in Log until a person approves it: `rerail rules approve oss:no-force-push` or the dashboard
-([approval](rule-scoping.md#approval)).
+It runs at once, in the mode the draft sets.
 
 <details>
 <summary>Install options and Rerail's own rules</summary>

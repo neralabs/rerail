@@ -36,8 +36,6 @@ import {
   SqliteAuditStore,
   steerFeedback,
   upsertLibraryRule,
-  approve,
-  ruleSubject,
 } from "../../src/engine/index.js";
 import { createMergeAssistService, type GithubClient, setRepositoryStarted, SqliteSessionStore, type StoredConflict, writeConflicts } from "../../src/runtime/index.js";
 import {
@@ -120,8 +118,8 @@ function createCheckout(reposRoot: string, spec: CheckoutSpec, gitEnvironment: N
 /**
  * Installs this repository's `packs/<id>` into the scenario home as `rerail packs add <id>` does from the registry: the
  * package in the prefix's `node_modules` (here a link to the folder) and its version in the prefix's `package.json`, so
- * each loads as Rerail's own pack rather than one installed from a folder, which would wait for approval. The pack of an
- * `olderTokenRule` is a copy instead, as it was published for an earlier Rerail ({@link writeOlderTokenPack}).
+ * each loads as Rerail's own pack rather than one installed from a folder. The pack of an `olderTokenRule` is a copy
+ * instead, as it was published for an earlier Rerail ({@link writeOlderTokenPack}).
  */
 function installPacks(home: string, packIds: readonly string[], olderTokenRule?: OlderTokenRule): void {
   const prefix = installedPacksPrefix(home);
@@ -210,44 +208,6 @@ const NO_RAW_FETCH = regexRule(
   "fetch\\(\\s*[\"'`]/api/",
   "STOREFRONT-FETCH",
   "Call the API through the generated client in src/api/generated.",
-);
-
-const NO_INNER_HTML = regexRule(
-  "storefront-no-inner-html",
-  "steer",
-  "Storefront renders text through React, never by writing HTML strings into the page.",
-  "\\.innerHTML\\s*=",
-  "STOREFRONT-HTML",
-  "Render the text through React instead of assigning innerHTML.",
-);
-
-/** A rule created by you and approved, which a coding agent edited: its copy waits for approval. */
-const NO_ALERT = regexRule(
-  "storefront-no-alert",
-  "steer",
-  "Storefront shows messages in its toast, never with window.alert.",
-  "\\balert\\(",
-  "STOREFRONT-ALERT",
-  "Show the message in the toast instead of alert().",
-);
-
-const NO_DEFAULT_EXPORT = regexRule(
-  "storefront-no-default-export",
-  "log",
-  "Storefront modules use named exports, so renames show up in every import.",
-  "export\\s+default\\b",
-  "STOREFRONT-EXPORT",
-  "Export it by name instead of as the default.",
-);
-
-/** A rule in the storefront checkout's own `.rerail/rules`: the pack `worktree`, there and nowhere else. */
-const NO_LEGACY_CLIENT = regexRule(
-  "storefront-no-legacy-client",
-  "steer",
-  "This worktree moves off the legacy API client.",
-  "from\\s+[\"']\\./legacy-client[\"']",
-  "STOREFRONT-LEGACY",
-  "Import the generated client, not ./legacy-client.",
 );
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -643,33 +603,11 @@ function setUpAndStart(packIds: readonly string[], settings: readonly [string, b
   };
 }
 
-/**
- * A rule created by you, stored in the library and added to the whole repository: approved, as its author would, unless
- * `approved` is false (a rule a coding agent wrote, which runs in Log until a person approves it).
- */
-function addLibraryRule(rule: CodeRule, catalog: () => RuleCatalog, approved = true): Change["apply"] {
+/** A rule created by you, stored in the library and added to the whole repository. */
+function addLibraryRule(rule: CodeRule, catalog: () => RuleCatalog): Change["apply"] {
   return (db, repositoryKey, at) => {
-    const stored = upsertLibraryRule(db, catalog(), rule, "code", { now: at, createdAt: at });
-    if (approved) approve(db, ruleSubject(stored.document.rule.id, stored.payloadHash), at);
+    upsertLibraryRule(db, catalog(), rule, "code", { now: at, createdAt: at });
     addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: rule.id }, at);
-  };
-}
-
-/** An edited copy of By Rerail rule `sourceId`, stored as editing one stores it: `<id>-copy`, added where the original is, unapproved. */
-function addRerailRuleCopy(sourceId: string, catalog: () => RuleCatalog): Change["apply"] {
-  return addRuleCopy(() => catalog().documents.get(sourceId)!.rule as CodeRule, catalog);
-}
-
-/**
- * An edited copy of rule `original()`, stored as `rules add` stores one (of a By Rerail rule, or of your approved rule a
- * coding agent edited): `<id>-copy`, added to the whole repository, where the original is, unapproved.
- */
-function addRuleCopy(original: () => CodeRule, catalog: () => RuleCatalog): Change["apply"] {
-  return (db, repositoryKey, at) => {
-    const source = original(), sourceId = source.id;
-    const copy = { ...source, id: `${sourceId}-copy`, revision: source.revision + 1 };
-    upsertLibraryRule(db, catalog(), copy, "code", { copiedFromRuleId: sourceId, now: at, createdAt: at });
-    addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: copy.id }, at);
   };
 }
 
@@ -690,24 +628,6 @@ function plansFor(scenario: ScenarioName, catalog: () => RuleCatalog, now: numbe
         checkout: STOREFRONT,
         recordedAt: now - 20 * MINUTE,
         changes: [{ at: now - 20 * MINUTE, apply: (db, repositoryKey, at) => setRepositoryStarted(db, repositoryKey, true, at) }],
-        ...noSessions,
-      }];
-    case "awaiting-approval":
-      // Three rules a coding agent wrote into the library (as /rerail-create adds the rules it finds), an edited copy of
-      // a By Rerail rule, a coding agent's edited copy of your approved rule, and one in the checkout's own .rerail/rules:
-      // none approved but your rule.
-      return [{
-        checkout: { ...STOREFRONT, files: { ...STOREFRONT_FILES, ".rerail/rules/no-legacy-client.json": JSON.stringify(NO_LEGACY_CLIENT) } },
-        recordedAt: now - HOUR,
-        changes: [
-          { at: now - HOUR, apply: setUpAndStart(["typescript"]) },
-          { at: now - 30 * MINUTE, apply: addLibraryRule(NO_RAW_FETCH, catalog, false) },
-          { at: now - 29 * MINUTE, apply: addLibraryRule(NO_INNER_HTML, catalog, false) },
-          { at: now - 28 * MINUTE, apply: addLibraryRule(NO_DEFAULT_EXPORT, catalog, false) },
-          { at: now - 27 * MINUTE, apply: addRerailRuleCopy("typescript-eslint-no-explicit-any", catalog) },
-          { at: now - 26 * MINUTE, apply: addLibraryRule(NO_ALERT, catalog) },
-          { at: now - 25 * MINUTE, apply: addRuleCopy(() => NO_ALERT, catalog) },
-        ],
         ...noSessions,
       }];
     case "stopped":

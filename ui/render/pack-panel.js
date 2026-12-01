@@ -5,9 +5,9 @@
  * rules are grouped by how they start, each with its Steer or Log only tag; once added they run A to Z. Also the pack
  * badge, the Add / Remove control and the "Why suggested" box the catalog and the pack page share.
  */
-import { h, setContent, icon, searchIcon, pendingIcon } from "../dom.js";
+import { h, setContent, icon, searchIcon } from "../dom.js";
 import { fmt, plural } from "../format.js";
-import { awaitingApproval, categoryLabel, inPack, isRerailPack, isWorktreePack, packSuppressions, publisherLabel } from "../derive.js";
+import { categoryLabel, inPack, isRerailPack, isWorktreePack, packSuppressions, publisherLabel } from "../derive.js";
 import { data, ui, isAttached, keptPacks, reviewing, repoName } from "../state.js";
 import { SHEET_FILTER_AT, sheetRules, startGroups, suggestedReason } from "../pack-model.js";
 
@@ -93,16 +93,6 @@ function renderHead(pack, on) {
       h("span.grow"), on ? null : packAction(pack, { solid: true }))]);
 }
 
-/** While the pack waits for a person's approval: what that means, and Approve for what this version ships. */
-function approvalLine(pack) {
-  if (!awaitingApproval(pack)) return null;
-  const { kind, id, digest } = pack.approval.subject;
-  return h("div.welcome.warn", { role: "status" }, pendingIcon(), h("div", null,
-    h("b", null, "Waits for approval."),
-    h("p", null, "Rerail did not publish this version, so its rules run in Log, steering no one, until a person approves what it ships. Read what its rules tell the coding agent first."),
-    h("p.acts", null, h("button.btn.sm.solid", { "data-act": "approve", "data-i": id, "data-kind": kind, "data-digest": digest }, "Approve"))));
-}
-
 /** Why Rerail suggested the pack for this repository, when it did and said why. */
 function sheetWhy(reason) {
   return reason ? suggestedBox(`Suggested for ${repoName() || "this repo"}`, reason) : null;
@@ -110,8 +100,7 @@ function sheetWhy(reason) {
 
 function renderIntro(pack, on, suppressions) {
   const reason = suggestedReason(data.recommendations, pack.id);
-  setContent(sheet.intro, JSON.stringify(["intro", pack.id, on, suppressions, pack.approval ?? null, reason, repoName()]), () => [
-    approvalLine(pack),
+  setContent(sheet.intro, JSON.stringify(["intro", pack.id, on, suppressions, reason, repoName()]), () => [
     sheetWhy(reason),
     h("p.pintro", null, pack.covers, " ", on
       ? "Turn its rules on or off on its page in the menu."

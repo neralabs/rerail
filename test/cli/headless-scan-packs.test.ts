@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { runHeadlessScan, type ScanReport } from "../../src/cli/headless-scan.js";
-import { runRuleApproveCommand } from "../../src/cli/rule-approval-cli.js";
 import type { PackStore } from "../../src/setup/index.js";
 import { withExperiments } from "../support/environment/experiments.js";
 import { installPackDirectory, versionOf } from "../support/installed-packs.js";
@@ -147,7 +146,7 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
     expect(first.rules.map(rule => rule.ruleId)).toEqual(["needles-alpha", "own-rule"]);
   });
 
-  it("names the pack of every rule, and runs a pack kept in the repository in Log until a person approves it", async () => {
+  it("names the pack of every rule, and runs a pack kept in the repository as it is set", async () => {
     const root = checkout();
     const home = freshHome();
     const report = await scanIn(home, root);
@@ -158,17 +157,9 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
     ]);
     expect(report.rules.map(rule => [rule.ruleId, rule.source.packId, rule.mode])).toEqual([
       ["needles-alpha", "needles", "steer"],
-      ["own-rule", "own", "log"],
+      ["own-rule", "own", "steer"],
     ]);
-    expect(report.violations.map(violation => [violation.ruleId, violation.mode])).toEqual([["needles-alpha", "steer"], ["own-rule", "log"]]);
-
-    let listed = "";
-    expect(runRuleApproveCommand(["--repo", root], () => "usage", { stdout: { write: (text: string) => { listed += text; } } }, home.databasePath)).toBe(0);
-    expect(listed).toContain(`pack @neralabs/rerail-pack-own@0.1.0  (from the folder ${join(root, "packs", "own")})`);
-    expect(runRuleApproveCommand(["@neralabs/rerail-pack-own", "--repo", root], () => "usage", { stdout: { write: () => true } }, home.databasePath)).toBe(0);
-
-    const approved = await scanIn(home, root);
-    expect(approved.rules.map(rule => [rule.ruleId, rule.mode])).toEqual([["needles-alpha", "steer"], ["own-rule", "steer"]]);
+    expect(report.violations.map(violation => [violation.ruleId, violation.mode])).toEqual([["needles-alpha", "log"], ["own-rule", "log"]]);
   });
 
   it("runs the packs the file lists at the scan's commit: an edit changes the next scan, and --rules-ref reads the file at that ref", async () => {
@@ -274,7 +265,7 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
     expect(report.status).toBe("completed");
     expect(report.rulesSource).toEqual({ kind: "worktree" });
     expect(report.packs).toEqual([{ id: "needles", packageName: "@neralabs/rerail-pack-needles", version: "2.0.0", from: "home" }]);
-    expect(report.rules.map(rule => [rule.ruleId, rule.mode])).toEqual([["needles-beta", "steer"], ["tree-rule", "log"]]);
+    expect(report.rules.map(rule => [rule.ruleId, rule.mode])).toEqual([["needles-beta", "steer"], ["tree-rule", "steer"]]);
     expect(report.violations.map(violation => violation.ruleId)).toEqual(["needles-beta", "tree-rule"]);
     expect(npm.installs.length).toBe(installs);
 
@@ -283,7 +274,7 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
     expect((await scanIn(home, root, { packs: ["needles"] })).rules.map(rule => rule.ruleId)).toEqual(["needles-beta", "tree-rule"]);
   });
 
-  it("with --rules-ref, runs --pack from the home and leaves the ref's packs out; a pack installed from a folder runs in Log until approved", async () => {
+  it("with --rules-ref, runs --pack from the home and leaves the ref's packs out; a pack installed from a folder runs as it is set", async () => {
     const root = checkout();
     const home = freshHome();
     installPackDirectory(writePack(folder("rerail-extra-pack-"), "@acme/rerail-pack-extra", "1.0.0", { "extra-own": "OWN" }), "@acme/rerail-pack-extra", home.home);
@@ -294,11 +285,7 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
 
     expect(report.rulesSource).toEqual({ kind: "ref", ref: "HEAD" });
     expect(report.packs).toEqual([{ id: "extra", packageName: "@acme/rerail-pack-extra", version: "1.0.0", from: "home" }]);
-    expect(report.rules.map(rule => [rule.ruleId, rule.mode])).toEqual([["extra-own", "log"]]);
-
-    expect(runRuleApproveCommand(["@acme/rerail-pack-extra", "--repo", root], () => "usage", { stdout: { write: () => true } }, home.databasePath)).toBe(0);
-    const approved = await scanIn(home, root, { packs: ["extra"], rulesRef: "HEAD" });
-    expect(approved.rules.map(rule => [rule.ruleId, rule.mode])).toEqual([["extra-own", "steer"]]);
+    expect(report.rules.map(rule => [rule.ruleId, rule.mode])).toEqual([["extra-own", "steer"]]);
   });
 });
 
