@@ -51,51 +51,62 @@ export function leadWords(changelog) {
   return lead === "" ? 0 : lead.split(/\s+/u).length;
 }
 
+/** The `## ` headings of a changelog's `text`, each `{ line, version }`, `line` counted from 1. */
+const versionHeadings = (text) => text.split("\n").flatMap((line, index) => (line.startsWith("## ") ? [{ line: index + 1, version: line.slice(3).split(" ")[0] }] : []));
+
+/** The versions of the sections below the first of `headings` (versionHeadings) that hold any of `lines`. */
+const versionsBelowFirst = (headings, lines) => {
+  const touched = new Set(lines.map((line) => headings.findLast((heading) => heading.line <= line)));
+  return headings.slice(1).filter((heading) => touched.has(heading)).map(({ version }) => version);
+};
+
 /**
- * The versions of the `## ` sections of the work tree's CHANGELOG.md (`changelog`) below the first whose lines `diff`
- * (`git diff -U0` against the Release commit) changes, in the file's order: notes the release they belong to already
- * published. A removal counts in the section of the line it follows.
+ * The versions of the `## ` sections of CHANGELOG.md below the first whose lines `diff` (`git diff -U0` against the
+ * Release commit) changes: notes the release they belong to already published. An added or changed line counts in the
+ * work tree's `changelog`, a removed one in the Release commit's `released`, so removing a whole section counts too.
  */
-export function publishedChanged(diff, changelog) {
-  const headings = changelog.split("\n").flatMap((text, index) => (text.startsWith("## ") ? [{ line: index + 1, version: text.slice(3).split(" ")[0] }] : []));
-  const changed = new Set(hunkLines(diff, "CHANGELOG.md").map((line) => headings.findLast((heading) => heading.line <= line)));
-  return headings.slice(1).filter((heading) => changed.has(heading)).map(({ version }) => version);
+export function publishedChanged(diff, changelog, released = changelog) {
+  const ranges = hunks(diff, "CHANGELOG.md");
+  const lines = (side) => ranges.flatMap((range) => Array.from({ length: range[side].count }, (_, offset) => range[side].start + offset));
+  return [...new Set([...versionsBelowFirst(versionHeadings(changelog), lines("added")), ...versionsBelowFirst(versionHeadings(released), lines("removed"))])];
 }
 
-/** The lines of `path` in the work tree that `git diff -U0` output `diff` changes; for a removal, the line before it. */
-function hunkLines(diff, path) {
-  const lines = [];
+/** The hunks of `path` in `git diff -U0` output `diff`, each `{ removed, added }`: its `{ start, count }` on each side. */
+function hunks(diff, path) {
+  const found = [];
   let file = "";
   for (const text of diff.split("\n")) {
     if (text.startsWith("+++ ")) file = text.slice(4);
-    const hunk = file === `b/${path}` ? /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/u.exec(text) : null;
-    if (hunk !== null) lines.push(...Array.from({ length: Math.max(Number(hunk[2] ?? 1), 1) }, (_, offset) => Number(hunk[1]) + offset));
+    const hunk = file === `b/${path}` ? /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(text) : null;
+    if (hunk !== null) found.push({ removed: { start: Number(hunk[1]), count: Number(hunk[2] ?? 1) }, added: { start: Number(hunk[3]), count: Number(hunk[4] ?? 1) } });
   }
-  return lines;
+  return found;
 }
 
 /**
  * Each entry of `groups` (context/copies.json: copyGroups) whose copies no longer read the same, as `<files>: entry
- * <n>'s copies no longer read the same`, from `read(path)`, a changelog's text in the work tree (null: none). A copy is
- * its section's bullet that pairs with it (pairedBullets), or none: copies all removed read the same.
+ * <n>'s copies no longer read the same`, from `read(path)`, a changelog's text in the work tree (null: none). Each copy
+ * resolves to its section's bullet that pairs with it (pairedBullets), which may be none when its section changed size
+ * or another bullet there has its text. The copies read the same when some resolved text is a bullet of every copy's
+ * section; when none resolves, the copies were all removed.
  */
 export function copiesRefusals(groups, read) {
-  const now = ({ path, section, bullets, index }) => {
-    const current = changelogBullets({ path, pack: null, text: read(path) ?? "", until: null }).filter((bullet) => bullet.section === section);
-    return pairedBullets(bullets.map((text) => ({ text })), current)[index]?.text ?? null;
-  };
+  const section = ({ path, section: heading }) => changelogBullets({ path, pack: null, text: read(path) ?? "", until: null }).filter((bullet) => bullet.section === heading);
+  const resolved = (copy) => pairedBullets(copy.bullets.map((text) => ({ text })), section(copy))[copy.index]?.text ?? null;
   return groups.flatMap(({ entry, copies }) => {
-    const texts = copies.map(now);
-    return texts.every((text) => text === texts[0]) ? [] : [`${copies.map(({ path }) => path).join(", ")}: entry ${entry}'s copies no longer read the same`];
+    const texts = new Set(copies.map(resolved).filter((text) => text !== null));
+    const held = [...texts].some((text) => copies.every((copy) => section(copy).some((bullet) => bullet.text === text)));
+    return texts.size === 0 || held ? [] : [`${copies.map(({ path }) => path).join(", ")}: entry ${entry}'s copies no longer read the same`];
   });
 }
 
 /**
- * The check's result from the run's `diff` of the changelogs, the work tree's CHANGELOG.md, the `changed` paths and the
- * work tree's context7.json (`context7`, its text; null when it has none), checked only when `changed` lists it, and
- * the refusals of the entries whose copies differ (`copies`: copiesRefusals).
+ * The check's result from the run's `diff` of the changelogs, the work tree's CHANGELOG.md (`changelog`) and the
+ * Release commit's (`released`), the `changed` paths, the work tree's context7.json (`context7`, its text; null when it
+ * has none), checked only when `changed` lists it, and the refusals of the entries whose copies differ (`copies`:
+ * copiesRefusals).
  */
-export function notesCheck({ diff, changelog, changed, context7 = null, copies = [] }) {
+export function notesCheck({ diff, changelog, released = changelog, changed, context7 = null, copies = [] }) {
   const words = leadWords(changelog);
   const context7Check = changed.includes("context7.json") ? context7Refusals(context7 ?? "") : [];
   const refusals = [
@@ -104,7 +115,7 @@ export function notesCheck({ diff, changelog, changed, context7 = null, copies =
     ...context7Check.map((refusal) => `context7.json: ${refusal}`),
     ...copies,
   ];
-  return { ok: refusals.length === 0, refusals, lead: { words, limit: LEAD_WORDS }, published: publishedChanged(diff, changelog), changed };
+  return { ok: refusals.length === 0, refusals, lead: { words, limit: LEAD_WORDS }, published: publishedChanged(diff, changelog, released), changed };
 }
 
 /* v8 ignore start: the CLI shell over notesCheck, run by the model in the release-prep job. */
@@ -119,6 +130,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const groups = join(out, "context", "copies.json");
   const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null);
   const copies = existsSync(groups) ? copiesRefusals(JSON.parse(readFileSync(groups, "utf8")), read) : ["context/copies.json: missing, so the copies of each entry were not checked"];
-  console.log(JSON.stringify(notesCheck({ diff, changelog: readFileSync("CHANGELOG.md", "utf8"), changed, context7, copies }), null, 2));
+  const released = git(["show", `${release}:CHANGELOG.md`]);
+  console.log(JSON.stringify(notesCheck({ diff, changelog: readFileSync("CHANGELOG.md", "utf8"), released, changed, context7, copies }), null, 2));
 }
 /* v8 ignore stop */

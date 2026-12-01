@@ -374,11 +374,18 @@ describe("publishedChanged", () => {
   const changelog = "# Changelog\n\n## 0.2.3 (2026-12-01)\n\nLead.\n\n- New.\n\n## 0.2.2 (2026-11-25)\n\nOld lead.\n\n- One.\n- Two.\n\n## 0.2.1 (2026-11-01)\n\n- Old.\n";
   const diff = (...hunks) => ["diff --git a/CHANGELOG.md b/CHANGELOG.md", "--- a/CHANGELOG.md", "+++ b/CHANGELOG.md", ...hunks].join("\n");
 
-  it("names each section below the first whose bullet or lead the run changed, a removal by the line it follows", () => {
+  it("names each section below the first whose bullet or lead the run changed, a removal in the Release commit's text", () => {
     expect(publishedChanged(diff("@@ -7 +7 @@", "-- Neu.", "+- New."), changelog)).toEqual([]);
     expect(publishedChanged(diff("@@ -11 +11 @@", "-Old leed.", "+Old lead."), changelog)).toEqual(["0.2.2"]);
-    expect(publishedChanged(diff("@@ -15 +14,0 @@", "-- Three."), changelog)).toEqual(["0.2.2"]);
+    const released = changelog.replace("- Two.\n", "- Two.\n- Three.\n");
+    expect(publishedChanged(diff("@@ -15 +14,0 @@", "-- Three."), changelog, released)).toEqual(["0.2.2"]);
     expect(publishedChanged(diff("@@ -7 +7 @@", "-- Neu.", "+- New.", "@@ -18 +18 @@", "-- Olde.", "+- Old.", "@@ -13,2 +13,2 @@", "-- 1.", "-- 2.", "+- One.", "+- Two."), changelog)).toEqual(["0.2.2", "0.2.1"]);
+  });
+
+  it("names a published section the run removed whole, which the work tree no longer has", () => {
+    const without = changelog.replace(/## 0\.2\.2[\s\S]*?(?=## 0\.2\.1)/u, "");
+    // Lines 9 to 15 of the Release commit's text, 0.2.2's heading to the blank line before 0.2.1's, are gone.
+    expect(publishedChanged(diff("@@ -9,7 +8,0 @@", "-## 0.2.2 (2026-11-25)", "-", "-Old lead.", "-", "-- One.", "-- Two.", "-"), without, changelog)).toEqual(["0.2.2"]);
   });
 
   it("reads only CHANGELOG.md's hunks, not a pack's", () => {
@@ -606,7 +613,7 @@ describe("copies of one bullet", () => {
   });
 
   it("refuses a run that left the copies of one entry reading differently, naming the entry and its files", () => {
-    // c's second bullet of the same text is left out: a section's duplicate pairs by text first.
+    // One bullet of the shared text per changelog here; the next test keeps c's second one.
     const once = { ...texts, "packs/c/CHANGELOG.md": pack("c", "0.2.0", [shared]) };
     const groups = copyGroups(changelogs.map((changelog) => ({ ...changelog, text: once[changelog.path], edited: once[changelog.path] })));
     const after = (changes) => (path) => (changes[path] ?? ((text) => text))(once[path]);
@@ -618,7 +625,20 @@ describe("copies of one bullet", () => {
     expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": removed, "packs/b/CHANGELOG.md": removed, "packs/c/CHANGELOG.md": removed }))).toEqual([]);
     expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": reworded, "packs/b/CHANGELOG.md": reworded }))).toEqual([refusal]);
     expect(copiesRefusals(groups, after({ "packs/b/CHANGELOG.md": removed }))).toEqual([refusal]);
+    // A copy whose section also changed size pairs with nothing, so it is held to the others' text.
+    const dropOnlyA = (text) => reworded(text).replace("- Only a.\n", "");
+    expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": dropOnlyA, "packs/b/CHANGELOG.md": reworded, "packs/c/CHANGELOG.md": reworded }))).toEqual([]);
+    expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": (text) => text.replace("- Only a.\n", ""), "packs/b/CHANGELOG.md": reworded, "packs/c/CHANGELOG.md": reworded }))).toEqual([refusal]);
     expect(notesCheck({ diff: "", changelog: "", changed: [], copies: [refusal] })).toMatchObject({ ok: false, refusals: [refusal] });
+  });
+
+  it("holds a copy to the others' text when its section has a second bullet of the copy's old text", () => {
+    const groups = copyGroups(changelogs);
+    const reworded = (text) => text.replace(shared, "Every rule now ships in `.rerail`, Rerail's rule language.");
+    const after = (changes) => (path) => (changes[path] ?? ((text) => text))(texts[path]);
+    // c's copy is its first bullet; its second, of the same old text, is an entry of its own and stays.
+    expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": reworded, "packs/b/CHANGELOG.md": reworded, "packs/c/CHANGELOG.md": reworded }))).toEqual([]);
+    expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": reworded, "packs/b/CHANGELOG.md": reworded }))).toEqual(["packs/a/CHANGELOG.md, packs/b/CHANGELOG.md, packs/c/CHANGELOG.md: entry 1's copies no longer read the same"]);
   });
 
   it("lands the entry agent's edit, written once per copy, identically in all three", () => {
