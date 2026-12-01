@@ -368,6 +368,34 @@ From the CPU SIMD branch (uglykl-CPU-SIMD-parallelization), in `std.patch`: `vcl
 first built Relax from its own older patches, which replaced the hub's installed version for
 every worktree; invariant 11 now stops that.
 
+### 24. A native script's run is kept only while this checkout's inputs read the same
+
+On 2026-12-01 a worktree's Relax runs could not build `rerail-lang`: its generated
+`token_automata.rs` named a dialect, `UglyklExpanded`, that the worktree's `GrammarDialect` lacks.
+The file came from another worktree.
+
+Relax builds the native packages (those whose script compiles C) with real cargo, in one cargo
+target per selection, `native/cargo-target/<selection>`. Under `RELAX_SHARE` every worktree
+uses the same one, and a path package's OUT_DIR there is named by its path in the workspace, so
+`rerail-lang`'s is one folder for every worktree. Cargo keeps a script's run by modification
+times, and its fingerprint names the inputs in the checkout that ran it last. So cargo checked
+the other worktree's files, found them unchanged, and kept that worktree's output. The native
+key hashes a path package's own folder, but not what its script reads outside it (`languages/`,
+`native/grammars`, `native/src/build_*.rs`).
+
+Each script run now records what it read beside its output (`relax-inputs`): each input's
+content hash and its path as the mount names it. Its inputs are its `rerun-if-changed` paths,
+and the sources its script was compiled from (rustc's dep-info). Before cargo runs, a run whose
+record does not match this checkout's files loses its package's fingerprints, so cargo compiles
+and runs its script again. A run with no record (a cargo run cut short, as the optimized tier's
+is by a short Relax run) is stale only when another checkout ran cargo there last
+(`relax-checkout`); in one checkout cargo's own check holds, and the cut-short run goes on where
+it stopped. A receipt that names a stale run is no hit. One cargo run at a time
+uses a selection's folder (`relax-selection.lock`). Worktrees with the same inputs still share
+the run; each switch between worktrees whose inputs differ reruns those scripts once.
+
+Test: `a_script_run_stands_only_while_this_checkouts_inputs_read_the_same` (native.rs).
+
 ## Sharing between worktrees
 
 Relax keys a run's stores by the workspace's absolute paths. Under `RELAX_SHARE=rerail` every
@@ -436,7 +464,8 @@ These must hold. A change to the fork, the patches or the commands that breaks o
 3. **No switch under a running session.** The build script installs only when no process of the
    installed binary runs (or with `--now`).
 4. **Same code, same keys, in every worktree.** Under `RELAX_SHARE=rerail` a worktree's first
-   run of code another has run is warm: about 15 s, not a cold run.
+   run of code another has run is warm: about 15 s, not a cold run. And only the same code: no
+   run takes a build script's output that read other files than its checkout holds (change 24).
 5. **An edit invalidates only what reads it.** An edit in one crate makes stale only that
    crate's stores, the crates that depend on it, and the crates whose `env!`/`include!` inputs
    it changes. It never reruns a build script that does not reach the edited package. Check with
