@@ -28,13 +28,13 @@ It is checked by `npx vitest run test/engine/catalog/packs.test.ts -t "pack type
 | Path | What |
 |---|---|
 | `pack.json` | The pack (`rerail.rule-pack/v1`): each rule's document, title, group and, for a rule that starts off, `on`; one rule carries examples |
-| `rules/` | The code-rule documents (`rerail.policy/v1`) |
+| `rules/` | The rules, written in `.rerail`, one `<id>.rerail` per rule; the JSON rules they replaced are kept, for the translation suite, in `docs/rule-syntax/packs/typescript/originals/` |
 | `conformance.json` | Each ported rule's upstream tool and rule, how findings compare, and the capabilities it exercises; the pinned tools |
 | `divergences.json` | Declared disagreements with the tools |
 | `upstream/<tool>/` | The tool's copied tests (`fixtures/`, their rename variants under `fixtures/renamed/`), its expected findings (`fixtures.expected.json`), and the lock naming its real-code samples (`samples.lock`, fetched by `npm run fixtures:pull`) with their sources and licences (`SAMPLES.md`); `upstream/eslint-plugin-vitest/UPSTREAM.md` lists the fixtures Rerail wrote (`fixtures/*/rerail-*`), which the generator holds and lints like the copied ones |
 | `upstream/generate.mjs` | typescript-eslint's generator; `upstream/eslint-plugin-vitest/generate.mjs` is @vitest/eslint-plugin's |
 | `candidates/rules/` | Ports still being evaluated, never shipped: typescript-eslint ports that fail the conformance check ([conformance/README.md](../../conformance/README.md#the-gate)) or rerail's pack contract. Each but `prefer-optional-chain` (it requires type information, which the expected findings do not have) is listed in `conformance.json`, scored and reported, never gated |
-| `rules/vitest-*.json` | Generated: edit `scripts/generate/packs/typescript-vitest-policies.mjs`, not the JSON, and run `node scripts/generate/packs/typescript-vitest-policies.mjs` from the repository root |
+| `docs/rule-syntax/packs/typescript/originals/vitest-*.json` | The JSON originals of the three @vitest/eslint-plugin ports, generated: edit `scripts/generate/packs/typescript-vitest-policies.mjs`, not the JSON, and run `node scripts/generate/packs/typescript-vitest-policies.mjs` from the repository root. The shipped `rules/vitest-*.rerail` are written by hand |
 | `candidates/README.md` | What each candidate is waiting on and its rule details; not published |
 | `licenses/<tool>/` | The tool's licence and `UPSTREAM.md`, per upstream repository: its source, the patterns of the files taken and how (each file's provenance is `provenance.json` in the tool's test-data archive) |
 

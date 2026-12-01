@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { reviewData } from "../../scripts/review/guidance-review-data.js";
 
+// The complexity pack's rules are written in `.rerail`: each example, and each batch of fixture units, is a run of the
+// `.rerail` runner in a child process of its own.
+const CHILD_RUNS_TIMEOUT = 120_000;
+
 describe("guidance review data", () => {
   it("runs each complexity rule on its pack.json examples and renders the steer the coding agent reads", async () => {
     const data = await reviewData(["complexity"]);
@@ -23,5 +27,5 @@ describe("guidance review data", () => {
       expect(rule.cases.find(item => item.kind === "passes")?.guidance).toBe("");
       expect(rule.digest).toMatch(/^[0-9a-f]{16}$/u);
     }
-  });
+  }, CHILD_RUNS_TIMEOUT);
 });

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { expectedFindingsSchema } from "../../conformance/languages/pack.js";
 // @ts-expect-error: a JavaScript module without declarations, run by the generators.
 import { unitLanguage, withOrigins, writeRenameVariants } from "../../scripts/pack-data/eslint-expected.mjs";
-import { inUnitLanguage, queryLanguageOptions } from "../../conformance/languages/runner.js";
+import { inUnitLanguage, queryLanguageOptions, rerailLanguageOptions } from "../../conformance/languages/runner.js";
 import { loadNativeBinding } from "../../src/engine/index.js";
 import { capabilitiesJson } from "../../conformance/engine.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
@@ -128,6 +128,13 @@ describe("rename variants and unit origins", () => {
     // The engine takes what the merge writes (the option clause aside: this document declares no option).
     const compilable = { ...merged, clauses: [merged.clauses[0]] };
     expect(() => loadNativeBinding().CodeRuleDslRuntime.compile(JSON.stringify(compilable), "json", capabilitiesJson())).not.toThrow();
+  });
+
+  it("gives a .rerail run a unit's sourceType, ecmaVersion, globalReturn and impliedStrict as option values", () => {
+    const language = { ecmaVersion: 5, sourceType: "commonjs" as const, parserOptions: { ecmaFeatures: { jsx: true, globalReturn: true, impliedStrict: false }, jsxPragma: "h" } };
+    expect(rerailLanguageOptions(language)).toEqual({ sourceType: "commonjs", ecmaVersion: 5, globalReturn: true, impliedStrict: false });
+    expect(rerailLanguageOptions({ ecmaVersion: 6 })).toEqual({ ecmaVersion: 6 });
+    expect(rerailLanguageOptions(undefined)).toEqual({});
   });
 
   it("keeps a query without languageOptions reading its listed globals as unbound names", () => {

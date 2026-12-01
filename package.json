@@ -144,6 +144,7 @@
     "conformance:languages": "node --import tsx conformance/languages/cli.ts",
     "conformance:languages:check": "node --import tsx conformance/languages/cli.ts --check",
     "translations:check": "node --import tsx scripts/ship/translations.ts check",
+    "parity:check": "node --import tsx scripts/ship/parity/parity.ts",
     "fixtures:pull": "node scripts/s3/pack-fixtures.mjs pull",
     "fixtures:stage": "node scripts/s3/pack-fixtures.mjs stage",
     "fixtures:push": "node scripts/s3/pack-fixtures.mjs push",

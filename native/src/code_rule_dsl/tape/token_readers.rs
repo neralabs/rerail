@@ -6,20 +6,20 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-/// Every token test of every pack rule (`packs/*/rules`, `packs/*/candidates/rules`): `each` gets the
-/// pack's label, the rule's name, its language and the test, a test reached in several contexts
-/// once, in its worst category.
+/// Every token test of every pack's JSON rules (the pack's JSON catalog, `docs/rule-syntax/packs/<pack>/originals`,
+/// and its candidates, `packs/*/candidates/rules`): `each` gets the pack's label, the rule's name, its language and the
+/// test, a test reached in several contexts once, in its worst category.
 fn census(mut each: impl FnMut(&str, &str, &str, Test)) {
     let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../..").join("../packs");
     let mut packs: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect();
     packs.sort();
     for pack in packs {
         let pack_name = pack.file_name().unwrap().to_string_lossy().into_owned();
-        for sub in ["rules", "candidates/rules"] {
-            let Ok(entries) = std::fs::read_dir(pack.join(sub)) else { continue };
+        let originals = root.join("../docs/rule-syntax/packs").join(&pack_name).join("originals");
+        for (dir, label) in [(originals, pack_name.clone()), (pack.join("candidates/rules"), format!("{pack_name}/candidates"))] {
+            let Ok(entries) = std::fs::read_dir(dir) else { continue };
             let mut files: Vec<_> = entries.map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
             files.sort();
-            let label = if sub == "rules" { pack_name.clone() } else { format!("{pack_name}/candidates") };
             for file in files {
                 let document: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
                 let name = file.file_stem().unwrap().to_string_lossy().into_owned();

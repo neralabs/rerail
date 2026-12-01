@@ -11,10 +11,6 @@
   ],
   "suppressionExemptions": [
     {
-      "rule": "eslint-no-irregular-whitespace",
-      "reason": "Its clauses for whitespace before the first token are regex queries over file.content, and the engine refuses suppress on a regex query, so an eslint-disable comment does not silence them; its ast clauses carry suppress.eslint."
-    },
-    {
       "rule": "unicorn-filename-case",
       "reason": "Its only clause is a regex query over file.path, and the engine refuses suppress on a regex query, so /* eslint-disable unicorn/filename-case */ is not honoured."
     }
@@ -36,7 +32,7 @@
         "tool": "eslint",
         "rule": "arrow-body-style"
       },
-      "policy": "rules/eslint-arrow-body-style.json",
+      "policy": "rules/eslint-arrow-body-style.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -49,7 +45,7 @@
         "tool": "eslint",
         "rule": "capitalized-comments"
       },
-      "policy": "rules/eslint-capitalized-comments.json",
+      "policy": "rules/eslint-capitalized-comments.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -63,7 +59,7 @@
         "tool": "eslint",
         "rule": "default-case"
       },
-      "policy": "rules/eslint-default-case.json",
+      "policy": "rules/eslint-default-case.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -76,7 +72,7 @@
         "tool": "eslint",
         "rule": "default-case-last"
       },
-      "policy": "rules/eslint-default-case-last.json",
+      "policy": "rules/eslint-default-case-last.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -89,7 +85,7 @@
         "tool": "eslint",
         "rule": "eqeqeq"
       },
-      "policy": "rules/eslint-eqeqeq.json",
+      "policy": "rules/eslint-eqeqeq.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -102,7 +98,7 @@
         "tool": "eslint",
         "rule": "func-style"
       },
-      "policy": "rules/eslint-func-style.json",
+      "policy": "rules/eslint-func-style.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -115,7 +111,7 @@
         "tool": "eslint",
         "rule": "guard-for-in"
       },
-      "policy": "rules/eslint-guard-for-in.json",
+      "policy": "rules/eslint-guard-for-in.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -128,7 +124,7 @@
         "tool": "eslint",
         "rule": "no-bitwise"
       },
-      "policy": "rules/eslint-no-bitwise.json",
+      "policy": "rules/eslint-no-bitwise.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -141,7 +137,7 @@
         "tool": "eslint",
         "rule": "no-caller"
       },
-      "policy": "rules/eslint-no-caller.json",
+      "policy": "rules/eslint-no-caller.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -154,7 +150,7 @@
         "tool": "eslint",
         "rule": "no-case-declarations"
       },
-      "policy": "rules/eslint-no-case-declarations.json",
+      "policy": "rules/eslint-no-case-declarations.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -167,7 +163,7 @@
         "tool": "eslint",
         "rule": "no-compare-neg-zero"
       },
-      "policy": "rules/eslint-no-compare-neg-zero.json",
+      "policy": "rules/eslint-no-compare-neg-zero.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -180,7 +176,7 @@
         "tool": "eslint",
         "rule": "no-cond-assign"
       },
-      "policy": "rules/eslint-no-cond-assign.json",
+      "policy": "rules/eslint-no-cond-assign.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -193,7 +189,7 @@
         "tool": "eslint",
         "rule": "no-continue"
       },
-      "policy": "rules/eslint-no-continue.json",
+      "policy": "rules/eslint-no-continue.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -206,7 +202,7 @@
         "tool": "eslint",
         "rule": "no-debugger"
       },
-      "policy": "rules/eslint-no-debugger.json",
+      "policy": "rules/eslint-no-debugger.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -219,7 +215,7 @@
         "tool": "eslint",
         "rule": "no-delete-var"
       },
-      "policy": "rules/eslint-no-delete-var.json",
+      "policy": "rules/eslint-no-delete-var.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -232,7 +228,7 @@
         "tool": "eslint",
         "rule": "no-div-regex"
       },
-      "policy": "rules/eslint-no-div-regex.json",
+      "policy": "rules/eslint-no-div-regex.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -245,7 +241,7 @@
         "tool": "eslint",
         "rule": "no-dupe-keys"
       },
-      "policy": "rules/eslint-no-dupe-keys.json",
+      "policy": "rules/eslint-no-dupe-keys.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -266,7 +262,7 @@
         "tool": "eslint",
         "rule": "no-duplicate-case"
       },
-      "policy": "rules/eslint-no-duplicate-case.json",
+      "policy": "rules/eslint-no-duplicate-case.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -280,7 +276,7 @@
         "tool": "eslint",
         "rule": "no-empty-pattern"
       },
-      "policy": "rules/eslint-no-empty-pattern.json",
+      "policy": "rules/eslint-no-empty-pattern.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -293,7 +289,7 @@
         "tool": "eslint",
         "rule": "no-empty-static-block"
       },
-      "policy": "rules/eslint-no-empty-static-block.json",
+      "policy": "rules/eslint-no-empty-static-block.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -306,7 +302,7 @@
         "tool": "eslint",
         "rule": "no-eq-null"
       },
-      "policy": "rules/eslint-no-eq-null.json",
+      "policy": "rules/eslint-no-eq-null.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -319,7 +315,7 @@
         "tool": "eslint",
         "rule": "no-extend-native"
       },
-      "policy": "rules/eslint-no-extend-native.json",
+      "policy": "rules/eslint-no-extend-native.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -333,7 +329,7 @@
         "tool": "eslint",
         "rule": "no-iterator"
       },
-      "policy": "rules/eslint-no-iterator.json",
+      "policy": "rules/eslint-no-iterator.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -347,7 +343,7 @@
         "tool": "eslint",
         "rule": "no-loss-of-precision"
       },
-      "policy": "rules/eslint-no-loss-of-precision.json",
+      "policy": "rules/eslint-no-loss-of-precision.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -362,7 +358,7 @@
         "tool": "eslint",
         "rule": "no-multi-str"
       },
-      "policy": "rules/eslint-no-multi-str.json",
+      "policy": "rules/eslint-no-multi-str.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -375,7 +371,7 @@
         "tool": "eslint",
         "rule": "no-negated-condition"
       },
-      "policy": "rules/eslint-no-negated-condition.json",
+      "policy": "rules/eslint-no-negated-condition.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -388,7 +384,7 @@
         "tool": "eslint",
         "rule": "no-nested-ternary"
       },
-      "policy": "rules/eslint-no-nested-ternary.json",
+      "policy": "rules/eslint-no-nested-ternary.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -401,7 +397,7 @@
         "tool": "eslint",
         "rule": "no-new"
       },
-      "policy": "rules/eslint-no-new.json",
+      "policy": "rules/eslint-no-new.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -414,7 +410,7 @@
         "tool": "eslint",
         "rule": "no-new-wrappers"
       },
-      "policy": "rules/eslint-no-new-wrappers.json",
+      "policy": "rules/eslint-no-new-wrappers.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -428,7 +424,7 @@
         "tool": "eslint",
         "rule": "no-nonoctal-decimal-escape"
       },
-      "policy": "rules/eslint-no-nonoctal-decimal-escape.json",
+      "policy": "rules/eslint-no-nonoctal-decimal-escape.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -441,7 +437,7 @@
         "tool": "eslint",
         "rule": "no-octal"
       },
-      "policy": "rules/eslint-no-octal.json",
+      "policy": "rules/eslint-no-octal.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -454,7 +450,7 @@
         "tool": "eslint",
         "rule": "no-octal-escape"
       },
-      "policy": "rules/eslint-no-octal-escape.json",
+      "policy": "rules/eslint-no-octal-escape.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -467,7 +463,7 @@
         "tool": "eslint",
         "rule": "no-plusplus"
       },
-      "policy": "rules/eslint-no-plusplus.json",
+      "policy": "rules/eslint-no-plusplus.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -480,7 +476,7 @@
         "tool": "eslint",
         "rule": "no-proto"
       },
-      "policy": "rules/eslint-no-proto.json",
+      "policy": "rules/eslint-no-proto.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -494,7 +490,7 @@
         "tool": "eslint",
         "rule": "no-prototype-builtins"
       },
-      "policy": "rules/eslint-no-prototype-builtins.json",
+      "policy": "rules/eslint-no-prototype-builtins.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -507,7 +503,7 @@
         "tool": "eslint",
         "rule": "no-return-assign"
       },
-      "policy": "rules/eslint-no-return-assign.json",
+      "policy": "rules/eslint-no-return-assign.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -520,7 +516,7 @@
         "tool": "eslint",
         "rule": "no-script-url"
       },
-      "policy": "rules/eslint-no-script-url.json",
+      "policy": "rules/eslint-no-script-url.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -534,7 +530,7 @@
         "tool": "eslint",
         "rule": "no-self-compare"
       },
-      "policy": "rules/eslint-no-self-compare.json",
+      "policy": "rules/eslint-no-self-compare.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -548,7 +544,7 @@
         "tool": "eslint",
         "rule": "no-setter-return"
       },
-      "policy": "rules/eslint-no-setter-return.json",
+      "policy": "rules/eslint-no-setter-return.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -568,7 +564,7 @@
         "tool": "eslint",
         "rule": "no-sparse-arrays"
       },
-      "policy": "rules/eslint-no-sparse-arrays.json",
+      "policy": "rules/eslint-no-sparse-arrays.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -581,7 +577,7 @@
         "tool": "eslint",
         "rule": "no-template-curly-in-string"
       },
-      "policy": "rules/eslint-no-template-curly-in-string.json",
+      "policy": "rules/eslint-no-template-curly-in-string.rerail",
       "capabilities": [
         "value",
         "suppression"
@@ -594,7 +590,7 @@
         "tool": "eslint",
         "rule": "no-ternary"
       },
-      "policy": "rules/eslint-no-ternary.json",
+      "policy": "rules/eslint-no-ternary.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -607,7 +603,7 @@
         "tool": "eslint",
         "rule": "no-unneeded-ternary"
       },
-      "policy": "rules/eslint-no-unneeded-ternary.json",
+      "policy": "rules/eslint-no-unneeded-ternary.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -620,7 +616,7 @@
         "tool": "eslint",
         "rule": "no-unsafe-finally"
       },
-      "policy": "rules/eslint-no-unsafe-finally.json",
+      "policy": "rules/eslint-no-unsafe-finally.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -633,7 +629,7 @@
         "tool": "eslint",
         "rule": "no-unsafe-negation"
       },
-      "policy": "rules/eslint-no-unsafe-negation.json",
+      "policy": "rules/eslint-no-unsafe-negation.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -652,7 +648,7 @@
         "tool": "eslint",
         "rule": "no-useless-call"
       },
-      "policy": "rules/eslint-no-useless-call.json",
+      "policy": "rules/eslint-no-useless-call.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -666,7 +662,7 @@
         "tool": "eslint",
         "rule": "no-useless-catch"
       },
-      "policy": "rules/eslint-no-useless-catch.json",
+      "policy": "rules/eslint-no-useless-catch.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -679,7 +675,7 @@
         "tool": "eslint",
         "rule": "no-useless-concat"
       },
-      "policy": "rules/eslint-no-useless-concat.json",
+      "policy": "rules/eslint-no-useless-concat.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -692,7 +688,7 @@
         "tool": "eslint",
         "rule": "no-void"
       },
-      "policy": "rules/eslint-no-void.json",
+      "policy": "rules/eslint-no-void.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -705,7 +701,7 @@
         "tool": "eslint",
         "rule": "no-warning-comments"
       },
-      "policy": "rules/eslint-no-warning-comments.json",
+      "policy": "rules/eslint-no-warning-comments.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -719,7 +715,7 @@
         "tool": "eslint",
         "rule": "no-with"
       },
-      "policy": "rules/eslint-no-with.json",
+      "policy": "rules/eslint-no-with.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -738,7 +734,7 @@
         "tool": "eslint",
         "rule": "operator-assignment"
       },
-      "policy": "rules/eslint-operator-assignment.json",
+      "policy": "rules/eslint-operator-assignment.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -752,7 +748,7 @@
         "tool": "eslint",
         "rule": "prefer-numeric-literals"
       },
-      "policy": "rules/eslint-prefer-numeric-literals.json",
+      "policy": "rules/eslint-prefer-numeric-literals.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -767,7 +763,7 @@
         "tool": "eslint",
         "rule": "prefer-spread"
       },
-      "policy": "rules/eslint-prefer-spread.json",
+      "policy": "rules/eslint-prefer-spread.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -782,7 +778,7 @@
         "tool": "eslint",
         "rule": "prefer-template"
       },
-      "policy": "rules/eslint-prefer-template.json",
+      "policy": "rules/eslint-prefer-template.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -795,7 +791,7 @@
         "tool": "eslint",
         "rule": "radix"
       },
-      "policy": "rules/eslint-radix.json",
+      "policy": "rules/eslint-radix.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -811,7 +807,7 @@
         "tool": "eslint",
         "rule": "sort-imports"
       },
-      "policy": "rules/eslint-sort-imports.json",
+      "policy": "rules/eslint-sort-imports.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -825,7 +821,7 @@
         "tool": "eslint",
         "rule": "sort-keys"
       },
-      "policy": "rules/eslint-sort-keys.json",
+      "policy": "rules/eslint-sort-keys.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -840,7 +836,7 @@
         "tool": "eslint",
         "rule": "sort-vars"
       },
-      "policy": "rules/eslint-sort-vars.json",
+      "policy": "rules/eslint-sort-vars.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -854,7 +850,7 @@
         "tool": "eslint",
         "rule": "use-isnan"
       },
-      "policy": "rules/eslint-use-isnan.json",
+      "policy": "rules/eslint-use-isnan.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -868,7 +864,7 @@
         "tool": "eslint",
         "rule": "valid-typeof"
       },
-      "policy": "rules/eslint-valid-typeof.json",
+      "policy": "rules/eslint-valid-typeof.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -883,7 +879,7 @@
         "tool": "eslint",
         "rule": "yoda"
       },
-      "policy": "rules/eslint-yoda.json",
+      "policy": "rules/eslint-yoda.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -897,7 +893,7 @@
         "tool": "eslint",
         "rule": "accessor-pairs"
       },
-      "policy": "rules/eslint-accessor-pairs.json",
+      "policy": "rules/eslint-accessor-pairs.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -913,7 +909,7 @@
         "tool": "eslint",
         "rule": "class-methods-use-this"
       },
-      "policy": "rules/eslint-class-methods-use-this.json",
+      "policy": "rules/eslint-class-methods-use-this.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -933,7 +929,7 @@
         "tool": "eslint",
         "rule": "curly"
       },
-      "policy": "rules/eslint-curly.json",
+      "policy": "rules/eslint-curly.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -947,7 +943,7 @@
         "tool": "eslint",
         "rule": "default-param-last"
       },
-      "policy": "rules/eslint-default-param-last.json",
+      "policy": "rules/eslint-default-param-last.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -966,7 +962,7 @@
         "tool": "eslint",
         "rule": "dot-notation"
       },
-      "policy": "rules/eslint-dot-notation.json",
+      "policy": "rules/eslint-dot-notation.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -985,7 +981,7 @@
         "tool": "eslint",
         "rule": "no-empty"
       },
-      "policy": "rules/eslint-no-empty.json",
+      "policy": "rules/eslint-no-empty.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -998,7 +994,7 @@
         "tool": "eslint",
         "rule": "no-eval"
       },
-      "policy": "rules/eslint-no-eval.json",
+      "policy": "rules/eslint-no-eval.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -1012,7 +1008,7 @@
         "tool": "eslint",
         "rule": "no-implied-eval"
       },
-      "policy": "rules/eslint-no-implied-eval.json",
+      "policy": "rules/eslint-no-implied-eval.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1034,7 +1030,7 @@
         "tool": "eslint",
         "rule": "no-unused-private-class-members"
       },
-      "policy": "rules/eslint-no-unused-private-class-members.json",
+      "policy": "rules/eslint-no-unused-private-class-members.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1047,7 +1043,7 @@
         "tool": "eslint",
         "rule": "no-useless-rename"
       },
-      "policy": "rules/eslint-no-useless-rename.json",
+      "policy": "rules/eslint-no-useless-rename.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1062,7 +1058,7 @@
         "tool": "eslint",
         "rule": "no-var"
       },
-      "policy": "rules/eslint-no-var.json",
+      "policy": "rules/eslint-no-var.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1088,7 +1084,7 @@
         "tool": "eslint",
         "rule": "func-name-matching"
       },
-      "policy": "rules/eslint-func-name-matching.json",
+      "policy": "rules/eslint-func-name-matching.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1103,7 +1099,7 @@
         "tool": "eslint",
         "rule": "grouped-accessor-pairs"
       },
-      "policy": "rules/eslint-grouped-accessor-pairs.json",
+      "policy": "rules/eslint-grouped-accessor-pairs.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1118,7 +1114,7 @@
         "tool": "eslint",
         "rule": "id-length"
       },
-      "policy": "rules/eslint-id-length.json",
+      "policy": "rules/eslint-id-length.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -1132,7 +1128,7 @@
         "tool": "eslint",
         "rule": "max-classes-per-file"
       },
-      "policy": "rules/eslint-max-classes-per-file.json",
+      "policy": "rules/eslint-max-classes-per-file.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1145,7 +1141,7 @@
         "tool": "eslint",
         "rule": "max-depth"
       },
-      "policy": "rules/eslint-max-depth.json",
+      "policy": "rules/eslint-max-depth.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1158,7 +1154,7 @@
         "tool": "eslint",
         "rule": "max-nested-callbacks"
       },
-      "policy": "rules/eslint-max-nested-callbacks.json",
+      "policy": "rules/eslint-max-nested-callbacks.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1171,7 +1167,7 @@
         "tool": "eslint",
         "rule": "max-params"
       },
-      "policy": "rules/eslint-max-params.json",
+      "policy": "rules/eslint-max-params.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1191,7 +1187,7 @@
         "tool": "eslint",
         "rule": "max-statements"
       },
-      "policy": "rules/eslint-max-statements.json",
+      "policy": "rules/eslint-max-statements.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1205,7 +1201,7 @@
         "tool": "eslint",
         "rule": "no-alert"
       },
-      "policy": "rules/eslint-no-alert.json",
+      "policy": "rules/eslint-no-alert.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -1219,7 +1215,7 @@
         "tool": "eslint",
         "rule": "no-array-constructor"
       },
-      "policy": "rules/eslint-no-array-constructor.json",
+      "policy": "rules/eslint-no-array-constructor.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -1239,7 +1235,7 @@
         "tool": "eslint",
         "rule": "no-await-in-loop"
       },
-      "policy": "rules/eslint-no-await-in-loop.json",
+      "policy": "rules/eslint-no-await-in-loop.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1252,7 +1248,7 @@
         "tool": "eslint",
         "rule": "no-console"
       },
-      "policy": "rules/eslint-no-console.json",
+      "policy": "rules/eslint-no-console.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -1266,7 +1262,7 @@
         "tool": "eslint",
         "rule": "no-dupe-class-members"
       },
-      "policy": "rules/eslint-no-dupe-class-members.json",
+      "policy": "rules/eslint-no-dupe-class-members.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1287,7 +1283,7 @@
         "tool": "eslint",
         "rule": "no-dupe-else-if"
       },
-      "policy": "rules/eslint-no-dupe-else-if.json",
+      "policy": "rules/eslint-no-dupe-else-if.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -1301,7 +1297,7 @@
         "tool": "eslint",
         "rule": "no-duplicate-imports"
       },
-      "policy": "rules/eslint-no-duplicate-imports.json",
+      "policy": "rules/eslint-no-duplicate-imports.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1316,7 +1312,7 @@
         "tool": "eslint",
         "rule": "no-empty-function"
       },
-      "policy": "rules/eslint-no-empty-function.json",
+      "policy": "rules/eslint-no-empty-function.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1336,7 +1332,7 @@
         "tool": "eslint",
         "rule": "no-extra-bind"
       },
-      "policy": "rules/eslint-no-extra-bind.json",
+      "policy": "rules/eslint-no-extra-bind.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1349,7 +1345,7 @@
         "tool": "eslint",
         "rule": "no-extra-label"
       },
-      "policy": "rules/eslint-no-extra-label.json",
+      "policy": "rules/eslint-no-extra-label.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -1363,7 +1359,7 @@
         "tool": "eslint",
         "rule": "no-inline-comments"
       },
-      "policy": "rules/eslint-no-inline-comments.json",
+      "policy": "rules/eslint-no-inline-comments.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1376,7 +1372,7 @@
         "tool": "eslint",
         "rule": "no-irregular-whitespace"
       },
-      "policy": "rules/eslint-no-irregular-whitespace.json",
+      "policy": "rules/eslint-no-irregular-whitespace.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1389,7 +1385,7 @@
         "tool": "eslint",
         "rule": "no-labels"
       },
-      "policy": "rules/eslint-no-labels.json",
+      "policy": "rules/eslint-no-labels.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1402,7 +1398,7 @@
         "tool": "eslint",
         "rule": "no-lonely-if"
       },
-      "policy": "rules/eslint-no-lonely-if.json",
+      "policy": "rules/eslint-no-lonely-if.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1415,7 +1411,7 @@
         "tool": "eslint",
         "rule": "no-magic-numbers"
       },
-      "policy": "rules/eslint-no-magic-numbers.json",
+      "policy": "rules/eslint-no-magic-numbers.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1435,7 +1431,7 @@
         "tool": "eslint",
         "rule": "no-multi-assign"
       },
-      "policy": "rules/eslint-no-multi-assign.json",
+      "policy": "rules/eslint-no-multi-assign.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1448,7 +1444,7 @@
         "tool": "eslint",
         "rule": "no-new-func"
       },
-      "policy": "rules/eslint-no-new-func.json",
+      "policy": "rules/eslint-no-new-func.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -1462,7 +1458,7 @@
         "tool": "eslint",
         "rule": "no-obj-calls"
       },
-      "policy": "rules/eslint-no-obj-calls.json",
+      "policy": "rules/eslint-no-obj-calls.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1483,7 +1479,7 @@
         "tool": "eslint",
         "rule": "no-object-constructor"
       },
-      "policy": "rules/eslint-no-object-constructor.json",
+      "policy": "rules/eslint-no-object-constructor.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -1497,7 +1493,7 @@
         "tool": "eslint",
         "rule": "no-redeclare"
       },
-      "policy": "rules/eslint-no-redeclare.json",
+      "policy": "rules/eslint-no-redeclare.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1519,7 +1515,7 @@
         "tool": "eslint",
         "rule": "no-self-assign"
       },
-      "policy": "rules/eslint-no-self-assign.json",
+      "policy": "rules/eslint-no-self-assign.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1534,7 +1530,7 @@
         "tool": "eslint",
         "rule": "no-sequences"
       },
-      "policy": "rules/eslint-no-sequences.json",
+      "policy": "rules/eslint-no-sequences.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1567,7 +1563,7 @@
         "tool": "eslint",
         "rule": "no-unexpected-multiline"
       },
-      "policy": "rules/eslint-no-unexpected-multiline.json",
+      "policy": "rules/eslint-no-unexpected-multiline.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1580,7 +1576,7 @@
         "tool": "eslint",
         "rule": "no-unsafe-optional-chaining"
       },
-      "policy": "rules/eslint-no-unsafe-optional-chaining.json",
+      "policy": "rules/eslint-no-unsafe-optional-chaining.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1593,7 +1589,7 @@
         "tool": "eslint",
         "rule": "no-unused-expressions"
       },
-      "policy": "rules/eslint-no-unused-expressions.json",
+      "policy": "rules/eslint-no-unused-expressions.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1612,7 +1608,7 @@
         "tool": "eslint",
         "rule": "no-unused-labels"
       },
-      "policy": "rules/eslint-no-unused-labels.json",
+      "policy": "rules/eslint-no-unused-labels.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1647,7 +1643,7 @@
         "tool": "eslint",
         "rule": "no-useless-computed-key"
       },
-      "policy": "rules/eslint-no-useless-computed-key.json",
+      "policy": "rules/eslint-no-useless-computed-key.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1661,7 +1657,7 @@
         "tool": "eslint",
         "rule": "no-useless-constructor"
       },
-      "policy": "rules/eslint-no-useless-constructor.json",
+      "policy": "rules/eslint-no-useless-constructor.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -1682,7 +1678,7 @@
         "tool": "eslint",
         "rule": "one-var"
       },
-      "policy": "rules/eslint-one-var.json",
+      "policy": "rules/eslint-one-var.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1695,7 +1691,7 @@
         "tool": "eslint",
         "rule": "prefer-destructuring"
       },
-      "policy": "rules/eslint-prefer-destructuring.json",
+      "policy": "rules/eslint-prefer-destructuring.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1716,7 +1712,7 @@
         "tool": "eslint",
         "rule": "prefer-exponentiation-operator"
       },
-      "policy": "rules/eslint-prefer-exponentiation-operator.json",
+      "policy": "rules/eslint-prefer-exponentiation-operator.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1731,7 +1727,7 @@
         "tool": "eslint",
         "rule": "prefer-object-has-own"
       },
-      "policy": "rules/eslint-prefer-object-has-own.json",
+      "policy": "rules/eslint-prefer-object-has-own.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -1745,7 +1741,7 @@
         "tool": "eslint",
         "rule": "require-await"
       },
-      "policy": "rules/eslint-require-await.json",
+      "policy": "rules/eslint-require-await.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -1765,7 +1761,7 @@
         "tool": "eslint",
         "rule": "require-yield"
       },
-      "policy": "rules/eslint-require-yield.json",
+      "policy": "rules/eslint-require-yield.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1778,7 +1774,7 @@
         "tool": "eslint",
         "rule": "strict"
       },
-      "policy": "rules/eslint-strict.json",
+      "policy": "rules/eslint-strict.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1791,7 +1787,7 @@
         "tool": "eslint",
         "rule": "symbol-description"
       },
-      "policy": "rules/eslint-symbol-description.json",
+      "policy": "rules/eslint-symbol-description.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -1805,7 +1801,7 @@
         "tool": "eslint-plugin-unicorn",
         "rule": "unicorn/filename-case"
       },
-      "policy": "rules/unicorn-filename-case.json",
+      "policy": "rules/unicorn-filename-case.rerail",
       "capabilities": [
         "syntax"
       ],
@@ -1823,7 +1819,7 @@
         "tool": "eslint-plugin-unicorn",
         "rule": "unicorn/no-null"
       },
-      "policy": "rules/unicorn-no-null.json",
+      "policy": "rules/unicorn-no-null.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1836,7 +1832,7 @@
         "tool": "eslint-plugin-unicorn",
         "rule": "unicorn/prefer-node-protocol"
       },
-      "policy": "rules/unicorn-prefer-node-protocol.json",
+      "policy": "rules/unicorn-prefer-node-protocol.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -1855,7 +1851,7 @@
         "tool": "eslint",
         "rule": "vars-on-top"
       },
-      "policy": "rules/eslint-vars-on-top.json",
+      "policy": "rules/eslint-vars-on-top.rerail",
       "capabilities": [
         "syntax",
         "suppression"

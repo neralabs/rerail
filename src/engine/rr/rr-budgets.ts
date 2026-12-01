@@ -7,9 +7,14 @@ import { availableParallelism, totalmem } from "node:os";
  * The figures below are the Django pack's (27 rules) with no store, on 16 threads, a full run each time: 15 s and
  * 0.8 GB on a 229-file project, 123 s and 4.7 GB on a 1,300-file one, 251 s and 7.7 GB on a 4,500-file one.
  *
- * The budgets are one child's, and one child runs at a time in a process (`rr-run-slots.ts`): every checkout's runs
- * after edits and every audit's run take turns. So a process's `.rerail` runs take at most half the memory and half
- * the cores together. A headless `rerail scan` is a process of its own, beside the daemon's.
+ * The budgets are one child's, and also the whole pool's (`rr-run-slots.ts`, decision 0727): every `.rerail` child
+ * of a process together takes half the machine. Every run over a checkout takes a turn in the pool's one queue, one
+ * child computing at a time: each checkout's runs after edits, each audit's run, and each check of a checkout's
+ * resident session child (`rr-session.ts`), which lives between its turns. So the threads that work are one child's,
+ * half the cores. The children's memory is summed against one cap (`rrMemoryBytes`, `PoolMemory`): past it, the least
+ * recently used resident session not holding the turn is ended, and the turn's child is bounded by its own cap, the
+ * same one. A run at a tool call (`rr-tool-calls.ts`) takes no turn and reads no file of the checkout. A headless
+ * `rerail scan` is a process of its own, beside the daemon's, and keeps no resident child.
  */
 export interface RrBudgets {
   /** Wall time, from the child's start. */
@@ -31,14 +36,19 @@ export interface RrBudgets {
 const DEADLINE_MS = 10 * 60_000;
 
 /**
- * 30 seconds, for reading rule files without running them (`describeRerailPolicies`). The catalog reads a pack's rules
+ * 60 seconds, for reading rule files without running them (`describeRerailPolicies`). The catalog reads a pack's rules
  * in one synchronous call when it loads (`describeRerailPoliciesSync`), and the daemon answers nothing until it
- * returns, so an engine that hangs must not hold it for a run's ten minutes. Reading the Django pack's 27 rules takes
- * about 3.5 s with no store on 16 threads and 4.8 s on 2; 30 seconds leaves six times that for a slower machine or a
- * larger pack. A run's deadline (`RERAIL_RR_DEADLINE_MS`) never changes it: raising that for long runs would bring the
- * long hold back. `RERAIL_RR_DESCRIBE_DEADLINE_MS` replaces it.
+ * returns (its sessions' hooks, the CLI's and the dashboard's requests wait), so an engine that hangs must not hold it
+ * for a run's ten minutes. A pack is read cold once per pack version and engine build on a machine (decision 0724):
+ * read again with its descriptions kept, any shipped pack takes under 0.2 s. Cold, on a 4-core Linux machine, the
+ * Python pack's 538 rules took 7.7 s on 2 threads and 5.0 s on 4, and three such reads beside each other about 13 s
+ * each; every other shipped pack takes under 5 s. CI's Windows runners read it about two to three times slower than
+ * that, and a slower runner went past 30 s and left the whole pack out. A pack left out loses every rule in it until
+ * the next load, which is worse than one slow first load, so the limit has room for a slow or busy machine. A run's
+ * deadline (`RERAIL_RR_DEADLINE_MS`) never changes it: raising that for long runs would bring the long hold back.
+ * `RERAIL_RR_DESCRIBE_DEADLINE_MS` replaces it.
  */
-const DESCRIBE_DEADLINE_MS = 30_000;
+const DESCRIBE_DEADLINE_MS = 60_000;
 
 /** The variable that replaces `DESCRIBE_DEADLINE_MS`. */
 export const RR_DESCRIBE_DEADLINE = "RERAIL_RR_DESCRIBE_DEADLINE_MS";
@@ -85,23 +95,35 @@ export const RUNNER_SETTINGS: ReadonlySet<string> = new Set([
  * default. Throws for a variable that holds no value it takes.
  */
 export function rrBudgets(deadlineMs?: number, environment: NodeJS.ProcessEnv = process.env): RrBudgets {
-  return { deadlineMs: positive(environment, "RERAIL_RR_DEADLINE_MS") ?? Math.min(deadlineMs ?? DEADLINE_MS, MAX_OVERRIDE), ...childLimits(environment) };
+  return { deadlineMs: positive(environment, "RERAIL_RR_DEADLINE_MS") ?? Math.min(deadlineMs ?? DEADLINE_MS, MAX_OVERRIDE), ...childLimits(environment, defaultThreads()) };
 }
 
 /**
- * The budgets of reading rule files (`describeRerailPolicies`): a run's threads, memory and store, with the describe's
- * own deadline. The runs' deadline is not read: a value it does not take fails runs, never the catalog's reads.
+ * The budgets of reading rule files (`describeRerailPolicies`): a run's memory and store, with the describe's own
+ * deadline, and every core by default. The read is a burst of seconds that the daemon waits for, once per pack version
+ * and engine build (`DESCRIBE_DEADLINE_MS`), not a run beside the person's work: the Python pack's cold read took 5.0 s
+ * on 4 threads against 7.7 s on 2. The runs' deadline is not read: a value it does not take fails runs, never the
+ * catalog's reads.
  */
 export function describeBudgets(environment: NodeJS.ProcessEnv = process.env): RrBudgets {
-  return { deadlineMs: positive(environment, RR_DESCRIBE_DEADLINE) ?? DESCRIBE_DEADLINE_MS, ...childLimits(environment) };
+  return { deadlineMs: positive(environment, RR_DESCRIBE_DEADLINE) ?? DESCRIBE_DEADLINE_MS, ...childLimits(environment, availableParallelism()) };
 }
 
-/** A child's threads, memory and store: each `RERAIL_RR_*` variable that is set, else the default. */
-function childLimits(environment: NodeJS.ProcessEnv): Omit<RrBudgets, "deadlineMs"> {
+/**
+ * A child's memory cap, `RERAIL_RR_MEMORY_MB` where it is set, else half the physical memory: each run's child's and
+ * each resident session child's, and the budget of a process's `.rerail` children together (`PoolMemory`), so the
+ * pool holds what one run's child may. Throws for a variable that holds no value it takes.
+ */
+export function rrMemoryBytes(environment: NodeJS.ProcessEnv = process.env): number {
   const memoryMb = positive(environment, "RERAIL_RR_MEMORY_MB");
+  return memoryMb === undefined ? defaultMemoryBytes() : memoryMb * 1024 ** 2;
+}
+
+/** A child's threads, memory and store: each `RERAIL_RR_*` variable that is set, else the default (`threads`, the caller's). */
+function childLimits(environment: NodeJS.ProcessEnv, threads: number): Omit<RrBudgets, "deadlineMs"> {
   return {
-    threads: positive(environment, "RERAIL_RR_THREADS") ?? defaultThreads(),
-    memoryBytes: memoryMb === undefined ? defaultMemoryBytes() : memoryMb * 1024 ** 2,
+    threads: positive(environment, "RERAIL_RR_THREADS") ?? threads,
+    memoryBytes: rrMemoryBytes(environment),
     store: keepsStore(environment),
   };
 }

@@ -12,6 +12,7 @@ import type { RuleCatalog } from "../../../../src/engine/catalog/repository-mode
 import { readRepositoryLintConfig } from "../../../../src/engine/catalog/lint-config/repository-lint-config.js";
 import { renderRecommendedPacks } from "../../../../src/harness/index.js";
 import { readRuffSelection } from "../../../../src/engine/catalog/lint-config/ruff-config.js";
+import { packRulePolicies } from "../../../support/engine/pack-rerail-rule.js";
 import { symlinkOrSkip } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 
@@ -50,9 +51,17 @@ interface FixtureRule {
   readonly id: string;
   /** The pack and rule whose document it copies. */
   readonly from: readonly [string, string];
-  /** The document's `suppress` in place of its own, where it has one. */
-  readonly suppress?: unknown;
+  /** The document's `suppress` lines (each a tool and the rule it names) in place of its own, where it has some. */
+  readonly suppress?: readonly (readonly [tool: string, rule: string])[];
   readonly on: boolean;
+}
+
+/** A `.rerail` document's text with `.policy` naming `id`, and each run of `suppress` lines replaced by `suppress`, where given. */
+function copiedDocument(text: string, id: string, suppress: FixtureRule["suppress"]): string {
+  const renamed = text.replace(/^\.policy "[^"]+"/mu, `.policy "${id}"`);
+  if (suppress === undefined) return renamed;
+  const lines = suppress.map(([tool, rule]) => `    suppress ${tool} "${rule}"`).join("\n");
+  return renamed.replace(/(?:^[ \t]+suppress [^\n]*\n)+/gmu, `${lines}\n`);
 }
 
 /** A pack `id` of copies of shipped rule documents under other ids, with their own start and, where given, `suppress`. */
@@ -60,15 +69,8 @@ async function fixturePack(id: string, rules: readonly FixtureRule[]): Promise<s
   const directory = join(realpathSync(await mkdtemp(join(tmpdir(), "rerail-fixture-pack-"))), id);
   mkdirSync(join(directory, "rules"), { recursive: true });
   for (const rule of rules) {
-    const document = JSON.parse(readFileSync(join(packDirectory(rule.from[0]), "rules", `${rule.from[1]}.json`), "utf8")) as {
-      id: string;
-      clauses: { violation?: { suppress?: unknown } }[];
-    };
-    document.id = rule.id;
-    for (const clause of document.clauses) {
-      if (clause.violation?.suppress !== undefined && rule.suppress !== undefined) clause.violation.suppress = rule.suppress;
-    }
-    writeFileSync(join(directory, "rules", `${rule.id}.json`), JSON.stringify(document));
+    const [source] = packRulePolicies(rule.from[0], rule.from[1]);
+    writeFileSync(join(directory, "rules", `${rule.id}.rerail`), copiedDocument(readFileSync(source!, "utf8"), rule.id, rule.suppress));
   }
   writeFileSync(join(directory, "pack.json"), JSON.stringify({
     format: "rerail.rule-pack/v1",
@@ -78,7 +80,7 @@ async function fixturePack(id: string, rules: readonly FixtureRule[]): Promise<s
     covers: "Fixture rules.",
     reason: "Tests.",
     match: { any: [{ dependencies: { ecosystem: "npm", names: ["react"] } }] },
-    rules: rules.map(rule => ({ id: rule.id, document: `rules/${rule.id}.json`, title: rule.id, group: "Fixture", on: rule.on })),
+    rules: rules.map(rule => ({ id: rule.id, document: `rules/${rule.id}.rerail`, title: rule.id, group: "Fixture", on: rule.on })),
   }));
   return directory;
 }
@@ -87,17 +89,18 @@ async function fixturePack(id: string, rules: readonly FixtureRule[]): Promise<s
 const startingOn = (pack: string, ruleIds: readonly string[]): FixtureRule[] => ruleIds.map(ruleId => ({ id: on(ruleId), from: [pack, ruleId], on: true }));
 
 /** A port of Ruff code `code`, starting off: the python pack's E711 document with its suppress replaced. */
-const ruffPort = (code: string): FixtureRule => ({ id: `ruff-${code.toLowerCase()}`, from: ["python", "ruff-e711-none-comparison"], suppress: { noqa: { codes: [code] } }, on: false });
+const ruffPort = (code: string): FixtureRule => ({ id: `ruff-${code.toLowerCase()}`, from: ["python", "ruff-e711-none-comparison"], suppress: [["ruff", code]], on: false });
 
 let ruleCatalog: RuleCatalog;
 const fixtureDirectories: string[] = [];
+// Reading the shipped packs' .rerail rules starts the engine's describe child, which takes many seconds on a loaded machine.
 beforeAll(async () => {
   fixtureDirectories.push(
     // One port of eslint-plugin-react-hooks' rules-of-hooks, which oxlint also implements: only its upstream names matter.
     await fixturePack("hooks", [{
       id: HOOKS_RULE,
       from: ["javascript", "eslint-no-console"],
-      suppress: { eslint: { rules: ["react-hooks/rules-of-hooks"] }, oxlint: { rules: ["rules-of-hooks"] } },
+      suppress: [["eslint", "react-hooks/rules-of-hooks"], ["oxlint", "rules-of-hooks"]],
       on: true,
     }]),
     await fixturePack("js-on", startingOn("javascript", ["eslint-no-console"])),
@@ -122,7 +125,7 @@ beforeAll(async () => {
   return async () => {
     await Promise.all(fixtureDirectories.map(directory => removeFolder(join(directory, ".."))));
   };
-});
+}, 300_000);
 
 /** The settings of `ruleId` in `proposed`. */
 const settingsOf = (proposed: Pick<RepositoryLintConfig, "settings">, ruleId: string) => proposed.settings.filter(setting => setting.ruleId === ruleId);
@@ -457,13 +460,13 @@ describe("readRepositoryLintConfig", () => {
 
     const unknownOption = await repository({ ".eslintrc.json": "{ \"rules\": { \"no-console\": [\"error\", { \"bogus\": true }] } }" });
     expect(readRepositoryLintConfig(unknownOption, ruleCatalog, JS).notes).toEqual([
-      "on-eslint-no-console: option not mapped (bogus is not an option the port declares); it keeps its default options. From .eslintrc.json: \"no-console\": [\"error\",{\"bogus\":true}].",
+      "on-eslint-no-console: option not mapped (bogus is not an option the port takes); it keeps its default options. From .eslintrc.json: \"no-console\": [\"error\",{\"bogus\":true}].",
     ]);
   });
 
   it.each([
-    ["a second positional option the port does not declare", ["error", "type", "interface"], "option2 is not an option the port declares"],
-    ["a nested option the port does not declare", ["error", { style: { prefer: "type" } }], "style.prefer is not an option the port declares"],
+    ["a second positional option the port does not declare", ["error", "type", "interface"], "option2 is not an option the port takes"],
+    ["a nested option the port does not declare", ["error", { style: { prefer: "type" } }], "style.prefer is not an option the port takes"],
     ["a list of objects", ["error", [{}]], "option: [{}] is not a value Rerail maps"],
     ["an option set positionally and by name", ["error", "type", { option: "interface" }], "option is set twice"],
   ])("maps no options for %s", async (_, value, reason) => {

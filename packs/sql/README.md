@@ -20,7 +20,7 @@ It follows the [pack structure and validation contract](../../docs/pack-format.m
 | Path | What |
 |---|---|
 | `pack.json` | The pack (`rerail.rule-pack/v1`): the 21 shipped rules, with PG01 and PG02 `"on": false` |
-| `rules/` | The 21 shipped code-rule documents (`rerail.policy/v1`), one per port, named for its id |
+| `rules/` | The 21 shipped rules, written in `.rerail`, one `<id>.rerail` per port, and in `lib/` the generated tables two of them include; the JSON rules they replaced are kept, for the translation suite, in `docs/rule-syntax/packs/sql/originals/` |
 | `candidates/rules/` | The candidate code-rule document: AM02 |
 | `candidates/README.md` | Why the candidate stays one, its score and its rule details; not published |
 | `conformance.json` | Every port (shipped and candidate): its upstream tool and rule, how findings compare, and the capabilities it exercises; the pinned tool |

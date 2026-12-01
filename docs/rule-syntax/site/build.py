@@ -121,12 +121,14 @@ def add_hand_written(entry, name, rid, hand, totals):
     entry["h"] = read(hand)
     totals.hand_rules += 1
     totals.hand_rr += len("\n".join(l for l in entry["h"].split("\n") if not l.lstrip().startswith("//")))
-    entry["hx"] = {os.path.basename(x)[len(rid) + 1:-3]: read(x)
-                   for x in sorted(glob.glob(os.path.join(RS, "packs", name, rid + ".*.rerail")))}
+    # Its parts beside it (<id>.<part>.rerail) and the fact tables it includes from lib/ (<id>.<table>.rerail).
+    rules = os.path.join(ROOT, "packs", name, "rules")
+    extra = glob.glob(os.path.join(rules, rid + ".*.rerail")) + glob.glob(os.path.join(rules, "lib", rid + ".*.rerail"))
+    entry["hx"] = {os.path.basename(x)[len(rid) + 1:-len(".rerail")]: read(x) for x in sorted(extra)}
 
 
 def pack_rule(name, f, shown, totals):
-    """One pack rule's entry: its JSON, its generated view and any hand-written form, adding to `totals`."""
+    """One pack rule's entry: its JSON original, its generated view and its shipped form, adding to `totals`."""
     doc = json.loads(read(f))
     rr, u, ug = shown[os.path.basename(f)[:-5]]
     totals.ungrounded += ug
@@ -134,8 +136,8 @@ def pack_rule(name, f, shown, totals):
     rid = doc.get("id", os.path.basename(f))
     entry = {"id": rid, "d": doc.get("description", ""), "m": doc.get("mode", "log"),
              "j": compact(doc), "r": rr, "u": u, "jl": pretty.count("\n") + 1, "rl": rr.count("\n")}
-    # The hand-written rule: docs/rule-syntax/packs/<pack>/<id>.rerail, plus <id>.<part>.rerail files (a fact table).
-    hand = os.path.join(RS, "packs", name, rid + ".rerail")
+    # The shipped rule, written by hand: packs/<pack>/rules/<id>.rerail, with its parts and fact tables.
+    hand = os.path.join(ROOT, "packs", name, "rules", rid + ".rerail")
     if os.path.exists(hand):
         add_hand_written(entry, name, rid, hand, totals)
     totals.total_json += len(pretty)
@@ -145,14 +147,15 @@ def pack_rule(name, f, shown, totals):
 
 
 def build_packs(out):
-    """Writes out/data/pack-<name>.json for each pack with rules; returns the packs, largest first, and the totals."""
+    """Writes out/data/pack-<name>.json for each pack whose rules have JSON originals
+    (docs/rule-syntax/packs/<name>/originals); returns the packs, largest first, and the totals."""
     packs = []
     totals = types.SimpleNamespace(total_json=0, total_rr=0, atom_rules=0, n_rules=0, ungrounded=0,
                                    hand_rules=0, hand_rr=0)   # hand-written pack rules and their size, code only (tables excluded)
     for pdir in sorted(glob.glob(os.path.join(ROOT, "packs", "*", "rules"))):
         name = pdir.split(os.sep)[-2]
         rules = []
-        files = sorted(glob.glob(os.path.join(pdir, "*.json")))
+        files = sorted(glob.glob(os.path.join(RS, "packs", name, "originals", "*.json")))
         shown = display(files) if files else {}
         for f in files:
             rules.append(pack_rule(name, f, shown, totals))

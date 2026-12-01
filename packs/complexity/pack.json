@@ -169,7 +169,7 @@
   "rules": [
     {
       "id": "complexity-cyclomatic-python",
-      "document": "rules/complexity-cyclomatic-python.json",
+      "document": "rules/complexity-cyclomatic-python.rerail",
       "title": "Keep Python functions to 6 or fewer paths",
       "group": "Complexity",
       "examples": {
@@ -185,7 +185,7 @@
     },
     {
       "id": "complexity-cyclomatic-typescript",
-      "document": "rules/complexity-cyclomatic-typescript.json",
+      "document": "rules/complexity-cyclomatic-typescript.rerail",
       "title": "Keep TypeScript functions to 6 or fewer paths",
       "group": "Complexity",
       "examples": {
@@ -201,7 +201,7 @@
     },
     {
       "id": "complexity-cyclomatic-javascript",
-      "document": "rules/complexity-cyclomatic-javascript.json",
+      "document": "rules/complexity-cyclomatic-javascript.rerail",
       "title": "Keep JavaScript functions to 6 or fewer paths",
       "group": "Complexity",
       "examples": {
@@ -217,7 +217,7 @@
     },
     {
       "id": "complexity-cyclomatic-php",
-      "document": "rules/complexity-cyclomatic-php.json",
+      "document": "rules/complexity-cyclomatic-php.rerail",
       "title": "Keep PHP functions to 6 or fewer paths",
       "group": "Complexity",
       "examples": {
@@ -233,7 +233,7 @@
     },
     {
       "id": "complexity-cyclomatic-blade",
-      "document": "rules/complexity-cyclomatic-blade.json",
+      "document": "rules/complexity-cyclomatic-blade.rerail",
       "title": "Keep the functions in Blade templates to 6 or fewer paths",
       "group": "Complexity",
       "examples": {
@@ -249,7 +249,7 @@
     },
     {
       "id": "complexity-cyclomatic-rust",
-      "document": "rules/complexity-cyclomatic-rust.json",
+      "document": "rules/complexity-cyclomatic-rust.rerail",
       "title": "Keep Rust functions to 6 or fewer paths",
       "group": "Complexity",
       "examples": {
@@ -265,7 +265,7 @@
     },
     {
       "id": "complexity-cyclomatic-vue",
-      "document": "rules/complexity-cyclomatic-vue.json",
+      "document": "rules/complexity-cyclomatic-vue.rerail",
       "title": "Keep Vue component functions to 6 or fewer paths",
       "group": "Complexity",
       "examples": {
@@ -281,7 +281,7 @@
     },
     {
       "id": "complexity-cyclomatic-java",
-      "document": "rules/complexity-cyclomatic-java.json",
+      "document": "rules/complexity-cyclomatic-java.rerail",
       "title": "Keep Java methods and constructors to 6 or fewer paths",
       "group": "Complexity",
       "examples": {

@@ -8,6 +8,8 @@
 // `packs/<id>/rules/`.
 // Exemption `pack-candidates` (in fixtures.mjs): `packs/<id>/candidates/**` holds candidate ports and their
 // hand-labelled probe packs, pack data scored but never shipped.
+// Exemption `translation-originals` (in fixtures.mjs): `docs/rule-syntax/packs/<pack>/originals/` holds the JSON rule
+// documents the shipped packs' `.rerail` rules replaced, kept for the translation suite's proof.
 // Pack test data, a path PACK_FIXTURE_PATTERNS (scripts/s3/pack-fixtures.mjs) matches, derived or authored, lives in
 // one archive per tool-pack in S3, pinned by sha256 in the tool directory's tracked `test-data.lock`, so no tracked file
 // may be pack test data in that pulled layout. A pull request publishes new or changed data through the tool-pack's

@@ -6,19 +6,19 @@
  * A pack's own rules (conformance.json `own`) have no upstream tool, so they pass `loads` and `compact` alone, judged
  * once per pack (`judgeOwnRules`), not by each of its tool-packs.
  */
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { z } from "zod";
 
 import type { Check } from "./checks/check.js";
-import { compactGate } from "./checks/compact.js";
+import { compactGate, rerailCompactGate } from "./checks/compact.js";
 import { conformanceChecks, conformanceOf } from "./checks/conformance.js";
 import type { Engine } from "./checks/engine.js";
-import { loadAsBundled, loadsGate, type RuleDocument } from "./checks/loads.js";
+import { loadAsBundled, loadsGate, PORT_OUT_OF_SCOPE, rerailLoadsGate, type RuleDocument } from "./checks/loads.js";
 import { defaultOn, upstreamStatusChecks } from "./checks/upstream-status.js";
 import { lintedPaths, lintedTypes, readGatesManifest } from "./manifest.js";
-import { compareDeterministicStrings } from "../../src/engine/index.js";
+import { compareDeterministicStrings, readRulePack } from "../../src/engine/index.js";
 import { documentPath, type LoadedPack } from "./pack.js";
 import type { T4Report } from "./report.js";
 
@@ -93,12 +93,18 @@ function walk(root: string, directory: string): string[] {
   });
 }
 
+/** Whether the shipped `.rerail` file at `path` is a rule's own document (`rules/<id>.rerail`, `.policy "<id>"`): not one of its parts, nor a table. */
+function isRerailRuleFile(root: string, path: string): boolean {
+  return /^\.policy\s+"([^"]+)"/mu.exec(readFileSync(join(root, path), "utf8"))?.[1] === basename(path, ".rerail");
+}
+
 /**
- * The pack's rule documents in the working tree: `rules/*.json` (shipped) and every JSON under `candidates/` except
- * hand-labelled probes (`candidates/probes/**`) and conformance manifests (candidate).
+ * The pack's rule documents in the working tree: `rules/*.json` and each rule's own `rules/<id>.rerail` (shipped), and
+ * every JSON under `candidates/` except hand-labelled probes (`candidates/probes/**`) and conformance manifests
+ * (candidate).
  */
 export function packDocuments(root: string, pack: string): { path: string; location: Location }[] {
-  const shipped = walk(root, `packs/${pack}/rules`).filter((path) => path.endsWith(".json") && path.split("/").length === 4);
+  const shipped = walk(root, `packs/${pack}/rules`).filter((path) => path.split("/").length === 4 && (path.endsWith(".json") || (path.endsWith(".rerail") && isRerailRuleFile(root, path))));
   const candidates = walk(root, `packs/${pack}/candidates`)
     .filter((path) => path.endsWith(".json") && !path.startsWith(`packs/${pack}/candidates/probes/`) && !path.endsWith("/conformance.json"));
   return [
@@ -114,9 +120,9 @@ function readDocument(root: string, path: string): RuleDocument {
 
 const examplePathSchema = z.object({ path: z.string().optional() }).optional();
 
-/** A rule pack.json ships, as the gates read it: its document, its `on`, and its examples' paths. */
+/** A rule pack.json ships, as the gates read it: its document and its parts, its `on`, and its examples' paths. */
 const packJsonSchema = z.object({
-  rules: z.array(z.object({ id: z.string(), document: z.string(), on: z.boolean().optional(), examples: z.object({ caught: examplePathSchema, passes: examplePathSchema }).optional() })).default([]),
+  rules: z.array(z.object({ id: z.string(), document: z.string(), parts: z.array(z.string()).optional(), on: z.boolean().optional(), examples: z.object({ caught: examplePathSchema, passes: examplePathSchema }).optional() })).default([]),
 });
 type PackJsonRule = z.infer<typeof packJsonSchema>["rules"][number];
 
@@ -133,10 +139,13 @@ const packPath = (pack: string, document: string): string => `packs/${pack}/${do
  * prove a `.rerail` rule through the engine and the `.rerail` runner instead.
  */
 function ownRules(root: string, loaded: LoadedPack): Map<string, PackJsonRule> {
+  return new Map([...ownDocuments(root, loaded)].filter(([, rule]) => !rule.document.endsWith(".rerail")));
+}
+
+/** Every own rule pack.json ships, `.rerail` ones too, by its document's repository-relative path: none is unmapped. */
+function ownDocuments(root: string, loaded: LoadedPack): Map<string, PackJsonRule> {
   const own = new Set(loaded.pack.own);
-  return new Map(packJsonRules(root, loaded.pack.pack)
-    .filter((rule) => own.has(rule.id) && !rule.document.endsWith(".rerail"))
-    .map((rule) => [packPath(loaded.pack.pack, rule.document), rule]));
+  return new Map(packJsonRules(root, loaded.pack.pack).filter((rule) => own.has(rule.id)).map((rule) => [packPath(loaded.pack.pack, rule.document), rule]));
 }
 
 const failing = (checks: readonly Check[]) => checks.find((check) => !check.ok);
@@ -158,38 +167,62 @@ export interface DocumentGates {
 function toolDocuments(root: string, loaded: LoadedPack, tool: string) {
   const pack = loaded.pack.pack;
   const entries = new Map(loaded.pack.rules.map((rule) => [packPath(pack, rule.policy), rule]));
-  const own = new Set(ownRules(root, loaded).keys());
+  const own = new Set(ownDocuments(root, loaded).keys());
   const documents = packDocuments(root, pack);
   return { entries, documents, own, mine: documents.filter((document) => entries.get(document.path)?.upstream.tool === tool) };
 }
 
-/** One document's `loads` and `compact` gates; `linted` and `outOfScope` as `loadsGate` takes them. */
-function judgeDocument(engine: Engine, document: RuleDocument, pack: string, scratch: string, linted: readonly string[], outOfScope?: string): Record<OwnGateId, Check[]> {
-  const loads = loadsGate(engine, document, pack, scratch, linted, outOfScope);
+/** Where a document is judged: the repository, the pack, and a scratch folder for the loader. */
+interface Judging {
+  root: string;
+  pack: string;
+  scratch: string;
+}
+
+/**
+ * One document's `loads` and `compact` gates; `linted` and `outOfScope` as `loadsGate` takes them. A `.rerail` rule's
+ * are `rerailLoadsGate` over its file and its `parts` (repository-relative), and its documents' size.
+ */
+function judgeDocument(engine: Engine, document: RuleDocument, at: Judging, linted: readonly string[], outOfScope?: string, parts: readonly string[] = []): Record<OwnGateId, Check[]> {
+  if (document.path.endsWith(".rerail")) {
+    const documents = [document.path, ...parts].map((path) => join(at.root, path));
+    return { loads: rerailLoadsGate(engine, basename(document.path, ".rerail"), documents, linted, outOfScope ?? PORT_OUT_OF_SCOPE), compact: rerailCompactGate(documents.reduce((bytes, path) => bytes + statSync(path).size, 0)) };
+  }
+  const loads = loadsGate(engine, document, at.pack, at.scratch, linted, outOfScope);
   const parsed = loads.resolved ?? loads.document;
   return { loads: loads.checks, compact: parsed === undefined ? [{ id: "not-run", ok: false, detail: "the document is not JSON" }] : compactGate(document.bytes, parsed).checks };
+}
+
+/**
+ * bundled-load: rerail loads every document in the pack's rules/ together, whatever its upstream tool, so a conflict
+ * between them (a duplicate id) fails here, where each rule's own loads check reads one document. JSON documents load
+ * through rerail's bundled-rule loader; a pack with `.rerail` rules is read whole as the catalog reads it (`readRulePack`).
+ */
+function bundledLoad(root: string, engine: Engine, scratch: string, pack: string, shipped: readonly RuleDocument[]): Check {
+  const json = shipped.filter((document) => document.path.endsWith(".json"));
+  const rerail = shipped.filter((document) => document.path.endsWith(".rerail")).map((document) => basename(document.path, ".rerail"));
+  try {
+    const jsonIds = json.length === 0 ? [] : loadAsBundled(engine, scratch, pack, json).ids;
+    const read = new Set(rerail.length === 0 ? [] : readRulePack(join(root, "packs", pack)).pack.rules.map((rule) => rule.id));
+    const missing = rerail.filter((id) => !read.has(id));
+    const ok = jsonIds.length === json.length && missing.length === 0;
+    return { id: "bundled-load", ok, detail: ok ? `rerail loads all ${shipped.length} shipped document(s) of the pack together` : `the loader returned ${jsonIds.length} rule(s) for ${json.length} JSON document(s), and the pack's catalog reading left out ${missing.join(", ") || "none"}` };
+  } catch (error) {
+    return { id: "bundled-load", ok: false, detail: `the pack's shipped rules do not load together as rerail loads a pack: ${error instanceof Error ? error.message : String(error)}` };
+  }
 }
 
 export function judgeDocuments(root: string, engine: Engine, loaded: LoadedPack, tool: string): DocumentGates {
   const pack = loaded.pack.pack;
   const manifest = readGatesManifest(root, pack, tool);
   const { entries, documents, mine } = toolDocuments(root, loaded, tool);
+  const parts = new Map(packJsonRules(root, pack).map((rule) => [packPath(pack, rule.document), (rule.parts ?? []).map((part) => packPath(pack, part))]));
   const scratch = mkdtempSync(join(tmpdir(), "rerail-gates-"));
   try {
-    // bundled-load: rerail loads every document in the pack's rules/ together, whatever its upstream tool, so a
-    // conflict between them (a duplicate id) fails here, where each rule's own loads check reads one document.
     const shipped = documents.filter((document) => document.location === "shipped").map((document) => readDocument(root, document.path));
-    let bundledLoad: Check;
-    try {
-      const loadedIds = loadAsBundled(engine, scratch, pack, shipped);
-      const ok = loadedIds.ids.length === shipped.length;
-      bundledLoad = { id: "bundled-load", ok, detail: ok ? `rerail's bundled-rule loader loads all ${shipped.length} shipped document(s) of the pack together` : `the loader returned ${loadedIds.ids.length} rule(s) for ${shipped.length} shipped document(s)` };
-    } catch (error) {
-      bundledLoad = { id: "bundled-load", ok: false, detail: `the pack's shipped rules do not load together through rerail's bundled-rule loader: ${error instanceof Error ? error.message : String(error)}` };
-    }
     const rules: DocumentGates["rules"] = {};
-    for (const { path } of mine) rules[path] = judgeDocument(engine, readDocument(root, path), pack, scratch, lintedPaths(manifest, entries.get(path)!.lints));
-    return { bundledLoad, rules };
+    for (const { path } of mine) rules[path] = judgeDocument(engine, readDocument(root, path), { root, pack, scratch }, lintedPaths(manifest, entries.get(path)!.lints), undefined, parts.get(path));
+    return { bundledLoad: bundledLoad(root, engine, scratch, pack, shipped), rules };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -285,7 +318,7 @@ export function judgeOwnRules(root: string, engine: Engine, loaded: LoadedPack):
     const rules = packDocuments(root, pack).filter((document) => own.has(document.path)).map(({ path, location }): OwnVerdict => {
       const { id, on, examples } = own.get(path)!;
       const paths = [...new Set([examples?.caught?.path, examples?.passes?.path].filter((example) => example !== undefined))];
-      const gates = judgeDocument(engine, readDocument(root, path), pack, scratch, paths, "pack.json gives the rule an example there: widen the rule's scope, or move the example into it");
+      const gates = judgeDocument(engine, readDocument(root, path), { root, pack, scratch }, paths, "pack.json gives the rule an example there: widen the rule's scope, or move the example into it");
       const stopped = OWN_GATES.find((gate) => failing(gates[gate.id]) !== undefined);
       const first = stopped === undefined ? undefined : failing(gates[stopped.id]);
       return {
