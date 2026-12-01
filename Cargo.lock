@@ -7828,6 +7828,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-tape-lab"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "rerail-clif",
+ "rerail-reads",
+ "rerail-tape-format",
+ "rustc-hash",
+]
+
+[[package]]
 name = "rerail-tests-admission"
 version = "0.1.0"
 dependencies = [

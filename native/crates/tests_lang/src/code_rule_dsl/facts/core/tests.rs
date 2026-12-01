@@ -294,3 +294,61 @@ fn a_homes_parts_measured() {
         }
     }
 }
+
+/// The tape access library's inputs (the page "Tape access library"): each file of `RERAIL_CAPTURE` parsed by the
+/// product, in format 16 and in 16z, its stored home (tape, presence, auxiliary index) and its source written under
+/// `RERAIL_CAPTURE_OUT`: `<label>/<name>.src`, `<label>/16/<name>.home`, `<label>/16z/<name>.home`.
+/// `RERAIL_CAPTURE` is `label:dir:ext:max` items, comma-separated. Run by name, `--ignored`.
+#[test]
+#[ignore]
+fn capture_homes_for_the_access_library() {
+    use crate::code_rule_dsl::facts::core::build_cached_with_tape;
+    use crate::code_rule_dsl::tape::formats::{Format, this_thread_stores};
+    let (Some(sets), Some(out)) = (std::env::var("RERAIL_CAPTURE").ok(), std::env::var_os("RERAIL_CAPTURE_OUT")) else { return };
+    let out = std::path::PathBuf::from(out);
+    for item in sets.split(',') {
+        let [label, dir, ext, max] = item.split(':').collect::<Vec<_>>()[..] else { panic!("{item}: label:dir:ext:max") };
+        let max: usize = max.parse().unwrap();
+        let (mut files, mut dirs) = (Vec::new(), vec![std::path::PathBuf::from(dir)]);
+        while let Some(d) = dirs.pop() {
+            for p in std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()) {
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|e| e == ext) {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        files.truncate(max);
+        let (mut kept, mut refused) = (0, 0);
+        for format in [Format::F16, Format::F16Z] {
+            std::fs::create_dir_all(out.join(label).join(format.name())).unwrap();
+        }
+        for (i, f) in files.iter().enumerate() {
+            let Ok(src) = std::fs::read_to_string(f) else { continue };
+            let name = format!("{i:05}");
+            let mut homes = Vec::new();
+            for format in [Format::F16, Format::F16Z] {
+                this_thread_stores(format);
+                let store = tempfile::tempdir().unwrap();
+                let cache = crate::content_store::ContentStore::open(&store.path().join("p.sqlite")).unwrap();
+                let file = Text(label.into(), Arc::new(src.clone().into()));
+                match build_cached_with_tape(&file, &cache, None, true) {
+                    Ok((_, _, Some(doc))) if doc.image.aux_bytes().is_some() => homes.push((format, doc.image.stored_extent().to_vec())),
+                    _ => break,
+                }
+            }
+            if homes.len() != 2 {
+                refused += 1;
+                continue;
+            }
+            std::fs::write(out.join(label).join(format!("{name}.src")), &src).unwrap();
+            for (format, home) in homes {
+                std::fs::write(out.join(label).join(format.name()).join(format!("{name}.home")), home).unwrap();
+            }
+            kept += 1;
+        }
+        eprintln!("{label}: {kept} files captured, {refused} refused, of {}", files.len());
+    }
+}
