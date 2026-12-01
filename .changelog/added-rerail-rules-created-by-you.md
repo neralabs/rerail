@@ -1,0 +1,1 @@
+Rules written in `.rerail` no longer need a rule pack: `rerail rules add <rule>.rerail` stores one, or an edited copy of a pack's, as your rule, in Log until you approve it, and a worktree's `.rerail/rules/<name>.rerail` runs there, with a pack rule's limits. An earlier Rerail can't run such a rule, export a library holding one, or import its dump.

@@ -1150,10 +1150,11 @@ pub(in crate::code_rule_dsl) fn used_relations(prog: &Program) -> BTreeSet<Strin
     used
 }
 
-/// `prog` with its `.global library …` naming only the relations it uses (`used_relations`). Reading the authored file
-/// wrote every relation its included files declare (`rr::read_file`), and `reachable` dropped the rules `violation`
-/// does not reach: a relation the program no longer has is no library relation of it, and listed, an edit of an
-/// included file anywhere changed the merged program's text.
+/// `prog` with its `.global library …` naming only the relations it uses (`used_relations`), sorted. Reading the
+/// authored file wrote every relation its included files declare, in their order (`rr::read_file`), and `reachable`
+/// dropped the rules `violation` does not reach: a relation the program no longer has is no library relation of it, and
+/// listed, or listed in the included files' order, an edit of an included file anywhere changed the merged program's
+/// text.
 #[cfg(test)]
 pub(in crate::code_rule_dsl) fn library_line_used(mut prog: Program) -> Program {
     let used = used_relations(&prog);
@@ -1162,8 +1163,8 @@ pub(in crate::code_rule_dsl) fn library_line_used(mut prog: Program) -> Program 
         .into_iter()
         .filter_map(|(key, value)| {
             let Some(names) = value.strip_prefix(&library).filter(|_| key == front::GLOBAL) else { return Some((key, value)) };
-            let kept: Vec<&str> = names.split(',').map(str::trim).filter(|n| used.contains(*n)).collect();
-            (!kept.is_empty()).then(|| (key, format!("{library}{}", kept.join(", "))))
+            let kept: BTreeSet<&str> = names.split(',').map(str::trim).filter(|n| used.contains(*n)).collect();
+            (!kept.is_empty()).then(|| (key, format!("{library}{}", kept.into_iter().collect::<Vec<_>>().join(", "))))
         })
         .collect();
     prog

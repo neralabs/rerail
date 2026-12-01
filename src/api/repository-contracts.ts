@@ -123,7 +123,7 @@ export function inactiveOf(kind: string, rule: unknown, notRun?: string | null):
   return inactive === undefined ? {} : { inactive };
 }
 
-/** A pack's rule written in `.rerail`, as the API returns it: what the engine reads from the file, and its text. */
+/** A rule written in `.rerail`, as the API returns it: what the engine reads from the file, and its text. */
 export const rerailRuleBodySchema = z.object({
   id: z.string(),
   revision: z.number().int(),
@@ -133,10 +133,10 @@ export const rerailRuleBodySchema = z.object({
   scope: z.object({ include: z.array(z.string()), exclude: z.array(z.string()) }).strict(),
   codes: z.array(z.string()).describe("The violation codes the rule reports."),
   source: z.string().describe("The text of the rule's .rerail file."),
-}).strict().describe("A rule written in .rerail, which a rule pack ships. It takes no options, and only its pack holds it.");
+}).strict().describe("A rule written in .rerail: a rule pack's, one created by you (rerail rules add <file>.rerail), or one in a checkout's .rerail/rules. It takes no options.");
 
 /** `rule` as the API returns it: everything but where the file and its includes are on this computer. */
-function rerailRuleBody(rule: RerailRule): z.infer<typeof rerailRuleBodySchema> {
+export function rerailRuleBody(rule: RerailRule): z.infer<typeof rerailRuleBodySchema> {
   const { id, revision, mode, description, language, scope, codes, source } = rule;
   return { id, revision, mode, description, language, scope: { include: [...scope.include], exclude: [...scope.exclude] }, codes: [...codes], source };
 }
@@ -271,6 +271,8 @@ const libraryRuleBase = {
 export const libraryRuleRecordSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("code"), rule: codeRuleSchema, ...libraryRuleBase, ...inactiveField }).strict(),
   z.object({ kind: z.literal("conversation"), rule: conversationRuleSchema, ...libraryRuleBase, ...inactiveField }).strict(),
+  z.object({ kind: z.literal("rerail"), rule: rerailRuleBodySchema, ...libraryRuleBase }).strict()
+    .describe("A rule created by you written in .rerail (rerail rules add <file>.rerail); a code rule. It is changed by adding its file again."),
 ]);
 
 export const quarantinedRuleSchema = z.object({
