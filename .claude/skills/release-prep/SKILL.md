@@ -189,16 +189,18 @@ no such section, say so under "Needs you".
 
 ```text
 node <trusted>/scripts/release/core-changelog-check.mjs <watermark> <workspace>
-node <trusted>/scripts/release/prep/notes-check.mjs <release>
+node <trusted>/scripts/release/prep/notes-check.mjs <release> <out>
 ```
 
 The first fails while the first section has no lead, or when the lead names a ticket, pull request or commit. The second
 prints `{ "ok", "refusals", "lead", "published", "changed" }`: each bullet the run wrote that a release note may not
-say, by file and line, a lead over `lead.limit` words, and a changed `context7.json` outside its schema's limits;
-`published`, the version of each dated section of `CHANGELOG.md` below the first that the run changed, whose notes are
-already published; and `changed`, the files the work tree differs from the Release commit in. Send a failure back once
-to the agent whose edit wrote that text (for a lead over the limit, the lead agent, with the count; for `context7.json`,
-each agent whose edits file names it: Grep `context7.json` in `<out>/edits/`), naming `<out>/edits/<name>-check.json`
+say, by file and line, a lead over `lead.limit` words, a changed `context7.json` outside its schema's limits, and an
+entry whose copies (`also in`) no longer read the same; `published`, the version of each dated section of `CHANGELOG.md`
+below the first that the run changed, whose notes are already published; and `changed`, the files the work tree differs
+from the Release commit in. Send a failure back once to the agent whose edit wrote that text (for a lead over the limit,
+the lead agent, with the count; for `context7.json`, each agent whose edits file names it: Grep `context7.json` in
+`<out>/edits/`; for an entry's copies, the entry agent whose batch holds that entry, or with none, each agent whose
+edits file names one of its files, telling it to make every copy read the same), naming `<out>/edits/<name>-check.json`
 for its new edits; apply them as in step 4, as `<name>-check`, and run the checks again. When the failure stays, revert
 that agent's sets, newest first (`undo/<name>-check.json`, `undo/<name>-retry.json`, then `undo/<name>.json`, each that
 exists), each with `node <trusted>/scripts/release/prep/apply.mjs <out>/undo/<file>` and no second argument. Write each

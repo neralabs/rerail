@@ -13,11 +13,11 @@ import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits } from "../../scripts/release/prep/edits.mjs";
 import { entriesComplete, exportInputs, listedEntries, overlapBullets, prsComplete, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
-import { capped, changelogBullets, commitList, entriesTotal, entryHistory, entryList, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
+import { capped, changelogBullets, commitList, copyGroups, entriesTotal, entryHistory, entryList, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
 import { readChangelogEntries, releaseChangelog } from "../../scripts/release/core.mjs";
 import { releasedPackChangelog } from "../../scripts/release/pack-changelog.mjs";
 import { changesetNotes, readChangesets } from "../../scripts/release/packs.mjs";
-import { LEAD_WORDS, leadWords, notesCheck, notesRefusals, publishedChanged } from "../../scripts/release/prep/notes-check.mjs";
+import { copiesRefusals, LEAD_WORDS, leadWords, notesCheck, notesRefusals, publishedChanged } from "../../scripts/release/prep/notes-check.mjs";
 import { toolRefusal, within } from "../../scripts/release/prep/tool-guard.mjs";
 
 const LOG = ["@aaaaaaaaaa\tAdd a flag (#12)", "src/cli/a.ts", "docs/a.md", "", "@bbbbbbbbbb\tRelease (#11)", "package.json", "", "@cccccccccc\tTidy the tests (#10)", "test/a.test.ts", "", "@dddddddddd\tBump pack data", "packs/php/x.json", ""].join("\n");
@@ -418,7 +418,7 @@ describe("toolRefusal", () => {
   it("lets through exactly the three scripts, from the trusted copy, with plain arguments", () => {
     expect(bash("node /t/trusted/scripts/release/prep/apply.mjs /t/out/edits/pr-12.json /t/out/undo/pr-12.json")).toBeNull();
     expect(bash("node /t/trusted/scripts/release/prep/apply.mjs /t/out/undo/pr-12.json")).toBeNull();
-    expect(bash(`node /t/trusted/scripts/release/prep/notes-check.mjs ${sha}`)).toBeNull();
+    expect(bash(`node /t/trusted/scripts/release/prep/notes-check.mjs ${sha} /t/out`)).toBeNull();
     expect(bash(`node /t/trusted/scripts/release/core-changelog-check.mjs ${sha} /w/repo`)).toBeNull();
   });
 
@@ -442,7 +442,9 @@ describe("toolRefusal", () => {
       `node /t/trusted/scripts/release/prep/notes-check.mjs --output=/x`,
       `node /t/trusted/scripts/release/core-changelog-check.mjs ${sha} /t/stable`,
       `node /t/trusted/scripts/release/core-changelog-check.mjs ${sha}`,
-      `node /t/trusted/scripts/release/prep/notes-check.mjs ${sha}\nid`,
+      `node /t/trusted/scripts/release/prep/notes-check.mjs ${sha} /t/out\nid`,
+      `node /t/trusted/scripts/release/prep/notes-check.mjs ${sha}`,
+      `node /t/trusted/scripts/release/prep/notes-check.mjs ${sha} /w/repo`,
     ]) {
       expect(bash(command), command).not.toBeNull();
     }
@@ -594,6 +596,29 @@ describe("copies of one bullet", () => {
       "3. packs/c/CHANGELOG.md 0.2.0 Changed: Every rule now ships in `.rerail`.",
     ]);
     expect(entriesTotal(changelogs)).toBe(3);
+  });
+
+  it("records each entry with copies and where each copy sits in its section, for the notes check", () => {
+    const at = (path, bullets, index) => ({ path, section: path.includes("/b/") ? "0.3.0 (2026-12-01)" : "0.2.0 (2026-12-01)", bullets, index });
+    expect(copyGroups(changelogs)).toEqual([
+      { entry: 1, copies: [at("packs/a/CHANGELOG.md", [`- ${shared}`, "- Only a."], 0), at("packs/b/CHANGELOG.md", [`- ${shared}`], 0), at("packs/c/CHANGELOG.md", [`- ${shared}`, `- ${shared}`], 0)] },
+    ]);
+  });
+
+  it("refuses a run that left the copies of one entry reading differently, naming the entry and its files", () => {
+    // c's second bullet of the same text is left out: a section's duplicate pairs by text first.
+    const once = { ...texts, "packs/c/CHANGELOG.md": pack("c", "0.2.0", [shared]) };
+    const groups = copyGroups(changelogs.map((changelog) => ({ ...changelog, text: once[changelog.path], edited: once[changelog.path] })));
+    const after = (changes) => (path) => (changes[path] ?? ((text) => text))(once[path]);
+    const reworded = (text) => text.replace(shared, "Every rule now ships in `.rerail`, Rerail's rule language.");
+    const removed = (text) => text.replace(`- ${shared}\n`, "");
+    const refusal = "packs/a/CHANGELOG.md, packs/b/CHANGELOG.md, packs/c/CHANGELOG.md: entry 1's copies no longer read the same";
+    expect(copiesRefusals(groups, after({}))).toEqual([]);
+    expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": reworded, "packs/b/CHANGELOG.md": reworded, "packs/c/CHANGELOG.md": reworded }))).toEqual([]);
+    expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": removed, "packs/b/CHANGELOG.md": removed, "packs/c/CHANGELOG.md": removed }))).toEqual([]);
+    expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": reworded, "packs/b/CHANGELOG.md": reworded }))).toEqual([refusal]);
+    expect(copiesRefusals(groups, after({ "packs/b/CHANGELOG.md": removed }))).toEqual([refusal]);
+    expect(notesCheck({ diff: "", changelog: "", changed: [], copies: [refusal] })).toMatchObject({ ok: false, refusals: [refusal] });
   });
 
   it("lands the entry agent's edit, written once per copy, identically in all three", () => {

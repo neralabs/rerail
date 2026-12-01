@@ -4,7 +4,8 @@
 // read-only `git`) without asking in every mode, so `echo $AWS_BEARER_TOKEN_BEDROCK` would pass them, and the status
 // the model writes is posted publicly. The guard lets through:
 //   - Bash: exactly the three scripts the skill runs, from the trusted copy, each argument a plain path or sha:
-//     apply.mjs on files in the run's folder, notes-check.mjs, and core-changelog-check.mjs on the work tree;
+//     apply.mjs on files in the run's folder, notes-check.mjs on the run's folder, and core-changelog-check.mjs on the
+//     work tree;
 //   - Read, Grep and Glob: the work tree, the run's folder and the stable release's tree;
 //   - Write, Edit and NotebookEdit: only the model's own files in the run's folder (WRITABLE): never plan.json, the
 //     context or the previous status, which the steps after the model read, and never the work tree, which changes
@@ -49,7 +50,7 @@ function bashRefusal(command, { workspace, out, trusted }, real) {
   const set = (path, folders) => path.endsWith(".json") && writable(real(path), out, folders, []);
   const forms = {
     [`${trusted}/scripts/release/prep/apply.mjs`]: () => (args.length === 1 || args.length === 2) && set(args[0], ["edits", "undo"]) && (args.length === 1 || set(args[1], ["undo"])),
-    [`${trusted}/scripts/release/prep/notes-check.mjs`]: () => args.length === 1 && SHA.test(args[0]),
+    [`${trusted}/scripts/release/prep/notes-check.mjs`]: () => args.length === 2 && SHA.test(args[0]) && real(args[1]) === out,
     [`${trusted}/scripts/release/core-changelog-check.mjs`]: () => args.length === 2 && SHA.test(args[0]) && real(args[1]) === workspace,
   };
   if (node !== "node" || !Object.hasOwn(forms, script)) return `only these run: node ${Object.keys(forms).join(", node ")}`;

@@ -201,10 +201,28 @@ const alsoIn = (copies) => (copies.length < 2 ? "" : ` (also in ${copies.slice(1
  * it into the baseline verbatim, and the export step checks the baseline against it (export.mjs, entriesComplete).
  */
 export const entryList = (changelogs) =>
-  withCopies(
-    changelogs.flatMap((changelog) => changelogBullets({ ...changelog, text: changelog.edited })),
-    ({ text }) => text.trim(),
-  ).map(({ path, section, type, text, copies }, index) => `${index + 1}. ${path} ${section.split(" ")[0]} ${type ?? "(no type)"}${alsoIn(copies)}: ${openingWords(text)}`);
+  entryBullets(workTreeBullets(changelogs)).map(({ path, section, type, text, copies }, index) => `${index + 1}. ${path} ${section.split(" ")[0]} ${type ?? "(no type)"}${alsoIn(copies)}: ${openingWords(text)}`);
+
+/** The work tree's bullets since the stable release in the `changelogs` (changelogBullets of each one's `edited`). */
+const workTreeBullets = (changelogs) => changelogs.flatMap((changelog) => changelogBullets({ ...changelog, text: changelog.edited }));
+
+/** The entries since the stable release, as entryList numbers them: the `bullets` (workTreeBullets), each set of copies one. */
+const entryBullets = (bullets) => withCopies(bullets, ({ text }) => text.trim());
+
+/**
+ * context/copies.json: each entry of entryList with copies, `{ entry, copies }`, `entry` its number and each copy `{
+ * path, section, bullets, index }`, the bullets of its section in the work tree when the plan step ran and its place
+ * among them, which the notes check pairs with the section after the run (notes-check.mjs, copiesRefusals).
+ */
+export function copyGroups(changelogs) {
+  const bullets = workTreeBullets(changelogs);
+  const sections = Map.groupBy(bullets, ({ path, section }) => `${path}\n${section}`);
+  const placed = (copy) => {
+    const section = sections.get(`${copy.path}\n${copy.section}`);
+    return { path: copy.path, section: copy.section, bullets: section.map(({ text }) => text), index: section.indexOf(copy) };
+  };
+  return entryBullets(bullets).flatMap(({ copies }, index) => (copies.length < 2 ? [] : [{ entry: index + 1, copies: copies.map(placed) }]));
+}
 
 /** How many entries since the stable release the `changelogs` hold: entryList's length, so 1 to N is every entry. */
 export const entriesTotal = (changelogs) => entryList(changelogs).length;
@@ -243,7 +261,7 @@ const unshared = (path) =>
  * unpaired, the bullet at its position when the section has as many bullets and that bullet is paired with no other.
  * Undefined where none fits: a previous run may have edited it.
  */
-function pairedBullets(released, edited) {
+export function pairedBullets(released, edited) {
   const paired = new Array(released.length);
   const taken = new Set();
   const pair = (fits) =>

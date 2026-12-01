@@ -18,15 +18,16 @@
 // found by its commit on main's first parent (the entries since stable whose pull requests changed a file it changed
 // later, no Markdown or lockfile, docs and tests only when they ship, which it may have made false) and unmatched.md
 // (the bullets since stable tied to no pull request), entries.md (the entries since stable, numbered: entryList, which
-// the baseline copies), checklist.md, npm.json (core's and each pack's dist-tags, keywords, repository and readme; null
-// for a package npm says it does not have, while any other npm failure stops the step, npmViewResult) and
-// release-changes.md; and, when RELEASE_PREP_STABLE_TREE names a folder, it checks the stable release's tag out there
-// (a detached worktree). plan.json's `paths` name the work tree, the run's folder, the stable tree and the trusted copy
-// the model runs scripts from (RELEASE_PREP_TRUSTED; the work tree when it is unset). The push job never reads this plan:
-// push.mjs reads the Release pull request itself, pushes nothing when its head is not this plan's `head` (it then keeps
-// the edit set for the next run), records this plan's `stable` (RELEASE_PREP_AGENT_STABLE), so a promotion during the
-// run is still seen as one at the next run, and checks this plan's `kind`, `reason` and `watermark`
-// (RELEASE_PREP_AGENT_KIND, _REASON and _WATERMARK) against what it read.
+// the baseline copies), copies.json (the entries with copies, which the notes check holds the same: copyGroups),
+// checklist.md, npm.json (core's and each pack's dist-tags, keywords, repository and readme; null for a package npm
+// says it does not have, while any other npm failure stops the step, npmViewResult) and release-changes.md; and, when
+// RELEASE_PREP_STABLE_TREE names a folder, it checks the stable release's tag out there (a detached worktree).
+// plan.json's `paths` name the work tree, the run's folder, the stable tree and the trusted copy the model runs scripts
+// from (RELEASE_PREP_TRUSTED; the work tree when it is unset). The push job never reads this plan: push.mjs reads the
+// Release pull request itself, pushes nothing when its head is not this plan's `head` (it then keeps the edit set for
+// the next run), records this plan's `stable` (RELEASE_PREP_AGENT_STABLE), so a promotion during the run is still seen
+// as one at the next run, and checks this plan's `kind`, `reason` and `watermark` (RELEASE_PREP_AGENT_KIND, _REASON and
+// _WATERMARK) against what it read.
 //
 // Kinds (rules.mjs, planKind): "skip" (no open Release pull request); "foreign" (a commit by someone else is on top of
 // the Release commit; the push step says so in the status comment); "needs-full" (a full pass is due, with no previous
@@ -59,7 +60,7 @@ import { applyEdits, editPath, runDigest } from "./edits.mjs";
 import { headCommits, mergedSince, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
 import { carriedEntriesMark, planKind, prepPathRefusal, readDigest, readPullMark, readStableMark, readWatermark, relevantPullRequests, shown } from "./rules.mjs";
 import { BEFORE_MERGING } from "./before-merging.mjs";
-import { capped, commitList, entryList, firstParentCommits, overlapContext, prContext, shippingLines } from "./context.mjs";
+import { capped, commitList, copyGroups, entryList, firstParentCommits, overlapContext, prContext, shippingLines } from "./context.mjs";
 
 /**
  * The previous run's `{ edits, status }` from the text of the two files the workflow downloaded (null: none), when the
@@ -420,6 +421,7 @@ function writeContext(outDir, plan, stableTree) {
   writeOverlap(context, plan, commits, changelogs);
   const entries = entryList(changelogs);
   writeFileSync(join(context, "entries.md"), `# The entries since the stable release, numbered as the baseline lists them\n\n${entries.map((line) => `${line}\n`).join("")}`);
+  writeFileSync(join(context, "copies.json"), `${JSON.stringify(copyGroups(changelogs), null, 2)}\n`);
   if (stableTree !== "") git(["worktree", "add", "--quiet", "--detach", stableTree, `v${plan.stable}`]);
   return entries.length;
 }
