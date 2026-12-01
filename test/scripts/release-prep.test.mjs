@@ -597,6 +597,18 @@ describe("statusBody", () => {
     expect(pushSection(current)).toBe("\n## Needs you (push step)\n\n- Every entry was checked through this commit.\n");
   });
 
+  it("never says checked through this commit, nor names a count, when the watermark it records is not the Release commit's parent now", () => {
+    const text = statusBody({ status: "x", lines: [], watermark, stable, digest, checked: watermark, behind: 0, entriesAt: null });
+    expect(pushSection(text)).toBe(`\n## Needs you (push step)\n\n- Every entry was last checked through aaaaaaaaaa; run \`gh workflow run release-prep.yml -f entries=true\` before merging.\n`);
+    expect(readEntriesMark(text)).toBe(watermark);
+    const counted = statusBody({ status: "x", lines: [], watermark, stable, digest, checked: "c".repeat(40), behind: 2, entriesAt: null });
+    expect(counted).not.toContain("(2 pull requests");
+  });
+
+  it("names no count unless one is given", () => {
+    expect(statusBody({ status: "x", lines: [], watermark, stable, digest, checked: "c".repeat(40) })).toContain("- Every entry was last checked through cccccccccc; run");
+  });
+
   it("holds one entries line however many runs carry the same edit set", () => {
     const checked = "c".repeat(40);
     let comment = statusBody({ status: "s", lines: [dropped], watermark, stable, digest, checked, behind: 1 });
@@ -717,6 +729,20 @@ describe("foreignBody", () => {
     const text = foreignBody(null, `old status\n\n${merged}`);
     expect(text).toBe(`${HAND_EDIT_NOTE}\n\n## Needs you (push step)\n\n${line}\n\n<!-- release-prep-through: ${"a".repeat(40)} -->\n\n<!-- release-prep-stable: 0.2.1 -->\n\n<!-- release-prep-digest: ${"d".repeat(64)} -->`);
     expect(foreignBody(null, null)).toBe(`${HAND_EDIT_NOTE}\n\n## Needs you (push step)\n\n${line}`);
+  });
+
+  it("names no count, and never says checked through this commit, in the open comment's entries line: the head moved since that line", () => {
+    const checked = "c".repeat(40);
+    const current = statusBody({ status: "old", lines: ["- kept"], watermark: checked, stable: "0.2.1", digest: "d".repeat(64), checked, behind: 0 });
+    for (const body of [foreignBody(current, null), needsFullBody(current, null)]) {
+      expect(body).not.toContain("Every entry was checked through this commit.");
+      expect(body).toContain(`## Needs you (push step)\n\n- Every entry was last checked through cccccccccc; run \`gh workflow run release-prep.yml -f entries=true\` before merging.\n- kept\n`);
+      expect([readEntriesMark(body), readWatermark(body), readPushLines(body)]).toEqual([checked, checked, ["- kept"]]);
+    }
+    const behind = statusBody({ status: "old", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64), checked, behind: 4 });
+    expect(foreignBody(behind, null)).not.toContain("(4 pull requests");
+    const unmarked = statusBody({ status: "old", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64) });
+    expect(foreignBody(unmarked, null).match(/No run has checked every entry/gu)).toHaveLength(1);
   });
 
   it("carries the entries-checked marker as it was, into the open comment or a new one", () => {
@@ -847,13 +873,20 @@ describe("entriesChecked", () => {
   const order = [e, a, c];
   const isAncestor = (x, y) => order.includes(x) && order.includes(y) && order.indexOf(x) <= order.indexOf(y);
   const previous = withEntriesMark(withStableMark(withWatermark("status", e), "0.2.1"), e);
-  const checked = (rest) => entriesChecked({ kind: "incremental", watermark: a, agentWatermark: a, previous, stable: "0.2.1", isAncestor, ...rest });
+  const checked = (rest) => entriesChecked({ kind: "incremental", watermark: a, agentWatermark: a, previous, stable: "0.2.1", isAncestor, complete: true, ...rest });
 
   it("advances to the watermark after a full pass or an entries run that kept its set at the agent's own watermark", () => {
     for (const kind of ["full", "entries"]) {
       expect(checked({ kind })).toBe(a);
       // Whatever the previous marker, the stable release moved or not.
       expect(checked({ kind, previous: null, stable: "0.3.0" })).toBe(a);
+    }
+  });
+
+  it("carries the previous marker when a full pass or an entries run left an entry not checked", () => {
+    for (const kind of ["full", "entries"]) {
+      expect(checked({ kind, complete: false })).toBe(e);
+      expect(checked({ kind, complete: false, stable: "0.3.0" })).toBeNull();
     }
   });
 
@@ -880,19 +913,25 @@ describe("entriesChecked", () => {
 
 describe("entriesBehind", () => {
   const marker = "1".repeat(40);
-  const counted = (kind, checked, count = () => 3) => entriesBehind({ kind, checked, count });
+  const never = () => {
+    throw new Error("counted");
+  };
+  const counted = (kind, checked, count = () => 3, warn = never) => entriesBehind({ kind, checked, count, warn });
 
-  it("counts the relevant pull requests since the marker on a run that carries it: a reproduce or incremental run", () => {
-    for (const kind of ["reproduce", "incremental"]) expect(counted(kind, marker)).toBe("3");
+  it("counts the relevant pull requests since the marker on every run that keeps an edit set: one that checked every entry may carry it", () => {
+    for (const kind of ["reproduce", "incremental", "entries", "full"]) expect(counted(kind, marker)).toBe("3");
     expect(counted("reproduce", marker, () => 0)).toBe("0");
   });
 
-  it("is empty, counting nothing, with no usable marker or on any other run", () => {
-    const never = () => {
-      throw new Error("counted");
-    };
+  it("is empty, counting nothing, with no usable marker or on a run that keeps no edit set", () => {
     expect(counted("incremental", null, never)).toBe("");
-    for (const kind of ["full", "entries", "needs-full", "foreign", "skip"]) expect(counted(kind, marker, never)).toBe("");
+    for (const kind of ["needs-full", "foreign", "skip"]) expect(counted(kind, marker, never)).toBe("");
+  });
+
+  it("is empty when the count fails, with a warning, so a failed read never stops the run: the push step then names no count", () => {
+    const warnings = [];
+    expect(counted("incremental", marker, () => never(), (message) => warnings.push(message))).toBe("");
+    expect(warnings).toEqual(["release prep: could not count the pull requests merged since the last check of every entry (counted), so the status comment names no count"]);
   });
 });
 
@@ -954,7 +993,7 @@ describe("pushStable", () => {
 });
 
 describe("agentInputs", () => {
-  const names = ["RELEASE_PREP_AGENT_HEAD", "RELEASE_PREP_AGENT_STABLE", "RELEASE_PREP_AGENT_KIND", "RELEASE_PREP_AGENT_REASON", "RELEASE_PREP_AGENT_WATERMARK", "RELEASE_PREP_AGENT_ENTRIES_BEHIND"];
+  const names = ["RELEASE_PREP_AGENT_HEAD", "RELEASE_PREP_AGENT_STABLE", "RELEASE_PREP_AGENT_KIND", "RELEASE_PREP_AGENT_REASON", "RELEASE_PREP_AGENT_WATERMARK", "RELEASE_PREP_AGENT_ENTRIES_BEHIND", "RELEASE_PREP_AGENT_ENTRIES_COMPLETE"];
   const all = Object.fromEntries(names.map((name) => [name, ""]));
 
   it("requires every one of the agent job's plan outputs on GitHub Actions", () => {
@@ -962,9 +1001,9 @@ describe("agentInputs", () => {
       const { [name]: _, ...rest } = all;
       expect(() => agentInputs({ GITHUB_ACTIONS: "true", ...rest })).toThrow(new RegExp(name, "u"));
     }
-    expect(agentInputs({ GITHUB_ACTIONS: "true", ...all })).toEqual({ head: "", stable: "", kind: "", reason: "", watermark: "", entriesBehind: "" });
+    expect(agentInputs({ GITHUB_ACTIONS: "true", ...all })).toEqual({ head: "", stable: "", kind: "", reason: "", watermark: "", entriesBehind: "", entriesComplete: "" });
   });
-  it("leaves them unset in a local run", () => expect(agentInputs({})).toEqual({ head: undefined, stable: undefined, kind: undefined, reason: undefined, watermark: undefined, entriesBehind: undefined }));
+  it("leaves them unset in a local run", () => expect(agentInputs({})).toEqual({ head: undefined, stable: undefined, kind: undefined, reason: undefined, watermark: undefined, entriesBehind: undefined, entriesComplete: undefined }));
   it("takes a count of pull requests behind that is a non-negative integer or empty, and refuses any other", () => {
     for (const count of ["", "0", "7", "120"]) expect(agentInputs({ RELEASE_PREP_AGENT_ENTRIES_BEHIND: count }).entriesBehind).toBe(count);
     for (const count of ["-1", "01", "1.5", "x", " 3", "3\n::error::x", "1".repeat(8)]) expect(() => agentInputs({ RELEASE_PREP_AGENT_ENTRIES_BEHIND: count })).toThrow(/RELEASE_PREP_AGENT_ENTRIES_BEHIND/u);
@@ -976,7 +1015,7 @@ describe("agentInputs", () => {
 });
 
 describe("agentRun", () => {
-  const checked = (kind, reason = "", asked = { full: kind === "full", entries: kind === "entries" }) => agentRun({ kind, reason }, asked);
+  const checked = (kind, reason = "", asked = { full: kind === "full", entries: kind === "entries" }, entriesComplete = undefined) => agentRun({ kind, reason, entriesComplete }, asked);
 
   it("takes each kind of run on a Release commit, the reason only for a full pass due", () => {
     for (const kind of ["reproduce", "incremental", "full", "entries"]) expect(checked(kind)).toEqual({ kind, reason: "" });
@@ -990,6 +1029,15 @@ describe("agentRun", () => {
   it("refuses a reason other than no-previous for a full pass due, and any reason on a run that pushes", () => {
     for (const reason of ["", "stable-moved", "no-previous "]) expect(() => checked("needs-full", reason)).toThrow(/RELEASE_PREP_AGENT_REASON/u);
     expect(() => checked("incremental", "no-previous")).toThrow(/RELEASE_PREP_AGENT_REASON/u);
+  });
+
+  it("on a full pass or an entries run, requires the export step to say whether every entry was checked, when it says anything", () => {
+    for (const kind of ["full", "entries"]) {
+      for (const entriesComplete of ["true", "false", undefined]) expect(checked(kind, "", undefined, entriesComplete)).toEqual({ kind, reason: "" });
+      for (const entriesComplete of ["", "yes", "True"]) expect(() => checked(kind, "", undefined, entriesComplete)).toThrow(/RELEASE_PREP_AGENT_ENTRIES_COMPLETE/u);
+    }
+    for (const entriesComplete of ["", "false"]) expect(checked("incremental", "", undefined, entriesComplete)).toEqual({ kind: "incremental", reason: "" });
+    expect(() => checked("incremental", "", undefined, "maybe")).toThrow(/RELEASE_PREP_AGENT_ENTRIES_COMPLETE/u);
   });
 
   it("pushes as a model run does in a local run that sets no kind", () => {

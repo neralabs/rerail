@@ -20,28 +20,30 @@
 // writes the status comment with that set's digest, the watermark the run checked through and a line saying the edits
 // are not on the branch yet. The set is the agent job's as it came (it applied on the agent's tree; the old Release
 // commit may be gone), less every edit the Release commit on the branch now refuses as a push would (stale edits stay,
-// for the next run to redo): read before the push when the head had moved already, and after a failed lease at the
-// head the remote that refused the push names (none kept when it names the leased head). None
-// is kept when the set was malformed or a commit by someone else is on top. Its watermark is the agent job's only while
-// that is on the way to the Release commit read now and not behind the recorded one; else the recorded one stays. A
-// kept set reaches the branch only through the next push, with every refusal.
+// for the next run to redo): read before the push when the head had moved already, and after a failed lease at the head
+// the remote that refused the push names (none kept when it names the leased head). None is kept when the set was
+// malformed or a commit by someone else is on top. Its watermark is the agent job's only while that is on the way to
+// the Release commit read now and not behind the recorded one; else the recorded one stays. A kept set reaches the
+// branch only through the next push, with every refusal.
 //
-// When the branch already holds the commit this run makes (the same tree and subject on the same Release commit), it
-// is not pushed again, and the status comment is edited only when its text changed. The status comment's digest covers
-// the kept edit set and the agent's status.md (runDigest), the two files the workflow keeps for the next run.
+// When the branch already holds the commit this run makes (the same tree and subject on the same Release commit), it is
+// not pushed again, and the status comment is edited only when its text changed. The status comment's digest covers the
+// kept edit set and the agent's status.md (runDigest), the two files the workflow keeps for the next run.
 //
 // The push step's section of a status comment it writes for a kept set opens with one line saying how far the last
 // check of every entry since the stable release is behind (entriesLine): its entries-checked marker names the watermark
-// of the last full pass or entries run that pushed its set or kept it, and is carried as it was by every other run;
-// a new stable release drops it (entriesChecked). How far behind it is, in relevant pull requests merged since, is the
-// agent job's plan step's count (RELEASE_PREP_AGENT_ENTRIES_BEHIND), shown as it came: this step never counts them.
+// of the last full pass or entries run that checked every entry and pushed its set or kept it, and is carried as it was
+// by every other run; a new stable release drops it (entriesChecked). How far behind it is, in relevant pull requests
+// merged since, is the agent job's plan step's count (RELEASE_PREP_AGENT_ENTRIES_BEHIND), shown as it came: this step
+// never counts them.
 //
 // Git commits as whoever is configured: the workflow sets the app bot's identity. RELEASE_PREP_REMOTE is the remote
 // name or URL to push to (default origin). The agent job's plan outputs come in RELEASE_PREP_AGENT_HEAD, _STABLE (the
-// stable version the status comment records), _KIND, _REASON, _WATERMARK and _ENTRIES_BEHIND, untrusted: agentRun,
-// sameWatermark and keptWatermark check them against what this step reads, a "full" or "entries" kind against the
-// dispatch's own `full` and `entries` inputs (RELEASE_PREP_FULL and RELEASE_PREP_ENTRIES, askedPasses), and agentInputs
-// checks the count is one (or empty). On GitHub Actions all eight must be set; a local run may leave them unset, which
+// stable version the status comment records), _KIND, _REASON, _WATERMARK, _ENTRIES_BEHIND and _ENTRIES_COMPLETE
+// (whether the export step found every entry checked), untrusted: agentRun, sameWatermark and keptWatermark check them
+// against what this step reads, a "full" or "entries" kind against the dispatch's own `full` and `entries` inputs
+// (RELEASE_PREP_FULL and RELEASE_PREP_ENTRIES, askedPasses), and agentInputs and agentRun check the count and the
+// completeness are each one (or empty). On GitHub Actions all nine must be set; a local run may leave them unset, which
 // reads npm's `latest` and pushes as a model run does. It writes the kept edit set to <out-dir>/edits.json for the
 // workflow to keep. gh and npm must be available.
 //
@@ -362,17 +364,19 @@ export function entriesLine({ checked, watermark, behind }) {
 
 /**
  * The status comment of a run that kept an edit set: the hand-edit note, the agent's `status` (untrusted: made inert),
- * the push step's own section with the entries line (`entriesLine` of `checked` and `behind`) first, its `lines` and
- * then its `notes`, and the markers naming the `watermark` the run checked through, the `stable` version it saw, the
- * `digest` of the edit set it kept, the entries-checked commit (`checked`, none when null) and the lines (for the next
- * run to carry; never the entries line or the notes, which hold for this run only). It stays within BODY_LIMIT: a
- * longer status is cut, and the push step's section says so in a note.
+ * the push step's own section with the entries line first, its `lines` and then its `notes`, and the markers naming the
+ * `watermark` the run checked through, the `stable` version it saw, the `digest` of the edit set it kept, the
+ * entries-checked commit (`checked`, none when null) and the lines (for the next run to carry; never the entries line
+ * or the notes, which hold for this run only). The entries line is `entriesLine` of `checked` and `behind` (null: no
+ * count) at `entriesAt`, the watermark when it is the Release commit's parent now; with `entriesAt` null it names no
+ * count and never says "this commit". It stays within BODY_LIMIT: a longer status is cut, and the push step's section
+ * says so in a note.
  */
-export function statusBody({ status, lines, notes = [], watermark, stable, digest, checked = null, behind = 0 }) {
+export function statusBody({ status, lines, notes = [], watermark, stable, digest, checked = null, behind = null, entriesAt = watermark }) {
   const text = agentStatus(status);
   const kept = within([...new Set(lines.map(inertLine))], LINES_LIMIT);
   const shownNotes = notes.map(inertLine).filter((note) => !kept.includes(note));
-  const first = [entriesLine({ checked, watermark, behind })];
+  const first = [entriesLine({ checked, watermark: entriesAt, behind: entriesAt === null ? null : behind })];
   const render = (model, shown) => {
     const marked = withDigest(withStableMark(withWatermark(withNeedsYou(`${HAND_EDIT_NOTE}\n\n${model}`, [...first, ...shown]).trimEnd(), watermark), stable), digest);
     const body = checked === null ? marked : withEntriesMark(marked, checked);
@@ -390,12 +394,12 @@ const MOVED = "- The branch moved during this run, so these edits are not on it 
 /**
  * The status comment of a run that kept the edit set `stored` with the agent's `status`: `statusBody` with the
  * digest of both, the push step's `lines` after those the `previous` status comment carries (`carriedLines`), the
- * entries line of `checked` and `behind`, and, when the branch `moved` under the run, the note saying its edits are not
- * on the branch yet.
+ * entries line of `checked` and `behind` at `entriesAt`, and, when the branch `moved` under the run, the note saying its
+ * edits are not on the branch yet.
  */
-export function keptRunBody({ stored, status, lines, previous, watermark, stable, moved, checked = null, behind = 0 }) {
+export function keptRunBody({ stored, status, lines, previous, watermark, stable, moved, checked = null, behind = null, entriesAt = watermark }) {
   const digest = runDigest({ edits: stored, status });
-  return statusBody({ status, lines: carriedLines({ lines, previous, digest }), notes: moved ? [MOVED] : [], watermark, stable, digest, checked, behind });
+  return statusBody({ status, lines: carriedLines({ lines, previous, digest }), notes: moved ? [MOVED] : [], watermark, stable, digest, checked, behind, entriesAt });
 }
 
 /** The kinds of run that check every entry since the stable release. */
@@ -403,13 +407,14 @@ const ENTRY_PASSES = ["full", "entries"];
 
 /**
  * The commit the entries-checked marker names after a run of `kind` that kept an edit set at `watermark`: that
- * watermark when the run checked every entry (a full pass or an entries run) and it is the agent job's own
- * `agentWatermark`, never one it did not check; else the marker the `previous` status comment carries (null: none),
- * while that comment's stable mark is the `stable` this run records (the entries since a new stable release were never
- * all checked) and the marker is on the way to `watermark` (`isAncestor(a, b)`: `a` is `b` or an ancestor of it).
+ * watermark when the run, a full pass or an entries run, checked every entry (`complete`, as the export step found)
+ * through the agent job's own `agentWatermark`, never one it did not check; else the marker the `previous` status
+ * comment carries (null: none), while that comment's stable mark is the `stable` this run records (the entries since a
+ * new stable release were never all checked) and the marker is on the way to `watermark` (`isAncestor(a, b)`: `a` is
+ * `b` or an ancestor of it).
  */
-export function entriesChecked({ kind, watermark, agentWatermark, previous, stable, isAncestor }) {
-  if (ENTRY_PASSES.includes(kind) && watermark === agentWatermark) return watermark;
+export function entriesChecked({ kind, watermark, agentWatermark, previous, stable, isAncestor, complete }) {
+  if (ENTRY_PASSES.includes(kind) && complete && watermark === agentWatermark) return watermark;
   return carriedEntriesMark(previous, { stable, watermark, isAncestor });
 }
 
@@ -455,15 +460,31 @@ export function keptWatermark({ watermark, current, previous, isAncestor }) {
   return bound ? watermark : previous;
 }
 
+/** An entries line of the push step's section (`entriesLine`). */
+const ENTRIES_LINE = /^- (?:Every entry was |No run has checked every entry since the stable release; )/u;
+
+/**
+ * `body` with the entries line of its push step's section, if any, shown with no count and never as "this commit": the
+ * head has moved since that line was written, so it names only the entries-checked marker `body` holds, or none.
+ */
+function uncountedEntriesLine(body) {
+  const section = pushSection(body);
+  if (section === null) return body;
+  const line = entriesLine({ checked: readEntriesMark(body), watermark: null, behind: null });
+  const held = body.slice(section.start, section.end).split("\n").map((text) => (ENTRIES_LINE.test(text) ? line : text));
+  return `${body.slice(0, section.start)}${held.join("\n")}${body.slice(section.end)}`;
+}
+
 /**
  * The status comment of a run that pushed nothing and kept no edit set, saying why in `line`: the `open` status
- * comment's body with the line in the push step's section, its markers as they were; with none open, a new comment
+ * comment's body with its entries line shown with no count (`uncountedEntriesLine`) and the line in the push step's
+ * section, its markers as they were; with none open, a new comment
  * carrying the markers of `previous` (the last merged Release pull request's status comment, or null), so the next run
  * reads what it would have. With no markers to carry, the hand-edit note it opens with still makes it the status
  * comment the next run edits (`statusComment`).
  */
 function unpushedBody(open, previous, line) {
-  if (open !== null) return withNeedsYou(open, [line]);
+  if (open !== null) return withNeedsYou(uncountedEntriesLine(open), [line]);
   let body = `${HAND_EDIT_NOTE}\n\n${PUSH_HEADING}\n\n${line}`;
   if (previous === null) return body;
   for (const [read, write] of [[readWatermark, withWatermark], [readStableMark, withStableMark], [readDigest, withDigest], [readEntriesMark, withEntriesMark]]) {
@@ -501,6 +522,7 @@ const AGENT_INPUTS = {
   reason: "RELEASE_PREP_AGENT_REASON",
   watermark: "RELEASE_PREP_AGENT_WATERMARK",
   entriesBehind: "RELEASE_PREP_AGENT_ENTRIES_BEHIND",
+  entriesComplete: "RELEASE_PREP_AGENT_ENTRIES_COMPLETE",
 };
 
 /**
@@ -545,12 +567,22 @@ const unasked = (kind, asked) => (kind === "full" && !asked.full) || (kind === "
  * must be what the dispatch `asked` (`askedPasses`; "full" wins over "entries"), since it advances the entries-checked
  * marker. A local run that sets no kind pushes as a model run does.
  */
-export function agentRun({ kind, reason }, asked) {
+export function agentRun({ kind, reason, entriesComplete }, asked) {
   if (kind === undefined) return { kind, reason: "" };
   if (!RUN_KINDS.includes(kind)) throw new Error(`RELEASE_PREP_AGENT_KIND is not a kind of run on a Release commit: ${JSON.stringify(kind)}`);
   if (unasked(kind, asked)) throw new Error(`RELEASE_PREP_AGENT_KIND is ${kind}, which the dispatch did not ask for`);
   if (reason !== fullPassReason(kind)) throw new Error(`RELEASE_PREP_AGENT_REASON does not fit a ${kind} run: ${JSON.stringify(reason)}`);
+  checkComplete(kind, entriesComplete);
   return { kind, reason };
+}
+
+/**
+ * Throws, pushing nothing, unless the export step's `entriesComplete` (undefined in a local run) fits a run of `kind`:
+ * "true" or "false" on a run that checks every entry, which needs it; else empty too.
+ */
+function checkComplete(kind, entriesComplete) {
+  const fits = ENTRY_PASSES.includes(kind) ? ["true", "false"] : ["true", "false", ""];
+  if (entriesComplete !== undefined && !fits.includes(entriesComplete)) throw new Error(`RELEASE_PREP_AGENT_ENTRIES_COMPLETE does not fit a ${kind} run: ${JSON.stringify(entriesComplete)}`);
 }
 
 /**
@@ -742,7 +774,8 @@ const isAncestor = (a, b) => gitOk(["merge-base", "--is-ancestor", a, b]);
  * (`behindShown`).
  */
 function entriesCheck({ comments, agent }, watermark, stable) {
-  const checked = entriesChecked({ kind: agent.kind, watermark, agentWatermark: agent.watermark, previous: comments.markers?.body ?? null, stable, isAncestor });
+  const complete = agent.entriesComplete === "true";
+  const checked = entriesChecked({ kind: agent.kind, watermark, agentWatermark: agent.watermark, previous: comments.markers?.body ?? null, stable, isAncestor, complete });
   return { checked, behind: behindShown(agent, watermark) };
 }
 
@@ -810,7 +843,7 @@ function movedKeep(agentDir, { pull, comments, agent }) {
   if (kept === null) return { none: "the agent's edit set was malformed" };
   const previous = readWatermark(comments.markers?.body ?? "");
   const watermark = keptWatermark({ watermark: agent.watermark, current: commits.watermark, previous, isAncestor: (a, b) => gitOk(["merge-base", "--is-ancestor", a, b]) });
-  return watermark === null ? { none: "the agent's watermark is not on the way to the Release commit and none is recorded" } : { kept, watermark };
+  return watermark === null ? { none: "the agent's watermark is not on the way to the Release commit and none is recorded" } : { kept, watermark, current: commits.watermark };
 }
 
 /**
@@ -821,10 +854,11 @@ function movedRun(outDir, agentDir, { pull, comments, agent }) {
   const moved = `release prep: the Release pull request's head is ${pull.headRefOid}, not ${agent.head || "none"} as the agent job read it, so nothing was pushed`;
   if (["foreign", "needs-full"].includes(agent.kind) || agentDir === undefined) return notice(`${moved}; the next run redoes the work`);
   agentRun(agent, agent.asked);
-  const { none, kept, watermark } = movedKeep(agentDir, { pull, comments, agent });
+  const { none, kept, watermark, current } = movedKeep(agentDir, { pull, comments, agent });
   if (none !== undefined) return notice(`${moved}; ${none}, so no edit set is kept and the next run redoes the work`);
   const stable = pushStable(agent.stable, () => npmStable(run));
-  const entries = entriesCheck({ comments, agent }, watermark, stable);
+  // The entries line counts only at the Release commit's parent now: a watermark behind it names no count.
+  const entries = { ...entriesCheck({ comments, agent }, watermark, stable), entriesAt: watermark === current ? watermark : null };
   keepRun(outDir, { pull, comments }, kept.edits, { status: agentFile(agentDir, "status.md"), lines: kept.lines, watermark, stable, moved: true, ...entries });
   notice(`${moved}; the agent's edit set is kept for the next run`);
 }

@@ -19,14 +19,13 @@ name: Release prep
 #
 # A full pass runs only by hand: `gh workflow run release-prep.yml -f full=true`. When one is due (no previous edit set
 # the status comment's digest matches, or no watermark) and was not asked for, the run pushes nothing ("needs-full")
-# and the status comment names that command. Before the Release pull request is merged, `gh workflow run release-prep.yml
-# -f entries=true` checks every entry since the stable release again, with what merged since the last run ("entries");
-# the push step's section of the status comment opens with how far the last such check (or full pass) is behind. A
-# promotion is seen at the next rebuild, when npm's `latest` has moved: that run checks the lead again. By hand, `gh
-# workflow run release-prep.yml` runs again on what is pending, and `-f promote=<version>` has the lead of a version
-# being promoted checked too. CI fails the Release pull request until
-# this workflow's commit is on top (scripts/release/prep/guard.mjs), so a failed run holds the release until it is
-# re-run.
+# and the status comment names that command. Before the Release pull request is merged, `gh workflow run
+# release-prep.yml -f entries=true` checks every entry since the stable release again, with what merged since the last
+# run ("entries"); the push step's section of the status comment opens with how far the last such check (or full pass)
+# that checked every entry is behind. A promotion is seen at the next rebuild, when npm's `latest` has moved: that run
+# checks the lead again. By hand, `gh workflow run release-prep.yml` runs again on what is pending, and `-f
+# promote=<version>` has the lead of a version being promoted checked too. CI fails the Release pull request until this
+# workflow's commit is on top (scripts/release/prep/guard.mjs), so a failed run holds the release until it is re-run.
 #
 # Every run works from main: a rebuild counts only when release-pr.yml itself ran on a push to main in this repository
 # (a fork's pull request from a branch named main does not), and a dispatch runs only on main. The push job checks out
@@ -99,6 +98,7 @@ jobs:
       watermark: ${{ steps.plan.outputs.watermark }}
       reason: ${{ steps.plan.outputs.reason }}
       entries-behind: ${{ steps.plan.outputs.entries-behind }}
+      entries-complete: ${{ steps.export.outputs.entries-complete }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -238,7 +238,8 @@ jobs:
       # writes its status.md from the previous run's, as plan.mjs verified it. The kind and the Release commit come from
       # the plan step's outputs, never from the folder the model wrote in, and the script from the trusted copy, so it
       # is this commit's, as plan.mjs and the guard are.
-      - name: Export the edit set
+      - id: export
+        name: Export the edit set
         if: steps.plan.outputs.kind == 'reproduce' || steps.plan.outputs.kind == 'incremental' || steps.plan.outputs.kind == 'entries' || steps.plan.outputs.kind == 'full'
         env:
           RELEASE_PREP_KIND: ${{ steps.plan.outputs.kind }}
@@ -325,6 +326,7 @@ jobs:
           RELEASE_PREP_AGENT_REASON: ${{ needs.agent.outputs.reason }}
           RELEASE_PREP_AGENT_WATERMARK: ${{ needs.agent.outputs.watermark }}
           RELEASE_PREP_AGENT_ENTRIES_BEHIND: ${{ needs.agent.outputs.entries-behind }}
+          RELEASE_PREP_AGENT_ENTRIES_COMPLETE: ${{ needs.agent.outputs.entries-complete }}
           RELEASE_PREP_FULL: ${{ inputs.full }}
           RELEASE_PREP_ENTRIES: ${{ inputs.entries }}
         run: |

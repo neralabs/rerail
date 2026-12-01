@@ -456,6 +456,8 @@ describe("release-prep.yml", () => {
 
   it("exports the edit set on every run that pushes one, never when a full pass is due, from the plan's outputs, and keeps it with the status for the push job", () => {
     const exported = agent.steps[runs(agent.steps, "scripts/release/prep/export.mjs")];
+    expect(exported.id).toBe("export");
+    expect(agent.outputs["entries-complete"]).toBe("${{ steps.export.outputs.entries-complete }}");
     expect(exported.if).toBe(["reproduce", "incremental", "entries", "full"].map((kind) => `steps.plan.outputs.kind == '${kind}'`).join(" || "));
     expect(exported.run).toBe('node "$RUNNER_TEMP/trusted/scripts/release/prep/export.mjs" "$RUNNER_TEMP/release-prep"');
     expect(exported.env).toEqual({ RELEASE_PREP_KIND: "${{ steps.plan.outputs.kind }}", RELEASE_PREP_RELEASE: "${{ steps.plan.outputs.release }}" });
@@ -481,6 +483,7 @@ describe("release-prep.yml", () => {
       RELEASE_PREP_AGENT_REASON: "${{ needs.agent.outputs.reason }}",
       RELEASE_PREP_AGENT_WATERMARK: "${{ needs.agent.outputs.watermark }}",
       RELEASE_PREP_AGENT_ENTRIES_BEHIND: "${{ needs.agent.outputs.entries-behind }}",
+      RELEASE_PREP_AGENT_ENTRIES_COMPLETE: "${{ needs.agent.outputs.entries-complete }}",
       // The dispatch's own inputs, not the agent job's: a full or entries kind they did not ask for is refused.
       RELEASE_PREP_FULL: "${{ inputs.full }}",
       RELEASE_PREP_ENTRIES: "${{ inputs.entries }}",

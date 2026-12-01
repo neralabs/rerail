@@ -4,10 +4,10 @@
 // set and the stable release, decides what kind of run this is, and checks the Release commit out detached with the
 // previous edit set applied to the work tree, so the model starts from the agent's last commit made again. It writes
 // <out-dir>/plan.json, which the model step reads, and the GitHub outputs `kind`, `head`, `release`, `stable`,
-// `watermark`, `reason` (why a full pass is due: `no-previous`) and `entries-behind` (on a reproduce or incremental
-// run, the relevant pull requests merged since the status comment's entries-checked marker, which the push step shows),
-// each empty when there is none. plan.json's `stableMoved` says the stable release moved since the last run, so the
-// model checks the lead again. For a model run ("incremental", "entries" or "full") it also writes what the model would
+// `watermark`, `reason` (why a full pass is due: `no-previous`) and `entries-behind` (on a run that keeps an edit set,
+// the relevant pull requests merged since the status comment's entries-checked marker, which the push step shows), each
+// empty when there is none. plan.json's `stableMoved` says the stable release moved since the last run, so the model
+// checks the lead again. For a model run ("incremental", "entries" or "full") it also writes what the model would
 // otherwise fetch, since the model runs no git, gh or npm (context.mjs): <out-dir>/context/ holds commits.md (every
 // commit on main since the stable release), shipping-prs.md, diffs/<sha>.diff for each of those commits, prs/<n>.json
 // for the pull requests the run checks (every one since stable on a full pass or an entries run), overlap/<n>.md for
@@ -97,16 +97,25 @@ export function planRun({ commits, since, lastStable, stable, full, entries = fa
   return { kind, reason, since: since ?? "", watermark, head, release, prs, prCommits, stable, stableMoved, stale, previousDigest: previous === null ? "" : previousDigest };
 }
 
-/** The kinds of run whose push carries the entries-checked marker rather than advancing it. */
-const CARRYING = ["reproduce", "incremental"];
+/** The kinds of run that keep an edit set, whose push writes the entries line. */
+const KEEPING = ["reproduce", "incremental", "entries", "full"];
 
 /**
- * The plan's `entries-behind` output: on a run of `kind` whose push carries the entries-checked marker `checked`
- * (null: none that still counts, `carriedEntriesMark`), the number of relevant pull requests merged since it, which
- * `count()` reads; else empty, counting nothing. A full pass or an entries run advances the marker, so it needs no
- * count. The push step shows it as it comes.
+ * The plan's `entries-behind` output: on a run of `kind` that keeps an edit set, with an entries-checked marker
+ * `checked` that still counts (null: none, `carriedEntriesMark`), the number of relevant pull requests merged since it,
+ * which `count()` reads; else empty, counting nothing. A full pass or an entries run counts too: one that left an entry
+ * not checked carries the marker. The push step shows the count as it comes. A count that fails is empty, after
+ * `warn(message)`: the push step then names none, and a failed read never stops the run.
  */
-export const entriesBehind = ({ kind, checked, count }) => (checked !== null && CARRYING.includes(kind) ? String(count()) : "");
+export function entriesBehind({ kind, checked, count, warn }) {
+  if (checked === null || !KEEPING.includes(kind)) return "";
+  try {
+    return String(count());
+  } catch (error) {
+    warn(`release prep: could not count the pull requests merged since the last check of every entry (${error.message}), so the status comment names no count`);
+    return "";
+  }
+}
 
 /** `path`'s leading paths, shortest first, `path` itself last: `a`, `a/b` and `a/b/c.md` for `a/b/c.md`. */
 const leadingPaths = (path) => path.split("/").map((_, index, segments) => segments.slice(0, index + 1).join("/"));
@@ -231,7 +240,8 @@ function releasePlan(outDir, pull, commits) {
   const planned = planRun({ commits, since, lastStable: readStableMark(body), stable, full, entries, previous, previousDigest, merged, stale });
   const checked = carriedEntriesMark(body, { stable, watermark: commits.watermark, isAncestor: (a, b) => gitOk(["merge-base", "--is-ancestor", a, b]) });
   const count = () => relevantPullRequests(mergedSince({ git, gh: viewed }, checked, commits.watermark)).length;
-  return { ...planned, entriesBehind: entriesBehind({ kind: planned.kind, checked, count }), refusedPrevious: refused, mergedTree: git(["rev-parse", `${commits.release}^{tree}`]) };
+  const warn = (message) => console.log(process.env.GITHUB_ACTIONS === "true" ? `::warning::${message}` : message);
+  return { ...planned, entriesBehind: entriesBehind({ kind: planned.kind, checked, count, warn }), refusedPrevious: refused, mergedTree: git(["rev-parse", `${commits.release}^{tree}`]) };
 }
 
 /** The most characters one commit's diff in context/diffs/ keeps. */

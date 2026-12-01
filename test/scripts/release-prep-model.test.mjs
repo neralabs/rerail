@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
-import { exportInputs, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
+import { entriesComplete, exportInputs, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
 import { capped, changelogBullets, commitList, entryHistory, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
 import { readChangelogEntries, releaseChangelog } from "../../scripts/release/core.mjs";
 import { releasedPackChangelog } from "../../scripts/release/pack-changelog.mjs";
@@ -503,6 +503,37 @@ describe("outsideRunFolder", () => {
     expect(outsideRunFolder(["/t/out/edits/a.json", "/t/out/undo/a.json"], "/t/out")).toBeUndefined();
     expect(outsideRunFolder(["/t/out/edits/a.json", "/t/out/../env"], "/t/out")).toBe("/t/out/../env");
     expect(outsideRunFolder(["/anywhere.json"], undefined)).toBeUndefined();
+  });
+});
+
+describe("entriesComplete", () => {
+  const CHECKS = ["true-for-upgrader", "shipped-before", "type", "duplicate", "internal-testing", "wording", "scrub"];
+  const baseline = "# Baseline\n\n## Entries since stable\n\n1. CHANGELOG.md 0.3.0 Fixed: Walks\n2. CHANGELOG.md 0.3.0 Added: Rules\n3. packs/php/CHANGELOG.md 0.2.0 Added: x\n";
+  const finding = (item, status = "ok", evidence = "checked") => ({ item, status, evidence });
+  const file = (name, findings) => ({ name, text: JSON.stringify({ findings }) });
+  const all = (numbers) => numbers.flatMap((n) => CHECKS.map((check) => finding(`entry ${n}: ${check}`)));
+  const done = [file("entry-1-2.json", all([1, 2])), file("entry-3-3.json", all([3])), file("pr-12-12.json", [finding("#12: entry")])];
+
+  it("is true when every entry the baseline lists has a finding for every check", () => {
+    expect(entriesComplete({ baseline, findings: done })).toBe(true);
+    expect(entriesComplete({ baseline, findings: [...done, file("entry-stale-1.json", [finding("stale 1: not reached", "needs-you")])] })).toBe(true);
+  });
+
+  it("is false when an entry was not reached, has a check missing, or its batch never answered", () => {
+    expect(entriesComplete({ baseline, findings: [file("entry-1-2.json", [...all([1]), finding("entry 2: not reached", "needs-you"), ...all([2])]), done[1]] })).toBe(false);
+    expect(entriesComplete({ baseline, findings: [file("entry-1-2.json", all([1, 2]).slice(1)), done[1]] })).toBe(false);
+    expect(entriesComplete({ baseline, findings: [done[0]] })).toBe(false);
+  });
+
+  it("is false when the orchestrator wrote a not-checked finding for an entry batch, or a findings file cannot be read", () => {
+    expect(entriesComplete({ baseline, findings: [...done, file("entry-3-3-not-checked.json", [finding("entry 3", "needs-you", "not checked: cut short")])] })).toBe(false);
+    expect(entriesComplete({ baseline, findings: [...done, { name: "entry-4-4.json", text: "{" }] })).toBe(false);
+  });
+
+  it("is false with no baseline, or one that lists no entries in order from 1", () => {
+    expect(entriesComplete({ baseline: null, findings: done })).toBe(false);
+    expect(entriesComplete({ baseline: "# Baseline\n", findings: done })).toBe(false);
+    expect(entriesComplete({ baseline: baseline.replace("2. CHANGELOG", "5. CHANGELOG"), findings: done })).toBe(false);
   });
 });
 

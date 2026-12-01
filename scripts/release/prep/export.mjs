@@ -13,9 +13,13 @@
 // you" each previous edit plan.mjs dropped (plan.json's `refusedPrevious`). With no model step, nothing but plan.mjs
 // wrote that folder, so plan.json is plan.mjs's own there.
 //
+// On a full pass or an entries run it also writes the GitHub output `entries-complete` (entriesComplete): "true" when
+// the findings show every entry since the stable release checked, else "false"; the push step advances the
+// entries-checked marker only on "true". It is empty on any other run.
+//
 //   node scripts/release/prep/export.mjs <out-dir>
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deriveEdits } from "./edits.mjs";
@@ -35,6 +39,60 @@ export function exportInputs(env) {
   if (!EXPORTED.includes(kind)) throw new Error(`a ${JSON.stringify(kind)} run has no edit set to export`);
   if (!/^[0-9a-f]{40}$/u.test(release ?? "")) throw new Error(`RELEASE_PREP_RELEASE is not a full commit sha: ${JSON.stringify(release)}`);
   return { kind, release };
+}
+
+/** The checks a `release-prep-entry` agent gives each entry a finding for (.claude/agents/release-prep-entry.md). */
+const ENTRY_CHECKS = ["true-for-upgrader", "shipped-before", "type", "duplicate", "internal-testing", "wording", "scrub"];
+
+/** The findings a findings file's `text` holds (`{ "findings": [...] }`), or null when it holds no such list. */
+function findingsIn(text) {
+  try {
+    const { findings } = JSON.parse(text);
+    return Array.isArray(findings) ? findings : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A findings file of an entry batch, `entry-<first>-<last>.json`, or the orchestrator's `-not-checked` file for one. */
+const ENTRY_BATCH = /^entry-\d+-\d+(?:-not-checked)?\.json$/u;
+
+/**
+ * Whether a full pass or an entries run checked every entry since the stable release, from the `baseline` the skill
+ * wrote (null: none) and its `findings` files (`{ name, text }` each): the baseline numbers its entries 1, 2, ... in
+ * order, at least one; every entry has a finding for each check, item `entry <n>: <check>`; and no entry batch's file,
+ * the orchestrator's `-not-checked` included, fails to read or holds a finding that an entry was not reached or not
+ * checked. The push step advances the entries-checked marker only when it holds, so anything less carries it.
+ */
+export function entriesComplete({ baseline, findings }) {
+  const numbers = entryNumbers(baseline ?? "");
+  const items = entryItems(findings);
+  return numbers.length > 0 && items !== null && numbers.every((number) => ENTRY_CHECKS.every((check) => items.has(`entry ${number}: ${check}`)));
+}
+
+/** The numbers of the entries `baseline` lists (`<n>. <changelog> ...`), or none unless they run 1, 2, ... in order. */
+function entryNumbers(baseline) {
+  const numbers = [...baseline.matchAll(/^(\d+)\. (?:packs\/[^/\s]+\/)?CHANGELOG\.md /gmu)].map((match) => Number(match[1]));
+  return numbers.every((number, index) => number === index + 1) ? numbers : [];
+}
+
+/** Whether a finding says an entry was not reached or not checked. */
+const unsettled = ({ item, evidence }) => /^entry \d+: not reached$/u.test(item) || String(evidence ?? "").startsWith("not checked");
+
+/**
+ * The items of one entry batch's findings file, or null when it fails to read, holds a finding with no item, is a
+ * `-not-checked` file that holds a finding, or holds a finding that is `unsettled`.
+ */
+function batchItems({ name, text }) {
+  const held = (findingsIn(text) ?? [null]).map((finding) => (typeof finding?.item === "string" ? finding : null));
+  const settled = !held.includes(null) && !(name.endsWith("-not-checked.json") && held.length > 0) && !held.some(unsettled);
+  return settled ? held.map(({ item }) => item) : null;
+}
+
+/** The items of the entry batches' findings files (ENTRY_BATCH) among `findings`, or null when one is not `batchItems`'. */
+function entryItems(findings) {
+  const each = findings.filter((file) => ENTRY_BATCH.test(file.name)).map(batchItems);
+  return each.includes(null) ? null : new Set(each.flat());
 }
 
 /** The line the release-prep skill writes under "Needs you" when it has nothing there. */
@@ -112,12 +170,30 @@ function leaveStatus(outDir, kind) {
   writeFileSync(status, withDroppedPrevious(previous ?? REPRODUCED_STATUS, Array.isArray(refused) ? refused : []));
 }
 
+/** The findings files in <out-dir>/findings/, as `entriesComplete` reads them; none when the folder is missing. */
+function findingFiles(outDir) {
+  const folder = join(outDir, "findings");
+  if (!existsSync(folder)) return [];
+  return readdirSync(folder, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+    .map(({ name }) => ({ name, text: readable(join(folder, name)) ?? "" }));
+}
+
+/** The output `entries-complete` of a run of `kind`: "true" or "false" on a full pass or an entries run, else empty. */
+function writeComplete(outDir, kind) {
+  const complete = ["full", "entries"].includes(kind) ? String(entriesComplete({ baseline: readable(join(outDir, "baseline.md")), findings: findingFiles(outDir) })) : "";
+  const line = `entries-complete=${complete}\n`;
+  if (process.env.GITHUB_OUTPUT === undefined) process.stdout.write(line);
+  else appendFileSync(process.env.GITHUB_OUTPUT, line);
+}
+
 function main(outDir) {
   const { kind, release } = exportInputs(process.env);
   process.chdir(output(["rev-parse", "--show-toplevel"]).trim());
   const edits = deriveEdits(textIn(release), workTreeText, changedPaths(release));
   writeFileSync(join(outDir, "edits.json"), `${JSON.stringify(edits, null, 2)}\n`);
   leaveStatus(outDir, kind);
+  writeComplete(outDir, kind);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
