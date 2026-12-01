@@ -916,7 +916,7 @@ ukl_g_put_mask(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), ((uint32_t)(qb)), 5u, 
 ukl_g_put_mask(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), ((uint32_t)(qb)), 6u, 8u, ((uint64_t)(nl_first)), gst);
 ukl_g_put_mask(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), ((uint32_t)(qb)), 7u, 8u, ((uint64_t)((tw_0 + tw_2))), gst);
 }
-ukl_g_put_long(blk, lg, ((uint32_t)((UKL_UNIR_GET(uint32_t, 3, (((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u))) + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)), lane, gst);
+ukl_g_put_long(blk, lg, ((uint32_t)((UKL_UNIR_GET(uint32_t, 3, (((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u))) + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)), lane, gst __UKL_ARGS);
 ukl_g_put_exact(blk, UKL_UNIRP_GET(uint32_t, 8, (starts)), UKL_UNI_GET(uint32_t, 9), ukl_g_sum(k), first, ((uint32_t)((UKL_UNIR_GET(uint32_t, 3, (((((UKL_GLOBAL const uint8_t*)blk)[(src + 0)] == 0xefu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 1)] == 0xbbu && ((UKL_GLOBAL const uint8_t*)blk)[(src + 2)] == 0xbfu) ? 3u : 0u))) + (UKL_LANE_BYTES * qb)))), ((uint64_t)(rec)), lane, ((uint32_t)(qb)), gst);
 ukl_g_put_numbers(blk, types, UKL_UNI_GET(uint32_t, 10), ukl_g_sum(k_0), tw_0, first, ((uint64_t)(rec)), ((uint64_t)(ty_0)), lane, ((uint32_t)(qb)), 0u, gst);
 ukl_g_put_numbers(blk, types, UKL_UNI_GET(uint32_t, 11), ukl_g_sum(k_1), tw_1, first, ((uint64_t)(rec)), ((uint64_t)(ty_1)), lane, ((uint32_t)(qb)), 1u, gst);

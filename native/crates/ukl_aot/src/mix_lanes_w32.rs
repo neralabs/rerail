@@ -845,38 +845,38 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *co
 		x8 = 0u32;
 		let mut t30 = live;
 		loop {
-			let t31 = bits(&t30);
-			if t31.count_ones() <= 2 {
-				let mut t32 = t31;
-				while t32 != 0 {
-					let j = t32.trailing_zeros() as usize;
-					t32 &= t32 - 1;
-					let t33 = words8(x4);
-					let mut x4_j: u32 = t33[j];
-					let t34 = words8(x5);
-					let mut x5_j: u32 = t34[j];
-					let t35 = words8(x6);
-					let mut x6_j: u32 = t35[j];
+			// Lanes part: each its own rounds.
+			let t31 = splat(15u32);
+			let t32 = x4 & t31;
+			let t33 = splat(x8);
+			let t34 = clt_r(t33, t32);
+			t30 = t30 & t34;
+			if !any(&t30) { break; }
+			let t35 = bits(&t30);
+			if t35.count_ones() <= 2 {
+				let mut t36 = t35;
+				while t36 != 0 {
+					let j = t36.trailing_zeros() as usize;
+					t36 &= t36 - 1;
+					let t37 = words8(x4);
+					let mut x4_j: u32 = t37[j];
+					let t38 = words8(x5);
+					let mut x5_j: u32 = t38[j];
+					let t39 = words8(x6);
+					let mut x6_j: u32 = t39[j];
 					let mut x8_j: u32 = x8;
 					loop {
 						if !(x8_j < (x4_j & 15u32)) { break; }
 						x6_j = x6_j.wrapping_add(x8_j.wrapping_mul(x5_j));
-						let t36 = x8_j;
+						let t40 = x8_j;
 						x8_j = x8_j.wrapping_add(1u32);
 					}
-					let mut t37 = words8(x6);
-					t37[j] = x6_j as u32;
-					x6 = regs8(t37);
+					let mut t41 = words8(x6);
+					t41[j] = x6_j as u32;
+					x6 = regs8(t41);
 				}
 				break;
 			}
-			// Lanes part: each its own rounds.
-			let t38 = splat(15u32);
-			let t39 = x4 & t38;
-			let t40 = splat(x8);
-			let t41 = clt_r(t40, t39);
-			t30 = t30 & t41;
-			if !any(&t30) { break; }
 			let t42 = splat(x8);
 			let t43 = t42 * x5;
 			let t44 = x6 + t43;
@@ -988,38 +988,38 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 		}
 		let mut t28 = live;
 		loop {
-			let t29 = bits(&t28);
-			if t29.count_ones() <= 2 {
-				let mut t30 = t29;
-				while t30 != 0 {
-					let j = t30.trailing_zeros() as usize;
-					t30 &= t30 - 1;
-					let t31 = words8(x4);
-					let mut x4_j: u32 = t31[j];
-					let t32 = words8(x5);
-					let mut x5_j: u32 = t32[j];
-					let t33 = words8(x6);
-					let mut x6_j: u32 = t33[j];
+			// Lanes part: each its own rounds.
+			let t29 = splat(15u32);
+			let t30 = x4 & t29;
+			let t31 = splat(x8);
+			let t32 = clt_r(t31, t30);
+			t28 = t28 & t32;
+			if !any(&t28) { break; }
+			let t33 = bits(&t28);
+			if t33.count_ones() <= 2 {
+				let mut t34 = t33;
+				while t34 != 0 {
+					let j = t34.trailing_zeros() as usize;
+					t34 &= t34 - 1;
+					let t35 = words8(x4);
+					let mut x4_j: u32 = t35[j];
+					let t36 = words8(x5);
+					let mut x5_j: u32 = t36[j];
+					let t37 = words8(x6);
+					let mut x6_j: u32 = t37[j];
 					let mut x8_j: u32 = x8;
 					loop {
 						if !(x8_j < (x4_j & 15u32)) { break; }
 						x6_j = x6_j.wrapping_add(x8_j.wrapping_mul(x5_j));
-						let t34 = x8_j;
+						let t38 = x8_j;
 						x8_j = x8_j.wrapping_add(1u32);
 					}
-					let mut t35 = words8(x6);
-					t35[j] = x6_j as u32;
-					x6 = regs8(t35);
+					let mut t39 = words8(x6);
+					t39[j] = x6_j as u32;
+					x6 = regs8(t39);
 				}
 				break;
 			}
-			// Lanes part: each its own rounds.
-			let t36 = splat(15u32);
-			let t37 = x4 & t36;
-			let t38 = splat(x8);
-			let t39 = clt_r(t38, t37);
-			t28 = t28 & t39;
-			if !any(&t28) { break; }
 			let t40 = splat(x8);
 			let t41 = t40 * x5;
 			let t42 = x6 + t41;
@@ -1113,38 +1113,38 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 			x8 = 0u32;
 			let mut t81 = live;
 			loop {
-				let t82 = bits(&t81);
-				if t82.count_ones() <= 2 {
-					let mut t83 = t82;
-					while t83 != 0 {
-						let j = t83.trailing_zeros() as usize;
-						t83 &= t83 - 1;
-						let t84 = words8(x4);
-						let mut x4_j: u32 = t84[j];
-						let t85 = words8(x5);
-						let mut x5_j: u32 = t85[j];
-						let t86 = words8(x6);
-						let mut x6_j: u32 = t86[j];
+				// Lanes part: each its own rounds.
+				let t82 = splat(15u32);
+				let t83 = x4 & t82;
+				let t84 = splat(x8);
+				let t85 = clt_r(t84, t83);
+				t81 = t81 & t85;
+				if !any(&t81) { break; }
+				let t86 = bits(&t81);
+				if t86.count_ones() <= 2 {
+					let mut t87 = t86;
+					while t87 != 0 {
+						let j = t87.trailing_zeros() as usize;
+						t87 &= t87 - 1;
+						let t88 = words8(x4);
+						let mut x4_j: u32 = t88[j];
+						let t89 = words8(x5);
+						let mut x5_j: u32 = t89[j];
+						let t90 = words8(x6);
+						let mut x6_j: u32 = t90[j];
 						let mut x8_j: u32 = x8;
 						loop {
 							if !(x8_j < (x4_j & 15u32)) { break; }
 							x6_j = x6_j.wrapping_add(x8_j.wrapping_mul(x5_j));
-							let t87 = x8_j;
+							let t91 = x8_j;
 							x8_j = x8_j.wrapping_add(1u32);
 						}
-						let mut t88 = words8(x6);
-						t88[j] = x6_j as u32;
-						x6 = regs8(t88);
+						let mut t92 = words8(x6);
+						t92[j] = x6_j as u32;
+						x6 = regs8(t92);
 					}
 					break;
 				}
-				// Lanes part: each its own rounds.
-				let t89 = splat(15u32);
-				let t90 = x4 & t89;
-				let t91 = splat(x8);
-				let t92 = clt_r(t91, t90);
-				t81 = t81 & t92;
-				if !any(&t81) { break; }
 				let t93 = splat(x8);
 				let t94 = t93 * x5;
 				let t95 = x6 + t94;

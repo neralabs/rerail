@@ -805,46 +805,46 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *co
 		x5 = 0u32;
 		let mut t10 = live;
 		loop {
-			let t11 = bits(&t10);
-			if t11.count_ones() <= 2 {
-				let mut t12 = t11;
-				while t12 != 0 {
-					let j = t12.trailing_zeros() as usize;
-					t12 &= t12 - 1;
-					let t13 = words8(x4);
-					let mut x4_j: u32 = t13[j];
+			// Lanes part: each its own rounds.
+			let t11 = splat(4294967295u32);
+			let t12 = cne_r(x4, t11);
+			let t13: R<8> = R(core::array::from_fn(|r| vandq_u32(vdupq_n_u32(if x5 < 7u32 { u32::MAX } else { 0 }), t12[r])));
+			let t14 = splat(2147483648u32);
+			let t15 = x4 & t14;
+			let t16 = Z8;
+			let t17 = cne_r(t15, t16);
+			let t18 = t13 & t17;
+			t10 = t10 & t18;
+			if !any(&t10) { break; }
+			let t19 = bits(&t10);
+			if t19.count_ones() <= 2 {
+				let mut t20 = t19;
+				while t20 != 0 {
+					let j = t20.trailing_zeros() as usize;
+					t20 &= t20 - 1;
+					let t21 = words8(x4);
+					let mut x4_j: u32 = t21[j];
 					let mut x5_j: u32 = x5;
 					loop {
-						let mut t14: bool = x5_j < 7u32;
-						if t14 {
-							t14 = x4_j != 4294967295u32;
+						let mut t22: bool = x5_j < 7u32;
+						if t22 {
+							t22 = x4_j != 4294967295u32;
 						}
-						let mut t15: bool = t14;
-						if t15 {
-							t15 = (x4_j & 2147483648u32) != 0u32;
+						let mut t23: bool = t22;
+						if t23 {
+							t23 = (x4_j & 2147483648u32) != 0u32;
 						}
-						if !t15 { break; }
+						if !t23 { break; }
 						x4_j = (arg0.wrapping_add(((x4_j & 2147483647u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-						let t16 = x5_j;
+						let t24 = x5_j;
 						x5_j = x5_j.wrapping_add(1u32);
 					}
-					let mut t17 = words8(x4);
-					t17[j] = x4_j as u32;
-					x4 = regs8(t17);
+					let mut t25 = words8(x4);
+					t25[j] = x4_j as u32;
+					x4 = regs8(t25);
 				}
 				break;
 			}
-			// Lanes part: each its own rounds.
-			let t18 = splat(4294967295u32);
-			let t19 = cne_r(x4, t18);
-			let t20: R<8> = R(core::array::from_fn(|r| vandq_u32(vdupq_n_u32(if x5 < 7u32 { u32::MAX } else { 0 }), t19[r])));
-			let t21 = splat(2147483648u32);
-			let t22 = x4 & t21;
-			let t23 = Z8;
-			let t24 = cne_r(t22, t23);
-			let t25 = t20 & t24;
-			t10 = t10 & t25;
-			if !any(&t10) { break; }
 			let t26 = splat(2147483647u32);
 			let t27 = x4 & t26;
 			let t28 = ix_on(t10, t27);
@@ -911,46 +911,46 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 		x5 = 0u32;
 		let mut t1 = live;
 		loop {
-			let t2 = bits(&t1);
-			if t2.count_ones() <= 2 {
-				let mut t3 = t2;
-				while t3 != 0 {
-					let j = t3.trailing_zeros() as usize;
-					t3 &= t3 - 1;
-					let t4 = words8(x4);
-					let mut x4_j: u32 = t4[j];
+			// Lanes part: each its own rounds.
+			let t2 = splat(4294967295u32);
+			let t3 = cne_r(x4, t2);
+			let t4: R<8> = R(core::array::from_fn(|r| vandq_u32(vdupq_n_u32(if x5 < 7u32 { u32::MAX } else { 0 }), t3[r])));
+			let t5 = splat(2147483648u32);
+			let t6 = x4 & t5;
+			let t7 = Z8;
+			let t8 = cne_r(t6, t7);
+			let t9 = t4 & t8;
+			t1 = t1 & t9;
+			if !any(&t1) { break; }
+			let t10 = bits(&t1);
+			if t10.count_ones() <= 2 {
+				let mut t11 = t10;
+				while t11 != 0 {
+					let j = t11.trailing_zeros() as usize;
+					t11 &= t11 - 1;
+					let t12 = words8(x4);
+					let mut x4_j: u32 = t12[j];
 					let mut x5_j: u32 = x5;
 					loop {
-						let mut t5: bool = x5_j < 7u32;
-						if t5 {
-							t5 = x4_j != 4294967295u32;
+						let mut t13: bool = x5_j < 7u32;
+						if t13 {
+							t13 = x4_j != 4294967295u32;
 						}
-						let mut t6: bool = t5;
-						if t6 {
-							t6 = (x4_j & 2147483648u32) != 0u32;
+						let mut t14: bool = t13;
+						if t14 {
+							t14 = (x4_j & 2147483648u32) != 0u32;
 						}
-						if !t6 { break; }
+						if !t14 { break; }
 						x4_j = (arg0.wrapping_add(((x4_j & 2147483647u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-						let t7 = x5_j;
+						let t15 = x5_j;
 						x5_j = x5_j.wrapping_add(1u32);
 					}
-					let mut t8 = words8(x4);
-					t8[j] = x4_j as u32;
-					x4 = regs8(t8);
+					let mut t16 = words8(x4);
+					t16[j] = x4_j as u32;
+					x4 = regs8(t16);
 				}
 				break;
 			}
-			// Lanes part: each its own rounds.
-			let t9 = splat(4294967295u32);
-			let t10 = cne_r(x4, t9);
-			let t11: R<8> = R(core::array::from_fn(|r| vandq_u32(vdupq_n_u32(if x5 < 7u32 { u32::MAX } else { 0 }), t10[r])));
-			let t12 = splat(2147483648u32);
-			let t13 = x4 & t12;
-			let t14 = Z8;
-			let t15 = cne_r(t13, t14);
-			let t16 = t11 & t15;
-			t1 = t1 & t16;
-			if !any(&t1) { break; }
 			let t17 = splat(2147483647u32);
 			let t18 = x4 & t17;
 			let t19 = iota(gid0);
@@ -1024,46 +1024,46 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 			x5 = 0u32;
 			let mut t47 = live;
 			loop {
-				let t48 = bits(&t47);
-				if t48.count_ones() <= 2 {
-					let mut t49 = t48;
-					while t49 != 0 {
-						let j = t49.trailing_zeros() as usize;
-						t49 &= t49 - 1;
-						let t50 = words8(x4);
-						let mut x4_j: u32 = t50[j];
+				// Lanes part: each its own rounds.
+				let t48 = splat(4294967295u32);
+				let t49 = cne_r(x4, t48);
+				let t50: R<8> = R(core::array::from_fn(|r| vandq_u32(vdupq_n_u32(if x5 < 7u32 { u32::MAX } else { 0 }), t49[r])));
+				let t51 = splat(2147483648u32);
+				let t52 = x4 & t51;
+				let t53 = Z8;
+				let t54 = cne_r(t52, t53);
+				let t55 = t50 & t54;
+				t47 = t47 & t55;
+				if !any(&t47) { break; }
+				let t56 = bits(&t47);
+				if t56.count_ones() <= 2 {
+					let mut t57 = t56;
+					while t57 != 0 {
+						let j = t57.trailing_zeros() as usize;
+						t57 &= t57 - 1;
+						let t58 = words8(x4);
+						let mut x4_j: u32 = t58[j];
 						let mut x5_j: u32 = x5;
 						loop {
-							let mut t51: bool = x5_j < 7u32;
-							if t51 {
-								t51 = x4_j != 4294967295u32;
+							let mut t59: bool = x5_j < 7u32;
+							if t59 {
+								t59 = x4_j != 4294967295u32;
 							}
-							let mut t52: bool = t51;
-							if t52 {
-								t52 = (x4_j & 2147483648u32) != 0u32;
+							let mut t60: bool = t59;
+							if t60 {
+								t60 = (x4_j & 2147483648u32) != 0u32;
 							}
-							if !t52 { break; }
+							if !t60 { break; }
 							x4_j = (arg0.wrapping_add(((x4_j & 2147483647u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-							let t53 = x5_j;
+							let t61 = x5_j;
 							x5_j = x5_j.wrapping_add(1u32);
 						}
-						let mut t54 = words8(x4);
-						t54[j] = x4_j as u32;
-						x4 = regs8(t54);
+						let mut t62 = words8(x4);
+						t62[j] = x4_j as u32;
+						x4 = regs8(t62);
 					}
 					break;
 				}
-				// Lanes part: each its own rounds.
-				let t55 = splat(4294967295u32);
-				let t56 = cne_r(x4, t55);
-				let t57: R<8> = R(core::array::from_fn(|r| vandq_u32(vdupq_n_u32(if x5 < 7u32 { u32::MAX } else { 0 }), t56[r])));
-				let t58 = splat(2147483648u32);
-				let t59 = x4 & t58;
-				let t60 = Z8;
-				let t61 = cne_r(t59, t60);
-				let t62 = t57 & t61;
-				t47 = t47 & t62;
-				if !any(&t47) { break; }
 				let t63 = splat(2147483647u32);
 				let t64 = x4 & t63;
 				let t65 = ix_on(t47, t64);

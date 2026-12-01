@@ -4038,7 +4038,6 @@ impl Em<'_> {
         }
         self.line("loop {");
         self.ind += 1;
-        self.finish_scalar(n, &lm, cx)?;
         self.line("// Lanes part: each its own rounds.");
         let head = Cx { cur: lm.clone(), divergent: true, left: false, brk: hb.then(|| brk.clone()), exit: None, cont: None, full: false, looped: Some(n), region: Some(n), next: None, ..cx.clone() };
         let c = self.expr(cond, &head)?;
@@ -4049,6 +4048,9 @@ impl Em<'_> {
             self.line(format!("{lm} = [{}];", (0..self.p).map(|r| format!("vandq_u32({lm}[{r}], {k}[{r}])")).collect::<Vec<_>>().join(", ")));
         }
         self.line(format!("if !({}) {{ break; }}", self.any(&lm)));
+        // The lanes this round runs (its condition held): where few, each one's rounds alone (its condition, which
+        // reads and writes no memory, tested again). Lanes that run none of its rounds leave above, not one by one.
+        self.finish_scalar(n, &lm, cx)?;
         let cont = self.tmp();
         if hc {
             self.line(format!("let mut {cont} = {};", self.zeros()));
@@ -5457,6 +5459,15 @@ impl Em<'_> {
     }
 
     /// Whether the last pass wrote no byte of the kernel's buffer `k` (and no write of a buffer it did not know).
+    /// Whether address `a` (its text) is in the thread's own memory: a structure in memory (`mems`, its rows or its
+    /// one copy) or a phased function's state row (`state_aliases`), never a buffer.
+    fn own_memory(&self, a: &str) -> bool {
+        let name: String = a.trim_start_matches('(').chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        !name.is_empty()
+            && a.trim_start_matches('(')[name.len()..].starts_with(".as_mut_ptr()")
+            && (self.mems.values().any(|(n, _)| *n == name) || self.state_aliases.values().any(|n| *n == name))
+    }
+
     fn unwritten(&self, k: u32) -> bool {
         self.written.as_ref().is_some_and(|w| !w.contains(&k))
     }
@@ -7324,7 +7335,15 @@ impl Em<'_> {
             _ => None,
         };
         let own = self.own(a, m).is_some();
-        self.writes.push((k, own));
+        // The thread's own memory (a structure in memory, `mems`): no buffer's, so no buffer written.
+        let base = match a {
+            V::S(s, _) => Some(s.as_str()),
+            V::At { base, .. } => Some(base.as_str()),
+            _ => None,
+        };
+        if k.is_some() || !base.is_some_and(|b| self.own_memory(b)) {
+            self.writes.push((k, own));
+        }
         // Every lane's own element, each valid, of a buffer whose every write is a thread's own element: a lane
         // that does not run writes back what is there (no other thread writes it), the registers stored whole.
         if !cx.full

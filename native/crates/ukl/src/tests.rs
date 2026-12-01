@@ -81,6 +81,35 @@ fn every_library_header_stands_alone_on_every_backend() {
 /// The parameters a header takes from the grammar that includes it, as JSON's printed tier defines them.
 const PARAMETERS: &[(&str, &str, &str)] = &[("ukl/lex_run.h", "UKL_LEX_LANES", "4u"), ("ukl/lex_run.h", "UKL_LEX_TYPES", "3u"), ("ukl/lex_run.h", "UKL_LEX_CARRIES", "uint32_t")];
 
+/// The grammar a header takes from the file that includes it, where its parameters are functions and types too: the
+/// least grammar of each, defined before its include, as the printed tiers define theirs.
+const GRAMMARS: &[(&str, &str)] = &[(
+    // `<ukl/long.h>`: a region of `"`…`"` with `\\` its escape, and a check of digits (two states, 0 then 1).
+    "ukl/long.h",
+    "#include <ukl/backend.h>\n\
+     typedef struct TestLongR { bool ok; uint32_t v; } TestLongR;\n\
+     UKL_INLINE TestLongR test_long_piece(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_t lo, uint32_t hi, uint32_t esc, uint32_t a, UKL_PRIVATE uint32_t* out)\n\
+     { TestLongR r; r.ok = true; r.v = 0u; for (uint32_t j = lo; j < hi; j++) { if (src[j] == 0x22u && a == 0u) { r.ok = false; r.v = j; break; } } out[0] = s + esc; return r; }\n\
+     UKL_INLINE uint32_t test_long_step(uint32_t q, uint32_t b) { return (b >= 0x30u && b <= 0x39u) ? 1u : q; }\n\
+     UKL_INLINE bool test_long_ends(uint32_t b) { return !(b >= 0x30u && b <= 0x39u); }\n\
+     UKL_INLINE void test_long_short(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_t b, UKL_PRIVATE uint32_t* t) { t[0] = s; t[1] = b + src[s]; }\n\
+     #define UKL_LONG_R TestLongR\n\
+     #define UKL_LONG_ARM(b) ((b) == 0x22u ? 1u : ((b) >= 0x30u && (b) <= 0x39u) ? 2u : 0u)\n\
+     #define UKL_LONG_REGION_KIND 0u\n\
+     #define UKL_LONG_CHECK_KIND 1u\n\
+     #define UKL_LONG_PIECE(src, s, lo, hi, esc, a, out) test_long_piece(src, s, lo, hi, esc, a, out)\n\
+     #define UKL_LONG_STEP(q, b) test_long_step(q, b)\n\
+     #define UKL_LONG_CLASS(b) (((b) >= 0x30u && (b) <= 0x39u) ? 1u : 0u)\n\
+     #define UKL_LONG_NEXT(q, k) ((k) == 1u ? 1u : (q))\n\
+     #define UKL_LONG_STATES 2u\n\
+     #define UKL_LONG_CLASSES 2u\n\
+     #define UKL_LONG_FINAL 0x2u\n\
+     #define UKL_LONG_ENDS(b) test_long_ends(b)\n\
+     #define UKL_LONG_SUM_WORDS 8u\n\
+     #define UKL_LONG_ESC 0x5cu\n\
+     #define UKL_LONG_SHORT(src, s, b, t) test_long_short(src, s, b, t)\n",
+)];
+
 /// The OpenCL gate (decision 0440 §3.5): each library header, preprocessed for OpenCL, is OpenCL C 1.2 that clang's
 /// front end accepts: with the SIMD group emulated (width 32), and at width 1.
 #[test]
@@ -98,7 +127,15 @@ fn every_library_header_is_opencl_c_1_2() {
                     p = p.define(n, Some(v));
                 }
             }
-            let src = p.run(&main).unwrap_or_else(|e| panic!("{e}"));
+            // A header with a grammar of functions and types: after the least grammar (`GRAMMARS`).
+            let src = match GRAMMARS.iter().find(|(header, _)| header == name) {
+                Some((_, grammar)) => {
+                    let at = format!("{dir}/<grammar of {name}>");
+                    p.file(at.as_str(), format!("{grammar}#include <{name}>\n")).run(&at)
+                }
+                None => p.run(&main),
+            }
+            .unwrap_or_else(|e| panic!("{e}"));
             let file = tmp.join(format!("{}.cl", name.replace('/', "_")));
             std::fs::write(&file, &src).unwrap();
             let Ok(o) = Command::new("clang").args(["-x", "cl", "-cl-std=CL1.2", "-fsyntax-only", "-Werror=implicit-function-declaration"]).arg(&file).output() else {

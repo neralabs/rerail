@@ -729,7 +729,10 @@ impl Fx<'_> {
                     if self.warp == "ukl_g_" {
                         v.push("gst".into());
                     }
-                    format!("{}{n}({})", self.warp, v.join(", "))
+                    // The SIMD group's long records take its ballot and shuffle: the group's state where it is
+                    // emulated (OpenCL's, `__UKL_ARGS`).
+                    let sg = if self.warp == "ukl_g_" && n == "put_long" { " __UKL_ARGS" } else { "" };
+                    format!("{}{n}({}{sg})", self.warp, v.join(", "))
                 }
             }
             E::Call(f, args) => {
@@ -2394,4 +2397,20 @@ UKL_DEFINE_KERNEL(tier2, {p}long,
         );
     }
     Ok(out)
+}
+
+/// JSON's tier 1 as UKL (`json_aot`'s `tier1.uglykl`) is this printer's of JSON's tier 1 Rust as checked in
+/// (`json_aot`'s `tier1.rs`, which parser_tests' `json_rust_is_current` holds to the grammar): a change to the printer
+/// is a change to the file. `RERAIL_BLESS=1` writes it again.
+#[cfg(test)]
+#[test]
+fn json_tier1_ukl_is_this_printers() {
+    let dir = format!("{}/../json_aot/src", env!("CARGO_MANIFEST_DIR"));
+    let rust = std::fs::read_to_string(format!("{dir}/tier1.rs")).unwrap();
+    let ukl = tier1(&rust, "json_t1_").unwrap_or_else(|e| panic!("{e}"));
+    let path = format!("{dir}/tier1.uglykl");
+    if std::env::var_os("RERAIL_BLESS").is_some() {
+        std::fs::write(&path, &ukl).unwrap();
+    }
+    assert!(std::fs::read_to_string(&path).unwrap() == ukl, "{path} is not this printer's: RERAIL_BLESS=1 writes it again");
 }

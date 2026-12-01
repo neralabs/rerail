@@ -1307,39 +1307,39 @@ unsafe fn b0_r0r1r2r3sg_p(l: &Launch, lid0: u32, k: R<2>, arg0: *const u8, arg1:
 		x13 = 0u32;
 		let mut t160 = live;
 		loop {
-			let t161 = bits(&t160);
-			if t161.count_ones() <= 2 {
-				let mut t162 = t161;
-				while t162 != 0 {
-					let j = t162.trailing_zeros() as usize;
-					t162 &= t162 - 1;
-					let t163 = words4(x7);
-					let mut x7_j: u64 = (t163[8 + j] as u64) << 32 | t163[j] as u64;
-					let t164 = words2(x8);
-					let mut x8_j: u32 = t164[j];
-					let t165 = words4(x12);
-					let mut x12_j: u64 = (t165[8 + j] as u64) << 32 | t165[j] as u64;
+			// Lanes part: each its own rounds.
+			let t161 = R([vdupq_n_u32(7u32); 2]);
+			let t162: R<2> = R([vandq_u32(x8[0], t161[0]), vandq_u32(x8[1], t161[1])]);
+			let t163 = R([vdupq_n_u32(x13); 2]);
+			let t164: R<2> = R([vcltq_u32(t163[0], t162[0]), vcltq_u32(t163[1], t162[1])]);
+			t160 = R([vandq_u32(t160[0], t164[0]), vandq_u32(t160[1], t164[1])]);
+			if !any(&t160) { break; }
+			let t165 = bits(&t160);
+			if t165.count_ones() <= 2 {
+				let mut t166 = t165;
+				while t166 != 0 {
+					let j = t166.trailing_zeros() as usize;
+					t166 &= t166 - 1;
+					let t167 = words4(x7);
+					let mut x7_j: u64 = (t167[8 + j] as u64) << 32 | t167[j] as u64;
+					let t168 = words2(x8);
+					let mut x8_j: u32 = t168[j];
+					let t169 = words4(x12);
+					let mut x12_j: u64 = (t169[8 + j] as u64) << 32 | t169[j] as u64;
 					let mut x13_j: u32 = x13;
 					loop {
 						if !(x13_j < (x8_j & 7u32)) { break; }
 						x12_j = x12_j.wrapping_mul(3u64).wrapping_add(x7_j);
-						let t166 = x13_j;
+						let t170 = x13_j;
 						x13_j = x13_j.wrapping_add(1u32);
 					}
-					let mut t167 = words4(x12);
-					t167[j] = x12_j as u32;
-					t167[8 + j] = (x12_j as u64 >> 32) as u32;
-					x12 = regs4(t167);
+					let mut t171 = words4(x12);
+					t171[j] = x12_j as u32;
+					t171[8 + j] = (x12_j as u64 >> 32) as u32;
+					x12 = regs4(t171);
 				}
 				break;
 			}
-			// Lanes part: each its own rounds.
-			let t168 = R([vdupq_n_u32(7u32); 2]);
-			let t169: R<2> = R([vandq_u32(x8[0], t168[0]), vandq_u32(x8[1], t168[1])]);
-			let t170 = R([vdupq_n_u32(x13); 2]);
-			let t171: R<2> = R([vcltq_u32(t170[0], t169[0]), vcltq_u32(t170[1], t169[1])]);
-			t160 = R([vandq_u32(t160[0], t171[0]), vandq_u32(t160[1], t171[1])]);
-			if !any(&t160) { break; }
 			let t172 = R([vdupq_n_u32(3u32); 2]);
 			let t173: R<2> = R([vmulhiq_u32(x12[0], t172[0]), vmulhiq_u32(x12[1], t172[1])]);
 			let t174: R<4> = R([vmulq_u32(x12[0], t172[0]), vmulq_u32(x12[1], t172[1]), vmlaq_u32(t173[0], t172[0], x12[2]), vmlaq_u32(t173[1], t172[1], x12[3])]);
@@ -2013,36 +2013,36 @@ unsafe fn b7_ll_p(l: &Launch, lid0: u32, k: R<2>, x0: R<4>, x1: R<2>) -> R<4> {
 	x3 = 0u32;
 	let mut t0 = live;
 	loop {
-		let t1 = bits(&t0);
-		if t1.count_ones() <= 2 {
-			let mut t2 = t1;
-			while t2 != 0 {
-				let j = t2.trailing_zeros() as usize;
-				t2 &= t2 - 1;
-				let t3 = words2(x1);
-				let mut x1_j: u32 = t3[j];
-				let t4 = words4(x2);
-				let mut x2_j: u64 = (t4[8 + j] as u64) << 32 | t4[j] as u64;
+		// Lanes part: each its own rounds.
+		let t1 = R([vdupq_n_u32(15u32); 2]);
+		let t2: R<2> = R([vandq_u32(x1[0], t1[0]), vandq_u32(x1[1], t1[1])]);
+		let t3 = R([vdupq_n_u32(x3); 2]);
+		let t4: R<2> = R([vcltq_u32(t3[0], t2[0]), vcltq_u32(t3[1], t2[1])]);
+		t0 = R([vandq_u32(t0[0], t4[0]), vandq_u32(t0[1], t4[1])]);
+		if !any(&t0) { break; }
+		let t5 = bits(&t0);
+		if t5.count_ones() <= 2 {
+			let mut t6 = t5;
+			while t6 != 0 {
+				let j = t6.trailing_zeros() as usize;
+				t6 &= t6 - 1;
+				let t7 = words2(x1);
+				let mut x1_j: u32 = t7[j];
+				let t8 = words4(x2);
+				let mut x2_j: u64 = (t8[8 + j] as u64) << 32 | t8[j] as u64;
 				let mut x3_j: u32 = x3;
 				loop {
 					if !(x3_j < (x1_j & 15u32)) { break; }
 					x2_j = x2_j.wrapping_mul(31u64).wrapping_add(x3_j as u64);
 					x3_j = x3_j.wrapping_add(2u32);
 				}
-				let mut t5 = words4(x2);
-				t5[j] = x2_j as u32;
-				t5[8 + j] = (x2_j as u64 >> 32) as u32;
-				x2 = regs4(t5);
+				let mut t9 = words4(x2);
+				t9[j] = x2_j as u32;
+				t9[8 + j] = (x2_j as u64 >> 32) as u32;
+				x2 = regs4(t9);
 			}
 			break;
 		}
-		// Lanes part: each its own rounds.
-		let t6 = R([vdupq_n_u32(15u32); 2]);
-		let t7: R<2> = R([vandq_u32(x1[0], t6[0]), vandq_u32(x1[1], t6[1])]);
-		let t8 = R([vdupq_n_u32(x3); 2]);
-		let t9: R<2> = R([vcltq_u32(t8[0], t7[0]), vcltq_u32(t8[1], t7[1])]);
-		t0 = R([vandq_u32(t0[0], t9[0]), vandq_u32(t0[1], t9[1])]);
-		if !any(&t0) { break; }
 		let t10 = R([vdupq_n_u32(31u32); 2]);
 		let t11: R<2> = R([vmulhiq_u32(x2[0], t10[0]), vmulhiq_u32(x2[1], t10[1])]);
 		let t12: R<4> = R([vmulq_u32(x2[0], t10[0]), vmulq_u32(x2[1], t10[1]), vmlaq_u32(t11[0], t10[0], x2[2]), vmlaq_u32(t11[1], t10[1], x2[3])]);

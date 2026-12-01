@@ -1196,39 +1196,39 @@ unsafe fn b0_r0r1r2r3sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1:
 		x13 = 0u32;
 		let mut t19 = live;
 		loop {
-			let t21 = bits(&t19);
-			if t21.count_ones() <= 2 {
-				let mut t22 = t21;
-				while t22 != 0 {
-					let j = t22.trailing_zeros() as usize;
-					t22 &= t22 - 1;
-					let t23 = words16(x7);
-					let mut x7_j: u64 = (t23[32 + j] as u64) << 32 | t23[j] as u64;
-					let t24 = words8(x8);
-					let mut x8_j: u32 = t24[j];
-					let t120 = words16(x12);
-					let mut x12_j: u64 = (t120[32 + j] as u64) << 32 | t120[j] as u64;
+			// Lanes part: each its own rounds.
+			let t21 = splat(7u32);
+			let t22 = x8 & t21;
+			let t23 = splat(x13);
+			let t24 = clt_r(t23, t22);
+			t19 = t19 & t24;
+			if !any(&t19) { break; }
+			let t120 = bits(&t19);
+			if t120.count_ones() <= 2 {
+				let mut t121 = t120;
+				while t121 != 0 {
+					let j = t121.trailing_zeros() as usize;
+					t121 &= t121 - 1;
+					let t122 = words16(x7);
+					let mut x7_j: u64 = (t122[32 + j] as u64) << 32 | t122[j] as u64;
+					let t123 = words8(x8);
+					let mut x8_j: u32 = t123[j];
+					let t124 = words16(x12);
+					let mut x12_j: u64 = (t124[32 + j] as u64) << 32 | t124[j] as u64;
 					let mut x13_j: u32 = x13;
 					loop {
 						if !(x13_j < (x8_j & 7u32)) { break; }
 						x12_j = x12_j.wrapping_mul(3u64).wrapping_add(x7_j);
-						let t121 = x13_j;
+						let t125 = x13_j;
 						x13_j = x13_j.wrapping_add(1u32);
 					}
-					let mut t122 = words16(x12);
-					t122[j] = x12_j as u32;
-					t122[32 + j] = (x12_j as u64 >> 32) as u32;
-					x12 = regs16(t122);
+					let mut t126 = words16(x12);
+					t126[j] = x12_j as u32;
+					t126[32 + j] = (x12_j as u64 >> 32) as u32;
+					x12 = regs16(t126);
 				}
 				break;
 			}
-			// Lanes part: each its own rounds.
-			let t123 = splat(7u32);
-			let t124 = x8 & t123;
-			let t125 = splat(x13);
-			let t126 = clt_r(t125, t124);
-			t19 = t19 & t126;
-			if !any(&t19) { break; }
 			let t127 = x12 * splat64(3u64);
 			let t128 = t127 + x7;
 			x12 = bsl_w(t19, t128, x12);
@@ -1756,36 +1756,36 @@ unsafe fn b7_ll_p(l: &Launch, lid0: u32, k: R<8>, x0: R<16>, x1: R<8>) -> R<16> 
 	x3 = 0u32;
 	let mut t0 = live;
 	loop {
-		let t1 = bits(&t0);
-		if t1.count_ones() <= 2 {
-			let mut t2 = t1;
-			while t2 != 0 {
-				let j = t2.trailing_zeros() as usize;
-				t2 &= t2 - 1;
-				let t3 = words8(x1);
-				let mut x1_j: u32 = t3[j];
-				let t4 = words16(x2);
-				let mut x2_j: u64 = (t4[32 + j] as u64) << 32 | t4[j] as u64;
+		// Lanes part: each its own rounds.
+		let t1 = splat(15u32);
+		let t2 = x1 & t1;
+		let t3 = splat(x3);
+		let t4 = clt_r(t3, t2);
+		t0 = t0 & t4;
+		if !any(&t0) { break; }
+		let t5 = bits(&t0);
+		if t5.count_ones() <= 2 {
+			let mut t6 = t5;
+			while t6 != 0 {
+				let j = t6.trailing_zeros() as usize;
+				t6 &= t6 - 1;
+				let t7 = words8(x1);
+				let mut x1_j: u32 = t7[j];
+				let t8 = words16(x2);
+				let mut x2_j: u64 = (t8[32 + j] as u64) << 32 | t8[j] as u64;
 				let mut x3_j: u32 = x3;
 				loop {
 					if !(x3_j < (x1_j & 15u32)) { break; }
 					x2_j = x2_j.wrapping_mul(31u64).wrapping_add(x3_j as u64);
 					x3_j = x3_j.wrapping_add(2u32);
 				}
-				let mut t5 = words16(x2);
-				t5[j] = x2_j as u32;
-				t5[32 + j] = (x2_j as u64 >> 32) as u32;
-				x2 = regs16(t5);
+				let mut t9 = words16(x2);
+				t9[j] = x2_j as u32;
+				t9[32 + j] = (x2_j as u64 >> 32) as u32;
+				x2 = regs16(t9);
 			}
 			break;
 		}
-		// Lanes part: each its own rounds.
-		let t6 = splat(15u32);
-		let t7 = x1 & t6;
-		let t8 = splat(x3);
-		let t9 = clt_r(t8, t7);
-		t0 = t0 & t9;
-		if !any(&t0) { break; }
 		let t10 = x2 * splat64(31u64);
 		let t11 = t10 + splat64(x3 as u64);
 		x2 = bsl_w(t0, t11, x2);
