@@ -1,8 +1,8 @@
 /**
  * F2, core and pack upgrade (`.design-release-journeys.md`, "5. Hand-written flows"). The candidate registry's
  * `latest` is today's npm `latest` set, the state users are in now. A person sets Rerail up in a React and TypeScript
- * repository, adds a rule and approves it, and a scripted session breaks it once and is steered. The dashboard's API is
- * read, and then Rerail is updated to the candidate in two ways, each from the same start in its own sandbox:
+ * repository, adds a rule (approving it where that release still asks for approval), and a scripted session breaks
+ * it once and is steered. The dashboard's API is read, and then Rerail is updated to the candidate in two ways, each from the same start in its own sandbox:
  *
  * - on stable: the registry's `latest` moves to the candidate set, as npm's does on promotion, and a person runs
  *   `rerail update`;
@@ -14,6 +14,7 @@
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { assertNothingAsksForApproval, predatesApprovalRemoval } from "../support/approvals.js";
 import { CORE_PACKAGE, resolveLatestSet, type CandidateSet } from "../support/candidate-set.js";
 import { apiSnapshot, daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail } from "../support/install.js";
@@ -99,9 +100,18 @@ interface EffectiveRule {
   source: { kind: string; id: string };
   on: boolean;
   mode: string;
-  approval?: { approved: boolean };
   [field: string]: unknown;
 }
+
+/**
+ * `value` without the `approval` fields, at any depth. A release that still has the approval guard lists them and one
+ * without does not, so what an earlier release listed is compared without them.
+ */
+const withoutApproval = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(withoutApproval);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).filter(([name]) => name !== "approval").map(([name, inner]) => [name, withoutApproval(inner)]));
+};
 
 const rulesOf = (snapshot: Record<string, unknown>): EffectiveRule[] => (snapshot["/api/repository/rules"] as { rules: EffectiveRule[] }).rules;
 const packsOf = (snapshot: Record<string, unknown>): PackListed[] => (snapshot["/api/rule-packs"] as { packs: PackListed[] }).packs;
@@ -130,22 +140,11 @@ describe.each(VARIANTS)("upgrade from today's latest: $name", (variant) => {
   /** The daemon's installed packs: their ids and versions. */
   const packs = async (): Promise<PackListed[]> => (await daemonClient(installed()).get<{ packs: PackListed[] }>("/api/rule-packs")).packs;
 
-  /**
-   * The rule the person created is approved and on in Steer, no rule of any pack waits for approval, and the session's
-   * count of rules awaiting approval, as the HUD reads it (F1's check), is known and exactly 0.
-   */
-  const assertApproved = async (snapshotted: Record<string, unknown>, sessionId: string): Promise<void> => {
+  /** The rule the person created is on in Steer. */
+  const assertSteers = (snapshotted: Record<string, unknown>): void => {
     const rule = createdRule(snapshotted);
     expect(rule, `${RULE_ID} in /api/repository/rules`).toBeDefined();
-    expect(rule).toMatchObject({ on: true, mode: "steer", approval: { approved: true } });
-    expect(rulesOf(snapshotted).filter((each) => each.on && each.approval !== undefined && !each.approval.approved).map((each) => each.rule.id)).toEqual([]);
-    const presented = await daemonClient(installed()).get<{ context?: { session: { hud: { awaitingApproval?: number | null } } | null } }>("/api/presentation", {
-      repository: realpathSync(installed().repo),
-      host: "claude-code",
-      sessionId,
-      onDemand: "true",
-    });
-    expect(presented.context?.session?.hud.awaitingApproval, "rules awaiting approval").toBe(0);
+    expect(rule).toMatchObject({ on: true, mode: "steer" });
   };
 
   beforeAll(async () => {
@@ -158,15 +157,18 @@ describe.each(VARIANTS)("upgrade from today's latest: $name", (variant) => {
     rerail.registry.setLatest({ [CORE_PACKAGE]: previous.core, ...previous.packs });
     await setUpRerail(rerail, { version: previous.core, agents: ["claude-code"] });
 
-    // A person adds a rule, checks it first, and approves it.
+    // A person adds a rule and checks it first. A release that still has the approval guard holds the rule in Log until a
+    // person approves it; one without runs it in Steer at once.
     const draft = join(rerail.root, "draft.json");
     writeFileSync(draft, JSON.stringify(DRAFT, null, 2));
     const tested = await rerail.rerail(["rules", "test", draft]);
     expect(tested.status, `${tested.stdout}\n${tested.stderr}`).toBe(0);
     const added = await rerail.rerail(["rules", "add", draft]);
     expect(added.status, `${added.stdout}\n${added.stderr}`).toBe(0);
-    const approved = await rerail.rerail(["rules", "approve", RULE_ID]);
-    expect(approved.status, `${approved.stdout}\n${approved.stderr}`).toBe(0);
+    if (predatesApprovalRemoval(previous.core)) {
+      const approved = await rerail.rerail(["rules", "approve", RULE_ID]);
+      expect(approved.status, `${approved.stdout}\n${approved.stderr}`).toBe(0);
+    }
 
     // A session breaks it once, and is steered.
     const session = scriptedSession(rerail, "claude-code", "upgrade-before");
@@ -176,13 +178,13 @@ describe.each(VARIANTS)("upgrade from today's latest: $name", (variant) => {
     expect(steered.output).toContain(RULE_ID);
     await session.stop();
 
-    // The start state: today's latest runs, the rule is approved and in Steer, nothing waits for approval, a steer is recorded.
+    // The start state: today's latest runs, the rule is on in Steer, a steer is recorded.
     await assertCandidateInstalled(rerail, previous.core);
     const status = await rerail.rerail(["update", "status"]);
     expect(status.status, status.stderr).toBe(0);
     expect(status.stdout).toContain(`Current: ${previous.core}`);
     before = await snapshot("before");
-    await assertApproved(before, "upgrade-before");
+    assertSteers(before);
     expect((before["/api/violations"] as { violations: unknown[] }).violations.length).toBeGreaterThan(0);
     failed = false;
   }, SETUP_TIMEOUT_MS);
@@ -200,7 +202,7 @@ describe.each(VARIANTS)("upgrade from today's latest: $name", (variant) => {
   }, 120_000);
 
   /** One test for the whole upgrade: each step builds on the one before, so none runs after another failed. */
-  it("updates to the candidate and keeps the person's rule, approval, history and steering", async () => {
+  it("updates to the candidate and keeps the person's rule, history and steering", async () => {
     // The update, on the path the variant takes.
     if (variant.promote) installed().registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     const updated = await installed().rerail(variant.args, { env: AUTOSTART_ALLOWED });
@@ -240,7 +242,7 @@ describe.each(VARIANTS)("upgrade from today's latest: $name", (variant) => {
     expect((await packs()).map((pack) => pack.id).sort()).toEqual(had);
     for (const pack of await packs()) expect(pack.version, pack.id).toBe(candidate.packs[`${PACK_PREFIX}${pack.id}`]);
 
-    // What the person owns reads as it did: their rule, its approval and mode, the library, the sessions, the
+    // What the person owns reads as it did: their rule and its mode, the library, the sessions, the
     // violations and the rule's activity. The candidate may add fields, and its packs may add or drop rules, so the
     // packs' own rules are checked against the packs instead: every rule each installed pack.json ships is listed.
     const after = await snapshot("after");
@@ -251,8 +253,8 @@ describe.each(VARIANTS)("upgrade from today's latest: $name", (variant) => {
     sessions.total += 1;
     const activityOf = (taken: Record<string, unknown>): { rules: Record<string, unknown>; sessions: { started: number; withViolations: number } } => taken["/api/rules/activity"] as never;
     expect(activityOf(before).rules[RULE_ID], "the rule's activity before").toBeDefined();
-    expect(createdRule(after)).toMatchObject(createdRule(before)!);
-    expect(after["/api/library-rules"]).toMatchObject(before["/api/library-rules"] as object);
+    expect(createdRule(after)).toMatchObject(withoutApproval(createdRule(before)) as object);
+    expect(after["/api/library-rules"]).toMatchObject(withoutApproval(before["/api/library-rules"]) as object);
     expect(after["/api/sessions"]).toMatchObject(sessions);
     expect(after["/api/violations"]).toMatchObject(before["/api/violations"] as object);
     expect(activityOf(after).rules[RULE_ID]).toMatchObject(activityOf(before).rules[RULE_ID] as object);
@@ -262,14 +264,16 @@ describe.each(VARIANTS)("upgrade from today's latest: $name", (variant) => {
       expect(pack.rules.map((rule) => rule.id).filter((rule) => !listedPackRules.has(`${id}/${rule}`)), `${id}'s rules missing from /api/repository/rules`).toEqual([]);
     }
 
-    // The candidate steers: its daemon is what answers, and the rule is still approved with nothing awaiting approval.
+    // The candidate steers: its daemon is what answers, and the rule is still on in Steer.
     await assertCandidateInstalled(installed(), candidate.core);
     const steered = await session.write("src/after.ts", BREAKS_RULE);
     expect(steered.steered, steered.output).toBe(true);
     expect(steered.output).toContain(RULE_ID);
     const fixed = await session.write("src/after.ts", "logger.info('debugging');\n");
     expect(fixed.steered, fixed.output).toBe(false);
-    await assertApproved(await snapshot("after-steer"), "upgrade-after");
+    assertSteers(await snapshot("after-steer"));
     await session.stop();
+    // From the first release without the approval guard, nothing asks for an approval after the upgrade either.
+    await assertNothingAsksForApproval(installed(), "upgrade-after");
   }, UPDATE_TIMEOUT_MS);
 });

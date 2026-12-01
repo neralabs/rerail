@@ -2,7 +2,7 @@
  * F1, fresh install (`.design-release-journeys.md`, "5. Hand-written flows"). The candidate registry's `latest` is the
  * candidate set, as npm will be the day after promotion. A person runs `npx @neralabs/rerail setup` in a new React and
  * TypeScript repository and accepts the defaults: the candidate's core and engine install, the packs set-up recommends
- * install at their candidate versions with no approval asked, the engine is ok, a session in each coding agent is
+ * install at their candidate versions, the engine is ok, a session in each coding agent is
  * checked by those packs' rules, and the dashboard's Overview shows the repository and its packs.
  *
  * The expectations come from the product: the recommended packs from `rerail packs recommend`, the rules from each
@@ -12,6 +12,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { expect as expectPage } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { assertNothingAsksForApproval } from "../support/approvals.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
@@ -41,8 +42,6 @@ interface EffectiveRule {
   mode: string;
   configError: string | null;
   inactive?: { code: string; reason: string };
-  /** Present for a rule Rerail did not publish: until a person approves it, it runs in Log. */
-  approval?: { approved: boolean };
 }
 
 /** Whether a file at `path`, relative to the repository, is in `folder` (`""` is the whole repository). */
@@ -120,7 +119,7 @@ describe("fresh install of the candidate", () => {
     expect(status.stdout).toContain("Engine: ok");
   });
 
-  it("installs every pack recommended for the repository at its candidate version, and asks for no approval", async () => {
+  it("installs every pack recommended for the repository at its candidate version", async () => {
     const packs = await recommended();
     expect(packs.size).toBeGreaterThan(0);
     const list = await installed().rerail(["packs", "list"]);
@@ -130,10 +129,6 @@ describe("fresh install of the candidate", () => {
       expect(installedPack(npmName).version, npmName).toBe(version);
       expect(list.stdout).toContain(`  ${npmName.slice(PACK_PREFIX.length)}@${version}  `);
     }
-    expect(list.stdout).not.toMatch(/approv/iu);
-    // Rerail's own packs need no person's approval: the daemon names none that waits.
-    const { packs: listed } = await daemonClient(installed()).get<{ packs: Array<{ id: string; approval?: { approved: boolean } }> }>("/api/rule-packs");
-    expect(listed.filter((pack) => pack.approval !== undefined && !pack.approval.approved).map((pack) => pack.id)).toEqual([]);
   });
 
   it("starts the repository in its checkout and runs there every rule the recommended packs start on", async () => {
@@ -155,7 +150,7 @@ describe("fresh install of the candidate", () => {
     }
   });
 
-  it("checks a session in each coding agent with a TypeScript or JavaScript rule of the recommended packs, and has nothing waiting for approval", async () => {
+  it("checks a session in each coding agent with a TypeScript or JavaScript rule of the recommended packs", async () => {
     const api = daemonClient(installed());
     const { rules } = await repositoryRules();
     // A rule that steers here and ships, in the installed pack, an example of what it catches and its fix, both in the
@@ -198,16 +193,6 @@ describe("fresh install of the candidate", () => {
     const summary = await installed().rerail(["session", "claude-code", "fresh-install-claude-code"]);
     expect(summary.status, summary.stderr).toBe(0);
     expect(summary.stdout).toContain("Rerail is on in this repo");
-    expect(summary.stdout).not.toContain("to approve");
-    // The count `rerail session` leaves out at 0 and when it is not known: here it must be known, and 0.
-    const presented = await api.get<{ context?: { session: { hud: { awaitingApproval?: number | null } } | null } }>("/api/presentation", {
-      repository: realpathSync(installed().repo),
-      host: "claude-code",
-      sessionId: "fresh-install-claude-code",
-      onDemand: "true",
-    });
-    expect(presented.context?.session?.hud.awaitingApproval).toBe(0);
-    expect(rules.filter((each) => each.on && each.approval !== undefined && !each.approval.approved).map((each) => each.rule.id)).toEqual([]);
   });
 
   it("shows the repository and each of its packs on the dashboard's Overview", async () => {
@@ -228,5 +213,9 @@ describe("fresh install of the candidate", () => {
     } finally {
       await dashboard.close();
     }
+  });
+
+  it("asks for no approval in the API, the CLI, the steer or the dashboard", async () => {
+    await assertNothingAsksForApproval(installed(), "fresh-install-claude-code");
   });
 });

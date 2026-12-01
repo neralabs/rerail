@@ -73,4 +73,14 @@ export const JOURNEYS: JourneyDeclaration[] = [
       hosts: ["claude-code", "codex", "cursor"],
     },
   },
+  {
+    id: "rule-creation",
+    file: "flows/rule-creation.journey.ts",
+    tier: "scripted",
+    covers: {
+      commands: ["rules test", "rules add", "rules show", "session"],
+      routes: ["GET /api/library-rules", "GET /api/repository/rules"],
+      hosts: ["claude-code"],
+    },
+  },
 ];

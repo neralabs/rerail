@@ -4,8 +4,13 @@
  * brings the guard back. They never probe for the guard to decide: a probe would skip the check that catches its return.
  * An earlier candidate cannot meet those assertions, so they are skipped for it, with {@link APPROVAL_GUARD_SKIP_REASON}.
  */
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { lt } from "semver";
+import { expect } from "vitest";
+import { daemonClient } from "./daemon-client.js";
+import { openDashboard } from "./dashboard.js";
 import type { Sandbox } from "./sandbox.js";
+import { lastSteerPath } from "./scripted-agent.js";
 
 // TODO(PR 1298): set to the first core release that includes PR 1298 (the approval guard's removal) once it merges and ships.
 export const FIRST_CORE_WITHOUT_APPROVAL_GUARD = "0.2.3";
@@ -23,4 +28,111 @@ export async function candidatePredatesApprovalRemoval(sandbox: Pick<Sandbox, "r
   const version = /^rerail (\S+)/u.exec(printed.stdout.trim())?.[1];
   if (printed.status !== 0 || version === undefined) throw new Error(`rerail version printed ${JSON.stringify(printed.stdout.trim())} (exit ${printed.status})\n${printed.stderr}`);
   return predatesApprovalRemoval(version);
+}
+
+/** Where each surface may ask for an approval, and whether it does: the API, the CLI's session summary, the last steer, the dashboard. */
+export interface ApprovalAsked {
+  api: boolean;
+  cli: boolean;
+  steer: boolean;
+  dashboard: boolean;
+}
+
+/**
+ * Words of the approval guard's text: a rule or pack that waits for approval, the `rules approve` command, and what
+ * approving does. A rule's own message that merely mentions an approval flow is not one of them.
+ */
+const APPROVAL_TEXT = /\bawaiting approval\b|\bwaits? for (your )?approval\b|\bto approve\b|\brerail rules approve\b|\bapprove (it|them|the rule)\b|\buntil you approve\b/iu;
+
+/** Whether `text` is the approval guard speaking. */
+export function asksForApproval(text: string): boolean {
+  return APPROVAL_TEXT.test(text);
+}
+
+interface RuleListed {
+  approval?: { approved: boolean };
+}
+
+/** Whether the daemon lists a rule or a pack with an approval not given, in any repository it started. */
+async function listedAsWaiting(sandbox: Sandbox): Promise<boolean> {
+  const api = daemonClient(sandbox);
+  const checkout = realpathSync(sandbox.repo);
+  const { repositories } = await api.get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
+  const lists: RuleListed[][] = [];
+  for (const { repositoryKey } of repositories) lists.push((await api.get<{ rules: RuleListed[] }>("/api/repository/rules", { repository: repositoryKey, checkout })).rules);
+  lists.push((await api.get<{ packs: RuleListed[] }>("/api/rule-packs", { checkout })).packs);
+  return lists.some((list) => list.some((entry) => entry.approval !== undefined && !entry.approval.approved));
+}
+
+/** Whether the session's HUD counts rules awaiting approval, as the status line reads it. */
+async function hudCountsWaiting(sandbox: Sandbox, sessionId: string): Promise<boolean> {
+  const presented = await daemonClient(sandbox).get<{ context?: { session: { hud: { awaitingApproval?: number | null } } | null } }>("/api/presentation", {
+    repository: realpathSync(sandbox.repo),
+    host: "claude-code",
+    sessionId,
+    onDemand: "true",
+  });
+  return (presented.context?.session?.hud.awaitingApproval ?? 0) > 0;
+}
+
+/** Whether the Overview shows an approval banner or box, or any page of it an Approve button. */
+async function dashboardAsks(sandbox: Sandbox): Promise<boolean> {
+  const dashboard = await openDashboard(sandbox);
+  try {
+    const { page } = dashboard;
+    await page.locator("#content .rollhead h2").waitFor();
+    // The banners are drawn once the page has read the repository's rules, so read them again and let the page draw them.
+    await Promise.all([page.waitForResponse((response) => response.url().includes("/api/repository/rules")), page.reload()]);
+    await page.locator("#content .rollhead h2").waitFor();
+    await page.waitForTimeout(1_000);
+    const banner = page.locator("#content .ov .welcome.warn, #content .ov .welcome.yours").filter({ hasText: /approv/iu });
+    return (await banner.count()) + (await page.locator('#content [data-act="approve"]').count()) > 0;
+  } finally {
+    await dashboard.close();
+  }
+}
+
+/** The text of `rerail session claude-code <session>`. */
+async function sessionSummary(sandbox: Sandbox, sessionId: string): Promise<string> {
+  const summary = await sandbox.rerail(["session", "claude-code", sessionId]);
+  if (summary.status !== 0) throw new Error(`rerail session claude-code ${sessionId} exited ${summary.status}\n${summary.stdout}\n${summary.stderr}`);
+  return summary.stdout;
+}
+
+/** The text of the session's last steer, or none when it was never steered. */
+function lastSteer(sandbox: Sandbox, sessionId: string): string {
+  const kept = lastSteerPath(sandbox, sessionId);
+  return existsSync(kept) ? readFileSync(kept, "utf8") : "";
+}
+
+/**
+ * Whether anything asks for an approval, surface by surface, for the one repository the sandbox started and, when
+ * `sessionId` names a Claude Code session of it, that session's summary and last steer:
+ * - `api`: a rule or pack the daemon lists with an approval not given, or a count of rules awaiting approval above 0
+ *   in the session's HUD;
+ * - `cli`: the approval line of `rerail session claude-code <session>`;
+ * - `steer`: the text of the session's last steer (`lastSteerPath`);
+ * - `dashboard`: the Overview's approval banner or box, or an Approve button (`e2e/approval.spec.ts`'s selectors).
+ */
+export async function approvalAsked(sandbox: Sandbox, sessionId?: string): Promise<ApprovalAsked> {
+  const waiting = await listedAsWaiting(sandbox);
+  const hud = sessionId !== undefined && await hudCountsWaiting(sandbox, sessionId);
+  const cli = sessionId !== undefined && asksForApproval(await sessionSummary(sandbox, sessionId));
+  const steer = sessionId !== undefined && asksForApproval(lastSteer(sandbox, sessionId));
+  return { api: waiting || hud, cli, steer, dashboard: await dashboardAsks(sandbox) };
+}
+
+/**
+ * Asserts nothing asks for an approval: the API, the CLI, the last steer and the dashboard (`approvalAsked`). A
+ * candidate that predates the guard's removal still asks, so it is skipped for it, with the reason, and the answer
+ * says which happened. The skip is decided by the candidate's version alone: a release that brings the guard back
+ * fails here instead of skipping.
+ */
+export async function assertNothingAsksForApproval(sandbox: Sandbox, sessionId: string): Promise<"checked" | "skipped"> {
+  if (await candidatePredatesApprovalRemoval(sandbox)) {
+    console.warn(`nothing asks for approval: skipped: ${APPROVAL_GUARD_SKIP_REASON}`);
+    return "skipped";
+  }
+  expect(await approvalAsked(sandbox, sessionId), `where an approval is asked for (session ${sessionId})`).toEqual({ api: false, cli: false, steer: false, dashboard: false });
+  return "checked";
 }

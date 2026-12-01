@@ -148,6 +148,11 @@ function cursorEvents(sessionId: string, cwd: string): HostEvents {
 /** The text a hook's answer carries when it steers the agent: the agent-facing list every host's steer starts with. */
 const STEER = /Rerail found \d+ problems? in your last edit/u;
 
+/** Where a session's last steer is kept: `write` saves the text of each steer there, so a journey can read what the agent was told. */
+export function lastSteerPath(sandbox: Pick<Sandbox, "root">, sessionId: string): string {
+  return join(sandbox.root, "steers", `${sessionId}.txt`);
+}
+
 export function scriptedSession(sandbox: Sandbox, host: Host, sessionId: string): ScriptedSession {
   const cwd = sandbox.repo;
   const events = host === "claude-code"
@@ -190,7 +195,13 @@ export function scriptedSession(sandbox: Sandbox, host: Host, sessionId: string)
       writeFileSync(absolute, text);
       outputs.push(...(await sendAll(turn.after)));
       const output = outputs.join("\n");
-      return { steered: STEER.test(output), output };
+      const steered = STEER.test(output);
+      if (steered) {
+        const kept = lastSteerPath(sandbox, sessionId);
+        mkdirSync(dirname(kept), { recursive: true });
+        writeFileSync(kept, output);
+      }
+      return { steered, output };
     },
     stop: async () => {
       await sendAll(events.stop);
