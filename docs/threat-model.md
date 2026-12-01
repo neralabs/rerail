@@ -753,9 +753,11 @@ and steers use the original text in memory. It redacts:
 - Lines that native code or Node's uncaught-error report write straight to `daemon.log` are not redacted.
 - `<root>/cursor-pending/<sha>.json.transcript` keeps the last assistant reply unredacted, because the runtime replays
   it as turn-end text for conversation rules. Cursor keeps the same reply in its own transcript file.
-- A rule in your library is stored as written, in `rerail.sqlite`, and a `.rerail` rule also as its file in
-  `created-rules/` beside it, where the engine reads it. `rerail scrub` leaves both, so a key written into a rule's
-  title, description, pattern or message and added with `rerail rules add` stays.
+- A rule in your library is stored as written in `rerail.sqlite`, however you or a coding agent add it:
+  `rerail rules add` (which `/rerail-create` runs), `rerail rules import`, the API's `PUT /api/library-rules/{id}` or
+  the MCP tool `library_rules_upsert`. A `.rerail` rule is also written as its file in `created-rules/` beside the
+  database, where the engine reads it. `rerail scrub` leaves both, so a key written into a rule's title, description,
+  pattern or message stays.
 - A conversation rule added to one session is written to the session ledger whole, as made (its title, reference and
   steer text included), and `rerail scrub` leaves it; a session resumed from the ledger gets the rule back as made.
   Only a program that runs the package's exported `RerailRuntime` with `RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1` adds
