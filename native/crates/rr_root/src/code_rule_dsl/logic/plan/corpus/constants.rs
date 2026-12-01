@@ -307,7 +307,7 @@ pub fn fold(
     chunk_nodes: usize,
     typing: &Typing,
     options: &serde_json::Value,
-) -> Result<(Vec<(String, String, String)>, Vector<[u8; 32]>, Option<[u8; 32]>)> {
+) -> Result<(Vec<(String, String, String)>, Vector<[u8; 32]>, Option<[u8; 32]>, usize)> {
     if options.get(OWN).is_some() {
         return Ok(Default::default());
     }
@@ -327,10 +327,13 @@ pub fn fold(
     let reused = was_kept.is_some();
     // The plans the constants' run used, for the outer run's record (`Report::plans`): kept with the constants, so a
     // run that reuses them names the plans the run that derived them did, and records the same manifest (0252).
+    // The components the fold's own run solved natively (none where its rows were kept): the run's, as its program's.
+    let mut native = 0;
     let ((image, consulted), plans) = match was_kept {
         Some(kept) => kept,
         None => {
-            let (mut derived, mut plans) = derive(programs, read, root, modes, binding, chunk_nodes, typing, options, &wanted)?;
+            let (mut derived, mut plans, solved) = derive(programs, read, root, modes, binding, chunk_nodes, typing, options, &wanted)?;
+            native = solved;
             match &frame {
                 Some(frame) => keep(frame, &derived, &plans),
                 None => {
@@ -374,7 +377,7 @@ pub fn fold(
     crate::code_rule_dsl::logic::profile::decision("the run's constants (decision 0094 §6)", || {
         format!("{} relations made from no document, {} and given as facts: {}", wanted.len(), if reused { "kept from an earlier run (what they read is as it was)" } else { "derived first" }, wanted.iter().cloned().collect::<Vec<_>>().join(", "))
     });
-    Ok((consulted, plans, frame))
+    Ok((consulted, plans, frame, native))
 }
 
 /// The constants' outputs (one base image of the wanted relations' copies) and what their run
@@ -394,7 +397,7 @@ fn derive(
     typing: &Typing,
     options: &serde_json::Value,
     wanted: &BTreeSet<String>,
-) -> Result<(Derived, Vector<[u8; 32]>)> {
+) -> Result<(Derived, Vector<[u8; 32]>, usize)> {
     let mut own = if options.is_object() { options.clone() } else { serde_json::json!({}) };
     own[OWN] = serde_json::Value::Array(wanted.iter().map(|r| serde_json::Value::String(r.clone())).collect());
     own["inputFiles"] = serde_json::json!([]);
@@ -405,7 +408,7 @@ fn derive(
     let copies: Vec<String> = wanted.iter().map(|rel| copy(rel)).collect();
     let stack = super::output::Image::stack(&captured).map_err(super::Error::Plan)?;
     let image = super::output::selected_base(&stack, copies.iter().map(String::as_str));
-    Ok(((image, report.consulted), report.plans))
+    Ok(((image, report.consulted), report.plans, report.native))
 }
 
 /// What the constants are keyed by, beside what their run consulted.

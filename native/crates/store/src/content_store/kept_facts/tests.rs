@@ -680,6 +680,17 @@ fn a_reader_inside_a_transaction_whose_files_a_commit_swept_reads_the_last_commi
     reader.execute_batch("BEGIN").unwrap();
     let stale = chain_rows(&reader, &SPACE).unwrap();
     let big: Vec<i64> = (0..100_000i64).flat_map(|i| [(i * 7919) % 100_003, (i * 104_729) % 150_001]).collect();
+    // Rows stay where written (f1c4cea024) until a write's replaced rows pass `ROLL_FLOOR` and outweigh what the chain
+    // reads: `q` replaced until a write merges every file into one (K-R5), and the next write sweeps the one `stale`
+    // names. Its last digest is 2.
+    write(&path, &c, vec![put("q", 0, 20, flat(&big))]);
+    let mut digest = 20u64;
+    while chain_rows(&c, &SPACE).unwrap().len() > 1 {
+        digest += 1;
+        assert!(digest < 26, "rolled up within five replacements of `q`");
+        let next: Vec<i64> = big.iter().map(|v| v + digest as i64).collect();
+        write(&path, &c, vec![put("q", 0, digest, flat(&next))]);
+    }
     write(&path, &c, vec![put("q", 0, 2, flat(&big))]);
     write(&path, &c, vec![put("r", 0, 3, flat(&[2, 20]))]);
     assert!(stale.iter().all(|(_, name, _)| !space_dir(&path, &SPACE).join(name).exists()), "the stale rows' file swept");
@@ -732,8 +743,18 @@ fn a_reader_whose_files_a_commit_swept_reads_the_last_commits() {
     let (path, c) = store("swept");
     write(&path, &c, vec![put("p", 0, 1, flat(&[1, 10]))]);
     let stale = chain_rows(&c, &SPACE).unwrap();
-    // As big as the chain: every file merged into one, and the next write sweeps the one `stale` names.
     let big: Vec<i64> = (0..100_000i64).flat_map(|i| [(i * 7919) % 100_003, (i * 104_729) % 150_001]).collect();
+    // Rows stay where written (f1c4cea024) until a write's replaced rows pass `ROLL_FLOOR` and outweigh what the chain
+    // reads: `q` replaced until a write merges every file into one (K-R5), and the next write sweeps the one `stale`
+    // names. Its last digest is 2.
+    write(&path, &c, vec![put("q", 0, 20, flat(&big))]);
+    let mut digest = 20u64;
+    while chain_rows(&c, &SPACE).unwrap().len() > 1 {
+        digest += 1;
+        assert!(digest < 26, "rolled up within five replacements of `q`");
+        let next: Vec<i64> = big.iter().map(|v| v + digest as i64).collect();
+        write(&path, &c, vec![put("q", 0, digest, flat(&next))]);
+    }
     write(&path, &c, vec![put("q", 0, 2, flat(&big))]);
     write(&path, &c, vec![put("r", 0, 3, flat(&[2, 20]))]);
     assert!(stale.iter().all(|(_, name, _)| !space_dir(&path, &SPACE).join(name).exists()), "the stale rows' file swept");

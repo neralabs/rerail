@@ -96,7 +96,7 @@ impl Residency {
         }
         self.dropper = true;
         let weak = Arc::downgrade(&self.shared);
-        let _ = std::thread::Builder::new().name("rerail-delta-drop".into()).spawn(move || {
+        let _ = rerail_accel::exec::service("rerail-delta-drop", None, move || {
             // Woken at the deadline, or every second to see whether the residency is gone.
             while let Some(r) = weak.upgrade() {
                 let mut st = lock(&r);

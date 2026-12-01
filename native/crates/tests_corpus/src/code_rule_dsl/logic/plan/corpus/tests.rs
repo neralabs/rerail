@@ -2754,10 +2754,10 @@ const STAGED_W: &str = r##".language python
 #include "python/references.rerail"
 .decl call_of(c: node, d: doc, name: symbol)
 call_of(c, d, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
-.decl called(name: symbol) cross_file staged
-called(x) :- call_of(_, _, x), w_reference_edge(_, _, _).
+.decl called(d: doc, name: symbol) cross_file staged  // by the call's document (RR326)
+called(d, x) :- call_of(_, d, x), w_reference_edge(_, _, _).
 .decl site(c: node, x: symbol)
-site(c, x) :- call_of(c, _, x), called(x).
+site(c, x) :- call_of(c, _, x), called(_, x).
 .output site
 "##;
 
@@ -5679,7 +5679,7 @@ const STAGED_PROGRAM: &str = r##"
 fn_def(f, d, x) :- ast(d, f, {"language": "python", "rule": {"all": [{"kind": "function_definition"}, {"has": {"pattern": "$NAME", "field": "name"}}]}}, NAME: n), text(n, x).
 .decl call_of(c: node, d: doc, name: symbol)
 call_of(c, d, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
-.decl called(d: doc, name: symbol) cross_file staged  // by the calling document (RR326)
+.decl called(d: doc, name: symbol) cross_file staged  // by the call's document (RR326)
 called(d, x) :- call_of(_, d, x).
 .decl unused(f: node)
 unused(f) :- fn_def(f, _, x), !called(_, x).
