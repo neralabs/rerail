@@ -23,6 +23,7 @@ fn main() {
     let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "uglykl")).collect();
     paths.sort();
     let mut json = String::from("[");
+    let mut whole = String::from("{");
     for (n, path) in paths.iter().enumerate() {
         let file = path.file_name().unwrap().to_string_lossy().into_owned();
         let text = std::fs::read_to_string(path).unwrap();
@@ -30,15 +31,28 @@ fn main() {
         if n > 0 {
             json.push(',');
         }
-        json.push_str(&example(&file, &text));
+        let (e, w) = example(&file, &text);
+        json.push_str(&e);
+        if n > 0 {
+            whole.push(',');
+        }
+        write!(whole, "\"{file}\":{w}").unwrap();
     }
     json.push(']');
+    whole.push('}');
     std::fs::write(&out, json).unwrap();
-    eprintln!("wrote {out}");
+    // Each backend's whole text, library included: a second file, which the page reads when asked.
+    let full = match out.strip_suffix(".json") {
+        Some(stem) => format!("{stem}-whole.json"),
+        None => format!("{out}-whole.json"),
+    };
+    std::fs::write(&full, whole).unwrap();
+    eprintln!("wrote {out} and {full}");
 }
 
-/// One kernel's stages, as a JSON object.
-fn example(file: &str, text: &str) -> String {
+/// One kernel's stages, as a JSON object, and an object of each backend's whole text (library included, laid out,
+/// line markers dropped).
+fn example(file: &str, text: &str) -> (String, String) {
     let main = format!("/<kernels>/{file}");
     let mut o = Obj::default();
     o.str("file", file);
@@ -52,6 +66,7 @@ fn example(file: &str, text: &str) -> String {
         ("vec", "Vec (CPU vector path)", Backend::Vec),
     ];
     let mut b = String::from("[");
+    let mut whole = Obj::default();
     for (i, (key, label, backend)) in backends.into_iter().enumerate() {
         let p = if backend == Backend::Vec { rerail_ukl_vec::preprocess() } else { Preprocess::new(backend) }.file(main.clone(), text);
         let mut e = Obj::default();
@@ -63,6 +78,8 @@ fn example(file: &str, text: &str) -> String {
                 e.str("text", &indent(&own));
                 e.num("lines", lines as u64);
                 e.num("bytes", t.len() as u64);
+                let bare: String = t.lines().filter(|l| !(l.starts_with("# ") || l.starts_with("#line "))).map(|l| format!("{l}\n")).collect();
+                whole.str(key, &indent(&bare));
             }
             Err(err) => e.str("error", &err.0.join("\n")),
         }
@@ -74,7 +91,7 @@ fn example(file: &str, text: &str) -> String {
     b.push(']');
     o.raw("backends", &b);
     o.raw("vector", &vector_path(&main, text));
-    o.finish()
+    (o.finish(), whole.finish())
 }
 
 /// The CPU's vector path's stages for every kernel of the source.
