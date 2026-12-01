@@ -558,6 +558,24 @@ use rerail_blocks::vector::Vector;
         assert!(gpu_jobs() > jobs0, "the device's rounds are a job on the GPU lane's scoreboard");
     }
 
+    /// The fixes after the merges, "head written in order on the device", for a recursive head: each round's rows
+    /// sorted into its first order on the device after the round's rules, the head's maps' entries of them moved with
+    /// them (`class_sort`'s remap), the store taking them a round a run (`Fresh::place_in_runs`; under test hooks each run
+    /// checked to lie in order). The closure's fixpoint is the CPU's (`closure` compares them), with the device's sort
+    /// and with the store's (`RERAIL_CLASSES_SORT=host`).
+    #[test]
+    fn a_recursive_heads_rounds_sorted_on_the_device_are_the_cpus_fixpoint() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let r = closure(&[]);
+        assert!(r.rounds > 5 && r.classes == 3, "the closure's rounds as its classes: {r:?}");
+        assert_eq!(r.sorted_heads, 1, "its head's rounds sorted on the device: {r:?}");
+        let host = closure(&[("RERAIL_CLASSES_SORT", "host")]);
+        assert_eq!(host.sorted_heads, 0, "the store sorts them: {host:?}");
+        assert_eq!((host.rows, host.rounds), (r.rows, r.rounds), "the same rounds and rows either way");
+    }
+
     /// Decision 0647's test: a sized scan whose first level's tiles are past those that add the sums before them
     /// themselves scans its sums as levels of their own. With every scan of two tiles past them (its levels' counts
     /// and its sorts' histograms), the closure's rows are the CPU's.
