@@ -85,7 +85,7 @@ c_inc_order(c, f, i, k, q, 0, r0) :- c_inc_name(c, f, i, k, q, n), !match("/.*",
 // Each directory a path is looked for in is listed. Asked here, by the directory alone: below, the
 // entry's name comes from the path that also gives the directory, so that read asks for nothing
 // (`rr::lower`'s world demand, as `python/modules.rerail`'s `py_listed`).
-.decl c_inc_listed(d: symbol)
+.decl c_inc_listed(d: symbol) cross_file  // by directory, over the run's `dir_entry` (decision 0729 rule 3)
 c_inc_listed(d) :- c_inc_try(_, _, _, _, p), match("(?<d>.*)/[^/]*", p), dir_entry(d, _, _).
 // The paths that are files: a directory's entry.
 .decl c_inc_found(cfg: symbol, f: symbol, i: number, rank: number, path: symbol) staged

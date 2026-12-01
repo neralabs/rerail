@@ -964,6 +964,13 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         // A derived read with `_` at a placing column (`used(q) :- imp_at(_, q), def_at(_, q)`) is a document of its
         // own, as `rr::document_rules` reads it (RR303, RR326): skipped, two such reads were one document, and the
         // stage ran a join of two files' rows per document.
+        // So is a per-file relation read at no place of it: the lowering's projection of such a read (`rr_any_imp_at_1(q)
+        // :- imp_at(_, q)`), which the stage reads in its place. Taken for no document, the two read `used(q) :-
+        // rr_any_imp_at_1(q), rr_any_def_at_1(q)` were one, `used` ran per document, and the session, evaluating only
+        // the edited file, lost the names another file imports (`a_finding_s_places_moved_are_maintained`).
+        let doc_columns = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::docs(&**v);
+        let placed_at = |rel: &str| !staging.split.placing(rel).is_empty() || doc_columns.get(rel).is_some_and(|c| !c.is_empty()) || crate::code_rule_dsl::logic::front::document_column(rel).is_some();
+        let projected = |rel: &str| derived(rel) && v.rules().filter(|q| v.rel_name(q.head().rel()) == rel).all(|q| q.reads().any(|a| !a.neg() && placed_at(v.rel_name(a.rel()))));
         let one_document = |rel: &str| {
             v.rules().filter(|r| v.rel_name(r.head().rel()) == rel).all(|r| {
                 let mut class: Vec<Vec<_>> = Vec::new();
@@ -974,6 +981,10 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
                     let args: Vec<_> = terms.iter().map(|t| t.var()).collect();
                     let mut placed: Vec<_> = if derived(name) {
                         let at = staging.split.placing(name);
+                        if at.is_empty() && doc_columns.get(name).is_none_or(|c| c.is_empty()) && projected(name) {
+                            alone += 1;
+                            continue;
+                        }
                         if !at.is_empty() && at.iter().all(|&c| matches!(terms.get(c), Some(crate::code_rule_dsl::logic::program_image::TermRef::Wild))) {
                             alone += 1;
                             continue;

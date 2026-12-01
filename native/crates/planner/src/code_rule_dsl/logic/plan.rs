@@ -841,12 +841,12 @@ impl<'a> Run<'a, '_> {
         let vs = Arc::clone(&self.versions);
         let f = vs.whole(self.version);
         // A Rust form reads what it reads where the run holds it: nothing made a table.
-        if let ArchivedNativeSpec::Form { form, demand, keyed, reads, skip, args, within } = &native.spec {
+        if let ArchivedNativeSpec::Form { form, demand, keyed, reads, skip, args, within, within_skip } = &native.spec {
             let keyed: Vec<(usize, String)> = keyed.iter().zip(demand.iter()).map(|(&k, &d)| (k as usize, f.rel_name(d).to_owned())).collect();
             let reads: Vec<(String, usize)> = reads.iter().enumerate().map(|(i, &d)| (f.rel_name(d).to_owned(), skip.get(i).map_or(0, |&s| s as usize))).collect();
             let args: Vec<&str> = args.iter().map(|&a| f.text(a)).collect();
-            let within = within.map(|w| f.rel_name(w).to_owned());
-            return self.form_relation(rel, f.text(*form), &keyed, &reads, &args, within.as_deref());
+            let within = within.map(|w| (f.rel_name(w).to_owned(), *within_skip as usize));
+            return self.form_relation(rel, f.text(*form), &keyed, &reads, &args, within.as_ref().map(|(w, s)| (w.as_str(), *s)));
         }
         let reads: Vec<String> = native.reads.iter().map(|&r| f.rel_name(r).to_owned()).collect();
         self.ensure(&reads)?;
@@ -898,13 +898,19 @@ impl<'a> Run<'a, '_> {
 
     /// Read a completed unary relation where its facts live. SQL is only a fallback for SQL-owned facts.
     fn native_demand(&mut self, input: &str) -> Result<std::sync::Arc<Vector<i64>>> {
+        self.native_demand_at(input, 0)
+    }
+
+    /// `native_demand` of column `at`: a Rust form's `within` read past its document in a per-file relation's keyed
+    /// form (`NativeSpec::Form::within_skip`).
+    fn native_demand_at(&mut self, input: &str, at: usize) -> Result<std::sync::Arc<Vector<i64>>> {
         let source = if self.native_rels.contains(input) {
             Some(super::native::component::derived(self.db, input).ok_or_else(|| Error::Plan(format!("missing retained demand {input}")))?)
         } else if self.fields().is_input(input) {
             crate::code_rule_dsl::facts::vtab::bound_source(self.db, input)
         } else { None };
         if source.is_none() { self.ensure(&[input.to_owned()])?; }
-        self.demands.read(&self.db, input, &self.model.col(input, 0), source)
+        self.demands.read_at(&self.db, input, at, &self.model.col(input, at), source)
     }
 
     /// A Rust form's rows (`front::Native::Form`): made by the registered form over the run's batch, for the values
@@ -912,7 +918,7 @@ impl<'a> Run<'a, '_> {
     /// symbols interned once. It reads its relations where the run holds them (decision 0353). With `within` (a pass's
     /// instance's nodes), only the rows whose first node is one of its are kept, as its rules' guards keep the nodes
     /// they read off the tape (`contexts::view_nodes`).
-    fn form_relation(&mut self, rel: &str, name: &str, keyed: &[(usize, String)], reads: &[(String, usize)], args: &[&str], within: Option<&str>) -> Result<usize> {
+    fn form_relation(&mut self, rel: &str, name: &str, keyed: &[(usize, String)], reads: &[(String, usize)], args: &[&str], within: Option<(&str, usize)>) -> Result<usize> {
         use super::native::component;
         use crate::code_rule_dsl::facts::vtab::{self, syntax::forms};
         let form = forms::form(name).ok_or_else(|| Error::Plan(format!("{rel}: no Rust form {name} is registered")))?;
@@ -926,7 +932,9 @@ impl<'a> Run<'a, '_> {
         // Each keyed column's values asked, every demand relation's on it together; `None` for the whole relation.
         let mut asks: BTreeMap<usize, Vec<i64>> = BTreeMap::new();
         for (c, d) in keyed {
-            let values = self.native_demand(d)?;
+            // The form's `within` asked as its demand (`FormDemand`) is read where `within` is, past its document.
+            let at = within.filter(|(w, _)| w == d).map_or(0, |(_, s)| s);
+            let values = self.native_demand_at(d, at)?;
             asks.entry(*c).or_default().extend(values.iter().copied());
         }
         let calls: Vec<(usize, Option<Vec<i64>>)> = if keyed.is_empty() {
@@ -965,8 +973,8 @@ impl<'a> Run<'a, '_> {
                 }
             }
         }
-        if let Some(w) = within.filter(|_| !out.is_empty()) {
-            let nodes = self.native_demand(w)?;
+        if let Some((w, skip)) = within.filter(|_| !out.is_empty()) {
+            let nodes = self.native_demand_at(w, skip)?;
             let mut nodes: Vec<i64> = nodes.iter().copied().collect();
             nodes.sort_unstable();
             nodes.dedup();

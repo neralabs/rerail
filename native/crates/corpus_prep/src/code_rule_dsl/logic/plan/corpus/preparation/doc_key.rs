@@ -144,7 +144,8 @@ fn document_facts(f: &Fields<'_>, rel: &str) -> bool {
 }
 
 /// The keyed relations read by name from outside the rules: each keeps its name, read from its keyed form. A Rust
-/// form's read is not one: the form reads the keyed form in place, past its document (`NativeSpec::Form::skip`).
+/// form's read or `within` is not one: the form reads the keyed form in place, past its document
+/// (`NativeSpec::Form::skip`, `within_skip`).
 fn named_outside(v: &Version, f: &Fields<'_>, rel: &str) -> bool {
     use crate::code_rule_dsl::logic::program_image::ArchivedNativeSpec;
     f.is_output(rel)
@@ -152,7 +153,9 @@ fn named_outside(v: &Version, f: &Fields<'_>, rel: &str) -> bool {
         || f.natives().iter().any(|n| {
             n.reads.iter().any(|&r| v.rel_name(r) == rel)
                 && match &n.spec {
-                    ArchivedNativeSpec::Form { reads, demand, within, .. } => !reads.iter().any(|&r| v.rel_name(r) == rel) || demand.iter().any(|&r| v.rel_name(r) == rel) || within.is_some_and(|w| v.rel_name(w) == rel),
+                    ArchivedNativeSpec::Form { reads, demand, within, .. } => {
+                        !reads.iter().chain(within.iter()).any(|&r| v.rel_name(r) == rel) || demand.iter().any(|&r| v.rel_name(r) == rel)
+                    }
                     _ => true,
                 }
         })
@@ -285,9 +288,15 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
             foreign.extend(other.and_then(|c| var_at(a, c)));
         }
     }
+    let place_vars = |a: AtomRef<'_>| -> Vec<Slot> {
+        let rel = v.rel_name(a.rel());
+        let types = if f.declared(rel) { f.types(rel) } else { Vec::new() };
+        a.args().enumerate().filter(|(c, _)| types.get(*c).is_some_and(|t| is_place(t) || *t == "doc") || crate::code_rule_dsl::typing::file_local::document_column(rel) == Some(*c)).filter_map(|(_, x)| x.var()).collect()
+    };
     // A keyed relation's column of another document's place (`far_columns`), where the rule asks its document
-    // (`docof(m, a)`): as its link. A rule that only passes the node on (a context's roots, read by the pass's kept and
-    // fresh roots, decision 0597 rule 8) reads it at its own document, as before.
+    // (`docof(m, a)`), or reads another keyed relation at it (`ann_parse(s, r), pt_q_aleaf(r, m)`: the guest's rows,
+    // keyed by the guest's document, not the host's): as its link. A rule that only passes the node on (a context's
+    // roots, read by the pass's kept and fresh roots, decision 0597 rule 8) reads it at its own document, as before.
     let asked: BTreeSet<Slot> = r.body().filter_map(|l| match l.view() {
         L::Atom(a) if !a.neg() && v.rel_name(a.rel()) == "docof" => var_at(a, 0),
         _ => None,
@@ -297,14 +306,22 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
             && !a.neg()
             && let Some(cols) = far.get(v.rel_name(a.rel()))
         {
-            foreign.extend(cols.iter().filter_map(|&c| var_at(a, c)).filter(|x| asked.contains(x)));
+            let read_keyed_at = |x: &Slot| {
+                r.body().any(|m| matches!(m.view(), L::Atom(b) if b.node() != a.node() && keyed.contains(v.rel_name(b.rel())) && place_vars(b).contains(x)))
+            };
+            foreign.extend(cols.iter().filter_map(|&c| var_at(a, c)).filter(|x| asked.contains(x) || read_keyed_at(x)));
         }
     }
-    let place_vars = |a: AtomRef<'_>| -> Vec<Slot> {
-        let rel = v.rel_name(a.rel());
-        let types = if f.declared(rel) { f.types(rel) } else { Vec::new() };
-        a.args().enumerate().filter(|(c, _)| types.get(*c).is_some_and(|t| is_place(t) || *t == "doc") || crate::code_rule_dsl::typing::file_local::document_column(rel) == Some(*c)).filter_map(|(_, x)| x.var()).collect()
-    };
+    // How many body atoms read each variable: a place only one keyed atom reads is that atom's document's.
+    let mut reads_of: BTreeMap<Slot, usize> = BTreeMap::new();
+    for l in r.body() {
+        if let L::Atom(a) = l.view() {
+            for x in a.args().filter_map(|x| x.var()) {
+                *reads_of.entry(x).or_default() += 1;
+            }
+        }
+    }
+    let own_only = |x: &Slot| reads_of.get(x).copied().unwrap_or(0) <= 1;
     loop {
         let before = foreign.len();
         for l in r.body() {
@@ -315,6 +332,17 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
             {
                 let vs = place_vars(a);
                 if vs.iter().any(|x| foreign.contains(x)) {
+                    foreign.extend(vs);
+                }
+            }
+            // A keyed atom read at another document's place, its other places its own alone (`pt_q_aleaf(r, m)`, `m`
+            // bound by it): every place of it is that document's.
+            if let L::Atom(a) = l.view()
+                && !a.neg()
+                && keyed.contains(v.rel_name(a.rel()))
+            {
+                let vs = place_vars(a);
+                if vs.iter().any(|x| foreign.contains(x)) && vs.iter().all(|x| foreign.contains(x) || own_only(x)) {
                     foreign.extend(vs);
                 }
             }
@@ -568,6 +596,28 @@ impl ProgramPass for DocKey {
                     }
                 }
                 b.fields().set_about_rows("native_form_read", out);
+            }
+        }
+        // Each Rust form's `within` of a keyed relation, of its keyed form, past its document (`within_skip`): left on
+        // the name, a part holding the keyed form alone had no table of it (`quoted_annotations_are_read_as_their_code`:
+        // no such table `rr_pass_annotation_rr_nodes`).
+        {
+            use crate::code_rule_dsl::logic::program_image::Cell;
+            let rows = b.about_rows("native_form_within");
+            let to: BTreeMap<String, String> = keyed.iter().filter(|r| !own.contains_key(*r)).map(|r| (r.clone(), keyed_name(r))).collect();
+            let text = |b: &crate::code_rule_dsl::logic::program_image::Builder<'_>, c: Option<&Cell>| match c {
+                Some(Cell::Str(a)) => Some(b.text(*a).to_owned()),
+                _ => None,
+            };
+            if rows.iter().any(|r| text(b, r.get(2)).is_some_and(|t| to.contains_key(&t))) {
+                let mut out = crate::code_rule_dsl::logic::program_image::Rows::new();
+                for r in rows.iter() {
+                    match text(b, r.get(2)).and_then(|t| to.get(&t).cloned()) {
+                        Some(k) => out.push([r[0], r[1], Cell::Str(b.atom(&k)), Cell::Int(1)]),
+                        None => out.push(r),
+                    }
+                }
+                b.fields().set_about_rows("native_form_within", out);
             }
         }
         // Each keyed relation's layout (`.layout`, decision 0361), its keyed form's: its columns one place on, past its

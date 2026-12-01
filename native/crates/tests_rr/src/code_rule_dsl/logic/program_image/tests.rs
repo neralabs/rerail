@@ -845,8 +845,8 @@ fn native_tree(f: &crate::code_rule_dsl::logic::plan::fields::Fields<'_>, s: &su
         S::ReachThrough { reach, map } => Native::ReachThrough { reach: r(*reach), map: r(*map) },
         S::Rank { query, counted, group, op } => Native::Rank { query: r(*query), counted: r(*counted), group: *group as usize, op: t(*op) },
         // A declared form's reads are its relations' own: only `doc_key` reads one past its document.
-        S::Form { form, demand, keyed, reads, skip, args, within } => Native::Form {
-            form: { assert!(skip.iter().all(|&s| s == 0), "a declared form skips no column: {skip:?}"); t(*form) },
+        S::Form { form, demand, keyed, reads, skip, args, within, within_skip } => Native::Form {
+            form: { assert!(skip.iter().all(|&s| s == 0) && *within_skip == 0, "a declared form skips no column: {skip:?}, within {within_skip}"); t(*form) },
             keyed: keyed.iter().zip(demand.iter()).map(|(&k, &d)| (k as usize, r(d))).collect(),
             reads: reads.iter().map(|&d| r(d)).collect(),
             args: args.iter().map(|&a| t(a)).collect(),

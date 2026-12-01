@@ -3345,10 +3345,13 @@ fn run_observed_within(
     // run that keeps none holds nothing (its readers find no entry), and holding made each relation whole in it (the
     // data layer's `staged_5422c9467f01`, whose valued probes name no document: 206 relations held, none read).
     let may_memoise = tapes.is_some() && t.is_none() && unlocated.is_empty() && std::env::var("RERAIL_CORPUS_MEMO").map_or(true, |v| v != "off") && options.get("memo").and_then(|v| v.as_str()) != Some("off");
+    // The relations held for the program, kept whole by this run's demand (`demand::kept_whole`).
+    let mut _kept_whole = None;
     if let Some(sh) = &stage_shared {
         let derives: BTreeSet<&str> = local_v.rules().map(|q| local_v.rel_name(q.head().rel())).collect();
         let here: BTreeSet<String> = if !may_memoise { BTreeSet::new() } else { sh.rels.iter().map(|r| prepared_name(r)).filter(|r| per_file(r) && same_ids(r) && !split.exports.contains(r) && derives.contains(r.as_str()) && !shared_taken.contains(r) && !partial.contains(r.as_str())).collect() };
         asked_held_rels.extend(here.iter().cloned());
+        _kept_whole = Some(super::demand::kept_whole(here.clone()));
         let mut inner = sh.inner.lock();
         inner.held = here.iter().map(|r| (r.clone(), local_v.columns_of(r))).collect();
         inner.started = true;
@@ -5028,6 +5031,11 @@ fn run_observed_within(
     // settings rows it reads, decision 0705; its probes' rows, decision 0709), only a hit's rows stand as the last
     // run's (`same_docs`): a file of the same content rebuilt under a changed setting made new rows.
     let memo_hit_paths: std::sync::Mutex<HashSet<String>> = std::sync::Mutex::new(HashSet::new());
+    // The documents the chunks evaluated, by key: each one's export rows are this run's (`patch_owners`), whether or not
+    // its content changed. A partial hit (its entry keyed past its content, by a stage's rows its probes read) is
+    // evaluated and may now derive no row of an export it held rows of: the wave0 cases' `a.py`, whose
+    // `violation_at` row its module's `far_mod` no longer held, stood in the kept input as no row named it.
+    let evaluated_docs: std::sync::Mutex<rustc_hash::FxHashSet<i64>> = Default::default();
     let run_docs = &run_docs_held;
     // The cross program's strata identities, read with the cross part's frames (kept as a stored fact, before the
     // first wave): what `Retained::bind_kept` names its frames by.
@@ -6445,14 +6453,15 @@ fn run_observed_within(
             let mut given_rows: BTreeMap<String, Vec<Vector<i64>>> = given.iter().map(|g| (g.clone(), Vec::new())).collect();
             // Every row's value asked, answered (`made.admit`), then all of them admitted at once (`admit_values`).
             let mut admitted: Vec<(u32, Option<u32>, bool)> = Vec::new();
-            // A request's node leaves the chunk for the guests (decision 0724 §9): located by the chunk's cells.
+            // A request's node leaves the chunk for the guests (decision 0724 §9): located by the chunk's cells. A
+            // parse's asker is its document's key (`rr::lower`'s `demand`), no cell: a key is in the cells' range.
             let cells = crate::code_rule_dsl::facts::vtab::cells_of(db);
             let located = |v: i64| cells.as_deref().map_or(v, |c| c.located(v));
             for row in rows.iter() {
                 // The value asked, the keys of the nodes its rows hold (its own, and its place's or its node's
                 // document's, `Values::add`), and whether it was made here.
                 let row: Vec<i64> = match req {
-                    guests::DEMAND | guests::PARSE | guests::SPLICE => row.iter().enumerate().map(|(c, &v)| if c == 0 { located(v) } else { v }).collect(),
+                    guests::DEMAND | guests::SPLICE => row.iter().enumerate().map(|(c, &v)| if c == 0 { located(v) } else { v }).collect(),
                     _ => row.to_vec(),
                 };
                 let entry = match (req, &row[..]) {
@@ -6768,6 +6777,11 @@ fn run_observed_within(
                     let _replay = crate::code_rule_dsl::logic::profile::span(|| "memo replay".into());
                     memo_hits += hits.len();
                     memo_hit_paths.lock().expect("the memo's hits").extend(hits.iter().map(|(path, ..)| path.clone()));
+                    // A hit whose file asked tape values made guests when it was evaluated: its rows may name them, as
+                    // an admission here would (`values_admitted`, read for a stage's held relations below).
+                    if hits.iter().any(|(_, e, ..)| e.outputs.get(memo::VALUES).is_some_and(|(_, rows)| rows.len() > 0)) {
+                        values_admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                     // `RERAIL_DUMP_MEMO=<file>`: each file read from the memo, one per line, appended (a debugging aid).
                     if let Some(to) = std::env::var_os("RERAIL_DUMP_MEMO") {
                         use std::io::Write as _;
@@ -6933,6 +6947,9 @@ fn run_observed_within(
                 // A chunk whose every document is a partial hit derives only what their entries do not hold (decision
                 // 0225 §2): the cone of the relations a rule's edit reached. Their other relations are the entries'
                 // (`Finish`).
+                if memoised {
+                    evaluated_docs.lock().expect("the evaluated documents").extend(chunk_docs.iter().map(|(d, ..)| *d));
+                }
                 let chunk_partials: HashMap<i64, memo::Entry> = if memoised {
                     let mut held = partials.lock();
                     chunk_docs.iter().filter_map(|(d, ..)| held.remove(d).map(|e| (*d, e))).collect()
@@ -7000,11 +7017,14 @@ fn run_observed_within(
                                         return Err(Error::Plan(format!("decision 0734: {rel}'s entry for {path} has {w} columns, the program's {}", nodes.len())));
                                     }
                                     // A per-file relation's node is one of its file's: one that stays located (no
-                                    // document of the chunk's) would bind rows no rule of the chunk joins.
+                                    // document of the chunk's) would bind rows no rule of the chunk joins. A span (a
+                                    // line, a comment, a match: what `docof` answers besides nodes) keeps its key, as
+                                    // the chunk's own rows name it (`cell_of`): python's `module_of(n, q) :- docof(n,
+                                    // d), …` holds its files' lines.
                                     for (i, v) in values.iter_mut().enumerate() {
                                         if nodes[i % w] {
                                             let cell = c.cell_of(*v);
-                                            if rerail_blocks::located::is_located(cell) {
+                                            if rerail_blocks::located::is_located(cell) && crate::code_rule_dsl::facts::vtab::syntax::granules::span_of(rerail_blocks::located::Located(cell).low()).is_none() {
                                                 return Err(Error::Plan(format!("decision 0734: {rel}'s entry for {path} names node {cell:#x}, of no document of the chunk's")));
                                             }
                                             *v = cell;
@@ -9116,6 +9136,8 @@ fn run_observed_within(
                 }
                 // And the documents the cone loaded and took back (decision 0145): their kept rows go.
                 owners.extend(withdrawn.iter().copied());
+                // And every document a chunk evaluated, whatever rows it made (`evaluated_docs`).
+                owners.extend(evaluated_docs.lock().expect("the evaluated documents").iter().copied().filter(|o| *o < values));
                 let evaluated: BTreeSet<i64> = owners.into_iter().collect();
                 // The memo hits' documents: not evaluated, their rows the kept ones (`patch_owners`).
                 let hit_keys: rustc_hash::FxHashSet<i64> = kept_hits.values().map(|(_, key, _)| *key).collect();
@@ -11190,6 +11212,18 @@ fn run_observed_within(
     }
     if !nested && !phase0::active() {
         crate::code_rule_dsl::logic::profile::run_ends(crate::code_rule_dsl::logic::profile::snapshot());
+    }
+    // A stage's run that made guests (decision 0431 §8: tape values admitted inside its fixpoint, or a hit's file that
+    // asked them) holds no relation with a node column for the program (decision 0734): a guest takes the next base of
+    // its host's unit (0724 §9), so a row may name a node the program's chunk has not made when it binds the stage's
+    // rows (`quoted_annotations_are_read_as_their_code`: `pt_umem_rr_dk`'s entry named an annotation's node, of no
+    // document of the chunk's). Decided here, by what the run made: decided by what the stage could make (any stage
+    // with a guest request), no node relation of the Python program's stage was shared, and a moved definition cost
+    // 3.6 times its edit in place (`a_moved_definition_costs_about_itself`).
+    if let Some(sh) = &stage_shared
+        && values_admitted.load(std::sync::atomic::Ordering::Relaxed) > 0
+    {
+        sh.inner.lock().held.retain(|_, cols| !cols.iter().flatten().any(|(_, t)| t == "node"));
     }
     let corpus_docs = {
         let (made, documents) = corpus_batch.as_ref().map_or((0, 0), |b| b.documents_made());

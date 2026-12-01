@@ -170,12 +170,15 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
     }
     let mut cols: BTreeMap<String, Vec<String>> = given.clone();
     let mut callable: BTreeSet<String> = BTreeSet::new();
+    // The requests an `.answer` answers (`c_pp_file_req`, `rr_file_req`): asked where what binds them lies.
+    let mut requests: BTreeSet<String> = BTreeSet::new();
     // The findings (`.violation`s): each one's own place, its `at`, is the finding's, which crosses with it (0677).
     let mut findings: BTreeSet<String> = BTreeSet::new();
     for s in statements.iter() {
         let (t, n) = s.tape();
         match s.what() {
             Some(S::Setting { key: "callable", text }) => callable.extend(text.split_whitespace().next().map(str::to_owned)),
+            Some(S::Setting { key: "answer", text }) => requests.extend(text.split_whitespace().next().map(str::to_owned)),
             Some(S::Decl(_)) => {
                 if let Ok((name, c, words)) = t.decl(n) {
                     quals.entry(name.clone()).or_default().extend(words);
@@ -220,6 +223,16 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
             .filter(|r| (r.starts_with("rr_h_") || r.starts_with("rr_demand_")) && derived.contains(r))
             .collect();
         lifted.extend(more);
+        // And the other way: a helper or a request the lowering makes of a cross-file rule's ask, which reads that
+        // rule's relation or another lifted one, is asked in its cross part. `seen(h) :- seen(p), c_include(p, …)`
+        // asks `c_pp_file_req(p)` through a context helper that reads `seen`: neither is a per-file relation.
+        let asked: Vec<&str> = clauses
+            .iter()
+            .filter(|c| c.read.iter().chain(c.named.iter()).any(|r| cross(r) || lifted.contains(r.as_str())))
+            .flat_map(|c| c.heads.iter().map(String::as_str))
+            .filter(|h| h.starts_with("rr_h_") || h.starts_with("rr_demand_") || requests.contains(*h))
+            .collect();
+        lifted.extend(asked);
         if lifted.len() == before {
             break;
         }

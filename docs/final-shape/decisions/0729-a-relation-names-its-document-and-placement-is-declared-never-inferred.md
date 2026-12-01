@@ -270,3 +270,22 @@ repository's were, and the check has no exemption.
   - The tree test (`no_rule_file_breaks_the_document_rules`) finds nothing; the data layer over 50 files under
     `RERAIL_SQL_STRICT=1` exits 0 with its 48 violation rows, its output identical to HEAD's, 547.09 G instructions
     (HEAD 546.82 G).
+- The reds left after the rules (tests_rr's C programs and value documents, tests_logic's oracles, the corpus's
+  session tests):
+  - The C programs declare their placement (`c_inc_listed cross_file`; `entered`, `seen` per document), and a
+    request names its document (`rr_demand_at_doc` through `docof`).
+  - A keyed form read inside another (`.form … within rel`) is read in place past its document
+    (`NativeSpec::Form::within_skip`), as its reads are (`skip`): the rewrite no longer projects it.
+  - `doc_key`'s ties: a keyed relation's place column read at a guest's place (another keyed read binds it there) is
+    apart from the rule's document, and so is every place of a keyed read whose other places are apart or read once
+    (`quoted_annotations_are_read_as_their_code`'s missing line 5).
+  - The stage's `one_document` counts a read the lowering projected (`rr_any_imp_at_1(q) :- imp_at(_, q)`) as a
+    document of its own: two such reads made `used` per document, and a session evaluating only the edited file lost
+    the names another file imports (`a_finding_s_places_moved_are_maintained`).
+  - A session's kept inputs take every document a chunk evaluated as this run's, rows or none: a partial hit (keyed
+    past its content by the stage rows its probes read) that now derives no row kept its old ones (the `wave0_*`
+    cases' `a.py` finding).
+  - The tests read a staged cross part's maintained strata from the phase's report
+    (`an_edits_cross_part_asks_no_statistics_for_the_plans_it_keeps`).
+  - tests_rr: 360 of 371 pass; the 11 red are red at HEAD. tests_corpus 336 of 336; tests_logic 245 of 251 (the 6
+    red at HEAD too).

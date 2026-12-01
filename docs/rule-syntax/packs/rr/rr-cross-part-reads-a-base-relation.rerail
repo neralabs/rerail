@@ -58,9 +58,13 @@ xb_declared(d, k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r),
 // xb_decl_cross(k, r): program k declares r `cross_file`, and not `staged`: its rules are the cross part's. A staged
 // relation's rules are the cross part's only when they read a cross-file relation (`xb_stage_cross`); its others
 // run per document, in a stage, and read that document's base relations.
+// Its declaration read in its document (`xb_decl_cross_at`), and whether no document of k declares r `staged` asked
+// of every document's rows: a document's nodes never reach that cross-document test.
+.decl xb_decl_cross_at(d: doc, k: symbol, r: symbol) staged
+xb_decl_cross_at(d, k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), field(x, "modifier", w),
+    text(w, "cross_file"), docof(x, d), xb_key(d, k), !xb_tested(x).
 .decl xb_decl_cross(d: doc, k: symbol, r: symbol) staged
-xb_decl_cross(d, k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), field(x, "modifier", w),
-    text(w, "cross_file"), docof(x, d), xb_key(d, k), !xb_decl_staged(_, k, r), !xb_tested(x).
+xb_decl_cross(d, k, r) :- xb_decl_cross_at(d, k, r), !xb_decl_staged(_, k, r).
 
 // xb_decl_staged(k, r): program k declares r `staged`.
 .decl xb_decl_staged(d: doc, k: symbol, r: symbol) staged

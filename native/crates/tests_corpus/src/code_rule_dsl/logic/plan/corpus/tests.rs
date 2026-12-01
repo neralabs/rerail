@@ -1020,7 +1020,9 @@ unused(f) :- def(f, q), !used(q).
         let report = super::run(&text, &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
         let counts = crate::code_rule_dsl::logic::plan::run_counts();
         let [_, batched, late] = counts.statistics.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed));
-        (report.cross_maintained.0, batched, late)
+        // The cross part is the stage's (`used` is `staged`, decision 0729 rule 4: `uses` and `used` are derived in its
+        // run), so its strata are counted with the program's.
+        (report.cross_maintained.0 + report.phase_runs.iter().map(|p| p.report.cross_maintained.0).sum::<usize>(), batched, late)
     };
     run();
     // Two edits and back: the second and third take the plans the one before kept.

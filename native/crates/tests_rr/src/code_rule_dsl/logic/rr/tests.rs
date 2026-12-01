@@ -5323,16 +5323,17 @@ fn c_directives_are_answered_by_file() {
     let rule = r#"
 .language c
 #include "c/preprocess.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
-.decl inc(p: symbol, form: symbol, s: symbol)
-inc(p, f, s) :- c_file(p), c_include(p, _, "include", f, s).
-.decl seen(p: symbol)
-seen(p) :- c_file(p).
+.decl c_file(d: doc, p: symbol)  // each file's own, named by its document: read by the cross part (RR320)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+// Over the run's answers by path (`c_include`, `c_guard`, `c_define`): the cross part's (decision 0729 rule 3).
+.decl inc(p: symbol, form: symbol, s: symbol) cross_file
+inc(p, f, s) :- c_file(_, p), c_include(p, _, "include", f, s).
+.decl seen(p: symbol) cross_file
+seen(p) :- c_file(_, p).
 seen(h) :- seen(p), c_include(p, _, "include", "quote", s), h = substr(s, 1, strlen(s) - 2).
-.decl guard(p: symbol, n: symbol)
+.decl guard(p: symbol, n: symbol) cross_file
 guard(p, n) :- seen(p), c_guard(p, _, n).
-.decl macro(p: symbol, n: symbol, ps: symbol, v: symbol)
+.decl macro(p: symbol, n: symbol, ps: symbol, v: symbol) cross_file
 macro(p, n, ps, v) :- seen(p), c_define(p, _, n, 1, ps, v, _, _).
 .output inc, guard, macro
 "#;
@@ -5361,11 +5362,12 @@ c_predefine("on", 1, "LEVEL", "2").
 c_predefine("off", 1, "LEVEL", "1").
 c_include_dir(c, 0, "sys", "angle") :- c_lang(c, _, _).
 c_tu(p, c) :- c_file(_, p), c_lang(c, _, _).
-.decl taken(c: symbol, p: symbol, at: number, t: number)
+// A unit's answers under a configuration are the run's: the cross part's (decision 0729 rule 3).
+.decl taken(c: symbol, p: symbol, at: number, t: number) cross_file
 taken(c, p, at, t) :- c_pp_cond_taken(_, s, p, at, t), c_cfg_spec(c, s).
-.decl entered(c: symbol, p: symbol, d: number)
+.decl entered(c: symbol, p: symbol, d: number) cross_file
 entered(c, p, d) :- c_pp_included(_, s, _, _, p, d), c_cfg_spec(c, s).
-.decl read(c: symbol, p: symbol)
+.decl read(c: symbol, p: symbol) cross_file
 read(c, p) :- c_pp_read(_, s, p), c_cfg_spec(c, s).
 .output taken, entered, read
 "#;
@@ -5397,7 +5399,7 @@ c_tu(p, "c") :- c_file(_, p).
 res(f, p) :- c_resolved(_, f, _, _, p).
 .decl unres(f: symbol, n: symbol)
 unres(f, n) :- c_unresolved(_, f, _, n).
-.decl entered(p: symbol)
+.decl entered(p: symbol) cross_file
 entered(p) :- c_pp_included(_, _, _, _, p, _).
 .output res, unres, entered
 "#;
@@ -5450,7 +5452,7 @@ fn a_c_runs_included_headers_are_its_documents() {
 .decl sources__library(p: symbol, m: symbol, g: symbol, c: symbol)
 .decl docs(p: symbol)
 docs(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
-.decl libs(m: symbol)
+.decl libs(m: symbol) cross_file
 libs(m) :- sources__library(_, m, "c", _).
 .output docs, libs
 "#;
@@ -5474,15 +5476,16 @@ fn c_configurations_come_from_compile_commands_and_a_profile() {
 .language c
 #include "c/compile-commands.rerail"
 #include "c/preprocess.rerail"
-.decl pre(n: symbol, b: symbol, o: number)
+// A configuration's tables are the run's: the cross part's (decision 0729 rule 3).
+.decl pre(n: symbol, b: symbol, o: number) cross_file
 pre(n, b, o) :- c_predefine(_, o, n, b).
-.decl und(n: symbol)
+.decl und(n: symbol) cross_file
 und(n) :- c_config_undef(_, _, n).
-.decl dirs(d: symbol, k: symbol)
+.decl dirs(d: symbol, k: symbol) cross_file
 dirs(d, k) :- c_include_dir(_, _, d, k).
-.decl lang(t: symbol, l: symbol, s: symbol)
+.decl lang(t: symbol, l: symbol, s: symbol) cross_file
 lang(t, l, s) :- c_tu(t, c), c_lang(c, l, s).
-.decl taken(at: number, t: number)
+.decl taken(at: number, t: number) cross_file
 taken(at, t) :- c_pp_cond_taken(_, _, "a.c", at, t).
 .output pre, und, dirs, lang, taken
 "#;
