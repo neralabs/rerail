@@ -12,22 +12,19 @@
 //   subprocess.call(cmd)                   not reported (not a constant)
 //   subprocess.call(("ls", "-l"))          not reported (a tuple: Bandit looks into lists only)
 
-#include "python/security.rerail"   // qual_call, process_fn, pos_arg, literal
+#include "python/security.rerail"   // qual_call, process_fn, pos_arg (and python/ast: str_const, unparen)
 
 .violation B607(at: node) code "B607"
     "Use an absolute path for this executable; a bare program name is looked up on PATH and can be hijacked."
     suppress nosec "B607"
 B607(c) :- qual_call(c, q), process_fn(_, q), pos_arg(c, 0, a), program(a, p), !full_path(p).
 
-// program(a, p): the executable Bandit reads from first argument a: a itself, or the first element of a list.
+// program(a, p): the executable Bandit reads from first argument a: a itself, or the first element of a list, when it
+// is a str `ast.Constant` (python/ast's str_const: plain or implicitly concatenated, decoded; no bytes or f-string).
 .decl program(a: node, p: symbol)
 program(a, p) :- str_const(a, p).
 program(a, p) :- kind(a, "list"), child(a, e0, j), !kind(e0, "comment"),
     j = min k : { child(a, x, k), !kind(x, "comment") }, unparen(e0, e), str_const(e, p).
-// str_const(e, p): e is an `ast.Constant` holding a str (a plain or implicitly concatenated string; no bytes, no
-// f-string, no name).
-.decl str_const(e: node, p: symbol)
-str_const(e, p) :- literal(e, "str", p), (kind(e, "string") ; kind(e, "concatenated_string")).
 // full_path(p): Bandit's `^(?:[A-Za-z](?=\:)|[\\\/\.])`, matched at the start.
 .decl full_path(p: symbol)
 full_path(p) :- program(_, p), match("(?s)(?:[A-Za-z]:|[\\\\/.]).*", p).

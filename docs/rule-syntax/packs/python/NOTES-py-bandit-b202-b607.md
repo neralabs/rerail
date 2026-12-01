@@ -1,21 +1,23 @@
 # py-bandit-b202-b607: two Bandit rules translated at promotion
 
 B202 and B607 passed every conformance check as JSON candidates and were translated when promoted. Both follow
-Bandit 1.9.4 through `lib/python/security.rerail`, as the other Bandit rules do (NOTES-py-bandit.md), and add no
-library vocabulary.
+Bandit 1.9.4 through `lib/python/security.rerail` and `lib/python/ast.rerail`, as the other Bandit rules do
+(NOTES-py-bandit.md), and add no library vocabulary.
 
 | rule | lines, tests aside | fixtures TP / FP / FN | samples TP / FP / FN | deviations from the JSON |
 |---|---|---|---|---|
-| `bandit-b202-tarfile-unsafe-members` | 28 | 7 / 0 / 0 | 5 / 0 / 0 | aliased names, walk order |
-| `bandit-b607-start-process-with-partial-path` | 34 | 6 / 0 / 0 | 40 / 0 / 0 | D1, the finding's column |
+| `bandit-b202-tarfile-unsafe-members` | 33 | 7 / 0 / 0 | 5 / 0 / 0 | aliased names, walk order |
+| `bandit-b607-start-process-with-partial-path` | 30 | 6 / 0 / 0 | 40 / 0 / 0 | D1, the finding's column |
 
 Scores: `npm run conformance:languages -- --pack python --rule <id> --samples`, on the Bandit data re-derived with
 both rules' `# nosec` cases.
 
 ## B202
 
-`imported_exact(c, "tarfile")` is Bandit's `is_module_imported_exact`; the rule adds its own `exact_probe("tarfile")`
-row. Only the str constant `"data"` as `filter=` exempts a call: Bandit 1.9.4, run on `filter=data`,
+`tarfile_imported` is Bandit's `is_module_imported_exact("tarfile")`, written in the rule from security's
+`import_entry` and walk order: security's `imported_exact` reads only its `exact_probe` rows, which a rule may not
+add to (not `extensible`, decision 0263). Library change proposed: declare `like_probe`, `exact_probe` and `kw_probe`
+`extensible`, so a rule names the module it asks about. Only the str constant `"data"` as `filter=` exempts a call: Bandit 1.9.4, run on `filter=data`,
 `filter=tarfile.data` and `filter=b"data"`, reports all three, and does not report `filter=("da" "ta")`. No deviation
 from the JSON on the corpora (`translations:check`: same on examples, fixtures and samples), but inputs run through
 Bandit 1.9.4 show where the rule follows Bandit and the JSON did not: `call_leaf` is the alias-resolved name,
