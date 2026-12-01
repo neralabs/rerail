@@ -224,7 +224,7 @@ impl Lexer {
                 // The maps' tree (a word a node), the spans' words, the counts' tree (`K` words a node); B's area,
                 // Part 1's.
                 let rc = r_chunks(records, o.run, sw);
-                let pool = b_at(chunks, sw, k) + b_words(rc, sw, records) + p1_words(rc, sw, g.places);
+                let pool = b_at(chunks, sw, k) + b_words(rc, sw, records) + p1_words(rc, sw, g.places, kept.frames_room(records));
                 // The records' list (and its three words after), or the masks' shape's lane blocks' words.
                 let recs = if o.shape == 2 { (4 * (records + 3)).max(2 * g.slots * n.div_ceil(lb)) } else { 4 * (records + 3) };
                 // The tokens: a word a record, the long tokens' area (`<ukl/token.h>`), the long records' work, the
@@ -285,6 +285,13 @@ impl Lexer {
                 pool[29] = (b_at(chunks, sw, k) + b_words(r_chunks(records, o.run, sw), sw, records)) as u32;
             }
             {
+                // Part 2a's frames' room, and the frames pushed (none yet: SUM's).
+                let at = a[1] as usize + 4 * (b_at(chunks, sw, k) + b_words(r_chunks(records, o.run, sw), sw, records) + p1_words(r_chunks(records, o.run, sw), sw, g.places, 0) - 2);
+                // SAFETY: the pool holds Part 1's area from its place; no launch runs.
+                let h = unsafe { std::slice::from_raw_parts_mut(blk.contents().cast::<u8>().add(at).cast::<u32>(), 2) };
+                h.copy_from_slice(&[kept.frames_room(records) as u32, 0]);
+            }
+            {
                 // The long records' state's header (`<ukl/lex_pool.h>`'s `UKL_LONG_*`), after the long tokens' area.
                 let at = a[4] as usize + 4 * (records + rerail_simd8::token::LONG_WORDS * lr);
                 // SAFETY: the tokens' part holds the state from its place; no launch runs.
@@ -303,7 +310,8 @@ impl Lexer {
                 rows[6 * f + k] = (a[k] / 4) as u32;
             }
             let rchunks = r_chunks(records, o.run, sw);
-            out.push(Lex { pool: blk.clone(), src: blk.clone(), starts: blk.clone(), types: blk.clone(), tokens: blk.clone(), meet: meet.clone(), at: a, n, chunks, rchunks, records, table: table.clone(), row: f, shape: o.shape, bears: g.bears });
+            let frames = kept.frames_room(records);
+            out.push(Lex { pool: blk.clone(), src: blk.clone(), starts: blk.clone(), types: blk.clone(), tokens: blk.clone(), meet: meet.clone(), at: a, n, chunks, rchunks, records, frames, places: g.places, table: table.clone(), row: f, shape: o.shape, bears: g.bears });
         }
         Lexes { files: out, table }
     }
@@ -329,6 +337,9 @@ pub struct Lex {
     pub rchunks: usize,
     /// The records' room.
     pub records: usize,
+    /// Part 2a's frames' room, and the walk's places (Part 1's area is laid out by them).
+    pub frames: usize,
+    pub places: usize,
     /// Its batch's table of places (`Lexes`'), and its row in it.
     pub table: crate::device::Buffer,
     pub row: usize,
@@ -361,6 +372,8 @@ pub struct Kept {
     pub bails: Vec<(&'static str, usize)>,
     /// The long tokens' room a file needed (`<ukl/token.h>`): at least that many a file after.
     pub longs: usize,
+    /// Part 2a's frames' room a record (`<ukl/part1_run.h>`): raised past what a file needed.
+    pub frames: f64,
     /// A new buffer's bytes all 0xa5 (`RERAIL_T2_POISON` where set): the tests' check that the device writes before it
     /// reads.
     pub poison: bool,
@@ -369,7 +382,7 @@ pub struct Kept {
 impl Default for Kept {
     fn default() -> Kept {
         // Before any file, JSON's average: 0.3 records a byte.
-        Kept { bufs: Default::default(), made: 0, bytes: 0, epoch: 0, seen: [1e6, 3e5], bails: Vec::new(), longs: 0, poison: std::env::var_os("RERAIL_T2_POISON").is_some() }
+        Kept { bufs: Default::default(), made: 0, bytes: 0, epoch: 0, seen: [1e6, 3e5], bails: Vec::new(), longs: 0, frames: 0.25, poison: std::env::var_os("RERAIL_T2_POISON").is_some() }
     }
 }
 
@@ -424,6 +437,11 @@ impl Kept {
     /// The records' room for a file of `n` bytes: twice the average so far, and a bit.
     pub fn records_room(&self, n: usize) -> usize {
         (2.0 * n as f64 * self.seen[1] / self.seen[0]) as usize + 1024
+    }
+
+    /// Part 2a's frames' room for a file of `records` records' room.
+    pub fn frames_room(&self, records: usize) -> usize {
+        (records as f64 * self.frames) as usize + 64
     }
 
     /// The bytes of the buffers held now.
@@ -550,6 +568,13 @@ impl Lex {
             kept.longs = kept.longs.max(h[24].max(lh[2]) as usize);
             return Some(self.records);
         }
+        // Past Part 2a's frames' room: again with room for them all.
+        let [room, need] = self.p1_frames_head();
+        if need > room {
+            kept.bails.push(("Part 2a's frames", need as usize));
+            kept.frames = kept.frames.max(1.25 * need as f64 / self.records.max(1) as f64);
+            return Some(self.records);
+        }
         kept.seen[0] += self.n as f64;
         kept.seen[1] += self.said().1 as f64;
         None
@@ -589,6 +614,21 @@ impl Lex {
     /// Part 1's area (bytes in the block), its chunks' tree's nodes.
     fn p1_at(&self) -> u64 {
         self.at[1] + 4 * self.pool_words(32)[29] as u64
+    }
+
+    /// Part 2a's frames (`<ukl/part1_run.h>`'s `ukl_p1_frames`): their room and the frames the file pushed, then the
+    /// frames (the node, its children so far, its last child, its start), as many as were pushed (within the room).
+    fn p1_frames_at(&self) -> u64 {
+        let sw = crate::device::simd_width() as usize;
+        self.p1_at() + 4 * (p1_words(self.rchunks, sw, self.places, 0) - 2) as u64
+    }
+    pub fn p1_frames_head(&self) -> [u32; 2] {
+        Lex::part(&self.pool, self.p1_frames_at(), 2).try_into().unwrap()
+    }
+    pub fn p1_frames(&self) -> Vec<[u32; P1_FW]> {
+        let [room, need] = self.p1_frames_head();
+        let w = Lex::part(&self.pool, self.p1_frames_at() + 8, P1_FW * need.min(room) as usize);
+        w.chunks(P1_FW).map(|f| f.try_into().unwrap()).collect()
     }
 
     /// Part 1's sum before chunk `c` (`<ukl/part1_run.h>`; the file's after its last chunk, `c` its chunks): its place
@@ -721,10 +761,14 @@ fn b_words(chunks: usize, sw: usize, records: usize) -> usize {
 }
 
 /// Part 1's area's words (`<ukl/part1_run.h>`): its chunks' tree (a record a place a node), each chunk's sum (a
-/// record) and the file's, each span's place, each span's end places (a byte a place), the byte refused at.
-fn p1_words(chunks: usize, sw: usize, places: usize) -> usize {
-    P1_W * places * (2 * chunks + 64) + P1_W * (chunks + 1) + chunks * sw * (1 + places.div_ceil(4)) + 1
+/// record) and the file's, each span's place, each span's end places (a byte a place), the byte refused at; Part 2a's
+/// frames' room and the frames pushed, then `frames` frames (`P1_FW` words each).
+fn p1_words(chunks: usize, sw: usize, places: usize, frames: usize) -> usize {
+    P1_W * places * (2 * chunks + 64) + P1_W * (chunks + 1) + chunks * sw * (1 + places.div_ceil(4)) + 1 + 2 + P1_FW * frames
 }
+
+/// A frame's words in Part 2a (`<ukl/part1_run.h>`'s `UKL_P1_FW`).
+pub const P1_FW: usize = 4;
 
 /// A place's record's words in Part 1 (`<ukl/part1_run.h>`'s `UKL_P1_W`).
 pub const P1_W: usize = 8;

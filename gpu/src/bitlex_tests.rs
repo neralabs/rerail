@@ -933,6 +933,72 @@ fn part1_serial(src: &[u8], lexed: &rerail_json_aot::Lexed, run: usize, spans: u
     out
 }
 
+/// The writer's frames as the serial walk keeps them (`P1Count`'s counts beside them): each open node's frame (its node,
+/// its children so far, its last child, its start) and the run it was opened in.
+struct P2aFrames {
+    c: P1Count,
+    open: Vec<([u32; 4], usize)>,
+    run: usize,
+}
+
+impl P2aFrames {
+    fn child(&mut self, start: u64) {
+        if let Some((f, _)) = self.open.last_mut() {
+            f[1] += 1;
+            f[2] = self.c.nodes;
+        }
+        self.c.child(start);
+    }
+}
+
+impl rerail_json_aot::middle::Out for P2aFrames {
+    unsafe fn open(&mut self, _number: u32, start: u64) {
+        let node = self.c.nodes;
+        self.child(start);
+        self.c.fd += 1;
+        self.open.push(([node, 0, u32::MAX, start as u32], self.run));
+    }
+    unsafe fn leaf(&mut self, _number: u32, start: u64, _end: u64) {
+        self.child(start);
+    }
+    unsafe fn leaf_in(&mut self, _number: u32, _child: u32, start: u64, cs: u64, _ce: u64, _end: u64) {
+        self.child(start);
+        self.c.nodes += 1;
+        self.c.last_start = cs as u32;
+    }
+    unsafe fn close(&mut self, end: u64) {
+        self.open.pop();
+        // SAFETY: P1Count's close reads nothing.
+        unsafe { rerail_json_aot::middle::Out::close(&mut self.c, end) };
+    }
+}
+
+/// Part 2a's frames, the serial walk's: at each span's end (`run` records a span, `spans` of them), the frames it opened
+/// and leaves open, outermost first, as they are there; the file's in span order. `None` where the walk refuses.
+fn part2a_serial(src: &[u8], lexed: &rerail_json_aot::Lexed, run: usize, spans: usize) -> Option<Vec<[u32; 4]>> {
+    use rerail_json_aot::middle::{Entry, STEP_DEPTH, Stop, run_step};
+    let mut d = P2aFrames { c: P1Count { nodes: 0, last_start: u32::MAX, fd: 0, fm: 0, fn_: 0, flast: u32::MAX }, open: Vec::new(), run: 0 };
+    let mut ret = [0u8; STEP_DEPTH];
+    let mut en = Entry::default();
+    let mut out = Vec::new();
+    for s in 0..spans {
+        let stop = ((s + 1) * run).min(lexed.count);
+        d.run = s;
+        // SAFETY: the file is padded (`padded`); the walk's levels' places are `ret`'s.
+        match unsafe { run_step(src, lexed, &mut d, en, &mut ret, 0, stop) } {
+            Stop::At(e) => en = e,
+            Stop::Read(_) => panic!("the serial walk closed a level it does not know"),
+            Stop::Done(Ok(())) => {
+                out.extend(d.open.iter().filter(|(_, r)| *r == s).map(|(f, _)| *f));
+                return Some(out);
+            }
+            Stop::Done(Err(_)) => return None,
+        }
+        out.extend(d.open.iter().filter(|(_, r)| *r == s).map(|(f, _)| *f));
+    }
+    Some(out)
+}
+
 /// One step of the table (`STEP_TABLE`, read off `run_step` by the generator) from `place` at record `i`, the walk at
 /// `depth` with the levels' kinds `kinds` (the text's): the next place (`places` refused, `places + 1` ended), the
 /// counts as `P1Count`'s, and the kind it opens or the level it closes (in `kinds`).
@@ -1096,7 +1162,7 @@ fn json_tier2_part1() {
     all.push(format!("[{}]", vec!["[]"; 2000].join(", ")).into_bytes());
     all.push(format!("[{}]", vec!["{}"; 2000].join(",")).into_bytes());
     all.push(json_of(300_000, 3));
-    let (mut runs, mut spans_seen, mut refused) = (0, 0usize, 0);
+    let (mut runs, mut spans_seen, mut refused, mut frames, mut reruns) = (0, 0usize, 0, 0usize, 0usize);
     for (blocks, run) in [(2usize, 32usize), (1, 3), (16, 7)] {
         let lx = lexer(Options { span: blocks, run, ..Options::from_env() });
         let mut kept = Kept::default();
@@ -1127,12 +1193,25 @@ fn json_tier2_part1() {
             if total.0[0] == places {
                 assert_eq!(lex.p1_err(sw, places as usize), Some(total.1), "{}", at("the byte refused at"));
             }
+            if total.0[0] != places {
+                // Part 2a: the frames each span opens and leaves open, in span order, the serial walk's.
+                let want = part2a_serial(&buf, &typed.lexed, run, spans).expect("the serial walk refused where Part 1 did not");
+                let [room, need] = lex.p1_frames_head();
+                assert!(need <= room, "{}", at("Part 2a's frames past their room after the run"));
+                let got = lex.p1_frames();
+                for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+                    assert_eq!(g, w, "{}", at(&format!("frame {k} of {} (node, children, last child, start); got {:?}, want {:?}", want.len(), &got[k.saturating_sub(2)..(k + 3).min(got.len())], &want[k.saturating_sub(2)..(k + 3).min(want.len())])));
+                }
+                assert_eq!(need as usize, want.len(), "{}", at("the frames Part 2a pushed (their count)"));
+                frames += want.len();
+            }
             refused += usize::from(total.0[0] == places);
             runs += 1;
             spans_seen += spans;
         }
+        reruns += kept.bails.iter().filter(|(what, _)| *what == "Part 2a's frames").count();
     }
-    eprintln!("{}: Part 1 on {runs} runs: {spans_seen} spans' places, each chunk's sum and the file's the serial walk's; {refused} refused, at its byte", crate::device::backend());
+    eprintln!("{}: Part 1 on {runs} runs: {spans_seen} spans' places, each chunk's sum and the file's the serial walk's; {refused} refused, at its byte; Part 2a's {frames} frames pushed, the serial walk's ({reruns} runs again past their room)", crate::device::backend());
 }
 
 /// A JSON file of at least `bytes` bytes: a list of objects (numbers, strings, lists, a nest every 50), its numbers

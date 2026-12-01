@@ -710,6 +710,34 @@ Part 2c 0.1, F1 1.7, F2 + Z1 0.2, Z2 0.9, 16z 1.7 ms. At chunks of 256, Part 2b 
 grows with the files, about 13 ms a file of 2 MB, so the device is full at one file. The CPU's path to 16z is 9.4 ms
 on one thread, and 1,672 MB/s on the M1 Max's 10.
 
+### 21. Step 2 again: Part 1 on runs of records by the table, Part 2a in SUM's launch (2026-11-30)
+
+The step 2 of §17 was removed (its phase code hand-written). Rebuilt in the UKL library (`ukl/part1.h`,
+`ukl/part1_run.h`) over what the generator emits (`STEP_TABLE`, `STEP_REACH`, `STEP_OPENS_MAX`):
+
+- B's and Part 1's spans are runs of `UKL_B_RUN` records (32), never byte spans. Part 1's WALK is a lane a run, the
+  step a table lookup (a word an entry: next place, checks, ops), from only the places a run's first record can be at
+  (`STEP_REACH`, at most `STEP_REACH_MAX` slots); the levels below a run's start found before the walk for the whole
+  SIMD group (`ukl_p1_levels`). Its rows in threadgroup memory, 5 words a slot.
+- Part 1's records carry one more count, in word 7: the frames a run opens and leaves open (`fd - fm` from its
+  place), added up by the composition. Its sum gives each run's place in the frames array, as tier 1's record sums
+  give B its kinds' places; the frames are the writer's (the root, each object and array, each member), not the
+  bracket levels, so they cannot sit beside B's kinds.
+- Part 2a runs in Part 1's SUM launch (the page's launch 6, "from that sum"): each lane walks its run once from its
+  resolved place, the frames it opens kept on a private stack (at most `UKL_B_RUN * STEP_OPENS_MAX`), and pushes those
+  open at its end, outermost first (node, children so far, last child, start), their nodes and places from the
+  chunk's sum plus a SIMD scan of the runs'. The frames' room is the host's (a share of the records' room); the file's
+  count is SUM's, and past the room the host runs the file again with room for it, as for the records.
+
+Found with Nsight Compute on the GB10 (§9's probes had misled): the cursor and the file's view lived in local memory
+because out-of-line functions took their addresses (21 local loads a record); WALK's threadgroup memory then capped it
+at 12 warps a SM. Part 1, ordinary JSON: GB10 200 MB 21.6 → 9.75 ms; M5 20 MB 1.37 → 1.11 ms. Part 2a adds 0.78 ms
+to SUM there (M5 20 MB), not yet looked at.
+
+Tests: `json_tier2_part1` (54 runs at spans of 32, 3 and 7 records): each span's place and each chunk's sum the
+serial walk's, and the 53,084 frames Part 2a pushes the serial walk's (`part2a_serial`: the writer's frames, each with
+the span it opened in), 3 files run again past the frames' room; on the M5, M3, M1 Max, mini and GB10.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

@@ -27,7 +27,7 @@ pub const TIER2_UKL: &str = include_str!("tier2.uglykl");
 
 /// Tier 2 from the middle (decision 0726): the walk from any place.
 pub mod middle {
-    pub use crate::tier2::{At, CONT, CYCLE, CYCLES, Entry, Frame, NONE, Out, RETS, ROOT, Stop, TOKEN_FIRSTS, Token, each, in_order, Order, token_at, tokens, run_step, write_step, STEP_PLACES, STEP_RETS, STEP_CYCLES, STEP_CONT, STEP_CYCLE, STEP_DEPTH, STEP_CLASS, STEP_CLASSES, STEP_TABLE, STEP_REACH, STEP_REACH_MAX, STEP_POP, STEP_OP_CHILD, STEP_OP_CHILD_PREV, STEP_OP_OPEN, STEP_OP_CLOSE, STEP_OP_TOKEN, STEP_CHECK_DEPTH_MAX, STEP_CHECK_DEPTH_POS, STEP_CHECK_END, STEP_CHECK_LAST};
+    pub use crate::tier2::{At, CONT, CYCLE, CYCLES, Entry, Frame, NONE, Out, RETS, ROOT, Stop, TOKEN_FIRSTS, Token, each, in_order, Order, token_at, tokens, run_step, write_step, STEP_PLACES, STEP_RETS, STEP_CYCLES, STEP_CONT, STEP_CYCLE, STEP_DEPTH, STEP_CLASS, STEP_CLASSES, STEP_TABLE, STEP_REACH, STEP_REACH_MAX, STEP_OPENS_MAX, STEP_POP, STEP_OP_CHILD, STEP_OP_CHILD_PREV, STEP_OP_OPEN, STEP_OP_CLOSE, STEP_OP_TOKEN, STEP_CHECK_DEPTH_MAX, STEP_CHECK_DEPTH_POS, STEP_CHECK_END, STEP_CHECK_LAST};
 }
 
 /// The tape of `buf[..n]` into `w` (a format 16 writer of a language whose table is `ENTRIES`), or the byte the parser

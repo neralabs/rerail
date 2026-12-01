@@ -695,6 +695,7 @@ DEFINE_KERNEL2(tier2, json_t2_b,
 #define UKL_P1_TABLE(k) json_t2_STEP_TABLE[k]
 #define UKL_P1_REACH(k) json_t2_STEP_REACH[k]
 #define UKL_P1_REACH_MAX 6u
+#define UKL_P1_OPENS_MAX 2u
 #define UKL_P1_T_POP 63u
 #define UKL_P1_T_OP_CHILD 1u
 #define UKL_P1_T_OP_CHILD_PREV 2u

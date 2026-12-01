@@ -2522,7 +2522,7 @@ DEFINE_KERNEL2(tier2, {p}b,
         let bits = (cont.len() as u32).next_power_of_two().trailing_zeros().max(1).next_power_of_two();
         let of_kind = (0..root).map(|k| format!("k == {k}u ? {}u : ", cont[k])).collect::<String>();
         let of_place = (0..root).map(|k| format!("v == {}u ? {k}u : ", cont[k])).collect::<String>();
-        let mut table = format!("#define UKL_P1_CLASS(b) {p}STEP_CLASS[b]\n#define UKL_P1_CLASSES {}u\n#define UKL_P1_TABLE(k) {p}STEP_TABLE[k]\n#define UKL_P1_REACH(k) {p}STEP_REACH[k]\n#define UKL_P1_REACH_MAX {}u\n", konst("STEP_CLASSES")?, konst("STEP_REACH_MAX")?);
+        let mut table = format!("#define UKL_P1_CLASS(b) {p}STEP_CLASS[b]\n#define UKL_P1_CLASSES {}u\n#define UKL_P1_TABLE(k) {p}STEP_TABLE[k]\n#define UKL_P1_REACH(k) {p}STEP_REACH[k]\n#define UKL_P1_REACH_MAX {}u\n#define UKL_P1_OPENS_MAX {}u\n", konst("STEP_CLASSES")?, konst("STEP_REACH_MAX")?, konst("STEP_OPENS_MAX")?);
         for c in ["POP", "OP_CHILD", "OP_CHILD_PREV", "OP_OPEN", "OP_CLOSE", "OP_TOKEN", "CHECK_DEPTH_MAX", "CHECK_DEPTH_POS", "CHECK_END", "CHECK_LAST"] {
             let _ = writeln!(table, "#define UKL_P1_T_{c} {}u", konst(&format!("STEP_{c}"))?);
         }

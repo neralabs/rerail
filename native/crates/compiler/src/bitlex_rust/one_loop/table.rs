@@ -508,6 +508,12 @@ pub fn reach(t: &Table) -> (Vec<u32>, usize) {
     (out, most)
 }
 
+/// The most frames one step opens (its ops' `OP_OPEN`s): a walk of `r` records opens at most `r` times as many, the
+/// bound of the frames it keeps (Part 2a's).
+pub fn opens(t: &Table) -> usize {
+    t.words.iter().map(|w| (0..4).map(|k| (w >> (16 + 4 * k)) & 15).take_while(|&o| o != 0).filter(|&o| o == OP_OPEN).count()).max().unwrap_or(0).max(1)
+}
+
 pub fn text(t: &Table) -> String {
     let class: Vec<String> = t.class.iter().map(|c| c.to_string()).collect();
     let words: Vec<String> = t.words.iter().map(|w| format!("{w:#x}")).collect();
@@ -521,9 +527,10 @@ pub fn text(t: &Table) -> String {
         words.join(", ")
     );
     out.push_str(&format!(
-        "\n/// The place before a record is one of its previous record's column's (`compiler::bitlex_rust::one_loop::table::reach`):\n/// a bit a place, bit 31 when a step closes its level (the place its enclosing level's kind's). And the most a column has.\npub static STEP_REACH: [u32; {}] = [{}];\npub const STEP_REACH_MAX: usize = {most};\n",
+        "\n/// The place before a record is one of its previous record's column's (`compiler::bitlex_rust::one_loop::table::reach`):\n/// a bit a place, bit 31 when a step closes its level (the place its enclosing level's kind's). And the most a column has.\npub static STEP_REACH: [u32; {}] = [{}];\npub const STEP_REACH_MAX: usize = {most};\n\n/// The most frames one step opens (`compiler::bitlex_rust::one_loop::table::opens`).\npub const STEP_OPENS_MAX: usize = {};\n",
         t.classes * t.classes,
-        reach.join(", ")
+        reach.join(", "),
+        opens(t)
     ));
     out
 }

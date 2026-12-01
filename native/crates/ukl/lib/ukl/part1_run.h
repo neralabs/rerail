@@ -95,6 +95,13 @@ UKL_INLINE UklBWords ukl_p1_err(UKL_PRIVATE const UklB* b)
 {
     return ukl_p1_map(b, b->lspans);
 }
+// Part 2a's frames (`UKL_P1_FW` words each: the node, its children so far, its last child, its start): their room (the
+// host's), the frames the file pushes (SUM's: past the room, the host runs it again with that), the frames.
+#define UKL_P1_FW 4u
+UKL_INLINE UklBWords ukl_p1_frames(UKL_PRIVATE const UklB* b)
+{
+    return ukl_p1_err(b) + 1u;
+}
 
 // Lane `l`'s record with nothing walked.
 UKL_INLINE void ukl_p1_unit(UKL_PRIVATE uint32_t* x, uint32_t l)
@@ -106,7 +113,7 @@ UKL_INLINE void ukl_p1_unit(UKL_PRIVATE uint32_t* x, uint32_t l)
     x[4] = 0u;
     x[5] = UKL_P1_NONE;
     x[6] = UKL_P1_NONE;
-    x[7] = UKL_P1_NONE;
+    x[7] = 0u;
 }
 // `x` then `y` (the lane `x` ends at), into `x`.
 #define UKL_P1_THEN(x, y)                                                                                              \
@@ -122,14 +129,14 @@ UKL_INLINE void ukl_p1_unit(UKL_PRIVATE uint32_t* x, uint32_t l)
         x[4] = n_;                                                                                                     \
         x[5] = last_;                                                                                                  \
         x[6] = y[6] != UKL_P1_NONE ? y[6] : x[6];                                                                      \
-        x[7] = y[7];                                                                                                   \
+        x[7] += y[7];                                                                                                  \
     }
 
 // Span `j`'s walk from place `l` by the walk itself (`UKL_P1_STEP`) into `x` (the token pass's answers `tokens`, the
 // file's): from its first record to the next span's, its parser depth B's less the level of an empty pair it starts
 // inside (its first record the closer, the record before the opener: every bracket level has an empty form); a level
-// below its start read from B (its kind's return place), the walk then going on. Its byte refused at in `x[7]`.
-UKL_INLINE void ukl_p1_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_t* tokens, uint32_t j, uint32_t l, UKL_PRIVATE uint32_t* x)
+// below its start read from B (its kind's return place), the walk then going on. Its byte refused at into `*err`.
+UKL_INLINE void ukl_p1_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_t* tokens, uint32_t j, uint32_t l, UKL_PRIVATE uint32_t* x, UKL_PRIVATE uint32_t* err)
 {
     // The view's own descriptor (its pointers and counts): the out-of-line step takes its address (in `d`), which
     // would keep the kernel's in memory, and every read of it a load, on the hot path too.
@@ -174,7 +181,7 @@ UKL_INLINE void ukl_p1_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_
             continue;
         }
         x[0] = st.kind == UKL_STEP_AT ? st.en.st : st.kind == UKL_STEP_OK ? UKL_P1_ENDS : UKL_P1_REFUSED;
-        x[7] = st.kind == UKL_STEP_ERR ? st.err : UKL_P1_NONE;
+        *err = st.kind == UKL_STEP_ERR ? st.err : UKL_P1_NONE;
         break;
     }
     x[1] = d.nodes;
@@ -183,6 +190,7 @@ UKL_INLINE void ukl_p1_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_
     x[4] = d.fn_;
     x[5] = d.flast;
     x[6] = d.last_start;
+    x[7] = (uint32_t)(d.fd - d.fm);
 }
 
 // Chunk `i`'s lanes stored as its leaf: up while SIMD group 0 (lane `l` its place) is the second child to arrive.
@@ -259,6 +267,11 @@ UKL_INLINE uint32_t ukl_p1_byte(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t 
             fn_[p]++;                                                                                                  \
             fl[p] = nodes[p];                                                                                          \
         }                                                                                                              \
+        else if (fr && p == 0u && fd[p] > fm[p]) {                                                                     \
+            UKL_PRIVATE uint32_t* f_ = fs + UKL_P1_FW * (uint32_t)(fd[p] - fm[p] - 1);                               \
+            f_[1]++;                                                                                                   \
+            f_[2] = nodes[p];                                                                                          \
+        }                                                                                                              \
         nodes[p]++;                                                                                                    \
         ls[p] = (start);                                                                                               \
     }
@@ -266,6 +279,8 @@ UKL_INLINE uint32_t ukl_p1_byte(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t 
 // The places a run is walked from: those its first record can be at (`UKL_P1_REACH`), in as many slots as a column has
 // at most. A place's mask is a 32-bit word's.
 #define UKL_P1_SLOTS UKL_P1_REACH_MAX
+// The frames a run keeps open at once (Part 2a's): its records times the most one step opens.
+#define UKL_P1_FRAMES_MAX (UKL_B_RUN * UKL_P1_OPENS_MAX)
 #if UKL_P1_PLACES > 31
 #error "Part 1's walk keeps its places' candidates in a 32-bit mask"
 #endif
@@ -322,8 +337,11 @@ UKL_INLINE void ukl_p1_levels(UKL_PRIVATE const UklB* b, uint32_t j, uint32_t sg
 // every place's end into `mw` (`UKL_P1_MAP_W` words). The levels are the text's: its depth B's at its start (less an
 // empty pair's it starts inside), the kinds of those it opens on a stack, those below its start B's (`ukl_p1_levels`,
 // in `lv`); a level a closer closes returns every place to its enclosing level's kind's place.
+// Part 2a's (`fr`): from its place `from` only (one slot), the frames it opens kept in `fs` while open (a frame's
+// index its depth above the low point), its record into `one` (`UKL_P1_W` words), no rows.
 UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t* tokens, uint32_t j, UKL_LOCAL uint32_t* out,
-                           UKL_LOCAL uint32_t* om, UKL_PRIVATE uint32_t* mw, UKL_LOCAL uint8_t* lv, uint32_t sg __UKL_PARAMS)
+                           UKL_LOCAL uint32_t* om, UKL_PRIVATE uint32_t* mw, UKL_LOCAL uint8_t* lv, uint32_t sg, bool fr, uint32_t from,
+                           UKL_PRIVATE uint32_t* fs, UKL_PRIVATE uint32_t* one __UKL_PARAMS)
 {
     UklBWords m = UKL_B_M(b);
     uint32_t count = b->count, a = ukl_b_first(b, j);
@@ -342,7 +360,7 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
         fd[p] = 0;
         fm[p] = 0;
     }
-    bool live = a < stop;
+    bool live = a < stop && (!fr || from < UKL_P1_PLACES);
     uint32_t places = UKL_P1_IDENT;
     int32_t dcb = 0, depth = 0, lowme = 0x7fffffff;
     uint32_t pos = 0u, ppos = UKL_P1_NONE, kb = 0u, ao = 0u;
@@ -377,7 +395,9 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
         int32_t base = depth, start = depth;
         // The places it can start at, into the slots (in order: a place's slot its mask's bits below it).
         uint32_t mask = 1u;
-        if (a > 0u) {
+        if (fr)
+            mask = 1u << from;
+        else if (a > 0u) {
             uint32_t r = UKL_P1_REACH(UKL_P1_CLASS(b->src[ppos]) * UKL_P1_CLASSES + UKL_P1_CLASS(b->src[pos]));
             mask = r & 0x7fffffffu;
             if ((r >> 31) != 0u)
@@ -447,6 +467,13 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
                     else if (op == UKL_P1_T_OP_OPEN) {
                         UKL_P1_CHILD(p, pos)
                         fd[p]++;
+                        if (fr && p == 0u && (uint32_t)(fd[p] - fm[p]) <= UKL_P1_FRAMES_MAX) {
+                            UKL_PRIVATE uint32_t* f_ = fs + UKL_P1_FW * (uint32_t)(fd[p] - fm[p] - 1);
+                            f_[0] = nodes[p] - 1u;
+                            f_[1] = 0u;
+                            f_[2] = UKL_P1_NONE;
+                            f_[3] = pos;
+                        }
                     } else if (op == UKL_P1_T_OP_CLOSE) {
                         fd[p]--;
                         if (fd[p] < fm[p]) {
@@ -479,6 +506,17 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
             pe = eo;
             ppos = pos;
         }
+    }
+    if (fr) {
+        one[0] = live ? cur[0] : from;
+        one[1] = nodes[0];
+        one[2] = (uint32_t)fd[0];
+        one[3] = (uint32_t)fm[0];
+        one[4] = fn_[0];
+        one[5] = fl[0];
+        one[6] = ls[0];
+        one[7] = (uint32_t)(fd[0] - fm[0]);
+        return;
     }
     // Its slots' records and the mask of their places (an empty run: none, every place its own).
     *om = places;
@@ -519,7 +557,7 @@ UKL_INLINE void ukl_p1_row(UKL_LOCAL const uint32_t* sh, uint32_t s, uint32_t p,
         y[4] = r[2];
         y[5] = r[3];
         y[6] = r[4];
-        y[7] = UKL_P1_NONE;
+        y[7] = y[2] - y[3];
         return;
     }
     y[0] = (m & UKL_P1_IDENT) != 0u ? p : UKL_P1_REFUSED;
@@ -529,7 +567,7 @@ UKL_INLINE void ukl_p1_row(UKL_LOCAL const uint32_t* sh, uint32_t s, uint32_t p,
     y[4] = 0u;
     y[5] = UKL_P1_NONE;
     y[6] = UKL_P1_NONE;
-    y[7] = UKL_P1_NONE;
+    y[7] = 0u;
 }
 
 // Thread `lid` of chunk `c`'s threadgroup (one SIMD group) in phase `ph` (lane `sg`), its records in threadgroup memory
@@ -554,7 +592,7 @@ UKL_INLINE void ukl_p1_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* mee
         if (c == 0u && sg == 0u)
             ukl_p1_err(&b)[0] = UKL_P1_NONE;
         UKL_LOCAL uint8_t* lv = (UKL_LOCAL uint8_t*)(sh + UKL_P1_ROWS + UKL_SIMD_WIDTH) + UKL_P1_LV * sg;
-        ukl_p1_run(&b, tokens, j, sh + UKL_P1_RW * UKL_P1_SLOTS * sg, sh + UKL_P1_ROWS + sg, mw, lv, sg __UKL_ARGS);
+        ukl_p1_run(&b, tokens, j, sh + UKL_P1_RW * UKL_P1_SLOTS * sg, sh + UKL_P1_ROWS + sg, mw, lv, sg, false, UKL_P1_NONE, mw, mw __UKL_ARGS);
         UklBWords mp = ukl_p1_map(&b, j);
         for (uint32_t k = 0u; k < UKL_P1_MAP_W; k++)
             mp[k] = mw[k];
@@ -610,8 +648,26 @@ UKL_INLINE void ukl_p1_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* mee
     ukl_p1_span_place(&b)[span] = mine;
     // The span the file's walk is refused in: walked again from its place, by the walk itself, for the byte.
     if (mine < UKL_P1_PLACES && ukl_p1_byte(mw[0], mw[1], mw[2], mw[3], mw[4], mine) == UKL_P1_REFUSED) {
-        uint32_t z[UKL_P1_W];
-        ukl_p1_lane(&b, tokens, span, mine, z);
-        ukl_p1_err(&b)[0] = z[7];
+        uint32_t z[UKL_P1_W], err = UKL_P1_NONE;
+        ukl_p1_lane(&b, tokens, span, mine, z, &err);
+        ukl_p1_err(&b)[0] = err;
     }
+    // Part 2a: the span walked from its place, the frames it opens and leaves open pushed in order, outermost first,
+    // after the chunk's (its sum's) and the earlier spans' (a scan); their nodes the file's (the same way).
+    uint32_t fs[UKL_P1_FW * UKL_P1_FRAMES_MAX], one[UKL_P1_W];
+    UKL_LOCAL uint8_t* lv = (UKL_LOCAL uint8_t*)(sh + UKL_P1_ROWS + UKL_SIMD_WIDTH) + UKL_P1_LV * sg;
+    ukl_p1_run(&b, tokens, span, sh, sh + UKL_P1_ROWS + sg, mw, lv, sg, true, mine, fs, one __UKL_ARGS);
+    uint32_t nodes = ukl_sg_shuffle(sg == 0u ? x[1] : 0u, 0u __UKL_ARGS) + ukl_sg_exclusive_sum(one[1], sg __UKL_ARGS);
+    uint32_t fat = ukl_sg_shuffle(sg == 0u ? x[7] : 0u, 0u __UKL_ARGS) + ukl_sg_exclusive_sum(one[7], sg __UKL_ARGS);
+    UklBWords fw = ukl_p1_frames(&b);
+    if (c + 1u == b.chunks && sg == UKL_SIMD_WIDTH - 1u)
+        fw[1] = fat + one[7];
+    if (fat + one[7] <= fw[0])
+        for (uint32_t k = 0u; k < one[7] && k < UKL_P1_FRAMES_MAX; k++) {
+            UklBWords to = fw + 2u + UKL_P1_FW * (fat + k);
+            to[0] = nodes + fs[UKL_P1_FW * k];
+            to[1] = fs[UKL_P1_FW * k + 1u];
+            to[2] = fs[UKL_P1_FW * k + 2u] == UKL_P1_NONE ? UKL_P1_NONE : nodes + fs[UKL_P1_FW * k + 2u];
+            to[3] = fs[UKL_P1_FW * k + 3u];
+        }
 }
