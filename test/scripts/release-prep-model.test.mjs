@@ -642,8 +642,9 @@ describe("prsComplete", () => {
     expect(complete({ findings: [...done, file("lead.json", [finding("lead", "needs-you", "not checked: cut short")])] })).toBe(true);
   });
 
-  it("is true with no pull request to check", () => {
+  it("is true with no pull request to check, whatever stray PR batch file the run's folder holds", () => {
     expect(prsComplete({ prs: [], overlaps: () => null, findings: [] })).toBe(true);
+    expect(prsComplete({ prs: [], overlaps: () => null, findings: [file("pr-9-9-not-checked.json", [finding("#9", "needs-you", "not checked: cut short")]), { name: "pr-8-8.json", text: "{" }] })).toBe(true);
   });
 
   it("is false when a pull request was not reached, has a check missing, or its batch never answered", () => {

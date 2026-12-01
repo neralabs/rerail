@@ -162,10 +162,13 @@ export function overlapBullets(text) {
  * (`{ name, text }` each): each pull request has a finding for each check (PR_CHECKS), item `#<n>: <check>`, and one
  * for each earlier entry its overlap file lists, item `#<n>: earlier-entries <k>`, its overlap file names them
  * (overlapBullets); and no PR batch's file, the orchestrator's `-not-checked` included, fails to read or holds a
- * finding that a pull request was not reached or something was not checked. With no pull request to check it holds.
+ * finding that a pull request was not reached or something was not checked. With no pull request to check it holds,
+ * whatever PR batch file the folder holds.
  * The push step records the run's watermark only when it holds, so a pull request left unchecked is checked again.
  */
 export function prsComplete({ prs, overlaps, findings }) {
+  // Nothing to check is nothing left unchecked: a first full pass, with no watermark to keep, is never cut short.
+  if (prs.length === 0) return true;
   const batches = findings.filter((file) => PR_BATCH.test(file.name)).map(batchItems);
   if (batches.includes(null)) return false;
   const items = new Set(batches.flat());
