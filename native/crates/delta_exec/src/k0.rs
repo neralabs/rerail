@@ -112,9 +112,10 @@ pub fn room_launch(ops: &Runner, dir: &mut Directory, cache: BlockId, gone: &Par
     }
 }
 
-/// The rooms `room_launch`'s block holds, read; the block let go.
+/// The rooms `room_launch`'s block holds, read (its relations' words, a range read: counters the host sizes the run's
+/// runs blocks by); the block let go.
 pub fn room_read(dir: &mut Directory, room: BlockId) -> Result<[u64; RELATIONS.len()], String> {
-    let ran = dir.read("room_of", &[room]).map(|l| twin::room(l.block(0)));
+    let ran = dir.words("room_of", room, rerail_blocks::gens::BODY_AT);
     dir.release(room);
     ran
 }

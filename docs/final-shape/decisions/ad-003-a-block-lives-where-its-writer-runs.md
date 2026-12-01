@@ -391,9 +391,11 @@ operation, as intern turns a document's:
 
 ## Not yet: two host points the runner cannot remove alone
 
-- B1's rooms before a launch: `room_read` and `cache_held` still read `room_of`'s block and the cache's held word to
-  size L1's runs. The page's design has the next launch's reservation read the room on the device (an indirect size);
-  the runner reserves a block at its making, on the host, today.
+- B1's rooms before a launch: `room_read` and `cache_held` read `room_of`'s words and the cache's held word to size
+  L1's runs. The page's design has the next launch's reservation read the room on the device (an indirect size);
+  the runner reserves a block at its making, on the host, today. Settled 2026-12-01: they stay, as counters the host
+  sizes by, read at the one host point L1's run already has, each a range read of its words (`Directory::words`:
+  7 words and 1), with the parts block's count beside them.
 - B7: done by names (below, "Unwound"): a launch reaches a block a held block names (`Directory::name`).
 
 ## Unwound, 2026-12-01
