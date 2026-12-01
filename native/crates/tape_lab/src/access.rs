@@ -4,6 +4,7 @@
 
 use rerail_tape_format::doc_index::DocIndex;
 use rerail_tape_format::f16::{F16, F16Z, Z};
+use rerail_reads::ids::{Numbering, Run, ITEMS, NONE as NUM_NONE, SAMPLE, WORDS};
 use rerail_tape_format::tape::Tape;
 
 /// A document as an accessor reads it.
@@ -18,6 +19,59 @@ pub struct Ctx<'a, T: Tape> {
     /// The strings a text prefilter asks for: a few of the document's own leaf texts, and two it lacks (made before the
     /// clock starts).
     pub probes: Vec<Vec<u8>>,
+    /// A rank index of the named nodes (item 0), in the numbering's layout (`rerail_reads::ids::Numbering`), built
+    /// before the clock starts as a projection's is: the id → node reads' (`num_*`).
+    pub num: Num,
+}
+
+/// A numbering of the document's named nodes: its descriptor (boxed, its runs relative to their own address) and the
+/// groups and samples it names.
+pub struct Num {
+    pub d: Box<Numbering>,
+    _groups: Vec<[u64; WORDS as usize]>,
+    _samples: Vec<u32>,
+    /// Numbers in a fixed pseudo-random order (as many as the nodes), and the same ascending.
+    pub random: Vec<u32>,
+    pub ascending: Vec<u32>,
+    /// `random`'s nodes: the ids a join holds where ids are preorder (0724), made before the clock starts.
+    pub nodes: Vec<u32>,
+}
+
+impl Num {
+    fn of<T: Tape>(t: &T, ix: &DocIndex<'_>, random: &[u32]) -> Num {
+        let n = t.len();
+        let mut groups = vec![[0u64; WORDS as usize]; n.div_ceil(64).max(1)];
+        let mut samples = Vec::new();
+        let mut count = 0u32;
+        for (g, group) in groups.iter_mut().enumerate() {
+            group[ITEMS as usize] = u64::from(count);
+            for i in g * 64..((g + 1) * 64).min(n) {
+                if ix.named(t.code(i)) {
+                    if count % SAMPLE == 0 {
+                        samples.push(g as u32);
+                    }
+                    group[0] |= 1 << (i % 64);
+                    count += 1;
+                }
+            }
+        }
+        let mut d = Box::new(Numbering::default());
+        d.count[0] = count;
+        // SAFETY: the runs name the vectors this `Num` holds, whose buffers stay where they are.
+        unsafe {
+            Run::set(&raw mut d.groups, groups.as_ptr(), groups.len());
+            Run::set(&raw mut d.samples[0], samples.as_ptr(), samples.len());
+        }
+        let random: Vec<u32> = random.iter().map(|&x| if count == 0 { 0 } else { x % count }).collect();
+        let mut ascending = random.clone();
+        ascending.sort_unstable();
+        // SAFETY: the runs were just set to the vectors moved into the `Num` below (their buffers do not move).
+        let nodes = random.iter().map(|&r| if count == 0 { 0 } else { unsafe { d.select(0, r) } }).collect();
+        Num { d, _groups: groups, _samples: samples, random, ascending, nodes }
+    }
+    fn count(&self) -> u32 {
+        self.d.count[0]
+    }
 }
 
 impl<'a, T: Tape> Ctx<'a, T> {
@@ -25,7 +79,7 @@ impl<'a, T: Tape> Ctx<'a, T> {
         let ix = DocIndex::read(aux).expect("a document's index");
         let n = t.len() as u32;
         let mut x = 0x9e37_79b9_7f4a_7c15u64 ^ u64::from(n);
-        let random = (0..n)
+        let random: Vec<u32> = (0..n)
             .map(|_| {
                 x ^= x << 13;
                 x ^= x >> 7;
@@ -33,7 +87,8 @@ impl<'a, T: Tape> Ctx<'a, T> {
                 (x % u64::from(n.max(1))) as u32
             })
             .collect();
-        let mut c = Ctx { t, ix, lines, src, random, probes: Vec::new() };
+        let num = Num::of(t, &ix, &random);
+        let mut c = Ctx { t, ix, lines, src, random, probes: Vec::new(), num };
         c.probes = probes(&c);
         c
     }
@@ -66,6 +121,11 @@ acc!(
     nav_parent, nav_ancestors, nav_children, nav_next_sibling, nav_place, nav_place_walk, nav_nth_child,
     nav_nth_child_walk, nav_implied_after, nav_structural_key,
     term_atoms, term_atoms_hash, may_have_text_index, may_have_text_source, line_of, line_text,
+    kind_by_entry, kind_by_kind_field, kinds_by_postings, text_eq_scan, text_eq_by_start,
+    gaps_per_child, gaps_per_parent, scope_walk_up, scope_one_pass, depth_climb, depth_carried,
+    parent_cache, parent_cache_build, line_point_in_order, line_cursor, place_cache, children_parent_hop,
+    num_build, num_is, num_rank, num_select, num_select_near, num_walk_select, num_walk_nodes, id_span_rank,
+    id_span_preorder, id_place_rank, id_place_preorder,
 );
 
 // ---- A. whole-document scans in preorder ----------------------------------------------------------------------------
@@ -591,6 +651,389 @@ fn line_text<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
         c.src[s..(s + 16).min(c.src.len())].iter().fold(h, |h, &b| mix(h, u64::from(b)))
     });
     (h, c.random.len() as u64)
+}
+
+// ---- G. the survey's before/after pairs (the page "Slow tape reads": each the slow shape a site had and the one that
+// replaced it, or the cache it built) ----------------------------------------------------------------------------------
+
+/// Each node's kind by its whole entry (`CodeTable::entry`: its alias and classes too), the shape some sites read.
+fn kind_by_entry<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let table = c.t.table();
+    let h = (0..c.n()).fold(0, |h, i| {
+        let e = table.entry(c.t.code(i));
+        mix(h, u64::from(e.kind) | (e.classes.len() as u64) << 16 | u64::from(e.alias.is_some()) << 40)
+    });
+    (h, c.n() as u64)
+}
+
+/// The same kinds by `kind_field` (the record alone).
+fn kind_by_kind_field<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let table = c.t.table();
+    let h = (0..c.n()).fold(0, |h, i| mix(h, u64::from(table.kind_field(c.t.code(i)).0)));
+    (h, c.n() as u64)
+}
+
+/// The rare codes' nodes from a by-code postings list built from a scan (the by_kind caches'): build and probes, by
+/// node.
+fn kinds_by_postings<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let codes = rare_codes(c);
+    let mut postings: rustc_hash::FxHashMap<u32, Vec<u32>> = Default::default();
+    for i in 0..c.n() {
+        postings.entry(c.t.code(i)).or_default().push(i as u32);
+    }
+    let mut found: Vec<u32> = codes.iter().flat_map(|code| postings.get(code).into_iter().flatten().copied()).collect();
+    found.sort_unstable();
+    (found.iter().fold(0, |h, &i| mix(h, u64::from(i))), c.n() as u64)
+}
+
+/// The leaves whose text is a probe, by comparing every leaf's text (before 37f8fd8c9e): units are the probes.
+fn text_eq_scan<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let mut h = 0;
+    for p in &c.probes {
+        let mut prev = 0;
+        for i in 0..c.n() {
+            let s = c.t.start_next(i, prev);
+            prev = s;
+            if c.t.subtree_end(i) == i + 1 && c.t.end_with_start(i, s) - s == p.len() as u64 && &c.src[s as usize..s as usize + p.len()] == &p[..] {
+                h = mix(h, i as u64);
+            }
+        }
+    }
+    (h, c.probes.len() as u64)
+}
+
+/// The same by the probe's places in the source and a binary search of the nodes' starts (37f8fd8c9e): the starts
+/// rise in preorder, so the tape is searched where it lies.
+fn text_eq_by_start<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let mut h = 0;
+    let n = c.n();
+    for p in &c.probes {
+        if p.is_empty() {
+            continue;
+        }
+        let mut found = Vec::new();
+        for at in memchr::memmem::find_iter(c.src, p) {
+            let at = at as u64;
+            let (mut lo, mut hi) = (0, n);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if c.t.start(mid) < at { lo = mid + 1 } else { hi = mid }
+            }
+            let mut i = lo;
+            while i < n && c.t.start(i) == at {
+                if c.t.subtree_end(i) == i + 1 && c.t.end(i) == at + p.len() as u64 {
+                    found.push(i);
+                }
+                i += 1;
+            }
+        }
+        h = found.iter().fold(h, |h, &i| mix(h, i as u64));
+    }
+    (h, c.probes.len() as u64)
+}
+
+/// The bytes after each child up to the next (or its parent's end), the child's parent read for each (before
+/// 4c5e850579): units are the children.
+fn gaps_per_child<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let mut h = 0;
+    for &x in &c.random {
+        let x = x as usize;
+        let Some(p) = c.t.parent(x) else { continue };
+        let end = c.t.subtree_end(p);
+        let to = c.t.next_sibling(x, end).map_or(c.t.end(p), |y| c.t.start(y)) as usize;
+        let from = c.t.end(x) as usize;
+        h = c.src[from..to.max(from)].iter().take(8).fold(h, |h, &b| mix(h, u64::from(b)));
+    }
+    (h, c.random.len() as u64)
+}
+
+/// The same for every child of each parent, the parent read once (4c5e850579): units are the children.
+fn gaps_per_parent<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    // Each child of `random`'s parents once, as `gaps_per_child` reads each of `random`.
+    let mut parents: Vec<usize> = c.random.iter().filter_map(|&x| c.t.parent(x as usize)).collect();
+    parents.sort_unstable();
+    parents.dedup();
+    let (mut h, mut units) = (0, 0);
+    for p in parents {
+        let end = c.t.subtree_end(p);
+        let pend = c.t.end(p);
+        let mut child = c.t.first_child(p);
+        while let Some(x) = child {
+            let next = c.t.next_sibling(x, end);
+            let from = c.t.end(x) as usize;
+            let to = next.map_or(pend, |y| c.t.start(y)) as usize;
+            h = c.src[from..to.max(from)].iter().take(8).fold(h, |h, &b| mix(h, u64::from(b)));
+            units += 1;
+            child = next;
+        }
+    }
+    (h, units.max(1))
+}
+
+/// Every node's nearest named ancestor, each by its parents (a scope's walk up, before c80c17d2e8; t39's point
+/// reads): units are the nodes.
+fn scope_walk_up<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let mut h = 0;
+    for i in 0..c.n() {
+        let mut x = c.t.parent(i);
+        while let Some(p) = x {
+            if c.ix.named(c.t.code(p)) {
+                break;
+            }
+            x = c.t.parent(p);
+        }
+        h = mix(h, x.map_or(u64::MAX, |p| p as u64));
+    }
+    (h, c.n() as u64)
+}
+
+/// The same in one pass down, the open ancestors' nearest named carried (c80c17d2e8; t39's bulk read).
+fn scope_one_pass<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    // Open: (its end, the nearest named at or above it).
+    let mut open: Vec<(usize, u64)> = Vec::new();
+    let mut h = 0;
+    for i in 0..c.n() {
+        while open.last().is_some_and(|&(end, _)| end <= i) {
+            open.pop();
+        }
+        let above = open.last().map_or(u64::MAX, |o| o.1);
+        h = mix(h, above);
+        let (code, end) = c.t.code_and_end(i);
+        open.push((end, if c.ix.named(code) { i as u64 } else { above }));
+    }
+    (h, c.n() as u64)
+}
+
+/// Every node's depth by climbing its parents: units are the nodes.
+fn depth_climb<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let mut h = 0;
+    for i in 0..c.n() {
+        let (mut x, mut d) = (i, 0u64);
+        while let Some(p) = c.t.parent(x) {
+            x = p;
+            d += 1;
+        }
+        h = mix(h, d);
+    }
+    (h, c.n() as u64)
+}
+
+/// The same carried in a preorder walk.
+fn depth_carried<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let mut open: Vec<usize> = Vec::new();
+    let mut h = 0;
+    for i in 0..c.n() {
+        while open.last().is_some_and(|&end| end <= i) {
+            open.pop();
+        }
+        h = mix(h, open.len() as u64);
+        open.push(c.t.subtree_end(i));
+    }
+    (h, c.n() as u64)
+}
+
+/// Every node's parent in a per-node array (`DocTape::parents`' cache), built by one pass: units are the nodes.
+fn parent_cache_build<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let p = parents_of(c);
+    (p.iter().fold(0, |h, &x| mix(h, u64::from(x))), c.n() as u64)
+}
+
+fn parents_of<T: Tape>(c: &Ctx<'_, T>) -> Vec<u32> {
+    let mut parents = vec![u32::MAX; c.n()];
+    let mut open: Vec<(u32, usize)> = Vec::new();
+    for (i, slot) in parents.iter_mut().enumerate() {
+        while open.last().is_some_and(|&(_, end)| end <= i) {
+            open.pop();
+        }
+        *slot = open.last().map_or(u32::MAX, |o| o.0);
+        open.push((i as u32, c.t.subtree_end(i)));
+    }
+    parents
+}
+
+/// `nav_parent`'s reads from that array, its build counted: units are the reads (as many as the nodes).
+fn parent_cache<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let p = parents_of(c);
+    let h = c.random.iter().fold(0, |h, &i| mix(h, match p[i as usize] { u32::MAX => u64::MAX, x => u64::from(x) }));
+    (h, c.random.len() as u64)
+}
+
+/// Every node's line, in preorder, each by a search of the newline index.
+fn line_point_in_order<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let (mut h, mut prev) = (0, 0);
+    for i in 0..c.n() {
+        let s = c.t.start_next(i, prev);
+        prev = s;
+        h = mix(h, u64::from(rerail_reads::lines::line(c.lines, s as u32)));
+    }
+    (h, c.n() as u64)
+}
+
+/// The same by a cursor that moves forward through the lines as the starts rise (a merge).
+fn line_cursor<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let lines = rerail_reads::lines::count(c.lines).unwrap_or(0) + 1;
+    let (mut h, mut prev, mut line) = (0, 0, 0u32);
+    let mut next = if lines > 1 { rerail_reads::lines::start(c.lines, 1) } else { u32::MAX };
+    for i in 0..c.n() {
+        let s = c.t.start_next(i, prev);
+        prev = s;
+        while s as u32 >= next {
+            line += 1;
+            next = if line + 1 < lines { rerail_reads::lines::start(c.lines, line + 1) } else { u32::MAX };
+        }
+        h = mix(h, u64::from(line));
+    }
+    (h, c.n() as u64)
+}
+
+/// `nav_place`'s answers from a per-node place column made in one pass (the place caches'), its build counted: units
+/// are the reads.
+fn place_cache<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let n = c.n();
+    let mut place = vec![0u32; n];
+    // Open: (its end, its named children so far).
+    let mut open: Vec<(usize, u32)> = Vec::new();
+    for (i, slot) in place.iter_mut().enumerate() {
+        while open.last().is_some_and(|&(end, _)| end <= i) {
+            open.pop();
+        }
+        let (code, end) = c.t.code_and_end(i);
+        if let Some(top) = open.last_mut() {
+            *slot = top.1;
+            top.1 += u32::from(c.ix.named(code));
+        }
+        open.push((end, 0));
+    }
+    let (mut h, mut units) = (0, 0);
+    for i in named_random(c) {
+        h = mix(h, u64::from(place[i as usize]));
+        units += 1;
+    }
+    (h, units.max(1))
+}
+
+/// `nav_children` with each hop's parent read again for its end (`tape_next`, before 0457): units are the children.
+fn children_parent_hop<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let (mut h, mut units) = (0, 0);
+    for &i in &c.random {
+        let mut child = c.t.first_child(i as usize);
+        while let Some(x) = child {
+            h = mix(h, x as u64);
+            units += 1;
+            child = c.t.parent(x).and_then(|p| c.t.next_sibling(x, c.t.subtree_end(p)));
+        }
+    }
+    (h, units.max(1))
+}
+
+// ---- H. ids: a numbering's rank index of the named nodes (`rerail_reads::ids::Numbering`), against preorder ids ---
+
+/// The rank index built by a scan of the codes: units are the nodes.
+fn num_build<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let num = Num::of(c.t, &c.ix, &[]);
+    (u64::from(num.count()), c.n() as u64)
+}
+
+fn num_is<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    // SAFETY: the numbering's runs name `Num`'s vectors.
+    let h = c.random.iter().fold(0, |h, &x| mix(h, u64::from(unsafe { c.num.d.is(0, x) })));
+    (h, c.random.len() as u64)
+}
+
+/// A node's number (`num_rank`): node → id.
+fn num_rank<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    // SAFETY: as `num_is`'s.
+    let h = c.random.iter().fold(0, |h, &x| mix(h, u64::from(unsafe { c.num.d.rank(0, x) })));
+    (h, c.random.len() as u64)
+}
+
+/// A number's node (`num_select`): id → node, in a random order.
+fn num_select<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    if c.num.count() == 0 {
+        return (0, 1);
+    }
+    // SAFETY: as `num_is`'s.
+    let h = c.num.random.iter().fold(0, |h, &r| mix(h, u64::from(unsafe { c.num.d.select(0, r) })));
+    (h, c.num.random.len() as u64)
+}
+
+/// The same numbers ascending, through a probe's cursor (`select_near`).
+fn num_select_near<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    if c.num.count() == 0 {
+        return (0, 1);
+    }
+    let mut hint = 0;
+    // SAFETY: as `num_is`'s.
+    let h = c.num.ascending.iter().fold(0, |h, &r| mix(h, u64::from(unsafe { c.num.d.select_near(0, r, &mut hint) })));
+    (h, c.num.ascending.len() as u64)
+}
+
+/// Every numbered node in order by a `select` of each number (a column read a row at a time).
+fn num_walk_select<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    // SAFETY: as `num_is`'s.
+    let h = (0..c.num.count()).fold(0, |h, r| mix(h, u64::from(unsafe { c.num.d.select(0, r) })));
+    (h, u64::from(c.num.count().max(1)))
+}
+
+/// The same by one walk of the groups' bits (`nodes_from`).
+fn num_walk_nodes<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let mut h = 0;
+    // SAFETY: as `num_is`'s.
+    unsafe {
+        let mut it = c.num.d.nodes_from(0, 0);
+        loop {
+            let x = it.next();
+            if x == NUM_NONE {
+                break;
+            }
+            h = mix(h, u64::from(x));
+        }
+    }
+    (h, u64::from(c.num.count().max(1)))
+}
+
+/// A numbered id's span: its node by `select`, then the tape's read (a join's id → place step).
+fn id_span_rank<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    if c.num.count() == 0 {
+        return (0, 1);
+    }
+    let h = c.num.random.iter().fold(0, |h, &r| {
+        // SAFETY: as `num_is`'s.
+        let (s, e) = c.t.span(unsafe { c.num.d.select(0, r) } as usize);
+        mix(h, s << 32 | e)
+    });
+    (h, c.num.random.len() as u64)
+}
+
+/// The same with preorder ids (0724): the id is the node.
+fn id_span_preorder<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    if c.num.count() == 0 {
+        return (0, 1);
+    }
+    let h = c.num.nodes.iter().fold(0, |h, &x| {
+        let (s, e) = c.t.span(x as usize);
+        mix(h, s << 32 | e)
+    });
+    (h, c.num.nodes.len() as u64)
+}
+
+/// A numbered id's place among its named siblings: `select`, then the index's place.
+fn id_place_rank<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    if c.num.count() == 0 {
+        return (0, 1);
+    }
+    // SAFETY: as `num_is`'s.
+    let h = c.num.random.iter().fold(0, |h, &r| mix(h, u64::from(c.ix.place(c.t, unsafe { c.num.d.select(0, r) }))));
+    (h, c.num.random.len() as u64)
+}
+
+/// The same with preorder ids.
+fn id_place_preorder<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    if c.num.count() == 0 {
+        return (0, 1);
+    }
+    let h = c.num.nodes.iter().fold(0, |h, &x| mix(h, u64::from(c.ix.place(c.t, x))));
+    (h, c.num.nodes.len() as u64)
 }
 
 // ---- F. the views' reads, as joins take them (the JIT's steps, `rerail_reads::view_reads::Tape`) ---------------------
