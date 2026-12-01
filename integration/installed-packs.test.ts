@@ -174,7 +174,7 @@ function onNpm(name: string): boolean {
   }
 }
 
-/** The lines set-up prints under "Rule packs set-up could not use:", one per pack, in the order it fetched them. */
+/** The lines set-up prints under "Rule packs set-up could not use:", one per pack, grouped by problem. */
 function unusable(stdout: string): string[] {
   const lines = stdout.split("\n");
   const heading = lines.indexOf("  Rule packs set-up could not use:");
