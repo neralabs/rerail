@@ -73,22 +73,45 @@ const BACKTRACKS_PER_SEARCH = 256;
 /** The characters the scrubber's own loops may read for each character of the text. */
 const LOOP_READS_PER_CHARACTER = 4;
 
+/** One search the scrubber makes: an expression's `exec` (which `replace` and `test` call too), or an `indexOf`. */
+type ScrubSearch =
+  | { kind: "exec"; expression: RegExp; subject: string; found: RegExpExecArray | null }
+  | { kind: "indexOf"; subject: string; target: string; position: number; found: number };
+
+/**
+ * Runs scrubSecrets over `text` and gives `seen` each search it makes, with what that search found. The two methods
+ * are put back when the scrub ends, however it ends.
+ */
+function scrubWatchingSearches(text: string, seen: (search: ScrubSearch) => void): void {
+  const exec = RegExp.prototype.exec;
+  const indexOf = String.prototype.indexOf;
+  RegExp.prototype.exec = function (this: RegExp, subject: string) {
+    const found = exec.call(this, subject);
+    seen({ kind: "exec", expression: this, subject, found });
+    return found;
+  };
+  String.prototype.indexOf = function (this: string, target: string, position = 0) {
+    const found = indexOf.call(this, target, position);
+    seen({ kind: "indexOf", subject: this, target, position, found });
+    return found;
+  };
+  try {
+    scrubSecrets(text);
+  } finally {
+    RegExp.prototype.exec = exec;
+    String.prototype.indexOf = indexOf;
+  }
+}
+
 /**
  * Each expression scrubSecrets runs over `text` itself, not over a match or a key. `text` must be one no rule redacts,
  * so that every rule reads that same string: a redaction gives the rules after it a new one.
  */
 function expressionsOver(text: string): RegExp[] {
   const expressions = new Set<RegExp>();
-  const exec = RegExp.prototype.exec;
-  RegExp.prototype.exec = function (this: RegExp, subject: string) {
-    if (subject === text) expressions.add(this);
-    return exec.call(this, subject);
-  };
-  try {
-    scrubSecrets(text);
-  } finally {
-    RegExp.prototype.exec = exec;
-  }
+  scrubWatchingSearches(text, search => {
+    if (search.kind === "exec" && search.subject === text) expressions.add(search.expression);
+  });
   return [...expressions];
 }
 
@@ -153,29 +176,20 @@ function searchOverBudget(expression: RegExp, text: string): number | undefined 
 }
 
 /**
- * The characters the scrubber's own loops read while it scrubs `text`: each `indexOf` from where it starts to the end
- * of what it finds, or of the text, and each match of a sticky expression.
+ * The characters one search of the scrubber's own loops reads: an `indexOf` from where it starts to the end of what it
+ * finds, or of the text; a sticky expression its match; any other search nothing.
  */
+function charactersRead(search: ScrubSearch): number {
+  if (search.kind === "indexOf") return (search.found === -1 ? search.subject.length : search.found + search.target.length) - search.position;
+  return search.expression.sticky && search.found !== null ? search.found[0].length : 0;
+}
+
+/** The characters the scrubber's own loops read while it scrubs `text`. */
 function loopReads(text: string): number {
   let read = 0;
-  const indexOf = String.prototype.indexOf;
-  const exec = RegExp.prototype.exec;
-  String.prototype.indexOf = function (this: string, search: string, position = 0) {
-    const found = indexOf.call(this, search, position);
-    read += (found === -1 ? this.length : found + search.length) - position;
-    return found;
-  };
-  RegExp.prototype.exec = function (this: RegExp, subject: string) {
-    const match = exec.call(this, subject);
-    if (this.sticky && match !== null) read += match[0].length;
-    return match;
-  };
-  try {
-    scrubSecrets(text);
-  } finally {
-    String.prototype.indexOf = indexOf;
-    RegExp.prototype.exec = exec;
-  }
+  scrubWatchingSearches(text, search => {
+    read += charactersRead(search);
+  });
   return read;
 }
 
