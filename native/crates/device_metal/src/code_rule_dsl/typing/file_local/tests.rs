@@ -163,7 +163,7 @@ fn a_relation_over_nodes_no_document_names_is_located_through_docof() {
     assert!(!parts.local.contains("aware") && parts.local.contains("aware_at") && parts.local.contains("owner") && !parts.local.contains("found"), "{:?}", parts.local);
     assert_eq!(parts.causes["aware"], "read back from its located form (`locate`)");
     refused_for(Arc::clone(&v), &["owner"]);
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 
@@ -261,7 +261,7 @@ bad(d) :- param(f, d), !unset(d), !simple(d).
     let split = split_of(&v);
     assert!(split.local.contains("bad"), "{:?} {:?}", split.local, split.causes);
     assert_eq!(split.locations["bad"], [0], "the default, tested set, is a location: {:?}", split.locations);
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 
@@ -568,7 +568,7 @@ named(c, k) :- node(_, c, "#k20", _, _), braced(c, v), farg(v, k, _).
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
     programs_of(v.clone()).unwrap();
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 
@@ -612,7 +612,7 @@ id_value(n, x) :- id_kind(n), text(n, s), contains("\\", s), unescape(s, x), !co
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
     programs_of(v.clone()).unwrap();
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 
@@ -710,7 +710,7 @@ scoped(c, k, e) :- call_str(c, v), s0 = @doc(c), !scope_not(s0), brace_arg(v, k,
     for rel in ["brace_value", "brace_rest", "brace_field", "spec_rest", "brace_nested", "brace_name", "brace_arg", "brace_bad", "brace_ok", "brace_auto", "brace_keyword", "brace_index", "f521", "f522", "autos", "indexed", "refers", "want", "wanted", "scoped"] {
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
-    let (v, found) = located(v);
+    let (_, found) = located(v);
     found.unwrap();
 }
 

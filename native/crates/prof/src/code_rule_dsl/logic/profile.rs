@@ -3518,6 +3518,8 @@ pub struct Report {
     pub refused: Option<String>,
     /// Rules the device's join classes ran (decision 0724 step 4), each its class's one chain of launches.
     pub classes: u32,
+    /// Heads the join classes' launch sorted into their first order on the device, which the store took as they lie.
+    pub sorted_heads: u32,
     /// Why the join classes did not run the stratum (a rule of no class on the device): the join program ran it.
     pub classes_refused: Option<&'static str>,
     /// Each recursive set head's dedup statistics, as its last round left them (decision 0747).

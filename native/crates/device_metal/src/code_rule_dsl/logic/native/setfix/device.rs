@@ -3173,6 +3173,34 @@ struct ClassStratum {
     automata: Option<(Arc<crate::code_rule_dsl::text::automata::Automata>, Arc<crate::content_store::atoms::Atoms>)>,
     /// The store's atoms, which name its heads' made texts no atom was (`name_class_texts`).
     store_atoms: Arc<crate::content_store::atoms::Atoms>,
+    /// Each head's relation's first order, where its launch sorts its rows into it (`HeadRun::sort`): every column, a
+    /// set head's (no fold), of no made texts (named after the launch, a text's value is no symbol yet).
+    sorts: Vec<Option<Vec<u32>>>,
+}
+
+/// A head's `n` rows said sorted by its launch (`HeadRun::sort`), checked to lie strictly ascending in `order` (its
+/// relation's first order), each row against the one before: the store takes them as they lie and sorts nothing.
+#[cfg(feature = "test-hooks")]
+fn lies_in_order(part: &Part, n: u32, order: &[u32]) -> Result<(), String> {
+    runs_in_order(part, 0, n, order)
+}
+
+/// `lies_in_order` of rows `from..end` (a round's run).
+#[cfg(feature = "test-hooks")]
+fn runs_in_order(part: &Part, from: u32, end: u32, order: &[u32]) -> Result<(), String> {
+    let key = |i: u32| order.iter().map(|&c| part.get(i, c as usize)).collect::<Vec<i64>>();
+    for i in from.saturating_add(1)..end {
+        if key(i - 1) >= key(i) {
+            return Err(format!("a head said sorted on the device: row {i} {:?} not after row {} {:?}", key(i), i - 1, key(i - 1)));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a stratum's heads are sorted on the device into their first order (`ClassStratum::sorts`). Off with
+/// `RERAIL_CLASSES_SORT=host` (the store then sorts them as it settles), for a test or a measure.
+fn head_sorted() -> bool {
+    crate::code_rule_dsl::logic::profile::var("RERAIL_CLASSES_SORT").ok().is_none_or(|v| v != "host")
 }
 
 /// The atoms' directory of the store's atoms now, for classes whose parts read or make texts (`texts`; none else).
@@ -3254,14 +3282,21 @@ impl ClassStratum {
         let most = cs.iter().map(|(k, ..)| rules[*k].0.est.iter().flatten().fold(0.0_f64, |m, &e| m.max(e * EST_MARGIN)).ceil() as usize).collect();
         let atoms = class_atoms(cs.iter().any(|c| c.1.texts), names)?;
         let automata = cs.iter().any(|c| c.1.automata || c.1.kept).then(|| (crate::code_rule_dsl::text::automata::automata(), Arc::clone(&names.atoms)));
-        Ok(ClassStratum { cs, heads, of, most, atoms, automata, store_atoms: Arc::clone(&names.atoms) })
+        let sorts = heads.iter().map(|(h, ..)| {
+            let rel = &store.rels[*h];
+            let order = rel.first_order();
+            let whole = order.len() == rel.k && (0..rel.k).all(|c| order.contains(&c));
+            let made = cs.iter().any(|(k, c, _)| rules[*k].2 == *h && !c.made.is_empty());
+            (whole && !made && !rel.folds() && head_sorted()).then(|| order.iter().map(|&c| c as u32).collect())
+        }).collect();
+        Ok(ClassStratum { cs, heads, of, most, atoms, automata, store_atoms: Arc::clone(&names.atoms), sorts })
     }
 
     /// Its rules and heads as the device runs them.
     fn runs(&self) -> (Vec<rerail_join_classes::device::RuleRun<'_>>, Vec<rerail_join_classes::device::HeadRun<'_>>) {
         use rerail_join_classes::device::{HeadRun, RuleRun};
         let runs = self.cs.iter().zip(&self.of).zip(&self.most).map(|(((_, c, _), &at), &most)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most, atoms: self.atoms.as_ref().filter(|_| c.texts), automata: self.automata.as_ref().filter(|_| c.automata).map(|a| a.0.block()), kept: self.automata.as_ref().filter(|_| c.automata || c.kept).map(|a| (a.1.kept().block(), a.1.kept().at())) }).collect();
-        let hruns = self.heads.iter().map(|(_, _, hb, held)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block), rows: 0 }).collect();
+        let hruns = self.heads.iter().zip(&self.sorts).map(|((_, _, hb, held), sort)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block), rows: 0, sort: sort.as_deref() }).collect();
         (runs, hruns)
     }
 
@@ -3272,7 +3307,11 @@ impl ClassStratum {
         if ran.over {
             return Err("a sum past 64 bits in a join class".into());
         }
-        let ClassStratum { cs, heads, store_atoms, .. } = self;
+        let ClassStratum { cs, heads, store_atoms, sorts, .. } = self;
+        #[cfg(feature = "test-hooks")]
+        let sorts_of: HashMap<usize, Vec<u32>> = heads.iter().zip(&sorts).filter_map(|((h, ..), s)| Some((*h, s.clone()?))).collect();
+        #[cfg(not(feature = "test-hooks"))]
+        drop(sorts);
         let mut out = rerail_blocks::vector![0; rules.len()];
         rep.classes = cs.len() as u32;
         // Each rule's counts per step, as its class's on the CPU (`DeviceClass::step_counts`).
@@ -3287,7 +3326,7 @@ impl ClassStratum {
         count("rules run as their classes", cs.len() as u64);
         count("launches", u64::from(ran.launches));
         count("head rows written", rep.rows);
-        for ((h, part, hb, _), &n) in heads.into_iter().zip(&ran.rows) {
+        for (((h, part, hb, _), &n), sorted) in heads.into_iter().zip(&ran.rows).zip(ran.sorted.iter().copied().chain(std::iter::repeat(false))) {
             // The rows the run claimed, the part's own (`written` takes them from none).
             hb.relation().rows.len.store(0, std::sync::atomic::Ordering::Release);
             drop(hb);
@@ -3301,7 +3340,16 @@ impl ClassStratum {
                 let arena = ran.arena.as_ref().ok_or("a head of made texts of a launch with no arena")?;
                 rep.made += name_class_texts(arena, &part, n as usize, &cols, &store_atoms)? as u64;
             }
-            fresh[h].place(super::Placed::Part(part), None);
+            // Sorted into its relation's first order by its launch (`HeadRun::sort`): taken as they lie, nothing sorted.
+            if sorted {
+                count("heads sorted on the device", 1);
+                rep.sorted_heads += 1;
+                #[cfg(feature = "test-hooks")]
+                lies_in_order(&part, n, sorts_of.get(&h).ok_or("a head sorted with no order")?)?;
+                fresh[h].place_in_order(super::Placed::Part(part));
+            } else {
+                fresh[h].place(super::Placed::Part(part), None);
+            }
             let first = cs.iter().find(|c| rules[c.0].2 == h).map(|c| c.0).expect("a head's rule");
             out[first] = u64::from(n);
         }
@@ -5286,7 +5334,15 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
     let runs = |seed: bool| cs.iter().filter(|c| c.1 == seed).map(|(_, _, c, i)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: *i, guess: 0, atoms: atoms.as_ref().filter(|_| c.texts), automata: automata.as_ref().filter(|_| c.automata).map(|a| a.block()), kept: (c.automata || c.kept).then(|| (kept.block(), kept.at())) }).collect::<Vec<_>>();
     let (sr, dr) = (runs(true), runs(false));
     // Each head's rows as measured before its run (decision 0747 step 5, `set_rows_before`): its room made at once.
-    let hruns: Vec<HeadRun<'_>> = blocks.iter().zip(heads).map(|(b, &h)| HeadRun { block: &b.facts.block, rel: b.relation(), held: None, rows: set_rows_before(&store.rels[h]) }).collect();
+    // Each round's rows sorted into its first order on the device where it is a set's of every column's order (no
+    // made texts: a recursive head of them is the CPU's).
+    let orders: Vec<Option<Vec<u32>>> = heads.iter().map(|&h| {
+        let rel = &store.rels[h];
+        let order = rel.first_order();
+        let whole = order.len() == rel.k && (0..rel.k).all(|c| order.contains(&c));
+        (whole && !rel.folds() && head_sorted()).then(|| order.iter().map(|&c| c as u32).collect())
+    }).collect();
+    let hruns: Vec<HeadRun<'_>> = blocks.iter().zip(heads).zip(&orders).map(|((b, &h), o)| HeadRun { block: &b.facts.block, rel: b.relation(), held: None, rows: set_rows_before(&store.rels[h]), sort: o.as_deref() }).collect();
     let maps = comp.maps.borrow().clone();
     // A narrow seed round hands the component back to the CPU (decision 0657), where its heads keep no levels: its
     // first launch the seed round alone, its work the rows its parts made; the CPU's waves go on from its rows.
@@ -5319,16 +5375,33 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
     count("class round launches", u64::from(ran.launches));
     drop(cs);
     drop(blocks);
-    for ((&h, part), (&m, starts)) in heads.iter().zip(parts).zip(ran.rows.iter().zip(&ran.starts)) {
+    let mut rep_sorted = 0u32;
+    for (((&h, part), (&m, starts)), (sorted, order)) in heads.iter().zip(parts).zip(ran.rows.iter().zip(&ran.starts)).zip(ran.sorted.iter().copied().zip(&orders)) {
         // The rows the rounds claimed, the part's own (`written` takes them from none).
         part.in_block(0).relation().rows.len.store(0, std::sync::atomic::Ordering::Release);
         // SAFETY: the launches are done, and wrote every value of their `m` rows, within the rows reserved.
         unsafe { part.written(m) };
         // Each row's round, the seeds' the first (the CPU's waves' levels, seeds 1).
         let rounds = store.rels[h].keeps_levels().then(|| (0..m).map(|x| starts.partition_point(|&s| s <= x) as u32).collect());
-        fresh[h].place(super::Placed::Part(part), rounds);
+        if sorted {
+            // Each round's rows sorted on the device: runs in its first order, taken as they lie.
+            let ends = starts.iter().copied().skip(1).chain([m]);
+            let runs: Vec<u32> = starts.iter().zip(ends).map(|(&s, e)| e.saturating_sub(s)).filter(|&n| n > 0).collect();
+            count("heads sorted on the device", 1);
+            rep_sorted += 1;
+            #[cfg(feature = "test-hooks")]
+            for (&s, e) in starts.iter().zip(starts.iter().copied().skip(1).chain([m])) {
+                runs_in_order(&part, s, e, order.as_deref().ok_or("a head sorted with no order")?)?;
+            }
+            #[cfg(not(feature = "test-hooks"))]
+            let _ = order;
+            fresh[h].place_in_runs(super::Placed::Part(part), rounds, runs);
+        } else {
+            fresh[h].place(super::Placed::Part(part), rounds);
+        }
     }
     count("component rows written", rep.rows);
+    rep.sorted_heads = rep_sorted;
     LAST.with_borrow_mut(|l| *l = Some(rep));
     Ok(Ok((made, ran.done)))
 }

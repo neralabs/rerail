@@ -606,7 +606,7 @@ pub struct Ran {
 /// (`run_stratum`); `Ran::rows` counts its rows.
 #[cfg(feature = "device")]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
-    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None }], &[HeadRun { block: head_block, rel: head, held, rows: 0 }])?;
+    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None }], &[HeadRun { block: head_block, rel: head, held, rows: 0, sort: None }])?;
     Ok(Ran { rows: s.rows[0], over: s.over, counts: s.counts.into_iter().next().unwrap_or_default(), passed: s.passed.into_iter().next().unwrap_or_default(), launches: s.launches, seconds: s.seconds })
 }
 
@@ -838,6 +838,10 @@ pub struct HeadRun<'a> {
     /// `joins::set_rows`, decision 0747 step 5); 0 where none is known. Its room and maps are made that size at once,
     /// not grown to it a launch at a time (`run_rounds`).
     pub rows: usize,
+    /// Its relation's first order (every column, the first most significant), where the launch sorts the rows it makes
+    /// into it (`parts.uglykl`'s `class_sort`): a stratum's head's (`StratumRan::sorted`), a recursive head's a round at
+    /// a time (`RoundsRan::sorted`); none to leave them as made.
+    pub sort: Option<&'a [u32]>,
 }
 
 /// What a stratum's run did: each head's rows written, each rule's parts' rows out (as `Ran::counts`), whether a sum
@@ -852,6 +856,9 @@ pub struct StratumRan {
     pub passed: Vec<Vec<Vec<u32>>>,
     pub launches: u32,
     pub seconds: f64,
+    /// Each head's rows sorted into its first order by the launch (`HeadRun::sort`): false where it has none or their
+    /// key needs more than 64 bits.
+    pub sorted: Vec<bool>,
     /// Its last launch's arena, where its rules make texts: the head's made texts' (`ClassPart::head_texts`).
     #[cfg(feature = "device")]
     pub arena: Option<Arena>,
@@ -882,7 +889,79 @@ pub struct Launch {
     arena: usize,
     /// The launch encoded last: its queues, distinct tables, control words, the words no part reads, and its arena.
     held: Option<[rerail_accel_gpu::gpu::join::Held; 5]>,
+    /// Its heads' sorts (`HeadRun::sort`): the kernel, and each sorted head's buffers of the launch encoded last.
+    sort: Option<std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>>,
+    sorts: Vec<Option<HeadSort>>,
     ran: StratumRan,
+}
+
+/// A head's sort's buffers in its launch (`parts.uglykl`'s `class_sort`): its words, its bounds and its columns'
+/// least, the sort's keys and places twice, its histograms and its scan's sums.
+#[cfg(feature = "device")]
+struct HeadSort {
+    words: rerail_accel_gpu::gpu::join::Held,
+    /// Held to the launch's end: no host reads them.
+    _rest: [rerail_accel_gpu::gpu::join::Held; 7],
+}
+
+/// `parts.uglykl`'s `SW_*`: a head's sort's words.
+#[cfg(feature = "device")]
+mod sw {
+    pub const SORTED: usize = 3;
+    pub const ROWS: usize = 5;
+    pub const K: usize = 6;
+    pub const ORDER: usize = 8;
+    pub const HEAD: usize = 44;
+    pub const NMAPS: usize = 45;
+    pub const MAPS: usize = 46;
+    pub const GRID: usize = 104;
+    pub const STAGES: usize = 4 + 5 * 8 + 2;
+    pub const WORDS: usize = GRID + 4 * STAGES;
+    /// A head's columns at most (`CP_SLOTS`).
+    pub const COLS: usize = 12;
+    /// Its tiles at most (`SW_TILES_MOST`): its scan's sums are `tiles + 1` words, its bounds two a column a tile.
+    pub const TILES_MOST: usize = 256;
+    /// The radix sort's tile (`UKL_RADIX_TILE`): a histogram's rows.
+    pub const RADIX_TILE: usize = 1024;
+
+    /// A sort's words as the host writes them: the head's rows' offset in its block (`rows`), its order, its head
+    /// among the rounds' (none: a stratum's) and its maps' words (each its first and its length); the size stage's
+    /// grid one group, every other stage's none until the device sizes it.
+    pub fn words(rows: u32, order: &[u32], head: Option<usize>, maps: &[(u32, u32)]) -> Vec<u32> {
+        let mut w = vec![0u32; WORDS];
+        w[ROWS] = rows;
+        w[K] = order.len() as u32;
+        w[ORDER..ORDER + order.len()].copy_from_slice(order);
+        w[HEAD] = head.map_or(super::NONE, |h| h as u32);
+        w[NMAPS] = maps.len() as u32;
+        for (i, &(at, len)) in maps.iter().enumerate() {
+            w[MAPS + 2 * i] = at;
+            w[MAPS + 2 * i + 1] = len;
+        }
+        w[GRID..GRID + 3].copy_from_slice(&[1, 1, 1]);
+        w
+    }
+
+    /// The buffers a sort of up to `room` rows works in (`class_sort`'s after its words): its bounds and its columns'
+    /// least, its keys and places twice, its histograms, its scan's sums.
+    pub fn buffers(room: usize) -> Result<[rerail_accel_gpu::gpu::join::Held; 7], String> {
+        use rerail_accel_gpu::gpu::join::Held;
+        let room = room.max(2);
+        Ok([
+            Held::new(8 * COLS * (1 + 2 * TILES_MOST))?,
+            Held::new(8 * room)?,
+            Held::new(4 * room)?,
+            Held::new(8 * room)?,
+            Held::new(4 * room)?,
+            Held::new(4 * (256 * room.div_ceil(RADIX_TILE) + 1))?,
+            Held::new(4 * (TILES_MOST + 1))?,
+        ])
+    }
+
+    /// The offsets of a sort's stages' grids in its words, from `at` (its words' first byte).
+    pub fn grids(at: u64) -> Vec<u64> {
+        (0..STAGES).map(|s| at + 4 * (GRID + 4 * s) as u64).collect()
+    }
 }
 
 #[cfg(feature = "device")]
@@ -926,9 +1005,13 @@ impl Launch {
         }
         let caps = preps.iter().zip(rules).map(|(p, r)| p.rows.max(r.guess).max(TG).next_power_of_two()).collect();
         // The rows each head has (an earlier run's): its rules' go after them.
-        let bases = heads.iter().map(|h| h.rel.rows.len.load(Acquire)).collect();
+        let bases: Vec<u32> = heads.iter().map(|h| h.rel.rows.len.load(Acquire)).collect();
         let arena = if makes_text(&rules.iter().collect::<Vec<_>>()) { ARENA_ROOM } else { 0 };
-        Ok(Launch { preps, caps, bases, arena, held: None, ran: StratumRan::default() })
+        // A head sorted where its caller asks and it makes all its rows in this run (none before it), of the columns a
+        // record holds.
+        let sorting = heads.iter().zip(&bases).any(|(h, &b)| h.sort.is_some_and(|o| o.len() <= sw::COLS) && b == 0);
+        let sort = if sorting { Some(pipeline("class_sort", "class_sort", || round_source("CLASS_SORT"))?) } else { None };
+        Ok(Launch { preps, caps, bases, arena, held: None, sort, sorts: Vec::new(), ran: StratumRan::default() })
     }
 
     /// Its launches to its rows, each in a pass of its own.
@@ -1016,6 +1099,30 @@ impl Launch {
                 pass.chain_on(&preps[k].pipe, &bound, &[], &ctl.buffer, &offsets);
             }
         }
+        // Each sorted head's rows into its first order, a chain after the rules' in the same launch.
+        let mut sorts = Vec::with_capacity(heads.len());
+        for (h, &base) in heads.iter().zip(&self.bases) {
+            let (Some(pipe), Some(order)) = (&self.sort, h.sort) else {
+                sorts.push(None);
+                continue;
+            };
+            if order.len() > sw::COLS || base != 0 || rules.is_empty() {
+                sorts.push(None);
+                continue;
+            }
+            let rows = u32::try_from(offset(h.block, h.rel) + 40).map_err(|_| "a head's rows past 4 GB of its block")?;
+            let bytes: Vec<u8> = sw::words(rows, order, None, &[]).iter().flat_map(|x| x.to_le_bytes()).collect();
+            let words = Held::of(bytes.iter().copied())?;
+            let rest = sw::buffers(h.rel.rows.reserved() as usize)?;
+            let hb = h.block.device_buffer(device)?;
+            let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = vec![(&hb, 0), (&words.buffer, 0)];
+            bound.extend(rest.iter().map(|b| (&b.buffer, 0)));
+            // No rounds' words or maps: a stratum's head.
+            bound.extend([(&none.buffer, 0), (&none.buffer, 0)]);
+            pass.chain_on(pipe, &bound, &[], &words.buffer, &sw::grids(0));
+            sorts.push(Some(HeadSort { words, _rest: rest }));
+        }
+        self.sorts = sorts;
         self.held = Some([queues, table, ctl, none, tx]);
         Ok(())
     }
@@ -1058,6 +1165,12 @@ impl Launch {
             ran.over = (0..rules.len()).any(|k| w[k * CTL_WORDS + CTL_OVER] != 0);
             ran.counts = rules.iter().enumerate().map(|(k, r)| w[k * CTL_WORDS + CTL_COUNT..k * CTL_WORDS + CTL_COUNT + r.chain.len() + 2].to_vec()).collect();
             ran.passed = self.preps.iter().enumerate().map(|(k, p)| passed_of(&p.parts, &w[k * CTL_WORDS..(k + 1) * CTL_WORDS])).collect();
+            // Each head its sort left in its first order (its words, the launch done).
+            ran.sorted = self.sorts.iter().map(|s| s.as_ref().is_some_and(|s| {
+                // SAFETY: the launch is done; the buffer holds the sort's `sw::WORDS` words.
+                let w = unsafe { std::slice::from_raw_parts(s.words.buffer.contents().cast::<u32>(), sw::WORDS) };
+                w[sw::SORTED] == 1
+            })).collect();
             // Its arena, which the head's made texts' values name.
             if self.arena > 0 {
                 let [_, _, _, _, tx] = self.held.take().expect("the launch's buffers");
@@ -1108,6 +1221,9 @@ pub struct RoundsRan {
     pub done: bool,
     /// The times a head's room (its rows and maps) grew at a stopped launch.
     pub grown: u32,
+    /// Each head's rows sorted into its first order a round at a time (`HeadRun::sort`): each round's rows in order
+    /// (their runs `starts`), false where it has none or a round's key needed more than 64 bits.
+    pub sorted: Vec<bool>,
     pub rounds: u32,
     pub launches: u32,
     pub seconds: f64,
@@ -1215,6 +1331,9 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
     }
     let gate = pipeline("class_gate", "class_gate", || round_source("CLASS_GATE"))?;
     let mapper = pipeline("class_maps", "class_maps", || round_source("CLASS_MAPS"))?;
+    // The heads sorted a round at a time (`HeadRun::sort`), and the sort's kernel.
+    let sorted_heads: Vec<usize> = (0..heads.len()).filter(|&h| heads[h].sort.is_some_and(|o| o.len() <= sw::COLS)).collect();
+    let sorter = if sorted_heads.is_empty() { None } else { Some(pipeline("class_sort", "class_sort", || round_source("CLASS_SORT"))?) };
     let device = rerail_accel_gpu::gpu::join::device()?;
     let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
     // A component's rows grow round on round: each rule's queues and each head's rows its room first a few rounds'
@@ -1228,7 +1347,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             return Err(format!("a head's block cannot hold {want} rows"));
         }
     }
-    let mut ran = RoundsRan { starts: vec![Vec::new(); heads.len()], counts: all.iter().map(|r| vec![0; r.chain.len() + 2]).collect(), ..RoundsRan::default() };
+    let mut ran = RoundsRan { starts: vec![Vec::new(); heads.len()], counts: all.iter().map(|r| vec![0; r.chain.len() + 2]).collect(), sorted: (0..heads.len()).map(|h| sorted_heads.contains(&h)).collect(), ..RoundsRan::default() };
     // Each rule's parts as recorded (`number_passed`'s), and its passed counts summed over the rounds.
     let mut numbered: Vec<Vec<ClassPart>> = Vec::with_capacity(all.len());
     ran.passed = all.iter().map(|r| number_passed(r.chain, r.parts).map(|p| passed_of(&p, &[0; CTL_WORDS]))).collect::<Result<_, _>>()?;
@@ -1380,6 +1499,23 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             gw.extend(dels.iter().flat_map(|&(at, half)| [at, half]));
         }
         let gwb = Held::of(gw.iter().copied())?;
+        // Each round's sorts (`class_sort`): a head's words a round, its maps' words its every-column map's and its
+        // others' (a delta map both halves); the buffers they work in, one set, the sorts one after another.
+        let mut sort_words: Vec<u32> = Vec::new();
+        let mut sort_at: Vec<Vec<(usize, usize)>> = Vec::with_capacity(many);
+        for _ in 0..many {
+            let mut at = Vec::with_capacity(sorted_heads.len());
+            for &h in &sorted_heads {
+                let order = heads[h].sort.expect("a sorted head's order");
+                let rows = u32::try_from(offset(heads[h].block, heads[h].rel) + 40).map_err(|_| "a head's rows past 4 GB of its block")?;
+                let mut ranges = vec![(every[h] as u32, slots[h] as u32)];
+                ranges.extend(per_head[h].iter().map(|&m| (first[m] as u32, (if maps[m].delta { 2 } else { 1 } * slots[h]) as u32)));
+                at.push((h, sort_words.len()));
+                sort_words.extend(sw::words(rows, order, Some(h), &ranges));
+            }
+            sort_at.push(at);
+        }
+        let sortb = if sorter.is_some() { Some((Held::of(sort_words.iter().copied())?, sw::buffers(sorted_heads.iter().map(|&h| room[h] as usize).max().unwrap_or(0))?)) } else { None };
         {
             // SAFETY: the buffers hold the words written, and no launch reads them yet.
             let w = unsafe { std::slice::from_raw_parts_mut(ctl.buffer.contents().cast::<u32>(), nreg.max(1) * CTL_WORDS) };
@@ -1443,6 +1579,17 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
                 let offsets: Vec<u64> = (0..preps[k].phases).map(|p| at + 4 * (CTL_GRID + 4 * p) as u64).collect();
                 go(&preps[k].pipe, &bound, &ctl.buffer, &offsets);
             }
+            // The round's rows of each sorted head into its first order, its maps' entries of them moved with them:
+            // before the gate, which the round's rows reach as they lie.
+            if let (Some(pipe), Some((words, rest))) = (&sorter, &sortb) {
+                for &(h, at) in &sort_at[i] {
+                    let at = (at * 4) as u64;
+                    let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = vec![(&hbufs[h], 0), (&words.buffer, at)];
+                    bound.extend(rest.iter().map(|b| (&b.buffer, 0)));
+                    bound.extend([(&rndb.buffer, 0), (&mapsb.buffer, 0)]);
+                    go(pipe, &bound, &words.buffer, &sw::grids(at));
+                }
+            }
             go(&gate, &[(&rndb.buffer, 0), (&ctl.buffer, 0), (&table.buffer, 0), (&mapsb.buffer, 0), (&gwb.buffer, (gat[i] * 4) as u64), (&tx.buffer, 0)], &grids.buffer, &[0]);
         }
         ran.seconds += pass.commit_wait()?;
@@ -1451,6 +1598,16 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         let w = unsafe { std::slice::from_raw_parts(ctl.buffer.contents().cast::<u32>(), nreg.max(1) * CTL_WORDS) };
         let r = unsafe { std::slice::from_raw_parts(rndb.buffer.contents().cast::<u32>(), rwords) };
         let done_rounds = r[rnd::ROUND] as usize;
+        // Each round it ran, each sorted head's rows in order or not (`SW_SORTED`).
+        if let Some((words, _)) = &sortb {
+            // SAFETY: the launch is done; the buffer holds the sorts' words.
+            let s = unsafe { std::slice::from_raw_parts(words.buffer.contents().cast::<u32>(), sort_words.len()) };
+            for at in sort_at.iter().take(done_rounds) {
+                for &(h, x) in at {
+                    ran.sorted[h] &= s[x + sw::SORTED] == 1;
+                }
+            }
+        }
         for (i, rs) in regions.iter().enumerate().take(done_rounds) {
             for h in 0..nh {
                 ran.starts[h].push(r[rnd::HEADS + rnd::HW * nh + i * nh + h]);
@@ -1681,7 +1838,7 @@ mod tests {
             RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None, automata: None, kept: None },
             RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None, automata: None, kept: None },
         ];
-        let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None, rows: 0 }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true).expect("runs");
+        let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true).expect("runs");
         eprintln!("closure of {n}: rounds {}, launches {}, rows {:?}, counts {:?}", ran.rounds, ran.launches, ran.rows, ran.counts);
         assert_eq!(device_rows(t, 2), want, "the closure, each row once");
         assert_eq!(ran.rows, vec![want.len() as u32]);
@@ -1748,7 +1905,7 @@ mod tests {
             parts.push(ClassPart::text_test(subject, tab as u64, 2, 2, 0, want, None).unwrap());
             parts.push(ClassPart::emit(offset(&hb, h), &[0]).unwrap());
             let chain: &[&str] = if made { &["Scan", "MadeText", "Func"] } else { &["Scan", "Func"] };
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0 }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want_rows.len(), ran.counts);
             assert_eq!(device_rows(h, 1), want_rows, "{what}");
             let kept = ran.counts[0][chain.len() - 1];
@@ -1875,7 +2032,7 @@ mod tests {
                 }
             };
             parts.push(ClassPart::emit(offset(&hb, h), &slots).unwrap());
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0 }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want.len(), ran.counts);
             assert_eq!(device_rows(h, slots.len()), want, "{what}");
             let c = &ran.counts[0];

@@ -230,6 +230,78 @@ use rerail_blocks::vector::Vector;
         assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
+    /// The fixes after the merges, "head written in order on the device": a stratum's head's rows sorted into its
+    /// relation's first order by the classes' own launch (`class_sort`, a chain after the rules', its bounds and sizes
+    /// on the device), the store taking them as they lie (`Report::sorted_heads`; under test hooks each checked to lie
+    /// strictly in order). Its rows are the CPU's, and the classes' with the store sorting them (`RERAIL_CLASSES_SORT=
+    /// host`): a join of several thousand rows (keys of several digits over several tiles, negative values), with the
+    /// head empty and holding rows; and a head whose key needs more than 64 bits, left as made, the store sorting it.
+    #[test]
+    fn a_stratums_head_sorted_on_the_device_is_the_cpus_rows() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let mut x = 0x5047_u64;
+        let mut next = |m: i64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((x >> 33) as i64).rem_euclid(m)
+        };
+        db.execute_batch("CREATE TEMP TABLE a (c0, c1); CREATE TEMP TABLE b (c0, c1); CREATE TEMP TABLE w (c0, c1);").unwrap();
+        for _ in 0..3000 {
+            db.execute("INSERT INTO a VALUES (?1, ?2)", [next(90_000) - 40_000, next(300)]).unwrap();
+        }
+        for _ in 0..4000 {
+            db.execute("INSERT INTO b VALUES (?1, ?2)", [next(300), next(1 << 20) - (1 << 19)]).unwrap();
+        }
+        // Spans of 41 bits each: a key of 82.
+        for _ in 0..2000 {
+            db.execute("INSERT INTO w VALUES (?1, ?2)", [(next(1 << 30) << 10) - (1 << 39), (next(1 << 30) << 10) - (1 << 39)]).unwrap();
+        }
+        let src = |t: &str| format!("t:x:{}:{}:ii", hex(&format!("temp.{t}")), hex("c0, c1"));
+        let (a, b, w) = (src("a"), src("b"), src("w"));
+        let joined = [format!("pos {a} v0 v1\npos {b} v1 v2\nhead v0 v2"), format!("pos {a} v0 v1\nlt v1 i:100\nhead v0 v1")];
+        let wide = [format!("pos {w} v0 v1\nhead v0 v1")];
+        for (name, stratum, sorts) in [("joined", &joined[..], 1), ("wide", &wide[..], 0)] {
+            for held in [false, true] {
+                let mut got = Vec::new();
+                for (device, sort) in [(false, ""), (true, "device"), (true, "host")] {
+                    let _sort = (sort == "host").then(|| crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CLASSES_SORT", "host")]));
+                    db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+                    if held {
+                        db.execute_batch("INSERT INTO temp.h0 SELECT c0, c1 FROM temp.a LIMIT 500;").unwrap();
+                    }
+                    let mut spec = vec!["name sort_test".to_owned()];
+                    if device {
+                        spec.push("device".into());
+                    }
+                    spec.push(if held { "rel h0 ii".into() } else { "rel h0 ii empty".into() });
+                    spec.extend(stratum.iter().map(|rule| format!("seed 0 {}", hex(rule))));
+                    super::super::open(&db, &spec.join("\n")).unwrap();
+                    super::super::run(&db, "sort_test", 0).unwrap();
+                    let report = super::take_report();
+                    if device {
+                        let rep = report.expect("a device report");
+                        assert!(rep.refused.is_none() && rep.classes as usize == stratum.len(), "{name} (held: {held}) run as its classes: {rep:?}");
+                        let want = if sort == "device" { sorts } else { 0 };
+                        assert_eq!(rep.sorted_heads, want, "{name} (held: {held}, sort {sort}): heads sorted on the device");
+                    }
+                    super::super::close(&db, "sort_test").unwrap();
+                    let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                    rows.sort_unstable();
+                    got.push(rows);
+                }
+                assert!(got[0].len() > 1500, "{name} (held: {held}): {} rows", got[0].len());
+                assert_eq!(got[1], got[0], "{name} (held: {held}): the sorted head's rows are the CPU's");
+                assert_eq!(got[2], got[0], "{name} (held: {held}): the head the store sorts, the CPU's");
+            }
+        }
+    }
+
     /// The join lab's catalogue (`shape_of`, `shapes.yaml`): two joins of the same steps over relations of other names
     /// are one shape, a join with a negation after them another, and each shape's rows per stage are the program's.
     #[test]
