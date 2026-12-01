@@ -261,7 +261,12 @@ impl Shape for L {
     }
     #[inline(always)]
     fn sel<T: El, const N: usize>(c: [bool; N], a: [T; N], b: [T; N]) -> [T; N] {
-        core::array::from_fn(|i| if c[i] { a[i] } else { b[i] })
+        // As bits, by a mask of each lane's condition: a choice the compiler keeps as one vector operation of all
+        // the lanes (`if`, of lanes unrolled, it may split into pieces, some a lane at a time).
+        core::array::from_fn(|i| {
+            let k = (c[i] as u64).wrapping_neg();
+            T::from_bits((a[i].to_bits() & k) | (b[i].to_bits() & !k))
+        })
     }
     #[inline(always)]
     fn mask<const N: usize>(c: [bool; N]) -> [bool; N] {
@@ -504,7 +509,7 @@ pub fn select<T: El, Q: Shape, A: Shape, B: Shape, const N: usize>(c: C<Q, N>, a
 pub fn select_c<Q: Shape, A: Shape, B: Shape, const N: usize>(c: C<Q, N>, a: C<A, N>, b: C<B, N>) -> C<J<Q, J<A, B>>, N> {
     type Z<Q, A, B> = J<Q, J<A, B>>;
     let (c, a, b) = (Q::mask(c.0), A::mask(a.0), B::mask(b.0));
-    C(<Z<Q, A, B>>::cof(core::array::from_fn(|i| if c[i] { a[i] } else { b[i] })))
+    C(<Z<Q, A, B>>::cof(core::array::from_fn(|i| (c[i] & a[i]) | (!c[i] & b[i]))))
 }
 
 impl<T: El, S: Shape, const N: usize> V<T, S, N> {
@@ -556,7 +561,11 @@ pub unsafe fn load<T: El, K: Shape, A: Shape, const N: usize>(k: C<K, N>, a: V<u
     // (a load is not moved past its lane's test, which may keep it from faulting).
     let z = ZEROS.as_ptr() as usize;
     // SAFETY: the caller's, for each running lane; `ZEROS` for the others.
-    V(A::of(core::array::from_fn(|i| unsafe { ((if m[i] { p[i] } else { z }) as *const T).read_unaligned() })))
+    V(A::of(core::array::from_fn(|i| {
+        let k = (m[i] as usize).wrapping_neg();
+        // SAFETY: as above.
+        unsafe { (((p[i] & k) | (z & !k)) as *const T).read_unaligned() }
+    })))
 }
 
 /// What a lane that does not run reads ([`load`]): zeros, as wide as any element.
