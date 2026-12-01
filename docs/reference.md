@@ -178,7 +178,7 @@ Code-rule path filters (`scope.include`, `scope.exclude`; exclusions win) apply 
 ### Reset, scrub and seed
 
 - **`rerail reset`** deletes the current repository's history across all its worktrees. Rules and settings stay.
-- **`rerail scrub`** redacts secrets earlier versions stored, with the scrubber all writes now use (`src/engine/secret-scrub.ts`).
+- **`rerail scrub`** redacts secrets earlier versions stored, with the scrubber Rerail now runs on the same writes (`src/engine/secret-scrub.ts`).
 - **`rerail seed`** idempotently adds mock data for MCP and UI work.
 
 <details>
@@ -188,7 +188,7 @@ Code-rule path filters (`scope.include`, `scope.exclude`; exclusions win) apply 
 
 `rerail scrub` covers:
 
-- **Database**: event payloads, audit findings (message, captured variables, fix text) and audit errors, in batches, then `VACUUM` in place as `rerail reset` does. An event payload whose stored text is no JSON (a damaged file or a hand edit) is scrubbed as text.
+- **Database**: event payloads, audit findings (message, captured variables, fix text) and audit errors, in batches, then `VACUUM` in place as `rerail reset` does. An event payload whose stored text is no JSON, or an audit's failures or a result page's list that does not read (no JSON, or an item without its message or fix text), as a damaged file or a hand edit leaves it, is scrubbed as text, a list that is JSON string by string first. The command names each such list. An audit's own violations list that does not read is left as it is, since a text written there must be JSON where the violation history reads it: the command names that audit and the `sqlite3` delete that removes it, and exits 1 until it is deleted.
 - **Ledgers**: each checkout's `.rerail/sessions/*/events.jsonl` (linked folders skipped). Sample text, delivery content and the steers and findings a session still owes after its memory was freed or its daemon stopped are scrubbed; a secret-holding preimage becomes its SHA-256 and size.
 - **Held steers**: `.rerail/sessions/<host>-pending/*.json`, under the hook's session lock.
 - **`daemon.log`**.
