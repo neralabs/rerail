@@ -1,16 +1,16 @@
 # A clone whose id file cannot be read is named, not stopped
 
-For [pull request #1229](https://github.com/neralabs/rerail/pull/1229), head 0ab472d4d1. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1229](https://github.com/neralabs/rerail/pull/1229), head e89ee44147. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
-**Should a clone whose id file Rerail refuses read as the checkout recorded at its path, the file named, rather than as stopped?**
+**Can this land: a clone whose id file Rerail refuses reads as the checkout recorded at its path, the file named, not as stopped?**
 
-**We recommend:** approve it: the clone's rules stay checked in its open sessions, status and the dashboard name the file, why and the recorded id, and nothing new is recorded until the file holds that id.
+**We recommend:** yes: the clone's rules stay checked in its open sessions, status and the dashboard name the file, why and the recorded id, and new sessions and `rerail start` record nothing until the file holds it.
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 647 lines in 16 files: 258 ship, 389 are tests and text | Automated. No high-risk path in `REVIEW.md`; the reviewer may approve. | Nothing. No CI run at this head yet: not pushed. | 3 |
+| 653 lines in 16 files: 261 ship, 392 are tests and text | Automated. No high-risk path in `REVIEW.md`; the reviewer may approve. | Nothing. No CI run at this head yet: not sent. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -32,9 +32,9 @@ Found on 29 November 2026 through the built CLI, a real daemon and the built hoo
 
 ## 3. Where to look
 
-<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, A refused id file is named, low risk, 253 lines; B, A remote still names it, low risk, 5 lines. Read first: repository-identity.ts, repository-registry.ts, remote-cli.ts. To skim: 382 lines of tests and 7 lines of one paragraph in `docs/rule-scoping.md` and the release note..">
+<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, A refused id file is named, low risk, 256 lines; B, A remote still names it, low risk, 5 lines. Read first: repository-identity.ts, repository-registry.ts, remote-cli.ts. To skim: 385 lines of tests and 7 lines of one paragraph in `docs/rule-scoping.md` and the release note..">
 
-1. **Read first**, 6 min: `repository-identity.ts`: `readCloneIdAt`, `refusal`, `isCloneId`, `readCloneId`, `idRefusedNotice`. Can a refused file ever give an id, or a writer write over it?
+1. **Read first**, 6 min: `repository-identity.ts`: `readCloneIdAt`, `refusal`, `holdsCloneId`, `readCloneId`, `idRefusedNotice`. Can a refused file ever give an id, or a writer write over it?
 2. **Read first**, 4 min: `repository-registry.ts`: `isOwnRow`, `lookupAt`, `ownRowAt`, `withRefusal`, `stillPlaces`. Is the recorded row taken only for a refusal, and its id carried only where it decided?
 3. **Read first**, 2 min: `remote-cli.ts`: `repositoryKeyAt`. Does a remote still name the repository, and a refused file give its words without one?
 4. 4 min: `repository-start.ts`, `repository-model.ts`, `repository-setup.ts`, `cli.ts`, `repository-contracts.ts`, `repository-operations.ts`, `topbar.js`.
@@ -53,7 +53,7 @@ Two changes, low risk: a mistake in A would read a damaged clone as the checkout
 |---|---|---|
 | A. refused named | independent review | No independent review of this head yet. |
 | B. remote key | Windows 11: no new failure | No independent review of this head yet. |
-| A and B | CI at this head | No CI run at this head on GitHub yet: the branch is not pushed. The commit hook's lint and type-check pass. |
+| A and B | CI at this head | No CI run at this head on GitHub yet: it is not sent. The commit hook's lint and type-check pass. |
 
 </details>
 
@@ -63,7 +63,7 @@ Two changes, low risk: a mistake in A would read a damaged clone as the checkout
 
 - **Problem:** With no Git remote, a clone whose id file was emptied, cut short, given a second line, unreadable, a folder or a link read as never started: its rules went unchecked and `rerail start` offered a new repository.
 - **Who meets it:** Anyone whose clone's `.git/rerail-repository-id` is damaged or not theirs to read, in a clone Rerail runs in; with an `origin` remote the open session's edits went unchecked.
-- **What it does:** A refused file reads apart from no file: every lookup takes the checkout recorded at the path, its rules go on being checked, nothing new is recorded, and status and the dashboard name the file, why and the recorded id. `readCloneId` keeps 0.2.2's answer.
+- **What it does:** A refused file reads apart from no file: every lookup takes the checkout recorded at the path, its rules go on being checked, a session started there records nothing, and status and the dashboard name the file, why and the recorded id. `readCloneId` keeps 0.2.2's answer.
 - **Risk:** Low: a mistake would read a damaged clone as the checkout recorded at its path, which `main` before #1164 did.
 - **Check:** `readCloneIdAt` and `refusal`: can a refused file give an id? `isOwnRow` and `lookupAt`: is the recorded row taken only for a refusal, and its id carried only where that row decided?
 - **Picture:** In a clone with no remote whose id file was emptied, status named the file in 0 of 5 runs at main and 5 of 5 here, and the open session's next edit was checked in 0 of 5 at main and 5 of 5 here.
@@ -98,13 +98,13 @@ Two changes, low risk: a mistake in A would read a damaged clone as the checkout
 
 <details><summary><b>7. How it fits</b></summary>
 
-Nothing has to merge first: `main` 730f4ce761 is merged in, and `status-cli.test.ts` keeps #1187's cases beside this change's. Every open pull request merges cleanly with it. The fix for #1207, not open yet, conflicts in one import line.
+Nothing has to merge first: `main` 9b91ea0d97 is merged in, and `status-cli.test.ts` keeps #1187's cases beside this change's. Every open pull request merges cleanly with it, in any order. The fix for #1207, not open yet, meets it in one import line.
 
-This change stands on main 730f4ce761, merged in, which holds #1164 and #1187. Git merges it with main and with every open pull request, #1232 among them, which shares four of its files; the #1207 fix, not open yet, meets it in one import line and one comment.
+This change stands on main 9b91ea0d97, merged in, which holds #1164 and #1187. Git merges it with main and with every open pull request, #1260 among them, which shares two of its files; the #1207 fix, not open yet, meets it in one import line and in two files where it meets main too.
 
 </details>
 
-<details><summary><b>8. What is not covered</b>: 3 not verified, 2 smaller gaps, 1 limit that stays</summary>
+<details><summary><b>8. What is not covered</b>: 3 not verified, 3 smaller gaps, 1 limit that stays</summary>
 
 1. **macOS** never ran.
 2. **A new session in a refused clone** is not checked: its start fails with the file's words in the hook failure log.
@@ -114,6 +114,7 @@ This change stands on main 730f4ce761, merged in, which holds #1164 and #1187. G
 
 - **A file another account owns** was stood in for by mode 000 on Linux; Windows ran no unreadable state.
 - **A checkout recorded under a cut id** is named with that id, which the file is refused with again.
+- **A hand-written file with no final newline** holding text a made id would complete, such as `git:42`, is refused as cut short; `main` read it.
 
 **Limits that stay**
 
@@ -129,6 +130,6 @@ We ask no ruling.
 
 The description on GitHub is the record: "How you tested it" holds the cases, the mutants and the runs through a real daemon at `main` and here.
 
-**Sources.** The branch at 0c1eb0db1c and its diff against `main` 730f4ce761, read on 30 November 2026; runs on Linux x64 machines and Windows 11 machines.
+**Sources.** The branch at e89ee44147 and its diff against `main` 9b91ea0d97, read on 1 December 2026; runs on Linux x64 machines and Windows 11 machines.
 
 </details>
