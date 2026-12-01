@@ -177,8 +177,7 @@ hit is named by location only.
 - The job the model runs in holds a read-only token and the Bedrock key. The job that pushes holds the only write
   token. It checks out the workflow's commit afresh, treats the model's edit set and status as data, runs nothing the
   model wrote, and pushes with a lease on the head it read. A model that got past the tool guard could still write the
-  run's Actions caches through the runner's token: the workflow saves none, and the only one the job that pushes
-  restores is the npm cache, from which `npm ci` installs nothing that does not match the lockfile's integrity hashes.
+  run's Actions caches through the runner's token: the workflow saves none, and the job that pushes restores none.
 - Release prep edits only `CHANGELOG.md`, `README.md`, `context7.json`, Markdown under `docs/` (not
   `docs/rule-syntax/lib/`, which ships with core), `skills/` and `plugins/*/skills/`, each pack's `CHANGELOG.md` and
   `README.md`, and `keywords` and `repository` in a `package.json`; regular files only. It never adds an entry file to

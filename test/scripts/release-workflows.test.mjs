@@ -357,8 +357,8 @@ describe("release-prep.yml", () => {
     expect(pushed.with).toEqual({ ref: "${{ needs.agent.outputs.commit }}", "fetch-depth": 0, "persist-credentials": false });
   });
 
-  it("uses no npm cache in the agent job, so nothing it saves reaches the push job", () => {
-    expect(agent.steps.find((candidate) => candidate.uses === "./.github/actions/node-deps").with).toEqual({ "npm-cache": "false" });
+  it("uses no npm cache in either job: the agent job saves none, and the push job, which holds the write token, restores none", () => {
+    for (const job of [agent, push]) expect(job.steps.find((candidate) => candidate.uses === "./.github/actions/node-deps").with).toEqual({ "npm-cache": "false" });
   });
 
   it("starts from the previous edit set only of a successful run on main that a rebuild or a dispatch in this repository started", () => {

@@ -301,7 +301,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # No npm cache: this job holds the write token, and a cache the agent job could have saved is not worth the
+      # install time it saves.
       - uses: ./.github/actions/node-deps
+        with:
+          npm-cache: "false"
 
       # After the install, so no install script runs while the job holds the token.
       - id: app-token
