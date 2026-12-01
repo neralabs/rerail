@@ -514,8 +514,8 @@ function lintConfigSettings(database: RerailDatabase, home: string, root: string
 }
 
 /** The packs `.rerail/packs.json` at `root` keeps in the repository, as its sessions run them. */
-function listedPacks(root: string): RulePack[] {
-  return [...listedPackCatalog(loadRuleCatalog(), root).packs.values()].filter(pack => pack.checkoutFolders !== undefined);
+function listedPacks(home: string, root: string): RulePack[] {
+  return [...listedPackCatalog(loadRuleCatalog(home), root).packs.values()].filter(pack => pack.checkoutFolders !== undefined);
 }
 
 /** Names of the other set-up repositories Rerail is on in: as a whole, or in one of their checkouts. */
@@ -563,7 +563,7 @@ async function summary(run: Run, repository: Repository, firstStart: boolean, ag
     const checkout = lookupCheckout(database, repository.root);
     return {
       // The packs the repository's `.rerail/packs.json` keeps in it run without an attachment row (`checkout-packs.ts`).
-      packNames: packLabels(attachedPacks(database, scope.repositoryKey), listedPacks(repository.root)),
+      packNames: packLabels(attachedPacks(database, scope.repositoryKey), listedPacks(packsHome(run), repository.root)),
       ruleCount: checkout === undefined ? 0 : onRuleCount(database, checkout),
       others: otherStartedRepositories(database, scope.repositoryKey),
       // Set-up keeps a pack at the version installed, so it says which rules on here those versions have that this
@@ -958,7 +958,12 @@ async function setUpOneRepository(run: Run, repository: Repository, chosen: bool
   // An earlier set-up offered the dashboard's review here, so it had the go-ahead to read: never back to the read-repo question.
   const reviewOffered = state === "review-offered";
   const { agentsError, ...request } = run.request;
-  if (answer === "use-config") return useConfiguration(run, repository, chosen);
+  if (answer === "use-config") {
+    if (agentsError === undefined) return useConfiguration(run, repository, chosen);
+    // A bad list of coding agents asks the configuration question again, with why, as the confirm question does.
+    const configuration = repositoryConfiguration(repository.root);
+    if (configuration !== undefined) return askToUseConfiguration({ ...run, request }, repository, chosen, configuration, agentsError);
+  }
   // The repository's own configuration is offered before set-up asks to scan it; "scan" goes on past it.
   if (answer === undefined && agentsError === undefined && !pastConfiguration) {
     const configuration = repositoryConfiguration(repository.root);
@@ -1014,7 +1019,9 @@ async function askToUseConfiguration(run: Run, repository: Repository, chosen: b
  * "Yes, use this configuration": the published packs `.rerail/packs.json` lists are installed at their versions and
  * added at their folders, with the option values it sets; the packs it keeps in the repository and `.rerail/rules/`
  * run without being added. Nothing else is suggested, and the repository's code and lint config are not read. A pack
- * that cannot be installed, or an option its rules refuse, changes nothing: the question again, with why.
+ * that cannot be installed, or an option its rules refuse, adds nothing to the repository: the question again, with
+ * why. The option values are checked against the packs' rules once they are installed, so a refused one leaves the
+ * packs installed in the Rerail home, and the question says so.
  */
 async function useConfiguration(run: Run, repository: Repository, chosen: boolean): Promise<SetupOutcome> {
   const configuration = repositoryConfiguration(repository.root);
@@ -1029,7 +1036,8 @@ async function useConfiguration(run: Run, repository: Repository, chosen: boolea
     configs = published.flatMap(pack => declaredPackRuleConfigs(catalog, pack, pack.id, PACKS_FILE));
   } catch (error) {
     if (!(error instanceof PacksFileError)) throw error;
-    return askToUseConfiguration(run, repository, chosen, configuration, error.message);
+    return askToUseConfiguration(run, repository, chosen, configuration,
+      `${error.message}. The packs it lists are installed in Rerail, but none was added to ${repository.name}.`);
   }
   const attachments = published.flatMap(pack => packAttachmentFolders(pack).map(folder => ({ packId: pack.id, folder })));
   return start(run, repository, { kind: "configured", attachments, configs });

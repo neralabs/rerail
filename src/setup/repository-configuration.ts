@@ -1,7 +1,7 @@
 /**
  * The Rerail configuration a repository keeps in its top level's `.rerail` (docs/repository-packs.md, "Set-up
- * and a repository's own configuration"): its own rules in `.rerail/rules/`, and, while the headless scan's experiment
- * is on, the packs `.rerail/packs.json` lists. Set-up offers it before it offers to scan the repository: using it runs
+ * and a repository's own configuration"): its own rules in `.rerail/rules/`, and the packs `.rerail/packs.json`
+ * lists. Set-up offers it before it offers to scan the repository: using it runs
  * that configuration and only it. A `.rerail` further down the tree counts only as a folder `packs.json` lists.
  */
 import { readFileSync } from "node:fs";

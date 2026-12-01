@@ -40,7 +40,8 @@ the packs.
 - **`path`**: a pack kept in the repository: any folder in it, relative to the repository's root, such as a nested
   `.rerail` (`platform-clients-react/.rerail`). A folder holding `pack.json` (and optionally `package.json`) is the pack
   that file says. A folder without `pack.json` is its rule documents (`.json` and `.rerail`, as in `.rerail/rules/`): those
-  in its `rules/`, or, without one, those directly in it. They run as one pack whose id is made from the path: lowercase,
+  in its `rules/`, or, without one, those directly in it, leaving out its own `packs.json`, `package.json` and `.rerail`,
+  which are never rules. They run as one pack whose id is made from the path: lowercase,
   each run of other characters than letters and digits a dash (`platform-clients-react/.rerail` is
   `platform-clients-react-rerail`), with `pack-` before one that would start with a digit. It must stay inside the
   repository; a path with `..`, an absolute path or a symbolic link on the way, or among what the pack is read from, is

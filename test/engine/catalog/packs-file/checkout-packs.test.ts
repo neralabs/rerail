@@ -87,6 +87,19 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
     expect(broken.skipped.at(-1)!.reason).toMatch(/^\.rerail\/packs\.json is not valid JSON/u);
   });
 
+  it("reads a listed folder that holds its rules itself without its packs.json, package.json or own .rerail", () => {
+    const root = checkout();
+    const shared = join(root, "shared");
+    writeRules(shared, { "shared-rule": "SHARED" });
+    writePacksFile(shared, [{ path: "design/.rerail" }]);
+    writeFileSync(join(shared, "packs.json"), JSON.stringify({ schema: "rerail.packs/1", packs: [] }));
+    writeFileSync(join(shared, "package.json"), JSON.stringify({ name: "shared", version: "1.0.0" }));
+    writePacksFile(root, [{ path: "shared" }]);
+    const catalog = listedPackCatalog(loadRuleCatalog(), root);
+    expect(catalog.packs.get("shared")!.rules.map(rule => rule.id)).toEqual(["shared-rule"]);
+    expect(catalog.skipped.filter(entry => entry.path.startsWith(shared))).toEqual([]);
+  });
+
   it("runs a listed folder's rules in its folders only, as they are set", () => {
     const root = checkout();
     const databasePath = join(folder(), "rerail.sqlite");

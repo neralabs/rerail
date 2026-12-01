@@ -277,6 +277,8 @@ export interface FolderPackIdentity {
   /** The folder, relative to the checkout, that the pack's match names. */
   readonly folder: string;
   readonly localSource?: RulePackLocalSource;
+  /** Names in the folder that are not rule documents, such as `packs.json` in a listed folder that holds its rules itself. */
+  readonly notRules?: readonly string[];
 }
 
 /** The checkout's own rules, as a pack. */
@@ -350,7 +352,7 @@ function withFolderPack(installed: RuleCatalog, loaded: LoadedRulePack | undefin
  * left out, or the whole pack, is in `skipped` with why. `installed` itself when the folder holds no rule document.
  */
 export function folderPackCatalog(installed: RuleCatalog, directory: string, identity: FolderPackIdentity, describe: RerailDescriber = describeKept): RuleCatalog {
-  const files = ruleFilesIn(directory) ?? [];
+  const files = (ruleFilesIn(directory) ?? []).filter(file => !(identity.notRules ?? []).includes(file.name));
   const { loaded, skipped } = readFolderPack(installed, directory, files, describe, identity);
   return withFolderPack(installed, loaded, skipped);
 }

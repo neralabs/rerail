@@ -262,6 +262,12 @@ export function repositoryPackLayout(directory: string): RepositoryPackLayout {
   return { kind: "rules", rules: lstatOrMissing(rules)?.isDirectory() === true ? rules : directory };
 }
 
+/** Whether the folder `directory` holds its rule documents itself: no `pack.json`, and no `rules/`. */
+function holdsItsRules(directory: string): boolean {
+  const layout = repositoryPackLayout(directory);
+  return layout.kind === "rules" && layout.rules === directory;
+}
+
 /** The first symbolic link among the rule documents directly in `directory` (`.json`, `.rerail`) and its `lib/`. */
 function documentLinkAt(directory: string): string | undefined {
   const names = readdirSync(directory).filter(name => name.endsWith(".json") || name.endsWith(".rerail") || name === "lib").sort();
@@ -270,13 +276,14 @@ function documentLinkAt(directory: string): string | undefined {
 
 /**
  * The folder of the repository pack `pack` in the working tree at `root`. Throws `PacksFileError` when a part of its
- * path, or what a pack is read from inside it (`pack.json`, `package.json`, `rules/`, or the rule documents directly
- * in a folder without either), is a symbolic link, so a pack is always files inside the checkout, as a scan of the
+ * path, or what a pack is read from inside it (`pack.json`, `package.json`, `rules/`, or, in a folder with neither
+ * `pack.json` nor `rules/`, the rule documents directly in it), is a symbolic link, so a pack is always files inside the checkout, as a scan of the
  * same commit with `--rules-ref` reads it; or when it is not a folder.
  */
 export function repositoryPackDirectory(root: string, pack: RepositoryPack): string {
   const at = checkoutFolder(root, pack.path, pack.path);
-  const link = ["pack.json", "package.json", "rules"].map(inside => linkAt(at, inside)).find(found => found !== undefined) ?? documentLinkAt(at);
+  const link = ["pack.json", "package.json", "rules"].map(inside => linkAt(at, inside)).find(found => found !== undefined)
+    ?? (holdsItsRules(at) ? documentLinkAt(at) : undefined);
   if (link !== undefined) throw new PacksFileError(`${PACKS_FILE} lists ${pack.path}, which holds a symbolic link at ${link}`);
   return at;
 }
@@ -291,6 +298,12 @@ export interface DeclaredPackDirectory {
 
 /** The publisher of a folder of rules `.rerail/packs.json` lists: no npm package can have it (`rulePackPublisher`). */
 export const FOLDER_PACK_PUBLISHER = "folder";
+
+/**
+ * What a listed folder of rules can hold beside its rule documents, never read as rules: Rerail's and npm's files, and
+ * a `.rerail` folder of its own, which only the top level's packs.json can list.
+ */
+const FOLDER_FILES_NOT_RULES: readonly string[] = ["packs.json", "package.json", ".rerail"];
 
 /** What the repository pack `pack`, a folder of rules without `pack.json`, is called as a pack. */
 export function folderPackIdentity(pack: RepositoryPack, checkoutPath: string): FolderPackIdentity {
@@ -321,7 +334,9 @@ export function declaredPackCatalog(directories: readonly DeclaredPackDirectory[
   let catalog = readRuleCatalog(packs.map(({ directory }) => directory), { ...options, localSources });
   for (const { entry, layout } of layouts) {
     if (layout.kind !== "rules" || entry.pack.kind !== "repository") continue;
-    catalog = folderPackCatalog(catalog, layout.rules, folderPackIdentity(entry.pack, entry.checkoutPath ?? entry.directory));
+    const identity = folderPackIdentity(entry.pack, entry.checkoutPath ?? entry.directory);
+    // A folder that holds its rule documents itself also holds the files that configure it, which are not rules.
+    catalog = folderPackCatalog(catalog, layout.rules, layout.rules === entry.directory ? { ...identity, notRules: FOLDER_FILES_NOT_RULES } : identity);
   }
   return catalog;
 }

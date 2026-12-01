@@ -20,7 +20,6 @@ import {
   declaredPackCatalog,
   packAttachmentFolders,
   PACKS_FILE,
-  PacksFileError,
   readPacksFile,
   repositoryPackDirectory,
   type DeclaredPackDirectory,
@@ -66,8 +65,8 @@ function listedFolders(checkoutRoot: string): { listed: Array<{ pack: Repository
   try {
     declared = readPacksFile(checkoutRoot) ?? [];
   } catch (error) {
-    if (!(error instanceof PacksFileError)) throw error;
-    leaveOut(join(checkoutRoot, PACKS_FILE), error.message);
+    // Any failure to read the file, the file system's too, leaves its packs out: a session runs on without them.
+    leaveOut(join(checkoutRoot, PACKS_FILE), error instanceof Error ? error.message : String(error));
     return { listed: [], skipped };
   }
   const listed = declared.flatMap(pack => {
@@ -75,8 +74,7 @@ function listedFolders(checkoutRoot: string): { listed: Array<{ pack: Repository
     try {
       return [{ pack, directory: repositoryPackDirectory(checkoutRoot, pack) }];
     } catch (error) {
-      if (!(error instanceof PacksFileError)) throw error;
-      leaveOut(join(checkoutRoot, ...pack.path.split("/")), error.message);
+      leaveOut(join(checkoutRoot, ...pack.path.split("/")), error instanceof Error ? error.message : String(error));
       return [];
     }
   });

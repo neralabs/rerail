@@ -10,7 +10,8 @@ vi.mock("../../../src/engine/catalog/rule-pack-matcher.js", async (importOrigina
   return { ...actual, scanRepository: (root: string) => (readsRepository(root), actual.scanRepository(root)) };
 });
 import { openRerailDatabase, ruleAttachments } from "../../../src/engine/index.js";
-import { runSetup } from "../../../src/cli/repository-setup.js";
+import { runSetup, runSetupStep } from "../../../src/cli/repository-setup.js";
+import { setupStepSchema } from "../../../src/harness/index.js";
 import { workspaceStartState } from "../../../src/runtime/index.js";
 import { fakeSetupEnvironment } from "../../support/fake-setup-environment.js";
 import { removeInstalledPacks } from "../../support/installed-packs.js";
@@ -70,6 +71,28 @@ describe("set-up where the repository keeps its own Rerail configuration in .rer
     expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
     expect(attachments(setup)).toEqual([]);
     expect(readsRepository).not.toHaveBeenCalled();
+  });
+
+  it("asks it in rerail setup --json as a step OMP and Pi parse, with each answer's arguments", async () => {
+    const setup = await fixture();
+    writeRule(join(setup.repo, ".rerail", "rules"), "own-rule", "OWN");
+    const step = setupStepSchema.parse(JSON.parse(JSON.stringify(await runSetupStep(request(setup, fakeSetupEnvironment())))));
+    expect(step.step).toBe("repo-config");
+    expect(step.question?.id).toBe("repo-config");
+    expect(step.question?.options.map(option => option.answer)).toEqual(["use-config", "scan"]);
+  });
+
+  it("asks it again, with the error, for an answer's coding agents it does not know, and connects none", async () => {
+    const setup = await fixture();
+    writeRule(join(setup.repo, ".rerail", "rules"), "own-rule", "OWN");
+    const environment = fakeSetupEnvironment();
+    const asked = agentIo();
+    expect(await runSetup(asked, request(setup, environment, { answer: "use-config", repo: setup.repo, agentsError: "Unknown coding agent: nope." })))
+      .toEqual({ status: "waiting" });
+    expect(asked.text()).toContain("Unknown coding agent: nope.");
+    expect(asked.text()).toContain("acme-api has its own Rerail configuration. Use it?");
+    expect(environment.connections).toEqual([]);
+    expect(workspaceStartState(setup.repo, setup.databasePath)).not.toBe("started");
   });
 
   it("goes on to ask before scanning when the person chooses to scan instead", async () => {
