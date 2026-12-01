@@ -1,5 +1,5 @@
 .policy "react-no-unknown-property" revision 2
-.description "Use the property names React knows on DOM elements: className, not class; tabIndex, not tabindex."
+.description "Use only attribute names React knows on DOM elements, in its spelling and on elements that support them; React ignores or warns about others."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
@@ -26,8 +26,11 @@
 unknown_prop(a, cat("Remove ", x, " from this <", tg, ">; React supports it only on ", t, ".")) :-
     checked_prop(a, x, n, tg), only_on_says(n, t), !only_on(n, tg).
 unknown_prop(a, cat("Rename ", x, " to ", std, ", the name React uses for this attribute.")) :-
-    checked_prop(a, x, n, _), !only_on(n, _), standard(a, std), std != n.
-unknown_prop(a, cat("Rename ", x, " to an attribute React supports on DOM elements, move custom values to a data-* attribute, or remove it.")) :-
+    checked_prop(a, x, n, _), !only_on(n, _), dom_attribute(n, std), std != n.
+unknown_prop(a, cat("Rename ", x, " to the exact letter case React uses for this DOM property, such as tabIndex for tabindex or onClick for onclick.")) :-
+    checked_prop(a, x, n, _), !only_on(n, _), !dom_attribute(n, _), standard(a, std), std != n.
+// An unknown name longer than 80 characters is cut to its first 79 and "…", as the JSON's message renders it.
+unknown_prop(a, cat("Rename ", @replace_all(x, "(?s)^(.{79}).{2,}$", "${1}…"), " to an attribute React supports on DOM elements, move custom values to a data-* attribute, or remove it.")) :-
     checked_prop(a, x, n, _), !only_on(n, _), !standard(a, _).
 // The fix writes the standard name over the prop's name.
 rename_prop(a, _) :- checked_prop(a, _, n, _), !only_on(n, _), standard(a, std), std != n, child(a, k, 0)

@@ -1,5 +1,5 @@
 .policy "react-jsx-no-undef" revision 2
-.description "Declare or import every component used in JSX."
+.description "Import or declare every component used in JSX in the same file; an undefined component name crashes at render."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"

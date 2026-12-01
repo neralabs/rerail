@@ -1,5 +1,5 @@
 .policy "react-jsx-no-script-url" revision 2
-.description "Avoid javascript: URLs in links; React will block them, and they run code from markup."
+.description "Avoid javascript: URLs in link href attributes; React blocks them as a security precaution, so use an event handler instead."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"

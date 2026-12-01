@@ -1,5 +1,5 @@
 .policy "react-jsx-key" revision 2
-.description "Give elements in arrays and iterators a key prop."
+.description "Add a key prop to JSX elements in array literals and to those returned from map or Array.from callbacks; React needs keys to track list items between renders."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"

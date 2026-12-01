@@ -1,5 +1,5 @@
 .policy "react-jsx-no-duplicate-props" revision 2
-.description "Give each JSX prop once per element; a repeated prop silently overrides the earlier one."
+.description "Don't give a JSX element the same prop twice; only the last value takes effect."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"

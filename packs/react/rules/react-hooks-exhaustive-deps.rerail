@@ -107,18 +107,22 @@ report(c, e, cat("Remove `", x, "` from this dependency array; call a useEffectE
 literal(n) :- kind(n, k), (k = "string" ; k = "number" ; k = "true" ; k = "false" ; k = "null" ; k = "regex").
 
 // The verdict, one finding at the array as the plugin reports it: the missing keys, else the unnecessary ones, else
-// the duplicates, each list in name order.
-report(c, a, m) :- analysed(c), deps_list(c, a), deps_missing(c, _),
-    s = join q by k sep ", " : { deps_missing(c, k), q = cat("`", k, "`") }, n = count : { deps_missing(c, _) },
-    (n = 1, m = cat("Add ", s, " to this dependency array; the callback reads it, so without it the callback keeps a stale value.") ;
-    n > 1, m = cat("Add ", s, " to this dependency array; the callback reads them, so without them the callback keeps stale values.")).
-report(c, a, m) :- analysed(c), deps_list(c, a), !deps_missing(c, _), deps_unnecessary(c, _),
-    s = join q by k sep ", " : { deps_unnecessary(c, k), q = cat("`", k, "`") }, n = count : { deps_unnecessary(c, _) },
-    (n = 1, m = cat("Remove ", s, " from this dependency array: the callback does not read it, or it is an outer or `.current` value whose change never re-renders the component.") ;
-    n > 1, m = cat("Remove ", s, " from this dependency array: the callback does not read them, or they are outer or `.current` values whose change never re-renders the component.")).
-report(c, a, cat("Remove the repeated ", s, " from this dependency array.")) :- analysed(c), deps_list(c, a),
+// the duplicates. Each names one key as the JSON does: for a missing key, the variable of the first read (in source
+// order) that nothing listed covers, `props` for `props.a.b` (a read of a longer key under a missing one counts);
+// else the first unnecessary element as written; else the first element that repeats an earlier one.
+report(c, a, cat("Add `", x, "` to this dependency array; the callback reads it, so without it the callback keeps a stale value.")) :-
+    analysed(c), deps_list(c, a), deps_missing(c, _),
+    b = min s : { deps_used(c, k, r), !deps_covered(c, k), node(_, r, _, s, _) },
+    deps_used(c, k1, r1), !deps_covered(c, k1), node(_, r1, _, b, _), text(r1, x).
+report(c, a, cat("Remove `", x, "` from this dependency array: the callback does not read it, or it is an outer or `.current` value whose change never re-renders the component.")) :-
+    analysed(c), deps_list(c, a), !deps_missing(c, _), deps_unnecessary(c, _),
+    b = min s : { deps_unnecessary(c, k), deps_declared(c, k, e), node(_, e, _, s, _) },
+    deps_unnecessary(c, k1), deps_declared(c, k1, e1), node(_, e1, _, b, _), text(e1, x).
+report(c, a, cat("Remove the repeated `", x, "` from this dependency array.")) :- analysed(c), deps_list(c, a),
     !deps_missing(c, _), !deps_unnecessary(c, _), deps_duplicate(c, _),
-    s = join q by k sep ", " : { deps_duplicate(c, k), q = cat("`", k, "`") }.
+    b = min s : { deps_duplicate(c, k), deps_declared(c, k, e), deps_declared(c, k, e0), precedes(e0, e),
+    node(_, e, _, s, _) },
+    deps_duplicate(c, k1), deps_declared(c, k1, e1), node(_, e1, _, b, _), text(e1, x).
 .decl problem(c: node)
 problem(c) :- deps_missing(c, _) ; deps_unnecessary(c, _) ; deps_duplicate(c, _).
 

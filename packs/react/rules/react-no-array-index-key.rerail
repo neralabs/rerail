@@ -1,5 +1,5 @@
 .policy "react-no-array-index-key" revision 2
-.description "Do not key elements by their array index."
+.description "Use a stable id from the item, not the array index, as a list key; index keys mix up state and rendering when items are reordered, inserted or removed."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
@@ -18,7 +18,7 @@
 
 .violation index_key(at: node)
     code "react/no-array-index-key"
-    "Key this element by a stable id from the item instead of the array index; keep the index only for static lists that never reorder."
+    "Key this element by a stable id from the item instead of the array index; keep the index only for a static list that is never reordered, filtered or inserted into."
     suppress eslint "react/no-array-index-key"
     suppress oxlint "no-array-index-key"
     suppress biome "lint/suspicious/noArrayIndexKey"

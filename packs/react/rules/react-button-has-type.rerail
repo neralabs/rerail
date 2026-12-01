@@ -1,5 +1,5 @@
 .policy "react-button-has-type" revision 2
-.description "Give every button an explicit, static type: \"button\", \"submit\" or \"reset\"."
+.description "Give every button an explicit type of button, submit or reset; a button without one submits its form by default."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
@@ -23,12 +23,17 @@
     suppress biome "lint/a11y/useButtonType"
 button_type(e, "Missing an explicit type attribute for button") :- button(e, o), !type_prop(o, _).
 button_type(c, "Missing an explicit type attribute for button") :- button_call(c), !first_type_key(c, _).
-button_type(e, "Set this button type to \"button\", \"submit\" or \"reset\".") :- type_value(e, v), invalid(v).
+button_type(e, "Set this button type to \"button\", \"submit\" or \"reset\".") :- type_value(e, v), invalid(v), !branch_value(e, v).
+button_type(e, "Change this ternary branch to \"button\", \"submit\" or \"reset\".") :- branch_value(e, v), invalid(v).
 // <button type>: a prop without a value is `true`.
 button_type(e, "Set this button type to \"button\", \"submit\" or \"reset\".") :- button(e, o), type_prop(o, a),
     kind(a, "jsx_attribute"), !child(a, _, 1).
 button_type(v, "The button type attribute must be specified by a static string or a trivial ternary expression") :-
-    type_value(_, v), !invalid(v), !valid(v), !kind(v, "ternary_expression"), !kind(v, "parenthesized_expression").
+    type_value(_, v), !invalid(v), !valid(v), !kind(v, "ternary_expression"), !kind(v, "parenthesized_expression"),
+    !kind(v, "shorthand_property_identifier").
+// createElement("button", { type }): the shorthand reads a variable.
+button_type(v, cat("Replace the shorthand `", x, "` with type: \"button\", \"submit\" or \"reset\" so the button type is a literal.")) :-
+    type_value(_, v), kind(v, "shorthand_property_identifier"), text(v, x).
 
 .decl button(e: node, o: node)
 button(e, o) :- react_open(e, o), plain_tag(o, "button").
@@ -43,6 +48,10 @@ type_value(e, v) :- button(e, o), type_prop(o, p), !kind(p, "jsx_attribute"),
 type_value(c, v) :- first_type_key(c, p), (field(p, "value", v) ; !field(p, "value", _), v = p).
 type_value(e, v) :- type_value(e, t), kind(t, "ternary_expression"), (field(t, "consequence", v) ; field(t, "alternative", v)).
 type_value(e, v) :- type_value(e, p), kind(p, "parenthesized_expression"), child(p, v, 0).
+// branch_value(e, v): a type value v reached through a ternary branch.
+.decl branch_value(e: node, v: node)
+branch_value(e, v) :- type_value(e, t), kind(t, "ternary_expression"), (field(t, "consequence", v) ; field(t, "alternative", v)).
+branch_value(e, v) :- branch_value(e, p), kind(p, "parenthesized_expression"), child(p, v, 0).
 .decl valid(v: node)  // "button", `submit`
 valid(v) :- (kind(v, "string") ; kind(v, "template_string")), !has(v, _, "template_substitution"), value(v, s),
     (s = "button" ; s = "submit" ; s = "reset").

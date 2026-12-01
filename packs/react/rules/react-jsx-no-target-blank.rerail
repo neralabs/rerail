@@ -1,5 +1,5 @@
 .policy "react-jsx-no-target-blank" revision 2
-.description "Add rel=\"noreferrer\" to links that open in a new tab."
+.description "Add a noreferrer rel to links that open external or dynamic URLs with target _blank; otherwise the new page can reach back through window.opener."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
@@ -16,7 +16,7 @@
 
 .violation target_blank(at: node)
     code "react/jsx-no-target-blank"
-    "Using target=\"_blank\" without rel=\"noreferrer\" (which implies rel=\"noopener\") is a security risk in older browsers: see https://mathiasbynens.github.io/rel-noopener/#recommendations"
+    "Using target=\"_blank\" without rel=\"noreferrer\" (which implies rel=\"noopener\") is a security risk in older browsers"
     suppress eslint "react/jsx-no-target-blank"
     suppress oxlint "jsx-no-target-blank"
 target_blank(o) :- react_open(_, o), plain_tag(o, "a"),

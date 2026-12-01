@@ -1,5 +1,5 @@
 .policy "react-jsx-no-leaked-render" revision 2
-.description "Make the left side of a && in JSX a boolean, so 0, NaN or \"\" is not rendered."
+.description "Use a boolean condition or a ternary for && expressions rendered in JSX; a falsy number on the left, such as 0, is rendered instead of nothing."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
@@ -17,7 +17,7 @@
 
 .violation leaked_render(at: node)
     code "react/jsx-no-leaked-render"
-    "Coerce the left side of this && to a boolean (`!!x` or a comparison such as `x > 0`) or use a ternary; a value such as 0 renders as text."
+    "Coerce the left side of this && to a boolean (`!!x` or a comparison such as `x > 0`) or use a ternary with `null`; a falsy number there is rendered as text."
     suppress eslint "react/jsx-no-leaked-render"
 leaked_render(b) :- kind(j, "jsx_expression"), child(j, x, 0), deparen(x, b), kind(b, "binary_expression"), op(b, "&&"),
     field(b, "left", l0), deparen(l0, l), !coerced(l), !boolean_var(l), !empty_string(l), docof(b, d), react_doc(d).

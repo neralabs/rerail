@@ -1,5 +1,5 @@
 .policy "react-void-dom-elements-no-children" revision 2
-.description "Give void DOM elements (img, br, input, …) no children."
+.description "Don't give void DOM elements such as img, br and input children or a dangerouslySetInnerHTML prop; React throws when they have content."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"

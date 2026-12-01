@@ -1,5 +1,5 @@
 .policy "react-no-children-prop" revision 2
-.description "Pass children by nesting them, not as a children prop."
+.description "Nest children between JSX tags, or pass them as extra createElement arguments, instead of passing a children prop."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"

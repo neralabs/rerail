@@ -1,5 +1,5 @@
 .policy "react-no-unescaped-entities" revision 2
-.description "Escape quotes in JSX text."
+.description "Escape \" and ' in JSX text as HTML entities or string expressions; a stray quote there is often a leftover from a string or attribute."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"

@@ -1,5 +1,5 @@
 .policy "react-no-danger-with-children" revision 2
-.description "Do not give an element both children and dangerouslySetInnerHTML."
+.description "Don't give an element both dangerouslySetInnerHTML and children; React throws when both are set."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
