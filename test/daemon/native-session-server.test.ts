@@ -653,8 +653,8 @@ describe("native sessions at rest", () => {
     expect(held.aborted).toBe(true);
   }, 30_000);
 
-  /** A daemon of `prefix`'s own checkout, and a session there whose `await-deliveries` it holds now. */
-  async function heldAsk(prefix: string): Promise<{ daemon: RerailDaemon; asking: Promise<Response> }> {
+  /** A daemon of `prefix`'s own checkout, and a session there whose `await-deliveries` it holds now: `ended` says how the ask ended. */
+  async function heldAsk(prefix: string): Promise<{ daemon: RerailDaemon; ended: Promise<string> }> {
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const root = await mkdtemp(join(tmpdir(), prefix));
     directories.push(root);
@@ -674,9 +674,10 @@ describe("native sessions at rest", () => {
     });
     expect((await send({ operation: "initialize", entries: [], input: { cwd: root, modelPath: resolve("model"), rules: [] } })).status).toBe(200);
     expect((await send({ operation: "poll" })).status).toBe(200);
-    const asking = send({ operation: "await-deliveries" });
+    // Settled however it ends, so a connection the daemon's close cuts is an outcome, never an unhandled rejection.
+    const ended = send({ operation: "await-deliveries" }).then(response => `answered ${response.status}`, () => "connection ended");
     await asked.promise;
-    return { daemon, asking };
+    return { daemon, ended };
   }
 
   it("have the system probe the connection of a held ask, so a client that left with no close still ends it", async () => {
@@ -687,7 +688,7 @@ describe("native sessions at rest", () => {
       asked.push({ local: String(this.localPort), args });
       return setKeepAlive.apply(this, args);
     });
-    const { daemon, asking } = await heldAsk("rerail-native-probed-");
+    const { daemon, ended } = await heldAsk("rerail-native-probed-");
     // The daemon's own ends: the client's fetch probes its ends too, from ports of its own.
     const probes = asked.filter(({ local }) => local === new URL(daemon.url).port).map(({ args }) => args);
 
@@ -696,12 +697,11 @@ describe("native sessions at rest", () => {
     expect(probes.length).toBeGreaterThanOrEqual(1);
     expect(probes.every(([enable, after]) => enable === true && typeof after === "number" && after > 0 && after < 60_000)).toBe(true);
     await daemon.close();
-    await Promise.allSettled([asking]);
+    await ended;
   }, 30_000);
 
   it("end the ask the daemon holds for a session when the daemon closes", async () => {
-    const { daemon, asking } = await heldAsk("rerail-native-closed-");
-    const ended = asking.then(response => `answered ${response.status}`, () => "connection ended");
+    const { daemon, ended } = await heldAsk("rerail-native-closed-");
 
     await daemon.close();
 
