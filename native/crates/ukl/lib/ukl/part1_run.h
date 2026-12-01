@@ -54,7 +54,13 @@
 // WALK's threadgroup memory: a lane's slots' records (`ukl_p1_row`), the lanes' masks of their places, the lanes'
 // levels' kinds. It bounds the groups a core holds, and a walk waits on its loads: it is kept small (the table is read
 // where the program holds it, 20 MB of JSON on the M5 1.95 -> 1.38 ms against it staged here).
-#define UKL_P1_ROWS (UKL_SIMD_WIDTH * UKL_P1_SLOTS * UKL_P1_W)
+// A slot's row there: its end place, its depth and low point from its start (a run's: within `UKL_B_RUN` of 0) in
+// one word, 8, 12 and 12 bits; its nodes, the children at its low point, the last of them, the last node's start.
+#define UKL_P1_RW 5u
+#if UKL_B_RUN > 2047
+#error "Part 1's rows keep a run's depth in 12 bits"
+#endif
+#define UKL_P1_ROWS (UKL_SIMD_WIDTH * UKL_P1_SLOTS * UKL_P1_RW)
 #define UKL_P1_SHARED (UKL_P1_ROWS + UKL_SIMD_WIDTH + (UKL_SIMD_WIDTH * UKL_P1_LV + 3u) / 4u)
 // A lane's mask's flag: its run empty, every place its own.
 #define UKL_P1_IDENT 0x80000000u
@@ -478,15 +484,12 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
     *om = places;
     UKL_UNROLL
     for (uint32_t p = 0u; p < UKL_P1_SLOTS; p++) {
-        UKL_LOCAL uint32_t* x = out + UKL_P1_W * p;
-        x[0] = cur[p];
+        UKL_LOCAL uint32_t* x = out + UKL_P1_RW * p;
+        x[0] = (cur[p] & 255u) | (((uint32_t)fd[p] & 4095u) << 8) | (((uint32_t)fm[p] & 4095u) << 20);
         x[1] = nodes[p];
-        x[2] = (uint32_t)fd[p];
-        x[3] = (uint32_t)fm[p];
-        x[4] = fn_[p];
-        x[5] = fl[p];
-        x[6] = ls[p];
-        x[7] = UKL_P1_NONE;
+        x[2] = fn_[p];
+        x[3] = fl[p];
+        x[4] = ls[p];
     }
     // Every place's end, a byte each: its slot's, refused where none (an empty run: its own).
     for (uint32_t k = 0u; k < UKL_P1_MAP_W; k++) {
@@ -507,9 +510,16 @@ UKL_INLINE void ukl_p1_row(UKL_LOCAL const uint32_t* sh, uint32_t s, uint32_t p,
 {
     uint32_t m = sh[UKL_P1_ROWS + s];
     if ((m & UKL_P1_IDENT) == 0u && ((m >> p) & 1u) != 0u) {
-        UKL_LOCAL const uint32_t* r = sh + UKL_P1_W * (UKL_P1_SLOTS * s + ukl_popcount32(m & ((1u << p) - 1u)));
-        for (uint32_t q = 0u; q < UKL_P1_W; q++)
-            y[q] = r[q];
+        UKL_LOCAL const uint32_t* r = sh + UKL_P1_RW * (UKL_P1_SLOTS * s + ukl_popcount32(m & ((1u << p) - 1u)));
+        uint32_t w = r[0];
+        y[0] = w & 255u;
+        y[1] = r[1];
+        y[2] = (uint32_t)((int32_t)(w << 12) >> 20);
+        y[3] = (uint32_t)((int32_t)w >> 20);
+        y[4] = r[2];
+        y[5] = r[3];
+        y[6] = r[4];
+        y[7] = UKL_P1_NONE;
         return;
     }
     y[0] = (m & UKL_P1_IDENT) != 0u ? p : UKL_P1_REFUSED;
@@ -544,7 +554,7 @@ UKL_INLINE void ukl_p1_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* mee
         if (c == 0u && sg == 0u)
             ukl_p1_err(&b)[0] = UKL_P1_NONE;
         UKL_LOCAL uint8_t* lv = (UKL_LOCAL uint8_t*)(sh + UKL_P1_ROWS + UKL_SIMD_WIDTH) + UKL_P1_LV * sg;
-        ukl_p1_run(&b, tokens, j, sh + UKL_P1_W * UKL_P1_SLOTS * sg, sh + UKL_P1_ROWS + sg, mw, lv, sg __UKL_ARGS);
+        ukl_p1_run(&b, tokens, j, sh + UKL_P1_RW * UKL_P1_SLOTS * sg, sh + UKL_P1_ROWS + sg, mw, lv, sg __UKL_ARGS);
         UklBWords mp = ukl_p1_map(&b, j);
         for (uint32_t k = 0u; k < UKL_P1_MAP_W; k++)
             mp[k] = mw[k];
