@@ -35,10 +35,14 @@ function packRuleFiles(): string[][] {
     .filter(files => files.length > 0);
 }
 
+/** Set once a run has read the packs: a run a test starts inside it, which shares its folder, reads them no more. */
+const WARMED = "RERAIL_TEST_PACKS_WARMED";
+
 export default async function warmPackDescriptions(): Promise<void> {
   // Only into a run's folder, which the run removes: a run whose folder was refused keeps the temp folder it had, and
   // its tests read the packs cold, as runs did before.
-  if (!inRunFolder()) return;
+  if (!inRunFolder() || process.env[WARMED] === "1") return;
   // One pack a call, as the catalog reads them: each within the describe's own deadline.
   for (const files of packRuleFiles()) await describeRerailPolicies(files);
+  process.env[WARMED] = "1";
 }
