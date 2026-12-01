@@ -2103,22 +2103,15 @@ pub(in crate::code_rule_dsl) fn take_report() -> Option<Report> {
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    /// The set heads' dedup statistics of this thread's runs (decision 0747), handed to its tests as they lie.
-    static STATS: std::cell::RefCell<Vec<(usize, mj::Words)>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The set heads' dedups as their selector chose them (`choose`), each program's: its head's and its type.
+    /// The set heads' dedups as their selector chose them (`choose`): each program's, and each class head's one
+    /// choice for its rules: its head's and its type.
     static CHOSEN: std::cell::RefCell<Vec<(usize, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The set heads' dedups this thread's runs chose (`choose`), each program's.
+/// The set heads' dedups this thread's runs chose (`choose`): each program's, each class head's.
 #[cfg(feature = "test-hooks")]
 pub(in crate::code_rule_dsl) fn take_chosen() -> Vec<(usize, String)> {
     CHOSEN.with_borrow_mut(std::mem::take)
-}
-
-/// The set heads' dedup statistics this thread's runs left (`mj::Words::stats`), its head's each.
-#[cfg(feature = "test-hooks")]
-pub(in crate::code_rule_dsl) fn take_stats() -> Vec<(usize, mj::Words)> {
-    STATS.with_borrow_mut(std::mem::take)
 }
 
 /// A set head's held filter (`mj::Words::stats`), read in place: its words from word `ST_HF`, two a word.
@@ -2190,6 +2183,11 @@ fn class_dedup_stats(heads: &[usize], of: &[usize], emits: &[&rerail_join_classe
         s.kept += c[3];
     }
     out
+}
+
+/// The parts of classes `cs` that walk a view by its kind's lists (`CPW_KIND`, the program's `by_kind`).
+fn kind_walks<'c>(cs: impl Iterator<Item = &'c super::DeviceClass>) -> u32 {
+    cs.flat_map(|c| &c.parts).filter(|p| p.is_view() && p.vwalk == rerail_join_classes::device::CPW_KIND).count() as u32
 }
 
 /// Notes that the device refused the stratum being opened or run: it runs on the CPU, and the profile names why.
@@ -3379,7 +3377,8 @@ impl ClassStratum {
             if !c.chain.contains(&"Probe") {
                 return scanned;
             }
-            rules[k].0.est.iter().rev().flatten().next().map_or(scanned, |&e| ((e * EST_MARGIN).ceil() as usize).max(scanned))
+            // A guess at most `GUESS_MOST`: past it, its room grows to what the launch wanted.
+            rules[k].0.est.iter().rev().flatten().next().map_or(scanned, |&e| ((e * EST_MARGIN).ceil() as usize).min(rerail_join_classes::device::GUESS_MOST).max(scanned))
         };
         let mut room: Vec<(usize, usize)> = Vec::new();
         for (k, c, _) in &cs {
@@ -3433,6 +3432,9 @@ impl ClassStratum {
             };
             let chosen = choose(&facts);
             crate::code_rule_dsl::logic::profile::decision("class set dedup", || format!("{}: {facts:?}", chosen.name()));
+            // The head's one choice, its rules' (`take_chosen`).
+            #[cfg(feature = "test-hooks")]
+            CHOSEN.with_borrow_mut(|c| c.push((h, format!("{}: {facts:?}", chosen.name()))));
             (chosen, key)
         };
         let dedups: Vec<(rerail_join_classes::dedup::DedupChoice, Option<HeadKey>)> = heads.iter().map(|(h, ..)| dedup_of(*h)).collect();
@@ -3517,11 +3519,19 @@ impl ClassStratum {
         rep.dedups.extend(class_dedup_stats(&hs, &self_of, &emits, &ran.dedup, 1));
         // Each rule's counts per step, as its class's on the CPU (`DeviceClass::step_counts`).
         for ((k, c, _), (counts, passed)) in cs.iter().zip(ran.counts.iter().zip(&ran.passed)) {
-            class_counted(rules[*k].1, c, counts, passed);
+            class_counted(rules[*k].0.key, rules[*k].1, c, counts, passed);
         }
         // Every relation a class reads is read in its block, where it lies.
         rep.in_place = cs.iter().map(|c| c.1.blocks.len() as u32).sum();
-        rep.programs += ran.launches;
+        // Its views walked by a kind's lists (`CPW_KIND`, the program's `by_kind`).
+        rep.kind_walks += kind_walks(cs.iter().map(|c| &c.1));
+        // Its launches: its first, and those run again where a room ran past (retries for capacity, `reruns`); each
+        // a dispatch of its own, a wave's counted with the wave's.
+        rep.programs += ran.launches - ran.regrown;
+        rep.reruns += ran.regrown;
+        if rep.waved == 0 {
+            rep.dispatches += ran.launches;
+        }
         rep.gpu_seconds += ran.seconds;
         rep.wait_wall += ran.wait;
         rep.rows = ran.rows.iter().map(|&n| u64::from(n)).sum();
@@ -5560,6 +5570,9 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         };
         let chosen = choose(&facts);
         crate::code_rule_dsl::logic::profile::decision("class set dedup", || format!("{}: {facts:?}", chosen.name()));
+        // The head's one choice, its rules' (`take_chosen`).
+        #[cfg(feature = "test-hooks")]
+        CHOSEN.with_borrow_mut(|c| c.push((h, format!("{}: {facts:?}", chosen.name()))));
         (chosen, key)
     }).collect();
     for (_, _, c, i) in &mut cs {
@@ -5622,8 +5635,8 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
     for ((k, _, c, _), (counts, passed)) in order.zip(ran.counts.iter().zip(&ran.passed)) {
         made[*k] = u64::from(*counts.last().unwrap_or(&0));
         // Its counts per step, summed over the rounds, as one run's (`counted`'s).
-        let j = if *k < seeds.len() { seeds[*k].1 } else { deltas[*k - seeds.len()].1 };
-        class_counted(j, c, counts, passed);
+        let (plan, j) = if *k < seeds.len() { (seeds[*k].0, seeds[*k].1) } else { (deltas[*k - seeds.len()].0, deltas[*k - seeds.len()].1) };
+        class_counted(plan.key, j, c, counts, passed);
     }
     let mut rep = Report { rules: (seeds.len() + deltas.len()) as u32, class_indexes, ..Report::default() };
     {
@@ -5633,12 +5646,17 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         let emits: Vec<&rerail_join_classes::device::ClassPart> = ordered.iter().map(|c| c.2.parts.last().expect("an emit")).collect();
         rep.dedups.extend(class_dedup_stats(heads, &of, &emits, &ran.dedup, ran.rounds));
     }
-    rep.programs += ran.launches;
+    // Its launches: those of its rounds, and those run again from a round that stopped at a room (retries for
+    // capacity, `reruns`); each a dispatch.
+    rep.programs += ran.launches - ran.regrown;
+    rep.reruns += ran.regrown;
+    rep.dispatches += ran.launches;
     rep.gpu_seconds += ran.seconds;
     rep.wait_wall += ran.wait;
     rep.made += ran.named;
     rep.rounds = ran.rounds;
     rep.classes = cs.len() as u32;
+    rep.kind_walks += kind_walks(cs.iter().map(|c| &c.2));
     rep.handed = !ran.done;
     rep.maps_grown = ran.grown;
     rep.rows = ran.rows.iter().map(|&m| u64::from(m)).sum();
@@ -5654,6 +5672,8 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         part.in_block(0).relation().rows.len.store(0, std::sync::atomic::Ordering::Release);
         // SAFETY: the launches are done, and wrote every value of their `m` rows, within the rows reserved.
         unsafe { part.written(m) };
+        // Its rows, for a later chunk's room of it (`joins::set_rows`, decision 0747 step 5: `set_rows_before`).
+        crate::code_rule_dsl::logic::plan::joins::note_set_rows(set_rows_key(&store.rels[h]), f64::from(m));
         // Each row's round, the seeds' the first (the CPU's waves' levels, seeds 1).
         let rounds = store.rels[h].keeps_levels().then(|| (0..m).map(|x| starts.partition_point(|&s| s <= x) as u32).collect());
         if sorted {
@@ -5759,8 +5779,7 @@ fn bits_at((words, bits): &(Vector<u32>, u32)) -> mj::HeldBits<'_> {
 /// rules' fixed point, `head_bounds`), where its index bits fit a held bitmap (`mj::HELD_BITS_MAX`).
 /// A set head's map's packing key and its bits (decision 0747, step 3): its bounds' `HeadKey` where every column of its
 /// is a part and its index fits 63 bits, its rows then packed in its map's places (`mj::set_codec`: 31 bits a
-/// `SET_P32`'s, 63 a `SET_P64`'s); else none, a row id and fingerprint a place (`SET_IDFP`). A test build's
-/// test thread's `set_codec_forced` its fact's own: `idfp` no bits, `p64` 63 where its key allows it.
+/// `SET_P32`'s, 63 a `SET_P64`'s); else none, a row id and fingerprint a place (`SET_IDFP`).
 fn set_pack_key(rel: &super::Rel, bounds: Option<&Vec<[i64; 2]>>) -> (Option<u32>, Option<mj::SortKey>) {
     let key = (|| {
         if rel.folds() || rel.k == 0 || rel.k > 8 {
@@ -5771,12 +5790,6 @@ fn set_pack_key(rel: &super::Rel, bounds: Option<&Vec<[i64; 2]>>) -> (Option<u32
         let key = mj::SortKey { parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(), bits: hk.bits, presorted: false };
         (order.len() == rel.k && key.index_bits() <= 63 && key.parts.iter().all(|&(_, w, _)| w < 64)).then_some(key)
     })();
-    #[cfg(feature = "test-hooks")]
-    match SET_CODEC.get() {
-        Some("idfp") => return (None, None),
-        Some("p64") if key.is_some() => return (Some(63), key),
-        _ => {}
-    }
     (key.as_ref().map(mj::SortKey::index_bits), key)
 }
 
@@ -5784,18 +5797,6 @@ fn set_pack_key(rel: &super::Rel, bounds: Option<&Vec<[i64; 2]>>) -> (Option<u32
 // `rerail_join_classes::dedup`. The CPU join program's choices (parts by hash, a sorted run, a key of its head's) went
 // with that program (decision 0724): the classes' distinct phase, on the CPU and the device, takes these choices.
 use rerail_join_classes::dedup::{DedupChoice, DedupFacts, DedupMethod, choose};
-
-#[cfg(feature = "test-hooks")]
-thread_local! {
-    /// A test thread's codec forced on its set heads' maps (`set_codec_forced`).
-    static SET_CODEC: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-
-/// A test thread's set heads' maps' codec forced (`set_pack_key`): `idfp`, or `p64` where its key packs.
-#[cfg(feature = "test-hooks")]
-pub(in crate::code_rule_dsl) fn set_codec_forced(codec: Option<&'static str>) {
-    SET_CODEC.set(codec);
-}
 
 /// A set head's dedup's method as its map reads it (`mj::LatMap::method`).
 fn set_method(c: &DedupChoice) -> mj::SetMethod {
@@ -5806,25 +5807,8 @@ fn set_method(c: &DedupChoice) -> mj::SetMethod {
     }
 }
 
-#[cfg(feature = "test-hooks")]
-thread_local! {
-    /// A test's thread whose set heads' maps grow as their rows come (`set_rows_off`).
-    static SET_ROWS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// A test's thread's set heads' maps made as their rows come, not at an earlier run's rows (`set_rows_before`).
-#[cfg(feature = "test-hooks")]
-pub(in crate::code_rule_dsl) fn set_rows_off(off: bool) {
-    SET_ROWS_OFF.set(off);
-}
-
-/// The rows an earlier chunk's component of a set head ended with (`joins::set_rows`), none where none did; on a test
-/// thread that turned it off (`set_rows_off`), none (a map grown as its rows come).
+/// The rows an earlier chunk's component of a set head ended with (`joins::set_rows`), none where none did.
 fn set_rows_before(rel: &super::Rel) -> usize {
-    #[cfg(feature = "test-hooks")]
-    if SET_ROWS_OFF.get() {
-        return 0;
-    }
     crate::code_rule_dsl::logic::plan::joins::set_rows(set_rows_key(rel)).map_or(0, |r| r.max(0.0) as usize)
 }
 
@@ -5952,8 +5936,6 @@ fn fixpoint_here(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRul
         beside.push((map, bits));
         if let Some(st) = stats {
             rep.dedups.push(dedup_stats(h, codec, &st));
-            #[cfg(feature = "test-hooks")]
-            STATS.with_borrow_mut(|s| s.push((h, st)));
         }
         let n = part.len() as usize;
         // Its rows, for a later chunk's map of it (`joins::set_rows`).
@@ -7060,7 +7042,7 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
         let chosen = choose(&facts);
         crate::code_rule_dsl::logic::profile::decision("set dedup", || format!("{}: {facts:?}", chosen.name()));
         #[cfg(feature = "test-hooks")]
-        CHOSEN.with_borrow_mut(|c| c.push((h, chosen.name())));
+        CHOSEN.with_borrow_mut(|c| c.push((h, format!("{}: {facts:?}", chosen.name()))));
         // Sorted, less its held bitmap's rows (`SetHead::bits`): one rule's rows come in its order already, made
         // distinct by its run's sort under the same bounds (`run_key`).
         match (set.bits.as_ref().filter(|_| chosen.method == DedupMethod::BitmapSort), sorted_key) {
@@ -7248,8 +7230,17 @@ fn shape_of(r: &Run<'_>, plan: &Plan) -> rerail_join_shapes::Shape {
 }
 
 /// A class's run on the device (its parts' rows out `counts` and passed counts `passed`, `StratumRan`'s) into its
-/// rule's counts per step, one run's, as the CPU's class adds them (`class_site::run`).
-fn class_counted(j: &JoinRule, c: &super::DeviceClass, counts: &[u32], passed: &[Vec<u32>]) {
+/// rule's counts per step, one run's, as the CPU's class adds them (`class_site::run`); and, profiled, into the join
+/// lab's catalogue (`profile::join_shape`) as its class's shape, its chain of parts, each part's rows in and out (a
+/// class of the same chain over other relations the same shape), rule `rule`'s.
+fn class_counted(rule: u64, j: &JoinRule, c: &super::DeviceClass, counts: &[u32], passed: &[Vec<u32>]) {
+    if rerail_prof::code_rule_dsl::logic::profile::on() {
+        let parts = &counts[..c.chain.len().min(counts.len())];
+        let rows: Vec<[u64; 2]> = parts.iter().enumerate().map(|(p, &o)| [u64::from(if p == 0 { o } else { parts[p - 1] }), u64::from(o)]).collect();
+        let name = format!("class {}", c.chain.join(" "));
+        let form = || c.chain.iter().map(|p| format!("  - part: {p}\n")).collect::<String>();
+        rerail_prof::code_rule_dsl::logic::profile::join_shape(name, form, &format!("rule {rule:016x}"), &rows);
+    }
     for (x, m) in j.counts.iter().zip(c.step_counts(1, counts, passed)) {
         x[0].set(x[0].get() + m[0]);
         x[1].set(x[1].get() + m[1]);

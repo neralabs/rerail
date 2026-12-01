@@ -1791,9 +1791,11 @@ UKL_INLINE bool cp_text_out(CPP p, UKL_PRIVATE int64_t* s, uint32_t off, uint32_
         return true;
     }
     if (p->tfound != 0u) {
-        // The empty text is atom 0 (the store's first).
+        // The empty text is atom 0 (the store's first). None: no row, or (`CPT_FOUND_OR_NONE`, a negated atom's key)
+        // `NO_ATOM`, which no relation holds.
         int64_t a = len == 0u ? 0 : cp_atom_of(atoms, AB, o, len);
-        if (a < 0) return false;
+        if (a < 0 && p->tfound == 2u) a = CP_I64_MIN;
+        if (a < 0 && p->tfound != 2u) return false;
         s[p->tto] = a;
         return true;
     }

@@ -367,6 +367,8 @@ pub struct NodeTextSetup<'a> {
     book: Texts,
     /// Its value the atom its text is (the atoms' directory, the store's hash), none where none is.
     found: Option<(*const u8, fn(&[u8]) -> u64)>,
+    /// Found, `NO_ATOM` where no atom is, not no row (`or_none`).
+    or_none: bool,
     /// Each node's value once found (none: no row).
     by_node: core::cell::RefCell<std::collections::HashMap<i64, Option<i64>>>,
 }
@@ -374,7 +376,7 @@ pub struct NodeTextSetup<'a> {
 impl<'a> NodeTextSetup<'a> {
     /// A node's text of slot `from` into `to`, read by the site's `read`, its values in `book`.
     pub fn reading(read: Box<dyn Fn(i64) -> Option<NodeBytes<'a>> + 'a>, from: usize, to: usize, book: Texts) -> Self {
-        NodeTextSetup { read, from, node: None, to, book, found: None, by_node: Default::default() }
+        NodeTextSetup { read, from, node: None, to, book, found: None, or_none: false, by_node: Default::default() }
     }
 
     /// Its node constant `node`, not a slot's.
@@ -390,6 +392,12 @@ impl<'a> NodeTextSetup<'a> {
         self
     }
 
+    /// Found (`found`), `NO_ATOM` where no atom is (a negated atom's key), not no row.
+    pub fn or_none(mut self) -> Self {
+        self.or_none = true;
+        self
+    }
+
     /// The book its values are places in.
     pub fn book(&self) -> Texts {
         self.book.clone()
@@ -398,7 +406,8 @@ impl<'a> NodeTextSetup<'a> {
     fn of_bytes(&self, b: &[u8], lent: bool) -> Option<i64> {
         if let Some((atoms, hash)) = self.found {
             // SAFETY: the run's atoms' directory, its blocks mapped while the class runs (`found`'s caller's).
-            return unsafe { rerail_blocks::atoms::find_through(atoms, b, hash(b)) }.map(i64::from);
+            let a = unsafe { rerail_blocks::atoms::find_through(atoms, b, hash(b)) }.map(i64::from);
+            return if self.or_none { Some(a.unwrap_or(crate::text::NO_ATOM)) } else { a };
         }
         Some(if lent {
             // SAFETY: a lent text lies where its source holds it while the run is, and the book is read no longer.

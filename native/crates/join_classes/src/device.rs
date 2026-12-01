@@ -215,6 +215,8 @@ pub(crate) const CPT_DOT: u32 = 2;
 pub(crate) const CPT_BETWEEN: u32 = 3;
 pub(crate) const CPT_REPLACE: u32 = 4;
 pub(crate) const CPT_DIGITS: u32 = 5;
+/// `tfound`: found, `NO_ATOM` where no atom is (`ClassPart::or_none`), not no row.
+pub(crate) const CPT_FOUND_OR_NONE: u32 = 2;
 /// A text operand's kind (`CPO_*`, `text::Opnd`'s): a symbol, a cat (not dotted, dotted), a made text, none.
 pub(crate) const CPO_SYM: u32 = 0;
 pub(crate) const CPO_CAT: u32 = 1;
@@ -344,6 +346,14 @@ impl ClassPart {
             Some(Opnd::Node(a)) => [CPO_NODE, self.val(n, a)?, NONE, 0],
         };
         Ok(())
+    }
+
+    /// A made text found (`made_text`'s `found`): `NO_ATOM` where no atom is (a negated atom's key), not no row.
+    pub fn or_none(mut self) -> ClassPart {
+        if self.tfound != 0 {
+            self.tfound = CPT_FOUND_OR_NONE;
+        }
+        self
     }
 
     /// A made text (`MadeText`, `MadeTextSetup`'s): of X, made by `make`, into slot `to`; where `found`, its value
@@ -1322,6 +1332,8 @@ pub struct StratumRan {
     /// head held already, and its rows kept.
     pub dedup: Vec<[u32; 4]>,
     pub launches: u32,
+    /// Its launches run again because a room ran past (retries for capacity, the report's `reruns`).
+    pub regrown: u32,
     pub seconds: f64,
     /// The host's wall seconds waiting for its launches' work (`Report::wait_wall`).
     pub wait: f64,
@@ -1486,7 +1498,7 @@ impl Launch {
             let records = Held::of(bytes.iter().copied())?;
             preps.push(Prep { phases: 2 + chain.iter().filter(|n| **n == "Probe").count(), rows: scanned(blocks.first().copied(), &parts[first]), parts, records, pipe });
         }
-        let caps: Vec<usize> = preps.iter().zip(rules).map(|(p, r)| p.rows.max(r.guess).max(TG).next_power_of_two()).collect();
+        let caps: Vec<usize> = preps.iter().zip(rules).map(|(p, r)| p.rows.max(r.guess.min(GUESS_MOST)).max(TG).next_power_of_two()).collect();
         // The pool first as the queues' guesses together: a phase takes what it needs of it, not a room of its own.
         let pool = preps.iter().zip(&caps).map(|(p, &c)| (p.phases - 1) * c).sum::<usize>().max(TG);
         // The rows each head has (an earlier run's): its rules' go after them.
@@ -1682,15 +1694,18 @@ impl Launch {
             grow = true;
         }
         // Each head's rows into its distinct phases, at most its rows out (their queue's wanted); a table out of slots
-        // doubled, its head's rules' guesses with it.
+        // grown, each of its head's rules' guesses to the rows it wanted into its distinct phase, twice its guess at
+        // least.
         let mut into = vec![0u64; heads.len()];
-        for (k, p) in self.preps.iter().enumerate() {
-            let w = &w[k * CTL_WORDS..(k + 1) * CTL_WORDS];
-            into[rules[k].head] += u64::from(w[CTL_QLEN + p.phases - 1]);
-            if w[CTL_TFULL] != 0 {
-                for (c, r) in self.caps.iter_mut().zip(rules) {
+        let wanted: Vec<usize> = self.preps.iter().enumerate().map(|(k, p)| w[k * CTL_WORDS + CTL_QLEN + p.phases - 1] as usize).collect();
+        for (k, &n) in wanted.iter().enumerate() {
+            into[rules[k].head] += n as u64;
+        }
+        for k in 0..rules.len() {
+            if w[k * CTL_WORDS + CTL_TFULL] != 0 {
+                for ((c, r), &n) in self.caps.iter_mut().zip(rules).zip(&wanted) {
                     if r.head == rules[k].head {
-                        *c *= 2;
+                        *c = (2 * *c).max(n.next_power_of_two());
                     }
                 }
                 grow = true;
@@ -1721,6 +1736,7 @@ impl Launch {
         if self.ran.launches > 8 {
             return Err(format!("a stratum of {} rules still past its room after {} launches", rules.len(), self.ran.launches));
         }
+        self.ran.regrown += 1;
         // Each head's chunks reserved for what it claimed, or for the rows its distinct phases took, the more.
         for (((h, &c), &base), &n) in heads.iter().zip(&claimed).zip(&self.bases).zip(&into) {
             let need = u64::from(c).max(u64::from(base) + n);
@@ -1763,6 +1779,9 @@ pub struct RoundsRan {
     pub done: bool,
     /// The times a head's room (its rows and maps) grew at a stopped launch.
     pub grown: u32,
+    /// Its launches stopped at a room that ran past, run again from the round they stopped at (retries for capacity,
+    /// the report's `reruns`); the rest its first and those that went on past its rounds a launch.
+    pub regrown: u32,
     /// Each head's rows sorted into its first order a round at a time (`HeadRun::sort`): each round's rows in order
     /// (their runs `starts`), false where it has none or a round's key needed more than 64 bits.
     pub sorted: Vec<bool>,
@@ -1797,6 +1816,11 @@ mod rnd {
 /// The rows a component's rule's queues and a head's room first hold (`run_rounds`).
 #[cfg(feature = "device")]
 const ROUND_ROOM: usize = 1 << 14;
+
+/// A guessed first room's rows at most (`RuleRun::guess`, a head's first room): a planner's estimate can be far past
+/// what a run makes (its guess of a stage), and a room past what it wanted grows to it at the launch's end, so a guess
+/// sizes no buffer past this.
+pub const GUESS_MOST: usize = 1 << 18;
 
 /// The kernel of a component's gate (`CLASS_GATE`) or its maps' making (`CLASS_MAPS`) alone.
 #[cfg(feature = "device")]
@@ -1905,7 +1929,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
     // A component's rows grow round on round: each rule's queues and each head's rows its room first a few rounds'
     // worth (`ROUND_ROOM`, or four times its seeds' scans), or the rows it is known to reach (`HeadRun::rows`), so
     // few rounds stop at a room.
-    let mut caps: Vec<usize> = preps.iter().zip(&all).map(|(p, r)| p.rows.max(r.guess).max(ROUND_ROOM).next_power_of_two()).collect();
+    let mut caps: Vec<usize> = preps.iter().zip(&all).map(|(p, r)| p.rows.max(r.guess.min(GUESS_MOST)).max(ROUND_ROOM).next_power_of_two()).collect();
     for (h, head) in heads.iter().enumerate() {
         let seeded: usize = preps[..seeds.len()].iter().zip(seeds).filter(|(_, r)| r.head == h).map(|(p, _)| p.rows).sum();
         let want = (4 * seeded).max(ROUND_ROOM).max(head.rows) as u64;
@@ -2130,9 +2154,13 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
                     let w = &mut w[reg * CTL_WORDS..(reg + 1) * CTL_WORDS];
                     w[CTL_TMASK] = (tslots[all[k].head] - 1) as u32;
                     if i == 0 {
+                        // A lattice head's delta: its rows made the round before, then those it changed in place (the
+                        // rows carried into half 0, which its scan reads after them): a launch that goes on where the
+                        // rounds made no row but changed some reads them all.
                         let rows = match preps[k].over {
                             None => preps[k].rows as u32,
-                            Some((h, d)) => n[h] - if d { lo[h] } else { 0 },
+                            Some((h, true)) => n[h] - lo[h] + if heads[h].lat.is_some() { carried[h].len() as u32 } else { 0 },
+                            Some((h, false)) => n[h],
                         };
                         w[CTL_GRID] = rows.div_ceil(TG as u32);
                         w[CTL_GRID + 1] = 1;
@@ -2296,6 +2324,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             return Err(format!("a component of {} rules not at its fixpoint after {} launches ({at_round} rounds)", all.len(), ran.launches));
         }
         if r[rnd::STOP] != 0 {
+            ran.regrown += 1;
             // The round stopped at: its rules' queues past their room grown, its heads past theirs, its made texts'.
             let wanted = tx_wanted;
             if wanted > tx_room {
@@ -2306,12 +2335,16 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             if qp[QP_SHORT] != 0 {
                 pool = (2 * qp[QP_WANT] as usize).next_power_of_two();
             }
+            // A table out of slots grown: each of its head's rules' guesses to the rows it wanted into its distinct
+            // phase in the round stopped at, twice its guess at least.
+            let wanted: Vec<(usize, usize)> = regions[done_rounds].iter().map(|&(k, reg)| (k, w[reg * CTL_WORDS + CTL_QLEN + preps[k].phases - 1] as usize)).collect();
             for &(k, reg) in &regions[done_rounds] {
                 if w[reg * CTL_WORDS + CTL_TFULL] != 0 {
                     let h = all[k].head;
-                    for (c, r) in caps.iter_mut().zip(&all) {
+                    for (j, (c, r)) in caps.iter_mut().zip(&all).enumerate() {
                         if r.head == h {
-                            *c *= 2;
+                            let n = wanted.iter().find(|x| x.0 == j).map_or(0, |x| x.1);
+                            *c = (2 * *c).max(n.next_power_of_two());
                         }
                     }
                 }

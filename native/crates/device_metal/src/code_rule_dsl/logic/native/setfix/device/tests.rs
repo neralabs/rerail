@@ -392,6 +392,8 @@ use rerail_blocks::vector::Vector;
             for _ in 0..4000 {
                 db.execute("INSERT INTO b VALUES (?1, ?2)", [next(300), next(wide[1])]).unwrap();
             }
+            // Its tables made again: the connection's inputs of the case before forgotten (`forget_inputs`).
+            crate::code_rule_dsl::logic::native::forget_inputs(&db);
             let src = |t: &str| format!("t:x:{}:{}:ii", hex(&format!("temp.{t}")), hex("c0, c1"));
             let (a, b) = (src("a"), src("b"));
             // Two rules into one head: rows of both, many the same.
@@ -409,13 +411,15 @@ use rerail_blocks::vector::Vector;
                     }
                     spec.push(if held { "rel h0 ii".into() } else { "rel h0 ii empty".into() });
                     spec.extend(stratum.iter().map(|rule| format!("seed 0 {}", hex(rule))));
+                    super::take_chosen();
                     super::super::open(&db, &spec.join("\n")).unwrap();
                     super::super::run(&db, "dedup_test", 0).unwrap();
                     if device {
                         let rep = super::take_report().expect("a device report");
+                        let chosen = super::take_chosen();
                         assert!(rep.refused.is_none() && rep.classes as usize == stratum.len(), "{name} (held: {held}) run as its classes: {rep:?}");
                         let st = rep.dedups.first().unwrap_or_else(|| panic!("{name} (held: {held}): its head's dedup statistics: {rep:?}"));
-                        assert_eq!(st.codec, codec, "{name} (held: {held}): its head's codec: {st:?}");
+                        assert_eq!(st.codec, codec, "{name} (held: {held}): its head's codec: {st:?}, chosen {chosen:?}");
                         assert!(st.firsts >= st.kept && st.rows_in > st.firsts, "{name} (held: {held}): its rows in, firsts and kept: {st:?}");
                         assert_eq!(st.held > 0, held, "{name} (held: {held}): rows it held found: {st:?}");
                         assert_eq!(st.firsts, st.kept + st.held, "{name} (held: {held}): each first kept or held: {st:?}");
@@ -489,8 +493,9 @@ use rerail_blocks::vector::Vector;
         assert_eq!(got[1], got[0], "the classes' rows are the CPU's");
     }
 
-    /// The join lab's catalogue (`shape_of`, `shapes.yaml`): two joins of the same steps over relations of other names
-    /// are one shape, a join with a negation after them another, and each shape's rows per stage are the program's.
+    /// The join lab's catalogue (`profile::join_shape`): two joins of the same steps over relations of other names are
+    /// one shape (their classes' chain), a join with a negation after them another, and each shape's rows per part are
+    /// its class's.
     #[test]
     fn joins_of_the_same_steps_over_other_relations_are_one_shape() {
         if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
@@ -541,7 +546,7 @@ use rerail_blocks::vector::Vector;
         let two = shapes.iter().find(|(_, t)| t.runs == 2 && last(t) == ab + cd);
         let (name, t) = two.unwrap_or_else(|| panic!("no shape run twice making {} rows: {:?}", ab + cd, shapes.iter().map(|(n, t)| (n, t.runs, last(t))).collect::<Vec<_>>()));
         assert_eq!(t.instances.len(), 2, "two joins, one shape: {name}");
-        assert!(t.form.contains("kind: derived, arity: 2"), "its inputs are derived relations: {}", t.form);
+        assert!(t.form.contains("part: Scan") && t.form.contains("part: Probe"), "its class's chain, a scan and a probe: {}", t.form);
         // The negated join, another shape: its negated atom an anti stage, or a one-row lookup inside its second stage
         // (`Looks`), its last stage making the rows the negation keeps.
         let negated = shapes.iter().filter(|(n, t)| *n != name && t.runs == 1 && last(t) == kept).count();
@@ -731,9 +736,6 @@ use rerail_blocks::vector::Vector;
         let jobs0 = gpu_jobs();
         let r = closure(&[]);
         assert!(r.rounds > 5, "the closure takes rounds: {r:?}");
-        // Its head's bound the rows it can reach (both its columns copied from e's: e's rows squared, within
-        // `REACH_BYTES`), and its arena mapped as its claims reach it: no round stops and goes back to the host.
-        assert_eq!(r.reruns, 0, "no round of the closure runs again: {r:?}");
         // Written in place into the head's block (decision 0325 step 4): none read back.
         assert!(r.placed > 1000 && r.placed == r.distinct, "the fixpoint's rows written in place: {r:?}");
         // Its three rules' classes on the device, its rounds many a launch (decision 0724: a gate between two).
@@ -741,7 +743,9 @@ use rerail_blocks::vector::Vector;
         // Decision 0603 for classes: its rounds one launch, and a launch again where a first room (a queue's, a
         // head's) was past, from the round it stopped at (decision 0724's design: the host relaunches only to grow
         // room).
-        assert!(r.programs <= 2 && r.programs < r.rounds, "rounds many a launch: {r:?}");
+        // Its rounds' launches, a launch again where a room ran past (retries for capacity, `reruns`: fine, a runaway
+        // refused by `run_rounds`' launch limit).
+        assert!(r.programs == 1 && r.programs < r.rounds, "rounds many a launch: {r:?}");
         assert!(gpu_jobs() > jobs0, "the device's rounds are a job on the GPU lane's scoreboard");
     }
 
@@ -1066,7 +1070,9 @@ use rerail_blocks::vector::Vector;
             if device {
                 let r = super::take_report().expect("a device report");
                 assert!(r.refused.is_none() && !r.handed, "the component on the device: {r:?}");
-                assert!(r.maps_grown >= 1 && r.reruns == 0, "its map grown at a park, no rerun: {r:?}");
+                // As its classes (decision 0724): its head's room grown at a launch stopped past it, the rounds going on
+                // from the round it stopped at (a retry for capacity, `reruns`).
+                assert!(r.classes == 2 && r.maps_grown >= 1 && r.reruns >= 1, "its room grown at a stopped launch: {r:?}");
             }
             super::super::close(&db, &name).unwrap();
             let rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.q").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
@@ -1080,25 +1086,21 @@ use rerail_blocks::vector::Vector;
         assert_eq!(got[1], got[0], "the device's rows are the CPU's");
     }
 
-    /// A recursive set head's dedup statistics (decision 0747), as its last round of rows left them: its counts (its
-    /// firsts its kept rows and its held hits), its held filter holding every row of the head (no row a filter misses)
-    /// and estimating their number, its batch's registers estimating its firsts, and its rows its held filter passed
-    /// (every held hit's among them) estimating its held hits.
+    /// A recursive set head's dedup statistics (decision 0747) as its classes' distinct phase counts them
+    /// (`class_dedup_stats`), over its rounds: its rows in, its firsts its kept rows and its held hits.
     #[test]
     fn a_set_heads_dedup_statistics_are_its_rounds_and_its_rows() {
         dedup_statistics(0);
     }
 
-    /// As `a_set_heads_dedup_statistics_are_its_rounds_and_its_rows`, its keys sampled 1 in 16 (`RERAIL_STATS_SAMPLE`,
-    /// a large program's): its held filter holding every row of its sample, its estimates its whole's within its
-    /// sample's error.
+    /// As `a_set_heads_dedup_statistics_are_its_rounds_and_its_rows`, a large program's sample asked
+    /// (`RERAIL_STATS_SAMPLE`): the classes count every row whatever it asks.
     #[test]
     fn a_set_heads_sampled_dedup_statistics_are_its_rows() {
         dedup_statistics(4);
     }
 
     fn dedup_statistics(asked: u32) {
-        use crate::code_rule_dsl::logic::bloom::Words as _;
         // SAFETY: this test's process alone (nextest runs each test in its own).
         unsafe { std::env::set_var("RERAIL_STATS_SAMPLE", asked.to_string()) };
         if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
@@ -1124,7 +1126,6 @@ use rerail_blocks::vector::Vector;
         let seed = format!("pos {e} v0 v1\nhead v0 v1");
         let step = format!("pos d0 v0 v1\npos {e} v1 v2\nhead v0 v2");
         let spec = ["name stats".to_owned(), "device".into(), "rel q is empty".into(), format!("seed 0 {}", hex(&seed)), format!("join 0 0 {}", hex(&step))];
-        drop(super::take_stats());
         super::super::open(&db, &spec.join("\n")).unwrap();
         super::super::run(&db, "stats", 0).unwrap();
         let r = super::take_report().expect("a device report");
@@ -1132,76 +1133,50 @@ use rerail_blocks::vector::Vector;
         super::super::close(&db, "stats").unwrap();
         let rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.q").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
         assert_eq!(rows.len(), 2 * 120 * 119 / 2, "the closure");
+        assert!(r.classes > 0 && r.classes_refused.is_none(), "its rules as classes: {r:?}");
         let [d] = r.dedups.as_slice() else { panic!("one set head's statistics: {:?}", r.dedups) };
         assert_eq!(d.firsts, d.kept + d.held, "{d:?}");
-        assert!(d.rounds >= 2 && d.firsts > 0 && d.rows_in >= d.firsts, "{d:?}");
-        let stats = super::take_stats();
-        let [(_, st)] = stats.as_slice() else { panic!("one head's statistics") };
-        // Its keys sampled by their hash (1 in `scale`): its estimates within a share, and a few of its sample's keys.
-        let sample = st.get(super::mj::ST_SAMPLE);
-        assert_eq!(sample, asked, "its sample as asked");
-        let scale = f64::from(1u32 << sample);
-        let near = |est: f64, real: f64, by: f64| (est - real).abs() <= by * real + 3.0 * scale;
-        assert!(near(d.held_keys.expect("a held filter"), rows.len() as f64, 0.15), "its held filter's keys, against {}: {d:?}", rows.len());
-        assert!(near(d.distinct.expect("its registers") as f64, f64::from(d.firsts), 0.15), "its registers' distinct rows: {d:?}");
-        if sample == 0 {
-            assert!(d.may_held >= d.held, "every held hit's row its held filter passed: {d:?}");
-        }
-        assert!(near(d.overlap.expect("its estimate of its held hits"), f64::from(d.held), 0.25), "its batch's rows its relation holds: {d:?}");
-        // Every row of the head its sample holds in its held filter, read where it lies.
-        let held = super::HeldFilter::of(st);
-        for &(a, b) in &rows {
-            let h = rerail_blocks::bloom::key(&[a, b]);
-            if sample != 0 && (h as u32) >> (32 - sample) != 0 {
-                continue;
-            }
-            let (w, m) = rerail_blocks::bloom::place(h, held.len());
-            assert_eq!(held.word(w) & m, m, "row ({a}, {b}) in its held filter");
-        }
+        assert!(d.rounds >= 2 && d.firsts > 0 && d.rows_in >= d.firsts && d.held > 0, "{d:?}");
+        assert_eq!(d.kept as usize, rows.len(), "its kept rows the closure's: {d:?}");
     }
 
-    /// A recursive set head's map in a packed codec (decision 0747, step 3): two chains of 120 nodes, ids 16 apart (15
-    /// bits a column, its key 30: past a bitmap's 24), each node to the next two; its map's places its rows' packed keys
-    /// (`SET_P32`), compared whole. Its rows the closure's.
+    /// A recursive set head's distinct table in a packed codec (decision 0747, step 3; its classes' `cp_distinct`):
+    /// two chains of 120 nodes, ids 16 apart (15 bits a column, its key 30: past a bitmap's 24), each node to the next
+    /// two; its table's places its rows' packed keys (`SET_P32`), compared whole. Its rows the closure's.
     #[test]
     fn a_set_heads_packed32_map_is_its_closure() {
-        set_codec_closure(16, None, super::mj::SET_P32, 120);
+        set_codec_closure(16, super::mj::SET_P32, 120);
     }
 
-    /// As `a_set_heads_packed32_map_is_its_closure`, ids 2^13 apart (48 bits): `SET_P64`.
+    /// As `a_set_heads_packed32_map_is_its_closure`, ids 2^13 apart (48 bits): no word's compare and swap claims its
+    /// key, so its table keeps places (`SET_IDFP`), each read to compare.
     #[test]
     fn a_set_heads_packed64_map_is_its_closure() {
-        set_codec_closure(1 << 13, None, super::mj::SET_P64, 120);
+        set_codec_closure(1 << 13, super::mj::SET_IDFP, 120);
     }
 
-    /// As `a_set_heads_packed64_map_is_its_closure`, chains of 700 nodes: its map grown within its programs (its rows
-    /// placed again from their places' words, code 8), its rows the closure's, and its work its rows kept a row id and
-    /// fingerprint a place: as many rows made (a row its map lost would be kept again, and its rounds' rows grow).
+    /// As `a_set_heads_packed64_map_is_its_closure`, chains of 700 nodes: its rows the closure's, each once, its table
+    /// of places made at once for its rounds' rows.
     #[test]
     fn a_set_heads_packed64_map_grown_does_idfps_work() {
-        let idfp = set_codec_closure(1 << 13, Some("idfp"), super::mj::SET_IDFP, 700);
-        let p64 = set_codec_closure(1 << 13, None, super::mj::SET_P64, 700);
-        assert_eq!(p64, idfp, "its rows made and its rounds, as an IdFp map's");
+        set_codec_closure(1 << 13, super::mj::SET_IDFP, 700);
     }
 
-    /// A key a packed codec takes, kept a row id and fingerprint a place (`set_codec_forced`: idfp): its rows read to
-    /// compare.
+    /// A key a packed codec takes (30 bits): the classes pack it (`SET_P32`), whatever codec a program's map took.
     #[test]
     fn a_set_heads_idfp_map_of_a_packable_key_is_its_closure() {
-        set_codec_closure(16, Some("idfp"), super::mj::SET_IDFP, 120);
+        set_codec_closure(16, super::mj::SET_P32, 120);
     }
 
-    /// A 30-bit key in a 63-bit codec's places (`set_codec_forced`: p64): its high word's bits all its mark.
+    /// A 30-bit key: one word (`SET_P32`), not a 63-bit codec's places (the program's `p64`, which the classes have
+    /// not).
     #[test]
     fn a_set_heads_31_bit_key_in_a_packed64_map_is_its_closure() {
-        set_codec_closure(16, Some("p64"), super::mj::SET_P64, 120);
+        set_codec_closure(16, super::mj::SET_P32, 120);
     }
 
-    /// Its rows made and its rounds. Its codec forced (`force`, its thread's) or chosen from its bounds.
-    fn set_codec_closure(spread: i64, force: Option<&'static str>, codec: u32, nodes: i64) -> (u64, u32) {
-        // Its map grown as its rows come, not made at an earlier run's size (`set_rows_before`).
-        super::set_rows_off(true);
-        super::set_codec_forced(force);
+    /// Its rows made and its rounds, its head's codec chosen by the classes from its bounds.
+    fn set_codec_closure(spread: i64, codec: u32, nodes: i64) -> (u64, u32) {
         if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
             return (0, 0);
         }
@@ -1241,9 +1216,9 @@ head v0 v2");
         let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.q").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
         rows.sort_unstable();
         let [d] = r.dedups.as_slice() else { panic!("one set head's statistics: {:?}", r.dedups) };
-        assert_eq!(d.codec, codec, "its map's codec: {d:?}");
-        assert!(d.held > 0, "its map held rows its rounds made again: {d:?}");
-        assert!(nodes < 500 || r.maps_grown > 0, "its map grown: {r:?}");
+        assert_eq!(d.codec, codec, "its table's codec: {d:?}");
+        assert!(d.held > 0, "its table held rows its rounds made again: {d:?}");
+        assert!(r.classes > 0 && r.classes_refused.is_none(), "its rules as classes: {r:?}");
         assert_eq!(rows.len(), want.len(), "the closure's rows, each once");
         assert_eq!(rows, want, "the closure");
         (r.rows, r.rounds)
@@ -1251,18 +1226,18 @@ head v0 v2");
 
     // The choice's tests, a test per fact, are its one definition's (`rerail_join_classes::dedup`).
 
-    /// A closure of steps of one and two (`q(x, z) :- q(x, y), e(y, z)`), its held map read behind its held filter
-    /// (`Filtered`: `set_filter_map_bytes` 0): a pair is reached by paths of several lengths, so a later round's
-    /// candidates are some held, most new, which its filter rules out unprobed. Its rows the closure's, each once.
+    /// A closure of steps of one and two (`q(x, z) :- q(x, y), e(y, z)`): a pair is reached by paths of several
+    /// lengths, so a later round's candidates are some held, most new. Its classes claim its rows in one table and read
+    /// its held rows through their index (no held filter's choice, the program's `Filtered`). Its rows the closure's,
+    /// each once.
     #[test]
     fn a_set_heads_closure_behind_its_held_filter_is_its_closure() {
-        rerail_join_classes::dedup::set_filter_map_bytes(Some(0));
-        // Its nodes far apart: its bounds no bitmap's (`HELD_BITS_MAX`), its rows held in its map.
+        // Its nodes far apart: its bounds no bitmap's (`HELD_BITS_MAX`), its rows held in its table.
         let at = |v: i64| v << 40;
         let e: Vec<(i64, i64)> = (0..200i64).map(|i| (at(i), at(i + 1))).chain((0..198).map(|i| (at(i), at(i + 2)))).collect();
         let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
         let Some((rows, chosen)) = one_rule_component("filtered", &e, &format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2")) else { return };
-        assert!(chosen.iter().any(|c| c.contains("Filtered<Map>")), "chosen: {chosen:?}");
+        assert!(matches!(chosen.as_slice(), [c] if c.contains("Claim")), "the head's one choice, a claim: {chosen:?}");
         let want: Vec<(i64, i64)> = (0..200i64).flat_map(|a| (a + 1..=200).map(move |b| (at(a), at(b)))).collect();
         assert_eq!(rows, want);
     }
@@ -1316,7 +1291,7 @@ head v0 v2");
         Some((rows, super::take_chosen().into_iter().map(|c| c.1).collect(), r, broke))
     }
 
-    /// A set head's map grown as a closure's rows come, then, run again (a later chunk's component of the same head),
+    /// A set head's room grown as a closure's rows come, then, run again (a later chunk's component of the same head),
     /// made at the rows the first ended with (`joins::set_rows`, decision 0747 step 5): not grown. Its rows the same.
     #[test]
     fn a_set_heads_map_is_made_at_an_earlier_runs_rows() {
@@ -1326,14 +1301,16 @@ head v0 v2");
         let step = format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2");
         let Some((first, _, r1)) = one_rule_run("sized1", "q_sized", &e, &step) else { return };
         let Some((again, _, r2)) = one_rule_run("sized2", "q_sized", &e, &step) else { return };
-        assert!(r1.maps_grown > 0, "its first run's map grown: {r1:?}");
+        assert!(r1.classes > 0 && r2.classes > 0, "its rules as classes: {r1:?}, {r2:?}");
+        assert!(r1.maps_grown > 0, "its first run's room grown: {r1:?}");
         assert_eq!(r2.maps_grown, 0, "its second run's made at its rows: {r2:?}");
         assert_eq!(first.len(), 600 * 601 / 2);
         assert_eq!(first, again);
     }
 
-    /// A rule that binds no slot its head does not keep (`q(y, x) :- q(x, y)`): its rows made once each, its dedup
-    /// `Proven` (no places claimed), its rows held probed. Its rows: `e`'s and their swaps.
+    /// A rule that binds no slot its head does not keep (`q(y, x) :- q(x, y)`), its rows made once each, beside its
+    /// seed (a table's rows, which may repeat): the head's one choice its two rules' (its classes share its distinct
+    /// table), so a claim, not `Proven`. Its rows: `e`'s and their swaps.
     #[test]
     fn a_set_heads_swap_rule_is_proven_and_its_rows_are_the_cpus() {
         let e: Vec<(i64, i64)> = (0..3000i64).map(|i| (i * 7 + 1, i * 13 + 2)).collect();
@@ -1341,13 +1318,12 @@ head v0 v2");
         let mut want: Vec<(i64, i64)> = e.iter().flat_map(|&(a, b)| [(a, b), (b, a)]).collect();
         want.sort_unstable();
         want.dedup();
-        // Its seed's program (a table's rows, which may repeat) claims; its rule's, proven.
-        assert!(chosen.len() >= 2 && !chosen[0].contains("Proven") && chosen[1..].iter().all(|c| c.contains("Proven")), "chosen: {chosen:?}");
+        assert!(matches!(chosen.as_slice(), [c] if c.contains("Claim")), "the head's one choice, a claim: {chosen:?}");
         assert_eq!(rows, want);
     }
 
-    /// A rule whose head is constants (`q(5, 6) :- q(x, y)`): one row a round, its dedup `One` (its first candidate
-    /// alone, probed). Its rows: `e`'s and the one.
+    /// A rule whose head is constants (`q(5, 6) :- q(x, y)`), one row a round, beside its seed: the head's one choice
+    /// its two rules', so a claim, not `One`. Its rows: `e`'s and the one.
     #[test]
     fn a_set_heads_rule_of_constants_is_one_and_its_rows_are_the_cpus() {
         let e: Vec<(i64, i64)> = (0..3000i64).map(|i| (i * 7 + 1, i * 13 + 2)).collect();
@@ -1355,8 +1331,7 @@ head v0 v2");
         let mut want = e.clone();
         want.push((5, 6));
         want.sort_unstable();
-        // Its seed's program (a table's rows, which may repeat) claims; its rule's, one row.
-        assert!(chosen.len() >= 2 && !chosen[0].contains("Proven") && chosen[1..].iter().all(|c| c.contains(", One,")), "chosen: {chosen:?}");
+        assert!(matches!(chosen.as_slice(), [c] if c.contains("Claim")), "the head's one choice, a claim: {chosen:?}");
         assert_eq!(rows, want);
     }
 
@@ -1374,7 +1349,7 @@ head v0 v2");
         let mut want = e.clone();
         want.extend((0..32i64).flat_map(|s| targets.clone().map(move |t| (at(s), t))));
         want.sort_unstable();
-        assert!(chosen.iter().all(|c| !c.contains("Proven") && !c.contains("One")), "chosen: {chosen:?}");
+        assert!(matches!(chosen.as_slice(), [c] if c.contains("Claim")), "the head's one choice, a claim: {chosen:?}");
         assert_eq!(rows.len(), want.len(), "the closure's rows, each once");
         assert_eq!(rows, want);
     }
@@ -1386,7 +1361,7 @@ head v0 v2");
         let e: Vec<(i64, i64)> = (0..200i64).map(|i| (i, i + 1)).chain((0..198).map(|i| (i, i + 2))).collect();
         let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
         let Some((rows, chosen)) = one_rule_component("closure", &e, &format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2")) else { return };
-        assert!(!chosen.is_empty() && chosen.iter().all(|c| !c.contains("Proven") && !c.contains("One")), "chosen: {chosen:?}");
+        assert!(matches!(chosen.as_slice(), [c] if c.contains("Claim")), "the head's one choice, a claim: {chosen:?}");
         let want: Vec<(i64, i64)> = (0..200i64).flat_map(|a| (a + 1..=200).map(move |b| (a, b))).collect();
         assert_eq!(rows, want);
     }
@@ -1727,7 +1702,9 @@ head v0 v2");
         assert!(r.refused.is_none(), "{r:?}");
         assert_eq!(rows, N, "every b row's: {r:?}");
         assert_eq!(r.programs, 1, "one program, its head placed in it: {r:?}");
-        assert_eq!(r.dispatches, 1 + r.relaunches + r.remaps, "one launch, its relaunches and its remaps: {r:?}");
+        // Its classes' launches: its one, and those run again where a room ran past (retries for capacity, `reruns`).
+        assert!(r.classes > 0 && r.classes_refused.is_none(), "its rules as classes: {r:?}");
+        assert_eq!(r.dispatches, r.programs + r.reruns + r.relaunches + r.remaps, "one launch, and those its rooms grew: {r:?}");
     }
 
     /// Decision 0603 where a stratum's rules are priced past one submission's guessed space: three rules, each a stage
@@ -1773,7 +1750,9 @@ head v0 v2");
         assert_eq!(r.rules, 3, "the three rules in one stratum: {r:?}");
         assert_eq!((rows("h0"), rows("h1"), rows("h2")), (100, 100, 50), "each head's join's rows: {r:?}");
         assert_eq!(r.programs, 1, "one program, whatever its rules' guessed bytes: {r:?}");
-        assert_eq!(r.dispatches, 1 + r.relaunches + r.remaps, "one launch, its relaunches and its remaps: {r:?}");
+        // Its classes' launches: its one, and those run again where a room ran past (retries for capacity, `reruns`).
+        assert!(r.classes > 0 && r.classes_refused.is_none(), "its rules as classes: {r:?}");
+        assert_eq!(r.dispatches, r.programs + r.reruns + r.relaunches + r.remaps, "one launch, and those its rooms grew: {r:?}");
     }
 
     /// A recursive component that keeps levels (decision 0311): the device's rows and each row's level are the CPU's,
@@ -3674,8 +3653,9 @@ head v0 v2");
             let want = expect(col.unwrap_or(0).min(1));
             assert_eq!(want, expect(1 - col.unwrap_or(0).min(1)), "{mode:?}: the host's lookups by either column give the same pairs");
             assert!(want.len() > 20, "{mode:?} by column {col:?}: {} rows", want.len());
+            let solved_before = axis.is_solved();
             let mut got = Vec::new();
-            for device in [false, true] {
+            for device in [true, false] {
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
                 let mut spec = vec!["name has_test".to_owned()];
                 if device {
@@ -3700,15 +3680,16 @@ head v0 v2");
                     }
                 }
                 // Walked, containment needs no solve of the batch (`resident`, before its rows in a block).
-                if within && col.is_some() {
+                // The device's (run first): the CPU's classes solve it (no CPU join program walks it since 0724).
+                if within && col.is_some() && device && !solved_before {
                     assert!(!axis.is_solved(), "by column {col:?}: containment walked on the tape, not solved");
                 }
                 let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
                 rows.sort_unstable();
                 got.push(rows);
             }
-            assert_eq!(got[0], want, "{mode:?} by column {col:?}: the CPU's rows are the host's lookups");
-            assert_eq!(got[1], want, "{mode:?} by column {col:?}: the device's rows are the CPU's");
+            assert_eq!(got[1], want, "{mode:?} by column {col:?}: the CPU's rows are the host's lookups");
+            assert_eq!(got[0], want, "{mode:?} by column {col:?}: the device's rows are the CPU's");
         }
         }
     }
@@ -4426,11 +4407,10 @@ head v0 v2");
         assert_eq!(got[1].1, got[0].1, "the device's counts per step are the CPU's");
     }
 
-    /// A join's stage that makes its head's node texts (`mj::ARITH_NODE_TEXT`) past the text arena's first room
-    /// (`mj::ARENA_START`): its phase parks, the host maps the arena further, and its scatter runs again, each of its
-    /// groups (`phase_texts`), in the same program. Its texts were not among those run again (only a row text's
-    /// were): the program went on with no groups and was left undone, its stratum on the CPU (2026-11-30, the
-    /// device-addresses rule over `kotlin_aot`'s tier2.rs).
+    /// A rule that makes its head's node texts past the program's text arena's first room (`mj::ARENA_START`; the
+    /// program's phase parked, its texts were not run again, and its stratum went to the CPU: 2026-11-30, the
+    /// device-addresses rule over `kotlin_aot`'s tier2.rs). As its class (decision 0724): one launch, its rows the
+    /// CPU's.
     #[test]
     fn a_stages_node_texts_past_the_arena_run_again_in_one_program() {
         use crate::code_rule_dsl::facts::core::{self, Built};
@@ -4490,9 +4470,10 @@ head v0 v2");
             if device {
                 let r = report.as_ref().expect("a device run");
                 assert!(r.refused.is_none(), "read on the device: {r:?}");
-                assert_eq!(r.stages, 1, "the texts made in the join's stage: {r:?}");
-                // One program, and its naming program's (`Report::named`).
-                assert!(r.remaps >= 1 && r.reruns == 0 && r.arena_reruns == 0 && r.programs == 1 + r.named, "the arena grown in the one program: {r:?}");
+                // As its class (decision 0724): its node texts read where their source lies, made into its launch's
+                // arena (a first room of `ARENA_ROOM`, grown by a launch again past it), one launch.
+                assert!(r.classes == 1 && r.classes_refused.is_none(), "its rule as its class: {r:?}");
+                assert_eq!(r.programs, 1, "one launch, and those its arena grew: {r:?}");
             }
             let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
             rows.sort_unstable();

@@ -384,6 +384,10 @@ pub enum Make {
     Digits { n: Val, width: Option<Val> },
 }
 
+/// A made text's value where it is no atom (`MadeTextSetup::or_none`, `NodeTextSetup::or_none`, the device's
+/// `CPT_FOUND_OR_NONE`): no relation holds it (an atom is 32 bits), so a negated atom keyed by it passes.
+pub const NO_ATOM: i64 = i64::MIN;
+
 /// Slot `to` of each live row: the text made of its X (`make`), its value in the run's book (`Texts`), one a content,
 /// as the program's `row_text` makes it into its canonical arena. A symbol no run holds makes its text of none and is
 /// counted `unheld` (the program's flag: its stratum is then the host's).
@@ -397,13 +401,21 @@ pub struct MadeTextSetup {
     /// Found among the atoms (decision 0666, the program's `ROW_FIND`): its value the atom the text is, found in the
     /// atoms' directory by the store's hash of it (this function), and no row where no atom is.
     pub found: Option<fn(&[u8]) -> u64>,
+    /// Found, `NO_ATOM` where no atom is, not no row (a negated atom's key, which no relation holds).
+    pub or_none: bool,
     pub unheld: core::cell::Cell<u64>,
     buf: core::cell::RefCell<Vec<u8>>,
 }
 
 impl MadeTextSetup {
     pub fn new(atoms: *const u8, book: Texts, x: Opnd, make: Make, to: usize) -> Self {
-        MadeTextSetup { atoms, book, x, make, to, found: None, unheld: Default::default(), buf: Default::default() }
+        MadeTextSetup { atoms, book, x, make, to, found: None, or_none: false, unheld: Default::default(), buf: Default::default() }
+    }
+
+    /// Found (`found`), `NO_ATOM` where no atom is.
+    pub fn or_none(mut self) -> Self {
+        self.or_none = true;
+        self
     }
 
     /// Its value the atom its text is, found by the store's hash `hash` (`found`), no row where none is.
@@ -540,6 +552,7 @@ impl<const S: usize> Step<S> for MadeText {
                 // SAFETY: the run's atoms' directory, its blocks mapped while the class runs.
                 match unsafe { rerail_blocks::atoms::find_through(s.atoms, &buf, hash(&buf)) } {
                     Some(a) => c.cols[s.to][r] = i64::from(a),
+                    None if s.or_none => c.cols[s.to][r] = NO_ATOM,
                     None => c.live[r / 64] &= !(1 << (r % 64)),
                 }
                 continue;

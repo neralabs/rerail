@@ -973,6 +973,9 @@ pub(super) struct Plan {
     made_head: Vec<usize>,
     /// Each joined head term's (`Term::Cat`) column and the slot its text is made into (a `made_head` slot).
     cat_head: Vec<(usize, usize)>,
+    /// Each made text a negated atom reads (its slot) and the slot of its own that holds the atom it is, else
+    /// `NO_ATOM` (`TextPart::Node`'s `none`): the negated atoms' keys read the latter (`anti_step`).
+    anti: Vec<(usize, usize)>,
     /// Its first step's keys constants: a view's scan first reads its rows a window at a time (`ViewSetup::scan_rows`),
     /// under a budget or for each value.
     first_consts: bool,
@@ -1008,8 +1011,9 @@ enum TextPart {
     Made { x: TOp, make: TMake, to: usize, found: bool },
     Is { range: usize, y: Key, keep: bool },
     Op { x: TOp, y: TOp, op: u32, keep: bool, split: bool },
-    /// Node `from`'s text into slot `to`: its place in the run's book, or (`found`) the atom it is.
-    Node { from: usize, to: usize, found: bool },
+    /// Node `from`'s text into slot `to`: its place in the run's book, or (`found`) the atom it is, no row where none
+    /// is, or (`none` too) `NO_ATOM` there, which no relation holds (a negated atom's key, `Plan::anti`).
+    Node { from: usize, to: usize, found: bool, none: bool },
     /// Its step's function (`Kind::Func`) into slot `to`, or (`test`) compared with it: a text made (its place in the
     /// book) or (`found`) the atom it is. `made`: bit `k` where argument `k` is a made text (read from the book).
     Func { to: usize, found: bool, test: bool, made: u8 },
@@ -1088,7 +1092,7 @@ fn record_prog(f: &rowcode::Fused, col: &mut dyn FnMut(usize) -> Col, par: &mut 
 /// step that binds a semi-join); its head slots and constants; and the chain of
 /// parts built (`classes::BUILT`). `None`: it walks.
 pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
-    let Chain { kinds, cut, before, steps: spans, fused, texts, made_head, cat_head } = chain(j)?;
+    let Chain { kinds, cut, before, steps: spans, fused, texts, made_head, cat_head, anti } = chain(j)?;
     let steps = &j.steps;
     let built = |kinds: Vec<Kind>| {
         let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
@@ -1111,7 +1115,7 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
         return Err("no class of its parts built");
     }
     let first_consts = matches!(&steps[0], Step::Atom { keys, .. } if keys.iter().all(|&(_, k)| matches!(k, Key::Const(_))));
-    Ok(Plan { cut, all, pcut, pall, before, steps: spans, fused, texts, made_head, cat_head, first_consts })
+    Ok(Plan { cut, all, pcut, pall, before, steps: spans, fused, texts, made_head, cat_head, anti, first_consts })
 }
 
 /// A rule's chain of parts (`chain`): each part's kind (every step's, `kinds`; an offering walk's, `cut`), the slots
@@ -1126,6 +1130,7 @@ struct Chain {
     texts: Vec<Option<TextPart>>,
     made_head: Vec<usize>,
     cat_head: Vec<(usize, usize)>,
+    anti: Vec<(usize, usize)>,
 }
 
 /// The parts of `j`'s steps, built or not, as the device's plan of them stages them (the shape's one form): an atom
@@ -1141,7 +1146,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     let cut = tail(j);
     let (mut kinds, mut before, mut spans, mut fuseds, mut texts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut bound: Vec<usize> = Vec::new();
-    let mut ts = TextState { held: Vec::new(), made: Vec::new(), extra: j.nslots, last: None };
+    let mut ts = TextState { held: Vec::new(), made: Vec::new(), extra: j.nslots, last: None, anti: Vec::new() };
     // Where the steps past the tail are one witness, as the device stages them: its part's place, and its step.
     let mut witness: Option<(usize, usize)> = None;
     let mut whole = true;
@@ -1179,6 +1184,12 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         }
         for s in &steps[i..i + span] {
             bound.extend(binds_of(s));
+        }
+        // A made text's atom for its negated atoms (`Plan::anti`): bound as its text is, carried to them.
+        for &(_, to) in &ts.anti {
+            if !bound.contains(&to) {
+                bound.push(to);
+            }
         }
         i += span;
     }
@@ -1219,7 +1230,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
             fuseds.push(None);
             texts.push(None);
         }
-        Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds, texts, made_head, cat_head }
+        Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds, texts, made_head, cat_head, anti: ts.anti }
     } else {
         // Past the tail one witness: its parts each make at most one row a binding (a filter, a map, a semi- or
         // anti-join, an aggregate), so the walk's first row made ends nothing they would make; a last step there that
@@ -1237,7 +1248,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         }
         // A joined head's text is made of the binding's every slot: the offering walk (its last step a semi-join) walks.
         let cut = one.then_some(k).filter(|_| cat_head.is_empty());
-        Chain { kinds: Some(kinds), cut, before, steps: spans, fused: fuseds, texts, made_head, cat_head }
+        Chain { kinds: Some(kinds), cut, before, steps: spans, fused: fuseds, texts, made_head, cat_head, anti: ts.anti }
     };
     Ok(c)
 }
@@ -1290,6 +1301,8 @@ struct TextState {
     made: Vec<usize>,
     extra: usize,
     last: Option<usize>,
+    /// Each made text a negated atom reads and the slot of the atom it is (`Plan::anti`).
+    anti: Vec<(usize, usize)>,
 }
 
 impl TextState {
@@ -1315,7 +1328,9 @@ impl TextState {
         }
     }
     fn mentions_text(&self, step: &Step) -> bool {
-        self.made.iter().chain(self.held.iter().map(|(s, _)| s)).any(|&x| step.mentions(x))
+        // A negated atom reads a made text's atom from a slot of its own (`anti_step`).
+        let anti = |x: usize| matches!(step, Step::Atom { neg: true, .. }) && self.anti.iter().any(|a| a.0 == x);
+        self.made.iter().chain(self.held.iter().map(|(s, _)| s)).any(|&x| step.mentions(x) && !anti(x))
     }
 }
 
@@ -1382,8 +1397,14 @@ fn generic_fn(step: &Step) -> bool {
 /// it, a text function of it, a comparison of it (`text_step` checks the form of each). The head reads it as its
 /// atom (`Out::Made`).
 fn made_readers(j: &JoinRule, i: usize, x: usize) -> Result<(), &'static str> {
+    made_readers_but(j, i, x, false)
+}
+
+/// `made_readers`, a negated atom keyed by it read too where `neg` (its key the atom it is, `Plan::anti`).
+fn made_readers_but(j: &JoinRule, i: usize, x: usize, neg: bool) -> Result<(), &'static str> {
     for s in j.steps[i + 1..].iter().filter(|s| s.mentions(x)) {
         let ok = match s {
+            Step::Atom { neg: true, binds, .. } if neg => binds.iter().all(|&(_, y)| y != x),
             Step::Eq { .. } | Step::Ne { .. } => true,
             Step::Test { op, p, .. } if literal_test(op) => !matches!(p, Key::Slot(y) if *y == x),
             // Any other test reads its texts from the book (`TextPart::Test`).
@@ -1401,6 +1422,14 @@ fn made_readers(j: &JoinRule, i: usize, x: usize) -> Result<(), &'static str> {
         }
     }
     Ok(())
+}
+
+/// A negated atom's key `k` (`Plan::anti`): a made text's slot read as the slot of the atom it is.
+fn anti_key(anti: &[(usize, usize)], k: Key) -> Key {
+    match k {
+        Key::Slot(x) => Key::Slot(anti.iter().find(|a| a.0 == x).map_or(x, |a| a.1)),
+        k => k,
+    }
 }
 
 /// Step `i`'s parts where it makes or compares texts, as the device stages it (`device::compile`'s cats, text
@@ -1466,14 +1495,24 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
                 return Some(Err("a node's text of an unbound slot or a text"));
             }
             let found = finds(true);
+            let mut parts = Vec::with_capacity(2);
             if !found {
-                if let Err(e) = made_readers(j, i, *out) {
-                    return Some(Err(e));
+                if made_readers(j, i, *out).is_err() {
+                    // Read by a negated atom too: its atom, else `NO_ATOM`, into a slot of the class's own first, which
+                    // the negated atoms' keys read (`anti_step`).
+                    if let Err(e) = made_readers_but(j, i, *out, true) {
+                        return Some(Err(e));
+                    }
+                    let to = ts.extra;
+                    ts.extra += 1;
+                    ts.anti.push((*out, to));
+                    parts.push((Kind::NodeText, 0, Some(TextPart::Node { from, to, found: true, none: true })));
                 }
                 ts.made.push(*out);
             }
             ts.last = Some(*out);
-            Some(Ok(vec![(Kind::NodeText, 1, Some(TextPart::Node { from, to: *out, found }))]))
+            parts.push((Kind::NodeText, 1, Some(TextPart::Node { from, to: *out, found, none: false })));
+            Some(Ok(parts))
         }
         Step::Func { name, kinds, args, out, bind, .. } if made_fn(name).is_some() => {
             use crate::code_rule_dsl::logic::strings::functions::Kind as Of;
@@ -2239,7 +2278,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 continue;
             }
             Kind::NodeText => {
-                let Some(TextPart::Node { from, to, found }) = plan.texts[q + shift] else { unreachable!("a node text's part (`text_step`)") };
+                let Some(TextPart::Node { from, to, found, none }) = plan.texts[q + shift] else { unreachable!("a node text's part (`text_step`)") };
                 let book = book.clone().expect("a text part's book");
                 let src = node_srcs[i].as_deref();
                 // The walk's read (`node_read_ref`): a text lent from its tape, or one the source makes; none, no row.
@@ -2255,7 +2294,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 if let Some(v) = preset_of(from) {
                     p = p.of_node(v);
                 }
-                parts.push(Part::NodeText(if found { p.found(atoms, atom_hash) } else { p }));
+                if found {
+                    p = p.found(atoms, atom_hash);
+                }
+                parts.push(Part::NodeText(if none { p.or_none() } else { p }));
                 super::run_counts().class_node_texts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 continue;
             }
@@ -2327,7 +2369,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                             .iter()
                             .map(|&(_, k)| match k {
                                 Key::Slot(x) if !before.contains(&x) => WKey::Col(binds.iter().find(|&&(_, b)| b == x).expect("a probe's key the first atom's column (`witness_at`)").0 as u32),
-                                k => match val(k) {
+                                k => match val(anti_key(&plan.anti, k)) {
                                     Val::Slot(x) => WKey::Slot(x),
                                     Val::Const(v) => WKey::Const(v),
                                 },
@@ -2336,7 +2378,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         (witness_reader(j, store, ps, pk, pt), wk, *neg)
                     })
                     .collect();
-                parts.push(Part::Witness(WitnessSetup::over(witness_reader(j, store, src, keys, tests), keys.iter().map(|&(_, k)| val(k)).collect(), probes)));
+                parts.push(Part::Witness(WitnessSetup::over(witness_reader(j, store, src, keys, tests), keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), probes)));
                 continue;
             }
             Kind::Agg => {
@@ -2348,7 +2390,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     cols.len() - 1
                 }));
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-                let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), q)).collect();
+                let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(anti_key(&plan.anti, k)), q)).collect();
                 let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, None), kv, prog);
                 let kind = match kind {
                     ScalarKind::Count => 0,
@@ -2394,7 +2436,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             let probed = ordered(j, store, src, &kcols, cols.clone(), if first { range } else { None });
             let reader = Viewed { probed, nkeys: keys.len(), ends, tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0) };
             let carry = if first { Vec::new() } else { before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect() };
-            let v = ViewSetup::over(reader, keys.iter().map(|&(_, k)| val(k)).collect(), cols, prog, carry);
+            let v = ViewSetup::over(reader, keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), cols, prog, carry);
             parts.push(match kind {
                 Kind::ViewScan => Part::ViewScan(v),
                 Kind::ViewJoin => Part::ViewJoin(v),
@@ -2424,7 +2466,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 })
             } else {
                 // Its rows found for each binding (`First::ids`).
-                let key = keys.iter().map(|&(_, k)| val(k)).collect();
+                let key = keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect();
                 first = Some(First { probed: ordered(j, store, src, &kcols, kcols.clone(), range), key, ends, only, kv: RefCell::new(Vec::new()) });
                 None
             };
@@ -2446,7 +2488,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         if let Some(f) = fused {
             fuse_into(&mut cols, &mut prog, f, &|c| c, &val, None);
         }
-        let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(i, &(_, k))| (val(k), i)).collect();
+        let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(i, &(_, k))| (val(anti_key(&plan.anti, k)), i)).collect();
         let test = matches!(kind, Kind::Semi | Kind::Anti) && prog.tests.is_empty() && prog.binds.is_empty() && cols.len() == kcols.len() && range.is_none();
         let probe = ProbeSetup::over(ordered_as(j, store, src, &kcols, cols, range, test), kv, prog).bounded(ends);
         // A match carries the slots bound before its step: its steps' before it, and a binding's.
@@ -3229,7 +3271,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     None if keys.is_empty() => (CPW_ROWS, 0, 0),
                     None => return Err("a view probed by no walk of it (its index is the program's)"),
                 };
-                let kv: Vec<(Val, usize)> = vkeys.iter().zip(keyed).map(|(&(_, k), &c)| (val(k), c)).collect();
+                let kv: Vec<(Val, usize)> = vkeys.iter().zip(keyed).map(|(&(_, k), &c)| (val(anti_key(&plan.anti, k)), c)).collect();
                 if matches!(kind, Kind::Scan | Kind::ViewScan) && kv.iter().any(|(v, _)| matches!(v, Val::Slot(_))) {
                     return Err("a first atom keyed by a slot");
                 }
@@ -3313,7 +3355,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                         return Err("a first atom keyed by constants over a component's rows");
                     }
                     let index = index_or_wanted(&b, &key, c.parts.len(), c.blocks.len(), &mut c.wants)?;
-                    let kv = keys.iter().enumerate().map(|(q, &(_, k))| match val(k) {
+                    let kv = keys.iter().enumerate().map(|(q, &(_, k))| match val(anti_key(&plan.anti, k)) {
                         Val::Const(v) => Ok((v, owned[q])),
                         Val::Slot(_) => Err("a first atom keyed by a slot"),
                     }).collect::<std::result::Result<Vec<(i64, usize)>, _>>()?;
@@ -3321,7 +3363,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 } else {
                     // No keys: every row, by id (`cp_bucket`), no index; a head's through its map.
                     let index = if key.is_empty() || over.is_some() { 0 } else { index_or_wanted(&b, &key, c.parts.len(), c.blocks.len(), &mut c.wants)? };
-                    let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
+                    let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(anti_key(&plan.anti, k)), owned[q])).collect();
                     let p = headed(ClassPart::probe(at, index, &kv, &owned[nk..], &prog)?);
                     screened(j, src, &cols, nk, &mut c, p)
                 };
@@ -3342,7 +3384,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 let nk = keys.len();
                 let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
                 let index = if key.is_empty() || over.is_some() { 0 } else { index_or_wanted(&b, &key, c.parts.len(), c.blocks.len(), &mut c.wants)? };
-                let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
+                let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(anti_key(&plan.anti, k)), owned[q])).collect();
                 let kind = match kind {
                     ScalarKind::Count => 0,
                     ScalarKind::Min => 2,
@@ -3383,7 +3425,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     TextPart::Op { x, y, op: o, keep, split } => ClassPart::text_op(op(x), op(y), o, keep, split)?,
                     // A node's text whole, read where its document's source lies through the long-text nodes' view in
                     // place (`Source::node_texts_in_place`), as the program's node-text `ROWTEXT` reads it.
-                    TextPart::Node { from, to, found } => {
+                    TextPart::Node { from, to, found, none } => {
                         let Step::Func { texts, .. } = step else { return Err("a node's text of no function") };
                         let h = texts.as_ref().ok_or("a node's text of no long-text nodes bound")?;
                         let src = match &**j.bound(h) {
@@ -3393,7 +3435,8 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                         let view = src.and_then(|s| s.node_texts_in_place()).ok_or("a node's text with no node view in place")?;
                         let dir = view.dir_ref().ok_or("a node view's directory in no block")?;
                         c.views.push((c.parts.len(), view, None));
-                        ClassPart::made_text(Opnd::Node(Val::Slot(from)), Make::Copy, to, found)?.node_view(dir)
+                        let p = ClassPart::made_text(Opnd::Node(Val::Slot(from)), Make::Copy, to, found)?.node_view(dir);
+                        if none { p.or_none() } else { p }
                     }
                     TextPart::Func { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => return Err("a text part the device has no form of"),
                 }
@@ -3414,7 +3457,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 let nk = keys.len();
                 let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
                 let index = if key.is_empty() || over.is_some() { 0 } else { index_or_wanted(&b, &key, c.parts.len(), c.blocks.len(), &mut c.wants)? };
-                let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
+                let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(anti_key(&plan.anti, k)), owned[q])).collect();
                 c.texts = true;
                 let mut part = ClassPart::strjoin(b.at as u64, index, &kv, &owned[nk..], &prog, xp, &byp, Opnd::Sym(Val::Const(*sep)), to, test)?;
                 if let Some((h, d)) = over {

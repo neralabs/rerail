@@ -6,7 +6,7 @@
 use crate::capture::{Capture, HeadCol};
 use crate::chunk::{CHUNK, Chunk};
 use crate::class::{Part, SLOTS};
-use crate::device::{ARITH, CONST, CPO_CAT, CPO_DOT, CPO_MADE, CPO_NONE, CPO_SYM, CPT_BETWEEN, CPT_CAT, CPT_COPY, CPT_DIGITS, CPT_DOT, CPT_REPLACE, ClassPart, DOC, NONE, SLOT};
+use crate::device::{ARITH, CONST, CPO_CAT, CPO_DOT, CPO_MADE, CPO_NONE, CPO_SYM, CPT_BETWEEN, CPT_CAT, CPT_COPY, CPT_DIGITS, CPT_DOT, CPT_FOUND_OR_NONE, CPT_REPLACE, ClassPart, DOC, NONE, SLOT};
 use crate::parts::{AggSetup, At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
 use crate::rowprog::{Bind, Read, RowProg, Src};
 use crate::text::{Book, Make, MadeTextSetup, Opnd, TextIsSetup, TextOpSetup, Texts};
@@ -349,7 +349,11 @@ pub fn run_counting(c: &Capture, atoms: *const u8, class: Runner<'_>, counting: 
                 };
                 let x = x.unwrap_or(Opnd::Sym(Val::Const(0)));
                 let m = MadeTextSetup::new(atoms, book.clone(), x, make, p.tto as usize);
-                Part::MadeText(if p.tfound != 0 { m.found(atom_hash) } else { m })
+                Part::MadeText(match p.tfound {
+                    0 => m,
+                    CPT_FOUND_OR_NONE => m.found(atom_hash).or_none(),
+                    _ => m.found(atom_hash),
+                })
             }
             "TextIs" => {
                 let range = slot_of(opnd(p, 0))?;

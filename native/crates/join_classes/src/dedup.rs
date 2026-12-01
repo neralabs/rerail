@@ -107,29 +107,8 @@ impl DedupChoice {
 pub const BITMAP_BITS_MAX: u32 = 24;
 
 /// The held map past which a set head's dedup reads its held filter first (`Filtered`): far past a core's cache, where
-/// a probe of a row it does not hold misses it. A test thread's `set_filter_map_bytes` its own.
+/// a probe of a row it does not hold misses it.
 pub const FILTER_MAP_BYTES: usize = 4 << 20;
-
-#[cfg(feature = "test-hooks")]
-thread_local! {
-    /// A test thread's `FILTER_MAP_BYTES` (`set_filter_map_bytes`).
-    static FILTER_BYTES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
-/// A test thread's map size past which a held filter is read first (`filter_map_bytes`).
-#[cfg(feature = "test-hooks")]
-pub fn set_filter_map_bytes(bytes: Option<usize>) {
-    FILTER_BYTES.set(bytes);
-}
-
-/// The held map past which a held filter is read first: `FILTER_MAP_BYTES`, or a test thread's.
-pub fn filter_map_bytes() -> usize {
-    #[cfg(feature = "test-hooks")]
-    if let Some(b) = FILTER_BYTES.get() {
-        return b;
-    }
-    FILTER_MAP_BYTES
-}
 
 /// A set head's dedup chosen from its facts: a head held as bits sorts its keys; one row a round, its first probed;
 /// rows made once, each probed; else one table. Its codec its key's (`set_codec`); its held filter read before its map
@@ -145,7 +124,7 @@ pub fn choose(f: &DedupFacts) -> DedupChoice {
     } else {
         DedupMethod::Whole
     };
-    let filtered = method != DedupMethod::BitmapSort && held_filter && map_bytes >= filter_map_bytes();
+    let filtered = method != DedupMethod::BitmapSort && held_filter && map_bytes >= FILTER_MAP_BYTES;
     DedupChoice { method, codec: set_codec(key_bits), filtered }
 }
 
@@ -185,7 +164,7 @@ mod tests {
     /// A map far past a core's cache, its statistics keeping a held filter: read behind it (`Filtered`). Neither alone.
     #[test]
     fn a_set_dedups_large_map_with_a_held_filter_is_filtered() {
-        let big = FILTER_MAP_BYTES.max(filter_map_bytes());
+        let big = FILTER_MAP_BYTES;
         assert!(!choose(&no_facts()).filtered);
         assert!(!choose(&DedupFacts { map_bytes: big, ..no_facts() }).filtered);
         assert!(!choose(&DedupFacts { held_filter: true, ..no_facts() }).filtered);
