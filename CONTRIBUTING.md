@@ -509,7 +509,8 @@ Open a pull request against `main` that links its issue, if it has one. Changes 
 - `npm run report:hotspots -- --branch` says whether the change touches a refactor candidate: a code file that at
   least 10 bug fixes changed on `main` in the last 21 days, when they were at least half of the pull requests that
   changed it. When it names one, say so in the pull request; a coding agent also tells the person it works for. It
-  never blocks a merge, and the **Refactor candidates** check shows the same on the pull request.
+  never blocks a merge, and the **Refactor candidates** check shows the same on the pull request. From a fork, pass
+  `--ref upstream/main` (or whatever remote names this repository), since `origin/main` is the fork's own.
 
 Whoever merges the Release pull request checks the same of the release as a whole
 ([docs/release.md](docs/release.md#before-merging)).

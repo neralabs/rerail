@@ -186,8 +186,9 @@ function main(argv) {
   const git = (...args) => execFileSync("git", ["-c", "core.quotePath=false", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 30 });
   const { until: date, ref = "origin/main", head, branch, json } = options(argv);
   const root = git("rev-parse", "--show-toplevel").trim();
-  if (date !== undefined && Number.isNaN(Date.parse(`${date}T23:59:59Z`))) throw new Error(`--until takes a date as yyyy-mm-dd, not ${date}`);
   const until = date === undefined ? new Date() : new Date(`${date}T23:59:59Z`);
+  // A day that does not exist (2026-02-31) would roll over into the next month.
+  if (date !== undefined && (Number.isNaN(until.getTime()) || until.toISOString().slice(0, 10) !== date)) throw new Error(`--until takes a date as yyyy-mm-dd, not ${date}`);
   const since = new Date(until.getTime() - WINDOW_DAYS * DAY);
   const generated = parseManifest(readFileSync(resolve(root, MANIFEST), "utf8"));
   const log = git("-C", root, "log", ...LOG_ARGS, `--since=${since.toISOString()}`, `--until=${until.toISOString()}`, ref);
@@ -196,19 +197,23 @@ function main(argv) {
     process.stdout.write(render(map));
     return;
   }
-  // What the branch changes since it left `ref`: up to --head, or with the working tree's uncommitted changes.
+  // What the branch changes since it left `ref`: up to --head, or with the working tree's uncommitted changes. A file it
+  // deletes is left out: deleting or splitting a candidate is the refactor, not one more patch to it.
   const base = git("-C", root, "merge-base", ref, head ?? "HEAD").trim();
-  const changed = git("-C", root, "diff", "--name-only", "--no-renames", base, ...(head === undefined ? [] : [head])).split("\n");
+  const changed = git("-C", root, "diff", "--name-only", "--no-renames", "--diff-filter=d", base, ...(head === undefined ? [] : [head])).split("\n");
   const found = candidates(map, changed);
   if (json) process.stdout.write(found === undefined ? "" : JSON.stringify(found));
-  else process.stdout.write(found === undefined ? "No refactor candidate: this branch changes no file that keeps needing bug fixes.\n" : `${found.title}\n\n${found.summary}`);
+  else if (found === undefined) process.stdout.write(`No refactor candidate: this branch changes no file that keeps needing bug fixes (${ref}, ${day(map.start)} to ${day(map.end)}).\n`);
+  else process.stdout.write(`${found.title}\n\n${found.summary}`);
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
     main(process.argv.slice(2));
   } catch (error) {
-    console.error(`hotspots: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+    // A failed git's message is its command line; what git said is on its standard error.
+    const said = error instanceof Error && "stderr" in error ? String(error.stderr).trim() : "";
+    console.error(`hotspots: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}${said ? `\n${said}` : ""}`);
     process.exitCode = 1;
   }
 }
