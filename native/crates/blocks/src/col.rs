@@ -988,7 +988,7 @@ impl IntCol {
             }
             // A few places (a probe's candidates scattered over a relation's chunks come one or two to a chunk): each
             // read from the descriptor's fields (`get`), no `Dec` made for them.
-            _ if at.len() <= 2 => out.iter_mut().zip(at).for_each(|(o, &i)| *o = self.get(i as usize)),
+            _ if at.len() <= 2 => out.iter_mut().zip(at).for_each(|(o, &i)| *o = self.get_any(i as usize)),
             _ => self.dec().gather(at, out),
         }
     }
@@ -1009,6 +1009,24 @@ impl IntCol {
     /// and shift inlined, not a call a value (the joins' `IntCol::get`, 1.75% of their time, was the call itself).
     #[inline(never)]
     fn get_coded(&self, i: usize) -> i64 {
+        self.get_any(i)
+    }
+
+    /// Values `lo..lo + out.len()` into `out`, in order, its kind resolved once for them all: a plain packing
+    /// unpacked (`unpack`), the others decoded as a window (`Dec::fill`), not a `get` (and its call and its
+    /// descriptor's fields) a value.
+    #[inline]
+    pub fn read_range(&self, lo: usize, out: &mut [i64]) {
+        match self.tag {
+            CONST => out.fill(self.base),
+            PACK => unpack(self.data.as_slice(), lo, self.bits, u64::MAX >> (64 - self.bits), self.base, out),
+            _ => self.dec().fill(lo, out),
+        }
+    }
+
+    /// `get` of any kind, inlined where it is called (a gather's few places, `gather`).
+    #[inline(always)]
+    fn get_any(&self, i: usize) -> i64 {
         match self.tag {
             CONST => self.base,
             PACK => self.base.wrapping_add(rd(self.data.as_slice(), i, self.bits, u64::MAX >> (64 - self.bits)) as i64),
@@ -1359,7 +1377,7 @@ impl Dec<'_> {
     pub fn fill(&self, lo: usize, out: &mut [i64]) {
         match self.tag {
             CONST => out.fill(self.base),
-            PACK => out.iter_mut().enumerate().for_each(|(j, o)| *o = self.val(lo + j)),
+            PACK => unpack(self.data, lo, self.bits, self.mask, self.base, out),
             RUNS => {
                 let (mut k, mut i) = (if lo == 0 { 0 } else { self.run_of(lo) }, 0);
                 while i < out.len() {
@@ -1524,6 +1542,9 @@ mod tests {
                 let mut out = vec![0i64; m];
                 d.fill(lo, &mut out);
                 assert_eq!(&out[..], &v[lo..lo + m], "{} from {lo}", c.tag_name());
+                out.fill(0);
+                c.read_range(lo, &mut out);
+                assert_eq!(&out[..], &v[lo..lo + m], "{} read as a range from {lo}", c.tag_name());
             }
             gathers_back(c, v);
         }

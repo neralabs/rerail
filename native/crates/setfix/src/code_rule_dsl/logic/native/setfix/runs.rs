@@ -782,7 +782,7 @@ pub(super) struct Found<'a> {
 }
 
 impl<'a> Found<'a> {
-    fn add(&mut self, s: Part<'a>) {
+    pub(super) fn add(&mut self, s: Part<'a>) {
         self.len += s.len();
         if self.n < self.first.len() {
             self.first[self.n] = s;

@@ -379,6 +379,22 @@ impl Site for SetfixSite {
             }
             (Rows::Comp(rel), None) => rel.data.read_range(col, r.lo + from, out),
             (Rows::In(rel), None) if rel.view.is_none() => rel.rows.read_range(col, r.lo + from, out),
+            // A list of ids (a scan's rows in an order, `Held::ids`): gathered a batch at a time where they lie, not a
+            // `value` each.
+            (Rows::Comp(_) | Rows::In(_), Some(_)) if !matches!(r.rows, Rows::In(rel) if rel.view.is_some()) => {
+                let mut ids = [0u32; 256];
+                for (b, os) in out.chunks_mut(ids.len()).enumerate() {
+                    let at = from + (b * ids.len()) as u32;
+                    for (j, x) in ids[..os.len()].iter_mut().enumerate() {
+                        *x = r.id(at + j as u32);
+                    }
+                    match r.rows {
+                        Rows::Comp(rel) => rel.data.gather(col, &ids[..os.len()], os),
+                        Rows::In(rel) => rel.rows.gather(col, &ids[..os.len()], os),
+                        Rows::Source(_) => unreachable!("matched a relation's rows"),
+                    }
+                }
+            }
             _ => {
                 for (i, x) in out.iter_mut().enumerate() {
                     *x = value(r.rows, r.id(from + i as u32), col);
@@ -406,6 +422,16 @@ impl Site for SetfixSite {
                         *x = r.id(p);
                     }
                     rel.rows.gather(col, &ids[..rs.len()], os);
+                }
+            }
+            // A relation of the component's: its rows where they lie, gathered the same way (each was a `get`).
+            Rows::Comp(rel) if col != PAIR => {
+                let mut ids = [0u32; 256];
+                for (rs, os) in rows.chunks(ids.len()).zip(out.chunks_mut(ids.len())) {
+                    for (x, &(_, p)) in ids.iter_mut().zip(rs) {
+                        *x = r.id(p);
+                    }
+                    rel.data.gather(col, &ids[..rs.len()], os);
                 }
             }
             _ => {

@@ -301,8 +301,16 @@ impl ColRead {
             let (chunk, place) = chunk_of(i, self.min_log);
             let n = ((chunk_rows(chunk, self.min_log) - place as u64).min(u64::from(hi - i))) as usize;
             // A sealed chunk's values lie packed (decision 0622): read as `get` reads them.
+            // Decoded a window at a time (`IntCol::read_range`), its kind resolved once a window, not a call a value.
             if let Some(sealed) = d.sealed(chunk) {
-                (place..place + n).for_each(|q| f(sealed.get(q)));
+                let mut buf = [0i64; 256];
+                let mut q = place;
+                while q < place + n {
+                    let m = (place + n - q).min(buf.len());
+                    sealed.read_range(q, &mut buf[..m]);
+                    buf[..m].iter().for_each(|&v| f(v));
+                    q += m;
+                }
                 i += n as u32;
                 continue;
             }

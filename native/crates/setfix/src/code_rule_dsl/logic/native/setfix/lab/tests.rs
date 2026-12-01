@@ -173,6 +173,7 @@ use rerail_blocks::vector::Vector;
             for &mode in &modes {
                 super::super::set_class_mode(mode);
                 let _ = super::super::runs::take_built();
+                let _ = super::super::take_probed_whole();
                 let (mut best, mut counts, mut right) = (f64::INFINITY, Vec::new(), true);
                 // Timed without the write-back (the rows into SQLite's tables, no part of the join), then once untimed
                 // with it, its tables' rows checked against the run's.
@@ -207,7 +208,7 @@ use rerail_blocks::vector::Vector;
                 }
                 // The rows the orders' runs were built of (`runs::take_built`), every repeat of this side.
                 let [in_place, led, sorted] = super::super::runs::take_built();
-                println!("    mode {mode}: order rows taken in place {in_place}, sorted within ties only {led}, sorted {sorted}");
+                println!("    mode {mode}: order rows taken in place {in_place}, sorted within ties only {led}, sorted {sorted}; probes of whole rows by the set {}", super::super::take_probed_whole());
                 sides.push((best, counts, right, repeats));
             }
             super::super::set_class_mode(0);
