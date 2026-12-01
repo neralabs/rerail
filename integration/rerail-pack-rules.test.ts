@@ -1,7 +1,7 @@
 /**
  * Rules written in `.rerail` fire in a Claude Code session and in `rerail scan`: the built hook replays a session's
  * events against a daemon of this build in this file's own Rerail home, as `claude-hook-rules.test.ts` does. The
- * repository runs the fixture pack `rr-sample` from this checkout, approved, with `rr-sample-print-call` set to Log and
+ * repository runs the fixture pack `rr-sample` from this checkout, with `rr-sample-print-call` set to Log and
  * `rr-sample-assert` turned off in `app/off/`, beside the complexity pack's JSON rules.
  *
  * A `.rerail` run goes on after the edit, on the files on disk, once the checkout is quiet or the turn ends: the test
@@ -212,9 +212,7 @@ beforeAll(async () => {
   await git(["add", "."]);
   await git(["commit", "-q", "-m", "base"]);
   await rerail(["packs", "add", fixturesPath("packs", "rr-sample")]);
-  await rerail(["rules", "approve", "@neralabs/rerail-pack-rr-sample"]);
   await rerail(["packs", "add", join(PACKAGE_ROOT, "packs", "complexity")]);
-  await rerail(["rules", "approve", "@neralabs/rerail-pack-complexity"]);
   const repositoryKey = setUpTestRepository(repo, { packs: ["rr-sample", "complexity"] });
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
