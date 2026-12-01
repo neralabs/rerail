@@ -90,8 +90,8 @@ none, say the comparison could not be made.
 
 You write two files, the ones the prompt names: `<out>/findings/<name>.json` and `<out>/edits/<name>.json`, by
 absolute path. Never write another file: not another agent's, the baseline, the status or the work tree (the
-orchestrator applies your edits, and the run's guard refuses the rest). Write both files whole again after each entry
-you finish, so a batch the turn cap cuts short keeps what you checked.
+orchestrator applies your edits, and the run's guard refuses the rest). After each entry you finish, write both files
+whole again, both Writes in one message, so a batch the turn cap cuts short keeps what you checked.
 
 The findings file holds `{ "findings": [...] }`, each finding on two lines, `item` and `status` on the first and
 `evidence` on the second, as here: the orchestrator reads them with Grep.
@@ -117,8 +117,9 @@ The edits file holds every edit you propose, `{ "edits": [...] }`, an empty arra
   no context lines. Copy it from the file as Read shows it, without Read's line-number prefix. To remove a bullet,
   make `old` the whole bullet with its newline and `new` empty; to move one, remove it and add it after the bullet or
   heading it follows.
-- Paths are repository-relative; in JSON strings, a newline is `\n`. Edits apply in order, all or none, and other
-  agents' edits may land first: choose an `old` that only your change touches.
+- Paths are repository-relative; in JSON strings, a newline is `\n`. Edits apply in order, all or none, each `old`
+  matched against the text your earlier edits leave; other agents' edits may land first: choose an `old` that only
+  your change touches.
 
 Then reply with one line and nothing else: `wrote <n> findings, <m> edits`, or `failed: <why>` when you could not
 write them. When the orchestrator sends edits back, read the files again, write your new edits to the file it names,

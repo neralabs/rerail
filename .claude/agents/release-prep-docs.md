@@ -97,8 +97,9 @@ The edits file holds every edit you propose, `{ "edits": [...] }`, an empty arra
   no context lines. Copy it from the file as Read shows it, without Read's line-number prefix.
 - `{ "path", "create": "<whole text>" }` adds a file; `{ "path", "delete": true }` removes one. A rename is a delete
   plus a create.
-- Paths are repository-relative; in JSON strings, a newline is `\n`. Edits apply in order, all or none, and other
-  agents' edits may land first: choose an `old` that only your change touches.
+- Paths are repository-relative; in JSON strings, a newline is `\n`. Edits apply in order, all or none, each `old`
+  matched against the text your earlier edits leave; other agents' edits may land first: choose an `old` that only
+  your change touches.
 
 Then reply with one line and nothing else: `wrote <n> findings, <m> edits`, or `failed: <why>` when you could not
 write them. When the orchestrator sends edits back, read the files again, write your new edits to the file it names,
