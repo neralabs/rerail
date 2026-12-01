@@ -155,6 +155,9 @@ test.describe("History by session", () => {
   test("mature: every time in the transcript ends at the same right edge, in the same type, with the sheet closed or open", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "sessions" }));
     await page.locator("#content .tl .corr").first().waitFor();
+    // The cards come from the session's violations read and can show while its transcript still says Loading…; an
+    // event row comes only from the transcript's first page, so the times are counted once one is drawn.
+    await page.locator("#content .tl .evt").first().waitFor();
     const times = () => page.locator("#content .tl").evaluate(tl => [...tl.querySelectorAll<HTMLElement>(".msgrow .mt, .evt .tm")]
       .filter(time => time.offsetParent !== null && time.textContent !== "")
       .map(time => {
