@@ -156,7 +156,7 @@ The schema is [Drizzle](https://orm.drizzle.team) tables in `src/engine/storage/
 
 - `sessions`: `host`, `cwd`, `repository_id`, `started_at`, `ended_at`. `repository_id`, the checkout's repository key, attributes history to a repository.
 - `events`: `kind`, `observed_at`, `payload_json` (`{"encoding":"node:v8"}` when not JSON-representable) and `payload_v8`, a `node:v8` copy written with every payload. Reads use `payload_json`; `rerail scrub` reads the copy first.
-- `work_links`: `kind` (such as `git-branch`, `github-pr`, `linear-issue`), `reference`, optional `url`. No foreign key, so links can precede the session row.
+- `work_links`: `kind` (such as `git-branch`, `github-pr`, `linear-issue`), `reference`, optional `url`, stored with its secrets redacted (a password as `[redacted:url-password:<6 hex>]`). No foreign key, so links can precede the session row.
 - `steer_feedback`: local only; no foreign key.
 - `audits`: scope (`repository`, `touched-files`, `ai-output`), independent run mode (`steer`, `log`), session, paths, source revision, timestamps, violations and execution failures. Terminal records are immutable. Closing or reopening a session interrupts unfinished audits, keeping partial results.
 
@@ -188,7 +188,7 @@ Code-rule path filters (`scope.include`, `scope.exclude`; exclusions win) apply 
 
 `rerail scrub` covers:
 
-- **Database**: event payloads, audit findings (message, captured variables, fix text) and audit errors, in batches, then `VACUUM` in place as `rerail reset` does. An event payload whose stored text is no JSON, or an audit's failures or a result page's list that does not read (no JSON, or an item without its message or fix text), as a damaged file or a hand edit leaves it, is scrubbed as text, a list that is JSON string by string first. The command names each such list. An audit's own violations list that does not read is left as it is, since a text written there must be JSON where the violation history reads it: the command names that audit and the `sqlite3` delete that removes it, and exits 1 until it is deleted.
+- **Database**: event payloads, audit findings (message, captured variables, fix text), audit errors and work-link URLs, in batches, then `VACUUM` in place as `rerail reset` does. An event payload whose stored text is no JSON, or an audit's failures or a result page's list that does not read (no JSON, or an item without its message or fix text), as a damaged file or a hand edit leaves it, is scrubbed as text, a list that is JSON string by string first. The command names each such list. An audit's own violations list that does not read is left as it is, since a text written there must be JSON where the violation history reads it: the command names that audit and the `sqlite3` delete that removes it, and exits 1 until it is deleted.
 - **Ledgers**: each checkout's `.rerail/sessions/*/events.jsonl` (linked folders skipped). Sample text, delivery content and the steers and findings a session still owes after its memory was freed or its daemon stopped are scrubbed; a secret-holding preimage becomes its SHA-256 and size.
 - **Held steers**: `.rerail/sessions/<host>-pending/*.json`, under the hook's session lock.
 - **`daemon.log`**.
