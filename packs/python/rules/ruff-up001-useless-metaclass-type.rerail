@@ -24,4 +24,7 @@
 UP001(s) :- assign_value(s, v), unparen(v, n), text(n, "type"), kind(n, "identifier"), !assign_ann(s, _),
     count : { assign_target(s, _) } = 1, assign_target(s, t), plain_target(t, "__metaclass__").
 // The statement is the expression_statement around the assignment; remove_stmt leaves `pass` in an emptied body.
-remove(s) :- child(st, s, 0), kind(st, "expression_statement") => remove_stmt(st).
+// remove_stmt keeps a `;` after the statement, so `__metaclass__ = type; x = 1` would become `; x = 1`: no fix there.
+remove(s) :- child(st, s, 0), kind(st, "expression_statement"), !semicolon_after(st) => remove_stmt(st).
+.decl semicolon_after(s: node)
+semicolon_after(s) :- token_after(s, u), text(u, ";").
