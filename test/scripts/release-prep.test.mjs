@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
 import { applySet } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits, deriveEdits, runDigest } from "../../scripts/release/prep/edits.mjs";
-import { entriesBehind, linkOnTheWay, planRun, previousRefusals, previousRun, runStart } from "../../scripts/release/prep/plan.mjs";
+import { entriesBehind, linkOnTheWay, npmViewResult, planRun, previousRefusals, previousRun, runStart } from "../../scripts/release/prep/plan.mjs";
 import { agentInputs, agentRun, askedPasses, behindShown, carriedLines, changedEntries, checkDueReason, entriesChecked, plannedPullRefusal, entriesLine, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
@@ -1033,6 +1033,41 @@ describe("previousRefusals", () => {
     expect(refused[2].reason).toMatch(/symbolic link `docs\/link.md`/u);
     expect(refused[3].reason).toMatch(/under `docs\/a.md`, which is not a directory/u);
     expect(refused[4].reason).toMatch(/not a regular file/u);
+  });
+});
+
+describe("npmViewResult", () => {
+  const name = "@neralabs/php";
+  // As npm 11 prints a package the registry does not have, under --json: the error on both streams.
+  const missing = {
+    stdout: '{\n  "error": {\n    "code": "E404",\n    "summary": "Not Found - GET https://registry.npmjs.org/@neralabs%2fphp - Not found"\n  }\n}\n',
+    stderr: "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@neralabs%2fphp - Not found\n",
+  };
+
+  it("is npm's view as it printed it", () => {
+    expect(npmViewResult(name, { failed: false, stdout: '{ "dist-tags": { "latest": "0.2.0" } }', stderr: "" })).toEqual({ "dist-tags": { "latest": "0.2.0" } });
+  });
+
+  it("is none only when npm says the package is not in the registry: an E404, on either stream", () => {
+    expect(npmViewResult(name, { failed: true, ...missing })).toBeNull();
+    expect(npmViewResult(name, { failed: true, stdout: "", stderr: missing.stderr })).toBeNull();
+    expect(npmViewResult(name, { failed: true, stdout: missing.stdout, stderr: "" })).toBeNull();
+    expect(npmViewResult(name, { failed: true, stdout: "", stderr: "npm ERR! code E404\nnpm ERR! 404 '@neralabs/php' is not in this registry.\n" })).toBeNull();
+    expect(npmViewResult(name, { failed: true, stdout: "", stderr: "npm ERR! 404 '@neralabs/php' is not in the npm registry.\n" })).toBeNull();
+  });
+
+  it("throws, naming the package, on any other failure, so the plan step stops and the next run tries again", () => {
+    const failures = [
+      { stdout: '{ "error": { "code": "E503", "summary": "Service Unavailable" } }', stderr: "npm error code E503\nnpm error 503 Service Unavailable - GET https://registry.npmjs.org/@neralabs%2fphp\n" },
+      { stdout: "", stderr: "npm error code ETIMEDOUT\nnpm error network request to https://registry.npmjs.org/@neralabs%2fphp failed\n" },
+      { stdout: "", stderr: "" },
+      { stdout: "", stderr: "npm error code E500\nnpm error 500 Internal Server Error - the body said E4040\n" },
+    ];
+    for (const failure of failures) expect(() => npmViewResult(name, { failed: true, ...failure })).toThrow(/npm view @neralabs\/php failed/u);
+  });
+
+  it("throws, naming the package, when npm succeeded but printed no JSON", () => {
+    for (const stdout of ["", "{", "<html>"]) expect(() => npmViewResult(name, { failed: false, stdout, stderr: "" })).toThrow(/npm view @neralabs\/php printed no JSON/u);
   });
 });
 

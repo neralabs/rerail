@@ -17,7 +17,8 @@
 // parent (the entries since stable whose pull requests changed a file it changed later, no Markdown or lockfile, docs
 // and tests only when they ship, which it may have made false) and unmatched.md (the bullets since stable tied to no
 // pull request), entries.md (the entries since stable, numbered: entryList, which the baseline copies), checklist.md,
-// npm.json (core's and each pack's dist-tags, keywords, repository and readme) and release-changes.md; and, when
+// npm.json (core's and each pack's dist-tags, keywords, repository and readme; null for a package npm says it does not
+// have, while any other npm failure stops the step, npmViewResult) and release-changes.md; and, when
 // RELEASE_PREP_STABLE_TREE names a folder, it checks the stable release's tag out there (a detached worktree).
 // plan.json's `paths` name the work tree, the run's folder, the stable tree and the trusted copy the model runs scripts
 // from (RELEASE_PREP_TRUSTED; the work tree in a local run). The push job never reads this plan: push.mjs reads the
@@ -181,6 +182,43 @@ export function previousRefusals(edits, lstat) {
   return { kept: edits.filter((edit) => !reasons.has(editPath(edit))), refused: [...reasons].map(([path, reason]) => ({ path, reason })) };
 }
 
+/** The error code a failed `npm view --json` printed on stdout (`{ "error": { "code" } }`), or null. */
+function jsonErrorCode(stdout) {
+  try {
+    return JSON.parse(stdout)?.error?.code ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a failed `npm view`'s `stdout` and `stderr` say the package is not in the registry: an E404, as the code line
+ * on stderr or the JSON error on stdout, or npm's older "is not in this registry". Nothing else is: a 5xx, a timeout or
+ * a network error says nothing of whether the package is published.
+ */
+const notPublished = ({ stdout, stderr }) => /^npm (?:error|ERR!) code E404[ \t]*$/mu.test(stderr) || jsonErrorCode(stdout) === "E404" || /is not in (?:this|the npm) registry/u.test(stderr);
+
+/** The first line of `text` that holds anything, trimmed and cut to 300 characters, or "no output". */
+const firstLine = (text) => (text.split("\n").map((line) => line.trim()).find((line) => line !== "") ?? "no output").slice(0, 300);
+
+/**
+ * npm's view of package `name` (context/npm.json) from a run of `npm view <name> ... --json`: whether it `failed`, and
+ * its `stdout` and `stderr`. Null only when npm says the package is not in the registry (`notPublished`: a pack not
+ * published yet); any other failure, or output that is not JSON, throws naming the package, so the plan step stops and
+ * the next run tries again rather than telling the model npm has nothing.
+ */
+export function npmViewResult(name, { failed, stdout, stderr }) {
+  if (failed) {
+    if (notPublished({ stdout, stderr })) return null;
+    throw new Error(`npm view ${name} failed: ${firstLine(stderr)}`);
+  }
+  try {
+    return JSON.parse(stdout);
+  } catch (error) {
+    throw new Error(`npm view ${name} printed no JSON: ${error.message}`);
+  }
+}
+
 /* v8 ignore start: the CLI shell over planRun, exercised by running it against a throwaway repository. */
 /** The most a file read from git may hold, in bytes. */
 const READ_LIMIT = 256 * 1024 * 1024;
@@ -281,14 +319,21 @@ const shippingNumbers = (lines) => lines.map((line) => Number(/^- #(\d+) /u.exec
 /** The first core release tag that has `sha`, or "" with none. */
 const firstTag = (sha) => run("git", ["tag", "--contains", sha, "--list", "v*", "--sort=creatordate"]).split("\n")[0] ?? "";
 
-/** npm's view of `name` (dist-tags, keywords, repository, readme), or null where npm has none. */
+/** How long one `npm view` may take, in milliseconds; past it, the plan step stops (npmViewResult). */
+const NPM_VIEW_TIMEOUT = 120_000;
+
+/** npm's view of `name` (dist-tags, keywords, repository, readme): null where npm has none, and a throw when npm could not say (npmViewResult). */
 function npmView(name) {
+  const args = ["view", name, "dist-tags", "keywords", "repository", "readme", "--json"];
+  let stdout;
   try {
-    // Quiet: an unpublished pack is an npm 404, which is expected.
-    return JSON.parse(execFileSync("npm", ["view", name, "dist-tags", "keywords", "repository", "readme", "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: READ_LIMIT }));
-  } catch {
-    return null;
+    // stderr is kept, not shown: an unpublished pack is an npm 404, which is expected, and npmViewResult tells it apart.
+    stdout = execFileSync("npm", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: READ_LIMIT, timeout: NPM_VIEW_TIMEOUT });
+  } catch (error) {
+    // A timeout or a failure to start leaves stderr empty: its message says what happened.
+    return npmViewResult(name, { failed: true, stdout: String(error.stdout ?? ""), stderr: String(error.stderr || error.message) });
   }
+  return npmViewResult(name, { failed: false, stdout, stderr: "" });
 }
 
 /** The npm names of core and each pack. */
