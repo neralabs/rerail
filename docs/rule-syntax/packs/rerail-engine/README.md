@@ -16,11 +16,14 @@ are information for a design, not a count to drive to zero. The vocabulary the r
 `docs/rule-syntax/lib/rust/rerail-engine.rerail`: test code (by file name, and the items `#[test]`, `#[cfg(test)]` and
 `#[cfg(any(test, …))]` apply to), operation code, a call's name and arguments.
 
+Every rule reads the new engine's crates only (the user, 2026-12-01: "you may exclude the old engine from the
+rules").
+
 ## No marks
 
 A rule names code by what the code is: its calls, its place (a test, an operation, a function that counts the move
 it makes), never by a comment beside it. No rule takes a mark that excuses a line, and a mark is a finding of its own
-(`engine-no-opt-out-marks`, over all of `native/`'s Rust): `// copy: …` (0353's kinds), `// copy (0353 step N)`,
+(`engine-no-opt-out-marks`): `// copy: …` (0353's kinds), `// copy (0353 step N)`,
 `// host point: …`, `// zeroing: fresh memory`. `check_engine_rules.py` also refuses a rule, or the rules' library,
 that reads a comment (takes a comment node, or a relation made of one): then no wording of a mark can excuse a line.
 Where a rule names code that is right, the rule is wrong; a change to a rule goes to the user first, designed: its
@@ -39,7 +42,7 @@ true and false positives, its false negatives, and what it does with each (the u
 | `engine-no-device-readback` | The user, 2026-11-30: "getting GPU memory onto the host can be terribly expensive": no `sync_host` when a launch or a flush ends. The runner's own moves (`dir.rs`, 2 lines) are reported too, until the rule says how they are told apart (left for later, 2026-12-01) | Steer |
 | `engine-host-computes-over-blocks` | The user, 2026-11-30: "all computation should be happening in operations": the host loops over no block's rows (a `for`, `while`, `loop` or iterator step whose body reads `r.get(i, c)` or `r.diff(i)`), walks no relation or trace (`Read::matching`, `Read::scan`, `live_ids`, `View::chain`, `State::chain`) and reads no tape (`reads`). A word read once (an answer, a count, a length, a reason) is not computing | Log |
 | `engine-host-hashes` | The user, 2026-11-30: "The SHAs should be calculated in parallel in an operation": no host hash | Log |
-| `engine-block-copies-kept` | Decision 0353 and AGENTS.md: "does the engine now keep the data in a second structure of its own that readers read instead?" A structure with an entry per row of a block or node of a tape, named where it is built: a field (`KEPT_ROWS`), a staging local (`STAGED_LOCAL`), a caller's buffer (`STAGED_BUFFER`), a second room (`ROOM_COPY`), a macro it cannot read (`MACRO_UNREAD`). A `Vector` of derived entries counts (the user, 2026-12-01); a relation's writer given a rule's head does not. 81 findings over 0353's scope, none false; one true finding the old engine's grouped run drops (the rule's header) | Log |
+| `engine-block-copies-kept` | Decision 0353 and AGENTS.md: "does the engine now keep the data in a second structure of its own that readers read instead?" A structure with an entry per row of a block or node of a tape, named where it is built: a field (`KEPT_ROWS`), a staging local (`STAGED_LOCAL`), a caller's buffer (`STAGED_BUFFER`), a second room (`ROOM_COPY`), a macro it cannot read (`MACRO_UNREAD`). A `Vector` of derived entries counts (the user, 2026-12-01); a relation's writer given a rule's head does not. 27 findings over the new engine's crates, none false | Log |
 
 ## Removed (2026-12-01)
 

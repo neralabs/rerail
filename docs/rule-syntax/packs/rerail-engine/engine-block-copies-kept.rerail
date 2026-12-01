@@ -1,8 +1,8 @@
-.policy "engine-block-copies-kept" revision 1
+.policy "engine-block-copies-kept" revision 2
 .description "Read a block's data where it lies: the engine keeps no second structure of its own that readers read instead."
 .language rust
 .mode log
-.scope include "native/crates/blocks/src/**/*.rs", "native/crates/delta_core/src/**/*.rs", "native/crates/delta_exec/src/**/*.rs", "native/crates/delta_device/src/**/*.rs", "native/crates/delta_twins/src/**/*.rs", "native/src/code_rule_dsl/**/*.rs", "native/crates/*/src/code_rule_dsl/logic/native/**/*.rs", "native/crates/*/src/code_rule_dsl/facts/**/*.rs", "native/crates/*/src/code_rule_dsl/transducer/packed/**/*.rs", "native/crates/*/src/code_rule_dsl/residency/**/*.rs", "native/crates/device_metal/src/**/*.rs", "native/crates/lang/src/code_rule_dsl/tape.rs", "native/crates/metal/src/**/*.rs", "native/crates/slabs/src/**/*.rs", "native/crates/facts/src/**/*.rs", "accel/src/gpu/**/*.rs", "accel/gpu/src/gpu/**/*.rs"
+.scope include "native/crates/blocks/src/**/*.rs", "native/crates/delta_core/src/**/*.rs", "native/crates/delta_exec/src/**/*.rs", "native/crates/delta_device/src/**/*.rs", "native/crates/delta_twins/src/**/*.rs"
 #include "rust/rerail-engine.rerail"
 #include "rust/names.rerail"
 // Decision 0353 and AGENTS.md: "does the engine now keep the data in a second structure of its own that readers read
@@ -39,16 +39,16 @@
 //                  parser, so the rule cannot follow it, and the finding asks for it to be written as code.
 // Test code is left out. There is no mark that excuses a finding.
 //
+// The new engine's crates only (the user, 2026-12-01: "you may exclude the old engine from the rules").
+//
 // A read is known by its method's name and arity (`get(row, column)`, `named(node)`), and by its receiver's type where
 // the file writes it (a field of a struct the file declares, a `let` with its type): a type the file does not write (a
-// method's return) is not known, and the code writes it where a false reading needs it (`made.rs`' `DocIndex`).
+// method's return) is not known, and the code writes it where a false reading needs it.
 //
-// The old engine's fault (2026-12-01): over 0353's whole scope (81 findings, none false) this rule misses one true
-// finding, `rules/…/admission/relational/syntax.rs:251` (a per-node `Vector` filled in a loop over `self.rows`), that
-// it reports over that file alone, its crate, or either half of the scope. The whole run evaluates files in groups
-// (about ten), and there `sees` drops the row for `id` at line 241, though each of its atoms holds for it there
-// (`use_of`, the `for`'s binding among its ancestors, the use in its body): the grouped join loses a row. A probe: a
-// violation `use_of(u, "id"), !sees(u, _)` in that file reports line 241 in the whole run only.
+// The runner's fault (the old engine's grouped evaluation, 2026-12-01): over the old engine's crates this rule missed
+// a true finding that it reported over that file alone or any part of the scope holding it: run over many files,
+// evaluated about ten at a time, `sees` dropped one row whose atoms each held. A probe: a violation
+// `use_of(u, x), !sees(u, _)` over the file reports the lost use in the whole run only.
 // Known misses: a `while` loop over an index is not a row loop; a fill through a function called by a name another
 // function in the scope also has is found at its write, not at its callers.
 
@@ -539,7 +539,7 @@ MACRO_UNREAD(at) :- kind(m, "macro_definition"), macro_tok(m, y), adds(y), macro
         fn freeze(rel: &Relation, n: usize, col: &mut [i64]) { rel.rows.read_col(0, n as u32, col); }
         macro_rules! gather { ($r:expr, $o:expr) => { $o.push($r.get(0, 0)) }; }
         ```
-    .fixture "native/crates/lang/src/code_rule_dsl/tape.rs" ```
+    .fixture "native/crates/delta_exec/src/tape.rs" ```
         fn housed(source: &Text) -> Home {
             place(source.len(), |out| { out.copy_from_slice(source.as_bytes()); Ok(()) })
         }
@@ -555,8 +555,8 @@ MACRO_UNREAD(at) :- kind(m, "macro_definition"), macro_tok(m, y), adds(y), macro
     .expect STAGED_BUFFER at "native/crates/delta_core/src/rows.rs":10
     .expect STAGED_BUFFER at "native/crates/blocks/src/relation.rs":1
     .expect MACRO_UNREAD at "native/crates/blocks/src/relation.rs":2
-    .expect ROOM_COPY at "native/crates/lang/src/code_rule_dsl/tape.rs":2
-    .expect ROOM_COPY at "native/crates/lang/src/code_rule_dsl/tape.rs":4
+    .expect ROOM_COPY at "native/crates/delta_exec/src/tape.rs":2
+    .expect ROOM_COPY at "native/crates/delta_exec/src/tape.rs":4
 .end
 
 .test copies_kept_edges exactly
@@ -616,7 +616,7 @@ MACRO_UNREAD(at) :- kind(m, "macro_definition"), macro_tok(m, y), adds(y), macro
 .end
 
 .test copies_kept_receivers exactly
-    .fixture "native/crates/ygraph/src/code_rule_dsl/facts/ygraph/world.rs" ```
+    .fixture "native/crates/delta_exec/src/world.rs" ```
         pub struct Shared { pub sums: Summaries, pub rows: View }
         pub struct Generic<R> { pub r: R }
         fn other(sh: &Shared, affected: &[u32]) -> Map {
@@ -650,8 +650,8 @@ MACRO_UNREAD(at) :- kind(m, "macro_definition"), macro_tok(m, y), adds(y), macro
             out
         }
         ```
-    .expect STAGED_LOCAL at "native/crates/ygraph/src/code_rule_dsl/facts/ygraph/world.rs":10
-    .expect STAGED_LOCAL at "native/crates/ygraph/src/code_rule_dsl/facts/ygraph/world.rs":15
-    .expect STAGED_LOCAL at "native/crates/ygraph/src/code_rule_dsl/facts/ygraph/world.rs":24
-    .expect STAGED_LOCAL at "native/crates/ygraph/src/code_rule_dsl/facts/ygraph/world.rs":30
+    .expect STAGED_LOCAL at "native/crates/delta_exec/src/world.rs":10
+    .expect STAGED_LOCAL at "native/crates/delta_exec/src/world.rs":15
+    .expect STAGED_LOCAL at "native/crates/delta_exec/src/world.rs":24
+    .expect STAGED_LOCAL at "native/crates/delta_exec/src/world.rs":30
 .end
