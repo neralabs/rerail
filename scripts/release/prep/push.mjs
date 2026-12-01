@@ -19,9 +19,11 @@
 // nothing the run did: the step still keeps an edit set for the next run, which the concurrency group has queued, and
 // writes the status comment with that set's digest, the watermark the run checked through and a line saying the edits
 // are not on the branch yet. After a failed lease that is the set it applied; when the head had moved already, it is
-// the agent job's set as it came (it applied on the agent's tree; the old Release commit may be gone), less every
-// edit of a path release prep does not edit, and none when the set was malformed. A kept set reaches the branch only
-// through the next push, with every refusal.
+// the agent job's set as it came (it applied on the agent's tree; the old Release commit may be gone), less every edit
+// the Release commit read now refuses as a push would (stale edits stay, for the next run to redo), and none when the
+// set was malformed or a commit by someone else is on top. Its watermark is the agent job's only while that is on the
+// way to the Release commit read now and not behind the recorded one; else the recorded one stays. A kept set reaches
+// the branch only through the next push, with every refusal.
 //
 // When the branch already holds the commit this run makes (the same tree and subject on the same Release commit), it
 // is not pushed again, and the status comment is edited only when its text changed. The status comment's digest covers
@@ -29,8 +31,8 @@
 //
 // Git commits as whoever is configured: the workflow sets the app bot's identity. RELEASE_PREP_REMOTE is the remote
 // name or URL to push to (default origin). The agent job's plan outputs come in RELEASE_PREP_AGENT_HEAD, _STABLE (the
-// stable version the status comment records), _KIND, _REASON and _WATERMARK, untrusted: agentRun checks the kind,
-// reason and watermark against what this step reads. On GitHub Actions all five must be set; a local run may leave
+// stable version the status comment records), _KIND, _REASON and _WATERMARK, untrusted: agentRun, sameWatermark and
+// keptWatermark check them against what this step reads. On GitHub Actions all five must be set; a local run may leave
 // them unset, which reads npm's `latest` and pushes as a model run does. It writes the kept edit set to
 // <out-dir>/edits.json for the workflow to keep. gh and npm must be available.
 //
@@ -350,12 +352,36 @@ export function keptRunBody({ stored, status, lines, previous, watermark, stable
 
 /**
  * The edit set a run keeps when the Release pull request's head moved before the push step read it, from the `text` of
- * the agent job's edits.json: its edits as they came, less every edit of a path release prep does not edit (plan.mjs
- * refuses a previous set that holds one); null, keeping none, when the set was malformed (`readEditSet`).
+ * the agent job's edits.json, against the Release commit the push step read now, whose files `read` gives, whose object
+ * types `typeAt` gives and whose file modes `modeAt` gives (null where absent): `edits`, the agent's edits in the order
+ * they came, less every edit of a path refused as a push refuses it (a path release prep does not edit, one that cannot
+ * be a regular file there, a package.json changed beyond its keywords and repository, or a path that is a link, an
+ * executable or any file but a regular one there), and `lines` naming each refusal. A stale edit is kept: it is no
+ * refusal, and the next run redoes it. Null, keeping none, when the set was malformed (`readEditSet`).
  */
-export function movedEditSet(text) {
+export function movedEditSet({ text, read, typeAt, modeAt }) {
   const { edits, malformed } = readEditSet(text);
-  return malformed.length > 0 ? null : edits.filter((edit) => prepPathRefusal(editPath(edit)) === null);
+  if (malformed.length > 0) return null;
+  const { refused } = pushEdits({ edits, read, typeAt });
+  for (const path of new Set(edits.map(editPath))) {
+    const reason = refused.has(path) ? null : modeRefusal({ path, oldMode: modeAt(path) ?? ABSENT, newMode: REGULAR });
+    if (reason !== null) refused.set(path, reason);
+  }
+  return { edits: edits.filter((edit) => !refused.has(editPath(edit))), lines: needsYouLines({ refused, stale: [], malformed: [] }) };
+}
+
+const FULL_SHA = /^[0-9a-f]{40}$/u;
+
+/**
+ * The watermark the status comment records for a run whose head moved: the agent job's (untrusted) `watermark` when it
+ * is a full sha on the way to `current`, the Release commit's parent the push step read now, and never behind the
+ * `previous` watermark marker (null: none); else `previous`, which the run then keeps (null: it keeps no edit set).
+ * `isAncestor(a, b)` says whether `a` is `b` or an ancestor of it (`git merge-base --is-ancestor`), asked only about full
+ * shas.
+ */
+export function keptWatermark({ watermark, current, previous, isAncestor }) {
+  const bound = FULL_SHA.test(watermark ?? "") && isAncestor(watermark, current) && (previous === null || isAncestor(previous, watermark));
+  return bound ? watermark : previous;
 }
 
 /**
@@ -418,17 +444,23 @@ const RUN_KINDS = ["reproduce", "incremental", "full", "needs-full"];
 const fullPassReason = (kind) => (kind === "needs-full" ? "no-previous" : "");
 
 /**
- * The agent job's `kind`, `reason` and `watermark` (`agentInputs`), checked, or an error that pushes nothing: the kind
- * is one of RUN_KINDS; `reason` is "no-previous" for "needs-full" and empty for every other kind; `watermark` is a
- * full sha that `fits` (the Release commit's parent this step read, or, when the head moved, a commit on main), and
- * `fits` is asked only about a full sha. A local run that sets no kind pushes as a model run does.
+ * The agent job's `kind` and `reason` (`agentInputs`), checked, or an error that pushes nothing: the kind is one of
+ * RUN_KINDS, and `reason` is "no-previous" for "needs-full" and empty for every other kind. A local run that sets no
+ * kind pushes as a model run does.
  */
-export function agentRun({ kind, reason, watermark }, fits) {
-  if (kind === undefined) return { kind, reason: "", watermark };
+export function agentRun({ kind, reason }) {
+  if (kind === undefined) return { kind, reason: "" };
   if (!RUN_KINDS.includes(kind)) throw new Error(`RELEASE_PREP_AGENT_KIND is not a kind of run on a Release commit: ${JSON.stringify(kind)}`);
   if (reason !== fullPassReason(kind)) throw new Error(`RELEASE_PREP_AGENT_REASON does not fit a ${kind} run: ${JSON.stringify(reason)}`);
-  if (!/^[0-9a-f]{40}$/u.test(watermark ?? "") || !fits(watermark)) throw new Error(`RELEASE_PREP_AGENT_WATERMARK is not the commit this run checked through: ${JSON.stringify(watermark)}`);
-  return { kind, reason, watermark };
+  return { kind, reason };
+}
+
+/**
+ * Throws, pushing nothing, unless the agent job's `watermark` is `current`, the Release commit's parent the push step
+ * read on the head the agent job planned on; a local run that sets none skips the check.
+ */
+export function sameWatermark(watermark, current) {
+  if (watermark !== undefined && watermark !== current) throw new Error(`RELEASE_PREP_AGENT_WATERMARK is not ${current}, the Release commit's parent: ${JSON.stringify(watermark)}`);
 }
 
 const STABLE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u;
@@ -491,6 +523,9 @@ function fetchHead(head) {
 
 /** A reader of the type of the object at a path in `commit`'s tree: "blob", "tree" or "commit", null where there is none. */
 const typeIn = (commit) => (path) => (gitOk(["cat-file", "-e", `${commit}:${path}`]) ? git(["cat-file", "-t", `${commit}:${path}`]) : null);
+
+/** A reader of the mode of the entry at a path in `commit`'s tree (`100644` for a regular file), null where there is none. */
+const modeIn = (commit) => (path) => gitExec(["--literal-pathspecs", "ls-tree", "-z", commit, "--", path]).split(" ")[0] || null;
 
 /** A reader of the text of a file in `commit`, untrimmed, or null where the path is no file there. */
 const textIn = (commit) => (path) => (typeIn(commit)(path) === "blob" ? gitExec(["show", "--no-textconv", `${commit}:${path}`]) : null);
@@ -622,18 +657,31 @@ function needsFullRun(outDir, pull, comments) {
 }
 
 /**
+ * What a run whose head moved keeps of the agent's edit set, checked against the Release commit the push step read
+ * now (`movedEditSet`), with the watermark it records (`keptWatermark`); or why it keeps none.
+ */
+function movedKeep(agentDir, { pull, comments, agent }) {
+  const commits = headCommits({ git: (args) => git(args), gitOk, fetch: fetchHead }, pull.headRefOid);
+  if (commits.kind === "foreign") return { none: "a commit by someone else is on top now" };
+  const kept = movedEditSet({ text: agentFile(agentDir, "edits.json"), read: textIn(commits.release), typeAt: typeIn(commits.release), modeAt: modeIn(commits.release) });
+  if (kept === null) return { none: "the agent's edit set was malformed" };
+  const previous = readWatermark(comments.markers?.body ?? "");
+  const watermark = keptWatermark({ watermark: agent.watermark, current: commits.watermark, previous, isAncestor: (a, b) => gitOk(["merge-base", "--is-ancestor", a, b]) });
+  return watermark === null ? { none: "the agent's watermark is not on the way to the Release commit and none is recorded" } : { kept, watermark };
+}
+
+/**
  * The run whose Release pull request `pull` has a head other than the one the agent job's plan read: it pushes nothing,
- * and for a kind that pushes an edit set keeps the agent's (`movedEditSet`) with the watermark that plan checked
- * through, a commit on main.
+ * and for a kind that pushes an edit set keeps what `movedKeep` keeps of the agent's.
  */
 function movedRun(outDir, agentDir, { pull, comments, agent }) {
   const moved = `release prep: the Release pull request's head is ${pull.headRefOid}, not ${agent.head || "none"} as the agent job read it, so nothing was pushed`;
   if (["foreign", "needs-full"].includes(agent.kind) || agentDir === undefined) return notice(`${moved}; the next run redoes the work`);
-  const checked = agentRun(agent, (sha) => gitOk(["merge-base", "--is-ancestor", sha, "refs/remotes/origin/main"]));
-  const stored = movedEditSet(agentFile(agentDir, "edits.json"));
-  if (stored === null) return notice(`${moved}; the agent's edit set was malformed, so none is kept and the next run redoes the work`);
+  agentRun(agent);
+  const { none, kept, watermark } = movedKeep(agentDir, { pull, comments, agent });
+  if (none !== undefined) return notice(`${moved}; ${none}, so no edit set is kept and the next run redoes the work`);
   const stable = pushStable(agent.stable, () => npmStable(run));
-  keepRun(outDir, { pull, comments }, stored, { status: agentFile(agentDir, "status.md"), lines: [], watermark: checked.watermark, stable, moved: true });
+  keepRun(outDir, { pull, comments }, kept.edits, { status: agentFile(agentDir, "status.md"), lines: kept.lines, watermark, stable, moved: true });
   notice(`${moved}; the agent's edit set is kept for the next run`);
 }
 
@@ -647,7 +695,8 @@ function main(outDir, agentDir) {
   if (movedSinceAgent(agent.head, pull.headRefOid)) return movedRun(outDir, agentDir, { pull, comments, agent });
   const commits = headCommits({ git: (args) => git(args), gitOk, fetch: fetchHead }, pull.headRefOid);
   if (commits.kind === "foreign") return foreignRun(outDir, pull, comments);
-  const checked = agentRun(agent, (sha) => sha === commits.watermark);
+  const checked = agentRun(agent);
+  sameWatermark(agent.watermark, commits.watermark);
   if (checked.kind === "needs-full") return needsFullRun(outDir, pull, comments);
   if (agentDir === undefined) throw new Error("usage: node scripts/release/prep/push.mjs <out-dir> <agent-dir>");
   pushEditSet(outDir, agentDir, { pull, commits, comments, stable: pushStable(agent.stable, () => npmStable(run)) });

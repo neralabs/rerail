@@ -14,8 +14,8 @@ import { describe, expect, it } from "vitest";
 import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
 import { applySet } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits, deriveEdits, runDigest } from "../../scripts/release/prep/edits.mjs";
-import { planRun, previousRun } from "../../scripts/release/prep/plan.mjs";
-import { agentInputs, agentRun, carriedLines, changedEntries, foreignBody, keptRunBody, leaseFlag, leaseRejected, movedEditSet, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
+import { linkOnTheWay, planRun, previousRun } from "../../scripts/release/prep/plan.mjs";
+import { agentInputs, agentRun, carriedLines, changedEntries, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
 import {
@@ -676,12 +676,41 @@ describe("a run whose branch moved under it", () => {
   const moved = "- A newer rebuild replaced the branch during this run, so these edits are not on it yet; the next run puts them back.";
   const older = statusBody({ status: "old", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64) });
   const body = (stored, previous = older) => keptRunBody({ stored, status, lines: [], previous, watermark: m, stable: "0.2.1", moved: true });
+  // The Release commit the push step reads now: its files, and the mode of each entry (a link, an executable, a
+  // directory); `typeAt` reads a link and an executable as blobs, as git does.
+  const pkg = JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a"] });
+  const files = { "CHANGELOG.md": "# Changelog\n\n## 0.2.3 (2026-12-01)\n\n- An entry.\n", "docs/a.md": "one\ntwo\n", "docs/link.md": "../src/cli.ts", "docs/run.md": "x\n", "packs/p/package.json": pkg };
+  const modes = { "CHANGELOG.md": "100644", "docs/a.md": "100644", "docs/link.md": "120000", "docs/run.md": "100755", "packs/p/package.json": "100644", docs: "040000", packs: "040000", "packs/p": "040000" };
+  const tree = { read: reader(files), typeAt: (path) => (modes[path] === undefined ? null : modes[path] === "040000" ? "tree" : "blob"), modeAt: (path) => modes[path] ?? null };
+  const keep = (set) => movedEditSet({ text: JSON.stringify(set), ...tree });
 
-  it("keeps the agent's edit set as it came, less every edit of a path release prep does not edit, and none when it was malformed", () => {
-    expect(movedEditSet(JSON.stringify(edits))).toEqual(edits);
-    expect(movedEditSet(JSON.stringify([...edits, { path: "src/a.ts", old: "x", new: "y" }, { path: ".github/x.yml", delete: true }]))).toEqual(edits);
-    expect(movedEditSet(JSON.stringify([...edits, { path: "docs/b.md", old: "x" }]))).toBeNull();
-    expect(movedEditSet("{")).toBeNull();
+  it("keeps the agent's edit set as it came, a stale edit included, since a stale edit is no refusal", () => {
+    const stale = { path: "docs/a.md", old: "gone", new: "x" };
+    expect(keep([...edits, stale])).toEqual({ edits: [...edits, stale], lines: [] });
+  });
+
+  it("drops every edit the Release commit read now refuses as a push would, saying which, and keeps the rest in order", () => {
+    const refused = [
+      { path: "src/a.ts", old: "x", new: "y" },
+      { path: "docs/link.md", old: "../src", new: "../docs" },
+      { path: "docs/link.md", delete: true },
+      { path: "docs/run.md", old: "x", new: "y" },
+      { path: "docs/a.md/b.md", create: "x" },
+      { path: "packs/p/package.json", old: '"version":"1.0.0"', new: '"version":"2.0.0"' },
+    ];
+    const { edits: kept, lines } = keep([edits[0], ...refused, edits[1]]);
+    expect(kept).toEqual(edits);
+    expect(lines).toHaveLength(5);
+    for (const path of ["src/a.ts", "docs/link.md", "docs/run.md", "docs/a.md/b.md", "packs/p/package.json"]) expect(lines.some((line) => line.includes(`\`${path}\``))).toBe(true);
+    expect(lines.find((line) => line.includes("docs/link.md"))).toMatch(/mode 120000/u);
+    expect(lines.find((line) => line.includes("docs/run.md"))).toMatch(/mode 100755/u);
+  });
+
+  it("keeps a package.json change within its keywords and repository, and keeps none of a malformed set", () => {
+    const keywords = { path: "packs/p/package.json", old: '"keywords":["a"]', new: '"keywords":["a","b"]' };
+    expect(keep([keywords]).edits).toEqual([keywords]);
+    expect(keep([...edits, { path: "docs/b.md", old: "x" }])).toBeNull();
+    expect(movedEditSet({ text: "{", ...tree })).toBeNull();
   });
 
   it("advances the markers to the set it kept and the watermark it checked, and says the edits are not on the branch yet", () => {
@@ -713,6 +742,19 @@ describe("a run whose branch moved under it", () => {
   });
 });
 
+describe("linkOnTheWay", () => {
+  const lstat = (links) => (path) => ({ isSymbolicLink: () => links.includes(path) });
+  it("names the first leading path, the path itself included, that is a symbolic link", () => {
+    expect(linkOnTheWay("docs/a/b.md", lstat(["docs/a"]))).toBe("docs/a");
+    expect(linkOnTheWay("docs/a/b.md", lstat(["docs", "docs/a"]))).toBe("docs");
+    expect(linkOnTheWay("docs/a/b.md", lstat(["docs/a/b.md"]))).toBe("docs/a/b.md");
+  });
+  it("is none when no leading path is a link, or none exists", () => {
+    expect(linkOnTheWay("docs/a/b.md", lstat([]))).toBeUndefined();
+    expect(linkOnTheWay("docs/new/b.md", () => null)).toBeUndefined();
+  });
+});
+
 describe("pushStable", () => {
   it("takes the stable version the agent job's plan read, when it is a version", () => {
     const npm = () => {
@@ -740,17 +782,11 @@ describe("agentInputs", () => {
 });
 
 describe("agentRun", () => {
-  const [m, x] = ["3", "5"].map((digit) => digit.repeat(40));
-  /** Whether `sha` is the watermark `m`; it is only ever asked about a full sha. */
-  const fits = (sha) => {
-    if (!/^[0-9a-f]{40}$/u.test(sha)) throw new Error(`asked about ${sha}`);
-    return sha === m;
-  };
-  const checked = (kind, reason = "", watermark = m) => agentRun({ kind, reason, watermark }, fits);
+  const checked = (kind, reason = "") => agentRun({ kind, reason });
 
   it("takes each kind of run on a Release commit, the reason only for a full pass due", () => {
-    for (const kind of ["reproduce", "incremental", "full"]) expect(checked(kind)).toEqual({ kind, reason: "", watermark: m });
-    expect(checked("needs-full", "no-previous")).toEqual({ kind: "needs-full", reason: "no-previous", watermark: m });
+    for (const kind of ["reproduce", "incremental", "full"]) expect(checked(kind)).toEqual({ kind, reason: "" });
+    expect(checked("needs-full", "no-previous")).toEqual({ kind: "needs-full", reason: "no-previous" });
   });
 
   it("refuses a kind that is not one of a run on a Release commit", () => {
@@ -762,15 +798,50 @@ describe("agentRun", () => {
     expect(() => checked("incremental", "no-previous")).toThrow(/RELEASE_PREP_AGENT_REASON/u);
   });
 
-  it("refuses a watermark that is not a full sha that fits, asking about none that is not", () => {
-    for (const watermark of [x, "", "main", m.slice(0, 10), `${m} `, `--output=${m}`, "a".repeat(40).toUpperCase()]) {
-      expect(() => checked("incremental", "", watermark)).toThrow(/RELEASE_PREP_AGENT_WATERMARK/u);
-    }
-    expect(() => agentRun({ kind: "incremental", reason: "", watermark: undefined }, fits)).toThrow(/RELEASE_PREP_AGENT_WATERMARK/u);
+  it("pushes as a model run does in a local run that sets no kind", () => {
+    expect(agentRun({ kind: undefined, reason: undefined })).toEqual({ kind: undefined, reason: "" });
+  });
+});
+
+describe("sameWatermark", () => {
+  const m = "3".repeat(40);
+  it("takes the watermark the push step read, or none in a local run", () => {
+    expect(() => sameWatermark(m, m)).not.toThrow();
+    expect(() => sameWatermark(undefined, m)).not.toThrow();
+  });
+  it("refuses any other", () => {
+    for (const watermark of ["", "5".repeat(40), m.slice(0, 10)]) expect(() => sameWatermark(watermark, m)).toThrow(/RELEASE_PREP_AGENT_WATERMARK/u);
+  });
+});
+
+describe("keptWatermark", () => {
+  // History on main: p (previous marker) -> a (the agent's) -> c (the Release commit's parent now); o is off it.
+  const [p, a, c, o] = ["1", "2", "3", "4"].map((digit) => digit.repeat(40));
+  const order = [p, a, c];
+  /** Whether `x` is `y` or before it on main; it is only ever asked about full shas. */
+  const isAncestor = (x, y) => {
+    for (const sha of [x, y]) if (!/^[0-9a-f]{40}$/u.test(sha)) throw new Error(`asked about ${sha}`);
+    return order.includes(x) && order.includes(y) && order.indexOf(x) <= order.indexOf(y);
+  };
+  const kept = (watermark, previous = p, current = c) => keptWatermark({ watermark, current, previous, isAncestor });
+
+  it("records the agent's watermark when it is on the way to the Release commit's parent and not behind the recorded one", () => {
+    expect(kept(a)).toBe(a);
+    expect(kept(c)).toBe(c);
+    expect(kept(p)).toBe(p);
+    expect(kept(a, null)).toBe(a);
   });
 
-  it("pushes as a model run does in a local run that sets no kind", () => {
-    expect(agentRun({ kind: undefined, reason: undefined, watermark: undefined }, fits)).toEqual({ kind: undefined, reason: "", watermark: undefined });
+  it("keeps the recorded watermark when the agent's is past the Release commit's parent, off main, behind the recorded one, or not a full sha", () => {
+    expect(kept(c, p, a)).toBe(p);
+    expect(kept(o)).toBe(p);
+    expect(kept(p, a)).toBe(a);
+    for (const watermark of ["", "main", a.slice(0, 10), `--output=${a}`, "A".repeat(40), undefined]) expect(kept(watermark)).toBe(p);
+  });
+
+  it("is none with no recorded watermark to fall back on", () => {
+    expect(kept(o, null)).toBeNull();
+    expect(kept("main", null)).toBeNull();
   });
 });
 
@@ -817,6 +888,13 @@ describe("push", () => {
     const source = pushSource();
     expect(source.match(/--force[^\s"'`]*/gu)).toEqual(["--force-with-lease=${RELEASE_BRANCH}:${head}"]);
     expect(source).not.toMatch(/\+HEAD|\+refs\//u);
+  });
+
+  it("never commits or pushes on a run whose head moved: it only keeps the edit set and writes the comment", () => {
+    const source = pushSource();
+    const moved = source.slice(source.indexOf("function movedKeep("), source.indexOf("function main("));
+    expect(moved).toContain("keepRun(");
+    expect(moved).not.toMatch(/\b(?:push|commit|pushEditSet|pushUnlessUnchanged|stagedEdits)\(/u);
   });
 
   it("runs every git command with hooks and the file-system monitor off", () => {

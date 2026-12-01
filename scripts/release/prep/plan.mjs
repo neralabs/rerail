@@ -27,14 +27,15 @@
 //
 // RELEASE_PREP_PREVIOUS and RELEASE_PREP_PREVIOUS_STATUS name the previous run's edit set and status.md as the workflow
 // downloaded them (absent or unreadable: none). Neither is used unless the digest of both is the status comment's: then
-// the edit set is applied and the status is copied to <out-dir>/previous-status.md, which the model and export.mjs read.
+// the edit set is applied (a path reached through a symbolic link stops the run) and the status is copied to
+// <out-dir>/previous-status.md, which the model and export.mjs read.
 // RELEASE_PREP_FULL=true asks for a full pass (workflow_dispatch's `full`), and RELEASE_PREP_PROMOTE names a version
 // being promoted whose lead the model checks too (workflow_dispatch's `promote`; plan.json's `promote`). It needs the
 // history of main back to the last watermark (no shallow clone), origin/main and the core tags fetched, and gh and npm.
 //
 //   node scripts/release/prep/plan.mjs <out-dir>
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyEdits, runDigest } from "./edits.mjs";
@@ -81,6 +82,15 @@ export function planRun({ commits, since, lastStable, stable, full, previous, pr
   const { head, release, watermark } = commits;
   const reason = kind === "needs-full" ? "no-previous" : "";
   return { kind, reason, since: since ?? "", watermark, head, release, prs, stable, stableMoved, stale, previousDigest: previous === null ? "" : previousDigest };
+}
+
+/**
+ * The first of `path`'s leading paths, `path` itself included (`a`, `a/b`, `a/b/c.md`), that `lstat` (null where
+ * nothing is) finds a symbolic link, or undefined: a previous edit written there would land outside the path it names.
+ */
+export function linkOnTheWay(path, lstat) {
+  const segments = path.split("/");
+  return segments.map((_, index) => segments.slice(0, index + 1).join("/")).find((leading) => lstat(leading)?.isSymbolicLink() === true);
 }
 
 /* v8 ignore start: the CLI shell over planRun, exercised by running it against a throwaway repository. */
@@ -134,11 +144,16 @@ function mergedSince(since, watermark) {
 /** The status comment's watermark when it is on the way to `watermark`, else null (the run is then full). */
 const usableSince = (since, watermark) => (since !== null && gitOk(["merge-base", "--is-ancestor", since, watermark]) ? since : null);
 
-/** Writes `files` (path to text, null: deleted) into the work tree. Each is a path release prep edits, as push.mjs applied it. */
+/**
+ * Writes `files` (path to text, null: deleted) into the work tree. Each is a path release prep edits, as push.mjs
+ * applied it, reached through no symbolic link.
+ */
 function writeFiles(files) {
   for (const [path, content] of files) {
     const refusal = prepPathRefusal(path);
     if (refusal !== null) throw new Error(`the previous edit set changes a path release prep does not edit: ${refusal}`);
+    const link = linkOnTheWay(path, (leading) => lstatSync(leading, { throwIfNoEntry: false }) ?? null);
+    if (link !== undefined) throw new Error(`the previous edit set changes \`${path}\` through the symbolic link \`${link}\`: release prep edits only regular files`);
     if (content === null) rmSync(path, { force: true });
     else {
       mkdirSync(dirname(path), { recursive: true });
