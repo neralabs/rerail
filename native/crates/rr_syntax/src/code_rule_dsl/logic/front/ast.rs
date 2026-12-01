@@ -142,6 +142,17 @@ pub enum ShapeWait {
     Bound(Vec<String>),
 }
 
+/// The prefix of an existence read's relation (decision 0709 §1): a read of `r` that leaves every placing column open
+/// is read from `rr_any_<r>_<columns>`, its columns' places joined by `_` (`rr_any_dead_traits_0_3`).
+pub const ANY_READ: &str = "rr_any_";
+
+/// Whether a body's relation `rel` is a read of the written relation `written`: `written` itself, or an existence
+/// read of it (`ANY_READ`). A `.shape` names the relation as written, and holds for its existence reads too.
+pub fn reads_written(rel: &str, written: &str) -> bool {
+    rel == written
+        || rel.strip_prefix(ANY_READ).and_then(|r| r.strip_prefix(written)).and_then(|r| r.strip_prefix('_')).is_some_and(|cols| cols.split('_').all(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit())))
+}
+
 impl Shape {
     /// `B after A` or `B bound x, y` (the directive's text), on the rules of `head`.
     pub fn parse(head: &str, text: &str) -> Result<Shape, String> {

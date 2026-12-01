@@ -353,13 +353,11 @@ reach_edges(id, c) :- annotation_names(id, n), declarations(id, _, _, _, _, m, _
 reach_edges(id, s) :- declarations(id, _, _, _, _, m, _), s = @concat("@module:", m).
 reach_edges(s, id) :- module_names(_, m, n), declarations(id, _, _, n, _, m, _), s = @concat("@module:", m).
 reach_edges(s, id) :- module_names(_, m, n), imports(_, m, n, t, "symbol"), declarations(id, _, _, _, _, _, t), !local_name(m, n), s = @concat("@module:", m).
-// A structural protocol's members by name, stored (`no_inline`, decision 0099): the join by method name starts from
-// them (about 1.9 K rows), never from every class's methods. Method names are skewed (`__init__`, …: 536 methods a
-// name where 102 were priced); planned inline, the two orders priced near even, and a run led by the methods did
-// 20 M rows of work for 3.15 s.
-.decl protocol_member(mid: symbol, c: symbol, n: symbol) cross_file no_inline
-protocol_member(mid, c, n) :- structural_protocol(c), class_id(mid, c), dead_traits(mid, _, _, n, _, _, _).
-reach_edges(mid, oid) :- protocol_member(mid, c, n), dead_traits(oid, _, _, n, "method", _, _), class_id(oid, oc), oc != c.
+reach_edges(mid, oid) :- structural_protocol(c), class_id(mid, c), dead_traits(mid, _, _, n, _, _, _), dead_traits(oid, _, _, n, "method", _, _), class_id(oid, oc), oc != c.
+// The join by method name starts from the protocols' members (about 1.9 K rows), never from every class's methods.
+// Method names are skewed (`__init__`, …: 536 methods a name where 102 were priced); the two orders priced near even,
+// and a run led by the methods did 20 M rows of work for 3.15 s without being flagged slow (Q607).
+.shape dead_traits after structural_protocol
 .decl constructor_hook(name: symbol)
 constructor_hook("__new__"). constructor_hook("__init__"). constructor_hook("__init_subclass__"). constructor_hook("__post_init__").
 constructor_hook("__set_name__"). constructor_hook("__class_getitem__").

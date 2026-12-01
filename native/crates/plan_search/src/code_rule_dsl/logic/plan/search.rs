@@ -3798,12 +3798,15 @@ impl Model {
         let mut waits = Vec::new();
         for shape in self.shapes_for(b.rel(b.head())) {
             for (i, &bi) in joins.iter().enumerate() {
-                if first == Some(bi) || !b.atom(bi).is_some_and(|a| b.rel(a) == shape.lit) {
+                // A literal read as written, or by its existence read (`rr_any_…`, decision 0709 §1): a `.shape`
+                // on a relation read with wildcards held nothing back before (Q607).
+                let reads = |a, written: &str| rerail_rr_syntax::code_rule_dsl::logic::front::ast::reads_written(b.rel(a), written);
+                if first == Some(bi) || !b.atom(bi).is_some_and(|a| reads(a, shape.lit)) {
                     continue;
                 }
                 match &shape.wait {
                     ShapeWaitView::After(x) => {
-                        let any: Vector<usize> = joins.iter().enumerate().filter(|&(j, &bj)| j != i && b.atom(bj).is_some_and(|a| b.rel(a) == *x)).map(|(j, _)| j).collect();
+                        let any: Vector<usize> = joins.iter().enumerate().filter(|&(j, &bj)| j != i && b.atom(bj).is_some_and(|a| reads(a, x))).map(|(j, _)| j).collect();
                         if !any.is_empty() {
                             waits.push((i, any, Vec::new(), shape.text));
                         }

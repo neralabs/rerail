@@ -1390,8 +1390,8 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
     Ok(Some((left, Staged { _bound: bound, name, exports, probes, whole, shared })))
 }
 
-/// The prefix of an existence read's relation (`existence_reads`).
-pub const ANY: &str = "rr_any_";
+/// The prefix of an existence read's relation (`existence_reads`; one definition, `front::ANY_READ`).
+pub const ANY: &str = rerail_rr_syntax::code_rule_dsl::logic::front::ast::ANY_READ;
 
 /// `v` with each read of a located relation that leaves every placing column open (`class_def(_, c)`: is `c` a class
 /// in any file) read from a relation of the columns it fixes, `rr_any_<relation>_<columns>(c) :- class_def(_, c)`
