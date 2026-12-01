@@ -20,6 +20,7 @@ import { auditSettled } from "../support/audit.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
+import { addPack } from "../support/pack-add.js";
 import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
@@ -168,8 +169,7 @@ describe.each(WHERE)("a pack made in the repository, added from $name", ({ cwd, 
     const rerail = installed();
     const api = daemonClient(rerail);
 
-    const added = await rerail.rerail(["packs", "add", argument], { cwd: cwd(rerail) });
-    expect(added.status, `${added.stdout}\n${added.stderr}`).toBe(0);
+    await addPack(rerail, { args: [argument], packId: PACK_ID, repositoryKey, cwd: cwd(rerail) });
 
     // Installed, at its folder's version, and listed by its package name with the folder it came from.
     const list = await rerail.rerail(["packs", "list"]);
@@ -179,10 +179,7 @@ describe.each(WHERE)("a pack made in the repository, added from $name", ({ cwd, 
     expect(skipped ?? [], "packs left out").toEqual([]);
     expect(packs.find((pack) => pack.id === PACK_ID)).toMatchObject({ version: PACK_VERSION });
 
-    // `packs add` adds the pack to the repository of the checkout it is run in (docs/rule-packs.md, "Where `add` adds it"). The
-    // daemon picks the change up a moment after the command returns, so the rules are polled for; nothing adds the pack for it.
     const attachment = { sourceKind: "pack", sourceId: PACK_ID };
-    await expect.poll(async () => (await ownRules()).length, { timeout: 30_000, message: `rerail packs add did not add ${PACK_ID} to the repository, as docs/rule-packs.md says it does: no rule of it in /api/repository/rules after 30 s` }).toBeGreaterThan(0);
 
     // Added to the repository: both rules are listed, on and loaded.
     const own = await ownRules();

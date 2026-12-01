@@ -18,6 +18,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
+import { addPack } from "../support/pack-add.js";
 import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
@@ -156,9 +157,7 @@ describe("a published pack, added at an earlier version, updated and removed", (
 
   it("is added at the earlier version, with its rules in the repository", async () => {
     await expectPackAt(null);
-    await packs("add", `${pack.id}@${pack.earlier}`);
-    // `packs add` adds the pack to the repository (docs/rule-packs.md, "Where `add` adds it"); the daemon picks that up a moment after the command returns.
-    await expect.poll(async () => (await ownRules()).length, { timeout: 30_000, message: `rerail packs add did not add ${pack.id} to the repository, as docs/rule-packs.md says it does: no rule of it in /api/repository/rules after 30 s` }).toBeGreaterThan(0);
+    await addPack(installed(), { args: [`${pack.id}@${pack.earlier}`], packId: pack.id, repositoryKey });
     await expectPackAt(pack.earlier);
   }, STEP_TIMEOUT_MS);
 

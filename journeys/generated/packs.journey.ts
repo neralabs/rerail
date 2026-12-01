@@ -15,12 +15,13 @@
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect as expectPage } from "@playwright/test";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { APPROVAL_GUARD_SKIP_REASON, candidatePredatesApprovalRemoval } from "../support/approvals.js";
 import { auditSettled } from "../support/audit.js";
 import { daemonClient, type DaemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
+import { addPack } from "../support/pack-add.js";
 import { setUpRerail } from "../support/install.js";
 import { sampleRules, shippedExamples, type ExampleFile, type ShippedExample } from "../support/pack-examples.js";
 import { journeyCandidate } from "../support/run-config.js";
@@ -125,22 +126,16 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
     rerail.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(rerail, { version: candidate.core, agents: HOSTS });
 
-    const added = await rerail.rerail(["packs", "add", `${id}@${version}`]);
-    expect(added.status, `${added.stdout}\n${added.stderr}`).toBe(0);
-    const { rules } = JSON.parse(readFileSync(join(packFolder(), "pack.json"), "utf8")) as { rules: Array<{ id: string; title: string; on?: boolean }> };
-    packRules.push(...rules);
-    examples = shippedExamples(packFolder());
-
     const api = daemonClient(rerail);
     const { repositories } = await api.get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
     expect(repositories).toHaveLength(1);
     repositoryKey = repositories[0]!.repositoryKey;
 
-    // `rerail packs add` adds the pack to the repository (docs/rule-packs.md, "Where `add` adds it"); the daemon picks that up
-    // a moment after the command returns. Nothing else adds it: a release that does not fails here.
-    await vi.waitFor(async () => {
-      if (!(await repositoryRules()).rules.some((rule) => rule.source.id === id)) throw new Error(`rerail packs add did not add ${id} to the repository, as docs/rule-packs.md says it does`);
-    }, { timeout: 30_000, interval: 500 });
+    await addPack(rerail, { args: [`${id}@${version}`], packId: id, repositoryKey });
+    const { rules } = JSON.parse(readFileSync(join(packFolder(), "pack.json"), "utf8")) as { rules: Array<{ id: string; title: string; on?: boolean }> };
+    packRules.push(...rules);
+    examples = shippedExamples(packFolder());
+
     // Every rule on and steering, as a person sets them in the dashboard: some of a pack's rules start off or in Log.
     await api.put("/api/repository/settings", {
       repository: repositoryKey,

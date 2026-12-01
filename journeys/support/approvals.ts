@@ -5,8 +5,8 @@
  * An earlier candidate cannot meet those assertions, so they are skipped for it, with {@link APPROVAL_GUARD_SKIP_REASON}.
  */
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { lt } from "semver";
 import { expect } from "vitest";
+import { candidateCoreVersion, predatesRelease } from "./candidate-features.js";
 import { daemonClient } from "./daemon-client.js";
 import { openDashboard } from "./dashboard.js";
 import type { Sandbox } from "./sandbox.js";
@@ -19,15 +19,12 @@ export const APPROVAL_GUARD_SKIP_REASON = "the candidate predates the approval g
 
 /** Whether core `version` is older than the first release without the approval guard; a prerelease of that release is older. */
 export function predatesApprovalRemoval(version: string): boolean {
-  return lt(version, FIRST_CORE_WITHOUT_APPROVAL_GUARD);
+  return predatesRelease(version, FIRST_CORE_WITHOUT_APPROVAL_GUARD);
 }
 
 /** Whether the candidate installed in the sandbox (`rerail version` prints `rerail <version>`) predates the guard's removal. */
 export async function candidatePredatesApprovalRemoval(sandbox: Pick<Sandbox, "rerail">): Promise<boolean> {
-  const printed = await sandbox.rerail(["version"]);
-  const version = /^rerail (\S+)/u.exec(printed.stdout.trim())?.[1];
-  if (printed.status !== 0 || version === undefined) throw new Error(`rerail version printed ${JSON.stringify(printed.stdout.trim())} (exit ${printed.status})\n${printed.stderr}`);
-  return predatesApprovalRemoval(version);
+  return predatesApprovalRemoval(await candidateCoreVersion(sandbox));
 }
 
 /** Where each surface may ask for an approval, and whether it does: the API, the CLI's session summary, the last steer, the dashboard. */
