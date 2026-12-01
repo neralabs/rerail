@@ -5174,8 +5174,12 @@ impl Binds {
             if b.contents().is_null() {
                 continue;
             }
+            // Bound as its whole wrap (a lease is a range of its region's buffer): a reference anywhere in it resolves
+            // at an offset from that buffer's first byte, never before it, which a backend binding the range alone
+            // (an OpenCL sub-buffer) could not reach.
             let (d, off) = rerail_blocks::descriptor::split(reference(b)?);
-            slots.push(Slot { d, off: u64::from(off), len: b.length(), buffer: b.clone() });
+            let whole = b.whole();
+            slots.push(Slot { d, off: u64::from(off) - b.offset(), len: whole.length(), buffer: whole });
         }
         let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::UnsupportedBackend)?;
         // Host memory of a block, by a reference into it, wrapped in place for the CPU device.
@@ -5229,12 +5233,18 @@ impl Binds {
         Ok(binds)
     }
 
-    /// The slot each block is bound at: its longest wrap here (the wraps of one block map the same pages), in
-    /// descriptor order. More blocks than a launch binds (`UKL_BLOCK_SLOTS`) is a design fault, refused loudly: a
-    /// launch reaches its blocks through its buffers alone.
+    /// The slot each block is bound at: the wrap here that begins first in it, the longest of those (the wraps of one
+    /// block map the same pages), in descriptor order. Every other wrap of the block lies within it, so a reference
+    /// into any resolves at an offset from its first byte (a backend may bind a buffer's own bytes alone: an OpenCL
+    /// sub-buffer). More blocks than a launch binds (`UKL_BLOCK_SLOTS`), or a block whose wraps no one of them covers,
+    /// is a design fault, refused loudly: a launch reaches its blocks through its buffers alone.
     fn blocks(&self) -> Vec<&Slot> {
         let mut by: Vec<&Slot> = self.slots.iter().collect();
-        by.sort_unstable_by_key(|s| (s.d, std::cmp::Reverse(s.len)));
+        by.sort_unstable_by_key(|s| (s.d, s.off, std::cmp::Reverse(s.len)));
+        for s in &self.slots {
+            let first = by.iter().find(|b| b.d == s.d).expect("its block's first wrap");
+            assert!(s.off + s.len <= first.off + first.len, "block {}: a wrap past its first, which a launch binds (decision 0749): its wraps (offset, bytes) {:?}", s.d, self.slots.iter().filter(|w| w.d == s.d).map(|w| (w.off, w.len)).collect::<Vec<_>>());
+        }
         by.dedup_by_key(|s| s.d);
         assert!(by.len() <= BLOCK_SLOTS, "a program reaches {} blocks, past the {BLOCK_SLOTS} a launch binds (decision 0749)", by.len());
         by

@@ -52,7 +52,6 @@ const CL_DEVICE_VERSION: ClUint = 0x102F;
 const CL_DEVICE_MAX_WORK_GROUP_SIZE: ClUint = 0x1004;
 const CL_DEVICE_MAX_COMPUTE_UNITS: ClUint = 0x1002;
 const CL_DEVICE_HOST_UNIFIED_MEMORY: ClUint = 0x1035;
-const CL_DEVICE_MEM_BASE_ADDR_ALIGN: ClUint = 0x1019;
 const CL_DEVICE_MAX_MEM_ALLOC_SIZE: ClUint = 0x1010;
 const CL_DEVICE_EXTENSIONS: ClUint = 0x1030;
 /// `cl_intel_required_subgroup_size`: the sub-group sizes a kernel may require (`size_t`s).
@@ -65,7 +64,6 @@ const CL_DEVICE_WARP_SIZE_NV: ClUint = 0x4003;
 const CL_DEVICE_HOST_MEM_CAPABILITIES_INTEL: ClUint = 0x4190;
 /// `cl_intel_unified_shared_memory`: the host allocations a launch reaches through addresses that buffers hold, not
 /// its arguments (Metal's `useResource`).
-const CL_BUFFER_CREATE_TYPE_REGION: ClUint = 0x1220;
 const CL_MEM_READ_WRITE: u64 = 1;
 const CL_MEM_USE_HOST_PTR: u64 = 1 << 3;
 const CL_QUEUE_PROFILING_ENABLE: u64 = 1 << 1;
@@ -102,7 +100,6 @@ struct Api {
     release_command_queue: unsafe extern "C" fn(Ptr) -> ClInt,
     create_buffer: unsafe extern "C" fn(Ptr, u64, usize, Ptr, *mut ClInt) -> Ptr,
     release_mem_object: unsafe extern "C" fn(Ptr) -> ClInt,
-    create_sub_buffer: unsafe extern "C" fn(Ptr, u64, ClUint, *const c_void, *mut ClInt) -> Ptr,
     create_program_with_source: unsafe extern "C" fn(Ptr, ClUint, *const *const c_char, *const usize, *mut ClInt) -> Ptr,
     create_program_with_binary: unsafe extern "C" fn(Ptr, ClUint, *const Ptr, *const usize, *const *const u8, *mut ClInt, *mut ClInt) -> Ptr,
     get_program_info: unsafe extern "C" fn(Ptr, ClUint, usize, Ptr, *mut usize) -> ClInt,
@@ -225,7 +222,6 @@ fn api() -> Result<&'static Api, String> {
             release_command_queue: f!("clReleaseCommandQueue"),
             create_buffer: f!("clCreateBuffer"),
             release_mem_object: f!("clReleaseMemObject"),
-            create_sub_buffer: f!("clCreateSubBuffer"),
             create_program_with_source: f!("clCreateProgramWithSource"),
             create_program_with_binary: f!("clCreateProgramWithBinary"),
             get_program_info: f!("clGetProgramInfo"),
@@ -523,8 +519,6 @@ struct DeviceInner {
     groups: Groups,
     /// Their lanes (`UKL_SIMD_WIDTH`).
     width: u32,
-    /// The alignment of a sub-buffer's origin, in bytes (`CL_DEVICE_MEM_BASE_ADDR_ALIGN`, given in bits).
-    base_align: u64,
     /// The largest buffer (`CL_DEVICE_MAX_MEM_ALLOC_SIZE`).
     max_alloc: u64,
     /// Where its buffers are host allocations with an address (`usm`).
@@ -589,13 +583,11 @@ impl ClDevice {
         let mut e = 0;
         let context = unsafe { (a.create_context)(std::ptr::null_mut(), 1, &device, std::ptr::null_mut(), std::ptr::null_mut(), &mut e) };
         check("clCreateContext", e)?;
-        let ba = device_info_bytes(a, device, CL_DEVICE_MEM_BASE_ADDR_ALIGN);
-        let base_align = (u32::from_ne_bytes(ba[..4].try_into().unwrap()) as u64 / 8).max(1);
         let ma = device_info_bytes(a, device, CL_DEVICE_MAX_MEM_ALLOC_SIZE);
         let max_alloc = u64::from_ne_bytes(ma[..8].try_into().unwrap());
         let (mut width, mut groups) = lanes(a, device);
         // Heap buffers first: memory wrapped in place (a block, a mapped tape) is read through one.
-        let probe = ClDevice(Arc::new(DeviceInner { device, context, name: name.clone(), max_group, compute_units, groups, width, base_align, max_alloc, usm: None, synced: false, host: false, dot: None, units: None, device_queue: None }));
+        let probe = ClDevice(Arc::new(DeviceInner { device, context, name: name.clone(), max_group, compute_units, groups, width, max_alloc, usm: None, synced: false, host: false, dot: None, units: None, device_queue: None }));
         // A driver whose kernels' writes reach the host's pages only through a map is made current at each
         // submission's edges (`synced`); a device's own memory holding a buffer while it computes is not a copy (0353).
         // `RERAIL_OPENCL_SYNCED=1` takes this path on any device (its tests on a driver that needs no map).
@@ -634,12 +626,12 @@ impl ClDevice {
         let dot = dots(a, device, groups);
         let units = units(a, device, groups, width);
         let device_queue = on_device_queue(a, device, context, groups);
-        let d = ClDevice(Arc::new(DeviceInner { device, context, name: name.clone(), max_group, compute_units, groups, width, base_align, max_alloc, usm: None, synced, host, dot, units, device_queue }));
+        let d = ClDevice(Arc::new(DeviceInner { device, context, name: name.clone(), max_group, compute_units, groups, width, max_alloc, usm: None, synced, host, dot, units, device_queue }));
         if synced || host {
             return Ok(d);
         }
         let Some(usm) = usm(a, platform, device) else { return Ok(d) };
-        let with = ClDevice(Arc::new(DeviceInner { device, context, name, max_group, compute_units, groups, width, base_align, max_alloc, usm: Some(usm), synced, host, dot, units, device_queue }));
+        let with = ClDevice(Arc::new(DeviceInner { device, context, name, max_group, compute_units, groups, width, max_alloc, usm: Some(usm), synced, host, dot, units, device_queue }));
         // Without the check's pass its buffers stay the heap's (one context; nothing releases it).
         if let Err(e) = with.writes_host_allocations() {
             eprintln!("rerail-device: {e}: OpenCL buffers on the heap");
@@ -810,11 +802,6 @@ impl ClDevice {
         self.0.max_alloc
     }
 
-    /// The alignment, in bytes, of a buffer's region bound as an argument (a sub-buffer's origin).
-    pub fn base_align(&self) -> u64 {
-        self.0.base_align
-    }
-
     /// The groups of `threads` threads the device holds at once, as near as OpenCL tells (it has no occupancy query):
     /// each compute unit holding 2048 threads' groups, at most 32. What the re-dispatcher launches (decision 0731).
     pub fn resident(&self, threads: usize) -> u64 {
@@ -912,11 +899,7 @@ struct Allocation {
     ptr: *mut u8,
     len: u64,
     owner: Owner,
-    /// Whether it is bound as `ptr` (no OpenCL buffer): a host allocation, or a region of one.
-    addressed: bool,
     mem: Ptr,
-    /// A sub-buffer's buffer (`set_buffer_at`): kept while the region is.
-    _parent: Option<ClBuffer>,
 }
 
 unsafe impl Send for Allocation {}
@@ -961,6 +944,12 @@ impl ClBuffer {
         self.0.len
     }
 
+    /// Whether a kernel binds it as its memory itself (no OpenCL buffer: a host allocation, or the host's pages where
+    /// the device follows the host's addresses), so that another such over the same memory is the same mapping.
+    pub fn bound_in_place(&self) -> bool {
+        self.0.mem.is_null()
+    }
+
     /// Whether `other` is this buffer (a clone of it), not another over the same memory.
     pub fn same(&self, other: &ClBuffer) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -1000,7 +989,7 @@ pub fn alloc_uninitialized_array_sync<T>(device: &ClDevice, length: usize) -> Cl
     let addressed = matches!(owner, Owner::Usm(_)) || device.0.host;
     // A host allocation is bound and copied as itself: an OpenCL buffer over it would be a copy (Intel's driver
     // keeps one apart from its pages). So is any memory on a device whose kernels follow the host's addresses.
-    let mut held = Allocation { ptr, len: len as u64, owner, addressed, mem: std::ptr::null_mut(), _parent: None };
+    let mut held = Allocation { ptr, len: len as u64, owner, mem: std::ptr::null_mut() };
     if !addressed {
         let a = api().expect("an OpenCL device without its library");
         let mut e = 0;
@@ -1027,13 +1016,13 @@ pub unsafe fn wrap_host_memory(device: &ClDevice, ptr: *mut u8, len: usize) -> R
     }
     if device.0.host {
         // Its kernels follow the host's addresses: the memory is bound as itself.
-        return Ok(ClBuffer(Arc::new(Allocation { ptr, len: len as u64, owner: Owner::Borrowed, addressed: true, mem: std::ptr::null_mut(), _parent: None })));
+        return Ok(ClBuffer(Arc::new(Allocation { ptr, len: len as u64, owner: Owner::Borrowed, mem: std::ptr::null_mut() })));
     }
     let a = api()?;
     let mut e = 0;
     let mem = unsafe { (a.create_buffer)(device.0.context, CL_MEM_READ_WRITE | CL_MEM_USE_HOST_PTR, len, ptr.cast(), &mut e) };
     check("clCreateBuffer", e)?;
-    Ok(ClBuffer(Arc::new(Allocation { ptr, len: len as u64, owner: Owner::Borrowed, addressed: false, mem, _parent: None })))
+    Ok(ClBuffer(Arc::new(Allocation { ptr, len: len as u64, owner: Owner::Borrowed, mem })))
 }
 
 /// `transferToDeviceImmutable`: memory holding `data`.
@@ -1599,7 +1588,7 @@ impl ClComputeQueue {
         let mut params = vec![None; function.param_sizes.len() + 3];
         let n = function.param_sizes.len();
         (params[n], params[n + 1]) = (Some(Param::Null), Some(Param::Bytes(0u32.to_ne_bytes().to_vec())));
-        params[n + 2] = Some(Param::Buffer(self.order()));
+        params[n + 2] = Some(Param::Buffer(self.order(), None));
         ClBindContext { queue: self, function, params }
     }
 
@@ -1623,15 +1612,11 @@ impl ClComputeQueue {
         self.keep.borrow_mut().push(Box::new(v));
     }
 
-    /// `keep`s a buffer the work names, and notes it for a `synced` device's maps: a sub-buffer's buffer, whole, so a
-    /// block bound at many offsets is mapped once, and no two maps overlap (OpenCL leaves overlapping maps undefined).
+    /// `keep`s a buffer the work names, and notes it for a `synced` device's maps: a block bound at many offsets is
+    /// one buffer (`set_buffer_at`), mapped once, so no two maps overlap (OpenCL leaves overlapping maps undefined).
     fn keep_buffer(&self, b: &ClBuffer) {
-        let mut root = b;
-        while let Some(p) = &root.0._parent {
-            root = p;
-        }
-        if let Mem::Cl(m) = root.mem() {
-            self.touched.borrow_mut().push((m, root.length() as usize));
+        if let Mem::Cl(m) = b.mem() {
+            self.touched.borrow_mut().push((m, b.length() as usize));
         }
         self.keep(b.clone());
     }
@@ -1849,7 +1834,10 @@ pub struct ClBindContext<'a> {
 #[derive(Clone)]
 enum Param {
     Bytes(Vec<u8>),
-    Buffer(ClBuffer),
+    /// A buffer, and for a row (`GEN_OUTER_PARAMETER_RWBUFFER`) its offset: two arguments, the whole buffer and the
+    /// offset (decision 0749: never a sub-buffer, a second buffer over the same memory). None: one argument, the
+    /// buffer (the indirect launch's counts, the order word).
+    Buffer(ClBuffer, Option<u64>),
     Local(usize),
     /// A null buffer: a direct launch's counts (`GEN_OUTER_PARAMETER_GROUPS`).
     Null,
@@ -1863,35 +1851,17 @@ impl ClBindContext<'_> {
     }
 
     pub fn set_buffer(&mut self, arg_num: u64, buffer: &ClBuffer) {
-        self.params[arg_num as usize] = Some(Param::Buffer(buffer.clone()));
+        self.params[arg_num as usize] = Some(Param::Buffer(buffer.clone(), Some(0)));
     }
 
-    /// The buffer from byte `offset` on: a sub-buffer of it (the same memory, `clCreateSubBuffer`), whose origin the
-    /// device's base alignment must divide.
+    /// The buffer from byte `offset` on: the buffer itself and the offset, which the kernel adds (the shim's
+    /// `PASS_INNER_ARG_RWBUFFER`). No sub-buffer is made: a range of a block bound beside the block (a kernel's
+    /// `<ukl/blocks.h>` slots) would be a second image of the same memory (decision 0749).
     pub fn set_buffer_at(&mut self, arg_num: u64, buffer: &ClBuffer, offset: u64) -> Result<(), String> {
-        if offset == 0 {
-            self.set_buffer(arg_num, buffer);
-            return Ok(());
+        if offset > buffer.length() {
+            return Err(format!("{}: argument {arg_num} at byte {offset} of a {}-byte buffer", self.function.name, buffer.length()));
         }
-        let align = self.function.device.0.base_align;
-        if !offset.is_multiple_of(align) || offset >= buffer.length() {
-            return Err(format!("{}: argument {arg_num} at byte {offset} of a {}-byte buffer: OpenCL binds a region at a multiple of {align} bytes", self.function.name, buffer.length()));
-        }
-        let mem = if buffer.0.mem.is_null() {
-            // A region of a host allocation is its address there.
-            std::ptr::null_mut()
-        } else {
-            let a = api()?;
-            let region = [offset as usize, (buffer.length() - offset) as usize];
-            let mut e = 0;
-            let mem = unsafe { (a.create_sub_buffer)(buffer.0.mem, CL_MEM_READ_WRITE, CL_BUFFER_CREATE_TYPE_REGION, region.as_ptr().cast(), &mut e) };
-            check("clCreateSubBuffer", e)?;
-            mem
-        };
-        // SAFETY: inside the buffer, which the region keeps.
-        let ptr = unsafe { buffer.0.ptr.add(offset as usize) };
-        let sub = ClBuffer(Arc::new(Allocation { ptr, len: buffer.length() - offset, owner: Owner::Borrowed, addressed: buffer.0.addressed, mem, _parent: Some(buffer.clone()) }));
-        self.set_buffer(arg_num, &sub);
+        self.params[arg_num as usize] = Some(Param::Buffer(buffer.clone(), Some(offset)));
         Ok(())
     }
 
@@ -1913,7 +1883,7 @@ impl ClBindContext<'_> {
     /// with no host read of them.
     pub fn launch_indirect(&mut self, groups: &ClBuffer, offset: u64, max_groups: &[u64], block: &[u64]) -> Result<(), String> {
         let n = self.function.param_sizes.len();
-        self.params[n] = Some(Param::Buffer(groups.clone()));
+        self.params[n] = Some(Param::Buffer(groups.clone(), None));
         self.params[n + 1] = Some(Param::Bytes(((offset / 4) as u32).to_ne_bytes().to_vec()));
         let d = |v: &[u64], i: usize| v.get(i).copied().unwrap_or(1);
         if let (Some(enqueue), crate::device::Indirect::Enqueue) = (self.function.enqueue.clone(), crate::device::indirect()) {
@@ -1961,20 +1931,33 @@ impl ClBindContext<'_> {
         }
         let params: Vec<Param> = self.params.iter_mut().map(|p| p.take().unwrap()).collect();
         for p in &params {
-            if let Param::Buffer(b) = p {
+            if let Param::Buffer(b, _) = p {
                 self.queue.keep_buffer(b);
             }
         }
         self.queue.push(move |c| {
             let k = kernel.lock().unwrap();
-            for (i, p) in params.iter().enumerate() {
+            // A row's buffer is two arguments (its buffer and its offset), so the kernel's arguments are numbered apart
+            // from the rows'.
+            let mut i = 0u32;
+            for p in &params {
                 let e = match p {
-                    Param::Bytes(b) => unsafe { (c.a.set_kernel_arg)(k.0, i as u32, b.len(), b.as_ptr().cast()) },
-                    Param::Buffer(b) => unsafe { set_buffer_arg(c.a, c.usm, k.0, i as u32, b.mem()) },
-                    Param::Local(n) => unsafe { (c.a.set_kernel_arg)(k.0, i as u32, *n, std::ptr::null()) },
-                    Param::Null => unsafe { (c.a.set_kernel_arg)(k.0, i as u32, std::mem::size_of::<Ptr>(), (&std::ptr::null_mut::<c_void>() as *const Ptr).cast()) },
+                    Param::Bytes(b) => unsafe { (c.a.set_kernel_arg)(k.0, i, b.len(), b.as_ptr().cast()) },
+                    Param::Buffer(b, at) => {
+                        let e = unsafe { set_buffer_arg(c.a, c.usm, k.0, i, b.mem()) };
+                        match at {
+                            Some(at) if e == CL_SUCCESS => {
+                                i += 1;
+                                unsafe { (c.a.set_kernel_arg)(k.0, i, 8, (at as *const u64).cast()) }
+                            }
+                            _ => e,
+                        }
+                    }
+                    Param::Local(n) => unsafe { (c.a.set_kernel_arg)(k.0, i, *n, std::ptr::null()) },
+                    Param::Null => unsafe { (c.a.set_kernel_arg)(k.0, i, std::mem::size_of::<Ptr>(), (&std::ptr::null_mut::<c_void>() as *const Ptr).cast()) },
                 };
                 check(&format!("{name}: setting argument {i}"), e)?;
+                i += 1;
             }
             let mut ev = std::ptr::null_mut();
             check(&format!("{name}: launch"), unsafe {

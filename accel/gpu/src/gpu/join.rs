@@ -1944,16 +1944,29 @@ pub struct Fused {
     used: Vec<Buffer>,
 }
 
-/// The blocks of `used` as a kernel binds them (decision 0749): each block once, by the first buffer of it (a lease is
-/// a range of its region's buffer, bound as that buffer at its offset), and their row (`blkd`: each block's
-/// descriptor and that buffer's offset from the block's first byte). More blocks than a launch binds is an error.
+/// The blocks of `used` as a kernel binds them (decision 0749): each block once, by its whole wrap (a lease is a range
+/// of its region's buffer: the whole begins at or before every lease of it, so a reference into any resolves at an
+/// offset from its first byte, which a backend binding a range alone, an OpenCL sub-buffer, could not reach before
+/// it), and their row (`blkd`: each block's descriptor and that buffer's offset from the block's first byte). More
+/// blocks than a launch binds, or a block reached through two wraps neither covering the other, is an error.
 fn bound_blocks(used: &[Buffer]) -> Result<(Vec<Buffer>, Held), String> {
     let mut blocks: Vec<(u32, u64, Buffer)> = Vec::new();
     for b in used {
-        let c = b.contents() as usize;
-        let (d, base) = rerail_blocks::ledger::of_address(c).ok_or("a fused join's buffer in no block (decision 0740)")?.named();
-        if !blocks.iter().any(|s| s.0 == d) {
-            blocks.push((d, (c - base) as u64, b.clone()));
+        let whole = b.whole();
+        let c = whole.contents() as usize;
+        let (d, base) = rerail_blocks::ledger::of_address(b.contents() as usize).ok_or("a fused join's buffer in no block (decision 0740)")?.named();
+        let off = (c - base) as u64;
+        match blocks.iter_mut().find(|s| s.0 == d) {
+            None => blocks.push((d, off, whole)),
+            Some(s) if s.2.same(&whole) => {}
+            Some(s) => {
+                let (end, was_end) = (off + whole.length(), s.1 + s.2.length());
+                if off <= s.1 && end >= was_end {
+                    *s = (d, off, whole);
+                } else if !(s.1 <= off && was_end >= end) {
+                    return Err(format!("block {d}: two wraps, neither covering the other (decision 0749)"));
+                }
+            }
         }
     }
     if blocks.len() > rerail_gpu::kernels::BLOCK_SLOTS {

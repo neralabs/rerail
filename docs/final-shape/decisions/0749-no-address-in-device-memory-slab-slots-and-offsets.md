@@ -267,8 +267,10 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    OpenCL's `AddressProbe`, `ClBuffer::address`, its launch's list of host allocations reached by address
    (`CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL`) and the test of a kernel writing through a table of addresses. Intel's
    unified shared memory stays a kind of allocation, checked at the opening by a kernel writing to one it is passed
-   (`writes_host_allocations`). An OpenCL reservation is the host's pages wrapped on every OpenCL device, each wrap
-   bound again by its block's reference. The views are read in place on every device: a tape's home names its
+   (`writes_host_allocations`). An OpenCL reservation is the host's pages wrapped where the device follows the
+   host's addresses (a larger wrap is the same mapping there), and elsewhere a fixed allocation of its first bytes: a
+   wrap there is an OpenCL buffer of its own, a second image of the pages, which a launch binding the first cannot
+   also bind. The views are read in place on every device: a tape's home names its
    slab's buffer, the codes' directory and the 16z cache need no address, and the tests that expected no in-place
    reads where buffers had no address (`views_read_on_the_device_are_the_hosts_rows`, the slab batches') expect them
    everywhere. The fused joins and the views' batches run on any device (`Fused::can`, `DocTable::new`).
@@ -279,3 +281,21 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
 6. Verified: every backend's tests; Apple's OpenCL under 10 concurrent processes; the Radeon; the GB10; CUDA.
    The GB10 (after step 5): the join program's, the node texts', the views read in place and the fused joins' (28)
    pass. Not yet: Apple's OpenCL under 10 processes, the Radeon, a discrete CUDA device.
+   Binding whole blocks (2026-12-01). A launch binds a block as its whole buffer: a lease's slot is its region's
+   buffer, its offset in `blkd` the region's from the block's first byte (`Binds::new`, `bound_blocks`); a block
+   reached through two wraps where neither holds the other is refused. OpenCL binds a row as two arguments, the
+   whole buffer and the offset the kernel adds (the shim's `GEN_OUTER_PARAMETER_RWBUFFER`): a sub-buffer was a second
+   image of the block's memory, and Apple's OpenCL kept the two apart within a launch (the fused joins' and the
+   accel tests' failures there). The CPU device wraps another backend's lease as its region's whole memory and binds
+   the lease as a range of it (`on_device`): a wrap of each lease's own bytes was a buffer each, several under one
+   descriptor.
+   A discrete CUDA device (the V100): the join program's, the node texts', the views read in place, the slab
+   batches', the fused joins' and the levels' (32) pass. The M3's Metal: the same set with the pools' and the
+   device layer's (45) pass; the M1 Max's Metal the join program's (16).
+   Apple's OpenCL (the M1 Max): 6 of the join program's 16 tests pass. The other 10 find an index marked built that
+   holds no row: its build read every key as one (its buckets all in the first). At 42291a1289, before step 3, 12
+   of 15 passed there, so 7 failures came with steps 3-5. Not the cause, each measured there: the buffers' sync at
+   each submission (`RERAIL_OPENCL_SYNCED=1`), how many buffer arguments a kernel binds (34 written, and one
+   buffer bound in 34 arguments at its offsets), the reservations (wrapped fails the same), a second OpenCL buffer
+   over live pages (none made), `const` rows, and the chain's dispatches (`RERAIL_PROGRAM_BUDGET=1`). Turning off a
+   scan's own tiles (`RERAIL_SCAN_OWN_TILES=1`) fails 13 of 16. The Radeon's run was lost with its host.

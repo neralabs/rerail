@@ -2249,8 +2249,8 @@ fn tapes(
     let prefix_labels = rows.map_or(plan.labels, |(present, _)| present.len());
     // The labels, then the sweeps' round, failure and per group (by step) changes (`label_sweep`),
     // written in place with no host copy of the labels; then the scratch rows and tallies, each at
-    // 4,096 bytes (512 pairs), as a buffer offset is bound: OpenCL binds a region at a multiple of
-    // its base alignment, 4,096 bytes (Metal's 256). (Grammar classes are the tapes' codes.)
+    // 4,096 bytes (512 pairs), each bound at its offset in the block's buffer. (Grammar classes are
+    // the tapes' codes.)
     let at = |pairs: usize| pairs.div_ceil(512) * 512;
     let scratch_pair = at(1 + (prefix_labels * words + 2 + 2 * plan.steps.len()).div_ceil(2));
     let counts_pair = at(scratch_pair + scratch_words.div_ceil(2));

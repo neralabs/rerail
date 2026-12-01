@@ -129,12 +129,13 @@ fn on_cpu(b: &Buffer) -> cpu::CpuBuffer {
     }
 }
 
-/// `b` as `device` binds it: a CPU device's wrap of another backend's host memory by its address (`on_cpu`), else
-/// `b` itself: a pooled lease of the process's GPU bound by the host's work is its host memory there.
+/// `b` as `device` binds it: on a CPU device, another backend's host memory by its address (`on_cpu`), its block's
+/// whole buffer wrapped and `b` the same range of it (decision 0749: a lease is a range of its region's buffer, never
+/// a buffer of its own, so a launch binds the region once and reaches every lease in it); else `b` itself.
 pub fn on_device(device: &Device, b: &Buffer) -> Buffer {
     match (device, &b.whole) {
         (Device::Cpu(_), Whole::Cpu(_)) | (Device::Native(_), _) | (Device::OpenCl(_), _) => b.clone(),
-        (Device::Cpu(_), _) => Buffer::from(Whole::Cpu(on_cpu(b))),
+        (Device::Cpu(_), _) => Buffer::from(Whole::Cpu(on_cpu(&b.whole()))).range(b.at, b.len),
     }
 }
 
@@ -265,15 +266,6 @@ impl Device {
             Device::Native(d) => d.max_buffer_length(),
             Device::OpenCl(d) => d.max_alloc(),
             _ => 1 << 40,
-        }
-    }
-
-    /// The alignment, in bytes, of an offset a buffer is bound at: OpenCL's sub-buffer origin
-    /// (`CL_DEVICE_MEM_BASE_ADDR_ALIGN`: 512 on NVIDIA's); 1 elsewhere, where any offset its type aligns binds.
-    pub fn bind_align(&self) -> u64 {
-        match self {
-            Device::OpenCl(d) => d.base_align(),
-            _ => 1,
         }
     }
 
@@ -441,7 +433,7 @@ impl Buffer {
             (Whole::Native(a), Whole::Native(b)) => a.device_address() == b.device_address(),
             #[cfg(target_os = "macos")]
             (Whole::Native(a), Whole::Native(b)) => native::same(a, b),
-            (Whole::OpenCl(a), Whole::OpenCl(b)) => a.same(b),
+            (Whole::OpenCl(a), Whole::OpenCl(b)) => a.same(b) || (a.bound_in_place() && b.bound_in_place() && a.contents() == b.contents()),
             _ => false,
         }
     }
@@ -1005,8 +997,8 @@ enum ReservedKind {
     /// The host's pages, wrapped over the bytes mapped: every wrap made (the last the one the kernels use now), then
     /// the pages, unmapped after the wraps are dropped (field order).
     Wrapped(std::sync::Mutex<Vec<(Buffer, usize)>>, Device, std::sync::Arc<HostPages>),
-    /// An allocation of its first bytes: a discrete CUDA device's memory, which the host cannot map.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    /// An allocation of its first bytes: a discrete CUDA device's memory, which the host cannot map; an OpenCL
+    /// device's whose wraps are buffers of their own.
     Fixed(usize),
 }
 
@@ -1141,10 +1133,12 @@ pub fn reserve(device: &Device, bytes: usize, mapped: usize, host_reads: bool) -
             let buffer = Buffer::from(Whole::Cpu(unsafe { cpu::wrap_host_memory(d, ptr, len)? }));
             Ok(Reserved { buffer, kind: ReservedKind::Host(pages, std::sync::atomic::AtomicUsize::new(mapped)) })
         }
-        // OpenCL: the host's pages wrapped, as macOS 15's Metal's are, each `map` a larger wrap bound again by its
-        // block's reference (decision 0749). Before, where its kernels read no wrap's address, a fixed allocation of
-        // its first bytes: a program's arena past them could only run again.
-        Device::OpenCl(_) => wrapped(),
+        // OpenCL whose kernels follow the host's addresses (`ClDevice::host_addresses`: a wrap is the host's pages
+        // at their own address, so a larger one is the same mapping): the host's pages wrapped, each `map` a larger
+        // wrap. Elsewhere a wrap is an OpenCL buffer of its own, a second image of the pages, which a launch reaching
+        // the first cannot also bind (`Buffer::one_mapping`): a fixed allocation of its first bytes.
+        Device::OpenCl(d) if d.host_addresses() => wrapped(),
+        Device::OpenCl(_) => Ok(Reserved { buffer: alloc_uninitialized_array_sync::<u8>(device, mapped), kind: ReservedKind::Fixed(mapped) }),
         // A discrete CUDA device's memory, which the host cannot map: a fixed allocation of its first bytes.
         #[cfg(not(target_os = "macos"))]
         Device::Native(_) => Ok(Reserved { buffer: alloc_uninitialized_array_sync::<u8>(device, mapped), kind: ReservedKind::Fixed(mapped) }),

@@ -254,8 +254,9 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 
 #define GEN_INNER_PARAMETER2(Access, Type, Name, Bounds) __UKL_UNLESS_FACT(Access)(CALL2_A(GEN_INNER_PARAMETER_, Access, Type) Name)
 
-#define PASS_INNER_ARG_RWBUFFER(Type, Name) Name
-#define PASS_INNER_ARG_ROBUFFER(Type, Name) Name
+// A buffer row is its block's whole buffer and its offset there (`GEN_OUTER_PARAMETER_RWBUFFER`): the row's pointer.
+#define PASS_INNER_ARG_RWBUFFER(Type, Name) ((__global Type *)(Name##__ukl_b + Name##__ukl_o))
+#define PASS_INNER_ARG_ROBUFFER(Type, Name) ((__global const Type *)(Name##__ukl_b + Name##__ukl_o))
 #define PASS_INNER_ARG_LITERAL(Type, Name) Name
 #define PASS_INNER_ARG_RWLOCAL(Type, Name) Name
 #define PASS_INNER_ARG_TUNEABLE(Type, Name) Name
@@ -274,7 +275,7 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 #define PASS_INNER_ARG_LSZ1(Type, Name) ((Type)get_local_size(1))
 #define PASS_INNER_ARG_LSZ2(Type, Name) ((Type)get_local_size(2))
 #define PASS_INNER_ARG_ARGS(Type, Name) Name
-#define PASS_INNER_ARG_CONSTBUFFER(Type, Name) Name
+#define PASS_INNER_ARG_CONSTBUFFER(Type, Name) ((__global const Type *)(Name##__ukl_b + Name##__ukl_o))
 #define PASS_INNER_ARG_TGID0(Type, Name) ((Type)__ukl_bx)
 #define PASS_INNER_ARG_TGID1(Type, Name) ((Type)get_group_id(1))
 #define PASS_INNER_ARG_TGID2(Type, Name) ((Type)get_group_id(2))
@@ -284,8 +285,12 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 
 #define PASS_INNER_ARG2(Access, Type, Name, Bounds) CALL2_A(PASS_INNER_ARG_, Access, Type, Name)
 
-#define GEN_OUTER_PARAMETER_RWBUFFER(Type, Name) __global Type * Name
-#define GEN_OUTER_PARAMETER_ROBUFFER(Type, Name) __global const Type * Name
+// A buffer row: its block's whole buffer, and the row's offset in it, two arguments (decision 0749). A range of a
+// block is never a buffer of its own (an OpenCL sub-buffer): two buffers over the same memory in one launch are two
+// images of it, whose writes the other need not see within the launch (Apple's GPUs, as Metal's two wraps of the
+// same pages), and the blocks a kernel binds (`<ukl/blocks.h>`) are the same blocks its rows lie in.
+#define GEN_OUTER_PARAMETER_RWBUFFER(Type, Name) __global uchar * Name##__ukl_b, ulong Name##__ukl_o
+#define GEN_OUTER_PARAMETER_ROBUFFER(Type, Name) __global const uchar * Name##__ukl_b, ulong Name##__ukl_o
 #define GEN_OUTER_PARAMETER_LITERAL(Type, Name) Type Name
 #define GEN_OUTER_PARAMETER_RWLOCAL(Type, Name) __local Type * Name
 #define GEN_OUTER_PARAMETER_TUNEABLE(Type, Name) Type Name
@@ -303,7 +308,7 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 #define GEN_OUTER_PARAMETER_LSZ2(Type, Name)
 // A structure of arguments goes by value.
 #define GEN_OUTER_PARAMETER_ARGS(Type, Name) const Type Name
-#define GEN_OUTER_PARAMETER_CONSTBUFFER(Type, Name) __global const Type * Name
+#define GEN_OUTER_PARAMETER_CONSTBUFFER(Type, Name) __global const uchar * Name##__ukl_b, ulong Name##__ukl_o
 #define GEN_OUTER_PARAMETER_TGID0(Type, Name)
 #define GEN_OUTER_PARAMETER_TGID1(Type, Name)
 #define GEN_OUTER_PARAMETER_TGID2(Type, Name)
@@ -335,13 +340,13 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 #undef __UKL_GROUPS_DECL
 #undef __UKL_OUT_PARAM
 #undef __UKL_OUT_DECL
-#define GEN_OUTER_PARAMETER_RWBUFFER(Type, Name) ulong Name
-#define GEN_OUTER_PARAMETER_ROBUFFER(Type, Name) ulong Name
-#define GEN_OUTER_PARAMETER_CONSTBUFFER(Type, Name) ulong Name
+#define GEN_OUTER_PARAMETER_RWBUFFER(Type, Name) ulong Name##__ukl_b, ulong Name##__ukl_o
+#define GEN_OUTER_PARAMETER_ROBUFFER(Type, Name) ulong Name##__ukl_b, ulong Name##__ukl_o
+#define GEN_OUTER_PARAMETER_CONSTBUFFER(Type, Name) ulong Name##__ukl_b, ulong Name##__ukl_o
 #define GEN_OUTER_PARAMETER_GROUPS(Type, Name) ulong Name##__at, uint Name##_at, ulong __ukl_order__at
-#define PASS_INNER_ARG_RWBUFFER(Type, Name) ((__global Type *)Name)
-#define PASS_INNER_ARG_ROBUFFER(Type, Name) ((__global const Type *)Name)
-#define PASS_INNER_ARG_CONSTBUFFER(Type, Name) ((__global const Type *)Name)
+#define PASS_INNER_ARG_RWBUFFER(Type, Name) ((__global Type *)(Name##__ukl_b + Name##__ukl_o))
+#define PASS_INNER_ARG_ROBUFFER(Type, Name) ((__global const Type *)(Name##__ukl_b + Name##__ukl_o))
+#define PASS_INNER_ARG_CONSTBUFFER(Type, Name) ((__global const Type *)(Name##__ukl_b + Name##__ukl_o))
 #define __UKL_GROUPS_DECL __global const uint * __ukl_groups = (__global const uint *)__ukl_groups__at; \
     __global uint * __ukl_order = (__global uint *)__ukl_order__at;
 #define __UKL_OUT_PARAM ulong __ukl_out__at

@@ -9,13 +9,13 @@ use crate::lane::{self, Buffer};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
-/// A store's alignment in its arena at the least: every binding offset and every type's. A device that binds a
-/// region only at a coarser alignment (OpenCL's sub-buffers: 512 on NVIDIA's) has its own (`Device::bind_align`).
+/// A store's alignment in its arena: every binding offset and every type's. Every device binds a buffer at any offset
+/// (OpenCL's as the block's buffer and the offset, decision 0749).
 const ALIGN: usize = 256;
 
 /// A store's alignment in an arena on the process's device.
 fn store_align() -> usize {
-    lane::device().map_or(ALIGN, |d| (d.bind_align() as usize).max(ALIGN).next_power_of_two())
+    ALIGN
 }
 
 /// An evaluation's arena (decision 0468 §3): one `rerail_blocks::Block`, leased from the GPU pool
