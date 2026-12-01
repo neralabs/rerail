@@ -191,14 +191,21 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
      batch holds the cache in its block, `zcache_for`'s lease and its write of `side` removed; (3) the views layer
      the same, `ViewDir::cache` removed; (4) the statistics; (5) a case of `rerail-no-address-as-integer` for an
      address difference written into a view.
-   - Done: step 1. Until step 3, the join's kernels find the cache at the directory's home of it (`view_zcache`).
+   - Done: step 1.
    - Done: step 2. The slabs' batch has one block (`DocTable::batch`, a pool lease): its `n` views, then its cache at
      `cache_at(n)`, the views' size rounded to 64. Every kernel binds it as its documents (`docs`, `files`), so the
      three copies of the views each consumer made (the anchor scan's, the label passes', the packed batch's) are
      gone. A kernel's `TapeBatch` holds its blocks and the cache's first byte (`tape_batch(blocks, docs, n)`), which
      its reads pass on. The header that places the cache is the view count every kernel already has: no word
      records it. `zcache_for`, its lease and its write of `side` are removed; a batch's view keeps the document's
-     `side` (`a_batch_over_several_slabs_reads_each_document_where_it_lies`).
+     `side` (`a_batch_over_several_slabs_reads_each_document_where_it_lies`). The views lie only there:
+     `DocTable::views` reads them at the block's start, each written into its slot as it is numbered.
+   - Done: step 3. The views layer's cache is the longer-lived kind above: the batch's (`Docs::cache`), which a
+     held batch's renewal reuses (`a_held_sessions_batch_keeps_no_cache_between_runs`). So it stays a block of its
+     own (a pool lease), and the batch names it from its block's header as the design says: the directory's home
+     `3n` and `ViewDir::cache`, a descriptor and an offset, which the join's reads resolve (`view_zcache`). What is
+     removed is the views layer's write of `side`: the cache's device address less the tape's, into each 16z
+     view. `ViewDir::cache` is kept, not removed as the step list said: it is that header reference.
 3. The join program: `Job` and its records of `SlabRef`s; the kernels bind slots and resolve at a job's start; size
    scripts, sort and scan descriptors by slot and offset; `Rebase`/`readdress` removed.
 4. The atoms directory, the `has` sets, the fused joins' job table.

@@ -264,15 +264,11 @@ impl Docs {
         let [Ok(t), Ok(l), Ok(o)] = offsets else { return Err("views.refused.offset_past_4g") };
         let offsets = [t, l, o];
         // A 16z tape's reads decode its blocks into the batch's cache: its entry size in the view, its reads checked
-        // (shared), and the device's offset of the cache from the tape (the kernels read the view where it lies).
+        // (shared). The view names no cache (decision 0749, step 3'd): the directory does (`ViewDir::cache`, the
+        // batch's reference to it in its block's header), and every read takes the cache's first byte from there.
         if view.format == rerail_clif::view::F16Z_FORMAT {
             let cache = self.zcache(view.columns[3] as usize).ok_or("views.refused.zcache_small")?;
             (view.columns[3], view.columns[4]) = (cache.entry as u32, 1);
-            let cache_gpu = cache.buffer.as_ref().and_then(|b| b.device_address()).unwrap_or(if crate::code_rule_dsl::tape::placed::device().is_none() { cache.cache.at() as u64 } else { 0 });
-            if cache_gpu != 0 && tape_gpu != 0 {
-                let rel = cache_gpu.wrapping_sub(tape_gpu + tape_home.at) as i64;
-                (view.side[0], view.side[1]) = (rel as u32, (rel >> 32) as u32); // bits: an offset's halves
-            }
         }
         // A text read as text only has no dialect, and no nodes (`ViewEntry::new` reads no kind of it); a document
         // with nodes and none is refused.
