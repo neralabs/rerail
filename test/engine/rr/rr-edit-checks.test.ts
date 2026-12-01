@@ -9,6 +9,7 @@ import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-ds
 import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
 import type { Gathered } from "../../../src/engine/rr/rr-edit-runs.js";
+import { RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrBudgets, RrFinding, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -76,7 +77,8 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files") {
     },
     close: async () => undefined,
   };
-  const session = new CheckoutRrSession(root, () => resident);
+  // A pool of its own: a run left unanswered here would hold the process's queue for every later test.
+  const session = new CheckoutRrSession(root, () => resident, new RrRunSlots());
   session.hold();
   const started: AuditInput[] = [];
   const finished: AuditResult[] = [];

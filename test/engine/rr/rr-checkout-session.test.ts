@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as settle } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
-import { CheckoutRrSession, ResidentMemory, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
+import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
+import { NOTHING_RUN, PoolMemory, RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrSessionRun } from "../../../src/engine/rr/rr-session.js";
 import type { RrBudgets, RrFinding, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -53,19 +54,34 @@ function fakeSession(): FakeSession {
 }
 
 /**
- * A checkout session over `fake`, held once, with the resident sessions' memory budget `memory`: how many times it
+ * A checkout session over `fake`, held once, in the `.rerail` pool `slots` (its own, unless given): how many times it
  * started a resident session, and a report of its child's memory.
  */
-function checkout(fake: FakeSession, memory?: ResidentMemory, root = "/checkout") {
+function checkout(fake: FakeSession, slots = new RrRunSlots(), root = "/checkout") {
   let starts = 0;
   let reported: ((rssBytes: number) => void) | undefined;
   const shared = new CheckoutRrSession(root, (_root, report) => {
     starts += 1;
     reported = report;
     return fake.session;
-  }, memory);
+  }, slots);
   shared.hold();
   return { shared, starts: () => starts, report: (rssBytes: number) => reported!(rssBytes) };
+}
+
+/**
+ * Each checkout warmed with `RULES` in their shared pool: each cold run completed in its turn, then each check with
+ * nothing changed that its end asked for, queued behind the cold runs asked for before it.
+ */
+async function warmedInTurn(checkouts: readonly { readonly shared: CheckoutRrSession }[], fakes: readonly FakeSession[]): Promise<void> {
+  for (const { shared } of checkouts) shared.warm(RULES);
+  for (const run of [0, 1]) {
+    for (const fake of fakes) {
+      await settle();
+      fake.runs[run]!.end(completed([]));
+    }
+  }
+  await settle();
 }
 
 describe("a checkout's resident .rerail session", () => {
@@ -302,7 +318,7 @@ describe("a checkout's resident .rerail session", () => {
     const shared = new CheckoutRrSession(root, () => {
       starts += 1;
       return fake.session;
-    });
+    }, new RrRunSlots());
     shared.hold();
     try {
       shared.warm(RULES);
@@ -329,7 +345,7 @@ describe("a checkout's resident .rerail session", () => {
   it("is lost when its process cannot start", async () => {
     const shared = new CheckoutRrSession("/checkout", () => {
       throw new Error("spawn failed");
-    });
+    }, new RrRunSlots());
     shared.hold();
     const ran = await shared.check(RULES);
     expect(ran.outcome).toEqual({ status: "failed", message: "the .rerail session could not start: spawn failed" });
@@ -360,17 +376,12 @@ describe("a checkout's resident .rerail session", () => {
     expect([shared.lost, starts()]).toEqual([undefined, 3]);
   });
 
-  it("ends the least recently used session not checking once the resident sessions pass their memory budget together, never one checking", async () => {
-    const memory = new ResidentMemory(() => 10);
+  it("ends the least recently used session not holding the pool's turn once the pool's children pass their memory budget together, never the one holding it", async () => {
+    const slots = new RrRunSlots(undefined, new PoolMemory(() => 10));
     const fakes = [fakeSession(), fakeSession(), fakeSession()];
-    const checkouts = fakes.map((fake, index) => checkout(fake, memory, `/checkout-${index}`));
+    const checkouts = fakes.map((fake, index) => checkout(fake, slots, `/checkout-${index}`));
     const [a, b, c] = checkouts;
-    for (const { shared } of checkouts) shared.warm(RULES);
-    await settle();
-    for (const fake of fakes) fake.runs[0]!.end(completed([]));
-    await settle();
-    for (const fake of fakes) fake.runs[1]!.end(completed([]));
-    await settle();
+    await warmedInTurn(checkouts, fakes);
     // `a` checks an edit: `b` is now the least recently used.
     const checked = a!.shared.check(RULES);
     await settle();
@@ -378,8 +389,8 @@ describe("a checkout's resident .rerail session", () => {
     c!.report(4);
     a!.report(4);
     expect(fakes.map(fake => fake.closed())).toEqual([false, true, false]);
-    expect(b!.shared.lost).toMatch(/^the \.rerail session was ended: the resident sessions of this process passed their memory budget/u);
-    // Past the budget alone, the session checking is kept: `c`, idle, is ended.
+    expect(b!.shared.lost).toMatch(/^the \.rerail session was ended: the \.rerail children of this process passed their memory budget/u);
+    // Past the budget alone, the session holding the turn is kept: `c`, idle, is ended.
     a!.report(20);
     expect(fakes.map(fake => fake.closed())).toEqual([false, true, true]);
     expect(a!.shared.lost).toBeUndefined();
@@ -390,16 +401,11 @@ describe("a checkout's resident .rerail session", () => {
   });
 
   it("starts a session the memory budget ended again at a rules load where what it held fits", async () => {
-    const memory = new ResidentMemory(() => 10);
+    const slots = new RrRunSlots(undefined, new PoolMemory(() => 10));
     const fakes = [fakeSession(), fakeSession()];
-    const checkouts = fakes.map((fake, index) => checkout(fake, memory, `/checkout-${index}`));
+    const checkouts = fakes.map((fake, index) => checkout(fake, slots, `/checkout-${index}`));
     const [a, b] = checkouts;
-    for (const { shared } of checkouts) shared.warm(RULES);
-    await settle();
-    for (const fake of fakes) fake.runs[0]!.end(completed([]));
-    await settle();
-    for (const fake of fakes) fake.runs[1]!.end(completed([]));
-    await settle();
+    await warmedInTurn(checkouts, fakes);
     a!.report(6);
     b!.report(6);
     expect(fakes.map(fake => fake.closed())).toEqual([true, false]);
@@ -413,6 +419,74 @@ describe("a checkout's resident .rerail session", () => {
     a!.shared.warm(RULES);
     await settle();
     expect([a!.starts(), a!.shared.lost, fakes[0]!.runs.length]).toEqual([2, undefined, 3]);
+  });
+
+  it("takes its turn in the pool's queue: its runs wait for the runs asked for before them, and the runs asked for after wait for its own", async () => {
+    const { promise: afterEdits, resolve: endAfterEdits } = Promise.withResolvers<RrRunOutcome>();
+    const slots = new RrRunSlots(() => afterEdits);
+    const fake = fakeSession();
+    const { shared, starts } = checkout(fake, slots);
+    const other = { start: () => ({ root: "/other", policies: ["/packs/a.rerail"] }) };
+    const before = slots.run(other);
+    shared.warm(RULES);
+    await settle();
+    // Another checkout's run after edits holds the turn: the session's child is not even started.
+    expect([starts(), fake.runs.length]).toEqual([0, 0]);
+    endAfterEdits(NOTHING_RUN);
+    await before;
+    await settle();
+    expect([starts(), fake.runs.length]).toEqual([1, 1]);
+    let started = false;
+    const after = slots.run({ start: () => {
+      started = true;
+      return other.start();
+    } });
+    await settle();
+    expect(started).toBe(false);
+    fake.runs[0]!.end(completed([]));
+    await after;
+    expect(started).toBe(true);
+  });
+
+  it("is not waited for while another run holds or waits for the pool's turn: its check would wait behind it", async () => {
+    const { promise: audit, resolve: endAudit } = Promise.withResolvers<RrRunOutcome>();
+    const slots = new RrRunSlots(() => audit);
+    const fake = fakeSession();
+    const { shared } = checkout(fake, slots);
+    shared.warm(RULES);
+    await settle();
+    fake.runs[0]!.end(completed([]));
+    await settle();
+    fake.runs[1]!.end(completed([], 600));
+    await settle();
+    expect(shared.quickWithin(1_000)).toBe(true);
+    const audited = slots.run({ start: () => ({ root: "/checkout", policies: ["/packs/a.rerail"] }) });
+    expect(shared.quickWithin(10_000)).toBe(false);
+    endAudit(NOTHING_RUN);
+    await audited;
+    expect(shared.quickWithin(1_000)).toBe(true);
+  });
+
+  it("is ended when the turn's run after edits passes the pool's memory budget beside it, which that run's child is then held within", async () => {
+    const slots = new RrRunSlots(async run => {
+      run.reported?.(8);
+      return NOTHING_RUN;
+    }, new PoolMemory(() => 10));
+    const fake = fakeSession();
+    const { shared, report } = checkout(fake, slots);
+    shared.warm(RULES);
+    await settle();
+    fake.runs[0]!.end(completed([]));
+    await settle();
+    fake.runs[1]!.end(completed([]));
+    await settle();
+    report(4);
+    expect(fake.closed()).toBe(false);
+    await slots.run({ start: () => ({ root: "/checkout", policies: ["/packs/a.rerail"] }) });
+    expect(fake.closed()).toBe(true);
+    expect(shared.lost).toMatch(/passed their memory budget together/u);
+    // The run's child has left the pool: what the session held fits again at the next rules load.
+    expect(shared.startsAgain).toBe(true);
   });
 
   it("closes its process when the last session working in the checkout lets it go", async () => {

@@ -27,6 +27,8 @@ export interface RrRun {
   /** This run's deadline, in place of the default; `RERAIL_RR_DEADLINE_MS`, when set, still wins (`rrBudgets`). */
   deadlineMs?: number;
   signal?: AbortSignal;
+  /** Told each of the child's memory reports within its cap (`rr-run-slots.ts` sets it for its turn's child). */
+  reported?: (rssBytes: number) => void;
 }
 
 /** A rule as a run takes it: its documents' files (a rule may be several, one a language: decision 0721) and its option values. */
@@ -135,7 +137,7 @@ function runRequest(run: RrRun): (out: string) => { kind: "run"; run: RrRunReque
 export async function runRerailPolicies(run: RrRun): Promise<RrRunOutcome> {
   const budget = budgets(() => rrBudgets(run.deadlineMs));
   if (budget instanceof Error) return { status: "failed", message: budget.message };
-  const outcome = await runChild(runRequest(run), { cwd: resolve(run.root), budgets: budget, signal: run.signal });
+  const outcome = await runChild(runRequest(run), { cwd: resolve(run.root), budgets: budget, signal: run.signal, reported: run.reported });
   if (outcome.status === "killed") return { ...outcome, budgets: budget };
   if (outcome.status !== "completed") return outcome;
   const { findings, failures, files } = outcome.value as RrRunResult;

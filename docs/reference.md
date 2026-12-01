@@ -874,10 +874,11 @@ own that each checkout keeps while a session works in it.
   runner's default deadline, a run after a write 5 minutes, and a run over the whole checkout after edits 5 minutes. A
   session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since
   no agent waits for it.
-  `RERAIL_RR_DEADLINE_MS` replaces all of them. Runs are also bounded by memory (`RERAIL_RR_MEMORY_MB`, half the
-  machine's by default: each checkout's session and each run on its own, and the daemon's sessions of every checkout
-  together, past which the session no check used for longest and none is using now is ended) and threads
-  (`RERAIL_RR_THREADS`, each child's own). `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period. A run stopped at
+  `RERAIL_RR_DEADLINE_MS` replaces all of them. The daemon's `.rerail` children share half the machine: every run
+  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time, and
+  their memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the machine's by default, which also bounds each child
+  on its own; past it, the session no check used for longest and none is using now is ended). Each child's engine has
+  `RERAIL_RR_THREADS` threads, half the cores by default. `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period. A run stopped at
   a budget gives each of its rules a `budget-exceeded` failure that names the setting to raise; the other rules'
   results stand. `RERAIL_RR_STORE=checkout` keeps the engine's on-disk store of the checkout between runs over the
   whole checkout: faster on a small project, slower and heavier on a large one.

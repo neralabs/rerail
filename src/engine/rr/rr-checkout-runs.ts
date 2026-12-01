@@ -177,7 +177,7 @@ export class CheckoutRerailRuns {
 
   /**
    * The session warmed with the rules of the catalog's version now, unless it was with them already and is not to
-   * start again (`CheckoutRrSession.startsAgain`: a run that failed lost it, or the resident sessions' memory budget
+   * start again (`CheckoutRrSession.startsAgain`: a run that failed lost it, or the `.rerail` pool's memory budget
    * ended it), or the session's edits are never waited for (it starts no resident session): that run's end; undefined
    * where none started.
    */

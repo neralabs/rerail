@@ -8,14 +8,16 @@
  * Each run is of every active `.rerail` rule of the checkout, whichever files changed: the session keeps its work
  * under the program it ran, so a run of other rules would compute again what the last one kept.
  *
- * The resident sessions of the process share one memory budget (`ResidentMemory`): past it, the least recently used
- * session not checking is ended, and its checkout's edits go to the runs after edits until a rules load finds room for
- * it again.
+ * The session is part of the process's `.rerail` pool (`rr-run-slots.ts`): each of its runs takes a turn in the pool's
+ * queue, behind the runs after edits, audits and other checkouts' checks asked for before it, and its child counts in
+ * the pool's memory budget. Past that budget, the least recently used session not holding the turn is ended, and its
+ * checkout's edits go to the runs after edits until a rules load finds room for it again.
  */
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { RrFinding } from "../native/native.js";
-import { rrBudgets, rrMemoryBytes } from "./rr-budgets.js";
+import { rrBudgets } from "./rr-budgets.js";
+import { type PoolMember, type PoolMemory, PROCESS_SLOTS, type RrRunSlots } from "./rr-run-slots.js";
 import { RrSession, type RrSessionRun } from "./rr-session.js";
 import type { RrRunOutcome } from "./rr-runner.js";
 
@@ -32,76 +34,6 @@ export type StartResidentSession = (root: string, reported: (rssBytes: number) =
 
 /** The resident session of the checkout at `root`, its child started now with the runner's budgets (`rrBudgets`). */
 const startSession: StartResidentSession = (root, reported) => new RrSession(root, rrBudgets(), reported);
-
-/** What the resident sessions' memory budget needs of a checkout's session (`CheckoutRrSession`). */
-export interface ResidentMember {
-  /** Whether its child lives: started, and neither lost nor closed. */
-  readonly live: boolean;
-  /** Whether a run of it goes on or waits to start: a session checking is never ended. */
-  readonly busy: boolean;
-  /** Ends its child, which the budget no longer counts. */
-  evict(): void;
-}
-
-/**
- * The memory budget of this process's resident session children together (`rrMemoryBytes`: one child's cap,
- * half the physical memory or `RERAIL_RR_MEMORY_MB`). Each child's memory reports (`RrSession`, every 200 ms) are
- * summed, and when the sum passes the budget the least recently used session not checking is ended, then the next,
- * until the rest fit or only sessions checking are left. The slot's child (`rr-run-slots.ts`) is not counted: its own
- * cap bounds it. Threads are not shared out: a child's threads work only while its checkout's check runs.
- */
-export class ResidentMemory {
-  readonly #budget: () => number;
-  /** Each member's last reported memory, the least recently used first. */
-  readonly #held = new Map<ResidentMember, number>();
-
-  constructor(budget: () => number = rrMemoryBytes) {
-    this.#budget = budget;
-  }
-
-  /** `member` starts a run: it is the most recently used. */
-  used(member: ResidentMember): void {
-    const bytes = this.#held.get(member) ?? 0;
-    this.#held.delete(member);
-    this.#held.set(member, bytes);
-  }
-
-  /** `member`'s child holds `bytes` now: past the budget, the least recently used members not checking are ended. */
-  measured(member: ResidentMember, bytes: number): void {
-    this.#held.set(member, bytes);
-    let over = this.#total() - this.#budget();
-    for (const [held, heldBytes] of this.#held) {
-      if (over <= 0) return;
-      if (held.busy) continue;
-      this.#held.delete(held);
-      over -= heldBytes;
-      held.evict();
-    }
-  }
-
-  /** `member`'s child is gone: its memory no longer counts. */
-  left(member: ResidentMember): void {
-    this.#held.delete(member);
-  }
-
-  /** Whether a child of `bytes` fits beside what the members' children hold now. */
-  fits(bytes: number): boolean {
-    return this.#total() + bytes <= this.#budget();
-  }
-
-  /** What the live members' children hold together; a member whose child is gone is dropped. */
-  #total(): number {
-    let total = 0;
-    for (const [member, bytes] of this.#held) {
-      if (member.live) total += bytes;
-      else this.#held.delete(member);
-    }
-    return total;
-  }
-}
-
-/** The resident sessions' memory budget of this process. */
-const PROCESS_MEMORY = new ResidentMemory();
 
 /** The rules a run of the session carries: their files and the repository's option values (`rrRunPolicies`, `rrRunOptions`). */
 export interface RrRuleSet {
@@ -156,8 +88,8 @@ interface Waiting {
 
 /**
  * Where no session runs here for a reason a later rules load may lift (`warm`): a run that failed lost it, or the
- * resident sessions' memory budget ended it. A session started again for the rule set `except` whose run failed again
- * is not started again for those rules: an error the engine meets at every run would make each rules load a cold run.
+ * pool's memory budget ended it. A session started again for the rule set `except` whose run failed again is not
+ * started again for those rules: an error the engine meets at every run would make each rules load a cold run.
  */
 interface Retry {
   readonly except: string | undefined;
@@ -181,10 +113,11 @@ function folderIdentity(root: string): string | undefined {
   }
 }
 
-export class CheckoutRrSession implements ResidentMember {
+export class CheckoutRrSession implements PoolMember {
   readonly #root: string;
   readonly #open: StartResidentSession;
-  readonly #memory: ResidentMemory;
+  readonly #slots: RrRunSlots;
+  readonly #memory: PoolMemory;
   #session: ResidentRrSession | undefined;
   /** The checkout's folder as the session's child started (`folderIdentity`). */
   #folder: string | undefined;
@@ -199,7 +132,7 @@ export class CheckoutRrSession implements ResidentMember {
    * the check with nothing changed that the cold run starts (`#measure`), or an edit's.
    */
   #lastWallMs = Infinity;
-  /** Whether a run goes on in the session now. */
+  /** Whether a run of the session holds the pool's turn now. */
   #running = false;
   /** What the checkout's session child last reported holding: what it takes again when it starts again. */
   #size = 0;
@@ -213,10 +146,11 @@ export class CheckoutRrSession implements ResidentMember {
   /** The last run asked for, settled once it has ended. */
   #tail: Promise<unknown> = Promise.resolve();
 
-  constructor(root: string, start: StartResidentSession = startSession, memory: ResidentMemory = PROCESS_MEMORY) {
+  constructor(root: string, start: StartResidentSession = startSession, slots: RrRunSlots = PROCESS_SLOTS) {
     this.#root = root;
     this.#open = start;
-    this.#memory = memory;
+    this.#slots = slots;
+    this.#memory = slots.memory;
   }
 
   /** Why the checkout's edits are not checked in the session: it could not start or was lost. Undefined while it can run. */
@@ -224,14 +158,14 @@ export class CheckoutRrSession implements ResidentMember {
     return this.#lost ?? this.#session?.lost;
   }
 
-  /** Whether the session's child lives: the resident sessions' memory budget counts what it holds. */
+  /** Whether the session's child lives: the pool's memory budget counts what it holds. */
   get live(): boolean {
     return this.#session !== undefined && this.lost === undefined;
   }
 
-  /** Whether a run of the session goes on or waits to start. */
+  /** Whether a run of the session holds the pool's turn: a session waiting for its turn may be ended for memory. */
   get busy(): boolean {
-    return this.#running || this.#waiting !== undefined;
+    return this.#running;
   }
 
   /**
@@ -245,7 +179,7 @@ export class CheckoutRrSession implements ResidentMember {
 
   /**
    * Whether the next load of the rules asked for now starts the session again (`warm`): a run that failed lost it, or
-   * the memory budget ended it, and what its child last held fits in that budget now.
+   * the pool's memory budget ended it, and what its child last held fits in that budget now.
    */
   get startsAgain(): boolean {
     return this.#startsAgainFor(this.#asked);
@@ -253,14 +187,16 @@ export class CheckoutRrSession implements ResidentMember {
 
   /**
    * Whether a boundary that waits `waitMs` for an edit's checks (the host's cap) may wait for a check here: the session
-   * is ready, and its last run after an earlier one of the same rules ended within that wait, `QUICK_MARGIN_MS` to
-   * spare. After a cold run (the first, or the first of rules just changed) that is unknown, and unknown is not quick,
-   * until the check with nothing changed it starts (`#measure`) has ended. A check that cannot end within it would cost
-   * the boundary its whole wait for nothing, and one left going past a boundary's wait makes the session's later
-   * boundaries answer without waiting for any edit's check, JSON ones included, until it ends.
+   * is ready, no other run holds or waits for the pool's turn, and its last run after an earlier one of the same rules
+   * ended within that wait, `QUICK_MARGIN_MS` to spare. After a cold run (the first, or the first of rules just
+   * changed) that is unknown, and unknown is not quick, until the check with nothing changed it starts (`#measure`)
+   * has ended. A check that cannot end within it (one queued behind another checkout's run, an audit's or a run after
+   * edits, which may hold the turn for minutes) would cost the boundary its whole wait for nothing, and one left going
+   * past a boundary's wait makes the session's later boundaries answer without waiting for any edit's check, JSON ones
+   * included, until it ends.
    */
   quickWithin(waitMs: number): boolean {
-    return this.ready && this.#lastWallMs + QUICK_MARGIN_MS <= waitMs;
+    return this.ready && this.#slots.pending <= (this.#running ? 1 : 0) && this.#lastWallMs + QUICK_MARGIN_MS <= waitMs;
   }
 
   /** One more session of this process works in the checkout. */
@@ -286,15 +222,16 @@ export class CheckoutRrSession implements ResidentMember {
   }
 
   /**
-   * The resident sessions' memory budget ends this session, which no run uses now: its child is killed, the
-   * checkout's edits go to the runs after edits, and a rules load where it fits again starts another (`warm`).
+   * The pool's memory budget ends this session, which does not hold the pool's turn: its child is killed, the
+   * checkout's edits go to the runs after edits, and a rules load where it fits again starts another (`warm`). A check
+   * waiting for its turn then ends failed.
    */
   evict(): void {
     const session = this.#session;
     if (session === undefined) return;
     this.#session = undefined;
     this.#last = undefined;
-    this.#lost = "the .rerail session was ended: the resident sessions of this process passed their memory budget together, and no check had used it for longest";
+    this.#lost = "the .rerail session was ended: the .rerail children of this process passed their memory budget together, and no check had used it for longest";
     this.#retry = { except: undefined };
     void session.close();
   }
@@ -354,27 +291,30 @@ export class CheckoutRrSession implements ResidentMember {
    * The cold run of `rules` completed: a check with nothing changed starts after it, the cheapest warm check there is
    * (decision 0729: the Python pack's 2.84 s, the three TypeScript-tree packs' 0.79 s, milliseconds on a small
    * checkout), and its time is what the next edit's check is judged by (`quickWithin`). Where a check was asked for
-   * meanwhile, its run measures instead.
+   * meanwhile, its run measures instead. It takes its own turn in the pool's queue, behind any run asked for meanwhile.
    */
   #measure(rules: RrRuleSet): void {
     if (this.#waiting === undefined) void this.check(rules).catch(() => undefined);
   }
 
   /**
-   * A run in the session, which starts here on the first; a failed run when none can start. A run with no run of its
-   * rules `before` it reads the whole checkout cold for them: it takes a scan's deadline; a run after one an edit's.
+   * A run in the session, once the pool's turn comes; the session starts then on the first; a failed run when none
+   * can start. A run with no run of its rules `before` it reads the whole checkout cold for them: it takes a scan's
+   * deadline; a run after one an edit's.
    */
-  async #run(rules: RrRuleSet, before: LastRun | undefined): Promise<RrRunOutcome> {
-    const session = this.#opened();
-    if (session === undefined) return { status: "failed", message: this.#lost! };
-    const deadlineMs = rrBudgets(before === undefined ? undefined : CHECK_DEADLINE_MS).deadlineMs;
-    this.#memory.used(this);
-    this.#running = true;
-    try {
-      return await session.run({ policies: [...rules.policies], options: { ...rules.options } }, deadlineMs);
-    } finally {
-      this.#running = false;
-    }
+  #run(rules: RrRuleSet, before: LastRun | undefined): Promise<RrRunOutcome> {
+    return this.#slots.take(async () => {
+      const session = this.#opened();
+      if (session === undefined) return { status: "failed", message: this.#lost! };
+      const deadlineMs = rrBudgets(before === undefined ? undefined : CHECK_DEADLINE_MS).deadlineMs;
+      this.#memory.used(this);
+      this.#running = true;
+      try {
+        return await session.run({ policies: [...rules.policies], options: { ...rules.options } }, deadlineMs);
+      } finally {
+        this.#running = false;
+      }
+    });
   }
 
   /**

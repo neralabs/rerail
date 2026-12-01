@@ -31,6 +31,8 @@ export interface RrChildOptions {
   cwd: string;
   budgets: RrBudgets;
   signal?: AbortSignal | undefined;
+  /** Told each of the child's memory reports within its cap: what the pool's memory budget reads (`rr-run-slots.ts`). */
+  reported?: ((rssBytes: number) => void) | undefined;
 }
 
 /** The child's request, made with `out`: an empty directory in the child's temporary directory, for a run's outputs. */
@@ -142,6 +144,7 @@ class Watched {
   constructor(
     readonly child: ChildProcess,
     readonly budgets: RrBudgets,
+    readonly reported: ((rssBytes: number) => void) | undefined,
   ) {}
 
   kill(reason: RrKillReason): void {
@@ -149,11 +152,12 @@ class Watched {
     this.child.kill("SIGKILL");
   }
 
-  /** A memory report from the child: past the budget, it is killed. */
+  /** A memory report from the child: past the budget, it is killed; within it, `reported` is told. */
   report(message: unknown): void {
     if (!isMemoryReport(message)) return;
     this.#peakRssBytes = Math.max(this.#peakRssBytes, message.rssBytes);
-    if (message.rssBytes > this.budgets.memoryBytes) this.kill("memory");
+    if (message.rssBytes > this.budgets.memoryBytes) return this.kill("memory");
+    this.reported?.(message.rssBytes);
   }
 
   stderr(chunk: Buffer): void {
@@ -170,7 +174,7 @@ class Watched {
 
 /** `child` watched to its end: killed at its deadline, past its memory budget or on `signal`. */
 function watch(child: ChildProcess, resultFile: string, options: RrChildOptions): Promise<RrChildOutcome> {
-  const watched = new Watched(child, options.budgets);
+  const watched = new Watched(child, options.budgets, options.reported);
   const deadline = setTimeout(() => watched.kill("deadline"), options.budgets.deadlineMs);
   const abort = (): void => watched.kill("aborted");
   options.signal?.addEventListener("abort", abort, { once: true });

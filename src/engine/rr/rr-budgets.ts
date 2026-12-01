@@ -7,17 +7,14 @@ import { availableParallelism, totalmem } from "node:os";
  * The figures below are the Django pack's (27 rules) with no store, on 16 threads, a full run each time: 15 s and
  * 0.8 GB on a 229-file project, 123 s and 4.7 GB on a 1,300-file one, 251 s and 7.7 GB on a 4,500-file one.
  *
- * The budgets are one child's. The runs over a whole checkout take one slot a process (`rr-run-slots.ts`): every
- * checkout's runs after edits and every audit's run take turns in it, one child at a time. Each checkout where a
- * session works may also keep a resident session child (`rr-session.ts`, decision 0727), which takes no slot: it lives
- * beside the slot's child, its threads and memory capped as a run's child's, its runs' deadlines its own. The resident
- * children of a process also share one memory budget, a child's cap (`rrMemoryBytes`, `ResidentMemory` in
- * `rr-checkout-session.ts`): past it, the least recently used session not checking is ended. So a process's `.rerail`
- * children hold about two caps at most, the machine's memory by default: the slot's child one, the resident ones one
- * together. A session checking is never ended, so while checks run the residents may hold more, each within its own
- * cap. Threads are not shared out: each child has half the cores, a resident child's threads work only while its
- * checkout's check runs, and cores shared past their count cost time, not memory. A headless `rerail scan` is a
- * process of its own, beside the daemon's, and keeps no resident child.
+ * The budgets are one child's, and also the whole pool's (`rr-run-slots.ts`, decision 0727): every `.rerail` child
+ * of a process together takes half the machine. Every run over a checkout takes a turn in the pool's one queue, one
+ * child computing at a time: each checkout's runs after edits, each audit's run, and each check of a checkout's
+ * resident session child (`rr-session.ts`), which lives between its turns. So the threads that work are one child's,
+ * half the cores. The children's memory is summed against one cap (`rrMemoryBytes`, `PoolMemory`): past it, the least
+ * recently used resident session not holding the turn is ended, and the turn's child is bounded by its own cap, the
+ * same one. A run at a tool call (`rr-tool-calls.ts`) takes no turn and reads no file of the checkout. A headless
+ * `rerail scan` is a process of its own, beside the daemon's, and keeps no resident child.
  */
 export interface RrBudgets {
   /** Wall time, from the child's start. */
@@ -114,9 +111,8 @@ export function describeBudgets(environment: NodeJS.ProcessEnv = process.env): R
 
 /**
  * A child's memory cap, `RERAIL_RR_MEMORY_MB` where it is set, else half the physical memory: each run's child's and
- * each resident session child's, and the budget of a process's resident session children together (`ResidentMemory`),
- * so the residents together hold what one run's child may, beside the slot's child. Throws for a variable that holds
- * no value it takes.
+ * each resident session child's, and the budget of a process's `.rerail` children together (`PoolMemory`), so the
+ * pool holds what one run's child may. Throws for a variable that holds no value it takes.
  */
 export function rrMemoryBytes(environment: NodeJS.ProcessEnv = process.env): number {
   const memoryMb = positive(environment, "RERAIL_RR_MEMORY_MB");

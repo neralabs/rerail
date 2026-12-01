@@ -71,14 +71,21 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
    child is (`rr-budgets.ts`): its threads (half the cores), its resident memory (half the machine's,
    `RERAIL_RR_MEMORY_MB`), each run's deadline. One child per checkout where a session works (`rr-checkout-session.ts`,
    shared by every session of the process in that checkout, held and released by each); killed with the last session
-   there, and with the daemon. The resident children of the daemon also share one memory budget, the same cap
-   (`ResidentMemory`, `rrMemoryBytes`): each child's memory reports (every 200 ms, read where its own cap is checked)
-   are summed, and while the sum is past the budget the least recently used session with no run going on or asked is
-   ended, its checkout's edits going to the runs after edits (6). A session checking is never ended, nor the slot's
-   child, which its own cap bounds. So with several checkouts open the daemon's `.rerail` children hold about the
-   machine's memory at most (by default: half the residents together, half the slot's child), where one cap per child
-   let them hold half of it each. Threads are not shared out: a resident child's threads work only while its checkout's
-   check runs, and cores shared past their count cost time, not memory.
+   there, and with the daemon.
+
+   **The children are one pool, which takes half the machine** (`rr-run-slots.ts`). The daemon's `.rerail` children
+   (each checkout's resident child, and the slot's child of a run after edits or an audit) take turns in one queue
+   (`PROCESS_SLOTS`): a session's every run, its cold first run included, waits for the runs asked for before it, and
+   the runs asked for after it wait for it. One child computes at a time, so the threads working are one child's, half
+   the cores, however many checkouts are open. Their memory is one budget, the same cap (`PoolMemory`,
+   `rrMemoryBytes`): each child's memory reports (every 200 ms, read where its own cap is checked) are summed, the
+   turn's child's with the residents', and while the sum is past the budget the least recently used session not
+   holding the turn is ended, its checkout's edits going to the runs after edits (6); a check of it waiting for its
+   turn ends failed. The turn's child is never ended for the budget: its own cap, the same one, bounds it. A first
+   version of this decision gave each resident child its own half of the cores and let it run beside the slot's
+   child, the residents together holding half the memory and the slot's child the other half: with several worktrees
+   checking at once that was half the cores per checkout and the whole machine's memory, where the runs before it
+   (one child at a time, `rr-run-slots.ts` since #930) held half of each however many checkouts there were.
 2. **The first run when the checkout's rules load.** The enforcer's `openWorkspace` starts it (`CheckoutRerailRuns.open`)
    and waits for it at most 5 s (`OPEN_WAIT_MS`), with the check with nothing changed that it starts as it ends (5): on
    a small checkout the rules open warm and measured, so the first edit after they open is checked warm, in its own
@@ -126,9 +133,10 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
    never overdue): a hook's stop within one budget of 15 s for the edit checks and these together
    (`HOOK_TURN_END_WAIT_MS`, half the 30 s its answer is waited for), the end of an OMP or Pi agent's run within its
    10 s; its findings ride that answer, as a JSON check's do, or, past it, steer at the next boundary. A check made
-   during a cold run waits behind it, and no boundary, turn ends included, waits for it. A check is waited for at an
-   edit only where the last one ended 150 ms inside the host's wait (`QUICK_MARGIN_MS`); after the rules change, how
-   long checks took is forgotten until the new rules' cold run is measured.
+   during a cold run waits behind it, and no boundary, turn ends included, waits for it. Nor is a check waited for
+   while another run holds or waits for the pool's turn: it would wait behind that run, which may take minutes. A
+   check is waited for at an edit only where the last one ended 150 ms inside the host's wait (`QUICK_MARGIN_MS`);
+   after the rules change, how long checks took is forgotten until the new rules' cold run is measured.
 6. **The whole-checkout runs after edits are the fallback only** (`rr-edit-runs.ts`): for a session's files whose text
    on disk is not what the edit wrote (another writer changed it, before or after the run), and for every file of a
    session's edits once the checkout's session is lost (killed at a budget, its process ended, a run of it failed,
@@ -180,17 +188,19 @@ the Django pack 4.7–5.1 s, the Python pack 13–17 s in 2.4 GB.
   edit; a hook gets it at the next step.
 - **A medium checkout's first run** takes what a run with nothing kept takes (40 s for the TypeScript packs, minutes
   for Python's 317 rules): edits made before it ends steer late.
-- **Several checkouts on one machine share half its memory.** The resident sessions' budget is read from the reports
-  of their children, 200 ms apart, so a sum may pass it for that long, and sessions checking together are never ended:
-  while their checks run they may hold more, each within its own cap. A checkout whose session the budget ended stays
-  on runs after edits while the others hold what it needs; on a 16 GB laptop, three Python checkouts of the size above
-  (2.4 GB each) fit, a fourth does not.
+- **Several checkouts on one machine share half of it, and wait for each other.** The pool's budget is read from the
+  reports of its children, 200 ms apart, so a sum may pass it for that long. A checkout whose session the budget
+  ended stays on runs after edits while the others hold what it needs; on a 16 GB laptop, three Python checkouts of
+  the size above (2.4 GB each) fit while no other run holds the turn, a fourth does not. A check waits for every run
+  asked for before it, of any checkout: a cold first run (40 s for the TypeScript packs, minutes for Python's) or a
+  run after edits holds every other checkout's checks for its length, which then steer at the next boundary.
 
 ## Checked
 
 - Unit tests: `test/engine/rr/rr-checkout-session.test.ts` (the session's lifecycle: first run at warm, rule changes,
   shared runs, deadlines, which sessions are waited for, the check that measures a cold run, loss, a session started
-  again after a failed run and only once for the same rules, the resident sessions' memory budget, release),
+  again after a failed run and only once for the same rules, the pool's memory budget with the turn's run counted in
+  it, the pool's queue taken by a session's runs, no wait while another run holds or waits for the turn, release),
   `test/engine/rr/rr-checkout-runs.test.ts` (a lost session started again at a rules load that changed nothing),
   `test/engine/rr/rr-edit-checks.test.ts` (steers at the edit, a finding caused elsewhere and the ones that are not,
   a rule that failed in the run before among them, `ai-output` lines, the fallback, files that could not be read, the
