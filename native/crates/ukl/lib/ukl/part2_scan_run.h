@@ -43,7 +43,11 @@
 // 1's lane blocks.
 #define UKL_P2S_NEED (UKL_SIMD_WIDTH * UKL_P2S_R + 2u)
 #define UKL_P2S_WIN (UKL_P2S_FRAMES + 3u * UKL_SIMD_WIDTH)
-#define UKL_P2S_SHARED (UKL_P2S_WIN + 2u * UKL_P2S_NEED)
+// The rooms of the tape blocks a turn writes (`UKL_P2S_ROOMS_N` from the one holding its first node's before), read
+// once a turn by the group: two words each.
+#define UKL_P2S_ROOMS_N 4u
+#define UKL_P2S_ROOMS (UKL_P2S_WIN + 2u * UKL_P2S_NEED)
+#define UKL_P2S_SHARED (UKL_P2S_ROOMS + 2u * UKL_P2S_ROOMS_N)
 // MEASURE(p2s): each part's SM cycles (clock64), a warp's summed over its turns, added by each warp into the 16
 // words past the file's row (the host zeroes them a round; `RERAIL_P2S_CLK` prints them in json_tier1_pathological).
 // CUDA only; 1 to measure (decision 0726 §30).
@@ -334,6 +338,20 @@ UKL_INLINE void ukl_p2s_window(UKL_PRIVATE const UklB* b, uint32_t wb, UKL_PRIVA
     ukl_sg_barrier();
 }
 
+// Block `bq`'s room: from the turn's (`rt`, from block `lo`), else from the writer's table.
+UKL_INLINE uint64_t ukl_p2s_room(UKL_PRIVATE const UklWMid* d, UKL_LOCAL const uint32_t* rt, uint32_t lo, uint32_t bq)
+{
+    uint32_t k = bq - lo;
+    if (bq >= lo && k < UKL_P2S_ROOMS_N)
+        return (uint64_t)rt[2u * k] | ((uint64_t)rt[2u * k + 1u] << 32);
+    return ukl_wmid_room(d, bq);
+}
+UKL_INLINE void ukl_p2s_hold(UKL_PRIVATE UklWMid* d, UKL_LOCAL const uint32_t* rt, uint32_t lo, uint32_t bq)
+{
+    d->room = ukl_p2s_room(d, rt, lo, bq);
+    d->hb = bq;
+}
+
 // Frame `fi` open at run `j0`'s start (its children `fi` levels below; `fd0` frames open there), as a turn uses it:
 // its children, its last child and that one's start (the next inner frame's node's start), from Part 2a's. Below the
 // root's, the root's own (one child, node 0); below that, none.
@@ -363,7 +381,7 @@ UKL_INLINE void ukl_p2s_frame(UKL_PRIVATE const UklB* b, uint32_t j0, int32_t fd
 }
 
 // Run `j`'s turn of `UKL_SIMD_WIDTH` lanes from record `t0` (a run's first), lane `lane` its records: map, scan, write.
-UKL_INLINE void ukl_p2s_turn(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t* tokens, uint32_t room, uint32_t t0, bool first, uint32_t lane,
+UKL_INLINE void ukl_p2s_turn(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t* tokens, uint32_t room, uint32_t nblk, uint32_t t0, bool first, uint32_t lane,
                              UKL_PRIVATE UklWMid* d, UKL_LOCAL uint32_t* tabs, UKL_PRIVATE UklP2sPre* pre UKL_P2S_CP __UKL_PARAMS)
 {
 #if UKL_P2S_CON
@@ -385,9 +403,15 @@ UKL_INLINE void ukl_p2s_turn(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_
     uint32_t nrec = 0u, cnt = 0u, lstart = UKL_FS_NONE, eend = UKL_FS_NONE;
     UklFsLane s;
     ukl_fs_lane_init(&s);
-    // The tape block the turn's nodes begin in, held (its room's read in flight through the map and scans).
-    if (n0 / CLIF_W_Z != d->hb)
-        ukl_wmid_hold(d, n0 / CLIF_W_Z);
+    // The rooms of the tape blocks the turn writes, read once by the group (in flight through the map and scans): from
+    // the one holding the node before its first (the first's link).
+    UKL_LOCAL uint32_t* rt = tabs + UKL_P2S_ROOMS;
+    uint32_t rlo = n0 > 0u ? (n0 - 1u) / CLIF_W_Z : 0u;
+    if (lane < UKL_P2S_ROOMS_N && rlo + lane < nblk) {
+        uint64_t rm = ukl_wmid_room(d, rlo + lane);
+        rt[2u * lane] = (uint32_t)rm;
+        rt[2u * lane + 1u] = (uint32_t)(rm >> 32);
+    }
     // The window: the turn's records, decoded by the group (`ukl_p2s_window`). The next turn's starts at this one's
     // last record but one, so its reads ahead go now.
     UKL_LOCAL uint32_t* win = tabs + UKL_P2S_WIN;
@@ -596,7 +620,7 @@ UKL_INLINE void ukl_p2s_turn(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_
                 uint32_t end = arg == UKL_P2S_END_E ? ein : arg == UKL_P2S_END_TOKEN ? r.te : arg == UKL_P2S_END_RECORD ? r.pos + 1u : b->n;
                 if (p != UKL_FS_NONE) {
                     uint32_t pb2 = p / CLIF_W_Z, size = xn - p;
-                    uint64_t rm = ukl_wmid_room(d, pb2);
+                    uint64_t rm = ukl_p2s_room(d, rt, rlo, pb2);
                     ukl_wmid_put_in(d, rm, pb2, 2u, p % CLIF_W_Z, (uint64_t)(end - ps));
                     if (size > 1u)
                         ukl_wmid_put_in(d, rm, pb2, 0u, p % CLIF_W_Z, (uint64_t)size << 1);
@@ -631,12 +655,12 @@ UKL_INLINE void ukl_p2s_turn(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_
             } else {
                 uint32_t bq = xi / CLIF_W_Z, jq = xi % CLIF_W_Z;
                 if (bq != d->hb || xi == 0u)
-                    ukl_wmid_hold(d, bq);
+                    ukl_p2s_hold(d, rt, rlo, bq);
                 // The link of the node before: its parent's first child's, or the last sibling's.
                 if (xi > 0u && p != UKL_FS_NONE && xi - 1u != p) {
                     uint64_t v = rank % CLIF_W_K == 0u ? ((uint64_t)(xi - p) << 2) | 3u : ((uint64_t)(xi - last) << 2) | 1u;
                     uint32_t b1 = (xi - 1u) / CLIF_W_Z;
-                    ukl_wmid_put_in(d, b1 == bq ? d->room : ukl_wmid_room(d, b1), b1, 0u, (xi - 1u) % CLIF_W_Z, v);
+                    ukl_wmid_put_in(d, b1 == bq ? d->room : ukl_p2s_room(d, rt, rlo, b1), b1, 0u, (xi - 1u) % CLIF_W_Z, v);
                 }
                 ukl_wmid_code(d, jq, code);
                 ukl_wmid_put(d, 1u, jq, xi == 0u ? 0u : (uint64_t)(st - prev));
@@ -653,7 +677,7 @@ UKL_INLINE void ukl_p2s_turn(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_
                         ukl_wmid_put(d, 0u, jq, 2u << 1);
                         uint32_t ci = xn, cb = ci / CLIF_W_Z, cj = ci % CLIF_W_Z, cs = st + 1u;
                         if (cb != d->hb)
-                            ukl_wmid_hold(d, cb);
+                            ukl_p2s_hold(d, rt, rlo, cb);
                         ukl_wmid_code(d, cj, UKL_P2S_CHILD);
                         ukl_wmid_put(d, 1u, cj, (uint64_t)(cs - st));
                         if (cj % CLIF_W_K == 0u)
@@ -692,11 +716,13 @@ UKL_INLINE void ukl_p2s_chunk(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint3
     unsigned long long ck[11] = {0ull, 0ull, 0ull, 0ull, 0ull, 0ull, 0ull, 0ull, 0ull, 0ull, 0ull};
 #endif
     UklP2sPre pre;
+    // The file's tape blocks (Part 1's node total's).
+    uint32_t nblk = (ukl_p1_sum(b, b->chunks)[1] + CLIF_W_Z - 1u) / CLIF_W_Z;
     for (uint32_t u = 0u; u < UKL_B_RUN / UKL_P2S_R; u++) {
         uint32_t t0 = c * UKL_SIMD_WIDTH * UKL_B_RUN + u * UKL_SIMD_WIDTH * UKL_P2S_R;
         if (t0 >= count || ukl_p1_span_place(b)[t0 / UKL_B_RUN] >= UKL_P1_PLACES)
             break;
-        ukl_p2s_turn(b, tokens, room, t0, u == 0u, lane, &d, tabs, &pre UKL_P2S_CA __UKL_ARGS);
+        ukl_p2s_turn(b, tokens, room, nblk, t0, u == 0u, lane, &d, tabs, &pre UKL_P2S_CA __UKL_ARGS);
 #if UKL_P2S_CON
         ck[6]++;
         ck[7] += (count - t0 < UKL_SIMD_WIDTH * UKL_P2S_R ? count - t0 : UKL_SIMD_WIDTH * UKL_P2S_R);
