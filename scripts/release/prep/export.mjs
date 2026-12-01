@@ -68,19 +68,31 @@ const ENTRY_BATCH = /^entry-\d+-\d+(?:-not-checked)?\.json$/u;
 /** The numbered lines (`<n>. ...`) of `text`, the plan step's context/entries.md (context.mjs, entryList). */
 export const listedEntries = (text) => text.split("\n").filter((line) => /^\d+\. /u.test(line));
 
+/** `text`'s lines, each trimmed, blank ones left out. */
+const filledLines = (text) => text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "");
+
+/**
+ * Whether `baseline` holds the lines `entries`, in order and next to each other, read line by line: each trimmed, and
+ * blank lines left out, so indentation, trailing spaces, CRLF and blank lines between entries do not count.
+ */
+export function holdsList(baseline, entries) {
+  const [held, wanted] = [filledLines(baseline), entries.map((line) => line.trim())];
+  return held.some((_, start) => wanted.every((line, offset) => held[start + offset] === line));
+}
+
 /**
  * Whether a full pass or an entries run checked every entry since the stable release, from `total`, how many the plan
  * step counted (entriesTotal; never the model's baseline, which could list fewer), `entries`, the plan step's numbered
  * list of them (listedEntries), the model's `baseline` text, and the run's `findings` files (`{ name, text }` each):
- * the list numbers exactly `total` entries, 1 to `total` in order, and the baseline holds it verbatim, so each number
- * an entry agent was given names the plan step's entry and not another; every entry 1 to `total` has a finding for
- * each check, item `entry <n>: <check>`; and no entry batch's file, the orchestrator's `-not-checked` included, fails
- * to read or holds a finding that an entry was not reached or not checked. The push step advances the entries-checked
- * marker only when it holds, so anything less carries it.
+ * the list numbers exactly `total` entries, 1 to `total` in order, and the baseline holds it (holdsList), so each
+ * number an entry agent was given names the plan step's entry and not another; every entry 1 to `total` has a finding
+ * for each check, item `entry <n>: <check>`; and no entry batch's file, the orchestrator's `-not-checked` included,
+ * fails to read or holds a finding that an entry was not reached or not checked. The push step advances the
+ * entries-checked marker only when it holds, so anything less carries it.
  */
 export function entriesComplete({ total, entries, baseline, findings }) {
   const numbers = Array.from({ length: total }, (_, index) => index + 1);
-  const listed = entries.length === total && numbers.every((number) => entries[number - 1].startsWith(`${number}. `)) && baseline.includes(entries.join("\n"));
+  const listed = entries.length === total && numbers.every((number) => entries[number - 1].startsWith(`${number}. `)) && holdsList(baseline, entries);
   const items = listed ? entryItems(findings) : null;
   return items !== null && numbers.every((number) => ENTRY_CHECKS.every((check) => items.has(`entry ${number}: ${check}`)));
 }
@@ -196,7 +208,7 @@ function findingFiles(outDir) {
 function writeComplete(outDir, kind, total) {
   const read = (path) => readable(join(outDir, path)) ?? "";
   const [entries, baseline] = [listedEntries(read("context/entries.md")), read("baseline.md")];
-  if (total !== null && !baseline.includes(entries.join("\n"))) {
+  if (total !== null && !holdsList(baseline, entries)) {
     const message = "release prep: baseline.md does not hold context/entries.md's numbered list verbatim, so no entry counts as checked";
     console.log(process.env.GITHUB_ACTIONS === "true" ? `::warning::${message}` : message);
   }

@@ -108,6 +108,7 @@ jobs:
     outputs:
       commit: ${{ steps.source.outputs.commit }}
       kind: ${{ steps.plan.outputs.kind }}
+      pull: ${{ steps.plan.outputs.pull }}
       head: ${{ steps.plan.outputs.head }}
       release: ${{ steps.plan.outputs.release }}
       stable: ${{ steps.plan.outputs.stable }}
@@ -342,6 +343,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_PREP_AGENT_PULL: ${{ needs.agent.outputs.pull }}
           RELEASE_PREP_AGENT_HEAD: ${{ needs.agent.outputs.head }}
           RELEASE_PREP_AGENT_STABLE: ${{ needs.agent.outputs.stable }}
           RELEASE_PREP_AGENT_KIND: ${{ needs.agent.outputs.kind }}

@@ -15,7 +15,7 @@ import { changelogLead, changelogSection, firstChangelogSection } from "../../sc
 import { applySet } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits, deriveEdits, runDigest } from "../../scripts/release/prep/edits.mjs";
 import { entriesBehind, linkOnTheWay, planRun, previousRefusals, previousRun, runStart } from "../../scripts/release/prep/plan.mjs";
-import { agentInputs, agentRun, askedPasses, behindShown, carriedLines, changedEntries, checkDueReason, entriesChecked, entriesLine, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
+import { agentInputs, agentRun, askedPasses, behindShown, carriedLines, changedEntries, checkDueReason, entriesChecked, plannedPullRefusal, entriesLine, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
 import {
@@ -1062,7 +1062,7 @@ describe("pushStable", () => {
 });
 
 describe("agentInputs", () => {
-  const names = ["RELEASE_PREP_AGENT_HEAD", "RELEASE_PREP_AGENT_STABLE", "RELEASE_PREP_AGENT_KIND", "RELEASE_PREP_AGENT_REASON", "RELEASE_PREP_AGENT_WATERMARK", "RELEASE_PREP_AGENT_ENTRIES_BEHIND", "RELEASE_PREP_AGENT_ENTRIES_COMPLETE"];
+  const names = ["RELEASE_PREP_AGENT_PULL", "RELEASE_PREP_AGENT_HEAD", "RELEASE_PREP_AGENT_STABLE", "RELEASE_PREP_AGENT_KIND", "RELEASE_PREP_AGENT_REASON", "RELEASE_PREP_AGENT_WATERMARK", "RELEASE_PREP_AGENT_ENTRIES_BEHIND", "RELEASE_PREP_AGENT_ENTRIES_COMPLETE"];
   const all = Object.fromEntries(names.map((name) => [name, ""]));
 
   it("requires every one of the agent job's plan outputs on GitHub Actions", () => {
@@ -1070,9 +1070,13 @@ describe("agentInputs", () => {
       const { [name]: _, ...rest } = all;
       expect(() => agentInputs({ GITHUB_ACTIONS: "true", ...rest })).toThrow(new RegExp(name, "u"));
     }
-    expect(agentInputs({ GITHUB_ACTIONS: "true", ...all })).toEqual({ head: "", stable: "", kind: "", reason: "", watermark: "", entriesBehind: "", entriesComplete: "" });
+    expect(agentInputs({ GITHUB_ACTIONS: "true", ...all })).toEqual({ pull: "", head: "", stable: "", kind: "", reason: "", watermark: "", entriesBehind: "", entriesComplete: "" });
   });
-  it("leaves them unset in a local run", () => expect(agentInputs({})).toEqual({ head: undefined, stable: undefined, kind: undefined, reason: undefined, watermark: undefined, entriesBehind: undefined, entriesComplete: undefined }));
+  it("leaves them unset in a local run", () => expect(agentInputs({})).toEqual({ pull: undefined, head: undefined, stable: undefined, kind: undefined, reason: undefined, watermark: undefined, entriesBehind: undefined, entriesComplete: undefined }));
+  it("takes the number of the Release pull request the plan ran on, or empty when it found none, and refuses any other", () => {
+    for (const pull of ["", "1099", "7"]) expect(agentInputs({ RELEASE_PREP_AGENT_PULL: pull }).pull).toBe(pull);
+    for (const pull of ["0", "01", "-1", "#1099", "1099 ", "1099\n::error::x", "1".repeat(10)]) expect(() => agentInputs({ RELEASE_PREP_AGENT_PULL: pull })).toThrow(/RELEASE_PREP_AGENT_PULL/u);
+  });
   it("takes a count of pull requests behind that is a non-negative integer or empty, and refuses any other", () => {
     for (const count of ["", "0", "7", "120"]) expect(agentInputs({ RELEASE_PREP_AGENT_ENTRIES_BEHIND: count }).entriesBehind).toBe(count);
     for (const count of ["-1", "01", "1.5", "x", " 3", "3\n::error::x", "1".repeat(8)]) expect(() => agentInputs({ RELEASE_PREP_AGENT_ENTRIES_BEHIND: count })).toThrow(/RELEASE_PREP_AGENT_ENTRIES_BEHIND/u);
@@ -1332,6 +1336,15 @@ describe("push", () => {
     expect(pulls).toContain("return { open: null, markers, markersPull: markers === null ? null : merged.number };");
   });
 
+  it("keeps nothing and writes no comment, on the moved path and the head path alike, when the plan ran on another Release pull request", () => {
+    const source = pushSource();
+    const main = source.slice(source.indexOf("function main("), source.indexOf("function headRun("));
+    expect(main).toContain("const refusal = plannedPullRefusal(agent.pull, pull.number);");
+    expect(main).toContain("if (refusal !== null) return notice(refusal);");
+    expect(main.indexOf("if (refusal !== null) return notice(refusal);")).toBeLessThan(main.indexOf("statusComments("));
+    expect(main.indexOf("if (refusal !== null) return notice(refusal);")).toBeLessThan(main.indexOf("movedRun("));
+  });
+
   it("marks every status comment it writes with the Release pull request its set was made for: the open one's on a kept set, the carried one's on an unpushed one", () => {
     const source = pushSource();
     expect(source).toContain("keptRunBody({ ...comment, stored, previous: comments.open?.body ?? null, pull: pull.number })");
@@ -1357,6 +1370,19 @@ describe("push", () => {
     expect(source.match(/execFileSync\("git"/gu)).toEqual(['execFileSync("git"']);
     expect(source).toContain('execFileSync("git", [...GIT_HARDENING, ...args]');
     expect(source).toContain('const GIT_HARDENING = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];');
+  });
+});
+
+describe("plannedPullRefusal", () => {
+  it("refuses a run whose plan ran on another Release pull request than the open one: its edits never reached that one and do not apply to this one", () => {
+    // probe3: the run planned on #1099, which merged during the agent job; #1180 is open now.
+    expect(plannedPullRefusal("1099", 1180)).toBe("release prep: this run planned on #1099, which has since merged or closed, so its edits do not apply to #1180; nothing was pushed or kept, and #1180's own run checks it");
+    expect(plannedPullRefusal("", 1180)).toBe("release prep: this run planned on no Release pull request, so its edits do not apply to #1180; nothing was pushed or kept, and #1180's own run checks it");
+  });
+
+  it("goes on when the plan ran on the open Release pull request, a moved head included, or in a local run that names none", () => {
+    expect(plannedPullRefusal("1180", 1180)).toBeNull();
+    expect(plannedPullRefusal(undefined, 1180)).toBeNull();
   });
 });
 

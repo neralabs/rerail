@@ -570,6 +570,19 @@ describe("entriesComplete", () => {
     expect(complete({ baseline: "" })).toBe(false);
   });
 
+  it("reads the baseline's copy line by line, each trimmed, blank lines left out: indentation, trailing spaces, CRLF and spacing pass", () => {
+    expect(complete({ baseline: `# Baseline\n\n${entries.map((line) => `   ${line}  `).join("\n")}\n` })).toBe(true);
+    expect(complete({ baseline: `# Baseline\r\n\r\n${entries.join("\r\n")}\r\n` })).toBe(true);
+    expect(complete({ baseline: `# Baseline\n\n${entries.join("\n\n")}\n` })).toBe(true);
+    expect(complete({ baseline: `# Baseline\n\n${entries.map((line) => `  ${line}`).join("\n\n")}\n` })).toBe(true);
+  });
+
+  it("still fails a changed entry, a missing one, or another line between two entries", () => {
+    expect(complete({ baseline: entries.map((line) => line.replace("Two.", "Two, reworded.")).join("\n") })).toBe(false);
+    expect(complete({ baseline: [entries[0], entries[2]].join("\n") })).toBe(false);
+    expect(complete({ baseline: [entries[0], "- a note", entries[1], entries[2]].join("\n") })).toBe(false);
+  });
+
   it("is false when the plan step's list does not hold the entries it counted, so no agent was given the rest", () => {
     expect(complete({ total: 4 })).toBe(false);
     expect(complete({ entries: entries.slice(0, 2), baseline: entries.slice(0, 2).join("\n") })).toBe(false);

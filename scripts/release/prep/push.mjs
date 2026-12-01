@@ -43,14 +43,16 @@
 // never counts them.
 //
 // Git commits as whoever is configured: the workflow sets the app bot's identity. RELEASE_PREP_REMOTE is the remote
-// name or URL to push to (default origin). The agent job's plan outputs come in RELEASE_PREP_AGENT_HEAD, _STABLE (the
-// stable version the status comment records), _KIND, _REASON, _WATERMARK, _ENTRIES_BEHIND and _ENTRIES_COMPLETE
-// (whether the export step found every entry checked), untrusted: agentRun, sameWatermark, checkDueReason and
-// keptWatermark check them against what this step reads, a "full" or "entries" kind against the dispatch's own `full`
-// and `entries` inputs (RELEASE_PREP_FULL and RELEASE_PREP_ENTRIES, askedPasses), and agentInputs and agentRun check
-// the count and the completeness are each one (or empty). On GitHub Actions all nine must be set; a local run may leave
-// them unset, which reads npm's `latest` and pushes as a model run does. It writes the kept edit set to
-// <out-dir>/edits.json for the workflow to keep. gh and npm must be available.
+// name or URL to push to (default origin). The agent job's plan outputs come in RELEASE_PREP_AGENT_PULL (the Release
+// pull request it planned on: when that is not the open one, it merged or closed during the run, and the step keeps
+// nothing and writes no comment, plannedPullRefusal), _HEAD, _STABLE (the stable version the status comment records),
+// _KIND, _REASON, _WATERMARK, _ENTRIES_BEHIND and _ENTRIES_COMPLETE (whether the export step found every entry
+// checked), untrusted: agentRun, sameWatermark, checkDueReason and keptWatermark check them against what this step
+// reads, a "full" or "entries" kind against the dispatch's own `full` and `entries` inputs (RELEASE_PREP_FULL and
+// RELEASE_PREP_ENTRIES, askedPasses), and agentInputs and agentRun check the count and the completeness are each one
+// (or empty). On GitHub Actions all ten must be set; a local run may leave them unset, which reads npm's `latest` and
+// pushes as a model run does. It writes the kept edit set to <out-dir>/edits.json for the workflow to keep. gh and npm
+// must be available.
 //
 //   node scripts/release/prep/push.mjs <out-dir> <agent-dir>
 import { execFileSync } from "node:child_process";
@@ -546,8 +548,21 @@ export const needsFullBody = (open, previous, previousPull = null, reason = "no-
  */
 export const movedSinceAgent = (agentHead, head) => agentHead !== undefined && agentHead !== head;
 
+/**
+ * Why the push step keeps nothing and writes no comment, or null: the agent job's plan ran on Release pull request
+ * `agentPull` (RELEASE_PREP_AGENT_PULL; empty: none), not on `number`, the open one. That one merged or closed during
+ * the run, its edits never reached it, and they do not apply to this one, whose own rebuild's run is queued. A local
+ * run that names none (undefined) goes on.
+ */
+export function plannedPullRefusal(agentPull, number) {
+  if (agentPull === undefined || agentPull === String(number)) return null;
+  const planned = agentPull === "" ? "no Release pull request" : `#${agentPull}, which has since merged or closed`;
+  return `release prep: this run planned on ${planned}, so its edits do not apply to #${number}; nothing was pushed or kept, and #${number}'s own run checks it`;
+}
+
 /** The agent job's plan outputs the push step takes, by the environment variable each comes in. */
 const AGENT_INPUTS = {
+  pull: "RELEASE_PREP_AGENT_PULL",
   head: "RELEASE_PREP_AGENT_HEAD",
   stable: "RELEASE_PREP_AGENT_STABLE",
   kind: "RELEASE_PREP_AGENT_KIND",
@@ -558,15 +573,17 @@ const AGENT_INPUTS = {
 };
 
 /**
- * The agent job's plan outputs the push step takes from `env` (AGENT_INPUTS), untrusted: `head` must be a full sha or
- * empty, and `agentRun`, `sameWatermark`, `keptWatermark` and `pushStable` check the rest. On GitHub Actions every one
- * must be set, so a workflow that forgets one fails closed; a local run may leave them unset (undefined).
+ * The agent job's plan outputs the push step takes from `env` (AGENT_INPUTS), untrusted: `pull` must be a pull request
+ * number or empty, `head` a full sha or empty, and `agentRun`, `sameWatermark`, `keptWatermark` and `pushStable` check
+ * the rest. On GitHub Actions every one must be set, so a workflow that forgets one fails closed; a local run may leave
+ * them unset (undefined).
  */
 export function agentInputs(env) {
   const inputs = Object.fromEntries(Object.entries(AGENT_INPUTS).map(([key, name]) => [key, env[name]]));
   const missing = Object.entries(AGENT_INPUTS).find(([key]) => inputs[key] === undefined);
   if (env.GITHUB_ACTIONS === "true" && missing !== undefined) throw new Error(`${missing[1]} must be set from the agent job's plan outputs on GitHub Actions`);
-  // Empty when the plan found no Release pull request; checked here, before a notice names it.
+  // Empty when the plan found no Release pull request; checked here, before a notice names them.
+  if (!/^(?:[1-9]\d{0,8})?$/u.test(inputs.pull ?? "")) throw new Error(`RELEASE_PREP_AGENT_PULL is not a pull request number: ${JSON.stringify(inputs.pull)}`);
   if (!/^(?:[0-9a-f]{40})?$/u.test(inputs.head ?? "")) throw new Error(`RELEASE_PREP_AGENT_HEAD is not a full commit sha: ${JSON.stringify(inputs.head)}`);
   // Empty when the plan counted none; shown in the status comment, so checked here.
   if (!/^(?:0|[1-9]\d{0,6})?$/u.test(inputs.entriesBehind ?? "")) throw new Error(`RELEASE_PREP_AGENT_ENTRIES_BEHIND is not a count of pull requests: ${JSON.stringify(inputs.entriesBehind)}`);
@@ -927,6 +944,8 @@ function main(outDir, agentDir) {
   process.chdir(git(["rev-parse", "--show-toplevel"]));
   const pull = openReleasePull(gh);
   if (pull === null) return notice("release prep: no Release pull request is open, so nothing to push");
+  const refusal = plannedPullRefusal(agent.pull, pull.number);
+  if (refusal !== null) return notice(refusal);
   const comments = statusComments(gh, pull);
   mkdirSync(outDir, { recursive: true });
   if (movedSinceAgent(agent.head, pull.headRefOid)) return movedRun(outDir, agentDir, { pull, comments, agent });

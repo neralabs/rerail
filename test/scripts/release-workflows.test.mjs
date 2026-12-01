@@ -385,7 +385,7 @@ describe("release-prep.yml", () => {
       RELEASE_PREP_TRUSTED: TRUSTED,
     });
     for (const later of agent.steps.slice(agent.steps.indexOf(plan) + 1)) expect(JSON.stringify(later.env ?? {})).not.toContain("steps.previous");
-    for (const output of ["kind", "head", "release", "stable", "watermark", "reason", "entries-behind"]) expect(agent.outputs[output]).toBe(`\${{ steps.plan.outputs.${output} }}`);
+    for (const output of ["kind", "pull", "head", "release", "stable", "watermark", "reason", "entries-behind"]) expect(agent.outputs[output]).toBe(`\${{ steps.plan.outputs.${output} }}`);
   });
 
   it("keeps a trusted copy of this commit for the model's scripts before the plan step checks the Release commit out", () => {
@@ -489,6 +489,7 @@ describe("release-prep.yml", () => {
     expect(pushed.env).toEqual({
       GH_TOKEN: "${{ steps.app-token.outputs.token }}",
       GH_REPO: "${{ github.repository }}",
+      RELEASE_PREP_AGENT_PULL: "${{ needs.agent.outputs.pull }}",
       RELEASE_PREP_AGENT_HEAD: "${{ needs.agent.outputs.head }}",
       RELEASE_PREP_AGENT_STABLE: "${{ needs.agent.outputs.stable }}",
       RELEASE_PREP_AGENT_KIND: "${{ needs.agent.outputs.kind }}",

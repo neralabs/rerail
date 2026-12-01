@@ -98,8 +98,9 @@ nothing.
   stored edits, since the merged one's are on `main`, and writes the new section's lead.
 - **Concurrency.** One run at a time, never cancelled, and one waiting. The waiting run covers everything merged since
   the last run. A run whose branch was rebuilt under it pushes nothing, but keeps its edit set for the next run, which
-  then checks only what merged after. GitHub keeps only the newest waiting run, so a run started by hand can be replaced
-  by a later rebuild's run; start it again.
+  then checks only what merged after. A run whose Release pull request merged or closed under it keeps nothing: the
+  next one's own run checks it. GitHub keeps only the newest waiting run, so a run started by hand can be replaced by a
+  later rebuild's run; start it again.
 - **Status comment.** One comment by the app's bot on the Release pull request, edited in place: what release prep
   checked, what it changed, and what needs a person (below).
 - **Merge guard.** While the repository variable `RELEASE_PREP_GUARD` is `on`, CI's `lint` job, and with it the

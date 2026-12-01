@@ -3,27 +3,28 @@
 // token. It reads the open Release pull request, the status comment the app's bot keeps on it, the previous run's edit
 // set and the stable release, decides what kind of run this is, and checks the Release commit out detached with the
 // previous edit set applied to the work tree, so the model starts from the agent's last commit made again. It writes
-// <out-dir>/plan.json, which the model step reads, and the GitHub outputs `kind`, `head`, `release`, `stable`,
-// `watermark`, `reason` (why a full pass is due: `no-previous` or `no-watermark`) and `entries-behind` (on a run that
-// keeps an edit set, the relevant pull requests merged since the status comment's entries-checked marker, which the
-// push step shows) and `entries-total` (on a model run, how many entries since the stable release the work tree holds,
-// entriesTotal, which the export step checks the findings against), each empty when there is none. plan.json's
-// `stableMoved` says the stable release moved since the last run, so the model checks the lead again. For a model run
-// ("incremental", "entries" or "full") it also writes what the model would otherwise fetch, since the model runs no
-// git, gh or npm (context.mjs): <out-dir>/context/ holds commits.md (every commit on main since the stable release),
-// shipping-prs.md, diffs/<sha>.diff for each of those commits, prs/<n>.json for the pull requests the run checks (every
-// one since stable on a full pass or an entries run), overlap/<n>.md for each pull request in `prs`, found by its
-// commit on main's first parent (the entries since stable whose pull requests changed a file it changed later, no
-// Markdown or lockfile, docs and tests only when they ship, which it may have made false) and unmatched.md (the bullets
-// since stable tied to no pull request), entries.md (the entries since stable, numbered: entryList, which the baseline
-// copies), checklist.md, npm.json (core's and each pack's dist-tags, keywords, repository and readme) and
-// release-changes.md; and, when RELEASE_PREP_STABLE_TREE names a folder, it checks the stable release's tag out there
-// (a detached worktree). plan.json's `paths` name the work tree, the run's folder, the stable tree and the trusted copy
-// the model runs scripts from (RELEASE_PREP_TRUSTED; the work tree in a local run). The push job never reads this plan:
-// push.mjs reads the Release pull request itself, pushes nothing when its head is not this plan's `head` (it then keeps
-// the edit set for the next run), records this plan's `stable` (RELEASE_PREP_AGENT_STABLE), so a promotion during the
-// run is still seen as one at the next run, and checks this plan's `kind`, `reason` and `watermark`
-// (RELEASE_PREP_AGENT_KIND, _REASON and _WATERMARK) against what it read.
+// <out-dir>/plan.json, which the model step reads, and the GitHub outputs `kind`, `pull` (the Release pull request's
+// number, which the push step checks is still the open one), `head`, `release`, `stable`, `watermark`, `reason` (why a
+// full pass is due: `no-previous` or `no-watermark`) and `entries-behind` (on a run that keeps an edit set, the
+// relevant pull requests merged since the status comment's entries-checked marker, which the push step shows) and
+// `entries-total` (on a model run, how many entries since the stable release the work tree holds, entriesTotal, which
+// the export step checks the findings against), each empty when there is none. plan.json's `stableMoved` says the
+// stable release moved since the last run, so the model checks the lead again. For a model run ("incremental",
+// "entries" or "full") it also writes what the model would otherwise fetch, since the model runs no git, gh or npm
+// (context.mjs): <out-dir>/context/ holds commits.md (every commit on main since the stable release), shipping-prs.md,
+// diffs/<sha>.diff for each of those commits, prs/<n>.json for the pull requests the run checks (every one since stable
+// on a full pass or an entries run), overlap/<n>.md for each pull request in `prs`, found by its commit on main's first
+// parent (the entries since stable whose pull requests changed a file it changed later, no Markdown or lockfile, docs
+// and tests only when they ship, which it may have made false) and unmatched.md (the bullets since stable tied to no
+// pull request), entries.md (the entries since stable, numbered: entryList, which the baseline copies), checklist.md,
+// npm.json (core's and each pack's dist-tags, keywords, repository and readme) and release-changes.md; and, when
+// RELEASE_PREP_STABLE_TREE names a folder, it checks the stable release's tag out there (a detached worktree).
+// plan.json's `paths` name the work tree, the run's folder, the stable tree and the trusted copy the model runs scripts
+// from (RELEASE_PREP_TRUSTED; the work tree in a local run). The push job never reads this plan: push.mjs reads the
+// Release pull request itself, pushes nothing when its head is not this plan's `head` (it then keeps the edit set for
+// the next run), records this plan's `stable` (RELEASE_PREP_AGENT_STABLE), so a promotion during the run is still seen
+// as one at the next run, and checks this plan's `kind`, `reason` and `watermark` (RELEASE_PREP_AGENT_KIND, _REASON and
+// _WATERMARK) against what it read.
 //
 // Kinds (rules.mjs, planKind): "skip" (no open Release pull request); "foreign" (a commit by someone else is on top of
 // the Release commit; the push step says so in the status comment); "needs-full" (a full pass is due, with no previous
@@ -390,7 +391,7 @@ const planPaths = (kind, outDir) => ({
 
 /** Writes `plan`'s outputs: to GITHUB_OUTPUT on Actions, else to stdout. */
 function writeOutputs(plan) {
-  const names = { kind: "kind", head: "head", release: "release", stable: "stable", watermark: "watermark", reason: "reason", "entries-behind": "entriesBehind", "entries-total": "entriesTotal" };
+  const names = { kind: "kind", pull: "pull", head: "head", release: "release", stable: "stable", watermark: "watermark", reason: "reason", "entries-behind": "entriesBehind", "entries-total": "entriesTotal" };
   const outputs = Object.entries(names).map(([name, key]) => `${name}=${plan[key] ?? ""}\n`).join("");
   if (process.env.GITHUB_OUTPUT === undefined) process.stdout.write(outputs);
   else appendFileSync(process.env.GITHUB_OUTPUT, outputs);
@@ -410,7 +411,7 @@ function main(outDir) {
   mkdirSync(outDir, { recursive: true });
   const promote = promoted();
   const planned = commits?.kind === "release" ? releasePlan(outDir, pull, commits, promote) : planRun({ commits });
-  const plan = { ...planned, promote, paths: planPaths(planned.kind, outDir) };
+  const plan = { ...planned, pull: pull?.number ?? "", promote, paths: planPaths(planned.kind, outDir) };
   if (MODEL_RUNS.has(plan.kind)) plan.entriesTotal = writeContext(outDir, plan, plan.paths.stable);
   writeFileSync(join(outDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
   writeOutputs(plan);
