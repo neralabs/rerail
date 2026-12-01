@@ -382,6 +382,10 @@ pub trait Source: Send + Sync {
     /// `node_read`, a text lent where the source holds it, with none made: what a join's walk reads
     /// (`NodeRead::Text`).
     fn node_read_ref(&self, name: &str, n: i64, more: &[i64]) -> Option<NodeRead<'_>> { self.node_read(name, n, more).map(NodeRead::Value) }
+    /// `name` read of the nodes `ns` made together, ahead of their `node_read`s (a join's chunk of rows): where a
+    /// source makes them so, each read after is the one already made. `@node_path`'s new bases are interned in one
+    /// batch, not one under the atoms' lease each. Nothing by default.
+    fn node_reads_ahead(&self, _name: &str, _ns: &[i64]) {}
     /// Decision 0706 E1: node `n`'s text as `name` reads it, as its value, read where the text lies, no text made: the value `held` gives
     /// it (the atom it has, or a value the reader gave it), else, with `make`, its atom made (as the `text` view's reads
     /// make it). `None` where the source has no such read, or the text has no value and none is made (a reader then

@@ -1029,6 +1029,10 @@ impl Source for Layered {
         let p = parts.get(self.name.as_str())?;
         self.values.key_of(n).into_iter().flat_map(|k| p.by_key.parts(k, p.list.len())).find_map(|i| p.list[i].src.node_read(name, n, more))
     }
+    /// The base's reads made ahead (a part's are read one at a time).
+    fn node_reads_ahead(&self, name: &str, ns: &[i64]) {
+        self.base.node_reads_ahead(name, ns)
+    }
     /// `node_read`, the base's text lent; a part's is made (the parts are read under their list's guard).
     fn node_read_ref(&self, name: &str, n: i64, more: &[i64]) -> Option<super::super::NodeRead<'_>> {
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);

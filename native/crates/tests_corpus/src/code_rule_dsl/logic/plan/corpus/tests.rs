@@ -1476,6 +1476,33 @@ fn mf_def_is_the_climb_through_classes() {
     assert_eq!(got, want);
 }
 
+/// `@node_path` made for a join's chunk of rows together (`Source::node_reads_ahead`, their new bases interned in one
+/// batch) gives each node the path it is read back from (`@path_node`), one path a node.
+#[test]
+fn node_paths_made_a_chunk_at_once_read_back_to_their_nodes() {
+    let program = ".language python\n\
+        .decl at(n: node, t: node_path)\nat(n, t) :- kind(n, \"identifier\"), t = @node_path(n).\n\
+        .decl bad(t: node_path)\nbad(t) :- at(n, t), m = @path_node(t), m != n.\n\
+        .decl dup(t: node_path)\ndup(t) :- at(n, t), at(m, t), m != n.\n.output at, bad, dup\n";
+    let py = "import os\nclass A:\n    def f(self, x, y):\n        z = x + y\n        def g(w):\n            return w * z\n        return g\n\n\ndef h(a, b=1, *c, **d):\n    if a:\n        return [i for i in c if i]\n    return {k: v for k, v in d.items()}\n";
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("paths-ahead");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.py"), py).unwrap();
+    std::fs::write(dir.join("b.py"), py.replace("A", "B")).unwrap();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let out = dir.join("out");
+    let before = crate::code_rule_dsl::facts::vtab::syntax::NODE_PATHS_AHEAD.load(std::sync::atomic::Ordering::Relaxed);
+    super::run_all(&[program], &dir, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap_or_else(|e| panic!("{e}"));
+    let ahead = crate::code_rule_dsl::facts::vtab::syntax::NODE_PATHS_AHEAD.load(std::sync::atomic::Ordering::Relaxed) - before;
+    let read = |rel: &str| crate::code_rule_dsl::logic::plan::output::shown(&out, rel).unwrap_or_default();
+    let (at, bad, dup) = (read("at"), read("bad"), read("dup"));
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(at.len() > 40, "identifiers' paths: {}", at.len());
+    assert!(bad.is_empty() && dup.is_empty(), "each path read back to its node ({bad:?}), one path a node ({dup:?})");
+    assert!(ahead >= at.len() as u64, "the paths were made a chunk at a time: {ahead} of {}", at.len());
+}
+
 /// A library's kind set that a program reads by `nearest` (ruff-n807's `nearest(f, s, scope)` over python/names.rerail's
 /// `scope`) has the library's kinds in a pack, as alone. Lowered in its library's scope, the program was seeded the
 /// set's declaration but not its facts, so it held `scope` empty, and its `nearest` climbed to nothing: ruff-n807,

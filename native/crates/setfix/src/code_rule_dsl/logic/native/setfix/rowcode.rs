@@ -1055,6 +1055,16 @@ impl Fused {
         }
     }
 
+    /// The chunk's rows that reach call `c`: those passing the tests before its step, as `calls` evaluates it.
+    pub(super) fn reaching(&self, s: &Scratch, c: usize) -> Vec<usize> {
+        let at = self.calls[c].at;
+        let before: InlineVec<usize, 8> = (0..self.tests.len())
+            .filter(|&t| self.tests[t].at < at)
+            .map(|t| self.columns.iter().position(|&w| w == Word::Held(t)).expect("a test's column"))
+            .collect();
+        (0..s.rows).filter(|&r| before.iter().all(|&t| s.columns[t][r] == 1)).collect()
+    }
+
     /// The chunk's row program, after its tests and calls: the documents computed, then the program over the
     /// chunk's columns, `each(m, passed)` for each fused step's passes; the last step's rows passing, a bit each.
     pub(super) fn program<'s>(&'s self, s: &'s mut Scratch, mut each: impl FnMut(usize, u64)) -> &'s [u64] {
