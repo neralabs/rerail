@@ -1545,6 +1545,8 @@ pub struct RoundsRan {
     pub seconds: f64,
     /// The host's wall seconds waiting for its launches' work (`Report::wait_wall`).
     pub wait: f64,
+    /// The made texts its heads' rows named (`run_rounds`'s `name`), over its launches.
+    pub named: u64,
 }
 
 /// The component's words (`parts.uglykl`'s `RND_*`).
@@ -1554,6 +1556,7 @@ mod rnd {
     pub const DONE: usize = 1;
     pub const STOP: usize = 2;
     pub const NHEADS: usize = 3;
+    pub const KEEP: usize = 4;
     pub const HEADS: usize = 8;
     pub const HW: usize = 4;
     pub const N: usize = 0;
@@ -1583,9 +1586,12 @@ fn round_source(define: &str) -> String {
 /// rounds goes on in another, with more. The heads' relations start empty (`HeadRun::held` none); each head's rules'
 /// emits write its relation, and the head's rows are left claimed (`Rows::len`). Its first launch runs `first` rounds
 /// (0: as many as any); after each launch short of the fixpoint, `go_on` says whether the rounds go on (else they
-/// stop there, `RoundsRan::done` false: the heads' rows so far, the rest the caller's).
+/// stop there, `RoundsRan::done` false: the heads' rows so far, the rest the caller's). Where its heads hold made texts
+/// (`name`), the arena is kept across a launch's rounds (`RND_KEEP`: their rows name its texts, read where they lie),
+/// and once each launch is done `name` names them in the heads' rows so far (each head's rows given), so the next
+/// launch starts from symbols and an arena of its own.
 #[cfg(feature = "device")]
-pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRun<'_>], maps: &[MapOf], first: usize, go_on: &mut dyn FnMut(&RoundsRan) -> bool) -> Result<RoundsRan, String> {
+pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRun<'_>], maps: &[MapOf], first: usize, go_on: &mut dyn FnMut(&RoundsRan) -> bool, mut name: Option<&mut dyn FnMut(&Arena, &[u32]) -> Result<u64, String>>) -> Result<RoundsRan, String> {
     use rerail_accel_gpu::gpu::join::{Held, Pass, pipeline};
     use std::sync::atomic::Ordering::{Acquire, Release};
     let all: Vec<&RuleRun<'_>> = seeds.iter().chain(deltas).collect();
@@ -1873,6 +1879,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             let r = unsafe { std::slice::from_raw_parts_mut(rndb.buffer.contents().cast::<u32>(), rwords) };
             r.fill(0);
             r[rnd::NHEADS] = nh as u32;
+            r[rnd::KEEP] = u32::from(name.is_some());
             for h in 0..nh {
                 let x = &mut r[rnd::HEADS + rnd::HW * h..rnd::HEADS + rnd::HW * (h + 1)];
                 (x[rnd::N], x[rnd::LO], x[rnd::LEN], x[rnd::CAP]) = (n[h], lo[h], n[h], room[h]);
@@ -1976,6 +1983,13 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             lo[h] = r[rnd::HEADS + rnd::HW * h + rnd::LO];
             heads[h].rel.rows.len.store(n[h], Release);
         }
+        // The heads' made texts in their rows so far named, the launch done: the next starts from symbols.
+        let tx_wanted = arena_wanted(&tx);
+        if let Some(name) = name.as_mut() {
+            ran.named += name(&Arena(tx), &n)?;
+        } else {
+            drop(tx);
+        }
         at_round += done_rounds;
         ran.rounds = at_round as u32;
         if ran.over || r[rnd::DONE] != 0 {
@@ -1992,7 +2006,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         }
         if r[rnd::STOP] != 0 {
             // The round stopped at: its rules' queues past their room grown, its heads past theirs, its made texts'.
-            let wanted = arena_wanted(&tx);
+            let wanted = tx_wanted;
             if wanted > tx_room {
                 tx_room = (2 * wanted).next_power_of_two();
             }
@@ -2193,7 +2207,7 @@ mod tests {
             RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] },
             RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] },
         ];
-        let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true).expect("runs");
+        let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true, None).expect("runs");
         eprintln!("closure of {n}: rounds {}, launches {}, rows {:?}, counts {:?}", ran.rounds, ran.launches, ran.rows, ran.counts);
         assert_eq!(device_rows(t, 2), want, "the closure, each row once");
         assert_eq!(ran.rows, vec![want.len() as u32]);

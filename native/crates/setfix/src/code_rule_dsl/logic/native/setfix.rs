@@ -1230,6 +1230,11 @@ impl Rel {
               sketches: vec![Sketch::default(); k], ranges: vec![[i64::MAX, i64::MIN]; k], dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), sorted: Default::default(), from: None,
               level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lbase: 0, leveled: true, stats: None, lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0, seen_rows: 0 }
     }
+    /// Its columns of symbols (its type `s`): where a device's made texts are named (`fixpoint_classes`).
+    pub fn symbol_cols(&self) -> Vec<usize> {
+        self.types.iter().enumerate().filter(|&(_, &t)| t == b's').map(|(c, _)| c).collect()
+    }
+
     /// Its first order's columns: the order its rows are noted sorted in (`Sorted::note`), by value (no order carries
     /// a tag, decision 0187 P1), which a device writes a head's rows in.
     pub fn first_order(&self) -> &[usize] {

@@ -75,6 +75,9 @@
 #define RND_DONE 1u
 #define RND_STOP 2u
 #define RND_NHEADS 3u
+// Set where the component's heads hold made texts (`HeadRun::texts`): the arena kept across its rounds, the texts its
+// heads' rows name read where they lie (`cp_val_text`), and named by the host once the launch is done.
+#define RND_KEEP 4u
 #define RND_HEADS 8u
 #define RND_HW 4u
 #define RND_N 0u
@@ -727,7 +730,8 @@ UKL_DEFINE_KERNEL(classes, class_gate,
             stop = stop || w[RND_LEN] > w[RND_CAP];
         }
         // The round's made texts past the arena's room (its count says how much it wanted); else the next round's
-        // made from its start: no text made outlives its round's bindings.
+        // made from its start, no text made outliving its round's bindings, where no head holds made texts
+        // (`RND_KEEP`: their rows name them, so the arena holds every round's).
         stop = stop || tx[0] > tx[1];
         if (stop) {
             rnd[RND_STOP] = 1u;
@@ -741,7 +745,7 @@ UKL_DEFINE_KERNEL(classes, class_gate,
                 w[RND_N] = w[RND_LEN];
             }
             rnd[RND_ROUND] = round + 1u;
-            tx[0] = 0u;
+            if (rnd[RND_KEEP] == 0u) tx[0] = 0u;
             // The next round's queues from the pool's start: this round's are read no more.
             qp[QP_HEAD] = 1u;
             if (!any) rnd[RND_DONE] = 1u;
@@ -1289,6 +1293,23 @@ UKL_INLINE UKL_GLOBAL uint8_t* cp_arena(UKL_GLOBAL uint32_t* tx) { return (UKL_G
 // A made text's value: its place in the arena.
 UKL_INLINE int64_t cp_made_value(uint32_t off, uint32_t len) { return (int64_t)(0x8000000000000000ul | ((uint64_t)off << 24) | (uint64_t)len); }
 
+// A value read as a text: a symbol's (`cp_sym`), or a made text's where the value is one (a recursive head's rows
+// name the arena's texts across its rounds, `RND_KEEP`); none past the arena.
+UKL_INLINE CPB cp_val_text(UKL_GLOBAL uint32_t* tx, CPB atoms, UklBlocks8 AB, int64_t v, UKL_PRIVATE uint32_t* len, UKL_PRIVATE bool* held) {
+    if (v < 0 && v != -1) {
+        uint64_t off = ((uint64_t)v >> 24) & ((1ul << 39) - 1ul);
+        uint32_t l = (uint32_t)(v & 0xffffff);
+        if (off + l <= (uint64_t)tx[1]) {
+            *len = l;
+            return (CPB)cp_arena(tx) + off;
+        }
+        *len = 0u;
+        *held = false;
+        return atoms;
+    }
+    return cp_sym(atoms, AB, v, len, held);
+}
+
 // Operand `o` of the binding (`text.rs`'s `opnd_bytes`): `held` false where a symbol it reads no atom is (it reads
 // as none). A made text of no room (the arena full: the launch runs again) reads as none.
 UKL_INLINE CpTxt cp_txt(CPP p, uint32_t o, UKL_PRIVATE const int64_t* s, UKL_PRIVATE bool* held CPT_PARAMS) {
@@ -1310,9 +1331,9 @@ UKL_INLINE CpTxt cp_txt(CPP p, uint32_t o, UKL_PRIVATE const int64_t* s, UKL_PRI
         }
         return x;
     }
-    x.a = cp_sym(atoms, AB, v, &x.al, held);
+    x.a = cp_val_text(tx, atoms, AB, v, &x.al, held);
     if (d[0] != CPO_SYM) {
-        x.b = cp_sym(atoms, AB, cp_read(p, (CPB)0, 0u, s, d[2]), &x.bl, held);
+        x.b = cp_val_text(tx, atoms, AB, cp_read(p, (CPB)0, 0u, s, d[2]), &x.bl, held);
         x.dot = d[0] == CPO_DOT && x.al > 0u ? 1u : 0u;
     }
     return x;
@@ -1447,7 +1468,7 @@ UKL_INLINE bool cp_text_out(CPP p, UKL_PRIVATE int64_t* s, uint32_t off, uint32_
     if (p->tkeep != 0u) {
         bool held = true;
         uint32_t ly;
-        CPB y = cp_sym(atoms, AB, s[p->tto], &ly, &held);
+        CPB y = cp_val_text(tx, atoms, AB, s[p->tto], &ly, &held);
         if (!held || ly != len) return false;
         for (uint32_t i = 0u; i < len; i++) if (y[i] != o[i]) return false;
         return true;
@@ -2101,8 +2122,8 @@ UKL_INLINE int cp_sj_cmp(CPP p, CPB b, uint32_t ra, uint32_t rb CPT_PARAMS) {
         if (((p->twant >> c) & 1u) == 0u) return va < vb ? -1 : 1;
         bool h = true;
         uint32_t la = 0u, lb = 0u;
-        CPB ta = cp_sym(atoms, AB, va, &la, &h);
-        CPB tb = cp_sym(atoms, AB, vb, &lb, &h);
+        CPB ta = cp_val_text(tx, atoms, AB, va, &la, &h);
+        CPB tb = cp_val_text(tx, atoms, AB, vb, &lb, &h);
         uint32_t m = la < lb ? la : lb;
         for (uint32_t j = 0u; j < m; j++) {
             if (ta[j] != tb[j]) return ta[j] < tb[j] ? -1 : 1;
@@ -2118,7 +2139,7 @@ UKL_INLINE uint32_t cp_sj_text(CPP p, CPB b, uint32_t r, bool write, UKL_GLOBAL 
     if ((p->twant & 1u) == 0u) return cp_put_dec(v, write, o);
     bool h = true;
     uint32_t l = 0u;
-    CPB x = cp_sym(atoms, AB, v, &l, &h);
+    CPB x = cp_val_text(tx, atoms, AB, v, &l, &h);
     if (write) for (uint32_t i = 0u; i < l; i++) o[i] = x[i];
     return l;
 }

@@ -5479,12 +5479,6 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
             let (_, j, h) = rules[k];
             let i = heads.iter().position(|&x| x == h).ok_or("a rule's head outside its component")?;
             match super::device_class(j, &[], &comp, &names.atoms) {
-                Ok(c) if !c.made.is_empty() => {
-                    // Its texts named only once the run is done, where its rounds read them as symbols before.
-                    let why = "a recursive head of made texts";
-                    count(why, 1);
-                    return Ok(Err(why));
-                }
                 Ok(mut c) => {
                     c.parts.last_mut().expect("an emit's record").rel = blocks[i].at as u64;
                     cs.push((at + k, seed, c, i));
@@ -5496,6 +5490,12 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
             }
         }
     }
+    // Made texts in its heads (a rule's emit makes one): each launch's arena kept across its rounds, and its heads'
+    // columns of symbols named once it is done (`run_rounds`'s `name`), so the next launch starts from symbols. A made
+    // text's value is its atom where one is, else one value a content (`cp_head_texts`): equal texts are equal values
+    // across rounds. Its heads' rows neither sorted on the device nor keyed packed: values named after are neither's.
+    let texts = cs.iter().any(|c| !c.2.made.is_empty());
+    let text_cols: Vec<Vec<usize>> = heads.iter().map(|&h| if texts { store.rels[h].symbol_cols() } else { Vec::new() }).collect();
     // Each head's dedup chosen from its rules' facts (decision 0747, `rerail_join_classes::dedup`), its key packed where
     // its codec holds it: no bitmap (its bits would outlive a round a launch stops, `run_rounds`).
     let all: Vec<(&Plan, &JoinRule, usize)> = seeds.iter().chain(deltas).copied().collect();
@@ -5504,7 +5504,7 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         let rel = &store.rels[h];
         let order = rel.first_order();
         let whole = order.len() == rel.k && (0..rel.k).all(|c| order.contains(&c));
-        let key = (whole && !rel.folds()).then(|| bounds.get(&h).and_then(|b| HeadKey::of(order, b))).flatten();
+        let key = (whole && !rel.folds() && !texts).then(|| bounds.get(&h).and_then(|b| HeadKey::of(order, b))).flatten();
         let into: Vec<&JoinRule> = all.iter().filter(|r| r.2 == h).map(|r| r.1).collect();
         let facts = DedupFacts {
             at_most_one: super::one_row_of_constants(into.iter().copied()),
@@ -5539,7 +5539,7 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         let rel = &store.rels[h];
         let order = rel.first_order();
         let whole = order.len() == rel.k && (0..rel.k).all(|c| order.contains(&c));
-        (whole && !rel.folds() && head_sorted()).then(|| order.iter().map(|&c| c as u32).collect())
+        (whole && !rel.folds() && !texts && head_sorted()).then(|| order.iter().map(|&c| c as u32).collect())
     }).collect();
     let hruns: Vec<HeadRun<'_>> = blocks.iter().zip(heads).zip(&orders).map(|((b, &h), o)| HeadRun { block: &b.facts.block, rel: b.relation(), held: None, rows: set_rows_before(&store.rels[h]), sort: o.as_deref() }).collect();
     let maps = comp.maps.borrow().clone();
@@ -5547,7 +5547,21 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
     // first launch the seed round alone, its work the rows its parts made; the CPU's waves go on from its rows.
     let narrow = if heads.iter().all(|&h| !store.rels[h].keeps_levels()) { narrow_work() } else { 0 };
     let mut go_on = |r: &rerail_join_classes::device::RoundsRan| narrow == 0 || r.rounds != 1 || r.counts.iter().flatten().map(|&c| u64::from(c)).sum::<u64>() >= u64::from(narrow);
-    let ran = run_rounds(&sr, &dr, &hruns, &maps, if narrow > 0 { 1 } else { 0 }, &mut go_on)?;
+    // A launch's made texts in its heads' rows so far, named where they lie.
+    let store_atoms = &names.atoms;
+    let mut name = |a: &rerail_join_classes::device::Arena, rows: &[u32]| -> Result<u64, String> {
+        let mut named = 0;
+        for ((b, cols), &n) in blocks.iter().zip(&text_cols).zip(rows) {
+            if cols.is_empty() || n == 0 {
+                continue;
+            }
+            let r = &b.relation().rows;
+            // SAFETY: the launch is done; this thread alone writes the head's rows `0..n`, claimed and written by it.
+            named += named_where(n as usize, cols, |x, c| r.get(x, c), |x, c, v| unsafe { rerail_blocks::rows::RowsW::put(r, x, c, v) }, |v| v < 0, |v| a.text(v), store_atoms).map_err(|e| format!("a recursive head's texts: {e}"))?;
+        }
+        Ok(named as u64)
+    };
+    let ran = run_rounds(&sr, &dr, &hruns, &maps, if narrow > 0 { 1 } else { 0 }, &mut go_on, texts.then_some(&mut name as &mut dyn FnMut(&rerail_join_classes::device::Arena, &[u32]) -> Result<u64, String>))?;
     drop((sr, dr, hruns));
     let class_indexes = indexes.built();
     if ran.over {
@@ -5572,6 +5586,7 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
     rep.programs += ran.launches;
     rep.gpu_seconds += ran.seconds;
     rep.wait_wall += ran.wait;
+    rep.made += ran.named;
     rep.rounds = ran.rounds;
     rep.classes = cs.len() as u32;
     rep.handed = !ran.done;
@@ -5966,12 +5981,19 @@ fn intern_texts(a: &mj::Arena, part: &Part, n: usize, cols: &[usize], names: &In
 /// its symbol where it lies, the distinct texts interned at once, each once in the order the rows lie (the host never
 /// sorts). How many texts it named.
 fn named_in_place<'a>(part: &Part, n: usize, cols: &[usize], is_text: impl Fn(i64) -> bool, text: impl Fn(i64) -> Option<&'a [u8]>, atoms: &crate::content_store::atoms::Atoms) -> Result<usize, String> {
+    // SAFETY: the caller's (`named_in_place`'s callers hold the part's rows alone).
+    named_where(n, cols, |x, c| part.get(x, c), |x, c, v| unsafe { part.put(x, c, v) }, is_text, text, atoms)
+}
+
+/// `named_in_place` over rows read and written by `get` and `put`: a relation's where it lies (a recursive head's
+/// between its launches, `fixpoint_classes`).
+fn named_where<'a>(n: usize, cols: &[usize], get: impl Fn(u32, usize) -> i64, put: impl Fn(u32, usize, i64), is_text: impl Fn(i64) -> bool, text: impl Fn(i64) -> Option<&'a [u8]>, atoms: &crate::content_store::atoms::Atoms) -> Result<usize, String> {
     // copy: not block data: the columns' distinct texts, interned at once.
     let mut values: Vector<i64> = Vector::new();
     let mut symbols: rustc_hash::FxHashMap<i64, i64> = rustc_hash::FxHashMap::default();
     for &c in cols {
         for x in 0..n as u32 {
-            let v = part.get(x, c);
+            let v = get(x, c);
             if is_text(v) && let std::collections::hash_map::Entry::Vacant(e) = symbols.entry(v) {
                 e.insert(-1);
                 values.push(v);
@@ -5986,9 +6008,8 @@ fn named_in_place<'a>(part: &Part, n: usize, cols: &[usize], is_text: impl Fn(i6
     symbols.extend(values.into_iter().zip(ids).map(|(v, id)| (v, i64::from(id))));
     for &c in cols {
         for x in 0..n as u32 {
-            if let Some(&id) = symbols.get(&part.get(x, c)) {
-                // SAFETY: the device's work completed; this thread alone holds the relation now.
-                unsafe { part.put(x, c, id) };
+            if let Some(&id) = symbols.get(&get(x, c)) {
+                put(x, c, id);
             }
         }
     }

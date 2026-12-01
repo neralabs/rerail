@@ -1654,6 +1654,10 @@ head v0 v2");
                     if recursive && !dirty {
                         assert!(!r.handed && r.rounds >= 2, "the component on the device: {r:?}");
                     }
+                    if recursive {
+                        // Its head's made texts carried across its rounds (the fixes' "recursive heads of made texts").
+                        assert!(r.classes == 2 && r.classes_refused.is_none(), "dirty {dirty}, by {by}: the component as its classes: {r:?}");
+                    }
                 }
                 super::super::close(&db, &name).unwrap();
                 let rows: Vec<(i64, String)> = db.prepare("SELECT c0, sym_text(c1) FROM temp.q").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
