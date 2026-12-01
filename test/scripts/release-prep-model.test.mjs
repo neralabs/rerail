@@ -599,6 +599,17 @@ describe("entriesComplete", () => {
     expect(complete({ findings: [...done, file("entry-3-3-not-checked.json", [finding("entry 3", "needs-you", "not checked: cut short")])] })).toBe(false);
     expect(complete({ findings: [...done, { name: "entry-4-4.json", text: "{" }] })).toBe(false);
   });
+
+  it("is true with no entries since stable, the plan step listing none: there is no entry to check, whatever the baseline holds", () => {
+    for (const baseline of ["", "# Baseline\n\n## Entries since stable\n\nNone.\n"]) expect(entriesComplete({ total: 0, entries: [], baseline, findings: [] })).toBe(true);
+    expect(entriesComplete({ total: 0, entries: [], baseline: "", findings: [file("pr-12-12.json", [finding("#12: entry")])] })).toBe(true);
+  });
+
+  it("is false with no entries counted when the plan step's list holds one, or an entry batch is unsettled", () => {
+    expect(entriesComplete({ total: 0, entries: [entries[0]], baseline, findings: [] })).toBe(false);
+    expect(entriesComplete({ total: 0, entries: [], baseline: "", findings: [file("entry-1-1-not-checked.json", [finding("entry 1", "needs-you", "not checked: cut short")])] })).toBe(false);
+    expect(entriesComplete({ total: 0, entries: [], baseline: "", findings: [{ name: "entry-1-1.json", text: "{" }] })).toBe(false);
+  });
 });
 
 describe("exportInputs", () => {
@@ -607,8 +618,9 @@ describe("exportInputs", () => {
     for (const kind of ["reproduce", "incremental"]) expect(exportInputs({ RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release })).toEqual({ kind, release, total: null });
     for (const kind of ["entries", "full"]) expect(exportInputs({ RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: "12" })).toEqual({ kind, release, total: 12 });
   });
-  it("takes the plan step's count of entries since stable on a full pass or an entries run, a positive integer, never the baseline's", () => {
-    for (const total of [undefined, "", "0", "-1", "01", "1.5", "x", "3\n"]) {
+  it("takes the plan step's count of entries since stable on a full pass or an entries run, none included, never the baseline's", () => {
+    for (const total of ["0", "1", "1234567"]) expect(exportInputs({ RELEASE_PREP_KIND: "full", RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: total }).total).toBe(Number(total));
+    for (const total of [undefined, "", "-1", "00", "01", "1.5", "x", "3\n", "12345678"]) {
       expect(() => exportInputs({ RELEASE_PREP_KIND: "entries", RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: total })).toThrow(/RELEASE_PREP_ENTRIES_TOTAL/u);
     }
   });

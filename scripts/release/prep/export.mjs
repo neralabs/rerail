@@ -42,7 +42,8 @@ export function exportInputs(env) {
   if (!EXPORTED.includes(kind)) throw new Error(`a ${JSON.stringify(kind)} run has no edit set to export`);
   if (!/^[0-9a-f]{40}$/u.test(release ?? "")) throw new Error(`RELEASE_PREP_RELEASE is not a full commit sha: ${JSON.stringify(release)}`);
   if (!ENTRY_PASSES.includes(kind)) return { kind, release, total: null };
-  if (!/^[1-9]\d{0,6}$/u.test(total ?? "")) throw new Error(`RELEASE_PREP_ENTRIES_TOTAL is not a count of entries: ${JSON.stringify(total)}`);
+  // 0 when nothing since the stable release has an entry yet: the run has no entry to check (entriesComplete).
+  if (!/^(?:0|[1-9]\d{0,6})$/u.test(total ?? "")) throw new Error(`RELEASE_PREP_ENTRIES_TOTAL is not a count of entries: ${JSON.stringify(total)}`);
   return { kind, release, total: Number(total) };
 }
 
@@ -73,11 +74,12 @@ const filledLines = (text) => text.split(/\r?\n/u).map((line) => line.trim()).fi
 
 /**
  * Whether `baseline` holds the lines `entries`, in order and next to each other, read line by line: each trimmed, and
- * blank lines left out, so indentation, trailing spaces, CRLF and blank lines between entries do not count.
+ * blank lines left out, so indentation, trailing spaces, CRLF and blank lines between entries do not count. Any
+ * baseline, an empty one included, holds an empty list.
  */
 export function holdsList(baseline, entries) {
   const [held, wanted] = [filledLines(baseline), entries.map((line) => line.trim())];
-  return held.some((_, start) => wanted.every((line, offset) => held[start + offset] === line));
+  return wanted.length === 0 || held.some((_, start) => wanted.every((line, offset) => held[start + offset] === line));
 }
 
 /**
@@ -87,8 +89,9 @@ export function holdsList(baseline, entries) {
  * the list numbers exactly `total` entries, 1 to `total` in order, and the baseline holds it (holdsList), so each
  * number an entry agent was given names the plan step's entry and not another; every entry 1 to `total` has a finding
  * for each check, item `entry <n>: <check>`; and no entry batch's file, the orchestrator's `-not-checked` included,
- * fails to read or holds a finding that an entry was not reached or not checked. The push step advances the
- * entries-checked marker only when it holds, so anything less carries it.
+ * fails to read or holds a finding that an entry was not reached or not checked. With `total` 0 the plan step listed no
+ * entry, so there is none to check: it holds when the list is empty too and no entry batch's file is unsettled. The
+ * push step advances the entries-checked marker only when it holds, so anything less carries it.
  */
 export function entriesComplete({ total, entries, baseline, findings }) {
   const numbers = Array.from({ length: total }, (_, index) => index + 1);
