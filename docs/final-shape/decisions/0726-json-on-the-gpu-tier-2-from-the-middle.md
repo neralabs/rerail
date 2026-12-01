@@ -1084,6 +1084,26 @@ lane writes its block's records into the window one at a time (up to a block's 1
 slowest lane's. On the Apple GPUs the change is smaller (the M3 Max 11 to 16%), and short strings stay slower than
 the old kernel there.
 
+### 32. Part 2b reads no source; a turn's time is its own warp's, not shared (2026-12-01)
+
+Part 2b read three bytes of the source a record that earlier passes had: the record's first byte and the next
+record's, for its step's table entry (Part 2a's walk computes that column for every record and kept only the place),
+and the byte after a string's start, to tell its content from an escape (the token pass calls `leaf_in` exactly then,
+and its word dropped it). Part 2a's record entries are now two bytes (the place and the column), and the token word's
+nodes field 0 says a leaf in its delimiters (the long area's last word, for a long token). The window also spreads
+its records over the lanes, a record a lane, its block found by a search of the round's counts.
+
+GB10, 200 MB, Part 2b: ordinary 18.6 ms, short strings 12.0 ms, no change from §31. The map's cycles a turn fell
+(short strings 2,034 to 1,229, ordinary 3,600 to 2,659); the window's and the write's did not.
+
+With threadgroup memory padded so an SM holds 4 of the kernel's warps instead of about 11, a turn's cycles barely
+moved (GB10, 20 MB): short strings 22,000 to 20,000, ordinary 31,000 to 30,000; the write 11,400 to 10,800 a turn in
+ordinary. So a warp's turn is not slowed by the warps beside it (neither the issue slots nor the load-store unit they
+share): it is the length of the warp's own chain of dependent instructions and loads. The write issues no load that
+waits (its rooms are in threadgroup memory, its source bytes gone), so its 10,800 cycles are its instructions: a
+lane's records' ops in a loop of up to 12 steps, each branching on the op (a close, a node, a token and its content,
+the rare list), the group taking every branch any lane takes.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
