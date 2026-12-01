@@ -291,6 +291,13 @@ describe("release-prep.yml", () => {
   const OUT = "${{ runner.temp }}/release-prep";
   const TRUSTED = "${{ runner.temp }}/trusted";
 
+  it("gets the app's token with the same pinned action release-pr.yml uses", () => {
+    const tokenSteps = (jobsOf) => Object.values(jobsOf).flatMap((job) => job.steps.filter((candidate) => String(candidate.uses ?? "").startsWith("actions/create-github-app-token@")).map((candidate) => candidate.uses));
+    const pinned = [...new Set(tokenSteps(workflow("release-pr.yml").jobs))];
+    expect(pinned).toHaveLength(1);
+    expect(tokenSteps(jobs)).toEqual(pinned);
+  });
+
   it("runs after each successful rebuild of the Release pull request from main, and by hand, never on a Release", () => {
     expect(Object.keys(on).sort()).toEqual(["workflow_dispatch", "workflow_run"]);
     expect(on.workflow_run).toEqual({ workflows: ["Release pull request"], types: ["completed"] });
