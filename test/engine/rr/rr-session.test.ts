@@ -18,17 +18,21 @@ Shout(c) :- kind(c, "call"), field(c, "function", f), text(f, "shout").
 `;
 
 /**
- * This file's temporary folder, which `os.tmpdir()` reads and the session's child inherits: its session directory is
- * made there and nowhere else.
+ * This file's temporary folder, which `os.tmpdir()` reads (TMPDIR, and TEMP and TMP on Windows) and the session's child
+ * inherits: its session directory is made there and nowhere else.
  */
 let temporary: string;
-const previous = process.env.TMPDIR;
+const TEMPORARY_VARIABLES = ["TMPDIR", "TEMP", "TMP"] as const;
+const previous = new Map<string, string | undefined>();
 let root: string;
 let policy: string;
 
 beforeAll(() => {
   temporary = realpathSync(mkdtempSync(join(tmpdir(), "rr-session-test-")));
-  process.env.TMPDIR = temporary;
+  for (const name of TEMPORARY_VARIABLES) {
+    previous.set(name, process.env[name]);
+    process.env[name] = temporary;
+  }
   root = join(temporary, "checkout");
   mkdirSync(root);
   policy = join(temporary, "shout.rerail");
@@ -36,8 +40,10 @@ beforeAll(() => {
 });
 
 afterAll(async () => {
-  if (previous === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = previous;
+  for (const [name, value] of previous) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
   await removeFolder(temporary);
 });
 
@@ -64,13 +70,17 @@ describe("a checkout's resident .rerail session", () => {
   it("is lost once closed: its process is killed and its directory removed, and its runs end, those asked before and after", async () => {
     await expect.poll(() => sessionDirectories()).toEqual([]);
     const session = new RrSession(root, rrBudgets());
-    expect(sessionDirectories()).toHaveLength(1);
-    const running = session.run({ policies: [policy] }, 120_000);
-    await session.close();
-    expect(await running).toMatchObject({ status: "killed", reason: "aborted" });
-    expect(session.lost).toBe("the .rerail session process was stopped (aborted)");
-    expect(await session.run({ policies: [policy] }, 120_000)).toMatchObject({ status: "killed", reason: "aborted" });
-    expect(sessionDirectories()).toEqual([]);
+    try {
+      expect(sessionDirectories()).toHaveLength(1);
+      const running = session.run({ policies: [policy] }, 120_000);
+      await session.close();
+      expect(await running).toMatchObject({ status: "killed", reason: "aborted" });
+      expect(session.lost).toBe("the .rerail session process was stopped (aborted)");
+      expect(await session.run({ policies: [policy] }, 120_000)).toMatchObject({ status: "killed", reason: "aborted" });
+      expect(sessionDirectories()).toEqual([]);
+    } finally {
+      await session.close();
+    }
   });
 
   it("is lost when its process passes its memory budget", async () => {
