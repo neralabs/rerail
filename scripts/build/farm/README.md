@@ -614,12 +614,18 @@ compiled the whole tree there, about 400 s for the engine's tests on the M3, tho
 checkout had built the same crates there an hour before.
 
 Now each host has a shared cache of its own: the farm's patched sccache (`host-sccache` installs it,
-`setup` runs that), its server on port 4229 apart from any sccache of the host's owner, its cache in
+`setup` runs that), its server on port 4229 apart from any sccache of the host's owner (4230 on Linux:
+Lima forwards a guest's listening ports to its Mac's localhost, and until farm 69 the mini's Mac
+compiles went to its Linux guest's server, which could not run them), its cache in
 the farm's directory there (`sccache-cache`), at most 30 GB or a tenth of the host's disk, whichever is
 less, least recently used entries going first. The job carries the wrapper (`farm.host_wrapper` and
 the functions it uses, sent as they are, written to `bin/rustc-wrapper`) and this Mac's worktrees;
-the agent makes their copies under the root the server's basedirs, and restarts the server when a
-worktree is new to it. The wrapper keeps a crate's outputs the same in every checkout as this Mac's
+the agent makes their copies under the root, and their target directories on the host
+(`targets.noindex/<key of the checkout>`), the server's basedirs, and restarts the server when a
+worktree is new to it. The target directories are outside the copies, and a build script's remaps
+and OUT_DIR, which serde's compile and many others read, name them: until farm 69 those crates keyed
+apart in each checkout, and every crate above them with them, so most compiles of a checkout's first
+build on a host missed. The wrapper keeps a crate's outputs the same in every checkout as this Mac's
 does (`same_in_every_checkout`, the basedirs' remaps), so a crate one checkout compiled is a hit in
 every other. A crate being edited compiles as here: a miss compiles incrementally, the crate is
 then hot for 2 hours, and a hot crate compiles incrementally outside the cache, with the remaps
