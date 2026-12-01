@@ -1,7 +1,7 @@
 // scripts/hotspots/hotspots.mjs: the bug-fix heatmap's reading of main's history and its counts.
 
 import { describe, expect, it } from "vitest";
-import { candidates, heat, isCode, parseLog, render } from "../../scripts/hotspots/hotspots.mjs";
+import { candidates, heat, isCode, options, parseLog, render } from "../../scripts/hotspots/hotspots.mjs";
 
 const DAY = 24 * 60 * 60 * 1000;
 const until = new Date("2026-11-30T23:59:59Z");
@@ -107,5 +107,14 @@ describe("candidates", () => {
 
   it("says nothing of a branch that changes no candidate", () => {
     expect(candidates(map, ["src/rule/few.ts", "src/cli/busy.ts", "docs/a.md"])).toBeUndefined();
+  });
+});
+
+describe("options", () => {
+  it("reads each flag with its value, and refuses a flag without one or one it does not know", () => {
+    expect(options(["--branch", "--ref", "HEAD^1", "--head", "HEAD", "--json"])).toEqual({ branch: true, ref: "HEAD^1", head: "HEAD", json: true });
+    expect(() => options(["--until", "--branch"])).toThrow("--until takes a value");
+    expect(() => options(["--branch", "--ref"])).toThrow("--ref takes a value");
+    expect(() => options(["--brunch"])).toThrow("unknown argument --brunch");
   });
 });

@@ -58,8 +58,9 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   changes a refactor candidate, a file that at least 10 fixes changed when they were at least half of its pull
   requests, and names each with its latest fixes. It is the last step of a ticket (the pull request template and
   CONTRIBUTING.md, "Before you open a pull request", ask for it): a coding agent that gets a candidate tells the person
-  it works for. `.github/workflows/hotspots.yml` runs it on each pull request (`--json`) and posts the result as the
-  neutral **Refactor candidates** check, with a notice on each such file; it never blocks a merge.
+  it works for. `.github/workflows/hotspots.yml` runs it on each pull request (`--json`) and, when the pull request
+  changes a candidate, posts the result as the neutral **Refactor candidates** check, with a notice on each such file;
+  it never blocks a merge.
 - `pack-data/`: the derivation of the packs' derived test data from their pins (`derive.ts`, `npm run fixtures:derive`),
   with one recipe per pack in `recipes/`, the runtimes it installs (`runtimes/`, `runtimes.ts`), the ESLint
   expected-findings helper the ESLint-based generators share (`eslint-expected.mjs`) and the renamer that writes the

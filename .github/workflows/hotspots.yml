@@ -4,11 +4,13 @@ name: Hotspots
 # changed on main in the last 21 days, when they were at least half of the pull requests that changed it
 # (scripts/hotspots/hotspots.mjs --branch, scripts/README.md). The check is neutral, never failed: its title names the
 # file and its count beside the pull request's other checks, its summary lists the file's latest fixes, and each such
-# file carries a notice in the pull request's files. A pull request that changes no candidate gets no check.
+# file carries a notice in the pull request's files. For a pull request that changes no candidate no **Refactor
+# candidates** check is posted; this workflow's own job still shows among its checks.
 #
 # It runs the pull request's own copy of the script on GitHub's merge of the pull request into its base: the base's
-# history is the merge's first parent, and the pull request's files are the merge against it. The token can write
-# checks and nothing else. Pull requests from forks and from Dependabot get a read-only token, so they are left out.
+# history is the merge's first parent, and the pull request's files are the merge against it. The token can read the
+# repository and write checks, nothing else. Pull requests from forks and from Dependabot get a read-only token, so
+# they are left out.
 
 on:
   pull_request:

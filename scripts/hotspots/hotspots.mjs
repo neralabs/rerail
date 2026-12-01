@@ -166,28 +166,41 @@ export function candidates(map, changed) {
   };
 }
 
+/** The command line's options: `--until`, `--ref` and `--head` each with their value, `--branch` and `--json` as true. */
+export function options(argv) {
+  const found = {};
+  for (let index = 0; index < argv.length; index += 1) {
+    const flag = argv[index];
+    if (["--branch", "--json"].includes(flag)) found[flag.slice(2)] = true;
+    else if (["--until", "--ref", "--head"].includes(flag)) {
+      const value = argv[++index];
+      if (value === undefined || value.startsWith("--")) throw new Error(`${flag} takes a value`);
+      found[flag.slice(2)] = value;
+    } else throw new Error(`unknown argument ${flag}: it takes --until <yyyy-mm-dd>, --ref <ref>, --branch, --head <rev> and --json`);
+  }
+  return found;
+}
+
 function main(argv) {
-  const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 30 });
-  const value = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
+  // Paths as they are, not quoted and escaped where they hold other than ASCII.
+  const git = (...args) => execFileSync("git", ["-c", "core.quotePath=false", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 30 });
+  const { until: date, ref = "origin/main", head, branch, json } = options(argv);
   const root = git("rev-parse", "--show-toplevel").trim();
-  const ref = value("--ref") ?? "origin/main";
-  const date = value("--until");
   if (date !== undefined && Number.isNaN(Date.parse(`${date}T23:59:59Z`))) throw new Error(`--until takes a date as yyyy-mm-dd, not ${date}`);
   const until = date === undefined ? new Date() : new Date(`${date}T23:59:59Z`);
   const since = new Date(until.getTime() - WINDOW_DAYS * DAY);
   const generated = parseManifest(readFileSync(resolve(root, MANIFEST), "utf8"));
   const log = git("-C", root, "log", ...LOG_ARGS, `--since=${since.toISOString()}`, `--until=${until.toISOString()}`, ref);
   const map = heat(parseLog(log), { until, isCode: (path) => isCode(path, generated) });
-  if (!argv.includes("--branch")) {
+  if (!branch) {
     process.stdout.write(render(map));
     return;
   }
   // What the branch changes since it left `ref`: up to --head, or with the working tree's uncommitted changes.
-  const head = value("--head");
   const base = git("-C", root, "merge-base", ref, head ?? "HEAD").trim();
   const changed = git("-C", root, "diff", "--name-only", "--no-renames", base, ...(head === undefined ? [] : [head])).split("\n");
   const found = candidates(map, changed);
-  if (argv.includes("--json")) process.stdout.write(found === undefined ? "" : JSON.stringify(found));
+  if (json) process.stdout.write(found === undefined ? "" : JSON.stringify(found));
   else process.stdout.write(found === undefined ? "No refactor candidate: this branch changes no file that keeps needing bug fixes.\n" : `${found.title}\n\n${found.summary}`);
 }
 
