@@ -25,8 +25,8 @@ use rerail_simd::{LaneCount, SimdElement, SupportedLaneCount};
 use core::sync::atomic::{AtomicU32, Ordering, Ordering::SeqCst};
 
 const NONE: u32 = u32::MAX;
-/// A finisher's phases run itself at most, a dispatch (`JOIN_INLINE`, decision 0674), of at most
-/// `JOIN_INLINE_GROUPS` groups each.
+/// A finisher's phases run itself at most, a dispatch (`JOIN_INLINE`, decision 0674; the host's groups see each other's
+/// writes), of at most `JOIN_INLINE_GROUPS` groups each.
 const JOIN_INLINE: u32 = 256;
 const JOIN_INLINE_GROUPS: u32 = 4;
 /// A group's threads (`JOIN_TG`).

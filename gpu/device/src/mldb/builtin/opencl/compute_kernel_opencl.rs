@@ -1121,10 +1121,14 @@ impl ClComputeFunctionLibrary {
             Groups::Emulated | Groups::Nvidia => "-cl-std=CL1.2",
         };
         // `RERAIL_OPENCL_OPTIONS`: more of the driver's build options, a measurement aid (they are in the key).
-        let options_text = match std::env::var("RERAIL_OPENCL_OPTIONS") {
+        let mut options_text = match std::env::var("RERAIL_OPENCL_OPTIONS") {
             Ok(more) if !more.is_empty() => format!("{version} {more}"),
             _ => version.to_owned(),
         };
+        // A kernel NVIDIA's OpenCL builds without its optimizer (`UKL_OPENCL_NV_UNOPTIMIZED`, ukl/backend.h).
+        if device.groups() == Groups::Nvidia && preprocessed_source.contains("__ukl_opencl_nv_unoptimized") {
+            options_text.push_str(" -cl-opt-disable");
+        }
         let options = CString::new(options_text.as_str()).unwrap();
         // The store's binary (`crate::store`), keyed by the device's name, version and driver beside the source.
         let driver = device_info_string(a, device.0.device, CL_DRIVER_VERSION);

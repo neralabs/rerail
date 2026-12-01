@@ -560,6 +560,15 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __uk
 #define UKL_RARE UKL_INLINE
 #define UKL_GLOBAL __global
 #define UKL_COHERENT volatile __global
+// A group's plain writes seen by another group of the same dispatch, after both fence (`ukl_fence_device`): OpenCL
+// 1.2 promises it nowhere. NVIDIA's gives it (volatile loads miss its L1), measured on the GB10; AMD's, a device with
+// sub-groups, is taken to (the Radeon's run was lost with its host). A device whose sub-groups the shim emulates
+// (Apple's) does not: on the M1 Max a
+// join program's group read zeros where the other groups of its dispatch had written an index's keys (decision 0749
+// step 6). There `UKL_DISPATCH_INCOHERENT`: a kernel's groups read what other groups wrote only in a later dispatch.
+#if defined(UKL_OPENCL_EMULATED_SG)
+#define UKL_DISPATCH_INCOHERENT 1
+#endif
 #define UKL_LOCAL __local
 #define UKL_PRIVATE
 #define UKL_TABLE __constant
@@ -605,6 +614,17 @@ UKL_INLINE float ukl_dot2_f16_native(uint32_t a, uint32_t b, float acc) { return
 #define UKL_NATIVE_DOT4 1
 UKL_INLINE int32_t ukl_dot4_i8_native(uint32_t a, uint32_t b, int32_t acc) { return (int32_t)((uint32_t)acc + (uint32_t)dot(as_char4(a), as_char4(b))); }
 UKL_INLINE uint32_t ukl_dot4_u8_native(uint32_t a, uint32_t b, uint32_t acc) { return acc + dot(as_uchar4(a), as_uchar4(b)); }
+#endif
+
+// A kernel NVIDIA's OpenCL builds without its optimizer: a statement of the kernel's body (nothing on other backends,
+// below), a mark the host finds in the
+// kernel's source (`ClComputeFunctionLibrary::compile_from_source`, `-cl-opt-disable`). The join program's `join_run`,
+// on the GB10 (the driver's of 580.95.05): optimized, it faulted (-36) in its items' code, with its scans' and sorts'
+// code left out and with its stages' left out; with ptxas's optimization alone off too. With the optimizer off
+// (`-cl-opt-disable`) it passed, as the same source does under NVIDIA's CUDA compiler (decision 0749 step 6; decision
+// 0731 met this driver's optimizer on the join program before).
+#if defined(UKL_OPENCL_NVIDIA)
+#define UKL_OPENCL_NV_UNOPTIMIZED (void)"__ukl_opencl_nv_unoptimized";
 #endif
 
 #if defined(UKL_OPENCL_NVIDIA)
@@ -925,4 +945,9 @@ UKL_INLINE uint64_t ukl_clock_ns(void) { uint64_t t; asm volatile("mov.u64 %0, %
 // the counts.
 #ifndef ukl_tail_launch
 #define ukl_tail_launch(Counts) ((void)(Counts), 0)
+#endif
+
+// `UKL_OPENCL_NV_UNOPTIMIZED` (above) on every backend but NVIDIA's OpenCL: nothing.
+#ifndef UKL_OPENCL_NV_UNOPTIMIZED
+#define UKL_OPENCL_NV_UNOPTIMIZED
 #endif

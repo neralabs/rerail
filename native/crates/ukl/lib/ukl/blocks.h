@@ -222,8 +222,10 @@ UKL_INLINE CLIF_BLOCK_SPACE uint8_t* ukl_block8_in(UKL_PRIVATE const UklBlocks8*
     return (CLIF_BLOCK_SPACE uint8_t*)0;
 }
 
-// Where reference `r` refers to, in a register; 0 where `r` is none.
+// Where reference `r` refers to, in a register; 0 where `r` is none, or names a block the launch did not bind. The
+// block is found first and its offset added only to a block found: an offset added to no block (0) is undefined in C.
 UKL_INLINE CLIF_BLOCK_SPACE uint8_t* ukl_ref(UklBlocks B, uint64_t r)
 {
-    return r == 0ul ? (CLIF_BLOCK_SPACE uint8_t*)0 : ukl_block(B, (uint32_t)(r >> 32)) + (uint32_t)r;
+    CLIF_BLOCK_SPACE uint8_t* b = r == 0ul ? (CLIF_BLOCK_SPACE uint8_t*)0 : ukl_block(B, (uint32_t)(r >> 32));
+    return b == (CLIF_BLOCK_SPACE uint8_t*)0 ? b : b + (uint32_t)r;
 }

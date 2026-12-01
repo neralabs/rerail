@@ -3860,8 +3860,14 @@ UKL_INLINE uint32_t phase_enter(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL c
 
 // A finisher runs its next phase itself where that is one group, or a few whose items are each one group's rows
 // (`phase_light`): a dispatch is not worth so little work (decision 0674 step 3). At most `JOIN_INLINE` phases a
-// dispatch, of at most `JOIN_INLINE_GROUPS` groups each.
+// dispatch, of at most `JOIN_INLINE_GROUPS` groups each. The next phase reads what the finished one's groups wrote: run
+// here, it reads them in the same dispatch, which a device whose groups do not see each other's writes there
+// (`UKL_DISPATCH_INCOHERENT`, Apple's OpenCL) cannot. There one phase a dispatch: the next dispatch's.
+#if defined(UKL_DISPATCH_INCOHERENT)
+#define JOIN_INLINE 1u
+#else
 #define JOIN_INLINE 256u
+#endif
 #define JOIN_INLINE_GROUPS 4u
 
 // Whether phase `q`'s groups each run at most one stride of their rows: no segment's groups past its cap
@@ -3974,6 +3980,8 @@ UKL_DEFINE_KERNEL(join, join_run,
                TGID0,    uint32_t,  g,       ,
                LID0,     uint32_t,  l,       )
 {
+    // Built without NVIDIA's OpenCL optimizer (decision 0749 step 6).
+    UKL_OPENCL_NV_UNOPTIMIZED
     Bases JB = UKL_BLOCKS_BOUND;
     ProgLocal m;
     m.scratch = scratch;
