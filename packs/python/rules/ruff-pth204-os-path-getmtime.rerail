@@ -1,0 +1,40 @@
+.policy "ruff-pth204-os-path-getmtime" revision 3
+.description "Use Path.stat().st_mtime instead of os.path.getmtime(); path objects read better than string-based os.path calls."
+.language python
+.mode steer
+.scope include "**/*"
+
+// Ruff PTH204 (flake8-use-pathlib): a call of `os.path.getmtime`, however it is imported, with exactly one argument:
+// the `filename` parameter, by position or by keyword. pathlib's form is `Path(p).stat().st_mtime`.
+// Reported at the callee.
+//   os.path.getmtime(p)             ← PTH204
+//   from os.path import getmtime
+//   getmtime(filename=p)            ← PTH204
+//   os.path.getmtime(*ps)           not reported: Ruff does not look past `*`
+#include "python/pathlib.rerail"
+#include "python/python-22.rerail"
+//   single_arg(c, q, x, f, a)   c calls q with one argument a, for parameter x; f the callee (python/pathlib)
+//   tdef_single_arg(c, q, x, f, a)  the same call in a parsed string type definition (python/python-22)
+// A call in a string type definition is both: it is reported once, with the original's message for one there.
+
+.violation PTH204(at: node, msg: symbol) code "PTH204" "{msg}"
+    suppress ruff "PTH204"
+PTH204(f, cat("Use `Path(", s, ").stat().st_mtime` instead of `os.path.getmtime(", s, ")` (without the `Path(...)` wrapper if `", s,
+        "` is already a path); leave it where the argument is a bytes path or a file descriptor.")) :-
+    single_arg(_, "os.path.getmtime", "filename", f, a), text(a, s), !tdef_single_arg(_, "os.path.getmtime", "filename", f, _).
+PTH204(f, "Use `Path(...).stat().st_mtime` instead of `os.path.getmtime(...)`; leave it where the argument is a bytes path or a file descriptor.") :-
+    tdef_single_arg(_, "os.path.getmtime", "filename", f, _).
+
+.test nested_string_annotation
+    .fixture "a.py" `import os
+from typing import List
+
+a: "List['os.path.getmtime(1)']"
+d: "((os.path.getmtime))('f')"
+e: "List['List[\"os.path.getmtime(filename=1)\"]']"
+`
+    .expect PTH204 at "a.py":4
+    .expect PTH204 at "a.py":5
+    .expect PTH204 at "a.py":6
+    .expect count PTH204 = 3
+.end

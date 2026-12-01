@@ -1,6 +1,7 @@
 // #7 One location pattern for licences.
 //
-// Predicate, for every rule document (`rerail.policy/v1`) of a pack, resolved by REUSE's rules and
+// Predicate, for every rule document (`rerail.policy/v1`) of a pack and every `.rerail` file of a pack's `rules/` (a
+// rule written in `.rerail`, its parts and the library files it includes), resolved by REUSE's rules and
 // compared as sets of `AND` terms against the pack's `packs/<id>/package.json` `license`:
 //   - under `packs/<id>/rules/` (shipped): the resolved licence equals the pack's, since the package's
 //     `license` describes exactly what it ships;
@@ -14,7 +15,7 @@
 // combines both. A pack without a `license` fails every one of its files.
 // REUSE.toml is read with a TOML subset parser: `[[annotations]]` tables of string or string-array keys.
 
-import { finding, globToRegExp, isRuleDoc, readJson, sortFindings } from "../lib.mjs";
+import { finding, globToRegExp, isPackRerailFile, isRuleDoc, readJson, sortFindings } from "../lib.mjs";
 
 export const id = 7;
 export const title = "Pack rules carry their licences (REUSE)";
@@ -123,30 +124,40 @@ export function effectiveLicence(repo, annotations, path) {
   return inFile ?? last.license;
 }
 
+/** Whether `path` is a pack's rule file this metric checks: a rule document, or a `.rerail` file of its `rules/`. */
+function isPackRuleFile(repo, path) {
+  return isRuleDoc(repo, path) || isPackRerailFile(path);
+}
+
+/**
+ * The finding for pack rule file `path` (`kind` `rules` or `candidates`, of pack `pack`), or undefined when REUSE
+ * resolves the licence its place asks for.
+ */
+function licenceFinding(repo, annotations, path, pack, kind) {
+  const declared = readJson(repo, `packs/${pack}/package.json`)?.license;
+  if (typeof declared !== "string") return finding(path, `packs/${pack}/package.json declares no license`);
+  const resolved = effectiveLicence(repo, annotations, path);
+  const terms = resolved === null ? [] : licenceTerms(resolved);
+  const packTerms = licenceTerms(declared);
+  const ok =
+    kind === "rules"
+      ? terms.join(" AND ") === packTerms.join(" AND ")
+      : terms.length > 0 && terms.every((term) => packTerms.includes(term));
+  if (ok) return undefined;
+  const relation = kind === "rules" ? "the pack declares" : "outside the pack's";
+  return finding(path, `REUSE resolves ${resolved ?? "no licence"}; ${relation} ${declared}`);
+}
+
 export function check(repo) {
   const annotations = repo.has("REUSE.toml") ? parseReuseToml(repo.text("REUSE.toml")) : [];
   const findings = [];
   let total = 0;
   for (const path of repo.files) {
     const match = /^packs\/([^/]+)\/(rules|candidates)\//.exec(path);
-    if (!match || !isRuleDoc(repo, path)) continue;
+    if (!match || !isPackRuleFile(repo, path)) continue;
     total += 1;
-    const declared = readJson(repo, `packs/${match[1]}/package.json`)?.license;
-    if (typeof declared !== "string") {
-      findings.push(finding(path, `packs/${match[1]}/package.json declares no license`));
-      continue;
-    }
-    const resolved = effectiveLicence(repo, annotations, path);
-    const terms = resolved === null ? [] : licenceTerms(resolved);
-    const packTerms = licenceTerms(declared);
-    const ok =
-      match[2] === "rules"
-        ? terms.join(" AND ") === packTerms.join(" AND ")
-        : terms.length > 0 && terms.every((term) => packTerms.includes(term));
-    if (!ok) {
-      const relation = match[2] === "rules" ? "the pack declares" : "outside the pack's";
-      findings.push(finding(path, `REUSE resolves ${resolved ?? "no licence"}; ${relation} ${declared}`));
-    }
+    const failure = licenceFinding(repo, annotations, path, match[1], match[2]);
+    if (failure !== undefined) findings.push(failure);
   }
   const covered = total - findings.length;
   const percent = total === 0 ? 100 : Math.floor((covered * 100) / total);

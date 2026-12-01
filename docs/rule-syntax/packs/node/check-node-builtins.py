@@ -1,4 +1,5 @@
-"""Cross-check n-no-unsupported-features-node-builtins.facts.rerail against the policy JSON it was generated from, by a
+"""Cross-check packs/node/rules/lib/n-no-unsupported-features-node-builtins.facts.rerail against the policy JSON it was
+generated from, the original originals/n-no-unsupported-features-node-builtins.json, by a
 round trip. Run: python3 check-node-builtins.py   (exit status 1 on any difference)
 
 It rebuilds eslint-plugin-n's trace map from the table (modules, globals, import.meta; every API with its how and
@@ -24,8 +25,8 @@ sys.dont_write_bytecode = True
 import node_policies as NP  # noqa: E402
 import importlib.util  # noqa: E402
 
-FACTS = os.path.join(HERE, "n-no-unsupported-features-node-builtins.facts.rerail")
-JSON = os.path.join(REPO, "packs", "node", "rules", "n-no-unsupported-features-node-builtins.json")
+FACTS = os.path.join(REPO, "packs", "node", "rules", "lib", "n-no-unsupported-features-node-builtins.facts.rerail")
+JSON = os.path.join(HERE, "originals", "n-no-unsupported-features-node-builtins.json")
 FLAG = {"read": "$READ", "call": "$CALL", "new": "$CONSTRUCT"}
 
 

@@ -12,7 +12,9 @@
 // data), `gate-pins` (the conformance gate's lists: `conformance/languages/ungated-rules.json` and
 // `conformance/languages/pending.json`, the not-gated rules and pending tool-packs it reads; and
 // `scripts/pack-data/runtimes/**`, the manifests that pin each runtime the derivation runs upstream on) and, for
-// code-rule documents only, the shipped rule directories `packs/<id>/rules/` and `code-rule-dsl/rules/`.
+// code-rule documents only, the shipped rule directories `packs/<id>/rules/` and `code-rule-dsl/rules/`, and
+// `translation-originals`, the JSON originals of the shipped packs' `.rerail` rules
+// (`docs/rule-syntax/packs/<pack>/originals/`, lib.mjs `isTranslationOriginal`), kept for the translation suite's proof.
 // Two more declared exemptions list each path with its reason (KEPT below): `kept-records`, the `.rerail` workbench's and
 // the design notes' records, kept in git as they are (docs/repository-structure.md, "Kept as they are"), and
 // `engine-layout`, the engine line's test inputs beside the code that reads them, until that layout is settled with
@@ -26,6 +28,7 @@
 // Usage: node scripts/check/check-structure/fixtures.mjs   (prints the table; exits 1 on data outside or an unmapped feature)
 
 import { pathToFileURL } from "node:url";
+import { isTranslationOriginal } from "./lib.mjs";
 import { compare, loadRepo } from "./repo.mjs";
 
 /** Groups a fixtures/<family>/<feature> may name instead of an engine module. */
@@ -89,8 +92,9 @@ const KEPT = new Map([
   ["benchmark/sql-executor.py", "the SQL execution benchmark's harness (benchmark/README.md): Python code, not data"],
 ]);
 
+/** Exemptions `kept-records`, `engine-layout` and `translation-originals` (see the header). */
 function isKept(path) {
-  return [...KEPT.keys()].some((kept) => (kept.endsWith("/") ? path.startsWith(kept) : path === kept));
+  return isTranslationOriginal(path) || [...KEPT.keys()].some((kept) => (kept.endsWith("/") ? path.startsWith(kept) : path === kept));
 }
 
 /** Exemption `gate-pins`: the conformance gate's lists and the derivation's runtimes (see the header). */

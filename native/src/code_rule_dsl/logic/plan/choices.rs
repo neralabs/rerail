@@ -102,8 +102,8 @@ fn kept() -> &'static Mutex<HashMap<[u8; 32], Chosen>> {
     KEPT.get_or_init(Default::default)
 }
 
-/// At most this many programs' choices are kept in the process.
-const KEPT_PROGRAMS: usize = 16;
+/// At most this many programs' choices are kept in the process (`corpus::PROGRAMS_KEPT`).
+const KEPT_PROGRAMS: usize = super::corpus::PROGRAMS_KEPT;
 
 thread_local! {
     /// The durable side of this thread's corpus run, while it holds `Durable`: the tape cache's store and the

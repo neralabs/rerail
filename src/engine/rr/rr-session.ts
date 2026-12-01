@@ -1,0 +1,191 @@
+/**
+ * A checkout's resident `.rerail` session (decision 0727): one child process (`rr-child.ts --session`) that keeps an
+ * engine session over the checkout from run to run, so a run after an edit parses and evaluates only the files that
+ * changed and reruns only the cross-file strata their changes reach. Its runs go one at a time, in the order asked.
+ *
+ * The child is bounded as a run's child is (`rr-budgets.ts`): its threads, its resident memory, and each run's
+ * deadline. Past one, or when it ends on its own, it is killed and the session is lost: every run waiting on it ends
+ * `killed` or `failed`, and it runs nothing more (`lost` says why). Its owner falls back to runs with nothing kept.
+ */
+import { join } from "node:path";
+import type { RrRunRequest, RrRunResult } from "../native/native.js";
+import type { RrBudgets } from "./rr-budgets.js";
+import { type RrKillReason, startSessionChild, type StartedSessionChild } from "./rr-child-process.js";
+import type { RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
+import type { RrRunOutcome } from "./rr-runner.js";
+
+/** A run of the session: the request less its root and outputs, which are the session's own. */
+export type RrSessionRun = Omit<RrRunRequest, "root" | "out">;
+
+/** The most of the child's stderr kept for why it ended. */
+const STDERR_TAIL = 4096;
+
+/** A run sent to the child and not answered yet. */
+interface Asked {
+  readonly startedAt: number;
+  readonly resolve: (outcome: RrRunOutcome) => void;
+  readonly deadline: NodeJS.Timeout;
+}
+
+/** Whether a message from the child is a memory report. */
+function isMemoryReport(message: unknown): message is RrMemoryReport {
+  return typeof message === "object" && message !== null && "rssBytes" in message;
+}
+
+export class RrSession {
+  readonly #root: string;
+  readonly #budgets: RrBudgets;
+  readonly #started: StartedSessionChild;
+  readonly #asked = new Map<number, Asked>();
+  #next = 1;
+  #peakRssBytes = 0;
+  #stderr = "";
+  #killed: RrKillReason | undefined;
+  #lost: string | undefined;
+  /** The last run asked for, settled once it has ended: the next is sent after it. */
+  #tail: Promise<unknown> = Promise.resolve();
+  /**
+   * The rule set the last run sent carried (its policies and options) and the outputs directory its runs write in.
+   * The engine reads every outputs directory below the one a run is given, and a run of other rules may fill fewer
+   * places than an earlier one did, whose outputs would then place its findings and fixes by files as they were: a
+   * run of another rule set writes in a directory of its own (`out/<n>`), and the child removes the earlier ones. A
+   * run of the same rules writes in the same directory, over the outputs the last run left, as the engine does best.
+   */
+  #outputs: { readonly rules: string; readonly directory: string } | undefined;
+  #outputsMade = 0;
+  /** Settled once the child has ended, or failed to start. */
+  readonly #exited: Promise<void>;
+  /** Told each memory report of the child within its cap: what the resident sessions' shared budget reads. */
+  readonly #reported: ((rssBytes: number) => void) | undefined;
+
+  /**
+   * The session of the checkout at `root`, its child started now with `budgets`' threads, memory and store; each of its
+   * memory reports within `budgets` goes to `reported`.
+   */
+  constructor(root: string, budgets: RrBudgets, reported?: (rssBytes: number) => void) {
+    this.#root = root;
+    this.#budgets = budgets;
+    this.#reported = reported;
+    this.#started = startSessionChild(budgets);
+    const { child } = this.#started;
+    const { promise: exited, resolve: exit } = Promise.withResolvers<void>();
+    this.#exited = exited;
+    child.on("message", (message: unknown) => this.#heard(message));
+    child.stderr?.on("data", (chunk: Buffer) => {
+      this.#stderr = (this.#stderr + chunk.toString("utf8")).slice(-STDERR_TAIL);
+    });
+    child.once("error", error => {
+      this.#end(`the .rerail session process did not start: ${error.message}`);
+      exit();
+    });
+    child.once("close", (code, signal) => {
+      this.#end(this.#endedWhy(code, signal));
+      exit();
+    });
+  }
+
+  /** Why the session runs nothing more: its child was killed or ended. Undefined while it lives. */
+  get lost(): string | undefined {
+    return this.#lost;
+  }
+
+  /**
+   * `run` as a run of the session, once the runs asked for before it have ended, within `deadlineMs` of its start:
+   * past it the child is killed and the session lost. A lost session fails the run at once.
+   */
+  async run(run: RrSessionRun, deadlineMs: number): Promise<RrRunOutcome> {
+    const taken = this.#tail.then(() => this.#send(run, deadlineMs));
+    this.#tail = taken.catch(() => undefined);
+    return await taken;
+  }
+
+  /**
+   * Ends the session: its child is killed, and every run waiting on it, or asked of it later, ends `killed`
+   * (`aborted`). Resolves once the child has exited and its directory is removed (or left, where it could not be).
+   */
+  async close(): Promise<void> {
+    this.#kill("aborted");
+    await this.#exited;
+    await this.#started.removed;
+  }
+
+  /** `run` sent to the child now, and its outcome once answered; a lost session's outcome at once. */
+  #send(run: RrSessionRun, deadlineMs: number): Promise<RrRunOutcome> {
+    if (this.#lost !== undefined) return Promise.resolve(this.#lostOutcome(performance.now()));
+    const id = this.#next++;
+    const request: RrSessionRequest = { id, run: { ...run, root: this.#root, out: this.#outputsFor(run) } };
+    const { promise, resolve } = Promise.withResolvers<RrRunOutcome>();
+    const deadline = setTimeout(() => this.#kill("deadline"), deadlineMs);
+    this.#asked.set(id, { startedAt: performance.now(), resolve, deadline });
+    this.#started.child.send(request, error => {
+      if (error !== null && error !== undefined) this.#end(`the .rerail session process took no request: ${error.message}`);
+    });
+    return promise;
+  }
+
+  /** The outputs directory of a run of `run`'s rules: the last run's where they are the same, else a new one. */
+  #outputsFor(run: RrSessionRun): string {
+    const rules = JSON.stringify([run.policies, run.options ?? {}]);
+    if (this.#outputs?.rules !== rules) {
+      this.#outputsMade += 1;
+      this.#outputs = { rules, directory: join(this.#started.directory, "out", String(this.#outputsMade)) };
+    }
+    return this.#outputs.directory;
+  }
+
+  /** A message from the child: a memory report, or the answer to a run. */
+  #heard(message: unknown): void {
+    if (isMemoryReport(message)) return this.#measured(message.rssBytes);
+    const answer = message as RrSessionAnswer;
+    const asked = this.#asked.get(answer.id);
+    if (asked === undefined) return;
+    this.#asked.delete(answer.id);
+    clearTimeout(asked.deadline);
+    asked.resolve(this.#outcome(answer, asked));
+  }
+
+  #measured(rssBytes: number): void {
+    this.#peakRssBytes = Math.max(this.#peakRssBytes, rssBytes);
+    if (rssBytes > this.#budgets.memoryBytes) return this.#kill("memory");
+    this.#reported?.(rssBytes);
+  }
+
+  /** The outcome of a run the child answered. */
+  #outcome(answer: RrSessionAnswer, asked: Asked): RrRunOutcome {
+    if (!answer.ok) return { status: "failed", message: answer.message };
+    const { findings, failures, files, paths } = answer.value as RrRunResult;
+    const wallMs = Math.round(performance.now() - asked.startedAt);
+    return { status: "completed", findings, failures, files, wallMs, peakRssBytes: this.#peakRssBytes, ...(paths === undefined ? {} : { paths }) };
+  }
+
+  /** The child killed for `reason`: the session is lost, and the runs waiting on it end `killed`. */
+  #kill(reason: RrKillReason): void {
+    if (this.#lost !== undefined) return;
+    this.#killed = reason;
+    this.#started.child.kill("SIGKILL");
+    this.#end(`the .rerail session process was stopped (${reason})`);
+  }
+
+  /** Why the child ended, in words, where nothing killed it. */
+  #endedWhy(code: number | null, signal: NodeJS.Signals | null): string {
+    const stderr = this.#stderr.trim();
+    return `the .rerail session process exited (${signal ?? `code ${code}`})${stderr === "" ? "" : `: ${stderr}`}`;
+  }
+
+  /** The session lost for `why`: each run waiting on it ends, `killed` where it was killed, else `failed`. */
+  #end(why: string): void {
+    this.#lost ??= why;
+    for (const asked of this.#asked.values()) {
+      clearTimeout(asked.deadline);
+      asked.resolve(this.#lostOutcome(asked.startedAt));
+    }
+    this.#asked.clear();
+  }
+
+  /** The outcome of a run asked at `startedAt` that the lost session gives none: `killed` where it was killed, else `failed`. */
+  #lostOutcome(startedAt: number): RrRunOutcome {
+    const wallMs = Math.round(performance.now() - startedAt);
+    if (this.#killed === undefined) return { status: "failed", message: this.#lost! };
+    return { status: "killed", reason: this.#killed, wallMs, peakRssBytes: this.#peakRssBytes, budgets: this.#budgets };
+  }
+}

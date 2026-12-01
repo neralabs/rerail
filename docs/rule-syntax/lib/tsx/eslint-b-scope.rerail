@@ -43,7 +43,12 @@
 
 // ---- built-in globals ------------------------------------------------------------------------------------------
 .decl builtin_ref(r: node, x: symbol)
-builtin_ref(r, x) :- free_ref(r, x), docof(r, d), global_var(d, x), !global_off(d, x).
+builtin_ref(r, x) :- free_ref(r, x), docof(r, d), (global_var(d, x) ; global_listed(d, x)), !global_off(d, x).
+// global_listed(d, x): `/* global Reflect */` declares the global variable x in document d, whatever the ecmaVersion's
+// globals are: `/* globals Reflect: true */ Reflect()` at ecmaVersion 5. Read from the comment's text (global_item),
+// as names.rerail's directive_global, read through the comment's guest, is not made for a .js file's run.
+.decl global_listed(d: number, x: symbol)
+global_listed(d, x) :- global_item(c, x, v, _), v != "off", docof(c, d).
 // global_off(d, x): `/* global Boolean:off */` (or `globals`) removes the global variable x from document d.
 .decl global_off(d: number, x: symbol)
 global_off(d, x) :- global_item(c, x, "off", _), docof(c, d).
@@ -144,6 +149,7 @@ escope_of(b, b) :- kind(b, k), block_scope(k), !body_block(b).
 .decl body_block(b: node)
 body_block(b) :- kind(b, "statement_block"), field(s, "body", b), kind(s, k), var_scope(k).
 // global_scope(s): s is the global scope's own block: a script's program. A module's or CommonJS file's top
-// level is a scope below the global one, which holds only the built-ins and `/* global */` names.
+// level is a scope below the global one, which holds only the built-ins and `/* global */` names; so is a
+// script's with globalReturn (eslint-scope's nodejsScope: the top level is a function's).
 .decl global_scope(s: node)
-global_scope(p) :- program(d, p), source_type(d, "script").
+global_scope(p) :- program(d, p), source_type(d, "script"), !option("globalReturn", "true").

@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { rerailSelects } from "../runner.js";
 import type { Check } from "./check.js";
 import type { CompiledPolicy, Engine } from "./engine.js";
 
@@ -150,4 +151,34 @@ export function loadsGate(
     detail: linted.length === 0 ? "names no file it must apply to" : missed.length === 0 ? `applies to ${linted.join(", ")}` : `does not apply to ${missed.join(", ")}: ${outOfScope}`,
   });
   return { checks, compiled, document, ...(schema.success ? { resolved: schema.data as Record<string, unknown> } : {}) };
+}
+
+/** Why a port must apply to a path its tool lints: the in-scope check's advice, as `loadsGate` gives it by default. */
+export const PORT_OUT_OF_SCOPE = "gates.yaml declares upstream lints that file type (upstream.lints); widen the rule's scope, or narrow the tool-pack with rerail.in_scope or the port with its lints in conformance.json";
+
+/** in-scope for a `.rerail` rule: `linted` names a path, and the rule reads every one but `missed`. */
+function rerailInScope(linted: readonly string[], missed: readonly string[], outOfScope: string): Check {
+  if (linted.length === 0) return { id: "in-scope", ok: false, detail: "names no file it must apply to" };
+  return { id: "in-scope", ok: missed.length === 0, detail: missed.length === 0 ? `applies to ${linted.join(", ")}` : `does not apply to ${missed.join(", ")}: ${outOfScope}` };
+}
+
+/**
+ * loads, for a port written in `.rerail` (`documents`: its file, then its parts, absolute paths): the engine reads and
+ * checks each document with what it includes (`reads`, as the catalog reads a pack's: `describeRr`), each carries the
+ * rule's id (`identity`), the rule is one a pack can ship now (`current-contract`: `rerail-rule.ts`
+ * `unsupportedRerailRule` refuses `block` mode), and its run reads every path of `linted` (`in-scope`, `rerailSelects`).
+ * Its loading with the pack's other rules is the tool-pack's `bundled-load`.
+ */
+export function rerailLoadsGate(engine: Engine, id: string, documents: readonly string[], linted: readonly string[], outOfScope: string): Check[] {
+  const rows = engine.describe(documents);
+  const read = rows.flatMap((row) => (row.ok ? [row] : []));
+  if (read.length < rows.length) return [{ id: "reads", ok: false, detail: rows.map((row) => (row.ok ? "" : message(row.error))).join(" ").trim() }];
+  const stray = read.find((row) => row.id !== id);
+  const blocks = read.some((row) => row.mode === "block");
+  return [
+    { id: "reads", ok: true, detail: `the engine reads and checks its ${read.length} document(s) and what they include` },
+    { id: "identity", ok: stray === undefined, detail: stray === undefined ? `every document is .policy "${id}"` : `${stray.path} is .policy "${stray.id}", not "${id}"` },
+    { id: "current-contract", ok: !blocks, detail: blocks ? "block mode is not supported yet for a .rerail rule; use steer or log" : `.mode ${read[0]?.mode}` },
+    rerailInScope(linted, linted.filter((path) => !rerailSelects(read, path)), outOfScope),
+  ];
 }

@@ -57,16 +57,9 @@ fn every_part() -> Program {
     prog
 }
 
-fn pack_files() -> Vec<std::path::PathBuf> {
-    let packs = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../docs/rule-syntax/packs");
-    let mut files: Vec<_> = std::fs::read_dir(&packs).unwrap().flatten().filter(|d| d.path().is_dir()).flat_map(|d| std::fs::read_dir(d.path()).unwrap().flatten().map(|f| f.path())).filter(|p| p.extension().is_some_and(|e| e == "rerail")).collect();
-    files.sort();
-    files
-}
-
 /// Every seventh pack program, as the text's test samples them.
 fn pack_programs() -> Vec<(std::path::PathBuf, Program)> {
-    let files: Vec<_> = pack_files().into_iter().step_by(7).collect();
+    let files: Vec<_> = crate::code_rule_dsl::test_support::pack_rule_files().into_iter().step_by(7).collect();
     crate::code_rule_dsl::logic::plan::corpus::phase0::keep_files(&files);
     files.into_iter().filter_map(|p| Some((p.clone(), crate::code_rule_dsl::logic::rr::parse_file(&p).ok()?))).collect()
 }
@@ -240,7 +233,7 @@ fn a_grouped_index_appends_to_its_tails() {
 
 /// A large pack program, for the versions' tests: the largest pack file that reads and has an image.
 fn big() -> Program {
-    let mut files = pack_files();
+    let mut files = crate::code_rule_dsl::test_support::pack_rule_files();
     files.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(p).map_or(0, |m| m.len())));
     files.iter().find_map(|p| crate::code_rule_dsl::logic::rr::parse_file(p).ok().filter(|p| encode(p).is_ok() && p.rules.len() > 40 && p.decls.len() > 2)).expect("a large pack program")
 }

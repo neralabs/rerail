@@ -16,6 +16,7 @@ import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import { loadNativeBinding } from "../../../../../src/engine/native/native.js";
 import { repositoryPath } from "../../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../../support/engine/pack-rerail-rule.js";
 
 const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../../native/src/code_rule_dsl/", import.meta.url));
 const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
@@ -34,6 +35,7 @@ interface Case {
   readonly reported: readonly number[];
 }
 
+/** A rule the pack ships (`rules/<id>.rerail`), or a candidate (`candidates/rules/<id>.json`). */
 const SHIPPED = ["rules"];
 const CANDIDATE = ["candidates", "rules"];
 
@@ -281,23 +283,20 @@ const CASES: readonly Case[] = [
   },
 ];
 
-/** The sorted 1-based lines `rule` reports in a file holding `source`. */
+/** The sorted 1-based lines `rule`, a shipped rule or a candidate as `folder` says, reports in a file holding `source`. */
 async function reportedLines(rule: string, folder: readonly string[], source: readonly string[]): Promise<number[]> {
+  const file = { path: "app/module.py", source: `${source.join("\n")}\n` };
+  if (folder === SHIPPED) return (await packRuleFindings("python", rule, [file])).map(finding => startOf(finding)[0]).sort((a, b) => a - b);
   if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
   const document = await readFile(repositoryPath("packs", "python", ...folder, `${rule}.json`), "utf8");
   const compiled = runtime.compile(document, "json", capabilities);
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "python", path: "app/module.py", source: `${source.join("\n")}\n` }],
-  });
+  const input = JSON.stringify({ format: "rerail.repository-snapshot/v1", revision: 0, facts: [], files: [{ language: "python", ...file }] });
   const result = evaluationSchema.parse(JSON.parse(compiled.evaluate(input, "report")));
   expect(result.failures).toEqual([]);
   return result.violations.map(violation => violation.span.startLine + 1).sort((a, b) => a - b);
 }
 
-describe("Bandit import-blacklist ports", () => {
+describe("Bandit import-blacklist ports", { timeout: PACK_RULE_TIMEOUT }, () => {
   it.each(CASES.map(entry => [entry.rule, entry] as const))("%s reports what Bandit 1.9.4 reports", async (_, entry) => {
     expect(await reportedLines(entry.rule, entry.folder, entry.source)).toEqual(entry.reported);
   });

@@ -1,0 +1,22 @@
+.policy "n-no-unpublished-bin" revision 3
+.description "Publish every file package.json lists as a bin executable: keep it in package.json's files field and out of .npmignore, or npm leaves the command out of the package."
+.language typescript
+.mode steer
+.scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
+// eslint-plugin-n's n/no-unpublished-bin: a file package.json's `bin` names must be published, or the installed
+// package has no executable:
+//   package.json { "bin": "./bin/cli.js", "files": ["lib"] }:   bin/cli.js reported
+// "Published" is npm's view (node-npm-01's npm01_leaves_out: the `files` list, else .npmignore, else .gitignore).
+// Reported at the Program node, as the plugin does: ESLint's Program spans the whole text, so the finding is at the
+// file's start, comments and a shebang before the code included. Not read: convertPath.
+
+#include "tsx/node-npm-01.rerail"   // npm01_leaves_out; node-package's pkg_bin_file, pkg_file
+
+.violation unpublished_bin(at: loc) code "n/no-unpublished-bin"
+    "npm ignores this bin file, so the published package lacks the executable; list it in package.json's files field and keep .npmignore from ignoring it."
+    suppress eslint "n/no-unpublished-bin"
+unpublished_bin(@place(f, 1)) :- pkg_bin_file(d), pkg_file(d, dir, rel), npm01_leaves_out(d, dir, rel), doc(d, f, _),
+    kind(p, "program"), docof(p, d).
+// The program node ties the finding to d's own document: a place alone (@place) was reported once by every batch
+// of a corpus run that read d's facts, three times over the plugin's fixtures; the place stays line 1, as ESLint's
+// Program starts at the file's first byte, before blank lines the tree's program node starts after.

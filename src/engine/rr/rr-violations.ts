@@ -17,17 +17,20 @@ const RUN_CLAUSE = "run";
  * The finding's id, as the native evaluation makes a violation's (`violation_id`, `eval/output.rs`): from its rule,
  * clause, code, path and span, the empty range at the file's start for a finding with no span.
  */
-function violationId(finding: RrFinding): string {
+export function rrFindingId(finding: RrFinding): string {
   const source = [finding.policy, finding.clause, finding.code, finding.path, finding.span?.startByte ?? 0, finding.span?.endByte ?? 0].join("\0");
   return `sha256:${createHash("sha256").update(source).digest("hex")}`;
 }
 
-/** `finding` as a violation of `rule`; undefined where the rule's placement does not put it on at the finding's path. */
+/**
+ * `finding` as a violation of `rule`, with the fix its first applicable `fix` line makes, as a JSON rule's violation
+ * carries one; undefined where the rule's placement does not put it on at the finding's path.
+ */
 function violationOf(finding: RrFinding, rule: RerailRuleEntry): CodeRuleViolation | undefined {
   const mode = modeAt(rule.placement, finding.path);
   if (mode === undefined) return undefined;
   return {
-    id: violationId(finding),
+    id: rrFindingId(finding),
     ruleId: rule.id,
     clauseId: finding.clause,
     code: finding.code,
@@ -37,6 +40,7 @@ function violationOf(finding: RrFinding, rule: RerailRuleEntry): CodeRuleViolati
     ...(finding.span === null ? {} : { span: finding.span }),
     captures: {},
     variables: {},
+    ...(finding.fix === null ? {} : { fix: finding.fix }),
   };
 }
 
@@ -63,9 +67,9 @@ function ruleFailure(rule: RerailRuleEntry | undefined, code: AuditFailure["code
   return { ...(rule === undefined ? {} : { ruleId: rule.id }), clauseId: RUN_CLAUSE, code, message, stage };
 }
 
-/** The failures a completed run reported: each policy it could not run (named by its file), with the engine's reason. */
+/** The failures a completed run reported: each policy it could not run (named by its file, one of a rule's documents), with the engine's reason. */
 export function rrRunFailures(failures: readonly { policy: string | null; message: string }[], rules: readonly RerailRuleEntry[]): AuditFailure[] {
-  const byPath = new Map(rules.map(rule => [rule.path, rule]));
+  const byPath = new Map(rules.flatMap(rule => rule.documents.map(document => [document.path, rule] as const)));
   return failures.map(failure =>
     ruleFailure(failure.policy === null ? undefined : byPath.get(failure.policy), "adapter-error", `The .rerail engine could not run this rule: ${failure.message}`, "evaluate"));
 }

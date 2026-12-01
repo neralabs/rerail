@@ -1,23 +1,25 @@
-// The translation suite: for each pack with `.rerail` translations, whether each rule's translation reports the same
-// findings as its original JSON rule, rule by rule, and whether that matches what the pack declares
-// (docs/rule-syntax/packs/<pack>/equivalence.json). The decisions are translations-model.ts's; this runs the engines.
+// The translation suite: for each pack with JSON originals of its `.rerail` rules, whether each rule's shipped
+// translation reports the same findings as its original JSON rule, rule by rule, and whether that matches what the
+// pack declares (docs/rule-syntax/packs/<pack>/equivalence.json). The decisions are translations-model.ts's; this runs
+// the engines.
 //
 //   node --import tsx scripts/ship/translations.ts [check] (--pack <pack> | --packs a,b | --all) [--rules a,b]
 //       [--corpora <dir>] [--engine <rerail-engine>] [--out <dir>] [--jobs 8] [--timeout 3600] [--write-differences]
 //       (npm run translations:check -- …)
 //   node --import tsx scripts/ship/translations.ts pin <corpus> [--corpora <dir>]
 //
-// The original of a rule is packs/<pack>/rules/<id>.json, through the product's path (product-run.ts: the pack's rules
-// compiled together over a corpus in one production workspace). Its translation is every `.rerail` file of
-// docs/rule-syntax/packs/<pack>/ whose `.policy` line names the rule's id (a rule whose clauses span languages is one
-// policy per language; a file without a `.policy` line is a table others include), checked by `rerail-engine
-// check-rr` and run by `rerail-engine run-policies <corpus> <out> <rule.rerail>...`: every translation of the pack in
-// one run, and when that run fails, each rule's files alone (--jobs at once), a rule failing alone reported with the
-// engine's message. Findings are compared per rule as sets of (rule, path, line, code), and column where both sides
-// give one; messages are not compared. The engine reads the library translations include from this checkout's
-// docs/rule-syntax/lib (RERAIL_RR_LIB). A rule is `failed` when check-rr refuses it, a side's run fails, or its
-// original does not compile; the original's failures on single files (syntax errors, a spent work budget) are
-// recorded beside the comparison, as the product reports them and carries on.
+// The original of a rule is docs/rule-syntax/packs/<pack>/originals/<id>.json, through the product's path
+// (product-run.ts: the pack's rules compiled together over a corpus in one production workspace). Its translation is
+// every `.rerail` file of packs/<pack>/rules/ whose `.policy` line names the rule's id: the rule's document and its
+// parts (a rule whose clauses span languages is one policy per language, `<id>.<part>.rerail`), run where they ship so
+// each `#include "lib/<file>.rerail"` reads the pack's table beside them (packs/<pack>/rules/lib/, files without a
+// `.policy` line). They are checked by `rerail-engine check-rr` and run by `rerail-engine run-policies <corpus> <out>
+// <rule.rerail>...`: every translation of the pack in one run, and when that run fails, each rule's files alone (--jobs
+// at once), a rule failing alone reported with the engine's message. Findings are compared per rule as sets of (rule,
+// path, line, code), and column where both sides give one; messages are not compared. The engine reads the library
+// translations include from this checkout's docs/rule-syntax/lib (RERAIL_RR_LIB). A rule is `failed` when check-rr
+// refuses it, a side's run fails, or its original does not compile; the original's failures on single files (syntax
+// errors, a spent work budget) are recorded beside the comparison, as the product reports them and carries on.
 //
 // A tool-call rule (`sample.boundary: "tool-call"`) matches a coding agent's tool call, not files: it is compared on
 // the tool-calls corpus only: the rule's pack.json examples and every call its translation's tests make (`.tool_call`),
@@ -57,20 +59,17 @@ import { bundledModelPath, ConversationRuleRegistry, stableJsonText } from "../.
 import { hashTree } from "./corpus-tree.js";
 import { engineJson } from "./engine-json.js";
 import { engineBinary } from "./metric.js";
+import { type Corpus, exportGitCorpus, type Manifest, MANIFEST, packCorpora, type PackCorpora, readJson, refuse, Refusal } from "./translation-corpora.js";
 import {
   byRule,
   type Declaration,
   DeclarationError,
   emptyDeclaration,
-  EXAMPLES_CORPUS,
   type ExampleToolCall,
-  exampleFiles,
   exampleToolCalls,
   testToolCalls,
   type Finding,
-  FIXTURES_CORPUS,
   gateProblems,
-  layOutExamples,
   type PackReport,
   parseDeclaration,
   renderDeclaration,
@@ -85,55 +84,20 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SELF = resolve(HERE, "..", "..");
-const MANIFEST = join(HERE, "corpora.json");
-const TRANSLATIONS = join(SELF, "docs", "rule-syntax", "packs");
+/** docs/rule-syntax/packs: each pack's JSON originals (`<pack>/originals/`) and its declaration (`<pack>/equivalence.json`). */
+const PACK_DOCS = join(SELF, "docs", "rule-syntax", "packs");
+
+/** A pack's JSON originals: docs/rule-syntax/packs/<pack>/originals, one `<id>.json` per rule its `.rerail` rules translate. */
+const originalsDir = (pack: string): string => join(PACK_DOCS, pack, "originals");
+
+/** A rule's JSON original. */
+const originalPath = (pack: string, rule: string): string => join(originalsDir(pack), `${rule}.json`);
+
 /**
  * The engine's environment: the `.rerail` library its translations include is this checkout's (RERAIL_RR_LIB), not
  * the one the engine binary was built from.
  */
 const ENGINE_ENV = { ...process.env, RERAIL_RR_LIB: join(SELF, "docs", "rule-syntax", "lib") };
-
-interface Manifest {
-  format: 1;
-  corpora: Record<string, ({ kind: "git"; commit: string; paths: string[] } | { kind: "samples"; pack: string; exclude: string[] }) & { files: number | null; sha256: string | null }>;
-  packs: Record<string, string>;
-  /** The translation suite's real-code corpora of a pack, where they are not the benchmark's (`packs`). */
-  translations?: Record<string, string[]>;
-}
-
-class Refusal extends Error {}
-
-function refuse(message: string): never {
-  throw new Refusal(message);
-}
-
-function readJson<T>(path: string): T {
-  return JSON.parse(readFileSync(path, "utf8")) as T;
-}
-
-function git(args: readonly string[]): { status: number; stderr: string } {
-  const result = spawnSync("git", ["-C", SELF, ...args], { encoding: "utf8", maxBuffer: 1 << 26 });
-  return { status: result.status ?? 1, stderr: (result.stderr ?? String(result.error ?? "")).trim() };
-}
-
-/**
- * A git corpus of the manifest, exported from this repository at its commit into `destination`: the commit fetched
- * alone from origin when the clone lacks it (a shallow CI checkout), Git LFS pointers kept as pointers so the tree is
- * the same wherever it is made.
- */
-function exportGitCorpus(name: string, spec: { commit: string; paths: string[] }, destination: string): void {
-  if (git(["cat-file", "-e", `${spec.commit}^{commit}`]).status !== 0) {
-    const fetched = git(["fetch", "--no-tags", "--depth=1", "origin", spec.commit]);
-    if (fetched.status !== 0) refuse(`corpus ${name}: commit ${spec.commit} is not in this clone and could not be fetched: ${fetched.stderr.split("\n").at(-1)}`);
-  }
-  rmSync(destination, { recursive: true, force: true });
-  mkdirSync(destination, { recursive: true });
-  const tar = `${destination}.tar`;
-  const archived = git(["-c", "filter.lfs.smudge=cat", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "-c", "core.autocrlf=false", "archive", "-o", tar, spec.commit, "--", ...spec.paths]);
-  if (archived.status !== 0) refuse(`corpus ${name}: git archive ${spec.commit}: ${archived.stderr.split("\n").at(-1)}`);
-  if (spawnSync("tar", ["-xf", tar, "-C", destination]).status !== 0) refuse(`corpus ${name}: could not extract ${tar}`);
-  rmSync(tar);
-}
 
 // ---------------------------------------------------------------- running a side
 
@@ -253,7 +217,7 @@ function loadCallRules(pack: string, rules: readonly string[], failures: Map<str
   }
   for (const rule of rules) {
     try {
-      registry.upsert(readJson(join(SELF, "packs", pack, "rules", `${rule}.json`)));
+      registry.upsert(readJson(originalPath(pack, rule)));
     } catch (error) {
       failures.set(rule, `the original does not compile: ${message(error)}`);
     }
@@ -348,28 +312,29 @@ interface Options {
   writeDifferences: boolean;
 }
 
-/** A corpus to compare on: its directories (several for examples that cannot share one), each finding's path prefix. */
-interface Corpus {
-  name: string;
-  dirs: { dir: string; prefix: string }[];
-  files: number;
-}
-
-/** The packs with translations: each packs/<id>/ with a pack.json whose docs/rule-syntax/packs/<id>/ has `.rerail` files or an equivalence.json. */
+/**
+ * The packs with translations: each packs/<id>/ with a pack.json whose docs/rule-syntax/packs/<id>/ has an originals/
+ * directory, the JSON rules its shipped `.rerail` rules translate. A pack without originals (its rules were written in
+ * `.rerail`) has nothing to compare and is not one; a directory of docs/rule-syntax/packs with originals, `.rerail`
+ * files or an equivalence.json that is not one is reported as not checked.
+ */
 function translatedPacks(): { packs: string[]; notPacks: string[] } {
   const packs: string[] = [];
   const notPacks: string[] = [];
-  for (const entry of readdirSync(TRANSLATIONS, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !readdirSync(join(TRANSLATIONS, entry.name)).some((name) => name.endsWith(".rerail") || name === "equivalence.json")) continue;
-    (existsSync(join(SELF, "packs", entry.name, "pack.json")) ? packs : notPacks).push(entry.name);
+  for (const entry of readdirSync(PACK_DOCS, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !readdirSync(join(PACK_DOCS, entry.name)).some((name) => name.endsWith(".rerail") || name === "equivalence.json" || name === "originals")) continue;
+    (existsSync(join(SELF, "packs", entry.name, "pack.json")) && existsSync(originalsDir(entry.name)) ? packs : notPacks).push(entry.name);
   }
   return { packs: packs.sort(), notPacks: notPacks.sort() };
 }
 
-/** Each policy's `.rerail` files of a pack's translations directory, by the name its `.policy` line gives. */
+/**
+ * Each policy's `.rerail` files of a pack's shipped rules (packs/<pack>/rules: a rule's document and its parts), by the
+ * name its `.policy` line gives; the tables they include (rules/lib/) name no policy and are read through them.
+ */
 function policyFiles(pack: string): Map<string, string[]> {
   const out = new Map<string, string[]>();
-  const dir = join(TRANSLATIONS, pack);
+  const dir = join(SELF, "packs", pack, "rules");
   if (!existsSync(dir)) return out;
   for (const name of readdirSync(dir).filter((n) => n.endsWith(".rerail")).sort()) {
     const policy = /^\.policy\s+"([^"]+)"/m.exec(readFileSync(join(dir, name), "utf8"))?.[1];
@@ -411,100 +376,6 @@ function checkRr(engine: string, rules: ReadonlyMap<string, readonly string[]>, 
   return refused;
 }
 
-/** A corpus of the manifest, refused when it names none or the corpus is not pinned (file count and hash). */
-function pinnedCorpus(manifest: Manifest, name: string): Manifest["corpora"][string] {
-  const spec = manifest.corpora[name];
-  if (spec === undefined) refuse(`scripts/ship/corpora.json names no corpus ${name}`);
-  if (spec.sha256 === null || spec.files === null) refuse(`corpus ${name} is not pinned in scripts/ship/corpora.json: run \`translations.ts pin ${name}\``);
-  return spec;
-}
-
-/** A real-code corpus at <corpora>/real/<name>, exported first when it is a git corpus not there yet, checked against its pin. */
-function realCorpus(manifest: Manifest, name: string, corpora: string): { dir: string; files: number } | { missing: string } {
-  const spec = pinnedCorpus(manifest, name);
-  const dir = join(corpora, "real", name);
-  if (!existsSync(dir)) {
-    if (spec.kind !== "git") return { missing: `${dir} is not prepared: run \`npm run bench:ship -- prepare\` with --corpora ${corpora}` };
-    console.log(`translations: exporting corpus ${name} (${spec.commit.slice(0, 10)}) into ${dir}`);
-    exportGitCorpus(name, spec, dir);
-  }
-  const now = hashTree(dir);
-  if (now.sha256 !== spec.sha256 || now.files !== spec.files) refuse(`corpus ${dir} is ${now.files} files, ${now.sha256}; corpora.json pins ${spec.files} files, ${spec.sha256}`);
-  return { dir, files: now.files };
-}
-
-/** The corpora a pack is compared on, and why any it should have is not compared. */
-interface PackCorpora {
-  corpora: Corpus[];
-  incomplete: Record<string, string>;
-}
-
-/** The pack's examples that are files, written out as few directories as hold them: the examples corpus; `callRules`' examples are calls, not files. */
-function addExamplesCorpus(found: PackCorpora, pack: string, work: string, notes: string[], callRules: ReadonlyMap<string, string>): void {
-  const packJson = readJson<Parameters<typeof exampleFiles>[0]>(join(SELF, "packs", pack, "pack.json"));
-  const examples = exampleFiles({ rules: (packJson.rules ?? []).filter((rule) => !callRules.has(rule.id)) });
-  for (const skipped of examples.skipped) notes.push(`example not compared: ${skipped}`);
-  const bins = layOutExamples(examples.files);
-  if (bins.length === 0) {
-    notes.push("the pack's examples hold no file");
-    return;
-  }
-  const dirs = bins.map((bin, i) => {
-    const dir = join(work, "examples", String(i + 1));
-    for (const [path, text] of bin) {
-      mkdirSync(dirname(join(dir, path)), { recursive: true });
-      writeFileSync(join(dir, path), text);
-    }
-    return { dir, prefix: bins.length === 1 ? "" : `${i + 1}/` };
-  });
-  found.corpora.push({ name: EXAMPLES_CORPUS, dirs, files: bins.reduce((n, bin) => n + bin.size, 0) });
-}
-
-/** The fixtures corpus checked against corpora.lock.json's hash of it, a note when the lock records none. */
-function checkFixturesLock(pack: string, corpora: string, dir: string, sha256: string, notes: string[]): void {
-  const lockPath = join(corpora, "corpora.lock.json");
-  const locked = existsSync(lockPath) ? readJson<{ fixtures?: Record<string, { sha256?: string }> }>(lockPath).fixtures?.[pack] : undefined;
-  if (locked?.sha256 === undefined) notes.push(`fixtures corpus not checked: ${lockPath} records none of ${pack}`);
-  else if (locked.sha256 !== sha256) refuse(`${dir} changed since the benchmark prepared it (corpora.lock.json)`);
-}
-
-/** The pack's recorded upstream fixtures, when it has a recording: the fixtures corpus, or why it is not compared. */
-function addFixturesCorpus(found: PackCorpora, pack: string, corpora: string, notes: string[]): void {
-  if (!existsSync(join(SELF, "packs", pack, "conformance.json"))) {
-    notes.push("no fixtures corpus: the pack has no upstream recording (no conformance.json)");
-    return;
-  }
-  const dir = join(corpora, "recorded", pack, "files");
-  if (!existsSync(dir)) {
-    found.incomplete[FIXTURES_CORPUS] = `${dir} is not prepared: run \`npm run bench:ship -- prepare\` with --corpora ${corpora}`;
-    return;
-  }
-  const tree = hashTree(dir);
-  checkFixturesLock(pack, corpora, dir, tree.sha256, notes);
-  found.corpora.push({ name: FIXTURES_CORPUS, dirs: [{ dir, prefix: "" }], files: tree.files });
-}
-
-/** The pack's real-code corpora of scripts/ship/corpora.json, or why each is not compared. */
-function addRealCorpora(found: PackCorpora, pack: string, corpora: string, notes: string[]): void {
-  const manifest = readJson<Manifest>(MANIFEST);
-  const names = manifest.translations?.[pack] ?? (manifest.packs[pack] === undefined ? [] : [manifest.packs[pack]!]);
-  if (names.length === 0) notes.push("no real-code corpus: scripts/ship/corpora.json names none for the pack");
-  for (const name of names) {
-    const real = realCorpus(manifest, name, corpora);
-    if ("missing" in real) found.incomplete[name] = real.missing;
-    else found.corpora.push({ name, dirs: [{ dir: real.dir, prefix: "" }], files: real.files });
-  }
-}
-
-/** The pack's corpora of files (its examples, its fixtures, its real code), and why any it should have is not compared. */
-function packCorpora(pack: string, o: Options, work: string, notes: string[], callRules: ReadonlyMap<string, string>): PackCorpora {
-  const found: PackCorpora = { corpora: [], incomplete: {} };
-  addExamplesCorpus(found, pack, work, notes, callRules);
-  addFixturesCorpus(found, pack, o.corpora, notes);
-  addRealCorpora(found, pack, o.corpora, notes);
-  return found;
-}
-
 /** The rules --rules names, each refused unless the pack ships it; every rule of the pack without --rules. */
 function chosenRules(pack: string, shipped: readonly string[], rules: readonly string[] | undefined): string[] {
   const unknown = (rules ?? []).filter((rule) => !shipped.includes(rule));
@@ -530,11 +401,11 @@ function translatedRules(pack: string, shipped: readonly string[], ruleIds: read
   return new Map(ruleIds.flatMap((rule) => (files.has(rule) ? [[rule, files.get(rule)!] as const] : [])));
 }
 
-/** The chosen rules' JSON documents copied into `<work>/rules`, the directory product-run.ts compiles; that directory. */
+/** The chosen rules' JSON originals copied into `<work>/rules`, the directory product-run.ts compiles; that directory. */
 function writeOriginals(pack: string, ruleIds: readonly string[], work: string): string {
   const rulesDir = join(work, "rules");
   mkdirSync(rulesDir);
-  for (const rule of ruleIds) writeFileSync(join(rulesDir, `${rule}.json`), readFileSync(join(SELF, "packs", pack, "rules", `${rule}.json`)));
+  for (const rule of ruleIds) writeFileSync(join(rulesDir, `${rule}.json`), readFileSync(originalPath(pack, rule)));
   return rulesDir;
 }
 
@@ -606,7 +477,7 @@ function addCorpusInputs(inputs: ReadonlyMap<string, RuleInput>, runnable: Reado
 function toolCallRules(pack: string, ruleIds: readonly string[]): Map<string, string> {
   const out = new Map<string, string>();
   for (const rule of ruleIds) {
-    const sample = readJson<{ sample?: { source?: string; boundary?: string } }>(join(SELF, "packs", pack, "rules", `${rule}.json`)).sample;
+    const sample = readJson<{ sample?: { source?: string; boundary?: string } }>(originalPath(pack, rule)).sample;
     if (sample?.boundary === "tool-call" && sample.source !== undefined) out.set(rule, sample.source);
   }
   return out;
@@ -668,7 +539,7 @@ async function runPack(pack: string, o: Options, work: string, shipped: readonly
   const runnableCode = new Map([...runnable].filter(([rule]) => !sources.has(rule)));
   const runnableCalls = new Map([...runnable].filter(([rule]) => sources.has(rule)));
   const run: PackRun = { pack, o, work, rulesDir: writeOriginals(pack, codeIds, work), ruleIds: codeIds, runnable: runnableCode, notes };
-  const { corpora, incomplete } = packCorpora(pack, o, work, notes, sources);
+  const { corpora, incomplete } = packCorpora(pack, o.corpora, work, notes, sources);
   const inputs = new Map<string, RuleInput>(ruleIds.map((rule) => {
     const refusal = refused.get(rule);
     return [rule, { rule, translation: translated.get(rule)?.join(", "), ...(refusal === undefined ? {} : { refused: refusal }), corpora: {} }];
@@ -693,9 +564,10 @@ function packProblems(declaration: Declaration, outcome: PackOutcome, shipped: r
 /** One pack: its chosen rules run on its corpora both ways, compared, and checked against its declaration; its report written to --out. */
 async function checkPack(pack: string, o: Options): Promise<PackReport> {
   const started = performance.now();
-  const shipped = readdirSync(join(SELF, "packs", pack, "rules")).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length)).sort();
+  // The pack's rules are those its originals hold: its shipped `.rerail` rules are their translations.
+  const shipped = readdirSync(originalsDir(pack)).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length)).sort();
   const ruleIds = chosenRules(pack, shipped, o.rules);
-  const declarationPath = join(TRANSLATIONS, pack, "equivalence.json");
+  const declarationPath = join(PACK_DOCS, pack, "equivalence.json");
   const declaration = readDeclaration(pack, declarationPath);
   const notes: string[] = [];
   if (!existsSync(declarationPath)) notes.push(`${declarationPath} is missing: read as equivalent: false`);
@@ -793,7 +665,7 @@ function chosenPacks(values: Values): string[] {
   const packs = namedPacks(values, available);
   const unknown = packs.find((pack) => !available.includes(pack));
   if (unknown !== undefined) refuse(`${unknown} is not a pack with translations (those: ${available.join(", ")})`);
-  if (values.all && notPacks.length > 0) console.log(`translations: not packs (no packs/<id>/pack.json), not checked: ${notPacks.join(", ")}`);
+  if (values.all && notPacks.length > 0) console.log(`translations: not packs with originals (no packs/<id>/pack.json or no originals/), not checked: ${notPacks.join(", ")}`);
   return packs;
 }
 
