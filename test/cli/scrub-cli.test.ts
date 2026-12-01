@@ -471,7 +471,7 @@ describe("rerail scrub alongside running sessions", () => {
     }
   });
 
-  it("scrubs as text a stored failures list whose item lacks its message and a result page's list whose fix lacks its text, names each, and exits 0", async () => {
+  it("scrubs a stored failures list whose item lacks its message and a result page's list whose fix lacks its text, names each, and exits 0", async () => {
     const { root, home, token, live, printed } = await scrubFixture();
     try {
       const path = join(home, "rerail.sqlite");
@@ -483,7 +483,7 @@ describe("rerail scrub alongside running sessions", () => {
 
       const rows = live.$client.prepare("SELECT violations_json || failures_json FROM audits ORDER BY audit_id").pluck().all() as string[];
       expect(rows.map(row => row.includes(token))).toEqual([false, false, false, false]);
-      // Scrubbed as text: the damaged key stays as the file left it.
+      // Scrubbed as they are: the damaged key stays as the file left it.
       expect(rows[2]).toContain(`"nessage":"read `);
       expect(live.$client.prepare("SELECT violations_json FROM audit_result_pages").pluck().get()).toContain(`"next":"remove it"`);
       expect(databaseBytes(path).split(token)).toHaveLength(1);
