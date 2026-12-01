@@ -116,6 +116,7 @@ jobs:
       reason: ${{ steps.plan.outputs.reason }}
       entries-behind: ${{ steps.plan.outputs.entries-behind }}
       entries-complete: ${{ steps.export.outputs.entries-complete }}
+      prs-complete: ${{ steps.export.outputs.prs-complete }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -253,9 +254,10 @@ jobs:
             }
 
       # Every kind that pushes an edit set; "needs-full" pushes none. A "reproduce" run has no model step: export.mjs
-      # writes its status.md from the previous run's, as plan.mjs verified it. The kind and the Release commit come from
-      # the plan step's outputs, never from the folder the model wrote in, and the script from the trusted copy, so it
-      # is this commit's, as plan.mjs and the guard are.
+      # writes its status.md from the previous run's, as plan.mjs verified it. The kind, the Release commit, the count of
+      # entries and the pull requests the run checks come from the plan step's outputs, never from the folder the model
+      # wrote in, and the script from the trusted copy, so it is this commit's, as plan.mjs and the guard are. Its
+      # outputs say whether every entry (entries-complete) and every pull request (prs-complete) was fully checked.
       - id: export
         name: Export the edit set
         if: steps.plan.outputs.kind == 'reproduce' || steps.plan.outputs.kind == 'incremental' || steps.plan.outputs.kind == 'entries' || steps.plan.outputs.kind == 'full'
@@ -263,6 +265,7 @@ jobs:
           RELEASE_PREP_KIND: ${{ steps.plan.outputs.kind }}
           RELEASE_PREP_RELEASE: ${{ steps.plan.outputs.release }}
           RELEASE_PREP_ENTRIES_TOTAL: ${{ steps.plan.outputs.entries-total }}
+          RELEASE_PREP_PRS: ${{ steps.plan.outputs.prs }}
         run: node "$RUNNER_TEMP/trusted/scripts/release/prep/export.mjs" "$RUNNER_TEMP/release-prep"
 
       - name: Keep the edit set for the push job
@@ -352,6 +355,7 @@ jobs:
           RELEASE_PREP_AGENT_WATERMARK: ${{ needs.agent.outputs.watermark }}
           RELEASE_PREP_AGENT_ENTRIES_BEHIND: ${{ needs.agent.outputs.entries-behind }}
           RELEASE_PREP_AGENT_ENTRIES_COMPLETE: ${{ needs.agent.outputs.entries-complete }}
+          RELEASE_PREP_AGENT_PRS_COMPLETE: ${{ needs.agent.outputs.prs-complete }}
           RELEASE_PREP_FULL: ${{ inputs.full }}
           RELEASE_PREP_ENTRIES: ${{ inputs.entries }}
         run: |

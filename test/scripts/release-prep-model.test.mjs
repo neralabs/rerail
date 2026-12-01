@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
-import { entriesComplete, exportInputs, listedEntries, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
+import { entriesComplete, exportInputs, listedEntries, overlapBullets, prsComplete, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
 import { capped, changelogBullets, commitList, entriesTotal, entryHistory, entryList, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
 import { readChangelogEntries, releaseChangelog } from "../../scripts/release/core.mjs";
 import { releasedPackChangelog } from "../../scripts/release/pack-changelog.mjs";
@@ -612,16 +612,78 @@ describe("entriesComplete", () => {
   });
 });
 
+describe("overlapBullets", () => {
+  it("numbers the bullets context/overlap/<n>.md lists, none when it says None.", () => {
+    const pull = overlapContext({ entryLog: "", textAt: () => null, commits: [], changelogs: [], prs: [{ number: 12, sha: "a".repeat(40) }] }).overlap[0].text;
+    // The plan step did not find the pull request's commit: none of its earlier entries could be checked.
+    expect(overlapBullets(pull)).toBeNull();
+    expect(overlapBullets(null)).toBeNull();
+    expect(overlapBullets("# Entries since stable that #12 may have made false\n\nNone.\n")).toEqual([]);
+    expect(overlapBullets("# Entries\n\nIntro.\n\n## 1. CHANGELOG.md, ## 0.3.0, Fixed: from #3\n\n- One.\n## 2. CHANGELOG.md, ## 0.3.0, Fixed: from #4\n\n- Two, ## 3. not a heading\n")).toEqual([1, 2]);
+  });
+});
+
+describe("prsComplete", () => {
+  const CHECKS = ["entry", "earlier-entries", "docs", "skills-and-slash-commands", "npm-pages", "scrub"];
+  const finding = (item, status = "ok", evidence = "checked") => ({ item, status, evidence });
+  const file = (name, findings) => ({ name, text: JSON.stringify({ findings }) });
+  const all = (numbers) => numbers.flatMap((n) => CHECKS.map((check) => finding(`#${n}: ${check}`)));
+  const none = "# Entries since stable that #n may have made false\n\nNone.\n";
+  const two = "# Entries\n\n## 1. CHANGELOG.md, 0.3.0, Fixed: from #3\n\n- One.\n\n## 2. CHANGELOG.md, 0.3.0, Fixed: from #4\n\n- Two.\n";
+  const overlap = { 12: none, 13: two, 14: none };
+  const first = [...all([12, 13]), finding("#13: earlier-entries 1"), finding("#13: earlier-entries 2", "fixed")];
+  const done = [file("pr-12-13.json", first), file("pr-14-14.json", all([14])), file("entry-1-6.json", [finding("entry 1: not reached", "needs-you")])];
+  const without = (item) => file("pr-12-13.json", first.filter((held) => held.item !== item));
+  const complete = (rest) => prsComplete({ prs: [12, 13, 14], overlaps: (number) => overlap[number] ?? null, findings: done, ...rest });
+
+  it("is true when every pull request the plan step listed has a finding for each check and each overlapping entry", () => {
+    expect(complete({})).toBe(true);
+    // lead-impact is not required; another batch's file, an entry batch's here, says nothing of the pull requests.
+    expect(complete({ findings: [...done, file("lead.json", [finding("lead", "needs-you", "not checked: cut short")])] })).toBe(true);
+  });
+
+  it("is true with no pull request to check", () => {
+    expect(prsComplete({ prs: [], overlaps: () => null, findings: [] })).toBe(true);
+  });
+
+  it("is false when a pull request was not reached, has a check missing, or its batch never answered", () => {
+    expect(complete({ findings: [file("pr-12-13.json", [...first, finding("#12: not reached", "needs-you")]), done[1]] })).toBe(false);
+    expect(complete({ findings: [without("#12: npm-pages"), done[1]] })).toBe(false);
+    expect(complete({ findings: [done[0]] })).toBe(false);
+    expect(complete({ prs: [12, 13, 14, 15] })).toBe(false);
+  });
+
+  it("is false when an entry the pull request may have made false has no verdict, its overlap file is missing, or its commit was not found", () => {
+    expect(complete({ findings: [without("#13: earlier-entries 2"), done[1]] })).toBe(false);
+    expect(complete({ overlaps: (number) => (number === 14 ? null : overlap[number]) })).toBe(false);
+    const notFound = overlapContext({ entryLog: "", textAt: () => null, commits: [], changelogs: [], prs: [{ number: 14, sha: "a".repeat(40) }] }).overlap[0].text;
+    expect(complete({ overlaps: (number) => (number === 14 ? notFound : overlap[number]) })).toBe(false);
+  });
+
+  it("is false when the orchestrator wrote a not-checked finding for a PR batch, or a PR batch's file cannot be read", () => {
+    expect(complete({ findings: [...done, file("pr-14-14-not-checked.json", [finding("#14: earlier-entries", "needs-you", "not checked: cut short")])] })).toBe(false);
+    expect(complete({ findings: [...done, file("pr-14-14.json", [finding("#14: docs", "needs-you", "not checked: no turns left")])] })).toBe(false);
+    expect(complete({ findings: [...done, { name: "pr-15-15.json", text: "{" }] })).toBe(false);
+  });
+});
+
 describe("exportInputs", () => {
   const release = "a".repeat(40);
   it("takes the kind and the Release commit from the plan step's outputs", () => {
-    for (const kind of ["reproduce", "incremental"]) expect(exportInputs({ RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release })).toEqual({ kind, release, total: null });
-    for (const kind of ["entries", "full"]) expect(exportInputs({ RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: "12" })).toEqual({ kind, release, total: 12 });
+    expect(exportInputs({ RELEASE_PREP_KIND: "reproduce", RELEASE_PREP_RELEASE: release })).toEqual({ kind: "reproduce", release, total: null, prs: null });
+    expect(exportInputs({ RELEASE_PREP_KIND: "incremental", RELEASE_PREP_RELEASE: release, RELEASE_PREP_PRS: "12,13" })).toEqual({ kind: "incremental", release, total: null, prs: [12, 13] });
+    for (const kind of ["entries", "full"]) expect(exportInputs({ RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: "12", RELEASE_PREP_PRS: "" })).toEqual({ kind, release, total: 12, prs: [] });
+  });
+  it("takes the plan step's pull requests on a model run, never plan.json's, which sits in the folder the model writes in", () => {
+    const prs = (value, kind = "incremental") => exportInputs({ RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: "1", RELEASE_PREP_PRS: value }).prs;
+    expect(prs("7")).toEqual([7]);
+    expect(prs("", "full")).toEqual([]);
+    for (const value of [undefined, "0", "01", "1,", ",1", "1 2", "1;2", "x", "1234567890"]) expect(() => prs(value)).toThrow(/RELEASE_PREP_PRS/u);
   });
   it("takes the plan step's count of entries since stable on a full pass or an entries run, none included, never the baseline's", () => {
-    for (const total of ["0", "1", "1234567"]) expect(exportInputs({ RELEASE_PREP_KIND: "full", RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: total }).total).toBe(Number(total));
+    for (const total of ["0", "1", "1234567"]) expect(exportInputs({ RELEASE_PREP_KIND: "full", RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: total, RELEASE_PREP_PRS: "" }).total).toBe(Number(total));
     for (const total of [undefined, "", "-1", "00", "01", "1.5", "x", "3\n", "12345678"]) {
-      expect(() => exportInputs({ RELEASE_PREP_KIND: "entries", RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: total })).toThrow(/RELEASE_PREP_ENTRIES_TOTAL/u);
+      expect(() => exportInputs({ RELEASE_PREP_KIND: "entries", RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: total, RELEASE_PREP_PRS: "" })).toThrow(/RELEASE_PREP_ENTRIES_TOTAL/u);
     }
   });
   it("refuses a Release commit that is not a full sha, so nothing the model wrote reaches git as an option, and a kind with no edit set", () => {

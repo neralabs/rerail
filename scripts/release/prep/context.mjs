@@ -297,7 +297,7 @@ const placed = ({ path, section, shown }) => `${path}, ${section}, ${shown.type 
 const inFull = ({ path, shown }) => `${shown.text}\n${shown.moved ? `\nA previous run may have edited this bullet: find it in \`${path}\`.\n` : ""}`;
 
 /** What context/overlap/<number>.md says when the pull request's commit is not among the commits since stable. */
-const COMMIT_NOT_FOUND = "Commit not found among the commits since the stable release: none of this PR's earlier entries were checked.";
+export const COMMIT_NOT_FOUND = "Commit not found among the commits since the stable release: none of this PR's earlier entries were checked.";
 
 /** context/overlap/<number>.md: the bullets `overlapping` lists (null: its commit was not found), numbered, each in full. */
 function overlapText(number, listed) {

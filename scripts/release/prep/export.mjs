@@ -20,11 +20,20 @@
 // numbered list (<out-dir>/context/entries.md, which the model's tool guard lets it read but not write), which the
 // baseline (<out-dir>/baseline.md) must hold verbatim. It is empty on any other run.
 //
+// On a model run ("incremental", "entries" or "full") it also writes `prs-complete` (prsComplete): "true" when the
+// findings show every pull request the run was to check fully checked, else "false"; the push step records the watermark
+// this run checked through only on "true", and otherwise keeps the one the status comment records, so the next run
+// checks those pull requests again. Which pull requests those are is the plan step's list (its `prs` output, in
+// RELEASE_PREP_PRS), never plan.json's, which sits in the folder the model writes in; which earlier entries each may
+// have made false, the plan step's <out-dir>/context/overlap/<n>.md. It is empty on a "reproduce" run, which checks no
+// pull request.
+//
 //   node scripts/release/prep/export.mjs <out-dir>
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { COMMIT_NOT_FOUND } from "./context.mjs";
 import { deriveEdits } from "./edits.mjs";
 
 /** The status of a "reproduce" run with no previous status to repeat. */
@@ -35,16 +44,28 @@ const EXPORTED = ["reproduce", "incremental", "entries", "full"];
 
 /**
  * The run's `kind` and `release` from `env`, as the workflow sets them from the plan step's outputs: a kind with an
- * edit set to export, and the Release commit's full sha, which reaches git as an argument.
+ * edit set to export, and the Release commit's full sha, which reaches git as an argument; on a model run, `prs`, the
+ * pull requests it was to check (RELEASE_PREP_PRS, comma-separated, empty for none), and on a full pass or an entries
+ * run, `total`, how many entries since the stable release it was to check. Each is null where the run has none.
  */
 export function exportInputs(env) {
-  const { RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: total } = env;
+  const { RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release } = env;
   if (!EXPORTED.includes(kind)) throw new Error(`a ${JSON.stringify(kind)} run has no edit set to export`);
   if (!/^[0-9a-f]{40}$/u.test(release ?? "")) throw new Error(`RELEASE_PREP_RELEASE is not a full commit sha: ${JSON.stringify(release)}`);
-  if (!ENTRY_PASSES.includes(kind)) return { kind, release, total: null };
-  // 0 when nothing since the stable release has an entry yet: the run has no entry to check (entriesComplete).
+  if (kind === "reproduce") return { kind, release, total: null, prs: null };
+  return { kind, release, total: ENTRY_PASSES.includes(kind) ? entryCount(env.RELEASE_PREP_ENTRIES_TOTAL) : null, prs: pullNumbers(env.RELEASE_PREP_PRS) };
+}
+
+/** The plan step's `prs` output: comma-separated pull request numbers, empty for none. */
+function pullNumbers(listed) {
+  if (!/^(?:[1-9]\d{0,8}(?:,[1-9]\d{0,8})*)?$/u.test(listed ?? "-")) throw new Error(`RELEASE_PREP_PRS is not a list of pull request numbers: ${JSON.stringify(listed)}`);
+  return listed === "" ? [] : listed.split(",").map(Number);
+}
+
+/** The plan step's `entries-total` output: 0 when nothing since the stable release has an entry yet, so there is none to check (entriesComplete). */
+function entryCount(total) {
   if (!/^(?:0|[1-9]\d{0,6})$/u.test(total ?? "")) throw new Error(`RELEASE_PREP_ENTRIES_TOTAL is not a count of entries: ${JSON.stringify(total)}`);
-  return { kind, release, total: Number(total) };
+  return Number(total);
 }
 
 /** The kinds of run that check every entry since the stable release. */
@@ -100,12 +121,12 @@ export function entriesComplete({ total, entries, baseline, findings }) {
   return items !== null && numbers.every((number) => ENTRY_CHECKS.every((check) => items.has(`entry ${number}: ${check}`)));
 }
 
-/** Whether a finding says an entry was not reached or not checked. */
-const unsettled = ({ item, evidence }) => /^entry \d+: not reached$/u.test(item) || String(evidence ?? "").startsWith("not checked");
+/** Whether a finding says an entry or a pull request was not reached, or anything was not checked. */
+const unsettled = ({ item, evidence }) => /^(?:entry \d+|#\d+): not reached$/u.test(item) || String(evidence ?? "").startsWith("not checked");
 
 /**
- * The items of one entry batch's findings file, or null when it fails to read, holds a finding with no item, is a
- * `-not-checked` file that holds a finding, or holds a finding that is `unsettled`.
+ * The items of one entry or PR batch's findings file, or null when it fails to read, holds a finding with no item, is
+ * a `-not-checked` file that holds a finding, or holds a finding that is `unsettled`.
  */
 function batchItems({ name, text }) {
   const held = (findingsIn(text) ?? [null]).map((finding) => (typeof finding?.item === "string" ? finding : null));
@@ -117,6 +138,41 @@ function batchItems({ name, text }) {
 function entryItems(findings) {
   const each = findings.filter((file) => ENTRY_BATCH.test(file.name)).map(batchItems);
   return each.includes(null) ? null : new Set(each.flat());
+}
+
+/** The checks a `release-prep-pr` agent gives each pull request a finding for, as the skill requires them: `lead-impact` is not required. */
+const PR_CHECKS = ["entry", "earlier-entries", "docs", "skills-and-slash-commands", "npm-pages", "scrub"];
+
+/** A findings file of a PR batch, `pr-<first>-<last>.json`, or the orchestrator's `-not-checked` file for one. */
+const PR_BATCH = /^pr-\d+-\d+(?:-not-checked)?\.json$/u;
+
+/**
+ * The numbers `k` of the earlier entries the plan step's context/overlap/<n>.md `text` lists (`## <k>. ` headings),
+ * none when it says "None."; null when there is no file (null) or it says the plan step did not find the pull request's
+ * commit: then none of its earlier entries could be checked.
+ */
+export function overlapBullets(text) {
+  if (text === null || text.includes(COMMIT_NOT_FOUND)) return null;
+  return [...text.matchAll(/^## (\d+)\. /gmu)].map((match) => Number(match[1]));
+}
+
+/**
+ * Whether a model run checked every pull request it was to check, from `prs`, the plan step's list (never plan.json's),
+ * `overlaps(n)`, the text of the plan step's context/overlap/<n>.md (null: none), and the run's `findings` files
+ * (`{ name, text }` each): each pull request has a finding for each check (PR_CHECKS), item `#<n>: <check>`, and one
+ * for each earlier entry its overlap file lists, item `#<n>: earlier-entries <k>`, its overlap file names them
+ * (overlapBullets); and no PR batch's file, the orchestrator's `-not-checked` included, fails to read or holds a
+ * finding that a pull request was not reached or something was not checked. With no pull request to check it holds.
+ * The push step records the run's watermark only when it holds, so a pull request left unchecked is checked again.
+ */
+export function prsComplete({ prs, overlaps, findings }) {
+  const batches = findings.filter((file) => PR_BATCH.test(file.name)).map(batchItems);
+  if (batches.includes(null)) return false;
+  const items = new Set(batches.flat());
+  return prs.every((number) => {
+    const bullets = overlapBullets(overlaps(number));
+    return bullets !== null && PR_CHECKS.every((check) => items.has(`#${number}: ${check}`)) && bullets.every((k) => items.has(`#${number}: earlier-entries ${k}`));
+  });
 }
 
 /** The line the release-prep skill writes under "Needs you" when it has nothing there. */
@@ -203,31 +259,47 @@ function findingFiles(outDir) {
     .map(({ name }) => ({ name, text: readable(join(folder, name)) ?? "" }));
 }
 
+/** A warning in the run's log; on GitHub Actions, an annotation on the run. */
+const warn = (message) => console.log(process.env.GITHUB_ACTIONS === "true" ? `::warning::${message}` : message);
+
 /**
- * The output `entries-complete` of a run of `kind` with `total` entries: "true" or "false" on a full pass or an entries
- * run, from the plan step's context/entries.md, the model's baseline.md and the findings (entriesComplete), else empty.
- * A warning says so when the baseline does not hold the plan step's list verbatim, the one cause the findings never show.
+ * The outputs `entries-complete` and `prs-complete` of a run with `total` entries and `prs` pull requests to check
+ * (null: none to check on this kind of run, and the output is empty). `entries-complete` is "true" or "false" from the
+ * plan step's context/entries.md, the model's baseline.md and the findings (entriesComplete); a warning says so when the
+ * baseline does not hold the plan step's list verbatim, the one cause the findings never show. `prs-complete` is
+ * "true" or "false" from the plan step's context/overlap/ and the findings (prsComplete); a warning says so when false.
  */
-function writeComplete(outDir, kind, total) {
+function writeComplete(outDir, { total, prs }) {
+  const findings = findingFiles(outDir);
+  const lines = `entries-complete=${entriesDone(outDir, total, findings)}\nprs-complete=${prsDone(outDir, prs, findings)}\n`;
+  if (process.env.GITHUB_OUTPUT === undefined) process.stdout.write(lines);
+  else appendFileSync(process.env.GITHUB_OUTPUT, lines);
+}
+
+/** The output `entries-complete` (writeComplete). */
+function entriesDone(outDir, total, findings) {
+  if (total === null) return "";
   const read = (path) => readable(join(outDir, path)) ?? "";
   const [entries, baseline] = [listedEntries(read("context/entries.md")), read("baseline.md")];
-  if (total !== null && !holdsList(baseline, entries)) {
-    const message = "release prep: baseline.md does not hold context/entries.md's numbered list verbatim, so no entry counts as checked";
-    console.log(process.env.GITHUB_ACTIONS === "true" ? `::warning::${message}` : message);
-  }
-  const complete = total === null ? "" : String(entriesComplete({ total, entries, baseline, findings: findingFiles(outDir) }));
-  const line = `entries-complete=${complete}\n`;
-  if (process.env.GITHUB_OUTPUT === undefined) process.stdout.write(line);
-  else appendFileSync(process.env.GITHUB_OUTPUT, line);
+  if (!holdsList(baseline, entries)) warn("release prep: baseline.md does not hold context/entries.md's numbered list verbatim, so no entry counts as checked");
+  return String(entriesComplete({ total, entries, baseline, findings }));
+}
+
+/** The output `prs-complete` (writeComplete). */
+function prsDone(outDir, prs, findings) {
+  if (prs === null) return "";
+  const complete = prsComplete({ prs, overlaps: (number) => readable(join(outDir, "context", "overlap", `${number}.md`)), findings });
+  if (!complete) warn("release prep: not every pull request this run was to check was fully checked, so the push step keeps the watermark the status comment records");
+  return String(complete);
 }
 
 function main(outDir) {
-  const { kind, release, total } = exportInputs(process.env);
+  const { kind, release, total, prs } = exportInputs(process.env);
   process.chdir(output(["rev-parse", "--show-toplevel"]).trim());
   const edits = deriveEdits(textIn(release), workTreeText, changedPaths(release));
   writeFileSync(join(outDir, "edits.json"), `${JSON.stringify(edits, null, 2)}\n`);
   leaveStatus(outDir, kind);
-  writeComplete(outDir, kind, total);
+  writeComplete(outDir, { total, prs });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

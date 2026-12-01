@@ -96,6 +96,9 @@ nothing.
   `latest`) has moved. A pull request is relevant when it changes what core ships, a pack, a doc, a skill, `README.md`,
   `context7.json` or the release notes. After a Release pull request merges, the next one's first run starts from no
   stored edits, since the merged one's are on `main`, and writes the new section's lead.
+- **Checks cut short.** When a run leaves a merged pull request not fully checked (its agent ran out of turns, or a
+  check is missing), it still pushes and keeps its edits, but the status comment keeps the commit the last run
+  checked through. The next run checks those pull requests again.
 - **Concurrency.** One run at a time, never cancelled, and one waiting. The waiting run covers everything merged since
   the last run. A run whose branch was rebuilt under it pushes nothing, but keeps its edit set for the next run, which
   then checks only what merged after. A run whose Release pull request merged or closed under it keeps nothing: the
@@ -137,8 +140,9 @@ It opens with the hand-edit note, then four sections:
   that failed or did not run.
 - **Changes this run:** each file the release-prep commit changes, and why.
 - **Needs you (push step):** written by the job that pushes, not by the model. Its first line says how far the last
-  check of every entry is behind. Then come the edits it refused or could not apply, and, when the branch was rebuilt
-  during the run, that the edits are not on it yet.
+  check of every entry is behind. Then come the edits it refused or could not apply; when the branch was rebuilt
+  during the run, that the edits are not on it yet; and when a pull request was not fully checked, that the next run
+  checks it again.
 
 The first line of the push step's section reads "Every entry was checked through this commit." only after a full pass or
 an entries run found every check done for every entry since the stable release, with nothing relevant merged since.

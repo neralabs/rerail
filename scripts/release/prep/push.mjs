@@ -28,6 +28,13 @@
 // at or behind it; else none is kept and no comment written (keptWatermark). A kept set reaches the branch only through
 // the next push, with every refusal.
 //
+// A run that pushed, or kept its set when the branch moved, records the watermark it checked through only when the
+// export step found every pull request it was to check fully checked (RELEASE_PREP_AGENT_PRS_COMPLETE,
+// recordedWatermark): otherwise it keeps its edit set but records the watermark the status comment records, so the next
+// run checks those pull requests again, and its section says so for this run only. With no recorded watermark on the
+// way to the run's, the plan step listed no pull request to check, so a "false" is refused: the push step throws before
+// pushing, and a moved run keeps nothing.
+//
 // When the branch already holds the commit this run makes (the same tree and subject on the same Release commit), it is
 // not pushed again, and the status comment is edited only when its text changed. The status comment's digest covers the
 // kept edit set and the agent's status.md (runDigest), the two files the workflow keeps for the next run, and its pull
@@ -46,13 +53,13 @@
 // name or URL to push to (default origin). The agent job's plan outputs come in RELEASE_PREP_AGENT_PULL (the Release
 // pull request it planned on: when that is not the open one, it merged or closed during the run, and the step keeps
 // nothing and writes no comment, plannedPullRefusal), _HEAD, _STABLE (the stable version the status comment records),
-// _KIND, _REASON, _WATERMARK, _ENTRIES_BEHIND and _ENTRIES_COMPLETE (whether the export step found every entry
-// checked), untrusted: agentRun, sameWatermark, checkDueReason and keptWatermark check them against what this step
-// reads, a "full" or "entries" kind against the dispatch's own `full` and `entries` inputs (RELEASE_PREP_FULL and
-// RELEASE_PREP_ENTRIES, askedPasses), and agentInputs and agentRun check the count and the completeness are each one
-// (or empty). On GitHub Actions all ten must be set; a local run may leave them unset, which reads npm's `latest` and
-// pushes as a model run does. It writes the kept edit set to <out-dir>/edits.json for the workflow to keep. gh and npm
-// must be available.
+// _KIND, _REASON, _WATERMARK, _ENTRIES_BEHIND, _ENTRIES_COMPLETE (whether the export step found every entry checked)
+// and _PRS_COMPLETE (whether it found every pull request checked), untrusted: agentRun, sameWatermark, checkDueReason,
+// keptWatermark and recordedWatermark check them against what this step reads, a "full" or "entries" kind against the
+// dispatch's own `full` and `entries` inputs (RELEASE_PREP_FULL and RELEASE_PREP_ENTRIES, askedPasses), and
+// agentInputs and agentRun check the count and each completeness are one (or empty). On GitHub Actions all eleven must
+// be set; a local run may leave them unset, which reads npm's `latest` and pushes as a model run does. It writes the
+// kept edit set to <out-dir>/edits.json for the workflow to keep. gh and npm must be available.
 //
 //   node scripts/release/prep/push.mjs <out-dir> <agent-dir>
 import { execFileSync } from "node:child_process";
@@ -426,12 +433,13 @@ const MOVED = "- The branch moved during this run, so these edits are not on it 
 /**
  * The status comment of a run that kept the edit set `stored` with the agent's `status` for the open Release pull
  * request `pull` (its number): `statusBody` with the digest of both, the push step's `lines` after those the `previous`
- * status comment carries (`carriedLines`), the entries line of `checked` and `behind` at `entriesAt`, and, when the
- * branch `moved` under the run, the note saying its edits are not on the branch yet.
+ * status comment carries (`carriedLines`), the entries line of `checked` and `behind` at `entriesAt`, and its `notes`,
+ * which hold for this run only, after, when the branch `moved` under the run, the note saying its edits are not on the
+ * branch yet.
  */
-export function keptRunBody({ stored, status, lines, previous, watermark, stable, moved, pull = null, checked = null, behind = null, entriesAt = watermark }) {
+export function keptRunBody({ stored, status, lines, previous, watermark, stable, moved, notes = [], pull = null, checked = null, behind = null, entriesAt = watermark }) {
   const digest = runDigest({ edits: stored, status });
-  return statusBody({ status, lines: carriedLines({ lines, previous, digest }), notes: moved ? [MOVED] : [], watermark, stable, digest, pull, checked, behind, entriesAt });
+  return statusBody({ status, lines: carriedLines({ lines, previous, digest }), notes: [...(moved ? [MOVED] : []), ...notes], watermark, stable, digest, pull, checked, behind, entriesAt });
 }
 
 /** The kinds of run that check every entry since the stable release. */
@@ -503,6 +511,22 @@ const unrecordedReason = (watermark, previous, isAncestor) =>
 /** Why the agent's `watermark`, not on the way to `current`, cannot be recorded with none recorded to fall back on. */
 const unboundReason = (watermark, current, isAncestor) =>
   isAncestor(current, watermark) ? "the agent's watermark is past the Release commit's parent and none is recorded" : "the agent's watermark is not on the way to the Release commit";
+
+/**
+ * The watermark the status comment records for a run that keeps an edit set at `watermark`, the one it checked through
+ * (the Release commit's parent, or keptWatermark's on a moved run), as `{ watermark, notes }`, or `{ none }` saying why
+ * it records none. With every pull request the run was to check fully checked (`prsComplete`, the export step's
+ * `prs-complete`: "true"; "" on a run that checks none; undefined in a local run), `watermark`. When the export step
+ * says "false", the `previous` watermark the status comment records (null: none), so the next run checks those pull
+ * requests again, with a note among `notes` saying so for this run only (keptRunBody). That needs a recorded watermark
+ * on the way to `watermark` (`isAncestor(a, b)`: `a` is `b` or an ancestor of it): with none, the plan step listed no
+ * pull request to check, so "false" is inconsistent, and nothing is recorded.
+ */
+export function recordedWatermark({ watermark, previous, prsComplete, isAncestor }) {
+  if (prsComplete !== "false") return { watermark, notes: [] };
+  if (previous === null || !isAncestor(previous, watermark)) return { none: "the agent job says a pull request was not fully checked, but the status comment records no watermark on the way to this one to keep" };
+  return { watermark: previous, notes: [`- Some pull requests merged since ${previous.slice(0, 10)} were not fully checked; the next run checks them again.`] };
+}
 
 /** An entries line of the push step's section (`entriesLine`). */
 const ENTRIES_LINE = /^- (?:Every entry was |No run has checked every entry since the stable release; )/u;
@@ -587,6 +611,7 @@ const AGENT_INPUTS = {
   watermark: "RELEASE_PREP_AGENT_WATERMARK",
   entriesBehind: "RELEASE_PREP_AGENT_ENTRIES_BEHIND",
   entriesComplete: "RELEASE_PREP_AGENT_ENTRIES_COMPLETE",
+  prsComplete: "RELEASE_PREP_AGENT_PRS_COMPLETE",
 };
 
 /**
@@ -634,13 +659,27 @@ const unasked = (kind, asked) => (kind === "full" && !asked.full) || (kind === "
  * `asked` (`askedPasses`; "full" wins over "entries"), since it advances the entries-checked marker. A local run that
  * sets no kind pushes as a model run does.
  */
-export function agentRun({ kind, reason, entriesComplete }, asked) {
+export function agentRun({ kind, reason, entriesComplete, prsComplete }, asked) {
   if (kind === undefined) return { kind, reason: "" };
   if (!RUN_KINDS.includes(kind)) throw new Error(`RELEASE_PREP_AGENT_KIND is not a kind of run on a Release commit: ${JSON.stringify(kind)}`);
   if (unasked(kind, asked)) throw new Error(`RELEASE_PREP_AGENT_KIND is ${kind}, which the dispatch did not ask for`);
   if (!fullPassReasons(kind).includes(reason)) throw new Error(`RELEASE_PREP_AGENT_REASON does not fit a ${kind} run: ${JSON.stringify(reason)}`);
   checkComplete(kind, entriesComplete);
+  checkPrsComplete(kind, prsComplete);
   return { kind, reason };
+}
+
+/** The kinds of run whose model checks pull requests, whose export step says whether it checked them all. */
+const MODEL_RUNS = ["incremental", "entries", "full"];
+
+/**
+ * Throws, pushing nothing, unless the export step's `prsComplete` (undefined in a local run) fits a run of `kind`:
+ * "true" or "false" on a model run, which needs it (recordedWatermark); empty on any other, which checks no pull
+ * request.
+ */
+function checkPrsComplete(kind, prsComplete) {
+  const fits = MODEL_RUNS.includes(kind) ? ["true", "false"] : [""];
+  if (prsComplete !== undefined && !fits.includes(prsComplete)) throw new Error(`RELEASE_PREP_AGENT_PRS_COMPLETE does not fit a ${kind} run: ${JSON.stringify(prsComplete)}`);
 }
 
 /**
@@ -881,9 +920,11 @@ function keepRun(outDir, { pull, comments }, stored, comment) {
 
 /**
  * Applies the agent's edit set to the Release commit, commits, pushes with the lease (unless the branch already holds
- * that commit), keeps the applied set and writes the status comment; false, keeping nothing, when the lease failed.
+ * that commit), keeps the applied set and writes the status comment with the `recorded` watermark (recordedWatermark);
+ * false, keeping nothing, when the lease failed. The entries line counts only at the Release commit's parent: a
+ * recorded watermark behind it, kept for pull requests not fully checked, names no count and carries the marker.
  */
-function pushEditSet(outDir, agentDir, { pull, commits, comments, stable, agent }) {
+function pushEditSet(outDir, agentDir, { pull, commits, comments, stable, agent, recorded }) {
   const { edits, malformed } = readEditSet(agentFile(agentDir, "edits.json"));
   const status = agentFile(agentDir, "status.md");
   const subject = agentCommitSubject(commits.watermark);
@@ -892,7 +933,9 @@ function pushEditSet(outDir, agentDir, { pull, commits, comments, stable, agent 
     const result = stagedEdits(join(scratch, "index"), commits.release, edits);
     commit(join(scratch, "index"), commits.release, subject);
     if (!pushUnlessUnchanged(commits, subject)) return false;
-    keepRun(outDir, { pull, comments }, result.applied, { status, lines: needsYouLines({ ...result, malformed }), watermark: commits.watermark, stable, moved: false, ...entriesCheck({ comments, agent }, commits.watermark, stable) });
+    const { watermark, notes } = recorded;
+    const entries = { ...entriesCheck({ comments, agent }, watermark, stable), entriesAt: watermark === commits.watermark ? watermark : null };
+    keepRun(outDir, { pull, comments }, result.applied, { status, lines: needsYouLines({ ...result, malformed }), watermark, stable, moved: false, notes, ...entries });
     return true;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -924,9 +967,10 @@ function needsFullRun(outDir, pull, comments, reason) {
 }
 
 /**
- * What a run whose head moved keeps of the agent's edit set, checked against the Release commit the push step read
- * now (`movedEditSet`), with the watermark it records (`keptWatermark`); or why it keeps none. It fetches main first:
- * the moved head's Release commit may be built on a main newer than this checkout.
+ * What a run whose head moved keeps of the agent's edit set, checked against the Release commit the push step read now
+ * (`movedEditSet`), with the watermark it records (`keptWatermark`, then `recordedWatermark`, which keeps the recorded
+ * one when a pull request was not fully checked, with its `notes`); or why it keeps none. It fetches main first: the
+ * moved head's Release commit may be built on a main newer than this checkout.
  */
 function movedKeep(agentDir, { pull, comments, agent }) {
   fetchMain();
@@ -935,8 +979,10 @@ function movedKeep(agentDir, { pull, comments, agent }) {
   const kept = movedEditSet({ text: agentFile(agentDir, "edits.json"), read: textIn(commits.release), typeAt: typeIn(commits.release), modeAt: modeIn(commits.release) });
   if (kept === null) return { none: "the agent's edit set was malformed" };
   const previous = readWatermark(comments.markers?.body ?? "");
-  const { watermark, none } = keptWatermark({ watermark: agent.watermark, current: commits.watermark, previous, isAncestor });
-  return none === undefined ? { kept, watermark, current: commits.watermark } : { none };
+  const checked = keptWatermark({ watermark: agent.watermark, current: commits.watermark, previous, isAncestor });
+  if (checked.none !== undefined) return { none: checked.none };
+  const { watermark, notes, none } = recordedWatermark({ watermark: checked.watermark, previous, prsComplete: agent.prsComplete, isAncestor });
+  return none === undefined ? { kept, watermark, notes, current: commits.watermark } : { none };
 }
 
 /**
@@ -947,12 +993,12 @@ function movedRun(outDir, agentDir, { pull, comments, agent }) {
   const moved = `release prep: the Release pull request's head is ${pull.headRefOid}, not ${agent.head || "none"} as the agent job read it, so nothing was pushed`;
   if (["foreign", "needs-full"].includes(agent.kind) || agentDir === undefined) return notice(`${moved}; the next run redoes the work`);
   agentRun(agent, agent.asked);
-  const { none, kept, watermark, current } = movedKeep(agentDir, { pull, comments, agent });
+  const { none, kept, watermark, notes, current } = movedKeep(agentDir, { pull, comments, agent });
   if (none !== undefined) return notice(`${moved}; ${none}, so no edit set is kept and the next run redoes the work`);
   const stable = pushStable(agent.stable, () => npmStable(run));
   // The entries line counts only at the Release commit's parent now: a watermark behind it names no count.
   const entries = { ...entriesCheck({ comments, agent }, watermark, stable), entriesAt: watermark === current ? watermark : null };
-  keepRun(outDir, { pull, comments }, kept.edits, { status: agentFile(agentDir, "status.md"), lines: kept.lines, watermark, stable, moved: true, ...entries });
+  keepRun(outDir, { pull, comments }, kept.edits, { status: agentFile(agentDir, "status.md"), lines: kept.lines, watermark, stable, moved: true, notes, ...entries });
   notice(`${moved}; the agent's edit set is kept for the next run`);
 }
 
@@ -978,7 +1024,9 @@ function headRun(outDir, agentDir, { pull, comments, agent }) {
   checkDueReason(checked.reason, { since: readWatermark(comments.markers?.body ?? ""), watermark: commits.watermark, isAncestor });
   if (checked.kind === "needs-full") return needsFullRun(outDir, pull, comments, checked.reason);
   if (agentDir === undefined) throw new Error("usage: node scripts/release/prep/push.mjs <out-dir> <agent-dir>");
-  if (!pushEditSet(outDir, agentDir, { pull, commits, comments, stable: pushStable(agent.stable, () => npmStable(run)), agent })) leaseFailedRun(outDir, agentDir, { pull, commits, agent });
+  const recorded = recordedWatermark({ watermark: commits.watermark, previous: readWatermark(comments.markers?.body ?? ""), prsComplete: agent.prsComplete, isAncestor });
+  if (recorded.none !== undefined) throw new Error(`release prep: ${recorded.none}; nothing was pushed`);
+  if (!pushEditSet(outDir, agentDir, { pull, commits, comments, stable: pushStable(agent.stable, () => npmStable(run)), agent, recorded })) leaseFailedRun(outDir, agentDir, { pull, commits, agent });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
