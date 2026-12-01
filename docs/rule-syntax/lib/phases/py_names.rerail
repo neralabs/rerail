@@ -4,8 +4,8 @@
 // it reads the modules' definitions and import statements alone, never a name's use: each file resolves its own names
 // against these rows.
 //   reads_at(p, m)    the file at path p can name something of workspace module m: its own module, each module its
-//                     imports name, each module above or below one in the package tree, and the module of each
-//                     definition one of those exports
+//                     imports name, each module above one in the package tree, each below one an import binds (`import
+//                     pkg`'s, `from pkg import sub`'s pkg.sub), and the module of each definition one of those exports
 //   exports(m, x, q)  module m exposes x, which denotes q: re-exports and star imports followed (python/imports)
 //   class(m, c)       module m defines class c
 //   defined(m, q)     module m defines q: a def or a class, nested ones too (its qualname)
@@ -46,13 +46,20 @@ imported(p, @dot(m, x)) :- import_alias(i, _, m, x, _), x != "", docof(i, d), do
 .decl above(q: symbol, m: symbol)
 above(q, m) :- imported(_, q), m = @pkg_up(q, 1), m != "".
 above(q, m) :- above(q, m1), m = @pkg_up(m1, 1), m != "".
-// named_module(p, m): workspace module m is one the file at p names, or one above or below one it names: a name
-// through an import (`pkg.core.App` after `import pkg`) is resolved in the module its last dot ends.
+// bound(p, q): q is what an import of the file at path p binds a name to: `import a.b`'s a.b, `from m import x`'s
+// m.x. `from m import x` binds x alone, never m.
+.decl bound(p: symbol, q: symbol)
+bound(p, m) :- import_alias(i, _, m, "", _), docof(i, d), doc(d, p, _).
+bound(p, @dot(m, x)) :- import_alias(i, _, m, x, _), x != "", docof(i, d), doc(d, p, _).
+// named_module(p, m): workspace module m is one the file at p names, one above one it names, or one below one it
+// binds: a name through an import (`pkg.core.App` after `import pkg`) is resolved in the module its last dot ends.
+// Below m of `from m import x` is no module the file names: with it, `from rest_framework import serializers` read
+// every module of the package, and an edit of any of them missed the file's memo entry (decision 0728).
 .decl named_module(p: symbol, m: symbol)
 named_module(p, m) :- doc(_, p, m).
 named_module(p, q) :- imported(p, q), workspace_module(q).
 named_module(p, m) :- imported(p, q), above(q, m), workspace_module(m).
-named_module(p, m) :- imported(p, q), pkg_above(m, q).
+named_module(p, m) :- bound(p, q), pkg_above(m, q).
 
 .decl reads_at(p: symbol, m: symbol)
 reads_at(p, m) :- named_module(p, m).
