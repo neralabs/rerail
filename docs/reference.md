@@ -849,7 +849,7 @@ own that each checkout keeps while a session works in it.
   OMP and Pi up to 10), and the check's findings steer in it: those in the lines the session wrote (`ai-output`) or
   in the whole written file (`touched-files`), and a finding the write caused in a file it did not write, which the
   run before it did not have. A check that takes longer steers at the session's next boundary, as a late steer does;
-  where a checkout's last check took more than 10 seconds (the Django pack on a medium application takes about 25 on
+  where a checkout's last check took more than 10 seconds (the Python pack on a medium application takes about 15 on
   2 threads), answers stop waiting for its checks, so a slow check never keeps them from waiting for the JSON checks.
   Findings of a rule in `log` mode are recorded only.
 - **The first run.** A checkout's rules wait to open for the session's first run for at most 5 seconds; on a larger

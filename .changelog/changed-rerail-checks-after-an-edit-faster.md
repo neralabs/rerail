@@ -1,0 +1,1 @@
+Checks of your `.rerail` rules after an edit answer sooner, in less memory: on a project of about 600 files, the JavaScript and TypeScript packs answer within a second, Django in about 5 seconds instead of 25, and Python in about 15 instead of 100. A Python pack run over a whole checkout takes 40% of the time.

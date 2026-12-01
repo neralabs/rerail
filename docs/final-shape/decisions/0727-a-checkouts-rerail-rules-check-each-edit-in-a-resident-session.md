@@ -112,6 +112,9 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
 
 ## Gaps
 
+Decision 0728 found each one's cause and closed them in part: after a one-file edit, the JavaScript pack 0.73–0.78 s,
+the Django pack 4.7–5.1 s, the Python pack 13–17 s in 2.4 GB.
+
 - **The Django pack, 14–25 s a check where a hook waits 1 s and OMP 10 s.** Profiled (`RERAIL_PROFILE`, the session's
   unchanged run and its run after an edit): 12.2 s of the unchanged run's 14.2 s is the typing phase `points_to`'s
   cross-file part, 10.3 s of it one stratum, `pt_type_miss__sup0`, whose join takes 292,152 rows to 24,249,334 (the
