@@ -7839,7 +7839,11 @@ impl InRel {
             return None;
         }
         let key = &packed.okey[..packed.nokey as usize];
-        let lex = !key.is_empty() && key.iter().enumerate().all(|(i, &c)| c as usize == i);
+        // Sorted on every column in turn only where the order recorded is all of them (`Order::Rows`, its first
+        // `MAX_KEY`): a relation's rows are kept sorted on one column (`Order::Column`, decision 0678 step 8), which
+        // records that column alone, its ties as they came. Taken as every column's order, a find of a row through
+        // the dedup order missed a row among ties: a maintained stratum's removal found no row to remove.
+        let lex = !key.is_empty() && key.len() >= k.min(rerail_blocks::relation::MAX_KEY) && key.iter().enumerate().all(|(i, &c)| c as usize == i);
         let ordered = lex && k >= 2;
         let cols: Vec<_> = (0..k).map(|c| packed.col(c).dec()).collect();
         let mut rows = Rows::with_hint(k, n);
@@ -7878,6 +7882,9 @@ impl InRel {
         rel.level = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), level);
         if lex && n > 0 {
             rel.sorted = runs::Sorted::whole(n as u32, &(0..k).collect::<Vec<_>>());
+        } else if n > 0 {
+            // The columns the order recorded: the rows lie sorted on them.
+            rel.sorted = runs::Sorted::whole(n as u32, &key.iter().map(|&c| c as usize).collect::<Vec<_>>());
         }
         if ordered && n > 0 {
             rel.chains = vec![Index::of_lex(&rel.rows, k, n as u32)];
@@ -14231,6 +14238,33 @@ pub mod posted_tests {
     /// done: its live rows (a dead one left out) sorted on that column alone, stably (decision 0678 step 8), known
     /// sorted on it for the whole of them, so an order on it is its rows in place; rows that came in order on another
     /// column are left in it instead.
+    /// A kept relation with levels, kept as a relation's rows are (sorted on column 0 alone, its ties as they came,
+    /// decision 0678 step 8), read in by `kept_leveled`: known sorted on column 0 only, so a maintained run that starts
+    /// from it finds each of its rows, a tie's second row too. Taken as sorted on every column, the find of
+    /// `[5, 9]` among `[5, 9], [5, 1]` searched as if `[5, 1]` came first and missed it (K4's removal found no row).
+    #[test]
+    fn a_kept_leveled_relation_sorted_on_column_0_finds_its_ties() {
+        use rerail_blocks::packed::{Order, prepare};
+        let rows: [[i64; 2]; 3] = [[5, 9], [5, 1], [7, 0]];
+        let block = rerail_blocks::block::Block::anon(rerail_blocks::block::kind::KEPT, 1 << 20);
+        let spec = rerail_blocks::relation::Spec { widths: vec![8; 2], sort: Some(0), indexes: Vec::new(), min_log: 0 };
+        let levels = [0u32, 1, 2];
+        let packed = rerail_blocks::scratch::with(|s| {
+            let c = s.take::<i64>(6);
+            for (i, v) in (0..2).flat_map(|c| rows.iter().map(move |r| r[c])).enumerate() {
+                c[i] = v;
+            }
+            prepare(s, c, 3, 2, &spec, Some(&levels[..]), Order::Column).place_in(&block).0
+        });
+        assert_eq!((0..3).map(|i| [packed.get(i, 0), packed.get(i, 1)]).collect::<Vec<_>>(), rows, "ties as they came");
+        let old = InRel::kept_leveled(packed, b"ii".to_vec()).expect("kept with levels");
+        assert!(old.sorted.within(&[0, 1], 0, 3).is_empty(), "not known sorted on both columns");
+        let rel = Rel::based("t", b"ii", &old, None).expect("started from its kept rows");
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(rel.find(row, |_| false), Some(i as u32), "row {row:?}");
+        }
+    }
+
     #[test]
     fn a_relation_declared_sorted_is_laid_out_in_order() {
         let mut rel = Rel::new("t", b"ii");
