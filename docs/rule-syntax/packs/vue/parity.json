@@ -1,0 +1,15 @@
+{
+  "format": "rerail.translation-parity/v1",
+  "pack": "vue",
+  "differences": {
+    "messages": {
+      "eslint-plugin-vue-no-mutating-props": {
+        "right": "translation",
+        "reason": "Both sides render the original's template; they name a different prop at 5 fixture places, and eslint-plugin-vue's own tests (tests/lib/rules/no-mutating-props.test.ts, https://github.com/vuejs/eslint-plugin-vue/blob/master/tests/lib/rules/no-mutating-props.test.ts) expect the translation's names for those cases: setup({a,b,c, d: [e, , f]}) mutating e or f is reported as prop \"d\" (the original says \"e\"/\"f\", invalid-011 lines 11-12); setup({a: foo, b: [...bar], c: baz = 1}) mutating bar is prop \"b\" (original \"bar\", invalid-012:7); props[a]++ is \"[a]\" (original \"a\", invalid-014:5); v-model=\"props[foo]\" is \"[foo]\" (original \"props\", invalid-016:7).",
+        "observed": {
+          "fixtures": 5
+        }
+      }
+    }
+  }
+}

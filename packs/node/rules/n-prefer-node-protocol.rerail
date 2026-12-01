@@ -34,11 +34,11 @@ protocol_source(s) :- kind(c, "call_expression"), field(c, "function", f), kind(
 process_ref(o) :- kind(o, "identifier"), text(o, "process").
 process_ref(o) :- static_prop(o, g, "process"), kind(g, "identifier"), text(g, "globalThis").
 
-.violation node_protocol(at: node, x: symbol) code "n/prefer-node-protocol" "Prefer `node:{x}` over `{x}`."
+.violation node_protocol(at: node) code "n/prefer-node-protocol" "Prefer `node:<module>` over `<module>`."
     suppress eslint "n/prefer-node-protocol"
     fix add_prefix "Add the node: prefix"
-node_protocol(s, x) :- protocol_source(s), value(s, x), protocol_module(x).
-add_prefix(s, _) :- text(s, t), match("(?<q>.)(?<r>.*)", t), w = cat(cat(q, "node:"), r) => replace(s, `$w`).
+node_protocol(s) :- protocol_source(s), value(s, x), protocol_module(x).
+add_prefix(s) :- text(s, t), match("(?<q>.)(?<r>.*)", t), w = cat(cat(q, "node:"), r) => replace(s, `$w`).
 
 // protocol_module(x): the plugin's built-ins x for which "node:x" is one too.
 .decl protocol_module(x: symbol)

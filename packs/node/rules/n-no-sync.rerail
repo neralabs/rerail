@@ -24,8 +24,9 @@ hit(n, p) :- id(n, _), called(_, m), (kind(m, "member_expression") ; kind(m, "su
     (kind(q, "arguments"), child(p, q, _) ; !kind(q, "arguments"), p = q).
 hit(n, c) :- id(n, _), (called(c, n) ; call_arg(c, n, _), kind(c, "call_expression"), !tagged(c)).
 
+// x is not in the message, but keeps one finding per identifier: fooSync.barSync() reports both.
 .violation no_sync(at: node, x: symbol) code "n/no-sync"
-    "Replace {x} with its async or promise-based version, such as fs.promises.readFile() for readFileSync()."
+    "Replace this Sync call with its async or promise-based version, such as fs.promises.readFile() for readFileSync()."
     suppress eslint "n/no-sync"
     suppress oxlint "no-sync"
 no_sync(p, x) :- hit(n, p), id(n, x), (!option("allowAtRootLevel", "true") ; inside(n, _, function_node)).

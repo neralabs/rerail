@@ -37,10 +37,10 @@ loads_builtin(c, a) :- call_arg(c, s, a), const_str(s, v), builtin_spec(v).
 process_shadowed(n) :- decl_site(sc, "process", _, _, "value"), within(n, sc).
 
 .violation get_builtin(at: node, method: symbol) code "n/prefer-process-get-builtin-module"
-    "Prefer `process.getBuiltinModule()` over `{method}()` for Node.js built-in modules."
+    "Load this built-in module with process.getBuiltinModule() instead of {method}()."
     suppress eslint "n/prefer-process-get-builtin-module"
 get_builtin(c, "require") :- called(c, f), node_require(f), !field(c, "optional_chain", _), call_arg_count(c, 1),
     loads_builtin(c, 0), !process_shadowed(c), docof(c, d), get_builtin_ok(d).
-get_builtin(w, "import") :- kind(w, "await_expression"), child(w, e, _), deparen(e, c), kind(c, "call_expression"),
+get_builtin(w, "await import") :- kind(w, "await_expression"), child(w, e, _), deparen(e, c), kind(c, "call_expression"),
     field(c, "function", f), kind(f, "import"), call_arg_count(c, 1), loads_builtin(c, 0), !process_shadowed(w),
     docof(w, d), get_builtin_ok(d).

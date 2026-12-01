@@ -14,9 +14,10 @@
 #include "tsx/node.rerail"   // node_runs_on; values.rerail's api_use
 #include "lib/n-no-unsupported-features-es-builtins.facts.rerail"   // es_since
 
-.violation es_unsupported(at: node, name: symbol, since: symbol, cfg: symbol)
+// name is not in the message, but keeps one finding per built-in.
+.violation es_unsupported(at: node, name: symbol, since: symbol)
     code "n/no-unsupported-features/es-builtins"
-    "The '{name}' is still an experimental feature and is not supported until Node.js {since}. The configured version range is '{cfg}'."
+    "This ECMAScript built-in is not supported until Node.js {since}, and the configured Node range (engines.node) includes earlier versions."
     suppress eslint "n/no-unsupported-features/es-builtins"
-es_unsupported(at, a, v, r) :- api_use(at, a, "read"), es_since(a, v), !option_item("ignores", _, a), docof(at, d),
+es_unsupported(at, a, v) :- api_use(at, a, "read"), es_since(a, v), !option_item("ignores", _, a), docof(at, d),
     node_runs_on(d, r), @semver_subset(r, cat(">=", v)) = 0.

@@ -51,14 +51,24 @@ trial(p, how) :- option("allowExperimental", "true"), api_experimental_since(p, 
 // node_runs_on(d, r) (values.rerail): the range document d must run on; a `version` that is no range is ignored.
 
 // The findings. Both share the plugin's code, so a finding's key is (policy, code, path, line), as in the JSON.
-.violation unsupported(at: node, api: symbol, kind: symbol, since: symbol, ok: symbol, cfg: symbol) code "n/no-unsupported-features/node-builtins"
-    "{api} is {kind} from Node.js {since} on ({ok}); the configured range {cfg} includes earlier versions."
+// api is not in the message, but keeps one finding per API: `export * from "fs"` reports each member.
+.violation unsupported(at: node, api: symbol, since: symbol, backported: symbol) code "n/no-unsupported-features/node-builtins"
+    "This Node.js built-in is not supported until Node.js {since}{backported}, and the configured Node range (engines.node) includes earlier versions."
     suppress eslint "n/no-unsupported-features/node-builtins"
-unsupported(at, p, k, s, r, t) :- use(at, p, how), basis(p, how, k), range_of(p, how, k, s, r), docof(at, d),
-    node_runs_on(d, t), @semver_subset(t, r) = 0.
+unsupported(at, p, s, b) :- use(at, p, how), basis(p, how, k), range_of(p, how, k, s, r), docof(at, d),
+    node_runs_on(d, t), @semver_subset(t, r) = 0, backported(p, how, k, b).
+// backported(api, how, kind, text): the backport lines as the original lists them, newest first:
+// "", " (backported: ^20.16.0)", " (backported: ^14.18.0, ^12.22.0)" (no API has more than two).
+.decl backported(api: symbol, how: symbol, kind: symbol, text: symbol)
+backported(p, how, k, "") :- first(p, how, k, _), !also(p, how, k, _).
+backported(p, how, k, cat(cat(" (backported: ^", b), ")")) :- also(p, how, k, b), !also_two(p, how, k).
+backported(p, how, k, cat(cat(cat(" (backported: ^", hi), ", ^"), cat(lo, ")"))) :- also(p, how, k, hi),
+    also(p, how, k, lo), hi != lo, @semver_subset(lo, cat("<", hi)) = 1.
+.decl also_two(api: symbol, how: symbol, kind: symbol)
+also_two(p, how, k) :- also(p, how, k, a), also(p, how, k, b), a != b.
 
 .violation experimental(at: node, api: symbol) code "n/no-unsupported-features/node-builtins"
-    "{api} is still experimental in every Node.js release; do not rely on it."
+    "This Node.js built-in is still experimental in every Node.js release; do not rely on it."
     suppress eslint "n/no-unsupported-features/node-builtins"
 // No release supports p used this way: an experimental API, or a form no release has (zlib.Gzip() without new).
 experimental(at, p) :- use(at, p, how), api_never(p, how), basis(p, how, "supported").
