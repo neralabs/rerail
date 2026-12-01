@@ -368,6 +368,14 @@ describe("notesCheck", () => {
   it("passes a short lead and clean bullets", () => {
     expect(notesCheck({ diff: "", changelog: changelog("0.2.3 fixes things."), changed: [] })).toMatchObject({ ok: true, refusals: [] });
   });
+  it("holds context7.json to its schema's limits when the run changed it, and only then", () => {
+    const context7 = JSON.stringify({ description: "Rerail checks code.", rules: ["x".repeat(256)] });
+    const lead = changelog("0.2.3 fixes things.");
+    expect(notesCheck({ diff: "", changelog: lead, changed: ["context7.json"], context7 })).toMatchObject({ ok: false, refusals: ["context7.json: rule 1 has 256 characters, outside 1 to 255"] });
+    expect(notesCheck({ diff: "", changelog: lead, changed: [], context7 })).toMatchObject({ ok: true, refusals: [] });
+    expect(notesCheck({ diff: "", changelog: lead, changed: ["context7.json"], context7: null }).refusals).toEqual(["context7.json: is not a JSON object"]);
+    expect(notesCheck({ diff: "", changelog: lead, changed: ["context7.json"], context7: JSON.stringify({ description: "Rerail checks code.", rules: ["Fine."] }) })).toMatchObject({ ok: true });
+  });
 });
 
 describe("toolRefusal", () => {
