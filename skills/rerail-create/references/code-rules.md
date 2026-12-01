@@ -454,8 +454,10 @@ home, name it instead and report creation anywhere else: that needs no count.
 
 A `.rerail` rule cannot yet carry a `fix`, run in Block, read the agent's tool calls (a command rule:
 [conversation-rules.md](conversation-rules.md)) or take options; `rules add` refuses each. It also cannot use a relation
-`rules test` says is not lowered yet for its language. For those, write a `rerail.policy/v1` JSON draft, and say in the
-read-back why the rule is JSON. `rerail rules test --help` prints the draft format, with an example. In a JSON draft:
+`rules test` says is not lowered yet for its language, or check files of two languages in one rule: its one `.language`
+parses only that language's files (`vue` no `.ts` file, `php` no `.blade.php` template). For those, write a
+`rerail.policy/v1` JSON draft, and say in the read-back why the rule is JSON. `rerail rules test --help` prints the
+draft format, with an example. In a JSON draft:
 
 - **`scope.exclude` is required**, even when empty: `"exclude": []`.
 - **Clause kinds.** `forbid` reports a match in one file. `require_each` reports each subject row that has no matching
