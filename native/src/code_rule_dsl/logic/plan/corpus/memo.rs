@@ -1238,8 +1238,13 @@ impl Content {
     }
 }
 
-/// The most entries a session holds: past it, the memo starts again empty (its entries are a cache).
-const HELD_ENTRIES: usize = 4096;
+/// The most entries a session holds: past it, the memo starts again empty (its entries are a cache). An entry is one
+/// file under one program, and a pack's batch runs a program per group of its rules (decision 0168), so a session holds
+/// programs times files: the Python pack's 317 rules run as 109 programs, over a 155-file project about 17,000 entries.
+/// At 4,096 every run of that session cleared the memo before its last program and parsed every file again (decision
+/// 0727: an unchanged run took as long as the first). A session's memory is bounded where it lives: the product's
+/// resident session child is stopped at its memory budget.
+const HELD_ENTRIES: usize = 1 << 16;
 
 impl Memo<'_> {
     /// `text` as the memo knows it.

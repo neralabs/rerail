@@ -2,6 +2,7 @@
 //! policy that fails, and each finding's span.
 
 use super::{describe, run, spans::{self, FileSpans}};
+use crate::code_rule_dsl::logic::plan::corpus::session::Handle;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -176,6 +177,40 @@ fn a_file_with_bytes_that_are_not_utf8_in_a_literal_is_scanned_and_fails_no_run(
     let finding = |path: &str| result["findings"].as_array().unwrap().iter().find(|f| f["path"] == path).cloned().unwrap();
     assert_eq!(finding("src/text.py")["span"], span_of(MULTI_BYTE, "shout(\"ü\")"));
     assert_eq!(finding("src/binary.py")["span"], span_of("blob = '\u{fffd}\u{fffd}\u{fffd}\u{fffd}'; shout(3)\n", "shout(3)"));
+}
+
+/// `run::run_kept` of `policies` over `root` as a run of `session`, into `out`, which the session keeps from run to run
+/// as the resident child keeps its own (`RrSession`).
+fn run_in_session(session: &Handle, root: &Path, out: &Path, policies: &[PathBuf]) -> Value {
+    let _bound = session.bind();
+    let request = json!({"root": root, "policies": policies, "out": out});
+    serde_json::from_str(&run::run_kept(&request.to_string()).unwrap()).unwrap()
+}
+
+/// A run's findings as (path, line), sorted.
+fn found_at(result: &Value) -> Vec<(String, i64)> {
+    let mut found: Vec<(String, i64)> = result["findings"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_owned(), f["line"].as_i64().unwrap())).collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_sessions_run_after_an_edit_finds_what_a_run_with_nothing_kept_finds() {
+    let root = folder("rr-host-session", &[("a.py", "shout(1)\n"), ("b.py", "x = 1\n")]);
+    let rules = folder("rr-host-session-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT)]);
+    let policies = [rules.join("shout.rerail")];
+    let (kept, out) = (root.with_extension("session"), root.with_extension("session-out"));
+    std::fs::create_dir_all(&out).unwrap();
+    let session = Handle::open(&kept).unwrap();
+    let first = run_in_session(&session, &root, &out, &policies);
+    std::fs::write(root.join("b.py"), "x = 1\nshout(2)\n").unwrap();
+    let after = run_in_session(&session, &root, &out, &policies);
+    let fresh = run_over(&root, &policies);
+    let _ = [&root, &rules, &kept, &out].map(std::fs::remove_dir_all);
+    assert_eq!(found_at(&first), [("a.py".to_owned(), 1)], "{first:#}");
+    assert_eq!(found_at(&after), [("a.py".to_owned(), 1), ("b.py".to_owned(), 2)], "{after:#}");
+    assert_eq!(after["findings"], fresh["findings"]);
+    assert_eq!((&first["paths"], &after["paths"]), (&json!(["a.py", "b.py"]), &json!(["a.py", "b.py"])), "the files each run listed");
 }
 
 /// The span of `needle`'s first place in `text`, as a finding's span gives it (byte and line, 0-based, the column in

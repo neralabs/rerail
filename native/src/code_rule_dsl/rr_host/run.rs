@@ -39,19 +39,41 @@ struct Request {
 /// The policies' run's outcome as JSON: `{findings, failures, files}`. An error where the request does not read or a
 /// failure is no one policy's.
 pub fn run(request: &str) -> Result<String, String> {
-    let request: Request = serde_json::from_str(request).map_err(|e| format!("a .rerail run request: {e}"))?;
     // The runner's child process ends with its run, as a command of the CLI does (decision 0272): its run's end serves
     // the join searches it leaves waiting.
     crate::code_rule_dsl::logic::plan::joins::drain_at_end(true);
+    let request = read(request)?;
+    let ran = ran(&request)?;
+    serde_json::to_string(&json!({"findings": ran.findings, "failures": ran.failures, "files": ran.files})).map_err(|e| e.to_string())
+}
+
+/// [`run`] in a process that runs again after it (an `RrSession`'s, decision 0727): its run's end leaves the join
+/// searches waiting to the process's idle job, as a long-lived caller does (decision 0272). Its outcome also lists
+/// `paths`, the corpus's files as the run's start found them (`corpus::corpus_files`): a file the run read, whose
+/// findings its caller may set against the next run's.
+pub fn run_kept(request: &str) -> Result<String, String> {
+    let request = read(request)?;
+    let listed = crate::code_rule_dsl::logic::plan::corpus::corpus_files(&request.root).map_err(|e| e.to_string())?;
+    let paths: Vec<&String> = listed.by_label.values().flatten().chain(&listed.text).collect();
+    let ran = ran(&request)?;
+    serde_json::to_string(&json!({"findings": ran.findings, "failures": ran.failures, "files": ran.files, "paths": paths})).map_err(|e| e.to_string())
+}
+
+/// The request `request` holds.
+fn read(request: &str) -> Result<Request, String> {
+    serde_json::from_str(request).map_err(|e| format!("a .rerail run request: {e}"))
+}
+
+/// The request's runs (`run_groups`), with the stages every run of the runner shares around them.
+fn ran(request: &Request) -> Result<Outcome, String> {
     // The spans the run's suppressions stage reads are the findings' too: a file is parsed once for both.
     let _shared = super::spans::Shared::enter();
     // The guests the runs make are recorded, so a finding at a guest's node is placed in its file (decision 0725).
     let made = Recording::start();
-    let ran = run_groups(&request, &made);
+    let ran = run_groups(request, &made);
     // The cost samples the run made are written, as the CLI's commands write theirs (decision 0100 §14).
     crate::code_rule_dsl::logic::costs::flush();
-    let ran = ran?;
-    serde_json::to_string(&json!({"findings": ran.findings, "failures": ran.failures, "files": ran.files})).map_err(|e| e.to_string())
+    ran
 }
 
 /// What the request's runs gave together: every finding, every policy that failed, and the most files a run read.
