@@ -104,16 +104,28 @@ export function statusComment(comments, bot) {
   return held.reduce((newest, comment) => (newest === null || comment.createdAt >= newest.createdAt ? comment : newest), null);
 }
 
-/** One line of `git log --first-parent -2 --format=%H%x09%P%x09%an%x09%s`: a commit, its parents, author and subject. */
-function commitLine(line) {
-  const [sha = "", parents = "", author = "", ...subject] = line.split("\t");
-  return { sha, parents: parents.split(" ").filter((parent) => parent !== ""), author, subject: subject.join("\t") };
+/**
+ * The `git log` format every reader of the Release pull request's commits logs with (`releaseCommits`): a commit's
+ * hash, parents, author name, committer name and subject, tab-separated, the subject last, since it may hold a tab.
+ */
+export const COMMITS_FORMAT = "%H%x09%P%x09%an%x09%cn%x09%s";
+
+/** One line of `git log --format=COMMITS_FORMAT`: a commit, its parents, author, committer and subject. */
+export function commitLine(line) {
+  const [sha = "", parents = "", author = "", committer = "", ...subject] = line.split("\t");
+  return { sha, parents: parents.split(" ").filter((parent) => parent !== ""), author, committer, subject: subject.join("\t") };
 }
 
-const isRelease = (commit, bot) => commit !== undefined && commit.author === bot && commit.subject === RELEASE_SUBJECT && commit.parents.length === 1;
+/**
+ * Whether `commit` is `bot`'s own, written and committed: release-pr.yml and the push step both commit as the bot. A
+ * bot commit someone amended keeps the bot as its author but not as its committer, so it is someone else's.
+ */
+const byBot = (commit, bot) => commit.author === bot && commit.committer === bot;
+
+const isRelease = (commit, bot) => commit !== undefined && byBot(commit, bot) && commit.subject === RELEASE_SUBJECT && commit.parents.length === 1;
 
 /** Whether `head` is `bot`'s agent commit with `parent` as its one parent. */
-const isAgentOn = (head, parent, bot) => head.author === bot && AGENT_SUBJECT.test(head.subject) && head.parents.length === 1 && head.parents[0] === parent?.sha;
+const isAgentOn = (head, parent, bot) => byBot(head, bot) && AGENT_SUBJECT.test(head.subject) && head.parents.length === 1 && head.parents[0] === parent?.sha;
 
 /** The Release commit of a branch whose tip is `head` over `parent`: the head itself, the parent under the agent's commit, or null. */
 function releaseOf(head, parent, bot) {
@@ -122,11 +134,11 @@ function releaseOf(head, parent, bot) {
 }
 
 /**
- * Which commits the Release pull request's head is, from `git log --first-parent -2 --format=%H%x09%P%x09%an%x09%s
- * <head>`: `{ kind: "release", head, release, watermark }` when the head is `bot`'s Release commit, or `bot`'s agent
- * commit right on top of it (then `release` is the head's parent); the watermark is the Release commit's parent, main's
- * tip when release-pr.yml rebuilt the branch. Anything else on top, a person's commit included, is
- * `{ kind: "foreign", head }`.
+ * Which commits the Release pull request's head is, from `git log --first-parent -2 --format=COMMITS_FORMAT <head>`:
+ * `{ kind: "release", head, release, watermark }` when the head is `bot`'s Release commit, or `bot`'s agent commit
+ * right on top of it (then `release` is the head's parent), each written and committed by `bot`; the watermark is the
+ * Release commit's parent, main's tip when release-pr.yml rebuilt the branch. Anything else on top, a person's commit
+ * or a bot commit a person amended included, is `{ kind: "foreign", head }`.
  */
 export function releaseCommits(log, bot) {
   const [head, parent] = log.split("\n").filter((line) => line !== "").map(commitLine);

@@ -20,6 +20,7 @@ import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
 import {
   agentCommitSubject,
+  COMMITS_FORMAT,
   HAND_EDIT_NOTE,
   mergedPullRequests,
   packageJsonRefusal,
@@ -151,7 +152,8 @@ describe("statusComment", () => {
 
 describe("releaseCommits", () => {
   const [h, r, m, x] = ["1", "2", "3", "4"].map((digit) => digit.repeat(40));
-  const line = (sha, parents, author, subject) => `${sha}\t${parents}\t${author}\t${subject}`;
+  // One line of `git log --format=COMMITS_FORMAT`: the committer is the author unless named.
+  const line = (sha, parents, author, subject, committer = author) => `${sha}\t${parents}\t${author}\t${committer}\t${subject}`;
   const release = line(r, m, RELEASE_BOT, "Release");
   const agent = line(h, r, RELEASE_BOT, agentCommitSubject(m));
 
@@ -183,6 +185,18 @@ describe("releaseCommits", () => {
     expect(releaseCommits(line(r, m, RELEASE_BOT, "Release\textra"), RELEASE_BOT).kind).toBe("foreign");
   });
 
+  it("is foreign when someone else committed a commit the bot wrote: an amended agent's or Release commit", () => {
+    expect(releaseCommits(`${line(h, r, RELEASE_BOT, agentCommitSubject(m), "someone")}\n${release}`, RELEASE_BOT)).toEqual({ kind: "foreign", head: h });
+    expect(releaseCommits(`${agent}\n${line(r, m, RELEASE_BOT, "Release", "someone")}`, RELEASE_BOT).kind).toBe("foreign");
+    expect(releaseCommits(line(r, m, RELEASE_BOT, "Release", "someone"), RELEASE_BOT).kind).toBe("foreign");
+  });
+
+  it("reads the format every caller logs with: hash, parents, author, committer and subject", () => {
+    expect(COMMITS_FORMAT).toBe("%H%x09%P%x09%an%x09%cn%x09%s");
+    expect(readFileSync(join(here, "../../scripts/release/prep/guard.mjs"), "utf8")).toContain('["log", "-2", `--format=${COMMITS_FORMAT}`, head]');
+    expect(readFileSync(join(here, "../../scripts/release/prep/release-pull.mjs"), "utf8")).toContain('git(["log", "--first-parent", "-2", `--format=${COMMITS_FORMAT}`, head])');
+  });
+
   it("names the agent's commit after the first 10 characters of the watermark", () => {
     expect(agentCommitSubject("0123456789abcdef0123456789abcdef01234567")).toBe("Release prep through 0123456789");
   });
@@ -190,7 +204,8 @@ describe("releaseCommits", () => {
 
 describe("guardRefusal", () => {
   const [h, r, m, x] = ["1", "2", "3", "4"].map((digit) => digit.repeat(40));
-  const line = (sha, parents, author, subject) => `${sha}\t${parents}\t${author}\t${subject}`;
+  // One line of `git log --format=COMMITS_FORMAT`: the committer is the author unless named.
+  const line = (sha, parents, author, subject, committer = author) => `${sha}\t${parents}\t${author}\t${committer}\t${subject}`;
   const release = line(r, m, RELEASE_BOT, "Release");
   const agent = line(h, r, RELEASE_BOT, agentCommitSubject(m));
   const ADVICE = "Run the release-prep workflow (`gh workflow run release-prep.yml`), or wait for it after the rebuild.";
@@ -216,6 +231,12 @@ describe("guardRefusal", () => {
     expect(guardRefusal(`${line(h, r, "someone", agentCommitSubject(m))}\n${release}`)).toContain("by someone");
   });
 
+  it("refuses the bot's release-prep commit that someone else amended, naming who committed it", () => {
+    const reason = guardRefusal(`${line(h, r, RELEASE_BOT, agentCommitSubject(m), "someone")}\n${release}`);
+    expect(reason).toContain(`by ${RELEASE_BOT}, committed by someone.`);
+    expect(guardRefusal(`${agent}\n${line(r, m, RELEASE_BOT, "Release", "someone")}`)).not.toBeNull();
+  });
+
   it("refuses the bot's release-prep commit whose parent is not the bot's Release commit", () => {
     expect(guardRefusal(`${agent}\n${line(r, m, "someone", "Release")}`)).not.toBeNull();
     expect(guardRefusal(`${agent}\n${line(r, m, RELEASE_BOT, "Something else")}`)).not.toBeNull();
@@ -233,6 +254,10 @@ describe("guardRefusal", () => {
       const bare = git(source, "x", "rev-parse", "HEAD");
       git(source, RELEASE_BOT, "commit", "-q", "--allow-empty", "-m", agentCommitSubject("a".repeat(40)));
       const prepped = git(source, "x", "rev-parse", "HEAD");
+      // Amended by a person: the bot stays the author, the person is the committer.
+      git(source, "someone", "commit", "-q", "--amend", "--allow-empty", "--no-edit");
+      const amended = git(source, "x", "rev-parse", "HEAD");
+      expect(git(source, "x", "log", "-1", "--format=%an %cn", amended)).toBe(`${RELEASE_BOT} someone`);
       const cli = join(here, "../../scripts/release/prep/guard.mjs");
       const verdict = (sha) => {
         const clone = join(dir, `clone-${sha.slice(0, 6)}`);
@@ -247,6 +272,7 @@ describe("guardRefusal", () => {
       };
       expect(verdict(prepped)).toBe(0);
       expect(verdict(bare)).toBe(1);
+      expect(verdict(amended)).toBe(1);
     } finally {
       removeFolderSync(dir);
     }

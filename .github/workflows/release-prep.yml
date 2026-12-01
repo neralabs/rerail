@@ -330,7 +330,8 @@ jobs:
           name: release-prep-agent
           path: ${{ runner.temp }}/agent
 
-      # The commit is the app's bot user's, as GitHub attributes it, which the merge guard requires.
+      # The commit is the app's bot user's, as GitHub attributes it, its author and its committer, which the merge guard
+      # requires.
       - name: Commit as the app's bot
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}

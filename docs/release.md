@@ -108,7 +108,8 @@ nothing.
   checked, what it changed, and what needs a person (below).
 - **Merge guard.** While the repository variable `RELEASE_PREP_GUARD` is `on`, CI's `lint` job, and with it the
   required `CI result` check, fails the Release pull request until the release-prep commit is on top of the Release
-  commit (`scripts/release/prep/guard.mjs`). A failed run holds the release until it is re-run.
+  commit (`scripts/release/prep/guard.mjs`). Both must have the bot as author and as committer, so a bot commit
+  someone amended fails it too. A failed run holds the release until it is re-run.
 
 To run it by hand, from `main`:
 
