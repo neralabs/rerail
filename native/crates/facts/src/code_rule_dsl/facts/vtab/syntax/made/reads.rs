@@ -36,6 +36,9 @@ pub(super) struct Layer {
     /// The 16z documents' cache (decision 0353 step 4b, `view::cache`): the batch's (`Docs::cache`), which the host's
     /// reads of its tapes decode into, home `3n` of the directory from the first 16z row: every reader shares it.
     cache: OnceLock<Option<ZCache>>,
+    /// The cache's counts when the batch began to read it (`view::cache::begin`): a cache kept from an earlier batch
+    /// has that one's, and the batch reports its own (`report`).
+    began: OnceLock<rerail_clif::view::cache::Counts>,
     /// The codes' directory as the device reads it (decision 0697): the binary's, wrapped in place for the device
     /// (no copy) where the device's reads are set up, home `2n + 1`'s device address.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -50,6 +53,7 @@ impl Layer {
         Layer {
             rows: (0..n).map(|_| OnceLock::new()).collect(),
             cache: OnceLock::new(),
+            began: OnceLock::new(),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             codes: OnceLock::new(),
             held: std::sync::Mutex::new(Vec::new()),
@@ -72,12 +76,15 @@ impl Layer {
         Ok(r)
     }
 
-    /// Its cache's counts to the profile (the statistics mode's too, where it is on), while it holds its bytes.
+    /// Its cache's counts to the profile, while it holds its bytes: what the batch counted (`began`), with its hit
+    /// rate (`Counts::named`).
     fn report(&self) {
         if let Some(Some(cache)) = self.cache.get()
             && cache.cache.is_held()
         {
-            for (name, n) in cache.counts().named() {
+            let counts = cache.counts();
+            let counts = self.began.get().map_or(counts, |before| counts.since(before));
+            for (name, n) in counts.named() {
                 crate::code_rule_dsl::prof::count(name, n as usize);
             }
         }
@@ -148,6 +155,11 @@ impl Docs {
                 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
                 let buffer = None;
                 let cache = ZCache { cache: Arc::clone(cache), buffer, entry: cache.entry_size() };
+                // The batch begins to read it: a hit on an entry made before is carried, and what it counts from here
+                // is its own (a cache kept from an earlier batch, `syntax::batch_cache`).
+                // SAFETY: the cache's first byte, which it holds; its header's words are written by atomics alone.
+                unsafe { rerail_clif::view::cache::begin(cache.cache.at()) };
+                let _ = self.layer.began.set(cache.counts());
                 // Its home, `3n`: the directory names it (`ViewDir::cache`, its number + 1), by its block's descriptor.
                 let n = super::HOMES * self.len();
                 let r = self.layer.home(cache.cache.at() as u64, cache.cache.bytes()).ok()?;

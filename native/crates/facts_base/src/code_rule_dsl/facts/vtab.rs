@@ -158,7 +158,7 @@ impl ViewInPlace {
         rerail_blocks::descriptor::of_address(host as usize)
     }
 
-    /// Its batches' caches' counts (none without one): for tuning, in the statistics mode (`RERAIL_ZCACHE_STATS`).
+    /// Its batches' caches' counts (none without one), always kept (`view::cache::Counts`).
     pub fn cache_counts(&self) -> Vec<rerail_clif::view::cache::Counts> {
         self.caches.iter().map(ZCache::counts).collect()
     }

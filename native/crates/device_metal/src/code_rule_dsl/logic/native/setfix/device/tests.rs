@@ -1738,9 +1738,8 @@ use rerail_blocks::vector::Vector;
         let rule = format!("pos {n} v0 v1\ntest prefix v0 x:{} 1\nhead v0 v1", hex("foo"));
         db.execute_batch("CREATE TEMP TABLE h0 (c0, c1);").unwrap();
         let spec = ["name dev_verdicts".to_owned(), "device".into(), "rel h0 si empty".into(), format!("seed 0 {}", hex(&rule))].join("\n");
-        // The cache's statistics mode on, so a failure says how it lost a verdict (`view::cache`'s counts).
+        // The cache's counts, so a failure says how it lost a verdict (`view::cache`'s, always kept).
         let counted = std::sync::Arc::clone(super::super::symbols(&db).unwrap().read().unwrap().atoms());
-        counted.kept().count_statistics();
         let kept_counts = move || counted.kept().counts();
         super::super::open(&db, &spec).unwrap();
         super::super::run(&db, "dev_verdicts", 0).unwrap();

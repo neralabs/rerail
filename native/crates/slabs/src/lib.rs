@@ -310,7 +310,7 @@ pub struct DocTable {
 }
 
 impl Drop for DocTable {
-    /// Its cache's counts go to the profile (`zcache.*`), its batch done.
+    /// Its cache's counts go to the profile (`zcache.*`, `Counts::named`), its batch done.
     fn drop(&mut self) {
         if let Some(c) = self.cache_counts() {
             for (name, n) in c.named() {

@@ -70,11 +70,18 @@
 #define CLIF_T_C_MISSES 36u
 #define CLIF_T_C_PROMOTED 40u
 #define CLIF_T_C_ROTATED 44u
-#define CLIF_T_C_STATS 48u
+// Its statistics (decision 0749, step 3'd): sampled lookups, hits and carried hits (a lookup whose slot hash has
+// SAMPLE's bits zero); exact waits, duplicates and the misses' bytes (a u64, its low word first); the batch's first
+// epoch.
+#define CLIF_T_C_LOOKUPS 48u
 #define CLIF_T_C_HITS 52u
 #define CLIF_T_C_WAITED 56u
 #define CLIF_T_C_DUPLICATES 60u
-#define CLIF_T_C_HEAD 64u
+#define CLIF_T_C_CARRIED 64u
+#define CLIF_T_C_BYTES 68u
+#define CLIF_T_C_FIRST 76u
+#define CLIF_T_C_SAMPLE 15u
+#define CLIF_T_C_HEAD 128u
 // A generation's words, then its index (u32 slots) and its entries' offsets (u32s) from INDEX.
 #define CLIF_T_G_STAMP 0u
 #define CLIF_T_G_USED 4u

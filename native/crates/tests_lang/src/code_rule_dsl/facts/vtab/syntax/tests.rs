@@ -3126,7 +3126,7 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
                     // refuses the batch), and one with room.
                     for room in [1u32, 4, 64] {
                     let mut view = view;
-                    let spec = rerail_clif::view::cache::Spec::new(3, room, view.columns[3] as usize).with_stats();
+                    let spec = rerail_clif::view::cache::Spec::new(3, room, view.columns[3] as usize);
                     let cache = alloc::<u8>(spec.bytes()).unwrap();
                     if view.format == rerail_clif::view::F16Z_FORMAT {
                         // SAFETY: the buffer's bytes, shared with the host, not yet read by the device.

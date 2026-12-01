@@ -206,6 +206,20 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
      `3n` and `ViewDir::cache`, a descriptor and an offset, which the join's reads resolve (`view_zcache`). What is
      removed is the views layer's write of `side`: the cache's device address less the tape's, into each 16z
      view. `ViewDir::cache` is kept, not removed as the step list said: it is that header reference.
+   - Done: step 4. The statistics mode (`STATS`, `RERAIL_ZCACHE_STATS`, `Spec::with_stats`,
+     `count_statistics`) is gone: every cache keeps its statistics, in the three lookups alike (the host's
+     `cache::lookup`, the CLIF's `cache_lookup`, the UKL's `clif_tc_get`). The header grows to 128 bytes: exact
+     decodes (`MISSES`), their bytes (`BYTES`, a u64 over two words), waits, duplicates and failures; sampled
+     lookups, hits and carried hits (`LOOKUPS`, `HITS`, `CARRIED`: a lookup whose slot hash has its low 4 bits
+     zero, `SAMPLE`); and the batch's first epoch (`FIRST`, which `init` sets and `cache::begin` sets again where a
+     batch reads a cache kept from another). A carried hit is one on a generation older than `FIRST`: an entry
+     of the earlier batch still in the generation that was the head when this one began counts as this batch's,
+     so carried hits are a lower bound. `Counts::named` reports the sampled counts scaled by 16, the bytes in KiB
+     and the hit rate in thousandths (`zcache.hit_permille`); the slabs' batch at its drop, the views layer at its
+     release, each what it counted since it began (`Counts::since`), so a cache two batches share is not counted
+     twice. Not done: decodes per 16z node read. No read counts the nodes it reads; `zcache.misses` against
+     `zcache.blocks` (the batch's 16z blocks) gives decodes per block. Test:
+     `the_hosts_and_the_jits_lookups_count_alike`.
 3. The join program: `Job` and its records of `SlabRef`s; the kernels bind slots and resolve at a job's start; size
    scripts, sort and scan descriptors by slot and offset; `Rebase`/`readdress` removed.
 4. The atoms directory, the `has` sets, the fused joins' job table.
