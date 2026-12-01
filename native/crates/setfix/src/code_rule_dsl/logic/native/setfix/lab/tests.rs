@@ -49,6 +49,10 @@ use rerail_blocks::vector::Vector;
         let dir = std::env::var("RERAIL_RELATIONAL_LAB_REPLAY").expect("RERAIL_RELATIONAL_LAB_REPLAY");
         let mut captures: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "sqlite") && p.file_name().is_some_and(|n| n != "atoms.sqlite")).collect();
         captures.sort();
+        // `RERAIL_RELATIONAL_LAB_ONLY`: the captures whose names hold it (a profile of one).
+        if let Ok(only) = std::env::var("RERAIL_RELATIONAL_LAB_ONLY") {
+            captures.retain(|p| p.file_name().is_some_and(|n| n.to_string_lossy().contains(&only)));
+        }
         let (mut same, mut all) = (0, 0);
         // Each class part of every capture, walk against class (`profile_parts`), for the summary at the end.
         let mut parts: Vec<PartProfile> = Vec::new();
@@ -58,6 +62,10 @@ use rerail_blocks::vector::Vector;
         let mut device = Device::default();
         println!("{:>9} {:>9} {:>10}  {:<5} capture", "cpu ms", "solve ms", "rows", "rows");
         for path in captures {
+            // A run of its own (decision 0442), as the engine's every call is: the run's settings read once as it first
+            // needs them, not from the environment at each read (outside a run, `profile::setting` reads each time; a
+            // hot path's then measured the environment).
+            let _run = rerail_prof::code_rule_dsl::logic::profile::test_run();
             let store = crate::code_rule_dsl::fixtures::temp();
             drop(crate::content_store::ContentStore::open(&store).unwrap());
             let db = Connection::open(&store).unwrap();
@@ -135,7 +143,12 @@ use rerail_blocks::vector::Vector;
             println!("  {}", path.file_name().unwrap().to_string_lossy());
             // The walk's rows, which the class's must be, whether or not the replay gives the run's.
             let mut walked: Option<Vec<Vec<String>>> = None;
+            // `RERAIL_RELATIONAL_LAB_SIDES=walk` or `class`: that side's runs alone (a profile of one side).
+            let sides = std::env::var("RERAIL_RELATIONAL_LAB_SIDES").ok();
             for (label, class) in [("walk", false), ("class", true)] {
+                if sides.as_deref().is_some_and(|s| s != label) {
+                    continue;
+                }
                 let (mut best, mut best_p) = (f64::INFINITY, f64::INFINITY);
                 let mut same = Vec::new();
                 let mut each = Vec::new();
