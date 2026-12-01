@@ -4160,9 +4160,11 @@ use rerail_blocks::vector::Vector;
                     let r = report.as_ref().expect("a device run");
                     assert!(r.refused.is_none(), "{f}: read on the device: {r:?}");
                     // The head's text of any length made by the join's stage itself (`mj::ARITH_NODE_TEXT`); the
-                    // long-text twin's, and one an atom's key reads (its atom found), by a stage of its own.
+                    // long-text twin's, and one an atom's key reads (its atom found), by a stage of its own. Where a
+                    // class may run the stage (the CPU device, `classes_on`), its parts make the text in a copy stage
+                    // of its own (`device_call`).
                     if !negated {
-                        assert_eq!(r.stages, if f == "rr_node_text_any" { 1 } else { 2 }, "{f}: its text made in the join's stage or its own: {r:?}");
+                        assert_eq!(r.stages, if f == "rr_node_text_any" && !super::classes_on() { 1 } else { 2 }, "{f}: its text made in the join's stage or its own: {r:?}");
                     }
                 }
                 let counts = super::super::step_counts(&db, "node_text").unwrap();
@@ -4213,7 +4215,8 @@ use rerail_blocks::vector::Vector;
                     // A stranger's run is read on the device or refused, never a row dropped (the rows below).
                     if extra.is_none() {
                         assert!(r.refused.is_none(), "{what}: read on the device: {r:?}");
-                        assert_eq!(r.stages, 2, "{what}: the text made in the view's stage: {r:?}");
+                        // A class's parts make it in a copy stage of their own (`classes_on`, `device_call`).
+                        assert_eq!(r.stages, if super::classes_on() { 3 } else { 2 }, "{what}: the text made in the view's stage: {r:?}");
                     }
                 }
                 let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();

@@ -1914,12 +1914,20 @@ fn evict_idle_reserved() -> bool {
 /// cannot read is found by no address: nothing binds it by one): an idle one of the same (`Recycled`), mapped to
 /// `mapped` at least, where there is one.
 fn reserve(device: &rerail_device::device::Device, bytes: usize, mapped: usize, host_reads: bool) -> Result<Reservation, Error> {
+    reserve_as(device, bytes, mapped, host_reads, true)
+}
+
+/// `reserve`, taking an idle one only where `recycle`: a first arena a test sizes is mapped to its size alone, as a
+/// fresh one is (an idle one is mapped as far as its last batch's claims reached, so the test's claims never park).
+fn reserve_as(device: &rerail_device::device::Device, bytes: usize, mapped: usize, host_reads: bool, recycle: bool) -> Result<Reservation, Error> {
     static EVICTOR: std::sync::Once = std::sync::Once::new();
     EVICTOR.call_once(|| rerail_accel::gpu::shared::set_evictor(evict_idle_reserved));
     let key = IdleKey { bytes, host_reads, device: std::mem::discriminant(device) };
-    let idle = {
+    let idle = if recycle {
         let mut idle = IDLE_RESERVED.lock().expect("the idle reservations");
         idle.iter().rposition(|(k, _)| *k == key).map(|i| idle.remove(i).1)
+    } else {
+        None
     };
     let r = match idle {
         Some(r) if r.map(mapped).map_err(|_| Error::BackendCapacity)? => r,
@@ -4660,7 +4668,9 @@ impl Batch {
                     return Err(Error::BackendCapacity);
                 }
                 let held = if self.reserve_arena {
-                    let mut r = reserve(device, ARENA_MAX, room, self.host_reads)?;
+                    // A first arena a test sizes is its own (not an idle one, mapped further): its claims park as a
+                    // larger one's would.
+                    let mut r = reserve_as(device, ARENA_MAX, room, self.host_reads, sizes.arena.is_none())?;
                     // A reservation that cannot grow (`Reserved::grows`: a backend with no reservation) is an allocation
                     // of its first pages: those are the floor too, so a program past them runs again in one as large as
                     // its claims wanted. Before, the floor was dropped wherever mapping commits memory: on the M3
