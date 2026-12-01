@@ -603,10 +603,11 @@ impl Rows {
         if lo >= hi {
             return lo;
         }
-        if self.col(c).has_runs() && key >= 0 {
-            if let Some(at) = self.lower_bound_in_runs(c, lo, hi, key) {
-                return at;
-            }
+        if self.col(c).has_runs()
+            && key >= 0
+            && let Some(at) = self.lower_bound_in_runs(c, lo, hi, key)
+        {
+            return at;
         }
         let ml = self.min_log;
         let r = self.reader(c);

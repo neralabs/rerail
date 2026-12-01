@@ -7,7 +7,8 @@
 //   ROWS   Part 2b: each run's rows written once, by the grammar's walk from its place (Part 1's), its first node and
 //          the start before it (Part 2a's), the frames open at its start it closes or writes into (the frame walk's),
 //          the levels below its start B's; each side entry's row marked in its list's mask, the entry kept.
-//   PLACE  Part 2c: each block's kept entries at their ranks among their lists' rows; each list's count.
+//   PLACE  Part 2c: each block's kept entries at their ranks among their lists' rows; each list's count. A SIMD group a
+//          block, the file's nodes Part 1's total.
 
 #pragma once
 
@@ -119,10 +120,10 @@ UKL_INLINE void ukl_p2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
             ukl_p2_lane(&b, blk + at[4], j, t, kept);
         return;
     }
-    uint32_t n = row[2];
-    if (j < (n + CLIF_W_Z - 1u) / CLIF_W_Z) {
-        uint32_t to = (j + 1u) * CLIF_W_Z < n ? (j + 1u) * CLIF_W_Z : n;
-        ukl_wmid_place(t, 0u, kept, j * CLIF_W_Z, to);
-        ukl_wmid_end_block(t, 0u, j);
+    // A SIMD group a block (`j`'s group), its nodes Part 1's file total.
+    uint32_t n = ukl_p1_sum(&b, b.chunks)[1], blk_ = j / UKL_SIMD_WIDTH;
+    if (blk_ < (n + CLIF_W_Z - 1u) / CLIF_W_Z) {
+        uint32_t rows = n - blk_ * CLIF_W_Z < CLIF_W_Z ? n - blk_ * CLIF_W_Z : CLIF_W_Z;
+        ukl_wmid_place_sg(t, 0u, kept, blk_, rows, j % UKL_SIMD_WIDTH);
     }
 }

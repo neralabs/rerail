@@ -518,7 +518,14 @@ impl Lp<'_, '_> {
                 {
                     bytes.retain(|b| first.contains(b));
                 }
-                let _ = write!(out, "{} => {{\nlet end = {};\n{}}}\n", pattern(&bytes), self.end_code(name, &end)?, code(*a, T::Word)?);
+                // A run's end, where the writer keeps the token pass's answer and it is a leaf (`short`): its end, the
+                // run's bytes not read again (its check the token pass's).
+                let end_at = if matches!(end, End::Run) {
+                    format!("let mut end = 0usize;\nif let Some((te, tn)) = d.short(i) {{\nif tn == 1 {{\nend = te;\n}}\n}}\nif end == 0 {{\nend = {};\n}}\n", self.end_code(name, &end)?)
+                } else {
+                    format!("let end = {};\n", self.end_code(name, &end)?)
+                };
+                let _ = write!(out, "{} => {{\n{end_at}{}}}\n", pattern(&bytes), code(*a, T::Word)?);
             }
         }
         let _ = write!(out, "_ => {{\n{otherwise}}}\n}}\n");

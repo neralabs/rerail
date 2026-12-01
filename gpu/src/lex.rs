@@ -133,23 +133,79 @@ impl Lexer {
     /// the row's word, then placed; `rows` its row (`UKL_P2_ROW` words: the state's byte, the kept entries' word, its
     /// nodes). Two launches, a thread a span, then a thread a block.
     pub fn part2(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, aux: &crate::device::Buffer, rows: &crate::device::Buffer, nodes: usize) {
+        for phase in 0..2 {
+            self.part2_phase(q, kept, lex, wt, aux, rows, nodes, phase);
+        }
+    }
+
+    /// Part 2's phase `phase` (0: Part 2b, 1: Part 2c), as `part2`; a barrier after.
+    #[allow(clippy::too_many_arguments)]
+    pub fn part2_phase(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, aux: &crate::device::Buffer, rows: &crate::device::Buffer, nodes: usize, phase: u32) {
         let sw = crate::device::simd_width() as usize;
         // `lex`'s tier 1 row alone, as a batch of one.
         let file = kept.get("Part 2's file", 24);
         words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
-        for (phase, groups) in [(0u32, lex.rchunks), (1, nodes.div_ceil(1024).div_ceil(sw).max(1))] {
-            crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_p2", self.grammar.name)).unwrap())
-                .value("args", &BArgs { n: groups as u32, phase })
-                .buffer("blk", &lex.src)
-                .buffer("files", &file)
-                .buffer("wt", wt)
-                .buffer("aux", aux)
-                .buffer("rows", rows)
-                .run(&[groups as u64, 1], &[sw as u64, 1])
-                .unwrap();
-            // Part 2c reads every run's marks and kept entries: the queue may run launches at once.
-            q.barrier();
-        }
+        // Part 2b a lane a run; Part 2c a SIMD group a block.
+        let groups = if phase == 0 { lex.rchunks } else { nodes.div_ceil(1024).max(1) };
+        crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_p2", self.grammar.name)).unwrap())
+            .value("args", &BArgs { n: groups as u32, phase })
+            .buffer("blk", &lex.src)
+            .buffer("files", &file)
+            .buffer("wt", wt)
+            .buffer("aux", aux)
+            .buffer("rows", rows)
+            .run(&[groups as u64, 1], &[sw as u64, 1])
+            .unwrap();
+        // Part 2c reads every run's marks and kept entries: the queue may run launches at once.
+        q.barrier();
+    }
+
+    /// Tier 2's finish on the device (`<ukl/finish_run.h>`) for a file whose writer's region holds `region` bytes and
+    /// whose tape has at most `most` blocks: its pool (the runner's header and the program's, the blocks' and the
+    /// pieces' trees), arrivals, arrays and 16z's tape laid, the header set for a new run.
+    pub fn fin_lay(&self, kept: &mut Kept, most: usize, region: usize) -> Fin {
+        let most = most.max(1);
+        // A tree's nodes of `n` leaves (`UKL_PH_NODES`).
+        let nodes = |n: usize| 2 * n + 40;
+        let (tbv, tzv) = (FIN_H, FIN_H + 5 * nodes(most) + 10 * most);
+        let (tbs, tzs) = (FIN_H + 5 * nodes(most), tzv + nodes(4 * most));
+        let words = tzs + 8 * most;
+        let ms = nodes(4 * most);
+        let zroom = region + 9 * 4 * most + 256;
+        let pool = kept.get("the finish's pool", 4 * words);
+        let meet = kept.meet("the finish's arrivals", 2 * ms);
+        let arrays = kept.get("the finish's arrays", 4 * 40 * most);
+        let z = kept.get("the finish's 16z tape", zroom);
+        let row = kept.get("the finish's row", 4 * FIN_ROW);
+        words_of(&row, FIN_ROW).fill(0);
+        let h = words_of(&pool, FIN_H);
+        h.fill(0);
+        (h[0], h[1]) = (kept.next_epoch(), ms as u32);
+        h[PH_H..PH_H + 6].copy_from_slice(&[most as u32, zroom as u32, tbv as u32, tbs as u32, tzv as u32, tzs as u32]);
+        Fin { pool, meet, arrays, z, row, most, zroom }
+    }
+
+    /// The finish's phase `phase` (`UKL_FIN_PH_*`) for `lex`'s file, its writer's region `wt`; a barrier after.
+    pub fn fin(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, fin: &Fin, phase: u32) {
+        let sw = crate::device::simd_width() as u64;
+        let file = kept.get("the finish's file", 24);
+        words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
+        // Each phase's items by ticket: any grid is right; 16z's a SIMD group a piece.
+        let group = phase >= FIN_ZKEY;
+        let (name, groups, width) = if group { ("zfin", (4 * fin.most as u64 + 64).min(1024), sw) } else { ("fin", 256, 64) };
+        crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_{name}", self.grammar.name)).unwrap())
+            .value("args", &BArgs { n: groups as u32, phase })
+            .buffer("blk", &lex.src)
+            .buffer("files", &file)
+            .buffer("wt", wt)
+            .buffer("pool", &fin.pool)
+            .buffer("meet", &fin.meet)
+            .buffer("arrays", &fin.arrays)
+            .buffer("z", &fin.z)
+            .buffer("rows", &fin.row)
+            .run(&[groups, 1], &[width, 1])
+            .unwrap();
+        q.barrier();
     }
 
     pub fn new(grammar: Grammar, opts: Options) -> Result<Lexer, String> {
@@ -475,6 +531,42 @@ impl Kept {
 }
 
 /// A buffer's first `n` words, written in place (the host's view of the device's memory).
+/// The phases runner's header words (`UKL_PH_H`), and the finish's (`UKL_FIN_H`, `UKL_FIN_ROW`, its first 16z phase).
+const PH_H: usize = 200;
+const FIN_H: usize = PH_H + 40;
+const FIN_ROW: usize = 5;
+pub const FIN_ZKEY: u32 = 4;
+
+/// A file's finish on the device (`Lexer::fin_lay`): its pool, arrivals, arrays and 16z tape, its row, its blocks'
+/// room and 16z's.
+pub struct Fin {
+    pub pool: crate::device::Buffer,
+    pub meet: crate::device::Buffer,
+    pub arrays: crate::device::Buffer,
+    pub z: crate::device::Buffer,
+    row: crate::device::Buffer,
+    pub most: usize,
+    pub zroom: usize,
+}
+
+impl Fin {
+    /// The pool's header: the first failure (0 none), whether the tape finished, 16z's end.
+    pub fn verdict(&self) -> (u32, u32, u32) {
+        let h = words_of(&self.pool, FIN_H);
+        (h[2], h[PH_H + 15], h[PH_H + 17])
+    }
+
+    /// 16z's tape, its first `end` bytes.
+    pub fn z_bytes(&self, end: usize) -> Vec<u8> {
+        assert!(end <= self.zroom);
+        // SAFETY: the buffer holds `zroom` bytes; no launch runs while the host reads them.
+        unsafe { std::slice::from_raw_parts(self.z.contents().cast::<u8>(), end).to_vec() }
+    }
+}
+
+/// A buffer's first `n` words, for the host to write or read between launches: the buffer is the device's memory,
+/// shared by handle, not owned by the reference.
+#[allow(clippy::mut_from_ref)]
 pub fn words_of(b: &crate::device::Buffer, n: usize) -> &mut [u32] {
     assert!(n * 4 <= b.length() as usize);
     // SAFETY: the buffer holds `n` words; no launch runs while the host writes them.

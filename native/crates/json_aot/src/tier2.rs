@@ -438,7 +438,15 @@ let end = s + 4;
 e = token(d, &mut i, n[3], s, end);
 }
 0x2d | 0x30..=0x39 => {
-let end = number_end(src, s)?;
+let mut end = 0usize;
+if let Some((te, tn)) = d.short(i) {
+if tn == 1 {
+end = te;
+}
+}
+if end == 0 {
+end = number_end(src, s)?;
+}
 e = token(d, &mut i, n[4], s, end);
 }
 _ => {

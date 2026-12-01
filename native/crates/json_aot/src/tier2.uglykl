@@ -309,10 +309,13 @@ uint32_t end = (s + 4u);
 e = json_t2_token_Tok(d, (&i), n[3u], s, end);
 }
 else if ((m0_ == 0x2du || (m0_ >= 0x30u && m0_ <= 0x39u))) {
+uint32_t end = 0u;
+if ((end == 0u)) {
 json_t2_R t2_ = json_t2_number_end(src, s);
 if (!t2_.ok)
 return t2_;
-uint32_t end = t2_.v;
+end = t2_.v;
+}
 e = json_t2_token_Tok(d, (&i), n[4u], s, end);
 }
 else {
@@ -918,10 +921,19 @@ uint32_t end = (s + 4u);
 e = json_t2_token_P1(d, (&i), n[3u], s, end);
 }
 else if ((m0_ == 0x2du || (m0_ >= 0x30u && m0_ <= 0x39u))) {
+uint32_t end = 0u;
+uint32_t te = 0u, tn = 0u;
+if (UklP1_short(d, starts, i, &te, &tn)) {
+if ((tn == 1u)) {
+end = te;
+}
+}
+if ((end == 0u)) {
 json_t2_R t2_ = json_t2_number_end(src, s);
 if (!t2_.ok)
 return t2_;
-uint32_t end = t2_.v;
+end = t2_.v;
+}
 e = json_t2_token_P1(d, (&i), n[4u], s, end);
 }
 else {
@@ -1558,10 +1570,19 @@ uint32_t end = (s + 4u);
 e = json_t2_token_P2(d, (&i), n[3u], s, end);
 }
 else if ((m0_ == 0x2du || (m0_ >= 0x30u && m0_ <= 0x39u))) {
+uint32_t end = 0u;
+uint32_t te = 0u, tn = 0u;
+if (UklP2_short(d, starts, i, &te, &tn)) {
+if ((tn == 1u)) {
+end = te;
+}
+}
+if ((end == 0u)) {
 json_t2_R t2_ = json_t2_number_end(src, s);
 if (!t2_.ok)
 return t2_;
-uint32_t end = t2_.v;
+end = t2_.v;
+}
 e = json_t2_token_P2(d, (&i), n[4u], s, end);
 }
 else {
@@ -1990,5 +2011,51 @@ DEFINE_KERNEL2(tier2, json_t2_p2,
 {
 #if UKL_T1_SHAPE == 2
     ukl_p2_thread(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, args.phase, c * UKL_SIMD_WIDTH + lid);
+#endif
+}
+
+// The finish (`<ukl/finish_run.h>`): MAKE, F1, F2 + Z1 and Z2, a lane an item (`json_t2_fin`), and 16z's three, a SIMD
+// group an item with its LZ4 table in threadgroup memory (`json_t2_zfin`); each phase's items taken by ticket, the grid's
+// rows the files.
+#include <ukl/finish_run.h>
+
+DEFINE_KERNEL2(tier2, json_t2_fin,
+               ARGS,     json_t2_BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               RWBUFFER, uint8_t,  wt,     "[n]",
+               RWBUFFER, uint32_t, pool,   "[n]",
+               RWBUFFER, uint32_t, meet,   "[n]",
+               RWBUFFER, uint32_t, arrays, "[n]",
+               RWBUFFER, uint8_t,  z,      "[n]",
+               ROBUFFER, uint32_t, rows,   "[5 * nf]",
+               TGID1,    uint32_t, file,   ,
+               LANE,     uint16_t, lane,   )
+{
+#if UKL_T1_SHAPE == 2
+    UklPh r;
+    ukl_fin_init(&r, blk, files + 6u * file, wt, pool, meet, arrays, z, (UKL_LOCAL uint32_t*)0, rows + UKL_FIN_ROW * file, args.phase);
+    ukl_ph_worker(&r, lane __UKL_ARGS);
+#endif
+}
+
+DEFINE_KERNEL2(tier2, json_t2_zfin,
+               ARGS,     json_t2_BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               RWBUFFER, uint8_t,  wt,     "[n]",
+               RWBUFFER, uint32_t, pool,   "[n]",
+               RWBUFFER, uint32_t, meet,   "[n]",
+               RWBUFFER, uint32_t, arrays, "[n]",
+               RWBUFFER, uint8_t,  z,      "[n]",
+               ROBUFFER, uint32_t, rows,   "[5 * nf]",
+               SHARED,   uint32_t, table,  UKL_LZ4E_TABLE,
+               TGID1,    uint32_t, file,   ,
+               LANE,     uint16_t, lane,   )
+{
+#if UKL_T1_SHAPE == 2
+    UklPh r;
+    ukl_fin_init(&r, blk, files + 6u * file, wt, pool, meet, arrays, z, table, rows + UKL_FIN_ROW * file, args.phase);
+    ukl_ph_worker_sg(&r, lane __UKL_ARGS);
 #endif
 }

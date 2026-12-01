@@ -774,6 +774,44 @@ and nodes; a content never starts at a piece's first byte, so a string whose one
 a 4.6 MB file of 70 strings of 66 KB went from 57 ms to 1.15 ms on the M5. A string with escapes is still walked by
 its run's lane: its pieces' places are no answer's.
 
+### 23. Step 4 on runs: the blocks made, F and Z, and 16z on the device, from Part 2's rows (2026-11-30)
+
+`<ukl/finish_run.h>` (by hand: generic over the grammar, the language's widths and code table the writer's) is the
+finish of step 4 as it was built on the old program (§19), over `<ukl/phases_run.h>`'s runner (items by ticket, trees by
+arrival) and laid by the host from the blocks' room (`Fin` in the GPU crate's `lex.rs`), not by a printed layout:
+
+- MAKE: each block made from Part 1's file total (`ukl_p1_sum` past the last chunk: the nodes, the last node's start),
+  before Part 2b writes rows into them; the host no longer makes them.
+- F1: each block (Part 2c ended it) made final, the last one ending the middle; F2 + Z1 the tail from the blocks' tree;
+  Z2 each block's lists and faults where they go, and the newline index.
+- 16z: ZKEY, ZSTORE, ZPLACE, a SIMD group a piece, repeats by the table of keys (no sort).
+
+Two kernels printed beside Part 2's (`{p}fin`, a lane an item; `{p}zfin`, a SIMD group an item, its LZ4 table in
+threadgroup memory). The writer from the middle's read of a run's end (a number: its `{kind}_end`) now asks the token
+pass's answer first, as a string's does (§22): one long number went from 92 ms to 0.04 ms in Part 2b.
+
+Tests: `json_tier2_part1`'s 45 files go from the bytes to the finished tape on the device, each the serial tape byte for
+byte, and to 16z, each the CPU's phases' (`finish_by_phases_with` and `lz4_greedy`) over the same middle-written
+blocks. `json_tier1_pathological` times each phase to the tape and 16z, and checks the tape against the serial one.
+
+Part 2c is now a SIMD group a block (`ukl_wmid_place_sg`, the place and the count at once): the lanes take consecutive
+rows, so their kept entries and stores share lines and pages. A thread a block touched as many pages at once as there
+were blocks; on the GB10 (the host's pageable memory, read through the GPU's page tables) the translations thrashed:
+Part 2c took 10.4 s at 200 MB and 2.8 ms at 20 MB, 161 K cycles a load (ncu). Now 6.4 ms at 200 MB.
+
+200 MB of ordinary JSON (`json_of`, 56 M records, 56 M nodes), each phase's GPU time, a command buffer a phase:
+
+| GPU | tier 1, tokens, B, Part 1 | Part 2b | Part 2c | MAKE, F, Z | the tape | 16z more |
+|---|---|---|---|---|---|---|
+| M5 | 24.4 ms | 102.6 | 0.9 | 3.0 | 131.1 ms (1600 MB/s) | 17.9 ms |
+| M3 | 36.1 | 149.8 | 1.2 | 4.3 | 191.4 (1096 MB/s) | 44.5 |
+| GB10 | 31.0 | 236.7 | 6.4 | 34.4 | 308.5 (680 MB/s) | 47.4 |
+| M1 Max | 104.8 | 674.2 | 4.8 | 27.3 | 811.1 (259 MB/s) | 123.3 |
+
+The mini ran out of GPU memory at 200 MB in Part 2b: its kept entries are laid at 32 bytes a node (`ukl_wmid_kept_at`,
+1.8 GB here), most of them never written. Part 2b is the cost now: three quarters of the tape's time everywhere.
+A string with escapes is still walked by one lane (2 MB of `ab\n` strings: 2.8 s in Part 2b on the M5).
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

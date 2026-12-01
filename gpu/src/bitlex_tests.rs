@@ -609,6 +609,10 @@ fn json_tier1_pathological() {
             assert_eq!(got[r], [w.end, w.kind, w.nodes, w.last, w.err], "{name}: record {r}'s token");
         }
         let longs = lex.long_tokens();
+        // Tier 2's refusal and Part 1's file total (its nodes), read before the timed rounds lay their own runs.
+        let places = rerail_json_aot::middle::STEP_PLACES;
+        let t2_refused = lex.b_refusal().is_some() || lex.p1_err(crate::device::simd_width() as usize, places).is_some();
+        let nodes = lex.p1_sum(count.div_ceil(lx.opts.run).div_ceil(crate::device::simd_width() as usize).max(1), places)[1] as usize;
         let (fs, inputs) = (vec![f], vec![input]);
         let Rounds { gpu, phases, both, .. } = device_rounds(&mut q, &lx, &mut kept, &fs, &inputs);
         let mbs = |secs: f64| fs[0].len() as f64 / secs / 1e6;
@@ -628,6 +632,71 @@ fn json_tier1_pathological() {
             1e3 * gpu,
             mbs(gpu),
             mbs(phases[3])
+        );
+        // The rest of tier 2 to the finished tape, then 16z, on the device: the blocks made, Part 2b and 2c, F1,
+        // F2 + Z1, Z2, ZKEY, ZSTORE, ZPLACE; each phase's GPU time (a command buffer a phase), the best of three
+        // rounds. The tape is the serial walk's.
+        if t2_refused {
+            eprintln!("  {name:16} tier 2 refused it");
+            continue;
+        }
+        let lang = json_lang();
+        let mut best = [f64::MAX; 9];
+        let (mut sizes, mut checked) = ((0usize, 0usize), false);
+        for _ in 0..3 {
+            let mut mw = json_writer(&lang, &fs[0]);
+            mw.reserve_run(nodes.max(1), (1024 + 1) * 3 + 1);
+            mw.final_as_written();
+            mw.reserve_device_finish(nodes.max(1));
+            let len = mw.device_region_len();
+            let wt = kept.get("Part 2's region", len);
+            // SAFETY: the buffer holds `len` bytes; no launch runs while the host writes it.
+            mw.device_region_into(unsafe { std::slice::from_raw_parts_mut(wt.contents().cast::<u8>(), len) });
+            let aux = kept.get("Part 2's kept entries", 4 * 2 * 4 * 1024 * nodes.div_ceil(1024).max(1));
+            let rows = kept.get("Part 2's row", 12);
+            crate::lex::words_of(&rows, 3).copy_from_slice(&[0, 0, nodes as u32]);
+            let fin = lx.fin_lay(&mut kept, nodes.div_ceil(1024), len);
+            for (k, b) in best.iter_mut().enumerate() {
+                let g = crate::device::gpu_seconds_awaited();
+                match k {
+                    0 => lx.fin(&mut q, &mut kept, &lex, &wt, &fin, 0),
+                    1 | 2 => lx.part2_phase(&mut q, &mut kept, &lex, &wt, &aux, &rows, nodes, k as u32 - 1),
+                    _ => lx.fin(&mut q, &mut kept, &lex, &wt, &fin, k as u32 - 2),
+                }
+                q.flush().await_().unwrap_or_else(|e| panic!("{name}: phase {k} of the rest of tier 2 and 16z ({nodes} nodes): {e}"));
+                *b = b.min(crate::device::gpu_seconds_awaited() - g);
+            }
+            let (failed, done, end) = fin.verdict();
+            assert_eq!((failed, done), (0, 1), "{name}: the finish's failure, and whether the tape finished");
+            if !checked {
+                // SAFETY: as above; the launches are done.
+                mw.from_device_region(unsafe { std::slice::from_raw_parts(wt.contents().cast::<u8>(), len) });
+                let got = mw.finished_on_device().unwrap_or_else(|e| panic!("{name}: the tape's finish: {e:?}")).tape.as_bytes().to_vec();
+                let mut sw_ = json_writer(&lang, &fs[0]);
+                rerail_json_aot::parse_lexed(&inputs[0], &typed.lexed, &mut sw_).expect("the serial walk");
+                let want = sw_.finish().expect("the serial tape").tape.as_bytes().to_vec();
+                assert!(got == want, "{name}: the device's tape ({} bytes) is not the serial one ({} bytes)", got.len(), want.len());
+                (sizes, checked) = ((got.len(), end as usize), true);
+            }
+        }
+        let tier2: f64 = best[..6].iter().sum();
+        let z: f64 = best[6..].iter().sum();
+        eprintln!(
+            "  {name:16} {nodes:9} nodes: MAKE {:6.2} Part 2b {:7.2} Part 2c {:6.2} F1 {:6.2} F2 {:6.2} Z2 {:6.2} ms; 16z: ZKEY {:7.2} ZSTORE {:6.2} ZPLACE {:7.2} ms; the tape (the serial one, {} bytes) {:8.2} ms GPU from the bytes ({:6.0} MB/s), 16z ({} bytes) {:8.2} ms more",
+            1e3 * best[0],
+            1e3 * best[1],
+            1e3 * best[2],
+            1e3 * best[3],
+            1e3 * best[4],
+            1e3 * best[5],
+            1e3 * best[6],
+            1e3 * best[7],
+            1e3 * best[8],
+            sizes.0,
+            1e3 * (gpu + tier2),
+            mbs(gpu + tier2),
+            sizes.1,
+            1e3 * z
         );
     }
 }
@@ -1188,7 +1257,7 @@ fn json_tier2_part1() {
     all.push(format!("[{}]", vec!["[]"; 2000].join(", ")).into_bytes());
     all.push(format!("[{}]", vec!["{}"; 2000].join(",")).into_bytes());
     all.push(json_of(300_000, 3));
-    let (mut runs, mut spans_seen, mut refused, mut frames, mut reruns, mut walked, mut tapes) = (0, 0usize, 0, 0usize, 0usize, 0usize, 0usize);
+    let (mut runs, mut spans_seen, mut refused, mut frames, mut reruns, mut walked, mut tapes, mut ztapes) = (0, 0usize, 0, 0usize, 0usize, 0usize, 0usize, 0usize);
     let lang = json_lang();
     for (blocks, run) in [(2usize, 32usize), (1, 3), (16, 7)] {
         let lx = lexer(Options { span: blocks, run, ..Options::from_env() });
@@ -1262,8 +1331,9 @@ fn json_tier2_part1() {
                     }
                     walked += wanted.len();
                 }
-                // Part 2b and 2c: each span's rows written once from its place, its side entries placed; the tape the
-                // serial tape byte for byte (the CPU's `end_middle` and finish after).
+                // The blocks made, Part 2b and 2c (each span's rows written once from its place, its side entries placed),
+                // then F and Z: the tape finished on the device, the serial tape byte for byte; then 16z, the CPU's
+                // phases' 16z with the device's encoder.
                 let mut sw_ = json_writer(&lang, f);
                 let want = rerail_json_aot::parse_lexed(&buf, &rerail_json_aot::lex(&buf, n), &mut sw_).ok().map(|()| sw_.finish().expect("the serial tape").tape.as_bytes().to_vec());
                 let want = want.expect("the serial walk refused where Part 1 did not");
@@ -1271,7 +1341,7 @@ fn json_tier2_part1() {
                 let mut mw = json_writer(&lang, f);
                 mw.reserve_run(nodes.max(1), (1024 + 1) * 3 + 1);
                 mw.final_as_written();
-                mw.make_blocks(nodes).unwrap_or_else(|e| panic!("{}", at(&e)));
+                mw.reserve_device_finish(nodes.max(1));
                 let len = mw.device_region_len();
                 let wt = kept.get("Part 2's region", len);
                 // SAFETY: the buffer holds `len` bytes; no launch runs while the host writes it.
@@ -1279,12 +1349,18 @@ fn json_tier2_part1() {
                 let aux = kept.get("Part 2's kept entries", 4 * 2 * 4 * 1024 * nodes.div_ceil(1024).max(1));
                 let rows = kept.get("Part 2's row", 12);
                 crate::lex::words_of(&rows, 3).copy_from_slice(&[0, 0, nodes as u32]);
+                let fin = lx.fin_lay(&mut kept, nodes.div_ceil(1024), len);
+                lx.fin(&mut q, &mut kept, &lex, &wt, &fin, 0);
                 lx.part2(&mut q, &mut kept, &lex, &wt, &aux, &rows, nodes);
+                for phase in 1..crate::lex::FIN_ZKEY {
+                    lx.fin(&mut q, &mut kept, &lex, &wt, &fin, phase);
+                }
                 q.flush().await_().unwrap();
+                let (failed, done, _) = fin.verdict();
+                assert_eq!((failed, done), (0, 1), "{}", at("the finish's failure, and whether the tape finished"));
                 // SAFETY: as above; the launches are done.
                 mw.from_device_region(unsafe { std::slice::from_raw_parts(wt.contents().cast::<u8>(), len) });
-                mw.end_middle(nodes, u64::from(last));
-                let got = mw.finish().unwrap_or_else(|e| panic!("{}", at(&format!("the tape's finish: {e:?}")))).tape.as_bytes().to_vec();
+                let got = mw.finished_on_device().unwrap_or_else(|e| panic!("{}", at(&format!("the tape's finish: {e:?}")))).tape.as_bytes().to_vec();
                 if got != want {
                     let d = got.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
                     let diffs: Vec<(usize, u8, u8)> = got.iter().zip(&want).enumerate().filter(|(_, (a, b))| a != b).map(|(k, (a, b))| (k, *a, *b)).take(40).collect();
@@ -1293,6 +1369,33 @@ fn json_tier2_part1() {
                     panic!("{}", at(&format!("Part 2's tape ({} bytes) differs from the serial one ({} bytes) first at byte {d}: {:?} against {:?}; heads {:?} against {:?}", got.len(), want.len(), &got[d.saturating_sub(8)..(d + 40).min(got.len())], &want[d.saturating_sub(8)..(d + 40).min(want.len())], words(&got), words(&want))));
                 }
                 tapes += 1;
+                for phase in crate::lex::FIN_ZKEY..crate::lex::FIN_ZKEY + 3 {
+                    lx.fin(&mut q, &mut kept, &lex, &wt, &fin, phase);
+                }
+                q.flush().await_().unwrap();
+                let (failed, _, end) = fin.verdict();
+                assert_eq!(failed, 0, "{}", at("16z's failure"));
+                let zgot = fin.z_bytes(end as usize);
+                // The CPU's: the same blocks written from the middle (the host's made, Part 2's rows) in a 16z writer,
+                // finished by phases with the device's encoder.
+                let mut zw = rerail_tape_format::f16::Writer::new(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, true, true, f.len() / 2 + 16);
+                zw.reserve_run(nodes.max(1), (1024 + 1) * 3 + 1);
+                zw.make_blocks(nodes).unwrap_or_else(|e| panic!("{}", at(&e)));
+                let zlen = zw.device_region_len();
+                let zt = kept.get("16z's writer's region", zlen);
+                // SAFETY: the buffer holds `zlen` bytes; no launch runs while the host writes it.
+                zw.device_region_into(unsafe { std::slice::from_raw_parts_mut(zt.contents().cast::<u8>(), zlen) });
+                lx.part2(&mut q, &mut kept, &lex, &zt, &aux, &rows, nodes);
+                q.flush().await_().unwrap();
+                // SAFETY: as above; the launches are done.
+                zw.from_device_region(unsafe { std::slice::from_raw_parts(zt.contents().cast::<u8>(), zlen) });
+                zw.end_middle(nodes, u64::from(last));
+                let zwant = zw.finish_by_phases_with(&rerail_tape_format::phases::in_order, Some(&rerail_tape_format::f16::lz4_greedy)).unwrap_or_else(|e| panic!("{}", at(&format!("the CPU's 16z by phases: {e}")))).tape.as_bytes().to_vec();
+                if zgot != zwant {
+                    let d = zgot.iter().zip(&zwant).position(|(a, b)| a != b).unwrap_or(zgot.len().min(zwant.len()));
+                    panic!("{}", at(&format!("16z's tape ({} bytes) differs from the CPU phases' ({} bytes) first at byte {d}", zgot.len(), zwant.len())));
+                }
+                ztapes += 1;
             }
             refused += usize::from(total.0[0] == places);
             runs += 1;
@@ -1300,7 +1403,7 @@ fn json_tier2_part1() {
         }
         reruns += kept.bails.iter().filter(|(what, _)| *what == "Part 2a's frames").count();
     }
-    eprintln!("{}: Part 1 on {runs} runs: {spans_seen} spans' places, each chunk's sum and the file's the serial walk's; {refused} refused, at its byte; Part 2a's {frames} frames pushed, the serial walk's ({reruns} runs again past their room); {walked} frames at spans' starts by the frame walk, the serial walk's; {tapes} tapes by Part 2, the serial tape byte for byte", crate::device::backend());
+    eprintln!("{}: Part 1 on {runs} runs: {spans_seen} spans' places, each chunk's sum and the file's the serial walk's; {refused} refused, at its byte; Part 2a's {frames} frames pushed, the serial walk's ({reruns} runs again past their room); {walked} frames at spans' starts by the frame walk, the serial walk's; {tapes} tapes by Part 2 and the finish, the serial tape byte for byte; {ztapes} 16z tapes, the CPU phases' with the device's encoder", crate::device::backend());
 }
 
 /// A JSON file of at least `bytes` bytes: a list of objects (numbers, strings, lists, a nest every 50), its numbers

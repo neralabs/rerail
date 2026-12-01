@@ -318,6 +318,37 @@ UKL_INLINE void ukl_wmid_place(UKL_W_T, uint64_t s, UKL_GLOBAL const uint32_t* k
     }
 }
 
+// Part 2c's block `b` of `rows` rows, a SIMD group a block (lane `lane`): each side list's kept entries at their ranks
+// among its rows, then its count (`ukl_wmid_place` and `ukl_wmid_end_block` in one). The lanes take consecutive rows,
+// so their loads of the kept entries and the stores share lines and pages: a thread a block touched as many pages at
+// once as there were blocks, and the GB10's translations thrashed (10 s at 200 MB, 2.8 ms at 20 MB). A lane's rank is
+// the marked rows before it in the mask word they share (a SIMD group is at most 64 lanes, its rows within a word).
+UKL_INLINE void ukl_wmid_place_sg(UKL_W_T, uint64_t s, UKL_GLOBAL const uint32_t* kept, uint32_t b, uint32_t rows, uint32_t lane)
+{
+    uint64_t area = ukl_w_area_of(t, s, b);
+    uint32_t sw = UKL_SIMD_WIDTH;
+    uint64_t below = lane == 0u ? 0u : (((uint64_t)1 << lane) - 1u);
+    uint64_t span = sw >= 64u ? ~(uint64_t)0 : (((uint64_t)1 << sw) - 1u);
+    for (uint32_t q = 0u; q < 4u; q++) {
+        uint64_t masks = area + UKL_WMID_SIDE_MASKS + (uint64_t)q * (CLIF_W_Z / 8u);
+        UklWList l = ukl_w_list(t, area, q);
+        uint32_t base = 0u;
+        for (uint32_t r0 = 0u; r0 < CLIF_W_Z; r0 += sw) {
+            uint64_t bits = (ukl_w_ld64(t, masks + 8u * (uint64_t)(r0 >> 6)) >> (r0 & 63u)) & span;
+            uint32_t j = r0 + lane;
+            if (j < rows && ((bits >> lane) & 1u) != 0u) {
+                uint32_t k = base + ukl_popcount64(bits & below);
+                uint64_t x = ukl_wmid_kept_at(b, q, j);
+                ukl_w_st16(t, l.js + 2u * (uint64_t)k, j);
+                ukl_w_st64(t, l.vs + 8u * (uint64_t)k, (uint64_t)kept[x] | ((uint64_t)kept[x + 1u] << 32));
+            }
+            base += ukl_popcount64(bits);
+        }
+        if (lane == 0u)
+            ukl_w_st32(t, area + 4u * (uint64_t)q, base);
+    }
+}
+
 // `end_middle`'s block `b`, a thread a block: each side list's count, its mask's rows.
 UKL_INLINE void ukl_wmid_end_block(UKL_W_T, uint64_t s, uint32_t b)
 {

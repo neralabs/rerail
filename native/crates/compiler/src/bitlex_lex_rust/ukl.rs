@@ -2229,8 +2229,13 @@ UKL_INLINE void {p}Tok_close(UKL_PRIVATE {p}Tok* d, uint64_t end) {{}}
             let num = |l: &str| l.split_once("n[").and_then(|(_, r)| r.split_once(']')).and_then(|(k, _)| k.parse::<u32>().ok());
             if next.contains(&format!(" {}(src, starts, d, &mut i, [n[", piece.trim_end_matches("_piece"))) {
                 region = Some((test, num(next).ok_or("as UKL: the region arm's number")?));
-            } else if next.contains(&format!("{check}_end(src, s)")) {
-                checked = Some((test, num(lines[at + k + 2]).ok_or("as UKL: the check arm's number")?));
+            } else {
+                // The check's end in the arm (after the token pass's answer, where the writer keeps one), then its leaf's
+                // number.
+                let arm: Vec<&str> = lines[at + k + 1..].iter().copied().take_while(|l| !l.ends_with(" => {")).collect();
+                if let Some(j) = arm.iter().position(|l| l.contains(&format!("{check}_end(src, s)"))) {
+                    checked = Some((test, arm[j + 1..].iter().find_map(|l| num(l)).ok_or("as UKL: the check arm's number")?));
+                }
             }
         }
         let (Some((rt, rk)), Some((ct, ck))) = (region, checked) else { return Err("as UKL: the primitive's region and check arms".into()) };
@@ -2623,6 +2628,52 @@ DEFINE_KERNEL2(tier2, {p}p2,
 {{
 #if UKL_T1_SHAPE == 2
     ukl_p2_thread(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, args.phase, c * UKL_SIMD_WIDTH + lid);
+#endif
+}}
+
+// The finish (`<ukl/finish_run.h>`): MAKE, F1, F2 + Z1 and Z2, a lane an item (`{p}fin`), and 16z's three, a SIMD
+// group an item with its LZ4 table in threadgroup memory (`{p}zfin`); each phase's items taken by ticket, the grid's
+// rows the files.
+#include <ukl/finish_run.h>
+
+DEFINE_KERNEL2(tier2, {p}fin,
+               ARGS,     {p}BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               RWBUFFER, uint8_t,  wt,     "[n]",
+               RWBUFFER, uint32_t, pool,   "[n]",
+               RWBUFFER, uint32_t, meet,   "[n]",
+               RWBUFFER, uint32_t, arrays, "[n]",
+               RWBUFFER, uint8_t,  z,      "[n]",
+               ROBUFFER, uint32_t, rows,   "[5 * nf]",
+               TGID1,    uint32_t, file,   ,
+               LANE,     uint16_t, lane,   )
+{{
+#if UKL_T1_SHAPE == 2
+    UklPh r;
+    ukl_fin_init(&r, blk, files + 6u * file, wt, pool, meet, arrays, z, (UKL_LOCAL uint32_t*)0, rows + UKL_FIN_ROW * file, args.phase);
+    ukl_ph_worker(&r, lane __UKL_ARGS);
+#endif
+}}
+
+DEFINE_KERNEL2(tier2, {p}zfin,
+               ARGS,     {p}BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               RWBUFFER, uint8_t,  wt,     "[n]",
+               RWBUFFER, uint32_t, pool,   "[n]",
+               RWBUFFER, uint32_t, meet,   "[n]",
+               RWBUFFER, uint32_t, arrays, "[n]",
+               RWBUFFER, uint8_t,  z,      "[n]",
+               ROBUFFER, uint32_t, rows,   "[5 * nf]",
+               SHARED,   uint32_t, table,  UKL_LZ4E_TABLE,
+               TGID1,    uint32_t, file,   ,
+               LANE,     uint16_t, lane,   )
+{{
+#if UKL_T1_SHAPE == 2
+    UklPh r;
+    ukl_fin_init(&r, blk, files + 6u * file, wt, pool, meet, arrays, z, table, rows + UKL_FIN_ROW * file, args.phase);
+    ukl_ph_worker_sg(&r, lane __UKL_ARGS);
 #endif
 }}
 "#
