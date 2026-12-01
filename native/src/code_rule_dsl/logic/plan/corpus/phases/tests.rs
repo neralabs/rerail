@@ -194,6 +194,59 @@ tagged(@cat("t", s)) :- p2__tag(s).
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Within a batch (`Batch`, decision 0728), the batch's programs that read a phase over the same documents take one
+    /// run of it: a reader of exports no run of the batch made runs it again with those and every one read before, and a
+    /// reader of exports a run made takes that run (its report no run's of its own). Each reader reads the rows its own
+    /// run made outside a batch.
+    #[test]
+    fn a_batchs_programs_take_one_run_of_a_phase() {
+        let dir = crate::code_rule_dsl::fixtures::temp().with_extension("phases-batch");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (src, phases) = (dir.join("src"), dir.join("phases"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&phases).unwrap();
+        std::fs::write(src.join("a.py"), "def f():\n    return 1\n\ndef g():\n    return 2\n").unwrap();
+        std::fs::write(phases.join("p1.rerail"), r#"
+#include "core.rerail"
+.phase p1
+.export def, tagged
+.decl def(s: symbol, k: symbol)
+def(@cat("m", x), k) :- kind(n, k), k = "function_definition", field(n, "name", i), text(i, x).
+.decl tagged(s: symbol)
+tagged(@cat("t", s)) :- def(s, _).
+"#).unwrap();
+        let out = dir.join("out");
+        crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+        let options = serde_json::json!({ "phase_dir": phases.to_string_lossy() });
+        let print = |text: &str| crate::code_rule_dsl::logic::rr::print(&crate::code_rule_dsl::logic::rr::parse(text).unwrap()).unwrap();
+        let run = |text: &str| crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[&print(text)], &src, None, &out, "program", Binding::Cpu, 1 << 18, &Default::default(), &options).unwrap();
+        let rows = || {
+            let mut v: Vec<Vec<String>> = crate::code_rule_dsl::logic::plan::output::shown(&out, "r").unwrap();
+            v.sort();
+            v
+        };
+        // Each p1 run's exports, and whether the run was the reader's own (a run taken again reports none of its phases).
+        let ran = |r: &crate::code_rule_dsl::logic::plan::corpus::Report| r.phase_runs.iter().filter(|p| p.name == "p1").map(|p| (p.exports.clone(), !p.report.phases.is_empty())).collect::<Vec<_>>();
+        let def = ".decl p1__def(s: symbol, k: symbol)\n.decl r(s: symbol)\nr(s) :- p1__def(s, _).\n.output r\n";
+        let tagged = ".decl p1__tagged(s: symbol)\n.decl r(s: symbol)\nr(s) :- p1__tagged(s).\n.output r\n";
+        let (d, t) = (|n: usize| ("def".to_owned(), n), |n: usize| ("tagged".to_owned(), n));
+        let alone = [(run(def), rows()), (run(tagged), rows())];
+        let batch = crate::code_rule_dsl::logic::plan::corpus::phases::Batch::enter();
+        let first = run(def);
+        assert_eq!(rows(), alone[0].1);
+        let second = run(tagged);
+        assert_eq!(rows(), alone[1].1);
+        let third = run(def);
+        assert_eq!(rows(), alone[0].1);
+        drop(batch);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(ran(&alone[0].0), [(vec![d(2)], true)]);
+        assert_eq!(ran(&alone[1].0), [(vec![t(2)], true)]);
+        assert_eq!(ran(&first), [(vec![d(2)], true)], "the batch's first reader runs p1");
+        assert_eq!(ran(&second), [(vec![t(2)], true)], "a reader of `tagged` runs it again, with `def` too");
+        assert_eq!(ran(&third), [(vec![d(2)], false)], "a reader of `def` takes that run");
+    }
+
     /// Phases chain: a phase may read an earlier phase's exports (0083: struct, then types, then the analysis), and
     /// the reader sees only the last phase's. Phases that read each other are refused, not run forever.
     #[test]

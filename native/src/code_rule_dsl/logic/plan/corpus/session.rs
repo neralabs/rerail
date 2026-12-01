@@ -55,6 +55,10 @@ pub struct Handle {
     /// name its session before it holds it.
     generation: u64,
     session: Arc<parking_lot::Mutex<Session>>,
+    /// The exports each phase's readers in this session's runs read (`phases::run_phase`, decision 0728), by the
+    /// phase's key: a run of a batch makes them all at once, so the next batch's runs of it are one run of one program.
+    /// Outside the lock: a phase runs inside its reader's run, which holds it.
+    phase_exports: Arc<Mutex<std::collections::HashMap<[u8; 32], std::collections::BTreeSet<String>>>>,
 }
 
 impl Handle {
@@ -74,7 +78,7 @@ impl Handle {
             stats: Mutex::new(Default::default()),
             connections: Arc::new(parking_lot::Mutex::new(super::connections::Connections::kept())),
         };
-        Ok(Handle { generation, session: Arc::new(parking_lot::Mutex::new(session)) })
+        Ok(Handle { generation, session: Arc::new(parking_lot::Mutex::new(session)), phase_exports: Default::default() })
     }
 
     /// Makes the corpus runs this thread starts, until the guard is dropped, this session's runs.
@@ -138,6 +142,16 @@ pub(super) fn generation() -> Option<u64> {
         return None;
     }
     BOUND.with(|b| b.borrow().as_ref().map(|h| h.generation))
+}
+
+/// The exports the phase `phase` names (`phases::Shared`) is to run with in this thread's session: `wanted`, and those
+/// its runs' readers read before, `wanted` now among them. `wanted` alone outside a session (or in a full run).
+pub(super) fn phase_exports(phase: [u8; 32], wanted: &std::collections::BTreeSet<String>) -> std::collections::BTreeSet<String> {
+    let Some(handle) = generation().and_then(|_| BOUND.with(|b| b.borrow().clone())) else { return wanted.clone() };
+    let mut kept = handle.phase_exports.lock().expect("the session's phase exports");
+    let exports = kept.entry(phase).or_default();
+    exports.extend(wanted.iter().cloned());
+    exports.clone()
 }
 
 /// Runs `run` as a full run: as a process without a session would, compiling the program and evaluating every file,
