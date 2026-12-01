@@ -158,8 +158,8 @@ pub fn admit_docs(docs: &[crate::code_rule_dsl::tape::TapeDoc]) -> Result<Vec<Ar
 
 /// A document taken where its tape and source lie (`admit_docs`): `stored`, the tape as stored in `slab`, and its
 /// source in its slab at its offset. Its view names the tape at its own place (the document's first byte) and the
-/// source by its offset from there, an i64: in another slab it is the slabs' device addresses apart (0471), as a
-/// batch reaches a document in another slab. Its language's table is its slab's (`slab_table`): nothing is derived
+/// source by its offset from there, an i64; a source in another slab by its offset in that slab, which `source`
+/// holds (decision 0749: no address). Its language's table is its slab's (`slab_table`): nothing is derived
 /// beside it.
 fn place_lying(
     slab: &Arc<Slab>,
@@ -171,14 +171,8 @@ fn place_lying(
     grammar: &Grammar,
 ) -> Result<Placed, Error> {
     let offset = (stored.as_ptr() as usize).checked_sub(slab.host() as usize).filter(|&at| at + stored.len() <= slab.byte_length()).ok_or_else(|| invalid("a placed tape outside its slab"))?;
-    let source_offset = if source_slab.id == slab.id {
-        source_at as i64 - offset as i64
-    } else {
-        let (Some(from), Some(to)) = (slab.device_buffer().device_address(), source_slab.device_buffer().device_address()) else {
-            return Err(Error::BackendCapacity);
-        };
-        (to as i64).wrapping_sub(from as i64).wrapping_add(source_at as i64).wrapping_sub(offset as i64)
-    };
+    // In its own slab, the source's offset there; a batch binds that slab and names its slot (`DocTable::new`).
+    let source_offset = if source_slab.id == slab.id { source_at as i64 - offset as i64 } else { source_at as i64 };
     let mut document = describe(slab, offset, stored, source, source_offset, table, plan, grammar)?;
     document.document.digest = *digest;
     // Its range: the tape (all its view's parts but the source).

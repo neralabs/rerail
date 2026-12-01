@@ -236,7 +236,7 @@ UKL_DEFINE_KERNEL(device_tests, d_follow,
                   GID0,     uint32_t, i,   )
 {
     if (i < 2u) {
-        UklSlabs s = ukl_slabs(slab0, slab1, slab2, slab3);
+        UklSlabs s = UKL_SLABS_BOUND;
         UKL_GLOBAL const uint32_t* w = (UKL_GLOBAL const uint32_t*)ukl_slab_at(s, dir[i].words);
         uint32_t sum = 0u;
         for (uint32_t k = 0u; k < dir[i].n; k++)

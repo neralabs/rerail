@@ -289,12 +289,15 @@ fn the_label_passes_parents_are_the_hosts() {
     let lang = crate::parent::json_lang();
     let docs = crate::parent::documents(&lang);
     let all: Vec<&crate::parent::Doc> = docs.iter().collect();
-    for batch in docs.iter().map(|d| vec![d]).chain([all]) {
+    // All in batches of the slots a launch binds (decision 0749), as the engine's are.
+    for batch in docs.iter().map(|d| vec![d]).chain(all.chunks(crate::label::SLOTS).map(<[_]>::to_vec)) {
         let b = crate::label::Batch::new(&batch);
         for (w, k) in [(8, crate::label_parents_w8::label_parents_w8 as crate::Kernel), (32, crate::label_parents_w32::label_parents_w32)] {
             let got = unsafe { crate::label::run_parents(k, &b) };
             for (d, got) in batch.iter().zip(got) {
-                assert!(got == crate::parent::scalar(d), "{}: not the host's parents ({} files, {w} lanes)", d.name, batch.len());
+                let want = crate::parent::scalar(d);
+                let apart: Vec<(usize, u32, u32)> = (0..got.len().max(want.len())).filter(|&i| got.get(i) != want.get(i)).map(|i| (i, got.get(i).copied().unwrap_or(!0), want.get(i).copied().unwrap_or(!0))).take(8).collect();
+                assert!(apart.is_empty(), "{}: not the host's parents ({} files, {w} lanes; at, got, host's: {apart:?})", d.name, batch.len());
             }
         }
     }
@@ -341,6 +344,41 @@ fn the_label_passes_parents_take_no_more_instructions() {
     }
 }
 
+/// The label passes' parents as the CPU device's c++ build of the same UKL (its text with a line more, so that the
+/// device has no Rust of it) are the host's, each document alone: the kernel's own, apart from its Rust.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn the_label_passes_parents_on_the_cpu_device_are_the_hosts() {
+    use rerail_gpu::kernels::{buffer_of, launch, program_with, read};
+    // SAFETY: no other test of this crate reads the environment or a device.
+    unsafe { std::env::set_var("RERAIL_GPU", "cpu") };
+    let Some(shared) = rerail_gpu::shared::get() else {
+        eprintln!("no CPU device: skipped");
+        return;
+    };
+    assert!(rerail_gpu::device::cpu_chosen(), "not the CPU device");
+    let p = program_with("label_passes_parents_cpp", &format!("{}\n// The compiler's build, parents.\n", crate::label::source()), &[("UKL_CONSTANT_0", "16")]).unwrap_or_else(|e| panic!("label_passes: {e}"));
+    let k = p.function("label_parents").unwrap();
+    let lang = crate::parent::json_lang();
+    let mut q = rerail_gpu::device::ComputeQueue::new(&shared.queue);
+    for d in &crate::parent::documents(&lang) {
+        let b = crate::label::Batch::new(&[d]);
+        let words = b.words();
+        let shape = crate::label::Shape { recursive: words, file_count: 1, ..crate::label::Shape::default() };
+        // SAFETY: the views and the shape are plain u32s.
+        let (views, shape) = unsafe {
+            (std::slice::from_raw_parts(b.views.as_ptr().cast::<u32>(), size_of_val(&b.views[..]) / 4), std::slice::from_raw_parts((&raw const shape).cast::<u8>(), size_of::<crate::label::Shape>()))
+        };
+        let (vb, cb, pb) = (buffer_of(views).unwrap(), buffer_of(&d.bytes).unwrap(), buffer_of(&vec![0u32; 32 * words as usize]).unwrap());
+        launch(&q, k).buffer("docs", &vb).buffer("parents", &pb).bytes("shape", shape).buffer("chunk", &cb).slabs(&[&cb]).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
+        q.flush().await_().unwrap();
+        let got = read::<u32>(&pb, d.nodes() as usize);
+        let want = crate::parent::scalar(d);
+        let apart: Vec<(usize, u32, u32)> = (0..want.len()).filter(|&i| got[i] != want[i]).map(|i| (i, got[i], want[i])).take(8).collect();
+        assert!(apart.is_empty(), "{}: the CPU device's parents are not the host's (at, c++, host's: {apart:?})", d.name);
+    }
+}
+
 /// The label passes' leaf tests as rerail-ukl-vec's Rust are the CPU device's c++ build's of the same UKL (its text
 /// with a line more, so that the device has no Rust of it), over each document alone.
 #[cfg(target_arch = "aarch64")]
@@ -371,7 +409,7 @@ fn the_label_passes_leaves_are_the_cpu_devices() {
             (std::slice::from_raw_parts(b.views.as_ptr().cast::<u32>(), size_of_val(&b.views[..]) / 4), std::slice::from_raw_parts((&raw const shape).cast::<u8>(), size_of::<crate::label::Shape>()))
         };
         let (vb, tb, cb, lb) = (buffer_of(views).unwrap(), buffer_of(&tests).unwrap(), buffer_of(&d.bytes).unwrap(), buffer_of(&vec![0u32; got.len()]).unwrap());
-        launch(&q, k).buffer("docs", &vb).buffer("tests", &tb).buffer("leaves", &lb).bytes("shape", shape).buffer("chunk", &cb).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
+        launch(&q, k).buffer("docs", &vb).buffer("tests", &tb).buffer("leaves", &lb).bytes("shape", shape).buffer("chunk", &cb).slabs(&[&cb]).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
         q.flush().await_().unwrap();
         let want = read::<u32>(&lb, got.len());
         assert!(want.iter().any(|&w| w != 0), "{}: no test held", d.name);
@@ -383,14 +421,16 @@ fn the_label_passes_leaves_are_the_cpu_devices() {
         assert!(apart.is_empty(), "{}: the Rust of 32 lanes is not the CPU device's leaves (at, Rust, c++: {apart:?})", d.name);
         alone.push((got, words));
     }
-    // All in one batch, each where it lies: each file's words its own leaves.
+    // In batches of the slots a launch binds, each where it lies: each file's words its own leaves.
     let all: Vec<&crate::parent::Doc> = docs.iter().collect();
-    let b = crate::label::Batch::new(&all);
-    let got = unsafe { crate::label::run_leaves(rerail_ukl_rust::label_leaves_w8::label_leaves_w8, &b, &tests) };
-    for (f, (one, words)) in alone.iter().enumerate() {
-        for t in 0..tests.len() {
-            let (at, n) = (t * b.words() as usize + b.region(f) as usize, b.views[f].nodes.div_ceil(32) as usize);
-            assert!(got[at..at + n] == one[t * *words as usize..][..n], "{}: its leaves in a batch are not its own", docs[f].name);
+    for (c, batch) in all.chunks(crate::label::SLOTS).enumerate() {
+        let b = crate::label::Batch::new(batch);
+        let got = unsafe { crate::label::run_leaves(rerail_ukl_rust::label_leaves_w8::label_leaves_w8, &b, &tests) };
+        for (f, (one, words)) in alone[c * crate::label::SLOTS..][..batch.len()].iter().enumerate() {
+            for t in 0..tests.len() {
+                let (at, n) = (t * b.words() as usize + b.region(f) as usize, b.views[f].nodes.div_ceil(32) as usize);
+                assert!(got[at..at + n] == one[t * *words as usize..][..n], "{}: its leaves in a batch are not its own", batch[f].name);
+            }
         }
     }
 }

@@ -134,8 +134,8 @@ crate::pod_struct!(SlabRef(0));
 rerail_device::pod_struct!(SlabRef(0));
 
 impl SlabRef {
-    /// The most slots a launch binds, and so a slot's bound.
-    pub const SLOTS: u32 = 256;
+    /// The most slots a launch binds (`UKL_SLAB_SLOTS`), and so a slot's bound.
+    pub const SLOTS: u32 = 8;
     /// The most bytes into a slab a `SlabRef` reaches.
     pub const MAX_OFFSET: u64 = (1 << 56) - 1;
 

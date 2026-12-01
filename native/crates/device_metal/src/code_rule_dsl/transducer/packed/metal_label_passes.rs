@@ -2308,8 +2308,7 @@ impl Runner<'_> {
     }
 
     /// A launch of `kernel` in the run's command, as `label`, with the block at its `chunk` row where it has one
-    /// (`LabelKernel`). What the batch's reads reach from the block by the views' offsets is made resident: its other
-    /// slabs (read; decision 0353 step 4, 0471) and the 16z documents' cache.
+    /// (`LabelKernel`), and the batch's slabs and 16z cache as slots where the kernel reads views (decision 0749).
     fn launch(&mut self, kernel: &LabelKernel, label: &str) -> lane::Launch<'_> {
         let block = self.block().clone();
         crate::code_rule_dsl::prof::count("gpu.encoders", 1);
@@ -2319,11 +2318,8 @@ impl Runner<'_> {
         if let Some(slot) = kernel.chunk {
             launch = launch.slot(slot, &block, 0);
         }
-        for slab in &self.tapes.table.slabs {
-            launch = launch.uses_read(slab.device_buffer());
-        }
-        if let Some(cache) = &self.tapes.table.cache {
-            launch = launch.uses(cache);
+        if kernel.kernel.get_argument_info().iter().any(|a| a.name == "slab0") {
+            launch = launch.slabs(&self.tapes.table.bound());
         }
         launch
     }
@@ -3353,25 +3349,20 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// The interpreter's buffers for a prepared batch, in `run_batch`'s order: over resident
-    /// tapes, the document table at `files` and the chunk block at `nodes`, which the kernel reads
-    /// (`RERAIL_RESIDENT`; `children`, `source` and `lineStarts` bind it too, unread).
+    /// The interpreter's buffers for a prepared batch, in `run_batch`'s order: over resident tapes, the document table
+    /// at `files`; the documents are read in the slabs the launch binds as slots (`launch`, decision 0749).
     fn bound(&self, prepared: &Prepared) -> Vec<Buffer> {
         let lease = &self.workspace.as_ref().expect("a workspace").lease;
         let tapes = &self.tapes;
-        let block = self.block();
         let program_buffers = &prepared.program;
-        // The block at `nodes`, where the kernel reads it; the other three are unread there.
-        let (files, nodes, children, source, lines) = (tapes.docs.buffer(), block, block, block, block);
+        // The documents' tapes, sources and line starts are read in the slabs by their views (decision 0749).
         [
             prepared.tasks.buffer(),
             prepared.header.buffer(),
-            files,
-            nodes,
+            tapes.docs.buffer(),
             program_buffers.programs.buffer(),
             program_buffers.words.buffer(),
             program_buffers.longs.buffer(),
-            children,
             tapes.supertypes.buffer(),
             lease.pending.buffer(),
             lease.captures.buffer(),
@@ -3390,9 +3381,7 @@ impl Runner<'_> {
             program_buffers.assertions.buffer(),
             program_buffers.assertion_data.buffer(),
             program_buffers.string_bytes.buffer(),
-            source,
             lease.value_states.buffer(),
-            lines,
             lease.final_captures.buffer(),
             lease.output_storage.buffer(),
         ]
@@ -3409,6 +3398,10 @@ impl Runner<'_> {
         let lanes = prepared.lanes.len() as u64;
         self.stage(key)?;
         let prepared = self.prepared.get(&key).and_then(Option::as_ref).expect("prepared");
+        // `label_sweep` binds four slots (`UKL_SLABS4`), as `run_batch`.
+        if self.tapes.table.bound().len() > super::metal_program_backend::BATCH_SLOTS {
+            return Err(capacity());
+        }
         let buffers = self.bound(prepared);
         // The round, and its changed flag cleared, in the prefix after the labels.
         let at = 4 * (2 + self.plan_labels * self.words) as u64;
@@ -3906,6 +3899,10 @@ impl Runner<'_> {
         let lanes_count = prepared.lanes.len();
         self.stage(level)?;
         let prepared = self.prepared.get(&level).and_then(Option::as_ref).expect("prepared");
+        // `run_batch` binds four slots (`UKL_SLABS4`): a batch over more is split.
+        if self.tapes.table.bound().len() > super::metal_program_backend::BATCH_SLOTS {
+            return Err(capacity());
+        }
         let buffers = self.bound(prepared);
         crate::code_rule_dsl::prof::count(concat!("kernel.", "Rerail label pass programs"), 1);
         let kernel = LabelKernel { kernel: self.engine.kernel().clone(), chunk: None, stats: None, spill: [None; 3], queue: None };

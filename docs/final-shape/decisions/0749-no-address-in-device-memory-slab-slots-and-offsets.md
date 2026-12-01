@@ -56,6 +56,31 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    `TapeView`'s `at` is its document's offset in its slab and `at_high` that slab's slot; `source` and `source_high` the
    same for its source. The reads (CLIF, written once, decision 0310) resolve a view against the slot table they are
    given, on every reader: the CPU executor, the JIT, the kernels and SQLite's virtual tables.
+3a. **The views (step 2's design).** A view is read where it lies; its reads take the slab its document lies in:
+   - A stored `TapeView`'s `at` is its document's offset in its slab and `at_high` that slab's slot; `source` and
+     `source_high` the same for its source; a 16z view's `side[0]` is its cache's slot (`side[1]` 0).
+   - A kernel takes the document's slab into a register (`device_tape.h`'s `doc_slab`: `ukl_slab(bound, at_high)`),
+     and every read adds `at` to it (`tape_doc`). The view itself is read in place, so a field the threads of one file
+     read is one load (rerail-ukl-aot's `the_label_passes_parents_take_no_more_instructions` holds it there). A
+     source is read in its own slot (`tape_source(bound, d)`).
+   - A 16z view's reads take its cache by its offset from the document (CLIF's `side[0..1]`, written once, 0310): a
+     kernel built with the 16z reads (`CLIF_READS_TAPE_Z`) reads the view through its own copy (`DOC_VIEW`), whose
+     `side` is that offset, made of the bound slabs' pointers in registers. Format 16's kernels make no copy.
+   - A function a barrier parts into phases takes the slabs as pointers (`UKL_SLABS_PARAMS`), not as a structure: its
+     arguments are evaluated again in each phase.
+   - A view directory's home (`ViewHome`) is a slot and an offset in that slot's buffer: `host` and `gpu` go. A
+     directory's homes (three a document, the 16z cache's, the codes' directory's) name at most `UKL_SLAB_SLOTS`
+     distinct buffers, the batch's slots; a batch over more is split.
+   - The host's readers (the CPU executor, the JIT's callers, SQLite's virtual tables) are given the slots the same way:
+     each buffer's host base, held by the reader, never written into a block.
+   - `UKL_SLAB_SLOTS` is 8: a batch's `MAX_SLABS` (4) slabs, the 16z cache, the codes' directory and room. A batch
+     (`DocTable::new`) binds its block at slot 0, its other slabs after it, the cache last, and is refused past 8.
+   - A kernel whose own rows leave fewer than eight of a backend's buffer indices binds four slots (`UKL_SLABS4`,
+     `slab0` to `slab3`; its slots 4 to 7 are none, never another slab). The interpreter's `run_batch` and
+     `label_sweep` do: Metal has 31 indices, their own rows are 27 once the documents' tapes, sources and line starts
+     are read in the slabs (the `nodes`, `children`, `source` and `lineStarts` rows go). Their callers refuse a table
+     of more than four slots (`BATCH_SLOTS`, `BackendCapacity`: the wave is split), and `Launch::slabs` binds the
+     slots the kernel declares and refuses more slabs than that.
 4. **A kernel resolves once.** A job's descriptors are resolved against the bound slots at the job's start into
    pointers held in registers, before its inner loops.
 5. **Relocation goes.** A buffer that moves is a new binding of its slot; nothing in memory changes, so `Rebase` and

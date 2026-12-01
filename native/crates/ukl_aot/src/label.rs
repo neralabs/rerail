@@ -33,27 +33,39 @@ pub struct Shape {
 /// The kernel's threads a group (`PHASE_WORDS`): a thread a word of 32 nodes.
 pub const GROUP: u32 = 64;
 
-/// A batch of documents, each read where it lies: the chunk is the first one's bytes, and each document's view holds
-/// its offset from there (the difference of their addresses, as the engine's views reach a document in another slab
-/// of the batch, decision 0471) and its first node's number.
+/// The slabs a launch binds (`UKL_SLAB_SLOTS`).
+pub const SLOTS: usize = 8;
+
+/// A batch of at most `SLOTS` documents, each read where it lies, bound as a slab of its own (decision 0749): document
+/// `f`'s view names slot `f` and its first byte there, its source in the same slab, and its first node's number. The
+/// chunk is the first one's bytes.
 pub struct Batch<'a> {
     chunk: *const u8,
+    slabs: [*const u8; SLOTS],
     pub views: Vec<TapeView>,
     _docs: std::marker::PhantomData<&'a Doc>,
 }
 
 impl<'a> Batch<'a> {
     pub fn new(docs: &[&'a Doc]) -> Batch<'a> {
+        assert!(docs.len() <= SLOTS, "{} documents: a batch binds at most {SLOTS}", docs.len());
         let chunk = docs.first().map_or(std::ptr::null(), |d| d.bytes.as_ptr());
+        let slabs = std::array::from_fn(|k| docs.get(k).map_or(chunk, |d| d.bytes.as_ptr()));
         let mut base = 0u32;
-        let views = docs.iter().map(|d| {
+        let views = docs.iter().enumerate().map(|(f, d)| {
             let mut v = d.view;
-            v.set_offset((d.bytes.as_ptr() as isize).wrapping_sub(chunk as isize) as i64);
+            let source = u32::try_from(d.view.source_offset()).expect("a source after its document's first byte");
+            v.set_place(f as u32, 0, f as u32, source, None);
             v.node_base = base;
             base += d.nodes().div_ceil(32) * 32;
             v
         }).collect();
-        Batch { chunk, views, _docs: std::marker::PhantomData }
+        Batch { chunk, slabs, views, _docs: std::marker::PhantomData }
+    }
+
+    /// The launch's arguments after the chunk: its slabs, slot by slot (`UKL_SLABS`).
+    fn slab_args(&self) -> [*const u8; SLOTS] {
+        std::array::from_fn(|k| (&raw const self.slabs[k]).cast::<u8>())
     }
 
     /// File `f`'s first word in the region's numbering (`FORMULA_REGION`).
@@ -79,7 +91,9 @@ pub unsafe fn run_parents(k: crate::Kernel, b: &Batch) -> Vec<Vec<u32>> {
     let (dp, pp, cp) = (b.views.as_ptr().cast::<u8>(), parents.as_mut_ptr().cast::<u8>().cast_const(), b.chunk);
     let (counts, first): (*const u32, u32) = (std::ptr::null(), 0);
     let p = |x: &*const u8| (&raw const *x).cast::<u8>();
-    let argv = [p(&dp), p(&pp), (&raw const shape).cast::<u8>(), p(&cp), (&raw const counts).cast::<u8>(), (&raw const first).cast::<u8>()];
+    let mut argv = vec![p(&dp), p(&pp), (&raw const shape).cast::<u8>(), p(&cp)];
+    argv.extend(b.slab_args());
+    argv.extend([(&raw const counts).cast::<u8>(), (&raw const first).cast::<u8>()]);
     unsafe { crate::launch(k, &argv, words.div_ceil(GROUP), GROUP) };
     (0..b.views.len()).map(|f| {
         let at = 32 * b.region(f) as usize;
@@ -114,7 +128,9 @@ pub unsafe fn run_leaves(k: crate::Kernel, b: &Batch, tests: &[u32]) -> Vec<u32>
     let (dp, tp, lp, cp) = (b.views.as_ptr().cast::<u8>(), tests.as_ptr().cast::<u8>(), leaves.as_mut_ptr().cast::<u8>().cast_const(), b.chunk);
     let (counts, first): (*const u32, u32) = (std::ptr::null(), 0);
     let p = |x: &*const u8| (&raw const *x).cast::<u8>();
-    let argv = [p(&dp), p(&tp), p(&lp), (&raw const shape).cast::<u8>(), p(&cp), (&raw const counts).cast::<u8>(), (&raw const first).cast::<u8>()];
+    let mut argv = vec![p(&dp), p(&tp), p(&lp), (&raw const shape).cast::<u8>(), p(&cp)];
+    argv.extend(b.slab_args());
+    argv.extend([(&raw const counts).cast::<u8>(), (&raw const first).cast::<u8>()]);
     unsafe { crate::launch(k, &argv, words.div_ceil(GROUP), GROUP) };
     leaves
 }

@@ -124,10 +124,10 @@ fn sources_are_admitted_once_and_read_in_place() {
     }
 }
 
-/// Decision 0353 step 4, 0471: a batch reads its documents where they lie. Documents admitted into two slabs (a source
-/// past a slab's size between them) stay there: the batch binds the first one's slab, names the other as one to make
-/// resident, and each view counts from the bound slab by the slabs' GPU addresses. Nothing is copied (the device reads
-/// them so in `the_device_reads_every_format_as_the_document_does`).
+/// Decision 0353 step 4, 0749: a batch reads its documents where they lie. Documents admitted into two slabs (a source
+/// past a slab's size between them) stay there: the batch binds the first one's slab at slot 0 and the other at slot 1,
+/// and each view names its slab's slot and its offset there, no address. Nothing is copied (the device reads them so in
+/// `the_device_reads_every_format_as_the_document_does`).
 #[test]
 fn a_batch_over_several_slabs_reads_each_document_where_it_lies() {
     if rerail_metal::lane::device().is_err() {
@@ -159,37 +159,36 @@ fn a_batch_over_several_slabs_reads_each_document_where_it_lies() {
         for (doc, document) in docs.iter().zip(first.iter().chain(&rest)) {
             let (_, stored, text) = doc.in_place().expect("a restored document's tape and source in rooms");
             assert_eq!(document.image().as_ptr(), stored.as_ptr(), "{format:?}: the tape where it lies, not copied");
-            // The source where the document reads it: by the slabs' device addresses, from the document's first byte.
-            let address = |slab: &Slab| slab.device_buffer().device_address().expect("a buffer with an address") as i64;
+            // The source where the document reads it: in the document's slab, from its first byte; in another slab, at
+            // its offset there (decision 0749: no address).
             let (source_slab, source_at, _) = crate::code_rule_dsl::tape::placed::slab_room(text.home().room().unwrap()).unwrap();
             assert_eq!(source_slab.host().wrapping_add(source_at) as *const u8, text.as_ptr(), "{format:?}: the source's room");
-            assert_eq!(
-                address(&document.slab) + document.at as i64 + document.view.source_offset(),
-                address(&source_slab) + source_at as i64,
-                "{format:?}: the view names the source where it lies, not a copy"
-            );
+            if source_slab.id == document.slab.id {
+                assert_eq!(document.at as i64 + document.view.source_offset(), source_at as i64, "{format:?}: the view names the source where it lies, not a copy");
+            } else {
+                assert_eq!(document.view.source as usize, source_at, "{format:?}: the view names the source in its own slab");
+            }
             assert_eq!(document.source.as_ref().map(|s| s.id), (source_slab.id != document.slab.id).then_some(source_slab.id), "{format:?}: the source's slab, held");
         }
         let documents: Vec<Arc<Resident>> = first.iter().chain(&rest).cloned().collect();
-        // A batch over two slabs reaches the second by the slabs' device addresses (and a 16z batch its cache's):
-        // refused where buffers have none (OpenCL without host USM: Apple's, AMD's), and its caller splits it by slab.
-        if !rerail_metal::lane::device().unwrap().has_addresses() {
-            assert!(DocTable::new(documents).is_none(), "{format:?}: a batch over two slabs refused without device addresses");
-            drop(held_big);
-            continue;
-        }
         let table = DocTable::new(documents.clone()).unwrap();
         let block = table.block.as_ref().expect("one block bound");
         assert_eq!(block.id, first[0].slab.id, "{format:?}: the first document's slab is bound");
         assert_eq!(table.slabs.iter().map(|slab| slab.id).collect::<Vec<_>>(), vec![rest[0].slab.id], "{format:?}: the other slab, made resident");
+        // Each view names its slab's slot (the block 0, the other 1) and its offset there, its source's slot and offset,
+        // and a 16z view its cache's slot (the last): no address (decision 0749).
+        let slot = |id: u64| if id == block.id { 0 } else { 1 };
         for (document, (held, view)) in documents.iter().zip(table.documents.iter().zip(&table.views)) {
             assert!(Arc::ptr_eq(document, held), "{format:?}: the document itself, not a copy");
-            let address = |slab: &Slab| slab.device_buffer().device_address().expect("a buffer with an address") as i64;
-            let apart = address(&document.slab).wrapping_sub(address(block));
-            assert_eq!(view.offset(), apart + i64::from(document.view.at), "{format:?}: the view counts from the bound slab");
-            // Past the batch's numbering, and a 16z view's cache (its address, its entry size), set for the batch.
+            assert_eq!((view.at_high, view.at), (slot(document.slab.id), document.view.at), "{format:?}: the view names its slab's slot and its offset");
+            let source = document.source.as_ref().map_or((slot(document.slab.id), (i64::from(document.view.at) + document.view.source_offset()) as u32), |s| (slot(s.id), document.view.source));
+            assert_eq!((view.source_high, view.source), source, "{format:?}: the view names its source's slot and offset");
+            if view.format == rerail_clif::view::F16Z_FORMAT {
+                assert_eq!((view.side[0], view.side[1]), (2, 0), "{format:?}: a 16z view names its cache's slot");
+            }
+            // Past the batch's numbering and places, and a 16z view's cache (its slot, its entry size), set for the batch.
             let rest_of = |view: &DocView| {
-                let mut view = DocView { at: 0, at_high: 0, node_base: 0, source_base: 0, line_base: 0, ..*view };
+                let mut view = DocView { at: 0, at_high: 0, source: 0, source_high: 0, node_base: 0, source_base: 0, line_base: 0, ..*view };
                 if view.format == rerail_clif::view::F16Z_FORMAT {
                     (view.side[0], view.side[1], view.columns[3], view.columns[4]) = (0, 0, 0, 0);
                 }
@@ -228,11 +227,13 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
                   RWBUFFER, uint32_t, out,     "[count * 14]",
                   ROBUFFER, uint8_t,  chunk,   "[slab]",
                   ARGS,     Conformance, args, ,
+                  UKL_SLABS,
                   GID0,     uint32_t, g,       )
 {
  if(g>=args.count)return;
- UKL_GLOBAL const uint8_t* s=chunk;
- DocView d=docs[nodeDoc[g]];
+ UklSlabs bound=UKL_SLABS_BOUND;
+ UKL_GLOBAL const uint8_t* s=doc_slab(bound,docs[nodeDoc[g]]);
+ DocView d=DOC_VIEW(bound,docs[nodeDoc[g]]);
  uint32_t i=g-d.node_base;
  UKL_GLOBAL uint32_t* o=out+g*14u;
  o[0]=tape_kind(s,d,i);o[1]=tape_field(s,d,i);o[2]=tape_flags(s,d,i);
@@ -304,12 +305,6 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
             Some((_, documents)) => documents.clone(),
             None => admit(&store, &digests, &grammar).unwrap(),
         };
-        // A 16z batch needs its cache's address in each view, and a batch over two slabs their addresses: refused
-        // where buffers have none (OpenCL 1.2).
-        if (format == Format::F16Z || split) && !rerail_metal::lane::device().unwrap().has_addresses() {
-            assert!(DocTable::new(documents).is_none(), "{format:?}: refused without device addresses");
-            continue;
-        }
         let table = DocTable::new(documents).unwrap();
         assert_eq!(table.slabs.len(), usize::from(split), "{format:?}: the batch's other slabs");
         let expected_format = match format {
@@ -337,19 +332,14 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
         let out = lane::buffer_of(device, &vec![0_u32; table.nodes * FIELDS]);
         let kernel = lane::kernel(&format!("{tape}{KERNEL}"), "tape_conformance", None);
         let mut command = lane::Command::new("slab tape conformance");
-        let mut launch = command
+        let launch = command
             .launch(&kernel, "tape_conformance")
             .buffer("docs", views.buffer())
             .buffer("nodeDoc", &node_doc)
             .buffer("out", &out)
             .buffer("chunk", table.block.as_ref().expect("one block bound").device_buffer())
-            .value("args", &Conformance { count: table.nodes as u32, pad: 0 });
-        for slab in &table.slabs {
-            launch = launch.uses_read(slab.device_buffer());
-        }
-        if let Some(cache) = &table.cache {
-            launch = launch.uses(cache);
-        }
+            .value("args", &Conformance { count: table.nodes as u32, pad: 0 })
+            .slabs(&table.bound());
         launch.threads(table.nodes as u64, 64);
         command.run().unwrap();
         if let Some(cache) = &table.cache {

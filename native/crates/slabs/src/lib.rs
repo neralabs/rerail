@@ -13,8 +13,9 @@
 //!   compaction. A recycled slab holds its last lease's bytes, so the block zeroes each room as it
 //!   hands it out; a new one reads zero.
 //! - **A batch reads its documents where they lie** (`DocTable::new`): it binds its first
-//!   document's slab, makes its other slabs resident, and reaches a document in another slab by the
-//!   slabs' GPU addresses (decision 0353 step 4, 0471). Nothing is copied between slabs.
+//!   document's slab at slot 0, its other slabs and its 16z cache after it (`DocTable::bound`), and
+//!   each view names its document's slot and offset (decision 0353 step 4, 0749): no address.
+//!   Nothing is copied between slabs.
 //! - **A resident document** is keyed by its tape's SHA-256 (the store's canonical hash, which
 //!   covers the format version). It holds, in one slab: its format 16 or 16z tape byte-identical to
 //!   its frame's content, and the source's UTF-8 bytes. Nothing per node is derived beside the tape
@@ -272,10 +273,9 @@ pub fn source_slabs(sources: &[Arc<ResidentSource>]) -> Option<(Vec<Arc<Slab>>, 
 /// batch's numbering, and the one block they are in (decision 0289 §4), `None` for no documents.
 pub struct DocTable {
     pub views: Vec<DocView>,
-    /// The block the batch binds: its first document's slab. Each view's offset counts from it.
+    /// The block the batch binds at slot 0: its first document's slab.
     pub block: Option<Arc<Slab>>,
-    /// The batch's other slabs, which its kernels make resident (`use_resource`): their documents are reached from
-    /// the block by the slabs' GPU addresses (decision 0353 step 4, 0471).
+    /// The batch's other slabs, bound after the block as slots 1, 2, ... (decision 0749, `bound`).
     pub slabs: Vec<Arc<Slab>>,
     pub nodes: usize,
     /// The documents, held for the batch's life.
@@ -295,12 +295,10 @@ impl Drop for DocTable {
     }
 }
 
-/// A cache for `views`' 16z documents, made on the device, each view pointed at it: its address less the view's
-/// document's (`base` + its `at`: where a kernel's reads take the document), its entry size, its reads checked
-/// (shared). `Some(None)` where no view is 16z; `None` where there is no device to make it on, and then no view may
-/// be read (a 16z view's cache would be its tape's own bytes): OpenCL 1.2's kernels follow no address a buffer
-/// holds. Its shape goes to the profile (`zcache.*`).
-pub fn zcache_for(views: &mut [DocView], base: impl Fn(&DocView) -> Option<u64>) -> Option<Option<rerail_device::device::Buffer>> {
+/// A cache for `views`' 16z documents, made on the device, bound by the batch at slot `slot` (decision 0749): each
+/// 16z view names that slot (`side[0]`), its entry size and its reads checked (shared). `Some(None)` where no view is
+/// 16z; `None` where there is no device to make it on. Its shape goes to the profile (`zcache.*`).
+pub fn zcache_for(views: &mut [DocView], slot: u32) -> Option<Option<rerail_device::device::Buffer>> {
     use rerail_clif::view::{F16Z_BLOCK, F16Z_FORMAT};
     let z: Vec<usize> = (0..views.len()).filter(|&i| views[i].format == F16Z_FORMAT).collect();
     if z.is_empty() {
@@ -311,13 +309,11 @@ pub fn zcache_for(views: &mut [DocView], base: impl Fn(&DocView) -> Option<u64>)
     let spec = rerail_clif::view::cache::Spec::configured(blocks, entry);
     let device = crate::device().ok()?;
     let cache = rerail_device::device::alloc_uninitialized_array_sync::<u8>(device, spec.bytes());
-    let address = cache.device_address()?;
     // SAFETY: the buffer's bytes, shared with the host, read by no kernel yet.
     spec.init(unsafe { std::slice::from_raw_parts_mut(cache.contents().cast::<u8>(), spec.bytes()) }).expect("a cache's buffer of its size");
     for &i in &z {
-        let rel = address.wrapping_sub(base(&views[i])?) as i64;
         let v = &mut views[i];
-        (v.side[0], v.side[1]) = (rel as u32, (rel >> 32) as u32);
+        (v.side[0], v.side[1]) = (slot, 0);
         (v.columns[3], v.columns[4]) = (spec.entry_bytes() as u32, 1);
     }
     rerail_prof::count("zcache.batches", 1);
@@ -358,11 +354,11 @@ impl DocTable {
         self.views.iter().all(|view| view.format == first).then_some(first)
     }
 
-    /// The table of `documents`, in order, read where they lie: in the first one's slab (the block), or in another
-    /// slab of the batch, reached by the slabs' GPU addresses (decision 0353 step 4, 0471). Nothing is copied. Before,
-    /// a batch over several slabs was copied into one (`gather`); with the residency full of tapes' homes that copy
-    /// found no room, and each wave was halved until its files shared a slab (0476's small label runs). `None` for a
-    /// batch past the u32 numbering.
+    /// The table of `documents`, in order, read where they lie (decision 0749): the batch binds its slabs as slots,
+    /// the first document's (the block) at 0, its other slabs (a document's or its source's) after it in order, and
+    /// the 16z cache after them (`bound`). Each view names its document's slot and offset, its source's, and its
+    /// cache's slot: no address. Nothing is copied. `None` for a batch past the u32 numbering or past the slots a
+    /// launch binds (the wave splits it).
     pub fn new(documents: Vec<Arc<Resident>>) -> Option<Self> {
         let block = documents.first().map(|document| Arc::clone(&document.slab));
         let mut slabs: Vec<Arc<Slab>> = Vec::new();
@@ -371,10 +367,14 @@ impl DocTable {
                 slabs.push(Arc::clone(slab));
             }
         }
-        // A kernel's reads take a document at the block's address plus its offset (`tape_doc`): its `at` in the
-        // block's own slab, else the slabs' device addresses apart (`None` for a device that gives no addresses).
-        let address = block.as_ref().map_or(Some(0), |b| b.device_buffer().device_address());
+        if 1 + slabs.len() + 1 > SLOTS {
+            return None;
+        }
         let block_id = block.as_ref().map(|block| block.id);
+        let slot = |id: u64| -> u32 {
+            if Some(id) == block_id { 0 } else { 1 + slabs.iter().position(|s| s.id == id).expect("a slab of the batch") as u32 }
+        };
+        let cache_slot = 1 + slabs.len() as u32;
         let mut views = Vec::with_capacity(documents.len());
         let mut nodes = 0usize;
         let (mut source, mut lines) = (0usize, 0usize);
@@ -385,12 +385,14 @@ impl DocTable {
                 line_base: u32::try_from(lines).ok()?,
                 ..document.view
             };
-            let first = if Some(document.slab.id) == block_id {
-                i64::from(document.view.at)
-            } else {
-                (document.slab.device_buffer().device_address()? as i64).wrapping_sub(address? as i64).wrapping_add(i64::from(document.view.at))
+            let own = slot(document.slab.id);
+            // A source in its own slab is at its offset there (`Resident::view`); else it lies after the document's
+            // first byte in the document's slab.
+            let (source_slot, source_at) = match &document.source {
+                Some(s) => (slot(s.id), u64::from(document.view.source)),
+                None => (own, (i64::from(document.view.at) + document.view.source_offset()) as u64),
             };
-            view.set_offset(first);
+            view.set_place(own, document.view.at, source_slot, u32::try_from(source_at).ok()?, None);
             views.push(view);
             nodes += document.view.nodes as usize;
             source += document.view.source_len as usize;
@@ -398,10 +400,21 @@ impl DocTable {
         }
         u32::try_from(nodes).ok()?;
         u32::try_from(source).ok()?;
-        let cache = zcache_for(&mut views, |v| Some(address?.wrapping_add(v.offset() as u64)))?;
+        let cache = zcache_for(&mut views, cache_slot)?;
         Some(Self { views, block, slabs, nodes, documents, cache })
     }
+
+    /// The buffers the batch's launches bind as slots (`Launch::slabs`, `<ukl/slabs.h>`), in slot order: the block,
+    /// the other slabs, the 16z cache.
+    pub fn bound(&self) -> Vec<rerail_device::device::Buffer> {
+        let mut out: Vec<_> = self.block.iter().chain(&self.slabs).map(|s| s.device_buffer().clone()).collect();
+        out.extend(self.cache.clone());
+        out
+    }
 }
+
+/// The slots a launch binds (`UKL_SLAB_SLOTS`, `rerail_blocks::SlabRef::SLOTS`).
+pub const SLOTS: usize = 8;
 
 struct SlabEntry {
     slab: Arc<Slab>,

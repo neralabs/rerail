@@ -1106,9 +1106,16 @@ impl Em<'_> {
         offs
     }
 
+    /// The slots function `id`'s kept variables take in its saved state, at most: a thread's structure of fields one
+    /// a field (`locals` declares each field a variable of its own, and the state keeps each), anything else one.
+    fn kept_slots(&self, id: u32) -> usize {
+        let b = self.bodies[&id];
+        self.kept(id).into_iter().map(|off| [true, false].map(|alias| self.fields(b, off, alias).map_or(1, |f| f.len())).into_iter().max().unwrap_or(1)).sum()
+    }
+
     /// A chunk's saved state of function `id`'s phases: its lanes that go on, then each variable kept.
     fn state_bytes(&self, id: u32) -> usize {
-        let own = (1 + self.kept(id).len()) * self.slot();
+        let own = (1 + self.kept_slots(id)) * self.slot();
         // A called function's with phases after its own (`Part::Sub`).
         let sub = self.phases(id).into_iter().flatten().flatten().filter_map(|p| match p {
             Part::Sub(s, _) => self.phased_call(s).map(|(g, _)| self.state_bytes(g)),
@@ -1351,7 +1358,11 @@ impl Em<'_> {
                                 self.seq(&std::mem::take(&mut run), &pcx, None)?;
                             }
                             if s != usize::MAX {
-                                self.sub = Some((k, (1 + self.kept(id).len()) * slot));
+                                // After this function's own state: its lanes, then each variable `locals` declares.
+                                if locals.len() > self.kept_slots(id) {
+                                    return err("a function's state of phases past its slots");
+                                }
+                                self.sub = Some((k, (1 + self.kept_slots(id)) * slot));
                                 self.seq(&[s], &pcx, None)?;
                                 self.sub = None;
                             }

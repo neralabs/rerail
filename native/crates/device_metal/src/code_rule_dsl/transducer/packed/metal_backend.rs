@@ -198,14 +198,16 @@ UKL_DEFINE_KERNEL(anchor_scan, anchors,
                   RWBUFFER, uint32_t, hitCount,     "[1]",
                   ARGS,     AnchorArgs, args,       ,
                   ROBUFFER, uint8_t,  chunk,        "[slab]",
+                  UKL_SLABS,
                   GID0,     uint32_t, id,           )
 {{
  if(id>=args.count)return;
  uint32_t file=doc_index(docs,args.documents,id);
- DocView d=docs[file];
- UKL_GLOBAL const uint8_t* s=chunk;
+ UklSlabs bound=UKL_SLABS_BOUND;
+ DocView d=DOC_VIEW(bound,docs[file]);
+ UKL_GLOBAL const uint8_t* s=doc_slab(bound,docs[file]);
  uint32_t i=id-d.node_base,kind=tape_kind(s,d,i),start=tape_start(s,d,i),end=tape_end(s,d,i);
- UKL_GLOBAL const uint8_t* source=tape_source(s,d);
+ UKL_GLOBAL const uint8_t* source=tape_source(bound,docs[file]);
  uint32_t group=0xffffffffu; {tests}
  if(group!=0xffffffffu){{uint32_t word=groupEnabled[file*{group_words}u+(group>>5u)];
   if((word&(1u<<(group&31u)))!=0u){{uint32_t slot=ukl_atomic_add(&hitCount[0],1u);hits[2u*slot]=id;hits[2u*slot+1u]=group;}}}}
@@ -277,20 +279,15 @@ impl PreparedAnchorScan {
         // One launch is the complete anchor-selection phase, after the hit count is zeroed.
         let mut command = rerail_metal::lane::Command::new("anchor_selection");
         command.fill(&self.hit_count, 0, 1, 0);
-        let mut launch = command
+        let launch = command
             .launch(&self.kernel, "anchor_selection")
             .buffer("docs", self.docs.buffer())
             .buffer("groupEnabled", &self.group_enabled)
             .buffer("hits", &self.hits)
             .buffer("hitCount", &self.hit_count)
             .value("args", &AnchorArgs { count, documents: self.table.views.len() as u32 })
-            .buffer("chunk", block.device_buffer());
-        for slab in &self.table.slabs {
-            launch = launch.uses_read(slab.device_buffer());
-        }
-        if let Some(cache) = &self.table.cache {
-            launch = launch.uses(cache);
-        }
+            .buffer("chunk", block.device_buffer())
+            .slabs(&self.table.bound());
         launch.threads(u64::from(count), 64);
         command.run()?;
         if self.table.cache.as_ref().is_some_and(|cache| rerail_metal::slabs::zcache_failed(cache) != 0) {

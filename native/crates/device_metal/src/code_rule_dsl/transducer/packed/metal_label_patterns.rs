@@ -20,8 +20,9 @@ pub(super) const LANES: usize = 4;
 const COMMON: &str = r#"
 // A binding: mode 1 one node `a`, mode 2 the `n` children of node `a` from its child `from`.
 typedef struct Var { uint32_t mode,a,from,n,multi; } Var;
-// The item's document (decision 0032): nodes are the batch's numbering, read at `node - d.node_base`.
-typedef struct Ctx { UKL_GLOBAL const uint8_t* s; DocView d; UKL_TABLE_SPACE const uint8_t* text; } Ctx;
+// The item's document (decision 0032): nodes are the batch's numbering, read at `node - d.node_base`; `s` the slab
+// its tape lies in and `source` its source, pointers in the thread's registers (decision 0749).
+typedef struct Ctx { UKL_GLOBAL const uint8_t* s; DocView d; UKL_GLOBAL const uint8_t* source; UKL_TABLE_SPACE const uint8_t* text; } Ctx;
 // A pattern pass (its roots: its rule at `root` in `roots`, `LANES` threads a group of 64 nodes) or a fact's
 // findings on a file (at `root` in `facts`: a thread a row, or a word of its bits); its threads from `threadStart`.
 typedef struct Item { uint32_t pattern,target,root,constraintStart,constraintCount,threadStart; } Item;
@@ -44,8 +45,8 @@ typedef struct Kids { uint32_t parent,at,node; } Kids;
 UKL_INLINE uint32_t kid(Ctx c,UKL_PRIVATE Kids* k,uint32_t i){if(k->at==0xffffffffu||i<k->at){k->at=0u;k->node=c_first(c,k->parent);}while(k->at<i&&k->node!=TAPE_NONE){k->node=c_next(c,k->node);k->at++;}return k->node;}
 UKL_INLINE bool kinds_match(uint32_t goal,uint32_t kind){return goal==kind||goal==65535u;}
 UKL_INLINE bool named_leaf(Ctx c,uint32_t node){return (c_flags(c,node)&1u)!=0u&&tape_size(c.s,c.d,c_local(c,node))==1u;}
-UKL_INLINE bool same_text(Ctx c,uint32_t left,uint32_t right){uint32_t l=c_local(c,left),r=c_local(c,right);uint32_t ls=tape_start(c.s,c.d,l),rs=tape_start(c.s,c.d,r);uint32_t n=tape_end(c.s,c.d,l)-ls;if(n!=tape_end(c.s,c.d,r)-rs)return false;UKL_GLOBAL const uint8_t* source=tape_source(c.s,c.d);for(uint32_t i=0u;i<n;i++)if(source[ls+i]!=source[rs+i])return false;return true;}
-UKL_INLINE bool text_is(Ctx c,uint32_t node,uint32_t start,uint32_t length){uint32_t l=c_local(c,node);uint32_t from=tape_start(c.s,c.d,l);if(tape_end(c.s,c.d,l)-from!=length)return false;UKL_GLOBAL const uint8_t* source=tape_source(c.s,c.d);for(uint32_t i=0u;i<length;i++)if(source[from+i]!=c.text[start+i])return false;return true;}
+UKL_INLINE bool same_text(Ctx c,uint32_t left,uint32_t right){uint32_t l=c_local(c,left),r=c_local(c,right);uint32_t ls=tape_start(c.s,c.d,l),rs=tape_start(c.s,c.d,r);uint32_t n=tape_end(c.s,c.d,l)-ls;if(n!=tape_end(c.s,c.d,r)-rs)return false;UKL_GLOBAL const uint8_t* source=c.source;for(uint32_t i=0u;i<n;i++)if(source[ls+i]!=source[rs+i])return false;return true;}
+UKL_INLINE bool text_is(Ctx c,uint32_t node,uint32_t start,uint32_t length){uint32_t l=c_local(c,node);uint32_t from=tape_start(c.s,c.d,l);if(tape_end(c.s,c.d,l)-from!=length)return false;UKL_GLOBAL const uint8_t* source=c.source;for(uint32_t i=0u;i<length;i++)if(source[from+i]!=c.text[start+i])return false;return true;}
 // Two subtrees are equal where their preorder runs are (a subtree is contiguous in the tape):
 // pair by pair the same kind and child count, the same text at a named leaf, a node shared by
 // both skipped whole. No stack: thread memory is the driver's scratch for every thread in flight.
@@ -127,15 +128,17 @@ pub(super) fn source(patterns: &[&PackedPattern], first: usize, format: u32) -> 
                ROBUFFER, uint32_t, facts,       "[facts]",
                ARGS,     Shape,    shape,       ,
                ROBUFFER, uint8_t,  chunk,       "[block]",
+               UKL_SLABS,
                GID0,     uint32_t, tid,         ,
                LANE,     uint32_t, lane,        )
 {{
+  UklSlabs bound=UKL_SLABS_BOUND;
   uint64_t mask=0ul;uint32_t at=0u,file=0u,base=0u,group=0u,row=0u;
   if(tid<shape.itemCount&&ukl_atomic_load(&flags[2])==0u){{
   uint32_t low=0u,high=shape.taskCount;while(high-low>1u){{uint32_t middle=(low+high)/2u;if(items[middle].threadStart<=tid)low=middle;else high=middle;}}
   Item item=items[low];at=low;
   if(item.pattern=={FACT}u){{uint32_t rel=tid-item.threadStart;Pair first=constraints[item.constraintStart];file=first.x;base=docs[file].node_base;if(first.y!=0u){{mask=(uint64_t)facts[item.root+2u*rel]|((uint64_t)facts[item.root+2u*rel+1u]<<32u);base+=rel*64u;}}else{{row=rel;base+=facts[item.root+rel*(item.constraintCount+1u)];mask=1ul;}}}}
-  else{{uint32_t rel=tid-item.threadStart,part=rel%{lanes}u;group=rel/{lanes}u;file=roots_file(roots,group);group-=roots_first_group(roots,file);mask=root_mask_in(chunk,docs[file],roots,item.root,file,group,part*{per}u,(part+1u)*{per}u);base=docs[file].node_base;}}
+  else{{uint32_t rel=tid-item.threadStart,part=rel%{lanes}u;group=rel/{lanes}u;file=roots_file(roots,group);group-=roots_first_group(roots,file);mask=root_mask_in(doc_slab(bound,docs[file]),DOC_VIEW(bound,docs[file]),roots,item.root,file,group,part*{per}u,(part+1u)*{per}u);base=docs[file].node_base;}}
   }}
   SimdRoots r=simd_roots(mask,lane __UKL_ARGS);
   for(uint32_t round=0u;round<r.total;round+=UKL_SIMD_WIDTH){{
@@ -143,7 +146,7 @@ pub(super) fn source(patterns: &[&PackedPattern], first: usize, format: u32) -> 
     uint32_t lo=ukl_sg_shuffle((uint32_t)(mask),owner __UKL_ARGS),hi=ukl_sg_shuffle((uint32_t)(mask>>32u),owner __UKL_ARGS),from=ukl_sg_shuffle(r.prefix,owner __UKL_ARGS);
     uint32_t a=ukl_sg_shuffle(at,owner __UKL_ARGS),f=ukl_sg_shuffle(file,owner __UKL_ARGS),b=ukl_sg_shuffle(base,owner __UKL_ARGS),g=ukl_sg_shuffle(group,owner __UKL_ARGS),w=ukl_sg_shuffle(row,owner __UKL_ARGS);
     if(i>=r.total)continue;
-    Item item=items[a];Ctx c;c.s=chunk;c.d=docs[f];c.text=TEXT;
+    Item item=items[a];Ctx c;c.s=doc_slab(bound,docs[f]);c.d=DOC_VIEW(bound,docs[f]);c.source=tape_source(bound,docs[f]);c.text=TEXT;
     uint32_t node=b+g*ROOT_GROUP+mask_nth(lo,hi,i-from);
     if(item_matches(c,item,node,head+2,constraints,facts,w,shape))ukl_atomic_or(&scratch[item.target*shape.words+node/32u],1u<<(node%32u));
   }}

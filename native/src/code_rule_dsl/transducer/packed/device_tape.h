@@ -14,15 +14,30 @@
 // SIMD group's helpers take the lane, as UKL's do.
 
 #include <ukl/simd.h>
+#include <ukl/slabs.h>
 typedef struct DeviceCode{uint16_t kind,field;uint8_t flags,classCount;uint16_t reserved;uint16_t classes[8];} DeviceCode;
 UKL_STATIC_ASSERT(sizeof(DeviceCode)==24u,"the code layout");
 #define TAPE_NONE 0xffffffffu
-// A document's first byte from the batch's bound block: its parts are offsets from it. `at` and `at_high` are an
-// i64, the slabs' GPU addresses apart where the document is in another slab of the batch (0353 step 4, 0471).
-UKL_INLINE UKL_GLOBAL const uint8_t* tape_doc(UKL_GLOBAL const uint8_t* chunk,DocView d){return chunk+(int64_t)(((uint64_t)d.at_high<<32)|(uint64_t)d.at);}
-// The document of a batch's global node `node`, of `count` views in node order: its number, and its view.
+// A view as its batch stores it (decision 0749), read where it lies: its document's offset (`at`) in the slab bound at
+// slot `at_high`, its source's offset (`source`) in the slab at slot `source_high`, and a 16z view's cache's slot
+// (`side[0]`). No address is stored. The reads take the slab the document lies in (`doc_slab`, a pointer in a
+// register) and add `at` (`tape_doc`).
+UKL_INLINE UKL_GLOBAL const uint8_t* doc_slab(UklSlabs s,DocView d){return ukl_slab(s,d.at_high);}
+UKL_INLINE UKL_GLOBAL const uint8_t* tape_doc(UKL_GLOBAL const uint8_t* slab,DocView d){return slab+d.at;}
+#ifdef CLIF_READS_TAPE_Z
+// A 16z view's reads take its cache by its offset from the document (`side[0..1]`): the kernel's own copy of the view
+// holds it, made of the bound slabs' pointers in registers. Any other view is read where it lies.
+UKL_INLINE DocView doc_view(UklSlabs s,DocView d){
+  DocView r=d;
+  if(d.format==1016u){int64_t cache=(int64_t)(ukl_slab(s,d.side[0])-(ukl_slab(s,d.at_high)+d.at));r.side[0]=(uint32_t)cache;r.side[1]=(uint32_t)((uint64_t)cache>>32);}
+  return r;
+}
+#define DOC_VIEW(s,d) doc_view(s,d)
+#else
+#define DOC_VIEW(s,d) (d)
+#endif
+// The document of a batch's global node `node`, of `count` views in node order.
 UKL_INLINE uint32_t doc_index(UKL_GLOBAL const DocView* docs,uint32_t count,uint32_t node){uint32_t first=0u,last=count;while(last-first>1u){uint32_t middle=(first+last)/2u;if(docs[middle].node_base<=node)first=middle;else last=middle;}return first;}
-UKL_INLINE DocView doc_of(UKL_GLOBAL const DocView* docs,uint32_t count,uint32_t node){return docs[doc_index(docs,count,node)];}
 
 // ---- the reads (decision 0310): `<ukl/reads/tape.h>`, the tape's reads in CLIF written by hand (0524), which the CPU's
 // JIT and the tape crate read through too; each takes the document's first byte and its view.
@@ -53,8 +68,9 @@ UKL_SHARED uint32_t tape_next_named(UKL_GLOBAL const uint8_t* s,DocView d,uint32
 UKL_SHARED uint32_t tape_first_child(UKL_GLOBAL const uint8_t* s,DocView d,uint32_t i){return clif_tape_first_child(TAPE_READ(s,d),i);}
 UKL_SHARED uint32_t tape_child_count(UKL_GLOBAL const uint8_t* s,DocView d,uint32_t i){return clif_tape_child_count(TAPE_READ(s,d),i);}
 UKL_SHARED uint32_t tape_child(UKL_GLOBAL const uint8_t* s,DocView d,uint32_t i,uint32_t k){return clif_tape_child(TAPE_READ(s,d),i,k);}
-UKL_SHARED UKL_GLOBAL const uint8_t* tape_source(UKL_GLOBAL const uint8_t* s,DocView d){return tape_doc(s,d)+(int64_t)(((uint64_t)d.source_high<<32)|(uint64_t)d.source);}
-UKL_SHARED uint8_t tape_byte(UKL_GLOBAL const uint8_t* s,DocView d,uint32_t at){return tape_source(s,d)[at];}
+// The source, in its own slab (`source_high`'s slot), at its offset there.
+UKL_SHARED UKL_GLOBAL const uint8_t* tape_source(UklSlabs b,DocView d){return ukl_slab(b,d.source_high)+d.source;}
+UKL_SHARED uint8_t tape_byte(UklSlabs b,DocView d,uint32_t at){return tape_source(b,d)[at];}
 // Lines (decision 0336 §6): the tape's newline index. A byte's line (from 0), and a line's first byte,
 // document-local.
 UKL_SHARED uint32_t tape_line(UKL_GLOBAL const uint8_t* s,DocView d,uint32_t at){return clif_tape_line(TAPE_READ(s,d),at);}
