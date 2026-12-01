@@ -17,10 +17,10 @@
 #include "python/upgrade.rerail"
 //   functional_def(s, x, c, what), up_arg(c, i, a), call_nargs(c, n), call_nkwargs(c, n), call_kwsplat(c), identifier_str(s)
 
-.violation UP014(at: node, x: symbol) code "UP014"
-    "Define `{x}` as `class {x}(NamedTuple):` with one `field: type` line per field, in the same order."
+.violation UP014(at: node, x: symbol, base: node) code "UP014"
+    "Define `{x}` as `class {x}({base}):` with one `field: type` line per field, in the same order."
     suppress ruff "UP014"
-UP014(s, x) :- functional_def(s, x, c, "NamedTuple"), fields_ok(c).
+UP014(s, x, f) :- functional_def(s, x, c, "NamedTuple"), fields_ok(c), field(c, "function", f).
 // fields_ok(c): Ruff's match_named_tuple_assign: ("X") or ("X", a=int, …), or ("X", [pairs]) with no keyword.
 .decl fields_ok(c: node)
 fields_ok(c) :- call_nargs(c, 1), up_arg(c, 0, _), !call_kwsplat(c).

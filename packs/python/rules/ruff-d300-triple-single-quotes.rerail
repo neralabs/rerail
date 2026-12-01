@@ -12,9 +12,10 @@
 #include "python/docstrings.rerail"
 #include "python/docstrings-ruff-reads.rerail"
 
-.violation D300(at: node) code "D300"
-    "Rewrite this docstring with triple double quotes `\"\"\"`; if its text ends with a double quote, escape that quote or reword it."
+.violation D300(at: node, msg: symbol) code "D300" "{msg}"
     suppress ruff "D300"
-D300(s) :- ruff_doc(s), doc_checked(s), doc_body(s, b), !contains("\"\"\"", b), doc_opener(s, _, q), q != "\"\"\"".
-D300(s) :- ruff_doc(s), doc_checked(s), doc_body(s, b), contains("\"\"\"", b), !contains("'''", b), doc_opener(s, _, q),
+D300(s, "Rewrite this docstring with triple double quotes `\"\"\"`; if its text ends with a double quote, escape that quote or reword it.") :-
+    ruff_doc(s), doc_checked(s), doc_body(s, b), !contains("\"\"\"", b), doc_opener(s, _, q), q != "\"\"\"".
+D300(s, "Rewrite this docstring with triple single quotes `'''`, since its text contains `\"\"\"`; if its text ends with a single quote, escape that quote.") :-
+    ruff_doc(s), doc_checked(s), doc_body(s, b), contains("\"\"\"", b), !contains("'''", b), doc_opener(s, _, q),
     q != "'''".

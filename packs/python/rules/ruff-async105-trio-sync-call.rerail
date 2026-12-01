@@ -11,8 +11,8 @@
 //   async def f(): await trio.sleep(1)     not reported
 #include "python/misc2-async.rerail"
 
-.violation ASYNC105(at: node, callee: symbol) code "ASYNC105" "Call to `{callee}` is not immediately awaited"
+.violation ASYNC105(at: node, callee: node) code "ASYNC105" "Call to `{callee}` is not immediately awaited"
     suppress ruff "ASYNC105"
     fix add_await "Add `await`"
-ASYNC105(c, q) :- async_call(c, _, q), async_trio_coro(q), !async_awaited(c).
+ASYNC105(c, g) :- async_call(c, _, q), async_trio_coro(q), !async_awaited(c), field(c, "function", g).
 add_await(c, _) :- async_ctx(c), field(c, "function", f) => insert_before(f, `await `).

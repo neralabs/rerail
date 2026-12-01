@@ -18,7 +18,7 @@
 #include "lib/ruff-ruf013-implicit-optional.stdlib.rerail"   // stdlib_module(m), stdlib_module_in(m, minor)
 
 .violation RUF013(at: node) code "RUF013"
-    "Allow `None` explicitly: write `T | None` here (`Optional[T]` before Python 3.10), or give the parameter a default other than `None`."
+    "Allow `None` explicitly: write `{at} | None` here (`Optional[{at}]` before Python 3.10), or give the parameter a default other than `None`."
     suppress ruff "RUF013"
 RUF013(at) :- kind(p, "typed_default_parameter"), field(p, "value", v), unparen(v, n), kind(n, "none"),
     field(p, "type", t), !allows(t), !rt_q(t, "typing.Annotated"), shown(t, at).

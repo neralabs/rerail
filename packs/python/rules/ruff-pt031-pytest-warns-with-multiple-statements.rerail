@@ -10,9 +10,11 @@
 //       x = make()
 //       x.check()
 #include "python/pytest.rerail"
-//   pytest_with(w, q), pytest_crowded(w)
+//   pytest_with(w, q), pytest_crowded(w), pytest_nstmts(b, k)
 
-.violation PT031(at: node) code "PT031"
-    "Keep only the statement expected to warn inside this `pytest.warns` block and move the other statements before or after it, unless they are needed to trigger the warning."
+.violation PT031(at: node, msg: symbol) code "PT031" "{msg}"
     suppress ruff "PT031"
-PT031(w) :- pytest_with(w, "pytest.warns"), pytest_crowded(w).
+PT031(w, "Keep only the statement expected to warn inside this `pytest.warns` block and move the other statements before or after it, unless they are needed to trigger the warning.") :-
+    pytest_with(w, "pytest.warns"), field(w, "body", b), pytest_nstmts(b, k), k != 1.
+PT031(w, "Put only the call expected to warn inside `pytest.warns`; move the surrounding `if`, loop, `try`, `match` or nested `with` logic out of the block, unless it is needed to trigger the warning.") :-
+    pytest_with(w, "pytest.warns"), pytest_crowded(w), field(w, "body", b), pytest_nstmts(b, 1).

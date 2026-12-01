@@ -18,9 +18,9 @@
 //   bare_annotation(a, l, x, s)     `x: T` with no value, in scope s (python/pyflakes)
 //   noqa(st, code)                  the first line of statement st has `# noqa` or `# noqa: …code…` (python/pyflakes)
 
-.violation F822(at: node, x: symbol) code "F822" "Undefined name `{x}` in `__all__`"
+.violation F822(at: node, s: node) code "F822" "Undefined name {s} in `__all__`"
     suppress ruff "F822"
-F822(s, x) :- export(m, st, s, x), !star(m), !bound_in(m, x), !builtin(x), !bare_annotation(_, _, x, m),
+F822(s, s) :- export(m, st, s, x), !star(m), !bound_in(m, x), !builtin(x), !bare_annotation(_, _, x, m),
     !future(m, x), !deleted(m, x), !noqa(st, "F822").
 // export(m, st, s, x): string s in module m's statement st names x in `__all__`. Ruff's definitions of `__all__`
 // (`extract_all_names`): `=`, `+=` and `__all__: T = …` in the module's own scope, not a chained `x = __all__ = …`.

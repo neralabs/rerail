@@ -15,15 +15,16 @@
 #include "python/misc2-perf.rerail"
 //   perf_for(f, t, it), perf_latest_site(n, site), perf_site_value(site, v), perf_call_stmt(st, c)
 
-.violation PERF101(at: node) code "PERF101"
-    "Loop over the list, tuple or set directly instead of copying it with `list(...)`; the copy changes nothing here."
+.violation PERF101(at: node, msg: symbol) code "PERF101" "{msg}"
     suppress ruff "PERF101"
     fix safe drop_cast "Remove the `list()` call"
-PERF101(it) :- perf_for(_, _, it), list_cast(it, a), (kind(a, "tuple") ; kind(a, "list") ; kind(a, "set")).
-PERF101(it) :- perf_for(f, _, it), list_cast(it, a), kind(a, "identifier"), text(a, x), perf_latest_site(a, site),
+PERF101(it, "Loop over the list, tuple or set directly instead of copying it with `list(...)`; the copy changes nothing here.") :-
+    perf_for(_, _, it), list_cast(it, a), (kind(a, "tuple") ; kind(a, "list") ; kind(a, "set")).
+PERF101(it, cat("Loop over `", x, "` directly instead of `list(", x, ")`. Keep the copy if the loop body changes `", x, "` in a way the rule cannot see, such as through a helper call.")) :-
+    perf_for(f, _, it), list_cast(it, a), kind(a, "identifier"), text(a, x), perf_latest_site(a, site),
     perf_site_value(site, v), (kind(v, "tuple") ; kind(v, "list") ; kind(v, "set") ; kind(v, "expression_list")),
     !mutated(f, x).
-drop_cast(it) :- list_cast(it, a), !has(it, _, "comment") => replace(it, `$a`).
+drop_cast(it, _) :- list_cast(it, a), !has(it, _, "comment") => replace(it, `$a`).
 
 .decl list_cast(it: node, a: node)  // `list(a)` with one positional argument; keywords do not matter
 list_cast(it, a) :- kind(it, "call"), field(it, "function", f), ruff_qual(f, "builtins.list"), ruff_arg(it, 0, a0),

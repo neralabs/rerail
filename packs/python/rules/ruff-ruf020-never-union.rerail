@@ -17,12 +17,13 @@
 #include "python/ruff.rerail"
 #include "python/python-02.rerail"
 
-.violation RUF020(at: node, n: symbol, msg: symbol) code "RUF020" "{msg}"
+.violation RUF020(at: node, msg: symbol) code "RUF020" "{msg}"
     suppress ruff "RUF020"
-RUF020(m, x, cat(cat("Keep only the other members of this `|` union; `", x), "` has no values, so it adds nothing. If that leaves `None | None`, write a single `None`.")) :-
-    (kind(u, "binary_operator"), op(u, "|") ; kind(u, "union_type")), child(u, c, _), member(c, m), never(m, x).
-RUF020(m, x, cat(cat("Keep only the other members of this `Union[...]`; `", x), "` has no values, so it adds nothing. If one member is left, use it directly without `Union`.")) :-
-    union_item(c), member(c, m), never(m, x).
+// The member is named as written: `typing.NoReturn`, `(Never)` reported at `Never`.
+RUF020(m, cat(cat("Keep only the other members of this `|` union; `", x), "` has no values, so it adds nothing. If that leaves `None | None`, write a single `None`.")) :-
+    (kind(u, "binary_operator"), op(u, "|") ; kind(u, "union_type")), child(u, c, _), member(c, m), never(m), text(m, x).
+RUF020(m, cat(cat("Keep only the other members of this `Union[...]`; `", x), "` has no values, so it adds nothing. If one member is left, use it directly without `Union`.")) :-
+    union_item(c), member(c, m), never(m), text(m, x).
 
 // member(c, m): m is union member c without parentheses and `type` wrappers.
 .decl member(c: node, m: node)
@@ -50,9 +51,8 @@ union_name(h) :- ruff_qual(h, q), union_q(q).
 union_name(h) :- tstr_qual(h, q), union_q(q).
 .decl union_q(q: symbol)
 union_q("typing.Union"). union_q("typing_extensions.Union").
-.decl never(m: node, x: symbol)
-never(m, x) :- (kind(m, "identifier") ; kind(m, "attribute")), ruff_qual(m, q), never_q(q, x).
-never(m, x) :- tstr_qual(m, q), never_q(q, x).
-.decl never_q(q: symbol, x: symbol)
-never_q("typing.Never", "Never"). never_q("typing.NoReturn", "NoReturn").
-never_q("typing_extensions.Never", "Never"). never_q("typing_extensions.NoReturn", "NoReturn").
+.decl never(m: node)
+never(m) :- (kind(m, "identifier") ; kind(m, "attribute")), ruff_qual(m, q), never_q(q).
+never(m) :- tstr_qual(m, q), never_q(q).
+.decl never_q(q: symbol)
+never_q("typing.Never"). never_q("typing.NoReturn"). never_q("typing_extensions.Never"). never_q("typing_extensions.NoReturn").

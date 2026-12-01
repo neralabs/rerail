@@ -18,10 +18,10 @@
 //       mixedCase: bool               not reported
 #include "python/python-20.rerail"
 
-.violation N815(at: node, x: symbol) code "N815"
+.violation N815(at: node, x: node) code "N815"
     "Rename the class variable `{x}` to snake_case and update its uses; keep the name if outside code depends on it or it mirrors an external schema."
     suppress ruff "N815"
-N815(n, x) :- ruff_store(n, x, c), kind(c, "class_definition"), ruff_mixed(n, x), !store_makes(n, "namedtuple"),
+N815(n, n) :- ruff_store(n, x, c), kind(c, "class_definition"), ruff_mixed(n, x), !store_makes(n, "namedtuple"),
     !typed_dict(c), !ruff_ignored(n, x).
 // typed_dict(c): class c derives from TypedDict, at any depth (python/names' class_anc, by its own module's rows:
 // scopes' subclass, a table of every file's classes, put c in the cross-file part, decision 0677).

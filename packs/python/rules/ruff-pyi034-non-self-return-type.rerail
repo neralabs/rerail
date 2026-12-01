@@ -15,14 +15,15 @@
 // Reported at the method name.
 #include "python/typing.rerail"
 
-.violation PYI034(at: node, m: symbol, c: symbol, msg: symbol) code "PYI034" "{msg}"
+.violation PYI034(at: node, msg: symbol) code "PYI034" "{msg}"
     suppress ruff "PYI034"
-PYI034(n, x, r, cat("Annotate the return type of `", x, "` as `Self` (from typing, or typing_extensions before 3.11) instead of `", r, "`. Leave it if the method does not return the receiver.")) :-
-    candidate(c, f, x, t), field(f, "name", n), text(t, r),
+// The class is named as Ruff reads the annotation: `"C"` renders as `C`.
+PYI034(n, cat("Annotate the return type of `", x, "` as `Self` (from typing, or typing_extensions before 3.11) instead of `", r, "`. Leave it if the method does not return the receiver.")) :-
+    candidate(c, f, x, t), field(f, "name", n), def_name(c, r),
     ( is_async(f), x = "__aenter__", by_name(c, t), !final_class(c)
     ; !is_async(f), inplace(x), by_name(c, t)
     ; !is_async(f), (x = "__enter__" ; x = "__new__"), by_name(c, t), !final_class(c) ).
-PYI034(n, x, cn, cat("Annotate the return type of `", x, "` as `Self` (from typing, or typing_extensions before 3.11) instead of an iterator type, since `", cn, "` is itself an iterator. Leave it if another object is returned.")) :-
+PYI034(n, cat("Annotate the return type of `", x, "` as `Self` (from typing, or typing_extensions before 3.11) instead of an iterator type, since `", cn, "` is itself an iterator. Leave it if another object is returned.")) :-
     candidate(c, f, x, t), !is_async(f), !by_name(c, t), iterates(x, i, o), (abc_head(t, i) ; abc_head(t, o)),
     abc_base(c, o), field(f, "name", n), def_name(c, cn).
 // candidate(c, f, x, t): method x of class c returns t.

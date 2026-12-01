@@ -23,9 +23,12 @@
 .violation UP024(at: node) code "UP024"
     "Replace `{at}` with the builtin `OSError`; since Python 3.3 it is the same class. Leave it only if `OSError` is rebound to something else in this scope."
     suppress ruff "UP024"
+.violation UP024_tuple(at: node) code "UP024"
+    "Replace the OSError aliases in this except tuple (IOError, socket.error, ...) with one builtin `OSError`, keeping the other exceptions; don't add it twice if it is already listed."
+    suppress ruff "UP024"
 UP024(e) :- exc_site(e, how), how != "handler", os_alias(e).
 UP024(t) :- up_handler_type(x, t), one_type(x), !kind(t, "tuple"), os_alias(t).
-UP024(t) :- handler_tuple(t, e), up_handler_type(x, t), one_type(x), os_alias(e).
+UP024_tuple(t) :- handler_tuple(t, e), up_handler_type(x, t), one_type(x), os_alias(e).
 UP024(t) :- bare_tuple(t, e), os_alias(e).
 // `except A, B:` is Python 3.14's unparenthesized tuple; tree-sitter gives the clause one `value` per element.
 // Ruff's type is the tuple, whose elements are checked unparenthesized but not unpacked further.

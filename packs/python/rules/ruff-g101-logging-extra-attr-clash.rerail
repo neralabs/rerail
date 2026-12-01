@@ -12,12 +12,12 @@
 //   logging.info("Hello", extra=dict(world="World"))     not reported
 #include "python/logging.rerail"
 
-.violation G101(at: node, k: symbol) code "G101"
-    "Rename the `extra` key `{k}`: it clashes with a built-in LogRecord attribute, so a standard-library logger raises KeyError when it builds the record."
+.violation G101(at: node, k: node) code "G101"
+    "Rename the `extra` key {k}: it clashes with a built-in LogRecord attribute, so a standard-library logger raises KeyError when it builds the record."
     suppress ruff "G101"
-G101(s, k) :- log_kw(_, "extra", _, d), kind(d, "dictionary"), child(d, p, _), kind(p, "pair"), field(p, "key", s),
+G101(s, s) :- log_kw(_, "extra", _, d), kind(d, "dictionary"), child(d, p, _), kind(p, "pair"), field(p, "key", s),
     plain_str(s, k), log_record_attr(k).
-G101(a, k) :- log_kw(_, "extra", _, d), kind(d, "call"), call_q(d, "builtins.dict"), call_item(d, a, _),
+G101(a, n) :- log_kw(_, "extra", _, d), kind(d, "call"), call_q(d, "builtins.dict"), call_item(d, a, _),
     field(a, "name", n), text(n, k), log_record_attr(k).
 
 .decl log_record_attr(k: symbol)

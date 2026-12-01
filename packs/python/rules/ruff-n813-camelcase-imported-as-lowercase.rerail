@@ -12,8 +12,13 @@
 //   from m import Ǳ as dz                     not reported: the name is "DZ"
 #include "python/python-20.rerail"
 
-.violation N813(at: node, x: symbol, a: symbol) code "N813"
+.violation N813(at: node, x: node, a: node) code "N813"
     "Use a CamelCase alias instead of `{a}` for `{x}` and update its uses; leave it if `{x}` is really a function or variable despite its CamelCase name."
     suppress ruff "N813"
-N813(i, x, a) :- ruff_alias_import(i, x, a), ruff_camel(i, x), ruff_cased_lower(i, a), !ruff_ignored(i, x),
-    !ruff_ignored(i, a).
+N813(i, xn, an) :- ruff_alias_import(i, x, a), ruff_camel(i, x), ruff_cased_lower(i, a), !ruff_ignored(i, x),
+    !ruff_ignored(i, a), written(i, xn, an).
+// written(i, x, a): the imported name's last identifier and the alias, the nodes the message shows as written.
+.decl written(i: node, x: node, a: node)
+written(i, x, a) :- field(i, "name", d), child(d, x, k), kind(x, "identifier"), !ident_after(d, k), field(i, "alias", a).
+.decl ident_after(d: node, k: number)
+ident_after(d, k) :- kind(d, "dotted_name"), child(d, y, j), kind(y, "identifier"), child(d, _, k), k < j.

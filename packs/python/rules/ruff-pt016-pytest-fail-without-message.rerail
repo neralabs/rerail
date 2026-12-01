@@ -12,10 +12,16 @@
 #include "python/pytest.rerail"
 //   exc_call(c, q), exc_argument(c, k, i, a), kwarg(c, k, v), pytest_empty_or_null(e)
 
-.violation PT016(at: node, f: symbol) code "PT016"
-    "Add a message to `{f}(...)` that says why the test is failing, so the failure report explains itself."
+.violation PT016(at: node, msg: symbol) code "PT016" "{msg}"
     suppress ruff "PT016"
-PT016(g, x) :- exc_call(c, "pytest.fail"), !has_message(c), field(c, "function", g0), unparen(g0, g), text(g, x).
+PT016(g, cat("Add a message to `", x, "(...)` that says why the test is failing, so the failure report explains itself.")) :-
+    callee(c, g, x), !message(c, _).
+PT016(g, cat("Give `", x, "(...)` a message that is not empty or `None`, saying why the test is failing.")) :-
+    callee(c, g, x), !has_message(c), exc_argument(c, "reason", 0, m), pytest_empty_or_null(m).
+PT016(g, cat("Give `", x, "(...)` a `msg=` value that is not empty or `None`, saying why the test is failing.")) :-
+    callee(c, g, x), !has_message(c), !exc_argument(c, "reason", 0, _), kwarg(c, "msg", m), pytest_empty_or_null(m).
+.decl callee(c: node, g: node, x: symbol)  // a pytest.fail call c, its callee g out of parentheses, and g's text
+callee(c, g, x) :- exc_call(c, "pytest.fail"), field(c, "function", g0), unparen(g0, g), text(g, x).
 .decl message(c: node, m: node)
 message(c, m) :- exc_call(c, "pytest.fail"), exc_argument(c, "reason", 0, m).
 message(c, m) :- exc_call(c, "pytest.fail"), !exc_argument(c, "reason", 0, _), kwarg(c, "msg", m).

@@ -23,10 +23,11 @@ param_slot("builtins.round", "ndigits", 1).
 .violation RUF046(at: node, msg: symbol) code "RUF046" "{msg}"
     suppress ruff "RUF046"
 RUF046(c, "Drop the `int(...)` wrapper and use its argument directly; the argument is already an integer.") :-
-    int_cast(c, x), (int_form(x) ; unparen(x, m), call_q(m, q), int_fn(q) ; int_round(x)).
+    int_cast(c, x), (int_form(x) ; unparen(x, m), call_q(m, q), int_fn(q)).
+// Every `round(…)` gets the rounding message, `round(x, n)` of an int x too.
 RUF046(c, "Drop the `int(...)` wrapper; this call already returns an int. Keep it if the operand's type overrides `__round__`, `__ceil__`, `__floor__` or `__trunc__` to return a non-int.") :-
     int_cast(c, x), (unparen(x, m), call_q(m, q), (q = "math.ceil" ; q = "math.floor" ; q = "math.trunc") ;
-    any_round(x), !int_round(x)).
+    any_round(x) ; int_round(x)).
 .decl int_cast(c: node, x: node)
 int_cast(c, x) :- call_q(c, "builtins.int"), call_only(c, x).
 int_cast(c, x) :- type_str_node(c), call_q(c, "builtins.int"), tree_call_arg(c, 0, x), type_nargs(c, 1), type_nkwargs(c, 0).

@@ -14,8 +14,12 @@
 
 .violation PYI056(at: node, msg: symbol) code "PYI056" "{msg}"
     suppress ruff "PYI056"
-PYI056(at, m) :- kind(c, "call"), all_call(c, at, x), says(x, m).
-PYI056(at, m) :- str_tree(_, c), kind(c, "call"), all_call(c, at, x), says(x, m).
+PYI056(at, m) :- kind(c, "call"), !in_str(c), all_call(c, at, x), says(x, m).
+PYI056(at, "Change `__all__` with `+=` (or build it without the name) instead of calling `.append()`, `.extend()` or `.remove()` on it; type checkers do not all support those calls.") :-
+    in_str(c), kind(c, "call"), all_call(c, at, x), says(x, _).
+// in_str(c): c is in the tree of a string Ruff parses as a type; one message covers every method there.
+.decl in_str(c: node)
+in_str(c) :- str_tree(_, c).
 // all_call(c, at, x): call c calls method x of `__all__`, whose expression starts at node at. tree-sitter reads
 // `[*__all__.append(1)]` as a call of the splat `*__all__.append`, and `[* # c⏎ __all__.append(1)]` as a call
 // of an attribute of the splat `* # c⏎ __all__`; Python's call is `__all__.append(1)` in both, starting at __all__.

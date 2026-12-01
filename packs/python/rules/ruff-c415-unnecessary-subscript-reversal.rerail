@@ -12,12 +12,13 @@
 #include "python/comprehensions.rerail"
 //   c4_builtin(c, x), c4_first(c, a); slice_part(s, which, e), ruff_int(e, v) from python/ruff
 
-.violation C415(at: node, f: symbol, id: symbol, msg: symbol) code "C415" "{msg}"
+.violation C415(at: node, id: symbol, msg: symbol) code "C415" "{msg}"
     suppress ruff "C415"
-C415(c, f, "reorders-anyway",
-    "Pass the iterable straight to `{f}()` without the `[::-1]` slice, since `{f}()` reorders the elements anyway; keep the slice only if `sorted()` must keep equal keys in reversed input order.") :-
-    reversal_arg(c, f), (f = "set" ; f = "sorted").
-C415(c, "reversed", "reversed-of-reversal",
+// The callee is named as written (`builtins.sorted`, `(set)`).
+C415(c, "reorders-anyway",
+    cat("Pass the iterable straight to `", x, "()` without the `[::-1]` slice, since `", x, "()` reorders the elements anyway; keep the slice only if `sorted()` must keep equal keys in reversed input order.")) :-
+    reversal_arg(c, f), (f = "set" ; f = "sorted"), field(c, "function", g), text(g, x).
+C415(c, "reversed-of-reversal",
     "`reversed()` of a `[::-1]` slice walks the original order: iterate the sequence itself (or `iter()` of it) instead of reversing it twice.") :-
     reversal_arg(c, "reversed").
 .decl reversal_arg(c: node, f: symbol)

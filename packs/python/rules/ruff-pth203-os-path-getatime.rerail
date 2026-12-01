@@ -16,8 +16,10 @@
 //   single_arg(c, q, x, f, a)   c calls q with one argument a, for parameter x; f the callee (python/pathlib)
 //   tdef_single_arg(c, q, x, f, a)  the same call in a parsed string type definition (python/python-22)
 
-.violation PTH203(at: node, s: node) code "PTH203"
-    "Use `Path({s}).stat().st_atime` instead of `os.path.getatime({s})` (without the `Path(...)` wrapper if `{s}` is already a path); leave it where the argument is a bytes path or a file descriptor."
+.violation PTH203(at: node, msg: symbol) code "PTH203" "{msg}"
     suppress ruff "PTH203"
-PTH203(f, a) :- single_arg(_, "os.path.getatime", "filename", f, a).
-PTH203(f, a) :- tdef_single_arg(_, "os.path.getatime", "filename", f, a).
+PTH203(f, cat("Use `Path(", s, ").stat().st_atime` instead of `os.path.getatime(", s, ")` (without the `Path(...)` wrapper if `", s,
+        "` is already a path); leave it where the argument is a bytes path or a file descriptor.")) :-
+    single_arg(_, "os.path.getatime", "filename", f, a), text(a, s).
+PTH203(f, "Use `Path(...).stat().st_atime` instead of `os.path.getatime(...)`; leave it where the argument is a bytes path or a file descriptor.") :-
+    tdef_single_arg(_, "os.path.getatime", "filename", f, _).

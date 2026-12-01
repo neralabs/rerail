@@ -18,11 +18,11 @@
 
 .violation PT006(at: node, id: symbol) code "PT006" "{id}"
     suppress ruff "PT006"
-PT006(w, m) :- names(n), pytest_several(n), want(t), t != "csv", exc_written(n, w), says(t, m).
+PT006(w, m) :- names(n), pytest_several(n), want(t), t != "csv", exc_written(n, w), csv_says(t, m).
 PT006(n, "Pass a single parametrize name as a plain string and unpack each one-item row of values the same way; leave it if the rows are not literal one-item sequences.") :-
     names(n), (kind(n, "tuple") ; kind(n, "list")), size(n, 1).
 PT006(n, m) :- names(n), kind(n, k), (k = "tuple", t = "tuple" ; k = "list", t = "list"), !size(n, 1), want(w), w != t,
-    says(w, m).
+    says(w, t, m).
 
 .decl names(n: node)  // the names argument of a parametrize call that has its values too
 names(n) :- exc_call(c, "pytest.mark.parametrize"), exc_argument(c, "argnames", 0, n),
@@ -32,7 +32,11 @@ size(s, k) :- names(s), k = count : { child(s, e, _), !kind(e, "comment") }.
 .decl want(t: symbol)  // the option, "tuple" by default
 want(t) :- option("parametrize-names-type", t).
 want("tuple") :- !option("parametrize-names-type", _).
-.decl says(t: symbol, m: symbol)
-says("tuple", "Pass the parametrize names as a tuple of strings, `(\"a\", \"b\")`.").
-says("list", "Pass the parametrize names as a list of strings, `[\"a\", \"b\"]`.").
-says("csv", "Pass the parametrize names as one comma-separated string, `\"a, b\"`.").
+.decl csv_says(t: symbol, m: symbol)  // several names in one string, t wanted
+csv_says("tuple", "Pass several parametrize names as a tuple of strings, `(\"a\", \"b\")`, instead of one comma-separated string.").
+csv_says("list", "Pass several parametrize names as a list of strings, `[\"a\", \"b\"]`, instead of one comma-separated string.").
+.decl says(t: symbol, k: symbol, m: symbol)  // names written as a k, t wanted
+says("tuple", "list", "Pass the parametrize names as a tuple, `(\"a\", \"b\")`, instead of a list.").
+says("list", "tuple", "Pass the parametrize names as a list, `[\"a\", \"b\"]`, instead of a tuple.").
+says("csv", "tuple", "Pass the parametrize names as one comma-separated string, `\"a, b\"`, instead of a tuple.").
+says("csv", "list", "Pass the parametrize names as one comma-separated string, `\"a, b\"`, instead of a list.").

@@ -42,6 +42,9 @@ empty_ctor_call(a, t) :- unparen(a, m), kind(m, "call"), empty_literal(m, t).
 string_body(m) :- type_str_node(m), kind(m, "string"), child(m, x, _), !kind(x, "string_start"), !kind(x, "string_end").
 .decl says(c: node, m: symbol)
 says(c, "Drop the empty iterable and pass the bound by keyword: `deque(maxlen=...)`; a deque already starts empty.") :-
-    deque_param(c, "iterable", _), deque_param(c, "maxlen", _).
+    deque_param(c, "iterable", _), !type_str_node(c), deque_param(c, "maxlen", _).
 says(c, "Remove the empty iterable argument; `deque()` already starts empty.") :-
-    deque_param(c, "iterable", _), !deque_param(c, "maxlen", _).
+    deque_param(c, "iterable", _), !type_str_node(c), !deque_param(c, "maxlen", _).
+// In a type string, one message covers both.
+says(c, "Remove the empty iterable argument; a deque starts empty. Keep any `maxlen` as a keyword: `deque(maxlen=...)`.") :-
+    deque_param(c, "iterable", _), type_str_node(c).

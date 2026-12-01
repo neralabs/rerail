@@ -15,10 +15,10 @@
 #include "python/upgrade.rerail"
 //   functional_def(s, x, c, what), up_arg(c, i, a), call_nargs(c, n), call_kwsplat(c), identifier_str(s)
 
-.violation UP013(at: node, x: symbol) code "UP013"
-    "Define `{x}` as `class {x}(TypedDict):` with one `field: type` line per field; options passed after the fields, such as `total=False`, become class keywords."
+.violation UP013(at: node, x: symbol, base: node) code "UP013"
+    "Define `{x}` as `class {x}({base}):` with one `field: type` line per field; options passed after the fields, such as `total=False`, become class keywords."
     suppress ruff "UP013"
-UP013(s, x) :- functional_def(s, x, c, "TypedDict"), fields_ok(c).
+UP013(s, x, f) :- functional_def(s, x, c, "TypedDict"), fields_ok(c), field(c, "function", f).
 // fields_ok(c): Ruff's match_fields_and_total. `*xs` counts as a positional argument.
 .decl fields_ok(c: node)
 fields_ok(c) :- call_nargs(c, 1), up_arg(c, 0, _), !call_kwsplat(c).                        // TypedDict("X") or keywords

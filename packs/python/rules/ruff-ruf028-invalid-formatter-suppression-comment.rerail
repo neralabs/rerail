@@ -16,7 +16,8 @@
 // parentheses: in `x = (  # fmt: off` the comment is in the assignment, not in an expression. A comment right
 // after a node, with only blanks between, is that node's when Ruff walked into the node's parent (it does where
 // the parent holds a formatter comment) and, on a line of its own, when it is indented deeper than the line the
-// node starts on (a node after other text on its line counts as column 0):
+// node starts on (a node after other text on its line counts as column 0); such a comment gets its own message,
+// which points at the inner comment:
 //   def f():
 //       x = [  # fmt: off
 //           1
@@ -30,7 +31,9 @@
 .violation RUF028(at: node, msg: symbol) code "RUF028" "{msg}"
     suppress ruff "RUF028"
 RUF028(c, "Move this formatter comment out of the brackets or expression to a line between statements; the formatter ignores it where it stands.") :-
-    fmt_comment(c, _), in_expr(c).
+    fmt_comment(c, _), in_expr(c), !trail_expr(c).
+RUF028(c, "The statement above holds another formatter comment inside its brackets, so this one attaches to its last expression and is ignored; move that inner comment out of the statement.") :-
+    fmt_comment(c, _), trail_expr(c).
 RUF028(c, "Put a skip comment at the end of the line it applies to and an on comment on a line of its own; the other way round the formatter ignores them.") :-
     fmt_comment(c, k), !in_expr(c), (k = "skip", own_line(c) ; k = "on", !own_line(c)).
 RUF028(c, "Move this comment above the first decorator; after a decorator the formatter ignores it.") :-

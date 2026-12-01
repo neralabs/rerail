@@ -13,10 +13,10 @@
 //       def __eq__(self, o): ... not reported: a method
 #include "python/python-19.rerail"
 
-.violation N807(at: node, x: symbol) code "N807"
+.violation N807(at: node, x: node) code "N807"
     "Rename `{x}` without the leading and trailing double underscores and update its callers; only a method of a class should use such a name."
     suppress ruff "N807"
-N807(nm, x) :- kind(f, "function_definition"), field(f, "name", nm), pep8_name(nm, x), prefix("__", x), suffix("__", x),
+N807(nm, nm) :- kind(f, "function_definition"), field(f, "name", nm), pep8_name(nm, x), prefix("__", x), suffix("__", x),
     nearest(f, s, scope), !kind(s, "class_definition"), !pep562(s, x), !pep8_ignored(nm, x).
 .decl pep562(s: node, x: symbol)  // module-level __getattr__ / __dir__
 pep562(s, x) :- kind(s, "module"), (x = "__getattr__" ; x = "__dir__").
