@@ -33,10 +33,12 @@ RUF016(b, "Use an integer (or None) for each bound and step of this slice; any o
 .decl indexed(s: node, t: symbol)
 indexed(s, t) :- kind(s, "subscript"), field(s, "value", v), lit_type(v, t), seq_type(t).
 indexed(s, t) :- typedef_node(s), kind(s, "subscript"), field(s, "value", v), lit_type(v, t), seq_type(t).
-// index_tuple(s): `x[a, b]`, a tuple index. later_index(s, i): an index of s comes before i. (Negations, not counts:
-// a count in the engine does not see the nodes of a parsed string.)
+// index_tuple(s): `x[a, b]` or `x[a,]`, a tuple index. later_index(s, i): an index of s comes before i. (Negations,
+// not counts: a count in the engine does not see the nodes of a parsed string.)
 .decl index_tuple(s: node)
 index_tuple(s) :- later_index(s, _).
+// The tape keeps no `,` in a subscript, so `x[a,]` is read from its text: a comma right before the closing `]`.
+index_tuple(s) :- kind(s, "subscript"), match("[\\s\\S]*,\\s*\\]", s).
 .decl later_index(s: node, i: node)
 later_index(s, i) :- field(s, "subscript", i0), field(s, "subscript", i), i0 < i.
 .decl seq_type(t: symbol)
