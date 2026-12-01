@@ -8,9 +8,10 @@
  * opens an engine session with its store in `directory` and answers each run its parent sends over the IPC channel
  * as a run of that session, until its parent is gone.
  */
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
+import { removeScratch } from "../file-replace.js";
 import { loadNativeBinding, type NativeRrSession } from "../native/native.js";
 import type { RrChildRequest, RrChildResult, RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
 
@@ -94,15 +95,17 @@ function messageOf(error: unknown): string {
 }
 
 /**
- * The session's answer to `request`: its run's result, parsed, or why there is none. The run writes its outputs into
- * an empty directory (`out`, emptied here): the engine reads every outputs directory below the one it is given, and one
- * an earlier run left there (a policy at a place in the run that this run's policies no longer fill) would place this
- * run's findings and fixes by rows of files as they were then.
+ * The session's answer to `request`: its run's result, parsed, or why there is none. The run writes its outputs in
+ * `out`, made here where missing: the session gives a run of another rule set an outputs directory of its own
+ * (`rr-session.ts`), so the earlier ones beside it, which no run reads again, are removed, as every temporary folder
+ * Rerail made is (`removeScratch`): a removal Windows holds up costs nothing but the folder, never the run.
  */
 async function sessionAnswer(session: NativeRrSession, request: RrSessionRequest): Promise<RrSessionAnswer> {
+  const { out } = request.run;
   try {
-    rmSync(request.run.out, { recursive: true, force: true, maxRetries: 5 });
-    mkdirSync(request.run.out, { recursive: true });
+    mkdirSync(out, { recursive: true });
+    const earlier = readdirSync(dirname(out), { withFileTypes: true }).filter(entry => entry.isDirectory() && entry.name !== basename(out));
+    for (const entry of earlier) void removeScratch(join(dirname(out), entry.name));
     return { id: request.id, ok: true, value: JSON.parse(await session.run(JSON.stringify(request.run))) as unknown };
   } catch (error) {
     return { id: request.id, ok: false, message: messageOf(error) };

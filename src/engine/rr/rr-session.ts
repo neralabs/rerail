@@ -44,6 +44,15 @@ export class RrSession {
   #lost: string | undefined;
   /** The last run asked for, settled once it has ended: the next is sent after it. */
   #tail: Promise<unknown> = Promise.resolve();
+  /**
+   * The rule set the last run sent carried (its policies and options) and the outputs directory its runs write in.
+   * The engine reads every outputs directory below the one a run is given, and a run of other rules may fill fewer
+   * places than an earlier one did, whose outputs would then place its findings and fixes by files as they were: a
+   * run of another rule set writes in a directory of its own (`out/<n>`), and the child removes the earlier ones. A
+   * run of the same rules writes in the same directory, over the outputs the last run left, as the engine does best.
+   */
+  #outputs: { readonly rules: string; readonly directory: string } | undefined;
+  #outputsMade = 0;
   /** Settled once the child has ended, or failed to start. */
   readonly #exited: Promise<void>;
 
@@ -98,7 +107,7 @@ export class RrSession {
   #send(run: RrSessionRun, deadlineMs: number): Promise<RrRunOutcome> {
     if (this.#lost !== undefined) return Promise.resolve(this.#lostOutcome(performance.now()));
     const id = this.#next++;
-    const request: RrSessionRequest = { id, run: { ...run, root: this.#root, out: join(this.#started.directory, "out") } };
+    const request: RrSessionRequest = { id, run: { ...run, root: this.#root, out: this.#outputsFor(run) } };
     const { promise, resolve } = Promise.withResolvers<RrRunOutcome>();
     const deadline = setTimeout(() => this.#kill("deadline"), deadlineMs);
     this.#asked.set(id, { startedAt: performance.now(), resolve, deadline });
@@ -106,6 +115,16 @@ export class RrSession {
       if (error !== null && error !== undefined) this.#end(`the .rerail session process took no request: ${error.message}`);
     });
     return promise;
+  }
+
+  /** The outputs directory of a run of `run`'s rules: the last run's where they are the same, else a new one. */
+  #outputsFor(run: RrSessionRun): string {
+    const rules = JSON.stringify([run.policies, run.options ?? {}]);
+    if (this.#outputs?.rules !== rules) {
+      this.#outputsMade += 1;
+      this.#outputs = { rules, directory: join(this.#started.directory, "out", String(this.#outputsMade)) };
+    }
+    return this.#outputs.directory;
   }
 
   /** A message from the child: a memory report, or the answer to a run. */

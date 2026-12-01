@@ -242,7 +242,7 @@ export interface StartedSessionChild {
 /**
  * The resident session child of the checkout at `cwd` (`rr-child.ts --session`, decision 0727), started with the
  * thread cap and store setting of `budgets`, its session's store in a temporary directory of its own (each run's
- * outputs too, in `out`, which the child empties before each run). Unlike a run's child it lives on, answering runs
+ * outputs too, below `out`, a directory a rule set: `rr-session.ts`). Unlike a run's child it lives on, answering runs
  * over its IPC channel until it is killed; it is killed as this process exits, and its directory removed once it has
  * ended.
  */
