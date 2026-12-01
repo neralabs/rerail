@@ -3,6 +3,8 @@
  * the product ships (`support/inventories.ts`) with what the journeys exercise.
  */
 
+import { runCommands } from "./generated/commands.js";
+
 /** The items of each inventory a journey exercises; the values are the inventory's own keys. */
 export interface Covers {
   commands?: string[];
@@ -39,7 +41,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
     file: "flows/upgrade.journey.ts",
     tier: "scripted",
     covers: {
-      commands: ["update", "update status", "rules add", "rules approve", "packs list"],
+      commands: ["update", "update status", "rules add", "packs"],
       routes: ["GET /api/library-rules", "GET /api/rule-packs", "GET /api/rules/activity", "GET /api/sessions", "GET /api/violations"],
       hosts: ["claude-code"],
     },
@@ -49,8 +51,25 @@ export const JOURNEYS: JourneyDeclaration[] = [
     file: "generated/packs.journey.ts",
     tier: "scripted",
     covers: {
-      commands: ["packs add", "packs list"],
+      commands: ["packs", "packs add"],
       routes: ["GET /api/repository/rules", "PUT /api/repository/settings", "GET /api/violations", "GET /api/rules/activity", "GET /api/sessions/{sessionId}"],
+      hosts: ["claude-code", "codex", "cursor"],
+    },
+  },
+  {
+    id: "commands",
+    file: "generated/commands.journey.ts",
+    tier: "scripted",
+    covers: { commands: runCommands() },
+  },
+  {
+    id: "slash-commands",
+    file: "flows/slash-commands.journey.ts",
+    tier: "scripted",
+    covers: {
+      commands: ["start", "stop", "state", "manage", "show-me", "update check"],
+      slashCommands: ["rerail", "rerail-manage", "rerail-create", "rerail-stop", "rerail-start", "rerail-update", "rerail-uninstall", "rerail-help", "rerail-show-me", "rerail-bug-report"],
+      routes: ["GET /api/violations", "GET /api/sessions/{sessionId}"],
       hosts: ["claude-code", "codex", "cursor"],
     },
   },
