@@ -290,14 +290,13 @@ export const libraryRules = sqliteTable(
   ],
 );
 
-/** What a person approves before it steers: one rule's content, or one pack's content at one version. */
+/** What a person approved, while rule approval existed: one rule's content, or one pack's content at one version. */
 export const RULE_APPROVAL_SUBJECTS = ["rule", "pack"] as const;
 
 /**
- * Content a person approved (`rule-approval.ts`), once per machine: a rule created by you or in a worktree's
- * `.rerail/rules` by its id, or a pack Rerail does not publish by its package name, each at the digest of the content
- * approved. Content with no row here runs in Log only. Rows are only added, so going back to approved content needs
- * no approval again.
+ * Content a person approved, from the releases that ran rules created by you, in a worktree's `.rerail/rules` or in a
+ * pack Rerail does not publish in Log only until it was approved. This build neither reads nor writes it: it stays for
+ * the older builds that share the file and still read it (`rule-approvals-retired` in `migrations.ts`).
  */
 export const ruleApprovals = sqliteTable(
   "rule_approvals",

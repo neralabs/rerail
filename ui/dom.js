@@ -104,23 +104,6 @@ const ICONS = {
   question: "M144,180a16,16,0,1,1-16-16A16,16,0,0,1,144,180Zm92-52A108,108,0,1,1,128,20,108.12,108.12,0,0,1,236,128Zm-24,0a84,84,0,1,0-84,84A84.09,84.09,0,0,0,212,128ZM128,64c-24.26,0-44,17.94-44,40v4a12,12,0,0,0,24,0v-4c0-8.82,9-16,20-16s20,7.18,20,16-9,16-20,16a12,12,0,0,0-12,12v8a12,12,0,0,0,23.73,2.56C158.31,137.88,172,122.37,172,104,172,81.94,152.26,64,128,64Z",
 };
 
-/**
- * The mark of something that waits for a person's approval: a check in a dashed circle, "not yet approved". A stroke
- * drawing, unlike the filled glyphs above, at their 256 grid and weight; twelve short dashes, their round ends inside
- * the gaps (12 × 50.27 is the circle).
- */
-export function pendingIcon(size = 22) {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  for (const [k, v] of [["class", "ico pending"], ["width", size], ["height", size], ["viewBox", "0 0 256 256"], ["fill", "none"], ["stroke", "currentColor"],
-    ["stroke-width", "24"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"], ["aria-hidden", "true"]]) svg.setAttribute(k, v);
-  const circle = document.createElementNS(SVG_NS, "circle");
-  for (const [k, v] of [["cx", 128], ["cy", 128], ["r", 96], ["stroke-dasharray", "6 44.27"], ["transform", "rotate(-90 128 128)"]]) circle.setAttribute(k, v);
-  const check = document.createElementNS(SVG_NS, "path");
-  check.setAttribute("d", "M88 132l28 28 56-56");
-  svg.append(circle, check);
-  return svg;
-}
-
 export function icon(name, size = 12) {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("class", "ico");

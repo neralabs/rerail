@@ -9,10 +9,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { preUpdateSnapshotPath, runResetCommand, runRulesCommand, type SnapshotUpdater, updateWithSnapshot } from "../../src/cli/project-cli.js";
 import type { UpdateResult, UpdateStatus } from "../../src/setup/index.js";
 import {
-  defaultRerailDatabasePath, getLibraryRule, loadRuleCatalog, openRerailDatabase, recordCheckout, setUpRepository, STATUS_LINES_FOLDER, upsertLibraryRule,
+  defaultRerailDatabasePath, getLibraryRule, loadRuleCatalog, openRerailDatabase, recordCheckout, STATUS_LINES_FOLDER, upsertLibraryRule,
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand } from "../../src/cli/rule-draft.js";
-import { AGENT_SESSION_VARIABLES, agentSession, MOCK_CODE_RULES, runRuleApproveCommand } from "../../src/cli/index.js";
+import { AGENT_SESSION_VARIABLES, agentSession, MOCK_CODE_RULES } from "../../src/cli/index.js";
 import { CLEARED_AGENT_SESSION_VARIABLES } from "../support/environment/agent-session-variables.js";
 import { POSIX_MODES } from "../support/platform/file-mode.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -53,7 +53,7 @@ describe("rerail rules export", () => {
 });
 
 describe("rerail rules import", () => {
-  it("says what runs in Log after an import, and with --approve approves each imported rule as it is imported", async () => {
+  it("imports a dump, and refuses --approve, which it no longer takes", async () => {
     const root = await mkdtemp(join(tmpdir(), "rerail-rules-import-"));
     directories.push(root);
     vi.stubEnv("RERAIL_HOME", join(root, "home"));
@@ -68,16 +68,14 @@ describe("rerail rules import", () => {
 
     output = "";
     expect(runRulesCommand(["import", dump], () => "usage", io)).toBe(0);
-    expect(output).toContain("1 imported rule runs in Log until a person approves it: rerail rules approve\n");
+    expect(output).toMatch(/^Imported 1 rules created by you and 0 repositories from /u);
+    expect(output).not.toContain("Log");
 
-    output = "";
-    expect(runRulesCommand(["import", dump, "--approve"], () => "usage", io)).toBe(0);
-    expect(output).toContain(`● Approved ${rule.id}: it runs in the mode it is set to from the next edit.\n`);
-    expect(output).not.toContain("runs in Log");
+    expect(() => runRulesCommand(["import", dump, "--approve"], () => "usage", io)).toThrow("Unknown rules import option: --approve");
   });
 
   // Reading a `.rerail` rule starts the runner's child, which reads core's library; on a loaded machine that takes seconds.
-  it("carries a rule written in .rerail, with the files it includes, to another Rerail home, where it is approved and shown as its file", { timeout: 120_000 }, async () => {
+  it("carries a rule written in .rerail, with the files it includes, to another Rerail home, where it is shown as its file", { timeout: 120_000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), "rerail-rules-import-"));
     directories.push(root);
     vi.stubEnv("RERAIL_HOME", join(root, "home"));
@@ -98,8 +96,7 @@ describe("rerail rules import", () => {
 
     vi.stubEnv("RERAIL_HOME", join(root, "other-home"));
     stdout = "";
-    expect(runRulesCommand(["import", dump, "--approve"], () => "usage", io)).toBe(0);
-    expect(stdout).toContain("● Approved local-no-print: it runs in the mode it is set to from the next edit.\n");
+    expect(runRulesCommand(["import", dump], () => "usage", io)).toBe(0);
 
     stdout = "";
     expect(await runRuleDraftCommand("show", ["local-no-print", "--repo", repo], () => "usage", io)).toBe(0);
@@ -147,42 +144,9 @@ describe("a coding agent's session", () => {
     expect(agentSession({ CURSOR_TRACE_ID: "abc" })).toBeUndefined();
   });
 
-  it("is refused rules approve of a named rule or pack, and told where a person approves it, but lists what waits", async () => {
-    const repo = await repository();
-    // A rule created by you, added here and not approved, so it waits.
-    const database = openRerailDatabase(defaultRerailDatabasePath());
-    try {
-      upsertLibraryRule(database, loadRuleCatalog(), {
-        format: "rerail.policy/v1", id: "acme:no-console-log", revision: 1, mode: "steer", title: "No console.log",
-        scope: { include: ["src/**/*.ts"], exclude: [] },
-        clauses: [{ id: "c", forbid: { regex: { pattern: String.raw`console\.log`, source: "file.content" } }, violation: { anchor: "witness.span", code: "X", message: "Use the logger." } }],
-      }, "code");
-      setUpRepository(database, recordCheckout(database, repo).repositoryKey, { packs: [], rules: [{ sourceKind: "library_rule", sourceId: "acme:no-console-log", folder: "" }] });
-    } finally {
-      database.$client.close();
-    }
-    let listed = "";
-    const write = { stdout: { write: (text: string) => (listed += text) } };
-
-    expect(() => runRuleApproveCommand(["acme:no-console-log", "--repo", repo], () => "usage", write, undefined, { CLAUDECODE: "1" })).toThrow(
-      "rules approve is a person's, and Claude Code runs this command (CLAUDECODE is set). A person reads and approves acme:no-console-log on its "
-        + "page in the dashboard, which rerail manage opens, or with rerail rules approve in a terminal of their own.",
-    );
-    expect(() => runRuleApproveCommand(["a", "b", "--repo", repo], () => "usage", write, undefined, { AI_AGENT: "some-agent" })).toThrow(
-      "rules approve is a person's, and a coding agent runs this command (AI_AGENT is set). A person reads and approves a, b on their page",
-    );
-    expect(runRuleApproveCommand(["--repo", repo], () => "usage", write, undefined, { CLAUDECODE: "1" })).toBe(0);
-    expect(listed).toBe([
-      "Waiting for approval; each runs in Log, and steers no one, until a person approves it:",
-      "  rule acme:no-console-log  (created by you)",
-      "A person reads each and approves it on its page in the dashboard, which rerail manage opens.",
-      "",
-    ].join("\n"));
-  });
-
-  it("is refused rules import, which replaces your rules, approved ones included", () => {
-    expect(() => runRulesCommand(["import", "rules.json", "--approve"], () => "usage", {}, { CURSOR_AGENT: "1" })).toThrow(
-      "rules import is a person's, and Cursor runs this command (CURSOR_AGENT is set): it replaces your rules, approved ones included. Run it in a terminal of your own.",
+  it("is refused rules import, which replaces your rules", () => {
+    expect(() => runRulesCommand(["import", "rules.json"], () => "usage", {}, { CURSOR_AGENT: "1" })).toThrow(
+      "rules import is a person's, and Cursor runs this command (CURSOR_AGENT is set): it replaces your rules. Run it in a terminal of your own.",
     );
   });
 });

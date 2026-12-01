@@ -32,7 +32,6 @@ import { testEmbedder } from "../../support/hook-events.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../../support/native-daemon.js";
 import { startTestRepository } from "../../support/started-repository.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
-import { approve, currentSubject } from "../../../src/engine/index.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../../support/platform/file-mode.js";
 import { removeFolder, removeFolderSync } from "../../support/platform/remove-folder.js";
 import { withExperiments } from "../../support/environment/experiments.js";
@@ -394,7 +393,7 @@ describe("SQLite session persistence", () => {
     await handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, context);
     const reader = new SqliteSessionReader(databasePath);
     await handlers.get("before_agent_start")?.({ type: "before_agent_start", prompt: "hello" }, context);
-    expect(reader.hud("omp-live")).toEqual({ activeRuleCount: 1, steeringCount: 0, overlays: [], awaitingApproval: 0 });
+    expect(reader.hud("omp-live")).toEqual({ activeRuleCount: 1, steeringCount: 0, overlays: [] });
     const configuration = openRerailDatabase(databasePath);
     upsertLibraryRule(configuration, loadRuleCatalog(), MOCK_CODE_RULES[0]!, "code");
     addAttachment(configuration, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: MOCK_CODE_RULES[0]!.id });
@@ -531,7 +530,7 @@ describe("SQLite session persistence", () => {
     const reader = new SqliteSessionReader(path);
     expect(reader.sessions()).toEqual([]);
     expect(reader.events("session-1")).toEqual([]);
-    expect(reader.hud("session-1")).toEqual({ activeRuleCount: null, steeringCount: null, overlays: [], awaitingApproval: null });
+    expect(reader.hud("session-1")).toEqual({ activeRuleCount: null, steeringCount: null, overlays: [] });
 
     const store = new SqliteSessionStore(path);
     store.openSession({ host: "codex", sessionId: "session-1", cwd: "/workspace" }, 10);
@@ -606,7 +605,7 @@ describe("SQLite session persistence", () => {
     const { path, repositoryId, store, reader, session } = await hudFixture("untracked");
     store.openSession(session);
     store.recordSteer(session, "new-receipt");
-    expect(reader.hud(session.sessionId)).toEqual({ activeRuleCount: null, steeringCount: null, overlays: [], awaitingApproval: null });
+    expect(reader.hud(session.sessionId)).toEqual({ activeRuleCount: null, steeringCount: null, overlays: [] });
     store.startHudTracking(session, false);
     store.startHudTracking(session, true);
     expect(reader.hud(session.sessionId).steeringCount).toBeNull();
@@ -650,7 +649,7 @@ describe("SQLite session persistence", () => {
     store.startHudTracking(session, true);
     const coverage = { repositoryId: repositoryKey, ownerCheckoutPaths, activeRuleCount: 3, ruleSignature: signature() };
     store.recordRuleCoverage(session, coverage);
-    expect(reader.hud(session.sessionId)).toEqual({ activeRuleCount: 3, steeringCount: 0, overlays: [], awaitingApproval: 0 });
+    expect(reader.hud(session.sessionId)).toEqual({ activeRuleCount: 3, steeringCount: 0, overlays: [] });
     setRuleSetting(database, {
       owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: MOCK_CONVERSATION_RULES[0]!.id, on: false, mode: null,
     });
@@ -664,7 +663,7 @@ describe("SQLite session persistence", () => {
     expect(reader.hud(session.sessionId).activeRuleCount).toBeNull();
   });
 
-  it("names the worktree's own rules as an overlay, and counts them waiting for approval, while the coverage counting them is current", async () => {
+  it("names the worktree's own rules as an overlay while the coverage counting them is current", async () => {
     const { root, store, reader, session } = await hudFixture("worktree-overlay");
     const repositoryKey = setUpTestRepository(root, {});
     const checkoutPath = realpathSync(root);
@@ -680,15 +679,10 @@ describe("SQLite session persistence", () => {
     store.startHudTracking(session, true);
     store.recordRuleCoverage(session, { repositoryId: repositoryKey, ownerCheckoutPaths: [checkoutPath], activeRuleCount: 1, ruleSignature: signature });
 
-    expect(reader.hud(session.sessionId)).toEqual({ activeRuleCount: 1, steeringCount: 0, overlays: ["worktree"], awaitingApproval: 1 });
-    // Approved, nothing waits; the approval changes the configuration, so coverage is taken again.
-    const catalog = worktreeRuleCatalog(loadRuleCatalog(), checkoutPath);
-    approve(database, currentSubject(database, catalog, "local:no-todo")!);
-    store.recordRuleCoverage(session, { repositoryId: repositoryKey, ownerCheckoutPaths: [checkoutPath], activeRuleCount: 1, ruleSignature: ruleConfigurationSignature(database, catalog, repositoryKey, [checkoutPath]) });
-    expect(reader.hud(session.sessionId)).toEqual({ activeRuleCount: 1, steeringCount: 0, overlays: ["worktree"], awaitingApproval: 0 });
+    expect(reader.hud(session.sessionId)).toEqual({ activeRuleCount: 1, steeringCount: 0, overlays: ["worktree"] });
     // The folder gone, the count it was taken with is stale, and nothing is named until coverage is taken again.
     removeFolderSync(join(checkoutPath, ".rerail"));
-    expect(reader.hud(session.sessionId)).toEqual({ activeRuleCount: null, steeringCount: 0, overlays: [], awaitingApproval: null });
+    expect(reader.hud(session.sessionId)).toEqual({ activeRuleCount: null, steeringCount: 0, overlays: [] });
   });
 
   it("preserves a runtime's complete baseline across reopen but not across a database reset", async () => {

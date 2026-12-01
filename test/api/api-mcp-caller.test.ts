@@ -261,15 +261,15 @@ describe("MCP callers and the agent guard", () => {
       .toMatch(/^agent-not-permitted/u);
     expect((await call("library_rules_remove", { id: created.id }, caller)).result).toMatch(/^agent-not-permitted/u);
 
-    // Editing a By Rerail rule stores a copy, added where the original is. The copy runs in Log until a person approves
-    // it, and only that approval switches the original off: an agent's copy weakens nothing.
+    // Editing a By Rerail rule stores a copy, added where the original is, and switches the original off there.
     const ruleCatalog = loadRuleCatalog();
     const [ruleId, packId] = [...ruleCatalog.packOf].find(([id]) => ruleCatalog.documents.get(id)?.kind === "code")!;
     addAttachment(stores.database(), { repositoryKey: parentKey, folder: "web", sourceKind: "pack", sourceId: packId });
     const original = ruleCatalog.documents.get(ruleId)!.rule as CodeRule;
     const copied = await call("library_rules_upsert", { id: ruleId, kind: "code", rule: { ...original, title: "Our copy", revision: original.revision + 1 } }, caller);
     expect(copied.result).toMatchObject({ copiedFromRuleId: ruleId, attached: { repositoryKey: parentKey, folders: ["web"] } });
-    expect(stores.database().select().from(ruleSettings).where(eq(ruleSettings.targetId, ruleId)).all()).toEqual([]);
+    expect(stores.database().select({ ownerId: ruleSettings.ownerId, folder: ruleSettings.folder, on: ruleSettings.on }).from(ruleSettings)
+      .where(eq(ruleSettings.targetId, ruleId)).all()).toEqual([{ ownerId: parentKey, folder: "web", on: false }]);
     // Editing its own copy later is allowed, as making it was.
     const copy = (copied.result as { rule: { rule: CodeRule } }).rule.rule;
     expect((await call("library_rules_upsert", { id: copy.id, kind: "code", rule: { ...copy, revision: copy.revision + 1 } }, caller)).result)

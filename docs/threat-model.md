@@ -77,8 +77,8 @@ Who interacts with Rerail, and how far each is trusted.
 | --- | --- | --- |
 | **The person** (OS user who installed Rerail) | Yes | Everything. The `person` caller on `/api`. |
 | **The coding agent** | **Partly.** Well-behaved MCP client, but may be prompt-injected and usually has a same-user shell | `agent` caller on `/mcp`, scoped to its checkout. With a shell, anything a same-user process can do (T1). |
-| **Repository content**: source, config, `.git`, committed `.rerail/`, `.npmrc`, `.claude/settings.json` | **No** | Parsed by the engine, quoted in steer text, decides where some files are written. |
-| **Rule-pack authors** (`@neralabs/rerail-pack-*` on npm) | For content, not code | Packs are JSON and `.rerail` rule files; their `message` and `fix` text reaches the agent. |
+| **Repository content**: source, config, `.git`, committed `.rerail/`, `.npmrc`, `.claude/settings.json` | **No** | Parsed by the engine, quoted in steer text, decides where some files are written. Rules in `.rerail/rules/` and packs the repository keeps run as they are set (T3). |
+| **Rule-pack authors**: Rerail (`@neralabs/rerail-pack-*` on npm), a third party, or whoever made a folder or tarball | Rerail's for content, not code; any other's, no | Packs are JSON and `.rerail` rule files; their `message` and `fix` text reaches the agent once the pack is added. |
 | **npm registry and Rerail's release pipeline** | Yes, with no extra integrity check | Supplies the code Rerail runs. |
 | **Another OS user on the same machine** | No | Reaches loopback ports, reads world-readable files, sees process arguments (`ps`). |
 | **A sandboxed process allowed to reach localhost** | No | Reaches `127.0.0.1:4737`; cannot read `~/.rerail`. |
@@ -118,7 +118,7 @@ What Rerail deliberately does not do, as stated in the code or docs or following
   `rerail rules add` or `rerail reset`, and edit the database, managed install or model directory.
   [privacy.md](privacy.md) says so for the capability.
 - `block` mode is not built; everywhere it is set says the rule steers instead.
-- Rerail redacts secrets it recognizes, by format or secret-like key, before anything reaches disk.
+- Rerail redacts secrets it recognizes, by format or secret-like key, in the writes T6 lists, before they reach disk.
 - Writers use `secure_delete`, and `rerail reset` and `rerail scrub` rewrite the file.
 - A daemon other machines can reach refuses to start without `--tls-cert`/`--tls-key`, unless `--insecure-http` is
   passed.
@@ -193,7 +193,8 @@ controls bind only an agent that reaches Rerail through MCP (see T1).
   to its own repository or a checkout nested in its own. History reads go through `historyScope`.
 - **People-only tools.** `repository_reset`, `repository_link`, `presentation_preferences_*` and
   `audit_settings_update` refuse an `agent`. An agent can turn Follow `.gitignore` on but never off, change
-  whole-repository settings only before set-up, and never remove a library rule another repository uses.
+  whole-repository settings only before set-up (except that adding its copy of a By Rerail rule turns the original off
+  in a set-up repository), and never remove a library rule another repository uses.
 - **Git's ignore rules.** An agent can still widen what Git ignores, and so what Rerail checks, by writing an ignore
   file or pointing `core.excludesFile` at one. Nothing blocks it. The session records a change that can make the rules
   ignore more: a `.gitignore` a tool edit wrote or a walk found (including one that ignores itself), and
@@ -416,9 +417,9 @@ in code or by running it when this model was written; unmarked items are code re
 
 | ID | Threat | Attacker | Status | Severity |
 | --- | --- | --- | --- | --- |
-| T1 | Agent escalates from `agent` to `person` | Prompt-injected agent with a shell | Partly mitigated: host sandbox denies, rule approval | High without a sandbox, Medium with one |
+| T1 | Agent escalates from `agent` to `person` | Prompt-injected agent with a shell | Partly mitigated: host sandbox denies | High without a sandbox, Medium with one |
 | T2 | Token sent to a port squatter | Another OS user | Partly mitigated | Low |
-| T3 | Prompt injection through steer text | Malicious repo, pack author | Partly mitigated | Medium |
+| T3 | Prompt injection through steer text | Malicious repo, pack author, prompt-injected agent | Partly mitigated | Medium |
 | T4 | Rules silently disarmed | Agent, crash, DoS | By design | Medium |
 | T5 | Secrets reach the agent past the name-based boundary | Malicious repo, agent | Partly mitigated | Low–Medium |
 | T6 | Secrets at rest | Disk access, backups, other users | Mostly mitigated: redaction, erasure, `--delete-data` | Low |
@@ -436,7 +437,7 @@ in code or by running it when this model was written; unmarked items are code re
 
 Roles are split at the MCP layer, but an agent with an unsandboxed shell runs as the person's OS user. It can read
 `~/.rerail/access-token` or `daemon.json` and call `/api/*` (always `person`), forge `CALLER_CWD_HEADER` on `/mcp`, or
-run the `rerail` CLI, which acts for the person. Two controls narrow this.
+run the `rerail` CLI, which acts for the person. One control narrows this, and nothing guards the rules an agent adds.
 
 **Host sandbox denies.** Set-up writes deny entries into the host's user configuration (`claudeIsolationEntries` and
 `planCursorCli` in `src/setup/harness-registration.ts`). They work only when the host's sandbox is on.
@@ -462,36 +463,49 @@ data (`codingAgentStates` in `src/setup/coding-agents.ts`).
 
 </details>
 
-**Rule approval.** A rule Rerail did not publish steers only with person-approved content. Until then it runs in Log:
-recorded, sent to no one (`src/engine/catalog/rule-approval.ts`).
+**Rules an agent adds are not guarded.** A coding agent can add or change a rule in its own session, and the rule
+runs as it is set at once: `rerail rules add` and `/rerail-create` add a coding agent's rule as they add the person's.
+An edit of a rule created by you changes it in place, in every repository it is added to. A copy of a By Rerail rule
+turns the original off wherever the copy is added. In Claude Code, `/rerail-create`'s command file pre-approves
+`rerail rules add`, so the host asks no one; elsewhere the host's permission flow decides whether the person is asked.
+A rule file the agent writes into a worktree's `.rerail/rules/` needs no Rerail command at all. So a prompt-injected
+agent can put a message in front of every later session where its rule runs (T3), or swap a By Rerail rule for a copy
+that checks less (T4), with no person in the loop.
 
 <details>
-<summary>What needs approval, and how</summary>
+<summary>What narrows it</summary>
 
-- **Needs approval:** rules created by you, rules in a worktree's `.rerail/rules/`, and every rule of a pack Rerail
-  does not publish from npm (a third party's, or one installed from a folder or tarball). `rerail rules add`,
-  `/rerail-create`, MCP writes and imports only propose; `rerail rules import --approve` is the person's own.
-- **Steers without approval:** Rerail's own packs from npm (`@neralabs/rerail-pack-*`, not from a folder).
-- **Approving:** in the dashboard, or `rerail rules approve <id | package>`, which prints what it approves. The command
-  files do not pre-approve it, so the host asks the person. The MCP approve operation refuses an `agent`.
-- **What is approved** is content on this machine: a rule by id and document digest; a pack by package name and the
-  digest of everything its version ships. An edit or new pack version waits again, in Log.
-- **Copies.** An agent's edited copy of a By Rerail rule runs in Log beside the original. A repository setting turns
-  the original off only once a person approves the copy, so a copy cannot weaken a rule.
-- **Before asking,** `/rerail-create` audits the rule's content (`skills/rerail-create/references/approving-rules.md`).
+- **Review in GitHub.** A worktree's `.rerail/rules/`, the packs a repository keeps and a pull request's rules are
+  files in the repository. Once committed, they show in a pull request's diff, and code review is the check on them.
+  Rules created by you are not: `rerail rules add`, `/rerail-create` and the dashboard store them in `rerail.sqlite`
+  on this machine, and no diff shows them. Nor does a diff show a `.rerail/rules/` that `.git/info/exclude` ignores.
+- **Agent-session refusals.** In a coding agent's session `rerail rules import` is refused, since it replaces the
+  person's rule library; `rerail rules add` is refused for another repository than the one the agent works in (a
+  checkout inside its own is allowed), as the API refuses it; and `rerail packs add` changes nothing in a set-up
+  repository. Through MCP, an agent changes
+  a set-up repository only by adding a rule it creates in the same call, or a copy of a By Rerail rule it edits, and
+  changes nothing in another repository ([Coding agents](rule-scoping.md#coding-agents)). The CLI reads the session
+  from a variable the agent sets and can unset, so these refusals are advisory.
+- **What the person sees.** `/rerail-create` adds a rule the person asks for only after they say yes to its read-back,
+  and lists every rule it suggests and adds with each message the rule can steer with. The dashboard lists every rule
+  created by you, and a rule's page sets it to Log, turns it off or removes it. This shows a change after it is made;
+  it does not prevent it.
+- **CI.** `rerail scan --rules-ref <ref>` judges a pull request with the rules at a ref the pull request does not
+  change ([headless scan](headless-scan.md)).
+- **Not built.** Managed approval, where a person or an organisation's policy approves a rule's or pack's content
+  before it steers, is deferred to a future enterprise version.
 
 </details>
 
 **What remains:** an unsandboxed agent, including one in a host's auto-approve mode, can still read the capability,
-write the database, and run `rerail rules approve`.
+write the database, and act as the person through `/api` or the CLI. Any agent can add a rule that steers.
 
 <details>
 <summary>Other residual risks</summary>
 
 - By design, an agent can stop Rerail in its own checkout or set a rule to `log` through MCP.
-- The `rule-approvals` migration sets no schema floor, so a host on an older version steers with every library rule
-  until it updates.
-- A rule awaiting approval still evaluates; matches are recorded, never sent to the agent.
+- An agent can add a rule whose message reaches every later session in the repository, change a rule created by you
+  in place, or save a copy of a By Rerail rule that checks less and turns the original off.
 - The passkey control is not built. It would require a WebAuthn assertion before any weakening change, so a leaked
   capability could not weaken rules either.
 
@@ -554,7 +568,8 @@ HTTP listener itself answers before any request carries the capability; and a ca
 ### T3: Prompt injection through steer text
 
 Steer text enters the agent's context with Rerail's authority ("Follow it, or tell the user."); Cursor's `stop` hook
-delivers it as the next user message. Repository text in it is cleaned and capped, and unpublished rules need approval.
+delivers it as the next user message. Repository text in it is cleaned and capped. A rule's own `message` and `fix`
+are its author's words, and whoever can make a rule run can put words in front of the agent.
 
 <details>
 <summary>Mitigations and what remains</summary>
@@ -567,13 +582,25 @@ delivers it as the next user message. Repository text in it is cleaned and cappe
 - **Capped.** Place, rule id and tool name: 300 characters each; each message line 600; whole message 2,000; fix 240.
   The native engine already cuts each capture to its first line and 80 characters
   (`native/src/code_rule_dsl/violations.rs`).
-- **Approved.** Text from a rule Rerail did not publish steers only after a person approves it (T1).
+- **Reviewed where committed.** A worktree's `.rerail/rules/`, the packs a repository keeps and a pull request's
+  rules show in a pull request's diff, and code review is the check on what they say (T1).
+- **Judged by the base in CI.** `rerail scan --rules-ref <ref>` reads the rules and packs the repository keeps at
+  that ref, so a pull request cannot change the rules that judge it.
+- **Labelled.** The dashboard names a pack Rerail did not publish "not reviewed". It tells the person; it changes
+  nothing that steers.
 
 **What remains:**
 
+- A rule's `message` and `fix` reach the agent as their author wrote them, within the caps, as soon as the rule runs,
+  and nothing reads them first. These rules run as they are set, so each is a path for prompt injection with no person
+  in the loop:
+  - a rule a coding agent adds or changes in its own session (T1);
+  - a worktree's `.rerail/rules/`;
+  - every rule of a third party's pack, or of a pack added from a folder or tarball;
+  - in `rerail scan`, a pull request's `.rerail/rules/` and the packs it keeps, when no `--rules-ref` is given.
 - Captures sit unquoted inside the rule's sentences and read as prose. 255 of the 331 pack messages compose words from
   captures, so quoting would garble them.
-- A compromised Rerail pack release is pre-approved; its `message` and `fix` reach the agent.
+- A compromised Rerail pack release steers once installed; its `message` and `fix` reach the agent.
 - With no engine loaded, `readStoredCodeRule` (`src/engine/catalog/rule-quarantine.ts`) accepts a stored rule on
   schema alone.
 
@@ -613,7 +640,7 @@ Only Codex shows a one-time notice. Cursor's `preToolUse` answers a fixed `{perm
 
 This suits an advisory tool, and the product says so where it matters:
 
-- **Block mode.** `rerail rules add`, `import`, `list` and `approve`, mode-setting API writes (which return a `note`),
+- **Block mode.** `rerail rules add`, `import` and `list`, mode-setting API writes (which return a `note`),
   and the dashboard ("Block (steers for now)") all say a Block rule steers in this release.
 - **Stopping.** `rerail stop` and `/rerail-stop` say the shared daemon keeps running and name `rerail daemon stop`. No
   API or MCP operation stops the daemon.
@@ -668,15 +695,16 @@ boundary judges paths by secret-like name and, where a checkout is known, by sym
 
 ### T6: Secrets at rest
 
-Rerail redacts secrets it recognizes before anything reaches disk, and can erase or scrub stored history. Secrets in
-unknown formats can still be stored, and nothing is encrypted at rest ([privacy.md](privacy.md)).
+Rerail redacts secrets it recognizes in the writes listed below before they reach disk, and can erase or scrub stored
+history. Secrets in unknown formats can still be stored, and nothing is encrypted at rest ([privacy.md](privacy.md)).
 
 <details>
 <summary>Redaction</summary>
 
-**Redaction before disk** (`src/engine/secret-scrub.ts`). The scrubber covers every disk write: stored events (prompts,
-replies, tool inputs and outputs, errors), ledger entries, held steers (`<host>-pending/*.json`), stored findings and
-audit errors, and Rerail's `daemon.log` lines. Rule matching and steers use the original text in memory. It redacts:
+**Redaction before disk** (`src/engine/secret-scrub.ts`). The scrubber covers these disk writes: stored events (prompts,
+replies, tool inputs and outputs, errors), ledger entries except the text of a conversation rule added to the session,
+held steers (`<host>-pending/*.json`), stored findings and audit errors, and Rerail's `daemon.log` lines. Rule matching
+and steers use the original text in memory. It redacts:
 
 - **Known formats**, as `[redacted:<kind>:<6 hex of sha256>]`: cloud, Git host, chat, payment and AI provider keys
   and tokens, private keys, JWTs, URL passwords, `Authorization` credentials. Patterns start at a token boundary and
@@ -706,8 +734,8 @@ audit errors, and Rerail's `daemon.log` lines. Rule matching and steers use the 
   preimage does, so a file changed meanwhile drops it.
 - **Erasure.** Database writers use `secure_delete`. `rerail reset` checkpoints the WAL, runs `VACUUM`, and checkpoints
   again, so deleted history cannot be read back from the file.
-- **History stored by older versions.** `rerail scrub` redacts the database, its pre-update copy, every recorded
-  checkout's ledgers and held steers, and `daemon.log`, then rewrites the database file. In a records folder or
+- **History stored by older versions.** `rerail scrub` redacts those writes in the database, its pre-update copy, every
+  recorded checkout's ledgers and held steers, and `daemon.log`, then rewrites the database file. In a records folder or
   held-steer folder this account may not list (one another account shares), it scrubs those of the sessions the
   database records and names the folder in its summary; what a session it does not record left there stays. Daemon
   and sessions keep running: ledgers and `daemon.log` are rewritten in place, never through a symlink, without losing
@@ -727,6 +755,15 @@ audit errors, and Rerail's `daemon.log` lines. Rule matching and steers use the 
 - Lines that native code or Node's uncaught-error report write straight to `daemon.log` are not redacted.
 - `<root>/cursor-pending/<sha>.json.transcript` keeps the last assistant reply unredacted, because the runtime replays
   it as turn-end text for conversation rules. Cursor keeps the same reply in its own transcript file.
+- A rule in your library is stored as written in `rerail.sqlite`, however you or a coding agent add it:
+  `rerail rules add` (which `/rerail-create` runs), `rerail rules import`, the API's `PUT /api/library-rules/{id}` or
+  the MCP tool `library_rules_upsert`. A `.rerail` rule is also written as its file in `created-rules/` beside the
+  database, where the engine reads it. `rerail scrub` leaves both, so a key written into a rule's title, description,
+  pattern or message stays.
+- A conversation rule added to one session is written to the session ledger whole, as made (its title, reference and
+  steer text included), and `rerail scrub` leaves it; a session resumed from the ledger gets the rule back as made.
+  Only a program that runs the package's exported `RerailRuntime` with `RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1` adds
+  one; OMP and Pi keep theirs in their own session files.
 - Assigned values made of words joined by `_`, `-`, `.` or camel case are kept, so `correct-horse-battery-staple`
   assigned to `password` is stored.
 - Plain `rerail install --remove` still moves the database to `~/.rerail-clean-YYYYMMDD`, and `rerail scrub` does not
@@ -1092,17 +1129,17 @@ Minor ways another OS user on the same machine could see Rerail's secrets or sta
 - `/native/session` still returns `error.message` in its `400`s.
 - A `.git` gitlink in an archive (not a clone) can point at another repository's common directory and inherit its
   `rerail-repository-id`, rules and start state when a session starts in that folder. A path a tool call names gets no
-  such thing: a checkout is recorded from one only when a recorded checkout of that clone shares its common directory and
-  its `git worktree list` names it (`recordStartedWorktree`), and only in a started repository. That is not a barrier to
-  an agent, which can run `git worktree add` itself, as it can declare a submodule (`declaredSubmodules`). What it gains
-  is another checkout of the same repository, judged by the repository's rules at the same paths within it, its own
-  `.rerail/rules` in Log until approved. A `.git` file it writes without registering a worktree takes no files from the
-  checkout around it. One walk, shared by the repository's sessions, reads the files of every such worktree. A change
-  there steers only a session whose tool call ran in that worktree as it was written, by the folder the host's hook
-  names; a change no session made is recorded once, in Log, as the repository's. An agent that writes into another
-  worktree from a call running elsewhere is therefore not steered on it, though the write is recorded; and one whose
-  call runs in that worktree at the same moment as another's write takes it too, which only steers it on code it did
-  not write.
+  such thing: a checkout is recorded from one only when a recorded checkout of that clone shares its common directory
+  and its `git worktree list` names it (`recordStartedWorktree`), and only in a started repository. That is not a
+  barrier to an agent, which can run `git worktree add` itself, as it can declare a submodule (`declaredSubmodules`).
+  What it gains is another checkout of the same repository, judged by the repository's rules at the same paths within
+  it, and its own `.rerail/rules`, which run as they are set, as in any worktree (T3). A `.git` file it writes without
+  registering a worktree takes no files from the checkout around it. One walk, shared by the repository's sessions,
+  reads the files of every such worktree. A change there steers only a session whose tool call ran in that worktree as
+  it was written, by the folder the host's hook names; a change no session made is recorded once, in Log, as the
+  repository's. An agent that writes into another worktree from a call running elsewhere is therefore not steered on it,
+  though the write is recorded; and one whose call runs in that worktree at the same moment as another's write takes it
+  too, which only steers it on code it did not write.
 
 </details>
 

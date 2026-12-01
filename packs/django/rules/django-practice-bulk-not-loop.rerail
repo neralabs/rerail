@@ -23,7 +23,7 @@
 //                                                     not reported: the newest row per key is a Subquery or window
 //                                                     query, not in_bulk
 //   for a in qs: a.hits -= 1; a.save()                not reported: a counter moved from its old value needs
-//                                                     `update(hits=F("hits") - 1)` (django-practice-read-modify-write)
+//                                                     `update(hits=F("hits") - 1)`
 // Gaps: the commonest bulk_create shape, `book = Book(...); book.save()` (only the loop's own target's save() is
 // read); loops in helpers and `while` loops; per-row `.update()`, `.delete()` and `get_or_create()`; related-manager
 // `.create()`; a custom manager `create()` with another signature is matched.
@@ -44,7 +44,7 @@ QueryInLoop(c, cat(cat("objects.", m), "()"), "`in_bulk()` or one `filter(..__in
 
 // bnl_counter(body, v): the loop body moves a number field of v from its old value (`v.hits -= 1`,
 // `v.hits = v.hits + n`): bulk_update would write the Python-computed values and keep the lost update; the fix is
-// `QuerySet.update(hits=F("hits") - 1)`, which django-practice-read-modify-write gives, so this rule leaves it. A
+// `QuerySet.update(hits=F("hits") - 1)`, so this rule leaves it. A
 // number field: the step is a number literal, or some model of the run declares the field numeric. A string built
 // on its old value (`v.name = v.name + suffix`) stays reported.
 .decl bnl_counter(body: node, v: symbol)
@@ -124,12 +124,12 @@ bnl_attr_name(i) :- kind(a, "attribute"), field(a, "attribute", i).
 .decl bnl_kwarg_name(i: node)
 bnl_kwarg_name(i) :- kind(k, "keyword_argument"), field(k, "name", i).
 
-// The cases, `cases/django-practice-bulk-not-loop/`, read as one repository: each line ending in `# caught` is
-// reported, and no other line.
+// The cases, `upstream/django-practice/authored/django-practice-bulk-not-loop/`, read as one repository: each line
+// ending in `# caught` is reported, and no other line.
 .test cases exactly
-    .fixture "shop/imports.py" from "../cases/django-practice-bulk-not-loop/shop/imports.py"
-    .fixture "shop/models.py" from "../cases/django-practice-bulk-not-loop/shop/models.py"
-    .fixture "shop/tests/test_imports.py" from "../cases/django-practice-bulk-not-loop/shop/tests/test_imports.py"
+    .fixture "shop/imports.py" from "../upstream/django-practice/authored/django-practice-bulk-not-loop/shop/imports.py"
+    .fixture "shop/models.py" from "../upstream/django-practice/authored/django-practice-bulk-not-loop/shop/models.py"
+    .fixture "shop/tests/test_imports.py" from "../upstream/django-practice/authored/django-practice-bulk-not-loop/shop/tests/test_imports.py"
     .expect _ at "shop/imports.py":7
     .expect _ at "shop/imports.py":8
     .expect _ at "shop/imports.py":15

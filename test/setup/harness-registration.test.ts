@@ -1607,9 +1607,9 @@ describe("Claude Code commands", () => {
       const text = await readFile(join(directory, file), "utf8");
       // Enumerated per invocation: no command may run `daemon`, `mcp-bridge` or anything else the launcher offers.
       expect(text).not.toContain(`Bash(${command} *)`);
-      // `rules import --approve` approves every rule of a dump, and approving is the person's: no grant reaches it.
+      // `rules import` replaces the person's rules, and is theirs: no grant reaches it.
       const allowed = [...(text.match(/^allowed-tools: (.*)$/mu)?.[1] ?? "").matchAll(/Bash\((.*?)\)(?:, |$)/gu)].map(match => match[1]!);
-      for (const line of [`${command} rules import rules.json`, `${command} rules import rules.json --approve`]) {
+      for (const line of [`${command} rules import rules.json`]) {
         expect(allowed.filter(pattern => pattern.endsWith(" *") ? line.startsWith(pattern.slice(0, -1)) : line === pattern)).toEqual([]);
       }
     }
@@ -1639,8 +1639,6 @@ describe("Claude Code commands", () => {
     expect(create).toContain(
       `allowed-tools: Bash(${command} rules evidence *), Bash(${command} rules show *), Bash(${command} rules test *), Bash(${command} rules add *)\n`,
     );
-    // Approving a rule is the person's: Claude Code asks them before the agent runs it.
-    expect(create).not.toMatch(/allowed-tools:.*rules approve/u);
     expect(create).toContain("\"$ARGUMENTS\"");
     expect(create).toContain(`Read ${root}/skills/rerail-create/SKILL.md and follow it.`);
     // The removal is never pre-approved: Claude Code asks the person before it runs.

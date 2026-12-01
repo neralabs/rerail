@@ -20,7 +20,6 @@ import {
   auditRequestSchema,
 } from "../engine/audit/audit-control-schema.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
-import { approvalKey, packSubject, readApprovals } from "../engine/catalog/rule-approval.js";
 import { rulePackListSchema } from "./rule-pack-contracts.js";
 import { SESSION_EVENT_PAGE_LIMIT, type DeclinedViolations, type DeclineNote, type StoredSessionSummary } from "../runtime/session-store.js";
 import type { ApiCaller } from "../engine/catalog/repository-model.js";
@@ -579,16 +578,13 @@ export const operations: readonly Operation[] = [
       const checkout = input.checkout !== undefined ? checkoutAt(stores, input.checkout, false).checkout
         : caller.kind === "agent" && caller.checkout !== undefined ? stores.checkouts()(caller.checkout) : undefined;
       const catalog = checkoutRuleCatalog(stores, checkout);
-      const approvals = readApprovals(stores.database());
       return {
         // Where a pack installed from disk came from is named by its kind; the path stays on this computer's CLI.
         packs: [...catalog.packs.values()].map(pack => {
           const { match: _match, localSource, rules, ...rest } = pack;
-          const subject = packSubject(catalog, pack);
           return {
             ...rest,
             ...(localSource === undefined ? {} : { installedFrom: localSource.kind }),
-            ...(subject === undefined ? {} : { approval: { subject: { ...subject }, approved: approvals.has(approvalKey(subject)) } }),
             rules: rules.map(rule => ({ ...rule, ...inactiveOf(rule.kind, catalog.documents.get(rule.id)?.rule, catalog.notRun.get(rule.id)) })),
           };
         }),

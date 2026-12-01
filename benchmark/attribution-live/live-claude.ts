@@ -20,7 +20,7 @@ import { dirname, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
-  approve, defaultRerailDatabasePath, loadRuleCatalog, openRerailDatabase, recordCheckout, ruleSubject, setUpRepository,
+  defaultRerailDatabasePath, loadRuleCatalog, openRerailDatabase, recordCheckout, setUpRepository,
   upsertLibraryRule,
 } from "../../src/engine/index.js";
 import { RerailDaemon } from "../../src/daemon/index.js";
@@ -121,8 +121,7 @@ function seedRules(rerailHome: string, project: string): void {
   };
   const database = openRerailDatabase(defaultRerailDatabasePath({ ...process.env, RERAIL_HOME: rerailHome }));
   try {
-    const stored = upsertLibraryRule(database, loadRuleCatalog(), rule, "code");
-    approve(database, ruleSubject(stored.document.rule.id, stored.payloadHash));
+    upsertLibraryRule(database, loadRuleCatalog(), rule, "code");
     const { repositoryKey } = recordCheckout(database, project);
     setUpRepository(database, repositoryKey, { packs: [], rules: [{ sourceKind: "library_rule", sourceId: rule.id, folder: "" }] });
     setRepositoryStarted(database, repositoryKey, true);

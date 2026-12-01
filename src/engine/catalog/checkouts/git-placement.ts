@@ -95,8 +95,8 @@ export function lookupEnvironment(): string | undefined {
 }
 
 /**
- * An lstat in `bigint`, which holds an NTFS file id whole: as a number, ids past 2^53 round, and two Git folders made
- * one after the other could stamp alike.
+ * An lstat's answer. Read as bigint: Windows gives a file's identity as a 64-bit file id, which a number rounds, so two
+ * folders made one after the other could read as one and a checkout moved into another's place keep its kept answer.
  */
 type Looked = BigIntStats | "none" | undefined;
 

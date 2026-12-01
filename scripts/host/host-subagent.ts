@@ -23,12 +23,10 @@ import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { z } from "zod";
 import {
-  approve,
   defaultRerailDatabasePath,
   loadRuleCatalog,
   openRerailDatabase,
   recordCheckout,
-  ruleSubject,
   setUpRepository,
   upsertLibraryRule,
 } from "../../src/engine/index.js";
@@ -82,8 +80,7 @@ function seedRule(databasePath: string, project: string): void {
   };
   const database = openRerailDatabase(databasePath);
   try {
-    const stored = upsertLibraryRule(database, loadRuleCatalog(), rule, "code");
-    approve(database, ruleSubject(stored.document.rule.id, stored.payloadHash));
+    upsertLibraryRule(database, loadRuleCatalog(), rule, "code");
     const { repositoryKey } = recordCheckout(database, project);
     setUpRepository(database, repositoryKey, { packs: [], rules: [{ sourceKind: "library_rule", sourceId: RULE_ID, folder: "" }] });
     setRepositoryStarted(database, repositoryKey, true);

@@ -30,19 +30,6 @@ export const publisherLabel = pack => {
 /** A pack as a rule's origin names it: its name, with its publisher when that is a third party ("Acme SQL · By @acme · not reviewed"). */
 export const packOriginName = pack => (isRerailPack(pack) || isWorktreePack(pack) ? pack.name : `${pack.name} · ${publisherLabel(pack)}`);
 
-/** Whether a rule (or a pack, from `GET /api/rule-packs`) waits for a person's approval, and runs in Log until then. */
-export const awaitingApproval = item => item.approval?.approved === false;
-
-/**
- * Whether a rule is one created by you (the library) that waits for your approval: `/rerail-create` adds the rules it
- * finds there, unapproved, so they run in Log until you approve them. A worktree's own rules and packs Rerail did not
- * publish are not: someone else wrote those, and each is read on its own page before it is approved. Nor is an edited
- * copy (of a rule Rerail ships, or of your approved rule a coding agent edited): approving it turns the original off
- * where the copy is added, which its page says.
- */
-export const awaitingYourApproval = stored => awaitingApproval(stored) && !isFromPack(stored) && stored.approval.subject.kind === "rule"
-  && !stored.copiedFromRuleId;
-
 /** The origin of a rule that came in a rule pack this page does not know (its pack was removed): no publisher is claimed. */
 export const UNKNOWN_PACK_ORIGIN = "From a rule pack";
 
@@ -248,10 +235,6 @@ function storedRule(entry) {
     inactive: entry.inactive ?? null,
     revision: entry.revision,
     addedAt: entry.addedAt ?? null,
-    // Present for a rule Rerail did not publish: until `approved`, it runs in Log (`mode` says so).
-    approval: entry.approval ?? null,
-    // An edited copy (`<id>-copy`, of a rule Rerail ships or of your approved rule): the rule it was copied from.
-    copiedFromRuleId: entry.copiedFromRuleId ?? null,
     updatedAt: entry.updatedAt ?? null,
   };
 }

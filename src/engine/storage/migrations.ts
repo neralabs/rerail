@@ -105,11 +105,11 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
     },
   },
   {
-    // Rules created by you, and packs Rerail does not publish, run in Log only until a person approves their content
-    // (`rule-approval.ts`). The library rules a file already holds were in force before approvals existed, so each is
-    // recorded approved at the content it has; only new rules and later edits wait. Steps run before the DDL, so the
-    // table is created here as this step introduced it. No floor: an older build never reads the table, and runs
-    // every rule as before.
+    // Rules created by you, and packs Rerail does not publish, ran in Log only until a person approved their content
+    // (until `rule-approvals-retired`). The library rules a file already held were in force before approvals
+    // existed, so each was recorded approved at the content it had; only new rules and later edits waited. Steps run
+    // before the DDL, so the table is created here as this step introduced it. No floor: an older build never reads
+    // the table, and runs every rule as before.
     id: "rule-approvals",
     up(database) {
       database.run(sql.raw(RULE_APPROVALS_TABLE));
@@ -216,6 +216,27 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       addColumn(database, "audits", "recorded_by", "text");
       dropNotNull(database, "audits", "`session_id` text NOT NULL");
       for (const [table, ddl] of OWNED_HISTORY_TABLES) rebuildTable(database, table, ddl);
+    },
+  },
+  {
+    // Rule approval is gone: every rule and pack runs as it is set, and a copy of a rule switches the original off
+    // where it is added when it is made (`copyRerailRuleToLibrary`), not at its first approval. A copy that was still
+    // waiting for that first approval (no approval recorded for it since it was created) switches its original off
+    // here, wherever it is added, as that approval would have, so the copy and its original do not both run. The
+    // setting is a person's (no origin), so calibrating the lint config never turns the original back on.
+    // `rule_approvals` stays, unread: an older build sharing the file still reads it. No floor: an older build reads
+    // these settings as before, and runs the copy in Log until someone approves it there.
+    id: "rule-approvals-retired",
+    up(database) {
+      const tables = sql`SELECT 1 FROM sqlite_master WHERE type = 'table'
+        AND name IN ('library_rules', 'rule_approvals', 'rule_attachments', 'rule_settings')`;
+      if (database.all(tables).length < 4) return;
+      database.run(sql`INSERT INTO rule_settings (owner_kind, owner_id, folder, target_kind, target_id, \`on\`, mode, updated_at)
+        SELECT 'repository', a.repository_key, a.folder, 'rule', l.copied_from_rule_id, 0, NULL, ${Date.now()}
+        FROM library_rules l JOIN rule_attachments a ON a.source_kind = 'library_rule' AND a.source_id = l.rule_id
+        WHERE l.copied_from_rule_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM rule_approvals r
+          WHERE r.subject_kind = 'rule' AND r.subject_id = l.rule_id AND r.approved_at >= l.created_at)
+        ON CONFLICT (owner_kind, owner_id, folder, target_kind, target_id) DO UPDATE SET \`on\` = 0, origin = NULL, updated_at = excluded.updated_at`);
     },
   },
   {

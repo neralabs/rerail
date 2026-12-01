@@ -81,7 +81,7 @@ In short:
 - **Runtime steering.** Violations go back into the live session while the change is still being made, not later in review.
 - **Rules belong to the repository.** Every clone and worktree of a remote shares its rules. Turn a rule or pack on, off or to log-only per repository, folder or checkout, and choose whether linters' suppression comments (`eslint-disable`, `noqa`, ...) silence it; changes apply on the next tool call. See [Rule scoping](docs/rule-scoping.md).
 - **Rules in your own words.** `/rerail-create` has your coding agent draft a rule, test it with `rerail rules test`, and add it with `rerail rules add` after you confirm. `rerail rules evidence` shows what recent sessions suggest a rule for.
-- **You approve what steers.** A rule Rerail did not publish (one you or a coding agent wrote, a worktree's own, a third party's pack) runs in Log until you approve what it says, with `rerail rules approve` or in the dashboard, and again after each edit or new version. See [Approval](docs/rule-scoping.md#approval).
+- **Every rule runs as it is set.** A rule you or a coding agent adds, a worktree's own and a third party's pack run as they are set at once, and their messages reach the coding agent. The dashboard lists every rule and sets any one to Log or off. Rules kept in the repository show in pull requests, where review is the check on them. See [Coding agents](docs/rule-scoping.md#coding-agents).
 - **Local and multi-agent.** One daemon serves Claude Code, Codex, Cursor, OMP and Pi, with a dashboard on your own machine.
 - **Explicit updates.** Nothing updates on its own. `rerail update` backs up the database and validates the new version before switching to it, then moves each installed rule pack to the newest version that fits it. Once a day the daemon asks npm whether a newer Rerail is out, and the dashboard says so; `RERAIL_UPDATE_CHECK=0` turns that off.
 
@@ -123,6 +123,15 @@ Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equiv
 | `tanstack-query` | none: Rerail's own rules for copied query state, unchecked fetch responses and Server Actions used as query functions |
 | `prisma` | none: Rerail's own rules for client reuse, unchecked request data and side effects in transactions |
 | `postgres-migrations` | none: Rerail's own rules for scans and blocking indexes on existing PostgreSQL tables, and missing lock timeouts |
+| `drf` | none: Rerail's own rules for Django REST framework serializers, permissions, querysets and pagination |
+| `fastapi` | none: Rerail's own rules for FastAPI dependencies, sessions, routes, lifespans and async endpoints |
+| `pydantic` | none: Rerail's own rules for Pydantic 2 models, validators, settings and serialization |
+| `sqlalchemy` | none: Rerail's own rules for SQLAlchemy sessions, transactions and relationship loading |
+| `alembic` | none: Rerail's own rules for Alembic migrations that deploy and roll back cleanly |
+| `celery` | none: Rerail's own rules for Celery tasks dispatched after commit, serializable, retry-safe and registered |
+| `pytest` | none: Rerail's own rules for mocks that patch what the code uses |
+| `python-practice` | none: Rerail's own rules for timeouts on HTTP calls made through a requests Session |
+| `python-security` | none: Rerail's own rules for request data run as code and JWTs trusted without verification |
 
 A ported rule ships only once it passes the conformance check: it is scored against the original tool's own findings on the tool's tests, at the exact release the pack pins, and on real-code samples. Ports that are not ready yet sit in each pack's `candidates/`, scored but never shipped. Each pack is versioned with changesets and released separately from core. See [Rule packs](docs/rule-packs.md), the [pack format](docs/pack-format.md) and [the conformance check](conformance/README.md#the-gate).
 

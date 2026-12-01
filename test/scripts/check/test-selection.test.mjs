@@ -15,8 +15,8 @@ import { UNIT_TEST_TIMES } from "../../support/shards/unit-test-times.generated.
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 // On this repository: its tracked files and engine sources, vitest's list and every test file's import closure, which
-// take seconds here, but on a busy Windows runner, where the script reads and bundles the built dist/ too, 26 to 78 s
-// on main and past 110 s in a shard that runs it beside heavier files: the limit catches a hang, not a slow machine.
+// take seconds here, and on CI's Windows runners 78 s for the prose case on main, past 110 s once the four
+// packs-rerail files (each importing the pack validation for vitest's list) joined packs.test.ts.
 const ON_THE_REPOSITORY = { timeout: 240_000 };
 
 const literals = (text) => stringLiterals(ts, "x.ts", text);

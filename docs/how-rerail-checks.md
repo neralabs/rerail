@@ -20,7 +20,7 @@ Your coding agent has two main parts in it:
 - **Fixing.** When a rule on Steer is broken, Rerail tells the agent the rule, where, and what is wrong. The agent
   makes the fix.
 - **Writing rules.** `/rerail-create` has the agent draft a rule from your description. Rerail tests the draft
-  against the repository, and a person approves what it says before it steers.
+  against the repository, and the agent adds it once you say yes; it then runs as it is set.
 
 <details>
 <summary>Where a model is involved</summary>
@@ -137,8 +137,7 @@ The answers above are Rerail's defaults. These change them:
   differ between Claude Code, Codex, Cursor, OMP and Pi. In Codex before 0.124, an edit made with `apply_patch` is
   checked when the turn ends; later, right after the edit, or for a patch written as a shell heredoc, at the next tool
   call.
-- **Rule settings.** Each rule or pack can be on or off, on Steer or Log, per repository, folder or checkout. A rule
-  nobody has approved yet (one you or an agent wrote, or a third party's) runs in Log, so it never steers.
+- **Rule settings.** Each rule or pack can be on or off, on Steer or Log, per repository, folder or checkout.
 - **A checkout's audit settings.** `rerail settings` can report findings on the whole edited file instead of only the
   changed lines, or put the checkout on Log, so nothing steers.
 - **Your lint config.** Which ported rules start on depends on which linters your repository configures, and whether
