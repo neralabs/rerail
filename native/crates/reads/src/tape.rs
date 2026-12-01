@@ -646,6 +646,10 @@ pub mod f17 {
     pub const SIDE_LENGTHS: usize = 3;
     pub const SIDE_STEPS: usize = 4;
     pub const SIDE_PLACES: usize = 5;
+    /// A parent step of 240 to 250 is no step: the node's parent is the parent of the node 1 to 11 before it in its
+    /// group (`b - 239`; one whose step is a step), and a place byte of 240 to 254 is that node's place and `b - 240`.
+    /// So a wide family (JSON's arrays) escapes a step and a place a group, not a node.
+    pub const STEP_SAME: u8 = 240;
     /// The line steps' escapes, and the nodes whose end is on a later line than their last leaf's start: the lines
     /// between.
     pub const SIDE_LINES: usize = 6;
@@ -865,15 +869,51 @@ pub mod f17 {
         /// (`columns[3]`), else `None`.
         #[inline]
         pub fn place(&self, i: u32) -> Option<u32> {
-            (self.v.columns[3] != 0).then(|| self.cell(PLACES, SIDE_PLACES, i))
+            if self.v.columns[3] == 0 {
+                return None;
+            }
+            let (g, r) = self.group(i);
+            let p = g[PLACES + r];
+            if p < STEP_SAME {
+                return Some(u32::from(p));
+            }
+            Some(self.place_far(i, g, r))
+        }
+
+        /// An escaped place, or a wide family's member's: the place of the node its step names, and its byte past 240.
+        #[cold]
+        #[inline(never)]
+        fn place_far(&self, i: u32, g: &[u8; LINE], r: usize) -> u32 {
+            let p = g[PLACES + r];
+            if p == ESCAPE {
+                return self.side(SIDE_PLACES, i);
+            }
+            let back = u32::from(g[STEPS + r] - (STEP_SAME - 1));
+            self.cell(PLACES, SIDE_PLACES, i - back) + u32::from(p - STEP_SAME)
         }
 
         /// The node's parent, or `NONE` at the root: its step back, in its own group. A step that would not move back
         /// (none, or past the first node) is the root's (decision 0463).
         #[inline]
         pub fn parent(&self, i: u32) -> u32 {
-            let step = self.cell(STEPS, SIDE_STEPS, i);
-            if step == 0 || step > i { NONE } else { i - step }
+            let (g, r) = self.group(i);
+            let b = g[STEPS + r];
+            let (j, step) = if b < STEP_SAME { (i, u32::from(b)) } else { self.step_far(i, g, r) };
+            if step == 0 || step > j { NONE } else { j - step }
+        }
+
+        /// An escaped step's node and value, or a wide family's member's: the earlier node it names, and its step.
+        #[cold]
+        #[inline(never)]
+        fn step_far(&self, i: u32, g: &[u8; LINE], r: usize) -> (u32, u32) {
+            let b = g[STEPS + r];
+            let (j, b) = if b != ESCAPE {
+                let back = b - (STEP_SAME - 1);
+                (i - u32::from(back), g[STEPS + r - usize::from(back)])
+            } else {
+                (i, b)
+            };
+            (j, if b != ESCAPE { u32::from(b) } else { self.side(SIDE_STEPS, j) })
         }
     }
 }

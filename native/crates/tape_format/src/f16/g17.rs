@@ -11,7 +11,7 @@
 
 use super::{Lang, MAGIC17, Tape16, byte_table, head, presence, u32_at, u64_at};
 use crate::reads::f16 as r16;
-use crate::reads::f17::{self as r, ESCAPE, GAPS, GROUP, LENGTHS, LINE, LINE_ENDS, LINE_GROUP, LINE_STEPS, PLACES, SIDES, SIDE_BLOCK, SIZES, START, STEPS};
+use crate::reads::f17::{self as r, ESCAPE, GAPS, GROUP, LENGTHS, LINE, LINE_ENDS, LINE_GROUP, LINE_STEPS, PLACES, SIDES, SIDE_BLOCK, SIZES, START, STEPS, STEP_SAME};
 use crate::tape::{CodeSet, CodeTable, Tape};
 use rerail_clif::view::TapeView;
 
@@ -39,6 +39,16 @@ pub struct Line(pub [u8; LINE]);
 // SAFETY: 64 bytes, every one a named field's, no address.
 unsafe impl crate::Pod for Line {}
 
+/// Value `value` of node `x` at byte `at`: the byte, or an escape and its entry in side list `f`.
+fn put(out: &mut [u8], side: &mut [Vec<(u32, u32)>; SIDES], at: usize, x: u32, f: usize, value: u32) {
+    out[at] = if value < u32::from(ESCAPE) {
+        value as u8
+    } else {
+        side[f].push((x, value));
+        ESCAPE
+    };
+}
+
 /// Format 16 home `home` (its tape, and its presence and auxiliary index where it has them) as a format 17 home, read
 /// with `lang`'s choices. A converter (the tests' and the lab's): a writer's own comes with the writer ops.
 pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
@@ -65,7 +75,12 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
     // Each field's escapes: (node, value), in node order.
     let mut side: [Vec<(u32, u32)>; SIDES] = Default::default();
     let mut prev = 0u32;
+    // The group's nodes so far: (parent, place, its step a step), for a node of a wide family to name an earlier one.
+    let mut family: Vec<(Option<usize>, u32, bool)> = Vec::with_capacity(GROUP as usize);
     for i in 0..n {
+        if i % GROUP as usize == 0 {
+            family.clear();
+        }
         let x = i as u32;
         let (g, k) = (HEAD + (i / GROUP as usize) * LINE, i % GROUP as usize);
         let number = rd.code(i);
@@ -78,24 +93,46 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
         };
         let byte = u8::try_from(byte).map_err(|_| format!("node {i}'s code {number} past a code byte"))?;
         let start = r16::start_stated(b, &v, x);
-        let mut put = |at: usize, f: usize, value: u32| {
-            out[g + at + k] = if value < u32::from(ESCAPE) {
-                value as u8
-            } else {
-                side[f].push((x, value));
-                ESCAPE
-            };
-        };
-        put(SIZES, r::SIDE_SIZES, (rd.subtree_end(i) - i) as u32);
-        put(LENGTHS, r::SIDE_LENGTHS, r16::length(b, &v, x));
-        put(STEPS, r::SIDE_STEPS, rd.parent(i).map_or(0, |q| (i - q) as u32));
-        if let Some(aux) = &aux {
-            put(PLACES, r::SIDE_PLACES, crate::aux_index::place(&rd, aux, x));
+        put(&mut out, &mut side, g + SIZES + k, x, r::SIDE_SIZES, (rd.subtree_end(i) - i) as u32);
+        put(&mut out, &mut side, g + LENGTHS + k, x, r::SIDE_LENGTHS, r16::length(b, &v, x));
+        let parent = rd.parent(i);
+        let step = parent.map_or(0, |q| (i - q) as u32);
+        let place = aux.as_ref().map_or(0, |aux| crate::aux_index::place(&rd, aux, x));
+        // A step or place past a byte: an earlier node of the group with the same parent, if one, names both.
+        let same = (step >= u32::from(STEP_SAME) || (aux.is_some() && place >= u32::from(STEP_SAME)))
+            .then(|| family.iter().position(|&(p, _, direct)| direct && p == parent && parent.is_some()))
+            .flatten()
+            .filter(|&j| place - family[j].1 < u32::from(ESCAPE - STEP_SAME));
+        match same {
+            Some(j) => {
+                out[g + STEPS + k] = STEP_SAME - 1 + (k - j) as u8;
+                if aux.is_some() {
+                    out[g + PLACES + k] = STEP_SAME + (place - family[j].1) as u8;
+                }
+            }
+            None => {
+                out[g + STEPS + k] = if step < u32::from(STEP_SAME) {
+                    step as u8
+                } else {
+                    side[r::SIDE_STEPS].push((x, step));
+                    ESCAPE
+                };
+                if aux.is_some() {
+                    // A place's byte below 240 (above it, a family's mark).
+                    out[g + PLACES + k] = if place < u32::from(STEP_SAME) {
+                        place as u8
+                    } else {
+                        side[r::SIDE_PLACES].push((x, place));
+                        ESCAPE
+                    };
+                }
+            }
         }
+        family.push((parent, place, same.is_none()));
         if k == 0 {
             out[g + START..g + START + 4].copy_from_slice(&start.to_le_bytes());
         } else {
-            put(GAPS, r::SIDE_GAPS, start.wrapping_sub(prev));
+            put(&mut out, &mut side, g + GAPS + k, x, r::SIDE_GAPS, start.wrapping_sub(prev));
         }
         out[codes_at + i] = byte;
         let line = r16::line(b, &v, start);
@@ -210,6 +247,7 @@ impl Tape17 {
     }
 
     /// Its home's bytes.
+    #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
         // SAFETY: the lines' first `len` bytes, written by the load.
         unsafe { std::slice::from_raw_parts(self.lines.as_ptr().cast::<u8>(), self.len) }
@@ -262,7 +300,7 @@ impl Tape17 {
     /// Read with `lang`'s choices, in place.
     pub fn reader<'a>(&'a self, lang: &'a Lang) -> Result<F17<'a>, String> {
         presence::of_lang(self.presence_bytes(), lang)?;
-        Ok(F17 { t: self, lang, view: self.view(lang)? })
+        Ok(F17 { t: self, b: self.bytes(), lang, view: self.view(lang)? })
     }
 }
 
@@ -270,6 +308,8 @@ impl Tape17 {
 #[derive(Clone, Copy)]
 pub struct F17<'a> {
     t: &'a Tape17,
+    /// Its home's bytes, held so a read takes no call to find them.
+    b: &'a [u8],
     lang: &'a Lang,
     view: TapeView,
 }
@@ -277,11 +317,11 @@ pub struct F17<'a> {
 impl F17<'_> {
     #[inline(always)]
     fn s(&self) -> r::S<'_> {
-        r::S { t: self.t.bytes(), v: &self.view }
+        r::S { t: self.b, v: &self.view }
     }
     /// The line (from 0) byte `x` of the source lies in, by its newline index.
     pub fn line(&self, x: u32) -> u32 {
-        r16::line(self.t.bytes(), &self.view, x)
+        r16::line(self.b, &self.view, x)
     }
     /// Its view, for the views' reads (`view_reads::Tape::standalone`).
     pub fn view(&self) -> &TapeView {
@@ -295,7 +335,7 @@ impl Tape for F17<'_> {
         self.t.n
     }
     fn has_kind(&self, block: u32, kind: u16) -> bool {
-        crate::reads::has_kind(self.t.bytes(), &self.view, block, u32::from(kind)) != 0
+        crate::reads::has_kind(self.b, &self.view, block, u32::from(kind)) != 0
     }
     #[inline(always)]
     fn table(&self) -> &CodeTable {
@@ -360,7 +400,7 @@ impl Tape for F17<'_> {
     /// list's entries in the block.
     fn match_groups_in(&self, set: &CodeSet, block: &dyn Fn(u32) -> bool, mut f: impl FnMut(usize, u64)) {
         let (byte, tail) = byte_table(self.lang, set);
-        let b = self.t.bytes();
+        let b = self.b;
         let n = self.t.n;
         let codes = &b[self.t.at[6]..self.t.at[6] + n];
         let (cut, per, _) = self.lang.device();

@@ -75,6 +75,32 @@ impl<'a> Tape<'a> {
             Tape::F17(s) => s.end(i),
         }
     }
+    /// Nodes `from..to`'s spans in order, `f(node, start, end)`: each start from the one before (a gap's add), as
+    /// `start` and `end` answer, so a scan of a view's rows reads no checkpoint or group start a row. A 16z tape's are
+    /// its point reads (its blocks from its cache).
+    #[inline]
+    pub fn spans(&self, from: u32, to: u32, mut f: impl FnMut(u32, u32, u32)) {
+        let to = to.min(self.view().nodes);
+        if from >= to {
+            return;
+        }
+        let len = self.view().source_len;
+        let mut go = |start_next: &dyn Fn(u32, u32) -> u32, length: &dyn Fn(u32) -> u32, first: u32| {
+            let mut stated = first;
+            for i in from..to {
+                if i != from {
+                    stated = start_next(i, stated);
+                }
+                let start = stated.min(len);
+                f(i, start, stated.wrapping_add(length(i)).max(start).min(len));
+            }
+        };
+        match *self {
+            Tape::F16(t, v) => go(&|i, p| f16::start_next(t, v, i, p), &|i| f16::length(t, v, i), f16::start_stated(t, v, from)),
+            Tape::F17(s) => go(&|i, p| s.start_next(i, p), &|i| s.length(i), s.start_stated(from)),
+            Tape::F16Z(z) => (from..to).for_each(|i| f(i, z.start(i), z.end(i))),
+        }
+    }
     /// The node's parent, `NONE` at the root (`tape_parent`).
     #[inline]
     pub fn parent(&self, i: u32) -> u32 {

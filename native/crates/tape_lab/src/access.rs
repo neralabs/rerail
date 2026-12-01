@@ -1162,8 +1162,11 @@ fn view_size_scan(c: &VCtx<'_>) -> (u64, u64) {
     ((0..c.n).fold(0, |h, i| mix(h, u64::from(c.t.size(i)))), u64::from(c.n))
 }
 
+/// Every row's span, in order: the views' in-order read (`Tape::spans`), each start from the one before.
 fn view_span_scan(c: &VCtx<'_>) -> (u64, u64) {
-    ((0..c.n).fold(0, |h, i| mix(h, u64::from(c.t.start(i)) << 32 | u64::from(c.t.end(i)))), u64::from(c.n))
+    let mut h = 0;
+    c.t.spans(0, c.n, |_, s, e| h = mix(h, u64::from(s) << 32 | u64::from(e)));
+    (h, u64::from(c.n))
 }
 
 fn view_number_point(c: &VCtx<'_>) -> (u64, u64) {

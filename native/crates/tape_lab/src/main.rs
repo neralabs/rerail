@@ -340,6 +340,13 @@ fn print_row(name: &str, row: &[(u64, u64, Duration)]) {
     println!("{:<22} {:>9.2} {:>9.2} {:>9.2}  {:>6.2}x {:>6.2}x  {}{}", name, ns[0], ns[1], ns[2], ns[1] / ns[0], ns[2] / ns[0], row[0].1, if same { "" } else { "  ANSWERS DIFFER" });
 }
 
+/// `TAPE_LAB_SPIN=FORMAT:N`: the passes to make of `format` before its timed one.
+fn spin(format: &str) -> Option<usize> {
+    let v = std::env::var("TAPE_LAB_SPIN").ok()?;
+    let (f, n) = v.split_once(':')?;
+    (f == format).then(|| n.parse().ok()).flatten()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = PathBuf::from(args.first().expect("tape-lab DIR [LANG...]"));
@@ -362,6 +369,10 @@ fn main() {
             let mut row = Vec::new();
             for format in FORMATS {
                 over(&files, format, a);
+                // `TAPE_LAB_SPIN=FORMAT:N`: N more passes of that format first, for a sampler to see.
+                if let Some(n) = spin(format) {
+                    (0..n).for_each(|_| _ = over(&files, format, a));
+                }
                 row.push(over(&files, format, a));
             }
             print_row(a.name, &row);
