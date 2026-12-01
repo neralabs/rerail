@@ -455,6 +455,11 @@ enum Form<'a> {
     /// candidate's key checked in place. A key held has one candidate, its answer. `named`'s test of `shared` by
     /// its runs (a search a key) was 574 ms against the walk's 762 by this hash's.
     Hashed(&'a super::sorted_hash::SortedHash, Vec<usize>, &'a [usize]),
+    /// A probe of every column of a component relation whose first order is unbuilt (`defer_first`): the relation's
+    /// set (`members`) asked for the key's one row by its hash (`Rel::whole_id`, the walk's `probe_whole`), each
+    /// column's value the key's `at[c]`th, its delta's alone where `delta`; and rows the set does not hold yet
+    /// (`pending`). With no order to search, flow0's seed probe of `b0t0` read every row a key, 1.67 billion rows.
+    Whole { rel: &'a Rel, at: Vec<usize>, delta: bool, pending: Option<(u32, u32)> },
     /// No index and no rows.
     None,
 }
@@ -627,6 +632,20 @@ impl Probed for Ordered<'_> {
                 }
                 for &(a, b) in &found_at[..n] {
                     spans.extend_from_slice(&tmp[a as usize..b as usize]);
+                }
+            }
+            Form::Whole { rel, at, delta, pending } => {
+                let mut row = [0i64; MAX_KEY];
+                for j in 0..n {
+                    for (v, &q) in row.iter_mut().zip(at) {
+                        *v = kv[q * CHUNK + j];
+                    }
+                    if let Some(id) = rel.whole_id(&row[..at.len()], *delta) {
+                        self.push_range(j as u16, id, id + 1, spans);
+                    }
+                    if let Some((lo, hi)) = *pending {
+                        self.push_range(j as u16, lo, hi, spans);
+                    }
                 }
             }
             &Form::All(lo, hi) => {
@@ -1875,6 +1894,9 @@ pub(super) struct Args<'a, 'c> {
     /// The walk's interner: its atoms' texts read where they lie (a run's directory of them), a made text the head
     /// reads interned by it.
     pub syms: &'a mut Interner,
+    /// The walk's screen (decision 0488, `join_filter`), as the walk chose it (`screen_of`): its first step's rows
+    /// selected by it, as the walk's are (`Screening::select`).
+    pub screen: Option<&'a super::join_filter::JoinFilter>,
 }
 
 /// How a class runs over its bindings, the walk's entry forms: once; for each value `next` gives (`each`: their
@@ -1963,6 +1985,11 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 Form::None
             }
         }
+        (_, Some(rel)) if rel.set_answers(kcols.len(), wave.is_some()) => {
+            let at = (0..rel.k).map(|c| kcols.iter().position(|&x| x == c).expect("a key column")).collect();
+            let pending = (wave.is_none() && rel.members_n < rel.n).then_some((rel.members_n as u32, rel.n as u32));
+            Form::Whole { rel, at, delta: wave.is_some(), pending }
+        }
         (_, Some(rel)) => match best_order(&rel.idx, kcols) {
             Some((ix, m)) => {
                 let pending = (wave.is_none() && rel.indexed < rel.n).then_some((rel.indexed as u32, rel.n as u32));
@@ -2033,6 +2060,18 @@ pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: 
 pub(super) fn run_aside(plan: &Plan, a: Args<'_, '_>, collecting: bool, only: Option<&Rows0>, drive: Drive<'_>) -> Result<Made> {
     let limit = only.map(|o| Limit { budget: u64::MAX, only: Some((0, o.clone())) });
     run_into(plan, a, collecting, true, limit.as_ref(), drive)
+}
+
+/// The walk's screen for `j` (decision 0488, `JoinFilter::choose`), chosen as the walk chooses it, and whether the
+/// class takes it: one that selects the first step's rows (`Screening::select`, a scan with no key) is the class's
+/// too; one asked a binding at a time (a negated probe's, or past a first step with a key) is the walk's alone.
+pub(super) fn screen_of(j: &JoinRule, store: &Store, unscreened: bool) -> (Option<super::join_filter::JoinFilter>, bool) {
+    if unscreened {
+        return (None, true);
+    }
+    let screen = super::join_filter::JoinFilter::choose(j, store);
+    let fits = screen.as_ref().is_none_or(|f| f.scan_col().is_some() && matches!(&j.steps[0], Step::Atom { keys, .. } if keys.is_empty()));
+    (screen, fits)
 }
 
 /// Whether the class runs under `limit`: its rows restricted, if at all, at its first step (a later step's rows
@@ -2156,7 +2195,7 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
 }
 
 fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: Option<&Limit>, mut drive: Drive<'_>) -> Result<Made> {
-    let Args { j, head, store, fresh, preset, collect, paired, syms } = a;
+    let Args { j, head, store, fresh, preset, collect, paired, syms, screen } = a;
     // A run's made texts (`Book::of_ids`), its atoms' texts read through a directory of the arena's runs as they are
     // now, their blocks held while it runs: every row it reads holds atoms from before it.
     let book: Option<Texts> = plan.texts.iter().any(Option::is_some).then(Book::of_ids);
@@ -2469,6 +2508,23 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 let key = keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect();
                 first = Some(First { probed: ordered(j, store, src, &kcols, kcols.clone(), range), key, ends, only, kv: RefCell::new(Vec::new()) });
                 None
+            };
+            // Screened as the walk's first step is (decision 0488, `Screening::select`): only the rows whose key the
+            // screened step's filter may hold go on, a block of keys at a time, none tested again at that step.
+            // Unscreened, flow0's seed scan offered its semi-join 678,391 rows where the walk's offered 1,756.
+            let ids = match (screen.and_then(super::join_filter::JoinFilter::scan_col), ranged, keys.is_empty()) {
+                (Some(c), None, true) => {
+                    let f = screen.expect("a screen");
+                    let key = |id: u32| data.get(id, c);
+                    let mut screening = super::join_filter::Screening::default();
+                    let kept = match &ids {
+                        Some(ids) => screening.select(f, ids.iter().copied(), key),
+                        None => screening.select(f, lo..hi, key),
+                    };
+                    f.record(&screening);
+                    Some(kept.iter().copied().collect())
+                }
+                _ => ids,
             };
             // A binding's slots, bound by the scan from its values (`BIND + k`).
             for (k, &y) in ys.iter().enumerate() {

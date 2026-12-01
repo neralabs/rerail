@@ -408,7 +408,10 @@ use rerail_blocks::vector::Vector;
                 // A class part's lookups are at most its walk's, the walk's memo's answers counted (a probe by a
                 // constant: the walk looks its key up once and answers it from its memo after): a key a chunk's rows
                 // share is looked up once.
-                if matches!(part.as_str(), "Probe" | "Semi" | "Anti" | "Agg") {
+                // A step the walk ran inside another's form (its rows found, none of its lookups counted at it: flow0's
+                // `probe2-exists` after three probes) has no lookups of its own to hold the class's to.
+                let walk_counted = p.lookups[0].iter().any(|&l| l > 0) || p.rows[0] == 0;
+                if matches!(part.as_str(), "Probe" | "Semi" | "Anti" | "Agg") && walk_counted {
                     let walk = p.lookups[0][0] + p.lookups[0][5];
                     assert!(p.lookups[1][0] <= walk, "{capture}: {join}: {} looks up {} keys, its walk {} and {} from its memo; the walk's steps' lookups {:?}, the class's {:?}", p.part, p.lookups[1][0], p.lookups[0][0], p.lookups[0][5], w.lookups, c.lookups);
                 }
