@@ -58,12 +58,12 @@ rr_kind_function_definition("function_definition").
 .decl ofc_top(s: node, x: node)
 .decl oir_any(k: number)
 .decl oir_at(n: node, p: symbol, l: number)
-.decl oir_cited(v: symbol) cross_file staged
-.decl oir_code(v: symbol) cross_file staged
+.decl oir_cited(d: doc, v: symbol) cross_file staged
+.decl oir_code(d: doc, v: symbol) cross_file staged
 // One file's facts (the design doc's, the verifier's) read in another's rules: every file's rows, made by a stage
 // (decision 0729, RR324).
-.decl oir_doc(d: number) cross_file staged
-.decl oir_doc_code(c: symbol) cross_file staged
+.decl oir_doc(d: doc) cross_file staged
+.decl oir_doc_code(d: doc, c: symbol) cross_file staged
 .decl oir_mode(m: symbol)
 .decl oir_registered(n: node, v: symbol)
 .decl oir_run(k: number)
@@ -296,18 +296,18 @@ oir_verifier(d) :- doc(d, "impl/common/l2065_plan_core/verifier.py", _), in_scop
 oir_verifier_text(d) :- doc(d, "impl/common/l2065_plan_core/verifier.py", _), in_scope(d), !out_scope(d).
 oir_doc(d) :- doc(d, "docs/design/PLAN_OPTIMIZER_V2_INVARIANTS.md", _), in_scope(d), !out_scope(d).
 oir_registered(n, v) :- optimizer_callee_name(n, "OptimizerInvariant"), node(d, n, _, _, _), oir_verifier(d), field(n, "arguments", al), child(al, kw, _), node(_, kw, "keyword_argument", _, _), field(kw, "name", k), text(k, "code"), field(kw, "value", e), optimizer_unparen(e, c), optimizer_str_const(c, v).
-oir_code(v) :- oir_registered(_, v).
-oir_doc_code(c) :- oir_doc(d), document_source(d, sp), line_regex_group("`(?P<CODE>(?:scope|schema|effects|cardinality|rewrite)\\.[a-z_0-9]+)`", sp, _, "CODE", g), match_text(g, c).
-oir_cited(v) :- oir_code(v), oir_verifier(d), document_source(d, sp), line_text(sp, s), contains(@concat("(", @concat(v, ")")), s).
+oir_code(d, v) :- oir_registered(n_d, v), docof(n_d, d).
+oir_doc_code(d, c) :- oir_doc(d), document_source(d, sp), line_regex_group("`(?P<CODE>(?:scope|schema|effects|cardinality|rewrite)\\.[a-z_0-9]+)`", sp, _, "CODE", g), match_text(g, c).
+oir_cited(d, v) :- oir_code(_, v), oir_verifier(d), document_source(d, sp), line_text(sp, s), contains(@concat("(", @concat(v, ")")), s).
 oir_at(n, p, l) :- node(d, n, _, _, _), oir_verifier(d), doc(d, p, _), node_line_number(n, l).
 oir_mode("gated") :- option_value("entryPoint", e), e != "scan_file", e != "find_violations".
 oir_mode("ungated") :- option_value("entryPoint", "find_violations").
 oir_run(1) :- oir_mode("gated"), oir_verifier_text(_).
 oir_run(1) :- oir_mode("ungated").
 oir_any(1) :- oir_mode(_).
-violation("data-layer-plan-optimizer-v2", "optimizer-invariant-registry", "PV2-050", p, l) :- oir_any(1), oir_registered(n, v), oir_doc(_), !oir_doc_code(v), oir_at(n, p, l).
-violation("data-layer-plan-optimizer-v2", "optimizer-invariant-registry", "PV2-052", p, l) :- oir_any(1), oir_registered(n, v), oir_doc(_), !oir_cited(v), oir_at(n, p, l).
+violation("data-layer-plan-optimizer-v2", "optimizer-invariant-registry", "PV2-050", p, l) :- oir_any(1), oir_registered(n, v), oir_doc(_), !oir_doc_code(_, v), oir_at(n, p, l).
+violation("data-layer-plan-optimizer-v2", "optimizer-invariant-registry", "PV2-052", p, l) :- oir_any(1), oir_registered(n, v), oir_doc(_), !oir_cited(_, v), oir_at(n, p, l).
 violation("data-layer-plan-optimizer-v2", "optimizer-invariant-registry", "PV2-050", "docs/design/PLAN_OPTIMIZER_V2_INVARIANTS.md", 1) :- oir_run(1), !oir_doc(_).
-violation("data-layer-plan-optimizer-v2", "optimizer-invariant-registry", "PV2-051", p, 1) :- oir_run(1), oir_doc_code(c), !oir_code(c), oir_doc(d), doc(d, p, _).
+violation("data-layer-plan-optimizer-v2", "optimizer-invariant-registry", "PV2-051", p, 1) :- oir_run(1), oir_doc_code(_, c), !oir_code(_, c), oir_doc(d), doc(d, p, _).
 rr_demand_agg_rr_agg2(h, st) :- optimizer_fslot_at(h, s, st).
 rr_demand_agg_rr_agg5(h, i) :- optimizer_fhost(h), fstring_piece(h, i, "literal", v).

@@ -47,6 +47,6 @@ lit_spaced(c, x) :- lit_text(c, x), touching(c, s), cannot_touch(s, x).
 layout_at(c) :- lit_text(c, _).
 .decl lit_text(c: node, x: symbol)
 lit_text(c, cat(p, v)) :- radix_call(c, _, v, r), int_radix(r, _, p, d), match(d, v).
-touch_pair(s, x) :- lit_text(c, x), touching(c, s).
+touch_pair(d, s, x) :- lit_text(c, x), touching(c, s), docof(c, d).
 .decl inner_comment(c: node)
 inner_comment(c) :- radix_call(c, _, _, _), kind(k, "comment"), within(k, c).

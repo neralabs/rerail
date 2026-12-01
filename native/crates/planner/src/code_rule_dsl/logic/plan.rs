@@ -841,12 +841,12 @@ impl<'a> Run<'a, '_> {
         let vs = Arc::clone(&self.versions);
         let f = vs.whole(self.version);
         // A Rust form reads what it reads where the run holds it: nothing made a table.
-        if let ArchivedNativeSpec::Form { form, demand, keyed, reads, args, within } = &native.spec {
+        if let ArchivedNativeSpec::Form { form, demand, keyed, reads, skip, args, within, within_skip } = &native.spec {
             let keyed: Vec<(usize, String)> = keyed.iter().zip(demand.iter()).map(|(&k, &d)| (k as usize, f.rel_name(d).to_owned())).collect();
-            let reads: Vec<String> = reads.iter().map(|&d| f.rel_name(d).to_owned()).collect();
+            let reads: Vec<(String, usize)> = reads.iter().enumerate().map(|(i, &d)| (f.rel_name(d).to_owned(), skip.get(i).map_or(0, |&s| s as usize))).collect();
             let args: Vec<&str> = args.iter().map(|&a| f.text(a)).collect();
-            let within = within.map(|w| f.rel_name(w).to_owned());
-            return self.form_relation(rel, f.text(*form), &keyed, &reads, &args, within.as_deref());
+            let within = within.map(|w| (f.rel_name(w).to_owned(), *within_skip as usize));
+            return self.form_relation(rel, f.text(*form), &keyed, &reads, &args, within.as_ref().map(|(w, s)| (w.as_str(), *s)));
         }
         let reads: Vec<String> = native.reads.iter().map(|&r| f.rel_name(r).to_owned()).collect();
         self.ensure(&reads)?;
@@ -898,13 +898,19 @@ impl<'a> Run<'a, '_> {
 
     /// Read a completed unary relation where its facts live. SQL is only a fallback for SQL-owned facts.
     fn native_demand(&mut self, input: &str) -> Result<std::sync::Arc<Vector<i64>>> {
+        self.native_demand_at(input, 0)
+    }
+
+    /// `native_demand` of column `at`: a Rust form's `within` read past its document in a per-file relation's keyed
+    /// form (`NativeSpec::Form::within_skip`).
+    fn native_demand_at(&mut self, input: &str, at: usize) -> Result<std::sync::Arc<Vector<i64>>> {
         let source = if self.native_rels.contains(input) {
             Some(super::native::component::derived(self.db, input).ok_or_else(|| Error::Plan(format!("missing retained demand {input}")))?)
         } else if self.fields().is_input(input) {
             crate::code_rule_dsl::facts::vtab::bound_source(self.db, input)
         } else { None };
         if source.is_none() { self.ensure(&[input.to_owned()])?; }
-        self.demands.read(&self.db, input, &self.model.col(input, 0), source)
+        self.demands.read_at(&self.db, input, at, &self.model.col(input, at), source)
     }
 
     /// A Rust form's rows (`front::Native::Form`): made by the registered form over the run's batch, for the values
@@ -912,7 +918,7 @@ impl<'a> Run<'a, '_> {
     /// symbols interned once. It reads its relations where the run holds them (decision 0353). With `within` (a pass's
     /// instance's nodes), only the rows whose first node is one of its are kept, as its rules' guards keep the nodes
     /// they read off the tape (`contexts::view_nodes`).
-    fn form_relation(&mut self, rel: &str, name: &str, keyed: &[(usize, String)], reads: &[String], args: &[&str], within: Option<&str>) -> Result<usize> {
+    fn form_relation(&mut self, rel: &str, name: &str, keyed: &[(usize, String)], reads: &[(String, usize)], args: &[&str], within: Option<(&str, usize)>) -> Result<usize> {
         use super::native::component;
         use crate::code_rule_dsl::facts::vtab::{self, syntax::forms};
         let form = forms::form(name).ok_or_else(|| Error::Plan(format!("{rel}: no Rust form {name} is registered")))?;
@@ -926,7 +932,9 @@ impl<'a> Run<'a, '_> {
         // Each keyed column's values asked, every demand relation's on it together; `None` for the whole relation.
         let mut asks: BTreeMap<usize, Vec<i64>> = BTreeMap::new();
         for (c, d) in keyed {
-            let values = self.native_demand(d)?;
+            // The form's `within` asked as its demand (`FormDemand`) is read where `within` is, past its document.
+            let at = within.filter(|(w, _)| w == d).map_or(0, |(_, s)| s);
+            let values = self.native_demand_at(d, at)?;
             asks.entry(*c).or_default().extend(values.iter().copied());
         }
         let calls: Vec<(usize, Option<Vec<i64>>)> = if keyed.is_empty() {
@@ -939,9 +947,11 @@ impl<'a> Run<'a, '_> {
             }).collect()
         };
         let mut held = Vec::with_capacity(reads.len());
-        for r in reads {
+        for (r, skip) in reads {
             let source = if self.native_rels.contains(r) { component::derived(self.db, r) } else if self.fields().is_input(r) { vtab::bound_source(self.db, r) } else { None };
-            held.push(source.ok_or_else(|| Error::Plan(format!("{rel}: form {name} reads {r}, which the run does not hold")))?);
+            let source = source.ok_or_else(|| Error::Plan(format!("{rel}: form {name} reads {r}, which the run does not hold")))?;
+            // A per-file relation's keyed form, read where it lies past its document (`NativeSpec::Form::skip`).
+            held.push(if *skip == 0 { source } else { Arc::new(Past { of: source, skip: *skip }) });
         }
         let mut out = forms::FormRows::new(width);
         if calls.iter().any(|(_, k)| k.as_ref().is_none_or(|k| !k.is_empty())) {
@@ -963,8 +973,8 @@ impl<'a> Run<'a, '_> {
                 }
             }
         }
-        if let Some(w) = within.filter(|_| !out.is_empty()) {
-            let nodes = self.native_demand(w)?;
+        if let Some((w, skip)) = within.filter(|_| !out.is_empty()) {
+            let nodes = self.native_demand_at(w, skip)?;
             let mut nodes: Vec<i64> = nodes.iter().copied().collect();
             nodes.sort_unstable();
             nodes.dedup();
@@ -3811,6 +3821,8 @@ impl<'a> Run<'a, '_> {
             // that runs one way only (`docof` from its node) reads its bound side. Where no native join is made, the
             // rule's own order: correct with the head bound too, its binds then tests (0364 R7 counts it).
             let bound = b.with_head_bound();
+            // Its candidates, about: the rows its stratum's changed reads lost (`Stats::recheck_rows`).
+            self.model.stats.recheck_rows = ins.values().map(|(v, _)| v[1].len()).sum::<usize>().max(1) as f64;
             self.model.late(pf, &bound, None, false)?;
             plan_site("the maintain mode's recheck");
             let mut recheck_shown = String::new();
@@ -3839,6 +3851,7 @@ impl<'a> Run<'a, '_> {
                     (spec, self.model.reused_key(b, None))
                 }
             };
+            self.model.stats.recheck_rows = 1.0;
             lines.push(SpecLine::Recheck { head: head_i, join: spec });
             mode_keys.push((ModeLine::Recheck, key));
             if trace {
@@ -8548,6 +8561,15 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                         // Not kept: derived from its reads, as they were, so its rows are as they were.
                         need.extend(reads.iter().filter(|r| !scc.contains(r)).cloned());
                         base_strata.push(j);
+                        // A view of an input's columns (Q37) keeps nothing in any run: held again in place over its
+                        // unchanged input, which is no work, as where an edit reaches it (below). Not derived again (a
+                        // file part's relation a stage names by its `doc` column, read through its union, RR326).
+                        if run.view_shaped(scc, &rules).is_some() {
+                            if std::env::var_os("RERAIL_MODE_TRACE").is_some() {
+                                eprintln!("RERAIL_MODE_TRACE {}: a view of its unchanged input, held again in place", stratum_key(scc));
+                            }
+                            continue;
+                        }
                         if std::env::var_os("RERAIL_MODE_TRACE").is_some() {
                             eprintln!("RERAIL_MODE_TRACE {}: {} (its reads unchanged)", stratum_key(scc), crate::code_rule_dsl::logic::plan::again::NOT_KEPT);
                         }
@@ -11530,5 +11552,37 @@ fn spike_shapes_line(line: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
         // One write of the whole line: appends from many threads do not interleave.
         let _ = f.write_all(format!("{line}\n").as_bytes());
+    }
+}
+
+/// A relation's rows read in place past their first `skip` columns: a form's read of a per-file relation's keyed form
+/// (`NativeSpec::Form::skip`), whose document leads each row. Its projection, made as a relation of its own, cost as
+/// much as the relation (the data layer's `pt_callee`, 36,349 rows of work over 36,347).
+struct Past {
+    of: Arc<dyn crate::code_rule_dsl::facts::vtab::Source>,
+    skip: usize,
+}
+
+impl crate::code_rule_dsl::facts::vtab::Source for Past {
+    fn columns(&self) -> Vec<String> {
+        self.of.columns().split_off(self.skip.min(self.of.columns().len()))
+    }
+    fn len(&self) -> usize {
+        self.of.len()
+    }
+    fn estimated_matches(&self, column: usize, eq: bool) -> usize {
+        self.of.estimated_matches(column + self.skip, eq)
+    }
+    fn indexed(&self, column: usize) -> bool {
+        self.of.indexed(column + self.skip)
+    }
+    fn lookup(&self, column: usize, values: &[i64]) -> Option<Vector<usize>> {
+        self.of.lookup(column + self.skip, values)
+    }
+    fn value(&self, row: usize, column: usize) -> i64 {
+        self.of.value(row, column + self.skip)
+    }
+    fn column_counts(&self, c: usize) -> Option<Vec<(i64, u64)>> {
+        self.of.column_counts(c + self.skip)
     }
 }

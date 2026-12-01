@@ -333,6 +333,10 @@ pub struct Stats {
     /// delta (`first`) is sized by its rows but need not lead, and a probe of it is the relation's probe at the
     /// delta's share of its rows. A semi-naive probe's delta leads its wave (`false`).
     pub lead_free: bool,
+    /// The candidates a maintain mode's recheck (`Body::with_head_bound`) is expected to run over: its stratum's rows
+    /// lost from what it reads. A recheck is priced over them, its head bound once for each, as a delta's line is
+    /// over its rows (`recheck_start`); an order an input lacks is built once for all of them. 1 elsewhere.
+    pub recheck_rows: f64,
     /// (rel, col) → posting-weighted fanout of an equality probe: sq / rows.
     pub fan: ColMap<f64>,
     /// (derived rel, col) → {value: postings}, for a column of few values (native statistics).
@@ -502,6 +506,7 @@ impl Stats {
             card: Default::default(),
             delta_rows: Default::default(),
             lead_free: false,
+            recheck_rows: 1.0,
             fan: Default::default(),
             dfreq: Default::default(),
             heavy: Default::default(),
@@ -719,6 +724,7 @@ impl Stats {
             card: Default::default(),
             delta_rows: Default::default(),
             lead_free: false,
+            recheck_rows: 1.0,
             fan: Default::default(),
             dfreq: Default::default(),
             heavy: Default::default(),
@@ -952,6 +958,7 @@ impl Model {
             card: Default::default(),
             delta_rows: Default::default(),
             lead_free: false,
+            recheck_rows: 1.0,
             fan: Default::default(),
             dfreq: Default::default(),
             heavy: Default::default(),
@@ -2654,7 +2661,7 @@ impl Model {
             return None;
         }
         // The rows of what it reads (not the corpus's nodes, nor distributions): their product bounds its growth.
-        let cards = 1 + usize::from(first.is_some()) + b.read_count();
+        let cards = 1 + usize::from(first.is_some()) + usize::from(b.head_bound()) + b.read_count();
         let grew = match (previous.sizes.get(1..cards), sizes.get(1..cards)) {
             (Some(a), Some(b)) => growth(a, b),
             _ => f64::INFINITY,
@@ -2885,7 +2892,7 @@ impl Model {
             }
             // What grew, by kind of size and how far (the profile's decisions).
             if why == 3 && super::super::profile::on() && let Some(previous) = &k.4 {
-                let cards = 1 + usize::from(first.is_some()) + b.read_count();
+                let cards = 1 + usize::from(first.is_some()) + usize::from(b.head_bound()) + b.read_count();
                 let atoms: Vec<&str> = (0..b.len()).filter_map(|i| b.atom(i)).map(|a| b.rel(a)).collect();
                 let driver = self.valid_live_driver(&k.0, b, first);
                 let (a, b) = (&previous.sizes[1..cards.min(previous.sizes.len())], &sizes[1..cards.min(sizes.len())]);
@@ -2949,7 +2956,7 @@ impl Model {
                 Ok(got) => {
                     // Why the kept order is not kept, if it is not: `None` keeps it.
                     let live = self.valid_live_driver(&got.0.0, b, first);
-                    let cards = 1 + usize::from(first.is_some()) + b.read_count();
+                    let cards = 1 + usize::from(first.is_some()) + usize::from(b.head_bound()) + b.read_count();
                     let dist_near = previous.as_ref().is_some_and(|p| {
                         let scale = sizes[0] / p.sizes.first().copied().unwrap_or(1.0).max(1.0);
                         p.sizes.len() >= cards && sizes.len() >= cards && near_distributions(&p.sizes[cards..], &sizes[cards..], scale, b.len())
@@ -3149,6 +3156,13 @@ impl Model {
             if self.stats.lead_free {
                 d.str("lead free");
             }
+            // A recheck is priced at its candidates' scale (`Stats::recheck_rows`), as a part's plans are at its nodes'
+            // (`scale`): an order kept from an edit's recheck of none (`pt_modname_t` scanned, a near tie against
+            // building its order) was taken for the move's 34, scanning it for each (702 rows of work against 26).
+            if b.head_bound() {
+                d.str("recheck at");
+                d.u64(u64::from(scale(self.stats.recheck_rows)));
+            }
             d.u64(self.stats.solving_digest as u64);
             d.u64((self.stats.solving_digest >> 64) as u64);
             // A changed key domain can make another order cheaper while row and distinct counts stay fixed.
@@ -3170,7 +3184,7 @@ impl Model {
     /// as growth (`budget_takes`).
     fn const_slots(b: &Body<'_>, first: Option<usize>) -> Vector<usize> {
         // `read_sizes` (the nodes, then each atom's rows), then the delta's rows.
-        let mut at = 1 + b.read_count() + usize::from(first.and_then(|f| b.atom(f)).is_some());
+        let mut at = 1 + b.read_count() + usize::from(first.and_then(|f| b.atom(f)).is_some()) + usize::from(b.head_bound());
         let mut slots = rerail_blocks::vector::Vector::new();
         for i in (0..b.len()).filter(|&i| b.atom(i).is_some()) {
             for t in b.args(i) {
@@ -3200,6 +3214,11 @@ impl Model {
         sizes.extend(self.read_sizes(b));
         if let Some(a) = first.and_then(|f| b.atom(f)) {
             sizes.push(self.stats.delta_rows.get(b.rel(a)).copied().unwrap_or(-1.0));
+        }
+        // A recheck's candidates (`Stats::recheck_rows`) are what it runs over, as a delta is: its work grows with
+        // them. A recheck kept from an edit's 4 candidates scanned `pt_modname_t` for each of the move's 34.
+        if b.head_bound() {
+            sizes.push(self.stats.recheck_rows.max(1.0));
         }
         for i in (0..b.len()).filter(|&i| b.atom(i).is_some()) {
             let rel = b.rel(b.atom(i).expect("an atom"));
@@ -3364,7 +3383,7 @@ impl Model {
         }
         // A line planned with the program (decision 0361 step 5): no key, no cache, no price. Delta-led: not a
         // lead-free line's.
-        if !self.stats.lead_free && let Some(plan) = self.stats.prepared.take(line_key(b, first), self.stats.nodes, b, &self.stats.shapes) {
+        if !self.stats.lead_free && self.prepared_sizes_hold(line_key(b, first)) && let Some(plan) = self.stats.prepared.take(line_key(b, first), self.stats.nodes, b, &self.stats.shapes) {
             self.log_assumed(line_key(b, first));
             super::super::profile::decision("prepared plans (decision 0361 step 5)", || format!("{}: a live plan taken as prepared, not searched or priced", b.rel(b.head())));
             return Ok((plan, None));
@@ -3628,6 +3647,27 @@ impl Model {
     pub fn prepared_horribly_slow(&self, b: &Body<'_>, firsts: &[Option<usize>], running: &[Step], work: f64) -> bool {
         firsts.iter().filter_map(|f| self.stats.prepared.0.get(&line_key(b, *f))).find(|p| same_order(&p.order, running)).is_some_and(|p| {
             work > joins::slow_factor() * (p.work_per_node * self.stats.nodes.max(1.0)).max(SEARCH_WORK)
+        })
+    }
+
+    /// Whether line `line`'s prepared plan (decision 0361 step 5) still prices what the run holds: each relation it
+    /// assumed a size of, past those still being solved, within `REPLAN` times of its size now, or off by under
+    /// `REPLAN_ROWS` rows. A plan made before a derived relation had rows took its default size: the data layer's
+    /// `modname_rr_dk` assumed `modnode` 1,048,576 rows (a fan of 3,495 a document) where it holds one a document,
+    /// looked up every node of each document by `docof` first (158,739 rows), and ran under the slowness that would
+    /// search it again (`prepared_horribly_slow`).
+    fn prepared_sizes_hold(&self, line: u128) -> bool {
+        // `RERAIL_PREPARED_SIZES=off`: every prepared plan taken as it is (the comparison).
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_PREPARED_SIZES").is_ok_and(|v| v == "off")) {
+            return true;
+        }
+        let n = self.stats.nodes.max(1.0);
+        self.stats.prepared.assumed(line).iter().all(|(r, per)| {
+            if self.stats.solving.contains(r.as_str()) {
+                return true;
+            }
+            let (then, now) = (per * n, self.card(r));
+            (then.max(1.0) <= REPLAN * now.max(1.0) && now.max(1.0) <= REPLAN * then.max(1.0)) || (then - now).abs() <= REPLAN_ROWS
         })
     }
 
@@ -3951,6 +3991,7 @@ impl Model {
         // A line planned with the program from its layouts (decision 0361 step 5): taken as kept, not searched.
         if fixed.is_none()
             && !self.stats.lead_free
+            && self.prepared_sizes_hold(line_key(b, first))
             && let Some(plan) = self.stats.prepared.take(line_key(b, first), self.stats.nodes, b, &self.stats.shapes)
         {
             self.log_assumed(line_key(b, first));
@@ -4715,6 +4756,11 @@ impl Model {
         }
         // What is bound before the first step: a recheck's head (`Body::with_head_bound`, Q208), one candidate row.
         let pre = b.bound_before();
+        // A recheck runs once for each candidate (`Stats::recheck_rows`): priced over them all, an order built once
+        // for them is weighed against what it saves each. Priced as one, a 26-row order over `pt_modname_t` (23 rows
+        // of work) outweighed the 22 rows a candidate's lookup saved, and the move's recheck scanned `pt_modname_t`
+        // for each of 27 (702 rows of work, where `pt_bv` by the bound `k` and `v` first did 26).
+        let start_rows = if pre.is_empty() { 1.0 } else { stats.recheck_rows.max(1.0) };
         // A scan's work a row it gives (`Source::scan_cost`): a positive atom with no column bound, of a source whose
         // scan reads more than it gives (a text test of a batch not made: every string of it). One elsewhere.
         // A step on a source made on lookup that binds none of the columns it is looked up by (`Stats::probed_by`)
@@ -4825,7 +4871,7 @@ impl Model {
         // A given order, priced now: each join step as the search prices it, each filter once ready. A kept order
         // (`fixed`), or a start the search tries first (`SearchCx::start`, decision 0258).
         let price = |fixed: &[Step], candidates: &mut u64| -> Result<(f64, f64, Vec<Step>)> {
-            let (mut work, mut rows, mut bound, mut order) = (0.0, 1.0, pre.clone(), Vec::new());
+            let (mut work, mut rows, mut bound, mut order) = (0.0, start_rows, pre.clone(), Vec::new());
             // The work and rows where the head's variables are all bound before a join (`witnessed`).
             let mut tail: Option<(f64, f64)> = None;
             if fixed.len() != b.len() {
@@ -4885,7 +4931,7 @@ impl Model {
         best_of.insert(0, {
             let (mut order, mut bound, mut rest) = (Vec::new(), pre.clone(), (0..b.len()).filter(|&i| !b.is_join(i)).collect());
             // A recheck's tests of its head alone run before any join (Q208).
-            let (rows, work) = if pre.is_empty() { (1.0, 0.0) } else { close(&mut order, 1.0, &mut bound, &mut rest) };
+            let (rows, work) = if pre.is_empty() { (1.0, 0.0) } else { close(&mut order, start_rows, &mut bound, &mut rest) };
             (work, rows, order, bound, rest)
         });
         // The greedy order's next step shares a variable with what is joined, while one can (no cross product while a
@@ -5253,7 +5299,7 @@ impl Model {
         closed[0] = closure(0);
         // The filters a recheck's head makes ready before any join (Q208), each passing its share on.
         let (rows0, work0) = {
-            let (mut rows, mut work, mut placed) = (1.0, 0.0, closed[0].1);
+            let (mut rows, mut work, mut placed) = (start_rows, 0.0, closed[0].1);
             while placed != 0 {
                 let k = placed.trailing_zeros() as usize;
                 placed &= placed - 1;

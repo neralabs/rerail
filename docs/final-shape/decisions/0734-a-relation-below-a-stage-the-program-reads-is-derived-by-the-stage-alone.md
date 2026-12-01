@@ -59,6 +59,15 @@ old entries in that space beside the new one. The decoded rows are the load from
 (`calls::Parts` over `calls::Flat`), read where they were decoded. The program's file-local part is cut at them
 (`wanted_cone_keeping`): they are its inputs, and an output among them stays an output.
 
+A stage's run that made guests (a tape value admitted in its fixpoint, or a hit whose file asked one) holds no
+relation with a node column: a guest takes the next base of its host's unit (0724 §9), and the program's chunk binds
+the stage's rows before its own fixpoint has made it. Decided by what the run made, not by the stage's requests: held
+back for any stage with a guest request, the Python program's names were derived again and a moved definition cost
+3.6 times its edit in place. A span a node column holds (a line `docof` answers) keeps its document's key, as the
+chunk's own rows name it, and is bound as it is. The program's demand keeps the held relations whole
+(`demand::kept_whole`): cut to the stage's own readers' keys, `troot` held 8 rows and the program's `xprim`, reading it
+whole, found no `&str` parameter (`rust_calls_program_agrees_with_rust_analyzer`).
+
 `RERAIL_STAGE_SHARED=off` turns this off, for comparison. It changes the run's cut, not the prepared program
 (`NOT_PREPARING`).
 

@@ -1109,7 +1109,7 @@ fn document_findings(root: &std::path::Path, out: &std::path::Path) -> Vec<Strin
 /// per-file one that names no document (RR320), one holding a node (RR321), a per-file rule reading a cross-file
 /// relation not staged (RR322), one reading the run's relation of no document (RR323, `file_line`), one naming two
 /// documents no place ties (RR303), one binding no document that negates a document's relation (RR324), a staged relation's rule that reads a cross-file one (the stage's cross part) reading
-/// a per-file one that names no document (RR320). An input (`py_names__reads_at`, derived by no rule) and a run
+/// a per-file one that names no document (RR320), a staged relation made per document that names none (RR326). An input (`py_names__reads_at`, derived by no rule) and a run
 /// constant are read anywhere; a staged relation, a stage's cross part's too, is a route into a file.
 #[test]
 fn a_relation_that_names_no_document_is_found() {
@@ -1137,6 +1137,8 @@ key(q) :- imp2(_, q), defs(_, _, q).
 want_m("a").
 .decl gone(m: symbol)
 gone(m) :- want_m(m), !imp2(_, m).
+.decl late2(m: symbol) staged
+late2(m) :- imp2(_, m).
 "#;
     let good = r#".decl imp(d: doc, m: symbol)
 imp(d, m) :- kind(i, "import"), text(i, m), docof(i, d).
@@ -1164,27 +1166,34 @@ sg(m) :- kind(n, "x"), text(n, m).
 ask(m) :- sg(m).
 .decl pair(a: node, b: node)
 pair(a, b) :- kind(a, "def"), kind(b, "def").
-.decl seen2(m: symbol) cross_file staged
-seen2(m) :- imp(_, m).
+.decl seen2(d: doc, m: symbol) cross_file staged
+seen2(d, m) :- imp(d, m).
 .decl gone(m: symbol)
-gone(m) :- sides(m), !seen2(m).
+gone(m) :- sides(m), !seen2(_, m).
 .decl lines(t: symbol) cross_file
 lines(t) :- file_line("a.txt", _, t).
 .decl tied(q: symbol)
 tied(q) :- imp(d, q), mod_doc(d, q).
+.decl own(d: doc, m: symbol) staged
+own(d, m) :- imp(d, m).
+.decl step(m: symbol, b: symbol)
+step(m, b) :- kind(n, "base"), text(n, m), text(n, b).
+.decl up(m: symbol) cross_file staged
+up(m) :- own(_, m).
+up(b) :- up(m), step(m, b).
 "#;
     // A library file's relations as the program that includes it declares them (`py-names-handed` in `py_names`):
     // `res`, `cross_file staged`, is read per file; the library's cross-file `h_cls` reads the program's staged `cls`.
     let handed = r#".decl res(k: symbol, q: symbol) cross_file staged
-res(k, k) :- sym_at(k).
-.decl sym_at(k: symbol) staged
-sym_at(k) :- kind(n, "name"), text(n, k).
+res(k, k) :- sym_at(_, k).
+.decl sym_at(d: doc, k: symbol) staged
+sym_at(d, k) :- kind(n, "name"), text(n, k), docof(n, d).
 .decl h_cls(q: symbol) cross_file
-h_cls(q) :- cls(q).
+h_cls(q) :- cls(_, q).
 "#;
     let names = r#"#include "handed.rerail"
-.decl cls(q: symbol) staged
-cls(q) :- kind(n, "class"), text(n, q).
+.decl cls(d: doc, q: symbol) staged
+cls(d, q) :- kind(n, "class"), text(n, q), docof(n, d).
 .decl handed(q: symbol)
 handed(q) :- res(_, q).
 #include "env.rerail"
@@ -1201,7 +1210,7 @@ req(t) :- unit(t).
     let found = document_findings(&root, &root.with_extension("out"));
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(root.with_extension("out"));
-    assert_eq!(found, ["bad.rerail:12 RR322 late dep", "bad.rerail:14 RR320 wide imp", "bad.rerail:16 RR323 ln file_line", "bad.rerail:20 RR303 key defs", "bad.rerail:20 RR303 key imp2", "bad.rerail:24 RR324 gone imp2", "bad.rerail:4 RR320 dep imp", "bad.rerail:7 RR321 held node", "names.rerail:9 RR320 req unit", "own.rerail:6 RR320 tw tn"]);
+    assert_eq!(found, ["bad.rerail:12 RR322 late dep", "bad.rerail:14 RR320 wide imp", "bad.rerail:16 RR323 ln file_line", "bad.rerail:20 RR303 key defs", "bad.rerail:20 RR303 key imp2", "bad.rerail:24 RR324 gone imp2", "bad.rerail:26 RR326 late2", "bad.rerail:4 RR320 dep imp", "bad.rerail:7 RR321 held node", "names.rerail:9 RR320 req unit", "own.rerail:6 RR320 tw tn"]);
 }
 
 /// The rule files of the repository against 0729's rules: every finding, by rule, as the size of the rewrite. Each

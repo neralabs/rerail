@@ -17,7 +17,7 @@
 //   5. Unconditional rebinding: live_def, live_asg (which of several bindings of x survive to the end of the body).
 //   6. Qualified names: qn, then sym_of (python/names follows re-exports through the phase py_names).
 //   7. Interface (after "==== interface"): what rule files use: scope_node, binding, ref_site, sym_of, annotation,
-//      catches, class_def/class_base (by symbol: class_named/class_extends)/subclass, the site_* binding filters.
+//      catches, class_def/class_base (by symbol: class_named)/subclass (by document: `subclass(d, q, b)`), the site_* binding filters.
 //   From layers 1-6, rules may also use: bound_in(s, x) (scope s binds x), walk(n, x, s) and look(n, x, s) (the
 //   scopes lookup visits from n, and the one it lands on), miss(n, x) and builtin_ref(n, x) (nothing in the file
 //   binds x), and builtin(x), typing_mod(m), py_keyword(x) (the tables at the end); python/calls also uses
@@ -613,16 +613,14 @@ class_def(c, q) :- kind(c, "class_definition"), qualname(c, q).
 .decl class_base(c: node, q: symbol)
 class_base(c, q) :- kind(c, "class_definition"), field(c, "superclasses", al), child(al, e, _),
     !kind(e, "keyword_argument"), sym_of(e, q).
-// class_named(q), class_extends(q, b): class_def and class_base by symbol, each stated in the class's own file. A rule
-// that joins classes of several files reads these, and holds no node (decision 0727).
+// class_named(q): class_def by symbol, stated in the class's own file. A rule that joins classes of several files
+// reads it, or subclass (by document, decision 0729), and holds no node (decision 0727).
 .decl class_named(q: symbol)
 class_named(q) :- class_def(_, q).
-.decl class_extends(q: symbol, b: symbol)
-class_extends(q, b) :- class_def(c, q), class_base(c, b).
 // subclass(q, b): q inherits from b, directly or transitively (recursive transitive closure).
-.decl subclass(q: symbol, b: symbol) staged
-subclass(q, b) :- class_extends(q, b).
-subclass(q, b) :- subclass(q, m), subclass(m, b).
+.decl subclass(d: doc, q: symbol, b: symbol) staged  // by q's document (decision 0729, RR326): read at `_`
+subclass(d, q, b) :- class_def(c, q), class_base(c, b), docof(c, d).
+subclass(d, q, b) :- subclass(d, q, m), subclass(_, m, b).
 // method(cq, x, f): class cq defines method x as f, directly in its body.
 .decl method(cq: symbol, x: symbol, f: node)
 method(cq, x, f) :- class_def(c, cq), kind(f, "function_definition"), nearest(f, c, scope), def_name(f, x).

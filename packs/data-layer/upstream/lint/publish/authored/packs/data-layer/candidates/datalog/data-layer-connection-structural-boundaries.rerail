@@ -43,7 +43,7 @@ cs_fdef("function_definition").
 .decl cs_mixin(s: symbol)
 .decl cs_over(d: number, k: number)
 // Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
-.decl cs_present(p: symbol) cross_file staged
+.decl cs_present(d: doc, p: symbol) cross_file staged
 .decl cs_receiver(o: node, r: node)
 .decl cs_residual(s: symbol)
 .decl cs_role(r: symbol, p: symbol)
@@ -247,9 +247,9 @@ cs_target(m, e) :- cs_target(m, t), node(_, t, k, _, _), cs_sequence(k), child(t
 cs_sync_target(m) :- cs_target(m, t), node(_, t, "attribute", _, _), field(t, "object", o), node(_, o, "identifier", _, _), text(o, "self"), field(t, "attribute", x), text(x, s), (s = "_conn" ; s = "_cursor" ; s = "_introspector" ; s = "_validator").
 cs_backend_class(s) :- cs_method(_, _, s, _, _), suffix("Connection", s).
 cs_backend_class(s) :- cs_method(_, _, s, _, _), suffix("ConnectionCore", s).
-cs_present(p) :- cs_doc(d, p), node(d, _, "module", _, _).
-cs_lifecycle_file(p) :- cs_role("lifecycle", p), cs_present(p).
-cs_lifecycle_file(p) :- cs_role("connection", p), cs_role("lifecycle", q), !cs_present(q).
+cs_present(dd, p) :- cs_doc(d, p), node(d, n_dd, "module", _, _), docof(n_dd, dd).
+cs_lifecycle_file(p) :- cs_role("lifecycle", p), cs_present(_, p).
+cs_lifecycle_file(p) :- cs_role("connection", p), cs_role("lifecycle", q), !cs_present(_, q).
 cs_lifecycle_method_ok(d, m) :- cs_entry("_lifecycle_violations"), cs_first_class(d, c, "_ConnectionLifecycleMixin"), cs_method(d, c, _, m, mn), node(_, m, _, st, _), st = min t : { cs_method_start(c, mn, t) }.
 cs_lifecycle_method_ok(d, m) :- cs_entry(e), e != "_lifecycle_violations", cs_method(d, _, _, m, _).
 cs_hit(d, "CSB001", 1) :- cs_role("connection", p), cs_valid(d, p), cs_over(d, 900).

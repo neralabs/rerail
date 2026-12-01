@@ -439,7 +439,7 @@ unresolved_ref(r) :- field(p, "name", r), kind(p, "export_specifier"), within(p,
 .decl tsx_names__target_at(p: symbol, spec: symbol, t: symbol)
 .decl tsx_names__asked_at(p: symbol, k: symbol)
 .decl tsx_names__resolved(k: symbol, q: symbol)
-.decl tsx_names__module(m: symbol)
+.decl tsx_names__module(m: symbol, d: doc)
 .decl target(d: doc, spec: symbol, t: symbol)
 target(d, s, t) :- doc(d, p, _), tsx_names__target_at(p, s, t).
 
@@ -452,7 +452,7 @@ target(d, s, t) :- doc(d, p, _), tsx_names__target_at(p, s, t).
 // Read by the node's own target and its file's own ask, each stays in its file (decisions 0665, 0705).
 sym_of(n, q) :- resolved_name(n, t, x), docof(n, d), doc(d, p, _), tsx_names__asked_at(p, k), k = @qname(t, x),
     tsx_names__resolved(k, q).
-sym_of(n, @qname(t, x)) :- resolved_name(n, t, x), !tsx_names__module(t).
+sym_of(n, @qname(t, x)) :- resolved_name(n, t, x), !tsx_names__module(t, _).
 // 3. A name declared at the top level of this file: `function App() {}; App` -> "src/app#App". This is the same
 // symbol other files get when they import App, so cross-file joins meet here.
 sym_of(n, @qname(m, x)) :- kind(n, "identifier"), ref_site(n, site), top_level(site, x), docof(n, d), ts_module(d, m).

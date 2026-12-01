@@ -1140,7 +1140,7 @@ fn cache_boundary_edits_explain_the_current_snapshot() {
 /// change. Each run's rows are a full run's.
 #[test]
 fn a_contexts_strata_run_only_on_changes_to_its_roots_and_reads() {
-    contexts_strata_run_only_on_changes("defined(x: symbol)", "session-context");
+    contexts_strata_run_only_on_changes(("defined(x: symbol)", "defined(x)", "", "defined(x)"), "session-context");
 }
 
 /// The same with the context's read of its host a staged relation (`defined` `cross_file staged`, decision 0729 rule
@@ -1148,11 +1148,13 @@ fn a_contexts_strata_run_only_on_changes_to_its_roots_and_reads() {
 /// and the row goes, in the session and in a full run on the same store.
 #[test]
 fn a_contexts_staged_read_is_made_again_on_an_edit() {
-    contexts_strata_run_only_on_changes("defined(x: symbol) cross_file staged", "session-context-staged");
+    contexts_strata_run_only_on_changes(("defined(d: doc, x: symbol) cross_file staged", "defined(d, x)", ", docof(c, d)", "defined(_, x)"), "session-context-staged");
 }
 
-/// `a_contexts_strata_run_only_on_changes_to_its_roots_and_reads` with `defined` declared as `decl`.
-fn contexts_strata_run_only_on_changes(decl: &str, name: &str) {
+/// `a_contexts_strata_run_only_on_changes_to_its_roots_and_reads` with `defined` declared as `decl.0`, made as `decl.1`
+/// (its document `d`, by `decl.2`) and read as `decl.3`: staged, it names its document (decision 0729, RR326).
+fn contexts_strata_run_only_on_changes(decl: (&str, &str, &str, &str), name: &str) {
+    let (decl, head, its_doc, read) = decl;
     let base = crate::code_rule_dsl::fixtures::temp().with_extension(name);
     let (src, out) = (base.join("src"), base.join("out"));
     std::fs::create_dir_all(&src).unwrap();
@@ -1166,11 +1168,11 @@ fn contexts_strata_run_only_on_changes(decl: &str, name: &str) {
 .scope include "**/*.py"
 #include "python/ast.rerail"
 .decl {decl}
-defined(x) :- kind(c, "class_definition"), field(c, "name", n), text(n, x).
+{head} :- kind(c, "class_definition"), field(c, "name", n), text(n, x){its_doc}.
 .decl quoted_root(r: node)
 quoted_root(r) :- string_annotation(s), parsed(s, "annotation", r).
 .decl resolved(x: symbol)
-resolved(x) :- kind(i, "identifier"), text(i, x), defined(x).
+resolved(x) :- kind(i, "identifier"), text(i, x), {read}.
 .decl quoted_resolved(x: symbol)
 quoted_resolved(x) :- res(x).
 .output quoted_resolved

@@ -33,6 +33,12 @@ pub fn behind_the_run() {
     profile::behind_the_run();
 }
 
+/// Whether this thread prepares the run's work ahead of it (`profile::ahead_of_the_run`): the run's, which writes
+/// nothing.
+pub fn ahead_of_the_run() -> bool {
+    profile::is_ahead_of_the_run()
+}
+
 /// The command's own bookkeeping around its run (`profile::around_the_run`).
 pub fn around_the_run<T>(f: impl FnOnce() -> T) -> T {
     profile::around_the_run(f)

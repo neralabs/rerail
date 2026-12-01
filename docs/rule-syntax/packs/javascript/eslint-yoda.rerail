@@ -110,7 +110,8 @@ yoda_trail(n, "") :- yoda(n, _, _), !yoda_trail_sp(n).
 yoda_trail_sp(n) :- yoda_after(n, x, y), cannot_touch(x, y).
 .decl yoda_after(n: node, x: symbol, y: symbol)  // the left operand's last token, and the token touching n's end
 yoda_after(n, x, y) :- yoda(n, _, _), touch_after(n, y), field(n, "left", a), text(a, x).
-touch_pair(x, y) :- yoda_before(_, x, y) ; yoda_after(_, x, y).
+touch_pair(d, x, y) :- yoda_before(n_d, x, y), docof(n_d, d).
+touch_pair(d, x, y) :- yoda_after(n_d, x, y), docof(n_d, d).
 .decl yoda_flip(o: symbol, f: symbol)
 yoda_flip("==", "=="). yoda_flip("===", "==="). yoda_flip("!=", "!="). yoda_flip("!==", "!=="). yoda_flip("<", ">").
 yoda_flip(">", "<"). yoda_flip("<=", ">="). yoda_flip(">=", "<=").
