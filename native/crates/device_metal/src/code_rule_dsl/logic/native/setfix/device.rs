@@ -4232,10 +4232,15 @@ pub(in crate::code_rule_dsl) fn sorted_run_off(off: bool) {
 }
 
 /// Whether a set head's packed key sorts (`DedupFacts::sortable`): its tag and index within 64 bits; on a test thread
-/// that turned it off (`sorted_run_off`), never.
+/// that turned it off (`sorted_run_off`), or in a run of `RERAIL_SORTED_RUN=off` (a measurement's other side),
+/// never.
 fn sortable(key: Option<&mj::SortKey>) -> bool {
     #[cfg(feature = "test-hooks")]
     if SORTED_RUN_OFF.get() {
+        return false;
+    }
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OFF.get_or_init(|| std::env::var("RERAIL_SORTED_RUN").is_ok_and(|v| v == "off")) {
         return false;
     }
     // A key on a key of its head (`KeyOf`) holds no row: none is decoded from it.

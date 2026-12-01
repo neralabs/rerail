@@ -192,3 +192,15 @@ setting (`ns ns_trimmed long_items thread_cycles thread_instructions`); a clock 
 `both`, at loads of 75–82 on the M5, the long kinds' ticks were 1.5–3 times their thread cycles (the 549 items of
 kind 9: 1,071 ms by ticks, 968 trimmed, 415 by the thread's cycles at 4.5 GHz). Other processes had the cores, and
 the trimming takes out only items far past their kind's.
+
+**`SortedRun` in `flow0`** (a DGX Spark, a profiling build, the rules over `all`, `RERAIL_STAGE_PROF_CLOCK=thread`;
+three runs each way, alternating; `RERAIL_SORTED_RUN=off` the other side). `flow0`'s two-column head is chosen
+`SortedRun`, with the same firsts (576,392) and held hits (87,716) either way:
+
+| `flow0` | `SortedRun` | `ByHash` |
+|---|---|---|
+| its dedup and its sorts | 49.7–51.9 ms | 62.1–63.0 ms |
+| its rounds | 353.4–360.0 ms | 365.3–369.9 ms |
+| the stratum's CPU | 0.466–0.468 s | 0.474–0.489 s |
+
+`rf_method`, `rf_super_method` and `reach_edges` are within each other's range either way.
