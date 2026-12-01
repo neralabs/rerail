@@ -186,6 +186,9 @@ uint32_t i = (*ip);
 uint32_t e = 0u;
 uint32_t s = ((uint32_t)(starts[i]));
 i += 1u;
+// The token pass's answer, where the writer keeps it and the token is the node alone or the node and one
+// child (`short`): where that child is its content (a content never starts at a piece's first byte), its
+// nodes written from it, its bytes not read again (a long one's too).
 uint32_t lead;
 uint32_t quote;
 ukl_b32_marks(src + (s + 1u), 0x5cu, 0x22u, &lead, &quote);
@@ -767,6 +770,22 @@ uint32_t i = (*ip);
 uint32_t e = 0u;
 uint32_t s = ((uint32_t)(UklP1Recs_get(starts, i)));
 i += 1u;
+// The token pass's answer, where the writer keeps it and the token is the node alone or the node and one
+// child (`short`): where that child is its content (a content never starts at a piece's first byte), its
+// nodes written from it, its bytes not read again (a long one's too).
+uint32_t te = 0u, tn = 0u;
+if (UklP1_short(d, starts, (i - 1u), &te, &tn)) {
+if (((tn == 1u) || (src[(s + 1u)] != 0x5cu))) {
+e = te;
+if ((tn == 1u)) {
+json_t2_leaf_P1(d, n[0u], ((uint64_t)(s)), ((uint64_t)(e)));
+} else {
+json_t2_leaf_in_P1(d, n[0u], 1u, ((uint64_t)(s)), ((uint64_t)((s + 1u))), ((uint64_t)((e - 1u))), ((uint64_t)(e)));
+}
+(*ip) = i;
+return json_t2_ok(e);
+}
+}
 uint32_t lead;
 uint32_t quote;
 ukl_b32_marks(src + (s + 1u), 0x5cu, 0x22u, &lead, &quote);
@@ -1391,6 +1410,22 @@ uint32_t i = (*ip);
 uint32_t e = 0u;
 uint32_t s = ((uint32_t)(UklP1Recs_get(starts, i)));
 i += 1u;
+// The token pass's answer, where the writer keeps it and the token is the node alone or the node and one
+// child (`short`): where that child is its content (a content never starts at a piece's first byte), its
+// nodes written from it, its bytes not read again (a long one's too).
+uint32_t te = 0u, tn = 0u;
+if (UklP2_short(d, starts, (i - 1u), &te, &tn)) {
+if (((tn == 1u) || (src[(s + 1u)] != 0x5cu))) {
+e = te;
+if ((tn == 1u)) {
+json_t2_leaf_P2(d, n[0u], ((uint64_t)(s)), ((uint64_t)(e)));
+} else {
+json_t2_leaf_in_P2(d, n[0u], 1u, ((uint64_t)(s)), ((uint64_t)((s + 1u))), ((uint64_t)((e - 1u))), ((uint64_t)(e)));
+}
+(*ip) = i;
+return json_t2_ok(e);
+}
+}
 uint32_t lead;
 uint32_t quote;
 ukl_b32_marks(src + (s + 1u), 0x5cu, 0x22u, &lead, &quote);

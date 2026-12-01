@@ -318,6 +318,9 @@ UKL_INLINE uint32_t ukl_p1_token(UKL_PRIVATE UklP1Recs* starts, UKL_GLOBAL const
     return 1u;
 }
 
+// Part 1's tokens are answered by `known` before their walk: none is left to `short`.
+UKL_INLINE uint32_t UklP1_short(UKL_PRIVATE UklP1* d, UKL_PRIVATE UklP1Recs* starts, uint32_t i, UKL_PRIVATE uint32_t* te, UKL_PRIVATE uint32_t* tn) { return 0u; }
+
 // The token pass's answer at record `*ip` (the walk's `known`): 0 none, 1 its token counted (its end into `*v`, the
 // walk past it), 2 refused (its byte into `*v`).
 UKL_INLINE uint32_t UklP1_known(UKL_PRIVATE UklP1* d, UKL_PRIVATE UklP1Recs* starts, UKL_PRIVATE uint32_t* ip, UKL_PRIVATE uint32_t* v)

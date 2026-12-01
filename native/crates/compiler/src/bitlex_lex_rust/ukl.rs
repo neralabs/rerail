@@ -1032,6 +1032,21 @@ fn body(fx: &mut Fx<'_>, lines: &[&str], ret: &str, out: &mut String) -> Result<
             skip = 1;
             continue;
         }
+        // The token pass's answer of a token of two nodes at most (`short`), where the walk's `Out` keeps the answers:
+        // the library's 1 (its end and nodes) or 0. Where it keeps none, the block is left out.
+        if let Some(arg) = l.strip_prefix("if let Some((te, tn)) = d.short(").and_then(|r| r.strip_suffix(") {")) {
+            if fx.known {
+                let o = fx.out.clone();
+                let _ = writeln!(out, "uint32_t te = 0u, tn = 0u;\nif ({o}_short(d, starts, {}, &te, &tn)) {{", fx.c(&parse(arg).map_err(why)?).map_err(why)?);
+                frames.push(Frame::Plain);
+                fx.scopes.push(Vec::new());
+                fx.declare("te", Ty::U32);
+                fx.declare("tn", Ty::U32);
+            } else {
+                skip = 1;
+            }
+            continue;
+        }
         // A `match`'s arms.
         if let Some(Frame::Match(v, armed)) = frames.last() {
             let (v, armed) = (v.clone(), *armed);

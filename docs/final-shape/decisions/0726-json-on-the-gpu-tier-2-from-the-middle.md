@@ -768,9 +768,11 @@ Found on the way: a CUDA queue that was not concurrent still ran two launches be
 once (its flush forked every group of more than one), so Part 2c ran with Part 2b and lost side entries; a serial
 queue's launch is now a group of its own.
 
-Not yet: Part 2b walks each token itself (its `known` is none), so a long string is read again by one lane: 57 ms for
-Part 2 on a 4.6 MB file of three strings on the M5. The token pass's and long pass's answers are to write a token's nodes
-instead, as Part 1 counts them.
+A token of the node alone or the node and its content (a string without escapes, however long: the long pass's answer
+as the token pass's) is written from the token pass's answer (`short`, the generator's: `leaf` or `leaf_in` from its end
+and nodes; a content never starts at a piece's first byte, so a string whose one child is an escape is walked). Part 2 on
+a 4.6 MB file of 70 strings of 66 KB went from 57 ms to 1.15 ms on the M5. A string with escapes is still walked by
+its run's lane: its pieces' places are no answer's.
 
 ## Tests
 

@@ -75,6 +75,8 @@ UKL_INLINE void ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_
     lx.len = b->n;
     UklP2 d;
     d.w = ukl_wmid_resume(t, 0u, n, prev, f, nf, kept);
+    d.tokens = tokens;
+    d.room = UKL_B_M(b)[UKL_LEX_ROOM];
     UklP1Ret ret;
     ret.lo = 0u;
     ret.hi = 0u;

@@ -302,6 +302,12 @@ pub trait Out {
     fn known(&self, _i: usize) -> Option<Result<Token, u32>> {
         None
     }
+    /// The token pass's answer at record `i` where this walk writes nodes and the token's are its first alone, or it and
+    /// one child (its content): the token's end and nodes. `None` where the walk reads the token itself.
+    #[inline(always)]
+    fn short(&self, _i: usize) -> Option<(usize, u32)> {
+        None
+    }
     /// Token `t`, its first byte at `start`, as its nodes would have been written: its end.
     #[inline(always)]
     unsafe fn skip(&mut self, _start: u64, t: Token) -> usize {

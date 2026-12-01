@@ -307,6 +307,21 @@ let mut i = *ip;
 let mut e = 0usize;
 let s = starts[i] as usize;
 i += 1;
+// The token pass's answer, where the writer keeps it and the token is the node alone or the node and one
+// child (`short`): where that child is its content (a content never starts at a piece's first byte), its
+// nodes written from it, its bytes not read again (a long one's too).
+if let Some((te, tn)) = d.short(i - 1) {
+if tn == 1 || src[s + 1] != 0x5c {
+e = te;
+if tn == 1 {
+leaf(d, n[0], s as u64, e as u64);
+} else {
+leaf_in(d, n[0], 1, s as u64, (s + 1) as u64, (e - 1) as u64, e as u64);
+}
+*ip = i;
+return Ok(e);
+}
+}
 let (lead, quote) = unsafe { marks(src, s + 1, 0x5c, 0x22) };
 // A closer before every piece in the first block (simdjson's likely case): the node and its content at once,
 // or the node a leaf where it is empty.
@@ -757,6 +772,12 @@ pub trait Out {
     /// at; `None` where the walk reads the token itself.
     #[inline(always)]
     fn known(&self, _i: usize) -> Option<Result<Token, u32>> {
+        None
+    }
+    /// The token pass's answer at record `i` where this walk writes nodes and the token's are its first alone, or it and
+    /// one child (its content): the token's end and nodes. `None` where the walk reads the token itself.
+    #[inline(always)]
+    fn short(&self, _i: usize) -> Option<(usize, u32)> {
         None
     }
     /// Token `t`, its first byte at `start`, as its nodes would have been written: its end.

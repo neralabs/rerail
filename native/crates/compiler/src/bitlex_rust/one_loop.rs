@@ -706,6 +706,17 @@ impl Lp<'_, '_> {
             Ok(format!(
             "let s = starts[i] as usize;\n\
              i += 1;\n\
+             // The token pass's answer, where the writer keeps it and the token is the node alone or the node and one\n\
+             // child (`short`): where that child is its content (a content never starts at a piece's first byte), its\n\
+             // nodes written from it, its bytes not read again (a long one's too).\n\
+             if let Some((te, tn)) = d.short(i - 1) {{\n\
+             if tn == 1 || src[s + 1] != {lead:#04x} {{\n\
+             e = te;\n\
+             if tn == 1 {{\nleaf(d, {node}, s as u64, e as u64);\n}} else {{\nleaf_in(d, {node}, {content}, s as u64, (s + 1) as u64, (e - 1) as u64, e as u64);\n}}\n\
+             *ip = i;\n\
+             return Ok(e);\n\
+             }}\n\
+             }}\n\
              let (lead, quote) = unsafe {{ marks(src, s + 1, {lead:#04x}, {quote:#04x}) }};\n\
              // A closer before every piece in the first block (simdjson's likely case): the node and its content at once,\n\
              // or the node a leaf where it is empty.\n\
