@@ -185,4 +185,36 @@ export const JOURNEYS: JourneyDeclaration[] = [
       situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
     },
   },
+  {
+    id: "two-sessions",
+    file: "flows/two-sessions.journey.ts",
+    tier: "scripted",
+    covers: {
+      routes: ["GET /api/violations", "GET /api/sessions/{sessionId}"],
+      hosts: ["claude-code"],
+      situations: ["where:main-checkout", "where:other-worktree", "write:claude-code:edit-tool", "write:claude-code:shell", "before:clean", "sessions:two", "install:fresh", "network:online"],
+    },
+  },
+  {
+    id: "day-two",
+    file: "flows/day-two.journey.ts",
+    tier: "scripted",
+    covers: {
+      commands: ["daemon stop", "daemon start", "start", "rules add"],
+      routes: ["GET /api/repositories", "GET /api/violations", "GET /api/sessions/{sessionId}"],
+      hosts: ["claude-code"],
+      situations: ["where:main-checkout", "where:other-worktree", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:day-two", "network:online"],
+    },
+  },
+  {
+    id: "teammate-clone",
+    file: "flows/teammate-clone.journey.ts",
+    tier: "scripted",
+    covers: {
+      commands: ["setup"],
+      routes: ["GET /api/repositories", "GET /api/repository/rules", "GET /api/violations", "GET /api/sessions/{sessionId}"],
+      hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:old-violations", "sessions:one", "install:fresh", "network:online"],
+    },
+  },
 ];

@@ -10,7 +10,7 @@ import { startCandidateRegistry } from "./support/candidate-registry.js";
 import { candidateSetHash, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink } from "./support/daemon-client.js";
 import { stateFolder, takePortBlock } from "./support/port-blocks.js";
-import { createSandbox } from "./support/sandbox.js";
+import { buildRepository, createSandbox, type RepositoryKind } from "./support/sandbox.js";
 import { hookSpawn, inFolderCommand, shellSpawn, shellWriteCommand } from "./support/scripted-agent.js";
 
 const CORE = "@neralabs/rerail";
@@ -288,6 +288,45 @@ describe("the sandbox", () => {
       expect((await import("node:fs")).readFileSync(join(sandbox.repo, "package.json"), "utf8")).toContain('"react": "^19.0.0"');
     } finally {
       await sandbox.close();
+    }
+  });
+
+  it("builds each kind of first repository with its own files, committed", () => {
+    const root = mkdtempSync(join(tmpdir(), "rerail-repository-kinds-test-"));
+    const git = (cwd: string, ...args: string[]): string => spawnSync("git", args, { cwd, encoding: "utf8" }).stdout;
+    try {
+      const expected: Record<RepositoryKind, string[]> = {
+        "react-ts": ["package.json", "src/index.ts"],
+        python: ["app/__init__.py", "app/main.py", "pyproject.toml"],
+        eslint: ["eslint.config.js", "package.json", "src/index.js"],
+        "no-pack": ["go.mod", "main.go"],
+        empty: [],
+      };
+      for (const [kind, files] of Object.entries(expected) as Array<[RepositoryKind, string[]]>) {
+        const folder = join(root, kind);
+        buildRepository(folder, kind);
+        expect(git(folder, "log", "--format=%s").trim(), kind).toBe("init");
+        expect(git(folder, "status", "--porcelain"), kind).toBe("");
+        expect(git(folder, "ls-files").split("\n").filter(Boolean).sort(), kind).toEqual(files);
+      }
+      expect(readFileSync(join(root, "eslint", "package.json"), "utf8")).toContain('"eslint"');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("makes its repository a clone of another, as a teammate clones one", async () => {
+    const root = mkdtempSync(join(tmpdir(), "rerail-clone-test-"));
+    const origin = join(root, "origin");
+    buildRepository(origin, "python");
+    const sandbox = await createSandbox({ name: "clone", cloneOf: origin });
+    try {
+      const head = (cwd: string): string => spawnSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).stdout.trim();
+      expect(head(sandbox.repo)).toBe(head(origin));
+      expect(existsSync(join(sandbox.repo, "pyproject.toml"))).toBe(true);
+    } finally {
+      await sandbox.close();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

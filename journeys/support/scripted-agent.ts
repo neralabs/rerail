@@ -33,8 +33,16 @@ export interface TurnResult {
 /** A shell call's turn, with what its command printed and its exit status. */
 export interface ShellResult extends TurnResult, ProgramResult {}
 
+/** One hook the session ran: its event, and the wall-clock times (epoch ms) of its spawn and of its answer. */
+export interface HookRun {
+  event: string;
+  startedAt: number;
+  endedAt: number;
+}
+
 export interface ScriptedSession {
-  start(): Promise<void>;
+  /** Sends the session's start events, and answers what their hooks answered, which a host shows the agent. */
+  start(): Promise<string>;
   /**
    * Writes `text` to `path` in one turn, by `via` (the host's own way by default). A relative `path` is in the folder
    * the call runs in, `cwd`, which is the session's folder by default.
@@ -43,6 +51,8 @@ export interface ScriptedSession {
   /** Runs `command` in the host's shell as one tool call, in `cwd` (the session's folder by default). */
   shell(command: string, options?: { cwd?: string }): Promise<ShellResult>;
   stop(): Promise<void>;
+  /** Every hook the session ran so far, in the order each answered. */
+  hookRuns(): HookRun[];
 }
 
 /** A hook entry as set-up writes it: a command line, or an executable and its arguments (exec form). */
@@ -243,18 +253,23 @@ export function lastSteerPath(sandbox: Pick<Sandbox, "root">, sessionId: string)
   return join(sandbox.root, "steers", `${sessionId}.txt`);
 }
 
-/** A session of `host` started in `options.cwd`, the sandbox's repository by default. */
-export function scriptedSession(sandbox: Sandbox, host: Host, sessionId: string, options: { cwd?: string } = {}): ScriptedSession {
+/**
+ * A session of `host` started in `options.cwd`, the sandbox's repository by default. `options.env` is laid over the
+ * coding agent's environment for its hooks and shell calls, a variable set to undefined removed, as `Sandbox.rerail`
+ * lays a step's.
+ */
+export function scriptedSession(sandbox: Sandbox, host: Host, sessionId: string, options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): ScriptedSession {
   const cwd = options.cwd ?? sandbox.repo;
   const events = host === "claude-code"
     ? claudeEvents(sessionId, cwd, join(sandbox.root, "transcripts", `${sessionId}.jsonl`))
     : host === "codex" ? codexEvents(sessionId, cwd) : cursorEvents(sessionId, cwd);
-  const env = sandbox.env({ agent: host, sessionId });
+  const env = Object.fromEntries(Object.entries({ ...sandbox.env({ agent: host, sessionId }), ...options.env }).filter(([, value]) => value !== undefined));
   // Claude Code runs its hooks with `CLAUDE_PROJECT_DIR`, the folder it was started in, which names the session while
   // each event's `cwd` follows the shell's folder (`src/setup/registered-hooks.ts` runs them the same way).
   const hookEnv = host === "claude-code" ? { ...env, CLAUDE_PROJECT_DIR: cwd } : env;
 
   let sentEvents = 0;
+  const runs: HookRun[] = [];
   /**
    * Runs the hook registered for the payload's event as the host does, the payload on stdin or, for Cursor on Windows,
    * in a file; each event is kept under `<root>/hook-events`. A hook that fails throws.
@@ -265,7 +280,9 @@ export function scriptedSession(sandbox: Sandbox, host: Host, sessionId: string,
     mkdirSync(dirname(eventFile), { recursive: true });
     writeFileSync(eventFile, JSON.stringify(payload));
     const spawned = hookSpawn(host, registeredHook(sandbox.home, host, event), process.platform, eventFile);
+    const startedAt = Date.now();
     const result = await runProgram(spawned.file, spawned.args, { cwd, env: hookEnv, ...(spawned.stdin ? { input: JSON.stringify(payload) } : {}), timeoutMs: 60_000 });
+    runs.push({ event, startedAt, endedAt: Date.now() });
     if (result.status !== 0) throw new Error(`${host}'s ${event} hook exited ${result.status}:\n${result.stdout}\n${result.stderr}`);
     return result.stdout;
   };
@@ -298,9 +315,7 @@ export function scriptedSession(sandbox: Sandbox, host: Host, sessionId: string,
   };
 
   return {
-    start: async () => {
-      await sendAll(events.start);
-    },
+    start: async () => (await sendAll(events.start)).join("\n"),
     write: async (path, text, writeOptions = {}) => {
       const callCwd = writeOptions.cwd ?? cwd;
       const absolute = isAbsolute(path) ? path : join(callCwd, path);
@@ -326,5 +341,6 @@ export function scriptedSession(sandbox: Sandbox, host: Host, sessionId: string,
     stop: async () => {
       await sendAll(events.stop);
     },
+    hookRuns: () => [...runs],
   };
 }

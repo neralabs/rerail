@@ -7,7 +7,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { AGENT_SESSION_VARIABLES } from "../../src/cli/index.js";
 import { ENTRY_POINTS } from "../../src/engine/index.js";
 import { startCandidateRegistry, type CandidateRegistry } from "./candidate-registry.js";
@@ -44,23 +44,60 @@ function agentVariables(agent: { agent: "claude-code" | "codex" | "cursor"; sess
   }
 }
 
-/** The package.json, source and commit `scripts/host/azure/guest.sh` (make_project) builds: a small React and TypeScript project. */
-function buildRepository(repo: string, kind: "react-ts" | "empty"): void {
-  mkdirSync(repo, { recursive: true });
-  const git = (...args: string[]): void => {
-    const result = spawnSync("git", ["-c", "user.name=rerail", "-c", "user.email=rerail@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8" });
-    if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
-  };
-  git("init", "-q");
-  if (kind === "react-ts") {
-    mkdirSync(join(repo, "src"), { recursive: true });
-    writeFileSync(join(repo, "package.json"), '{ "name": "proj", "private": true, "dependencies": { "react": "^19.0.0" }, "devDependencies": { "typescript": "^5.0.0" } }\n');
-    writeFileSync(join(repo, "src", "index.ts"), "export const answer = 42;\n");
-    git("add", "-A");
-    git("commit", "-qm", "init");
-  } else {
-    git("commit", "-q", "--allow-empty", "-m", "init");
+/**
+ * The repositories a journey starts from, each small and the same on every run:
+ * - `react-ts`: the package.json and source `scripts/host/azure/guest.sh` (make_project) builds, a small React and
+ *   TypeScript project;
+ * - `python`: a Python package with a `pyproject.toml`;
+ * - `eslint`: a JavaScript project with ESLint and its own lint config (`eslint.config.js`), whose rules set-up reads;
+ * - `no-pack`: a Go module, a language no rule pack covers;
+ * - `empty`: no files.
+ */
+export type RepositoryKind = "react-ts" | "python" | "eslint" | "no-pack" | "empty";
+
+const REPOSITORY_FILES: Record<RepositoryKind, Record<string, string>> = {
+  "react-ts": {
+    "package.json": '{ "name": "proj", "private": true, "dependencies": { "react": "^19.0.0" }, "devDependencies": { "typescript": "^5.0.0" } }\n',
+    "src/index.ts": "export const answer = 42;\n",
+  },
+  python: {
+    "pyproject.toml": '[project]\nname = "proj"\nversion = "0.1.0"\nrequires-python = ">=3.10"\n',
+    "app/__init__.py": "",
+    "app/main.py": "def answer() -> int:\n    return 42\n",
+  },
+  eslint: {
+    "package.json": '{ "name": "proj", "private": true, "type": "module", "devDependencies": { "eslint": "^9.0.0" } }\n',
+    "eslint.config.js": 'export default [{ files: ["**/*.js"], rules: { "no-var": "error", "eqeqeq": "error", "no-console": "off" } }];\n',
+    "src/index.js": "export const answer = 42;\n",
+  },
+  "no-pack": {
+    "go.mod": "module example.invalid/proj\n\ngo 1.22\n",
+    "main.go": "package main\n\nfunc main() {}\n",
+  },
+  empty: {},
+};
+
+/** Runs `git <args>` in `cwd` as the sandbox's builder, who commits the repository's first files. */
+function builderGit(cwd: string, ...args: string[]): void {
+  const result = spawnSync("git", ["-c", "user.name=rerail", "-c", "user.email=rerail@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+}
+
+/** Makes a Git repository of `kind` in `folder`, its files committed as `init`. */
+export function buildRepository(folder: string, kind: RepositoryKind): void {
+  mkdirSync(folder, { recursive: true });
+  builderGit(folder, "init", "-q");
+  const files = Object.entries(REPOSITORY_FILES[kind]);
+  for (const [path, text] of files) {
+    mkdirSync(dirname(join(folder, path)), { recursive: true });
+    writeFileSync(join(folder, path), text);
   }
+  if (files.length === 0) {
+    builderGit(folder, "commit", "-q", "--allow-empty", "-m", "init");
+    return;
+  }
+  builderGit(folder, "add", "-A");
+  builderGit(folder, "commit", "-qm", "init");
 }
 
 /** A `gh` that records its arguments in `log` and fails, as `gh` does with no login. */
@@ -87,9 +124,10 @@ function windowsFolders(home: string): NodeJS.ProcessEnv {
 
 /**
  * `rerailHome: "default"` puts the Rerail home where a person who sets no `RERAIL_HOME` has it, `<home>/.rerail`; by
- * default it is its own folder in the sandbox, which no other file of the sandbox's home can share.
+ * default it is its own folder in the sandbox, which no other file of the sandbox's home can share. `cloneOf` names a
+ * repository the sandbox's repository is a clone of, as a teammate clones it, in place of one built of `repo`'s kind.
  */
-export async function createSandbox(options: { name: string; repo?: "react-ts" | "empty"; rerailHome?: "default" | "separate" }): Promise<Sandbox> {
+export async function createSandbox(options: { name: string; repo?: RepositoryKind; cloneOf?: string; rerailHome?: "default" | "separate" }): Promise<Sandbox> {
   const root = mkdtempSync(join(tmpdir(), `rerail-journey-${options.name.replace(/[^A-Za-z0-9-]/gu, "-").slice(0, 24)}-`));
   const home = join(root, "home");
   const rerailHome = options.rerailHome === "default" ? join(home, ".rerail") : join(root, "rerail-home");
@@ -101,7 +139,8 @@ export async function createSandbox(options: { name: string; repo?: "react-ts" |
   try {
     for (const folder of [home, rerailHome, join(home, ".claude"), join(home, ".codex"), join(home, ".cursor")]) mkdirSync(folder, { recursive: true });
     writeFakeGh(bin, ghLog);
-    buildRepository(repo, options.repo ?? "react-ts");
+    if (options.cloneOf === undefined) buildRepository(repo, options.repo ?? "react-ts");
+    else builderGit(root, "clone", "-q", options.cloneOf, repo);
     registry = await startCandidateRegistry();
   } catch (error) {
     await block.release();

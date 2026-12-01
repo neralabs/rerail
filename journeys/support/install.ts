@@ -4,7 +4,7 @@
  * runs is the candidate's installed bytes, never the repository checkout's.
  */
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CORE_PACKAGE } from "./candidate-set.js";
 import { readDaemonFile } from "./daemon-client.js";
@@ -41,19 +41,19 @@ function withoutAutostart(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
- * The step set-up printed, saved under `<root>/artifacts`. A run that printed none throws with what it said, and so
+ * The step set-up printed, saved under `<root>/artifacts` as `<name>.json`. A run that printed none throws with what it said, and so
  * does a last step that did not turn Rerail on.
  */
-function readStep(root: string, index: number, run: ProgramResult): SetupStep {
+function readStep(root: string, name: string, run: ProgramResult): SetupStep {
   const artifacts = join(root, "artifacts");
   mkdirSync(artifacts, { recursive: true });
-  writeFileSync(join(artifacts, `setup-${index}.json`), run.stdout);
-  writeFileSync(join(artifacts, `setup-${index}.stderr.txt`), run.stderr);
+  writeFileSync(join(artifacts, `${name}.json`), run.stdout);
+  writeFileSync(join(artifacts, `${name}.stderr.txt`), run.stderr);
   let step: SetupStep;
   try {
     step = JSON.parse(run.stdout) as SetupStep;
   } catch {
-    throw new Error(`set-up step ${index} exited ${run.status} without a JSON step:\n${run.stdout}\n${run.stderr}`);
+    throw new Error(`set-up step ${name} exited ${run.status} without a JSON step:\n${run.stdout}\n${run.stderr}`);
   }
   if (step.step === "done" && !step.screen.includes("Rerail is on")) throw new Error(`set-up finished without turning Rerail on:\n${step.screen}`);
   return step;
@@ -81,20 +81,47 @@ function runNpxSetup(sandbox: Sandbox, options: { version: string; agents?: stri
   });
 }
 
+/** What set-up showed a person: each question's screen, by the question's id, and the summary it ended with. */
+export interface SetupScreens {
+  questions: Record<string, string>;
+  summary: string;
+}
+
+/**
+ * Answers set-up's steps from `run`, its first, as a person accepting the defaults, with the installed launcher run in
+ * `cwd`, and answers what the steps showed. Each step's JSON is kept under `<root>/artifacts`, named from `label`.
+ */
+async function answerSetup(sandbox: Sandbox, run: ProgramResult, label: string, cwd: string): Promise<SetupScreens> {
+  const questions: Record<string, string> = {};
+  for (let index = 1; ; index++) {
+    const step = readStep(sandbox.root, `${label}-${index}`, run);
+    if (step.step === "done") return { questions, summary: step.screen };
+    if (index === MOST_SETUP_STEPS) throw new Error(`set-up did not finish in ${MOST_SETUP_STEPS} steps; the last was ${step.step}`);
+    if (step.question !== null) questions[step.question.id] = step.screen;
+    run = await sandbox.rerail(answerArgs(step), { env: AUTOSTART_ALLOWED, cwd });
+  }
+}
+
 /**
  * Runs `npx @neralabs/rerail@<version> setup --json --port <ports.first> [--agents …]` in the sandbox's repository as a
  * person, answers each question with the installed launcher, as the step's options say, and checks the candidate is
  * what is installed and running ({@link assertCandidateInstalled}). Each step's JSON is kept under `<root>/artifacts`.
+ * Answers what set-up showed.
  */
-export async function setUpRerail(sandbox: Sandbox, options: { version: string; agents?: string[] }): Promise<void> {
-  let run = await runNpxSetup(sandbox, options);
-  for (let index = 1; ; index++) {
-    const step = readStep(sandbox.root, index, run);
-    if (step.step === "done") break;
-    if (index === MOST_SETUP_STEPS) throw new Error(`set-up did not finish in ${MOST_SETUP_STEPS} steps; the last was ${step.step}`);
-    run = await sandbox.rerail(answerArgs(step), { env: AUTOSTART_ALLOWED });
-  }
+export async function setUpRerail(sandbox: Sandbox, options: { version: string; agents?: string[] }): Promise<SetupScreens> {
+  const screens = await answerSetup(sandbox, await runNpxSetup(sandbox, options), "setup", sandbox.repo);
   await assertCandidateInstalled(sandbox, options.version);
+  return screens;
+}
+
+/**
+ * Starts Rerail in another repository of the sandbox, `repo`, as a person adds one once Rerail is set up: `rerail start`
+ * there, which runs set-up's questions in a repository not set up, answered as {@link setUpRerail} answers them.
+ * Answers what it showed.
+ */
+export async function startRerailIn(sandbox: Sandbox, repo: string): Promise<SetupScreens> {
+  const first = await sandbox.rerail(["start", "--json"], { env: AUTOSTART_ALLOWED, cwd: repo });
+  return await answerSetup(sandbox, first, `start-${basename(repo)}`, repo);
 }
 
 /** Whether the absolute `path` is `folder` or inside it, in either spelling of the folder (`/tmp` is `/private/tmp` on macOS). */

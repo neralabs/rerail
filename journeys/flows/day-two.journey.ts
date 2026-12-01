@@ -1,0 +1,274 @@
+/**
+ * C6, day two (`.plan-release-journeys.md`, Task 13). The candidate was set up in a React and TypeScript repository on an
+ * earlier day, for Claude Code, with a rule a person created; the daemon stopped since, as when the computer restarts.
+ * Every hook here starts the daemon as on a person's computer, where nothing turns autostart off:
+ *
+ * - a new session's start starts the stopped daemon, the candidate's, on the port set-up was given, and the session is
+ *   checked;
+ * - a session goes on when its daemon is killed: the next hook lets its call go and starts a new daemon, and the
+ *   session is checked again;
+ * - a second repository is set up, with packs the first does not run: after a daemon restart, its first session's start
+ *   and first edit do not delay the first repository's hooks by more than 1 s (#933);
+ * - a session in a worktree of the second repository whose main checkout was deleted is told Rerail is on only as it is
+ *   checked: its write steers it and is recorded (#799).
+ *
+ * Only each session's own (ongoing) findings count: a scan runs in Log and never steers.
+ */
+import { spawnSync } from "node:child_process";
+import { realpathSync, rmSync } from "node:fs";
+import { basename, join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { auditSettled, awaitFindings } from "../support/audit.js";
+import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
+import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
+import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
+import { assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail, startRerailIn } from "../support/install.js";
+import { journeyCandidate } from "../support/run-config.js";
+import { buildRepository, createSandbox, type Sandbox } from "../support/sandbox.js";
+import { scriptedSession, type HookRun, type ScriptedSession, type TurnResult } from "../support/scripted-agent.js";
+import { gitAsPerson, useGitIdentity } from "../support/situations.js";
+
+/** npx downloads core and its engine package. */
+const SETUP_TIMEOUT_MS = 1_200_000;
+const STEP_TIMEOUT_MS = 300_000;
+/** How long a daemon a hook started in the background may take to answer. */
+const DAEMON_UP_WITHIN_MS = 60_000;
+/** How much longer the first repository's hooks may take while the second repository's first edit is checked (#933). */
+const MOST_DELAY_MS = 1_000;
+/** The first repository's calls timed alone, for its hooks' own round trip. */
+const BASELINE_CALLS = 5;
+
+const RULE: CreatedRule = { id: "local:journey-day-two-call", marker: "dayTwoCall", mode: "steer" };
+const BREAKS = `${RULE.marker}();\n`;
+/** The second repository's own rule: `rerail rules add` adds a rule to the repository it runs in. */
+const SECOND_RULE: CreatedRule = { id: "local:journey-second-call", marker: "secondCall", mode: "steer" };
+const SECOND_BREAKS = `${SECOND_RULE.marker}();\n`;
+
+/** Whether a process with this id runs. */
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: it runs, as another user's process.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** The pid the Rerail home's `daemon.json` records, or none while the file is absent, as while no daemon runs. */
+function recordedPid(sandbox: Sandbox): number | undefined {
+  let state: ReturnType<typeof readDaemonFile>;
+  try {
+    state = readDaemonFile(sandbox);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const { pid } = state;
+  if (typeof pid !== "number") throw new Error(`daemon.json records no pid: ${JSON.stringify(pid)}`);
+  return pid;
+}
+
+/** How long a hook took, from its spawn to its answer. */
+const took = (run: HookRun): number => run.endedAt - run.startedAt;
+
+describe("Rerail on day two", () => {
+  let sandbox: Sandbox | undefined;
+  let candidate: CandidateSet;
+  let failed = false;
+
+  const installed = (): Sandbox => {
+    if (sandbox === undefined) throw new Error("the sandbox was not set up");
+    return sandbox;
+  };
+  const api = () => daemonClient(installed());
+  /** The second repository's main checkout, and a worktree of it beside it. */
+  const second = (): string => join(installed().root, "second");
+  const feature = (): string => join(installed().root, "second-feature");
+  /** A Claude Code session whose hooks may start the daemon, as on a person's computer. */
+  const autostarting = (sessionId: string, cwd?: string): ScriptedSession =>
+    scriptedSession(installed(), "claude-code", sessionId, { env: AUTOSTART_ALLOWED, ...(cwd === undefined ? {} : { cwd }) });
+  const inSession = async (open: ScriptedSession, run: (session: ScriptedSession) => Promise<void>): Promise<void> => {
+    try {
+      await run(open);
+    } finally {
+      await open.stop();
+    }
+  };
+  /**
+   * `session` writes `file` with `text`, which breaks a rule, and is steered for it in the write's turn or, when the
+   * audit outlasts the hook's wait, at its next call; the finding is recorded for the session.
+   */
+  const expectSteered = async (session: ScriptedSession, sessionId: string, file: string, text: string, ruleId: string, cwd?: string): Promise<void> => {
+    const since = Date.now() - 1_000;
+    const written: TurnResult = await session.write(file, text, cwd === undefined ? {} : { cwd });
+    const next = written.steered ? undefined : await session.shell("git status --short", cwd === undefined ? {} : { cwd });
+    expect(written.steered || next?.steered === true, `${ruleId} steers ${sessionId} for ${file}:\n${written.output}\n${next?.output ?? ""}`).toBe(true);
+    await auditSettled(api(), sessionId);
+    const found = await awaitFindings(api(), { ruleId, since }, file.replace(/^.*\//u, ""));
+    expect(found.map((each) => ({ sessionId: each.sessionId, logged: each.logged })), `who ${file}'s finding is recorded for`).toEqual([{ sessionId, logged: false }]);
+  };
+
+  beforeAll(async () => {
+    // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
+    failed = true;
+    candidate = await journeyCandidate();
+    sandbox = await createSandbox({ name: "day-two" });
+    sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
+    await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
+    await addCreatedRule(sandbox, RULE);
+    useGitIdentity(sandbox);
+    // The day ends: the daemon stops, as when the computer shuts down.
+    const stopped = await sandbox.rerail(["daemon", "stop"]);
+    expect(stopped.status, `rerail daemon stop\n${stopped.stdout}\n${stopped.stderr}`).toBe(0);
+    failed = false;
+  }, SETUP_TIMEOUT_MS);
+
+  afterEach((context) => {
+    if (context.task.result?.state === "fail") failed = true;
+  });
+
+  afterAll(async () => {
+    if (sandbox === undefined) return;
+    await sandbox.rerail(["daemon", "stop"]);
+    if (failed) console.error(`day-two failed; its sandbox is kept at ${sandbox.root}`);
+    await sandbox.close({ keepFiles: failed });
+  }, 120_000);
+
+  it("starts the stopped daemon at a new session's start, the candidate's on set-up's port, and checks the session", async () => {
+    expect(recordedPid(installed()), "daemon.json while the daemon is stopped").toBeUndefined();
+    const sessionId = "day-two-morning";
+    await inSession(autostarting(sessionId), async (session) => {
+      const note = await session.start();
+      expect(note, "the session's start says Rerail is on").toContain("Rerail is on in this repo");
+      await assertCandidateInstalled(installed(), candidate.core);
+      expect(readDaemonFile(installed()).port, "the port the daemon the hook started listens on").toBe(installed().ports.first);
+      await expectSteered(session, sessionId, "src/morning.ts", BREAKS, RULE.id);
+    });
+  }, STEP_TIMEOUT_MS);
+
+  it("lets a session go on when its daemon is killed, and checks it again once its hook has started a new one", async () => {
+    const sessionId = "day-two-killed";
+    await inSession(autostarting(sessionId), async (session) => {
+      await session.start();
+      await expectSteered(session, sessionId, "src/beforeKill.ts", BREAKS, RULE.id);
+
+      // The sandbox's own daemon, by the pid its Rerail home records, is killed with no chance to clean up.
+      const killed = recordedPid(installed());
+      expect(killed, "the pid daemon.json records").toBeDefined();
+      process.kill(killed!, "SIGKILL");
+      await vi.waitFor(() => {
+        if (running(killed!)) throw new Error(`the daemon ${killed} still runs`);
+      }, { timeout: 10_000, interval: 100 });
+
+      // The next call goes ahead: its hooks answer (a hook that fails throws) and it runs.
+      const next = await session.shell("git status --short");
+      expect(next.status, `git status after the kill:\n${next.stdout}\n${next.stderr}`).toBe(0);
+      // A hook started a new daemon in the background, for the session's next event.
+      await vi.waitFor(async () => {
+        const pid = recordedPid(installed());
+        if (pid === undefined || pid === killed || !running(pid)) throw new Error(`no new daemon runs yet (daemon.json records ${String(pid)})`);
+        await api().get("/api/repositories");
+      }, { timeout: DAEMON_UP_WITHIN_MS, interval: 250 });
+      await assertCandidateInstalled(installed(), candidate.core);
+      expect(readDaemonFile(installed()).port, "the port the new daemon listens on").toBe(installed().ports.first);
+      await expectSteered(session, sessionId, "src/afterKill.ts", BREAKS, RULE.id);
+    });
+  }, STEP_TIMEOUT_MS);
+
+  /**
+   * The measurement: the first repository's hook round trips, each from the hook's spawn to its answer (wall-clock
+   * timestamps around each spawn), while the second repository's first session starts and makes its first edit right
+   * after a daemon restart, against the same hooks' slowest round trip alone. Each of the first repository's hooks that
+   * overlaps the second session's hooks may take at most 1 s longer than that.
+   */
+  it("does not delay the first repository's hooks by more than 1 s with a second repository's first edit after a restart (#933)", async () => {
+    // The person sets up a second repository, a Python one, which runs packs the first does not, and adds a rule there.
+    buildRepository(second(), "python");
+    const { summary } = await startRerailIn(installed(), second());
+    expect(summary, "rerail start's summary in the second repository").toContain(`Rerail is on in ${basename(second())}`);
+    await addCreatedRule(installed(), SECOND_RULE, { cwd: second() });
+    // The second repository runs a pack the first does not, whose rules its first edit is the first to need.
+    const packsOn = async (checkout: string): Promise<Set<string>> => {
+      const { repositories } = await api().get<{ repositories: Array<{ repositoryKey: string; name: string }> }>("/api/repositories");
+      const repository = repositories.find((each) => each.name === basename(checkout));
+      expect(repository, `the repository ${basename(checkout)} among ${JSON.stringify(repositories)}`).toBeDefined();
+      const { rules } = await api().get<{ rules: Array<{ source: { kind: string; id: string }; on: boolean }> }>("/api/repository/rules", { repository: repository!.repositoryKey, checkout: realpathSync(checkout) });
+      return new Set(rules.filter((rule) => rule.on && rule.source.kind === "pack").map((rule) => rule.source.id));
+    };
+    const firstPacks = await packsOn(installed().repo);
+    const onlySecond = [...(await packsOn(second()))].filter((pack) => !firstPacks.has(pack));
+    expect(onlySecond.length, `packs on in the second repository and not the first (the first runs ${[...firstPacks].join(", ")})`).toBeGreaterThan(0);
+    // A restart: no repository's rules are loaded.
+    for (const step of [["daemon", "stop"], ["daemon", "start"]]) {
+      const ran = await installed().rerail(step);
+      expect(ran.status, `rerail ${step.join(" ")}\n${ran.stdout}\n${ran.stderr}`).toBe(0);
+    }
+
+    const firstId = "day-two-first-repository";
+    const secondId = "day-two-second-repository";
+    const first = scriptedSession(installed(), "claude-code", firstId);
+    const other = scriptedSession(installed(), "claude-code", secondId, { cwd: second() });
+    await inSession(first, async () => {
+      await first.start();
+      // The first repository's rules load again, then its calls are timed alone.
+      await expectSteered(first, firstId, "src/warm.ts", BREAKS, RULE.id);
+      const baselineFrom = first.hookRuns().length;
+      for (let call = 0; call < BASELINE_CALLS; call++) await first.shell("git status --short");
+      const alone = first.hookRuns().slice(baselineFrom);
+      const slowestAlone = Math.max(...alone.map(took));
+
+      // The second repository's first session starts and makes its first edit; the first repository's calls go on
+      // until it is done.
+      const duringFrom = first.hookRuns().length;
+      let done = false;
+      const secondFirstEdit = (async () => {
+        try {
+          await other.start();
+          return await other.write("app/first_edit.py", "def first_edit():\n    return 1\n");
+        } finally {
+          done = true;
+        }
+      })();
+      while (!done) await first.shell("git status --short");
+      await secondFirstEdit;
+      await other.stop();
+
+      const secondRuns = other.hookRuns();
+      const windowStart = Math.min(...secondRuns.map((run) => run.startedAt));
+      const windowEnd = Math.max(...secondRuns.map((run) => run.endedAt));
+      const overlapping = first.hookRuns().slice(duringFrom).filter((run) => run.startedAt < windowEnd && run.endedAt > windowStart);
+      const report = {
+        firstAloneMs: alone.map(took),
+        secondHooksMs: secondRuns.map((run) => `${run.event} ${took(run)}`),
+        firstDuringMs: overlapping.map((run) => `${run.event} ${took(run)}`),
+      };
+      console.info(`day-two #933 timings: ${JSON.stringify(report)}`);
+      expect(overlapping.length, `the first repository's hooks that ran while the second session's did: ${JSON.stringify(report)}`).toBeGreaterThan(0);
+      expect(Math.max(...overlapping.map(took)), `the slowest of the first repository's hooks meanwhile, against ${slowestAlone} ms alone: ${JSON.stringify(report)}`).toBeLessThanOrEqual(slowestAlone + MOST_DELAY_MS);
+    });
+  }, STEP_TIMEOUT_MS);
+
+  it("checks a session in a worktree whose main checkout was deleted, as it tells the session (#799)", async () => {
+    // The second repository's worktree, recorded by a session there.
+    gitAsPerson(installed(), ["worktree", "add", "-q", "-b", "feature", feature(), "HEAD"], second());
+    const recordedId = "day-two-feature-recorded";
+    await inSession(scriptedSession(installed(), "claude-code", recordedId, { cwd: feature() }), async (session) => {
+      await session.start();
+      await expectSteered(session, recordedId, "src/recorded.ts", SECOND_BREAKS, SECOND_RULE.id);
+    });
+    const worktree = realpathSync(feature());
+
+    // The main checkout is deleted, its Git folder with it: Git refuses the worktree now.
+    rmSync(second(), { recursive: true, force: true });
+    const refused = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: worktree, env: installed().env("person"), encoding: "utf8" });
+    expect(refused.status, "git rev-parse in the worktree whose main checkout was deleted").not.toBe(0);
+
+    const sessionId = "day-two-feature-orphaned";
+    await inSession(scriptedSession(installed(), "claude-code", sessionId, { cwd: worktree }), async (session) => {
+      const note = await session.start();
+      expect(note, "the session's start says Rerail is on and how many rules are").toMatch(/Rerail is on in this repo: \d+ rules?/u);
+      await expectSteered(session, sessionId, "src/orphaned.ts", SECOND_BREAKS, SECOND_RULE.id);
+    });
+  }, STEP_TIMEOUT_MS);
+});

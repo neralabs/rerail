@@ -1,28 +1,32 @@
 /**
  * F1, fresh install (`.design-release-journeys.md`, "5. Hand-written flows"). The candidate registry's `latest` is the
- * candidate set, as npm will be the day after promotion. A person runs `npx @neralabs/rerail setup` in a new React and
- * TypeScript repository and accepts the defaults: the candidate's core and engine install, the packs set-up recommends
- * install at their candidate versions, the engine is ok, a session in each coding agent is
- * checked by those packs' rules, and the dashboard's Overview shows the repository and its packs.
+ * candidate set, as npm will be the day after promotion. A person runs `npx @neralabs/rerail setup` in a new repository
+ * and accepts the defaults, in each kind of first repository: React and TypeScript, Python, a JavaScript project with
+ * its own ESLint config, and a Go module that no rule pack covers. The candidate's core and engine install, the packs
+ * set-up recommends install at their candidate versions, set-up's summary says how many it added, the engine is ok, a
+ * session in each coding agent is checked by those packs' rules, and the dashboard's Overview shows the repository and
+ * its packs. In the repository no pack covers, set-up adds none, says so, and a session is checked by no rule.
  *
  * The expectations come from the product: the recommended packs from `rerail packs recommend`, the rules from each
  * installed pack's own `pack.json`, the names from the daemon's API.
  */
 import { readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { expect as expectPage } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { assertNothingAsksForApproval } from "../support/approvals.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
-import { setUpRerail } from "../support/install.js";
+import { setUpRerail, type SetupScreens } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
-import { createSandbox, type Sandbox } from "../support/sandbox.js";
+import { createSandbox, type RepositoryKind, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, type Host } from "../support/scripted-agent.js";
 
 const HOSTS: Host[] = ["claude-code", "codex", "cursor"];
 const PACK_PREFIX = "@neralabs/rerail-pack-";
+/** What set-up's summary says in place of the packs' count when it added none. */
+const NO_PACKS_ADDED = "no rule packs on yet";
 
 /** npx downloads core and its engine package, and set-up then installs the packs. */
 const SETUP_TIMEOUT_MS = 1_200_000;
@@ -47,9 +51,63 @@ interface EffectiveRule {
 /** Whether a file at `path`, relative to the repository, is in `folder` (`""` is the whole repository). */
 const inFolder = (path: string, folder: string): boolean => folder === "" || path.startsWith(`${folder}/`);
 
-describe("fresh install of the candidate", () => {
+/**
+ * What set-up's question about the packs says the repository's own lint config does to their rules, under "From your
+ * lint config": each rule it names, on or off (`eslint-no-var starts on  eslint.config.js: …`), and how many others it
+ * turns on and off (`35 rules start off  eslint.config.js does not turn it on`). With no lint config read, nothing.
+ */
+function lintConfigStatement(screen: string): { named: Map<string, boolean>; counted: { on: number; off: number } } {
+  const named = new Map<string, boolean>();
+  const counted = { on: 0, off: 0 };
+  const lines = screen.split("\n");
+  const from = lines.findIndex((line) => line.trim().startsWith("From your lint config"));
+  if (from === -1) return { named, counted };
+  for (const line of lines.slice(from + 1)) {
+    const count = /^\s+(\d+) rules? starts? (on|off)\b/u.exec(line);
+    const rule = /^\s+(\S+) starts (on|off)\b/u.exec(line);
+    if (count !== null) counted[count[2] as "on" | "off"] += Number(count[1]);
+    else if (rule !== null) named.set(rule[1]!, rule[2] === "on");
+    else break;
+  }
+  return { named, counted };
+}
+
+/**
+ * Each pack rule against what its pack ships and what set-up said the lint config does: `unexpected` names a rule on
+ * that does not run, or one the lint config names that is not as it said; `changedUnnamed` counts the rules turned on
+ * and off from their pack's value that it does not name, which its counts must account for.
+ */
+function compareWithLintConfig(
+  pairs: Array<{ shipped: PackRule; effective: EffectiveRule }>,
+  lint: ReturnType<typeof lintConfigStatement>,
+): { unexpected: string[]; changedUnnamed: { on: number; off: number } } {
+  const runsWhenOn = ({ effective }: { effective: EffectiveRule }): boolean => !effective.on || (effective.inactive === undefined && effective.configError === null);
+  const unexpected = pairs.filter((pair) => !runsWhenOn(pair)).map(({ effective }) => `${effective.rule.id}: on, but ${effective.inactive?.reason ?? effective.configError}`);
+  const changedUnnamed = { on: 0, off: 0 };
+  for (const { shipped, effective } of pairs) {
+    const stated = lint.named.get(shipped.id);
+    if (effective.on === (stated ?? shipped.on !== false)) continue;
+    if (stated === undefined) changedUnnamed[effective.on ? "on" : "off"]++;
+    else unexpected.push(`${shipped.id}: on ${effective.on}, though set-up said the lint config turns it ${stated ? "on" : "off"}`);
+  }
+  return { unexpected, changedUnnamed };
+}
+
+/**
+ * Each kind of first repository: whether a pack covers it, and the file extensions of its own language, whose rules a
+ * session is checked with first. The Go module has none: no pack covers it.
+ */
+const FIRST_REPOSITORIES: Array<{ kind: RepositoryKind; covered: boolean; language: RegExp }> = [
+  { kind: "react-ts", covered: true, language: /\.[jt]sx?$/u },
+  { kind: "python", covered: true, language: /\.py$/u },
+  { kind: "eslint", covered: true, language: /\.[jt]sx?$/u },
+  { kind: "no-pack", covered: false, language: /\.go$/u },
+];
+
+describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind repository", ({ kind, covered, language }) => {
   let sandbox: Sandbox | undefined;
   let candidate: CandidateSet;
+  let screens: SetupScreens = { questions: {}, summary: "" };
   let failed = false;
 
   /** The sandbox, once set-up has finished in it. */
@@ -94,9 +152,9 @@ describe("fresh install of the candidate", () => {
     // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
     failed = true;
     candidate = await journeyCandidate();
-    sandbox = await createSandbox({ name: "fresh-install" });
+    sandbox = await createSandbox({ name: `fresh-install-${kind}`, repo: kind });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
-    await setUpRerail(sandbox, { version: candidate.core, agents: HOSTS });
+    screens = await setUpRerail(sandbox, { version: candidate.core, agents: HOSTS });
     failed = false;
   }, SETUP_TIMEOUT_MS);
 
@@ -108,7 +166,7 @@ describe("fresh install of the candidate", () => {
     if (sandbox === undefined) return;
     await sandbox.rerail(["daemon", "stop"]);
     // A failed journey keeps its sandbox: set-up's steps, the daemon's log and database, the dashboard's trace.
-    if (failed) console.error(`fresh-install failed; its sandbox is kept at ${sandbox.root}`);
+    if (failed) console.error(`fresh-install (${kind}) failed; its sandbox is kept at ${sandbox.root}`);
     await sandbox.close({ keepFiles: failed });
   }, 120_000);
 
@@ -119,9 +177,13 @@ describe("fresh install of the candidate", () => {
     expect(status.stdout).toContain("Engine: ok");
   });
 
-  it("installs every pack recommended for the repository at its candidate version", async () => {
+  it("installs every pack recommended for the repository at its candidate version, and set-up's summary says how many it added", async () => {
     const packs = await recommended();
-    expect(packs.size).toBeGreaterThan(0);
+    if (covered) expect(packs.size, "the packs recommended").toBeGreaterThan(0);
+    else expect([...packs.keys()], "the packs recommended for a repository no pack covers").toEqual([]);
+    // The summary's first line: `Rerail is on in <repository> · <n> rule packs, <m> rules`, or, with none, that none is on.
+    const added = packs.size === 0 ? NO_PACKS_ADDED : `${packs.size} rule pack${packs.size === 1 ? "" : "s"}, `;
+    expect(screens.summary, "set-up's summary").toContain(`Rerail is on in ${basename(installed().repo)} · ${added}`);
     const list = await installed().rerail(["packs", "list"]);
     expect(list.status, list.stderr).toBe(0);
     for (const [npmName, version] of packs) {
@@ -131,48 +193,46 @@ describe("fresh install of the candidate", () => {
     }
   });
 
-  it("starts the repository in its checkout and runs there every rule the recommended packs start on", async () => {
+  it("starts the repository in its checkout and runs there every rule the recommended packs start on, as its lint config sets them", async () => {
     const { repositoryKey, rules } = await repositoryRules();
     const context = await daemonClient(installed()).get<{ repository: { setUp: boolean }; clones: Array<{ checkouts: Array<{ checkoutPath: string; state: string }> }> }>("/api/repository", { repository: repositoryKey });
     expect(context.repository.setUp).toBe(true);
     expect(context.clones.flatMap((clone) => clone.checkouts)).toEqual([expect.objectContaining({ checkoutPath: realpathSync(installed().repo), state: "started" })]);
+    // Each rule is on as its pack ships it, unless set-up said the repository's lint config sets it: by name, or among
+    // the rules it counts. A rule on that does not run, inactive or with a configuration error, is never expected.
+    const pairs: Array<{ shipped: PackRule; effective: EffectiveRule }> = [];
     for (const npmName of (await recommended()).keys()) {
       const packId = npmName.slice(PACK_PREFIX.length);
       const listed = new Map(rules.filter((rule) => rule.source.kind === "pack" && rule.source.id === packId).map((rule) => [rule.rule.id, rule]));
       const shipped = installedPack(npmName).rules;
       expect([...listed.keys()].sort(), packId).toEqual(shipped.map((rule) => rule.id).sort());
-      const notRunning = shipped
-        .filter((rule) => rule.on !== false)
-        .map((rule) => listed.get(rule.id)!)
-        .filter((rule) => !rule.on || rule.inactive !== undefined || rule.configError !== null)
-        .map((rule) => `${rule.rule.id}: on ${rule.on}, ${rule.inactive?.reason ?? rule.configError ?? ""}`);
-      expect(notRunning, packId).toEqual([]);
+      pairs.push(...shipped.map((rule) => ({ shipped: rule, effective: listed.get(rule.id)! })));
     }
+    const lint = lintConfigStatement(screens.questions["confirm-packs"] ?? "");
+    const { unexpected, changedUnnamed } = compareWithLintConfig(pairs, lint);
+    expect(unexpected, "rules that do not run as their pack and the lint config set them").toEqual([]);
+    expect(changedUnnamed, "rules turned on and off from their pack's value that set-up's lint config lines do not name, against the counts it gave").toEqual(lint.counted);
   });
 
-  it("checks a session in each coding agent with a TypeScript or JavaScript rule of the recommended packs", async () => {
+  it.runIf(covered)("checks a session in each coding agent with a rule of the recommended packs, in the repository's own language", async () => {
     const api = daemonClient(installed());
     const { rules } = await repositoryRules();
     // A rule that steers here and ships, in the installed pack, an example of what it catches and its fix, both in the
-    // folder its pack was added at. One whose examples are TypeScript, then JavaScript, the repository's own languages,
-    // so a grammar of theirs that does not load fails here; another language only when no such rule ships.
+    // folder its pack was added at. One whose examples are in the repository's own language, so a grammar of its that
+    // does not load fails here; another language only when no such rule ships.
     const steering = new Map(rules.filter((rule) => rule.source.kind === "pack" && rule.on && rule.mode === "steer" && rule.inactive === undefined).map((rule) => [rule.rule.id, rule.folder]));
     const checked = (rule: PackRule): boolean => {
       const folder = steering.get(rule.id);
       return folder !== undefined && rule.examples !== undefined && inFolder(rule.examples.caught.path, folder) && inFolder(rule.examples.passes.path, folder);
     };
-    const languageRank = (rule: PackRule): number => {
-      const paths = [rule.examples!.caught.path, rule.examples!.passes.path];
-      if (paths.every((path) => /\.tsx?$/u.test(path))) return 0;
-      return paths.every((path) => /\.jsx?$/u.test(path)) ? 1 : 2;
-    };
+    const languageRank = (rule: PackRule): number => ([rule.examples!.caught.path, rule.examples!.passes.path].every((path) => language.test(path)) ? 0 : 1);
     const [rule] = [...(await recommended()).keys()]
       .flatMap((npmName) => installedPack(npmName).rules)
       .filter(checked)
       .sort((a, b) => languageRank(a) - languageRank(b) || a.id.localeCompare(b.id));
     expect(rule, "a steering rule with examples in the recommended packs").toBeDefined();
-    const language = languageRank(rule!) < 2 ? "a TypeScript or JavaScript rule" : "no TypeScript or JavaScript rule ships examples, so another language's rule";
-    if (languageRank(rule!) === 2) console.warn(`fresh-install: ${language}: ${rule!.id}`);
+    const ruleLanguage = languageRank(rule!) === 0 ? `a rule in the ${kind} repository's own language` : `no rule in the ${kind} repository's own language ships examples, so another language's rule`;
+    if (languageRank(rule!) === 1) console.warn(`fresh-install: ${ruleLanguage}: ${rule!.id}`);
     const { caught, passes } = rule!.examples!;
 
     for (const host of HOSTS) {
@@ -182,14 +242,35 @@ describe("fresh install of the candidate", () => {
       const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions");
       expect(sessions.map((recorded) => recorded.sessionId), host).toContain(sessionId);
 
-      const steered = await session.write(caught.path, caught.text);
-      expect(steered.steered, `${host} on ${language}, ${rule!.id}'s caught example ${caught.path}:\n${steered.output}`).toBe(true);
+      // The steer comes in the edit's turn, or at the next call when the audit outlasts the hook's wait.
+      const caughtTurn = await session.write(caught.path, caught.text);
+      const steered = caughtTurn.steered ? caughtTurn : await session.shell("git status --short");
+      expect(steered.steered, `${host} on ${ruleLanguage}, ${rule!.id}'s caught example ${caught.path}:\n${caughtTurn.output}\n${steered.output}`).toBe(true);
       expect(steered.output, host).toContain(rule!.id);
       const fixed = await session.write(passes.path, passes.text);
-      expect(fixed.steered, `${host} on ${language}, ${rule!.id}'s fix ${passes.path}:\n${fixed.output}`).toBe(false);
+      expect(fixed.steered, `${host} on ${ruleLanguage}, ${rule!.id}'s fix ${passes.path}:\n${fixed.output}`).toBe(false);
       await session.stop();
     }
 
+    const summary = await installed().rerail(["session", "claude-code", "fresh-install-claude-code"]);
+    expect(summary.status, summary.stderr).toBe(0);
+    expect(summary.stdout).toContain("Rerail is on in this repo");
+  });
+
+  it.runIf(!covered)("checks a session in each coding agent in the repository no pack covers, with no rule to steer it", async () => {
+    const api = daemonClient(installed());
+    const { rules } = await repositoryRules();
+    expect(rules.filter((rule) => rule.on).map((rule) => rule.rule.id), "the rules on in the repository").toEqual([]);
+    for (const host of HOSTS) {
+      const sessionId = `fresh-install-${host}`;
+      const session = scriptedSession(installed(), host, sessionId);
+      await session.start();
+      const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions");
+      expect(sessions.map((recorded) => recorded.sessionId), host).toContain(sessionId);
+      const written = await session.write(`cmd/${host}/main.go`, "package main\n\nfunc main() { println(1) }\n");
+      expect(written.steered, `${host}'s write in a repository with no rule on:\n${written.output}`).toBe(false);
+      await session.stop();
+    }
     const summary = await installed().rerail(["session", "claude-code", "fresh-install-claude-code"]);
     expect(summary.status, summary.stderr).toBe(0);
     expect(summary.stdout).toContain("Rerail is on in this repo");

@@ -53,21 +53,25 @@ export function breakingFile(rule: CreatedRule): { path: string; text: string } 
 
 /**
  * Where a candidate that predates the approval guard's removal holds a rule that steers in Log until a person approves
- * it (`rerail rules approve <id>`), a person approves it. A later candidate steers it at once, and nothing is run.
+ * it (`rerail rules approve <id>`), a person approves it, in `options.cwd` (the sandbox's repository by default). A
+ * later candidate steers it at once, and nothing is run.
  */
-export async function approveWhereAsked(sandbox: Sandbox, rule: CreatedRule): Promise<void> {
+export async function approveWhereAsked(sandbox: Sandbox, rule: CreatedRule, options: { cwd?: string } = {}): Promise<void> {
   if (rule.mode !== "steer" || !(await candidatePredatesApprovalRemoval(sandbox))) return;
-  const approved = await sandbox.rerail(["rules", "approve", rule.id]);
+  const approved = await sandbox.rerail(["rules", "approve", rule.id], options);
   expect(approved.status, `rerail rules approve ${rule.id}\n${approved.stdout}\n${approved.stderr}`).toBe(0);
 }
 
-/** A person tests `rule`'s draft and adds it to the sandbox's repository, then approves it where the candidate asks. */
-export async function addCreatedRule(sandbox: Sandbox, rule: CreatedRule): Promise<void> {
+/**
+ * A person tests `rule`'s draft and adds it to the repository at `options.cwd` (the sandbox's repository by default),
+ * then approves it where the candidate asks.
+ */
+export async function addCreatedRule(sandbox: Sandbox, rule: CreatedRule, options: { cwd?: string } = {}): Promise<void> {
   const draft = join(sandbox.root, `${rule.id.slice("local:".length)}.json`);
   writeFileSync(draft, JSON.stringify(draftOf(rule), null, 2));
   for (const step of ["test", "add"]) {
-    const ran = await sandbox.rerail(["rules", step, draft]);
+    const ran = await sandbox.rerail(["rules", step, draft], options);
     expect(ran.status, `rerail rules ${step} ${draft}\n${ran.stdout}\n${ran.stderr}`).toBe(0);
   }
-  await approveWhereAsked(sandbox, rule);
+  await approveWhereAsked(sandbox, rule, options);
 }
