@@ -118,7 +118,7 @@ What Rerail deliberately does not do, as stated in the code or docs or following
   `rerail rules add` or `rerail reset`, and edit the database, managed install or model directory.
   [privacy.md](privacy.md) says so for the capability.
 - `block` mode is not built; everywhere it is set says the rule steers instead.
-- Rerail redacts secrets it recognizes, by format or secret-like key, before anything reaches disk.
+- Rerail redacts secrets it recognizes, by format or secret-like key, in the writes T6 lists, before they reach disk.
 - Writers use `secure_delete`, and `rerail reset` and `rerail scrub` rewrite the file.
 - A daemon other machines can reach refuses to start without `--tls-cert`/`--tls-key`, unless `--insecure-http` is
   passed.
@@ -693,16 +693,16 @@ boundary judges paths by secret-like name and, where a checkout is known, by sym
 
 ### T6: Secrets at rest
 
-Rerail redacts secrets it recognizes before anything reaches disk, and can erase or scrub stored history. Secrets in
-unknown formats can still be stored, and nothing is encrypted at rest ([privacy.md](privacy.md)).
+Rerail redacts secrets it recognizes in the writes listed below before they reach disk, and can erase or scrub stored
+history. Secrets in unknown formats can still be stored, and nothing is encrypted at rest ([privacy.md](privacy.md)).
 
 <details>
 <summary>Redaction</summary>
 
-**Redaction before disk** (`src/engine/secret-scrub.ts`). The scrubber covers every disk write: stored events (prompts,
-replies, tool inputs and outputs, errors), ledger entries, held steers (`<host>-pending/*.json`), stored findings and
-audit errors, work-link URLs, and Rerail's `daemon.log` lines. Rule matching and steers use the original text in
-memory. It redacts:
+**Redaction before disk** (`src/engine/secret-scrub.ts`). The scrubber covers these disk writes: stored events (prompts,
+replies, tool inputs and outputs, errors), ledger entries except the text of a conversation rule added to the session,
+held steers (`<host>-pending/*.json`), stored findings and audit errors, work-link URLs, and Rerail's `daemon.log`
+lines. Rule matching and steers use the original text in memory. It redacts:
 
 - **Known formats**, as `[redacted:<kind>:<6 hex of sha256>]`: cloud, Git host, chat, payment and AI provider keys
   and tokens, private keys, JWTs, URL passwords, `Authorization` credentials. Patterns start at a token boundary and
@@ -732,8 +732,8 @@ memory. It redacts:
   preimage does, so a file changed meanwhile drops it.
 - **Erasure.** Database writers use `secure_delete`. `rerail reset` checkpoints the WAL, runs `VACUUM`, and checkpoints
   again, so deleted history cannot be read back from the file.
-- **History stored by older versions.** `rerail scrub` redacts the database, its pre-update copy, every recorded
-  checkout's ledgers and held steers, and `daemon.log`, then rewrites the database file. In a records folder or
+- **History stored by older versions.** `rerail scrub` redacts those writes in the database, its pre-update copy, every
+  recorded checkout's ledgers and held steers, and `daemon.log`, then rewrites the database file. In a records folder or
   held-steer folder this account may not list (one another account shares), it scrubs those of the sessions the
   database records and names the folder in its summary; what a session it does not record left there stays. Daemon
   and sessions keep running: ledgers and `daemon.log` are rewritten in place, never through a symlink, without losing
@@ -753,6 +753,15 @@ memory. It redacts:
 - Lines that native code or Node's uncaught-error report write straight to `daemon.log` are not redacted.
 - `<root>/cursor-pending/<sha>.json.transcript` keeps the last assistant reply unredacted, because the runtime replays
   it as turn-end text for conversation rules. Cursor keeps the same reply in its own transcript file.
+- A rule in your library is stored as written in `rerail.sqlite`, however you or a coding agent add it:
+  `rerail rules add` (which `/rerail-create` runs), `rerail rules import`, the API's `PUT /api/library-rules/{id}` or
+  the MCP tool `library_rules_upsert`. A `.rerail` rule is also written as its file in `created-rules/` beside the
+  database, where the engine reads it. `rerail scrub` leaves both, so a key written into a rule's title, description,
+  pattern or message stays.
+- A conversation rule added to one session is written to the session ledger whole, as made (its title, reference and
+  steer text included), and `rerail scrub` leaves it; a session resumed from the ledger gets the rule back as made.
+  Only a program that runs the package's exported `RerailRuntime` with `RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1` adds
+  one; OMP and Pi keep theirs in their own session files.
 - Assigned values made of words joined by `_`, `-`, `.` or camel case are kept, so `correct-horse-battery-staple`
   assigned to `password` is stored.
 - Plain `rerail install --remove` still moves the database to `~/.rerail-clean-YYYYMMDD`, and `rerail scrub` does not

@@ -1,0 +1,44 @@
+{
+  "format": "rerail.rule-pack/v1",
+  "id": "python-practice",
+  "name": "Python practice",
+  "category": "language",
+  "covers": "Rerail's own Python rules for timeouts on HTTP calls made through a requests Session.",
+  "reason": "matches Python practice",
+  "match": {
+    "any": [
+      {
+        "files": [
+          "**/*.py"
+        ],
+        "label": "*.py files"
+      }
+    ]
+  },
+  "rules": [
+    {
+      "id": "python-practice-requests-session-without-timeout",
+      "document": "rules/python-practice-requests-session-without-timeout.rerail",
+      "title": "Python practice: an HTTP call on a requests Session without a timeout",
+      "group": "Timeouts and retries",
+      "dimensions": {
+        "risk": "availability",
+        "layer": "code",
+        "severity": "high",
+        "hazard": "http.call-without-timeout"
+      },
+      "mode": "steer",
+      "on": true,
+      "examples": {
+        "caught": {
+          "path": "app/clients.py",
+          "text": "import requests\n\n\nclass ApiClient:\n    def __init__(self, base):\n        self.base = base\n        self.session = requests.Session()\n\n    def get_item(self, pk):\n        return self.session.get(f\"{self.base}/items/{pk}\")\n"
+        },
+        "passes": {
+          "path": "app/clients.py",
+          "text": "import requests\n\n\nclass ApiClient:\n    def __init__(self, base):\n        self.base = base\n        self.session = requests.Session()\n\n    def get_item(self, pk):\n        return self.session.get(f\"{self.base}/items/{pk}\", timeout=(3.05, 30))\n"
+        }
+      }
+    }
+  ]
+}
