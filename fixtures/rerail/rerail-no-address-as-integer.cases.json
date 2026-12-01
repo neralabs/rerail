@@ -52,11 +52,11 @@
     },
     {
       "path": "native/crates/slabs/src/lib.rs",
-      "content": "fn view(slot: u32, at: u64) -> SlabRef {\n    SlabRef::new(slot, at)\n}\nfn width(n: u32) -> u64 {\n    n as u64\n}\n"
+      "content": "fn view(d: u32, at: u64) -> Option<Ref> {\n    rerail_blocks::descriptor::refer(d, at)\n}\nfn width(n: u32) -> u64 {\n    n as u64\n}\n"
     },
     {
       "path": "native/crates/metal_programs/src/pp_on.rs",
-      "content": "#[repr(C)]\n#[derive(Clone, Copy)]\nstruct PpBatch {\n    hb: SlabRef,\n    count: u32,\n    pad: u32,\n}\nrerail_device::pod_struct!(PpBatch { hb, count, pad });\n"
+      "content": "#[repr(C)]\n#[derive(Clone, Copy)]\nstruct PpBatch {\n    hb: Ref,\n    count: u32,\n    pad: u32,\n}\nrerail_device::pod_struct!(PpBatch { hb, count, pad });\n"
     },
     {
       "path": "native/crates/vector/src/lib.rs",

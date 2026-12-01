@@ -32,15 +32,15 @@
   "passed": [
     {
       "path": "native/crates/device_metal/src/code_rule_dsl/transducer/packed/join_stages.uglykl",
-      "content": "typedef struct Job {\n    Longs L;\n    SlabRef totals;\n    JobWords at;\n} Job;\nUKL_STATIC_ASSERT(sizeof(Job) == 40, \"Job: size\");\n\n// A job's places, resolved once in registers.\ntypedef struct JobR { JSPACE uint32_t* totals; } JobR;\nUKL_INLINE JobR job_r(UklSlabs s, JSPACE const Job* j) { JobR r; r.totals = (JSPACE uint32_t*)ukl_slab_at(s, j->totals); return r; }\n"
+      "content": "typedef struct Job {\n    Longs L;\n    Ref totals;\n    JobWords at;\n} Job;\nUKL_STATIC_ASSERT(sizeof(Job) == 40, \"Job: size\");\n\n// A job's places, resolved once in registers.\ntypedef struct JobR { JSPACE uint32_t* totals; } JobR;\nUKL_INLINE JobR job_r(UklSlabs s, JSPACE const Job* j) { JobR r; r.totals = (JSPACE uint32_t*)ukl_slab_at(s, j->totals); return r; }\n"
     },
     {
       "path": "native/crates/ukl/lib/ukl/memory.h",
       "content": "#define __UKL_OFF(t, a) ((uint32_t)(((uint64_t)(t) + (uint64_t)(a)) & 7u))\nUKL_INLINE UKL_GLOBAL uint32_t* ukl_word_at(UKL_GLOBAL const uint8_t* t, uint32_t a) { return (UKL_GLOBAL uint32_t*)(t + a); }\n"
     },
     {
-      "path": "native/crates/ukl/lib/ukl/slabs.h",
-      "content": "UKL_INLINE UKL_GLOBAL uint8_t* ukl_slab_at(UklSlabs s, SlabRef r) {\n    return r == 0ul ? (UKL_GLOBAL uint8_t*)0 : ukl_slab(s, ukl_slab_slot(r)) + ukl_slab_offset(r);\n}\n"
+      "path": "native/crates/ukl/lib/ukl/blocks.h",
+      "content": "UKL_INLINE CLIF_BLOCK_SPACE uint8_t* ukl_ref(UklBlocks B, uint64_t r) {\n    return r == 0ul ? (CLIF_BLOCK_SPACE uint8_t*)0 : ukl_block(B, (uint32_t)(r >> 32)) + (uint32_t)r;\n}\n"
     },
     {
       "path": "native/crates/metal/src/pp_eval.uglykl",

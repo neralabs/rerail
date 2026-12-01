@@ -330,8 +330,8 @@ impl Program {
     }
 }
 
-/// The slabs a launch binds (`UKL_SLAB_SLOTS`, `<ukl/slabs.h>`).
-pub const SLAB_SLOTS: usize = 8;
+/// The most block slots a kernel binds (`UKL_BLOCK_SLOTS`, `<ukl/blocks.h>`).
+pub const BLOCK_SLOTS: usize = 20;
 
 /// One launch of a kernel on a queue, its arguments bound by name. The first binding that fails is the launch's error.
 pub struct Launch<'a, B: GridBindContext> {
@@ -399,19 +399,20 @@ impl<B: GridBindContext> Launch<'_, B> {
         self
     }
 
-    /// The slabs the kernel reaches by `SlabRef` (`<ukl/slabs.h>`, decision 0749), by slot: `slab0` is `slabs[0]`
-    /// (the launch's own block), and a slot past them is bound to slot 0's.
-    pub fn slabs(mut self, slabs: &[&BufferRef]) -> Self {
-        // The kernel's slots: eight (`UKL_SLABS`) or four (`UKL_SLABS4`).
-        let slots = (0..SLAB_SLOTS).take_while(|k| self.function.get_argument_info().iter().any(|a| a.name == format!("slab{k}"))).count();
-        if slabs.is_empty() || slabs.len() > slots {
-            self.error.get_or_insert(format!("{} slabs: the kernel binds 1 to {slots}", slabs.len()));
+    /// The blocks the kernel reaches by reference (`<ukl/blocks.h>`, decision 0749), by slot: `blk0` is
+    /// `blocks[0]`, a slot past them bound to slot 0's, and `row` their descriptors' row (`blkd`: two words a slot of
+    /// `BLOCK_SLOTS`, each block's descriptor and its buffer's offset from its first byte; 0 past the used slots).
+    pub fn blocks(mut self, blocks: &[&BufferRef], row: &BufferRef) -> Self {
+        // The kernel's slots: `UKL_BLOCKS` (20), `UKL_BLOCKS8` or `UKL_BLOCKS3`.
+        let slots = (0..BLOCK_SLOTS).take_while(|k| self.function.get_argument_info().iter().any(|a| a.name == format!("blk{k}"))).count();
+        if blocks.is_empty() || blocks.len() > slots {
+            self.error.get_or_insert(format!("{} blocks: the kernel binds 1 to {slots}", blocks.len()));
             return self;
         }
         for k in 0..slots {
-            self = self.buffer(&format!("slab{k}"), slabs.get(k).unwrap_or(&slabs[0]));
+            self = self.buffer(&format!("blk{k}"), blocks.get(k).unwrap_or(&blocks[0]));
         }
-        self
+        self.buffer("blkd", row)
     }
 
     /// A buffer the kernel reaches through an address another buffer holds (`Buffer::device_address`).

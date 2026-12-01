@@ -745,7 +745,7 @@
         },
         "passes": {
           "path": "native/crates/slabs/src/lib.rs",
-          "text": "fn view(slot: u32, at: u64) -> SlabRef {\n    SlabRef::new(slot, at)\n}\nfn width(n: u32) -> u64 {\n    n as u64\n}\n"
+          "text": "fn view(d: u32, at: u64) -> Option<Ref> {\n    rerail_blocks::descriptor::refer(d, at)\n}\nfn width(n: u32) -> u64 {\n    n as u64\n}\n"
         }
       }
     },
@@ -766,7 +766,7 @@
         },
         "passes": {
           "path": "native/crates/device_metal/src/code_rule_dsl/transducer/packed/join_stages.uglykl",
-          "text": "typedef struct Job {\n    Longs L;\n    SlabRef totals;\n    JobWords at;\n} Job;\nUKL_STATIC_ASSERT(sizeof(Job) == 40, \"Job: size\");\n\n// A job's places, resolved once in registers.\ntypedef struct JobR { JSPACE uint32_t* totals; } JobR;\nUKL_INLINE JobR job_r(UklSlabs s, JSPACE const Job* j) { JobR r; r.totals = (JSPACE uint32_t*)ukl_slab_at(s, j->totals); return r; }\n"
+          "text": "typedef struct Job {\n    Longs L;\n    Ref totals;\n    JobWords at;\n} Job;\nUKL_STATIC_ASSERT(sizeof(Job) == 40, \"Job: size\");\n\n// A job's places, resolved once in registers.\ntypedef struct JobR { JSPACE uint32_t* totals; } JobR;\nUKL_INLINE JobR job_r(UklSlabs s, JSPACE const Job* j) { JobR r; r.totals = (JSPACE uint32_t*)ukl_slab_at(s, j->totals); return r; }\n"
         }
       }
     }

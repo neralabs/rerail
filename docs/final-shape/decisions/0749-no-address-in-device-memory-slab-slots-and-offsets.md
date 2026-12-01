@@ -142,6 +142,34 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    digest (`codes <slot> <digest>`), and a slot it could not write as `unresolved_in <slot> <descriptor> <why>`; the
    arena on Metal, device-only, is found as the program's `counts` region by its device address. No relocations
    file: the join lab rebinds the same slots on its own buffers and the references resolve unchanged.
+   3'c. Done: every other kernel that read documents through a table of bases binds their blocks. The tape's reads
+   (`device_tape.h`) take `TapeBlocks`, the kernel's `UklBlocks` by address (`ukl_block_in`: ukl-vec's Rust takes no
+   aggregate by value), in place of the `chunk` table (`DocBase`). The label passes' kernels and `anchor_selection`
+   bind `UKL_BLOCKS8`; the packed batch (`run_batch`, `label_sweep`), at Metal's 31 buffers, binds `UKL_BLOCKS3` in
+   place of its four rows that were all the table (`nodes`, `children`, `source`, `lineStarts`). The preprocessor's
+   `pp_run` binds `UKL_BLOCKS` in place of `data` (`PpData`). A kernel of fewer slots binds the same `UklBlocks` and
+   the same 20-slot row; the used slots come first, and the search ends at the first unused one. The host's side
+   is `slabs::DocBlocks` (`blocks_of`, `DocTable::bind`, `pp_eval::Unit::data`): each block a buffer from its first
+   byte (its slab's buffer, as a range where the block starts inside it), its row a pool lease; more blocks than a
+   kernel binds is refused. `slabs::bases_of` is removed. ukl-aot's label batch lays its documents in one block, as
+   the residency lays documents in a slab, and the label passes' Rust (`label_parents_w8`, `label_leaves_w8`, the
+   32-lane ones) is written again from the new source. That found a fault of ukl-vec's Rust (`rs.rs`): a thread's
+   structure in memory (an address-taken local, here the kernel's `UklBlocks`) lived in the chunk's frame, so in a
+   function with barriers a later phase read a new frame's zeros through the pointer kept from the first. Such a
+   structure now lives in the chunk's saved state, its address the same in every phase; one copied whole from a
+   call's result and only read (the kernel's blocks) is one row there for every lane, copied once, not a row a lane.
+   The kernels of at most eight slots hold `UklBlocks8` (eight blocks and the row), not the twenty slots' struct:
+   the parents' guard (`the_label_passes_parents_take_no_more_instructions`) holds at its 114 instructions a node.
+   A block slot is every block a kernel reaches, read or written, so a launch binds its slots as read
+   (`GridComputeFunctionArgument::pins_written`, one rule for the join's launches and the device's binds); what writes
+   a block pins it as its own work's write (a join's job, `Pass::hold_for_later`). Since step 3'b each launch pinned
+   every block it bound as written, and a block only read moved its version
+   (`a_kernels_write_moves_its_blocks_version_and_a_read_does_not`).
+   `SlabRef`, `<ukl/slabs.h>` and the launches' `slabs()` (step 1) are removed: a reference is 0740's, resolved by
+   `<ukl/blocks.h>`; `a_kernel_reaches_other_blocks_by_their_descriptors` replaces the slab-slot test, and the
+   launches bind with `blocks()`. The two rules name references and blocks.
+   Left: the 16z cache's offset from its tape (`DocView::side`, `zcache_for`) is a difference of two buffers' device
+   addresses; the cache becomes a block of its own, named by a reference.
 3. The join program: `Job` and its records of `SlabRef`s; the kernels bind slots and resolve at a job's start; size
    scripts, sort and scan descriptors by slot and offset; `Rebase`/`readdress` removed.
 4. The atoms directory, the `has` sets, the fused joins' job table.

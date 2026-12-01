@@ -368,10 +368,14 @@ fn the_label_passes_parents_on_the_cpu_device_are_the_hosts() {
         let (views, shape) = unsafe {
             (std::slice::from_raw_parts(b.views.as_ptr().cast::<u32>(), size_of_val(&b.views[..]) / 4), std::slice::from_raw_parts((&raw const shape).cast::<u8>(), size_of::<crate::label::Shape>()))
         };
-        let (vb, cb, pb) = (buffer_of(views).unwrap(), buffer_of(&d.bytes).unwrap(), buffer_of(&vec![0u32; 32 * words as usize]).unwrap());
-        // The batch's table of bases (decision 0740): word 1 the document's bytes on the device, as `Batch` numbers it.
-        let bases = buffer_of(&[0u64, cb.device_address().expect("a buffer with an address")]).unwrap();
-        launch(&q, k).buffer("docs", &vb).buffer("parents", &pb).bytes("shape", shape).buffer("chunk", &bases).uses_read(&cb).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
+        let (vb, cb, pb) = (buffer_of(views).unwrap(), buffer_of(b.bytes()).unwrap(), buffer_of(&vec![0u32; 32 * words as usize]).unwrap());
+        // The batch's block in every slot, and its row (decision 0749): slot 0 is the block, as `Batch` numbers it.
+        let row = buffer_of(&b.row).unwrap();
+        let mut l = launch(&q, k).buffer("docs", &vb).buffer("parents", &pb).bytes("shape", shape);
+        for s in 0..crate::label::SLOTS {
+            l = l.buffer(&format!("blk{s}"), &cb);
+        }
+        l.buffer("blkd", &row).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
         q.flush().await_().unwrap();
         let got = read::<u32>(&pb, d.nodes() as usize);
         let want = crate::parent::scalar(d);
@@ -409,10 +413,14 @@ fn the_label_passes_leaves_are_the_cpu_devices() {
         let (views, shape) = unsafe {
             (std::slice::from_raw_parts(b.views.as_ptr().cast::<u32>(), size_of_val(&b.views[..]) / 4), std::slice::from_raw_parts((&raw const shape).cast::<u8>(), size_of::<crate::label::Shape>()))
         };
-        let (vb, tb, cb, lb) = (buffer_of(views).unwrap(), buffer_of(&tests).unwrap(), buffer_of(&d.bytes).unwrap(), buffer_of(&vec![0u32; got.len()]).unwrap());
-        // The batch's table of bases (decision 0740): word 1 the document's bytes on the device, as `Batch` numbers it.
-        let bases = buffer_of(&[0u64, cb.device_address().expect("a buffer with an address")]).unwrap();
-        launch(&q, k).buffer("docs", &vb).buffer("tests", &tb).buffer("leaves", &lb).bytes("shape", shape).buffer("chunk", &bases).uses_read(&cb).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
+        let (vb, tb, cb, lb) = (buffer_of(views).unwrap(), buffer_of(&tests).unwrap(), buffer_of(b.bytes()).unwrap(), buffer_of(&vec![0u32; got.len()]).unwrap());
+        // The batch's block in every slot, and its row (decision 0749): slot 0 is the block, as `Batch` numbers it.
+        let row = buffer_of(&b.row).unwrap();
+        let mut l = launch(&q, k).buffer("docs", &vb).buffer("tests", &tb).buffer("leaves", &lb).bytes("shape", shape);
+        for s in 0..crate::label::SLOTS {
+            l = l.buffer(&format!("blk{s}"), &cb);
+        }
+        l.buffer("blkd", &row).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
         q.flush().await_().unwrap();
         let want = read::<u32>(&lb, got.len());
         assert!(want.iter().any(|&w| w != 0), "{}: no test held", d.name);

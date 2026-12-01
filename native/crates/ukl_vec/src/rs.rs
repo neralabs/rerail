@@ -293,6 +293,10 @@ struct Em<'a> {
     /// A thread's structures held in memory of the chunk's (`mem`), by instance and variable: the Rust name of their
     /// bytes, a row a lane (`[[u8; size]; W]`), and the size.
     mems: HashMap<(u32, u32), (String, u32)>,
+    /// In a function with phases, its structures read where a call's result lies (`aliases`), by instance and
+    /// variable: the Rust name of their bytes in the chunk's saved state, one row for every lane, where the call's
+    /// result is copied once (a later phase's frame has not the first's).
+    state_aliases: HashMap<(u32, u32), String>,
     /// The function being written's parameters of consecutive lanes: of a chunk known to cross no `2^K`
     /// (`Sh::Run`), each one's `K`; of any (`Sh::Iota`), each one's function and parameter number.
     runs: HashMap<String, u32>,
@@ -392,7 +396,7 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, one: bo
             bodies.insert(v.w(i, 0), i);
         }
     }
-    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / 4, bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), wide: HashSet::new() };
+    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / 4, bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), state_aliases: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), wide: HashSet::new() };
     if !e.v.is_empty() && e.v.kind(0) == Kind::Func && e.v.w(0, 2) > 0 {
         e.shared = Some(e.v.w(0, 4));
     }
@@ -1110,7 +1114,33 @@ impl Em<'_> {
     /// a field (`locals` declares each field a variable of its own, and the state keeps each), anything else one.
     fn kept_slots(&self, id: u32) -> usize {
         let b = self.bodies[&id];
-        self.kept(id).into_iter().map(|off| [true, false].map(|alias| self.fields(b, off, alias).map_or(1, |f| f.len())).into_iter().max().unwrap_or(1)).sum()
+        self.kept(id)
+            .into_iter()
+            .map(|off| match self.mem_size(b, off) {
+                // A thread's structure in memory: its rows, in the state itself (`locals`); one read where a call's
+                // result lies, its variable's slot too.
+                Some(size) if !self.aliasable(b, off) => self.mem_slots(size),
+                Some(size) if self.copied_from_call(b, off) => self.mem_slots(size) + 1,
+                Some(_) => 1,
+                None => [true, false].map(|alias| self.fields(b, off, alias).map_or(1, |f| f.len())).into_iter().max().unwrap_or(1),
+            })
+            .sum()
+    }
+
+    /// Variable `off` of function `f` as a thread's structure kept in memory (`locals`' `mems` and `state_aliases`:
+    /// neither fields nor an array, more than 8 bytes): its size.
+    fn mem_size(&self, f: usize, off: u32) -> Option<u32> {
+        if [true, false].iter().any(|&alias| self.fields(f, off, alias).is_some()) || self.array(f, off).is_some() {
+            return None;
+        }
+        let i = (f + 1..f + self.v.size(f)).find(|&i| self.v.kind(i) == Kind::Local && self.vid(i) == off)?;
+        let size = self.v.w(i, 1);
+        (size > 8).then_some(size)
+    }
+
+    /// The state's slots a thread's structure in memory of `size` bytes takes: its row of each lane.
+    fn mem_slots(&self, size: u32) -> usize {
+        (size as usize * self.w as usize).div_ceil(self.slot())
     }
 
     /// A chunk's saved state of function `id`'s phases: its lanes that go on, then each variable kept.
@@ -1265,7 +1295,7 @@ impl Em<'_> {
         self.hoisted.clear();
         self.valid = valid.iter().map(|&k| (k, 1)).collect();
         // Its variables, each declared once at its start (a scope's are its function's in C's sense here).
-        let locals = self.locals(n, ctx, &params)?;
+        let locals = self.locals(n, ctx, &params, phases.is_some())?;
         // A parameter of a shape its calls give (consecutive lanes, each lane's address) that the function writes, or
         // one of one value it writes each lane's value to (as a pass found): a variable of each lane's, from it.
         for &(off, _) in &params {
@@ -1464,9 +1494,13 @@ impl Em<'_> {
     }
 
     /// Function `n`'s (context `ctx`'s) variables but its parameters, as accessed: each a Rust variable.
-    fn locals(&mut self, n: usize, ctx: u32, params: &[(u32, M)]) -> R<Vec<Var>> {
+    /// In a function with phases (`phased`), a thread's structure in memory lives in the chunk's saved state, after
+    /// its variables' slots: its address, which a pointer kept across a barrier holds, is the same in every phase,
+    /// and its bytes are kept with it (in the frame, a later phase's call would read a new frame's zeros).
+    fn locals(&mut self, n: usize, ctx: u32, params: &[(u32, M)], phased: bool) -> R<Vec<Var>> {
         let mut out: BTreeMap<u32, Var> = BTreeMap::new();
         let mut arrays = std::collections::BTreeSet::new();
+        let mut in_state: Vec<(String, u32)> = Vec::new();
         let end = n + self.v.size(n);
         for i in n + 1..end {
             if self.v.kind(i) != Kind::Local {
@@ -1499,9 +1533,17 @@ impl Em<'_> {
             }
             // A thread's structure of other uses (copied into more than once, its address passed): its bytes, a row
             // a lane, read and written as memory is.
+            if self.v.w(i, 1) > 8 && self.aliasable(n, off) && phased && self.copied_from_call(n, off) {
+                in_state.push((format!("x{off}_st"), self.v.w(i, 1)));
+                self.state_aliases.insert((ctx, off), format!("x{off}_st"));
+            }
             if self.v.w(i, 1) > 8 && !self.aliasable(n, off) {
                 let (name, size) = (format!("x{off}"), self.v.w(i, 1));
-                self.line(format!("let mut {name} = [[0u8; {size}]; {}];", self.w));
+                if phased {
+                    in_state.push((name.clone(), size));
+                } else {
+                    self.line(format!("let mut {name} = [[0u8; {size}]; {}];", self.w));
+                }
                 self.mems.insert((ctx, off), (name, size));
                 arrays.insert(off);
                 continue;
@@ -1517,6 +1559,14 @@ impl Em<'_> {
             let lanes = self.lanes.get(&(ctx, off)).copied().unwrap_or(false);
             let iota = !lanes && m.bytes() == 4 && self.iotas.contains(&(ctx, off));
             out.insert(off, Var { name: format!("x{off}"), m, lanes, iota, fixed: self.refs.get(&(ctx, off)).cloned() });
+        }
+        // After the lanes' slot and each variable's (`kept_slots` counts them all). Not zeroed: a C local's bytes are
+        // what it writes first.
+        let mut at = (1 + out.len()) * self.slot();
+        for (name, size) in in_state {
+            let ty = format!("[[u8; {size}]; {}]", self.w);
+            self.line(format!("let {name}: &mut {ty} = &mut *(st.add({at}) as *mut {ty});"));
+            at += self.mem_slots(size) * self.slot();
         }
         for (off, var) in &out {
             self.vars.insert((ctx, *off), var.clone());
@@ -1612,6 +1662,16 @@ impl Em<'_> {
 
     /// Whether variable `off` of function `f` is copied into whole, from memory or a call's result (not another
     /// variable), and only read after (`Kind::Copy`'s alias).
+    /// Whether function `f` copies a call's result whole into its variable `off`.
+    fn copied_from_call(&self, f: usize, off: u32) -> bool {
+        (f + 1..f + self.v.size(f)).any(|i| {
+            self.v.kind(i) == Kind::Copy && {
+                let (d, s) = (self.v.child(i, 0), self.v.child(i, 1));
+                self.v.kind(d) == Kind::Local && self.vid(d) == off && self.v.w(d, 2) == 0 && self.v.kind(s) == Kind::Call
+            }
+        })
+    }
+
     fn aliasable(&self, f: usize, off: u32) -> bool {
         (f + 1..f + self.v.size(f)).any(|i| {
             self.v.kind(i) == Kind::Copy && {
@@ -3284,6 +3344,21 @@ impl Em<'_> {
                     // A call's result: its bytes the call's own, which nothing writes after.
                     if k.is_some_and(|k| self.unwritten(k)) || self.v.kind(src) == Kind::Call {
                         let id = self.vid(dst);
+                        // In a function with phases: one value's bytes into its row in the state, read there in
+                        // every phase.
+                        let a = match (self.state_aliases.get(&(cx.ctx, id)).cloned(), &a) {
+                            (Some(row), V::S(s, m)) if self.v.kind(src) == Kind::Call => {
+                                let s = if *m == M::PTR { s.clone() } else { format!("({s} as usize as *const u8)") };
+                                let at = format!("({row}.as_mut_ptr() as *const u8)");
+                                self.line(format!("core::ptr::copy({s}, {at} as *mut u8, {});", p[0]));
+                                V::S(at, M::PTR)
+                            }
+                            (Some(_), x) if self.v.kind(src) == Kind::Call => {
+                                return err(format!("a structure of each lane's call result in a function with phases: {x:?}"));
+                            }
+                            // A buffer's bytes: read where they lie in every phase.
+                            _ => a,
+                        };
                         self.aliases.insert((cx.ctx, id));
                         self.vars.insert((cx.ctx, id), Var { name: format!("x{id}"), m: M::PTR, lanes: false, iota: false, fixed: Some(a.clone()) });
                         return Ok(a);

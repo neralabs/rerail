@@ -15,8 +15,8 @@ use rerail_device::compute_kernel_grid::GridBindContext;
 use rerail_device::device::{ComputeFunction, ComputeQueue};
 pub use rerail_device::{Pod, pod_struct};
 
-/// The slabs a launch binds (`UKL_SLAB_SLOTS`).
-pub const SLAB_SLOTS: usize = 8;
+/// The most block slots a kernel binds (`UKL_BLOCK_SLOTS`, `<ukl/blocks.h>`).
+pub const BLOCK_SLOTS: usize = 20;
 pub use rerail_device::device::{Buffer, Device, backend};
 pub use crate::runtime::HostMapped;
 
@@ -285,17 +285,17 @@ impl Launch<'_> {
         self
     }
 
-    /// The slabs the kernel reaches by slot (`<ukl/slabs.h>`, decision 0749), in slot order: `slab0` is `slabs[0]`,
-    /// and a slot past them is bound to slot 0's buffer.
-    pub fn slabs(mut self, slabs: &[Buffer]) -> Self {
-        // The kernel's slots: eight (`UKL_SLABS`) or four (`UKL_SLABS4`). A table of more than it binds is refused
-        // before the launch (its caller's capacity check); here it is a fault.
-        let slots = (0..SLAB_SLOTS).take_while(|k| self.kernel.get_argument_info().iter().any(|a| a.name == format!("slab{k}"))).count();
-        assert!(!slabs.is_empty() && slabs.len() <= slots, "{} slabs: the kernel binds 1 to {slots}", slabs.len());
+    /// The blocks the kernel reaches by reference (`<ukl/blocks.h>`, decision 0749), in slot order, then their row:
+    /// `bound` as `DocTable::bind` gives them (each of the kernel's slots, then `blkd`). Fewer than the kernel's
+    /// slots are padded with the first; more is a fault (its caller's capacity check refuses them first).
+    pub fn blocks(mut self, bound: &[&Buffer]) -> Self {
+        let slots = (0..BLOCK_SLOTS).take_while(|k| self.kernel.get_argument_info().iter().any(|a| a.name == format!("blk{k}"))).count();
+        let (row, blocks) = bound.split_last().expect("blocks and their row");
+        assert!(!blocks.is_empty() && blocks.len() <= slots, "{} blocks: the kernel binds {slots}", blocks.len());
         for k in 0..slots {
-            self = self.buffer(&format!("slab{k}"), slabs.get(k).unwrap_or(&slabs[0]));
+            self = self.buffer(&format!("blk{k}"), blocks.get(k).unwrap_or(&blocks[0]));
         }
-        self
+        self.buffer("blkd", row)
     }
 
     /// A buffer the kernel only reads through an address another holds (a slab's blocks).

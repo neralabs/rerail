@@ -214,15 +214,16 @@ fn indirect_launch_runs_the_counts_groups_by(way: rerail_device::device::Indirec
     assert_eq!(s[3], 2 * N, "{way:?}: the launch after it read every mark");
 }
 
-const SLABS: &str = r#"
+const BLOCKS: &str = r#"
 #include <ukl/backend.h>
-#include <ukl/slabs.h>
+#include <ukl/blocks.h>
 
-// A directory of tables in other slabs, as a view's directory refers to its tapes: each a slab's slot and an offset
-// (`SlabRef`), and a length. No address is stored: the launch binds the slabs, and the kernel resolves a reference
-// against them into a pointer in a register.
+// A directory of tables in other blocks, as a view's directory refers to its tapes: each a reference (its block's
+// descriptor in the high 32 bits, an offset in the low, decision 0740) and a length. No address is stored: the launch
+// binds the blocks and their descriptors, and the kernel resolves a reference against them into a pointer in a
+// register.
 typedef struct Table {
-    SlabRef words;
+    uint64_t words;
     uint32_t n;
     uint32_t pad;
 } Table;
@@ -232,12 +233,13 @@ UKL_STATIC_ASSERT(sizeof(Table) == 16, "Table: size");
 UKL_DEFINE_KERNEL(device_tests, d_follow,
                   ROBUFFER, Table,    dir, "[2]",
                   RWBUFFER, uint32_t, out, "[2]",
-                  UKL_SLABS,
+                  UKL_BLOCKS3,
                   GID0,     uint32_t, i,   )
 {
     if (i < 2u) {
-        UklSlabs s = UKL_SLABS_BOUND;
-        UKL_GLOBAL const uint32_t* w = (UKL_GLOBAL const uint32_t*)ukl_slab_at(s, dir[i].words);
+        UklBlocks8 B = UKL_BLOCKS3_BOUND;
+        uint64_t r = dir[i].words;
+        UKL_GLOBAL const uint32_t* w = (UKL_GLOBAL const uint32_t*)(ukl_block8_in(&B, (uint32_t)(r >> 32)) + (uint32_t)r);
         uint32_t sum = 0u;
         for (uint32_t k = 0u; k < dir[i].n; k++)
             sum += w[k];
@@ -246,28 +248,33 @@ UKL_DEFINE_KERNEL(device_tests, d_follow,
 }
 "#;
 
-/// A kernel reaches tables in two other slabs by their slots and offsets (`SlabRef`, decision 0749), bound by the
-/// launch: no device address is stored anywhere, so it runs on every backend, OpenCL 1.2's included.
+/// A kernel reaches tables in two other blocks by references (descriptor and offset, decisions 0740, 0749), the
+/// blocks and their descriptors bound by the launch (`<ukl/blocks.h>`): no device address is stored anywhere, so it
+/// runs on every backend, OpenCL 1.2's included. The second block is bound from 16 bytes in, as a lease's range of
+/// its region's buffer is, its row giving that offset.
 #[test]
-fn a_kernel_reaches_other_slabs_by_their_slots() {
-    use rerail_blocks::SlabRef;
+fn a_kernel_reaches_other_blocks_by_their_descriptors() {
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct Table {
-        words: SlabRef,
+        words: u64,
         n: u32,
         pad: u32,
     }
     crate::pod_struct!(Table { words, n, pad });
     let Some(shared) = crate::shared::get() else { return };
     let a = crate::kernels::buffer_of(&(1..=100u32).collect::<Vec<_>>()).unwrap();
-    // The second table 8 words into its slab: an offset, not the slab's start.
+    // The second table 8 words into its block: an offset, not the block's start.
     let b = crate::kernels::buffer_of(&[[0u32; 8].as_slice(), &[7u32; 30]].concat()).unwrap();
-    let p = program("device_tests_slabs.uglykl", SLABS).unwrap_or_else(|e| panic!("{e}"));
-    let dir = crate::kernels::buffer_of(&[Table { words: SlabRef::new(1, 0), n: 100, pad: 0 }, Table { words: SlabRef::new(2, 32), n: 30, pad: 0 }]).unwrap();
+    let p = program("device_tests_blocks.uglykl", BLOCKS).unwrap_or_else(|e| panic!("{e}"));
+    let dir = crate::kernels::buffer_of(&[Table { words: 7 << 32, n: 100, pad: 0 }, Table { words: 9 << 32 | 32, n: 30, pad: 0 }]).unwrap();
+    let mut row = [0u32; 2 * crate::kernels::BLOCK_SLOTS];
+    (row[0], row[1], row[2], row[3]) = (7, 0, 9, 16);
+    let row = crate::kernels::buffer_of(&row).unwrap();
+    let b16 = b.range(16, b.length() - 16);
     let out = crate::kernels::alloc::<u32>(2).unwrap();
     let mut q = crate::device::ComputeQueue::new(&shared.queue);
-    launch(&q, p.function("d_follow").unwrap()).buffer("dir", &dir).buffer("out", &out).slabs(&[&dir, &a, &b]).run(&[1], &[32]).unwrap();
+    launch(&q, p.function("d_follow").unwrap()).buffer("dir", &dir).buffer("out", &out).blocks(&[&a, &b16], &row).run(&[1], &[32]).unwrap();
     q.flush().await_().unwrap();
     assert_eq!(read::<u32>(&out, 2), [5050, 210]);
 }

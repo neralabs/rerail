@@ -108,7 +108,7 @@ UKL_DEFINE_KERNEL(label_passes, label_round,
 // accessors. Nodes are the batch's numbering throughout (labels, texts, records); a step reads
 // its node at `node - doc.node_base`. `head` is the label prefix: {label count, words}, then the
 // labels' bits.
-typedef struct Tree { UKL_GLOBAL const uint8_t* s; DocView d; } Tree;
+typedef struct Tree { TapeBlocks s; DocView d; } Tree;
 UKL_INLINE uint32_t tree_local(Tree t,uint32_t node){return node-t.d.node_base;}
 UKL_INLINE uint32_t tree_global(Tree t,uint32_t here){return here==TAPE_NONE?TAPE_NONE:here+t.d.node_base;}
 UKL_INLINE uint32_t tree_flags(Tree t,uint32_t node){return tape_flags(t.s,t.d,tree_local(t,node));}
@@ -220,7 +220,7 @@ UKL_INLINE void micro_from(uint32_t FRAMES,Tree t,UKL_GLOBAL const uint32_t* hea
 // takes every item step and every round, a lane past the items too: the rounds are the SIMD group's, and what decides
 // them (`item - lane`, `r.total`) is the same on every lane, so the shuffles see the whole group. The queue's turns
 // are each lane's own.
-UKL_INLINE void micro_run(uint32_t FRAMES,UKL_GLOBAL const DocView* docs,UKL_GLOBAL const uint8_t* chunk,UKL_GLOBAL const uint32_t* head,UKL_GLOBAL const MicroPass* passes,UKL_GLOBAL const uint32_t* words,UKL_GLOBAL const uint32_t* items,UKL_GLOBAL uint32_t* scratch,UKL_GLOBAL uint32_t* flags,UKL_GLOBAL const uint32_t* texts,UKL_GLOBAL uint32_t* counts,Shape shape,UKL_GLOBAL MicroFrame* stack,uint32_t tid,uint32_t grid,uint32_t lane,UKL_GLOBAL uint32_t* wstats,MicroQ q __UKL_PARAMS){
+UKL_INLINE void micro_run(uint32_t FRAMES,UKL_GLOBAL const DocView* docs,TapeBlocks chunk,UKL_GLOBAL const uint32_t* head,UKL_GLOBAL const MicroPass* passes,UKL_GLOBAL const uint32_t* words,UKL_GLOBAL const uint32_t* items,UKL_GLOBAL uint32_t* scratch,UKL_GLOBAL uint32_t* flags,UKL_GLOBAL const uint32_t* texts,UKL_GLOBAL uint32_t* counts,Shape shape,UKL_GLOBAL MicroFrame* stack,uint32_t tid,uint32_t grid,uint32_t lane,UKL_GLOBAL uint32_t* wstats,MicroQ q __UKL_PARAMS){
   uint32_t lanes=ukl_max(shape.lanes,1u),limit=shape.itemCount*lanes;
   uint32_t item=tid,round=0u;
   uint64_t mask=0ul;uint32_t pass=0u,file=0u,group=0u;
@@ -630,11 +630,13 @@ UKL_DEFINE_KERNEL(label_passes, label_micro,
                   RWBUFFER, uint32_t,   qcontrol, "[5]",
                   RWBUFFER, uint32_t,   qitems,   "[shape.queue * 20]",
                   RWBUFFER, uint32_t,   wstats,   "[3 * passes]",
-                  ROBUFFER, uint8_t,    chunk,    "[block]",
+                  UKL_BLOCKS8,
                   GID0,     uint32_t,   tid,      ,
                   GSZ0,     uint32_t,   grid,     ,
                   LANE,     uint32_t,   lane,     )
 {
+ // The batch's documents' blocks (decision 0749), in registers.
+ UklBlocks8 chunkBlocks=UKL_BLOCKS8_BOUND;TapeBlocks chunk=&chunkBlocks;
   MicroQ q={qslots,qcontrol,qitems,shape.queue,0u,0u,items};
   micro_run(shape.frames,docs,chunk,head,passes,words,items,scratch,flags,texts,counts,shape,stacks+tid*shape.frames,tid,grid,lane,wstats,q __UKL_ARGS);
 }
@@ -654,7 +656,7 @@ UKL_INLINE uint32_t group_mask(uint32_t index,uint32_t first,uint32_t end){
   return (to-from==32u)?0xffffffffu:(((1u<<(to-from))-1u)<<from);
 }
 
-UKL_INLINE void label_group_run(uint32_t FRAMES,UKL_GLOBAL MicroFrame* stack,UKL_GLOBAL const DocView* docs,UKL_GLOBAL const uint8_t* chunk,UKL_GLOBAL const uint32_t* head,UKL_GLOBAL const MicroPass* passes,UKL_GLOBAL const uint32_t* words,UKL_GLOBAL const uint32_t* items,UKL_GLOBAL uint32_t* scratch,UKL_GLOBAL uint32_t* flags,UKL_GLOBAL const uint32_t* texts,UKL_GLOBAL uint32_t* counts,UKL_GLOBAL const GroupLevel* levels,UKL_GLOBAL const Op* ops,Shape shape,uint32_t file,uint32_t lane,uint32_t width,uint32_t simdLane,UKL_LOCAL uint32_t* changed __UKL_PARAMS){
+UKL_INLINE void label_group_run(uint32_t FRAMES,UKL_GLOBAL MicroFrame* stack,UKL_GLOBAL const DocView* docs,TapeBlocks chunk,UKL_GLOBAL const uint32_t* head,UKL_GLOBAL const MicroPass* passes,UKL_GLOBAL const uint32_t* words,UKL_GLOBAL const uint32_t* items,UKL_GLOBAL uint32_t* scratch,UKL_GLOBAL uint32_t* flags,UKL_GLOBAL const uint32_t* texts,UKL_GLOBAL uint32_t* counts,UKL_GLOBAL const GroupLevel* levels,UKL_GLOBAL const Op* ops,Shape shape,uint32_t file,uint32_t lane,uint32_t width,uint32_t simdLane,UKL_LOCAL uint32_t* changed __UKL_PARAMS){
   UKL_GLOBAL uint32_t* labels=(UKL_GLOBAL uint32_t*)(head+2);
   DocView own=docs[file];
   Tree t={chunk,own};
@@ -736,13 +738,15 @@ UKL_DEFINE_KERNEL(label_passes, label_group,
                   ROBUFFER, Op,         ops,      "[ops]",
                   ARGS,     Shape,      shape,    ,
                   RWBUFFER, MicroFrame, stacks,   "[threads * shape.frames]",
-                  ROBUFFER, uint8_t,    chunk,    "[block]",
+                  UKL_BLOCKS8,
                   SHARED,   uint32_t,   changed,  1,
                   TGID0,    uint32_t,   file,     ,
                   LID0,     uint32_t,   lane,     ,
                   LSZ0,     uint32_t,   width,    ,
                   LANE,     uint32_t,   simdLane, )
 {
+ // The batch's documents' blocks (decision 0749), in registers.
+ UklBlocks8 chunkBlocks=UKL_BLOCKS8_BOUND;TapeBlocks chunk=&chunkBlocks;
   label_group_run(shape.frames,stacks+(file*width+lane)*shape.frames,docs,chunk,head,passes,words,items,scratch,flags,texts,counts,levels,ops,shape,file,lane,width,simdLane,changed __UKL_ARGS);
 }
 
@@ -838,7 +842,7 @@ UKL_INLINE bool root_walk(uint32_t FRAMES,Tree t,UKL_GLOBAL const uint32_t* head
   }
 }
 
-UKL_INLINE void root_records_run(uint32_t FRAMES,UKL_GLOBAL const DocView* docs,UKL_GLOBAL const uint8_t* chunk,UKL_GLOBAL const uint32_t* head,UKL_GLOBAL const RootPass* passes,UKL_GLOBAL const uint32_t* words,UKL_GLOBAL const RootItem* items,UKL_GLOBAL const uint32_t* texts,UKL_GLOBAL uint32_t* records,UKL_GLOBAL uint32_t* cursor,UKL_GLOBAL uint32_t* failures,Shape shape,uint32_t tid,UKL_GLOBAL RootFrame* stack){
+UKL_INLINE void root_records_run(uint32_t FRAMES,UKL_GLOBAL const DocView* docs,TapeBlocks chunk,UKL_GLOBAL const uint32_t* head,UKL_GLOBAL const RootPass* passes,UKL_GLOBAL const uint32_t* words,UKL_GLOBAL const RootItem* items,UKL_GLOBAL const uint32_t* texts,UKL_GLOBAL uint32_t* records,UKL_GLOBAL uint32_t* cursor,UKL_GLOBAL uint32_t* failures,Shape shape,uint32_t tid,UKL_GLOBAL RootFrame* stack){
   if(tid>=shape.itemCount)return;
   RootItem item=items[tid];RootPass pass=passes[item.x];
   if(pass.anchor!=0xffffffffu&&((texts[pass.anchor*shape.words+item.w/32u]>>(item.w%32u))&1u)==0u)return;
@@ -870,10 +874,12 @@ UKL_DEFINE_KERNEL(label_passes, root_records,
                   RWBUFFER, uint32_t,  failures, "[passes]",
                   ARGS,     Shape,     shape,    ,
                   RWBUFFER, RootFrame, stacks,   "[threads * shape.frames]",
-                  ROBUFFER, uint8_t,   chunk,    "[block]",
+                  UKL_BLOCKS8,
                   GID0,     uint32_t,  tid,      ,
                   GSZ0,     uint32_t,  grid,     )
 {
+ // The batch's documents' blocks (decision 0749), in registers.
+ UklBlocks8 chunkBlocks=UKL_BLOCKS8_BOUND;TapeBlocks chunk=&chunkBlocks;
   for(uint32_t item=tid;item<shape.itemCount;item+=grid)root_records_run(shape.frames,docs,chunk,head,passes,words,items,texts,records,cursor,failures,shape,item,stacks+tid*shape.frames);
 }
 
@@ -901,9 +907,11 @@ UKL_DEFINE_KERNEL(label_passes, label_leaves,
                   ROBUFFER, uint32_t, tests,  "[shape.targetCount]",
                   RWBUFFER, uint32_t, leaves, "[shape.targetCount * shape.recursive]",
                   ARGS,     Shape,    shape,  ,
-                  ROBUFFER, uint8_t,  chunk,  "[block]",
+                  UKL_BLOCKS8,
                   GID0,     uint32_t, tid,    )
 {
+ // The batch's documents' blocks (decision 0749), in registers.
+ UklBlocks8 chunkBlocks=UKL_BLOCKS8_BOUND;TapeBlocks chunk=&chunkBlocks;
   if(shape.fileCount==0u)return;
   // The file whose region holds word `tid`: the last whose region starts at or before it.
   uint32_t first=0u,last=shape.fileCount;
@@ -1015,7 +1023,7 @@ UKL_INLINE uint32_t phase_row(UKL_GLOBAL const uint32_t* head,UKL_GLOBAL const u
 // (`tape_parent`) from that sibling. Then the links in the block are followed by pointer jumping: a run of siblings
 // between two that name the parent is at most `K - 1`, so three rounds resolve every one, and no hop is read twice.
 #define PHASE_HEADS 256u
-UKL_INLINE void phase_parents(UKL_GLOBAL const DocView* docs,uint32_t files,UKL_GLOBAL const uint8_t* chunk,DocView d,uint32_t rs,uint32_t lw,uint32_t valid,uint32_t lane,uint32_t first,UKL_LOCAL uint32_t* up,UKL_LOCAL uint32_t* heads){
+UKL_INLINE void phase_parents(UKL_GLOBAL const DocView* docs,uint32_t files,TapeBlocks chunk,DocView d,uint32_t rs,uint32_t lw,uint32_t valid,uint32_t lane,uint32_t first,UKL_LOCAL uint32_t* up,UKL_LOCAL uint32_t* heads){
   if(lane==0u)ukl_atomic_store_local(&heads[PHASE_HEADS],0u);
   // The document's first byte, resolved through the batch's table once (decision 0740), not at each node's slot.
   UKL_GLOBAL const uint8_t* t=tape_doc(chunk,d);
@@ -1061,13 +1069,15 @@ UKL_DEFINE_KERNEL(label_passes, label_parents,
                   ROBUFFER, DocView,  docs,    "[shape.fileCount]",
                   RWBUFFER, uint32_t, parents, "[32 * shape.recursive]",
                   ARGS,     Shape,    shape,   ,
-                  ROBUFFER, uint8_t,  chunk,   "[block]",
+                  UKL_BLOCKS8,
                   SHARED,   uint32_t, up,      2048,
                   SHARED,   uint32_t, heads,   257,
                   GID0,     uint32_t, gid,     ,
                   TGID0,    uint32_t, block,   ,
                   LID0,     uint32_t, lane,    )
 {
+ // The batch's documents' blocks (decision 0749), in registers.
+ UklBlocks8 chunkBlocks=UKL_BLOCKS8_BOUND;
   if(shape.fileCount==0u)return;
   uint32_t gw=gid,file=0u,last=shape.fileCount;
   while(last-file>1u){uint32_t middle=(file+last)/2u;if(FORMULA_REGION(docs[middle],middle)<=gw)file=middle;else last=middle;}
@@ -1075,7 +1085,7 @@ UKL_DEFINE_KERNEL(label_passes, label_parents,
   uint32_t rs=FORMULA_REGION(d,file),nodes=d.nodes,lw=gw-rs;
   bool inside=gw>=rs&&gw<shape.recursive&&lw*32u<nodes;
   uint32_t valid=!inside?0u:(lw*32u+32u<=nodes?0xffffffffu:((1u<<(nodes-lw*32u))-1u));
-  phase_parents(docs,shape.fileCount,chunk,d,rs,lw,valid,lane,block*PHASE_WORDS,up,heads);
+  phase_parents(docs,shape.fileCount,&chunkBlocks,d,rs,lw,valid,lane,block*PHASE_WORDS,up,heads);
   if(gw<shape.recursive)for(uint32_t b=0u;b<32u;b++)parents[gw*32u+b]=up[lane*32u+b];
 }
 
@@ -1091,7 +1101,7 @@ UKL_INLINE uint32_t phase_group_max(uint32_t v,uint32_t lane,UKL_LOCAL uint32_t*
 
 // One phase (`round`) of one formula (`y`, of the dispatch's) over one block of the region's words (`block`), a thread a
 // word: the group's 64 threads take every instruction together (its barriers are the group's).
-UKL_INLINE void phase_item(UKL_GLOBAL const DocView* docs,UKL_GLOBAL const uint32_t* head,UKL_GLOBAL const Formula* formulas,UKL_GLOBAL uint32_t* roots,UKL_GLOBAL uint32_t* scratch,Shape shape,UKL_GLOBAL const uint32_t* leaves,UKL_GLOBAL const uint32_t* program,UKL_GLOBAL const FormulaTarget* targets,UKL_GLOBAL uint32_t* labelScratch,UKL_GLOBAL const uint32_t* rules,UKL_GLOBAL const uint32_t* texts,UKL_GLOBAL uint32_t* flags,UKL_GLOBAL const uint32_t* parents,UKL_GLOBAL const uint8_t* chunk,UKL_GLOBAL uint32_t* left,uint32_t y,uint32_t block,uint32_t round,uint32_t lane,UKL_LOCAL uint32_t* part __UKL_PARAMS){
+UKL_INLINE void phase_item(UKL_GLOBAL const DocView* docs,UKL_GLOBAL const uint32_t* head,UKL_GLOBAL const Formula* formulas,UKL_GLOBAL uint32_t* roots,UKL_GLOBAL uint32_t* scratch,Shape shape,UKL_GLOBAL const uint32_t* leaves,UKL_GLOBAL const uint32_t* program,UKL_GLOBAL const FormulaTarget* targets,UKL_GLOBAL uint32_t* labelScratch,UKL_GLOBAL const uint32_t* rules,UKL_GLOBAL const uint32_t* texts,UKL_GLOBAL uint32_t* flags,UKL_GLOBAL const uint32_t* parents,TapeBlocks chunk,UKL_GLOBAL uint32_t* left,uint32_t y,uint32_t block,uint32_t round,uint32_t lane,UKL_LOCAL uint32_t* part __UKL_PARAMS){
   // The formula's program: its instructions' first word, their count, its result's slot, its phases; after its
   // instructions, each phase's first.
   uint32_t at=program[4u*y],count=program[4u*y+1u],result=program[4u*y+2u],phases=program[4u*y+3u];
@@ -1271,12 +1281,14 @@ UKL_DEFINE_KERNEL(label_passes, label_phase,
                   ROBUFFER, uint32_t,      texts,        "[texts * words]",
                   RWBUFFER, uint32_t,      flags,        "[4]",
                   ROBUFFER, uint32_t,      parents,      "[32 * shape.recursive]",
-                  ROBUFFER, uint8_t,       chunk,        "[block]",
+                  UKL_BLOCKS8,
                   RWBUFFER, uint32_t,      phasequeue,   "[6 + 3 * formulas + capacity]",
                   SHARED,   uint32_t,      part,         64,
                   SHARED,   uint32_t,      took,         2,
                   LID0,     uint32_t,      lane,         )
 {
+ // The batch's documents' blocks (decision 0749), in registers.
+ UklBlocks8 chunkBlocks=UKL_BLOCKS8_BOUND;TapeBlocks chunk=&chunkBlocks;
   if(shape.fileCount==0u)return;
   uint32_t blocks=(shape.recursive+PHASE_WORDS-1u)/PHASE_WORDS,count=shape.targetCount,seeds=blocks*count;
   UKL_GLOBAL uint32_t* done=phasequeue+6u;

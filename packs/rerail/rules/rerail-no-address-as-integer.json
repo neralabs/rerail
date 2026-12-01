@@ -3,7 +3,7 @@
   "id": "rerail-no-address-as-integer",
   "revision": 1,
   "mode": "log",
-  "description": "No pointer or device address is ever stored in a block or a buffer (decision 0749, 0260 §1, 0266 §3): a reference is an offset in its own slab (Ptr, Span) or another slab's slot and an offset (SlabRef). A pointer or an address turned into an integer is how one gets stored, and a hand-written `unsafe impl Pod` is how a record holding one gets into a buffer, so the engine's code makes neither: a type is Pod only through `pod_struct!` or `structure!`, which check every field.",
+  "description": "No pointer or device address is ever stored in a block or a buffer (decision 0749, 0260 §1, 0266 §3): a reference is an offset in its own block (Ptr, Span) or another block's descriptor and an offset (`Ref`, `descriptor::refer`, decision 0740). A pointer or an address turned into an integer is how one gets stored, and a hand-written `unsafe impl Pod` is how a record holding one gets into a buffer, so the engine's code makes neither: a type is Pod only through `pod_struct!` or `structure!`, which check every field.",
   "scope": {
     "include": [
       "native/crates/**/*.rs",
@@ -70,7 +70,7 @@
       "violation": {
         "code": "POINTER_AS_INTEGER",
         "anchor": "witness.span",
-        "message": "Don't turn a pointer into an integer: an address must never reach a block or a buffer (decision 0749), and no use needs the cast. Refer to data in the same slab by its offset (Ptr, Span, `p.byte_offset_from(base)`) and to another slab by its slot and an offset (SlabRef); for a pointer's identity, compare with `std::ptr::eq` or key a map by the pointer itself (`*const T` is Hash and Eq)."
+        "message": "Don't turn a pointer into an integer: an address must never reach a block or a buffer (decision 0749), and no use needs the cast. Refer to data in the same slab by its offset (Ptr, Span, `p.byte_offset_from(base)`) and to another block by its descriptor and an offset (`descriptor::refer`); for a pointer's identity, compare with `std::ptr::eq` or key a map by the pointer itself (`*const T` is Hash and Eq)."
       }
     },
     {
@@ -95,7 +95,7 @@
       "violation": {
         "code": "POINTER_ADDRESS_TAKEN",
         "anchor": "witness.span",
-        "message": "Don't take a pointer's address as a number (addr, expose_provenance): an address must never reach a block or a buffer (decision 0749). Use an offset in the same slab (`byte_offset_from`), a SlabRef for another, or the pointer itself for identity."
+        "message": "Don't take a pointer's address as a number (addr, expose_provenance): an address must never reach a block or a buffer (decision 0749). Use an offset in the same block (`byte_offset_from`), a reference (`descriptor::refer`) for another, or the pointer itself for identity."
       }
     },
     {
@@ -130,7 +130,7 @@
       "violation": {
         "code": "DEVICE_ADDRESS_TAKEN",
         "anchor": "witness.span",
-        "message": "Don't read a buffer's raw device address: no address is ever stored in device memory (decision 0749). Bind the slab the kernel reads as one of its slots and refer to it with a SlabRef; `Buffer::device_address` gives a buffer's identity, never a number."
+        "message": "Don't read a buffer's raw device address: no address is ever stored in device memory (decision 0749). Bind the block the kernel reads as one of its block slots (<ukl/blocks.h>) and refer to it with a reference (descriptor and offset); `Buffer::device_address` gives a buffer's identity, never a number."
       }
     },
     {

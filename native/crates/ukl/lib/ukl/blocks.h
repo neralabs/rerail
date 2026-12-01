@@ -21,6 +21,10 @@
 // parameters' besides these and `blkd`.
 #define UKL_BLOCK_SLOTS 20u
 
+// A kernel of many rows of its own binds fewer slots: `UKL_BLOCKS8` (the label passes) or `UKL_BLOCKS3` (the packed
+// batch, `run_batch`), into a `UklBlocks8`, with the same row `blkd` of `UKL_BLOCK_SLOTS` slots, its slots past its
+// own unused (descriptor 0). A launch whose blocks are more than its kernel binds is refused on the host.
+
 // The rows of a kernel's blocks, for `UKL_DEFINE_KERNEL`'s argument list.
 #define UKL_BLOCKS                                                                                                    \
     RWBUFFER, uint8_t, blk0, "",                                                                                      \
@@ -70,6 +74,23 @@ typedef struct UklBlocks {
     UKL_GLOBAL const uint32_t* d;
 } UklBlocks;
 
+#define UKL_BLOCKS8                                                                                                   \
+    RWBUFFER, uint8_t, blk0, "",                                                                                      \
+    RWBUFFER, uint8_t, blk1, "",                                                                                      \
+    RWBUFFER, uint8_t, blk2, "",                                                                                      \
+    RWBUFFER, uint8_t, blk3, "",                                                                                      \
+    RWBUFFER, uint8_t, blk4, "",                                                                                      \
+    RWBUFFER, uint8_t, blk5, "",                                                                                      \
+    RWBUFFER, uint8_t, blk6, "",                                                                                      \
+    RWBUFFER, uint8_t, blk7, "",                                                                                      \
+    ROBUFFER, uint32_t, blkd, ""
+
+#define UKL_BLOCKS3                                                                                                   \
+    RWBUFFER, uint8_t, blk0, "",                                                                                      \
+    RWBUFFER, uint8_t, blk1, "",                                                                                      \
+    RWBUFFER, uint8_t, blk2, "",                                                                                      \
+    ROBUFFER, uint32_t, blkd, ""
+
 #define __UKL_BLK(k) (CLIF_BLOCK_SPACE uint8_t*)blk##k
 // A kernel's bound blocks (`UKL_BLOCKS`), in registers.
 #define UKL_BLOCKS_BOUND                                                                                              \
@@ -111,14 +132,93 @@ UKL_INLINE UklBlocks ukl_blocks(CLIF_BLOCK_SPACE uint8_t* b0, CLIF_BLOCK_SPACE u
 }
 
 // The first byte of the block of descriptor `desc` as this launch bound it; none (0) where it bound no such block.
+// The used slots come first: the search ends at the first unused one.
 UKL_INLINE CLIF_BLOCK_SPACE uint8_t* ukl_block(UklBlocks B, uint32_t desc)
 {
-#define __UKL_BLOCK_SLOT(k) if (B.d[2u * k##u] == desc) return B.b##k - B.d[2u * k##u + 1u];
+#define __UKL_BLOCK_SLOT(k)                                                                                           \
+    {                                                                                                                 \
+        uint32_t e = B.d[2u * k##u];                                                                                  \
+        if (e == desc) return B.b##k - B.d[2u * k##u + 1u];                                                           \
+        if (e == 0u) return (CLIF_BLOCK_SPACE uint8_t*)0;                                                             \
+    }
     __UKL_BLOCK_SLOT(0) __UKL_BLOCK_SLOT(1) __UKL_BLOCK_SLOT(2) __UKL_BLOCK_SLOT(3) __UKL_BLOCK_SLOT(4)
     __UKL_BLOCK_SLOT(5) __UKL_BLOCK_SLOT(6) __UKL_BLOCK_SLOT(7) __UKL_BLOCK_SLOT(8) __UKL_BLOCK_SLOT(9)
     __UKL_BLOCK_SLOT(10) __UKL_BLOCK_SLOT(11) __UKL_BLOCK_SLOT(12) __UKL_BLOCK_SLOT(13) __UKL_BLOCK_SLOT(14)
     __UKL_BLOCK_SLOT(15) __UKL_BLOCK_SLOT(16) __UKL_BLOCK_SLOT(17) __UKL_BLOCK_SLOT(18) __UKL_BLOCK_SLOT(19)
 #undef __UKL_BLOCK_SLOT
+    return (CLIF_BLOCK_SPACE uint8_t*)0;
+}
+
+// `ukl_block` of the blocks at `B` (a kernel's own, in its registers or its private memory): for readers that take
+// them by address, as the tape's reads do (`TapeBlocks`).
+UKL_INLINE CLIF_BLOCK_SPACE uint8_t* ukl_block_in(UKL_PRIVATE const UklBlocks* B, uint32_t desc)
+{
+#define __UKL_BLOCK_SLOT_IN(k)                                                                                        \
+    {                                                                                                                 \
+        uint32_t e = B->d[2u * k##u];                                                                                 \
+        if (e == desc) return B->b##k - B->d[2u * k##u + 1u];                                                         \
+        if (e == 0u) return (CLIF_BLOCK_SPACE uint8_t*)0;                                                             \
+    }
+    __UKL_BLOCK_SLOT_IN(0) __UKL_BLOCK_SLOT_IN(1) __UKL_BLOCK_SLOT_IN(2) __UKL_BLOCK_SLOT_IN(3) __UKL_BLOCK_SLOT_IN(4)
+    __UKL_BLOCK_SLOT_IN(5) __UKL_BLOCK_SLOT_IN(6) __UKL_BLOCK_SLOT_IN(7) __UKL_BLOCK_SLOT_IN(8) __UKL_BLOCK_SLOT_IN(9)
+    __UKL_BLOCK_SLOT_IN(10) __UKL_BLOCK_SLOT_IN(11) __UKL_BLOCK_SLOT_IN(12) __UKL_BLOCK_SLOT_IN(13)
+    __UKL_BLOCK_SLOT_IN(14) __UKL_BLOCK_SLOT_IN(15) __UKL_BLOCK_SLOT_IN(16) __UKL_BLOCK_SLOT_IN(17)
+    __UKL_BLOCK_SLOT_IN(18) __UKL_BLOCK_SLOT_IN(19)
+#undef __UKL_BLOCK_SLOT_IN
+    return (CLIF_BLOCK_SPACE uint8_t*)0;
+}
+
+// The blocks of a kernel of at most eight slots (`UKL_BLOCKS8`, `UKL_BLOCKS3`): fewer registers, and for a CPU's Rust
+// of the kernel fewer bytes a lane. Their row is the same `UKL_BLOCK_SLOTS` slots, its slots past eight unused.
+typedef struct UklBlocks8 {
+    CLIF_BLOCK_SPACE uint8_t* b0;
+    CLIF_BLOCK_SPACE uint8_t* b1;
+    CLIF_BLOCK_SPACE uint8_t* b2;
+    CLIF_BLOCK_SPACE uint8_t* b3;
+    CLIF_BLOCK_SPACE uint8_t* b4;
+    CLIF_BLOCK_SPACE uint8_t* b5;
+    CLIF_BLOCK_SPACE uint8_t* b6;
+    CLIF_BLOCK_SPACE uint8_t* b7;
+    UKL_GLOBAL const uint32_t* d;
+} UklBlocks8;
+
+UKL_INLINE UklBlocks8 ukl_blocks8(CLIF_BLOCK_SPACE uint8_t* b0, CLIF_BLOCK_SPACE uint8_t* b1, CLIF_BLOCK_SPACE uint8_t* b2,
+                                  CLIF_BLOCK_SPACE uint8_t* b3, CLIF_BLOCK_SPACE uint8_t* b4, CLIF_BLOCK_SPACE uint8_t* b5,
+                                  CLIF_BLOCK_SPACE uint8_t* b6, CLIF_BLOCK_SPACE uint8_t* b7, UKL_GLOBAL const uint32_t* d)
+{
+    UklBlocks8 s;
+    s.b0 = b0;
+    s.b1 = b1;
+    s.b2 = b2;
+    s.b3 = b3;
+    s.b4 = b4;
+    s.b5 = b5;
+    s.b6 = b6;
+    s.b7 = b7;
+    s.d = d;
+    return s;
+}
+
+// A kernel's bound blocks of `UKL_BLOCKS8`, `UKL_BLOCKS3`: its unbound slots stand at its first (never matched).
+#define UKL_BLOCKS8_BOUND                                                                                             \
+    ukl_blocks8(__UKL_BLK(0), __UKL_BLK(1), __UKL_BLK(2), __UKL_BLK(3), __UKL_BLK(4), __UKL_BLK(5), __UKL_BLK(6),    \
+                __UKL_BLK(7), blkd)
+#define UKL_BLOCKS3_BOUND                                                                                             \
+    ukl_blocks8(__UKL_BLK(0), __UKL_BLK(1), __UKL_BLK(2), __UKL_BLK(0), __UKL_BLK(0), __UKL_BLK(0), __UKL_BLK(0),    \
+                __UKL_BLK(0), blkd)
+
+// `ukl_block_in` of eight slots.
+UKL_INLINE CLIF_BLOCK_SPACE uint8_t* ukl_block8_in(UKL_PRIVATE const UklBlocks8* B, uint32_t desc)
+{
+#define __UKL_BLOCK_SLOT_IN(k)                                                                                        \
+    {                                                                                                                 \
+        uint32_t e = B->d[2u * k##u];                                                                                 \
+        if (e == desc) return B->b##k - B->d[2u * k##u + 1u];                                                         \
+        if (e == 0u) return (CLIF_BLOCK_SPACE uint8_t*)0;                                                             \
+    }
+    __UKL_BLOCK_SLOT_IN(0) __UKL_BLOCK_SLOT_IN(1) __UKL_BLOCK_SLOT_IN(2) __UKL_BLOCK_SLOT_IN(3)
+    __UKL_BLOCK_SLOT_IN(4) __UKL_BLOCK_SLOT_IN(5) __UKL_BLOCK_SLOT_IN(6) __UKL_BLOCK_SLOT_IN(7)
+#undef __UKL_BLOCK_SLOT_IN
     return (CLIF_BLOCK_SPACE uint8_t*)0;
 }
 

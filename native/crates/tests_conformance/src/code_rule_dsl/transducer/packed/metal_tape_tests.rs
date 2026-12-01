@@ -23,12 +23,12 @@ UKL_DEFINE_KERNEL(tape_tests, tape_conformance,
                   ROBUFFER, DocView,  docs,    "[documents]",
                   ROBUFFER, uint32_t, nodeDoc, "[count]",
                   RWBUFFER, uint32_t, out,     "[count * 12]",
-                  ROBUFFER, uint8_t,  chunk,   "[slab]",
+                  UKL_BLOCKS8,
                   ARGS,     Conformance, args, ,
                   GID0,     uint32_t, g,       )
 {
  if(g>=args.count)return;
- UKL_GLOBAL const uint8_t* s=chunk;
+ UklBlocks8 blocks=UKL_BLOCKS8_BOUND;TapeBlocks s=&blocks;
  DocView d=docs[nodeDoc[g]];
  uint32_t i=g-d.node_base;
  UKL_GLOBAL uint32_t* o=out+g*12u;
@@ -110,10 +110,12 @@ fn the_device_reads_resident_tapes_as_the_packed_batch_records_them() {
         .buffer("docs", &docs)
         .buffer("nodeDoc", &node_doc)
         .buffer("out", &out)
-        // The batch's table of its blocks' bases (decision 0740): each view's references resolve through it, to the
-        // slabs read where they lie, made resident.
-        .buffer("chunk", table.chunk().unwrap())
         .value("args", &Conformance { count: table.nodes as u32, pad: 0 });
+    // The batch's blocks (decision 0749: `UKL_BLOCKS8`), then their row: each view's references resolve against them,
+    // the slabs read where they lie, made resident.
+    let bound = table.bind(8, &out).expect("a batch's blocks");
+    let (row, blocks) = bound.split_last().expect("blocks and their row");
+    run = run.blocks(blocks, row);
     for slab in table.reads() {
         run = run.uses_read(slab.device_buffer());
     }

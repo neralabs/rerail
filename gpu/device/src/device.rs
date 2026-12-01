@@ -827,7 +827,7 @@ impl BindContext<'_> {
     fn sees(&self, arg_num: u64, buffer: &Buffer) {
         if let Some(w) = self.watch {
             let row = self.args.iter().find(|a| a.compute_function_arg_index == arg_num);
-            let write = row.is_none_or(|a| a.ty.access != MemoryRegionAccess::Read);
+            let write = row.is_none_or(GridComputeFunctionArgument::pins_written);
             w.reaches(buffer, write, if row.is_some() { "a kernel's buffer row" } else { "a kernel's row it does not declare" });
         }
     }

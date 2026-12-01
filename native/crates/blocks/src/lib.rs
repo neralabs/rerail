@@ -82,7 +82,7 @@ mod windows;
 pub mod gpu;
 
 pub use block::{Block, Cells, Frozen, Header};
-pub use refs::{Ptr, SlabRef, Span};
+pub use refs::{Ptr, Span};
 
 /// A type whose bytes are its value (`rerail_vector::Pod`, below the tape format: decision 0628 §3).
 pub use rerail_vector::{Pod, pod_struct};
