@@ -972,6 +972,50 @@ past its room) and laid out none; on CUDA a fault (error 700), on Metal stray re
 
 Step 6 (removing the old Part 2b) is not done: the new kernel is not yet the faster one.
 
+### 29. Part 2b v2's cost a record: frames carried, two records a lane (2026-12-01)
+
+Three changes to the map, prefix sum, write kernel, each measured at 200 MB by Part 2b's GPU time:
+
+- **The turn-start frames carried.** Part 2a's frames are read once a chunk, at its first turn; each later turn's
+  come from the turn before, by a walk back from past its last lane (the whole group's round included). Below that
+  walk's reach they are the turn start's own.
+- **A lane's first record found forward** over the lane blocks' masks from its run's first (Part 1's span words), in
+  place of a binary search of the file: at two records a lane, GB10 24.3 and 16.8 ms against 26.0 and 19.2, M5 42.1
+  and 29.3 against 43.1 and 31.6.
+- **Two records a lane**, not four.
+
+| Part 2b, 200 MB | ordinary | short strings |
+|---|---|---|
+| GB10, §28 (four records, frames a turn) | 43.6 ms | 35.6 |
+| GB10, frames carried, four records | 34.1 | 26.2 |
+| GB10, eight records | 57.1 | 37.8 |
+| GB10, one record | 30.8 | 23.3 |
+| **GB10, two records** | **24.3** | **16.8** |
+| GB10, the old rows | 72.5 | 15.3 |
+| M5 (load 5), two records | 42.1 | 29.3 |
+| M5, the old rows | 44.8 | 8.0 |
+| M3, two records | 62.4 | 47.8 |
+| M3, the old rows | 74.7 | 16.5 |
+
+The new kernel is now the faster one on ordinary JSON on all three GPUs (GB10 3.0x, M3 1.2x, M5 1.06x), and on short
+strings it is the slower one (GB10 1.1x, M3 2.9x, M5 3.7x).
+
+Measured and not kept:
+
+- **The cells staged** a turn at a time in threadgroup memory (4 KB a group), each array's rows then stored by the
+  lanes side by side: GB10, four records, 50.1 and 34.6 ms against 34.1 and 26.2.
+- **The bases in the tables' room** once the walk back is done with them (2.3 KB a group less), held in registers until
+  then: M5 40.3 and 28.0 ms against 42.1 and 29.3, GB10 29.6 and 21.7 against 24.3 and 16.8.
+- **The step tables in global memory** on CUDA, for the map's lookups at lanes' own indices: GB10 32.5 and 26.2 ms
+  against 34.1 and 26.2.
+
+What sets the pace is not separated. Two records a lane shrinks a lane's levels (`UKL_FS_J` 9 to 5), and with them
+its threadgroup words (1,920 to 1,152 a group), its stack's shifts and the levels it walks back, while doubling the
+turns and so the scans a record. The bases' room cut threadgroup memory alone and moved the M5 4%. On the M5 the
+kernel spills 464 bytes a thread (Metal System Trace's spill events). Neither GB10's profiler could be had for
+most of the round (another session's). A turn still walks back once a level it reaches and once more for the next
+turn's frames, 5 rounds of a 5-word shuffle each, over two records a lane.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

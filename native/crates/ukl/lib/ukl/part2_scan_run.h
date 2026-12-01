@@ -17,9 +17,9 @@
 
 #pragma once
 
-// Records a lane: a turn (`UKL_SIMD_WIDTH` lanes) whole runs, a run whole turns' lanes. Two: a lane's levels and bases
-// in threadgroup memory grow with its records, and the groups an SM or core holds shrink with them (decision 0726
-// §29: on the GB10 four took 34 ms where two take 24, one 31).
+// Records a lane: a turn (`UKL_SIMD_WIDTH` lanes) whole runs, a run whole turns' lanes. Two, by measurement (decision
+// 0726 §29: 200 MB of ordinary JSON on the GB10, four 34 ms, two 24, one 31): a lane's levels, their tables and its
+// stack's shifts grow with its records, the scans' share of a record shrinks with them.
 #if UKL_B_RUN % 2u == 0u && (UKL_SIMD_WIDTH * 2u) % UKL_B_RUN == 0u
 #define UKL_P2S_R 2u
 #elif UKL_SIMD_WIDTH % UKL_B_RUN == 0u
