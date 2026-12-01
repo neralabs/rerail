@@ -25,20 +25,41 @@ pub unsafe fn replace_rows_replace_items_w16(argv: *const *const u8, l: &Launch)
 	let arg4: *const u8 = (*argv.add(4) as *const *const u8).read_unaligned();
 	let arg5: *const u8 = (*argv.add(5) as *const *const u8).read_unaligned();
 	let arg6: *const u8 = (*argv.add(6) as *const *const u8).read_unaligned();
-	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
-	let mut t45: bool = !arg6.is_null();
-	if t45 {
-		let mut t46: bool = l.group[0] >= (arg6.wrapping_add((x7 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t46 {
-			t46 = l.group[1] >= (arg6.wrapping_add((x7.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let arg7: *const u8 = (*argv.add(7) as *const *const u8).read_unaligned();
+	let arg8: *const u8 = (*argv.add(8) as *const *const u8).read_unaligned();
+	let arg9: *const u8 = (*argv.add(9) as *const *const u8).read_unaligned();
+	let arg10: *const u8 = (*argv.add(10) as *const *const u8).read_unaligned();
+	let arg11: *const u8 = (*argv.add(11) as *const *const u8).read_unaligned();
+	let arg12: *const u8 = (*argv.add(12) as *const *const u8).read_unaligned();
+	let arg13: *const u8 = (*argv.add(13) as *const *const u8).read_unaligned();
+	let arg14: *const u8 = (*argv.add(14) as *const *const u8).read_unaligned();
+	let arg15: *const u8 = (*argv.add(15) as *const *const u8).read_unaligned();
+	let arg16: *const u8 = (*argv.add(16) as *const *const u8).read_unaligned();
+	let arg17: *const u8 = (*argv.add(17) as *const *const u8).read_unaligned();
+	let arg18: *const u8 = (*argv.add(18) as *const *const u8).read_unaligned();
+	let arg19: *const u8 = (*argv.add(19) as *const *const u8).read_unaligned();
+	let arg20: *const u8 = (*argv.add(20) as *const *const u8).read_unaligned();
+	let arg21: *const u8 = (*argv.add(21) as *const *const u8).read_unaligned();
+	let arg22: *const u8 = (*argv.add(22) as *const *const u8).read_unaligned();
+	let arg23: *const u8 = (*argv.add(23) as *const *const u8).read_unaligned();
+	let arg24: *const u8 = (*argv.add(24) as *const *const u8).read_unaligned();
+	let arg25: *const u8 = (*argv.add(25) as *const *const u8).read_unaligned();
+	let arg26: *const u8 = (*argv.add(26) as *const *const u8).read_unaligned();
+	let arg27: *const u8 = (*argv.add(27) as *const *const u8).read_unaligned();
+	let x28: u32 = (*argv.add(28) as *const u32).read_unaligned();
+	let mut t47: bool = !arg27.is_null();
+	if t47 {
+		let mut t48: bool = l.group[0] >= (arg27.wrapping_add((x28 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t48 {
+			t48 = l.group[1] >= (arg27.wrapping_add((x28.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t47: bool = t46;
-		if !t47 {
-			t47 = l.group[2] >= (arg6.wrapping_add((x7.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t49: bool = t48;
+		if !t49 {
+			t49 = l.group[2] >= (arg27.wrapping_add((x28.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t45 = t47;
+		t47 = t49;
 	}
-	if t45 {
+	if t47 {
 		return;
 	}
 	{
@@ -46,7 +67,7 @@ pub unsafe fn replace_rows_replace_items_w16(argv: *const *const u8, l: &Launch)
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i11f31c5b32ecfb7b(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			idd2d0711c2a15887(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20, arg21, arg22, arg23, arg24, arg25, arg26);
 		}
 	}
 }

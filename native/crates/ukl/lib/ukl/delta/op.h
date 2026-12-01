@@ -3,12 +3,38 @@
 // generated from them). Included first by every `delta_exec/ukl/*.uglykl`.
 #pragma once
 #include <ukl/clif.h>
+#include <ukl/blocks.h>
 #include <ukl/group.h>
 #include <ukl/delta/layout.h>
 
 // A block's bytes, where they lie: a slot's, or one a slot refers to, found by its id in the launch's table.
 typedef CLIF_BLOCK_SPACE uint8_t* Blk;
 typedef CLIF_BLOCK_SPACE const uint8_t* CBlk;
+
+// The launch's table as a kernel reads it (decision 0749): the table (`tab`, its rows each a block's reference, its
+// descriptor and offset) and the launch's bound blocks (`UKL_BLOCKS`) a reference is resolved against, in registers.
+// Made once a thread (`DELTA_TAB`), and passed by value (`DT`): a value the vector code's uniformity follows, as it
+// does not a pointer to a thread's own record.
+typedef struct DeltaTab {
+    CBlk tab;
+    UklBlocks B;
+} DeltaTab;
+#define DT DeltaTab
+
+// A kernel's `DeltaTab`, made whole by one call and only read after: every lane's the same, so what is read through it
+// is the group's, as the table's buffer was.
+UKL_INLINE DeltaTab delta_tab(CBlk tab, CLIF_BLOCK_SPACE uint8_t* b0, CLIF_BLOCK_SPACE uint8_t* b1, CLIF_BLOCK_SPACE uint8_t* b2,
+                              CLIF_BLOCK_SPACE uint8_t* b3, CLIF_BLOCK_SPACE uint8_t* b4, CLIF_BLOCK_SPACE uint8_t* b5,
+                              CLIF_BLOCK_SPACE uint8_t* b6, CLIF_BLOCK_SPACE uint8_t* b7, CLIF_BLOCK_SPACE uint8_t* b8,
+                              CLIF_BLOCK_SPACE uint8_t* b9, CLIF_BLOCK_SPACE uint8_t* b10, CLIF_BLOCK_SPACE uint8_t* b11,
+                              CLIF_BLOCK_SPACE uint8_t* b12, CLIF_BLOCK_SPACE uint8_t* b13, CLIF_BLOCK_SPACE uint8_t* b14,
+                              CLIF_BLOCK_SPACE uint8_t* b15, CLIF_BLOCK_SPACE uint8_t* b16, CLIF_BLOCK_SPACE uint8_t* b17,
+                              CLIF_BLOCK_SPACE uint8_t* b18, CLIF_BLOCK_SPACE uint8_t* b19, UKL_GLOBAL const uint32_t* d) {
+    DeltaTab s;
+    s.tab = tab;
+    s.B = ukl_blocks(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, d);
+    return s;
+}
 
 // A launch's phases run as one command on the device (`rerail_delta_device`, `OnDevice::program`): each phase's count
 // kernel writes its items and sizes the phase's dispatch from them, and the phase runs over that grid, with no wait
@@ -37,9 +63,17 @@ typedef CLIF_BLOCK_SPACE const uint8_t* CBlk;
 #define DELTA_SHARED 1024u
 
 #define DELTA_ARGS(name, ...)                                                                                       \
-    UKL_DEFINE_KERNEL(delta_exec, name, ROBUFFER, uint8_t, t, "[table]", ROBUFFER, uint32_t, slots, "[table]",         \
+    UKL_DEFINE_KERNEL(delta_exec, name, ROBUFFER, uint8_t, tab, "[table]", ROBUFFER, uint32_t, slots, "[table]",       \
                    ROBUFFER, uint8_t, p, "[table]", ARGS, PhaseP, ph, , RWBUFFER, uint32_t, ctl, "[ctl]",           \
-                   RWBUFFER, uint32_t, meter, "[meter]", __VA_ARGS__)
+                   RWBUFFER, uint32_t, meter, "[meter]", UKL_BLOCKS, __VA_ARGS__)
+
+// A kernel's table and blocks (`DeltaTab`), as `t`: the first thing every kernel does (`DELTA_ITEM`,
+// `DELTA_GROUP_ITEM`, `DELTA_COUNT`, `DELTA_AGAIN`).
+#define DELTA_TAB                                                                                                   \
+    DT t = delta_tab(tab, __UKL_BLK(0), __UKL_BLK(1), __UKL_BLK(2), __UKL_BLK(3), __UKL_BLK(4), __UKL_BLK(5),    \
+                     __UKL_BLK(6), __UKL_BLK(7), __UKL_BLK(8), __UKL_BLK(9), __UKL_BLK(10), __UKL_BLK(11),         \
+                     __UKL_BLK(12), __UKL_BLK(13), __UKL_BLK(14), __UKL_BLK(15), __UKL_BLK(16), __UKL_BLK(17),     \
+                     __UKL_BLK(18), __UKL_BLK(19), blkd)
 
 // A wide launch: several instances of one operation, each its own slots (`ph.ns` a one), params (`ph.ps` bytes a one)
 // and state, its meter then its control words (`DELTA_STATE_WORDS` a one, `meter` the first's, `ctl` its control).
@@ -63,7 +97,7 @@ UKL_INLINE bool delta_stopped(UKL_GLOBAL const uint32_t* meter) { return meter[D
 
 // The arguments every kernel takes, as a function of the kernel's takes them.
 #define DELTA_KPARAMS                                                                                               \
-    UKL_GLOBAL const uint8_t *t, UKL_GLOBAL const uint32_t *slots, UKL_GLOBAL const uint8_t *p, PhaseP ph,          \
+    DT t, UKL_GLOBAL const uint32_t *slots, UKL_GLOBAL const uint8_t *p, PhaseP ph,                                \
         UKL_GLOBAL uint32_t *ctl, UKL_GLOBAL uint32_t *meter
 #define DELTA_KARGS t, slots, p, ph, ctl, meter
 // Instance `j`'s arguments.
@@ -120,6 +154,7 @@ UKL_INLINE uint32_t delta_first(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t 
     UKL_INLINE uint32_t name##_n(DELTA_KPARAMS);                                                                    \
     DELTA_ARGS(name, GID0, uint32_t, i, )                                                                           \
     {                                                                                                               \
+        DELTA_TAB;                                                                                                  \
         if (i != 0u) return;                                                                                        \
         for (uint32_t j = 0u; j < ph.w; j++) {                                                                      \
             UKL_GLOBAL uint32_t *c = ctl + j * DELTA_STATE_WORDS, *m = meter + j * DELTA_STATE_WORDS;               \
@@ -138,6 +173,7 @@ UKL_INLINE uint32_t delta_first(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t 
     UKL_INLINE bool name##_more(DELTA_KPARAMS);                                                                     \
     DELTA_ARGS(name##_again, GID0, uint32_t, i, )                                                                   \
     {                                                                                                               \
+        DELTA_TAB;                                                                                                  \
         if (i != 0u) return;                                                                                        \
         for (uint32_t j = 0u; j < ph.w; j++) {                                                                      \
             UKL_GLOBAL uint32_t *c = ctl + j * DELTA_STATE_WORDS, *m = meter + j * DELTA_STATE_WORDS;               \
@@ -161,6 +197,7 @@ UKL_INLINE uint32_t delta_first(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t 
 // arguments each lane's, every pointer read from them each lane's 64 bits).
 #define DELTA_LANES(name) DELTA_ARGS(name, TGID0, uint32_t, lg_, , LID0, uint32_t, ll_, )
 #define DELTA_ITEM(k)                                                                                               \
+    DELTA_TAB;                                                                                                      \
     uint32_t k##_of = delta_instance(meter, ph, lg_);                                                               \
     if (k##_of == NONE) return;                                                                                     \
     uint32_t k##_first = delta_first(meter, ph, k##_of);                                                            \
@@ -176,6 +213,7 @@ UKL_INLINE uint32_t delta_first(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t 
     DELTA_ARGS(name, SHARED, uint32_t, scratch, UKL_TG_SCRATCH, SHARED, uint32_t, sh, DELTA_SHARED, TGID0, uint32_t, \
                g, , LID0, uint32_t, lid, , LSZ0, uint32_t, lsz, )
 #define DELTA_GROUP_ITEM(k)                                                                                         \
+    DELTA_TAB;                                                                                                      \
     uint32_t k##_of = delta_instance(meter, ph, g);                                                                 \
     if (k##_of == NONE) return;                                                                                     \
     uint32_t k##_first = delta_first(meter, ph, k##_of);                                                            \
@@ -239,15 +277,20 @@ UKL_DEFINE_KERNEL(delta_exec, delta_batch_out, ARGS, BatchP, bp, , RWBUFFER, uin
     DELTA_COUNT(name##_items) { return 1u; }                                                                        \
     DELTA_LANES(name)
 
-// Block `id`'s bytes, and slot `k`'s.
-UKL_INLINE Blk blk(CLIF_BLOCK_SPACE const uint8_t* t, uint32_t id) { return (Blk)desc_row(t, id)->addr; }
+// Block `id`'s bytes, and slot `k`'s: its row's reference resolved against the launch's bound blocks (decision 0749).
+// The table's blocks are the group's: their search is an expression here, not `ukl_block_in`'s call (`UKL_BLOCK_OF`).
+UKL_INLINE Blk blk(DT t, uint32_t id) {
+    uint64_t r = desc_row(t.tab, id)->ref;
+    return (Blk)(UKL_BLOCK_OF(t.B, (uint32_t)(r >> 32)) + (uint32_t)r);
+}
 
 // The executor's validation mode: the word a launch's kernels count their state reads into (its `kind::WORK` block's
 // body, named by the table's last row, `DESC_WORK_ROW`), or none (0) when the launch is not validated: one load.
-UKL_INLINE CLIF_BLOCK_SPACE uint32_t* delta_work(CLIF_BLOCK_SPACE const uint8_t* t) {
-    uint64_t n = *(CLIF_BLOCK_SPACE const uint64_t*)t;
-    CLIF_BLOCK_SPACE const DescRow* last = (CLIF_BLOCK_SPACE const DescRow*)(t + 8) + (n - 1u);
-    return n != 0u && last->id == DESC_WORK_ROW ? (CLIF_BLOCK_SPACE uint32_t*)(last->addr + BODY_AT) : 0;
+UKL_INLINE CLIF_BLOCK_SPACE uint32_t* delta_work(DT t) {
+    uint64_t n = *(CLIF_BLOCK_SPACE const uint64_t*)t.tab;
+    CLIF_BLOCK_SPACE const DescRow* last = (CLIF_BLOCK_SPACE const DescRow*)(t.tab + 8) + (n - 1u);
+    if (n == 0u || last->id != DESC_WORK_ROW) return 0;
+    return (CLIF_BLOCK_SPACE uint32_t*)(UKL_BLOCK_OF(t.B, (uint32_t)(last->ref >> 32)) + (uint32_t)last->ref + BODY_AT);
 }
 
 // `n` state reads counted, where the launch counts them (the twins' `State::touch`).

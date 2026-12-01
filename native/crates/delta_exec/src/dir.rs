@@ -1139,6 +1139,12 @@ impl Launch {
         &self.ids
     }
 
+    /// How many of a kernel's slots its blocks take on a device (`gens::slots_taken`): past
+    /// `descriptor::BLOCK_SLOTS` it cannot be bound, and runs as narrower launches (`op::execute`, decision 0749).
+    pub fn slots_taken(&self) -> usize {
+        rerail_blocks::gens::slots_taken(self.table().rows(), &self.pins())
+    }
+
     /// Every block the launch pins, its slots and the blocks they reach: what its descriptor table's rows name, for
     /// its table on a device (`gens::device_table`, E2), which the caller makes on the device it launches on.
     pub fn pins(&self) -> Vec<&BlockPin> {

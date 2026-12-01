@@ -14,9 +14,11 @@
 //! device. On the CPU the table holds host addresses, and `Table` is how a twin follows one: an id gives the bytes of
 //! a block pinned for the launch, in place.
 //!
-//! A device's table is the same format, its rows' addresses the blocks' device addresses (`device_rows`), in a block
-//! of its own bound to the kernel; a kernel finds a block's row by id through `DESC_READS`, `Table::row`'s device
-//! half, and reads the block where it lies through the row's address.
+//! A device's table is the same format, each row's `addr` the block's reference (decision 0749: its descriptor and its
+//! offset, `descriptor::of_address`), never a device address (`device_rows`), in a block of its own bound to the
+//! kernel with the blocks themselves, a slot each (`DeviceSlots`, `<ukl/blocks.h>`'s `UKL_BLOCKS`); a kernel finds a
+//! block's row by id through `DESC_READS`, `Table::row`'s device half, and reads the block where it lies through its
+//! bound slot (`<ukl/delta/op.h>`'s `blk`).
 //!
 //! **Typed views.** A block's columns are fixed-width integers read where they lie: `words` and `words_mut` give a
 //! run of a `Pod` type at a byte offset, checked for bounds and alignment; `atomics` gives atomic words of a block
@@ -81,24 +83,71 @@ pub fn write_table(bytes: &mut [u8], rows: &[Desc]) {
     words_mut::<Desc>(bytes, 8, rows.len()).sort_by_key(|d| d.id);
 }
 
-/// A device's descriptor table rows for `rows` (a launch's CPU rows, over `pins`): each block's address in the device's
-/// domain, its buffer the block's own (`Block::device_buffer`: its memory wrapped in place, nothing uploaded), and the
-/// length that buffer covers. With the buffers, which a launch names as used through addresses (`uses_read`).
+/// A launch's blocks bound to its kernels (decision 0749, `<ukl/blocks.h>`'s `UKL_BLOCKS`): a buffer a descriptor, at
+/// most `descriptor::BLOCK_SLOTS`, and their row: each slot's descriptor and its buffer's offset from that descriptor's
+/// first byte, unused slots 0. A launch reaching more is refused: a wide one is run narrower (`slots_taken`).
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub fn device_rows(rows: &[Desc], pins: &[&BlockPin], device: &rerail_device::device::Device) -> Result<(Vec<Desc>, Vec<rerail_device::device::Buffer>), String> {
+#[derive(Clone)]
+pub struct DeviceSlots {
+    pub buffers: Vec<rerail_device::device::Buffer>,
+    pub row: [u32; 2 * crate::descriptor::BLOCK_SLOTS],
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl Default for DeviceSlots {
+    fn default() -> DeviceSlots {
+        DeviceSlots { buffers: Vec::new(), row: [0; 2 * crate::descriptor::BLOCK_SLOTS] }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl DeviceSlots {
+    /// `buffer`, holding the block of reference `r` from its first byte, bound once a descriptor.
+    fn bind(&mut self, r: u64, buffer: rerail_device::device::Buffer) -> Result<(), String> {
+        let d = (r >> 32) as u32;
+        if (0..self.buffers.len()).any(|k| self.row[2 * k] == d) {
+            return Ok(());
+        }
+        let k = self.buffers.len();
+        if k == crate::descriptor::BLOCK_SLOTS {
+            return Err(format!("a launch reaching more than the {} blocks a kernel binds (decision 0749)", crate::descriptor::BLOCK_SLOTS));
+        }
+        (self.row[2 * k], self.row[2 * k + 1]) = (d, r as u32);
+        self.buffers.push(buffer);
+        Ok(())
+    }
+}
+
+/// How many of a kernel's slots a launch's `rows` (its CPU rows, over `pins`) take: its blocks' descriptors, each once.
+/// More than `descriptor::BLOCK_SLOTS` cannot be bound: such a launch runs as narrower ones (decision 0749 rule 2).
+pub fn slots_taken(rows: &[Desc], pins: &[&BlockPin]) -> usize {
+    let mut ds: Vec<u32> = Vec::new();
+    for d in rows.iter().filter_map(|d| pins.iter().find(|p| p.addr() as u64 == d.addr)).filter_map(|p| crate::descriptor::of_address(p.addr())).map(|r| (r >> 32) as u32) {
+        if !ds.contains(&d) {
+            ds.push(d);
+        }
+    }
+    ds.len()
+}
+
+/// A device's descriptor table rows for `rows` (a launch's CPU rows, over `pins`): each block's reference (its
+/// descriptor and offset, decision 0749), its buffer the block's own (`Block::device_buffer`: its memory wrapped in
+/// place, nothing uploaded), and the length that buffer covers. With the slots that bind those buffers.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub fn device_rows(rows: &[Desc], pins: &[&BlockPin], device: &rerail_device::device::Device) -> Result<(Vec<Desc>, DeviceSlots), String> {
     let mut out = Vec::with_capacity(rows.len() + 1);
-    let mut buffers = Vec::with_capacity(rows.len());
+    let mut slots = DeviceSlots::default();
     for d in rows {
         let pin = pins.iter().find(|p| p.addr() as u64 == d.addr).ok_or_else(|| format!("descriptor table row #{} names memory the launch did not pin", d.id))?;
         let b = pin.block();
         let buffer = b.device_buffer(device)?;
-        let addr = buffer.device_address().ok_or_else(|| format!("block #{}: the device gives its buffers no address", d.id))?;
+        let r = crate::descriptor::of_address(pin.addr()).ok_or_else(|| format!("block #{}: of no descriptor (decision 0740)", d.id))?;
         let len = b.kept_device_buffer(device).map_or(d.len, |(_, n)| (n as u64).min(d.len));
-        out.push(Desc { addr, len, ..*d });
-        buffers.push(buffer);
+        slots.bind(r, buffer)?;
+        out.push(Desc { addr: r, len, ..*d });
     }
     with_work_row(&mut out);
-    Ok((out, buffers))
+    Ok((out, slots))
 }
 
 /// A device table's row of id `WORK_ROW`: the launch's `kind::WORK` block, when it pins one (the validation mode),
@@ -113,24 +162,25 @@ fn with_work_row(rows: &mut Vec<Desc>) {
 }
 
 /// A launch's table rows in memory domain `domain` (a discrete GPU's, 1 and up: decision 0440 §7.2): each block's
-/// address its replica's there (`Directory::replicate`, `BlockPin::copy_address`), its length the block's. Refused
-/// when a block the launch reaches has no replica there, or one with no address.
-pub fn device_rows_in(rows: &[Desc], pins: &[&BlockPin], domain: u32) -> Result<Vec<Desc>, String> {
+/// reference, as on the host's (decision 0749), its slot bound to its replica's buffer there (`Directory::replicate`,
+/// `BlockPin::copy_buffer`), its length the block's. Refused when a block the launch reaches has no replica there.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub fn device_rows_in(rows: &[Desc], pins: &[&BlockPin], domain: u32) -> Result<(Vec<Desc>, DeviceSlots), String> {
     assert_ne!(domain, 0, "the host's memory: the rows as they are (`device_rows` wraps them in place)");
-    rows.iter()
-        .map(|d| {
-            let pin = pins.iter().find(|p| p.addr() as u64 == d.addr).ok_or_else(|| format!("descriptor table row #{} names memory the launch did not pin", d.id))?;
-            if !pin.has_copy_in(domain) {
-                return Err(format!("block #{} has no replica in domain {domain}", d.id));
-            }
-            let addr = pin.copy_address(domain).ok_or_else(|| format!("block #{}: its replica in domain {domain} has no address", d.id))?;
-            Ok(Desc { addr, ..*d })
-        })
-        .collect::<Result<Vec<Desc>, String>>()
-        .map(|mut rows| {
-            with_work_row(&mut rows);
-            rows
-        })
+    let mut out = Vec::with_capacity(rows.len() + 1);
+    let mut slots = DeviceSlots::default();
+    for d in rows {
+        let pin = pins.iter().find(|p| p.addr() as u64 == d.addr).ok_or_else(|| format!("descriptor table row #{} names memory the launch did not pin", d.id))?;
+        if !pin.has_copy_in(domain) {
+            return Err(format!("block #{} has no replica in domain {domain}", d.id));
+        }
+        let buffer = pin.copy_buffer(domain).ok_or_else(|| format!("block #{}: its replica in domain {domain} has no buffer", d.id))?;
+        let r = crate::descriptor::of_address(pin.addr()).ok_or_else(|| format!("block #{}: of no descriptor (decision 0740)", d.id))?;
+        slots.bind(r, buffer)?;
+        out.push(Desc { addr: r, ..*d });
+    }
+    with_work_row(&mut out);
+    Ok((out, slots))
 }
 
 /// A launch's descriptor table on a device (E2: a kernel follows a reference through its own device's table): the same
@@ -145,8 +195,8 @@ pub struct DeviceTable<'l> {
     pub at: u64,
     /// The table block's buffer, to bind.
     pub buffer: rerail_device::device::Buffer,
-    /// The blocks' buffers, which the kernel reads through their addresses (`uses_read`).
-    pub reached: Vec<rerail_device::device::Buffer>,
+    /// The blocks' slots, which the kernel binds and resolves its rows' references against.
+    pub slots: DeviceSlots,
     /// The memory domain it and the blocks it names lie in (0: the host's).
     pub domain: u32,
     /// Its block's region, when placed in a device's domain (`device_table_in`).
@@ -179,7 +229,7 @@ impl DeviceTable<'_> {
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub fn device_table<'l>(table: &Table<'l>, pins: &[&'l BlockPin], device: &rerail_device::device::Device) -> Result<DeviceTable<'l>, String> {
     use crate::block::{Block, PAGE, kind};
-    let (rows, reached) = device_rows(table.rows(), pins, device)?;
+    let (rows, slots) = device_rows(table.rows(), pins, device)?;
     let block = std::sync::Arc::new(Block::anon(kind::DESC, BODY_AT + table_bytes(&rows) + PAGE));
     let at = block.alloc(table_bytes(&rows), 64);
     {
@@ -188,7 +238,7 @@ pub fn device_table<'l>(table: &Table<'l>, pins: &[&'l BlockPin], device: &rerai
     }
     let pin = crate::region::pin_block(&block, "device descriptor table", false).expect("the table is the launch's");
     let buffer = block.device_buffer(device)?;
-    Ok(DeviceTable { _pins: std::marker::PhantomData, pin, at: at as u64, buffer, reached, domain: 0, _placed: None })
+    Ok(DeviceTable { _pins: std::marker::PhantomData, pin, at: at as u64, buffer, slots, domain: 0, _placed: None })
 }
 
 /// A launch's table in memory domain `domain` (a discrete GPU's, 1 and up, on `shared`'s device): its rows each
@@ -198,14 +248,7 @@ pub fn device_table<'l>(table: &Table<'l>, pins: &[&'l BlockPin], device: &rerai
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub fn device_table_in<'l>(table: &Table<'l>, pins: &[&'l BlockPin], domain: u32, shared: &'static rerail_device::shared::Shared) -> Result<DeviceTable<'l>, String> {
     use crate::block::{Block, PAGE, kind};
-    let rows = device_rows_in(table.rows(), pins, domain)?;
-    let reached = rows
-        .iter()
-        .map(|d| {
-            let pin = pins.iter().find(|p| p.copy_address(domain) == Some(d.addr)).expect("a row of a replica the launch pins");
-            pin.copy_buffer(domain).ok_or_else(|| format!("block #{}: its replica in domain {domain} has no buffer", d.id))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let (rows, slots) = device_rows_in(table.rows(), pins, domain)?;
     let block = std::sync::Arc::new(Block::anon(kind::DESC, BODY_AT + table_bytes(&rows) + PAGE));
     let at = block.alloc(table_bytes(&rows), 64);
     {
@@ -218,15 +261,16 @@ pub fn device_table_in<'l>(table: &Table<'l>, pins: &[&'l BlockPin], domain: u32
     let buffer = crate::region::Mirror::device_buffer(&copy).expect("a device copy has its buffer");
     placed.region().mirror_in(domain, Box::new(copy));
     let pin = crate::region::pin_block(&block, "device descriptor table", false).expect("the table is the launch's");
-    Ok(DeviceTable { _pins: std::marker::PhantomData, pin, at: at as u64, buffer, reached, domain, _placed: Some(placed) })
+    Ok(DeviceTable { _pins: std::marker::PhantomData, pin, at: at as u64, buffer, slots, domain, _placed: Some(placed) })
 }
 
-/// A descriptor table's device reads, in UKL (decision 0440: every backend's): a row as `Desc` lies, its address a
-/// pointer into the block's memory on the device, and the row of an id, found as `Table::row` finds it (the rows by
-/// id ascending). After `<ukl/backend.h>`.
+/// A descriptor table's device reads, in UKL (decision 0440: every backend's): a row as `Desc` lies, its `ref` the
+/// block's reference (decision 0749: its descriptor in the top 32 bits, its offset below), resolved against the
+/// launch's bound blocks (`<ukl/delta/op.h>`'s `blk`), and the row of an id, found as `Table::row` finds it (the rows
+/// by id ascending). After `<ukl/backend.h>`.
 pub const DESC_READS: &str = r#"
 #include <ukl/clif.h>
-typedef struct DescRow { uint32_t id; uint32_t kind; uint64_t version; CLIF_BLOCK_SPACE const uint8_t* addr; uint64_t len; } DescRow;
+typedef struct DescRow { uint32_t id; uint32_t kind; uint64_t version; uint64_t ref; uint64_t len; } DescRow;
 // The id of the row naming a launch's count of its state reads (`gens::WORK_ROW`): the last row, when there is one.
 #define DESC_WORK_ROW 0xFFFFFFFFu
 UKL_STATIC_ASSERT(sizeof(DescRow) == 32, "DescRow: gens::Desc's size");

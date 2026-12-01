@@ -1161,6 +1161,15 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
                 drop(launch);
                 out
             }
+            // A wide launch whose blocks take more of a kernel's slots than it has runs as two narrower ones, each
+            // halved again while it does (decision 0749 rule 2: scheduling, the same kernels over fewer instances).
+            Impl::Ukl { .. } if run.len() > 1 && launch.slots_taken() > rerail_blocks::descriptor::BLOCK_SLOTS => {
+                drop(launch);
+                let (a, b) = run.split_at(run.len() / 2);
+                execute(sig, v, dir, a, tiling, device)?;
+                execute(sig, v, dir, b, tiling, device)?;
+                return Ok(());
+            }
             // Bound to the device and handed to its fence, the launch is the device's: it ends with the work.
             Impl::Ukl { source, entry } => {
                 let drove = on_device(sig, v, dir, &run, device, launch, source, entry);
@@ -1323,6 +1332,15 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
     }
     let modes: Vec<(BlockId, bool)> = q.wide.iter().flat_map(|(slots, _)| slots.iter().zip(sig.slots).map(|(&id, s)| (id, s.mode.writes()))).collect(); // copy: not block data (the slots' modes)
     let launch = dir.launch_queued(sig.name, &modes)?;
+    // Past a kernel's slots, two narrower launches queued (decision 0749 rule 2, as `execute` runs them).
+    if q.wide.len() > 1 && launch.slots_taken() > rerail_blocks::descriptor::BLOCK_SLOTS {
+        drop(launch);
+        let mut a = q;
+        let b = a.wide.split_off(a.wide.len() / 2);
+        let b = Queue { sig: a.sig, v: a.v, wide: b, tiling: a.tiling, source: a.source, entry: a.entry, reran: a.reran };
+        queue(dir, a, std::rc::Rc::clone(&d))?;
+        return queue(dir, b, d);
+    }
     place(dir, &*d, &launch)?;
     let held: Vec<Arc<rerail_blocks::block::Block>> = q.wide.iter().flat_map(|(slots, _)| slots.iter().filter_map(|&id| dir.block(id))).collect();
     let rooms: Vec<Meter> = q

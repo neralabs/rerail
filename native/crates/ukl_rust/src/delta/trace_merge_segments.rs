@@ -24,20 +24,41 @@ pub unsafe fn merge_segments_w8(argv: *const *const u8, l: &Launch) {
 	let arg4: *const u8 = (*argv.add(4) as *const *const u8).read_unaligned();
 	let arg5: *const u8 = (*argv.add(5) as *const *const u8).read_unaligned();
 	let arg6: *const u8 = (*argv.add(6) as *const *const u8).read_unaligned();
-	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
-	let mut t799: bool = !arg6.is_null();
-	if t799 {
-		let mut t800: bool = l.group[0] >= (arg6.wrapping_add((x7 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t800 {
-			t800 = l.group[1] >= (arg6.wrapping_add((x7.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let arg7: *const u8 = (*argv.add(7) as *const *const u8).read_unaligned();
+	let arg8: *const u8 = (*argv.add(8) as *const *const u8).read_unaligned();
+	let arg9: *const u8 = (*argv.add(9) as *const *const u8).read_unaligned();
+	let arg10: *const u8 = (*argv.add(10) as *const *const u8).read_unaligned();
+	let arg11: *const u8 = (*argv.add(11) as *const *const u8).read_unaligned();
+	let arg12: *const u8 = (*argv.add(12) as *const *const u8).read_unaligned();
+	let arg13: *const u8 = (*argv.add(13) as *const *const u8).read_unaligned();
+	let arg14: *const u8 = (*argv.add(14) as *const *const u8).read_unaligned();
+	let arg15: *const u8 = (*argv.add(15) as *const *const u8).read_unaligned();
+	let arg16: *const u8 = (*argv.add(16) as *const *const u8).read_unaligned();
+	let arg17: *const u8 = (*argv.add(17) as *const *const u8).read_unaligned();
+	let arg18: *const u8 = (*argv.add(18) as *const *const u8).read_unaligned();
+	let arg19: *const u8 = (*argv.add(19) as *const *const u8).read_unaligned();
+	let arg20: *const u8 = (*argv.add(20) as *const *const u8).read_unaligned();
+	let arg21: *const u8 = (*argv.add(21) as *const *const u8).read_unaligned();
+	let arg22: *const u8 = (*argv.add(22) as *const *const u8).read_unaligned();
+	let arg23: *const u8 = (*argv.add(23) as *const *const u8).read_unaligned();
+	let arg24: *const u8 = (*argv.add(24) as *const *const u8).read_unaligned();
+	let arg25: *const u8 = (*argv.add(25) as *const *const u8).read_unaligned();
+	let arg26: *const u8 = (*argv.add(26) as *const *const u8).read_unaligned();
+	let arg27: *const u8 = (*argv.add(27) as *const *const u8).read_unaligned();
+	let x28: u32 = (*argv.add(28) as *const u32).read_unaligned();
+	let mut t2575: bool = !arg27.is_null();
+	if t2575 {
+		let mut t2576: bool = l.group[0] >= (arg27.wrapping_add((x28 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t2576 {
+			t2576 = l.group[1] >= (arg27.wrapping_add((x28.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t801: bool = t800;
-		if !t801 {
-			t801 = l.group[2] >= (arg6.wrapping_add((x7.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t2577: bool = t2576;
+		if !t2577 {
+			t2577 = l.group[2] >= (arg27.wrapping_add((x28.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t799 = t801;
+		t2575 = t2577;
 	}
-	if t799 {
+	if t2575 {
 		return;
 	}
 	{
@@ -45,7 +66,7 @@ pub unsafe fn merge_segments_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ic63536f1447ba0e1(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
+			ibaf3ef4f18f6e66b(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20, arg21, arg22, arg23, arg24, arg25, arg26, l.group[0], lid0);
 		}
 	}
 }

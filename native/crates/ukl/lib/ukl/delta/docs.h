@@ -22,7 +22,7 @@ typedef struct Blob {
 
 // The blob named `w` (four words) by the blobs' rows at `blobs`: false when no live row names it. Found by a probe of
 // the state on the name's first word (`state_first`'s probe), then its other three.
-UKL_INLINE bool blob_find(CBlk t, uint32_t blobs, UKL_PRIVATE const int64_t* w, UKL_PRIVATE Blob* b) {
+UKL_INLINE bool blob_find(DT t, uint32_t blobs, UKL_PRIVATE const int64_t* w, UKL_PRIVATE Blob* b) {
     Probe p = probe_of(t, blobs, 0u, w[0]);
     for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
         bool same = true;

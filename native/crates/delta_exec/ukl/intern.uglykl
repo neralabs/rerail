@@ -5,7 +5,7 @@
 #include <ukl/delta/rr.h>
 
 // The launch's blocks: the source's, the tape's, the atoms, the symbols block and the language's table.
-UKL_INLINE Rr doc_of(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p) {
+UKL_INLINE Rr doc_of(DT t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p) {
     InternP q = PARAMS(InternP);
     return rr_of(SLOT(0), q.src_at, SLOT(1), q.tape_at, SLOT(3), SLOT(4));
 }

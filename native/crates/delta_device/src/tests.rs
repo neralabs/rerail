@@ -179,9 +179,10 @@ fn a_kernel_follows_references_through_the_device_table() {
 typedef struct ProbeP { uint32_t n; uint32_t pad; } ProbeP;
 UKL_REFLECT_STRUCT(ProbeP, n, pad)
 UKL_DEFINE_KERNEL(delta_exec_tests, desc_probe, ROBUFFER, uint8_t, t, "[table]", ROBUFFER, uint64_t, q, "[n * 2]", ARGS, ProbeP, p, ,
-               RWBUFFER, uint64_t, out, "[n * 3]", GID0, uint32_t, i, )
+               RWBUFFER, uint64_t, out, "[n * 3]", UKL_BLOCKS, GID0, uint32_t, i, )
 {
     if (i >= p.n) return;
+    UklBlocks B = UKL_BLOCKS_BOUND;
     CLIF_BLOCK_SPACE const DescRow* r = desc_row(t, (uint32_t)q[i * 2u]);
     UKL_GLOBAL uint64_t* o = out + i * 3u;
     if (r == 0) {
@@ -190,10 +191,12 @@ UKL_DEFINE_KERNEL(delta_exec_tests, desc_probe, ROBUFFER, uint8_t, t, "[table]",
     }
     o[0] = (uint64_t)r->kind + 1u;
     o[1] = r->len;
-    o[2] = *(CLIF_BLOCK_SPACE const uint64_t*)(r->addr + q[i * 2u + 1u]);
+    // The row's reference resolved against the launch's bound blocks (decision 0749).
+    CLIF_BLOCK_SPACE const uint8_t* b = ukl_block_in(&B, (uint32_t)(r->ref >> 32)) + (uint32_t)r->ref;
+    o[2] = *(CLIF_BLOCK_SPACE const uint64_t*)(b + q[i * 2u + 1u]);
 }
 "#;
-    let src = format!("#include <ukl/backend.h>\n{}{KERNEL}", rerail_blocks::gens::DESC_READS);
+    let src = format!("#include <ukl/backend.h>\n{}#include <ukl/blocks.h>\n{KERNEL}", rerail_blocks::gens::DESC_READS);
     let program = rerail_gpu::kernels::program("desc_probe.uglykl", Box::leak(src.into_boxed_str())).unwrap_or_else(|e| panic!("the kernel compiles: {e}"));
     let probe = program.function("desc_probe").unwrap();
     let qb = buffer_of(&q).unwrap();
@@ -211,17 +214,19 @@ UKL_DEFINE_KERNEL(delta_exec_tests, desc_probe, ROBUFFER, uint8_t, t, "[table]",
         .collect();
     // E1: the launch's pins are the device's until its work completes (the engine's watched queue completes the fence
     // with the command buffer; here, after it).
-    // The kernel binds the table's buffer and reaches the blocks' (device handles, which the fence's uses keep).
-    let (table_buffer, table_at, reached) = (dt.buffer.clone(), dt.at, dt.reached.clone());
+    // The kernel binds the table's buffer and the blocks' as its slots (decision 0749), and their row.
+    let (table_buffer, table_at, blocks) = (dt.buffer.clone(), dt.at, dt.slots.clone());
     let fence = rerail_blocks::ledger::Fence::new();
     dt.to_fence(&fence, "device probe").unwrap();
     l.to_fence(&fence, "device probe", 0).map_err(|b| b.1).unwrap();
     assert!(dir.launch("rival", &[(top, true)]).is_err(), "a block the device reads is not written meanwhile");
     let mut cq = ComputeQueue::new(&shared.queue);
     let mut run = launch(&cq, probe).buffer_at("t", &table_buffer, table_at).buffer("q", &qb).value("p", &ProbeP { n: n as u32, pad: 0 }).buffer("out", &out);
-    for r in &reached {
-        run = run.uses_read(r);
+    for k in 0..rerail_blocks::descriptor::BLOCK_SLOTS {
+        run = run.buffer(&format!("blk{k}"), blocks.buffers.get(k).or(blocks.buffers.first()).unwrap_or(&table_buffer));
     }
+    let row = buffer_of(&blocks.row[..]).unwrap();
+    run = run.buffer("blkd", &row);
     run.run(&[(n as u64).div_ceil(64)], &[64]).unwrap_or_else(|e| panic!("{e}"));
     cq.flush().await_().unwrap();
     fence.mark_committed();

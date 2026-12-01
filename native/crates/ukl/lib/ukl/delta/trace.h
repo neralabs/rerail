@@ -29,7 +29,7 @@ UKL_INLINE uint32_t rel_start(CBlk rel) { return U32(rel, REL_BASE_ROWS_AT); }
 UKL_INLINE uint32_t rel_end(CBlk rel) { return rel_start(rel) + clif_rel_len(rel, 0u); }
 
 // The layer in block `id`.
-UKL_INLINE Layer layer_of(CBlk t, uint32_t id) {
+UKL_INLINE Layer layer_of(DT t, uint32_t id) {
     CBlk b = blk(t, id);
     Layer l;
     l.rows = b + U64(b, LAYER_ROWS_AT);
@@ -88,7 +88,7 @@ UKL_INLINE bool layer_kills(Layer l, int64_t p, uint32_t id) {
 
 // The state at layer `head`: its layers, newest first, into `ls` (at most MAX_LAYERS, as its state was checked when
 // made); how many.
-UKL_INLINE uint32_t state_layers(CBlk t, uint32_t head, UKL_PRIVATE Layer* ls) {
+UKL_INLINE uint32_t state_layers(DT t, uint32_t head, UKL_PRIVATE Layer* ls) {
     uint32_t n = 0;
     for (uint32_t k = head; k != NONE && n < MAX_LAYERS; k = ls[n - 1u].below) ls[n++] = layer_of(t, k);
     return n;
@@ -115,10 +115,10 @@ UKL_INLINE bool row_before(Layer a, uint32_t ia, Layer b, uint32_t ib) {
 // one by, where order does not matter.
 
 // The first id past the state's.
-UKL_INLINE uint32_t state_end(CBlk t, uint32_t head) { return head == NONE ? 0u : layer_of(t, head).end; }
+UKL_INLINE uint32_t state_end(DT t, uint32_t head) { return head == NONE ? 0u : layer_of(t, head).end; }
 
 // The layer that holds own row `id`: its block, or NONE.
-UKL_INLINE uint32_t state_owner(CBlk t, uint32_t head, uint32_t id) {
+UKL_INLINE uint32_t state_owner(DT t, uint32_t head, uint32_t id) {
     for (uint32_t k = head; k != NONE;) {
         Layer l = layer_of(t, k);
         if (id >= l.start) return id < l.end ? k : NONE;
@@ -131,12 +131,12 @@ UKL_INLINE uint32_t state_owner(CBlk t, uint32_t head, uint32_t id) {
 UKL_INLINE int64_t layer_part_of(Layer l, uint32_t id) { return l.pcol == NONE ? 0 : layer_get(l, id, l.pcol); }
 
 // Row `id` in column `c`, of a row the state holds.
-UKL_INLINE int64_t state_get(CBlk t, uint32_t head, uint32_t id, uint32_t c) {
+UKL_INLINE int64_t state_get(DT t, uint32_t head, uint32_t id, uint32_t c) {
     return layer_get(layer_of(t, state_owner(t, head, id)), id, c);
 }
 
 // Whether row `id` is live: an own row of a layer, killed by no layer above it.
-UKL_INLINE bool state_live(CBlk t, uint32_t head, uint32_t id) {
+UKL_INLINE bool state_live(DT t, uint32_t head, uint32_t id) {
     uint32_t own = state_owner(t, head, id);
     if (own == NONE) return false;
     int64_t p = layer_part_of(layer_of(t, own), id);
@@ -149,7 +149,7 @@ UKL_INLINE bool state_live(CBlk t, uint32_t head, uint32_t id) {
 }
 
 // Whether own row `id` of layer `l` (in block `own`) is live in the state at `head`: killed by no layer above it.
-UKL_INLINE bool own_live(CBlk t, uint32_t head, uint32_t own, Layer l, uint32_t id) {
+UKL_INLINE bool own_live(DT t, uint32_t head, uint32_t own, Layer l, uint32_t id) {
     int64_t p = layer_part_of(l, id);
     for (uint32_t k = head; k != own;) {
         Layer a = layer_of(t, k);
@@ -177,13 +177,13 @@ UKL_INLINE uint32_t layer_index_on(Layer l, uint32_t c) {
 #define PROBE_BUCKET 1u
 #define PROBE_ROWS 2u
 typedef struct Probe {
-    CBlk t;
+    DT t;
     Layer l;
     int64_t v;
     uint32_t head, own, next, c, kind, x, i, end;
 } Probe;
 
-UKL_INLINE Probe probe_of(CBlk t, uint32_t head, uint32_t c, int64_t v) {
+UKL_INLINE Probe probe_of(DT t, uint32_t head, uint32_t c, int64_t v) {
     Probe p;
     p.t = t;
     p.head = head;
@@ -245,16 +245,16 @@ UKL_INLINE uint32_t probe_next(UKL_PRIVATE Probe* p) {
 }
 
 // The first live row whose column `c` is `v` in the probe's order, or NONE: the row a key is taken once at.
-UKL_INLINE uint32_t state_first(CBlk t, uint32_t head, uint32_t c, int64_t v) {
+UKL_INLINE uint32_t state_first(DT t, uint32_t head, uint32_t c, int64_t v) {
     Probe p = probe_of(t, head, c, v);
     return probe_next(&p);
 }
-UKL_INLINE bool state_has(CBlk t, uint32_t head, uint32_t c, int64_t v) { return state_first(t, head, c, v) != NONE; }
+UKL_INLINE bool state_has(DT t, uint32_t head, uint32_t c, int64_t v) { return state_first(t, head, c, v) != NONE; }
 
 // A trace between two states (`before` NONE: cold): row `id` gone, added, or kept.
 typedef struct Bi {
     uint32_t before, after;
 } Bi;
-UKL_INLINE bool bi_gone(CBlk t, Bi s, uint32_t id) { return state_live(t, s.before, id) && !state_live(t, s.after, id); }
-UKL_INLINE bool bi_added(CBlk t, Bi s, uint32_t id) { return state_live(t, s.after, id) && !state_live(t, s.before, id); }
-UKL_INLINE bool bi_kept(CBlk t, Bi s, uint32_t id) { return state_live(t, s.before, id) && state_live(t, s.after, id); }
+UKL_INLINE bool bi_gone(DT t, Bi s, uint32_t id) { return state_live(t, s.before, id) && !state_live(t, s.after, id); }
+UKL_INLINE bool bi_added(DT t, Bi s, uint32_t id) { return state_live(t, s.after, id) && !state_live(t, s.before, id); }
+UKL_INLINE bool bi_kept(DT t, Bi s, uint32_t id) { return state_live(t, s.before, id) && state_live(t, s.after, id); }

@@ -645,7 +645,7 @@ UKL_INLINE void sk_group_add(Sk w, CBlk b, uint32_t rel, uint32_t c, uint32_t li
 
 // The kills `from..to` of `gone` (their ids at column 1 of relation `rel` of `b`) taken from column `c` of the state
 // `below` of `t`, in order (one thread).
-UKL_INLINE void sk_remove_rows(Sk w, CBlk t, uint32_t below, CBlk b, uint32_t rel, uint32_t c, uint32_t from, uint32_t to) {
+UKL_INLINE void sk_remove_rows(Sk w, DT t, uint32_t below, CBlk b, uint32_t rel, uint32_t c, uint32_t from, uint32_t to) {
     for (uint32_t j = from; j < to; j++) sk_remove(w, state_get(t, below, (uint32_t)rel_own(b, rel, j, 1u), c), 1u);
 }
 
@@ -653,7 +653,7 @@ UKL_INLINE void sk_remove_rows(Sk w, CBlk t, uint32_t below, CBlk b, uint32_t re
 // and a rank count (to 0 at the least), each by an atomic, while rows are left (the first ones, in order, as the
 // twin's do while it has rows); then each register at most the ranks' last is its ranks' highest again, which is what
 // the twin's lowering of it, kill by kill, ends at. In any other form, one thread in order.
-UKL_INLINE void sk_group_remove(Sk w, CBlk t, uint32_t below, CBlk b, uint32_t rel, uint32_t c, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS) {
+UKL_INLINE void sk_group_remove(Sk w, DT t, uint32_t below, CBlk b, uint32_t rel, uint32_t c, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS) {
     uint32_t n = rel_own_len(b, rel);
     if (n == 0u) return;
     if (w->form != SK_RANKS_FORM) {

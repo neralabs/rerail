@@ -60,7 +60,7 @@ typedef struct Ord {
     bool held;
 } Ord;
 
-UKL_INLINE Ord ord_of(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p) {
+UKL_INLINE Ord ord_of(DT t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p) {
     OrderP q = PARAMS(OrderP);
     CBlk h = SLOT(1);
     Ord o;

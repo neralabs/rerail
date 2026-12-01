@@ -25,13 +25,14 @@
 // The rows a layer is made from: a run's δ runs (`consolidate`), or the merged layers (`merge`, newest first: each one's
 // own rows, then its kills), and the layer below the new one.
 typedef struct Src {
-    CBlk t, runs, shape;
+    DT t;
+    CBlk runs, shape;
     uint32_t head, count, below, n;
 } Src;
 
 UKL_INLINE uint32_t layer_kills_n(Layer l) { return rel_end(l.gone) - rel_start(l.gone); }
 
-UKL_INLINE Src src_of(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p, bool cons) {
+UKL_INLINE Src src_of(DT t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p, bool cons) {
     Src s;
     s.t = t;
     if (cons) {
@@ -723,7 +724,7 @@ UKL_INLINE void phase_sketch(Src s, Blk out, Blk scratch_blk, uint32_t c, uint32
 
 // The newest layers due to merge after one of `size` rows and kills over `below` (`trace::due_to_merge`). Counts of
 // a relation's rows, whose ids are 32 bits: `2 * acc <= n` asked as `acc <= n / 2`, which cannot pass 32 bits.
-UKL_INLINE uint32_t due_to_merge(CBlk t, uint32_t below, uint32_t size) {
+UKL_INLINE uint32_t due_to_merge(DT t, uint32_t below, uint32_t size) {
     uint32_t acc = size, k = 1u;
     for (uint32_t id = below; id != NONE;) {
         CBlk b = blk(t, id);

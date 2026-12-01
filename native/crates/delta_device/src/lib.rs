@@ -247,8 +247,9 @@ impl Kernels for Gpu {
         } else {
             rerail_blocks::gens::device_table_in(&t, &pins, self.domain, self.shared)?
         };
-        // The kernels bind the table's buffer and reach the blocks' (device handles, which the fence's uses keep).
-        let (table, at, reached) = (dt.buffer.clone(), dt.at, dt.reached.clone());
+        // The kernels bind the table's buffer and the blocks' as their slots (decision 0749: `UKL_BLOCKS`), each row's
+        // reference resolved against them.
+        let (table, at, blocks) = (dt.buffer.clone(), dt.at, dt.slots.clone());
         dt.to_fence(fence, "a version's device table")?;
         // The kernels' arguments, written by the program's command (not block data): each instance's slots' ids and
         // params, end to end, the params at 8-byte strides.
@@ -262,7 +263,8 @@ impl Kernels for Gpu {
         let slots_b = words(slots.len().div_ceil(2));
         let params_b = words(params.len().div_ceil(8));
         let state = words(state_words(wide.len()).div_ceil(2));
-        Ok(Box::new(GpuBound { shared: self.shared, table, at, reached, slots: slots_b, params: params_b, state, wide: (wide.len(), ns, ps), args: (slots, params), programs: HashMap::new(), batch: Rc::clone(&self.batch) }))
+        let descs = words(blocks.row.len().div_ceil(2));
+        Ok(Box::new(GpuBound { shared: self.shared, table, at, blocks, descs, slots: slots_b, params: params_b, state, wide: (wide.len(), ns, ps), args: (slots, params), programs: HashMap::new(), batch: Rc::clone(&self.batch) }))
     }
 }
 
@@ -282,7 +284,10 @@ struct GpuBound {
     shared: &'static Shared,
     table: Buffer,
     at: u64,
-    reached: Vec<Buffer>,
+    /// The launch's blocks (`gens::DeviceSlots`), bound as every kernel's slots, and their row's buffer (`blkd`),
+    /// written by the program's command.
+    blocks: rerail_blocks::gens::DeviceSlots,
+    descs: Buffer,
     slots: Buffer,
     params: Buffer,
     /// Each instance's meter (each slot's capacity, the room an item found it needs and its front, u32s, `MAX_SLOTS`
@@ -337,6 +342,7 @@ impl GpuBound {
         let (w, ns, ps) = self.wide;
         q.enqueue_copy_from_host(&self.state, 0, as_bytes(state));
         q.enqueue_copy_from_host(&self.slots, 0, as_bytes(&self.args.0));
+        q.enqueue_copy_from_host(&self.descs, 0, as_bytes(&self.blocks.row));
         if !self.args.1.is_empty() {
             q.enqueue_copy_from_host(&self.params, 0, &self.args.1);
         }
@@ -354,16 +360,18 @@ impl GpuBound {
                 let qr: &ComputeQueue = q;
                 let kernel = |name: &str, k: usize, group: bool| -> Result<_, String> {
                     let mut run = launch(qr, program.function(name)?)
-                        .buffer_at("t", &self.table, self.at)
+                        .buffer_at("tab", &self.table, self.at)
                         .buffer("slots", &self.slots)
                         .buffer("p", &self.params)
                         .value("ph", &PhaseP { k: k as u32, group: u32::from(group), w: w as u32, ns: ns as u32, ps: ps as u32, pad: 0 })
                         .buffer_at("ctl", &self.state, ctl_at)
                         .buffer_at("meter", &self.state, meter_at);
-                    for r in &self.reached {
-                        run = run.uses(r);
+                    // Its slots: each block's buffer, an unused slot the first's (the table's where it reaches none).
+                    for k in 0..rerail_blocks::descriptor::BLOCK_SLOTS {
+                        let b = self.blocks.buffers.get(k).or(self.blocks.buffers.first()).unwrap_or(&self.table);
+                        run = run.buffer(&format!("blk{k}"), b);
                     }
-                    Ok(run)
+                    Ok(run.buffer("blkd", &self.descs))
                 };
                 let grid = 4 * (w * STATE_WORDS + k * WIDE_WORDS) as u64;
                 kernel(&format!("{name}_items"), k, ph.group)?.run(&[1], &[one]).map_err(|e| format!("{name}_items: {e}"))?;
@@ -395,7 +403,7 @@ impl OnDevice for GpuBound {
         let encoded = began.elapsed();
         q.flush().await_().map_err(|e| format!("{entry}: {e}"))?;
         if std::env::var_os("RERAIL_KERNEL_TIMES").is_some() {
-            eprintln!("delta-launch {entry} {} us (encoded in {} us, {} wide, {} buffers reached)", began.elapsed().as_micros(), encoded.as_micros(), self.wide.0, self.reached.len());
+            eprintln!("delta-launch {entry} {} us (encoded in {} us, {} wide, {} blocks bound)", began.elapsed().as_micros(), encoded.as_micros(), self.wide.0, self.blocks.buffers.len());
         }
         self.read_back(entry, phases, rooms)
     }

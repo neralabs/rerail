@@ -9,7 +9,7 @@
 #include <ukl/delta/cache.h>
 
 // The blob named by the four words at column `at` of the selection's row `k`.
-UKL_INLINE bool row_blob(CBlk t, uint32_t blobs, CBlk rows, uint32_t k, uint32_t at, UKL_PRIVATE Blob* b) {
+UKL_INLINE bool row_blob(DT t, uint32_t blobs, CBlk rows, uint32_t k, uint32_t at, UKL_PRIVATE Blob* b) {
     int64_t w[4];
     for (uint32_t c = 0u; c < 4u; c++) w[c] = runs_get(rows, k, at + c);
     return blob_find(t, blobs, w, b);
@@ -68,9 +68,9 @@ DELTA_GROUPS(docs_of_docs_of)
 
 // Whether node `n` of document `r` is a statement: a counted child of the root.
 UKL_INLINE bool k0_is_statement(UKL_PRIVATE const Rr* r, uint32_t n) {
-    return n != 0u && clif_f16_parent(r->tape, r->v, n) == 0u && rr_counted(r, n);
+    return n != 0u && clif_f16_parent(r->tape, r->v, r->tape, n) == 0u && rr_counted(r, n);
 }
-UKL_INLINE uint32_t k0_nodes(CBlk t, CBlk docs, uint32_t k) { return (uint32_t)U64(blk(t, (uint32_t)DOC(docs, k, 3u)), SYMS_N_AT); }
+UKL_INLINE uint32_t k0_nodes(DT t, CBlk docs, uint32_t k) { return (uint32_t)U64(blk(t, (uint32_t)DOC(docs, k, 3u)), SYMS_N_AT); }
 
 // Document `d`'s sizes, if the cache holds them, added to `need`, by relation.
 UKL_INLINE void room_add(CBlk cache, uint32_t d, UKL_PRIVATE uint32_t* need) {
@@ -103,7 +103,7 @@ DELTA_GROUPS(room_of_room_of)
 }
 
 // Row `id`'s blobs (source, tape, symbols) found: a bit each, their blocks into `b`.
-UKL_INLINE uint32_t named_row(CBlk t, NamedP q, uint32_t id, UKL_PRIVATE uint32_t* b) {
+UKL_INLINE uint32_t named_row(DT t, NamedP q, uint32_t id, UKL_PRIVATE uint32_t* b) {
     uint32_t at[3] = {q.source, q.tape, q.syms}, found = 0u;
     for (uint32_t k = 0u; k < 3u; k++) {
         int64_t w[4];
@@ -157,7 +157,7 @@ UKL_INLINE uint32_t k_arity(uint32_t r) {
 }
 
 // Document `k` of the docs block, read where it lies.
-UKL_INLINE Rr k0_doc(CBlk t, CBlk docs, CBlk lang, uint32_t k) {
+UKL_INLINE Rr k0_doc(DT t, CBlk docs, CBlk lang, uint32_t k) {
     return rr_of(blk(t, (uint32_t)DOC(docs, k, 1u)), DOC(docs, k, 4u), blk(t, (uint32_t)DOC(docs, k, 2u)), DOC(docs, k, 6u), blk(t, (uint32_t)DOC(docs, k, 3u)), lang);
 }
 
@@ -296,7 +296,7 @@ UKL_INLINE uint32_t k0_walk(UKL_PRIVATE const Walk* w, UKL_PRIVATE Put* o, uint3
 #define K0_KINDS_AT K0_PLACES_AT
 #define K0_DOCN_AT (K0_PLACES_AT + 16u)
 
-UKL_INLINE CBlk k0_docs(CBlk t, UKL_GLOBAL const uint8_t* p) { return blk(t, (uint32_t)PARAMS(K0P).docs); }
+UKL_INLINE CBlk k0_docs(DT t, UKL_GLOBAL const uint8_t* p) { return blk(t, (uint32_t)PARAMS(K0P).docs); }
 UKL_INLINE uint32_t k0_total(CBlk control, uint32_t nd) { return U32(control, K0_DOCN_AT + 4u * nd); }
 UKL_INLINE uint32_t k0_places(uint32_t nd) { return K0_DOCN_AT + 4u * (nd + 1u); }
 // Statement `item`'s place in relation `r`, and its document and node.
@@ -311,7 +311,7 @@ UKL_INLINE uint32_t k0_places(uint32_t nd) { return K0_DOCN_AT + 4u * (nd + 1u);
 
 
 // Statement `item`'s walk's reads, its document's place and its node (from the statements' list).
-UKL_INLINE uint32_t k0_item(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p, uint32_t item, UKL_PRIVATE Walk* w, UKL_PRIVATE uint32_t* k) {
+UKL_INLINE uint32_t k0_item(DT t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p, uint32_t item, UKL_PRIVATE Walk* w, UKL_PRIVATE uint32_t* k) {
     K0_CTL;
     *k = STMT(control, item, 0u);
     w->r = k0_doc(t, docs, lang, *k);
