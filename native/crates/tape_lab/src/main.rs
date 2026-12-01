@@ -34,7 +34,7 @@ fn load(dir: &Path, lang: &str) -> Vec<File> {
             if let Some(h16) = homes.iter().find(|h| h.0 == "16").map(|h| h.1.clone()) {
                 let l = f16::lang(h16[f16::head::LANGUAGE]).expect("a language's table");
                 homes.push(("17", f16::z17_of(&h16, l, None).expect("format 17 of a format 16 home")));
-                homes.push(("17z", f16::z17_of(&h16, l, Some(&f16::lz4_greedy)).expect("format 17z of a format 16 home")));
+                homes.push(("17z", f16::z17_of(&h16, l, Some(&f16::lz4_hc)).expect("format 17z of a format 16 home")));
             }
             File { src: std::fs::read(p).unwrap(), homes }
         })
@@ -151,6 +151,30 @@ fn cache_for(t: &Tape16Z) -> ZCache {
 /// Each block decoded once into a fresh cache (a read of its first node): ns a block, by format (16 reads in place).
 fn decode_row(files: &[File]) {
     let mut row = Vec::new();
+    // `TAPE_LAB_LAYOUTS=1`: the in-place layouts' sizes (raw, LZ4) against the homes', no rows.
+    if std::env::var("TAPE_LAB_LAYOUTS").is_ok() {
+        let mut sums: Vec<(&str, usize, usize)> = Vec::new();
+        let mut homes = [0usize; 4];
+        for file in files {
+            for (k, f) in FORMATS.iter().enumerate() {
+                homes[k] += file.homes.iter().find(|h| h.0 == *f).map_or(0, |h| h.1.len());
+            }
+            let Some((_, h16)) = file.homes.iter().find(|h| h.0 == "16") else { continue };
+            let lang = f16::lang(h16[f16::head::LANGUAGE]).expect("a language's table");
+            for (k, (name, r, z)) in f16::layout_sizes(h16, lang, &f16::lz4_hc).unwrap().into_iter().enumerate() {
+                if sums.len() <= k {
+                    sums.push((name, 0, 0));
+                }
+                sums[k].1 += r;
+                sums[k].2 += z;
+            }
+        }
+        println!("homes: 16 {} 16z {} 17 {} 17z {}", homes[0], homes[1], homes[2], homes[3]);
+        for (name, r, z) in sums {
+            println!("blocks {name:6} raw {r:>10} lz4 {z:>10}");
+        }
+        return;
+    }
     // `TAPE_LAB_DECODE=FORMAT:N`: that format's decodes N times over (a profile's run), no row.
     if let Some((f, times)) = std::env::var("TAPE_LAB_DECODE").ok().and_then(|v| v.split_once(':').map(|(f, n)| (f.to_owned(), n.parse::<usize>().unwrap()))) {
         // Each file's cache made once and emptied in place before each round (its pages already touched): the

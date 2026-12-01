@@ -250,8 +250,8 @@ mod tables {
 pub const MAGIC16: &[u8; 8] = b"TMPTAPB6";
 /// A stored 16z tape's magic.
 pub const MAGIC16Z: &[u8; 8] = b"TMPTAPBZ";
-/// A stored format 17 tape's magic (AD-001): 16z's container, each block's slots, gaps, lengths and checkpoints in its
-/// block form (`reads::f17`), its pieces raw (17) or LZ4 (17z) piece by piece.
+/// A stored format 17 tape's magic (AD-002): 16z's container and pieces, raw (17) or LZ4 (17z) piece by piece, and of
+/// each block's checkpoints its first alone (`reads::f17`).
 pub const MAGIC17: &[u8; 8] = b"TMPTAPB7";
 
 /// Where a stored format 16 or 16z tape's header holds each value. A 16z tape's header is the header of the format
@@ -1548,13 +1548,18 @@ const ZEND: usize = 6;
 /// as `encode` gives its bytes where that saves a tenth, else as they are; no repeats. The tail's regions are `t`'s:
 /// its part starts, its checkpoints in node order, its newline index; then the piece index.
 pub fn z_of(t: &[u8], encode: &dyn Fn(&[u8]) -> Vec<u8>) -> Result<Vec<u8>, String> {
+    pieces_of(t, encode, false)
+}
+
+/// `z_of`'s tape, as format 17 (`seventeen`, AD-002) or 16z: 17 keeps each block's first checkpoint alone.
+fn pieces_of(t: &[u8], encode: &dyn Fn(&[u8]) -> Vec<u8>, seventeen: bool) -> Result<Vec<u8>, String> {
     if !t.starts_with(MAGIC16) {
         return Err("not a format 16 tape".into());
     }
     let p = header(t)?;
     let count = p.block_count();
     let mut out = t[..HEAD16].to_vec();
-    out[..8].copy_from_slice(MAGIC16Z);
+    out[..8].copy_from_slice(if seventeen { MAGIC17 } else { MAGIC16Z });
     let (mut starts, mut lens, mut kinds) = (Vec::new(), Vec::new(), Vec::new());
     // A piece's bytes, read from its two places (the encoder's input: on the device it reads them where they lie).
     let mut raw: Vec<u8> = Vec::new();
@@ -1583,7 +1588,8 @@ pub fn z_of(t: &[u8], encode: &dyn Fn(&[u8]) -> Vec<u8>) -> Result<Vec<u8>, Stri
     zat[ZCKPT] = out.len();
     for b in 0..count {
         let at = p.column(b, 4);
-        out.extend_from_slice(&t[at..at + p.rows(b).div_ceil(K) * p.cw]);
+        let len = if seventeen { p.cw } else { p.rows(b).div_ceil(K) * p.cw };
+        out.extend_from_slice(&t[at..at + len]);
     }
     out.extend_from_slice(&[0; 8]);
     zat[ZLINES] = out.len();
@@ -1604,158 +1610,135 @@ pub fn z_of(t: &[u8], encode: &dyn Fn(&[u8]) -> Vec<u8>) -> Result<Vec<u8>, Stri
 }
 
 /// Format 16 home `home` (its tape, and its presence and auxiliary index after it where it has them) as a format 17
-/// home (AD-001, `MAGIC17`): each block's codes as 16z's piece, its slots, gaps, lengths and checkpoints in its block
-/// form (`reads::f17`: shape, lead gaps, lengths in close order, a frame record), each piece stored as `encode` gives
-/// its bytes where that saves a tenth (17z), else as they are (17, `encode` none). The tail is 16z's but for the
-/// checkpoints, which it does not store, and each piece's decoded length after the kinds. A converter (the tests' and
-/// the lab's): a writer's own comes with step 3's writer ops.
+/// home (AD-002, `MAGIC17`): 16z's pieces, each stored as `encode` gives its bytes where that saves a tenth (17z), else
+/// as they are (17, `encode` none), and of each block's checkpoints its first alone (a decode sums its gaps for the
+/// rest, `reads::f17`). A converter (the tests' and the lab's): a writer's own comes with the writer ops.
 pub fn z17_of(home: &[u8], lang: &Lang, encode: Option<&dyn Fn(&[u8]) -> Vec<u8>>) -> Result<Vec<u8>, String> {
     if !home.starts_with(MAGIC16) {
         return Err("not a format 16 tape".into());
     }
     let p = header(home)?;
-    let t = &home[..p.end];
-    let v = p.view(lang, 0)?;
-    let (n, count) = (p.n, p.block_count());
-    // The nodes' values as format 16 states them.
-    let (mut size, mut start, mut len) = (vec![0u32; n], vec![0u64; n], vec![0u64; n]);
-    let mut prev = 0;
-    for i in 0..n {
-        let x = i as u32;
-        prev = reads::start_next(t, &v, x, prev);
-        (size[i], start[i], len[i]) = (reads::size(t, &v, x), u64::from(prev), u64::from(reads::length(t, &v, x)));
-    }
-    // The encoder's walk: each node's closes, lead gap and lengths in close order, and each block's entry frames.
-    let mut closes = vec![0u32; n];
-    let mut lead = vec![0u64; n];
-    let mut boundary = vec![0u64; n];
-    let mut lens: Vec<Vec<u64>> = vec![Vec::new(); n];
-    let mut entry: Vec<Vec<(u32, u32, u32)>> = Vec::with_capacity(count);
-    // Open: (node, its end index, children so far, last child).
-    let mut stack: Vec<(u32, u32, u32, u32)> = Vec::new();
-    let mut b = 0u64;
-    for k in 0..n {
-        if k % Z == 0 {
-            entry.push(stack.iter().map(|f| (f.0, f.2, f.3)).collect());
-        }
-        if let Some(f) = stack.last_mut() {
-            f.2 += 1;
-            f.3 = k as u32;
-        }
-        boundary[k] = b;
-        lead[k] = start[k].checked_sub(b).ok_or_else(|| format!("node {k} starts before the node before it ends: no block form"))?;
-        if size[k] > 1 {
-            stack.push((k as u32, k as u32 + size[k], 0, 0));
-            b = start[k];
-            continue;
-        }
-        let mut end = start[k] + len[k];
-        lens[k].push(len[k]);
-        let mut c = 1;
-        while let Some(&(j, e, ..)) = stack.last() {
-            if e != k as u32 + 1 {
-                break;
-            }
-            stack.pop();
-            let ej = start[j as usize] + len[j as usize];
-            lens[k].push(ej.checked_sub(end).ok_or_else(|| format!("node {j} ends before its last child: no block form"))?);
-            end = ej;
-            c += 1;
-        }
-        closes[k] = c;
-        b = end;
-    }
-    fn varint(out: &mut Vec<u8>, mut v: u64) {
-        while v >= 0x80 {
-            out.push((v as u8) | 0x80);
-            v >>= 7;
-        }
-        out.push(v as u8);
-    }
-    fn cells(out: &mut Vec<u8>, vals: impl Iterator<Item = u64> + Clone) -> Result<(), String> {
-        for x in vals.clone() {
-            out.push(x.min(255) as u8);
-        }
-        for x in vals.filter(|&x| x >= 255) {
-            out.extend_from_slice(&u32::try_from(x).map_err(|_| "a block-form value past a u32")?.to_le_bytes());
-        }
-        Ok(())
-    }
-    let mut out = t[..HEAD16].to_vec();
-    out[..8].copy_from_slice(MAGIC17);
-    let (mut starts, mut stored, mut kinds, mut raw_lens) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let mut raw: Vec<u8> = Vec::new();
-    for blk in 0..count {
-        let (s, e) = (blk * Z, ((blk + 1) * Z).min(n));
-        for q in 0..PIECES {
-            raw.clear();
-            match q {
-                0 => {
-                    let fixed = p.column(blk, 0);
-                    let part = |j: usize| u32_at(t, p.parts[0] + 4 * j) as usize;
-                    raw.extend_from_slice(&t[fixed..fixed + p.rows(blk)]);
-                    raw.extend_from_slice(&t[p.side[0] + part(blk)..p.side[0] + part(blk + 1)]);
-                }
-                1 => {
-                    cells(&mut raw, closes[s..e].iter().map(|&c| u64::from(c)))?;
-                    varint(&mut raw, if s == 0 { 0 } else { start[s] - start[s - 1] });
-                    varint(&mut raw, boundary[s]);
-                    varint(&mut raw, entry[blk].len() as u64);
-                    for &(p, idx, last) in &entry[blk] {
-                        varint(&mut raw, u64::from(s as u32 - p));
-                        raw.push((idx % K as u32) as u8);
-                        varint(&mut raw, if idx == 0 { 0 } else { u64::from(s as u32 - last) });
-                    }
-                    let exits: Vec<usize> = (s..e).filter(|&j| size[j] > 1 && j + size[j] as usize > e).collect();
-                    varint(&mut raw, exits.len() as u64);
-                    for j in exits {
-                        varint(&mut raw, u64::from(size[j]));
-                        varint(&mut raw, len[j]);
-                    }
-                }
-                2 => cells(&mut raw, lead[s..e].iter().copied())?,
-                _ => cells(&mut raw, lens[s..e].iter().flatten().copied())?,
-            }
-            starts.push((out.len() - HEAD16) as u32);
-            let z = encode.filter(|_| raw.len() >= LZ4_MIN).map(|f| f(&raw)).filter(|z| z.len() * 10 <= raw.len() * 9);
-            let (kind, bytes) = match &z {
-                Some(z) => (LZ4, &z[..]),
-                None => (RAW, &raw[..]),
-            };
-            out.extend_from_slice(bytes);
-            stored.push(bytes.len() as u32);
-            kinds.push(kind);
-            raw_lens.push(raw.len() as u32);
-        }
-    }
-    let mut zat = [0usize; ZS];
-    out.resize(out.len().next_multiple_of(4), 0);
-    zat[ZPARTS] = out.len();
-    out.extend_from_slice(&t[p.parts[0]..p.lines]);
-    zat[ZCKPT] = out.len();
-    out.extend_from_slice(&[0; 8]);
-    zat[ZLINES] = out.len();
-    out.extend_from_slice(&t[p.lines..p.end - 8]);
-    out.extend_from_slice(&[0; 8]);
-    out.resize(out.len().next_multiple_of(4), 0);
-    zat[ZSTARTS] = out.len();
-    out.extend(starts.iter().flat_map(|v| v.to_le_bytes()));
-    zat[ZLENS] = out.len();
-    out.extend(stored.iter().flat_map(|v| v.to_le_bytes()));
-    zat[ZKINDS] = out.len();
-    out.extend_from_slice(&kinds);
-    out.resize(out.len().next_multiple_of(4), 0);
-    out.extend(raw_lens.iter().flat_map(|v| v.to_le_bytes()));
-    zat[ZEND] = out.len();
-    for (k, &v) in zat.iter().enumerate() {
-        out[head::Z + 4 * k..head::Z + 4 * k + 4].copy_from_slice(&(v as u32).to_le_bytes());
-    }
+    // Read with the language's choices, as its reads will.
+    p.view(lang, 0)?;
+    let raw = |b: &[u8]| b.to_vec();
+    let mut out = pieces_of(&home[..p.end], encode.unwrap_or(&raw), true)?;
     // The home's presence and index after the tape, as they lay after format 16's (`presence::at`).
     let at16 = presence::at(p.end);
     if home.len() > at16 {
         out.resize(presence::at(out.len()), 0);
         out.extend_from_slice(&home[at16..]);
     }
+    Ok(out)
+}
+
+/// Sizes of candidate in-place block layouts of a format 16 home (`tape_lab`'s layout survey, AD-002): each a block's
+/// bytes raw and as `encode` gives them, summed over the tape. `fixed`: format 16's cells at the language's widths; `block`:
+/// each block's own widths; `split`: those, slots and lengths apart for leaves and inner nodes (a leaf bit a node).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn layout_sizes(home: &[u8], lang: &Lang, encode: &dyn Fn(&[u8]) -> Vec<u8>) -> Result<Vec<(&'static str, usize, usize)>, String> {
+    let p = header(home)?;
+    let t = &home[..p.end];
+    let v = p.view(lang, 0)?;
+    let n = p.n;
+    let (mut slot, mut gap, mut len, mut start) = (vec![0u64; n], vec![0u64; n], vec![0u64; n], vec![0u64; n]);
+    let mut prev = 0;
+    for i in 0..n {
+        let x = i as u32;
+        let s = reads::start_next(t, &v, x, prev);
+        gap[i] = u64::from(s.wrapping_sub(prev));
+        prev = s;
+        (slot[i], start[i], len[i]) = (reads::slot(t, &v, x), u64::from(s), u64::from(reads::length(t, &v, x)));
+    }
+    // A column of values at width `w` (all ones escapes: a low byte and a u32 after the cells).
+    fn column(out: &mut Vec<u8>, vals: &[u64], w: usize) {
+        let m = if w >= 8 { u64::MAX } else { (1u64 << (8 * w)) - 1 };
+        for &x in vals {
+            out.extend_from_slice(&x.min(m).to_le_bytes()[..w]);
+        }
+        for (k, &x) in vals.iter().enumerate().filter(|(_, x)| **x >= m) {
+            out.push(k as u8);
+            out.extend_from_slice(&(x as u32).to_le_bytes());
+        }
+    }
+    fn best(vals: &[u64]) -> usize {
+        (1..=4).min_by_key(|&w| {
+            let m = (1u64 << (8 * w)) - 1;
+            vals.len() * w + vals.iter().filter(|&&x| x >= m).count() * 5
+        }).unwrap()
+    }
+    let wl = p.widths;
+    let mut out: Vec<(&'static str, usize, usize)> = vec![("fixed", 0, 0), ("block", 0, 0), ("split", 0, 0), ("nockpt", 0, 0), ("codes", 0, 0), ("slots", 0, 0), ("gaps", 0, 0), ("lens", 0, 0), ("ckpts", 0, 0)];
+    let mut raw = Vec::new();
+    for blk in 0..p.block_count() {
+        let (s, e) = (blk * Z, ((blk + 1) * Z).min(n));
+        let codes = {
+            let fixed = p.column(blk, 0);
+            let part = |j: usize| u32_at(t, p.parts[0] + 4 * j) as usize;
+            let mut c = t[fixed..fixed + p.rows(blk)].to_vec();
+            c.extend_from_slice(&t[p.side[0] + part(blk)..p.side[0] + part(blk + 1)]);
+            c
+        };
+        let ck: Vec<u64> = (s..e).step_by(K).map(|i| start[i]).collect();
+        let ck_rel: Vec<u64> = ck.iter().map(|&c| c - start[s]).collect();
+        for (o, form) in out.iter_mut().enumerate() {
+            raw.clear();
+            raw.extend_from_slice(&codes);
+            match o {
+                0 => {
+                    column(&mut raw, &slot[s..e], wl[0]);
+                    column(&mut raw, &gap[s..e], wl[1]);
+                    column(&mut raw, &len[s..e], wl[2]);
+                    column(&mut raw, &ck, p.cw);
+                }
+                1 => {
+                    for vals in [&slot[s..e], &gap[s..e], &len[s..e]] {
+                        column(&mut raw, vals, best(vals));
+                    }
+                    raw.extend_from_slice(&(start[s] as u32).to_le_bytes());
+                    column(&mut raw, &ck_rel, best(&ck_rel));
+                    raw.extend_from_slice(&[0; 4]);
+                }
+                3 => {
+                    for vals in [&slot[s..e], &gap[s..e], &len[s..e]] {
+                        column(&mut raw, vals, best(vals));
+                    }
+                    raw.extend_from_slice(&(start[s] as u32).to_le_bytes());
+                }
+                4 => {}
+                5 | 6 | 7 => {
+                    raw.clear();
+                    let vals = [&slot[s..e], &gap[s..e], &len[s..e]][o - 5];
+                    column(&mut raw, vals, best(vals));
+                }
+                8 => {
+                    raw.clear();
+                    column(&mut raw, &ck_rel, best(&ck_rel));
+                }
+                _ => {
+                    let leaf: Vec<bool> = slot[s..e].iter().map(|&x| x & 1 != 0).collect();
+                    let mut bits = vec![0u8; (e - s).div_ceil(8)];
+                    for (k, &l) in leaf.iter().enumerate() {
+                        bits[k / 8] |= u8::from(l) << (k % 8);
+                    }
+                    raw.extend_from_slice(&bits);
+                    raw.extend_from_slice(&[0; 32]);
+                    let pick = |vals: &[u64], want: bool| -> Vec<u64> { vals.iter().zip(&leaf).filter(|(_, l)| **l == want).map(|(v, _)| *v).collect() };
+                    for vals in [pick(&slot[s..e], true), pick(&slot[s..e], false), gap[s..e].to_vec(), pick(&len[s..e], true), pick(&len[s..e], false)] {
+                        column(&mut raw, &vals, best(&vals));
+                    }
+                    raw.extend_from_slice(&(start[s] as u32).to_le_bytes());
+                    column(&mut raw, &ck_rel, best(&ck_rel));
+                    raw.extend_from_slice(&[0; 8]);
+                }
+            }
+            form.1 += raw.len();
+            form.2 += encode(&raw).len().min(raw.len());
+        }
+    }
+    // The tapes themselves, at the same encoder: 16z, and 17z (raw: the tape's own bytes, 16 and 17).
+    let raw = |b: &[u8]| b.to_vec();
+    out.push(("tape16", p.end, z_of(t, encode)?.len()));
+    out.push(("tape17", pieces_of(t, &raw, true)?.len(), pieces_of(t, encode, true)?.len()));
     Ok(out)
 }
 
@@ -1846,7 +1829,7 @@ pub struct Tape16Z {
     buf: crate::home::Home,
     /// Where its own regions lie (`ZPARTS` …).
     zat: [usize; ZS],
-    /// 16 for 16z's pieces, 17 for format 17's block form (`MAGIC17`).
+    /// 16 for 16z, 17 for format 17 (`MAGIC17`): its checkpoints a block's first alone.
     form: u8,
     /// The cache entry its last read found (`F16Z::with`).
     hint: Hint,
@@ -1941,11 +1924,11 @@ impl Tape16Z {
         if at_parts < HEAD16
             || !at_parts.is_multiple_of(4)
             || zat[ZCKPT] != at_parts + 16 * (count + 1)
-            || zat[ZLINES] != zat[ZCKPT] + if form == 17 { 0 } else { n.div_ceil(K) * p.cw } + 8
+            || zat[ZLINES] != zat[ZCKPT] + if form == 17 { count * p.cw } else { n.div_ceil(K) * p.cw } + 8
             || zat[ZSTARTS] != (zat[ZLINES] + lines + 8).next_multiple_of(4)
             || zat[ZLENS] != zat[ZSTARTS] + 4 * pieces
             || zat[ZKINDS] != zat[ZLENS] + 4 * pieces
-            || zat[ZEND] != if form == 17 { (zat[ZKINDS] + pieces).next_multiple_of(4) + 4 * pieces } else { zat[ZKINDS] + pieces }
+            || zat[ZEND] != zat[ZKINDS] + pieces
             || zat[ZEND] > buf.len()
         {
             return Err(bad());
@@ -2017,12 +2000,8 @@ impl Tape16Z {
         (fixed..fixed + self.p.rows(b) * w, side + self.part_start(q, b)..side + self.part_start(q, b + 1))
     }
 
-    /// Piece `j`'s decoded length: format 17's block-form pieces' as stored after the kinds.
+    /// Piece `j`'s decoded length.
     fn decoded(&self, j: usize) -> usize {
-        if self.form == 17 && j % PIECES != 0 {
-            let raw = (self.zat[ZKINDS] + PIECES * self.p.block_count()).next_multiple_of(4);
-            return u32_at(&self.buf, raw + 4 * j) as usize;
-        }
         let (fixed, side) = self.dest(j / PIECES, j % PIECES);
         fixed.len() + side.len()
     }
@@ -2032,25 +2011,15 @@ impl Tape16Z {
         self.form == 17
     }
 
-    /// Format 17's block `b` rebuilt into `dst` at `o` (`reads::f17::block`): its slots, gaps, lengths and checkpoints
-    /// as format 16's.
-    fn rebuild(&self, b: usize, dst: &mut [u8], o: &crate::reads::f17::Out) -> Result<(), String> {
-        thread_local! {
-            // copy: not block data: an LZ4 piece's bytes while its block is rebuilt from them, a thread's, kept so a
-            // miss makes none (AD-001).
-            static SCRATCH: std::cell::RefCell<[Vec<u8>; 3]> = Default::default();
-        }
-        SCRATCH.with_borrow_mut(|scratch| {
-            let mut pieces: [&[u8]; 3] = [&[]; 3];
-            let [s1, s2, s3] = scratch;
-            for (q, sc) in [(1, s1), (2, s2), (3, s3)] {
-                pieces[q - 1] = self.piece_bytes(PIECES * b + q, sc)?;
-            }
-            let p = &self.p;
-            let vw = [p.vw[1], p.vw[2], p.vw[3]];
-            crate::reads::f17::block(pieces[0], pieces[1], pieces[2], (b * Z) as u32, p.rows(b) as u32, p.n as u32, p.widths, p.cw, vw, dst, o)
-                .ok_or_else(|| format!("format 17's block {b} does not decode to a block"))
-        })
+    /// Format 17's block `b`'s checkpoints, its gaps decoded into `dst` at `gaps` with their side part at `side`
+    /// (`reads::f17::checkpoints`), into `dst` at `ckpt`.
+    fn checkpoints(&self, b: usize, dst: &mut [u8], gaps: usize, side: std::ops::Range<usize>, ckpt: usize) -> Result<(), String> {
+        let p = &self.p;
+        let at = self.zat[ZCKPT] + b * p.cw;
+        let mut first = [0u8; 8];
+        first[..p.cw].copy_from_slice(&self.buf[at..at + p.cw]);
+        let o = crate::reads::f17::Out { gaps, w: p.widths[1], side: side.start, side_len: side.len(), vw: p.vw[2], ckpt, cw: p.cw };
+        crate::reads::f17::checkpoints(dst, &o, p.rows(b), u64::from_le_bytes(first)).ok_or_else(|| format!("format 17's block {b}: its checkpoints do not fit"))
     }
 
     /// Piece `j`'s kind and its stored bytes.
@@ -2117,7 +2086,7 @@ impl Tape16Z {
         if out.len() != self.decoded_len() || b >= self.p.block_count() {
             return Err(format!("block {b} into {} bytes, of a format 16 tape of {}", out.len(), self.decoded_len()));
         }
-        for q in 0..if self.form == 17 { 1 } else { PIECES } {
+        for q in 0..PIECES {
             let (fixed, side) = self.dest(b, q);
             let bytes = self.piece_bytes(PIECES * b + q, scratch)?;
             let (f, s) = bytes.split_at(fixed.len());
@@ -2125,14 +2094,8 @@ impl Tape16Z {
             out[side].copy_from_slice(s);
         }
         if self.form == 17 {
-            let dest: [_; 3] = std::array::from_fn(|a| self.dest(b, a + 1));
-            let o = crate::reads::f17::Out {
-                column: std::array::from_fn(|a| dest[a].0.start),
-                side: std::array::from_fn(|a| dest[a].1.start),
-                side_len: std::array::from_fn(|a| dest[a].1.len()),
-                ckpt: self.p.column(b, 4),
-            };
-            self.rebuild(b, out, &o)?;
+            let (gaps, side) = self.dest(b, 2);
+            self.checkpoints(b, out, gaps.start, side, self.p.column(b, 4))?;
         }
         Ok(())
     }
@@ -2189,7 +2152,7 @@ impl Tape16Z {
         view.stride = at(HEAD16)?;
         view.lines = at(self.zat[ZLINES])?;
         view.side = [0, 0, self.id as u32, (self.id >> 32) as u32];
-        // Its block form: 16z's pieces (0), or format 17's (`reads::f17`).
+        // 16z (0), or format 17 (`reads::f17`): its checkpoints rebuilt from its gaps.
         view.parts = [if self.form == 17 { 17 } else { 0 }, 0, 0, 0];
         Ok(view)
     }
@@ -2509,7 +2472,7 @@ impl F16Z<'_> {
         unsafe { entry.as_mut_ptr().add(z::SLOT_VIEW as usize).cast::<TapeView>().write_unaligned(view) };
         let dst = &mut entry[z::SLOT_BYTES as usize..];
         let mut scratch = Vec::new();
-        for q in 0..if t.form == 17 { 1 } else { PIECES } {
+        for q in 0..PIECES {
             let bytes = t.piece_bytes(PIECES * b + q, &mut scratch).expect("a 16z block decodes to its length");
             // To its side part's end, never past it (a raw piece longer than its place: a corrupt tape).
             let at = nb * c[q];
@@ -2517,13 +2480,7 @@ impl F16Z<'_> {
             dst[at..at + n].copy_from_slice(&bytes[..n]);
         }
         if t.form == 17 {
-            let o = crate::reads::f17::Out {
-                column: std::array::from_fn(|a| nb * c[a + 1]),
-                side: std::array::from_fn(|a| ends[a + 1]),
-                side_len: std::array::from_fn(|a| side[a + 1]),
-                ckpt: ckpt_at,
-            };
-            t.rebuild(b, dst, &o).expect("a format 17 block decodes to a block");
+            t.checkpoints(b, dst, nb * c[2], ends[2]..ends[2] + side[2], ckpt_at).expect("a format 17 block's checkpoints fit its entry");
         } else {
             let from = t.zat[ZCKPT] + b * (Z / K) * t.p.cw;
             dst[ckpt_at..ckpt_at + ckpt_len].copy_from_slice(&t.buf[from..from + ckpt_len]);
@@ -2643,6 +2600,12 @@ fn decode_block(buf: &[u8], from: usize, to: usize, dst: &mut [u8], len: usize) 
     }
     let n = crate::reads::lz4(buf, from, to, dst, len);
     if n == len { Ok(()) } else { Err(format!("a 16z piece decodes to {n} bytes, not {len}")) }
+}
+
+/// `s` as LZ4 HC level 4, as the writer's 16z pieces are (the lab's 17z, the same encoder as its 16z homes').
+#[cfg(any(test, feature = "reference"))]
+pub fn lz4_hc(s: &[u8]) -> Vec<u8> {
+    lz4::compress(s)
 }
 
 /// LZ4's block format (`lz4-sys`), compressed: HC level 4 in the reference writer (0156 §2.1 chose 9; decision 0434
@@ -3149,8 +3112,8 @@ mod tests {
         (nodes, pos)
     }
 
-    /// Format 17 (AD-001) of a format 16 tape, its pieces raw (17) and LZ4 (17z): each block decodes alone to the
-    /// format 16 tape's (its slots, gaps, lengths and checkpoints rebuilt from its block form byte for byte), and every
+    /// Format 17 (AD-002) of a format 16 tape, its pieces raw (17) and LZ4 (17z): each block decodes alone to the
+    /// format 16 tape's (its checkpoints rebuilt from its first and its gaps, byte for byte), and every
     /// read of every node through its batch's cache, and through the views' reads, is format 16's.
     #[test]
     fn format_17_decodes_to_the_format_16_tape() {
@@ -3158,24 +3121,41 @@ mod tests {
         use rerail_clif::view::cache;
         let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: k, field: 0, flags: 0, alias: None, classes: Vec::new() }).collect();
         let table = CodeTable::new(entries);
-        let lang = lang_of(&table);
-        for (name, (nodes, pos)) in [("escaped", escaped_nodes()), ("deep", deep_nodes(9_000)), ("small", deep_nodes(40))] {
-            let plain = Plain(&nodes, &table);
-            let Ok(Written::F16(t)) = write_from(&lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, false) else { panic!("16") };
+        // A root over 2,500 leaves, most a gap past a byte's apart (escaped at width 1, a block's first node's
+        // among them), every 5th close by.
+        let spread = || {
+            let mut nodes: Vec<(u32, u64, u64, usize)> = vec![(599, 0, 0, 2_501)];
+            let mut pos = 0u64;
+            for k in 0..2_500u64 {
+                pos += if k % 5 == 0 { 1 } else { 300 + k % 7 };
+                nodes.push(((k % 600) as u32, pos, pos + 2, 1));
+                pos += 2;
+            }
+            nodes[0].2 = pos + 1;
+            (nodes, pos)
+        };
+        // Gaps at 1 byte (the folded word), 2 (two words) and 3 (gap by gap).
+        let langs = [1, 2, 3].map(|w| Lang::new(table.clone(), [1, w, 1], 1).unwrap());
+        let trees = [("escaped", escaped_nodes()), ("deep", deep_nodes(9_000)), ("small", deep_nodes(40)), ("spread", spread())];
+        for ((name, (nodes, pos)), lang) in trees.iter().flat_map(|t| langs.iter().map(move |l| (t, l))) {
+            let (name, pos) = (*name, *pos);
+            let plain = Plain(nodes, &table);
+            let Ok(Written::F16(t)) = write_from(lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, false) else { panic!("16") };
             let t16 = t.as_bytes().to_vec();
-            let r16 = t.reader(&lang).unwrap();
+            let r16 = t.reader(lang).unwrap();
             for (form, encode) in [("17", None), ("17z", Some(&lz4_greedy as &dyn Fn(&[u8]) -> Vec<u8>))] {
-                let bytes = z17_of(&t16, &lang, encode).unwrap();
+                let tag = format!("{name} {form} (gaps of {} bytes)", lang.device().2[1]);
+                let bytes = z17_of(&t16, lang, encode).unwrap();
                 let z = Tape16Z::from_bytes(crate::Vector::from(&bytes[..])).unwrap();
-                assert!(z.is_17(), "{name} {form}: its magic is 17's");
+                assert!(z.is_17(), "{tag}: its magic is 17's");
                 if encode.is_some() && name != "small" {
-                    assert!(z.buf[z.zat[ZKINDS]..z.zat[ZKINDS] + PIECES * z.p.block_count()].contains(&LZ4), "{name} {form}: some pieces are LZ4");
+                    assert!(z.buf[z.zat[ZKINDS]..z.zat[ZKINDS] + PIECES * z.p.block_count()].contains(&LZ4), "{tag}: some pieces are LZ4");
                 }
-                let whole = z.decoded_whole().unwrap();
-                assert!(whole == t16, "{name} {form}: decodes to the tape, differs at byte {:?} of {}", whole.iter().zip(&t16).position(|(a, b)| a != b), t16.len());
+                let whole = z.decoded_whole().map_err(|e| format!("{tag}: {e}")).unwrap();
+                assert!(whole == t16, "{tag}: decodes to the tape, differs at byte {:?} of {}", whole.iter().zip(&t16).position(|(a, b)| a != b), t16.len());
                 let held = ZCache::of([&z]);
-                let r = z.reader(&lang, Some(&held)).unwrap();
-                let mut view = z.view(&lang).unwrap();
+                let r = z.reader(lang, Some(&held)).unwrap();
+                let mut view = z.view(lang).unwrap();
                 let spec = cache::Spec::new(3, 2, view.columns[3] as usize);
                 let mut own = vec![0u64; (spec.bytes() + 64).div_ceil(8)];
                 let own_at = (64 - (own.as_ptr() as usize) % 64) % 64;
@@ -3186,17 +3166,17 @@ mod tests {
                 let views = ZReads { t: z.as_bytes(), v: &view, cache: own_cache.as_ptr() };
                 let n = r16.len();
                 for i in (0..n).chain((0..n).map(|i| (i * 977) % n)) {
-                    assert_eq!(r.code(i), r16.code(i), "{name} {form}: code of {i}");
-                    assert_eq!(r.subtree_end(i), r16.subtree_end(i), "{name} {form}: end of {i}'s subtree");
-                    assert_eq!(r.span(i), r16.span(i), "{name} {form}: span of {i}");
-                    assert_eq!(r.parent(i), r16.parent(i), "{name} {form}: parent of {i}");
+                    assert_eq!(r.code(i), r16.code(i), "{tag}: code of {i}");
+                    assert_eq!(r.subtree_end(i), r16.subtree_end(i), "{tag}: end of {i}'s subtree");
+                    assert_eq!(r.span(i), r16.span(i), "{tag}: span of {i}");
+                    assert_eq!(r.parent(i), r16.parent(i), "{tag}: parent of {i}");
                     let x = i as u32;
-                    assert_eq!(views.size(x) as usize, r16.subtree_end(i) - i, "{name} {form}: the views' size of {i}");
-                    assert_eq!((u64::from(views.start(x)), u64::from(views.end(x))), r16.span(i), "{name} {form}: the views' span of {i}");
-                    assert_eq!(views.parent(x), r16.parent(i).map_or(crate::reads::NONE, |p| p as u32), "{name} {form}: the views' parent of {i}");
+                    assert_eq!(views.size(x) as usize, r16.subtree_end(i) - i, "{tag}: the views' size of {i}");
+                    assert_eq!((u64::from(views.start(x)), u64::from(views.end(x))), r16.span(i), "{tag}: the views' span of {i}");
+                    assert_eq!(views.parent(x), r16.parent(i).map_or(crate::reads::NONE, |p| p as u32), "{tag}: the views' parent of {i}");
                 }
                 // SAFETY: the views' cache, which no read uses now.
-                assert_eq!(unsafe { cache::Counts::read(own_cache.as_ptr()) }.failed, 0, "{name} {form}: no read without room");
+                assert_eq!(unsafe { cache::Counts::read(own_cache.as_ptr()) }.failed, 0, "{tag}: no read without room");
             }
         }
     }

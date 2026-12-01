@@ -11,7 +11,7 @@ test-hooks = ["rerail-tape-format/test-hooks", "rerail-clif/test-hooks"]
 
 [dependencies]
 # The tape's formats and their readers, the auxiliary index (`DocIndex`) and the lines' reads.
-rerail-tape-format = { path = "../tape_format", features = ["ast-grep"] }
+rerail-tape-format = { path = "../tape_format", features = ["ast-grep", "reference"] }
 # As the engine builds them (its `ast-grep` and the reads' IR on), so the lab shares the engine's compiled crates.
 rerail-clif = { path = "../clif" }
 rerail-reads = { path = "../reads" }
