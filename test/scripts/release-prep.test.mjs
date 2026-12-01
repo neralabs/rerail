@@ -411,6 +411,13 @@ describe("packageJsonRefusal", () => {
     expect(packageJsonRefusal(held, JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a"] }))).toBe(REPOSITORY);
   });
 
+  it("compares own keys only: a `__proto__` key added or removed is a change", () => {
+    const added = '{"name":"p","version":"1.0.0","keywords":["a"],"__proto__":{}}';
+    expect(packageJsonRefusal(base, added)).toBe('package.json `__proto__` is not a key release prep edits (docs/release.md, "Release pull request")');
+    expect(packageJsonRefusal(added, base)).toMatch(/`__proto__`/u);
+    expect(packageJsonRefusal(added, added)).toBeNull();
+  });
+
   it("leaves a repository it did not change alone, whatever it holds", () => {
     const odd = withKey("repository", "https://example.com/elsewhere");
     expect(packageJsonRefusal(odd, odd.replace('["a"]', '["a","b"]'))).toBeNull();

@@ -270,9 +270,11 @@ const RULE = '(docs/release.md, "Release pull request")';
  */
 export function packageJsonRefusal(before, after) {
   const [was, now] = [before, after].map((text) => JSON.parse(text));
-  const changed = (name) => JSON.stringify(was[name]) !== JSON.stringify(now[name]);
+  // Own keys only: `was.__proto__` would read Object.prototype, and a `__proto__` key added would pass as unchanged.
+  const own = (object, name) => (Object.hasOwn(object, name) ? object[name] : undefined);
+  const changed = (name) => Object.hasOwn(was, name) !== Object.hasOwn(now, name) || JSON.stringify(own(was, name)) !== JSON.stringify(own(now, name));
   const key = [...new Set([...Object.keys(was), ...Object.keys(now)])].find((name) => !Object.hasOwn(EDITABLE_KEYS, name) && changed(name));
   if (key !== undefined) return `package.json \`${shown(key)}\` is not a key release prep edits ${RULE}`;
-  const refused = Object.entries(EDITABLE_KEYS).find(([name, { allowed }]) => changed(name) && !allowed(now[name]));
+  const refused = Object.entries(EDITABLE_KEYS).find(([name, { allowed }]) => changed(name) && !allowed(own(now, name)));
   return refused === undefined ? null : `${refused[1].refusal} ${RULE}`;
 }
