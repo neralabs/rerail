@@ -13,6 +13,7 @@ pub mod capture;
 pub mod chunk;
 pub mod class;
 mod classes;
+pub mod dedup;
 pub mod device;
 pub mod parts;
 pub mod replay;

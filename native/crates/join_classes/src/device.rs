@@ -101,8 +101,13 @@ pub struct ClassPart {
     pub pbase: u32,
     pub npassed: u32,
     pub passed: [u32; 14],
+    /// An emit's: its head's dedup (decision 0747, `dedup::DedupMethod::code`; `parts.uglykl`'s `CPD_*`): one table
+    /// every row claims (0), none (`Proven`: each row made once, probed against the held rows alone), or the first
+    /// row alone (`One`).
+    pub dedup: u32,
+    pad: u32,
 }
-const _: () = assert!(std::mem::size_of::<ClassPart>() == 2384);
+const _: () = assert!(std::mem::size_of::<ClassPart>() == 2392);
 
 /// A capture group's scratch a SIMD group has, in words (`parts.uglykl`'s `CP_RX_WORDS`): a program needing more is
 /// not the device's.
@@ -505,6 +510,17 @@ impl ClassPart {
     pub fn holding(mut self, rel: u64, index: usize) -> ClassPart {
         self.held = rel;
         self.hindex = index as u32;
+        self
+    }
+
+    /// An emit's head's dedup as chosen from its facts (`dedup::choose`): a head held as bits is the program's (its
+    /// held bitmap), here one table (`Whole`).
+    pub fn deduped(mut self, method: crate::dedup::DedupMethod) -> ClassPart {
+        use crate::dedup::DedupMethod;
+        self.dedup = match method {
+            DedupMethod::BitmapSort => DedupMethod::Whole,
+            m => m,
+        }.code();
         self
     }
 

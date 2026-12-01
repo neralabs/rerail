@@ -972,56 +972,14 @@ head v0 v2");
         (r.rows, r.rounds)
     }
 
-    /// A set dedup's facts with none that chooses (decision 0747, step 5): one table, a row id and fingerprint a place.
-    fn no_facts() -> super::DedupFacts {
-        super::DedupFacts { at_most_one: false, proven: false, bitmap: false, key_bits: None, map_bytes: 0, held_filter: false }
-    }
-
-    /// Each fact of a set dedup's changes its choice, the others unchanged (decision 0747, step 5: a test per fact).
-    #[test]
-    fn a_set_dedups_held_bitmap_chooses_its_sort() {
-        use super::DedupMethod::*;
-        assert_eq!(super::choose(&no_facts()).method, Whole);
-        assert_eq!(super::choose(&super::DedupFacts { bitmap: true, ..no_facts() }).method, BitmapSort);
-    }
-
-    #[test]
-    fn a_set_dedups_one_row_a_round_chooses_one() {
-        use super::DedupMethod::*;
-        assert_eq!(super::choose(&super::DedupFacts { at_most_one: true, ..no_facts() }).method, One);
-    }
-
-    #[test]
-    fn a_set_dedups_rows_made_once_choose_proven() {
-        use super::DedupMethod::*;
-        assert_eq!(super::choose(&super::DedupFacts { proven: true, ..no_facts() }).method, Proven);
-    }
-
-    #[test]
-    fn a_set_dedups_key_bits_choose_its_codec() {
-        assert_eq!(super::choose(&no_facts()).codec, super::mj::SET_IDFP);
-        assert_eq!(super::choose(&super::DedupFacts { key_bits: Some(20), ..no_facts() }).codec, super::mj::SET_P32);
-        assert_eq!(super::choose(&super::DedupFacts { key_bits: Some(40), ..no_facts() }).codec, super::mj::SET_P64);
-    }
-
-    /// A map far past a core's cache, its statistics keeping a held filter: read behind it (`Filtered`). Neither alone.
-    #[test]
-    fn a_set_dedups_large_map_with_a_held_filter_is_filtered() {
-        let big = super::FILTER_MAP_BYTES.max(super::filter_map_bytes());
-        assert!(!super::choose(&no_facts()).filtered);
-        assert!(!super::choose(&super::DedupFacts { map_bytes: big, ..no_facts() }).filtered);
-        assert!(!super::choose(&super::DedupFacts { held_filter: true, ..no_facts() }).filtered);
-        assert!(super::choose(&super::DedupFacts { map_bytes: big, held_filter: true, ..no_facts() }).filtered);
-        // A bitmap's rows are its bits: no map to read behind a filter.
-        assert!(!super::choose(&super::DedupFacts { map_bytes: big, held_filter: true, bitmap: true, ..no_facts() }).filtered);
-    }
+    // The choice's tests, a test per fact, are its one definition's (`rerail_join_classes::dedup`).
 
     /// A closure of steps of one and two (`q(x, z) :- q(x, y), e(y, z)`), its held map read behind its held filter
     /// (`Filtered`: `set_filter_map_bytes` 0): a pair is reached by paths of several lengths, so a later round's
     /// candidates are some held, most new, which its filter rules out unprobed. Its rows the closure's, each once.
     #[test]
     fn a_set_heads_closure_behind_its_held_filter_is_its_closure() {
-        super::set_filter_map_bytes(Some(0));
+        rerail_join_classes::dedup::set_filter_map_bytes(Some(0));
         // Its nodes far apart: its bounds no bitmap's (`HELD_BITS_MAX`), its rows held in its map.
         let at = |v: i64| v << 40;
         let e: Vec<(i64, i64)> = (0..200i64).map(|i| (at(i), at(i + 1))).chain((0..198).map(|i| (at(i), at(i + 2)))).collect();

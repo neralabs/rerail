@@ -8087,26 +8087,9 @@ impl SetMethod {
     }
 }
 
-/// A set head's map's codecs (the kernels' `SET_*`): a row id and its hash's
-/// high half a place; a row packed into 31 bits; into 63.
-pub(in crate::code_rule_dsl) const SET_IDFP: u32 = 0;
-pub(in crate::code_rule_dsl) const SET_P32: u32 = 1;
-pub(in crate::code_rule_dsl) const SET_P64: u32 = 2;
-
-/// Words a place of a set's map of codec `codec`.
-pub(in crate::code_rule_dsl) fn set_slot(codec: u32) -> usize {
-    if codec == SET_P32 { 1 } else { 2 }
-}
-
-/// A set head's map's codec for its packed key's bits `bits` (its bounds' packing, `HeadKey`): packed where they fit 31
-/// or 63, else (none) a row id and its fingerprint.
-pub(in crate::code_rule_dsl) fn set_codec(bits: Option<u32>) -> u32 {
-    match bits {
-        Some(b) if b <= 31 => SET_P32,
-        Some(b) if b <= 63 => SET_P64,
-        _ => SET_IDFP,
-    }
-}
+/// A set head's map's codecs (the kernels' `SET_*`), its slot's words and its codec by its key's bits: the one
+/// definition every engine's dedup reads (`rerail_join_classes::dedup`, decision 0747).
+pub(in crate::code_rule_dsl) use rerail_join_classes::dedup::{SET_IDFP, SET_P32, SET_P64, set_codec, set_slot};
 
 /// A lattice the device folds by (`Batch::lattice_fold`): 0 min, 1 max, 2 flat, 3 shortlex (its values arena texts,
 /// decision 0307); its top; `widen`'s count.

@@ -2329,7 +2329,11 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    absorbed: bool,
                    /// Each slot's hash's tag (`keys::RowSet::tag`), made as its row was offered: the relation's set
                    /// takes them as the rows land (`Rel::members_tagged`). `untagged`: a row came without one.
-                   tags: Vector<u32>, untagged: bool }
+                   tags: Vector<u32>, untagged: bool,
+                   /// Its head's dedup (decision 0747, `rerail_join_classes::dedup`, `set_dedup`): `Proven` and `One`
+                   /// keep no table of the wave's rows (`seen`), each row probed against the relation alone; `One`
+                   /// takes its first row offered and no other (`one_taken`).
+                   dedup: rerail_join_classes::dedup::DedupMethod, one_taken: bool }
 
 /// The slots of a wave's written rows by their values' hash, open addressing: each entry a row's hash's high 32 bits
 /// (its tag, which places it) and its slot plus one (0: free). Only a shortcut: a repeat it misses is dropped by
@@ -2754,6 +2758,10 @@ impl Fresh {
     fn offer(&mut self, row: &[i64], rel: &Rel) {
         self.offer_hashed(row, Seen::hash(row.iter().copied()), rel);
     }
+    /// Its head's dedup as chosen from its facts (`rerail_join_classes::dedup::choose`): its rows offered so.
+    pub fn set_dedup(&mut self, method: rerail_join_classes::dedup::DedupMethod) {
+        self.dedup = method;
+    }
     /// Rows `rows` (`rel.k` values each) offered in order, as `offer` offers each, while the wave's rows and the
     /// relation's stay under `cap` (`false`: stopped there). Their hashes are made `OFFER_BATCH` at a time and the
     /// slots the wave's table and the relation's set read first for them asked of memory before the first is
@@ -2802,6 +2810,16 @@ impl Fresh {
         if self.seen.stale {
             self.reseen(k);
         }
+        // Its head's dedup (decision 0747): every row of a `One` head's wave is its first; a `Proven` head's rows are
+        // each made once (`makes_distinct_rows`). Neither keeps the wave's table: its fact is trusted, as the device's
+        // dedup trusts it, and rows each found new are settled without a check for repeats.
+        use rerail_join_classes::dedup::DedupMethod;
+        match self.dedup {
+            DedupMethod::One if self.one_taken => return,
+            DedupMethod::One => self.one_taken = true,
+            _ => {}
+        }
+        let tabled = matches!(self.dedup, DedupMethod::Whole | DedupMethod::BitmapSort);
         let q = self.end as u32;
         let Fresh { seen, room, spans, span_cols, .. } = self;
         let same = |p: u32| {
@@ -2812,13 +2830,15 @@ impl Fresh {
                 None => room.as_deref().is_some_and(|room| Slots { room, spans }.value(p, k, c) == v),
             })
         };
-        if seen.find_or_add(h, q, same).is_some() {
+        if tabled && seen.find_or_add(h, q, same).is_some() {
             return;
         }
         // A row the relation holds is not written (`Rel::holds`); else it is new to the relation as it stands.
         match rel.holds(row, h) {
             Some(true) => {
-                self.seen.forget_last();
+                if tabled {
+                    self.seen.forget_last();
+                }
                 return;
             }
             Some(false) => match self.checked {
@@ -4333,6 +4353,10 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
         let mut guard = comp.store.write().unwrap();
         let store = &mut *guard;
         let syms = &mut cursor;
+        // Each head's dedup chosen from its rules' facts (decision 0747).
+        for (h, m) in dedup_methods(&comp.probes, store) {
+            fresh[h].set_dedup(m);
+        }
         let mut cut_at: Option<(usize, Option<Rows0>, CutReport)> = None;
         // The relation whose seeds the form takes itself (the design's S4, the start joined in the climb): their rows
         // collected here, never written to it, and handed to the form.
@@ -4508,6 +4532,10 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
         let mut guard = comp.store.write().unwrap();
         let mut store = &mut *guard;
         let mut syms = &mut cursor;
+        // Each head's dedup chosen from its rules' facts (decision 0747).
+        for (h, m) in dedup_methods(&comp.probes, store) {
+            fresh[h].set_dedup(m);
+        }
         for (head, got) in raw {
             let types = store.rels[head].types.clone();
             for vals in got {
@@ -10153,6 +10181,92 @@ fn implied_inverses(steps: &[Step], is_empty: impl Fn(i64) -> bool) -> Vec<Edit>
     edits
 }
 
+/// Whether every rule of `rules` (a head's) makes the same row of constants: a round's rows are then one row
+/// (`DedupFacts::at_most_one`, decision 0747 step 5).
+pub fn one_row_of_constants<'a>(mut rules: impl Iterator<Item = &'a JoinRule>) -> bool {
+    let Some(first) = rules.next() else { return false };
+    let consts = |j: &JoinRule| j.out.iter().map(|t| match t {
+        Term::Const(c) => Some(*c),
+        _ => None,
+    }).collect::<Option<Vec<i64>>>();
+    let Some(row) = consts(first) else { return false };
+    rules.all(|j| consts(j).as_ref() == Some(&row))
+}
+
+/// Whether rule `j` makes each of its head's rows once in a round (decision 0747, step 5: `Proven`). Sound, not
+/// complete: each step makes at most one binding of each it is given, and two bindings differ in a head column. So an
+/// atom reads a relation of distinct rows, the component's own (a set head's, or a lattice's by its key), each of its
+/// columns a key, a slot it binds or a test against one, and every slot it binds a head column's; a step past atoms
+/// filters or computes one value (a split, a row a part, does not). An input is not taken for distinct: a table's rows
+/// are read as SQL keeps them (`input_of`), and a view's are a projection of its source, either of which may repeat a
+/// row.
+pub fn makes_distinct_rows(j: &JoinRule, store: &Store) -> bool {
+    let head: std::collections::HashSet<usize> = j.out.iter().filter_map(|t| match *t {
+        Term::Slot(s) => Some(s),
+        _ => None,
+    }).collect();
+    j.steps.iter().all(|st| match st {
+        Step::Atom { neg: true, .. } => true,
+        Step::Atom { src, keys, binds, tests, .. } => {
+            let k = match src {
+                Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r as usize].k,
+                Src::In(..) => return false,
+            };
+            let mut read = vec![false; k];
+            for &(c, _) in keys.iter() {
+                read.get_mut(c as usize).map(|r| *r = true);
+            }
+            for &(c, s) in binds.iter() {
+                if !head.contains(&(s as usize)) {
+                    return false;
+                }
+                read.get_mut(c as usize).map(|r| *r = true);
+            }
+            // A test's column equal to one read.
+            for &(a, b) in tests.iter() {
+                let (a, b) = (a as usize, b as usize);
+                if read.get(a).copied().unwrap_or(false) || read.get(b).copied().unwrap_or(false) {
+                    read.get_mut(a).map(|r| *r = true);
+                    read.get_mut(b).map(|r| *r = true);
+                }
+            }
+            read.iter().all(|&r| r)
+        }
+        Step::Split { .. } => false,
+        _ => true,
+    })
+}
+
+/// Each head's dedup method on the CPU (decision 0747), from its probes' facts: one probe into it whose rule makes
+/// each row once, `Proven`; every probe a row of the same constants, `One`; else one table. A head held as bits or
+/// packed into a key is the device's; the CPU keeps its table for those (`Whole`).
+fn dedup_methods(probes: &[ProbeRule], store: &Store) -> Vec<(usize, rerail_join_classes::dedup::DedupMethod)> {
+    use rerail_join_classes::dedup::{DedupFacts, DedupMethod, choose};
+    let mut heads: Vec<usize> = probes.iter().map(|p| p.head).collect();
+    heads.sort_unstable();
+    heads.dedup();
+    heads.into_iter().map(|h| {
+        let into: Vec<&ProbeRule> = probes.iter().filter(|p| p.head == h).collect();
+        let joins: Option<Vec<&JoinRule>> = into.iter().map(|p| match &p.body {
+            Body::Join(j) => Some(&**j),
+            _ => None,
+        }).collect();
+        let facts = match joins {
+            Some(js) => DedupFacts {
+                at_most_one: one_row_of_constants(js.iter().copied()),
+                proven: js.len() == 1 && makes_distinct_rows(js[0], store),
+                ..DedupFacts::default()
+            },
+            None => DedupFacts::default(),
+        };
+        let method = match choose(&facts).method {
+            DedupMethod::BitmapSort => DedupMethod::Whole,
+            m => m,
+        };
+        (h, method)
+    }).collect()
+}
+
 /// A native join: its plan, in a section (`steps::Plan`), and what its walks count and keep as they run.
 /// `counts`: per step, the bindings that entered it and those it passed on, since `set_fixpoint_steps` last read
 /// them: the observed fanout of each step, which replanning uses in place of the estimate.
@@ -14922,6 +15036,42 @@ impl TestLattice {
 #[cfg(test)]
 pub mod fresh_tests {
     use super::*;
+
+    /// A head's dedup (decision 0747) keeps a wave's rows those of one table: `Proven` (rows each made once, no table
+    /// of the wave's rows) and `One` (every row the same: its first alone) hold what `Whole` holds, the relation's
+    /// rows dropped. `Proven` trusts its fact (`makes_distinct_rows`), as the device's dedup does: rows each found new
+    /// are settled without a check for repeats.
+    #[test]
+    fn a_heads_dedup_keeps_the_rows_of_one_table() {
+        use rerail_join_classes::dedup::DedupMethod;
+        let held: Vec<[i64; 2]> = (0..50).map(|i| [i, i * 3]).collect();
+        let wave = |rows: &[[i64; 2]], method: DedupMethod| {
+            let mut rel = Rel::new("t", b"ii");
+            let mut f = Fresh::default();
+            for r in &held {
+                f.offer(r, &rel);
+            }
+            assert!(rel.push_fresh(f, false));
+            rel.set_delta(0, rel.n);
+            let mut f = Fresh::default();
+            f.set_dedup(method);
+            for r in rows {
+                f.offer(r, &rel);
+            }
+            // False where the wave adds no row (each held).
+            rel.push_fresh(f, false);
+            let mut out: Vec<[i64; 2]> = (0..rel.n).map(|id| { let r = rel.row(id); [r[0], r[1]] }).collect();
+            out.sort_unstable();
+            out
+        };
+        // Each made once, some held.
+        let once: Vec<[i64; 2]> = (25..200).map(|i| [i, i * 3]).collect();
+        assert_eq!(wave(&once, DedupMethod::Proven), wave(&once, DedupMethod::Whole), "proven");
+        // One row of constants, offered by each of three rules.
+        let one = [[7, 7]; 3];
+        assert_eq!(wave(&one, DedupMethod::One), wave(&one, DedupMethod::Whole), "one new row");
+        assert_eq!(wave(&[[4, 12]; 3], DedupMethod::One), wave(&[[4, 12]], DedupMethod::Whole), "one held row");
+    }
 
     /// A relation's first order can change while a wave's rows wait in `Fresh` (`Rel::want` chains a new key set
     /// into it: (0, 1, 2, 3) became [1, 0, 2, 3]). The rows settled and the stretches noted in the old order are in

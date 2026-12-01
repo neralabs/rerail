@@ -119,8 +119,17 @@ typedef struct ClassPart {
     // past its matches', and each one's bit (`CP_NONE`: every row whose arithmetic is made).
     uint32_t pbase, npassed;
     uint32_t passed[14];
+    // An emit's: its head's dedup (decision 0747, `dedup::DedupMethod::code`): `CPD_*`.
+    uint32_t dedup, dpad;
 } ClassPart;
-UKL_STATIC_ASSERT(sizeof(ClassPart) == 2384, "ClassPart: size");
+UKL_STATIC_ASSERT(sizeof(ClassPart) == 2392, "ClassPart: size");
+
+// A head's dedup (`ClassPart::dedup`, decision 0747): one table every row claims; none, each row made once (one rule,
+// `makes_distinct_rows`) and probed against the held rows alone; the first row alone (every rule the same row of
+// constants).
+#define CPD_WHOLE 0u
+#define CPD_PROVEN 1u
+#define CPD_ONE 2u
 
 // A lane's match as its program saw it (`cp_kept`), for its passed counts (`cp_passed`): whether it was a match (its
 // tests passed), whether its arithmetic was made, and its operations' bits.
@@ -489,7 +498,7 @@ UKL_INLINE uint64_t cp_row_hash(CPP p, UKL_PRIVATE const int64_t* v) {
 }
 
 // The distinct phase's first part: item `t` of queue `k` (a head row, into `v`) is a row out where it is the first
-// of the rows equal to it to take a slot of the table `tab` (each slot an item's place in the stratum's queues plus
+// of the rows equal to it (as its head's dedup knows them, `CPD_*`) to take a slot of the table `tab` (each slot an item's place in the stratum's queues plus
 // one, taken by a compare and swap from 0: no lock, no wait; the head's table, so an earlier rule's rows count) and the relation the head holds already has none equal to it (its index of
 // every column probed where it lies).
 UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_GLOBAL uint32_t* tab, UKL_PRIVATE int64_t* v CPX_PARAMS) {
@@ -502,15 +511,20 @@ UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GL
     for (uint32_t c = 0u; c < w; c++) v[c] = q[at_q * CP_ITEM + c];
     uint64_t h = cp_row_hash(p, v);
     uint32_t mask = ctl[CTL_TMASK];
-    uint32_t slot = (uint32_t)h & mask;
-    for (uint32_t tries = 0u; tries <= mask; tries++) {
-        uint32_t got = ukl_atomic_cas(&tab[slot], 0u, (uint32_t)at_q + 1u);
-        if (got == 0u) break;
-        UKL_GLOBAL const int64_t* o = q + (uint64_t)(got - 1u) * CP_ITEM;
-        bool same = true;
-        for (uint32_t c = 0u; c < w; c++) same = same && o[c] == v[c];
-        if (same) return false;
-        slot = (slot + 1u) & mask;
+    if (p->dedup == CPD_ONE) {
+        // Every row the head's rules make is the same row: the first to claim the table's first slot is it.
+        if (ukl_atomic_cas(&tab[0], 0u, (uint32_t)at_q + 1u) != 0u) return false;
+    } else if (p->dedup != CPD_PROVEN) {
+        uint32_t slot = (uint32_t)h & mask;
+        for (uint32_t tries = 0u; tries <= mask; tries++) {
+            uint32_t got = ukl_atomic_cas(&tab[slot], 0u, (uint32_t)at_q + 1u);
+            if (got == 0u) break;
+            UKL_GLOBAL const int64_t* o = q + (uint64_t)(got - 1u) * CP_ITEM;
+            bool same = true;
+            for (uint32_t c = 0u; c < w; c++) same = same && o[c] == v[c];
+            if (same) return false;
+            slot = (slot + 1u) & mask;
+        }
     }
     if (p->hmap != CP_NONE) {
         // A recursive head's rows so far (none of this round's), by its every-column map.
