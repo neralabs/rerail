@@ -564,7 +564,7 @@ impl Block {
         // A CPU device's: its whole reservation by its address,
         // which it never outgrows, its used pages committed
         // (decision 0353: the block's own bytes, read in place).
-        if device.is_cpu() && !self.backing.as_ref().and_then(|b| b.buffer()).is_some_and(|b| matches!(b, rerail_device::device::Buffer::Cpu(_))) {
+        if device.is_cpu() && !self.backing.as_ref().and_then(|b| b.buffer()).is_some_and(|b| b.is_cpu()) {
             let used = (self.used().max(reach).div_ceil(1 << 20) << 20).min(self.reserved);
             crate::mem::commit(self.base, used).map_err(|e| format!("committing a block's {used} bytes for the host: {e}"))?;
             // SAFETY: the reservation outlives the wrap: a kernel's bind is held by the block's ledger (decision 0487).

@@ -1,6 +1,6 @@
 // ukl/reads/tape_f16z.h: 16z's reads (decisions 0353 step 4b, 0576): `clif_f16z_*`. A 16z tape is format 16 cut into
-// blocks of Z_BLOCK nodes, each compressed; a read finds its node's block decoded in the rolling cache the view names
-// (`rerail_clif::view::cache`), decoding it into the cache on a miss, and reads it there with format 16's body
+// blocks of Z_BLOCK nodes, each compressed; a read finds its node's block decoded in its batch's rolling cache
+// (`rerail_clif::view::cache`, passed by its first byte), decoding it into the cache on a miss, and reads it there with format 16's body
 // (`clif_f16b_*`, `<ukl/body/tape_f16.h>` over the entry). Included by `<ukl/reads/tape_z.h>` only.
 //
 // One helper finds a block (`clif_z_block`), and one check says whether a read stands (`clif_z_kept`): the public
@@ -15,59 +15,56 @@
 // The u64 of the view's two u32s at `a`, the low first.
 UKL_INLINE uint64_t clif_t_wide(CLIF_VIEW_SPACE const uint32_t* v, uint32_t a) { return (uint64_t)clif_view(v, a) | ((uint64_t)clif_view(v, a + 4u) << 32); }
 
-// The cache's address (its offset from the tape's base, `side[0..2]`) and a block's key (the tape's id, `side[2..4]`,
-// above the block).
-UKL_INLINE uint64_t clif_tz_cache(CLIF_VIEW_SPACE const uint32_t* v) { return clif_t_wide(v, CLIF_T_SIDE); }
+// The cache is its batch's (decision 0749): a read is passed its first byte (`zc`), and every word and entry of it is an
+// offset from there. A block's key: the tape's id (`side[2..4]`) above the block.
 UKL_INLINE uint64_t clif_tz_key(CLIF_VIEW_SPACE const uint32_t* v, uint32_t block) { return (clif_t_wide(v, CLIF_T_SIDE + 8u) << 22) | (uint64_t)block; }
 
 // A cache's u32 word at `a`, read and written by any thread.
-UKL_INLINE uint32_t clif_tc_load(UKL_GLOBAL const uint8_t* t, uint64_t a) { return ukl_atomic_load_at(t, a); }
+UKL_INLINE uint32_t clif_tc_load(UKL_GLOBAL const uint8_t* zc, uint64_t a) { return ukl_atomic_load_at(t, a); }
 // A word read where a stale copy would break the cache's protocol, or read again by a wait: a poll (decision 0540;
 // on Apple's GPUs a relaxed load may keep reading the core's copy, Q123). A lookup's first turn reads by loads: a
 // stale word there is caught by a compare-and-swap or a stamp, or makes a wait whose turns poll.
-UKL_INLINE uint32_t clif_tc_poll(UKL_GLOBAL const uint8_t* t, uint64_t a) { return ukl_atomic_poll_at(t, a); }
-UKL_INLINE uint32_t clif_tc_read(UKL_GLOBAL const uint8_t* t, uint64_t a, uint32_t fresh) { return fresh != 0u ? clif_tc_poll(t, a) : clif_tc_load(t, a); }
-UKL_INLINE void clif_tc_store(UKL_GLOBAL const uint8_t* t, uint64_t a, uint32_t x) { ukl_atomic_store_at(t, a, x); }
-UKL_INLINE uint32_t clif_tc_add(UKL_GLOBAL const uint8_t* t, uint64_t a, uint32_t x) { return ukl_atomic_add_at(t, a, x); }
-UKL_INLINE uint32_t clif_tc_cas(UKL_GLOBAL const uint8_t* t, uint64_t a, uint32_t e, uint32_t n) { return ukl_atomic_cas_at(t, a, e, n); }
+UKL_INLINE uint32_t clif_tc_poll(UKL_GLOBAL const uint8_t* zc, uint64_t a) { return ukl_atomic_poll_at(t, a); }
+UKL_INLINE uint32_t clif_tc_read(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t fresh) { return fresh != 0u ? clif_tc_poll(zc, a) : clif_tc_load(zc, a); }
+UKL_INLINE void clif_tc_store(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t x) { ukl_atomic_store_at(t, a, x); }
+UKL_INLINE uint32_t clif_tc_add(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t x) { return ukl_atomic_add_at(t, a, x); }
+UKL_INLINE uint32_t clif_tc_cas(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t e, uint32_t n) { return ukl_atomic_cas_at(t, a, e, n); }
 
 // The cache's dead entry: what a read with no entry of its own reads (its zeros).
-UKL_INLINE uint64_t clif_tc_dead(UKL_GLOBAL const uint8_t* t, uint64_t cache) { return cache + clif_tc_load(t, cache + CLIF_T_C_DEAD); }
+UKL_INLINE uint64_t clif_tc_dead(UKL_GLOBAL const uint8_t* zc) { return clif_tc_load(zc, CLIF_T_C_DEAD); }
 
 // The statistics mode's count at `a`, where the cache keeps them.
-UKL_INLINE void clif_tc_stat(UKL_GLOBAL const uint8_t* t, uint64_t cache, uint32_t a)
+UKL_INLINE void clif_tc_stat(UKL_GLOBAL const uint8_t* zc, uint32_t a)
 {
-    if (clif_tc_load(t, cache + CLIF_T_C_STATS) != 0u)
-        clif_tc_add(t, cache + a, 1u);
+    if (clif_tc_load(zc, CLIF_T_C_STATS) != 0u)
+        clif_tc_add(zc, a, 1u);
 }
 
 // A cache's shape, from its header.
 typedef struct ClifTCache {
-    uint64_t at;
     uint32_t gens, max, slots, stride, first, entries;
 } ClifTCache;
 
-UKL_INLINE ClifTCache clif_tc_open(UKL_GLOBAL const uint8_t* t, uint64_t cache)
+UKL_INLINE ClifTCache clif_tc_open(UKL_GLOBAL const uint8_t* zc)
 {
     ClifTCache c;
-    c.at = cache;
-    c.gens = clif_tc_load(t, cache + CLIF_T_C_GENS);
-    c.max = clif_tc_load(t, cache + CLIF_T_C_MAX);
-    c.slots = clif_tc_load(t, cache + CLIF_T_C_SLOTS);
-    c.stride = clif_tc_load(t, cache + CLIF_T_C_GEN_STRIDE);
-    c.first = clif_tc_load(t, cache + CLIF_T_C_FIRST_ENTRY);
-    c.entries = clif_tc_load(t, cache + CLIF_T_C_ENTRIES);
+    c.gens = clif_tc_load(zc, CLIF_T_C_GENS);
+    c.max = clif_tc_load(zc, CLIF_T_C_MAX);
+    c.slots = clif_tc_load(zc, CLIF_T_C_SLOTS);
+    c.stride = clif_tc_load(zc, CLIF_T_C_GEN_STRIDE);
+    c.first = clif_tc_load(zc, CLIF_T_C_FIRST_ENTRY);
+    c.entries = clif_tc_load(zc, CLIF_T_C_ENTRIES);
     return c;
 }
 
 // The generation of epoch `e`.
-UKL_INLINE uint64_t clif_tc_gen(ClifTCache c, uint32_t e) { return c.at + CLIF_T_C_HEAD + (uint64_t)((e % c.gens) * c.stride); }
+UKL_INLINE uint64_t clif_tc_gen(ClifTCache c, uint32_t e) { return CLIF_T_C_HEAD + (uint64_t)((e % c.gens) * c.stride); }
 
 // Where entry `n` of a generation's index's offsets is written, and the entry.
 UKL_INLINE uint64_t clif_tc_offset_at(ClifTCache c, uint64_t gen, uint32_t n) { return gen + ((uint64_t)n << 2) + ((uint64_t)c.slots << 2) + CLIF_T_G_INDEX; }
-UKL_INLINE uint64_t clif_tc_entry(UKL_GLOBAL const uint8_t* t, ClifTCache c, uint64_t gen, uint32_t n)
+UKL_INLINE uint64_t clif_tc_entry(UKL_GLOBAL const uint8_t* zc, ClifTCache c, uint64_t gen, uint32_t n)
 {
-    return gen + (uint64_t)clif_tc_load(t, clif_tc_offset_at(c, gen, n)) + (uint64_t)c.first;
+    return gen + (uint64_t)clif_tc_load(zc, clif_tc_offset_at(c, gen, n)) + (uint64_t)c.first;
 }
 
 // Slot `p` of a key's probes in a generation's index (its hash `h`).
@@ -80,60 +77,60 @@ UKL_INLINE uint64_t clif_tc_slot(ClifTCache c, uint64_t gen, uint32_t h, uint32_
 // Generation `gen` (unstamped) cleared and stamped `stamp` as a spare, when no writer is in it: one thread clears it
 // (its stamp's compare-and-swap from 0 to CLEARING). With a writer still in it, it stays unstamped, and a later full
 // head clears it.
-UKL_INLINE void clif_tc_clear(UKL_GLOBAL const uint8_t* t, ClifTCache c, uint64_t gen, uint32_t stamp)
+UKL_INLINE void clif_tc_clear(UKL_GLOBAL const uint8_t* zc, ClifTCache c, uint64_t gen, uint32_t stamp)
 {
-    if (clif_tc_poll(t, gen + CLIF_T_G_WRITERS) != 0u)
+    if (clif_tc_poll(zc, gen + CLIF_T_G_WRITERS) != 0u)
         return;
-    if (clif_tc_cas(t, gen + CLIF_T_G_STAMP, 0u, CLIF_T_C_CLEARING) != 0u)
+    if (clif_tc_cas(zc, gen + CLIF_T_G_STAMP, 0u, CLIF_T_C_CLEARING) != 0u)
         return;
     for (uint32_t j = 0u; j < c.slots; j++)
-        clif_tc_store(t, gen + (uint64_t)(j * 4u) + CLIF_T_G_INDEX, 0u);
-    clif_tc_store(t, gen + CLIF_T_G_USED, 0u);
-    clif_tc_store(t, gen + CLIF_T_G_BUMP, 0u);
+        clif_tc_store(zc, gen + (uint64_t)(j * 4u) + CLIF_T_G_INDEX, 0u);
+    clif_tc_store(zc, gen + CLIF_T_G_USED, 0u);
+    clif_tc_store(zc, gen + CLIF_T_G_BUMP, 0u);
     ukl_fence_device();
-    clif_tc_store(t, gen + CLIF_T_G_STAMP, stamp);
+    clif_tc_store(zc, gen + CLIF_T_G_STAMP, stamp);
 }
 
 // The head full at `epoch`: the spare (cleared ahead, stamped `epoch + 1`) turned into the head by the thread whose
 // compare-and-swap of the epoch wins, which then clears the next spare (the oldest live generation); a spare left
 // uncleared (stamped 0: its writers were not done when its turn came) cleared now, if they are.
-UKL_INLINE void clif_tc_full(UKL_GLOBAL const uint8_t* t, ClifTCache c, uint32_t epoch)
+UKL_INLINE void clif_tc_full(UKL_GLOBAL const uint8_t* zc, ClifTCache c, uint32_t epoch)
 {
     uint32_t next = epoch + 1u;
     uint64_t spare = clif_tc_gen(c, next);
-    uint32_t ready = clif_tc_poll(t, spare + CLIF_T_G_STAMP);
+    uint32_t ready = clif_tc_poll(zc, spare + CLIF_T_G_STAMP);
     if (ready != next) {
         if (ready == 0u)
-            clif_tc_clear(t, c, spare, next);
+            clif_tc_clear(zc, c, spare, next);
         return;
     }
-    if (clif_tc_cas(t, c.at + CLIF_T_C_EPOCH, epoch, next) != epoch)
+    if (clif_tc_cas(zc, CLIF_T_C_EPOCH, epoch, next) != epoch)
         return;
-    clif_tc_add(t, c.at + CLIF_T_C_ROTATED, 1u);
+    clif_tc_add(zc, CLIF_T_C_ROTATED, 1u);
     uint64_t gen = clif_tc_gen(c, epoch + 2u);
-    clif_tc_store(t, gen + CLIF_T_G_STAMP, 0u);
+    clif_tc_store(zc, gen + CLIF_T_G_STAMP, 0u);
     ukl_fence_device();
-    clif_tc_clear(t, c, gen, epoch + 2u);
+    clif_tc_clear(zc, c, gen, epoch + 2u);
 }
 
 // `n` bytes from the tape's `s` to the entry's `d`: 8 a copy, then 4, 2 and 1, so no load passes `s + n` (the last
 // block's literals end the tape).
-UKL_INLINE void clif_tz_copy(UKL_GLOBAL const uint8_t* t, uint64_t s, uint64_t d, uint64_t n)
+UKL_INLINE void clif_tz_copy(UKL_GLOBAL const uint8_t* t, UKL_GLOBAL const uint8_t* zc, uint64_t s, uint64_t d, uint64_t n)
 {
     uint64_t whole = n & ~(uint64_t)7;
     for (uint64_t k = 0u; k < whole; k += 8u)
-        ukl_stc_u64(clif_written(t), d + k, ukl_ld_u64(t, s + k));
+        ukl_stc_u64(clif_written(zc), d + k, ukl_ld_u64(t, s + k));
     uint64_t k = whole;
     if ((n & 4u) != 0u) {
-        ukl_stc_u32(clif_written(t), d + k, ukl_ld_u32(t, s + k));
+        ukl_stc_u32(clif_written(zc), d + k, ukl_ld_u32(t, s + k));
         k += 4u;
     }
     if ((n & 2u) != 0u) {
-        ukl_stc_u16(clif_written(t), d + k, ukl_ld_u16(t, s + k));
+        ukl_stc_u16(clif_written(zc), d + k, ukl_ld_u16(t, s + k));
         k += 2u;
     }
     if ((n & 1u) != 0u)
-        ukl_stc_u8(clif_written(t), d + k, ukl_ld_u8(t, s + k));
+        ukl_stc_u8(clif_written(zc), d + k, ukl_ld_u8(t, s + k));
 }
 
 // An LZ4 length of `nibble`: 15 is followed by bytes added to it, the last under 255; the source moved past them.
@@ -156,7 +153,7 @@ UKL_INLINE uint32_t clif_tz_length(UKL_GLOBAL const uint8_t* t, uint32_t nibble,
 // then its match 8 bytes a copy, an offset under 8 widened first as LZ4's reference decoder widens it (its copies may
 // run 8 bytes past `dst_end`, into the entry's room). A sequence that would write past `dst_end` or read before
 // `dst`, or literals past the source (a corrupt block), ends the decode. Where it ended in the destination.
-UKL_INLINE uint64_t clif_tz_lz4(UKL_GLOBAL const uint8_t* t, uint64_t src, uint64_t src_end, uint64_t dst, uint64_t dst_end)
+UKL_INLINE uint64_t clif_tz_lz4(UKL_GLOBAL const uint8_t* t, UKL_GLOBAL const uint8_t* zc, uint64_t src, uint64_t src_end, uint64_t dst, uint64_t dst_end)
 {
     uint64_t s = src, d = dst;
     while (s < src_end) {
@@ -166,7 +163,7 @@ UKL_INLINE uint64_t clif_tz_lz4(UKL_GLOBAL const uint8_t* t, uint64_t src, uint6
         uint64_t d_lit = d + lit;
         if (d_lit > dst_end || s + lit > src_end)
             return d;
-        clif_tz_copy(t, s, d, lit);
+        clif_tz_copy(t, zc, s, d, lit);
         s += lit;
         // A match's two offset bytes, else the block's last literals ended it.
         if (s + 2u > src_end)
@@ -186,18 +183,18 @@ UKL_INLINE uint64_t clif_tz_lz4(UKL_GLOBAL const uint8_t* t, uint64_t src, uint6
             // Its first 8 bytes a byte at a time and a word, the source moved on to a multiple of the offset at
             // least 8 back (LZ4's `inc32table` and `dec64table`, a nibble each).
             for (uint32_t j = 0u; j < 4u; j++)
-                ukl_stc_u8(clif_written(t), dst + (at + j), ukl_ldc_u8(clif_coherent(t), dst + (from + j)));
+                ukl_stc_u8(clif_written(zc), dst + (at + j), ukl_ldc_u8(clif_coherent(zc), dst + (from + j)));
             uint32_t shift = (uint32_t)off * 4u;
             from += (0x44401210u >> shift) & 15u;
-            ukl_stc_u32(clif_written(t), dst + (at + 4u), ukl_ldc_u32(clif_coherent(t), dst + from));
+            ukl_stc_u32(clif_written(zc), dst + (at + 4u), ukl_ldc_u32(clif_coherent(zc), dst + from));
             from = from + 4u - ((0x76503444u >> shift) & 15u);
         } else {
-            ukl_stc_u64(clif_written(t), dst + at, ukl_ldc_u64(clif_coherent(t), dst + from));
+            ukl_stc_u64(clif_written(zc), dst + at, ukl_ldc_u64(clif_coherent(zc), dst + from));
             from += 8u;
         }
         // The rest 8 bytes a copy, at least 8 back.
         for (uint32_t to = at + 8u; to < end; to += 8u, from += 8u)
-            ukl_stc_u64(clif_written(t), dst + to, ukl_ldc_u64(clif_coherent(t), dst + from));
+            ukl_stc_u64(clif_written(zc), dst + to, ukl_ldc_u64(clif_coherent(zc), dst + from));
         d = d_end;
     }
     return d;
@@ -245,26 +242,26 @@ UKL_INLINE uint32_t clif_tz_decode(CLIF_T_ARGS, uint32_t block, uint64_t e, uint
     uint64_t dst = e + CLIF_T_SLOT_BYTES;
     // The block's view: its nodes, format 16's, its columns' places, its side parts, the tape's widths and choices.
     uint64_t view = e + CLIF_T_SLOT_VIEW;
-    ukl_stc_u32(clif_written(t), view + CLIF_T_NODES, nb);
-    ukl_stc_u32(clif_written(t), view + CLIF_T_FORMAT, 16u);
-    ukl_stc_u32(clif_written(t), view + CLIF_T_WIDTHS, widths);
-    ukl_stc_u32(clif_written(t), view + CLIF_T_CUT, clif_view(v, CLIF_T_CUT));
-    ukl_stc_u32(clif_written(t), view + CLIF_T_PER, clif_view(v, CLIF_T_PER));
-    ukl_stc_u32(clif_written(t), view + CLIF_T_SOURCE_LEN, clif_view(v, CLIF_T_SOURCE_LEN));
-    ukl_stc_u32(clif_written(t), view + CLIF_T_STRIDE, 0u);
+    ukl_stc_u32(clif_written(zc), view + CLIF_T_NODES, nb);
+    ukl_stc_u32(clif_written(zc), view + CLIF_T_FORMAT, 16u);
+    ukl_stc_u32(clif_written(zc), view + CLIF_T_WIDTHS, widths);
+    ukl_stc_u32(clif_written(zc), view + CLIF_T_CUT, clif_view(v, CLIF_T_CUT));
+    ukl_stc_u32(clif_written(zc), view + CLIF_T_PER, clif_view(v, CLIF_T_PER));
+    ukl_stc_u32(clif_written(zc), view + CLIF_T_SOURCE_LEN, clif_view(v, CLIF_T_SOURCE_LEN));
+    ukl_stc_u32(clif_written(zc), view + CLIF_T_STRIDE, 0u);
     for (uint32_t k = 0u; k < 5u; k++)
-        ukl_stc_u32(clif_written(t), view + CLIF_T_COLUMNS + 4u * k, c[k]);
+        ukl_stc_u32(clif_written(zc), view + CLIF_T_COLUMNS + 4u * k, c[k]);
     // Each side list's one part: its start (0) and its end.
     uint64_t parts_end = dst + parts_at;
     for (uint32_t q = 0u; q < 4u; q++) {
-        ukl_stc_u32(clif_written(t), view + CLIF_T_SIDE + 4u * q, ends[q]);
-        ukl_stc_u32(clif_written(t), view + CLIF_T_PARTS + 4u * q, parts_at + 8u * q);
-        ukl_stc_u32(clif_written(t), parts_end + 8u * q, 0u);
-        ukl_stc_u32(clif_written(t), parts_end + 8u * q + 4u, side[q]);
+        ukl_stc_u32(clif_written(zc), view + CLIF_T_SIDE + 4u * q, ends[q]);
+        ukl_stc_u32(clif_written(zc), view + CLIF_T_PARTS + 4u * q, parts_at + 8u * q);
+        ukl_stc_u32(clif_written(zc), parts_end + 8u * q, 0u);
+        ukl_stc_u32(clif_written(zc), parts_end + 8u * q + 4u, side[q]);
     }
     // Its checkpoints, raw where the tape stores them (Z_BLOCK / K a block, `cw` bytes each).
     uint64_t checkpoints = (uint64_t)clif_view(v, CLIF_T_COLUMNS + 8u) + (uint64_t)(block * (CLIF_T_Z_BLOCK / CLIF_T_K) * cw);
-    clif_tz_copy(t, checkpoints, dst + ckpt_at, ckpt_len);
+    clif_tz_copy(t, zc, checkpoints, dst + ckpt_at, ckpt_len);
     // Its pieces, one a turn: the piece index's start, length and kind (a repeat's, the piece it names, if the
     // tape has it: else itself, read raw).
     uint32_t pieces = blocks * CLIF_T_Z_PIECES;
@@ -284,21 +281,21 @@ UKL_INLINE uint32_t clif_tz_decode(CLIF_T_ARGS, uint32_t block, uint64_t e, uint
         uint64_t to = dst + (uint64_t)(nb * c[q]);
         uint64_t to_end = dst + (uint64_t)(ends[q] + side[q]);
         if (kind == CLIF_T_LZ4)
-            clif_tz_lz4(t, src, src + len, to, to_end);
+            clif_tz_lz4(t, zc, src, src + len, to, to_end);
         else
-            clif_tz_copy(t, src, to, ukl_min(len, to_end - to));
+            clif_tz_copy(t, zc, src, to, ukl_min(len, to_end - to));
     }
     return 1u;
 }
 
 // The payload of entry `from` (`len` bytes) copied into the entry `e` a word at a time, and whether `from` was still
 // complete at `stamp` after (a hit in the oldest generation, promoted into the head).
-UKL_INLINE uint32_t clif_tc_copy(UKL_GLOBAL const uint8_t* t, uint64_t from, uint32_t stamp, uint64_t e, uint32_t len)
+UKL_INLINE uint32_t clif_tc_copy(UKL_GLOBAL const uint8_t* zc, uint64_t from, uint32_t stamp, uint64_t e, uint32_t len)
 {
     for (uint64_t at = CLIF_T_E_PAYLOAD; at < (uint64_t)len; at += 8u)
-        ukl_stc_u64(clif_written(t), e + at, ukl_ldc_u64(clif_coherent(t), from + at));
+        ukl_stc_u64(clif_written(zc), e + at, ukl_ldc_u64(clif_coherent(zc), from + at));
     ukl_fence_device();
-    return clif_tc_poll(t, from + CLIF_T_E_READY) == stamp ? 1u : 0u;
+    return clif_tc_poll(zc, from + CLIF_T_E_READY) == stamp ? 1u : 0u;
 }
 
 // An entry of `size` bytes of the head at `epoch` taken for `key` from the head's arena, filled, completed and
@@ -323,11 +320,11 @@ UKL_COLD uint64_t clif_tc_take(CLIF_T_ARGS, ClifTCache c, uint32_t epoch, uint64
     uint32_t won = 0u, full = 0u;
     // The claim: the first free slot of the key's probes. A slot of the same block already, unless `own`: none (the
     // lookup, tried again, finds it). No slot free: the head full.
-    if (clif_tc_load(t, head + CLIF_T_G_STAMP) == epoch) {
+    if (clif_tc_load(zc, head + CLIF_T_G_STAMP) == epoch) {
         uint32_t looking = 1u;
         for (uint32_t p = 0u; looking != 0u && p < CLIF_T_C_PROBES; p++) {
             slot = clif_tc_slot(c, head, h, p);
-            uint32_t was = clif_tc_cas(t, slot, 0u, tag);
+            uint32_t was = clif_tc_cas(zc, slot, 0u, tag);
             if (was == 0u) {
                 won = 1u;
                 looking = 0u;
@@ -335,7 +332,7 @@ UKL_COLD uint64_t clif_tc_take(CLIF_T_ARGS, ClifTCache c, uint32_t epoch, uint64
                 uint32_t number = was & CLIF_T_C_NUMBER;
                 // A numbered slot fenced before its entry is read, as the lookup's.
                 if (number != 0u) ukl_fence_device();
-                if (number == 0u || ukl_ldc_u64(clif_coherent(t), clif_tc_entry(t, c, head, number - 1u) + CLIF_T_E_KEY) == key)
+                if (number == 0u || ukl_ldc_u64(clif_coherent(zc), clif_tc_entry(zc, c, head, number - 1u) + CLIF_T_E_KEY) == key)
                     looking = 0u;
             }
         }
@@ -343,11 +340,11 @@ UKL_COLD uint64_t clif_tc_take(CLIF_T_ARGS, ClifTCache c, uint32_t epoch, uint64
     }
     // The claimant counted a writer of the head, the head checked still its epoch's.
     if (won != 0u) {
-        clif_tc_add(t, head + CLIF_T_G_WRITERS, 1u);
+        clif_tc_add(zc, head + CLIF_T_G_WRITERS, 1u);
         ukl_fence_device();
-        if (clif_tc_poll(t, head + CLIF_T_G_STAMP) != epoch) {
-            clif_tc_store(t, slot, 0u);
-            clif_tc_add(t, head + CLIF_T_G_WRITERS, ~0u);
+        if (clif_tc_poll(zc, head + CLIF_T_G_STAMP) != epoch) {
+            clif_tc_store(zc, slot, 0u);
+            clif_tc_add(zc, head + CLIF_T_G_WRITERS, ~0u);
             won = 0u;
         }
     }
@@ -355,16 +352,16 @@ UKL_COLD uint64_t clif_tc_take(CLIF_T_ARGS, ClifTCache c, uint32_t epoch, uint64
     // the head full.
     uint32_t n = 0u, at = 0u;
     if (won != 0u) {
-        n = clif_tc_add(t, head + CLIF_T_G_USED, 1u);
+        n = clif_tc_add(zc, head + CLIF_T_G_USED, 1u);
         uint32_t room = 0u;
         if (n < c.entries) {
             uint32_t rounded = (size + (CLIF_T_C_ALIGN - 1u)) & ~(CLIF_T_C_ALIGN - 1u);
-            at = clif_tc_add(t, head + CLIF_T_G_BUMP, rounded);
+            at = clif_tc_add(zc, head + CLIF_T_G_BUMP, rounded);
             room = (uint64_t)at + (uint64_t)rounded <= (uint64_t)(c.stride - c.first) ? 1u : 0u;
         }
         if (room == 0u) {
-            clif_tc_store(t, slot, 0u);
-            clif_tc_add(t, head + CLIF_T_G_WRITERS, ~0u);
+            clif_tc_store(zc, slot, 0u);
+            clif_tc_add(zc, head + CLIF_T_G_WRITERS, ~0u);
             won = 0u;
             full = 1u;
         }
@@ -373,18 +370,18 @@ UKL_COLD uint64_t clif_tc_take(CLIF_T_ARGS, ClifTCache c, uint32_t epoch, uint64
     // then its number in the slot, so a waiter finds it being written; then its payload and (a fence after it) its
     // completion, or (too large for an entry) the entry given back.
     if (won != 0u) {
-        clif_tc_store(t, clif_tc_offset_at(c, head, n), at);
-        uint64_t entry = clif_tc_entry(t, c, head, n);
-        clif_tc_store(t, entry + CLIF_T_E_READY, epoch | CLIF_T_C_WRITING);
-        clif_tc_store(t, entry + CLIF_T_E_LEN, size);
+        clif_tc_store(zc, clif_tc_offset_at(c, head, n), at);
+        uint64_t entry = clif_tc_entry(zc, c, head, n);
+        clif_tc_store(zc, entry + CLIF_T_E_READY, epoch | CLIF_T_C_WRITING);
+        clif_tc_store(zc, entry + CLIF_T_E_LEN, size);
         ukl_fence_device();
-        ukl_stc_u64(clif_written(t), entry + CLIF_T_E_KEY, key);
+        ukl_stc_u64(clif_written(zc), entry + CLIF_T_E_KEY, key);
         ukl_fence_device();
-        clif_tc_store(t, slot, tag | (n + 1u));
-        uint32_t fits = from != 0u ? clif_tc_copy(t, from, from_stamp, entry, size) : clif_tz_decode(t, v, block, entry, (uint64_t)size);
+        clif_tc_store(zc, slot, tag | (n + 1u));
+        uint32_t fits = from != 0u ? clif_tc_copy(zc, from, from_stamp, entry, size) : clif_tz_decode(t, v, zc, block, entry, (uint64_t)size);
         ukl_fence_device();
         if (fits != 0u) {
-            clif_tc_store(t, entry + CLIF_T_E_READY, epoch);
+            clif_tc_store(zc, entry + CLIF_T_E_READY, epoch);
             ukl_fence_device();
             e = entry;
         } else {
@@ -393,15 +390,15 @@ UKL_COLD uint64_t clif_tc_take(CLIF_T_ARGS, ClifTCache c, uint32_t epoch, uint64
             // nor blocks the next claim of the block. With the key's tag left in it, every lookup of the block in
             // this epoch found it neither complete nor pending, and its take found the block's slot taken: TRIES
             // tries, and a failure (on the Mac mini's Metal, 897,947 lookups of a turning cache, decision 0540).
-            clif_tc_store(t, entry + CLIF_T_E_READY, 0u);
+            clif_tc_store(zc, entry + CLIF_T_E_READY, 0u);
             ukl_fence_device();
-            clif_tc_store(t, slot, n + 1u);
+            clif_tc_store(zc, slot, n + 1u);
             ukl_fence_device();
         }
-        clif_tc_add(t, head + CLIF_T_G_WRITERS, ~0u);
+        clif_tc_add(zc, head + CLIF_T_G_WRITERS, ~0u);
     }
     if (full != 0u)
-        clif_tc_full(t, c, epoch);
+        clif_tc_full(zc, c, epoch);
     return e;
 }
 
@@ -411,12 +408,12 @@ UKL_COLD uint64_t clif_tc_take(CLIF_T_ARGS, ClifTCache c, uint32_t epoch, uint64
 // pending; else not here (an empty slot, or every probe, ends the generation). A key may have two entries (a
 // lookup's wait for one ran out: `clif_tc_get`), so a pending one does not end the probes: a complete one may lie
 // past it. A probe never waits: the lookup waits, a turn at a time.
-UKL_INLINE uint32_t clif_tc_probe(UKL_GLOBAL const uint8_t* t, ClifTCache c, uint64_t gen, uint32_t stamp, uint64_t key, uint32_t h, uint32_t tag, uint32_t fresh, UKL_PRIVATE uint64_t* e)
+UKL_INLINE uint32_t clif_tc_probe(UKL_GLOBAL const uint8_t* zc, ClifTCache c, uint64_t gen, uint32_t stamp, uint64_t key, uint32_t h, uint32_t tag, uint32_t fresh, UKL_PRIVATE uint64_t* e)
 {
     uint32_t found = CLIF_T_C_NOT_HERE;
     uint32_t looking = 1u;
     for (uint32_t p = 0u; looking != 0u && p < CLIF_T_C_PROBES; p++) {
-        uint32_t x = clif_tc_read(t, clif_tc_slot(c, gen, h, p), fresh);
+        uint32_t x = clif_tc_read(zc, clif_tc_slot(c, gen, h, p), fresh);
         // An empty slot ends the generation; another key's tag, on; the key's tag with no entry yet, pending.
         if (x == 0u) {
             looking = 0u;
@@ -426,11 +423,11 @@ UKL_INLINE uint32_t clif_tc_probe(UKL_GLOBAL const uint8_t* t, ClifTCache c, uin
             } else {
                 // The number read, then its entry: the fence pairs the writer's before the number (48ce04a06b).
                 ukl_fence_device();
-                uint64_t entry = clif_tc_entry(t, c, gen, (x & CLIF_T_C_NUMBER) - 1u);
-                if (ukl_ldc_u64(clif_coherent(t), entry + CLIF_T_E_KEY) == key) {
-                    uint32_t ready = clif_tc_read(t, entry + CLIF_T_E_READY, fresh);
+                uint64_t entry = clif_tc_entry(zc, c, gen, (x & CLIF_T_C_NUMBER) - 1u);
+                if (ukl_ldc_u64(clif_coherent(zc), entry + CLIF_T_E_KEY) == key) {
+                    uint32_t ready = clif_tc_read(zc, entry + CLIF_T_E_READY, fresh);
                     if (ready == stamp) {
-                        clif_tc_stat(t, c.at, CLIF_T_C_HITS);
+                        clif_tc_stat(zc, CLIF_T_C_HITS);
                         *e = entry;
                         found = CLIF_T_C_FOUND;
                         looking = 0u;
@@ -444,7 +441,7 @@ UKL_INLINE uint32_t clif_tc_probe(UKL_GLOBAL const uint8_t* t, ClifTCache c, uin
     return found;
 }
 
-// The entry of block `block`'s `key` in the rolling cache at `cache`: looked up in its live generations, head first,
+// The entry of block `block`'s `key` in the rolling cache: looked up in its live generations, head first,
 // a hit in the oldest copied into the head; on a miss, an entry of `size` bytes taken from the head and the block
 // decoded into it (`clif_tc_take`). A full head turns the spare into the head. After TRIES tries without room, or for
 // a `size` past the cache's most, a failure counted and the dead entry given.
@@ -462,9 +459,9 @@ UKL_INLINE uint32_t clif_tc_probe(UKL_GLOBAL const uint8_t* t, ClifTCache c, uin
 // block that one of those others had claimed ran its wait to its end while the claimant stood before its decode,
 // and every one gave up. A turn so ends for every lane of the group before any begins the next, and a claim of the
 // group's is decoded within the turn that made it: a lane never waits for its own group.
-UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t cache, uint64_t key, uint32_t size, uint32_t block)
+UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t key, uint32_t size, uint32_t block)
 {
-    ClifTCache c = clif_tc_open(t, cache);
+    ClifTCache c = clif_tc_open(zc);
     // The key's slot, the high bits of a multiplicative hash; its tag in a slot, 16 bits of a second hash, never 0,
     // so a pending slot (no entry yet) is not empty.
     uint32_t h = (uint32_t)((key * 0x9E3779B97F4A7C15ul) >> 32);
@@ -475,7 +472,7 @@ UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t cache, uint64_t key, uint3
     for (uint32_t done = 0u; done == 0u;) {
         // A turn after a wait polls what it reads again.
         uint32_t fresh = waits != 0u ? 1u : 0u;
-        uint32_t epoch = clif_tc_read(t, cache + CLIF_T_C_EPOCH, fresh);
+        uint32_t epoch = clif_tc_read(zc, CLIF_T_C_EPOCH, fresh);
         uint32_t found = CLIF_T_C_NOT_HERE;
         uint64_t e = 0u;
         // The generation it was found in (`k`), and its stamp.
@@ -483,9 +480,9 @@ UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t cache, uint64_t key, uint3
         for (uint32_t j = 0u; found == CLIF_T_C_NOT_HERE && j < live; j++) {
             uint32_t want = epoch - j;
             uint64_t gen = clif_tc_gen(c, want);
-            uint32_t s = clif_tc_read(t, gen + CLIF_T_G_STAMP, fresh);
+            uint32_t s = clif_tc_read(zc, gen + CLIF_T_G_STAMP, fresh);
             if (s == want) {
-                found = clif_tc_probe(t, c, gen, s, key, h, tag, fresh, &e);
+                found = clif_tc_probe(zc, c, gen, s, key, h, tag, fresh, &e);
                 k = j;
                 stamp = s;
             }
@@ -495,13 +492,13 @@ UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t cache, uint64_t key, uint3
         // gains nothing, and a launch whose lookups go wrong ends in a few turns of each, not in SPIN turns of every
         // lane. (Left pending, it is neither found nor taken below: the lookup fails.)
         uint32_t own = 0u;
-        if (found == CLIF_T_C_PENDING && clif_tc_poll(t, cache + CLIF_T_C_FAILED) != 0u) {
+        if (found == CLIF_T_C_PENDING && clif_tc_poll(zc, CLIF_T_C_FAILED) != 0u) {
             done = 1u;
         } else if (found == CLIF_T_C_PENDING) {
             waited = 1u;
             waits += 1u;
             if (waits >= CLIF_T_C_SPIN) {
-                clif_tc_stat(t, c.at, CLIF_T_C_DUPLICATES);
+                clif_tc_stat(zc, CLIF_T_C_DUPLICATES);
                 waits = 0u;
                 own = 1u;
                 found = CLIF_T_C_NOT_HERE;
@@ -511,13 +508,13 @@ UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t cache, uint64_t key, uint3
         }
         if (found == CLIF_T_C_FOUND) {
             if (waited != 0u)
-                clif_tc_stat(t, c.at, CLIF_T_C_WAITED);
+                clif_tc_stat(zc, CLIF_T_C_WAITED);
             got = e;
             // A hit in the oldest live generation (of two or more): copied into the head (where there is room).
             if (k == live - 1u && live > 1u) {
-                uint64_t copied = clif_tc_take(t, v, c, epoch, key, h, tag, clif_tc_load(t, e + CLIF_T_E_LEN), block, e, stamp, 0u);
+                uint64_t copied = clif_tc_take(t, v, zc, c, epoch, key, h, tag, clif_tc_load(zc, e + CLIF_T_E_LEN), block, e, stamp, 0u);
                 if (copied != 0u) {
-                    clif_tc_add(t, cache + CLIF_T_C_PROMOTED, 1u);
+                    clif_tc_add(zc, CLIF_T_C_PROMOTED, 1u);
                     got = copied;
                 }
             }
@@ -527,14 +524,14 @@ UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t cache, uint64_t key, uint3
             // thread meanwhile) tried again, TRIES turns at most. A size of 0 has no entry (the dead one); an entry
             // past the most is never taken (no generation turns for it).
             if (size == 0u) {
-                got = clif_tc_dead(t, cache);
+                got = clif_tc_dead(zc);
                 done = 1u;
             } else if (size > c.max) {
                 done = 1u;
             } else {
-                got = clif_tc_take(t, v, c, epoch, key, h, tag, size, block, 0u, 0u, own);
+                got = clif_tc_take(t, v, zc, c, epoch, key, h, tag, size, block, 0u, 0u, own);
                 if (got != 0u) {
-                    clif_tc_add(t, cache + CLIF_T_C_MISSES, 1u);
+                    clif_tc_add(zc, CLIF_T_C_MISSES, 1u);
                     done = 1u;
                 } else {
                     tries += 1u;
@@ -544,26 +541,25 @@ UKL_INLINE uint64_t clif_tc_get(CLIF_T_ARGS, uint64_t cache, uint64_t key, uint3
         }
     }
     if (got == 0u) {
-        clif_tc_add(t, cache + CLIF_T_C_FAILED, 1u);
-        got = clif_tc_dead(t, cache);
+        clif_tc_add(zc, CLIF_T_C_FAILED, 1u);
+        got = clif_tc_dead(zc);
     }
     return got;
 }
 
 // ---- a block, found ---------------------------------------------------------------------------------------------------
 
-// The address of the cache entry that holds the tape's block `block` decoded: found in the cache the view names, or
+// The cache entry that holds the tape's block `block` decoded (its offset in the cache): found in the batch's cache, or
 // decoded into its head. The dead entry (its zeros) where the cache had no room, or for a block past the tape's last
 // (a node read that is no node of it: a failure counted, so its run is refused, decision 0463).
 UKL_LARGE uint64_t clif_z_block(CLIF_T_ARGS, uint32_t block)
 {
-    uint64_t cache = clif_tz_cache(v);
     uint32_t blocks = (clif_view(v, CLIF_T_NODES) + (CLIF_T_Z_BLOCK - 1u)) >> 10;
     if (block >= blocks) {
-        clif_tc_add(t, cache + CLIF_T_C_FAILED, 1u);
-        return clif_tc_dead(t, cache);
+        clif_tc_add(zc, CLIF_T_C_FAILED, 1u);
+        return clif_tc_dead(zc);
     }
-    return clif_tc_get(t, v, cache, clif_tz_key(v, block), clif_view(v, CLIF_T_COLUMNS + 12u), block);
+    return clif_tc_get(t, v, zc, clif_tz_key(v, block), clif_view(v, CLIF_T_COLUMNS + 12u), block);
 }
 
 // ---- a read, checked ------------------------------------------------------------------------------------------------
@@ -575,7 +571,7 @@ UKL_INLINE uint32_t clif_z_shared(CLIF_VIEW_SPACE const uint32_t* v) { return cl
 // The cache's epoch, before a read.
 UKL_INLINE uint32_t clif_z_epoch(CLIF_T_ARGS)
 {
-    uint32_t epoch = clif_tc_load(t, clif_tz_cache(v) + CLIF_T_C_EPOCH);
+    uint32_t epoch = clif_tc_load(zc, CLIF_T_C_EPOCH);
     ukl_fence_device();
     return epoch;
 }
@@ -590,25 +586,25 @@ UKL_INLINE uint32_t clif_z_kept(CLIF_T_ARGS, UKL_PRIVATE uint32_t* epoch, uint32
     if (clif_z_shared(v) == 0u)
         return 1u;
     ukl_fence_device();
-    uint32_t now = clif_tc_load(t, clif_tz_cache(v) + CLIF_T_C_EPOCH);
+    uint32_t now = clif_tc_load(zc, CLIF_T_C_EPOCH);
     if (now == *epoch)
         return 1u;
     *epoch = now;
     if (k + 1u < CLIF_T_C_TRIES)
         return 0u;
-    clif_tc_add(t, clif_tz_cache(v) + CLIF_T_C_FAILED, 1u);
+    clif_tc_add(zc, CLIF_T_C_FAILED, 1u);
     return 2u;
 }
 
 // The one check of a 16z read (decision 0576): `x`, a read of type `type` of tape `tb` and view `tv`, made until it
 // stands (`clif_z_kept`), then returned, or 0 where it is given up. The tape's public reads (`<ukl/body/tape_read.h>`)
 // and the view reads (`<ukl/reads/view.h>`) check here, each once per read; the reads they make are unchecked.
-#define CLIF_Z_READ(type, tb, tv, x)                                       \
+#define CLIF_Z_READ(type, tb, tv, tz, x)                                   \
     {                                                                      \
-        uint32_t clif_epoch = clif_z_epoch(tb, tv);                        \
+        uint32_t clif_epoch = clif_z_epoch(tb, tv, tz);                        \
         for (uint32_t clif_try = 0u;; clif_try++) {                        \
             type clif_x = x;                                               \
-            uint32_t clif_kept = clif_z_kept(tb, tv, &clif_epoch, clif_try); \
+            uint32_t clif_kept = clif_z_kept(tb, tv, tz, &clif_epoch, clif_try); \
             if (clif_kept != 0u)                                           \
                 return clif_kept == 1u ? clif_x : (type)0;                 \
         }                                                                  \
@@ -619,22 +615,22 @@ UKL_INLINE uint32_t clif_z_kept(CLIF_T_ARGS, UKL_PRIVATE uint32_t* epoch, uint32
 // The block's reads take the cache entry `e` (its view at SLOT_VIEW, its bytes from SLOT_BYTES) and `m`, the entry's
 // size less one: every offset into its bytes is held to it, so a read of an entry another thread writes again reads
 // nothing outside the cache.
-#define CLIF_ZB_ARGS UKL_GLOBAL const uint8_t* t, uint64_t e, uint64_t m
+#define CLIF_ZB_ARGS UKL_GLOBAL const uint8_t* zc, uint64_t e, uint64_t m
 
-UKL_INLINE uint32_t clif_f16b_view(CLIF_ZB_ARGS, uint32_t a) { return ukl_ldc_u32(clif_coherent(t), e + CLIF_T_SLOT_VIEW + a); }
+UKL_INLINE uint32_t clif_f16b_view(CLIF_ZB_ARGS, uint32_t a) { return ukl_ldc_u32(clif_coherent(zc), e + CLIF_T_SLOT_VIEW + a); }
 
 UKL_INLINE uint64_t clif_f16b_ld(CLIF_ZB_ARGS, uint32_t base, uint32_t off, uint32_t w)
 {
     uint64_t a = e + CLIF_T_SLOT_BYTES + (((uint64_t)base + (uint64_t)off) & m);
     // One coherent read, of the words that hold the `w` bytes (decision 0576 §15): a read for each width was the
     // same read four times, and inlined at each of a 16z kernel's loads (142 in the tape reads' test kernel).
-    uint64_t x = ukl_ldc_window(clif_coherent(t), a, w);
+    uint64_t x = ukl_ldc_window(clif_coherent(zc), a, w);
     return w >= 8u ? x : x & ukl_mask64(8u * w);
 }
 
 #define CLIF_16(name) clif_f16b_##name
 #define CLIF_16_ARGS CLIF_ZB_ARGS
-#define CLIF_16_PASS t, e, m
+#define CLIF_16_PASS zc, e, m
 // The side read over a decoded block, the rare case: a call (decision 0576 §19).
 #define CLIF_16_RARE UKL_COLD
 #include <ukl/body/tape_f16.h>
@@ -645,7 +641,7 @@ UKL_INLINE uint64_t clif_f16b_ld(CLIF_ZB_ARGS, uint32_t base, uint32_t off, uint
 UKL_INLINE uint64_t clif_z_mask(CLIF_VIEW_SPACE const uint32_t* v) { return (uint64_t)clif_view(v, CLIF_T_COLUMNS + 12u) - 1u; }
 
 // Node `i`'s block's entry, and the node's number in the block.
-#define CLIF_Z_AT(i) t, clif_z_block(t, v, (i) >> 10), clif_z_mask(v), (i) & (CLIF_T_Z_BLOCK - 1u)
+#define CLIF_Z_AT(i) zc, clif_z_block(t, v, zc, (i) >> 10), clif_z_mask(v), (i) & (CLIF_T_Z_BLOCK - 1u)
 
 UKL_INLINE uint64_t clif_f16z_slot(CLIF_T_ARGS, uint32_t i) { return clif_f16b_slot(CLIF_Z_AT(i)); }
 UKL_INLINE uint32_t clif_f16z_size(CLIF_T_ARGS, uint32_t i) { return clif_f16b_size(CLIF_Z_AT(i)); }
@@ -667,9 +663,9 @@ UKL_INLINE uint32_t clif_f16z_parent(CLIF_T_ARGS, uint32_t i)
         uint32_t before = j - 1u;
         if ((before >> 10) != held) {
             held = before >> 10;
-            e = clif_z_block(t, v, held);
+            e = clif_z_block(t, v, zc, held);
         }
-        uint64_t s = clif_f16b_slot(t, e, m, before & (CLIF_T_Z_BLOCK - 1u));
+        uint64_t s = clif_f16b_slot(zc, e, m, before & (CLIF_T_Z_BLOCK - 1u));
         if ((s & 1u) == 0u)
             return before;
         uint32_t step = (uint32_t)(s >> 2);
@@ -683,5 +679,5 @@ UKL_INLINE uint32_t clif_f16z_parent(CLIF_T_ARGS, uint32_t i)
 }
 
 // The newline index: held raw, in place, as format 16 holds it.
-UKL_INLINE uint32_t clif_f16z_line(CLIF_T_ARGS, uint32_t x) { return clif_f16_line(t, v, x); }
-UKL_INLINE uint32_t clif_f16z_line_start(CLIF_T_ARGS, uint32_t k) { return clif_f16_line_start(t, v, k); }
+UKL_INLINE uint32_t clif_f16z_line(CLIF_T_ARGS, uint32_t x) { return clif_f16_line(t, v, zc, x); }
+UKL_INLINE uint32_t clif_f16z_line_start(CLIF_T_ARGS, uint32_t k) { return clif_f16_line_start(t, v, zc, k); }

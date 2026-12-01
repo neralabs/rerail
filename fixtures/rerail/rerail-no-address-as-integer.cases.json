@@ -1,0 +1,78 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/blocks/src/rows.rs",
+      "content": "fn place(d: &ColDir, block: &Block, off: usize) {\n    d.chunk[0].store(block.ptr::<u8>(off) as isize as i64 - d as *const ColDir as isize as i64, Relaxed);\n}\n"
+    },
+    {
+      "path": "native/crates/device_metal/src/code_rule_dsl/transducer/packed/metal_join.rs",
+      "content": "fn address(b: &Buffer) -> u64 {\n    b.contents() as u64\n}\n"
+    },
+    {
+      "path": "native/crates/facts/src/code_rule_dsl/facts/vtab/syntax/places.rs",
+      "content": "fn dir(v: &mut View, on: &PlacedDir) {\n    v.dir = std::ptr::from_ref::<PlacedDir>(on) as *const u8 as u64;\n}\n"
+    },
+    {
+      "path": "native/crates/slabs/src/lib.rs",
+      "content": "fn base(s: &[u8]) -> u64 {\n    s.as_ptr() as u64\n}\n"
+    },
+    {
+      "path": "native/crates/setfix/src/code_rule_dsl/logic/native/setfix.rs",
+      "content": "fn key(plan: &AnchorPlan) -> usize {\n    plan as *const AnchorPlan as usize\n}\n"
+    },
+    {
+      "path": "accel/src/gpu/shared.rs",
+      "content": "fn at(x: &Lease) -> u64 {\n    std::ptr::addr_of!(x.head) as u64\n}\n"
+    },
+    {
+      "path": "native/crates/metal/src/pool.rs",
+      "content": "fn at(p: *const u8) -> usize {\n    p.addr()\n}\n"
+    },
+    {
+      "path": "accel/gpu/src/gpu/join.rs",
+      "content": "fn table(b: &metal::Buffer, out: &mut Vec<u64>) {\n    out.push(b.gpu_address());\n}\n"
+    },
+    {
+      "path": "native/crates/metal_programs/src/pp_on.rs",
+      "content": "#[repr(C)]\n#[derive(Clone, Copy)]\nstruct PpBatch {\n    hb: u64,\n    count: u32,\n}\nunsafe impl rerail_device::Pod for PpBatch {}\n"
+    },
+    {
+      "path": "gpu/src/library.rs",
+      "content": "#[repr(C)]\n#[derive(Clone, Copy)]\npub struct ScanArgs { pub n: u32, pub data: *const u32 }\nunsafe impl Pod for ScanArgs {}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/blocks/src/refs.rs",
+      "content": "pub unsafe fn set(this: *const Ptr<u8>, target: *const u8) {\n    let off = unsafe { target.byte_offset_from(this) } as i64;\n    unsafe { (*this).off.store(off, Relaxed) };\n}\n"
+    },
+    {
+      "path": "native/crates/setfix/src/code_rule_dsl/logic/native/setfix.rs",
+      "content": "fn same(a: &AnchorPlan, b: &AnchorPlan) -> bool {\n    std::ptr::eq(a, b)\n}\nfn key(plan: &AnchorPlan) -> *const AnchorPlan {\n    plan\n}\n"
+    },
+    {
+      "path": "native/crates/slabs/src/lib.rs",
+      "content": "fn view(d: u32, at: u64) -> Option<Ref> {\n    rerail_blocks::descriptor::refer(d, at)\n}\nfn width(n: u32) -> u64 {\n    n as u64\n}\n"
+    },
+    {
+      "path": "native/crates/metal_programs/src/pp_on.rs",
+      "content": "#[repr(C)]\n#[derive(Clone, Copy)]\nstruct PpBatch {\n    hb: Ref,\n    count: u32,\n    pad: u32,\n}\nrerail_device::pod_struct!(PpBatch { hb, count, pad });\n"
+    },
+    {
+      "path": "native/crates/vector/src/lib.rs",
+      "content": "unsafe impl<T: Pod, const N: usize> Pod for [T; N] {}\nunsafe impl<T: ?Sized + 'static> Pod for std::marker::PhantomData<T> {}\n"
+    },
+    {
+      "path": "accel/src/gpu/shared.rs",
+      "content": "fn same(a: &Buffer, b: &Buffer) -> bool {\n    a.device_address() == b.device_address()\n}\n"
+    },
+    {
+      "path": "gpu/device/src/mldb/builtin/cuda/compute_kernel_cuda.rs",
+      "content": "fn arg(b: &CudaBuffer) -> u64 {\n    b.device_ptr() as u64\n}\n"
+    },
+    {
+      "path": "native/crates/blocks/src/col.rs",
+      "content": "fn bits(x: f64) -> u64 {\n    x.to_bits()\n}\n"
+    }
+  ]
+}

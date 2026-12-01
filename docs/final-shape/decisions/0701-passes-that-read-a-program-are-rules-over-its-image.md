@@ -194,7 +194,7 @@ the kept outputs are the program's, and the program runs nothing. Otherwise the 
 program that declares or states facts of a kind set the library reads misses by design (node's `n-callback-return`,
 a phases program).
 
-Measured on spark2 (pinned to a big core, 100 runs each; spikes P2 and P3), the step costs per program:
+Measured on the GB10 (pinned to a big core, 100 runs each; spikes P2 and P3), the step costs per program:
 
 | Pack | The step run over the program | Answered by the library's run | Of which the frame read |
 |---|---|---|---|

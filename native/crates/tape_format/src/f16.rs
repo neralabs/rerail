@@ -721,11 +721,12 @@ pub const DEVICE_KERNEL: &str = r#"
 #define CLIF_VIEW_SPACE UKL_GLOBAL
 #include READS_HEADER
 
+// `cache`: a 16z tape's cache's offset in the tape's buffer (its batch's, decision 0749: the view names none).
 typedef struct ReadArgs {
     uint32_t n;
-    uint32_t pad;
+    uint32_t cache;
 } ReadArgs;
-UKL_REFLECT_STRUCT(ReadArgs, n, pad)
+UKL_REFLECT_STRUCT(ReadArgs, n, cache)
 
 UKL_DEFINE_KERNEL(tests, t_reads,
                   ARGS,     ReadArgs, args,      ,
@@ -738,18 +739,19 @@ UKL_DEFINE_KERNEL(tests, t_reads,
     if (i >= args.n)
         return;
     RWBUFFER(uint32_t) o = out + i * 23u;
-    o[0] = clif_tape_size(tape, view, i);
-    o[1] = clif_tape_end_of(tape, view, i);
-    o[2] = clif_tape_number(tape, view, i);
-    o[3] = clif_tape_start(tape, view, i);
-    o[4] = clif_tape_end(tape, view, i);
-    o[5] = clif_tape_parent(tape, view, i);
-    o[6] = clif_tape_next(tape, view, i);
-    o[7] = clif_tape_next_in(tape, view, i, parentEnd[i]);
-    o[8] = clif_tape_first_child(tape, view, i);
-    o[9] = clif_tape_child_count(tape, view, i);
+    UKL_GLOBAL const uint8_t* zc = tape + args.cache;
+    o[0] = clif_tape_size(tape, view, zc, i);
+    o[1] = clif_tape_end_of(tape, view, zc, i);
+    o[2] = clif_tape_number(tape, view, zc, i);
+    o[3] = clif_tape_start(tape, view, zc, i);
+    o[4] = clif_tape_end(tape, view, zc, i);
+    o[5] = clif_tape_parent(tape, view, zc, i);
+    o[6] = clif_tape_next(tape, view, zc, i);
+    o[7] = clif_tape_next_in(tape, view, zc, i, parentEnd[i]);
+    o[8] = clif_tape_first_child(tape, view, zc, i);
+    o[9] = clif_tape_child_count(tape, view, zc, i);
     for (uint32_t k = 0u; k <= 12u; k++)
-        o[10u + k] = clif_tape_child(tape, view, i, k);
+        o[10u + k] = clif_tape_child(tape, view, zc, i, k);
 }
 
 typedef struct RandomArgs {
@@ -773,6 +775,7 @@ UKL_DEFINE_KERNEL(tests, t_random,
 {
     if (i >= args.threads)
         return;
+    UKL_GLOBAL const uint8_t* zc = tape + args.cache;
     uint32_t x = i * 0x9E3779B9u + 1u, wrong = 0u, silent = 0u;
     for (uint32_t r = 0u; r < args.rounds; r++) {
         x ^= x << 13;
@@ -781,12 +784,12 @@ UKL_DEFINE_KERNEL(tests, t_random,
         uint32_t node = x % args.n;
         ROBUFFER(uint32_t) w = want + node * 4u;
         uint32_t bad = 0u;
-        bad += clif_tape_number(tape, view, node) != w[0] ? 1u : 0u;
-        bad += clif_tape_start(tape, view, node) != w[1] ? 1u : 0u;
-        bad += clif_tape_end(tape, view, node) != w[2] ? 1u : 0u;
-        bad += clif_tape_parent(tape, view, node) != w[3] ? 1u : 0u;
+        bad += clif_tape_number(tape, view, zc, node) != w[0] ? 1u : 0u;
+        bad += clif_tape_start(tape, view, zc, node) != w[1] ? 1u : 0u;
+        bad += clif_tape_end(tape, view, zc, node) != w[2] ? 1u : 0u;
+        bad += clif_tape_parent(tape, view, zc, node) != w[3] ? 1u : 0u;
         wrong += bad;
-        if (bad != 0u && ukl_atomic_load_at(tape, (uint64_t)args.cache + CLIF_T_C_FAILED) == 0u)
+        if (bad != 0u && ukl_atomic_load_at(zc, CLIF_T_C_FAILED) == 0u)
             silent += bad;
     }
     out[2u * i] = wrong;
@@ -2122,14 +2125,12 @@ impl ZCache {
         !self.at.load(std::sync::atomic::Ordering::Acquire).is_null()
     }
 
-    /// `view`, a 16z tape's whose bytes start at `tape`, read through this cache by the reads written once: the cache
-    /// named by its address less the tape's, its entries' size, and its reads checked again after each read (a shared
-    /// cache's, `in_block`). A view of another format is as it is.
-    pub fn view_for(&self, view: &TapeView, tape: *const u8) -> TapeView {
+    /// `view`, a 16z tape's, read through this cache by the reads written once: its entries' size, and its reads
+    /// checked again after each read (a shared cache's, `in_block`). The view names no cache (decision 0749): a read
+    /// takes the cache's first byte (`at`) as its own pointer. A view of another format is as it is.
+    pub fn view_for(&self, view: &TapeView) -> TapeView {
         let mut v = *view;
         if v.format == rerail_clif::view::F16Z_FORMAT {
-            let rel = (self.at() as i64).wrapping_sub(tape as i64);
-            (v.side[0], v.side[1]) = (rel as u32, (rel >> 32) as u32);
             (v.columns[3], v.columns[4]) = (self.spec.entry_bytes() as u32, 1);
         }
         v
@@ -2759,28 +2760,28 @@ mod tests {
     }
 
     /// Every read of every node equals `t`'s, read where the tape lies.
-    fn same_reads<T: Tape>(reads: &rerail_clif::jit::Reads, t: &T, tape: &[u8], view: &rerail_clif::view::TapeView) {
+    fn same_reads<T: Tape>(reads: &rerail_clif::jit::Reads, t: &T, tape: &[u8], view: &rerail_clif::view::TapeView, cache: *const u8) {
         const NONE: u32 = u32::MAX;
         let none = |v: Option<usize>| v.map_or(NONE, |v| v as u32);
         for i in 0..t.len() {
             let end = t.subtree_end(i);
-            assert_eq!(reads.one("tape_size", tape, view, i) as usize, end - i, "size of {i}");
-            assert_eq!(reads.one("tape_end_of", tape, view, i) as usize, end, "end of {i}'s subtree");
-            assert_eq!(reads.one("tape_number", tape, view, i), t.code(i), "code of {i}");
-            assert_eq!(u64::from(reads.one("tape_start", tape, view, i)), t.start(i), "start of {i}");
-            assert_eq!(u64::from(reads.one("tape_end", tape, view, i)), t.end(i), "end of {i}");
+            assert_eq!(reads.one("tape_size", tape, view, cache, i) as usize, end - i, "size of {i}");
+            assert_eq!(reads.one("tape_end_of", tape, view, cache, i) as usize, end, "end of {i}'s subtree");
+            assert_eq!(reads.one("tape_number", tape, view, cache, i), t.code(i), "code of {i}");
+            assert_eq!(u64::from(reads.one("tape_start", tape, view, cache, i)), t.start(i), "start of {i}");
+            assert_eq!(u64::from(reads.one("tape_end", tape, view, cache, i)), t.end(i), "end of {i}");
             let parent = t.parent(i);
-            assert_eq!(reads.one("tape_parent", tape, view, i), none(parent), "parent of {i}");
+            assert_eq!(reads.one("tape_parent", tape, view, cache, i), none(parent), "parent of {i}");
             let next = parent.and_then(|p| Some(end).filter(|&n| n < t.subtree_end(p)));
-            assert_eq!(reads.one("tape_next", tape, view, i), none(next), "next of {i}");
+            assert_eq!(reads.one("tape_next", tape, view, cache, i), none(next), "next of {i}");
             if let Some(p) = parent {
-                assert_eq!(reads.two("tape_next_in", tape, view, i, t.subtree_end(p) as u32), none(next), "next of {i} in its parent");
+                assert_eq!(reads.two("tape_next_in", tape, view, cache, i, t.subtree_end(p) as u32), none(next), "next of {i} in its parent");
             }
             let kids = crate::tape::children(t, i).collect::<Vec<_>>();
-            assert_eq!(reads.one("tape_first_child", tape, view, i), none(kids.first().copied()), "first child of {i}");
-            assert_eq!(reads.one("tape_child_count", tape, view, i) as usize, kids.len(), "children of {i}");
+            assert_eq!(reads.one("tape_first_child", tape, view, cache, i), none(kids.first().copied()), "first child of {i}");
+            assert_eq!(reads.one("tape_child_count", tape, view, cache, i) as usize, kids.len(), "children of {i}");
             for k in 0..=kids.len().min(12) {
-                assert_eq!(reads.two("tape_child", tape, view, i, k as u32), none(kids.get(k).copied()), "child {k} of {i}");
+                assert_eq!(reads.two("tape_child", tape, view, cache, i, k as u32), none(kids.get(k).copied()), "child {k} of {i}");
             }
         }
     }
@@ -2800,13 +2801,13 @@ mod tests {
         let plain = Plain(&nodes, &table);
         let t = sixteen(&lang, &plain, &(0..600).collect::<Vec<_>>(), pos + 2);
         let v = placement(t.as_bytes()).unwrap().view(&lang, 0).unwrap();
-        same_reads(&reads, &t.reader(&lang).unwrap(), t.as_bytes(), &v);
+        same_reads(&reads, &t.reader(&lang).unwrap(), t.as_bytes(), &v, std::ptr::null());
         // 16z, the same nodes in blocks (decision 0353 step 4b): each read decodes its block into the cache's entry.
         let Ok(Written::F16Z(z)) = write_from(&lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, true) else { panic!("16z") };
         assert!(z.len() > 3 * Z, "the tape spans blocks");
         // The host's reads and the JIT's through one cache.
         let cache = ZCache::of([&z]);
-        same_reads(&reads, &z.reader(&lang, Some(&cache)).unwrap(), z.as_bytes(), &cache.view_for(&z.view(&lang).unwrap(), z.as_bytes().as_ptr()));
+        same_reads(&reads, &z.reader(&lang, Some(&cache)).unwrap(), z.as_bytes(), &cache.view_for(&z.view(&lang).unwrap()), cache.at());
     }
 
     /// The Rust reads (`crate::reads`, written directly, decision 0534) read every node, byte and line as the CLIF
@@ -2815,8 +2816,8 @@ mod tests {
     fn the_rust_reads_are_the_jits() {
         use crate::reads::f16;
         let jit = rerail_clif::jit::Reads::new();
-        // SAFETY: the read's signature: the tape's base, its view, a node; a u64.
-        let slot: extern "C" fn(*const u8, *const TapeView, u32) -> u64 = unsafe { std::mem::transmute(jit.function("tape_slot")) };
+        // SAFETY: the read's signature: the tape's base, its view, its cache, a node; a u64.
+        let slot: extern "C" fn(*const u8, *const TapeView, *const u8, u32) -> u64 = unsafe { std::mem::transmute(jit.function("tape_slot")) };
         let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: k, field: 0, flags: 0, alias: None, classes: Vec::new() }).collect();
         let table = CodeTable::new(entries);
         let lang = lang_of(&table);
@@ -2826,26 +2827,26 @@ mod tests {
         let mut prev = 0;
         for i in 0..v.nodes {
             let n = i as usize;
-            assert_eq!(f16::size(b, &v, i), jit.one("tape_size", b, &v, n), "size of {i}");
-            assert_eq!(f16::number(b, &v, i), jit.one("tape_number", b, &v, n), "number of {i}");
-            assert_eq!(f16::start_stated(b, &v, i), jit.one("tape_start_stated", b, &v, n), "stated start of {i}");
-            assert_eq!(f16::start(b, &v, i), jit.one("tape_start", b, &v, n), "start of {i}");
-            assert_eq!(f16::end(b, &v, i), jit.one("tape_end", b, &v, n), "end of {i}");
-            assert_eq!(f16::length(b, &v, i), jit.one("tape_length", b, &v, n), "length of {i}");
-            assert_eq!(f16::parent(b, &v, i), jit.one("tape_parent", b, &v, n), "parent of {i}");
-            assert_eq!(f16::slot(b, &v, i), slot(b.as_ptr(), &v, i), "slot of {i}");
-            assert_eq!(f16::start_next(b, &v, i, prev), jit.two("tape_start_next", b, &v, n, prev), "next start of {i}");
+            assert_eq!(f16::size(b, &v, i), jit.one("tape_size", b, &v, std::ptr::null(), n), "size of {i}");
+            assert_eq!(f16::number(b, &v, i), jit.one("tape_number", b, &v, std::ptr::null(), n), "number of {i}");
+            assert_eq!(f16::start_stated(b, &v, i), jit.one("tape_start_stated", b, &v, std::ptr::null(), n), "stated start of {i}");
+            assert_eq!(f16::start(b, &v, i), jit.one("tape_start", b, &v, std::ptr::null(), n), "start of {i}");
+            assert_eq!(f16::end(b, &v, i), jit.one("tape_end", b, &v, std::ptr::null(), n), "end of {i}");
+            assert_eq!(f16::length(b, &v, i), jit.one("tape_length", b, &v, std::ptr::null(), n), "length of {i}");
+            assert_eq!(f16::parent(b, &v, i), jit.one("tape_parent", b, &v, std::ptr::null(), n), "parent of {i}");
+            assert_eq!(f16::slot(b, &v, i), slot(b.as_ptr(), &v, std::ptr::null(), i), "slot of {i}");
+            assert_eq!(f16::start_next(b, &v, i, prev), jit.two("tape_start_next", b, &v, std::ptr::null(), n, prev), "next start of {i}");
             prev = f16::start(b, &v, i);
         }
         for x in 0..=v.source_len {
-            assert_eq!(f16::line(b, &v, x), jit.one("tape_line", b, &v, x as usize), "line of byte {x}");
+            assert_eq!(f16::line(b, &v, x), jit.one("tape_line", b, &v, std::ptr::null(), x as usize), "line of byte {x}");
         }
         for k in 0..v.line_count {
-            assert_eq!(f16::line_start(b, &v, k), jit.one("tape_line_start", b, &v, k as usize), "line {k}'s start");
+            assert_eq!(f16::line_start(b, &v, k), jit.one("tape_line_start", b, &v, std::ptr::null(), k as usize), "line {k}'s start");
         }
         for block in (0..v.nodes.div_ceil(Z as u32)).chain([u32::MAX]) {
             for kind in 0..640 {
-                assert_eq!(f16::has_kind(b, &v, block, kind), jit.two("tape_has_kind", b, &v, block as usize, kind), "kind {kind} in block {block}");
+                assert_eq!(f16::has_kind(b, &v, block, kind), jit.two("tape_has_kind", b, &v, std::ptr::null(), block as usize, kind), "kind {kind} in block {block}");
             }
         }
     }
@@ -2859,8 +2860,8 @@ mod tests {
         use crate::reads::f16z::Z;
         use rerail_clif::view::cache;
         let jit = rerail_clif::jit::Reads::new();
-        // SAFETY: the read's signature: the tape's base, its view, a node; a u64.
-        let slot: extern "C" fn(*const u8, *const TapeView, u32) -> u64 = unsafe { std::mem::transmute(jit.function("tape_slot")) };
+        // SAFETY: the read's signature: the tape's base, its view, its cache, a node; a u64.
+        let slot: extern "C" fn(*const u8, *const TapeView, *const u8, u32) -> u64 = unsafe { std::mem::transmute(jit.function("tape_slot")) };
         let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: k, field: 0, flags: 0, alias: None, classes: Vec::new() }).collect();
         let table = CodeTable::new(entries);
         let lang = lang_of(&table);
@@ -2870,15 +2871,16 @@ mod tests {
         let mut view = z.view(&lang).unwrap();
         let blocks = z.p.block_count();
         assert!(blocks > 2, "more blocks than a cache's generation holds");
-        // A cache of its own for each reader: the JIT's after the tape, the view naming it by its offset; the
-        // Rust reads' apart, named by its address.
+        // A cache of its own for each reader: the JIT's after the tape, the Rust reads' apart; each read takes its
+        // cache's first byte.
         let spec = cache::Spec::new(3, 2, view.columns[3] as usize);
         let at = z.as_bytes().len().next_multiple_of(64);
         let mut bytes = z.as_bytes().to_vec();
         bytes.resize(at + spec.bytes() + 64, 0);
         let jit_at = at + (64 - (bytes.as_ptr() as usize + at) % 64) % 64;
         spec.init(&mut bytes[jit_at..jit_at + spec.bytes()]).unwrap();
-        (view.side[0], view.side[1], view.columns[3], view.columns[4]) = (jit_at as u32, 0, spec.entry_bytes() as u32, 1);
+        (view.columns[3], view.columns[4]) = (spec.entry_bytes() as u32, 1);
+        let zc = bytes[jit_at..].as_ptr();
         let mut own = vec![0u64; (spec.bytes() + 64).div_ceil(8)];
         let own_at = (64 - (own.as_ptr() as usize) % 64) % 64;
         // SAFETY: the buffer's bytes past the alignment.
@@ -2891,12 +2893,12 @@ mod tests {
         let order: Vec<u32> = (0..n).chain((0..n).rev()).chain((0..n).map(|i| (i * 977) % n)).collect();
         for &i in &order {
             let x = i as usize;
-            assert_eq!(rust.size(i), jit.one("tape_size", &bytes, &view, x), "size of {i}");
-            assert_eq!(rust.number(i), jit.one("tape_number", &bytes, &view, x), "number of {i}");
-            assert_eq!(rust.start(i), jit.one("tape_start", &bytes, &view, x), "start of {i}");
-            assert_eq!(rust.end(i), jit.one("tape_end", &bytes, &view, x), "end of {i}");
-            assert_eq!(rust.parent(i), jit.one("tape_parent", &bytes, &view, x), "parent of {i}");
-            assert_eq!(rust.slot(i), slot(bytes.as_ptr(), &view, i), "slot of {i}");
+            assert_eq!(rust.size(i), jit.one("tape_size", &bytes, &view, zc, x), "size of {i}");
+            assert_eq!(rust.number(i), jit.one("tape_number", &bytes, &view, zc, x), "number of {i}");
+            assert_eq!(rust.start(i), jit.one("tape_start", &bytes, &view, zc, x), "start of {i}");
+            assert_eq!(rust.end(i), jit.one("tape_end", &bytes, &view, zc, x), "end of {i}");
+            assert_eq!(rust.parent(i), jit.one("tape_parent", &bytes, &view, zc, x), "parent of {i}");
+            assert_eq!(rust.slot(i), slot(bytes.as_ptr(), &view, zc, i), "slot of {i}");
         }
         // And the crate's own reader of the tape, which decodes its blocks its own way.
         let held = ZCache::of([&z]);
@@ -2911,8 +2913,7 @@ mod tests {
     }
 
     /// Rust and JIT readers of a 16z tape on 8 threads share one cache, as a batch's readers do, each in an order of
-    /// its own (decision 0353 step 4b): the Rust reads (`reads::f16z::Z`) find it at its address, the JIT's at its
-    /// offset in the view, and every value read that is not the node's comes with a failure the cache counted
+    /// its own (decision 0353 step 4b): both take it by its first byte, and every value read that is not the node's comes with a failure the cache counted
     /// (decision 0463).
     #[test]
     fn the_rust_and_jit_16z_reads_share_one_cache() {
@@ -2937,16 +2938,16 @@ mod tests {
         spec.init(own_cache).unwrap();
         let alone = Z { t: z.as_bytes(), v: &view, cache: own_cache.as_ptr() };
         let expect: Vec<[u32; 3]> = (0..n).map(|i| [alone.size(i), alone.start(i), alone.parent(i)]).collect();
-        // One cache after the tape, the view naming it by its offset (the JIT's) and the Rust reads by its address.
+        // One cache after the tape, which both readers take by its first byte.
         let at = z.as_bytes().len().next_multiple_of(64);
         let mut bytes = z.as_bytes().to_vec();
         bytes.resize(at + spec.bytes() + 64, 0);
         let cache_at = at + (64 - (bytes.as_ptr() as usize + at) % 64) % 64;
         spec.init(&mut bytes[cache_at..cache_at + spec.bytes()]).unwrap();
-        (view.side[0], view.side[1], view.columns[3], view.columns[4]) = (cache_at as u32, 0, spec.entry_bytes() as u32, 1);
+        (view.columns[3], view.columns[4]) = (spec.entry_bytes() as u32, 1);
         let wrong = std::sync::atomic::AtomicU32::new(0);
-        type Read = extern "C" fn(*const u8, *const TapeView, u32) -> u32;
-        // SAFETY: each read's signature: the tape's base, its view, a node.
+        type Read = extern "C" fn(*const u8, *const TapeView, *const u8, u32) -> u32;
+        // SAFETY: each read's signature: the tape's base, its view, its cache, a node.
         let jits: [Read; 3] = ["tape_size", "tape_start", "tape_parent"].map(|name| unsafe { std::mem::transmute::<*const u8, Read>(jit.function(name)) });
         let (t, view) = (&bytes[..z.as_bytes().len()], &view);
         let (base, cache) = (bytes.as_ptr() as usize, bytes[cache_at..].as_ptr() as usize);
@@ -2961,7 +2962,7 @@ mod tests {
                         x ^= x >> 17;
                         x ^= x << 5;
                         let i = x % n;
-                        let got = if w % 2 == 0 { [rust.size(i), rust.start(i), rust.parent(i)] } else { jits.map(|f| f(base as *const u8, view, i)) };
+                        let got = if w % 2 == 0 { [rust.size(i), rust.start(i), rust.parent(i)] } else { jits.map(|f| f(base as *const u8, view, cache as *const u8, i)) };
                         if got != expect[i as usize] {
                             wrong.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
@@ -3016,25 +3017,25 @@ mod tests {
                     for &i in nodes {
                         for read in ["tape_size", "tape_end_of", "tape_parent", "tape_next", "tape_first_child", "tape_child_count", "tape_start", "tape_end"] {
                             ask(format!("{format}: {read}({i}) of a view of {} nodes", v.nodes));
-                            reads.one(read, bytes, v, i as usize);
+                            reads.one(read, bytes, v, std::ptr::null(), i as usize);
                         }
                         for k in [0, 1, 5, u32::MAX] {
                             ask(format!("{format}: tape_child({i}, {k}) of a view of {} nodes", v.nodes));
-                            reads.two("tape_child", bytes, v, i as usize, k);
+                            reads.two("tape_child", bytes, v, std::ptr::null(), i as usize, k);
                         }
                         ask(format!("{format}: tape_next_in({i}, {}) of a view of {} nodes", u32::MAX, v.nodes));
-                        reads.two("tape_next_in", bytes, v, i as usize, u32::MAX);
+                        reads.two("tape_next_in", bytes, v, std::ptr::null(), i as usize, u32::MAX);
                     }
                 }
                 // Bytes past the source, lines past the last: the tape's own line index.
                 for x in [view.source_len, view.source_len + 1, view.source_len + 4096] {
                     ask(format!("{format}: tape_line({x}) of a source of {} bytes", view.source_len));
-                    reads.one("tape_line", bytes, view, x as usize);
+                    reads.one("tape_line", bytes, view, std::ptr::null(), x as usize);
                 }
-                let lines = reads.one("tape_line", bytes, view, view.source_len.saturating_sub(1) as usize);
+                let lines = reads.one("tape_line", bytes, view, std::ptr::null(), view.source_len.saturating_sub(1) as usize);
                 for k in [lines + 1, lines + 2, lines + 1000] {
                     ask(format!("{format}: tape_line_start({k}) of {} lines", lines + 1));
-                    reads.one("tape_line_start", bytes, view, k as usize);
+                    reads.one("tape_line_start", bytes, view, std::ptr::null(), k as usize);
                 }
                 // The same walks by the reads written directly in Rust (decision 0534), on the same views and nodes.
                 use crate::reads::f16;
@@ -3105,14 +3106,15 @@ mod tests {
         let guarded = Guarded::new(&bytes);
         let tape = guarded.at;
         let cache = ZCache::of([&z]);
-        let view = cache.view_for(&z.view(&lang).unwrap(), tape);
+        let view = cache.view_for(&z.view(&lang).unwrap());
+        let zc = cache.at().cast_const();
         let failed = || unsafe { rerail_clif::view::cache::Counts::read(cache.at()) }.failed;
         let f = ["tape_number", "tape_start", "tape_end", "tape_parent", "tape_size", "tape_next", "tape_child_count", "tape_first_child", "tape_length"].map(|name| reads.function(name));
         let read = |i: u32| {
             for &g in &f {
-                // SAFETY: a read's signature: the tape's base, its view, a node.
-                let g: extern "C" fn(*const u8, *const TapeView, u32) -> u32 = unsafe { std::mem::transmute(g) };
-                std::hint::black_box(g(tape, &view, i));
+                // SAFETY: a read's signature: the tape's base, its view, its cache, a node.
+                let g: extern "C" fn(*const u8, *const TapeView, *const u8, u32) -> u32 = unsafe { std::mem::transmute(g) };
+                std::hint::black_box(g(tape, &view, zc, i));
             }
         };
         for i in 0..n as u32 {
@@ -3228,16 +3230,16 @@ mod tests {
         let plain = Plain(&nodes, &table);
         let source = pos / 2;
         let f = ["tape_start", "tape_end"].map(|name| reads.function(name));
-        // SAFETY: a read's signature: the tape's base, its view, a node.
-        let [start, end] = f.map(|g| unsafe { std::mem::transmute::<_, extern "C" fn(*const u8, *const TapeView, u32) -> u32>(g) });
+        // SAFETY: a read's signature: the tape's base, its view, its cache, a node.
+        let [start, end] = f.map(|g| unsafe { std::mem::transmute::<_, extern "C" fn(*const u8, *const TapeView, *const u8, u32) -> u32>(g) });
         // The source's last byte against a page no read may touch: each node's span read byte by byte, as a
         // kernel's text test reads it (`same_text`, `text_is`).
         let text = Guarded::new(&vec![b'x'; source as usize]);
-        let check = |tape: *const u8, view: *const TapeView, n: usize| {
+        let check = |tape: *const u8, view: *const TapeView, zc: *const u8, n: usize| {
             let mut held = 0;
             let mut sum = 0u64;
             for i in 0..n as u32 {
-                let (s, e) = (start(tape, view, i), end(tape, view, i));
+                let (s, e) = (start(tape, view, zc, i), end(tape, view, zc, i));
                 assert!(s as u64 <= source && s <= e && e as u64 <= source, "node {i}: {s}..{e} of a source of {source}");
                 for k in s..e {
                     // SAFETY: what the test asks: the span, read where the source lies.
@@ -3254,13 +3256,13 @@ mod tests {
         let mut view = placement(t.as_bytes()).unwrap().view(&lang, 0).unwrap();
         assert_eq!(u64::from(view.source_len), pos + 2);
         view.source_len = source as u32;
-        check(t.as_bytes().as_ptr(), &raw const view, t.len());
+        check(t.as_bytes().as_ptr(), &raw const view, std::ptr::null(), t.len());
         let Ok(Written::F16Z(z)) = write_from(&lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, true) else { panic!("16z") };
         let mut view = z.view(&lang).unwrap();
         view.source_len = source as u32;
         let cache = ZCache::of([&z]);
-        let view = cache.view_for(&view, z.as_bytes().as_ptr());
-        check(z.as_bytes().as_ptr(), &raw const view, z.len());
+        let view = cache.view_for(&view);
+        check(z.as_bytes().as_ptr(), &raw const view, cache.at(), z.len());
     }
 
     const DEVICE_READS: usize = 23;
@@ -3269,9 +3271,9 @@ mod tests {
     #[derive(Clone, Copy)]
     struct ReadArgs {
         n: u32,
-        pad: u32,
+        cache: u32,
     }
-    unsafe impl rerail_gpu::Pod for ReadArgs {}
+    rerail_gpu::pod_struct!(ReadArgs { n, cache });
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -3281,7 +3283,7 @@ mod tests {
         rounds: u32,
         cache: u32,
     }
-    unsafe impl rerail_gpu::Pod for RandomArgs {}
+    rerail_gpu::pod_struct!(RandomArgs { n, threads, rounds, cache });
 
     /// `t`'s every read of every node, as the kernel lays them out; `parent_end` each node's parent's subtree's end.
     fn reads_of<T: Tape>(t: &T) -> (Vec<u32>, Vec<u32>) {
@@ -3304,9 +3306,9 @@ mod tests {
         (want, parent_end)
     }
 
-    /// The device's reads of every node of `t`, whose bytes are `tape` (with a cache after them for 16z) and whose
-    /// view is `view`, equal `t`'s own.
-    fn same_device_reads<T: Tape>(program: &rerail_gpu::kernels::Program, what: &str, t: &T, tape: &[u8], view: &TapeView) {
+    /// The device's reads of every node of `t`, whose bytes are `tape` (with a cache after them at `cache` for 16z)
+    /// and whose view is `view`, equal `t`'s own.
+    fn same_device_reads<T: Tape>(program: &rerail_gpu::kernels::Program, what: &str, t: &T, tape: &[u8], view: &TapeView, cache: usize) {
         use rerail_gpu::kernels::{alloc, buffer_of, launch, read};
         let shared = rerail_gpu::shared::get().expect("a device");
         let mut q = rerail_gpu::device::ComputeQueue::new(&shared.queue);
@@ -3321,7 +3323,7 @@ mod tests {
         let (tb, vb, pb) = (buffer_of(&bytes).unwrap(), buffer_of(words).unwrap(), buffer_of(&parent_end).unwrap());
         let out = alloc::<u32>(n * DEVICE_READS).unwrap();
         launch(&q, program.function("t_reads").unwrap())
-            .value("args", &ReadArgs { n: n as u32, pad: 0 })
+            .value("args", &ReadArgs { n: n as u32, cache: cache as u32 })
             .buffer("tape", &tb)
             .buffer("view", &vb)
             .buffer("parentEnd", &pb)
@@ -3334,8 +3336,8 @@ mod tests {
         // A 16z tape's cache, as the device's reads left it: what they found, waited for and failed to find.
         if view.format == rerail_clif::view::F16Z_FORMAT {
             let back: Vec<u8> = read(&tb, bytes.len());
-            // SAFETY: the cache `Spec::init` made at the view's offset, in the bytes read back.
-            let counts = unsafe { rerail_clif::view::cache::Counts::read(back.as_ptr().add(view.side[0] as usize)) };
+            // SAFETY: the cache `Spec::init` made at `cache`, in the bytes read back.
+            let counts = unsafe { rerail_clif::view::cache::Counts::read(back.as_ptr().add(cache)) };
             eprintln!("{}: {what}: the cache's counts: {:?}", rerail_gpu::device::backend(), counts.named());
         }
         const NAMES: [&str; 10] = ["size", "end of subtree", "code", "start", "end", "parent", "next", "next in parent", "first child", "child count"];
@@ -3379,9 +3381,9 @@ mod tests {
         let t = sixteen(&lang, &plain, &(0..600).collect::<Vec<_>>(), pos + 2);
         let v = placement(t.as_bytes()).unwrap().view(&lang, 0).unwrap();
         for (reads, what) in [(plain_reads, "16, tape.h"), (z_reads, "16, tape_z.h")] {
-            same_device_reads(reads, what, &t.reader(&lang).unwrap(), t.as_bytes(), &v);
+            same_device_reads(reads, what, &t.reader(&lang).unwrap(), t.as_bytes(), &v, 0);
         }
-        // 16z: the tape, then its cache (each block decoded once into it), the view naming the cache by its offset.
+        // 16z: the tape, then its cache (each block decoded once into it), passed by its offset.
         let Ok(Written::F16Z(z)) = write_from(&lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, true) else { panic!("16z") };
         let mut view = z.view(&lang).unwrap();
         let blocks = z.p.block_count() as u32;
@@ -3390,8 +3392,8 @@ mod tests {
         let mut bytes = z.as_bytes().to_vec();
         bytes.resize(at + spec.bytes(), 0);
         spec.init(&mut bytes[at..]).unwrap();
-        (view.side[0], view.side[1], view.columns[3], view.columns[4]) = (at as u32, 0, spec.entry_bytes() as u32, 1);
-        same_device_reads(z_reads, "16z, tape_z.h", &z.reader(&lang, Some(&ZCache::of([&z]))).unwrap(), &bytes, &view);
+        (view.columns[3], view.columns[4]) = (spec.entry_bytes() as u32, 1);
+        same_device_reads(z_reads, "16z, tape_z.h", &z.reader(&lang, Some(&ZCache::of([&z]))).unwrap(), &bytes, &view, at);
     }
 
     /// Decision 0353 step 4b: a rolling cache shared by threads (`view::cache`, its stamps checked after each read)
@@ -3418,8 +3420,7 @@ mod tests {
         // SAFETY: the buffer's bytes, 16-aligned.
         let bytes = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), spec.bytes()) };
         spec.init(bytes).unwrap();
-        let rel = (bytes.as_ptr() as i64).wrapping_sub(z.as_bytes().as_ptr() as i64);
-        (view.side[0], view.side[1], view.columns[3], view.columns[4]) = (rel as u32, (rel >> 32) as u32, spec.entry_bytes() as u32, 1);
+        (view.columns[3], view.columns[4]) = (spec.entry_bytes() as u32, 1);
         let cache_at = bytes.as_ptr() as usize;
         let failed = || unsafe { (*((cache_at + cache::FAILED as usize) as *const std::sync::atomic::AtomicU32)).load(std::sync::atomic::Ordering::Relaxed) };
         let f = ["tape_number", "tape_start", "tape_end", "tape_parent"].map(|name| reads.function(name) as usize);
@@ -3437,9 +3438,9 @@ mod tests {
                             x ^= x << 17;
                             let i = (x % n as u64) as u32;
                             for (k, &g) in f.iter().enumerate() {
-                                // SAFETY: a read's signature: the tape's base, its view, a node.
-                                let g: extern "C" fn(*const u8, *const TapeView, u32) -> u32 = unsafe { std::mem::transmute(g) };
-                                if g(tape as *const u8, v as *const TapeView, i) != want[i as usize][k] {
+                                // SAFETY: a read's signature: the tape's base, its view, its cache, a node.
+                                let g: extern "C" fn(*const u8, *const TapeView, *const u8, u32) -> u32 = unsafe { std::mem::transmute(g) };
+                                if g(tape as *const u8, v as *const TapeView, cache_at as *const u8, i) != want[i as usize][k] {
                                     wrong += 1;
                                 }
                             }
@@ -3497,7 +3498,7 @@ mod tests {
         bytes.resize(at + spec.bytes(), 0);
         spec.init(&mut bytes[at..]).unwrap();
         bytes.resize(bytes.len().next_multiple_of(8) + 8, 0);
-        (view.side[0], view.side[1], view.columns[3], view.columns[4]) = (at as u32, 0, spec.entry_bytes() as u32, 1);
+        (view.columns[3], view.columns[4]) = (spec.entry_bytes() as u32, 1);
         // SAFETY: the view is plain u32s.
         let words = unsafe { std::slice::from_raw_parts(std::ptr::from_ref(&view).cast::<u32>(), size_of::<TapeView>() / 4) };
         let (threads, rounds) = (256u32, 32u32);
@@ -3592,18 +3593,13 @@ mod tests {
         let Ok(Written::F16Z(z)) = write_from(&lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, true) else { panic!("16z") };
         let f = ["tape_number", "tape_start", "tape_end", "tape_parent"].map(|name| reads.function(name) as usize);
         let answers = |t: &F16Z<'_>, i: usize| [t.code(i), t.start(i) as u32, t.end(i) as u32, t.parent(i).map_or(u32::MAX, |p| p as u32)];
-        // The JIT's view of `z` through `cache`: its address less the tape's, its entry size the tape's.
-        let jit_view = |c: &ZCache| {
-            let mut view = z.view(&lang).unwrap();
-            let rel = (c.at() as i64).wrapping_sub(z.as_bytes().as_ptr() as i64);
-            (view.side[0], view.side[1]) = (rel as u32, (rel >> 32) as u32);
-            view
-        };
-        let jit = |view: &TapeView, i: u32| -> [u32; 4] {
+        // The JIT's reads of `z` through the cache `c`, taken by its first byte.
+        let view = z.view(&lang).unwrap();
+        let jit = |c: &ZCache, i: u32| -> [u32; 4] {
             f.map(|g| {
-                // SAFETY: a read's signature: the tape's base, its view, a node.
-                let g: extern "C" fn(*const u8, *const TapeView, u32) -> u32 = unsafe { std::mem::transmute(g) };
-                g(z.as_bytes().as_ptr(), view, i)
+                // SAFETY: a read's signature: the tape's base, its view, its cache, a node.
+                let g: extern "C" fn(*const u8, *const TapeView, *const u8, u32) -> u32 = unsafe { std::mem::transmute(g) };
+                g(z.as_bytes().as_ptr(), &view, c.at(), i)
             })
         };
         let counts = |c: &ZCache| unsafe { cache::Counts::read(c.at()) };
@@ -3615,16 +3611,14 @@ mod tests {
         let want: Vec<[u32; 4]> = (0..n).map(|i| answers(&t, i)).collect();
         let host_misses = counts(&c).misses;
         assert_eq!(host_misses as usize, z.block_count(), "the host decoded each block once: {:?}", counts(&c));
-        let view = jit_view(&c);
         for (i, w) in want.iter().enumerate().take(n) {
-            assert_eq!(&jit(&view, i as u32), w, "node {i}, the JIT reading the host's entries");
+            assert_eq!(&jit(&c, i as u32), w, "node {i}, the JIT reading the host's entries");
         }
         assert_eq!(counts(&c).misses, host_misses, "the JIT found every block the host decoded: {:?}", counts(&c));
         // JIT first: every block decoded by the JIT, then read by the host with no miss.
         let c = ZCache::host(z.block_count(), z.entry_size());
-        let view = jit_view(&c);
         for (i, w) in want.iter().enumerate().take(n) {
-            assert_eq!(&jit(&view, i as u32), w, "node {i}, the JIT");
+            assert_eq!(&jit(&c, i as u32), w, "node {i}, the JIT");
         }
         let jit_misses = counts(&c).misses;
         let t = z.reader(&lang, Some(&c)).unwrap();
@@ -4566,12 +4560,13 @@ mod tests {
     #[test]
     fn the_reads_decoder_decodes_what_lz4_compressed() {
         let jit = rerail_clif::jit::Reads::new();
-        // SAFETY: `tape_lz4`'s signature: the tape, its view, the piece's bounds, the destination and its length.
-        let tape_lz4: extern "C" fn(*const u8, *const TapeView, u32, u32, u64, u64) -> u64 = unsafe { std::mem::transmute(jit.function("tape_lz4")) };
+        // SAFETY: `tape_lz4`'s signature: the tape, its view, its cache, the piece's bounds, the destination and its
+        // length.
+        let tape_lz4: extern "C" fn(*const u8, *const TapeView, *const u8, u32, u32, u64, u64) -> u64 = unsafe { std::mem::transmute(jit.function("tape_lz4")) };
         // The JIT's decode of `buf[from..to]`: its count and bytes (its room has the 8 bytes its copies may write).
         let jits = |buf: &[u8], from: usize, to: usize, len: usize| {
             let mut dst = vec![0u8; len + 8];
-            let n = tape_lz4(buf.as_ptr(), &TapeView::default(), from as u32, to as u32, dst.as_mut_ptr() as u64, len as u64) as usize;
+            let n = tape_lz4(buf.as_ptr(), &TapeView::default(), std::ptr::null(), from as u32, to as u32, dst.as_mut_ptr() as u64, len as u64) as usize;
             dst.truncate(n);
             dst
         };

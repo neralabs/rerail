@@ -29,7 +29,7 @@ UKL_INLINE uint32_t ukl_aux_in_home(CLIF_T_ARGS)
 // root), the tokens between stepped over.
 UKL_INLINE uint32_t ukl_aux_place(CLIF_T_ARGS, UKL_AUX_ARGS, uint32_t node)
 {
-    uint32_t p = clif_tape_parent(t, v, node);
+    uint32_t p = clif_tape_parent(t, v, zc, node);
     if (p == CLIF_T_NONE)
         return 0u;
     uint64_t e = ukl_aux_eighth_at_or_before(s, p, node);
@@ -39,8 +39,8 @@ UKL_INLINE uint32_t ukl_aux_place(CLIF_T_ARGS, UKL_AUX_ARGS, uint32_t node)
         i = (uint32_t)(e >> 32) * UKL_AUX_K;
     }
     while (c != node) {
-        i += ukl_aux_named(s, clif_tape_number(t, v, c));
-        c = clif_tape_end_of(t, v, c);
+        i += ukl_aux_named(s, clif_tape_number(t, v, zc, c));
+        c = clif_tape_end_of(t, v, zc, c);
     }
     return i;
 }
@@ -49,7 +49,7 @@ UKL_INLINE uint32_t ukl_aux_place(CLIF_T_ARGS, UKL_AUX_ARGS, uint32_t node)
 // before the every-K-th taken off, and the steps counting no comment.
 UKL_INLINE uint32_t ukl_aux_place_past_comments(CLIF_T_ARGS, UKL_AUX_ARGS, uint32_t node)
 {
-    uint32_t p = clif_tape_parent(t, v, node);
+    uint32_t p = clif_tape_parent(t, v, zc, node);
     if (p == CLIF_T_NONE)
         return 0u;
     uint32_t c = p + 1u, i = 0u;
@@ -59,9 +59,9 @@ UKL_INLINE uint32_t ukl_aux_place_past_comments(CLIF_T_ARGS, UKL_AUX_ARGS, uint3
         i = (uint32_t)(e >> 32) * UKL_AUX_K - ukl_aux_comments_before(s, (uint32_t)e);
     }
     while (c != node) {
-        uint32_t code = clif_tape_number(t, v, c);
+        uint32_t code = clif_tape_number(t, v, zc, c);
         i += ukl_aux_named(s, code) & (ukl_aux_comment(s, code) ^ 1u);
-        c = clif_tape_end_of(t, v, c);
+        c = clif_tape_end_of(t, v, zc, c);
     }
     return i;
 }
@@ -69,18 +69,18 @@ UKL_INLINE uint32_t ukl_aux_place_past_comments(CLIF_T_ARGS, UKL_AUX_ARGS, uint3
 // `parent`'s named child `i`, or `CLIF_T_NONE`.
 UKL_INLINE uint32_t ukl_aux_child(CLIF_T_ARGS, UKL_AUX_ARGS, uint32_t parent, uint32_t i)
 {
-    uint32_t end = clif_tape_end_of(t, v, parent);
+    uint32_t end = clif_tape_end_of(t, v, zc, parent);
     uint32_t c = i < UKL_AUX_K ? parent + 1u : ukl_aux_eighth(s, parent, i / UKL_AUX_K);
     if (c == UKL_AUX_NONE)
         return CLIF_T_NONE;
     uint32_t left = i % UKL_AUX_K;
     while (c < end) {
-        if (ukl_aux_named(s, clif_tape_number(t, v, c)) != 0u) {
+        if (ukl_aux_named(s, clif_tape_number(t, v, zc, c)) != 0u) {
             if (left == 0u)
                 return c;
             left--;
         }
-        c = clif_tape_end_of(t, v, c);
+        c = clif_tape_end_of(t, v, zc, c);
     }
     return CLIF_T_NONE;
 }
@@ -92,12 +92,12 @@ UKL_INLINE uint32_t clif_tape_place(CLIF_T_ARGS, uint32_t node)
 {
     if (clif_view(v, CLIF_T_PRESENCE) == 0u)
         return CLIF_T_NONE;
-    return ukl_aux_place(t, v, t + ukl_aux_in_home(t, v), node);
+    return ukl_aux_place(t, v, zc, t + ukl_aux_in_home(t, v, zc), node);
 }
-UKL_INLINE uint32_t clif_f15_place(CLIF_T_ARGS, uint32_t node) { return clif_tape_place(t, v, node); }
-UKL_INLINE uint32_t clif_f16_place(CLIF_T_ARGS, uint32_t node) { return clif_tape_place(t, v, node); }
+UKL_INLINE uint32_t clif_f15_place(CLIF_T_ARGS, uint32_t node) { return clif_tape_place(t, v, zc, node); }
+UKL_INLINE uint32_t clif_f16_place(CLIF_T_ARGS, uint32_t node) { return clif_tape_place(t, v, zc, node); }
 #if defined(CLIF_READS_TAPE_Z)
-UKL_INLINE uint32_t clif_f16z_place(CLIF_T_ARGS, uint32_t node) { return clif_tape_place(t, v, node); }
+UKL_INLINE uint32_t clif_f16z_place(CLIF_T_ARGS, uint32_t node) { return clif_tape_place(t, v, zc, node); }
 #endif
 
 // `tape_place_past_comments(node)`: `ukl_aux_place_past_comments` over the index in the tape's home, as
@@ -106,10 +106,10 @@ UKL_INLINE uint32_t clif_tape_place_past_comments(CLIF_T_ARGS, uint32_t node)
 {
     if (clif_view(v, CLIF_T_PRESENCE) == 0u)
         return CLIF_T_NONE;
-    return ukl_aux_place_past_comments(t, v, t + ukl_aux_in_home(t, v), node);
+    return ukl_aux_place_past_comments(t, v, zc, t + ukl_aux_in_home(t, v, zc), node);
 }
-UKL_INLINE uint32_t clif_f15_place_past_comments(CLIF_T_ARGS, uint32_t node) { return clif_tape_place_past_comments(t, v, node); }
-UKL_INLINE uint32_t clif_f16_place_past_comments(CLIF_T_ARGS, uint32_t node) { return clif_tape_place_past_comments(t, v, node); }
+UKL_INLINE uint32_t clif_f15_place_past_comments(CLIF_T_ARGS, uint32_t node) { return clif_tape_place_past_comments(t, v, zc, node); }
+UKL_INLINE uint32_t clif_f16_place_past_comments(CLIF_T_ARGS, uint32_t node) { return clif_tape_place_past_comments(t, v, zc, node); }
 #if defined(CLIF_READS_TAPE_Z)
-UKL_INLINE uint32_t clif_f16z_place_past_comments(CLIF_T_ARGS, uint32_t node) { return clif_tape_place_past_comments(t, v, node); }
+UKL_INLINE uint32_t clif_f16z_place_past_comments(CLIF_T_ARGS, uint32_t node) { return clif_tape_place_past_comments(t, v, zc, node); }
 #endif

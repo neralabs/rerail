@@ -45,7 +45,7 @@ struct ScanArgs {
     popcount: u32,
     level: u32,
 }
-unsafe impl Pod for ScanArgs {}
+crate::pod_struct!(ScanArgs { n, has_offsets, popcount, level });
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -55,14 +55,14 @@ struct ScanSizeArgs {
     levels: u32,
     threads: u32,
 }
-unsafe impl Pod for ScanSizeArgs {}
+crate::pod_struct!(ScanSizeArgs { slot, cap, levels, threads });
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct CompactArgs {
     n: u32,
 }
-unsafe impl Pod for CompactArgs {}
+crate::pod_struct!(CompactArgs { n });
 
 /// A scan's temporaries, for scans of up to `most` values: past one tile, a buffer a level of the tiles' sums
 /// (`tiles + 1` words), each scanned in place into its tiles' offsets. Made once and kept, a scan allocates nothing.
@@ -184,7 +184,7 @@ pub fn compact_u32(queue: &ComputeQueue, values: &BufferRef, flags: &BufferRef, 
 struct HistogramArgs {
     width: u32,
 }
-unsafe impl Pod for HistogramArgs {}
+crate::pod_struct!(HistogramArgs { width });
 
 /// A code type the histogram counts.
 pub trait Code: Pod {
@@ -216,7 +216,7 @@ struct RadixArgs {
     shift: u32,
     tiles: u32,
 }
-unsafe impl Pod for RadixArgs {}
+crate::pod_struct!(RadixArgs { n, shift, tiles });
 
 /// A key type the radix sort sorts.
 pub trait RadixKey: Pod {
@@ -318,7 +318,7 @@ struct HashArgs {
     n: u32,
     mask: u32,
 }
-unsafe impl Pod for HashArgs {}
+crate::pod_struct!(HashArgs { n, mask });
 
 /// A hash table of 32-bit keys on the device (`ukl/hash.h`): per key, its first row and its rows' count.
 pub struct HashTable {

@@ -95,7 +95,7 @@ pub use block::{Block, Cells, Frozen, Header};
 pub use rerail_delta_core::flat::{Rel, RelSpan};
 
 /// A type whose bytes are its value (`rerail_vector::Pod`, below the tape format: decision 0628 §3).
-pub use rerail_vector::Pod;
+pub use rerail_vector::{Pod, pod_struct};
 
 /// How a type is declared in UKL, and the declarations it needs first: the floor's one definition
 /// (`rerail_delta_core::kernel`), written into a `fmt::Write` with no allocator; `structure!` declares a structure

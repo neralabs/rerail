@@ -289,14 +289,11 @@ pub struct DocTable {
     /// Its first document's slab.
     pub block: Option<Arc<Slab>>,
     /// The batch's other slabs. Its kernels make every slab resident (`use_resource`), the block's too, and read
-    /// each document through `bases`.
+    /// each document through its blocks (`blocks`).
     pub slabs: Vec<Arc<Slab>>,
-    /// The batch's table of bases (decision 0740), which its kernels bind where they read documents (their `chunk`):
-    /// word `d` is the device's base of descriptor `d`'s block, written for the blocks its views name (a document's
-    /// tape and its source, each a reference). The rest is a lease's bytes no read reaches, never zeroed. A lease of
-    /// the pool (0487): the work that binds it holds it, and it goes back to the pool when the batch goes and that
-    /// work is done.
-    pub bases: Option<rerail_accel::gpu::shared::Pooled>,
+    /// The blocks its views name (decision 0749: a document's tape and its source, each a reference), which its kernels
+    /// bind where they read documents (`UKL_BLOCKS8`, `UKL_BLOCKS3`, `bind`). `None` for no documents.
+    pub blocks: Option<DocBlocks>,
     pub nodes: usize,
     /// The documents, held for the batch's life.
     pub documents: Vec<Arc<Resident>>,
@@ -381,9 +378,14 @@ impl DocTable {
         self.block.iter().chain(&self.slabs)
     }
 
-    /// The table its kernels bind where they read documents (their `chunk`, decision 0740). `None` for no documents.
-    pub fn chunk(&self) -> Option<&rerail_device::device::Buffer> {
-        self.bases.as_ref().map(|b| b.device_buffer())
+    /// The buffers a kernel of `slots` block slots binds for its documents (`blk0` ..., then `blkd`, decision 0749):
+    /// its blocks, each slot past them the first again (its descriptor 0, never matched), then their row. A table of
+    /// no documents binds `stand_in` in each, which no read reaches. More blocks than `slots` is refused.
+    pub fn bind<'a>(&'a self, slots: usize, stand_in: &'a rerail_device::device::Buffer) -> Result<Vec<&'a rerail_device::device::Buffer>, String> {
+        match &self.blocks {
+            Some(b) => b.bind(slots),
+            None => Ok(vec![stand_in; slots + 1]),
+        }
     }
 
     /// Its 16z documents' cache (`cache`), which its kernels make resident to be read and written.
@@ -428,45 +430,76 @@ impl DocTable {
         }
         u32::try_from(nodes).ok()?;
         u32::try_from(source).ok()?;
-        let bases = bases_of(&documents)?;
-        // A document's first byte on the device: its block's word, and its offset there.
-        let at = |v: &DocView| bases.as_ref().map(|(_, words)| words.iter().find(|w| w.0 == v.at_high).map_or(0, |w| w.1).wrapping_add(u64::from(v.at)));
+        let blocks = blocks_of(&documents)?;
+        // A document's first byte on the device, for the 16z cache's offset from it (`zcache_for`).
+        let at = |v: &DocView| -> Option<u64> {
+            let b = blocks.as_ref()?.blocks.iter().find(|b| b.1 == v.at_high)?;
+            Some(b.0.device_address()?.wrapping_add(u64::from(v.at)))
+        };
         let cache = zcache_for(&mut views, at)?;
-        let bases = bases.map(|(b, _)| b);
-        Some(Self { views, block, slabs, nodes, documents, cache, bases })
+        Some(Self { views, block, slabs, nodes, documents, cache, blocks })
     }
 }
 
-/// The table of bases of `documents`' blocks (decision 0740): word `d` for each descriptor their views name, the
-/// device's base of its block (its slab's device address, plus where the block lies in the slab: a tape's home may
-/// be a block of its own inside it), and those words. `Some(None)` for no documents; `None` where the device gives
-/// no addresses.
-pub fn bases_of(documents: &[Arc<Resident>]) -> Option<Option<(rerail_accel::gpu::shared::Pooled, Vec<(u32, u64)>)>> {
+/// The slots of `<ukl/blocks.h>`'s row (`UKL_BLOCK_SLOTS`): every kernel's descriptors' row has as many, whatever
+/// slots it binds.
+pub const BLOCK_SLOTS: usize = 20;
+
+/// The blocks a batch's documents lie in (decision 0749), as a kernel binds them: each one a buffer from its first
+/// byte (its slab's buffer, from where the block lies in it) and its descriptor, and their row (`blkd`: two words a
+/// slot, the descriptor and 0, the bound buffer's offset from the block's first byte).
+pub struct DocBlocks {
+    pub blocks: Vec<(rerail_device::device::Buffer, u32)>,
+    /// The row: a lease of the pool (0487), held by the work that binds it and back in the pool after it.
+    pub row: rerail_accel::gpu::shared::Pooled,
+}
+
+impl DocBlocks {
+    /// The buffers a kernel of `slots` slots binds (`DocTable::bind`).
+    pub fn bind(&self, slots: usize) -> Result<Vec<&rerail_device::device::Buffer>, String> {
+        if self.blocks.len() > slots {
+            return Err(format!("a batch's documents lie in {} blocks, past its kernel's {slots} (decision 0749)", self.blocks.len()));
+        }
+        let first = &self.blocks[0].0;
+        let mut out: Vec<&rerail_device::device::Buffer> = (0..slots).map(|k| self.blocks.get(k).map_or(first, |b| &b.0)).collect();
+        out.push(self.row.device_buffer());
+        Ok(out)
+    }
+}
+
+/// The blocks of `documents` (decision 0749): each descriptor their views name (a document's tape and its source), a
+/// buffer of its slab's from where the block lies in it, and their row. `Some(None)` for no documents; `None` where
+/// a block is not in its document's slab, or past the row's slots, or the pool has no room.
+pub fn blocks_of(documents: &[Arc<Resident>]) -> Option<Option<DocBlocks>> {
     if documents.is_empty() {
         return Some(None);
     }
-    let mut words: Vec<(u32, u64)> = Vec::new();
+    let mut blocks: Vec<(rerail_device::device::Buffer, u32)> = Vec::new();
     for document in documents {
         let places = [(document.view.at_high, &document.slab), (document.view.source_high, document.source.as_ref().unwrap_or(&document.slab))];
         for (d, slab) in places {
-            if words.iter().any(|w| w.0 == d) {
+            if blocks.iter().any(|b| b.1 == d) {
                 continue;
             }
             let host = rerail_blocks::descriptor::host_base(d);
             let within = host.checked_sub(slab.host() as u64).filter(|&o| o < slab.byte_length() as u64)?;
-            words.push((d, slab.device_buffer().device_address()?.wrapping_add(within)));
+            let buffer = slab.device_buffer();
+            let b = if within == 0 { buffer.clone() } else { buffer.range(within, buffer.length() - within) };
+            blocks.push((b, d));
         }
     }
-    let top = words.iter().map(|w| w.0).max().unwrap_or(0) as usize;
-    device().ok()?;
-    // A lease of the pool (0487), held by the work that binds it and back in the pool after it: its bytes an earlier
-    // lease's, only the words the views name written.
-    let table = rerail_accel::gpu::shared::lease(8 * (top + 1)).ok()?;
-    for &(d, base) in &words {
-        // SAFETY: word `d` of the lease's `top + 1` or more, shared with the host; no kernel reads it yet.
-        unsafe { table.host().cast::<u64>().add(d as usize).write(base) };
+    if blocks.len() > BLOCK_SLOTS {
+        return None;
     }
-    Some(Some((table, words)))
+    device().ok()?;
+    let row = rerail_accel::gpu::shared::lease(8 * BLOCK_SLOTS).ok()?;
+    let mut words = [0u32; 2 * BLOCK_SLOTS];
+    for (k, b) in blocks.iter().enumerate() {
+        words[2 * k] = b.1;
+    }
+    // SAFETY: the lease's `8 * BLOCK_SLOTS` bytes or more, shared with the host; no kernel reads it yet.
+    unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), row.host().cast::<u32>(), words.len()) };
+    Some(Some(DocBlocks { blocks, row }))
 }
 
 struct SlabEntry {

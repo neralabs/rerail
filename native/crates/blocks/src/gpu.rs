@@ -191,7 +191,7 @@ mod tests {
             n: u32,
             pad: u32,
         }
-        unsafe impl rerail_gpu::Pod for ProbeP {}
+        rerail_gpu::pod_struct!(ProbeP { rel, n, pad });
         const KERNEL: &str = r#"
 typedef struct ProbeP { uint64_t rel; uint32_t n; uint32_t pad; } ProbeP;
 UKL_REFLECT_STRUCT(ProbeP, rel, n, pad)

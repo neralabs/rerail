@@ -488,7 +488,7 @@ fn opcode_bodies() -> Result<std::collections::BTreeMap<u8, &'static str>, Error
 
 /// The JIT's context of a step (`jit_support`): the task's buffers and tables, and its state, which a step reads
 /// and writes through these pointers (UKL is C: no references).
-const JIT_CONTEXT: &str = "JitContext context={nodes,children,supertypes,words,longs,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,valueWork,stringBytes,source,assertions,assertionData,captures,cursors,repeats,queuedStates,greedyEntries,pending,results,lineStarts,task,file,program,node,evaluation,globalArenas,valueBase,valueCapacity,status,&path,&pendingCount,&captureCount,&cursorCount,&repeatCount,&resultCount,&candidateHead,&localOrdinal,&keep,&advance};";
+const JIT_CONTEXT: &str = "JitContext context={nodes,supertypes,words,longs,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,valueWork,stringBytes,source,assertions,assertionData,captures,cursors,repeats,queuedStates,greedyEntries,pending,results,lineStarts,task,file,program,node,evaluation,globalArenas,valueBase,valueCapacity,status,&path,&pendingCount,&captureCount,&cursorCount,&repeatCount,&resultCount,&candidateHead,&localOrdinal,&keep,&advance};";
 
 /// The JIT's state of a task that a step changes, by name and type: a step works on copies under the names the
 /// opcode bodies use (as in `run_task_in`), written back when it finishes. A step that stops the task (`return
@@ -511,10 +511,10 @@ fn jit_support(
     programs: &[Program],
 ) -> Result<String, Error> {
     let mut source = String::from(
-        "typedef struct JitContext{UKL_PRIVATE const NodeTable* nodes;UKL_GLOBAL const uint8_t* children;UKL_GLOBAL const Supertype* supertypes;UKL_GLOBAL const uint32_t* words;UKL_GLOBAL const uint64_t* longs;UKL_GLOBAL const ValueRecord* values;UKL_GLOBAL const StringRecord* strings;UKL_GLOBAL const NfaState* nfaStates;UKL_GLOBAL const uint32_t* nfaData;UKL_GLOBAL const NfaRange* nfaRanges;UKL_GLOBAL const LuaInstruction* luaInstructions;UKL_GLOBAL const LuaMember* luaMembers;UKL_GLOBAL uint32_t* valueWork;UKL_GLOBAL const uint8_t* stringBytes;UKL_GLOBAL const uint8_t* source;UKL_GLOBAL const Assertion* assertions;UKL_GLOBAL const uint32_t* assertionData;UKL_GLOBAL Link* captures;UKL_GLOBAL Link* cursors;UKL_GLOBAL RepeatLink* repeats;UKL_GLOBAL QueuedState* queuedStates;UKL_GLOBAL GreedyEntry* greedyEntries;UKL_GLOBAL Pending* pending;UKL_GLOBAL Result* results;UKL_PRIVATE const LineTable* lineStarts;Task task;File file;Program program;Node node;UKL_GLOBAL Evaluation* evaluation;UKL_GLOBAL GlobalArenas* globalArenas;uint32_t valueBase;uint32_t valueCapacity;UKL_GLOBAL Status* status;UKL_PRIVATE Path* path;UKL_PRIVATE uint32_t* pendingCount;UKL_PRIVATE uint32_t* captureCount;UKL_PRIVATE uint32_t* cursorCount;UKL_PRIVATE uint32_t* repeatCount;UKL_PRIVATE uint32_t* resultCount;UKL_PRIVATE uint32_t* candidateHead;UKL_PRIVATE uint32_t* localOrdinal;UKL_PRIVATE bool* keep;UKL_PRIVATE bool* advance;} JitContext;",
+        "typedef struct JitContext{UKL_PRIVATE const NodeTable* nodes;UKL_GLOBAL const Supertype* supertypes;UKL_GLOBAL const uint32_t* words;UKL_GLOBAL const uint64_t* longs;UKL_GLOBAL const ValueRecord* values;UKL_GLOBAL const StringRecord* strings;UKL_GLOBAL const NfaState* nfaStates;UKL_GLOBAL const uint32_t* nfaData;UKL_GLOBAL const NfaRange* nfaRanges;UKL_GLOBAL const LuaInstruction* luaInstructions;UKL_GLOBAL const LuaMember* luaMembers;UKL_GLOBAL uint32_t* valueWork;UKL_GLOBAL const uint8_t* stringBytes;UKL_GLOBAL const uint8_t* source;UKL_GLOBAL const Assertion* assertions;UKL_GLOBAL const uint32_t* assertionData;UKL_GLOBAL Link* captures;UKL_GLOBAL Link* cursors;UKL_GLOBAL RepeatLink* repeats;UKL_GLOBAL QueuedState* queuedStates;UKL_GLOBAL GreedyEntry* greedyEntries;UKL_GLOBAL Pending* pending;UKL_GLOBAL Result* results;UKL_PRIVATE const LineTable* lineStarts;Task task;File file;Program program;Node node;UKL_GLOBAL Evaluation* evaluation;UKL_GLOBAL GlobalArenas* globalArenas;uint32_t valueBase;uint32_t valueCapacity;UKL_GLOBAL Status* status;UKL_PRIVATE Path* path;UKL_PRIVATE uint32_t* pendingCount;UKL_PRIVATE uint32_t* captureCount;UKL_PRIVATE uint32_t* cursorCount;UKL_PRIVATE uint32_t* repeatCount;UKL_PRIVATE uint32_t* resultCount;UKL_PRIVATE uint32_t* candidateHead;UKL_PRIVATE uint32_t* localOrdinal;UKL_PRIVATE bool* keep;UKL_PRIVATE bool* advance;} JitContext;",
     );
     // The names an opcode body reads, from the context (`run_task_in`'s, which the bodies are written in).
-    let unpack = "UKL_PRIVATE const NodeTable* nodes=context->nodes;UKL_GLOBAL const uint8_t* children=context->children;UKL_GLOBAL const Supertype* supertypes=context->supertypes;UKL_GLOBAL const uint32_t* words=context->words;UKL_GLOBAL const uint64_t* longs=context->longs;UKL_GLOBAL const ValueRecord* values=context->values;UKL_GLOBAL const StringRecord* strings=context->strings;UKL_GLOBAL const NfaState* nfaStates=context->nfaStates;UKL_GLOBAL const uint32_t* nfaData=context->nfaData;UKL_GLOBAL const NfaRange* nfaRanges=context->nfaRanges;UKL_GLOBAL const LuaInstruction* luaInstructions=context->luaInstructions;UKL_GLOBAL const LuaMember* luaMembers=context->luaMembers;UKL_GLOBAL uint32_t* valueWork=context->valueWork;UKL_GLOBAL const uint8_t* stringBytes=context->stringBytes;UKL_GLOBAL const uint8_t* source=context->source;UKL_GLOBAL const Assertion* assertions=context->assertions;UKL_GLOBAL const uint32_t* assertionData=context->assertionData;UKL_GLOBAL Link* captures=context->captures;UKL_GLOBAL Link* cursors=context->cursors;UKL_GLOBAL RepeatLink* repeats=context->repeats;UKL_GLOBAL QueuedState* queuedStates=context->queuedStates;UKL_GLOBAL GreedyEntry* greedyEntries=context->greedyEntries;UKL_GLOBAL Pending* pending=context->pending;UKL_GLOBAL Result* results=context->results;UKL_PRIVATE const LineTable* lineStarts=context->lineStarts;Task task=context->task;File file=context->file;Program program=context->program;Node node=context->node;UKL_GLOBAL Evaluation* evaluation=context->evaluation;UKL_GLOBAL GlobalArenas* globalArenas=context->globalArenas;uint32_t valueBase=context->valueBase,valueCapacity=context->valueCapacity;UKL_GLOBAL Status* status=context->status;";
+    let unpack = "UKL_PRIVATE const NodeTable* nodes=context->nodes;UKL_GLOBAL const Supertype* supertypes=context->supertypes;UKL_GLOBAL const uint32_t* words=context->words;UKL_GLOBAL const uint64_t* longs=context->longs;UKL_GLOBAL const ValueRecord* values=context->values;UKL_GLOBAL const StringRecord* strings=context->strings;UKL_GLOBAL const NfaState* nfaStates=context->nfaStates;UKL_GLOBAL const uint32_t* nfaData=context->nfaData;UKL_GLOBAL const NfaRange* nfaRanges=context->nfaRanges;UKL_GLOBAL const LuaInstruction* luaInstructions=context->luaInstructions;UKL_GLOBAL const LuaMember* luaMembers=context->luaMembers;UKL_GLOBAL uint32_t* valueWork=context->valueWork;UKL_GLOBAL const uint8_t* stringBytes=context->stringBytes;UKL_GLOBAL const uint8_t* source=context->source;UKL_GLOBAL const Assertion* assertions=context->assertions;UKL_GLOBAL const uint32_t* assertionData=context->assertionData;UKL_GLOBAL Link* captures=context->captures;UKL_GLOBAL Link* cursors=context->cursors;UKL_GLOBAL RepeatLink* repeats=context->repeats;UKL_GLOBAL QueuedState* queuedStates=context->queuedStates;UKL_GLOBAL GreedyEntry* greedyEntries=context->greedyEntries;UKL_GLOBAL Pending* pending=context->pending;UKL_GLOBAL Result* results=context->results;UKL_PRIVATE const LineTable* lineStarts=context->lineStarts;Task task=context->task;File file=context->file;Program program=context->program;Node node=context->node;UKL_GLOBAL Evaluation* evaluation=context->evaluation;UKL_GLOBAL GlobalArenas* globalArenas=context->globalArenas;uint32_t valueBase=context->valueBase,valueCapacity=context->valueCapacity;UKL_GLOBAL Status* status=context->status;";
     let copy_in: String = JIT_STATE.iter().map(|(ty, name)| format!("{ty} {name}=*context->{name};")).collect();
     let copy_out: String = JIT_STATE.iter().map(|(_, name)| format!("*context->{name}={name};")).collect();
     // One step function an opcode the programs use, its body the interpreter's case.
@@ -985,20 +985,27 @@ fn execute_on_device(
     // where the files were, and the block where the node records were. The kernel reads nothing from the
     // children, source and line start slots; the block stands in for them.
     let table = resident_doc_table(files)?;
-    let (file_buffer, block, supertype_buffer) = upload_documents(&table, &batch)?;
+    let (file_buffer, supertype_buffer) = upload_documents(&table, &batch)?;
+    // The documents' blocks (decision 0749, `UKL_BLOCKS3`), and their row.
+    let blocks = table.bind(3, workspace.statuses.buffer()).map_err(|e| {
+        eprintln!("rerail: the packed batch: {e}");
+        Error::BackendCapacity
+    })?;
     copy_scheduler_state(&workspace.scheduler, &batch);
     let allocation_elapsed = allocation_started.elapsed();
     print_workspace_profile(workspace);
-    // The rows by name (`run_batch`'s): the block stands for the node records, children, source and line starts.
+    // The rows by name (`run_batch`'s): the documents' blocks stand for the node records, source and line starts.
     let buffers = [
         ("tasks", task_buffer.buffer()),
         ("header", header_buffer.buffer()),
         ("files", file_buffer.buffer()),
-        ("nodes", block),
+        ("blk0", blocks[0]),
+        ("blk1", blocks[1]),
+        ("blk2", blocks[2]),
+        ("blkd", blocks[3]),
         ("programs", program_buffers.programs.buffer()),
         ("words", program_buffers.words.buffer()),
         ("longs", program_buffers.longs.buffer()),
-        ("children", block),
         ("supertypes", supertype_buffer.buffer()),
         ("pending", workspace.pending.buffer()),
         ("captures", workspace.captures.buffer()),
@@ -1017,9 +1024,7 @@ fn execute_on_device(
         ("assertions", program_buffers.assertions.buffer()),
         ("assertionData", program_buffers.assertion_data.buffer()),
         ("stringBytes", program_buffers.string_bytes.buffer()),
-        ("source", block),
         ("valueWork", workspace.value_states.buffer()),
-        ("lineStarts", block),
         ("finalCaptures", workspace.final_captures.buffer()),
         ("outputStorage", workspace.output_storage.buffer()),
     ];
@@ -1045,17 +1050,13 @@ fn resident_doc_table(files: &[TapeDoc]) -> Result<crate::code_rule_dsl::residen
     Ok(table)
 }
 
-/// The table's views and its table of bases (decision 0740), and the batch's supertypes, on the device.
-fn upload_documents<'table>(
-    table: &'table crate::code_rule_dsl::residency::slabs::DocTable,
-    batch: &PackedBatch,
-) -> Result<(HostMapped, &'table lane::Buffer, HostMapped), Error> {
+/// The table's views and the batch's supertypes, on the device.
+fn upload_documents(table: &crate::code_rule_dsl::residency::slabs::DocTable, batch: &PackedBatch) -> Result<(HostMapped, HostMapped), Error> {
     let file_buffer = HostMapped::from_slice(&table.views)?;
-    let block = table.chunk().ok_or(Error::BackendFailure)?;
     // The derived classes alone (`has_supertype`): the classes are the codes', read on the tape.
     let supertypes = batch.metal_supertypes();
     let supertype_buffer = HostMapped::from_slice(&supertypes)?;
-    Ok((file_buffer, block, supertype_buffer))
+    Ok((file_buffer, supertype_buffer))
 }
 
 /// Writes the batch's global arenas, then its evaluations, then its evaluation lanes, to the scheduler buffer.

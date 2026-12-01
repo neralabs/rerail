@@ -1,0 +1,201 @@
+# 0749: No address in device memory: slab slots and offsets
+
+Status: in progress (2026-11-30). Enforces decision 0260 §1 and 0266 §3 on every backend.
+
+## Intro
+
+No pointer and no device address is ever written into device memory, on any backend: Metal, CUDA, HIP, OpenCL or
+the CPU. A reference is an offset within the same slab, or a descriptor of another slab and an offset in it. A
+kernel is given each slab it reads, bound as its own argument, and resolves a descriptor against them into a
+pointer held in a register, never stored. There is no fallback to the host: a device that cannot follow a stored
+address runs everything, because nothing asks it to.
+
+0266 §3 says this already ("only descriptors hold a reference; a kernel is given the base address of each block it
+reads"). The engine did not keep it, and the cost showed on Apple's OpenCL (decision 0731): a buffer a kernel reached
+only through an address stored in another buffer, never bound, read as zeros under GPU contention (10 test processes:
+6 of 40 runs failed the join program's tests; with each launch waited for, 36 of 40). Binding each buffer again in a
+launch before its use made 20 of 20 pass, and no address had changed. OpenCL 1.2 has no device address at all; Metal
+needs `useResource` for a buffer reached this way; a driver may move or drop what no launch names.
+
+## What broke the rule
+
+| Where | The address it stored |
+|---|---|
+| `TapeView` (`reads/src/view.rs`): `at`/`at_high`, `source`/`source_high` | a document or source in another slab, as the difference of two slabs' device addresses (0353 step 4, 0471) |
+| `zcache_for` (`slabs/src/lib.rs`) | the 16z cache, as its address less the view's document's |
+| The view directory's homes (`ViewHome`, `clif/src/view_reads.rs`; `made/reads.rs`) | each home's host address and its device pointer; the codes' directory's |
+| `PlacedDir` (`places.rs`, `join_stages.uglykl`) | the view directory and the tail block, by address |
+| `JoinArgs` (`blocks/src/gpu.rs`) | the joined relations' bases and the output's |
+| The preprocessor's files (`pp_eval.uglykl` `PpFile`, `pp_on.rs` `PpBatch`) | each file's tape, by address halves |
+| The join program's `Job` (`join_stages.uglykl`, `JobDesc`, 0601) | about 25 buffers a job, by device address |
+| The join program's size scripts (`Late::Abs`), sort and scan descriptors, `Rebase`/`readdress` | absolute addresses, rewritten when a buffer moves |
+| The atoms directory (`DevAtoms`, 0478) | its spans |
+| `has` sets (`v_set`) | the set's buffer |
+| The fused joins' job table (`accel/gpu/src/gpu/join.uglykl`) | each job's buffers |
+| OpenCL's `AddressProbe`, `ClBuffer::address`, `has_addresses`, the host-address mode | the addresses themselves, read by a kernel or taken from the host |
+
+## Decision
+
+1. **The type system refuses an address in memory.** `Buffer::device_address` returns a `DeviceAddress`: a
+   buffer's identity, comparable, with no number in it, neither `Pod` nor `KernelField`. A line that writes one into
+   a block or a buffer does not compile. A type is `Pod` (either: `rerail_vector`'s, a block's bytes, or
+   `rerail_device`'s, a buffer's) only through `pod_struct!`, which destructures it by every field and requires each to
+   be `Pod`, or `structure!`, whose fields are `KernelField`: scalars, `Ptr`/`Span` (offsets within their slab), and
+   `SlabRef` (another slab's slot and an offset in it). No raw pointer, reference or `DeviceAddress` is either, so a
+   record holding one does not compile. Records a kernel reads from memory are `structure!` types: their UKL text is
+   generated from the Rust, so no kernel record declares a pointer field.
+
+   What a type cannot see, a cast (`p as u64`) and a kernel's C, two rules of the rerail pack find:
+   `rerail-no-address-as-integer` (a pointer or address made a number, a hand-written `unsafe impl Pod`) and
+   `rerail-no-address-in-kernels` (a pointer in a record whose size a kernel asserts, a cast between a pointer and an
+   integer). They are in Log until the conversion is done, then Steer.
+2. **A launch binds its slabs as slots.** The slabs a launch reads are its arguments, a slot each, in a fixed number
+   per kernel; slot 0 is the launch's own block. A batch whose level reads more slabs than a kernel's slots is split
+   into levels that fit: scheduling, not a fallback.
+3. **`SlabRef`** is one 64-bit word: the slot in its top 8 bits, the offset in the slab below; 0 is none. A
+   `TapeView`'s `at` is its document's offset in its slab and `at_high` that slab's slot; `source` and `source_high` the
+   same for its source. The reads (CLIF, written once, decision 0310) resolve a view against the slot table they are
+   given, on every reader: the CPU executor, the JIT, the kernels and SQLite's virtual tables.
+3a. **The views (step 2's design, superseded).** The merge of Typing-support (2026-11-30) replaced these slot views with
+   decision 0740's references: a view's home, a placed directory and an atoms directory hold a block's descriptor and an
+   offset, 32 bits each. 0740 resolves a descriptor through a per-launch table of base addresses, which this decision
+   forbids: step 3 replaces that table with the launch's bound buffers and their descriptors, resolved in registers.
+   Step 2's design, kept for its record. A view is read where it lies; its reads take the slab its document lies in:
+   - A stored `TapeView`'s `at` is its document's offset in its slab and `at_high` that slab's slot; `source` and
+     `source_high` the same for its source; a 16z view's `side[0]` is its cache's slot (`side[1]` 0).
+   - A kernel takes the document's slab into a register (`device_tape.h`'s `doc_slab`: `ukl_slab(bound, at_high)`),
+     and every read adds `at` to it (`tape_doc`). The view itself is read in place, so a field the threads of one file
+     read is one load (rerail-ukl-aot's `the_label_passes_parents_take_no_more_instructions` holds it there). A
+     source is read in its own slot (`tape_source(bound, d)`).
+   - A 16z view's reads take its cache by its offset from the document (CLIF's `side[0..1]`, written once, 0310): a
+     kernel built with the 16z reads (`CLIF_READS_TAPE_Z`) reads the view through its own copy (`DOC_VIEW`), whose
+     `side` is that offset, made of the bound slabs' pointers in registers. Format 16's kernels make no copy.
+   - A function a barrier parts into phases takes the slabs as pointers (`UKL_SLABS_PARAMS`), not as a structure: its
+     arguments are evaluated again in each phase.
+   - A view directory's home (`ViewHome`) is a slot and an offset in that slot's buffer: `host` and `gpu` go. A
+     directory's homes (three a document, the 16z cache's, the codes' directory's) name at most `UKL_SLAB_SLOTS`
+     distinct buffers, the batch's slots; a batch over more is split.
+   - The host's readers (the CPU executor, the JIT's callers, SQLite's virtual tables) are given the slots the same way:
+     each buffer's host base, held by the reader, never written into a block.
+   - `UKL_SLAB_SLOTS` is 8: a batch's `MAX_SLABS` (4) slabs, the 16z cache, the codes' directory and room. A batch
+     (`DocTable::new`) binds its block at slot 0, its other slabs after it, the cache last, and is refused past 8.
+   - A kernel whose own rows leave fewer than eight of a backend's buffer indices binds four slots (`UKL_SLABS4`,
+     `slab0` to `slab3`; its slots 4 to 7 are none, never another slab). The interpreter's `run_batch` and
+     `label_sweep` do: Metal has 31 indices, their own rows are 27 once the documents' tapes, sources and line starts
+     are read in the slabs (the `nodes`, `children`, `source` and `lineStarts` rows go). Their callers refuse a table
+     of more than four slots (`BATCH_SLOTS`, `BackendCapacity`: the wave is split), and `Launch::slabs` binds the
+     slots the kernel declares and refuses more slabs than that.
+4. **A kernel resolves once.** A job's descriptors are resolved against the bound slots at the job's start into
+   pointers held in registers, before its inner loops.
+5. **Relocation goes.** A buffer that moves is a new binding of its slot; nothing in memory changes, so `Rebase` and
+   `readdress` are removed.
+6. **The address machinery goes:** `AddressProbe`, `ClBuffer::address`, `has_addresses`, the OpenCL host-address
+   mode's stored addresses, `use_buffer`'s address list, and every "runs on the host where the device has no
+   addresses" path.
+
+## Steps
+
+1. Done: `pod_struct!` (every hand-written `unsafe impl Pod` converted; it refused `AtomId`, `Branded` and `Class`,
+   which were `Pod` unchecked); `SlabRef` in `rerail-blocks`; `<ukl/slabs.h>` (`UKL_SLABS`, `ukl_slabs`,
+   `ukl_slab_at`) and `Launch::slabs`, tested by `a_kernel_reaches_other_slabs_by_their_slots` (the CPU, Apple's
+   OpenCL, Metal); the two rules and their cases. `DeviceAddress` opaque lands with the conversion: the compiler lists
+   its sites.
+2. Done (`9123813459`), then superseded at the merge of Typing-support by 0740's references (3a): `TapeView` slots;
+   the CLIF reads take the slot table; `DocViews` and the 16z cache bind slots.
+3'. Every table of bases (0740's `Bases`, `REF`, the CPU device's host table) replaced: a launch binds its buffers, n
+   of them, and the n descriptors they are; a reference's descriptor is matched among them to its buffer argument, in
+   registers. Leases come out of a few big slabs, so that n stays small (the join program reaches 13 buffers a job, 48
+   a level, 26-161 a program as leases are now).
+
+   3'a. Done: a kernel is passed whole blocks only. The device layer's `Buffer` is a block's one buffer (`Whole`) and
+   a range of it (`at`, `len`): a range is bound as the block's buffer at its offset, made resident as the whole
+   buffer, copied and filled at its offset, and the Metal buffer of a range is refused (`Buffer::metal`). A pool lease
+   below `SLAB_MIN` is a chunk of a region (`shared::Region`: a block over one pooled 64 MB buffer, with a free list),
+   handed out as a range of the region's buffer; it keeps its own ledger, so a queued use still holds it, and goes
+   back to its region when that work completes. A region left empty goes back to the pool, which keeps it idle under
+   the budget as any slab. A thread leases from its own shard of regions (16), so the join workers meet at no one
+   lock and a launch's leases lie in few regions; the CPU device's shards of idle small leases are removed. A
+   ledger made inside another names the outermost (`Ledger::named`, `outermost`): a reference to a lease names its
+   region, so one word of the table resolves every lease in it. Two buffers over the same pages are never made:
+   the first try, a 4 GB lease block wrapped once for the references while each lease kept a wrap of its own, failed
+   on Metal (54 of 74 device tests), where two wraps are two resources that no hazard orders.
+   Measured over the setfix device and join_rust tests (5,804 launches on the CPU device, 5,824 on Metal): a
+   launch binds 2 to 26 blocks, 3 to 11 in nearly all; before, 30 to 141, all but 1 to 9 of them leases. The launches
+   past 16 are the made views' homes: a document's tape made in the heap, each a ledger of its own
+   (`made/reads.rs`, `Layer::home`), which go into blocks next.
+   The join capture keeps whole blocks too: a lease is captured as its region, a buffer of the program's own as a
+   range within it (`within <name> <parent> <offset>`), which the join lab lays out in the region's memory and binds
+   on Metal as a range of the region's one wrap. `ledger::placed_outer` finds the block a reference names.
+   3'b. Done: the tables of bases are gone from the join kernels (`join_run`, `axis_count`, `axis_write`). Each binds
+   `UKL_BLOCKS` (`<ukl/blocks.h>`): 20 block slots (`blk0`..`blk19`) and one row `blkd` of two words a slot, the
+   block's descriptor and the bound buffer's offset from the block's first byte. `ukl_ref` matches a reference's
+   descriptor against the slots, in registers; the CLIF view reads take the same `UklBlocks` (`ViewBases`). The host
+   side (`metal_join::Binds`) binds each descriptor's longest buffer once; more than 20 blocks in one launch is a hard
+   failure. A view directory's homes are bound with it: on a device they are the view's resident buffers already
+   (a home no buffer holds is refused by the views layer, `views.refused.source_unplaced`); the CPU device wraps a
+   home's block in place. The CPU device's Rust (`join_program::Blocks`) takes the same argv. `descriptor::host_table`
+   is removed; the setfix and lanes tests that run the Rust by hand resolve through `Blocks::host`.
+   To fit 20, a program's sort rooms are shared across its levels (`Program::sort_rooms`, reused when the bound
+   fits), and a sort room under `SLAB_MIN` is a region lease: a level's four 16 MB sorts were four blocks each,
+   which made launches of 22. Measured over the setfix device and join_rust tests: at most 18 blocks a launch.
+   The join capture writes each slot as a region (`block <slot> <region> <offset>`), the codes directory by its
+   digest (`codes <slot> <digest>`), and a slot it could not write as `unresolved_in <slot> <descriptor> <why>`; the
+   arena on Metal, device-only, is found as the program's `counts` region by its device address. No relocations
+   file: the join lab rebinds the same slots on its own buffers and the references resolve unchanged.
+   3'c. Done: every other kernel that read documents through a table of bases binds their blocks. The tape's reads
+   (`device_tape.h`) take `TapeBlocks`, the kernel's `UklBlocks` by address (`ukl_block_in`: ukl-vec's Rust takes no
+   aggregate by value), in place of the `chunk` table (`DocBase`). The label passes' kernels and `anchor_selection`
+   bind `UKL_BLOCKS8`; the packed batch (`run_batch`, `label_sweep`), at Metal's 31 buffers, binds `UKL_BLOCKS3` in
+   place of its four rows that were all the table (`nodes`, `children`, `source`, `lineStarts`). The preprocessor's
+   `pp_run` binds `UKL_BLOCKS` in place of `data` (`PpData`). A kernel of fewer slots binds the same `UklBlocks` and
+   the same 20-slot row; the used slots come first, and the search ends at the first unused one. The host's side
+   is `slabs::DocBlocks` (`blocks_of`, `DocTable::bind`, `pp_eval::Unit::data`): each block a buffer from its first
+   byte (its slab's buffer, as a range where the block starts inside it), its row a pool lease; more blocks than a
+   kernel binds is refused. `slabs::bases_of` is removed. ukl-aot's label batch lays its documents in one block, as
+   the residency lays documents in a slab, and the label passes' Rust (`label_parents_w8`, `label_leaves_w8`, the
+   32-lane ones) is written again from the new source. That found a fault of ukl-vec's Rust (`rs.rs`): a thread's
+   structure in memory (an address-taken local, here the kernel's `UklBlocks`) lived in the chunk's frame, so in a
+   function with barriers a later phase read a new frame's zeros through the pointer kept from the first. Such a
+   structure now lives in the chunk's saved state, its address the same in every phase; one copied whole from a
+   call's result and only read (the kernel's blocks) is one row there for every lane, copied once, not a row a lane.
+   The kernels of at most eight slots hold `UklBlocks8` (eight blocks and the row), not the twenty slots' struct:
+   the parents' guard (`the_label_passes_parents_take_no_more_instructions`) holds at its 114 instructions a node.
+   A block slot is every block a kernel reaches, read or written, so a launch binds its slots as read
+   (`GridComputeFunctionArgument::pins_written`, one rule for the join's launches and the device's binds); what writes
+   a block pins it as its own work's write (a join's job, `Pass::hold_for_later`). Since step 3'b each launch pinned
+   every block it bound as written, and a block only read moved its version
+   (`a_kernels_write_moves_its_blocks_version_and_a_read_does_not`).
+   `SlabRef`, `<ukl/slabs.h>` and the launches' `slabs()` (step 1) are removed: a reference is 0740's, resolved by
+   `<ukl/blocks.h>`; `a_kernel_reaches_other_blocks_by_their_descriptors` replaces the slab-slot test, and the
+   launches bind with `blocks()`. The two rules name references and blocks.
+3'd. The 16z cache is its batch's, and no view names it. Before, a view held the cache's offset from its tape
+   (`TapeView::side[0..2]`): a difference of two buffers' device addresses (`slabs::zcache_for`, the views layer's
+   `made::reads`), written into a view that outlives the batch whose cache it named.
+   - Lifetimes. A view lives as long as its document (`Resident::view`, a growth's rows); a batch's block lives for
+     the batch. A view never refers to what it outlives, so the cache is not named from a view at all.
+   - Where it lies. The cache is a region of the batch's own block, sized as `view::cache::Spec::configured` sizes
+     it, at an offset the block's header records. Every 16z read takes the cache's first byte as its own pointer
+     (`zc`; the tape family's third pointer, the view family's fourth), and every word and entry of it is an offset
+     from there: an offset in one block.
+   - Reuse. An entry is a pure function of a frozen tape block (its key: the tape's id and the block). So a cache
+     kept past its batch is reused as it is, never cleared, and one dropped and started again empty is as correct.
+     By default each batch has a fresh one. A longer-lived cache is a batch's reference to it, in its block's
+     header; a held batch's renewal in the facts layer reuses the held one, as it does now. A cache owned by the
+     residency waits for the statistics to show blocks decoded again and again.
+   - Statistics, always on and cheap. Exact: decodes (misses), bytes decoded, duplicates, failures, waits. Sampled:
+     lookups and hits where the key's hash has its low 4 bits zero, counted 16 each; and hits on entries made
+     before this batch (carried), judged by their generation's epoch against the batch's first. Reported to the
+     profile (`zcache.*`) at release, with the hit rate and decodes per 16z node read.
+   - Steps: (1) the reads take the cache's first byte (the UKL's `tape_f16z.h`, the CLIF's `z_block`, `dead_entry`,
+     `count_failed`; the JIT's task context and `jit::Reads`; `ZCache::view_for` names no cache); (2) the slabs'
+     batch holds the cache in its block, `zcache_for`'s lease and its write of `side` removed; (3) the views layer
+     the same, `ViewDir::cache` removed; (4) the statistics; (5) a case of `rerail-no-address-as-integer` for an
+     address difference written into a view.
+   - Done: step 1. Until steps 2 and 3, the packed batch's kernels find the cache where its view's `side` puts it
+     (`device_tape.h`'s `tape_zcache`) and the join's at the directory's home of it (`view_zcache`); each read then
+     takes it apart from the view.
+3. The join program: `Job` and its records of `SlabRef`s; the kernels bind slots and resolve at a job's start; size
+   scripts, sort and scan descriptors by slot and offset; `Rebase`/`readdress` removed.
+4. The atoms directory, the `has` sets, the fused joins' job table.
+5. The address machinery removed (6 above).
+6. Verified: every backend's tests; Apple's OpenCL under 10 concurrent processes; the Radeon; the GB10; CUDA.

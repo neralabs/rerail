@@ -7778,6 +7778,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     let inlined_rels: BTreeSet<String>;
     // The program's version as the passes chose it (t36 item 6): their overlay, or the kept choice's, which the run
     // reads its rules from as it is; the program's own where nothing was rewritten.
+    let program_v = std::sync::Arc::as_ptr(&normal_v.v);
     let placed: body::Placed = match reused {
         Some(c) => {
             let nodes = model.stats.nodes;
@@ -7891,6 +7892,11 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         }
     };
     drop(demand_span);
+    // The layouts of the version the run reads (decision 0361): the passes' relations (`pn_…`, a fork's) with the keys
+    // their rules prove, which the strata check where they write them and their readers then read (`key` lines).
+    if !std::ptr::eq(std::sync::Arc::as_ptr(&placed.v), program_v) {
+        model.stats.shapes = shapes::Shapes::for_run(shapes::Shapes::of_version(&placed.v));
+    }
     let strata_span = super::profile::span(|| "strata".into());
     if super::profile::on() {
         super::profile::work(super::profile::Unit::Literal, literals(&placed));

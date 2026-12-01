@@ -11797,7 +11797,7 @@ struct ValTotals {
     sketch: u64,
 }
 // SAFETY: `repr(C)`, integers only, no padding (two u32s, three i64s, two u32s, an i64, a u64).
-unsafe impl rerail_blocks::Pod for ValTotals {}
+rerail_blocks::pod_struct!(ValTotals { rel, col, sqd, few, few_sq, many, born, last, sketch });
 
 impl Totals {
     /// Totals that count `tested`'s values exactly (`ValTotals`).

@@ -16,7 +16,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 /// A type whose bytes are its value: the floor's one definition (`rerail_delta_core::pod`), with its impls.
-pub use rerail_delta_core::Pod;
+pub use rerail_delta_core::{Pod, pod_field, pod_struct, pod_underscore};
 
 /// What keeps a region's block, beside the region.
 pub type Keep = Option<Arc<dyn Any + Send + Sync>>;

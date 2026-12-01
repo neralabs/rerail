@@ -240,7 +240,7 @@ pub fn pipeline(variant: &str, name: &str, source: impl FnOnce() -> String) -> R
     args.sort_by_key(|a| a.compute_function_arg_index);
     let bound: Vec<_> = args.iter().filter(|a| a.disposition == GridComputeFunctionArgumentDisposition::Buffer && a.name != "a").collect();
     let buffers = bound.iter().map(|a| a.name.clone()).collect();
-    let writes = bound.iter().map(|a| a.ty.access != rerail_device::compute_kernel::MemoryRegionAccess::Read).collect();
+    let writes = bound.iter().map(|a| a.pins_written()).collect();
     // One a kernel for the process (the pipes are the machine's, decision 0442): a pin's operation names it.
     let op: &'static str = Box::leak(name.to_owned().into_boxed_str());
     let pipe = Arc::new(Pipe { args: args.iter().any(|a| a.name == "a"), function, buffers, writes, op, name: name.to_owned() });

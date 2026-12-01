@@ -350,10 +350,12 @@ fn a_pooled_held_buffer_is_found_by_its_address() {
     let f = rerail_blocks::ledger::Fence::new();
     assert!(f.uses_address(at), "a bind of a pooled buffer is the ledger's");
     assert!(f.uses_address(at + 64), "found by any address in it");
+    // The lease's own ledger (its memory a chunk of its region's block, decision 0749, whose ledger outlives it).
+    let own = |at: usize| rerail_blocks::ledger::of_address(at).is_some_and(|l| l.base() == at);
     drop(held);
-    assert!(rerail_blocks::ledger::Fence::new().uses_address(at), "held by the queued work after its drop");
+    assert!(own(at), "held by the queued work after its drop");
     f.complete();
-    assert!(!rerail_blocks::ledger::Fence::new().uses_address(at), "back to the pool once the work completed");
+    assert!(!own(at), "back to the pool once the work completed");
 }
 
 /// Decision 0491 step 4: the process's device names the memory domain its kernels read. Apple's GPU reads the host's

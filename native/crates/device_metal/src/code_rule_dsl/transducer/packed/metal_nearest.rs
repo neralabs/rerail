@@ -22,7 +22,7 @@ struct Args {
     cells: u32,
     pad: [u32; 2],
 }
-unsafe impl lane::Pod for Args {}
+lane::pod_struct!(Args { nodes, cells, pad });
 
 /// A buffer of either kind.
 enum Held {

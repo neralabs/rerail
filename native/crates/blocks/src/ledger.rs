@@ -109,6 +109,10 @@ pub struct Ledger {
     /// 0745), until a holder takes it again (`Tracked::on`). Not a live block's: `placed_at` passes over it, so a
     /// stale word that points into an idle buffer is not read as the memory of one (a launch's capture).
     idle: std::sync::atomic::AtomicBool,
+    /// The outermost live ledger whose memory held all of its own when it was made (a pooled lease's, a lease block's):
+    /// What a reference to its memory names (`named`, decision 0749): a kernel binds the outermost memory, so a
+    /// launch binds few buffers however many leases and blocks lie in them. None: it is outermost itself.
+    outer: Option<Arc<Ledger>>,
 }
 
 /// What is wrong, found under the lock and reported after it is let go (a poisoned ledger would fail every later use).
@@ -190,7 +194,8 @@ impl Ledger {
         // (`Block::over`) or `Tracked`, the inner ledger is the one its address finds (`of_address`).
         let seq = SEQ.fetch_add(1, Relaxed);
         let desc = crate::descriptor::take(base as usize);
-        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, seq, desc, pages, ext, idle: std::sync::atomic::AtomicBool::new(false) });
+        let outer = outermost_holding(base as usize, len.max(1));
+        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, seq, desc, pages, ext, idle: std::sync::atomic::AtomicBool::new(false), outer });
         blocks_mut().insert((l.base, seq), (l.base + len, Arc::downgrade(&l)));
         l
     }
@@ -198,6 +203,17 @@ impl Ledger {
     /// Its descriptor (decision 0740).
     pub fn descriptor(&self) -> u32 {
         self.desc
+    }
+
+    /// The descriptor and base a reference to its memory names (decision 0749): the outermost ledger's whose memory
+    /// held its own when it was made, else its own. A kernel binds that outermost memory's buffer.
+    pub fn named(&self) -> (u32, usize) {
+        self.outer.as_ref().map_or((self.desc, self.base), |o| (o.desc, o.base))
+    }
+
+    /// The ledger `named` names: the outermost one whose memory held its own when it was made, else itself.
+    pub fn outermost(self: &Arc<Self>) -> Arc<Ledger> {
+        self.outer.clone().unwrap_or_else(|| self.clone())
     }
 
     /// Its block's base: where its descriptor's references count from.
@@ -847,6 +863,15 @@ pub fn of_address(addr: usize) -> Option<Arc<Ledger>> {
     below(&live, addr).filter(|&(_, end, _)| addr < end).find_map(|(_, _, l)| l.upgrade())
 }
 
+/// The outermost live ledger holding all of `[base, base + len)`, as `Ledger::named` names it: the innermost one's
+/// own outermost. None where no live ledger holds it all.
+fn outermost_holding(base: usize, len: usize) -> Option<Arc<Ledger>> {
+    let live = blocks();
+    let (_, end, l) = below(&live, base).find(|&(_, end, _)| base < end)?;
+    let l = l.upgrade()?;
+    (base + len <= end).then(|| l.outermost())
+}
+
 /// Where a live block's memory holding `addr` is, as a join capture reads it (`of_address`'s ledger): its range, its
 /// kind (0: a lease's, no block's header), its used length, whether its pages are its own (an anonymous block's), and
 /// the file it is mapped from.
@@ -858,6 +883,15 @@ pub struct Placed {
     pub top: usize,
     pub anon: bool,
     pub path: Option<std::path::PathBuf>,
+}
+
+/// The memory a reference to `addr` names (`Ledger::named`, decision 0749), where it is: the outermost live block or
+/// lease holding the innermost one's memory (a pooled region's lease for a lease in it).
+pub fn placed_outer(addr: usize) -> Option<Placed> {
+    let o = of_address(addr)?.outermost();
+    let live = blocks();
+    let (end, _) = live.get(&(o.base, o.seq))?;
+    Some(Placed { start: o.base, end: *end, kind: o.ext.kind.load(Relaxed), top: o.ext.top.load(Relaxed), anon: o.pages, path: o.ext.path.get().cloned() })
 }
 
 /// The live block whose memory holds `addr` (the innermost), where it is (`Placed`).

@@ -5,7 +5,7 @@ written down (REVIEW.md, CONTEXT.md, `src/README.md`, `docs/`) and has broken be
 repository with a `packs/*/pack.json`; it is a `repository` pack, added for the whole repository (see
 `docs/rule-packs.md`).
 
-The pack ships 34 rules: 14 in Steer mode, which steer the coding agent in the session, and 20 in Log mode, which only
+The pack ships 36 rules: 14 in Steer mode, which steer the coding agent in the session, and 22 in Log mode, which only
 record. A Steer rule matches nothing on `main` today. A rule is in Log when code the maintainers merged still breaks
 it, when the place the code should use does not exist yet, or when it should run a while before it steers. Each Log
 rule's Gaps say which, and what has to land before it can steer. Every rule is a code rule but
@@ -57,6 +57,8 @@ rules, whose files are under `.github/`, come from a copy of the tree. Live chec
 | Native engine | `rerail-origin-ranges` | Ranges mapped by `host_range`/`host_span` instead of `Origin` | Log |
 | Native engine | `rerail-store-reads-in-documents` | Content-store source or tape reads outside `workspace/documents.rs` | Log |
 | Native engine | `rerail-walk-limits-native` | A Rust repository walk's skipped folders or limits restated | Log |
+| Native engine | `rerail-no-address-as-integer` | A pointer or device address turned into an integer, or a hand-written `unsafe impl Pod` (decision 0749) | Log |
+| Native engine | `rerail-no-address-in-kernels` | A pointer in a record a kernel reads from memory, or a kernel cast between a pointer and an integer (decision 0749) | Log |
 
 ## Rule details
 

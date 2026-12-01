@@ -555,8 +555,9 @@ struct JoinArgsBytes {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-// SAFETY: `#[repr(C)]` u64s and u32s, no padding (as `JoinArgs`, whose `structure!` checks it).
-unsafe impl rerail_gpu::Pod for JoinArgsPod {}
+rerail_gpu::pod_struct!(JoinArgsBytes { lbase, ltop, rbase, rtop, out, n, idx, lkey, lout, rkey, rout });
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+rerail_gpu::pod_struct!(JoinArgsPod(0));
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl JoinArgsPod {

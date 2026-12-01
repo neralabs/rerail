@@ -46,7 +46,7 @@ UKL_INLINE uint32_t node_field(Tape t, uint32_t i) { return (node_key(t, i) >> 1
 
 // Whether the bytes between two tokens are white space or a comment to the lexer (`SPACE`):
 // anything but line splices is.
-UKL_INLINE bool gap_is_space(UKL_GLOBAL const uint8_t* data, PpFile f, uint32_t end, uint32_t start) {
+UKL_INLINE bool gap_is_space(PpData data, PpFile f, uint32_t end, uint32_t start) {
     PP_GLOBAL const uint8_t* b = pf_src(data, f);
     for (uint32_t i = end; i < start;) {
         if (b[i] != ((uint8_t)('\\'))) return true;
@@ -58,16 +58,16 @@ UKL_INLINE bool gap_is_space(UKL_GLOBAL const uint8_t* data, PpFile f, uint32_t 
 }
 
 // A punctuator leaf spelled `c` (one byte).
-UKL_INLINE bool punct_is(Tape t, UKL_GLOBAL const uint8_t* data, PpFile f, uint32_t i, uint8_t c) {
+UKL_INLINE bool punct_is(Tape t, PpData data, PpFile f, uint32_t i, uint8_t c) {
     return node_kind(t, i) == K_PUNCT && node_end(t, i) - node_start(t, i) == 1u && pf_src(data, f)[node_start(t, i)] == c;
 }
-UKL_INLINE bool is_dots(Tape t, UKL_GLOBAL const uint8_t* data, PpFile f, uint32_t i) {
+UKL_INLINE bool is_dots(Tape t, PpData data, PpFile f, uint32_t i) {
     uint32_t s = node_start(t, i);
     return node_kind(t, i) == K_PUNCT && node_end(t, i) - s == 3u && pf_src(data, f)[s] == ((uint8_t)('.'));
 }
 
 // S1: each row's definition, and the leaves of its parameters and its body (to be scanned).
-UKL_INLINE void pd_defs(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL const PpDir* rows, PP_GLOBAL PpDef* defs, PP_GLOBAL uint32_t* pcount, PP_GLOBAL uint32_t* bcount, uint32_t n_files, uint32_t r) {
+UKL_INLINE void pd_defs(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL const PpDir* rows, PP_GLOBAL PpDef* defs, PP_GLOBAL uint32_t* pcount, PP_GLOBAL uint32_t* bcount, uint32_t n_files, uint32_t r) {
     if (r >= dir_total[0]) return;
     PpDef d = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
     PpDir row = rows[r];
@@ -104,7 +104,7 @@ UKL_INLINE void pd_defs(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t
 // `(` then names or `...` between commas, a name's `...` (GNU's) last, then `)`, as
 // `parse_define` reads it; anything else makes the definition bad. Each parameter's key goes to
 // its slot (`pfirst` + its leaf), `__VA_ARGS__`'s for a `...` of its own.
-UKL_INLINE void pd_params(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL PpDef* defs, PP_GLOBAL const uint32_t* pfirst, PP_GLOBAL const uint32_t* ptotal, PP_GLOBAL uint64_t* pkeys, PP_GLOBAL uint32_t* room, uint32_t n_files, uint32_t va_lo, uint32_t va_hi, uint32_t cap, uint32_t s) {
+UKL_INLINE void pd_params(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL PpDef* defs, PP_GLOBAL const uint32_t* pfirst, PP_GLOBAL const uint32_t* ptotal, PP_GLOBAL uint64_t* pkeys, PP_GLOBAL uint32_t* room, uint32_t n_files, uint32_t va_lo, uint32_t va_hi, uint32_t cap, uint32_t s) {
     if (s >= ptotal[0]) return;
     if (s >= cap) {
         ukl_atomic_store(room, 1u);
@@ -162,7 +162,7 @@ UKL_INLINE uint32_t param_of(PpDef d, PP_GLOBAL const uint64_t* pkeys, uint64_t 
 // S4: a body's leaf `k` (one thread a leaf over the rows' scanned counts): its parameter (by
 // its key among its definition's), `##` as the paste operator where it is neither first nor
 // last, and white space before it (none before the first).
-UKL_INLINE void pd_items(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL PpDef* defs, PP_GLOBAL const uint32_t* ifirst, PP_GLOBAL const uint32_t* itotal, PP_GLOBAL const uint64_t* pkeys, PP_GLOBAL uint32_t* items, PP_GLOBAL uint32_t* room, uint32_t n_files, uint32_t cap, uint32_t s) {
+UKL_INLINE void pd_items(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL PpDef* defs, PP_GLOBAL const uint32_t* ifirst, PP_GLOBAL const uint32_t* itotal, PP_GLOBAL const uint64_t* pkeys, PP_GLOBAL uint32_t* items, PP_GLOBAL uint32_t* room, uint32_t n_files, uint32_t cap, uint32_t s) {
     if (s >= itotal[0]) return;
     if (s >= cap) {
         ukl_atomic_store(room, 1u);
@@ -194,7 +194,7 @@ UKL_INLINE void pd_items(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_
 // its `(` (the next leaf, else none and no content), its `)` (the first back at the depth before;
 // none: the body's end), marked with its content; one inside another's marks its definition
 // (`D_VANEST`, refused where it is substituted).
-UKL_INLINE void pd_va_opt(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL PpDef* defs, PP_GLOBAL const uint32_t* ifirst, PP_GLOBAL const uint32_t* itotal, PP_GLOBAL uint32_t* vai, uint32_t n_files, uint64_t va_opt, uint32_t cap, uint32_t s) {
+UKL_INLINE void pd_va_opt(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL PpDef* defs, PP_GLOBAL const uint32_t* ifirst, PP_GLOBAL const uint32_t* itotal, PP_GLOBAL uint32_t* vai, uint32_t n_files, uint64_t va_opt, uint32_t cap, uint32_t s) {
     if (s >= itotal[0] || s >= cap) return;
     uint32_t r = pb_item_of(ifirst, dir_total[0], s);
     uint32_t k = s - ifirst[r];
@@ -555,7 +555,7 @@ UKL_INLINE uint32_t visible(PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const ui
 // A body item's name's rows (decision 0588: the loop reads them, not a search of every row), two
 // words an item: `[lo, hi)` of the sorted rows of its key's upper 32 bits, or `IR_NONE`. A thread an
 // item, after each sort of the rows.
-UKL_INLINE void pd_item_rows(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL const PpDef* defs, PP_GLOBAL const uint32_t* ifirst, PP_GLOBAL const uint32_t* itotal,
+UKL_INLINE void pd_item_rows(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL const PpDef* defs, PP_GLOBAL const uint32_t* ifirst, PP_GLOBAL const uint32_t* itotal,
                              PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* n_rows, PP_GLOBAL uint32_t* irows, uint32_t n_files, uint32_t cap, uint32_t s) {
     if (s >= itotal[0] || s >= cap) return;
     uint32_t r = pb_item_of(ifirst, dir_total[0], s);
@@ -702,7 +702,7 @@ UKL_INLINE void pe_run_ends(PP_GLOBAL const uint32_t* gat, PP_GLOBAL const uint3
 
 // Each active stretch token's meaning where it stands (R4's test): `L_NOT_NAME` where it is no
 // identifier, else what its key means at its stretch's slot.
-UKL_INLINE void pe_lookups(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* text_nodes, PP_GLOBAL const uint32_t* gap_at, PP_GLOBAL const uint32_t* n_gaps, PP_GLOBAL const uint32_t* firsts, PP_GLOBAL const uint32_t* gslot, PP_GLOBAL const uint32_t* n_toks, PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint32_t* n_rows, PP_GLOBAL const uint64_t* name_keys, PP_GLOBAL const uint32_t* values, PP_GLOBAL const uint32_t* floors, uint32_t n_units, PP_GLOBAL uint32_t* out, PP_GLOBAL uint32_t* tnode, PP_GLOBAL uint32_t* trows, PP_GLOBAL uint32_t* bad, uint32_t n_files, uint32_t s) {
+UKL_INLINE void pe_lookups(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* text_nodes, PP_GLOBAL const uint32_t* gap_at, PP_GLOBAL const uint32_t* n_gaps, PP_GLOBAL const uint32_t* firsts, PP_GLOBAL const uint32_t* gslot, PP_GLOBAL const uint32_t* n_toks, PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint32_t* n_rows, PP_GLOBAL const uint64_t* name_keys, PP_GLOBAL const uint32_t* values, PP_GLOBAL const uint32_t* floors, uint32_t n_units, PP_GLOBAL uint32_t* out, PP_GLOBAL uint32_t* tnode, PP_GLOBAL uint32_t* trows, PP_GLOBAL uint32_t* bad, uint32_t n_files, uint32_t s) {
     if (s >= n_toks[0]) return;
     uint32_t j = pb_item_of(gap_at, n_gaps[0], s);
     uint32_t g = text_nodes[firsts[j] + (s - gap_at[j])];
@@ -761,7 +761,7 @@ UKL_INLINE void px_refuse(PP_GLOBAL uint32_t* ctl, uint32_t why) { ukl_atomic_or
 
 // Reading a node of the unit: its file's tape and the node in it.
 typedef struct At { Tape t; PpFile f; uint32_t i; } At;
-UKL_INLINE At node_at(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, uint32_t n_files, uint32_t g) {
+UKL_INLINE At node_at(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, uint32_t n_files, uint32_t g) {
     uint32_t f = file_of(bases, n_files, g);
     At a;
     a.f = files[f];
@@ -836,7 +836,7 @@ UKL_INLINE uint64_t ka_end(KeyAcc a) {
 }
 
 typedef struct Ux {
-    UKL_GLOBAL const PpFile* files; UKL_GLOBAL const uint8_t* data; PP_GLOBAL const uint32_t* bases; uint32_t n_files;
+    UKL_GLOBAL const PpFile* files; PpData data; PP_GLOBAL const uint32_t* bases; uint32_t n_files;
     PP_GLOBAL const uint64_t* keys; PP_GLOBAL const PpDef* defs; PP_GLOBAL const uint32_t* items;
     // Each body leaf's place in a `__VA_OPT__` (`pd_va_opt`), and its name's rows (`pd_item_rows`).
     PP_GLOBAL const uint32_t* vai; PP_GLOBAL const uint32_t* irows;
@@ -1323,7 +1323,7 @@ UKL_INLINE void tf_key(Tf tf, PP_GLOBAL uint32_t* ctl, uint32_t k) {
 }
 
 // The arena and the unit as the loop reads them.
-UKL_INLINE void px_make(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const PpDef* defs, PP_GLOBAL const uint32_t* items, PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint32_t* n_rows, PP_GLOBAL const uint64_t* name_keys, PP_GLOBAL const uint32_t* values, PP_GLOBAL const uint32_t* text_nodes, PP_GLOBAL const uint32_t* gat, PP_GLOBAL const uint32_t* n_gaps, PP_GLOBAL const uint32_t* firsts, PP_GLOBAL const uint32_t* n_toks, PP_GLOBAL const uint32_t* tinst, PP_GLOBAL const PpNode* nodes, PP_GLOBAL const uint32_t* unit_file, PP_GLOBAL const uint32_t* tline, PP_GLOBAL const uint32_t* tlinen, Scope sc, Tf tf, PP_GLOBAL uint32_t* cols, PP_GLOBAL uint32_t* out, PP_GLOBAL uint32_t* ctl, PP_GLOBAL const uint32_t* words, PP_GLOBAL PxScratch* scratch, PP_GLOBAL const uint32_t* floors, uint32_t n_units,
+UKL_INLINE void px_make(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const PpDef* defs, PP_GLOBAL const uint32_t* items, PP_GLOBAL const uint64_t* sorted, PP_GLOBAL const uint32_t* perm, PP_GLOBAL const uint32_t* n_rows, PP_GLOBAL const uint64_t* name_keys, PP_GLOBAL const uint32_t* values, PP_GLOBAL const uint32_t* text_nodes, PP_GLOBAL const uint32_t* gat, PP_GLOBAL const uint32_t* n_gaps, PP_GLOBAL const uint32_t* firsts, PP_GLOBAL const uint32_t* n_toks, PP_GLOBAL const uint32_t* tinst, PP_GLOBAL const PpNode* nodes, PP_GLOBAL const uint32_t* unit_file, PP_GLOBAL const uint32_t* tline, PP_GLOBAL const uint32_t* tlinen, Scope sc, Tf tf, PP_GLOBAL uint32_t* cols, PP_GLOBAL uint32_t* out, PP_GLOBAL uint32_t* ctl, PP_GLOBAL const uint32_t* words, PP_GLOBAL PxScratch* scratch, PP_GLOBAL const uint32_t* floors, uint32_t n_units,
                           PP_GLOBAL const uint64_t* op_keys, PP_GLOBAL const uint32_t* op_kinds, uint32_t n_ops, PP_GLOBAL const uint64_t* feat_keys, PP_GLOBAL const uint64_t* feat_vals, uint32_t n_feat,
                           PP_GLOBAL uint32_t* cnt, uint32_t cnt_cap, PP_GLOBAL const uint32_t* ldelta, uint32_t lt0, UKL_PRIVATE Ux* uo, UKL_PRIVATE Ar* ao)  {
     // words: n_files, tok_cap, out_cap (4), the scratch bytes' and tokens' capacities (8, 9).

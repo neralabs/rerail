@@ -40,7 +40,7 @@ pub mod sketch;
 pub mod table;
 pub mod trace;
 
-pub use pod::{Pod, set_word, word, words, words_mut};
+pub use pod::{Pod, pod_field, set_word, word, words, words_mut};
 
 #[cfg(test)]
 mod tests;

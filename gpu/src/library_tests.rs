@@ -8,7 +8,6 @@ use crate::library::{
     compact_u32, histogram, radix_sort_pairs, scan_exclusive_popcount_u32, scan_exclusive_u32, scan_exclusive_u32_in, scan_sized, HashTable, RadixKey, ScanSpace, Sorted,
     SCAN_SIZES,
 };
-use crate::Pod;
 
 const TESTS: &str = include_str!("library_tests.uglykl");
 
@@ -18,7 +17,7 @@ struct TestArgs {
     n: u32,
     w: u32,
 }
-unsafe impl Pod for TestArgs {}
+crate::pod_struct!(TestArgs { n, w });
 
 /// The work queue's tests' arguments: unused, nodes and a worker's budget (`QueueArgs`).
 #[repr(C)]
@@ -29,7 +28,7 @@ struct QueueArgs {
     b: u32,
     pad: u32,
 }
-unsafe impl Pod for QueueArgs {}
+crate::pod_struct!(QueueArgs { n, w, b, pad });
 
 /// The tests' program and a queue, or `None` (said) without a device.
 pub(crate) fn setup() -> Option<(&'static Program, ComputeQueue)> {

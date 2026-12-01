@@ -10108,6 +10108,7 @@ dependencies = [
  "rerail-clif",
  "rerail-delta-core",
  "rerail-simd",
+ "rerail-ukl-rust",
 ]
 
 [[package]]

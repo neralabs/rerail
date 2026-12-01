@@ -12,7 +12,6 @@
 use crate::device::{Buffer, BufferRef, ComputeQueue};
 use crate::kernels::{alloc, buffer_of, launch, program, read, Program};
 use crate::library::{compact_u32, radix_sort_pairs, scan_exclusive_u32, Sorted};
-use crate::Pod;
 
 const SOURCE: &str = include_str!("aux_index.uglykl");
 
@@ -49,7 +48,7 @@ struct ScDoc {
     comments: u32,
     comment_words: u32,
 }
-unsafe impl Pod for ScDoc {}
+crate::pod_struct!(ScDoc { tape, src, digest_lo, digest_hi, named, named_words, comments, comment_words });
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -59,7 +58,7 @@ struct ScArgs {
     blocks: u32,
     pad: u32,
 }
-unsafe impl Pod for ScArgs {}
+crate::pod_struct!(ScArgs { docs, nodes, blocks, pad });
 
 /// The words of a document's record (`I_WORDS`).
 const INFO: usize = 33;

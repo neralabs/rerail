@@ -416,10 +416,10 @@ fn main() {
                 let name = w.name();
                 match w.load() {
                     Ok(l) => {
-                        if let Some(of) = flag(&args, "--relocs") {
-                            for r in l.relocations().unwrap_or_default() {
+                        if let Some(of) = flag(&args, "--refs") {
+                            for r in l.reference_lines() {
                                 if of.split(',').any(|n| r.starts_with(&format!("{n} "))) {
-                                    println!("{name} reloc {r}");
+                                    println!("{name} ref {r}");
                                 }
                             }
                         }

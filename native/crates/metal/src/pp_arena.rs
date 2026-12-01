@@ -292,7 +292,7 @@ pub fn runs(arena: &Arena, tiles: u32) -> Result<Buf, Error> {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ProbeArgs(pub [u32; 4]);
-unsafe impl lane::Pod for ProbeArgs {}
+lane::pod_struct!(ProbeArgs(0));
 
 /// The launches of one command, on the process's device (`lane::Command`).
 pub struct Enc<'a> {

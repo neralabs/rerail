@@ -94,16 +94,18 @@ impl Reads {
         crate::reads::READS.iter().map(|read| self.fns[read.name]).collect()
     }
 
-    pub fn one(&self, name: &str, tape: &[u8], view: &TapeView, i: usize) -> u32 {
-        // SAFETY: the read's signature: the tape's base, its view, a node.
-        let f: extern "C" fn(*const u8, *const TapeView, u32) -> u32 = unsafe { std::mem::transmute(self.fns[name]) };
-        f(tape.as_ptr(), view, i as u32)
+    /// The tape's read `name` of node `i` of the tape `tape` of view `view`, a 16z tape's blocks decoded into the
+    /// cache at `cache` (its first byte; null for format 16).
+    pub fn one(&self, name: &str, tape: &[u8], view: &TapeView, cache: *const u8, i: usize) -> u32 {
+        // SAFETY: the read's signature: the tape's base, its view, its cache, a node.
+        let f: extern "C" fn(*const u8, *const TapeView, *const u8, u32) -> u32 = unsafe { std::mem::transmute(self.fns[name]) };
+        f(tape.as_ptr(), view, cache, i as u32)
     }
 
-    pub fn two(&self, name: &str, tape: &[u8], view: &TapeView, i: usize, k: u32) -> u32 {
+    pub fn two(&self, name: &str, tape: &[u8], view: &TapeView, cache: *const u8, i: usize, k: u32) -> u32 {
         // SAFETY: as `one`, with a second u32.
-        let f: extern "C" fn(*const u8, *const TapeView, u32, u32) -> u32 = unsafe { std::mem::transmute(self.fns[name]) };
-        f(tape.as_ptr(), view, i as u32, k)
+        let f: extern "C" fn(*const u8, *const TapeView, *const u8, u32, u32) -> u32 = unsafe { std::mem::transmute(self.fns[name]) };
+        f(tape.as_ptr(), view, cache, i as u32, k)
     }
 }
 

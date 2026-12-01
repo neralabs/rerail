@@ -1268,6 +1268,13 @@ pub struct Held {
     ix_room: u8,
     /// The span it was made in, under `RERAIL_WIDTH_CENSUS` (`width_census::by_span`).
     made_in: Option<Box<str>>,
+    /// Whether an index of it names at most one live row a key, as measured (`InBlock::keys_one`): by its entry, the
+    /// rows and dead rows measured over, and the answer. Every holder's, so a relation probed again at each chunk's
+    /// open is measured once a key (dlp's 8,159 scans of 87 M rows for 1,717 keys, 2026-11-30).
+    keys_one: Mutex<Vec<(usize, u32, u32, bool)>>,
+    /// The keys its making stratum checked over every row it wrote (decision 0361 step 6, `InBlock::key_held`): each
+    /// key's columns and the rows it was checked over. Every holder's, so a reader of the rows asks it, not an index.
+    keys_held: Mutex<Vec<(Vec<u16>, u32)>>,
 }
 
 /// The span a part is made in, for the width census only.
@@ -1496,17 +1503,23 @@ impl WaveRoom {
     }
 
     /// The wave's kept rows laid out at slots `0..src.len()`, slot `t` taking the row slot `src[t]` holds (`src`
-    /// distinct, below `slots()`), each moved once along its cycle, in place; the other slots hold the rest, in no
-    /// order. With them, a value per slot (`side`, a row's level) moved the same way.
+    /// distinct, below `slots()`), in place (`permute`): the work is the kept rows', not the slots claimed. A head's
+    /// room is its bound whole where mapping commits nothing (`setfix::device`'s `place_first`): 4 M slots for a few
+    /// rows, each wave (`dlp_import_alias`, 2026-11-30: 117 M slots walked for 652 rows, a ninth of the head's
+    /// instructions). The slots past them, which `finish` drops, are left as they are. With them, a value per slot
+    /// (`side`, a row's level) moved the same way.
     ///
     /// # Safety
     /// No writer writes the room meanwhile, and every slot `src` names was written.
     pub unsafe fn lay_out(&self, src: &[u32], side: Option<&mut Vector<u32>>) {
-        let n = self.slots();
-        let at: Vec<(u8, u32)> = (0..n).map(|g| self.slot(g)).collect();
-        permute(n as usize, src, |g| self.row(at[g as usize].0, at[g as usize].1), |g, row: &Row| {
+        debug_assert!(src.iter().all(|&g| g < self.slots()), "a row past the slots claimed");
+        permute(src, |g| {
+            let (r, row) = self.slot(g);
+            self.row(r, row)
+        }, |g, row: &Row| {
+            let (r, at) = self.slot(g);
             // SAFETY: the caller's: no writer meanwhile.
-            unsafe { self.put(at[g as usize].0, at[g as usize].1, row) }
+            unsafe { self.put(r, at, row) }
         }, side);
     }
 
@@ -1538,43 +1551,66 @@ impl WaveRoom {
     }
 }
 
-/// Lays rows out in place over slots `0..n`: slot `t` takes the row slot `src[t]` holds (`src` distinct, below `n`),
-/// the others the rest in no order; each row read once and written once along its cycle (one row held aside a
-/// cycle). `side`, a value per slot moved with its row.
-pub fn permute(n: usize, src: &[u32], read: impl Fn(u32) -> Row, write: impl Fn(u32, &Row), mut side: Option<&mut Vector<u32>>) {
+/// Lays rows out in place over slots `0..m` (`m` = `src.len()`): slot `t` takes the row slot `src[t]` holds (`src`
+/// distinct). Only the targets and their sources are read or written, each row once: the slots past `m` that no target
+/// reads are left as they are, and those it read hold no row known (its callers keep `0..m` alone: `Fresh::settle`,
+/// `WaveRoom::finish`). A chain starts at a target whose row no target reads and follows each target's source while
+/// that is a target too; what is left are cycles among the targets, each with one row held aside. `side`, a value per
+/// slot moved with its row.
+pub fn permute(src: &[u32], read: impl Fn(u32) -> Row, write: impl Fn(u32, &Row), mut side: Option<&mut Vector<u32>>) {
+    let m = src.len();
     if src.iter().enumerate().all(|(t, &s)| s as usize == t) {
         return;
     }
-    // The whole permutation: the slots no target takes after `src`'s, in order.
-    let mut used = vec![0u64; n.div_ceil(64)];
-    for &s in src {
-        used[s as usize / 64] |= 1 << (s % 64);
+    let bit = |b: &[u64], i: usize| b[i / 64] & (1 << (i % 64)) != 0;
+    let set = |b: &mut [u64], i: usize| b[i / 64] |= 1 << (i % 64);
+    // The targets whose row a target reads.
+    let mut read_by = vec![0u64; m.div_ceil(64)];
+    for &s in src.iter().filter(|&&s| (s as usize) < m) {
+        set(&mut read_by, s as usize);
     }
-    let mut perm: Vec<u32> = Vec::with_capacity(n);
-    perm.extend_from_slice(src);
-    perm.extend((0..n as u32).filter(|&s| used[s as usize / 64] & (1 << (s % 64)) == 0));
-    debug_assert_eq!(perm.len(), n, "distinct sources");
-    let mut done = vec![0u64; n.div_ceil(64)];
-    for t in 0..n as u32 {
-        if done[t as usize / 64] & (1 << (t % 64)) != 0 || perm[t as usize] == t {
+    let mut done = vec![0u64; m.div_ceil(64)];
+    let mut step = |cur: usize, s: usize, row: &Row| {
+        write(cur as u32, row);
+        if let Some(sv) = side.as_deref_mut() {
+            sv[cur] = sv[s];
+        }
+    };
+    for t in 0..m {
+        if bit(&read_by, t) {
             continue;
         }
-        let held = read(t);
-        let held_side = side.as_deref().map(|s| s[t as usize]);
         let mut cur = t;
         loop {
-            done[cur as usize / 64] |= 1 << (cur % 64);
-            let s = perm[cur as usize];
+            set(&mut done, cur);
+            let s = src[cur] as usize;
+            step(cur, s, &read(s as u32));
+            if s >= m {
+                break;
+            }
+            cur = s;
+        }
+    }
+    for t in 0..m {
+        if bit(&done, t) || src[t] as usize == t {
+            continue;
+        }
+        let held = read(t as u32);
+        let held_side = side.as_deref().map(|s| s[t]);
+        let mut cur = t;
+        loop {
+            set(&mut done, cur);
+            let s = src[cur] as usize;
             if s == t {
-                write(cur, &held);
+                write(cur as u32, &held);
                 if let (Some(sv), Some(v)) = (side.as_deref_mut(), held_side) {
-                    sv[cur as usize] = v;
+                    sv[cur] = v;
                 }
                 break;
             }
-            write(cur, &read(s));
+            write(cur as u32, &read(s as u32));
             if let Some(sv) = side.as_deref_mut() {
-                sv[cur as usize] = sv[s as usize];
+                sv[cur] = sv[s];
             }
             cur = s;
         }
@@ -1829,7 +1865,7 @@ impl Part {
                 }
                 let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
                 let rel = std::ptr::from_ref(rel);
-                return Ok(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in() }), cap: u32::MAX, skip: 0, end: u32::MAX });
+                return Ok(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX });
             }
         }
         unreachable!("a new block of {} bytes holds a relation of {need}", 2 * need + MARGIN)
@@ -2289,7 +2325,7 @@ impl Part {
         let rel = Relation::try_continue(&base.facts.block, &spec(k), base.rel(), base.reads())?;
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let held = Held { facts: base.facts.clone(), life: base.life, rel: std::ptr::from_ref(rel), cols, lent: std::sync::atomic::AtomicU32::new(0),
-                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: Some(base.prefix()), absorbed: 0, aliased: None, ix_room: base.ix_room, made_in: made_in() };
+                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: Some(base.prefix()), absorbed: 0, aliased: None, ix_room: base.ix_room, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() };
         Some(Part { held: Arc::new(held), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
@@ -2304,7 +2340,7 @@ impl Part {
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let rel = std::ptr::from_ref(rel);
         let held = Held { facts: home, life: rows_of.life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0),
-                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: base.map(Part::prefix), absorbed: 0, aliased: Some(rows_of.prefix()), ix_room: 0, made_in: made_in() };
+                          free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: base.map(Part::prefix), absorbed: 0, aliased: Some(rows_of.prefix()), ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() };
         Some(Part { held: Arc::new(held), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
@@ -2488,6 +2524,42 @@ pub struct InBlock {
 }
 
 impl InBlock {
+    /// Whether index `i` of its relation names at most one live row a key (`measure`, a scan of its buckets): measured
+    /// once for its rows `n` and dead rows `ndead`, and kept with the relation where it lies (`Held::keys_one`), so its
+    /// other holders read the answer. Rows added or killed since are measured again. One no `Part` holds is measured.
+    pub fn keys_one(&self, i: usize, n: u32, ndead: u32, measure: impl FnOnce() -> bool) -> bool {
+        let Some(part) = &self.part else { return measure() };
+        let kept = |k: &Vec<(usize, u32, u32, bool)>| k.iter().find(|e| (e.0, e.1, e.2) == (i, n, ndead)).map(|e| e.3);
+        if let Some(d) = kept(&part.held.keys_one.lock().unwrap_or_else(|e| e.into_inner())) {
+            return d;
+        }
+        let d = measure();
+        let mut k = part.held.keys_one.lock().unwrap_or_else(|e| e.into_inner());
+        if kept(&k).is_none() {
+            k.push((i, n, ndead, d));
+        }
+        d
+    }
+
+    /// Notes that columns `cols` are a key of its `n` rows, one live row a key, as the stratum that made them checked
+    /// over every row it wrote (`Rel::moved`, decision 0361 step 6): kept with the relation where it lies
+    /// (`Held::keys_held`). One no `Part` holds keeps none.
+    pub fn note_key_held(&self, cols: &[u16], n: u32) {
+        let Some(part) = &self.part else { return };
+        let mut k = part.held.keys_held.lock().unwrap_or_else(|e| e.into_inner());
+        if !k.iter().any(|(c, m)| c == cols && *m == n) {
+            k.push((cols.to_vec(), n));
+        }
+    }
+
+    /// Whether some key its maker checked over its `n` rows (`note_key_held`) is among columns `cols`: then each value
+    /// of `cols` has at most one live row. Rows added since are not checked, so `n` must be the rows it was checked
+    /// over; rows killed since leave fewer.
+    pub fn key_held(&self, cols: &[u16], n: u32) -> bool {
+        let Some(part) = &self.part else { return false };
+        part.held.keys_held.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(c, m)| *m == n && c.iter().all(|x| cols.contains(x)))
+    }
+
     /// The relation it binds, where it lies.
     /// The block its relation's chain reaches past its own (a far base, `Part::link`), which a reader binds beside
     /// `facts`' (the kernels' `far`): none when it reads only its block.
@@ -3488,21 +3560,32 @@ mod tests {
         assert!(part.rel().rows.reserved() >= row + n);
     }
 
-    /// `permute`: slot `t` takes the row `src[t]` held; the rest keep the other rows; each moved along its cycle.
+    /// `permute`: slot `t` takes the row `src[t]` held, by chains and cycles alike, its side value with it; only the
+    /// targets and their sources are read or written, each once (a cycle's first row twice: held aside, then read
+    /// back), however many slots lie past them (a head's room of 4 M slots for a few rows).
     #[test]
     fn rows_are_laid_out_by_their_cycles() {
-        let n = 50u32;
-        let cells: Vec<std::cell::Cell<i64>> = (0..n).map(|i| std::cell::Cell::new(i64::from(i) * 10)).collect();
-        let mut side: Vector<u32> = (0..n).collect();
-        let src: Vec<u32> = (0..n).rev().step_by(3).collect();
-        permute(n as usize, &src, |q| Row::of(&[cells[q as usize].get()]), |q, row| cells[q as usize].set(row[0]), Some(&mut side));
-        for (t, &s) in src.iter().enumerate() {
-            assert_eq!((cells[t].get(), side[t]), (i64::from(s) * 10, s), "slot {t}");
+        let n = 1u32 << 16;
+        // Chains into the slots past the targets, a cycle among them, targets in place, and the slots past untouched.
+        for src in [(0..50u32).rev().step_by(3).collect::<Vec<u32>>(), vec![3, 0, 1, 2, 9000, 5, 60000, 4], vec![2, 1, 0], vec![0, 1, 2]] {
+            let cells: Vec<std::cell::Cell<i64>> = (0..n).map(|i| std::cell::Cell::new(i64::from(i) * 10)).collect();
+            let mut side: Vector<u32> = (0..n).collect();
+            let (reads, writes) = (std::cell::Cell::new(0usize), std::cell::Cell::new(0usize));
+            permute(&src, |q| {
+                reads.set(reads.get() + 1);
+                Row::of(&[cells[q as usize].get()])
+            }, |q, row| {
+                writes.set(writes.get() + 1);
+                cells[q as usize].set(row[0]);
+            }, Some(&mut side));
+            for (t, &s) in src.iter().enumerate() {
+                assert_eq!((cells[t].get(), side[t]), (i64::from(s) * 10, s), "{src:?}: slot {t}");
+            }
+            let moved = src.iter().enumerate().filter(|&(t, &s)| s as usize != t).count();
+            assert!(writes.get() == moved && reads.get() <= 2 * moved, "{src:?}: {} reads, {} writes for {moved} rows moved", reads.get(), writes.get());
+            let past: Vec<u32> = (src.len() as u32..n).filter(|q| !src.contains(q)).collect();
+            assert!(past.iter().all(|&q| cells[q as usize].get() == i64::from(q) * 10), "{src:?}: the slots past the targets untouched");
         }
-        let mut rest: Vec<i64> = cells[src.len()..].iter().map(std::cell::Cell::get).collect();
-        rest.sort_unstable();
-        let want: Vec<i64> = (0..n).filter(|q| !src.contains(q)).map(|q| i64::from(q) * 10).collect();
-        assert_eq!(rest, want, "the other rows kept");
     }
 
     thread_local! {

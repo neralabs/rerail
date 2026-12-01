@@ -179,22 +179,25 @@ fn a_batch_over_several_slabs_reads_each_document_where_it_lies() {
         assert_eq!(table.slabs.iter().map(|slab| slab.id).collect::<Vec<_>>(), vec![rest[0].slab.id], "{format:?}: the other slab, made resident");
         for (document, (held, view)) in documents.iter().zip(table.documents.iter().zip(&table.views)) {
             assert!(Arc::ptr_eq(document, held), "{format:?}: the document itself, not a copy");
-            // The view names its tape and source by reference, the document's own; the batch's table gives their
-            // blocks' device bases.
+            // The view names its tape and source by reference, the document's own; the batch's blocks are each a
+            // buffer from its block's first byte in its slab, named by its descriptor in their row.
             assert_eq!((view.place(), view.source_place()), (document.view.place(), document.view.source_place()), "{format:?}: the document's references");
-            let bases = table.chunk().expect("a batch's table");
+            let blocks = table.blocks.as_ref().expect("a batch's blocks");
+            // SAFETY: the row the batch wrote, `2 * BLOCK_SLOTS` words, shared with the host.
+            let row = unsafe { std::slice::from_raw_parts(blocks.row.host().cast::<u32>(), 2 * rerail_metal::slabs::BLOCK_SLOTS) };
             for place in [view.place(), view.source_place()] {
-                let (d, off) = rerail_blocks::descriptor::split(place);
-                // SAFETY: word `d` of the table the batch wrote, shared with the host.
-                let base = unsafe { bases.contents().cast::<u64>().add(d as usize).read() };
+                let (d, _) = rerail_blocks::descriptor::split(place);
+                let k = blocks.blocks.iter().position(|b| b.1 == d).expect("the reference's block, bound");
+                assert_eq!((row[2 * k], row[2 * k + 1]), (d, 0), "{format:?}: its slot's descriptor, and its buffer from its first byte");
                 let slab = [&document.slab].into_iter().chain(&document.source).find(|slab| {
                     let host = rerail_blocks::descriptor::host_base(d);
                     host >= slab.host() as u64 && host < slab.host() as u64 + slab.byte_length() as u64
                 });
                 let slab = slab.expect("a reference into the document's slabs");
-                let host = rerail_blocks::descriptor::host_base(d) + u64::from(off);
-                assert_eq!(base + u64::from(off), slab.device_buffer().device_address().unwrap() + (host - slab.host() as u64), "{format:?}: the base of the reference's block on the device");
+                let within = rerail_blocks::descriptor::host_base(d) - slab.host() as u64;
+                assert_eq!(blocks.blocks[k].0.device_address(), slab.device_buffer().device_address().map(|a| a + within), "{format:?}: the block's buffer, from its first byte in its slab");
             }
+            assert!(row[2 * blocks.blocks.len()] == 0, "{format:?}: the used slots first, then none");
             // Past the batch's numbering, and a 16z view's cache (its address, its entry size), set for the batch.
             let rest_of = |view: &DocView| {
                 let mut view = DocView { node_base: 0, source_base: 0, line_base: 0, ..*view };
@@ -234,12 +237,12 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
                   ROBUFFER, DocView,  docs,    "[documents]",
                   ROBUFFER, uint32_t, nodeDoc, "[count]",
                   RWBUFFER, uint32_t, out,     "[count * 14]",
-                  ROBUFFER, uint8_t,  chunk,   "[slab]",
+                  UKL_BLOCKS8,
                   ARGS,     Conformance, args, ,
                   GID0,     uint32_t, g,       )
 {
  if(g>=args.count)return;
- UKL_GLOBAL const uint8_t* s=chunk;
+ UklBlocks8 blocks=UKL_BLOCKS8_BOUND;TapeBlocks s=&blocks;
  DocView d=docs[nodeDoc[g]];
  uint32_t i=g-d.node_base;
  UKL_GLOBAL uint32_t* o=out+g*14u;
@@ -257,7 +260,7 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
         pad: u32,
     }
     // SAFETY: two u32s, no padding.
-    unsafe impl lane::Pod for Conformance {}
+    lane::pod_struct!(Conformance { count, pad });
     let Ok(device) = lane::device() else { return };
     // A command is submitted within an evaluation's launch budget.
     let _evaluation = crate::code_rule_dsl::transducer::packed::metal_backend::evaluation_scope();
@@ -350,8 +353,9 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
             .buffer("docs", views.buffer())
             .buffer("nodeDoc", &node_doc)
             .buffer("out", &out)
-            .buffer("chunk", table.chunk().expect("a batch's table"))
             .value("args", &Conformance { count: table.nodes as u32, pad: 0 });
+        // The documents' blocks (decision 0749: `UKL_BLOCKS8`), then their row.
+        launch = launch.blocks(&table.bind(8, &out).expect("a batch's blocks"));
         for slab in table.reads() {
             launch = launch.uses_read(slab.device_buffer());
         }

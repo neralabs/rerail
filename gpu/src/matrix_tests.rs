@@ -6,7 +6,6 @@
 use crate::device::{Buffer, ComputeQueue};
 use crate::kernels::{alloc, buffer_of, launch, program_with, read, Program};
 use crate::library_tests::{setup, Rng};
-use crate::Pod;
 
 const TESTS: &str = include_str!("matrix_tests.uglykl");
 
@@ -52,7 +51,7 @@ struct MmaArgs {
     tile: u32,
     shared_mem: u32,
 }
-unsafe impl Pod for MmaArgs {}
+crate::pod_struct!(MmaArgs { k, la, lb, lc, tile, shared_mem });
 
 const ROW: u32 = 0;
 const COL: u32 = 1;
@@ -522,7 +521,7 @@ struct RateArgs {
     reps: u32,
     which: u32,
 }
-unsafe impl Pod for RateArgs {}
+crate::pod_struct!(RateArgs { reps, which });
 
 /// Decision 0617 step 6, a measurement: each type's products a second, on the device's unit where it has one, by
 /// the emulation with the device's dot products (`<ukl/dot.h>`'s native forms), and by the emulation with their
