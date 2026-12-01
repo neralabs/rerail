@@ -4,7 +4,7 @@ Install it with Rerail ([`@neralabs/rerail`](https://www.npmjs.com/package/@nera
 
 **Linter-equivalent to Ruff 0.16.9 and Bandit 1.9.4.** Each rule flags what the original flags, bar declared differences. [What this means](../../docs/rule-packs.md#linter-equivalent).
 
-538 code rules for Python, ported from Ruff 0.16.9 (488 rules) and Bandit 1.9.4 (50 tests). Each is scored against the
+540 code rules for Python, ported from Ruff 0.16.9 (488 rules) and Bandit 1.9.4 (52 tests). Each is scored against the
 tool's own findings on the tool's test fixtures, and against the labelled lines of the tool's real-code samples
 ([docs/upstream.md](../../docs/upstream.md#samples)), through the engine's production workspace path, with
 every disagreement declared in `divergences.json` (55 today, across 15 shipped rules: all but one on Ruff's
@@ -29,7 +29,7 @@ checked by `npx vitest run test/engine/catalog/packs.test.ts`.
 | `divergences.json` | Declared disagreements with the tools |
 | `upstream/<tool>/` | The tool's copied tests (`fixtures/`), the cases Rerail wrote for it (`fixtures/rerail/`, listed in `UPSTREAM.md`: every shipped rule on lines carrying `# noqa` or `# nosec`, as a stub for rules Ruff reports only in stubs, and D104 exempt, since it reports once per package; and probes of inputs the ports once misread or their reviews pinned), its expected findings (`fixtures.expected.json`), the generator (`generate.py`, sharing `upstream/common.py`), and the lock naming its real-code samples (`samples.lock`, fetched by `npm run fixtures:pull`) with their sources and licences (`SAMPLES.md`) |
 | `licenses/<tool>/` | The tool's licence and `UPSTREAM.md`, per upstream repository: its source, the patterns of the files taken and how (each file's provenance is `provenance.json` in the tool's test-data archive) |
-| `candidates/rules/` | Ports still being evaluated (103 Ruff and Bandit ports): never shipped or listed in `pack.json`. 102 have a `conformance.json` port and are scored against the expected findings without gating; A005 (GPL-derived fixtures only) has none, and INP001 (tested only with a `namespace-packages` option) has no expected findings. The Conformance comment on a pull request says where each candidate stops |
+| `candidates/rules/` | Ports still being evaluated (101 Ruff and Bandit ports): never shipped or listed in `pack.json`. 100 have a `conformance.json` port and are scored against the expected findings without gating; A005 (GPL-derived fixtures only) has none, and INP001 (tested only with a `namespace-packages` option) has no expected findings. The Conformance comment on a pull request says where each candidate stops |
 | `candidates/README.md` | What each candidate is waiting on and its rule details; not published |
 
 Taking a new snapshot is a maintainer deriving the pack's test data from its pins and publishing it
@@ -514,6 +514,14 @@ Port of Bandit 1.9.4's B610 django_extra_used: a call of `extra` whose `where` o
 ### `bandit-b105-hardcoded-password-string`
 
 Port of Bandit 1.9.4's B105 hardcoded_password_string. A candidate name is a name, attribute or string key containing `password`, `passwd`, `pwd`, `pass`, `passphrase`, `token` or `secret` as a whole underscore-separated word (`db_password`, `API_TOKEN`; not `passport` or `tokenizer`). Reported: a plain string assigned to a candidate name or attribute (an annotated assignment is not, as in Bandit); every string compared with a candidate name or attribute when the first comparator is a string, each at its own position; a candidate dict key whose value is any constant; and `d["password"] = "x"`, at the key. Bytes and f-strings are not plain strings, and a string on the left of a comparison is not reported. `# nosec` honoured.
+
+### `bandit-b202-tarfile-unsafe-members`
+
+Port of Bandit 1.9.4's B202 tarfile_unsafe_members, which does not trace the receiver: a call whose function name contains `extractall` (`tar.extractall()`, `tarfile.extractall(...)`, a bare `extractall()`), once the file has imported `tarfile` exactly (`import tarfile`, aliased or not, anywhere earlier in the file, or `from . import tarfile`, any number of dots), unless its `filter=` keyword reads `"data"` as Bandit reads a keyword: a str constant `"data"`, a name `data` or an attribute ending `.data`. So an archive bound by `with tarfile.open(...) as tar` or `tarfile.TarFile.open` is reported, and so is any other `extractall`, `zipfile`'s included, in a file that imports `tarfile`, as Bandit does. `from tarfile import open` alone is not `import tarfile` to Bandit, and neither is `from .pkg import tarfile`, so they do not count. Bandit's severity levels for `members=` are not modelled; every reported call has one message. Bandit stops with an internal error on `members=` given a call whose callee is not a plain name (`members=self.pick(tar)`) and reports nothing there; the port reports it. `# nosec` honoured.
+
+### `bandit-b607-start-process-with-partial-path`
+
+Port of Bandit 1.9.4's B607 start_process_with_partial_path: a call of one of Bandit's process-starting functions (its `subprocess`, `shell` and `no_shell` lists: `subprocess.Popen`, `os.system`, `os.execvp` and the rest), named as Bandit names a call through the file's imports, whose first positional argument is a str constant, or a list whose first element is one, that does not start with a drive letter and colon, `/`, `\` or `.`. A tuple, a name, an f-string or bytes is not read, as in Bandit. `# nosec` honoured.
 
 ### `ruff-air001-airflow-variable-name-task-id-mismatch`
 

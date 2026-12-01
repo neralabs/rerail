@@ -8776,7 +8776,7 @@
         "tool": "bandit",
         "rule": "B202"
       },
-      "policy": "candidates/rules/bandit-b202-tarfile-unsafe-members.json",
+      "policy": "rules/bandit-b202-tarfile-unsafe-members.rerail",
       "capabilities": [
         "scope",
         "suppression",
@@ -9008,7 +9008,7 @@
         "tool": "bandit",
         "rule": "B607"
       },
-      "policy": "candidates/rules/bandit-b607-start-process-with-partial-path.json",
+      "policy": "rules/bandit-b607-start-process-with-partial-path.rerail",
       "capabilities": [
         "arguments",
         "scope",

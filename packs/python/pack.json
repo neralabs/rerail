@@ -972,6 +972,18 @@
       "group": "Bandit"
     },
     {
+      "id": "bandit-b202-tarfile-unsafe-members",
+      "document": "rules/bandit-b202-tarfile-unsafe-members.rerail",
+      "title": "Bandit B202: Tarfile unsafe members",
+      "group": "Bandit"
+    },
+    {
+      "id": "bandit-b607-start-process-with-partial-path",
+      "document": "rules/bandit-b607-start-process-with-partial-path.rerail",
+      "title": "Bandit B607: Start process with partial path",
+      "group": "Bandit"
+    },
+    {
       "id": "ruff-air001-airflow-variable-name-task-id-mismatch",
       "document": "rules/ruff-air001-airflow-variable-name-task-id-mismatch.rerail",
       "title": "Ruff AIR001: Airflow variable name task id mismatch",

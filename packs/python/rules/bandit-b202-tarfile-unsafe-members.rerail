@@ -1,0 +1,43 @@
+.policy "bandit-b202-tarfile-unsafe-members" revision 3
+.description "Validate members before calling extractall() on an archive from tarfile.open; crafted entries can write files outside the target directory."
+.language python
+.mode steer
+.scope include "**/*.py"
+// Bandit's B202 (tarfile_unsafe_members): a call whose function name contains `extractall`, once the file has
+// imported `tarfile` exactly (`import tarfile`, aliased or not, or `from . import tarfile`), unless its `filter=`
+// keyword reads "data" as Bandit reads keywords: a str constant, a name or an attribute's last part. Bandit does
+// not trace the receiver, so any `extractall` counts, `zipfile`'s included. Its severity levels for `members=`
+// are not modelled: every finding has one message.
+//   import tarfile
+//   tar.extractall(path)                    B202
+//   tar.extractall(path, filter="data")     not reported
+//   from tarfile import open                does not count as importing tarfile
+
+#include "python/security.rerail"   // call_leaf, imported_exact, kw_literal
+
+exact_probe("tarfile").
+
+.violation B202(at: node) code "B202"
+    "Pass filter=\"data\" to this extractall call, or validate each member's path, so entries can't escape the target directory."
+    suppress nosec "B202"
+B202(c) :- call_leaf(c, x), contains("extractall", x), imported_exact(c, "tarfile"), !kw_literal(c, "filter", "str", "data").
+
+// Tests (decision 0130): run by `rerail-engine test-rr`, left out of the rule otherwise.
+.test extractall_after_a_tarfile_import_is_reported
+    .fixture "app/unpack.py" ```
+        import tarfile
+        with tarfile.open(path) as tar:
+            tar.extractall(dest)
+            tar.extractall(dest, filter="data")
+        ```
+    .expect B202 at "app/unpack.py":3
+    .expect no B202 at "app/unpack.py":4
+.end
+
+.test no_tarfile_import_passes exactly
+    .fixture "app/unpack.py" ```
+        from tarfile import open
+        with open(path) as tar:
+            tar.extractall(dest)
+        ```
+.end
