@@ -102,7 +102,9 @@ impl rerail_join_classes::view::ViewRead for Viewed<'_> {
 enum Data<'a> {
     Rows(&'a FactRows),
     View(&'a View),
-    Block(&'a View, Rc<crate::code_rule_dsl::facts::rows::InBlock>),
+    /// A relation in a block, and the block its chain's far base lies in (`Part::far_facts`), held while it is read:
+    /// a session's delta over the kept store's rows continues a base in the store's block (`Relation::get_at`).
+    Block(&'a View, Rc<(crate::code_rule_dsl::facts::rows::InBlock, Option<Arc<crate::code_rule_dsl::facts::rows::Facts>>)>),
     Tape(&'a View, Rc<TapeRows>),
     /// A view of a relation of setfix's own (`Derived`): its rows where they lie, its live rows' ids where it reads
     /// some (`Derived`'s third).
@@ -134,9 +136,12 @@ impl<'a> Data<'a> {
     /// source's values.
     fn of_view(v: &'a View) -> Data<'a> {
         let n = v.src.len();
-        if let Some(b) = v.src.in_block().filter(|b| b.rows as usize == n) {
+        // Not a source made on lookup (`syntax::within`): a probe's lookup makes rows past those its block held when
+        // the view was bound, which the block's relation then does not hold; its rows are read through the source.
+        if let Some(b) = v.src.in_block().filter(|b| b.rows as usize == n && !v.src.made_on_lookup()) {
             counted(super::CLASS_BLOCK);
-            return Data::Block(v, Rc::new(b));
+            let far = b.part.as_ref().and_then(|p| p.far_facts());
+            return Data::Block(v, Rc::new((b, far)));
         }
         if let Some(h) = v.src.host_view().filter(|h| h.rows == n)
             // SAFETY: the directory by its reference, its batch held by `keep` while the rows are read; it and its
@@ -177,7 +182,7 @@ impl<'a> Data<'a> {
     fn get(&self, p: u32, c: usize) -> i64 {
         match self {
             Data::Rows(r) => r.get(p, c),
-            Data::Block(v, b) => b.relation().get(p, v.cols[c]),
+            Data::Block(v, b) => b.0.relation().get_at(b.1.as_ref().map(|f| f.block.ptr::<u8>(0).cast_const()), p, v.cols[c]),
             // SAFETY: `p` a row of the view (its source's), its directory held.
             Data::Tape(v, t) => unsafe { t.rows.get(p, v.cols[c] as u32) },
             Data::Rel(v, r, live) => r.get(live.map_or(p, |l| l[p as usize]), v.cols[c]),
@@ -243,6 +248,10 @@ pub(super) struct Scanned<'a> {
     lo: u32,
     hi: u32,
     ids: Option<Vec<u32>>,
+    /// Whether `ids` are its view's source's rows, not places in the view: a first scan's rows by its key are what
+    /// its probe found (`First::ids`, `Ordered`), which reads a view's source by its rows (`Form::Source`). A cut's
+    /// and a range's (`RangedFirst`, the walk's candidates) are places, read through the view's ids.
+    ids_in_source: bool,
     from: Cell<u32>,
     to: Cell<u32>,
     dead: Dead<'a>,
@@ -289,7 +298,8 @@ impl Scanned<'_> {
         let n = (self.to.get() - at).min(CHUNK as u32) as usize;
         let src: Vec<usize> = self.cols.iter().filter(|&&c| c < BIND).map(|&c| v.cols[c]).collect();
         buf.resize(self.cols.len() * CHUNK, 0);
-        let row_of = |id: u32| v.ids().map_or(id, |ids| ids[id as usize]) as usize;
+        let of = v.ids().filter(|_| !self.ids_in_source);
+        let row_of = |id: u32| of.map_or(id, |ids| ids[id as usize]) as usize;
         if self.ids.is_none() && v.whole() {
             let first = (self.lo + at) as usize;
             v.src.for_rows_in(first..first + n, &src, &mut |row, got| {
@@ -341,10 +351,10 @@ impl RelRows for Scanned<'_> {
                 r.gather(c, &ids[..m], &mut out[..m]);
             }
             // A whole view's source's relation in a block: its column's rows read where they lie, a chunk at a time.
-            (Data::Block(v, b), None) if v.whole() && !b.relation().continues() => b.relation().rows.read_range(v.cols[c], self.lo + at, out),
+            (Data::Block(v, b), None) if v.whole() && !b.0.relation().continues() => b.0.relation().rows.read_range(v.cols[c], self.lo + at, out),
             // A view's rows by their places (a filtered view's, its source's rows `View::ids`), each read where it lies.
             (Data::Block(v, _) | Data::Tape(v, _) | Data::Rel(v, ..) | Data::Held(v, _) | Data::Through(v, ..) | Data::Stored(v, _), _) => {
-                let of = v.ids();
+                let of = v.ids().filter(|_| !self.ids_in_source);
                 for (k, o) in out.iter_mut().enumerate() {
                     let id = self.id(at + k as u32);
                     *o = self.data.get(of.map_or(id, |of| of[id as usize]), c);
@@ -2149,7 +2159,7 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
     }
     let n = lids.len() as u32;
     let rows = Scanned {
-        data: Data::Rows(left), cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo: 0, hi: n, ids: None, from: Cell::new(0), to: Cell::new(0),
+        data: Data::Rows(left), cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo: 0, hi: n, ids: None, ids_in_source: false, from: Cell::new(0), to: Cell::new(0),
         dead: Dead::None, some_dead: false, bind: Vec::new(), pairs: Some(PairRows { right: Data::Rows(right), lids, rids }),
     };
     (ScanSetup::over(rows, cols, prog), lefts)
@@ -2479,7 +2489,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 prog.binds.push((Bind::Read(Read { src: Col::Col(p), doc: false }), y));
             }
             let rows = Scanned {
-                data, cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo, hi, ids, from: Cell::new(0), to: Cell::new(0), dead, some_dead: dead.any(),
+                data, cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo, hi, ids, ids_in_source: false, from: Cell::new(0), to: Cell::new(0), dead, some_dead: dead.any(),
                 bind: vec![0; ys.len()], pairs: None,
             };
             parts.push(Part::Scan(ScanSetup::over(rows, cols, prog)));
@@ -2566,6 +2576,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     scan.rel.bind.copy_from_slice(&vals);
                     if let Some(f) = &first {
                         scan.rel.ids = Some(f.ids(ys, &vals));
+                        scan.rel.ids_in_source = true;
                     } else if let Some(f) = &ranged_first {
                         scan.rel.ids = Some(f.ids(ys, &vals));
                     }
@@ -3647,3 +3658,4 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
     c.texts |= !made.is_empty();
     Ok(c)
 }
+
