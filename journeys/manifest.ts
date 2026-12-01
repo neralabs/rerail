@@ -99,4 +99,34 @@ export const JOURNEYS: JourneyDeclaration[] = [
     tier: "scripted",
     covers: { commands: ["packs", "packs add", "packs update", "packs remove"], routes: ["GET /api/rule-packs", "GET /api/repository/rules"] },
   },
+  {
+    id: "feedback",
+    file: "flows/feedback.journey.ts",
+    tier: "scripted",
+    covers: {
+      commands: ["feedback", "feedback list"],
+      routes: ["GET /api/violations"],
+      hosts: ["claude-code"],
+    },
+  },
+  {
+    id: "move-rules",
+    file: "flows/move-rules.journey.ts",
+    tier: "scripted",
+    covers: {
+      commands: ["rules export", "rules import"],
+      routes: ["GET /api/repository/rules", "PUT /api/repository/settings", "GET /api/violations"],
+      hosts: ["claude-code"],
+    },
+  },
+  {
+    id: "uninstall",
+    file: "flows/uninstall.journey.ts",
+    tier: "scripted",
+    covers: {
+      commands: ["install", "setup", "rules show"],
+      routes: ["GET /api/repositories", "GET /api/library-rules", "GET /api/sessions", "GET /api/violations"],
+      hosts: ["claude-code", "codex", "cursor"],
+    },
+  },
 ];

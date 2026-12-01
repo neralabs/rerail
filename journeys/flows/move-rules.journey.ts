@@ -1,0 +1,170 @@
+/**
+ * F9, moving rules to another machine (`.design-release-journeys.md`, "5. Hand-written flows"). On machine A a person
+ * creates a rule that logs and a rule that steers, and turns one rule of a pack off. `rerail rules export` writes them
+ * and the repository's rule settings to a file. On machine B, a fresh sandbox with the candidate set up and a clone of
+ * the same repository (the same remote, so the same repository), `rerail rules import <file>` brings them: the same
+ * rules are there with the same modes and the same on or off, and a session that breaks the created rules is steered by
+ * the one that steers and only logged by the one that logs.
+ *
+ * Only the session's own (ongoing) findings count: a scan runs in Log and never steers.
+ */
+import { realpathSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { auditSettled } from "../support/audit.js";
+import { CORE_PACKAGE } from "../support/candidate-set.js";
+import { addCreatedRule, approveWhereAsked, breakingFile, type CreatedRule } from "../support/created-rule.js";
+import { daemonClient } from "../support/daemon-client.js";
+import { setUpRerail } from "../support/install.js";
+import { journeyCandidate } from "../support/run-config.js";
+import { createSandbox, type Sandbox } from "../support/sandbox.js";
+import { scriptedSession } from "../support/scripted-agent.js";
+
+/** npx downloads core and its engine package; set-up then installs the packs. */
+const SETUP_TIMEOUT_MS = 1_200_000;
+
+const LOGS: CreatedRule = { id: "local:journey-moved-logs", marker: "movedLogging", mode: "log" };
+const STEERS: CreatedRule = { id: "local:journey-moved-steers", marker: "movedSteering", mode: "steer" };
+/** The repository's remote on both machines: a repository is the same one by its remote. */
+const REMOTE = "https://github.com/example-org/journey-moved-rules.git";
+
+interface EffectiveRule {
+  rule: { id: string };
+  source: { kind: string; id: string };
+  on: boolean;
+  mode: string;
+}
+
+/** What a person sees of each rule in the repository: whether it is on, and its mode, by rule id. */
+type Settings = Record<string, { on: boolean; mode: string }>;
+
+/** A machine: a sandbox with the candidate set up in a clone of the repository. */
+interface Machine {
+  sandbox: Sandbox;
+  repositoryKey: string;
+}
+
+describe("rules moved to another machine", () => {
+  let a: Machine | undefined;
+  let b: Machine | undefined;
+  let turnedOff = "";
+  let exported = "";
+  let failed = false;
+
+  const machine = (which: Machine | undefined): Machine => {
+    if (which === undefined) throw new Error("the sandbox was not set up");
+    return which;
+  };
+
+  /** A sandbox whose repository has the shared remote, with the candidate set up. */
+  async function setUpMachine(name: string): Promise<Machine> {
+    const candidate = await journeyCandidate();
+    const sandbox = await createSandbox({ name });
+    sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
+    const remote = spawnSync("git", ["remote", "add", "origin", REMOTE], { cwd: sandbox.repo, encoding: "utf8" });
+    if (remote.status !== 0) throw new Error(`git remote add failed: ${remote.stderr}`);
+    await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
+    const { repositories } = await daemonClient(sandbox).get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
+    expect(repositories).toHaveLength(1);
+    return { sandbox, repositoryKey: repositories[0]!.repositoryKey };
+  }
+
+  const rulesOf = async ({ sandbox, repositoryKey }: Machine): Promise<EffectiveRule[]> =>
+    (await daemonClient(sandbox).get<{ rules: EffectiveRule[] }>("/api/repository/rules", { repository: repositoryKey, checkout: realpathSync(sandbox.repo) })).rules;
+  const settingsOf = async (which: Machine): Promise<Settings> =>
+    Object.fromEntries((await rulesOf(which)).map((each) => [each.rule.id, { on: each.on, mode: each.mode }]));
+
+  beforeAll(async () => {
+    // Failed until both machines are ready: a set-up that throws, or that the hook's timeout cuts short, keeps the sandboxes.
+    failed = true;
+    try {
+      a = await setUpMachine("move-rules-a");
+      b = await setUpMachine("move-rules-b");
+    } catch (error) {
+      for (const each of [a, b]) if (each !== undefined) console.error(`move-rules failed; a sandbox is kept at ${each.sandbox.root}`);
+      throw error;
+    }
+    failed = false;
+  }, SETUP_TIMEOUT_MS);
+
+  afterEach((context) => {
+    if (context.task.result?.state === "fail") failed = true;
+  });
+
+  afterAll(async () => {
+    for (const each of [a, b]) {
+      if (each === undefined) continue;
+      await each.sandbox.rerail(["daemon", "stop"]);
+      if (failed) console.error(`move-rules failed; its sandbox is kept at ${each.sandbox.root}`);
+      await each.sandbox.close({ keepFiles: failed });
+    }
+  }, 240_000);
+
+  it("on machine A: a created rule that logs, one that steers, and a pack rule turned off, exported", async () => {
+    const { sandbox, repositoryKey } = machine(a);
+    await addCreatedRule(sandbox, LOGS);
+    await addCreatedRule(sandbox, STEERS);
+
+    // A rule of a pack set-up started, on: a person turns it off in the dashboard (`PUT /api/repository/settings`).
+    const packRule = (await rulesOf(machine(a))).find((each) => each.source.kind === "pack" && each.on);
+    expect(packRule, "a pack rule that is on after set-up").toBeDefined();
+    turnedOff = packRule!.rule.id;
+    await daemonClient(sandbox).put("/api/repository/settings", { repository: repositoryKey, owner: "repository", targets: [{ kind: "rule", id: turnedOff }], on: false });
+
+    const settings = await settingsOf(machine(a));
+    expect(settings[turnedOff]).toMatchObject({ on: false });
+    expect(settings[LOGS.id]).toEqual({ on: true, mode: "log" });
+    expect(settings[STEERS.id]).toMatchObject({ on: true, mode: "steer" });
+
+    exported = join(sandbox.root, "moved-rules.json");
+    const dumped = await sandbox.rerail(["rules", "export", "--output", exported]);
+    expect(dumped.status, `${dumped.stdout}\n${dumped.stderr}`).toBe(0);
+    expect(dumped.stdout).toMatch(/^Exported 2 rules created by you/u);
+  }, 600_000);
+
+  it("on machine B: starts without them, then `rules import` brings them with the same modes and on or off", async () => {
+    const { sandbox } = machine(b);
+    const before = await settingsOf(machine(b));
+    expect(Object.keys(before), "machine B before the import").not.toContain(LOGS.id);
+    expect(Object.keys(before)).not.toContain(STEERS.id);
+    expect(before[turnedOff], "the pack rule is on before the import").toMatchObject({ on: true });
+
+    const imported = await sandbox.rerail(["rules", "import", exported]);
+    expect(imported.status, `${imported.stdout}\n${imported.stderr}`).toBe(0);
+    expect(imported.stdout).toMatch(/^Imported 2 rules created by you/u);
+    // A person approves the steering rule where this release holds an imported rule in Log until then.
+    await approveWhereAsked(sandbox, STEERS);
+
+    expect(await settingsOf(machine(b))).toEqual(await settingsOf(machine(a)));
+    const shown = await sandbox.rerail(["rules", "show", LOGS.id]);
+    expect(shown.status, `${shown.stdout}\n${shown.stderr}`).toBe(0);
+    expect(JSON.parse(shown.stdout)).toMatchObject({ rule: { id: LOGS.id, mode: "log" } });
+  }, 600_000);
+
+  it("on machine B: a session that breaks both created rules is steered by the one that steers, and the other only logs", async () => {
+    const { sandbox } = machine(b);
+    const api = daemonClient(sandbox);
+    const sessionId = "move-rules-b";
+    const session = scriptedSession(sandbox, "claude-code", sessionId);
+    await session.start();
+    try {
+      const logging = breakingFile(LOGS);
+      const steering = breakingFile(STEERS);
+      const first = await session.write(logging.path, logging.text);
+      expect(first.steered, `${LOGS.id} only logs:\n${first.output}`).toBe(false);
+      await auditSettled(api, sessionId);
+      const second = await session.write(steering.path, steering.text);
+      expect(second.steered, `${STEERS.id} steers:\n${second.output}`).toBe(true);
+      expect(second.output).toContain(STEERS.id);
+      await auditSettled(api, sessionId);
+
+      const { violations } = await api.get<{ violations: Array<{ ruleId: string; logged: boolean }> }>("/api/violations", { sessionId, since: "0", limit: "200" });
+      const byRule = (id: string): boolean[] => violations.filter((violation) => violation.ruleId === id).map((violation) => violation.logged);
+      expect(byRule(LOGS.id), "the session's findings of the rule that logs").toEqual([true]);
+      expect(byRule(STEERS.id), "the session's findings of the rule that steers").toEqual([false]);
+    } finally {
+      await session.stop();
+    }
+  }, 600_000);
+});
