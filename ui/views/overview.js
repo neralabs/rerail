@@ -1,12 +1,12 @@
 /**
  * Overview (`#overview`, the default; `#rules` before v8): the banner the repository's first-open state calls for
- * (`first-open.js`), the banners that ask for approval, a newer Rerail once the daemon reports one, the range's four tiles, then the rules with the most violations logged and the newest sessions,
+ * (`first-open.js`), a newer Rerail once the daemon reports one, the range's four tiles, then the rules with the most violations logged and the newest sessions,
  * or the empty block that says what to do next.
  */
-import { h, setText, setAttr, setClass, setContent, syncChildren, icon, pendingIcon } from "../dom.js";
+import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
 import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME } from "../format.js";
-import { awaitingApproval, awaitingYourApproval, isFromPack, isLog, isRunning, worktreeLeftOut } from "../derive.js";
-import { data, ui, ALL_TIME, activityAllOf, allFires, fires, isSetUp, packById, packOfRule, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
+import { isFromPack, isLog, isRunning, worktreeLeftOut } from "../derive.js";
+import { data, ui, ALL_TIME, activityAllOf, fires, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
 import { ensureTitle } from "../poll.js";
 import { invalidate } from "../shell.js";
@@ -59,7 +59,7 @@ function dismissWelcome() {
 
 /*
  * The banners for moments where nothing is at stake (day one, a new version, a stop someone may have chosen) carry a
- * little personality in their icon and a word or two. The ones that ask a person to approve, judge or fix something
+ * little personality in their icon and a word or two. The ones that ask a person to judge or fix something
  * keep plain icons and words.
  */
 function stoppedBanner(repo) {
@@ -136,72 +136,6 @@ function renderLeftOut(root) {
     h("b", null, `${fmt(n)} ${plural(n, "file")} in this worktree's .rerail/rules ${n === 1 ? "was" : "were"} left out, so ${n === 1 ? "its rule does" : "their rules do"} not run.`),
     ...leftOut.map(({ file, reason }) => h("p", null, h("span.mono", null, file), `: ${reason}`)),
     h("p", null, "Fix the file and this updates on its own. ", h("span.mono", null, "rerail packs list"), " in the worktree says the same.")))));
-}
-
-/** The rules created by you that wait for your approval, by title: the ones `/rerail-create` added in Log. */
-export const yourRulesToApprove = () => (data.loaded ? rulesArray().filter(awaitingYourApproval) : [])
-  .sort((a, b) => titleOf(a).localeCompare(titleOf(b), undefined, { sensitivity: "base" }) || a.rule.id.localeCompare(b.rule.id));
-
-/**
- * The rules your coding agent added that wait for your approval (`/rerail-create` adds the rules it suggests this way):
- * how many, what they caught in Log that the agent was not told, and one button to Created by you, where each is opened
- * and read in full before it is approved from its sheet. Not dismissible: a rule left here keeps running in Log.
- */
-function renderYours(root) {
-  const rules = yourRulesToApprove(), n = rules.length, one = n === 1;
-  const caught = rules.reduce((sum, stored) => sum + allFires(stored.rule.id), 0);
-  setContent(root, JSON.stringify([rules.map(stored => stored.rule.id), caught]), () => (n === 0 ? null : h("div.welcome.warn.yours", { role: "status" }, pendingIcon(), h("div", null,
-    h("b", null, one ? "Your coding agent added a rule. It’s on Log only until you approve it."
-      : `Your coding agent added ${fmt(n)} rules. They’re on Log only until you approve them.`),
-    h("p", null, caught === 0 ? "Nothing caught in Log yet. "
-      : `${one ? "It" : "Together they"} caught ${fmt(caught)} ${plural(caught, "violation")} in Log, which your coding agent wasn’t told about. `,
-      `Open ${one ? "it" : "each one"} in Created by you to see what it checks and what it tells the coding agent, then approve it on its page.`),
-    h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": "created" }, "Review in Created by you"))))));
-}
-
-/** A waiting rule's item in the approval banner: its pack's page for a pack that waits, else the rule's sheet. */
-function approvalItem(stored) {
-  const { kind, id } = stored.approval.subject;
-  const packId = stored.source.kind === "pack" ? stored.source.id : packOfRule(stored)?.id;
-  return kind === "pack" && packId !== undefined
-    ? { kind, label: `pack ${id}`, act: "viewpack", target: packId }
-    : { kind: "rule", label: titleOf(stored), act: "detail", target: stored.rule.id };
-}
-
-/** The rules and packs here that someone else wrote and that wait for approval, one item each. */
-function othersToApprove() {
-  const items = new Map();
-  for (const stored of data.loaded ? rulesArray() : []) {
-    if (!awaitingApproval(stored) || awaitingYourApproval(stored)) continue;
-    const { kind, id } = stored.approval.subject;
-    if (!items.has(`${kind}\0${id}`)) items.set(`${kind}\0${id}`, approvalItem(stored));
-  }
-  return [...items.values()];
-}
-
-/** The approval banner's first line: how many rules and packs wait, and that they run in Log until approved. */
-function waitingTitle(list) {
-  const n = list.length, packs = list.filter(item => item.kind === "pack").length, rules = n - packs;
-  const what = [rules && `${fmt(rules)} ${plural(rules, "rule")}`, packs && `${fmt(packs)} ${plural(packs, "pack")}`].filter(Boolean).join(" and ");
-  return n === 1 ? `${what} waits for approval, so it runs in Log and steers no one.` : `${what} wait for approval, so they run in Log and steer no one.`;
-}
-
-const approvalsBanner = (list, copies) => h("div.welcome.warn", { role: "status" }, pendingIcon(), h("div", null,
-  h("b", null, waitingTitle(list)),
-  h("p", null, `Rerail did not write ${list.length === 1 ? "it" : "them"}. Read what each tells the coding agent, then approve it on its page. Your coding agent can audit ${list.length === 1 ? "it" : "them"} first: `,
-    h("span.mono", null, "/rerail-create approve the rules"), "."),
-  copies ? h("p", null, `Approving an edited copy turns off the rule it was copied from in ${repoName() || "this repo"}.`) : null,
-  h("p.acts", null, list.map(item => h("button.btn.sm", { "data-act": item.act, "data-i": item.target }, item.label)))));
-
-/**
- * The rules here whose content, or whose pack's, waits for a person's approval and that someone else wrote (a
- * worktree's own rules, packs Rerail did not publish, your edited copies of rules Rerail ships): each runs in Log until
- * then. Each item opens the sheet where it is approved, after it is read. Not dismissible.
- */
-function renderApprovals(root) {
-  const list = othersToApprove();
-  const copies = data.loaded && rulesArray().some(stored => awaitingApproval(stored) && stored.copiedFromRuleId);
-  setContent(root, JSON.stringify([list, copies]), () => (list.length === 0 ? null : approvalsBanner(list, copies)));
 }
 
 /* ---------- tiles ---------- */
@@ -361,8 +295,6 @@ let page = null;
 function build() {
   const banner = h("div.banners");
   const leftOut = h("div.banners");
-  const yours = h("div.banners");
-  const approvals = h("div.banners");
   const update = h("div.banners");
   const range = rangeControl();
   const tiles = TILES.map(tile);
@@ -381,10 +313,10 @@ function build() {
     h("div.colhead.srhead", { "aria-hidden": "true" }, h("span", null, "Session"), h("span", null, "Violations")),
     recentList);
   const lists = h("div.ovlists", null, top, recent);
-  const root = h("div.ov", null, banner, leftOut, yours, approvals, update,
+  const root = h("div.ov", null, banner, leftOut, update,
     h("div.rollup", null, h("div.rollhead", null, h("h2", null, "Overview"), range), h("div.tiles", null, tiles)),
     empty, lists);
-  page = { root, banner, leftOut, yours, approvals, update, range, tiles, empty, lists, topList, topNote, recent, recentNote, recentAll, recentList };
+  page = { root, banner, leftOut, update, range, tiles, empty, lists, topList, topNote, recent, recentNote, recentAll, recentList };
 }
 
 function renderLists(top, repo) {
@@ -409,8 +341,6 @@ export function render(root) {
   const repo = repoName();
   renderBanner(page.banner, state);
   renderLeftOut(page.leftOut);
-  renderYours(page.yours);
-  renderApprovals(page.approvals);
   renderUpdate(page.update);
   syncRange(page.range);
   renderTiles(page.tiles, sources, ruleCount, sessionsEver);

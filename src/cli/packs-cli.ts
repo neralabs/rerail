@@ -20,8 +20,6 @@ import { ruleAttachments } from "../engine/storage/schema.js";
 import { activeCoreVersion, installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
-import { approvalKey, packSubject, readApprovals, ruleSubject, type RuleApprovalSubject } from "../engine/catalog/rule-approval.js";
-import { ruleDocumentDigest } from "../engine/stable-json.js";
 import { streamProgress } from "../runtime/progress.js";
 import { workspacePacks, workspaceStartState, type WorkspacePacks } from "../runtime/repository-start.js";
 import {
@@ -114,35 +112,17 @@ function takeoverProblem(removed: readonly string[], home: string): string | und
 
 /**
  * The warning `rerail packs add` prints for a pack it installed that is not one of Rerail's own, or that came from a
- * folder or tarball whatever its `package.json` calls it: nothing has vetted it, so its rules run in Log until a person
- * approves this version, and from then on what it says reaches the coding agent.
+ * folder or tarball whatever its `package.json` calls it: nothing has vetted it, and its rules' steer text reaches the
+ * coding agent at once.
  */
 function unreviewedWarning(pack: PackVersion, localSource: RulePackLocalSource | undefined): string {
   const what = localSource === undefined ? "is not one of Rerail's packs" : `was installed from the ${localSource.kind} ${clean(localSource.path)}, not from npm`;
   return `${clean(pack.packageName)}@${clean(pack.version)} ${what}, and Rerail has not reviewed it. `
-    + "Its rules run in Log until a person reads them and approves this version "
-    + `(rerail rules approve ${clean(pack.packageName)}); from then on, in every repository that adds it, their steer text reaches the coding agent.`;
+    + "Its rules run as they are set, so in every repository that adds it, their steer text reaches the coding agent.";
 }
 
 function write(lines: readonly string[]): void {
   process.stdout.write(lines.length === 0 ? "" : `${lines.join("\n")}\n`);
-}
-
-/** The approvals recorded in `home`'s database, without creating it; none when there is no database yet. */
-function approvalsIn(home: string): ReadonlySet<string> {
-  const path = join(home, RERAIL_DATABASE_FILE);
-  if (!existsSync(path)) return new Set();
-  const database = openRerailDatabase(path, { readonly: true });
-  try {
-    return readApprovals(database);
-  } finally {
-    database.$client.close();
-  }
-}
-
-/** Why `subject` steers no one yet, with what approves it, or "" when it needs no approval or has it. */
-function waitingNote(subject: RuleApprovalSubject | undefined, name: string, approvals: ReadonlySet<string>): string {
-  return subject === undefined || approvals.has(approvalKey(subject)) ? "" : `  waiting for approval, runs in Log until then: rerail rules approve ${clean(name)}`;
 }
 
 /** The line under a pack whose rules `ids` this Rerail no longer runs: how many, which, and what runs them again. */
@@ -153,13 +133,11 @@ function notRunNote(ids: readonly string[]): string {
 
 /**
  * The packs installed in `home` and those left out, as `rerail packs list` prints them. A pack installed from a folder
- * or tarball says so, with its path: its name is whatever that folder's `package.json` says, published by no one. A
- * pack waiting for a person's approval says so, with the command that approves it.
+ * or tarball says so, with its path: its name is whatever that folder's `package.json` says, published by no one.
  */
 function installedLines(home: string): string[] {
   const catalog = loadRuleCatalog(home);
   const packs = [...catalog.packs.values()];
-  const approvals = approvalsIn(home);
   const lines = packs.length === 0
     ? [catalog.skipped.length === 0
       ? "No rule packs are installed. `rerail packs recommend` suggests them for what a repository is built with."
@@ -167,12 +145,10 @@ function installedLines(home: string): string[] {
     : packs.flatMap(pack => {
       const name = pack.packageName === null ? pack.id : rulePackShortName(pack.packageName);
       const from = pack.localSource === undefined ? "" : `  (from the ${pack.localSource.kind} ${clean(pack.localSource.path)})`;
-      const waiting = waitingNote(packSubject(catalog, pack), pack.packageName ?? pack.id, approvals);
       const notRun = pack.rules.filter(rule => catalog.notRun.has(rule.id)).map(rule => rule.id);
       const startOn = rulesStartingOn(pack, catalog.notRun);
       return [
         `  ${clean(name)}@${clean(pack.version ?? "?")}  ${clean(pack.name)}: ${startOn} of ${pack.rules.length} rules start on${from}`,
-        ...(waiting === "" ? [] : [`  ${waiting}`]),
         ...(notRun.length === 0 ? [] : [`    ${notRunNote(notRun)}`]),
       ];
     });
@@ -214,15 +190,10 @@ function worktreeLines(home: string, checkoutRoot: string): string[] {
   const rules = pack !== undefined && isWorktreePack(pack) ? pack.rules : [];
   const directory = worktreeRulesDirectory(checkoutRoot);
   const notRunning = rules.length === 0 ? undefined : notRunningLine(home, checkoutRoot);
-  const approvals = approvalsIn(home);
   return [
     `This worktree's own rules, in ${clean(directory)} (pack ${WORKTREE_PACK_ID}, here only): ${rules.length}`,
     ...(notRunning === undefined ? [] : [notRunning]),
-    ...rules.map(rule => {
-      const document = catalog.documents.get(rule.id);
-      const waiting = waitingNote(document === undefined ? undefined : ruleSubject(rule.id, ruleDocumentDigest(document)), rule.id, approvals);
-      return `  ${clean(rule.id)} (${rule.kind}, ${rule.mode})${waiting === "" ? "" : `\n  ${waiting}`}`;
-    }),
+    ...rules.map(rule => `  ${clean(rule.id)} (${rule.kind}, ${rule.mode})`),
     ...catalog.skipped.slice(installed.skipped.length)
       .map(skipped => `  left out: ${clean(relative(directory, skipped.path) || skipped.path)}: ${clean(skipped.reason)}`),
   ];
@@ -644,15 +615,14 @@ function list(args: readonly string[], usage: () => string, store: PackStore): n
 
 /**
  * What a moved pack's line adds, in parentheses: the tag npm has it under when that is not the update channel (`next`,
- * for a pack the channel has no version of), and, for a third party's pack, that its new version waits for a person's
- * approval, its rules running in Log until then.
+ * for a pack the channel has no version of), and, for a third party's pack, that Rerail has not reviewed its new version.
  */
 function packUpdateNotes(pack: PackUpdate, channel: string): string {
   const notes = [
     ...pack.tag === channel ? [] : [`from ${clean(pack.tag)}`],
     ...rulePackPublisher(pack.packageName) === RERAIL_PUBLISHER
       ? []
-      : [`Rerail has not reviewed it: its rules run in Log until you approve this version, rerail rules approve ${clean(pack.packageName)}`],
+      : ["Rerail has not reviewed it"],
   ];
   return notes.length === 0 ? "" : ` (${notes.join("; ")})`;
 }

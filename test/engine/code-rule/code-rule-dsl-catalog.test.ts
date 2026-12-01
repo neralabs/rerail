@@ -30,7 +30,6 @@ import { applyCodeRuleConfig } from "../../../src/engine/code-rule/code-rule-opt
 import { setRepositoryStarted } from "../../../src/runtime/index.js";
 import { addAttachment, loadCheckoutRuleSet, ruleConfigurationSignature, setRuleSetting } from "../../../src/engine/catalog/rule-configuration.js";
 import { upsertLibraryRule } from "../../../src/engine/catalog/rule-library.js";
-import { approve, packSubject, ruleSubject } from "../../../src/engine/catalog/rule-approval.js";
 import { setUpTestRepository, testCodeRuleCatalog } from "../../support/repository-rules.js";
 import { startTestRepository } from "../../support/started-repository.js";
 import { validateCodeRule } from "../../../src/engine/rules.js";
@@ -140,8 +139,7 @@ describe("checkout code-rule catalog", () => {
     const database = openRerailDatabase(databasePath);
     const catalogs = new CheckoutCatalogs(databasePath, { capabilities });
     try {
-      const apiOnly = upsertLibraryRule(database, loadRuleCatalog(), rule("test:api-only"), "code");
-      approve(database, ruleSubject("test:api-only", apiOnly.payloadHash));
+      upsertLibraryRule(database, loadRuleCatalog(), rule("test:api-only"), "code");
       addAttachment(database, { repositoryKey: key, folder: "api", sourceKind: "library_rule", sourceId: "test:api-only" });
       setRuleSetting(database, { owner: { kind: "repository", repositoryKey: key }, folder: "legacy", targetKind: "rule", targetId: "test:everywhere", on: false, mode: null });
       setRuleSetting(database, { owner: { kind: "checkout", checkoutPath: root }, folder: "web", targetKind: "rule", targetId: "test:everywhere", on: null, mode: "log" });
@@ -324,9 +322,6 @@ describe("checkout code-rule catalog", () => {
     const ruleCatalog = loadRuleCatalog();
     const catalogs = new CheckoutCatalogs(databasePath, { ruleCatalog });
     try {
-      // A pack linked from a folder runs in Log until a person approves it, as `rerail rules approve` does here.
-      const subject = packSubject(ruleCatalog, ruleCatalog.packs.get("valid")!);
-      if (subject !== undefined) approve(catalogs.database, subject);
       for (const root of [first, second]) catalogs.refresh(root);
       const rules = (root: string) => loadCheckoutRuleSet(
         catalogs.database, ruleCatalog, catalogs.checkout(root)!, { started: true, setUp: true, startedBy: "repository" }, catalogs.ownerCheckoutPaths(root).slice(1),
@@ -434,7 +429,6 @@ describe("checkout code-rule catalog", () => {
         ["a rule in the library that nothing attaches", () => upsertLibraryRule(database, loadRuleCatalog(), rule("test:api-only"), "code")],
         ["its attachment", () => addAttachment(database, { repositoryKey: key, folder: "api", sourceKind: "library_rule", sourceId: "test:api-only" })],
         ["its next revision", () => upsertLibraryRule(database, loadRuleCatalog(), rule("test:api-only", 2), "code")],
-        ["an approval", () => approve(database, ruleSubject("test:api-only", upsertLibraryRule(database, loadRuleCatalog(), rule("test:api-only", 2), "code").payloadHash))],
         ["a rule of the checkout's own", () => {
           mkdirSync(join(nested, ".rerail", "rules"), { recursive: true });
           writeFileSync(join(nested, ".rerail", "rules", "own.json"), JSON.stringify(rule("test:own")));
