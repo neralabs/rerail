@@ -7151,6 +7151,11 @@ impl Csr {
             None => self.chain.map(|i| &rel.chains[i]),
         }
     }
+    /// Whether a probe of a view by it reads `get`'s places among the view's rows (`cands::candidates`' last branch):
+    /// no order, keyed rows, composite or sorted read, and not its source's index. A join class reads them so too.
+    pub(super) fn walks_places(&self, rel: &InRel) -> bool {
+        rel.view.is_some() && !self.source && !self.composite && !self.sorted && !self.keyed && self.runs(rel).is_none()
+    }
     /// `key` holds the values of `cols`, in order. Its rows of the key; for an index in the block (`block`), its
     /// bucket's rows, a key's candidates, which the reader checks (`exact`).
     fn get<'a>(&'a self, rel: &InRel, key: &[i64]) -> &'a [u32] {

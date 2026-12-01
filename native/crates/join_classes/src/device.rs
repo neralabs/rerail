@@ -2904,7 +2904,7 @@ mod tests {
         let a = base(&ab, 5_000);
         let out = Out::new(2, 16);
         let read = |s| Read { src: Src::Slot(s), doc: false };
-        let map = crate::parts::MapSetup { binds: vec![(read(2), 3)] };
+        let map = crate::parts::MapSetup { binds: vec![(read(2), 3)], docs: None };
         Join::<(Scan, crate::Map, crate::Emit)>::run::<4>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &map, &EmitSetup { slots: vec![1, 3], out: &out });
         assert_eq!(out.len(), 5_000);
         let held_rows = [0, 0, 1, 1, 2, 2, 6, 4, 9, 9];
