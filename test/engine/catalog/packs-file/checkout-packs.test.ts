@@ -2,19 +2,17 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { listedPackCatalog, sessionRuleCatalog } from "../../../../src/engine/catalog/packs-file/checkout-packs.js";
 import { approve, packSubject } from "../../../../src/engine/catalog/rule-approval.js";
 import { loadRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
 import { loadCheckoutRuleSet } from "../../../../src/engine/catalog/rule-configuration.js";
 import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
-import { experimentVariable } from "../../../../src/engine/experimental-features.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
 
 const roots: string[] = [];
 afterEach(() => {
-  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) removeFolderSync(root);
 });
 
@@ -88,11 +86,6 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
     const broken = listedPackCatalog(loadRuleCatalog(), root);
     expect(broken.packs.has("design-rerail")).toBe(false);
     expect(broken.skipped.at(-1)!.reason).toMatch(/^\.rerail\/packs\.json is not valid JSON/u);
-  });
-
-  it("reads the listed folders whether or not the headless scan's experiment is on", () => {
-    vi.stubEnv(experimentVariable("HEADLESS_SCAN"), "0");
-    expect(listedPackCatalog(loadRuleCatalog(), checkout()).packs.has("design-rerail")).toBe(true);
   });
 
   it("runs a listed folder's rules in its folders only, in Log until a person approves the pack", () => {

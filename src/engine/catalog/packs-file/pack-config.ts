@@ -1,5 +1,5 @@
 /**
- * Internal testing: a declared pack's `config` in `.rerail/packs.json` as option values for its rules. Each option
+ * A declared pack's `config` in `.rerail/packs.json` as option values for its rules. Each option
  * applies to every rule of the pack that declares it, as a rule setting's `config` for that rule over the whole
  * repository (docs/rule-scoping.md), and is checked here against each of them: the file is refused, naming itself, the
  * pack and the option, when no rule of the pack declares an option or a rule does not allow its value. Any reader of

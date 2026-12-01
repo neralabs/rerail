@@ -1,5 +1,5 @@
 /**
- * Internal testing: the packs a checkout's `.rerail/packs.json` keeps in the repository (`path`), in the catalog its
+ * The packs a checkout's `.rerail/packs.json` keeps in the repository (`path`), in the catalog its
  * sessions run (docs/repository-packs.md, "A session on a developer's machine reads it"). Each is read from the
  * checkout's working tree, as `.rerail/rules/` is, at the next event after an edit, and attached at its `folders`, or
  * the whole checkout, without an attachment row. Only the checkout's top level's file is read: a `.rerail` folder

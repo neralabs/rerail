@@ -1,7 +1,7 @@
 # Rule packs declared in the repository
 
-Status: the design the Rerail owners settled in review. In internal testing, the headless `rerail scan` reads the file
-as described here (`src/engine/catalog/packs-file/`, `src/cli/scan-packs.ts`), `config` included. For everyone, sessions
+Status: the design the Rerail owners settled in review. The headless `rerail scan` reads the file
+as described here (`src/engine/catalog/packs-file/`, `src/cli/scan-packs.ts`), `config` included. Sessions
 run the packs it keeps in the repository (`checkout-packs.ts`), and set-up offers the whole configuration ([Set-up](#set-up-and-a-repositorys-own-configuration));
 the rest of the session design below is a later change.
 
@@ -222,8 +222,8 @@ one, so that a repository's tuning reaches every machine as its packs do.
 
 ## The change
 
-The headless `rerail scan` stays behind `RERAIL_EXPERIMENTAL_HEADLESS_SCAN`. What reads the file outside it (sessions,
-set-up, `rerail rules approve`) is on for everyone.
+On for everyone: the headless `rerail scan`, sessions, set-up and `rerail rules approve` read the file without a
+variable.
 
 1. This note.
 2. `rerail scan` reads the file as above, `folders` included, with tests: two fresh Rerail homes scanning the same

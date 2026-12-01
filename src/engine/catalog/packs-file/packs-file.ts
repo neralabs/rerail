@@ -1,5 +1,5 @@
 /**
- * Internal testing: `.rerail/packs.json`, the rule packs a repository enables, declared in the repository so every
+ * `.rerail/packs.json`: the rule packs a repository enables, declared in the repository so every
  * machine that scans a commit runs the same packs (docs/repository-packs.md). A published pack is named by its id or
  * package name at one exact version; a pack kept in the repository by its folder, relative to the repository's root.
  * Either may name the folders it judges (`folders`); without them it judges the whole repository. Either may set

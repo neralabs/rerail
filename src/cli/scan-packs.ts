@@ -1,5 +1,5 @@
 /**
- * Internal testing: the packs a headless `rerail scan` runs when the repository declares them in `.rerail/packs.json`
+ * The packs a headless `rerail scan` runs when the repository declares them in `.rerail/packs.json`
  * (docs/repository-packs.md). The file, and every pack it keeps in the repository, come from the tree the scan's rules
  * come from: the working tree, or the `--rules-ref` commit, and so do the option values it sets for a pack's rules.
  * A published pack is installed at its exact version into the scan's own folder, never the Rerail home's, so what the

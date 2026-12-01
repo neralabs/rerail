@@ -6,13 +6,11 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { runHeadlessScan, type ScanReport } from "../../src/cli/headless-scan.js";
 import { runRuleApproveCommand } from "../../src/cli/rule-approval-cli.js";
 import type { PackStore } from "../../src/setup/index.js";
-import { withExperiments } from "../support/environment/experiments.js";
 import { installPackDirectory, versionOf } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
 
-withExperiments("HEADLESS_SCAN");
 const roots: string[] = [];
 const fileHome = process.env.RERAIL_HOME;
 afterEach(() => {

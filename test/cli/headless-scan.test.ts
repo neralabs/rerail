@@ -18,7 +18,7 @@ import { setUpTestRepository } from "../support/repository-rules.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
 
-withExperiments("HEADLESS_SCAN", "REMOTE_SINK");
+withExperiments("REMOTE_SINK");
 
 const roots: string[] = [];
 afterEach(() => {

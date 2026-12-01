@@ -1,5 +1,5 @@
 /**
- * Internal testing: the headless `rerail scan` (no `--session`). It audits one checkout in this process, with no daemon
+ * The headless `rerail scan` (no `--session`). It audits one checkout in this process, with no daemon
  * and no session, and reports a stable JSON document (`rerail.scan/1`, docs/headless-scan.md) a CI job or another tool
  * can read. Nothing is added to the Rerail database's session history: the audit is recorded in memory. (With the
  * home's configuration it opens that database as the daemon would, which applies this version's schema to it.)
