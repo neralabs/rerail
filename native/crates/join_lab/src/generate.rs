@@ -242,21 +242,21 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
         for (j, p) in c.iter().enumerate() {
             let b = format!("b{j}");
             match p.as_str() {
-                "Scan" => f.push_str(&format!("        live = cp_scan(&parts[{j}], {b}, t, s, &pr CPX_ARGS);\n        cp_passed(&parts[{j}], ctl, &pr, lane __UKL_ARGS);\n")),
-                "Filter" => f.push_str(&format!("        live = cp_filter(&parts[{j}], live, s, &pr);\n        cp_passed(&parts[{j}], ctl, &pr, lane __UKL_ARGS);\n")),
+                "Scan" => f.push_str(&format!("        live = cp_scan(&parts[{j}], {b}, t, s, &pr CPX_ARGS CPV_ARGS);\n        cp_passed(&parts[{j}], ctl, &pr, lane __UKL_ARGS);\n")),
+                "Filter" => f.push_str(&format!("        live = cp_filter(&parts[{j}], live, s, &pr CPV_ARGS);\n        cp_passed(&parts[{j}], ctl, &pr, lane __UKL_ARGS);\n")),
                 "Map" => f.push_str(&format!("        if (live) cp_map(&parts[{j}], s);\n")),
                 "Pass" => {}
-                "Semi" => f.push_str(&format!("        live = live && cp_screen(&parts[{j}], s, AB) && cp_exists(&parts[{j}], {b}, s CPX_ARGS);\n")),
-                "Anti" => f.push_str(&format!("        live = live && (!cp_screen(&parts[{j}], s, AB) || !cp_exists(&parts[{j}], {b}, s CPX_ARGS));\n")),
-                "Agg" => f.push_str(&format!("        live = live && cp_agg(&parts[{j}], {b}, s, ctl, cp_screen(&parts[{j}], s, AB) CPX_ARGS);\n")),
+                "Semi" => f.push_str(&format!("        live = live && cp_screen(&parts[{j}], s, AB) && cp_exists(&parts[{j}], {b}, s CPX_ARGS CPV_ARGS);\n")),
+                "Anti" => f.push_str(&format!("        live = live && (!cp_screen(&parts[{j}], s, AB) || !cp_exists(&parts[{j}], {b}, s CPX_ARGS CPV_ARGS));\n")),
+                "Agg" => f.push_str(&format!("        live = live && cp_agg(&parts[{j}], {b}, s, ctl, cp_screen(&parts[{j}], s, AB) CPX_ARGS CPV_ARGS);\n")),
                 "MadeText" => f.push_str(&format!("        live = live && cp_made_text(&parts[{j}], s, tx, atoms, AB);\n")),
                 "TextIs" | "TextOp" => f.push_str(&format!("        live = live && cp_text_op(&parts[{j}], s, tx, atoms, AB);\n")),
                 "Func" => f.push_str(&format!("        live = cp_func(&parts[{j}], {b}, live, s, tx, atoms, AB, autos, vc, l, lane, rxs CPX_ARGS __UKL_ARGS);\n")),
                 "Probe" => {
                     phase += 1;
-                    f.push_str(&format!("        cp_probe_out(&parts[{j}], {b}, live && cp_screen(&parts[{j}], s, AB), s, q, ctl, {phase}u, l, lane, part, base CPX_ARGS);\n"));
+                    f.push_str(&format!("        cp_probe_out(&parts[{j}], {b}, live && cp_screen(&parts[{j}], s, AB), s, q, ctl, {phase}u, l, lane, part, base CPX_ARGS CPV_ARGS);\n"));
                     f.push_str(&format!("    }} else if (phase == {phase}u) {{\n"));
-                    f.push_str(&format!("        live = cp_probe_in(&parts[{j}], {b}, q, ctl, {phase}u, t, s, &pr CPX_ARGS);\n"));
+                    f.push_str(&format!("        live = cp_probe_in(&parts[{j}], {b}, q, ctl, {phase}u, t, s, &pr CPX_ARGS CPV_ARGS);\n"));
                     f.push_str(&format!("        cp_passed(&parts[{j}], ctl, &pr, lane __UKL_ARGS);\n"));
                 }
                 _ => unreachable!("a device part"),

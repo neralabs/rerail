@@ -138,8 +138,32 @@ pub struct ClassPart {
     pub atoms_ref: u64,
     pub autos_ref: u64,
     pub kept_ref: u64,
+    /// A view read in place (`viewed`; `vdir` 0: a relation's part): its directory's reference, its walk's table's (a
+    /// `has` axis's set, set by the run; `node`'s table by kind), its read (1 + `device_chunk::VIEW_*`), its walk
+    /// (`CPW_*`), its rows, a `has` axis's set's size and axis (`HAS_AXIS`). `ndir`: the node view a node's text is read
+    /// through, 0 none.
+    pub vdir: u64,
+    pub vset: u64,
+    pub vkind: u32,
+    pub vwalk: u32,
+    pub vrows: u32,
+    pub vnset: u32,
+    pub ndir: u64,
 }
-const _: () = assert!(std::mem::size_of::<ClassPart>() == 2600);
+const _: () = assert!(std::mem::size_of::<ClassPart>() == 2640);
+
+/// A view part's walks (`ClassPart::vwalk`, `parts.uglykl`'s `CPW_*`; the program's `DevIndex::walk`): every row, its
+/// keys compared on each; `child` or `field` by its parent; a `has` axis by its node (a climb) or its ancestor (the
+/// subtree); a row by its own id; `node` by its kind; `def_unit` by its unit.
+pub const CPW_ROWS: u32 = 0;
+pub const CPW_PARENT: u32 = 1;
+pub const CPW_HAS_UP: u32 = 2;
+pub const CPW_HAS_DOWN: u32 = 3;
+pub const CPW_OWN: u32 = 4;
+pub const CPW_KIND: u32 = 5;
+pub const CPW_UNIT: u32 = 6;
+/// A walked axis's kind in its set's size's top bits (`<ukl/view_walks.h>`'s `VW_HAS_AXIS`, `metal_join::HAS_AXIS`).
+pub const HAS_AXIS: u32 = 30;
 
 /// A capture group's scratch a SIMD group has, in words (`parts.uglykl`'s `CP_RX_WORDS`): a program needing more is
 /// not the device's.
@@ -650,6 +674,21 @@ impl ClassPart {
         self
     }
 
+    /// A part over a view read in place (decision 0353 step 4d): its directory's reference `dir` (`ViewInPlace::dir_ref`),
+    /// its read `kind` (1 + `device_chunk::VIEW_*`), its `rows`, and how a binding's candidates are found (`walk`,
+    /// `CPW_*`; `table`, `node`'s table by kind's reference for `CPW_KIND`). Its columns `cols` are the view's. A `has`
+    /// axis's set (`CPW_HAS_UP`, `CPW_HAS_DOWN`) is its run's to make (`vset`), of `nset` kinds with its axis
+    /// (`HAS_AXIS`).
+    pub fn viewed(mut self, dir: u64, kind: u32, rows: u32, walk: u32, table: u64, nset: u32) -> ClassPart {
+        (self.vdir, self.vkind, self.vrows, self.vwalk, self.vset, self.vnset) = (dir, kind, rows, walk, table, nset);
+        self
+    }
+
+    /// Whether it reads a view in place (`viewed`): no block of its own.
+    pub fn is_view(&self) -> bool {
+        self.vdir != 0
+    }
+
     /// An emit's into a lattice head (`run_rounds`' `HeadRun::lat`): its rows folded by key, not made distinct.
     pub fn lattice(mut self, lat: Lattice) -> ClassPart {
         (self.lat, self.lafter, self.ltop) = (lat.code + 1, lat.after.unwrap_or(NONE), lat.top);
@@ -735,14 +774,24 @@ pub fn reads_block(name: &str) -> bool {
 /// The device's kernel of chain `i` (`BUILT[i]`) alone: the joins' common part, the relation's reads written once,
 /// the parts, and the generated kernels with `CLASS_<i>` defined.
 #[cfg(feature = "device")]
-pub fn source(i: usize) -> String {
+pub fn source(i: usize, views: Option<&ViewBinds>) -> String {
+    // A rule that reads views in place: the views' reads, and the program's walks of them (`<ukl/view_walks.h>`),
+    // compiled for their tape format (`ViewBinds::prelude`).
+    let viewed = views.map_or(String::new(), |v| format!("#define CP_VIEWS 1\n#define CLIF_VIEW_SPACE UKL_GLOBAL\n{}#include <ukl/reads/view.h>\n#include <ukl/view_walks.h>\n", v.prelude));
     format!(
-        "#define CLASS_{i} 1\n{}{}{}{}",
+        "#define CLASS_{i} 1\n{}{}{viewed}{}{}",
         rerail_accel_gpu::gpu::join::COMMON,
         rerail_blocks::RELATION_READS,
         include_str!("parts.uglykl"),
         include_str!("classes.uglykl")
     )
+}
+
+/// Class `i`'s kernel, of a rule reading `views` in place or none: a library of its own a tape format.
+#[cfg(feature = "device")]
+fn class_pipe(i: usize, views: Option<&ViewBinds>) -> Result<std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>, String> {
+    let lib = views.map_or(format!("class{i}"), |v| format!("class{i}v{}", v.format));
+    rerail_accel_gpu::gpu::join::pipeline(&lib, &format!("class_{i}"), || source(i, views))
 }
 
 /// What a class's run on the device did: its rows out, each part's rows out (its place in the chain; then the rows
@@ -766,7 +815,7 @@ pub struct Ran {
 /// (`run_stratum`); `Ran::rows` counts its rows.
 #[cfg(feature = "device")]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
-    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new() }], &[HeadRun { block: head_block, rel: head, held, rows: 0, sort: None, lat: None }])?;
+    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None }], &[HeadRun { block: head_block, rel: head, held, rows: 0, sort: None, lat: None }])?;
     Ok(Ran { rows: s.rows[0], over: s.over, counts: s.counts.into_iter().next().unwrap_or_default(), passed: s.passed.into_iter().next().unwrap_or_default(), launches: s.launches, seconds: s.seconds })
 }
 
@@ -794,6 +843,24 @@ pub struct RuleRun<'a> {
     /// The blocks its parts' screens lie in (`ClassPart::screened`), bound among its slots with every other block it
     /// reads (`Slots`, `UKL_BLOCKS`, decision 0749).
     pub screens: Vec<&'a Block>,
+    /// The views its parts read in place (`ClassPart::viewed`): their reads' buffers, bound among its slots, and the
+    /// tape format its kernel is compiled for. None where it reads none.
+    #[cfg(feature = "device")]
+    pub views: Option<&'a ViewBinds>,
+}
+
+/// What a rule's views read in place reach (`RuleRun::views`; the program's `DevRel::resident_in`): the buffers of their
+/// directories, tapes and sources, the binary's own memory they read (the codes' directory), and their batches' caches,
+/// which their reads write; each bound among its slots (`Slots`). Its kernel is compiled for their tape format, with
+/// `prelude` before it (the program's `view_source`: 0, several, each view telling its own).
+#[cfg(feature = "device")]
+#[derive(Clone, Default)]
+pub struct ViewBinds {
+    pub format: u32,
+    pub prelude: String,
+    pub reads: Vec<rerail_device::device::Buffer>,
+    pub fixed: Vec<rerail_device::device::Buffer>,
+    pub caches: Vec<rerail_device::device::Buffer>,
 }
 
 /// A hashed index the classes build in their launch, in room reserved in a block a rule reads
@@ -1101,7 +1168,7 @@ fn ref_of(b: &Block, at: usize) -> Result<u64, String> {
 fn named_blocks(parts: &mut [ClassPart], r: &RuleRun<'_>, head: &Block, held: &Block) -> Result<(), String> {
     let mut blocks = r.blocks.iter();
     for (p, n) in parts.iter_mut().zip(r.chain) {
-        if reads_block(n) {
+        if reads_block(n) && !p.is_view() {
             p.blk = desc_of(blocks.next().ok_or("a part that reads a block of no block")?)?;
         }
     }
@@ -1128,6 +1195,21 @@ fn slots_of(rules: &[&RuleRun<'_>], heads: &[HeadRun<'_>], pass: &rerail_accel_g
         if let Some(a) = r.atoms {
             all.push(a.dir.clone());
             all.extend(a.slots.iter().cloned());
+        }
+        // Its views' reads' (the program's `DevRel::resident_in`): the binary's own memory they read named by a fixed
+        // descriptor, as the program's binds name it (`Binds::new`).
+        if let Some(v) = r.views {
+            for b in &v.fixed {
+                let c = b.contents().cast::<u8>();
+                if rerail_blocks::ledger::of_address(c as usize).is_none() && rerail_device::shared::opened().is_some_and(|s| s.holds_static(c as usize)) {
+                    rerail_blocks::descriptor::fixed(c, b.length() as usize);
+                }
+            }
+            all.extend(v.reads.iter().chain(&v.fixed).chain(&v.caches).cloned());
+            pass.use_read_fixed(&v.fixed.iter().collect::<Vec<_>>());
+            for c in &v.caches {
+                pass.use_read_write(c);
+            }
         }
         let mut bufs: Vec<rerail_device::device::Buffer> = Vec::new();
         let mut row = [0u32; 2 * BLOCK_SLOTS];
@@ -1341,7 +1423,7 @@ impl Launch {
             if parts.len() != chain.len() + 1 {
                 return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
             }
-            let reads = chain.iter().filter(|n| reads_block(n)).count();
+            let reads = chain.iter().zip(parts).filter(|(n, p)| reads_block(n) && !p.is_view()).count();
             if blocks.len() != reads {
                 return Err(format!("{} blocks for {reads} parts that read one", blocks.len()));
             }
@@ -1352,13 +1434,13 @@ impl Launch {
                 return Err("an emit's rows held and the block they are in, given together or not at all".into());
             }
             let first = chain.iter().position(|n| reads_block(n)).filter(|&j| chain[j] == "Scan").ok_or("a chain whose first part is no scan")?;
-            let pipe = pipeline(&format!("class{i}"), &format!("class_{i}"), || source(i))?;
+            let pipe = class_pipe(i, r.views)?;
             let mut parts = number_passed(chain, parts)?;
             named_blocks(&mut parts, r, head.block, head.held.unwrap_or(head.block))?;
             // SAFETY: `ClassPart` is plain integers, `repr(C)`.
             let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts.as_slice())) };
             let records = Held::of(bytes.iter().copied())?;
-            preps.push(Prep { phases: 2 + chain.iter().filter(|n| **n == "Probe").count(), rows: scanned(blocks[0], &parts[first]), parts, records, pipe });
+            preps.push(Prep { phases: 2 + chain.iter().filter(|n| **n == "Probe").count(), rows: scanned(blocks.first().copied(), &parts[first]), parts, records, pipe });
         }
         let caps: Vec<usize> = preps.iter().zip(rules).map(|(p, r)| p.rows.max(r.guess).max(TG).next_power_of_two()).collect();
         // The pool first as the queues' guesses together: a phase takes what it needs of it, not a room of its own.
@@ -1715,7 +1797,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         if parts.len() != chain.len() + 1 {
             return Err(format!("{} records for a chain of {} parts and its emit", parts.len(), chain.len()));
         }
-        let reads = chain.iter().filter(|n| reads_block(n)).count();
+        let reads = chain.iter().zip(parts).filter(|(n, p)| reads_block(n) && !p.is_view()).count();
         if blocks.len() != reads {
             return Err(format!("{} blocks for {reads} parts that read one", blocks.len()));
         }
@@ -1739,8 +1821,8 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         if over.is_some() && fp.nkeys != 0 {
             return Err("a first scan keyed by constants over a head".into());
         }
-        let rows = if over.is_some() { 0 } else { scanned(blocks[0], fp) };
-        let pipe = pipeline(&format!("class{i}"), &format!("class_{i}"), || source(i))?;
+        let rows = if over.is_some() { 0 } else { scanned(blocks.first().copied(), fp) };
+        let pipe = class_pipe(i, r.views)?;
         let probes = chain.iter().filter(|n| **n == "Probe").count();
         if heads[r.head].lat.is_some() && probes > LATTICE_PROBES {
             return Err(format!("a chain of {probes} probes into a lattice head (its merge past the control words' phases)"));
@@ -2205,7 +2287,12 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
 /// The rows a first scan's grid covers: its relation's, or where it is keyed by constants (`scan_by`), their
 /// bucket's in its index.
 #[cfg(feature = "device")]
-fn scanned(block: &Block, p: &ClassPart) -> usize {
+fn scanned(block: Option<&Block>, p: &ClassPart) -> usize {
+    // A view's every row, a lane a row (`cp_scan`).
+    if p.is_view() {
+        return p.vrows as usize;
+    }
+    let Some(block) = block else { return 0 };
     let rel = rel_at(block, p.rel);
     if p.nkeys == 0 {
         let to = if p.to != 0 { p.to } else { rel.rows.len() };
@@ -2361,10 +2448,10 @@ mod tests {
             ClassPart::emit(ta, &[0, 2]).unwrap(),
         ];
         let chain: &[&str] = &["Scan", "Probe"];
-        let seeds = [RuleRun { chain: &["Scan"], parts: &seed, blocks: vec![&eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new() }];
+        let seeds = [RuleRun { chain: &["Scan"], parts: &seed, blocks: vec![&eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None }];
         let deltas = [
-            RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new() },
-            RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new() },
+            RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None },
+            RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None },
         ];
         let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None, lat: None }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true, None).expect("runs");
         eprintln!("closure of {n}: rounds {}, launches {}, rows {:?}, counts {:?}", ran.rounds, ran.launches, ran.rows, ran.counts);
@@ -2433,7 +2520,7 @@ mod tests {
             parts.push(ClassPart::text_test(subject, tab as u64, 2, 2, 0, want, None).unwrap());
             parts.push(ClassPart::emit(offset(&hb, h), &[0]).unwrap());
             let chain: &[&str] = if made { &["Scan", "MadeText", "Func"] } else { &["Scan", "Func"] };
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None, indexes: &[], screens: Vec::new() }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None, indexes: &[], screens: Vec::new(), views: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want_rows.len(), ran.counts);
             assert_eq!(device_rows(h, 1), want_rows, "{what}");
             let kept = ran.counts[0][chain.len() - 1];
@@ -2560,7 +2647,7 @@ mod tests {
                 }
             };
             parts.push(ClassPart::emit(offset(&hb, h), &slots).unwrap());
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None, indexes: &[], screens: Vec::new() }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None, indexes: &[], screens: Vec::new(), views: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want.len(), ran.counts);
             assert_eq!(device_rows(h, slots.len()), want, "{what}");
             let c = &ran.counts[0];

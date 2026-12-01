@@ -95,6 +95,10 @@
 // The heads' maps and their words, every part that may read a head takes them.
 #define CPX_PARAMS , UKL_GLOBAL uint32_t* maps, UKL_GLOBAL uint32_t* rnd
 #define CPX_ARGS , maps, rnd
+// The launch's bound blocks (`UKL_BLOCKS`), which a part's reads of a view's row resolve its homes against
+// (`<ukl/view_walks.h>`, decision 0740), taken by every read of a part's columns.
+#define CPV_PARAMS , UklBlocks AB
+#define CPV_ARGS , AB
 
 // A part's record (`device::ClassPart`, its layout asserted there): its stage's fields, as the CPU's setup holds them.
 typedef struct ClassPart {
@@ -166,8 +170,27 @@ typedef struct ClassPart {
     // (`atoms_ref`), the automata's block (`autos_ref`) and the rolling cache (`kept_ref`), each a reference (0 none).
     uint32_t blk, hblk, hheld, blk_pad;
     uint64_t atoms_ref, autos_ref, kept_ref;
+    // A view read in place (decision 0353 step 4d, `ClassPart::viewed`; `vdir` 0: a relation's part): its directory's
+    // reference, its walk's table's (a `has` axis's set, `node`'s table by kind; 0 none), its read (1 + its number,
+    // `device_chunk::VIEW_*`), its walk (`CPW_*`: how a binding's candidates are found, as the program's `DevIndex::walk`),
+    // its rows, and a `has` axis's set's size with its axis in the top bits (`VW_HAS_AXIS`). `ndir`: the node view a
+    // node's text is read through (`Node` operands), 0 none.
+    uint64_t vdir, vset;
+    uint32_t vkind, vwalk, vrows, vnset;
+    uint64_t ndir;
 } ClassPart;
-UKL_STATIC_ASSERT(sizeof(ClassPart) == 2600, "ClassPart: size");
+UKL_STATIC_ASSERT(sizeof(ClassPart) == 2640, "ClassPart: size");
+
+// A view part's walk (`ClassPart::vwalk`, the program's `DevIndex::walk` and `Stage::v_parent`): every row (its keys
+// compared on each), `child` or `field` by its parent, a `has` axis by its node (a climb) or by its ancestor (the
+// subtree), a row by its own id, `node` by its kind, `def_unit` by its unit.
+#define CPW_ROWS 0u
+#define CPW_PARENT 1u
+#define CPW_HAS_UP 2u
+#define CPW_HAS_DOWN 3u
+#define CPW_OWN 4u
+#define CPW_KIND 5u
+#define CPW_UNIT 6u
 
 // A lattice head's fold (`ClassPart::lat`, the program's `LatCode` plus one): min, max, flat, shortlex_min (its values
 // texts, decision 0307).
@@ -207,20 +230,37 @@ UKL_INLINE bool cp_dead(CPP p, CPB b, uint64_t rel, uint32_t row) {
 }
 
 // Column `c` of the part's relation's row `row` (its columns `cols`: a probe's keys', then the rest).
-UKL_INLINE int64_t cp_col(CPP p, CPB b, uint32_t row, uint32_t c) {
+UKL_INLINE int64_t cp_col(CPP p, CPB b, uint32_t row, uint32_t c CPV_PARAMS) {
+#ifdef CP_VIEWS
+    // A view's row read where its tape lies (`vread`, the program's `rget`): a `has` axis's either column its candidate's
+    // id (the column probed is its key by the walk).
+    if (p->vdir != 0ul) {
+        uint32_t memo = VW_NONE;
+        UKL_GLOBAL const ViewDir* d = vw_dir(AB, p->vdir);
+        bool has = p->vwalk == CPW_HAS_UP || p->vwalk == CPW_HAS_DOWN;
+        return vread(AB, has ? 1u : p->vkind, d, row, has ? 1u : p->cols[c], &memo);
+    }
+#endif
     return (int64_t)clif_rel_get(b, p->rel, row, p->cols[c], p->rel);
 }
 
 // A read's value (`RowProg::read`): a column of the row, a slot of the binding, or a constant; its top half if `doc`.
-UKL_INLINE int64_t cp_read(CPP p, CPB b, uint32_t row, UKL_PRIVATE const int64_t* s, uint32_t x) {
+UKL_INLINE int64_t cp_read(CPP p, CPB b, uint32_t row, UKL_PRIVATE const int64_t* s, uint32_t x CPV_PARAMS) {
     uint32_t k = x >> 30, i = x & 0xffffu;
-    int64_t v = k == CP_COL ? cp_col(p, b, row, i) : k == CP_SLOT ? s[i] : p->consts[i];
+    int64_t v = k == CP_COL ? cp_col(p, b, row, i CPV_ARGS) : k == CP_SLOT ? s[i] : p->consts[i];
+    return (x & CP_DOC) != 0u ? v >> 32 : v;
+}
+
+// A read of no row's (`cp_read` of none): a slot of the binding, or a constant; its top half if `doc`.
+UKL_INLINE int64_t cp_val(CPP p, UKL_PRIVATE const int64_t* s, uint32_t x) {
+    uint32_t i = x & 0xffffu;
+    int64_t v = x >> 30 == CP_SLOT ? s[i] : p->consts[i];
     return (x & CP_DOC) != 0u ? v >> 32 : v;
 }
 
 // Key `i`'s value of the binding: a slot's, or a constant.
 UKL_INLINE int64_t cp_key(CPP p, UKL_PRIVATE const int64_t* s, uint32_t i) {
-    return cp_read(p, (CPB)0, 0u, s, p->key[i]);
+    return cp_val(p, s, p->key[i]);
 }
 
 UKL_INLINE int64_t cp_lane(int64_t v, uint32_t w) {
@@ -228,10 +268,10 @@ UKL_INLINE int64_t cp_lane(int64_t v, uint32_t w) {
 }
 
 // Arithmetic `j` (`RowProg::arith_of`): false where the CPU's checked arithmetic has none.
-UKL_INLINE bool cp_arith(CPP p, CPB b, uint32_t row, UKL_PRIVATE const int64_t* s, uint32_t j, UKL_PRIVATE int64_t* out) {
+UKL_INLINE bool cp_arith(CPP p, CPB b, uint32_t row, UKL_PRIVATE const int64_t* s, uint32_t j, UKL_PRIVATE int64_t* out CPV_PARAMS) {
     UKL_GLOBAL const uint32_t* a = p->arith[j];
-    int64_t x = cp_read(p, b, row, s, (a[3] & 1u) != 0u ? p->rpars[a[1]] : p->rcols[a[1]]);
-    int64_t y = cp_read(p, b, row, s, (a[3] & 2u) != 0u ? p->rpars[a[2]] : p->rcols[a[2]]);
+    int64_t x = cp_read(p, b, row, s, (a[3] & 1u) != 0u ? p->rpars[a[1]] : p->rcols[a[1]] CPV_ARGS);
+    int64_t y = cp_read(p, b, row, s, (a[3] & 2u) != 0u ? p->rpars[a[2]] : p->rcols[a[2]] CPV_ARGS);
     uint64_t ux = (uint64_t)x, uy = (uint64_t)y;
     bool min_by_neg = x == (int64_t)0x8000000000000000ul && y == -1;
     bool ok = true;
@@ -261,21 +301,21 @@ UKL_INLINE bool cp_arith(CPP p, CPB b, uint32_t row, UKL_PRIVATE const int64_t* 
 }
 
 // Whether the row passes the program's tests (`RowProg::tested`): pairs of its columns equal.
-UKL_INLINE bool cp_tested(CPP p, CPB b, uint32_t row) {
+UKL_INLINE bool cp_tested(CPP p, CPB b, uint32_t row CPV_PARAMS) {
     for (uint32_t i = 0u; i < p->ntests && i < 8u; i++) {
-        if (cp_col(p, b, row, p->tests[i][0]) != cp_col(p, b, row, p->tests[i][1])) return false;
+        if (cp_col(p, b, row, p->tests[i][0] CPV_ARGS) != cp_col(p, b, row, p->tests[i][1] CPV_ARGS)) return false;
     }
     return true;
 }
 
 // Whether a match is a row out (`RowProg::filter`): its arithmetic binds made, and its operations' last bit; what it saw
 // into `r` (`CPPass`).
-UKL_INLINE bool cp_kept(CPP p, CPB b, uint32_t row, UKL_PRIVATE const int64_t* s, UKL_PRIVATE CPPass* r) {
+UKL_INLINE bool cp_kept(CPP p, CPB b, uint32_t row, UKL_PRIVATE const int64_t* s, UKL_PRIVATE CPPass* r CPV_PARAMS) {
     r->m = 1u;
     for (uint32_t k = 0u; k < p->nbinds && k < 16u; k++) {
         uint32_t x = p->bind_src[k];
         int64_t v;
-        if (x >> 30 == CP_ARITH && !cp_arith(p, b, row, s, x & 0xffffu, &v)) return false;
+        if (x >> 30 == CP_ARITH && !cp_arith(p, b, row, s, x & 0xffffu, &v CPV_ARGS)) return false;
     }
     r->d = 1u;
     if (p->last == CP_NONE && p->npassed == 0u) return true;
@@ -286,8 +326,8 @@ UKL_INLINE bool cp_kept(CPP p, CPB b, uint32_t row, UKL_PRIVATE const int64_t* s
         if (o[0] == 0u) {
             uint32_t w = (o[3] >> 8) & 255u;
             uint32_t right = (o[2] & 0x80000000u) != 0u ? p->rpars[o[2] & 0xffffu] : p->rcols[o[2]];
-            int64_t l = cp_lane(cp_read(p, b, row, s, p->rcols[o[1]]), w);
-            int64_t rr = cp_lane(cp_read(p, b, row, s, right), w);
+            int64_t l = cp_lane(cp_read(p, b, row, s, p->rcols[o[1]] CPV_ARGS), w);
+            int64_t rr = cp_lane(cp_read(p, b, row, s, right CPV_ARGS), w);
             uint32_t cmp = o[3] & 255u;
             bit = (cmp == 0u ? l == rr : cmp == 1u ? l != rr : cmp == 2u ? l < rr : l <= rr) ? 1ul : 0ul;
         } else {
@@ -303,16 +343,16 @@ UKL_INLINE bool cp_kept(CPP p, CPB b, uint32_t row, UKL_PRIVATE const int64_t* s
 }
 
 // The match's binds into their slots (`RowProg::bind`): each made from the binding as it was, then written.
-UKL_INLINE void cp_bind(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s) {
+UKL_INLINE void cp_bind(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s CPV_PARAMS) {
     int64_t vals[16];
     uint32_t n = p->nbinds < 16u ? p->nbinds : 16u;
     for (uint32_t k = 0u; k < n; k++) {
         uint32_t x = p->bind_src[k];
         int64_t v = 0;
         if (x >> 30 == CP_ARITH) {
-            if (!cp_arith(p, b, row, s, x & 0xffffu, &v)) v = 0;
+            if (!cp_arith(p, b, row, s, x & 0xffffu, &v CPV_ARGS)) v = 0;
         } else {
-            v = cp_read(p, b, row, s, x);
+            v = cp_read(p, b, row, s, x CPV_ARGS);
         }
         vals[k] = v;
     }
@@ -393,6 +433,98 @@ UKL_INLINE uint32_t cp_map_at(CPP p, UKL_GLOBAL uint32_t* rnd) {
     return p->map + (p->hdelta != 0u ? (ukl_atomic_poll(&rnd[RND_ROUND]) & 1u) * (p->mmask + 1u) : 0u);
 }
 
+#ifdef CP_VIEWS
+// A view part's reads (`ClassPart::vdir`): the program's own, written once (`<ukl/view_walks.h>`), over the part's
+// directory and walk as a stage's are over its own (`join_stages.uglykl`'s `probe`, `cand_next`, `cand_row`, `matches`).
+
+// The binding's key on the view's column `col` (its keys' columns `cols[..nkeys]`, the view's own), where one is.
+UKL_INLINE bool cp_vkey(CPP p, UKL_PRIVATE const int64_t* s, uint32_t col, UKL_PRIVATE int64_t* key) {
+    bool found = false;
+    int64_t k = 0;
+    for (uint32_t i = 0u; i < p->nkeys && i < 8u; i++) {
+        bool hit = !found && p->cols[i] == col;
+        k = hit ? cp_key(p, s, i) : k;
+        found = found || hit;
+    }
+    *key = k;
+    return found;
+}
+
+// Whether the part is a `has` axis's (`CPW_HAS_UP`, `CPW_HAS_DOWN`), and its walk's `has` (1 a climb, 2 a subtree).
+UKL_INLINE bool cp_vhas(CPP p) { return p->vwalk == CPW_HAS_UP || p->vwalk == CPW_HAS_DOWN; }
+
+// The binding's candidates (`probe`'s, of a view): `lo` to `hi` stepped by `how` (`cp_vnext`), each a row by
+// `cp_vrow`, which `cp_vmatch` checks. Every row where its walk reads none.
+UKL_INLINE void cp_vcands(CPP p, UKL_PRIVATE const int64_t* s, UKL_PRIVATE uint32_t* lo, UKL_PRIVATE uint32_t* hi, UKL_PRIVATE uint32_t* how CPV_PARAMS) {
+    UKL_GLOBAL const ViewDir* d = vw_dir(AB, p->vdir);
+    *lo = 0u; *hi = 0u; *how = 0u;
+    int64_t key = 0, other = 0;
+    if (p->vwalk == CPW_ROWS) { *hi = p->vrows; return; }
+    if (p->vwalk == CPW_PARENT) {
+        if (cp_vkey(p, s, 0u, &key)) vw_by_parent(AB, d, p->vkind, p->vrows, key, lo, hi, how);
+        return;
+    }
+    if (cp_vhas(p)) {
+        // A climb from its node (column 0), the ancestor checked where bound too; a subtree from its ancestor (1).
+        uint32_t has = p->vwalk - 1u;
+        bool both = cp_vkey(p, s, has == 1u ? 1u : 0u, &other);
+        if (cp_vkey(p, s, has == 1u ? 0u : 1u, &key)) vw_by_has(AB, d, (CLIF_BLOCK_SPACE const int64_t*)cp_at(AB, p->vset), p->vnset, has, key, both, other, lo, hi, how);
+        return;
+    }
+    if (p->vwalk == CPW_OWN) {
+        if (cp_vkey(p, s, vw_own_col(p->vkind), &key)) vw_by_own(AB, d, p->vkind, key, lo, hi);
+        return;
+    }
+    if (p->vwalk == CPW_KIND) {
+        if (cp_vkey(p, s, 2u, &key)) vw_by_kind(d, (UKL_GLOBAL const KindTable*)cp_at(AB, p->vset), key, lo, hi);
+        *how = 5u;
+        return;
+    }
+    // By its unit (column 1); unit -1, the roots', every row.
+    if (!cp_vkey(p, s, 1u, &key)) return;
+    if (key == -1) { *hi = p->vrows; return; }
+    vw_by_unit(AB, d, key, lo, hi, how);
+}
+
+// The walk's candidate after `q` (`cand_next`'s).
+UKL_INLINE uint32_t cp_vnext(CPP p, UKL_PRIVATE const int64_t* s, uint32_t how, uint32_t q CPV_PARAMS) {
+    UKL_GLOBAL const ViewDir* d = vw_dir(AB, p->vdir);
+    if (how == 2u) return vw_child_next(AB, d, q);
+    if (how == 6u) return vw_field_next(AB, d, q);
+    if (how == 3u) return vw_has_up(AB, d, q);
+    if (how == 4u) return vw_has_member(AB, d, (CLIF_BLOCK_SPACE const int64_t*)cp_at(AB, p->vset), p->vnset, q) ? vw_has_skip(AB, d, q) : q + 1u;
+    if (how == 8u) {
+        int64_t unit = 0;
+        cp_vkey(p, s, 1u, &unit);
+        return vw_unit_next(AB, d, q, unit);
+    }
+    return q + 1u;
+}
+
+// Candidate `q`'s row (`cand_row`'s): a kind's walk's its segment's entry, else itself.
+UKL_INLINE uint32_t cp_vrow(CPP p, uint32_t how, uint32_t q CPV_PARAMS) {
+    return how == 5u ? vw_kind_row(vw_dir(AB, p->vdir), (UKL_GLOBAL const KindTable*)cp_at(AB, p->vset), q) : q;
+}
+
+// Whether view row `r` holds the binding's keys (`matches`): each key read where the view lies, compared. A `has`
+// axis's candidates hold its key by their making: a row its set admits, its other column's bound node checked; a test of
+// its columns holds for none (an ancestor is strict).
+UKL_INLINE bool cp_vmatch(CPP p, UKL_PRIVATE const int64_t* s, uint32_t r CPV_PARAMS) {
+    if (cp_vhas(p)) {
+        UKL_GLOBAL const ViewDir* d = vw_dir(AB, p->vdir);
+        uint32_t has = p->vwalk - 1u, memo = VW_NONE;
+        int64_t other = 0;
+        bool both = cp_vkey(p, s, has == 1u ? 1u : 0u, &other);
+        return p->ntests == 0u && vw_has_admits(AB, d, (CLIF_BLOCK_SPACE const int64_t*)cp_at(AB, p->vset), p->vnset, has, r) && (!both || vread(AB, 1u, d, r, 1u, &memo) == other);
+    }
+    if (r >= p->vrows) return false;
+    for (uint32_t i = 0u; i < p->nkeys && i < 8u; i++) {
+        if (cp_col(p, (CPB)0, r, i CPV_ARGS) != cp_key(p, s, i)) return false;
+    }
+    return true;
+}
+#endif
+
 // The binding's keys' bucket in the part's index: its first place, and its places' count (high and low words); with
 // no keys, every row (places are row ids).
 UKL_INLINE uint64_t cp_bucket(CPP p, CPB b, UKL_PRIVATE const int64_t* s CPX_PARAMS) {
@@ -418,8 +550,12 @@ UKL_INLINE uint64_t cp_bucket(CPP p, CPB b, UKL_PRIVATE const int64_t* s CPX_PAR
 }
 
 // Whether the index's place `at` holds the binding's keys: its row, else `CP_NONE`.
-UKL_INLINE uint32_t cp_holds(CPP p, CPB b, uint32_t at, UKL_PRIVATE const int64_t* s CPX_PARAMS) {
+UKL_INLINE uint32_t cp_holds(CPP p, CPB b, uint32_t at, UKL_PRIVATE const int64_t* s CPX_PARAMS CPV_PARAMS) {
     uint32_t row;
+#ifdef CP_VIEWS
+    // A view's: the place its walk queued is its row (`cp_probe_out`).
+    if (p->vdir != 0ul) return cp_vmatch(p, s, at CPV_ARGS) ? at : CP_NONE;
+#endif
     if (p->map != CP_NONE) {
         // A head's row of the rows the part reads (its delta, or its rows so far): none of this round's.
         uint32_t e = ukl_atomic_poll(&maps[cp_map_at(p, rnd) + (at & p->mmask)]);
@@ -440,21 +576,30 @@ UKL_INLINE uint32_t cp_holds(CPP p, CPB b, uint32_t at, UKL_PRIVATE const int64_
         if (cp_dead(p, b, p->rel, row)) return CP_NONE;
     }
     for (uint32_t i = 0u; i < p->nkeys && i < 8u; i++) {
-        if (cp_col(p, b, row, i) != cp_key(p, s, i)) return CP_NONE;
+        if (cp_col(p, b, row, i CPV_ARGS) != cp_key(p, s, i)) return CP_NONE;
     }
     return row;
 }
 
 // `Scan`'s row `row` of its relation (a phase's first part, a lane a row; keyed by constants, a lane a place of their
 // bucket): not dead, its tests and program passed, its binds made.
-UKL_INLINE bool cp_scan(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s, UKL_PRIVATE CPPass* r CPX_PARAMS) {
+UKL_INLINE bool cp_scan(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s, UKL_PRIVATE CPPass* r CPX_PARAMS CPV_PARAMS) {
     r->m = 0u;
     r->d = 0u;
+#ifdef CP_VIEWS
+    // A view's every row, a lane a row (the grid its rows), each holding its constant keys (`cp_vmatch`).
+    if (p->vdir != 0ul) {
+        if (!cp_vmatch(p, s, row CPV_ARGS)) return false;
+        if (!cp_tested(p, b, row CPV_ARGS) || !cp_kept(p, b, row, s, r CPV_ARGS)) return false;
+        cp_bind(p, b, row, s CPV_ARGS);
+        return true;
+    }
+#endif
     // Keyed by constants: thread `row` reads place `row` of their bucket (the grid its length, `device::run`).
     if (p->nkeys != 0u) {
         uint64_t g = cp_bucket(p, b, s CPX_ARGS);
         if (row >= (uint32_t)g) return false;
-        row = cp_holds(p, b, (uint32_t)(g >> 32) + row, s CPX_ARGS);
+        row = cp_holds(p, b, (uint32_t)(g >> 32) + row, s CPX_ARGS CPV_ARGS);
         if (row == CP_NONE) return false;
     } else {
         uint32_t from = 0u, to = 0u;
@@ -465,32 +610,44 @@ UKL_INLINE bool cp_scan(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s, UKL_
     }
     if (row >= clif_rel_len(b, p->rel)) return false;
     if (cp_dead(p, b, p->rel, row)) return false;
-    if (!cp_tested(p, b, row) || !cp_kept(p, b, row, s, r)) return false;
-    cp_bind(p, b, row, s);
+    if (!cp_tested(p, b, row CPV_ARGS) || !cp_kept(p, b, row, s, r CPV_ARGS)) return false;
+    cp_bind(p, b, row, s CPV_ARGS);
     return true;
 }
 
 // `Filter`: its program over the binding's slots, its binds made.
-UKL_INLINE bool cp_filter(CPP p, bool live, UKL_PRIVATE int64_t* s, UKL_PRIVATE CPPass* r) {
+UKL_INLINE bool cp_filter(CPP p, bool live, UKL_PRIVATE int64_t* s, UKL_PRIVATE CPPass* r CPV_PARAMS) {
     r->m = 0u;
     r->d = 0u;
-    if (!live || !cp_kept(p, (CPB)0, 0u, s, r)) return false;
-    cp_bind(p, (CPB)0, 0u, s);
+    if (!live || !cp_kept(p, (CPB)0, 0u, s, r CPV_ARGS)) return false;
+    cp_bind(p, (CPB)0, 0u, s CPV_ARGS);
     return true;
 }
 
 // `Map`: each bind's slot made in turn, a later one reading an earlier's.
 UKL_INLINE void cp_map(CPP p, UKL_PRIVATE int64_t* s) {
-    for (uint32_t k = 0u; k < p->nbinds && k < 16u; k++) s[p->bind_slot[k]] = cp_read(p, (CPB)0, 0u, s, p->bind_src[k]);
+    for (uint32_t k = 0u; k < p->nbinds && k < 16u; k++) s[p->bind_slot[k]] = cp_val(p, s, p->bind_src[k]);
 }
 
 // `Semi` and `Anti`: whether the binding's keys have a match whose row passes the tests (`ProbeSetup::exists`).
-UKL_INLINE bool cp_exists(CPP p, CPB b, UKL_PRIVATE const int64_t* s CPX_PARAMS) {
+UKL_INLINE bool cp_exists(CPP p, CPB b, UKL_PRIVATE const int64_t* s CPX_PARAMS CPV_PARAMS) {
+#ifdef CP_VIEWS
+    // A view's: its walk's candidates, each checked.
+    if (p->vdir != 0ul) {
+        uint32_t lo, hi, how;
+        cp_vcands(p, s, &lo, &hi, &how CPV_ARGS);
+        for (uint32_t q = lo; q < hi; q = cp_vnext(p, s, how, q CPV_ARGS)) {
+            uint32_t row = cp_vrow(p, how, q CPV_ARGS);
+            if (cp_vmatch(p, s, row CPV_ARGS) && cp_tested(p, b, row CPV_ARGS)) return true;
+        }
+        return false;
+    }
+#endif
     uint64_t g = cp_bucket(p, b, s CPX_ARGS);
     uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
     for (uint32_t k = 0u; k < n; k++) {
-        uint32_t row = cp_holds(p, b, at + k, s CPX_ARGS);
-        if (row != CP_NONE && cp_tested(p, b, row)) return true;
+        uint32_t row = cp_holds(p, b, at + k, s CPX_ARGS CPV_ARGS);
+        if (row != CP_NONE && cp_tested(p, b, row CPV_ARGS)) return true;
     }
     return false;
 }
@@ -498,18 +655,39 @@ UKL_INLINE bool cp_exists(CPP p, CPB b, UKL_PRIVATE const int64_t* s CPX_PARAMS)
 // `Agg`: the binding's matches (its keys held, its tests passed) folded, as `Agg` folds them: their count, sum,
 // least or most of a column. Bound into its slot, or its slot tested equal to it; a least or most of none, or a sum
 // past 64 bits (`CTL_OVER` set), no row.
-UKL_INLINE bool cp_agg(CPP p, CPB b, UKL_PRIVATE int64_t* s, UKL_GLOBAL uint32_t* ctl, bool screened CPX_PARAMS) {
-    // Its keys its screen refuses (`cp_screen`): no match, its fold of none.
-    uint64_t g = screened ? cp_bucket(p, b, s CPX_ARGS) : 0ul;
-    uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
+UKL_INLINE bool cp_agg(CPP p, CPB b, UKL_PRIVATE int64_t* s, UKL_GLOBAL uint32_t* ctl, bool screened CPX_PARAMS CPV_PARAMS) {
+    // Its keys its screen refuses (`cp_screen`): no match, its fold of none. Its candidates: its bucket's places, each
+    // a row by `cp_holds`; a view's, its walk's (`how` 0: the places `lo..hi` themselves).
+    uint32_t lo = 0u, hi = 0u, how = 0u;
+    bool view = false;
+#ifdef CP_VIEWS
+    view = p->vdir != 0ul;
+    if (view && screened) cp_vcands(p, s, &lo, &hi, &how CPV_ARGS);
+#endif
+    if (!view) {
+        uint64_t g = screened ? cp_bucket(p, b, s CPX_ARGS) : 0ul;
+        lo = (uint32_t)(g >> 32);
+        hi = lo + (uint32_t)g;
+    }
     int64_t cnt = 0, sum = 0, mn = 0, mx = 0;
     bool any = false, over = false;
-    for (uint32_t k = 0u; k < n; k++) {
-        uint32_t row = cp_holds(p, b, at + k, s CPX_ARGS);
-        if (row == CP_NONE || !cp_tested(p, b, row)) continue;
+    for (uint32_t q = lo; q < hi;) {
+        uint32_t row;
+#ifdef CP_VIEWS
+        if (view) {
+            row = cp_vrow(p, how, q CPV_ARGS);
+            row = cp_vmatch(p, s, row CPV_ARGS) ? row : CP_NONE;
+            q = cp_vnext(p, s, how, q CPV_ARGS);
+        } else
+#endif
+        {
+            row = cp_holds(p, b, q, s CPX_ARGS CPV_ARGS);
+            q++;
+        }
+        if (row == CP_NONE || !cp_tested(p, b, row CPV_ARGS)) continue;
         cnt++;
         if (p->agg_kind != 0u) {
-            int64_t x = cp_col(p, b, row, p->agg_col);
+            int64_t x = cp_col(p, b, row, p->agg_col CPV_ARGS);
             int64_t y = (int64_t)((uint64_t)sum + (uint64_t)x);
             over = over || ((sum ^ y) & (x ^ y)) < 0;
             sum = y;
@@ -536,9 +714,23 @@ UKL_INLINE bool cp_agg(CPP p, CPB b, UKL_PRIVATE int64_t* s, UKL_GLOBAL uint32_t
 // prefix sum over the threadgroup, one atomic add a group), each item the binding and its place. Every thread of the
 // group calls it. Past the queue's room, only the length is counted (the host grows the room and launches again).
 UKL_INLINE void cp_probe_out(CPP p, CPB b, bool live, UKL_PRIVATE const int64_t* s, UKL_GLOBAL int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k,
-                             uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* part, UKL_LOCAL uint32_t* base CPX_PARAMS __UKL_PARAMS) {
-    uint64_t g = live ? cp_bucket(p, b, s CPX_ARGS) : 0ul;
-    uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
+                             uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* part, UKL_LOCAL uint32_t* base CPX_PARAMS CPV_PARAMS __UKL_PARAMS) {
+    // Its candidates: its bucket's places `at..at + n`; a view's, its walk's rows (`cp_vcands`), walked once to count
+    // them and once to queue them (no index of the view to read their count from).
+    uint32_t at = 0u, n = 0u, lo = 0u, hi = 0u, how = 0u;
+    bool view = false;
+#ifdef CP_VIEWS
+    view = p->vdir != 0ul;
+    if (view && live) {
+        cp_vcands(p, s, &lo, &hi, &how CPV_ARGS);
+        for (uint32_t c = lo; c < hi; c = cp_vnext(p, s, how, c CPV_ARGS)) n++;
+    }
+#endif
+    if (!view) {
+        uint64_t g = live ? cp_bucket(p, b, s CPX_ARGS) : 0ul;
+        at = (uint32_t)(g >> 32);
+        n = (uint32_t)g;
+    }
     uint32_t total = 0u;
     uint32_t off = join_tg_prefix(n, l, lane, part, &total __UKL_ARGS);
     if (l == 0u) *base = total != 0u ? ukl_atomic_add(&ctl[CTL_QLEN + k], total) : 0u;
@@ -548,25 +740,33 @@ UKL_INLINE void cp_probe_out(CPP p, CPB b, bool live, UKL_PRIVATE const int64_t*
     UKL_GLOBAL uint32_t* qp = cp_pool(q);
     uint32_t head = ukl_atomic_poll(&qp[QP_HEAD]), cap = ukl_atomic_poll(&qp[QP_ROOM]) - head;
     UKL_GLOBAL int64_t* items = q + (uint64_t)head * CP_ITEM;
+    uint32_t walk = lo;
     for (uint32_t j = 0u; j < n && first + j < cap; j++) {
         UKL_GLOBAL int64_t* it = items + (uint64_t)(first + j) * CP_ITEM;
         for (uint32_t c = 0u; c < CP_SLOTS; c++) it[c] = s[c];
-        it[CP_SLOTS] = (int64_t)(at + j);
+        uint32_t place = at + j;
+#ifdef CP_VIEWS
+        if (view) {
+            place = cp_vrow(p, how, walk CPV_ARGS);
+            walk = cp_vnext(p, s, how, walk CPV_ARGS);
+        }
+#endif
+        it[CP_SLOTS] = (int64_t)place;
     }
     ukl_tg_barrier();
 }
 
 // `Probe`'s matches, a phase's first part: item `t` of queue `k` (the binding and a candidate's place), the candidate
 // holding the binding's keys, its tests and program passed, its binds made.
-UKL_INLINE bool cp_probe_in(CPP p, CPB b, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_PRIVATE int64_t* s, UKL_PRIVATE CPPass* r CPX_PARAMS) {
+UKL_INLINE bool cp_probe_in(CPP p, CPB b, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_PRIVATE int64_t* s, UKL_PRIVATE CPPass* r CPX_PARAMS CPV_PARAMS) {
     r->m = 0u;
     r->d = 0u;
     if (t >= cp_qn(ctl, k)) return false;
     UKL_GLOBAL const int64_t* it = q + (cp_qat(ctl, k) + t) * CP_ITEM;
     for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = it[c];
-    uint32_t row = cp_holds(p, b, (uint32_t)it[CP_SLOTS], s CPX_ARGS);
-    if (row == CP_NONE || !cp_tested(p, b, row) || !cp_kept(p, b, row, s, r)) return false;
-    cp_bind(p, b, row, s);
+    uint32_t row = cp_holds(p, b, (uint32_t)it[CP_SLOTS], s CPX_ARGS CPV_ARGS);
+    if (row == CP_NONE || !cp_tested(p, b, row CPV_ARGS) || !cp_kept(p, b, row, s, r CPV_ARGS)) return false;
+    cp_bind(p, b, row, s CPV_ARGS);
     return true;
 }
 
@@ -584,7 +784,7 @@ UKL_INLINE void cp_rows_out(CPP p, bool live, UKL_PRIVATE const int64_t* s, UKL_
     uint32_t head = ukl_atomic_poll(&qp[QP_HEAD]), cap = ukl_atomic_poll(&qp[QP_ROOM]) - head;
     if (live && at < cap) {
         UKL_GLOBAL int64_t* it = q + ((uint64_t)head + at) * CP_ITEM;
-        for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) it[c] = cp_read(p, (CPB)0, 0u, s, p->slots[c]);
+        for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) it[c] = cp_val(p, s, p->slots[c]);
     }
     ukl_tg_barrier();
 }
@@ -1414,7 +1614,7 @@ UKL_INLINE CpTxt cp_txt(CPP p, uint32_t o, UKL_PRIVATE const int64_t* s, UKL_PRI
     x.bl = 0u;
     x.dot = 0u;
     if (d[0] == CPO_NONE) return x;
-    int64_t v = cp_read(p, (CPB)0, 0u, s, d[1]);
+    int64_t v = cp_val(p, s, d[1]);
     if (d[0] == CPO_MADE) {
         uint64_t off = ((uint64_t)v >> 24) & ((1ul << 39) - 1ul);
         uint32_t len = (uint32_t)(v & 0xffffff);
@@ -1426,7 +1626,7 @@ UKL_INLINE CpTxt cp_txt(CPP p, uint32_t o, UKL_PRIVATE const int64_t* s, UKL_PRI
     }
     x.a = cp_val_text(tx, atoms, AB, v, &x.al, held);
     if (d[0] != CPO_SYM) {
-        x.b = cp_val_text(tx, atoms, AB, cp_read(p, (CPB)0, 0u, s, d[2]), &x.bl, held);
+        x.b = cp_val_text(tx, atoms, AB, cp_val(p, s, d[2]), &x.bl, held);
         x.dot = d[0] == CPO_DOT && x.al > 0u ? 1u : 0u;
     }
     return x;
@@ -1599,8 +1799,8 @@ UKL_INLINE bool cp_made_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS) {
         len = lx - places * ly + places * lz;
     } else if (m == CPT_DIGITS) {
         UKL_GLOBAL const uint32_t* d = p->topnd[1];
-        num = cp_read(p, (CPB)0, 0u, s, d[1]);
-        width = d[2] == CP_NONE ? 0 : cp_read(p, (CPB)0, 0u, s, d[2]);
+        num = cp_val(p, s, d[1]);
+        width = d[2] == CP_NONE ? 0 : cp_val(p, s, d[2]);
         width = width < 0 ? 0 : width > 64 ? 64 : width;
         mag = num < 0 ? (uint64_t)0 - (uint64_t)num : (uint64_t)num;
         digits = 1u;
@@ -2062,7 +2262,7 @@ UKL_INLINE bool cp_fn_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, 
     uint32_t ksym = 0u;
     bool keeps = p->ttest != 0u;
     if (keeps) {
-        int64_t kv = cp_read(p, (CPB)0, 0u, s, d[3]);
+        int64_t kv = cp_val(p, s, d[3]);
         keeps = kv >= 0 && kv <= (int64_t)0xffffffffu;
         ksym = (uint32_t)kv;
     }
@@ -2094,12 +2294,12 @@ UKL_INLINE bool cp_fn_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, 
         for (uint32_t i = lx; i > 0u; i--) if (cp_txt_byte(x, i - 1u) == (uint8_t)'/') { to = i - 1u; break; }
     } else if (f == 3u || f == 4u || f == 7u) {
         int64_t a, b;
-        cp_substr_range(f, cp_read(p, (CPB)0, 0u, s, d[1]), cp_read(p, (CPB)0, 0u, s, d[2]), (int64_t)cp_chars(x, lx), &a, &b);
+        cp_substr_range(f, cp_val(p, s, d[1]), cp_val(p, s, d[2]), (int64_t)cp_chars(x, lx), &a, &b);
         from = cp_char_byte(x, lx, a);
         to = cp_char_byte(x, lx, b);
     } else if (f == 13u) {
         // pkg_up(x, k): x to its k-th '.' from its end; empty where it has fewer.
-        int64_t k = cp_read(p, (CPB)0, 0u, s, d[1]);
+        int64_t k = cp_val(p, s, d[1]);
         if (k > 0) {
             int64_t seen = 0;
             to = 0u;
@@ -2210,7 +2410,7 @@ UKL_INLINE int cp_sj_cmp(CPP p, CPB b, uint32_t ra, uint32_t rb CPT_PARAMS) {
     uint32_t nb = p->tstates;
     for (uint32_t i = 1u; i <= nb + 1u; i++) {
         uint32_t c = i <= nb ? i : 0u;
-        int64_t va = cp_col(p, b, ra, cp_sj_col(p, c)), vb = cp_col(p, b, rb, cp_sj_col(p, c));
+        int64_t va = cp_col(p, b, ra, cp_sj_col(p, c) CPV_ARGS), vb = cp_col(p, b, rb, cp_sj_col(p, c) CPV_ARGS);
         if (va == vb) continue;
         if (((p->twant >> c) & 1u) == 0u) return va < vb ? -1 : 1;
         bool h = true;
@@ -2228,7 +2428,7 @@ UKL_INLINE int cp_sj_cmp(CPP p, CPB b, uint32_t ra, uint32_t rb CPT_PARAMS) {
 
 // A string join's x text of row r: its length, written to `o` where `write` (a symbol's text, or a number's decimal).
 UKL_INLINE uint32_t cp_sj_text(CPP p, CPB b, uint32_t r, bool write, UKL_GLOBAL uint8_t* o CPT_PARAMS) {
-    int64_t v = cp_col(p, b, r, cp_sj_col(p, 0u));
+    int64_t v = cp_col(p, b, r, cp_sj_col(p, 0u) CPV_ARGS);
     if ((p->twant & 1u) == 0u) return cp_put_dec(v, write, o);
     bool h = true;
     uint32_t l = 0u;
@@ -2270,8 +2470,8 @@ UKL_INLINE bool cp_strjoin(CPP p, CPB b, bool live, UKL_PRIVATE int64_t* s CPT_P
                 // The least match past `prev` (none yet: any), of the lane's matches, then of the group's.
                 uint32_t mine = CP_NONE;
                 for (uint32_t k = lane; k < n; k += UKL_SIMD_WIDTH) {
-                    uint32_t r = cp_holds(p, b, at + k, f CPX_ARGS);
-                    if (r == CP_NONE || !cp_tested(p, b, r)) continue;
+                    uint32_t r = cp_holds(p, b, at + k, f CPX_ARGS CPV_ARGS);
+                    if (r == CP_NONE || !cp_tested(p, b, r CPV_ARGS)) continue;
                     if (any && cp_sj_cmp(p, b, r, prev CPT_ARGS) <= 0) continue;
                     if (cp_sj_cmp(p, b, r, mine CPT_ARGS) < 0) mine = r;
                 }
@@ -2334,7 +2534,7 @@ UKL_INLINE bool cp_func(CPP p, CPB b, bool live, UKL_PRIVATE int64_t* s CPT_PARA
     // and a lookup that misses makes it; lanes sharing one would spin on each other's making it, so one lane an
     // entry looks first, and the lanes that share it after (as the join program's `row_text_one`).
     UKL_GLOBAL const uint32_t* d = p->topnd[0];
-    int64_t v = live && d[0] == CPO_SYM ? cp_read(p, (CPB)0, 0u, s, d[1]) : -1;
+    int64_t v = live && d[0] == CPO_SYM ? cp_val(p, s, d[1]) : -1;
     bool sym = p->ttest != 0u && v >= 0 && v <= (int64_t)0xffffffffu;
     uint32_t test = p->ttest - 1u, got = 0u;
     uint32_t entry = sym ? (uint32_t)v >> 6 : 0xffffffffu;
