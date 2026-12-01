@@ -293,14 +293,13 @@ fn the_boot_run_on_replicas_moves_only_what_the_host_reads() {
     let (n, bytes) = by.iter().fold((0, 0), |(n, b), m| (n + m.1, b + m.2));
     assert_eq!((n, bytes), (moves, moved), "every move is a host use's, named");
     assert!(by.iter().all(|m| m.0 != "eviction"), "no budget, no eviction: {by:?}");
-    // What may move (measured 2026-12-01 on the M5's Metal: 44 moves, 9.6 MB of 273 MB placed, 7.3 MB of it the
-    // test's own `read` and 2 MB an operator's inputs; the atoms' lookups 183 bytes, the commit's answers 512, each a
-    // range read of the bytes it reads, where the whole copy moved before, 112 MB): the answers, counts and control words the
-    // host reads as they leave a run, its lookups where the relations lie (the names in the atoms, a probe of a
-    // trace's open runs), the test's own reading of the K-form (`Trace::read`), and the inputs of an operator run on
-    // the host, which goes when AD-003 moves the contract's operators into operations. Any other use bringing a block
-    // back fails here, by its name.
-    const MAY_MOVE: [&str; 12] = [
+    // What may move (measured 2026-12-01 on the M5's Metal, 44 moves, 7.5 MB of 273 MB
+    // placed, 7.3 MB of it the test's own `read`, 112 MB before AD-003's range reads): the answers, counts and control
+    // words the host reads as they leave a run, each a range read of the bytes it reads; its lookups where the
+    // relations lie (the names in the atoms by ranges, a probe of a trace's open runs); and the test's own reading of
+    // the K-form (`Trace::read`). L1 reads none of its inputs on the host (`DeltaOp::READS_STATES`). Any other use
+    // bringing a block back fails here, by its name.
+    const MAY_MOVE: [&str; 11] = [
         "the commit's answer",
         "the run's answer: its asks against its names",
         "the blobs' names",
@@ -311,7 +310,6 @@ fn the_boot_run_on_replicas_moves_only_what_the_host_reads() {
         "atoms",
         "a trace's open runs",
         "read",
-        "an operator's inputs",
         "a cache's key",
     ];
     let other: Vec<_> = by.iter().filter(|m| !MAY_MOVE.contains(&m.0)).collect();

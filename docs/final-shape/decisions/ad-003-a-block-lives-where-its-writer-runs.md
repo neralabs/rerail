@@ -438,6 +438,18 @@ lookups 183 bytes (101 MB before), the commit's answers 512 bytes (512 KB). What
 own `read` of the K-form (7.3 MB), an operator's inputs (2 MB, step 3), and three lookups over runs blocks (the blobs'
 names, the asks against their names, a trace's open runs: 180 KB). The replicas test bounds the ranged uses' bytes.
 
+## L1 reads none of its inputs on the host, 2026-12-01
+
+The contract pinned every operator's input heads and want on the host to build their bistates
+(`"an operator's inputs"`), and L1 read only counts from them: whether a port moved, its rows gone and added,
+the want's. An operator now declares whether its delta reads states on the host (`DeltaOp::READS_STATES`, true
+for the contract's test operators). L1's is false: nothing of its inputs is pinned, and its rooms come from the
+host's record of the layers between each port's heads (`Trace::changed_between`, `In::changed`,
+`In::want_changed`): a bound, a row gone and added again counted twice; none gone from the empty state. Its
+partitions are counted by the parts block's count word, read at the host point that already reads the rooms and
+the cache's `held` word. On the M5's Metal the replicas boot run moves 7.5 MB, 7.3 MB of it the test's own
+`read`; `"an operator's inputs"` is no longer an allowed move.
+
 ## Tests
 
 - `rerail_gpu::device::memory_kind_tests`: a CUDA or HIP device's kind by its attributes (the GB10, the V100 on

@@ -440,6 +440,22 @@ impl Trace {
         self.rows_below(dir)
     }
 
+    /// The bound on the rows gone and added between its states at `before` and `after` (`None`: the empty state):
+    /// the host's record of the layers between them, no read (AD-003 step 3: an operator whose work is operations
+    /// sizes them from it). 0 when they are the same state; the whole trace's bound when a layer between them is not
+    /// its chain's (rolled up, or below a resumed head).
+    pub fn changed_between(&self, dir: &Directory, before: Option<BlockId>, after: Option<BlockId>) -> usize {
+        if before == after {
+            return 0;
+        }
+        let at = |h: Option<BlockId>| h.and_then(|h| self.chain.iter().position(|&c| c == h));
+        match (before, at(before), at(after)) {
+            (Some(_), Some(b), Some(a)) if b < a => self.rows[b + 1..=a].iter().sum(),
+            (None, _, Some(a)) if self.from_empty => self.rows[..=a].iter().sum(),
+            _ => self.rows_below(dir),
+        }
+    }
+
     /// The bound on the rows of every layer below the head: the host's record of each it made, and the bytes the
     /// directory holds below a resumed head (a row is at least 4 of them).
     pub(crate) fn rows_below(&self, dir: &Directory) -> usize {

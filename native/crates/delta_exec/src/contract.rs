@@ -198,12 +198,17 @@ pub struct Cx<'c> {
 }
 
 /// A bistate per input port of `P`, read where its layers lie, with the heads it is between (a frozen layer's block
-/// id), and each global between two states.
+/// id), and each global between two states. An operator whose work is all operations (`DeltaOp::READS_STATES`
+/// false) is given no bistate: its inputs are not brought to the host, and it sizes its work by `changed`.
 pub struct In<'t, P> {
     ports: Vec<Bistate<View<'t>>>,
     heads: Vec<(Option<BlockId>, Option<BlockId>)>,
     /// Each port's bound on its rows after (`Trace::bound`: the host's own record, AD-003 B1).
     bounds: Vec<usize>,
+    /// Each port's bound on its rows gone and added between its heads, and the want's (`None`: no want):
+    /// `Trace::changed_between`, the host's own record.
+    changed: Vec<usize>,
+    want_changed: Option<usize>,
     globals: Vec<GlobalIn>,
     want: WantIn,
     of: PhantomData<fn() -> P>,
@@ -220,9 +225,19 @@ impl<'t, P> In<'t, P> {
         self.want
     }
 
-    /// Input port `p`'s bistate.
+    /// Input port `p`'s bound on its rows gone and added between its heads: the host's record, no read.
+    pub fn changed(&self, p: PortIn<P>) -> usize {
+        self.changed[p.0]
+    }
+
+    /// The want's bound on its rows gone and added (`None`: no want, every output wanted): the host's record.
+    pub fn want_changed(&self) -> Option<usize> {
+        self.want_changed
+    }
+
+    /// Input port `p`'s bistate (an operator that reads states on the host, `DeltaOp::READS_STATES`).
     pub fn port(&self, p: PortIn<P>) -> &Bistate<View<'t>> {
-        &self.ports[p.0]
+        self.ports.get(p.0).expect("a port's bistate: its operator reads states (DeltaOp::READS_STATES)")
     }
 
     /// The heads input port `p`'s bistate is between.
@@ -235,9 +250,11 @@ impl<'t, P> In<'t, P> {
         self.globals[g.0]
     }
 
-    /// Whether every input is the identity, by the layers' counts and the globals' (L4's check).
+    /// Whether every input is the identity, by the layers' counts and the globals' (L4's check): the bistates'
+    /// when they were read, else the host's record of the layers between the heads.
     pub fn is_identity(&self) -> bool {
-        self.ports.iter().all(|b| b.is_identity()) && self.globals.iter().all(GlobalIn::is_identity)
+        let ports = if self.ports.len() == self.changed.len() { self.ports.iter().all(|b| b.is_identity()) } else { self.changed.iter().all(|&c| c == 0) };
+        ports && self.globals.iter().all(GlobalIn::is_identity)
     }
 }
 
@@ -501,6 +518,11 @@ pub trait DeltaOp {
     /// What its cache keeps (P§12's `type Cache`).
     type Cache: CacheBody;
 
+    /// Whether its delta reads its ports' and its want's states on the host (a test's operator, the contract's oracle).
+    /// An operator whose work is all operations (L1) reads none: its inputs stay where they lie, and its delta is
+    /// given no bistates (`want` `None`; `In::changed` and `In::want_changed` size its work).
+    const READS_STATES: bool = true;
+
     /// L1: equal to `run` on both sides, diffed. P1: its work follows the deltas. `want` is the demand on its outputs
     /// (`None`: all of them); `asks` its demand on its inputs.
     fn delta(&self, cx: &mut Cx<'_>, ins: &In<'_, Self::Ports>, want: Option<&Bistate<View<'_>>>, cache: &mut CacheW<Self::Cache>, out: &mut Out<Self::Ports>, asks: &mut Asks<Self::Ports>) -> Result<Work, String>;
@@ -744,22 +766,28 @@ impl Instance {
             let work = {
                 let wanted = want.map_or(Vec::new(), |(b, a)| [b, a].into_iter().flatten().collect());
                 let heads: Vec<BlockId> = ins.iter().flat_map(|p| [p.1, p.2]).flatten().chain(wanted).collect();
-                let l = cx.dir.read("an operator's inputs", &heads)?;
-                let table = if validating { l.table().counting(&host_reads) } else { l.table() };
+                // An operator whose work is all operations reads no state on the host: its inputs stay where they lie.
+                let l = if O::READS_STATES { Some(cx.dir.read("an operator's inputs", &heads)?) } else { None };
+                let table = l.as_ref().map(|l| if validating { l.table().counting(&host_reads) } else { l.table() });
                 let mut ports = Vec::with_capacity(ins.len());
-                for (t, b, a) in ins {
-                    let after = t.state(&table, *a)?;
-                    ports.push(match b {
-                        None => Bistate::cold(after),
-                        Some(_) => Bistate::new(t.state(&table, *b)?, after),
-                    });
+                let mut w = None;
+                if let Some(table) = &table {
+                    for (t, b, a) in ins {
+                        let after = t.state(table, *a)?;
+                        ports.push(match b {
+                            None => Bistate::cold(after),
+                            Some(_) => Bistate::new(t.state(table, *b)?, after),
+                        });
+                    }
+                    w = match want {
+                        None => None,
+                        Some((None, a)) => Some(Bistate::cold(self.want.state(table, a)?)),
+                        Some((b, a)) => Some(Bistate::new(self.want.state(table, b)?, self.want.state(table, a)?)),
+                    };
                 }
-                let w = match want {
-                    None => None,
-                    Some((None, a)) => Some(Bistate::cold(self.want.state(&table, a)?)),
-                    Some((b, a)) => Some(Bistate::new(self.want.state(&table, b)?, self.want.state(&table, a)?)),
-                };
-                let input = In { ports, heads: ins.iter().map(|p| (p.1, p.2)).collect(), bounds: ins.iter().map(|p| p.0.bound(cx.dir)).collect(), globals: globals.to_vec(), want, of: PhantomData };
+                let changed = ins.iter().map(|(t, b, a)| t.changed_between(cx.dir, *b, *a)).collect();
+                let want_changed = want.map(|(b, a)| self.want.changed_between(cx.dir, b, a));
+                let input = In { ports, heads: ins.iter().map(|p| (p.1, p.2)).collect(), bounds: ins.iter().map(|p| p.0.bound(cx.dir)).collect(), changed, want_changed, globals: globals.to_vec(), want, of: PhantomData };
                 op.delta(cx, &input, w.as_ref(), &mut cache, &mut out, &mut asks)
             };
             let work = match work {

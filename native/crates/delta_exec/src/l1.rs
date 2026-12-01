@@ -34,7 +34,7 @@ use crate::trace::open_runs;
 use crate::files::{BlobId, DocIds};
 use crate::k0::{DocsIn, DocsOf, RowCols, k0_pass, room_launch, room_read};
 use crate::kform::{self, RELATIONS};
-use rerail_blocks::bistate::{Bistate, Read};
+use rerail_blocks::bistate::Bistate;
 use rerail_blocks::layer::{ColType, Shape};
 use rerail_blocks::relation::View;
 
@@ -159,16 +159,18 @@ impl L1 {
 impl DeltaOp for L1 {
     type Ports = L1Ports;
     type Cache = Sizes;
+    // Its work is operations: its inputs stay where they lie, and the host's record of their layers sizes it.
+    const READS_STATES: bool = false;
 
-    fn delta(&self, cx: &mut Cx<'_>, ins: &In<'_, L1Ports>, want: Option<&Bistate<View<'_>>>, cache: &mut CacheW<Sizes>, out: &mut Out<L1Ports>, asks: &mut Asks<L1Ports>) -> Result<Work, String> {
+    fn delta(&self, cx: &mut Cx<'_>, ins: &In<'_, L1Ports>, _no_states: Option<&Bistate<View<'_>>>, cache: &mut CacheW<Sizes>, out: &mut Out<L1Ports>, asks: &mut Asks<L1Ports>) -> Result<Work, String> {
         let work = Work::default();
         // L1's grain is the document: a wanted relation of a document is all of that document's relations
         // (over-demand at its grain, which D1 allows).
-        if ins.is_identity() && want.is_none_or(Bistate::is_identity) {
+        if ins.is_identity() && ins.want_changed().is_none_or(|c| c == 0) {
             return Ok(work);
         }
         let atoms = ins.global(L1Ports::ATOMS).block;
-        let sel = self.select(cx, ins, want, asks)?;
+        let sel = self.select(cx, ins, asks)?;
         // The documents read: the selection's added rows, joined with the blobs' rows by `docs_of`, at most its room
         // (the host's bound): nothing read before the launches that read them are queued (AD-002).
         let cap = sel.rows_cap;
@@ -220,16 +222,20 @@ impl DeltaOp for L1 {
 
 impl L1 {
     /// The run's selection (`Selected`): one launch.
-    fn select(&self, cx: &mut Cx<'_>, ins: &In<'_, L1Ports>, want: Option<&Bistate<View<'_>>>, asks: &Asks<L1Ports>) -> Result<Selected, String> {
-        let tape = ins.port(L1Ports::TAPE);
+    fn select(&self, cx: &mut Cx<'_>, ins: &In<'_, L1Ports>, asks: &Asks<L1Ports>) -> Result<Selected, String> {
         let (before, after) = ins.heads(L1Ports::TAPE);
         let a = Side { before, after, arity: TAPE_ARITY, col: 0 };
-        let (gone, added) = tape.counts();
-        let (want_gone, moved) = want.map_or((0, false), |w| (w.counts().0, !w.is_identity()));
-        let rows_cap = if moved { ins.bound(L1Ports::TAPE) } else { gone + added };
-        let b = match (want, ins.want_heads()) {
-            (Some(w), Some((before, after))) => Some((Side { before, after, arity: Read::arity(w.after()), col: WANT_KEY }, asks.block(L1Ports::TAPE)?)),
-            _ => None,
+        // The rooms, from the host's record of the layers between the heads (bounds: a row gone and added again
+        // counts twice), nothing read.
+        let changed = ins.changed(L1Ports::TAPE);
+        let want_changed = ins.want_changed().unwrap_or(0);
+        let rows_cap = if want_changed > 0 { ins.bound(L1Ports::TAPE) } else { changed };
+        // The rows gone, which the parts name: none from the empty state (a cold port, a first want).
+        let gone = if before.is_some() { changed } else { 0 };
+        let want_gone = if matches!(ins.want_heads(), Some((Some(_), _))) { want_changed } else { 0 };
+        let b = match ins.want_heads() {
+            Some((before, after)) => Some((Side { before, after, arity: crate::contract::want_shape().columns.len(), col: WANT_KEY }, asks.block(L1Ports::TAPE)?)),
+            None => None,
         };
         let rows = open_runs(cx.dir, &tape_shape().encode()?, rows_cap);
         let parts = match Parts::open(cx.dir, gone + want_gone) {
@@ -287,7 +293,14 @@ impl L1 {
             }
         };
         let ran = (|| {
+            // The partitions it lists, by its count word (its room is the host's bound on them).
             let parts = sel.sealed();
+            let parts = if parts.is_empty() {
+                parts
+            } else {
+                let [n] = cx.dir.words("a parts block's answer", parts.id(), rerail_delta_twins::drop::N_AT)?;
+                Parts::bounded(parts.id(), n as usize)
+            };
             let room = room.map(|r| room_read(cx.dir, r)).transpose()?;
             let sized = cache_held(cx.dir, cache_id)?;
             Ok::<_, String>((parts, room, sized))
