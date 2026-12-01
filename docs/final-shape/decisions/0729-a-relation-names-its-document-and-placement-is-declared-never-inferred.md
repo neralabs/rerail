@@ -279,9 +279,11 @@ repository's were, and the check has no exemption.
   - `doc_key`'s ties: a keyed relation's place column read at a guest's place (another keyed read binds it there) is
     apart from the rule's document, and so is every place of a keyed read whose other places are apart or read once
     (`quoted_annotations_are_read_as_their_code`'s missing line 5).
-  - The stage's `one_document` counts a read the lowering projected (`rr_any_imp_at_1(q) :- imp_at(_, q)`) as a
+  - The stage's `one_document` counts an existence read (`rr_any_imp_at_1(q) :- imp_at(_, q)`, `phases::ANY`) as a
     document of its own: two such reads made `used` per document, and a session evaluating only the edited file lost
-    the names another file imports (`a_finding_s_places_moved_are_maintained`).
+    the names another file imports (`a_finding_s_places_moved_are_maintained`). Only those: counting every placeless
+    derived read so kept the data layer's `bcgp_method` (`bcgp_first_def(p, …)`, tied by `doc(d, p, _)`) in the
+    cross part, refused for its `doc` read (0727).
   - A session's kept inputs take every document a chunk evaluated as this run's, rows or none: a partial hit (keyed
     past its content by the stage rows its probes read) that now derives no row kept its old ones (the `wave0_*`
     cases' `a.py` finding).
@@ -289,3 +291,5 @@ repository's were, and the check has no exemption.
     (`an_edits_cross_part_asks_no_statistics_for_the_plans_it_keeps`).
   - tests_rr: 360 of 371 pass; the 11 red are red at HEAD. tests_corpus 336 of 336; tests_logic 245 of 251 (the 6
     red at HEAD too).
+  - The data layer over 50 files under `RERAIL_SQL_STRICT=1`: exit 0, its output identical to HEAD's, 546.33 G
+    instructions (HEAD 547.09 G).
