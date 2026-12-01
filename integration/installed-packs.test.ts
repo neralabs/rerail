@@ -142,7 +142,7 @@ async function daemonGet<T>(path: string): Promise<T> {
 }
 
 /**
- * What set-up says of the listed packs it could not use, in the list's order, the one it fetches them in. A pack is
+ * What set-up says of the listed packs it could not use, in no particular order (it groups them by problem). A pack is
  * there only while this repository has never released it. A new pack is listed when it merges and published by hand
  * right after (docs/publishing-a-new-pack.md): until then npm does not have it. Its first version can need the core
  * of the release it waits for (`>=<next version>-0`): until that core is this build's, no version npm has admits it.
@@ -220,7 +220,9 @@ describe.skipIf(!NPM)("rule packs installed from npm", { timeout: NPM_TIMEOUT_MS
     // published version for this core loads; a listed pack never released yet is named as not published, or as
     // needing a newer Rerail (unusableNewPacks).
     for (const id of ["javascript", "typescript", "complexity"]) expect(confirm.stdout).toMatch(new RegExp(`--packs \\S*\\b${id}@\\d+\\.\\d+\\.\\d+`, "u"));
-    expect(unusable(confirm.stdout)).toEqual(unusableNewPacks());
+    const expected = unusableNewPacks();
+    expect(unusable(confirm.stdout)).toHaveLength(expected.length);
+    expect(unusable(confirm.stdout)).toEqual(expect.arrayContaining(expected));
     expect(confirm.stdout).toContain("eslint-eqeqeq starts on");
     expect(existsSync(join(home, "packs", "package.json"))).toBe(false);
 
