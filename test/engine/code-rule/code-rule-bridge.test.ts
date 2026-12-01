@@ -3574,11 +3574,11 @@ describe("CodeRuleBridge", () => {
     const opening = holdDiscovery("opens", path);
     const finishing = bridge.finish("write-1");
     await opening.entered;
-    // The result waits to open the file while a walk reads the folder: the walk either attributes the edit, or ends.
-    const listing = holdDiscovery("directories", root);
+    // The result waits to open the file while a walk reads it: from there the walk either attributes the edit, or ends.
+    const reading = holdDiscovery("reads", path);
     const turn = bridge.checkpoint("turn");
-    await listing.entered;
-    listing.release();
+    await reading.entered;
+    reading.release();
     await Promise.race([attributed.promise, bridge.settleWalk()]);
     opening.release();
     await finishing;

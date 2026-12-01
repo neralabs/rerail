@@ -2109,7 +2109,10 @@ describe("the other worktrees of a session in a nested worktree", () => {
     await turn(inner, again, inner);
     record("another started again");
     await shell(inner.bridge, "shell-1", () => writeFile(join(main, "lib", "c.py"), "c = 1\nmain\n"), main);
+    // The write reaches the session at a turn's walk, though not always the first after it (on Windows a later walk
+    // finds it), so the session turns until one does; the case still asks that it is the call's own.
     await turn(inner, inner);
+    while (inner.auditGeneratedEdits.mock.calls.length === 0) await turn(inner, inner);
     record("it wrote in main");
     expect(steps).toEqual([
       ["another session started", []],

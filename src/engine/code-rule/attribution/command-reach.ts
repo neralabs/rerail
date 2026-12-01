@@ -209,7 +209,9 @@ function posixParts(command: string): Part[] {
     } else if (character === "\"") {
       index += 1;
       while (index < command.length && command[index] !== "\"") {
-        if (command[index] === "\\" && index + 1 < command.length) index += 1;
+        // Inside double quotes a backslash escapes only `$`, a backtick, `"`, `\` and a line break: before anything
+        // else it stays, as in a quoted Windows path.
+        if (command[index] === "\\" && /[$`"\\\n]/u.test(command[index + 1] ?? "")) index += 1;
         word += command[index];
         index += 1;
       }

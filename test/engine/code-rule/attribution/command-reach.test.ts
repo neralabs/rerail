@@ -20,6 +20,7 @@ describe("a command's reach", () => {
     ["a cd to a variable is not followed", "cd $WT && make", [MAIN], []],
     // A subshell's cd moves the subshell alone: what follows runs where the command started.
     ["a cd in a subshell moves only the subshell", "(cd ../w1 && make) && make lint", [W1, MAIN], []],
+    ["a backslash in double quotes that escapes nothing stays, as in a Windows path", 'cd "w\\1" && make', [join(MAIN, "w\\1")], []],
   ] as const)("%s", (_name, command, folders, targets) => {
     expect(commandReach(command, "posix", MAIN)).toEqual({ folders, targets });
   });
