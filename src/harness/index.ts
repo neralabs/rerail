@@ -5,7 +5,7 @@
  * The public surface of this layer: what code outside `src/` imports from it (`scripts/check/check-boundaries.mjs`).
  */
 export { bindSteerReceipt, type HookInput, type HookOptions, type HookOutput, hookRerailStarted, serveHook } from "./hook-host.js";
-export { withPendingFileLock } from "./hook-adapter.js";
+export { withPendingFileLock, withSessionLock } from "./hook-adapter.js";
 export { launcherRecordedNode, olderNodeStep, recordedNodeStep } from "./launcher-node.js";
 export { hookFailureLines } from "./hook-failures.js";
 export { createNativeSession, NativeSessionClient } from "./native-session-client.js";

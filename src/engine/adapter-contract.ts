@@ -238,7 +238,15 @@ type ContextualAdapterEvent = {
 export type AdapterEvent =
   | { kind: "session-start"; eventId: string; session: AdapterSession }
   | (ContextualAdapterEvent & { kind: "session-end" })
-  | (ContextualAdapterEvent & { kind: "user-prompt"; text: string })
+  | (ContextualAdapterEvent & {
+      kind: "user-prompt";
+      text: string;
+      /**
+       * False for a prompt the host never sent Rerail, whose `text` stands in for it: a Cursor cloud agent's prompt
+       * that started its session or booted its VM (`CLOUD_PROMPT_NOT_CAPTURED`). Absent for a prompt as the person wrote it.
+       */
+      captured?: false | undefined;
+    })
   | (ContextualAdapterEvent & {
       kind: "assistant-delta";
       messageId: string;
@@ -514,11 +522,13 @@ export interface RerailEventLoop {
   /**
    * True when the daemon is not reading: each event given to `ingest` is left for it to check once it reads again, and
    * answered with nothing; what the check finds reaches the agent with a later answer. The hook then holds no session
-   * lock and touches none of its session's files but one: it answers as a hook with nothing to deliver, and the steers
-   * held for the session wait for the next hook the daemon answers. A host whose hook reads the agent's own record up to
-   * a mark (Cursor's transcript) leaves both the record and the mark alone then, so the next hook the daemon answers
-   * sends it through the rules; it still notes in that mark's file, under the lock it takes for the write once its
-   * event is left, that the session sends its own text (Cursor's prompt hook), as a hook the daemon answers does.
+   * lock and writes its session's files only under the lock it takes for those writes, once its event is left, so a
+   * lock it is not given costs it no event: it answers as a hook with nothing to deliver, and the steers held for the
+   * session wait for the next hook the daemon answers. A host whose hook reads the agent's own record up to a mark
+   * (Cursor's transcript) leaves both the record and the mark alone then, so the next hook the daemon answers sends it
+   * through the rules; it still notes in that mark's file that the session sends its own text (Cursor's prompt hook),
+   * as a hook the daemon answers does. A write the event itself depends on may take the lock before the event, briefly,
+   * and goes without it when the lock is taken (Cursor's pairing of a failure without its call's id).
    */
   readonly untaken?: true;
 }

@@ -16,3 +16,10 @@ export const PROBE_TIMEOUT_MS = 2_000;
 export const BUSY_DAEMON_WAIT_MS = 10_000;
 /** How long, in all, a hook waits for a busy daemon from the event's arrival: the first probe and the busy wait after it. */
 export const HOOK_DAEMON_WAIT_MS = PROBE_TIMEOUT_MS + BUSY_DAEMON_WAIT_MS;
+/**
+ * How long after a waiting hook's start of the daemon failed (`HookOptions.waitsForDaemon`) later such hooks answer at
+ * once instead of waiting through another start, which is not cut at their deadline.
+ */
+export const WAITED_START_RETRY_MS = 60_000;
+/** In the Rerail home: the file whose time says when a waiting hook's start of the daemon last failed. */
+export const WAITED_START_FAILED_FILE = "waited-start-failed";

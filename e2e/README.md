@@ -20,7 +20,8 @@ npm run test:ui:e2e                  # every spec; add `-- e2e/smoke.spec.ts` or
   the daemon's `origin` and the scenario's `manifest` (repository keys, packs, rule ids with violations, session ids).
 - `page`, with its clock frozen at `SEED_NOW` (Oct 22 2026, 15:00 UTC), so Today / 7 days / 30 days and relative
   times read the same on every run. Timers keep running, so polling works. `test.use({ freezeClock: false })` turns
-  it off.
+  it off. Its routes come off (`unrouteAll({ behavior: "ignoreErrors" })`) as the test ends, before the page closes,
+  so a poll still in a route's handler then cannot fail the test, and a spec needs no `unrouteAll` of its own for it.
 
 Import `test` and `expect` from `./dashboard-test.js` (it is not named `fixtures`: the structure gate reserves that
 name for recorded data):
