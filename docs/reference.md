@@ -875,10 +875,11 @@ own that each checkout keeps while a session works in it.
   period. A run stopped at a budget gives each of its rules a `budget-exceeded` failure that names the setting to
   raise; the other rules' results stand. `RERAIL_RR_STORE=checkout` keeps the engine's on-disk store of the checkout
   between runs over the whole checkout: faster on a small project, slower and heavier on a large one.
-- **Reading the rules.** Rerail reads what a pack's `.rerail` rules say when it loads the pack, and waits at most 30
-  seconds for that; the runs' deadline does not change it, `RERAIL_RR_DESCRIBE_DEADLINE_MS` does. A pack whose rules
-  take longer is left out, with a message that names the limit; Rerail reads them again the next time it loads its
-  packs.
+- **Reading the rules.** Rerail reads what a pack's `.rerail` rules say when it loads the pack, on every core
+  (`RERAIL_RR_THREADS` replaces that), and waits at most 60 seconds for that; the runs' deadline does not change it,
+  `RERAIL_RR_DESCRIBE_DEADLINE_MS` does. It keeps what it read, so only the first load of a pack version takes that
+  long; the daemon answers nothing meanwhile. A pack whose rules take longer is left out, with a message that names
+  the limit; Rerail reads them again the next time it loads its packs.
 - **Which files.** A `.rerail` run reads the files Git lists in the checkout (tracked, and untracked ones Git does
   not ignore), leaving out the folders Rerail's own walks never enter (`node_modules`, `dist`, `.git`, `.venv` and the
   like). It reads no file Git ignores, even where the repository's audits are set not to follow `.gitignore`.

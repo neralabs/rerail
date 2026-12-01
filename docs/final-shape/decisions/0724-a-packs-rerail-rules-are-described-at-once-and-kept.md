@@ -6,10 +6,11 @@ build's store), 0275 (a rule file's program, rederived until a key hits) and 010
 ## Intro
 
 The catalog reads every rule file of a pack with one `describeRr` call, in a child process with a 30 s deadline
-(`describeBudgets`); the daemon answers nothing while it waits, and a pack not read by then is left out. The shipped
-packs are moving to `.rerail` translations (977 files). On a 4-core machine, with no image kept (a fresh temporary
-directory), most packs took longer than that: javascript's 121 files 51 to 95 s, python's 538 files 237 to 456 s,
-node's 37 files 18 to 31 s. One report had javascript's describe end in a `SIGSEGV` after 159 s on a loaded machine.
+(`describeBudgets`; 60 s since (7)); the daemon answers nothing while it waits, and a pack not read by then is left
+out. The shipped packs are moving to `.rerail` translations (977 files). On a 4-core machine, with no image kept (a
+fresh temporary directory), most packs took longer than that: javascript's 121 files 51 to 95 s, python's 538 files
+237 to 456 s, node's 37 files 18 to 31 s. One report had javascript's describe end in a `SIGSEGV` after 159 s on a
+loaded machine.
 
 Where the time went: `describe` read the files one after another, and `rr::read_file` derived each file's include graph
 by a run of `bootstrap.rerail` of its own (phase 0), about 0.4 s a file, each run writing a store of its own. With the
@@ -24,8 +25,9 @@ on the calling thread, 12 s of CPU. Each file was also read and typed through `c
 2. **Each file read and typed once.** `checked` reads the file (`rr::read_file`) and types the program it read
    (`tools::types_checked`, the step `check_rr` takes after its reader), and the description is made from that program.
 3. **The files described as jobs on the one pool** (`threads::scope`), as many at once as the child has threads (half
-   the cores, `rrBudgets`), each job in the caller's run context. A job that a wait inside phase 0 runs on its thread
-   would be read with phase 0's builtin reader: it is left, and described on the calling thread after the others.
+   the cores, `rrBudgets`; every core since (7)), each job in the caller's run context. A job that a wait inside phase
+   0 runs on its thread would be read with phase 0's builtin reader: it is left, and described on the calling thread
+   after the others.
 4. **A description is kept as an image** (`rr::images::Descriptions`) in the engine build's image store, which the
    describe child opens without a project's store. Its key is the engine's build, its switches (`reuse::switches`), the
    path asked for, the file's include graph (`Graph::digest`: every module's path and digest, the file's own among
@@ -47,6 +49,27 @@ on the calling thread, 12 s of CPU. Each file was also read and typed through `c
    few milliseconds, and the describe takes 7.6 s (one core: 14.6 s, from 20.8 s). With each write to the store made
    0.5 ms slower (an `LD_PRELOAD` delay, standing for a slower file system), the cold describe took 20.0 s before and
    8.6 s after. The same 1,077 images are kept under the same keys: a second process reads every description (0.13 s).
+7. **A describe takes every core, and 60 s** (`describeBudgets`, amended after (6)). Its child took half the cores and
+   30 s, as a run's budgets are made. A describe is a burst the daemon waits for, once per pack version and engine
+   build on a machine (warm, any shipped pack reads in under 0.2 s), not a run beside the person's work: every core
+   (`availableParallelism`) by default, `RERAIL_RR_THREADS` still replacing it. On a 4-core Linux machine with nothing
+   beside it, Python's cold describe took 7.7 s on 2 threads and 5.0 s on 4 (its files' descriptions 17.0
+   thread-seconds on 4, against 13.9 on 2). Three cold describes beside each other took about 13 s each on 2 threads
+   or 4 alike: on a busy machine the threads help little, and the deadline is what keeps the pack. CI's Windows runners
+   read it two to three times slower than Linux, and runners vary: one whole run's unrelated test files took about 1.5
+   times as long as the run before it (an audit CLI file 21 to 33 s, a feedback CLI file 5.7 to 8.2 s, the Python pack's
+   first check 102 to 147 s), and on that run a test file reading the Python pack's catalog left the pack out (no
+   commit between the two runs changed what a describe does: with the deadline at 5 s on Linux, the same two tests
+   fail and the file's 111 others pass). A pack left out loses every rule in it until the next load, which is worse
+   than one slow first load, so the deadline is 60 s (`RERAIL_RR_DESCRIBE_DEADLINE_MS` replaces it), not a test-only
+   override that would hide the same loss from a person on a slow machine.
+
+   While a cold describe runs, the daemon's event loop waits for it: at the daemon's start (`reportStart` loads the
+   catalog) and at the first load after a pack is added, removed or updated, or the active core changes. Its
+   sessions' hooks, the CLI commands that ask the daemon and the dashboard's requests wait with it. A hook stops waiting
+   for a daemon too busy to answer after 30 s, and a daemon that stops reading costs only the hooks that start in its
+   first 12 s their wait (`in-session-surfaces.md`): a 60 s hold costs those hooks their wait, not the session. A
+   `rerail scan` or other CLI command that loads the catalog in its own process waits for its own read the same way.
 
 ## Measured
 
@@ -79,12 +102,21 @@ took 9.0 to 9.7 s on 2 threads in other runs, and 4.8 s on 4. Every description 
 ## Consequences
 
 - The catalog's read of a pack after a daemon restart reads images: under 0.2 s for any shipped pack.
-- Python's cold read keeps the 30 s deadline, with less room on a loaded machine than the other packs; it is bound by
+- Python's cold read had the 30 s deadline, with less room on a loaded machine than the other packs; it is bound by
   what each file's read and type check is (each lowers the file with the library it reaches), not by how the files are
   read. Before (6), CI's Windows runners (4 cores, other test files' children beside it) went past the deadline in two
   of three runs: a test file that reads the Python pack's catalog first (bandit-config.test.ts) took 34 to 39 s, against
   10.5 s on Linux, and a pack read that way loaded 317 of its 538 rules. Each of the 1,077 commits and both 25 MB
-  checkpoints went through the Windows file system; with (6) they are 2 commits and two small checkpoints.
+  checkpoints went through the Windows file system; with (6) they are 2 commits and two small checkpoints. After (6)
+  the same file took 31 s on Windows, and a slower runner still went past 30 s, hence (7).
+- The way to a faster cold read is the type check, not the reads around it. Measured on 2 threads, cold, per call over
+  Python's 538 files: `rr::read_file` 8.1 thread-seconds, `tools::types_checked` 7.4, of which
+  `combine_read_program` on the one program is 7.0 (`front::prune` 0.13, `lower::domains` 0.28); the rest of a
+  description is under 0.3. For one program, combining clones it and runs the whole-program steps a run takes after
+  combining (`requests_file_local`, `same_relations`, `answers_where_documents_are` with its `demanded` replay,
+  `extensible_stated`), each over the file's program with every library rule it reaches. Typing the files of one pack
+  against that work once, or showing that the type check's verdict does not depend on those steps, would take about
+  half of a cold read's CPU; either changes what `check-rr` and a describe refuse, so it needs its own proof.
 - The `SIGSEGV` was not reproduced: five cold javascript describes beside each other at load 5 to 7, from the bundled
   child and from source. A pool thread of one cold javascript describe was seen 5 MB deep into its 16 MB stack (most
   runs: under 100 KB), with nothing on Linux to stop a wait's nested helps, which (5) bounds. After (1), the describe
