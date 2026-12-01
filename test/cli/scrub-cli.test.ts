@@ -287,6 +287,22 @@ const FIRST_BYTE: Damage = list => `{${list.slice(1)}`;
 const keyByte = (key: string): Damage => list => list.replace(`"${key}":`, `"n${key.slice(1)}":`);
 
 /**
+ * The list's one item twice: first with its `message` key changed (`keyByte`), then whole with a message that quotes
+ * `password` under a key, whose quotes the list's JSON text escapes (`\"`).
+ */
+const besideKeyedSecret = (password: string): Damage => list => {
+  const item = list.slice(1, -1);
+  return `[${keyByte("message")(item)},${item.replace(/"message":"[^"]*"/u, `"message":${JSON.stringify(`DB_PASSWORD="${password}"`)}`)}]`;
+};
+
+/** The file and the statement printed on the two lines after `line`: the delete that finishes the scrub. */
+function deletionAfter(printed: string, line: string): { file: string; statement: string } {
+  const lines = printed.split("\n");
+  const at = lines.indexOf(line);
+  return { file: lines[at + 1]!, statement: lines[at + 2]! };
+}
+
+/**
  * Four audits a1 to a4 of session s1 and a first result page of a1 whose findings hold `token`, then, as `damage` gives
  * them, a2's violations, a3's failures and the page's violations (a list it does not name stays whole), and the page's
  * failures where `pageFailures` gives them (else none): the history's triggers and the CHECKs, which would refuse such a
@@ -367,17 +383,17 @@ describe("rerail scrub alongside running sessions", () => {
       expect(databaseBytes(path).split(token)).toHaveLength(2);
       const lines = printed().split("\n").filter(line => line.startsWith(`In ${path}, `));
       expect(lines).toEqual([
-        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(.+\), which only a damaged file or a hand edit leaves; left as they are, since a text written there must be JSON where Rerail's violation history reads it, so a secret in them stays until that audit is deleted: delete it with sqlite3 ".+" ".+", then run rerail scrub again\.$/u),
-        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(.+\), which only a damaged file or a hand edit leaves; scrubbed as text\.$/u),
-        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(.+\), .+; scrubbed as text\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(it is no JSON\), which only a damaged file or a hand edit leaves; left as they are, since a text written there must be JSON where Rerail's violation history reads it, so a secret in them stays until that audit is deleted: to delete it, open the file on the next line with sqlite3 and run the statement on the line after it at its prompt, then run rerail scrub again\.$/u),
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(it is no JSON\), which only a damaged file or a hand edit leaves; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(it is no JSON\), .+; scrubbed as they are\.$/u),
       ]);
       expect(await runScrubCommand([], () => "usage")).toBe(1);
 
-      // The delete the line names, run as it reads, over the schema's triggers and foreign keys: the run after it finishes.
-      const [, file, statement] = /sqlite3 "(.+)" "(.+)", then run rerail scrub again\.$/u.exec(lines[0]!)!;
+      // The delete the lines after it name, run as they read, over the schema's triggers and foreign keys: the run after it finishes.
+      const { file, statement } = deletionAfter(printed(), lines[0]!);
       expect(file).toBe(path);
-      expect(statement).toBe("PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = 'a2'");
-      live.$client.exec(statement!);
+      expect(statement).toBe("PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = 'a2';");
+      live.$client.exec(statement);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(live.$client.prepare("SELECT audit_id FROM audits ORDER BY audit_id").pluck().all()).toEqual(["a1", "a3", "a4"]);
       expect(databaseBytes(path).split(token)).toHaveLength(1);
@@ -398,10 +414,28 @@ describe("rerail scrub alongside running sessions", () => {
       expect(rows.map(row => row.includes(token))).toEqual([false, false, false, false]);
       expect(databaseBytes(path).split(token)).toHaveLength(1);
       expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
-        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(.+\), .+; scrubbed as text\.$/u),
-        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(.+\), .+; scrubbed as text\.$/u),
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(.+\), .+; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(.+\), .+; scrubbed as they are\.$/u),
       ]);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("names a stored list that is no JSON by a fixed reason, never the parser's message, which quotes the stored text", async () => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      // The parser stops at the token's first byte, and its message quotes the text from there.
+      damageAudits(live, root, token, { a3Failures: () => `[${token}]` });
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(printed()).not.toContain(token.slice(0, 8));
+      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
+        `In ${path}, the stored failures of audit a3 do not read as a findings list (it is no JSON), which only a damaged file or a hand edit leaves; scrubbed as they are.`,
+      ]);
     } finally {
       live.$client.close();
     }
@@ -426,10 +460,10 @@ describe("rerail scrub alongside running sessions", () => {
       expect(databaseBytes(path).split(token)).toHaveLength(2);
       const lines = printed().split("\n").filter(line => line.startsWith(`In ${path}, `));
       expect(lines).toEqual([
-        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(an item of it has no message text\), .+; left as they are, .+: delete it with sqlite3 ".+" ".+", then run rerail scrub again\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(an item of it has no message text\), .+; left as they are, .+: to delete it, .+, then run rerail scrub again\.$/u),
       ]);
 
-      live.$client.exec(/sqlite3 ".+" "(.+)", then run rerail scrub again\.$/u.exec(lines[0]!)![1]!);
+      live.$client.exec(deletionAfter(printed(), lines[0]!).statement);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(databaseBytes(path).split(token)).toHaveLength(1);
     } finally {
@@ -454,8 +488,31 @@ describe("rerail scrub alongside running sessions", () => {
       expect(live.$client.prepare("SELECT violations_json FROM audit_result_pages").pluck().get()).toContain(`"next":"remove it"`);
       expect(databaseBytes(path).split(token)).toHaveLength(1);
       expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
-        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as text\.$/u),
-        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(an item of it has a fix with no text\), .+; scrubbed as text\.$/u),
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(an item of it has a fix with no text\), .+; scrubbed as they are\.$/u),
+      ]);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs each string of a failures list and a result page's list that are JSON but do not read, so a quoted keyed secret beside a damaged key goes, and exits 0", async () => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      const password = randomUUID().replaceAll("-", "");
+      damageAudits(live, root, token, { a3Failures: besideKeyedSecret(password), pageViolations: besideKeyedSecret(password) });
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(databaseBytes(path)).not.toContain(password);
+      expect(databaseBytes(path).split(token)).toHaveLength(1);
+      const failures = live.$client.prepare("SELECT failures_json FROM audits WHERE audit_id = 'a3'").pluck().get() as string;
+      expect((JSON.parse(failures) as unknown[]).map(item => Object.keys(item as object).includes("nessage"))).toEqual([true, false]);
+      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
       ]);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
     } finally {
@@ -486,14 +543,14 @@ describe("rerail scrub alongside running sessions", () => {
       expect(databaseBytes(path).split(token)).toHaveLength(2);
       const lines = printed().split("\n").filter(line => line.startsWith(`In ${path}, `));
       expect(lines).toEqual([
-        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(.+\), .+; left as they are, .+: delete it with sqlite3 ".+" ".+", then run rerail scrub again\.$/u),
-        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(.+\), .+; scrubbed as text\.$/u),
-        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(.+\), .+; scrubbed as text\.$/u),
-        expect.stringMatching(/^In .+, the stored failures of result page 0 of audit a1 do not read as a findings list \(.+\), .+; scrubbed as text\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(.+\), .+; left as they are, .+: to delete it, .+, then run rerail scrub again\.$/u),
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(.+\), .+; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(.+\), .+; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored failures of result page 0 of audit a1 do not read as a findings list \(.+\), .+; scrubbed as they are\.$/u),
       ]);
       expect(await runScrubCommand([], () => "usage")).toBe(1);
 
-      live.$client.exec(/sqlite3 ".+" "(.+)", then run rerail scrub again\.$/u.exec(lines[0]!)![1]!);
+      live.$client.exec(deletionAfter(printed(), lines[0]!).statement);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(databaseBytes(path).split(token)).toHaveLength(1);
     } finally {
@@ -512,12 +569,12 @@ describe("rerail scrub alongside running sessions", () => {
       expect(exitCode).toBe(1);
       const lines = printed().split("\n").filter(line => line.startsWith(`In ${path}, `));
       expect(lines).toEqual([
-        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(.+\), .+; left as they are, .+: delete it with sqlite3 ".+" ".+", then run rerail scrub again\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(.+\), .+; left as they are, .+: to delete it, .+, then run rerail scrub again\.$/u),
       ]);
 
       // A text literal, 'a2', would match no row: the line names the key as stored.
-      const statement = /sqlite3 ".+" "(.+)", then run rerail scrub again\.$/u.exec(lines[0]!)![1]!;
-      expect(statement).toBe("PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = X'6132'");
+      const { statement } = deletionAfter(printed(), lines[0]!);
+      expect(statement).toBe("PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = X'6132';");
       live.$client.exec(statement);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(live.$client.prepare("SELECT audit_id FROM audits ORDER BY audit_id").pluck().all()).toEqual(["a1", "a3", "a4"]);

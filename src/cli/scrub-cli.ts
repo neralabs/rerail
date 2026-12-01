@@ -131,18 +131,33 @@ const VIOLATIONS = { store: storedViolations, missing: violationMissingText };
 /** An audit's or a result page's failures. */
 const FAILURES = { store: storedFailures, missing: failureMissingText };
 
-/** The items of the findings list `text` holds, or why it does not read (`UnreadList`). */
+/**
+ * The items of the findings list `text` holds, or why it does not read (`UnreadList`): for a text that is no JSON, a
+ * fixed reason, since the parser's message quotes the text around where it stopped, which may be the secret scrubbed.
+ */
 function findingsItems(text: string, missing: MissingText): unknown[] | string {
   const items = storedList(text, "object");
-  if (typeof items === "string") return items;
+  if (typeof items === "string") return jsonValue(text) === undefined ? "it is no JSON" : items;
   // Objects, as `storedList` checked.
   return items.map(item => missing(item as Readonly<Record<string, unknown>>)).find(why => why !== null) ?? items;
 }
 
 /**
+ * A findings list that does not read, with its secrets replaced: one that is JSON with each of its strings scrubbed
+ * (`scrubValue`), as an event's payload is, since in its text a quoted value's quotes are escaped (`\"`), where the
+ * keyed rule of `scrubSecrets` finds no value; one that is no JSON scrubbed as text.
+ */
+function scrubbedUnreadList(text: string): string {
+  const stored = jsonValue(text);
+  if (stored === undefined) return scrubSecrets(text);
+  const scrubbed = scrubValue(stored.value);
+  return scrubbed === stored.value ? text : JSON.stringify(scrubbed);
+}
+
+/**
  * One stored findings list as the audit store now writes it (`list.store`), and, where it does not read, why: such a
- * list is scrubbed as text by `asText`, as an event's payload is, so a secret in it goes and the audits after it are
- * still read; with no `asText` it is left as stored. `asText` takes the list's own type: a list read as stored is a
+ * list is scrubbed by `asText` (`scrubbedUnreadList`), so a secret in it goes and the audits after it are still read;
+ * with no `asText` it is left as stored. `asText` takes the list's own type: a list read as stored is a
  * Buffer where the file holds a BLOB, so no function that takes only text can be given for it. A Buffer's bytes are
  * parsed as UTF-8 text, as `JSON.parse` reads a Buffer.
  */
@@ -177,8 +192,8 @@ interface ScrubbedFindings {
 function scrubbedFindings(row: FindingsRow): ScrubbedFindings {
   const violations = row.pageIndex === undefined
     ? scrubbedList(row.violations, VIOLATIONS)
-    : scrubbedList(row.violations, VIOLATIONS, scrubSecrets);
-  const failures = scrubbedList(row.failures, FAILURES, scrubSecrets);
+    : scrubbedList(row.violations, VIOLATIONS, scrubbedUnreadList);
+  const failures = scrubbedList(row.failures, FAILURES, scrubbedUnreadList);
   const unread = ([["violations", violations.unread], ["failures", failures.unread]] as const)
     .flatMap(([list, read]) => (read === null ? [] : [{ list, ...read }]));
   return { violations: violations.text, failures: failures.text, unread };
@@ -196,7 +211,7 @@ interface UnreadAudit {
 /** `row`'s findings list that does not read, as `printUnreadAudits` names it. */
 function unreadAudit(row: FindingsRow, { list, why, left }: ScrubbedFindings["unread"][number]): UnreadAudit {
   const line = `the stored ${list} of ${auditPlace(row)} do not read as a findings list (${why}), which only a damaged file or a hand edit leaves`;
-  if (!left) return { line: `${line}; scrubbed as text` };
+  if (!left) return { line: `${line}; scrubbed as they are` };
   return {
     line: `${line}; left as they are, since a text written there must be JSON where Rerail's violation history reads it, so a secret in them stays until that audit is deleted`,
     leftAudit: row.auditId,
@@ -314,7 +329,7 @@ function scrubAudits(database: RerailDatabase): Pick<DatabaseReport, "audits" | 
 
 /**
  * Rewrites the findings of `audits` and `audit_result_pages` rows through `findings`, as `rewriteRows` does. Each list
- * `scrubbedList` may scrub as text is read as text, so one stored as a BLOB reaches `scrubSecrets` as a string, never a
+ * `scrubbedList` may scrub is read as text, so one stored as a BLOB reaches `scrubbedUnreadList` as a string, never a
  * Buffer. An audit's own violations are read as stored (`AuditRow`): they are never scrubbed as text, and a BLOB written
  * back as text would set off the history trigger, whose `json_each` fails on a list that is no JSON.
  */
@@ -703,7 +718,7 @@ function plural(count: number, noun: string): string {
  */
 function printUnreadAudits(path: string, unread: readonly UnreadAudit[]): boolean {
   for (const { line, leftAudit } of unread) {
-    process.stdout.write(`In ${path}, ${line}${leftAudit === undefined ? "" : `: ${auditDeletion(path, leftAudit)}`}.\n`);
+    process.stdout.write(`In ${path}, ${line}${leftAudit === undefined ? ".\n" : auditDeletion(path, leftAudit)}`);
   }
   return unread.every(({ leftAudit }) => leftAudit === undefined);
 }
@@ -712,11 +727,13 @@ function printUnreadAudits(path: string, unread: readonly UnreadAudit[]): boolea
  * The delete, with SQLite's own shell, of the audit `auditId` from the database at `path`, and of its result pages with
  * it (they cascade only where foreign keys are on). The history's delete triggers read no findings text, so a damaged
  * one does not refuse it. The key is named as stored: a text literal never equals a BLOB, so a key stored as one is
- * named by its bytes (`X'<hex>'`).
+ * named by its bytes (`X'<hex>'`). The file and the statement each stand on a line of their own, quoted for no shell:
+ * no one quoting reads the same in a POSIX shell, PowerShell and cmd, and the statement runs at `sqlite3`'s prompt.
  */
 function auditDeletion(path: string, auditId: string | Buffer): string {
   const id = typeof auditId === "string" ? `'${auditId.replaceAll("'", "''")}'` : `X'${auditId.toString("hex")}'`;
-  return `delete it with sqlite3 "${path}" "PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = ${id}", then run rerail scrub again`;
+  return ": to delete it, open the file on the next line with sqlite3 and run the statement on the line after it at its prompt, "
+    + `then run rerail scrub again.\n${path}\nPRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = ${id};\n`;
 }
 
 /** Prints what `scrubDatabase` did to the file at `path`; false when some of it is left for another run. */
