@@ -272,9 +272,11 @@ export function openRerailDatabase(path: string, options: OpenRerailDatabaseOpti
   const readonly = options.readonly === true;
   const migrations = options.migrations ?? RERAIL_MIGRATIONS;
   const supported = schemaVersionOf(migrations);
-  if (!readonly) makeRerailHomeFolder(dirname(path), options.machine);
-  const database = openChecked(path, readonly, migrations, supported);
-  if (!readonly) return database;
+  if (!readonly) {
+    makeRerailHomeFolder(dirname(path), options.machine);
+    return openChecked(path, false, migrations, supported);
+  }
+  const database = openChecked(path, true, migrations, supported);
   let upgrade: string | undefined;
   try {
     upgrade = upgradeBeforeReading(path, database, migrations);
