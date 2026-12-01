@@ -25,23 +25,18 @@
 
 .violation AIR301(at: node, msg: symbol) code "AIR301" "{msg}"
     suppress ruff "AIR301"
-.violation AIR301_renamed(at: node, k: symbol, new: symbol) code "AIR301"
-    "`{k}` was removed in Airflow 3; use `{new}` instead."
+.violation AIR301_renamed(at: node, new: symbol, msg: symbol) code "AIR301" "{msg}"
     suppress ruff "AIR301"
     fix safe to_new "Use the new name"
-to_new(at, _, new) => replace(at, `$new`).
-.violation AIR301_gone(at: node, k: symbol) code "AIR301"
-    "`{k}` was removed in Airflow 3 with no replacement; delete it, or derive it from what Airflow 3 provides."
-    suppress ruff "AIR301"
+to_new(at, new, _) => replace(at, `$new`).
 .violation AIR301_key(at: node, k: symbol, hint: symbol) code "AIR301"
     "The context key `{k}` was removed in Airflow 3; {hint}"
     suppress ruff "AIR301"
-.violation AIR301_param(at: node, k: symbol, hint: symbol) code "AIR301"
-    "The parameter `{k}` was removed from the task context in Airflow 3; {hint}"
-    suppress ruff "AIR301"
 
 // ---- names -------------------------------------------------------------------------------------------------------
-AIR301(e, msg) :- air301_hit(e, m, x, msg), !air_guarded(e, m, x).
+// The table's message has `$N`, the reference as written, and `$L`, its last part.
+AIR301(e, @replace_all(@replace_all(msg, "\\$N", t), "\\$L", @replace_all(t, "(?s)^.*\\.", ""))) :-
+    air301_hit(e, m, x, msg), !air_guarded(e, m, x), text(e, t).
 air_needs_guard(e, m, x) :- air301_hit(e, m, x, _), m != "".
 // air301_hit(e, m, x, msg): reference e names a removed member. This policy's tables are keyed by the node they
 // classify (the reference, the call, the instance): keyed by the name, each was a table of every file's names,
@@ -51,13 +46,15 @@ air301_hit(e, m, x, msg) :- air_ref(e, _, q), air301_name(p, how, m, x, msg),
     (q = p ; how = "prefix", prefix(cat(p, "."), q)).
 
 // ---- call arguments, by the callee's class t, in Ruff's match order ----------------------------------------------
-AIR301_renamed(n, k, new) :- air301_callee(c, t), air_kw(c, k, n), air301_kw(t, k, new), new != "".
-AIR301_gone(n, k) :- air301_callee(c, t), air_kw(c, k, n), air301_kw(t, k, "").
+AIR301_renamed(n, new, msg) :- air301_callee(c, t), air_kw(c, k, n), air301_kw(t, k, new, msg), new != "".
+AIR301(n, msg) :- air301_callee(c, t), air_kw(c, k, n), air301_kw(t, k, "", msg).
 AIR301(al, "The auth manager constructor takes no parameters in Airflow 3; drop the arguments.") :-
     air301_callee(c, "authmgr"), field(c, "arguments", al), call_item(c, _, _).
-AIR301_renamed(v, "none_failed_or_skipped", "\"none_failed_min_one_success\"") :- air301_trigger_rule(v),
-    plain_str(v, "none_failed_or_skipped").
-AIR301_renamed(v, "TriggerRule.NONE_FAILED_OR_SKIPPED", "TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS") :-
+AIR301_renamed(v, "\"none_failed_min_one_success\"",
+    "`none_failed_or_skipped` was removed in Airflow 3; use `\"none_failed_min_one_success\"` instead.") :-
+    air301_trigger_rule(v), plain_str(v, "none_failed_or_skipped").
+AIR301_renamed(v, "TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS",
+    "`TriggerRule.NONE_FAILED_OR_SKIPPED` was removed in Airflow 3; use `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS` instead.") :-
     air301_trigger_rule(v), ruff_qual(v, "airflow.utils.trigger_rule.TriggerRule.NONE_FAILED_OR_SKIPPED").
 .decl air301_trigger_rule(v: node)  // the value of `trigger_rule=` to a task or an operator
 air301_trigger_rule(v) :- air301_callee(c, t), (t = "task" ; t = "operator"), air_kw(c, "trigger_rule", n),
@@ -75,24 +72,42 @@ air_kind_ask("log", "TaskHandler"). air_kind_ask("operators", "Operator").
 air301_op_class(".operators.trigger_dagrun.TriggerDagRunOperator", "trigger_dagrun").
 air301_op_class(".operators.datetime.BranchDateTimeOperator", "branch").
 air301_op_class(".operators.weekday.BranchDayOfWeekOperator", "branch").
-.decl air301_kw(t: symbol, k: symbol, new: symbol)  // keyword k of a t was removed; new replaces it, "" for none
-air301_kw("dag", "concurrency", "max_active_tasks"). air301_kw("dag", "fail_stop", "fail_fast").
-air301_kw("dag", "schedule_interval", "schedule"). air301_kw("dag", "timetable", "schedule").
-air301_kw("dag", "default_view", ""). air301_kw("dag", "orientation", "").
-air301_kw("variable_get", "default_var", "default"). air301_kw("handler", "filename_template", "").
-air301_kw("operator", "task_concurrency", "max_active_tis_per_dag"). air301_kw("operator", "provide_context", "").
-air301_kw("trigger_dagrun", "execution_date", "logical_date").
-air301_kw("branch", "use_task_execution_day", "use_task_logical_date").
+// air301_kw(t, k, new, msg): keyword k of a t was removed; new replaces it, "" for none; msg is the message.
+.decl air301_kw(t: symbol, k: symbol, new: symbol, msg: symbol)
+air301_kw("dag", "concurrency", "max_active_tasks",
+    "`concurrency` was removed in Airflow 3; rename the argument to `max_active_tasks`.").
+air301_kw("dag", "fail_stop", "fail_fast", "`fail_stop` was removed in Airflow 3; rename the argument to `fail_fast`.").
+air301_kw("dag", "schedule_interval", "schedule",
+    "`schedule_interval` was removed in Airflow 3; rename the argument to `schedule`.").
+air301_kw("dag", "timetable", "schedule", "`timetable` was removed in Airflow 3; rename the argument to `schedule`.").
+air301_kw("dag", k, "", cat("`", k, "` was removed from DAG in Airflow 3 with no replacement; delete the argument.")) :-
+    (k = "default_view" ; k = "orientation").
+air301_kw("variable_get", "default_var", "default",
+    "`default_var` was removed in Airflow 3; pass the fallback as `default` instead.").
+air301_kw("handler", "filename_template", "",
+    "`filename_template` was removed from task handlers in Airflow 3; delete the argument.").
+air301_kw("operator", "task_concurrency", "max_active_tis_per_dag",
+    "`task_concurrency` was removed in Airflow 3; rename the argument to `max_active_tis_per_dag`.").
+air301_kw("operator", "provide_context", "",
+    "`provide_context` was removed in Airflow 3; delete it and declare the context keys you need as parameters of the callable.").
+air301_kw("trigger_dagrun", "execution_date", "logical_date",
+    "`execution_date` was removed in Airflow 3; rename the argument to `logical_date`.").
+air301_kw("branch", "use_task_execution_day", "use_task_logical_date",
+    "`use_task_execution_day` was removed in Airflow 3; rename the argument to `use_task_logical_date`.").
 .decl air301_authmgr(n: node)  // call or instance n is of an auth manager
 air301_authmgr(n) :- (air_call(n, q) ; air_instance(n, q)),
     match("airflow\\.(auth\\.manager|providers(\\.[^.]+)*\\.auth_manager)(\\.[^.]+)*\\.[^.]*AuthManager", q).
 
 // ---- methods (check_method) and attributes (check_class_attribute) on an instance --------------------------------
 // A class with its own rows takes only those (Ruff's match returns on its arm); the families apply otherwise.
-AIR301_renamed(a, x, new) :- air301_member_use(a, x, _, q, how), air301_exact(q, x, new, how), new != "".
-AIR301_gone(a, x) :- air301_member_use(a, x, _, q, "call"), air301_exact(q, x, "", "call").
-AIR301_renamed(a, x, new) :- air301_member_use(a, x, o, q, "call"), !air301_exact(q, _, _, "call"),
-    air301_family(o, f), air301_family_row(f, x, new).
+AIR301_renamed(a, new, cat("`", x, "` was removed in Airflow 3; ", v, " `", new, "` instead.")) :-
+    air301_member_use(a, x, _, q, how), air301_exact(q, x, new, how), new != "", air301_verb(how, v).
+AIR301(a, "`create_dagrun` was removed in Airflow 3 with no replacement; trigger runs through the REST API or `airflow dags trigger` instead.") :-
+    air301_member_use(a, x, _, q, "call"), air301_exact(q, x, "", "call").
+AIR301_renamed(a, new, cat("`", x, "` was removed in Airflow 3; call `", new, "` instead.")) :-
+    air301_member_use(a, x, o, q, "call"), !air301_exact(q, _, _, "call"), air301_family(o, f), air301_family_row(f, x, new).
+.decl air301_verb(how: symbol, v: symbol)  // the message's verb for a removed method ("call") or attribute ("attr")
+air301_verb("call", "call"). air301_verb("attr", "use").
 // air301_member_use(a, x, o, q, how): a is member x of instance o, of q; how "call": `o.x(…)`, "attr": any `o.x`.
 .decl air301_member_use(a: node, x: symbol, o: node, q: symbol, how: symbol)
 air301_member_use(a, x, o, q, "attr") :- attr_of(g, o, x), field(g, "attribute", a), air_instance(o, q).
@@ -137,12 +152,18 @@ AIR301(at, "Index `inlet_events` with an `Asset` object such as `inlet_events[As
     air301_key(e, v, _, at), air_in_task(e), air301_from_key(v, "inlet_events").
 AIR301_key(at, k, h) :- air301_key(e, v, k, at), air_in_task(e), !air301_from_key(v, "inlet_events"), air301_ctx(v),
     air301_hint(k, h).
-AIR301_renamed(at, "triggering_dataset_events", "\"triggering_asset_events\"") :- air301_key(e, v, k, at),
-    k = "triggering_dataset_events", air_in_task(e), !air301_from_key(v, "inlet_events"), air301_ctx(v).
+AIR301_renamed(at, "\"triggering_asset_events\"",
+    "The context key `triggering_dataset_events` was removed in Airflow 3; read `\"triggering_asset_events\"` instead.") :-
+    air301_key(e, v, k, at), k = "triggering_dataset_events", air_in_task(e), !air301_from_key(v, "inlet_events"),
+    air301_ctx(v).
 AIR301(a, "`external_trigger` was removed from `dag_run` in Airflow 3; check `dag_run.run_type` instead.") :-
     attr_of(g, v, "external_trigger"), field(g, "attribute", a), air_in_task(g), air301_from_key(v, "dag_run").
-AIR301_param(nm, x, h) :- (air_task(f) ; air301_execute(f)), sig_param(f, _, nm, _, k, _, _), k != "vararg",
-    k != "kwarg", text(nm, x), air301_hint(x, h).
+AIR301(nm, msg) :- (air_task(f) ; air301_execute(f)), sig_param(f, _, nm, _, k, _, _), k != "vararg",
+    k != "kwarg", text(nm, x), air301_param_msg(x, msg).
+.decl air301_param_msg(x: symbol, msg: symbol)  // a parameter x named for a removed context key, and its message
+air301_param_msg("conf",
+    "The `conf` parameter was removed from the task context in Airflow 3; import `conf` from `airflow.configuration` instead.").
+air301_param_msg(x, cat("The parameter `", x, "` was removed in Airflow 3; ", h)) :- air301_hint(x, h), x != "conf".
 .decl air301_hint(k: symbol, h: symbol)  // removed context key k, and what to do instead
 air301_hint("conf", "import `conf` from `airflow.configuration` instead.").
 air301_hint(k, "derive what you need from `logical_date` or the `data_interval_*` context keys instead.") :-

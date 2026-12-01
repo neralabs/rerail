@@ -9,7 +9,7 @@
 // reported, by the import Ruff sees there, at the name or the attribute's last part, a string annotation's names
 // too; a fallback import in an `except ImportError` handler, whose try imports the provider's name, is fine.
 //   from airflow.operators.bash import BashOperator
-//   BashOperator()                 ← AIR312: import it from `airflow.providers.standard.operators.bash`
+//   BashOperator()                 ← AIR312: `BashOperator` moved to apache-airflow-providers-standard
 //   from airflow.providers.standard.operators.bash import BashOperator
 //   BashOperator()                 not reported: the provider's name now
 //   try:
@@ -20,10 +20,11 @@
 #include "python/airflow-bindings.rerail"   // air_at, air_safe: by the binding Ruff sees
 #include "lib/ruff-air312-airflow3-suggested-to-move-to-provider.moved.rerail"   // air312_moved(old, m, x)
 
-.violation AIR312(at: node, q: symbol, m: symbol) code "AIR312"
-    "`{q}` moved to apache-airflow-providers-standard in Airflow 3.0; import it from `{m}`, keeping the old import only as an `except ImportError` fallback."
+// The message names the read as written: the local name (an alias too), or the attribute's last part.
+.violation AIR312(at: node, n: node) code "AIR312"
+    "`{n}` moved to apache-airflow-providers-standard in Airflow 3.0; import it from its `airflow.providers.standard` module, keeping the old import only as an `except ImportError` fallback."
     suppress ruff "AIR312"
-AIR312(at, q, m) :- air_at(e, at, q), air312_moved(q, m, x), !air_safe(e, m, x).
+AIR312(at, at) :- air_at(e, at, q), air312_moved(q, m, x), !air_safe(e, m, x).
 air_needs_guard(e, m, x) :- air_at(e, _, q), air312_moved(q, m, x).
 
 // Ruff 0.17.6: a module-level read sees the import above it; a read in a def nested in another def's body is read

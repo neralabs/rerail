@@ -13,7 +13,7 @@
 #include "python/python-14.rerail"
 //   c14_bname(c, x), c14_only(c, a), list_like(e, k)
 
-.violation C405(at: node, kind: symbol) code "C405"
-    "Replace `set([...])` or `set((...))` with the set literal `{{...}}`; an empty {kind} becomes `set()`."
+.violation C405(at: node) code "C405"
+    "Replace `set([...])` or `set((...))` with the set literal `{{...}}`; an empty sequence becomes `set()`."
     suppress ruff "C405"
-C405(c, k) :- c14_bname(c, "set"), c14_only(c, a), list_like(a, k), (k = "list" ; k = "tuple").
+C405(c) :- c14_bname(c, "set"), c14_only(c, a), list_like(a, k), (k = "list" ; k = "tuple").

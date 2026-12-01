@@ -9,8 +9,8 @@
 // the import statement itself is not, and a string annotation's names are read too. A fallback import in an
 // `except ImportError` handler, whose try imports the new name, is fine.
 //   from airflow.hooks.S3_hook import S3Hook
-//   S3Hook()                       ← AIR302: install apache-airflow-providers-amazon>=1.0.0 and import `S3Hook`
-//                                    from `airflow.providers.amazon.aws.hooks.s3`
+//   S3Hook()                       ← AIR302: "Install `apache-airflow-providers-amazon>=1.0.0` and import `S3Hook`
+//                                    from `airflow.providers.amazon.aws.hooks.s3` instead."
 //   def f(h: "S3Hook"): ...        ← AIR302
 //   try:
 //       from airflow.providers.http.operators.http import HttpOperator
@@ -18,10 +18,15 @@
 //       from airflow.operators.http_operator import SimpleHttpOperator as HttpOperator
 //   HttpOperator()                 not reported: the fallback is guarded
 #include "python/airflow-bindings.rerail"   // air_at, air_safe: by the binding Ruff sees
-#include "lib/ruff-air302-airflow3-moved-to-provider.moved.rerail"   // air302_moved(old, p, v, m, x)
+#include "lib/ruff-air302-airflow3-moved-to-provider.moved.rerail"   // air302_moved(old, m, x, msg)
 
-.violation AIR302(at: node, q: symbol, p: symbol, v: symbol, m: symbol, x: symbol) code "AIR302"
-    "`{q}` moved into the `{p}` provider in Airflow 3.0: install `apache-airflow-providers-{p}>={v}` and import `{x}` from `{m}` instead."
+.violation AIR302(at: node, msg: symbol) code "AIR302" "{msg}"
     suppress ruff "AIR302"
-AIR302(at, q, p, v, m, x) :- air_at(e, at, q), air302_moved(q, p, v, m, x), !air_safe(e, m, x).
-air_needs_guard(e, m, x) :- air_at(e, _, q), air302_moved(q, _, _, m, x).
+AIR302(at, @replace_all(msg, "\\$ORIG", o)) :- air_at(e, at, q), air302_moved(q, m, x, msg), !air_safe(e, m, x),
+    air302_orig(at, x, o).
+air_needs_guard(e, m, x) :- air_at(e, _, q), air302_moved(q, m, x, _).
+// air302_orig(at, x, o): the message's `$ORIG` is o: in code, the imported name's last part x (an alias's original
+// name); in a string annotation, the name as written (an alias too).
+.decl air302_orig(at: node, x: symbol, o: symbol)
+air302_orig(at, x, x) :- air_at(_, at, q), air302_moved(q, _, x, _), !parsed_in(at, _).
+air302_orig(at, x, o) :- air_at(_, at, q), air302_moved(q, _, x, _), parsed_in(at, _), text(at, o).

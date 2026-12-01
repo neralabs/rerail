@@ -16,20 +16,21 @@
 #include "python/python-15.rerail"
 //   lookup_builtin_call(c, x); c4_first(c, a), cmp_same(a, b) (python/compare), call_item(c, a, j), call_nkwargs(c, n)
 
-.violation C414(at: node, inner: symbol, outer: symbol, id: symbol) code "C414"
-    "Remove the inner `{inner}()` call and pass its argument straight to `{outer}()`, which accepts any iterable and gives the same result. For `sorted(reversed(…))`, keep it only if items that sort equal must stay in reversed input order."
+.violation C414(at: node, inner: node, outer: node, tail: symbol) code "C414"
+    "Remove the inner `{inner}()` call and pass its argument straight to `{outer}()`{tail}"
     suppress ruff "C414"
-C414(c, i, o, id) :- double(c, s, o, i), redundant(o, i, id), (o != "sorted" ; i != "sorted" ; same_keywords(c, s)).
+C414(c, g, f, t) :- double(c, s, o, i), redundant(o, i, t), (o != "sorted" ; i != "sorted" ; same_keywords(c, s)),
+    field(s, "function", g), field(c, "function", f).
 .decl double(c: node, s: node, outer: symbol, inner: symbol)
 double(c, s, o, i) :- lookup_builtin_call(c, o), c4_first(c, s), lookup_builtin_call(s, i).
 lookup_name("set"). lookup_name("list"). lookup_name("tuple"). lookup_name("sorted"). lookup_name("reversed").
-.decl redundant(outer: symbol, inner: symbol, id: symbol)
-redundant("set", "list", "inside-set"). redundant("set", "tuple", "inside-set"). redundant("set", "set", "inside-set").
-redundant("set", "reversed", "inside-set"). redundant("set", "sorted", "inside-set").
-redundant("list", "list", "list-or-tuple-inside"). redundant("list", "tuple", "list-or-tuple-inside").
-redundant("tuple", "list", "list-or-tuple-inside"). redundant("tuple", "tuple", "list-or-tuple-inside").
-redundant("sorted", "list", "list-or-tuple-inside"). redundant("sorted", "tuple", "list-or-tuple-inside").
-redundant("sorted", "sorted", "sorted-inside-sorted"). redundant("sorted", "reversed", "reversed-inside-sorted").
+// redundant(outer, inner, tail): an inner call the outer one makes redundant, and the message's end for the pair.
+.decl redundant(outer: symbol, inner: symbol, tail: symbol)
+redundant(o, i, ", which accepts any iterable and gives the same result.") :-
+    (o = "set", (i = "list" ; i = "tuple" ; i = "set" ; i = "reversed" ; i = "sorted") ;
+     (o = "list" ; o = "tuple" ; o = "sorted"), (i = "list" ; i = "tuple") ;
+     o = "sorted", i = "sorted").
+redundant("sorted", "reversed", "; keep it only if items that sort equal must stay in reversed input order.").
 // same_keywords(c, s): as many keywords on each, and each of the inner's is one of the outer's, by name and value.
 .decl same_keywords(c: node, s: node)
 same_keywords(c, s) :- double(c, s, "sorted", "sorted"), call_nkwargs(c, n), call_nkwargs(s, n), !kw_unmatched(c, s).

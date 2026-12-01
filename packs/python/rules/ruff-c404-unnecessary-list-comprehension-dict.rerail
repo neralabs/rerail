@@ -14,6 +14,6 @@
 //   c14_bname(c, x), c14_only(c, a), c4_comp(e, k), c4_elt(e, x), c14_two(t)
 
 .violation C404(at: node) code "C404"
-    "Rewrite `dict([(k, v) for ...])` as the dict comprehension `{{k: v for ...}}`; check the result when the pair unpacks with `*`, as in `(k, *v)`."
+    "Rewrite `dict([(k, v) for ...])` as the dict comprehension `{{k: v for ...}}`; leave it when the pair unpacks with `*`, as in `(k, *v)`."
     suppress ruff "C404"
 C404(c) :- c14_bname(c, "dict"), c14_only(c, l), c4_comp(l, "list"), c4_elt(l, x), c14_two(x).

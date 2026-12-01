@@ -1,6 +1,6 @@
 """Checks that packs/python/rules/lib/ruff-air301-airflow3-removal.names.rerail round-trips against the JSON (the
 original originals/ruff-air301-airflow3-removal.json): per name clause, the table's old names are the
-clause's `old-name` list (with its prefix flag), its messages are the clause's message with `$N` and `$L` filled in, and the guard's module and name are the ones the clause's `new-import` util matches."""
+clause's `old-name` list (with its prefix flag), its messages are the clause's message (`$N` and `$L` left in), and the guard's module and name are the ones the clause's `new-import` util matches."""
 import importlib.util, json, re
 spec = importlib.util.spec_from_file_location("gen", __file__.replace("check-", "gen-"))
 gen = importlib.util.module_from_spec(spec); spec.loader.exec_module(gen)
@@ -11,7 +11,7 @@ for c in gen.clauses(policy):
     ut = c["forbid"]["ast"]["utils"]; res = ut["old-name"]["resolves"]
     for q in res["import"]:
         old, how, m, x, msg = got[i]; i += 1
-        want = c["violation"]["message"].replace("$N", q).replace("$L", q.rsplit(".", 1)[1])
+        want = c["violation"]["message"]
         ok = old == q and how == ("prefix" if res.get("prefix") else "exact") and msg == want
         if "guarded" in ut:
             ok = ok and re.escape(m) in json.dumps(ut["new-import"]).replace("\\\\", "\\") and x in json.dumps(ut["new-import"])

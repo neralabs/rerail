@@ -18,16 +18,16 @@
 #include "python/misc-airflow.rerail"
 #include "python/ruff-classes.rerail"   // class_base_expr
 
-.violation AIR303(at: node, x: symbol, how: symbol) code "AIR303"
-    "`{x}` has an incompatible signature in Airflow 3.0: {how}."
+.violation AIR303(at: node, msg: symbol) code "AIR303" "{msg}"
     suppress ruff "AIR303"
-AIR303(a, "create_asset", "pass positional arguments as keyword arguments (e.g., `create_asset(uri=...)`)") :-
+AIR303(a, "Pass the arguments to `create_asset` by keyword, e.g. `create_asset(uri=...)`; Airflow 3 no longer accepts positional arguments here.") :-
     air303_call(c), field(c, "function", f), unparen(f, g), attr_of(g, o, "create_asset"), field(g, "attribute", a),
     air303_lineage(o), (ruff_arg(c, 0, _) ; call_item(c, s, _), kind(s, "list_splat")).
-AIR303(f, x, "use keyword argument `extra` instead of passing a dict as the second positional argument") :-
+// The message names the callee as written (an alias too).
+AIR303(f, cat("Pass the dict to `", x, "` as the `extra=` keyword argument instead of as the second positional argument; that signature changed in Airflow 3.")) :-
     air303_call(c), call_q(c, q), (q = "airflow.Dataset" ; q = "airflow.datasets.Dataset" ; q = "airflow.sdk.Asset"),
-    split_dot(q, m, x), m != "", ruff_arg(c, 1, a), unparen(a, d), air303_dict(d), field(c, "function", f).
-AIR303(n, "get_link", "use `def get_link(self, operator, *, ti_key)` or `def get_link(self, operator, ti_key)`") :-
+    ruff_arg(c, 1, a), unparen(a, d), air303_dict(d), field(c, "function", f), unparen(f, g), text(g, x).
+AIR303(n, "Use `def get_link(self, operator, *, ti_key)` or `def get_link(self, operator, ti_key)` as the method signature that Airflow 3 expects.") :-
     kind(f, "function_definition"), field(f, "name", n), text(n, "get_link"), nearest(f, k, scope), kind(k, "class_definition"), class_base_expr(k, b),
     ruff_qual(b, q), match("airflow\\.(models|sdk)(\\..*)?\\.BaseOperatorLink", q), docof(f, d),
     seen_module(d, "airflow"), !air303_link_ok(f).

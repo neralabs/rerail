@@ -14,10 +14,10 @@
 #include "python/python-14.rerail"
 //   c14_bname(c, x), c14_only(c, a), list_like(e, k), c14_two(t)
 
-.violation C406(at: node, kind: symbol) code "C406"
-    "Rewrite `dict([(k, v), ...])` as the dict literal `{{k: v, ...}}` and `dict([])` as `{{}}`; check the result when a pair unpacks with `*`, as in `(k, *v)`."
+.violation C406(at: node) code "C406"
+    "Rewrite `dict([(k, v), ...])` as the dict literal `{{k: v, ...}}` and `dict([])` as `{{}}`; leave it when a pair unpacks with `*`, as in `(k, *v)`."
     suppress ruff "C406"
-C406(c, k) :- c14_bname(c, "dict"), c14_only(c, a), list_like(a, k), (k = "list" ; k = "tuple"),
+C406(c) :- c14_bname(c, "dict"), c14_only(c, a), list_like(a, k), (k = "list" ; k = "tuple"),
     !not_pair(a).
 // not_pair(a): an element of display a is not a two-element tuple. (A negation, not a count, as python/python-14's
 // relations: they hold in a parsed string's tree too.)
