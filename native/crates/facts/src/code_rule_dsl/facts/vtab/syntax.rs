@@ -508,10 +508,11 @@ impl LongTexts {
     }
 
     /// `f` of line `n`'s bytes where its document's source holds them (`line_text_len`, `line_indent`): a line's id is
-    /// its number in its document (decision 0724 §3), 0 the whole source (`source`'s), else its line in the
-    /// document's lines (`LineTable::text_of`). None past its last line or for a document not in the batch.
+    /// its `src_line` span's, its number in its document in the lines' slot (`granules::line_of`, decision 0724 §3), 0
+    /// the whole source (`source`'s), else its line in the document's lines (`LineTable::text_of`). None for another
+    /// id, past its last line or for a document not in the batch.
     fn in_line<R>(&self, n: i64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-        let (key, l) = (rerail_blocks::located::Located(n).key(), rerail_blocks::located::Located(n).low());
+        let (key, l) = (rerail_blocks::located::Located(n).key(), granules::line_of(rerail_blocks::located::Located(n).low())?);
         let p = &self.batch.docs[self.batch.docs.position(key)?];
         let source = p.facts.source.as_bytes();
         let [a, b] = match l {
