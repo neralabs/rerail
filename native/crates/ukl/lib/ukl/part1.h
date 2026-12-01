@@ -311,7 +311,7 @@ UKL_INLINE uint32_t ukl_p1_token(UKL_PRIVATE UklP1Recs* starts, UKL_GLOBAL const
         *nodes = t[4];
         *last = t[5];
     } else {
-        *nodes = (w >> 4) & 15u;
+        *nodes = ((w >> 4) & 15u) == 0u ? 2u : (w >> 4) & 15u;
         *last = pos + ((w >> 8) & 255u);
         *end = pos + (w >> 16);
     }

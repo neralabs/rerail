@@ -2203,11 +2203,13 @@ UKL_INLINE {p}R {p}err(uint32_t v)
     return r;
 }}
 
-// The token pass's `Out`: the first node's number, the nodes, the last one's start.
+// The token pass's `Out`: the first node's number, the nodes, the last one's start, whether its first nodes are a
+// leaf in its delimiters (`leaf_in`'s: with two nodes, the token is that leaf alone).
 typedef struct {p}Tok {{
     uint32_t kind;
     uint32_t nodes;
     uint32_t last;
+    uint32_t inner;
 }} {p}Tok;
 UKL_INLINE void {p}Tok_node(UKL_PRIVATE {p}Tok* d, uint32_t number, uint64_t start)
 {{
@@ -2220,6 +2222,7 @@ UKL_INLINE void {p}Tok_open(UKL_PRIVATE {p}Tok* d, uint32_t number, uint64_t sta
 UKL_INLINE void {p}Tok_leaf(UKL_PRIVATE {p}Tok* d, uint32_t number, uint64_t start, uint64_t end) {{ {p}Tok_node(d, number, start); }}
 UKL_INLINE void {p}Tok_leaf_in(UKL_PRIVATE {p}Tok* d, uint32_t number, uint32_t child, uint64_t start, uint64_t cs, uint64_t ce, uint64_t end)
 {{
+    d->inner = d->nodes == 0u ? 1u : 0u;
     {p}Tok_node(d, number, start);
     {p}Tok_node(d, number, cs);
 }}
@@ -2318,12 +2321,13 @@ UKL_REFLECT_STRUCT({p}TArgs, n, count)
 // (the GB10's token pass, ncu: 30% of its stall samples).
 UKL_INLINE uint32_t {p}token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint32_t* starts, uint32_t i, uint32_t s, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room, uint32_t b, uint32_t r)
 {{
-    uint32_t t[5] = {{0u, {p}NONE, 0u, 0u, {p}NONE}};
+    uint32_t t[6] = {{0u, {p}NONE, 0u, 0u, {p}NONE, 0u}};
     if ({firsts}) {{
         {p}Tok d;
         d.kind = 0u;
         d.nodes = 0u;
         d.last = 0u;
+        d.inner = 0u;
         uint32_t nn[{arity}] = {{{nums}}};
         {p}R x = {p}{prim}_Tok(src, starts, &d, &i, nn);
         if (x.ok) {{
@@ -2331,6 +2335,7 @@ UKL_INLINE uint32_t {p}token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint3
             t[1] = d.kind;
             t[2] = d.nodes;
             t[3] = d.last;
+            t[5] = d.inner;
         }} else {{
             t[4] = x.v;
         }}
@@ -2397,12 +2402,13 @@ UKL_INLINE uint32_t {p}token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const 
 {{
     uint32_t r = list[j];
     uint32_t b = src[starts[r]];
-    uint32_t t[5] = {{0u, {p}NONE, 0u, 0u, {p}NONE}};
+    uint32_t t[6] = {{0u, {p}NONE, 0u, 0u, {p}NONE, 0u}};
     if ({firsts}) {{
         {p}Tok d;
         d.kind = 0u;
         d.nodes = 0u;
         d.last = 0u;
+        d.inner = 0u;
         uint32_t i = r;
         uint32_t nn[{arity}] = {{{nums}}};
         {p}R x = {p}{prim}_Tok(src, starts, &d, &i, nn);
@@ -2411,6 +2417,7 @@ UKL_INLINE uint32_t {p}token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL const 
             t[1] = d.kind;
             t[2] = d.nodes;
             t[3] = d.last;
+            t[5] = d.inner;
         }} else {{
             t[4] = x.v;
         }}
@@ -2487,6 +2494,7 @@ UKL_INLINE void {p}long_short(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_
         d.kind = 0u;
         d.nodes = 0u;
         d.last = 0u;
+        d.inner = 0u;
         uint32_t one[1] = {{s}};
         uint32_t i = 0u;
         uint32_t nn[{arity}] = {{{nums}}};
@@ -2496,6 +2504,7 @@ UKL_INLINE void {p}long_short(UKL_GLOBAL const uint8_t* src, uint32_t s, uint32_
             t[1] = d.kind;
             t[2] = d.nodes;
             t[3] = d.last;
+            t[5] = d.inner;
         }} else {{
             t[4] = x.v;
         }}

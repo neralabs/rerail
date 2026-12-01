@@ -47,7 +47,10 @@
 // once a turn by the group: two words each.
 #define UKL_P2S_ROOMS_N 4u
 #define UKL_P2S_ROOMS (UKL_P2S_WIN + 2u * UKL_P2S_NEED)
-#define UKL_P2S_SHARED (UKL_P2S_ROOMS + 2u * UKL_P2S_ROOMS_N)
+// The window's round of blocks (`ukl_p2s_window`): each lane's block's first record in the round, its records, its
+// token-bearing records, its first token's place.
+#define UKL_P2S_WR (UKL_P2S_ROOMS + 2u * UKL_P2S_ROOMS_N)
+#define UKL_P2S_SHARED (UKL_P2S_WR + 4u * UKL_SIMD_WIDTH)
 // MEASURE(p2s): each part's SM cycles (clock64), a warp's summed over its turns, added by each warp into the 16
 // words past the file's row (the host zeroes them a round; `RERAIL_P2S_CLK` prints them in json_tier1_pathological).
 // CUDA only; 1 to measure (decision 0726 §30).
@@ -107,7 +110,7 @@ typedef struct UklP2sStep {
 UKL_INLINE UklP2sStep ukl_p2s_step(UKL_PRIVATE const UklP2sRec* r)
 {
     UklP2sStep t;
-    t.kind = r->kt & 255u;
+    t.kind = r->kt & 127u;
     t.tn = r->kt >> 8;
     t.eff = UKL_P2S_E_KEEP;
     t.word = UKL_P1_PLACES;
@@ -136,14 +139,12 @@ UKL_INLINE uint32_t ukl_p2s_code(UKL_PRIVATE const UklP2sStep* t, uint32_t op, u
     return op == UKL_P1_T_OP_TOKEN ? UKL_P2S_TOKEN_CODE(arg + t->kind) : arg;
 }
 
-// A token's nodes as written: 1 a leaf, 2 a leaf in (a node and its content), else the rare list's.
-UKL_INLINE uint32_t ukl_p2s_shape(UKL_PRIVATE const UklB* b, uint32_t pos, uint32_t tn)
+// A token's nodes as written: 1 a leaf, 2 a leaf in (a node and its content: the token pass's `leaf_in`, kept in its
+// word), else the rare list's.
+UKL_INLINE uint32_t ukl_p2s_shape(UKL_PRIVATE const UklP2sRec* r)
 {
-    if (tn == 1u)
-        return 1u;
-    if (tn == 2u && b->src[pos + 1u] != 0x5cu)
-        return 2u;
-    return 3u;
+    uint32_t tn = r->kt >> 8;
+    return tn == 1u ? 1u : tn == 2u && ((r->kt >> 7) & 1u) != 0u ? 2u : 3u;
 }
 
 // Op `k` of a record's step and its argument.
@@ -173,7 +174,7 @@ UKL_INLINE uint32_t ukl_p2s_tok_at(UKL_PRIVATE const UklB* b, uint32_t pos)
 }
 
 // The token pass's answer at token place `k` (`ukl_p2s_tok_at`'s) for the record starting at `pos`: 1 a token (its
-// kind, nodes, last node's start, end), else 0.
+// kind, with 128 where it is a leaf in its delimiters alone; its nodes, last node's start, end), else 0.
 UKL_INLINE uint32_t ukl_p2s_token(UKL_GLOBAL const uint32_t* tokens, uint32_t room, uint32_t k, uint32_t pos, UKL_PRIVATE uint32_t* kind,
                                   UKL_PRIVATE uint32_t* nodes, UKL_PRIVATE uint32_t* last, UKL_PRIVATE uint32_t* end)
 {
@@ -188,12 +189,13 @@ UKL_INLINE uint32_t ukl_p2s_token(UKL_GLOBAL const uint32_t* tokens, uint32_t ro
         if (t[6] != UKL_P1_NONE)
             return 0u;
         *end = t[2];
-        *kind = t[3];
+        *kind = t[3] | (t[7] != 0u ? 128u : 0u);
         *nodes = t[4];
         *last = t[5];
     } else {
-        *kind = tag;
-        *nodes = (w >> 4) & 15u;
+        uint32_t f = (w >> 4) & 15u;
+        *kind = tag | (f == 0u ? 128u : 0u);
+        *nodes = f == 0u ? 2u : f;
         *last = pos + ((w >> 8) & 255u);
         *end = pos + (w >> 16);
     }
@@ -240,7 +242,7 @@ UKL_INLINE void ukl_p2s_blockw(UKL_PRIVATE const UklB* b, uint32_t qj, UKL_PRIVA
 
 // A turn's reads that need nothing of the turn before but its window's first record: loaded a turn ahead, in flight
 // while that turn works. Its window's first round (its first block, its first record's bit there, the lane's block's
-// words), its run's words (its first node, the start before it, the frames open), the lane's records' places.
+// words), its run's words (its first node, the start before it, the frames open), the lane's records' entries (places and classes).
 typedef struct UklP2sPre {
     uint32_t q, from, m, bm, rq;
     uint32_t n0, prev0, fd0;
@@ -257,7 +259,7 @@ UKL_INLINE UklP2sPre ukl_p2s_pre(UKL_PRIVATE const UklB* b, uint32_t t0, uint32_
     x.n0 = x.prev0 = x.fd0 = 0u;
     UKL_UNROLL
     for (uint32_t k = 0u; k <= UKL_P2S_R; k++)
-        x.pl[k] = 0xffu;
+        x.pl[k] = 0xffffu;
     if (t0 >= count) {
         x.m = x.bm = x.rq = 0u;
         return x;
@@ -267,7 +269,7 @@ UKL_INLINE UklP2sPre ukl_p2s_pre(UKL_PRIVATE const UklB* b, uint32_t t0, uint32_
     x.n0 = rw[5];
     x.prev0 = rw[6] == UKL_P1_NONE ? 0u : rw[6];
     x.fd0 = rw[0];
-    UKL_GLOBAL const uint8_t* pb = (UKL_GLOBAL const uint8_t*)ukl_p1_rec_places(b);
+    UKL_GLOBAL const uint16_t* pb = (UKL_GLOBAL const uint16_t*)ukl_p1_rec_places(b);
     uint32_t a = t0 + lane * UKL_P2S_R;
     UKL_UNROLL
     for (uint32_t k = 0u; k <= UKL_P2S_R; k++) {
@@ -280,12 +282,32 @@ UKL_INLINE UklP2sPre ukl_p2s_pre(UKL_PRIVATE const UklB* b, uint32_t t0, uint32_
     return x;
 }
 
+// The `n`th set bit of `m` (`n` below its count): by halves.
+UKL_INLINE uint32_t ukl_p2s_nth_bit(uint32_t m, uint32_t n)
+{
+    uint32_t at = 0u;
+    UKL_UNROLL
+    for (uint32_t w = 16u; w != 0u; w >>= 1) {
+        uint32_t lo = ukl_popcount32(m & ((1u << w) - 1u));
+        if (n >= lo) {
+            n -= lo;
+            m >>= w;
+            at += w;
+        } else {
+            m &= (1u << w) - 1u;
+        }
+    }
+    return at;
+}
+
 // The turn's window: records `wb` to `wb + UKL_P2S_NEED - 1` (the first's block and its own words in `pre`), their
 // starts and tokens' places into `win`. The group reads the lane blocks side by side from the first's, a block a
-// lane, and places each block's records by a scan of their counts; a round of blocks without a record (a long
-// token's) is passed by the ranks (`ukl_b_block`). The file's last record starts where tier 1 says (`UKL_LEX_LAST`),
+// lane, and counts each block's records by a scan; then the round's records are spread over the lanes, a record a
+// lane (each finds its block by a search of the counts, `wr`), so no lane writes a block's records one by one. A round
+// of blocks without a record (a long token's) is passed by the ranks (`ukl_b_block`). The file's last record starts where tier 1 says (`UKL_LEX_LAST`),
 // past it the file's end. Every lane takes the same rounds.
-UKL_INLINE void ukl_p2s_window(UKL_PRIVATE const UklB* b, uint32_t wb, UKL_PRIVATE const UklP2sPre* pre, uint32_t lane, UKL_LOCAL uint32_t* win __UKL_PARAMS)
+UKL_INLINE void ukl_p2s_window(UKL_PRIVATE const UklB* b, uint32_t wb, UKL_PRIVATE const UklP2sPre* pre, uint32_t lane, UKL_LOCAL uint32_t* win,
+                               UKL_LOCAL uint32_t* wr __UKL_PARAMS)
 {
     uint32_t count = b->count, lb = UKL_P1_LB(b);
     uint32_t want = wb + UKL_P2S_NEED < count - 1u ? wb + UKL_P2S_NEED : count - 1u;
@@ -305,13 +327,25 @@ UKL_INLINE void ukl_p2s_window(UKL_PRIVATE const UklB* b, uint32_t wb, UKL_PRIVA
         uint32_t pc = ukl_popcount32(m);
         uint32_t ex = ukl_sg_exclusive_sum(pc, lane __UKL_ARGS);
         uint32_t tot = ukl_sg_shuffle(ex + pc, UKL_SIMD_WIDTH - 1u __UKL_ARGS);
-        uint32_t rk = c + ex;
-        for (; m != 0u && rk < want; rk++) {
-            uint32_t p = ukl_ctz32(m);
-            win[rk - wb] = b->off + lb * qj + p;
-            win[UKL_P2S_NEED + rk - wb] = ((bm >> p) & 1u) != 0u ? rq + ukl_popcount32(bm & ((1u << p) - 1u)) : UKL_P1_NONE;
-            m &= m - 1u;
+        wr[lane] = ex;
+        wr[UKL_SIMD_WIDTH + lane] = m;
+        wr[2u * UKL_SIMD_WIDTH + lane] = bm;
+        wr[3u * UKL_SIMD_WIDTH + lane] = rq;
+        ukl_sg_barrier();
+        uint32_t take = want - c < tot ? want - c : tot;
+        for (uint32_t e = lane; e < take; e += UKL_SIMD_WIDTH) {
+            // Its block: the last whose first is at most `e` (one with records: the next's first is past `e`).
+            uint32_t j = 0u;
+            UKL_UNROLL
+            for (uint32_t h = UKL_SIMD_WIDTH / 2u; h != 0u; h >>= 1)
+                if (wr[j + h] <= e)
+                    j += h;
+            uint32_t mj = wr[UKL_SIMD_WIDTH + j], bj = wr[2u * UKL_SIMD_WIDTH + j];
+            uint32_t p = ukl_p2s_nth_bit(mj, e - wr[j]);
+            win[c + e - wb] = b->off + lb * (q + j) + p;
+            win[UKL_P2S_NEED + c + e - wb] = ((bj >> p) & 1u) != 0u ? wr[3u * UKL_SIMD_WIDTH + j] + ukl_popcount32(bj & ((1u << p) - 1u)) : UKL_P1_NONE;
         }
+        ukl_sg_barrier();
         c += tot;
         if (tot != 0u || q + UKL_SIMD_WIDTH >= b->nw) {
             q += UKL_SIMD_WIDTH;
@@ -415,7 +449,7 @@ UKL_INLINE void ukl_p2s_turn(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_
     // The window: the turn's records, decoded by the group (`ukl_p2s_window`). The next turn's starts at this one's
     // last record but one, so its reads ahead go now.
     UKL_LOCAL uint32_t* win = tabs + UKL_P2S_WIN;
-    ukl_p2s_window(b, wb, pre, lane, win __UKL_ARGS);
+    ukl_p2s_window(b, wb, pre, lane, win, tabs + UKL_P2S_WR __UKL_ARGS);
     uint32_t t1 = t0 + UKL_SIMD_WIDTH * UKL_P2S_R;
     UklP2sPre nx = ukl_p2s_pre(b, t1, win[t1 - 1u - wb], lane);
     UKL_P2S_C(9);
@@ -444,12 +478,12 @@ UKL_INLINE void ukl_p2s_turn(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_
         r.x = UKL_P2S_X_NONE;
         r.te = r.tl = r.kt = 0u;
         if (at_end) {
-            uint32_t p = pre->pl[k];
+            uint32_t p = pre->pl[k] & 255u;
             r.pos = b->n;
             if (p < UKL_P1_PLACES)
                 r.x = UKL_P2S_X_END | p;
         } else {
-            uint32_t p = pre->pl[k];
+            uint32_t p = pre->pl[k] & 255u;
             r.pos = win[i - wb];
             if (p < UKL_P1_PLACES) {
                 uint32_t kind = 0u, tn = 0u;
@@ -457,8 +491,8 @@ UKL_INLINE void ukl_p2s_turn(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_
                 if (ukl_p2s_token(tokens, room, win[UKL_P2S_NEED + i - wb], r.pos, &kind, &tn, &r.tl, &r.te) == 1u)
                     r.kt = kind | (tn << 8);
                 UKL_P2S_C(10);
-                uint32_t nb = b->src[win[i + 1u - wb]];
-                r.x = p * UKL_P1_CLASSES * UKL_P1_CLASSES + UKL_P1_CLASS(b->src[r.pos]) * UKL_P1_CLASSES + UKL_P1_CLASS(nb);
+                // Its step's entry: the place and the byte classes Part 2a's walk stored (no byte of the source read).
+                r.x = p * UKL_P1_CLASSES * UKL_P1_CLASSES + (pre->pl[k] >> 8);
             }
         }
         UklP2sStep t = ukl_p2s_step(&r);
@@ -474,7 +508,7 @@ UKL_INLINE void ukl_p2s_turn(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_
             uint32_t st = op == UKL_P1_T_OP_CHILD_PREV ? before : r.pos;
             ukl_fs_lane_node(&s, n0 + cnt, st);
             if (op == UKL_P1_T_OP_TOKEN) {
-                uint32_t sh = ukl_p2s_shape(b, r.pos, t.tn);
+                uint32_t sh = ukl_p2s_shape(&r);
                 cnt += sh == 3u ? t.tn : sh;
                 lstart = sh == 1u ? r.pos : sh == 2u ? r.pos + 1u : r.tl;
             } else {
@@ -634,7 +668,7 @@ UKL_INLINE void ukl_p2s_turn(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_
             if (last == UKL_FS_NONE && f0)
                 last = ukl_p2s_base(bt, -s.d, 1u);
             uint32_t st = op == UKL_P1_T_OP_CHILD_PREV ? bp : r.pos;
-            uint32_t code = ukl_p2s_code(&t, op, arg), sh = op == UKL_P1_T_OP_TOKEN ? ukl_p2s_shape(b, r.pos, t.tn) : 1u;
+            uint32_t code = ukl_p2s_code(&t, op, arg), sh = op == UKL_P1_T_OP_TOKEN ? ukl_p2s_shape(&r) : 1u;
             uint32_t xi = xn;
             if (sh == 3u) {
                 // The rare list: its record, number, node, parent, rank, last sibling and the start before it.

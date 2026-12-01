@@ -111,14 +111,16 @@ UKL_INLINE UklBWords ukl_p1_frames(UKL_PRIVATE const UklB* b)
     return ukl_p1_err(b) + 1u;
 }
 
-// Each record's place (Part 2a's: the walk's place before the record's step, the file's last past its records), a
-// byte a record, each run's in words of its own (`UKL_P1_RUNP` bytes, so a lane stores whole words alone): record
-// `i`'s at byte `ukl_p1_place_at(i)`, the one past the last record at the byte after the last record's (the next run's
+// Each record's entry (Part 2a's): the walk's place before the record's step in its low byte, the step's byte
+// classes (the record's first byte's and the next record's, `UKL_P1_CLASS`, as the walk's column) in its high byte,
+// so its step's table entry needs no byte of the source. The file's last past its records: its place alone. Two bytes
+// a record, each run's in words of its own (`UKL_P1_RUNP` bytes, so a lane stores whole words alone): record `i`'s at
+// half-word `ukl_p1_place_at(i)`, the one past the last record at the one after the last record's (the next run's
 // first where the last run is full), after the frames' room.
-#define UKL_P1_RUNP ((UKL_B_RUN + 3u) & ~3u)
+#define UKL_P1_RUNP ((2u * UKL_B_RUN + 3u) & ~3u)
 UKL_INLINE uint32_t ukl_p1_place_at(uint32_t i)
 {
-    return i / UKL_B_RUN * UKL_P1_RUNP + i % UKL_B_RUN;
+    return i / UKL_B_RUN * (UKL_P1_RUNP / 2u) + i % UKL_B_RUN;
 }
 UKL_INLINE UklBWords ukl_p1_rec_places(UKL_PRIVATE const UklB* b)
 {
@@ -442,7 +444,7 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
         uint32_t room = m[UKL_LEX_ROOM], lastc = UKL_P1_CLASS(b->src[m[UKL_LEX_LAST] - 1u]);
         // A record's byte: the step before it read it as its next.
         uint32_t nbyte = b->src[pos];
-        // Part 2a's places, four a word, the run's words its own.
+        // Part 2a's entries, two a word, the run's words its own.
         UklBWords rp = (fr ? ukl_p1_rec_places(b) : m) + j * (UKL_P1_RUNP / 4u);
         uint32_t pw = 0u;
         for (uint32_t i = a; i < (UKL_P1_PROBE == 5 || UKL_P1_PROBE == 8 || UKL_P1_PROBE == 9 ? a : stop); i++) {
@@ -475,9 +477,9 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
             bool last = i + 1u == count, top = depth == (int32_t)UKL_B_DEPTH, bottom = depth == 0;
             if (fr) {
                 uint32_t k = i - a;
-                pw |= (cur[0] & 255u) << (8u * (k & 3u));
-                if ((k & 3u) == 3u) {
-                    rp[k >> 2] = pw;
+                pw |= ((cur[0] & 255u) | (col << 8)) << (16u * (k & 1u));
+                if ((k & 1u) == 1u) {
+                    rp[k >> 1] = pw;
                     pw = 0u;
                 }
             }
@@ -564,9 +566,9 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
         if (fr) {
             uint32_t k = stop - a;
             if (stop == count)
-                pw |= (cur[0] & 255u) << (8u * (k & 3u));
-            if ((k & 3u) != 0u || stop == count)
-                rp[k >> 2] = pw;
+                pw |= (cur[0] & 255u) << (16u * (k & 1u));
+            if ((k & 1u) != 0u || stop == count)
+                rp[k >> 1] = pw;
         }
     }
     if (fr) {

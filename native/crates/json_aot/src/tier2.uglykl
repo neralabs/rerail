@@ -48,11 +48,13 @@ UKL_INLINE json_t2_R json_t2_err(uint32_t v)
     return r;
 }
 
-// The token pass's `Out`: the first node's number, the nodes, the last one's start.
+// The token pass's `Out`: the first node's number, the nodes, the last one's start, whether its first nodes are a
+// leaf in its delimiters (`leaf_in`'s: with two nodes, the token is that leaf alone).
 typedef struct json_t2_Tok {
     uint32_t kind;
     uint32_t nodes;
     uint32_t last;
+    uint32_t inner;
 } json_t2_Tok;
 UKL_INLINE void json_t2_Tok_node(UKL_PRIVATE json_t2_Tok* d, uint32_t number, uint64_t start)
 {
@@ -65,6 +67,7 @@ UKL_INLINE void json_t2_Tok_open(UKL_PRIVATE json_t2_Tok* d, uint32_t number, ui
 UKL_INLINE void json_t2_Tok_leaf(UKL_PRIVATE json_t2_Tok* d, uint32_t number, uint64_t start, uint64_t end) { json_t2_Tok_node(d, number, start); }
 UKL_INLINE void json_t2_Tok_leaf_in(UKL_PRIVATE json_t2_Tok* d, uint32_t number, uint32_t child, uint64_t start, uint64_t cs, uint64_t ce, uint64_t end)
 {
+    d->inner = d->nodes == 0u ? 1u : 0u;
     json_t2_Tok_node(d, number, start);
     json_t2_Tok_node(d, number, cs);
 }
@@ -450,12 +453,13 @@ UKL_REFLECT_STRUCT(json_t2_TArgs, n, count)
 // (the GB10's token pass, ncu: 30% of its stall samples).
 UKL_INLINE uint32_t json_t2_token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS uint32_t* starts, uint32_t i, uint32_t s, UklLexPool lx, UKL_GLOBAL uint32_t* tokens, uint32_t room, uint32_t b, uint32_t r)
 {
-    uint32_t t[5] = {0u, json_t2_NONE, 0u, 0u, json_t2_NONE};
+    uint32_t t[6] = {0u, json_t2_NONE, 0u, 0u, json_t2_NONE, 0u};
     if (b == 0x22u || b == 0x74u || b == 0x66u || b == 0x6eu || b == 0x2du || (b >= 0x30u && b <= 0x39u)) {
         json_t2_Tok d;
         d.kind = 0u;
         d.nodes = 0u;
         d.last = 0u;
+        d.inner = 0u;
         uint32_t nn[5] = {0u, 1u, 2u, 3u, 4u};
         json_t2_R x = json_t2_value_primitive_Tok(src, starts, &d, &i, nn);
         if (x.ok) {
@@ -463,6 +467,7 @@ UKL_INLINE uint32_t json_t2_token_of(UKL_GLOBAL const uint8_t* src, UKL_T2_RECS 
             t[1] = d.kind;
             t[2] = d.nodes;
             t[3] = d.last;
+            t[5] = d.inner;
         } else {
             t[4] = x.v;
         }
@@ -529,12 +534,13 @@ UKL_INLINE uint32_t json_t2_token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL c
 {
     uint32_t r = list[j];
     uint32_t b = src[starts[r]];
-    uint32_t t[5] = {0u, json_t2_NONE, 0u, 0u, json_t2_NONE};
+    uint32_t t[6] = {0u, json_t2_NONE, 0u, 0u, json_t2_NONE, 0u};
     if (b == 0x22u || b == 0x74u || b == 0x66u || b == 0x6eu || b == 0x2du || (b >= 0x30u && b <= 0x39u)) {
         json_t2_Tok d;
         d.kind = 0u;
         d.nodes = 0u;
         d.last = 0u;
+        d.inner = 0u;
         uint32_t i = r;
         uint32_t nn[5] = {0u, 1u, 2u, 3u, 4u};
         json_t2_R x = json_t2_value_primitive_Tok(src, starts, &d, &i, nn);
@@ -543,6 +549,7 @@ UKL_INLINE uint32_t json_t2_token_at(UKL_GLOBAL const uint8_t* src, UKL_GLOBAL c
             t[1] = d.kind;
             t[2] = d.nodes;
             t[3] = d.last;
+            t[5] = d.inner;
         } else {
             t[4] = x.v;
         }
@@ -629,6 +636,7 @@ UKL_INLINE void json_t2_long_short(UKL_GLOBAL const uint8_t* src, uint32_t s, ui
         d.kind = 0u;
         d.nodes = 0u;
         d.last = 0u;
+        d.inner = 0u;
         uint32_t one[1] = {s};
         uint32_t i = 0u;
         uint32_t nn[5] = {0u, 1u, 2u, 3u, 4u};
@@ -638,6 +646,7 @@ UKL_INLINE void json_t2_long_short(UKL_GLOBAL const uint8_t* src, uint32_t s, ui
             t[1] = d.kind;
             t[2] = d.nodes;
             t[3] = d.last;
+            t[5] = d.inner;
         } else {
             t[4] = x.v;
         }

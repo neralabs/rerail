@@ -1362,11 +1362,21 @@ fn json_tier2_part1() {
                     assert_eq!(g, w, "{}", at(&format!("frame {k} of {} (node, children, last child, start); got {:?}, want {:?}", want.len(), &got[k.saturating_sub(2)..(k + 3).min(got.len())], &want[k.saturating_sub(2)..(k + 3).min(want.len())])));
                 }
                 assert_eq!(need as usize, want.len(), "{}", at("the frames Part 2a pushed (their count)"));
-                // Part 2a's places: the serial walk's at every record.
+                // Part 2a's entries: the serial walk's place at every record, and its step's byte classes (its first
+                // byte's and the next record's, the file's end past the last).
                 let want_places = record_places(&buf, &typed.lexed);
                 let got_places = lex.p1_rec_places(typed.lexed.count, run);
+                let rc = typed.lexed.count;
+                let class = |i: usize| {
+                    let at = if i < rc { typed.lexed.starts[i] as usize } else { n };
+                    u16::from(rerail_json_aot::middle::STEP_CLASS[usize::from(buf.get(at).copied().unwrap_or(0))])
+                };
                 for (i, w) in want_places.iter().enumerate() {
-                    assert_eq!(got_places[i], *w, "{}", at(&format!("record {i}'s place, of {}", typed.lexed.count)));
+                    assert_eq!(got_places[i] & 255, u16::from(*w), "{}", at(&format!("record {i}'s place, of {rc}")));
+                    if i < rc && u32::from(*w) < rerail_json_aot::middle::STEP_PLACES as u32 {
+                        let col = class(i) * rerail_json_aot::middle::STEP_CLASSES as u16 + class(i + 1);
+                        assert_eq!(got_places[i] >> 8, col, "{}", at(&format!("record {i}'s byte classes, of {rc}")));
+                    }
                 }
                 rec_places += want_places.len();
                 frames += want.len();
