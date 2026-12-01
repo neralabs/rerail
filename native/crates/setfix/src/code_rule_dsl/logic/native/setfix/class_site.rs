@@ -1233,15 +1233,19 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds, texts, made_head, cat_head, anti: ts.anti }
     } else {
         // Past the tail one witness: its parts each make at most one row a binding (a filter, a map, a semi- or
-        // anti-join, an aggregate), so the walk's first row made ends nothing they would make; a last step there that
+        // anti-join, an aggregate, a lookup), so the walk's first row made ends nothing they would make; a last step there that
         // binds its own part, a semi-join. A part past it that makes more (an atom that binds, not last), walks.
         let mut k = kinds.clone();
         let mut one = true;
         for (p, &(i, span)) in spans.iter().enumerate().filter(|&(_, &(i, _))| i >= cut) {
             match k[p] {
-                Kind::Probe | Kind::ViewJoin if span == 1 && i + 1 == steps.len() && i > 0 => {
-                    k[p] = if k[p] == Kind::Probe { Kind::Semi } else { Kind::ViewSemi };
-                }
+                // A last probe, with the filter after it fused: a semi-join whose match passes it (`RowProg::filters`),
+                // counted as the walk's fused probe (`ProbeSetup::exists`): its every match, then a row out a binding.
+                // One filter: what the walk counts of it is the part's rows out.
+                Kind::Probe if i + span == steps.len() && i > 0 && span <= 2 => k[p] = Kind::Semi,
+                Kind::ViewJoin if span == 1 && i + 1 == steps.len() && i > 0 => k[p] = Kind::ViewSemi,
+                // A lookup (`JoinRule::lookups`: its key measured to name at most one row) makes at most a row a binding.
+                Kind::Probe if span == 1 && j.lookups.get(i).copied().unwrap_or(false) => {}
                 Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin => one = false,
                 _ => {}
             }
@@ -1808,6 +1812,13 @@ pub fn shape_parts(j: &JoinRule) -> Result<Vec<&'static str>, &'static str> {
 }
 
 impl Plan {
+    /// Its parts as a profile names them: each kind of its collecting form with the steps it spans, then whether it
+    /// has the form that offers (`cut`).
+    pub(super) fn parts(&self) -> String {
+        let all = self.all.as_deref().unwrap_or(&[]);
+        let named: Vec<String> = all.iter().zip(&self.steps).map(|(k, &(i, n))| format!("{}@{i}+{n}", k.name())).collect();
+        format!("{}; cut {}", named.join(","), self.cut.as_deref().map_or("none".to_owned(), |c| c.iter().map(|k| k.name()).collect::<Vec<_>>().join(",")))
+    }
     /// Its parts for a walk that collects (`collect`) or offers.
     fn kinds(&self, collect: bool) -> Option<&[Kind]> {
         if collect { self.all.as_deref() } else { self.cut.as_deref() }
@@ -2820,7 +2831,7 @@ fn step_outs(parts: &[Part<'_, SetfixSite>], kinds: &[Kind], spans: &[(usize, us
     for (p, &(i, span)) in spans.iter().enumerate() {
         let passed = match &parts[p] {
             Part::Scan(s) => s.passed.borrow().clone(),
-            Part::Probe(s) => s.passed.borrow().clone(),
+            Part::Probe(s) | Part::Semi(s) => s.passed.borrow().clone(),
             Part::Filter(s) => s.passed.borrow().clone(),
             Part::ViewScan(s) | Part::ViewJoin(s) => s.passed.borrow().clone(),
             Part::Witness(s) => s.passed.borrow().clone(),
