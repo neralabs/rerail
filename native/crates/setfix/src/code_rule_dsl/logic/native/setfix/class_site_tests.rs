@@ -177,3 +177,84 @@ fn a_class_cut_at_its_budget_makes_the_walks_rows() {
     assert_eq!(checked.0, walked.0, "the relations, checked");
 }
 
+
+/// A text a rule builds (`str_concat`), compared by `ne`, then the key of a probe (reach_edges' `probe1-exists` of a
+/// cat): the class reads the text's atom, `NO_ATOM` where the store holds none, as the probe's key (`Plan::anti`), and
+/// makes the walk's rows.
+#[test]
+fn a_built_text_keys_a_later_probe_by_its_atom() {
+    let ran = |mode: class_site::Mode| {
+        class_site::with_mode(mode, || {
+            let db = connection();
+            crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+            let names: Vec<String> = (0..300).map(|i| format!("('n{i}', {i})")).collect();
+            // Every third name's `_x` form is a symbol `m` holds; every fifth's is a symbol no relation holds.
+            let held: Vec<String> = (0..300).filter(|i| i % 3 == 0).map(|i| format!("('n{i}_x')")).collect();
+            db.execute_batch(&format!(
+                "CREATE TEMP TABLE n (c0, c1); INSERT INTO n VALUES {}; CREATE TEMP TABLE m (c0); INSERT INTO m VALUES {}; CREATE TEMP TABLE h0 (c0, c1);",
+                names.join(", "),
+                held.join(", ")
+            ))
+            .unwrap();
+            let syms = symbols(&db).unwrap();
+            for i in (0..300).filter(|i| i % 5 == 0) {
+                syms.write().unwrap().id(&format!("n{i}_x"));
+            }
+            let n = format!("t:x:{}:{}:si", hex("temp.n"), hex("c0, c1"));
+            let m = format!("t:x:{}:{}:s", hex("temp.m"), hex("c0"));
+            let rule = format!("pos {n} v0 v1\nfunc str_concat v2 v0 x:{}\nne v2 v0\npos {m} v2\nhead v0 v1", hex("_x"));
+            let spec = ["name built".to_owned(), "rel h0 si empty".into(), format!("seed 0 {}", hex(&rule))].join("\n");
+            open(&db, &spec).unwrap();
+            run(&db, "built", 0).unwrap();
+            let classes: Vec<u64> = class_runs(&db, "built").unwrap().iter().copied().collect();
+            close(&db, "built").unwrap();
+            let rows: Vec<i64> = db.prepare("SELECT c1 FROM temp.h0 ORDER BY 1").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+            (rows, classes)
+        })
+    };
+    let (walked, _) = ran(class_site::Mode::Off);
+    assert_eq!(walked, (0..300).filter(|i| i % 3 == 0).collect::<Vec<i64>>(), "the names whose `_x` form `m` holds");
+    let (by_class, classes) = ran(class_site::Mode::On);
+    assert_eq!(by_class, walked, "the class's rows");
+    assert!(classes.iter().any(|&n| n > 0), "the rule ran by its class: {classes:?}");
+    ran(class_site::Mode::Check);
+}
+
+/// A closure over edges that repeat under labels no rule reads (`e3(a, b, label)`, each edge under three labels):
+/// `lp(x, z) :- lp(x, y), e3(y, z, _), x != z`. The class passes over a candidate equal on the columns the rule reads
+/// to the one before it (`Ordered::repeat`): it makes the walk's rows from fewer bindings, and the walk passes over
+/// none.
+#[test]
+fn a_candidate_repeating_the_columns_its_rule_reads_is_passed_over() {
+    let e3 = format!("t:b:{}:{}:iii", hex("e3"), hex("c0, c1, c2"));
+    let spec = [
+        "name rep".to_owned(),
+        format!("rel lp ii from {}", hex("SELECT c0, c1 FROM e3 WHERE c0 < 20")),
+        // `x != z`, as flow0's step past a node: a join, not the closure's own algorithm (`closure`).
+        format!("join 0 0 {}", hex(&format!("pos d0 v0 v1\npos {e3} v1 v2 _\nne v0 v2\nhead v0 v2"))),
+    ]
+    .join("\n");
+    let run_mode = |mode: class_site::Mode| -> (Vec<(i64, i64)>, u64) {
+        class_site::with_mode(mode, || {
+            let db = connection();
+            let rows: Vec<String> = (0..200).flat_map(|i| [format!("({i}, {}, 0)", i + 1), format!("({i}, {}, 1)", i + 1), format!("({i}, {}, 2)", i + 1), format!("({i}, {}, 0)", (i * 7) % 200)]).collect();
+            db.execute_batch(&format!("CREATE TABLE lp(c0, c1); CREATE TABLE e3(c0, c1, c2); INSERT INTO e3 VALUES {};", rows.join(", "))).unwrap();
+            open(&db, &spec).unwrap();
+            class_site::take_repeats();
+            run(&db, "rep", 0).unwrap();
+            let repeats = class_site::take_repeats();
+            close(&db, "rep").unwrap();
+            let got = db.prepare("SELECT DISTINCT c0, c1 FROM lp ORDER BY 1, 2").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            (got, repeats)
+        })
+    };
+    let (walked, walk_repeats) = run_mode(class_site::Mode::Off);
+    assert!(walked.len() > 1000, "the closure's rows: {}", walked.len());
+    assert_eq!(walk_repeats, 0, "the walk passes over none");
+    let (by_class, class_repeats) = run_mode(class_site::Mode::On);
+    assert_eq!(by_class, walked, "the class's rows, the walk's");
+    assert!(class_repeats > 0, "the class passed over the edges' repeats under other labels");
+    // Each call held to the walk: its rows (not its counts: fewer bindings past the repeats).
+    let (checked, _) = run_mode(class_site::Mode::Check);
+    assert_eq!(checked, walked);
+}

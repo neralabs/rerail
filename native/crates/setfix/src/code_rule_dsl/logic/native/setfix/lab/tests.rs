@@ -247,7 +247,7 @@ use rerail_blocks::vector::Vector;
             // class is built of run by the walk, then by its class (the call at the walk's top), best of
             // `RERAIL_RELATIONAL_LAB_REPEAT` runs each; both runs' relations the run's, their counts equal.
             let repeat: usize = std::env::var("RERAIL_RELATIONAL_LAB_REPEAT").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
-            let mut sides: Vec<(f64, Vec<Vec<(i64, i64)>>, bool)> = Vec::new();
+            let mut sides: Vec<(f64, Vec<Vec<(i64, i64)>>, bool, u64)> = Vec::new();
             // `RERAIL_RELATIONAL_LAB_MODES`: the sides run, `1` walked and `2` by class (both by default; one side
             // alone to sample it).
             let modes: Vec<u8> = std::env::var("RERAIL_RELATIONAL_LAB_MODES").map_or_else(|_| vec![1, 2], |m| m.split(',').filter_map(|x| x.trim().parse().ok()).collect());
@@ -255,6 +255,7 @@ use rerail_blocks::vector::Vector;
                 let class = mode == 2;
                 let _ = super::super::runs::take_built();
                 let _ = super::super::take_probed_whole();
+                let _ = super::super::take_class_repeats();
                 // Every column read counted by kind and how (`rerail_blocks::col::reads`), this side's alone.
                 let count_reads = std::env::var_os("RERAIL_COUNT_READS").is_some();
                 rerail_blocks::col::reads::count(count_reads);
@@ -313,18 +314,25 @@ use rerail_blocks::vector::Vector;
                 }
                 println!("    mode {mode}: close {close_best:.1} ms");
                 println!("    mode {mode}: order rows taken in place {in_place}, sorted within ties only {led}, sorted {sorted}; probes of whole rows by the set {}", super::super::take_probed_whole());
-                sides.push((best, counts, right));
+                // Candidates the class passed over as repeats (`take_class_repeats`): its counts past them fewer.
+                let repeats = super::super::take_class_repeats();
+                if repeats > 0 {
+                    println!("    mode {mode}: {repeats} candidates passed over as repeats, every run of this side");
+                }
+                sides.push((best, counts, right, repeats));
             }
             if sides.len() < 2 {
                 println!("    mode {modes:?}: {:.1} ms", sides.first().map_or(0.0, |s| s.0));
                 classes_same += 1;
+                crate::code_rule_dsl::prof::report(&name);
                 drop(db);
                 let _ = std::fs::remove_file(&store);
                 continue;
             }
             let (walk, class) = (&sides[0], &sides[1]);
-            // Rows right on both sides, and the counts the same.
-            let agree = walk.2 && class.2 && walk.1 == class.1;
+            // Rows right on both sides, and the counts the same unless the class passed over repeats (its bindings
+            // past them fewer).
+            let agree = walk.2 && class.2 && (walk.1 == class.1 || class.3 > 0);
             classes_same += usize::from(agree);
             println!("    walk {:.1} ms, class {:.1} ms: {}", walk.0, class.0, if agree { "same rows and counts".to_string() } else { format!("DIFF: the walk's rows {}, the class's rows {}, counts {}", if walk.2 { "right" } else { "wrong" }, if class.2 { "right" } else { "wrong" }, if walk.1 == class.1 { "same" } else { "differ" }) });
             for (p, (w, c)) in walk.1.iter().zip(&class.1).enumerate().filter(|(_, (w, c))| w != c) {
@@ -333,6 +341,9 @@ use rerail_blocks::vector::Vector;
             if walk.1.len() != class.1.len() {
                 println!("      {} probes walked, {} by class; past the shorter: {:?} / {:?}", walk.1.len(), class.1.len(), walk.1.get(class.1.len()..), class.1.get(walk.1.len()..));
             }
+            // The profile's counts (`RERAIL_PROF`), the capture's run's, among them each chain of parts no class is
+            // built of (`class::UNBUILT`): what `join-lab gen-classes --unfit` reads.
+            crate::code_rule_dsl::prof::report(&name);
             drop(db);
             let _ = std::fs::remove_file(&store);
         }

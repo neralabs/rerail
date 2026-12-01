@@ -397,6 +397,27 @@ pub(super) struct Ordered<'a> {
     /// The range a later comparison sets on a column its order holds after the key's (`Ranged`, `Rel::probe_at`):
     /// each key's candidates narrowed to it (`Found::within`), as the walk's probe narrows them. A `Runs` form's alone.
     range: Option<Range>,
+    /// The relation's columns the rule reads of a candidate (its keys', the binds a later step or the head reads, the
+    /// tested ones), where the rule's head is a set no step folds or counts into (`repeating`): a candidate equal on
+    /// them to the one before it of its key makes the same bindings, and is passed over (flow0's `base_edges` under
+    /// labels no rule reads, about 35% of its derivations). Empty: every candidate is taken.
+    repeat: Vec<usize>,
+    /// The pass's (`pass_repeats`): a chunk's candidates, their values of a column, and their keys' places.
+    passed: RefCell<(Vec<u32>, Vec<i64>, Vec<u16>)>,
+}
+
+/// Candidates passed over as repeats on the columns their rules read (`Ordered::repeat`), every run's.
+static REPEATS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    /// This thread's (a class runs on one): a checked run's (`Made::repeats`).
+    static REPEATED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The candidates passed over as repeats since the last take: a run whose class passed some makes fewer bindings at
+/// its later steps than the walk, whose counts are then not the class's (its rows are).
+pub fn take_repeats() -> u64 {
+    REPEATS.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A probe's range (`Ranged`) as the class reads it: the column, and each end's place among the probe's `ends`
@@ -576,6 +597,82 @@ impl Probed for Ordered<'_> {
         matches!(self.form, Form::Tested(..) | Form::Hashed(..))
     }
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
+        if self.repeat.is_empty() {
+            return self.found(nkeys, kv, n, spans);
+        }
+        let from = spans.len();
+        self.found(nkeys, kv, n, spans);
+        self.pass_repeats(spans, from);
+    }
+}
+
+impl Ordered<'_> {
+    /// Passes over the candidates found from `from` on that repeat the one before them of their key on the columns
+    /// the rule reads (`repeat`): a column at a time over them all (`FactRows::gather`), each candidate compared with
+    /// the one just before it (equal on every column to it, it is equal to the one kept before it); the spans made
+    /// again of those kept, in order. A candidate read a value at a time cost flow0 more than the bindings it saved.
+    #[inline(never)]
+    fn pass_repeats(&self, spans: &mut Vec<(u16, u32, u32)>, from: usize) {
+        let (ids, vals, keep) = &mut *self.passed.borrow_mut();
+        ids.clear();
+        keep.clear();
+        for &(j, lo, hi) in &spans[from..] {
+            for id in lo..hi {
+                ids.push(id);
+                // Its key's place, a candidate's first rival its key's candidate before it.
+                keep.push(j);
+            }
+        }
+        let n = ids.len();
+        if n < 2 {
+            return;
+        }
+        // `dup[t]`: candidate t is its key's candidate before it again, so far on every column compared.
+        let mut dup: Vec<bool> = (0..n).map(|t| t > 0 && keep[t] == keep[t - 1]).collect();
+        vals.resize(n, 0);
+        for &c in &self.repeat {
+            match &self.data {
+                Data::Rows(rows) => rows.gather(c, ids, vals),
+                d => {
+                    for (v, &id) in vals.iter_mut().zip(ids.iter()) {
+                        *v = d.get(id, c);
+                    }
+                }
+            }
+            for t in 1..n {
+                dup[t] &= vals[t] == vals[t - 1];
+            }
+        }
+        let passed = dup.iter().filter(|&&d| d).count();
+        if passed == 0 {
+            return;
+        }
+        spans.truncate(from);
+        for t in (0..n).filter(|&t| !dup[t]) {
+            let (j, id) = (keep[t], ids[t]);
+            let ours = spans.len() > from;
+            match spans.last_mut() {
+                Some(l) if ours && l.0 == j && l.2 == id => l.2 = id + 1,
+                _ => spans.push((j, id, id + 1)),
+            }
+        }
+        REPEATS.fetch_add(passed as u64, std::sync::atomic::Ordering::Relaxed);
+        REPEATED.with(|r| r.set(r.get() + passed as u64));
+    }
+
+    /// Passes over a candidate equal to the one before it of its key on relation columns `cols` (`repeat`), where they
+    /// are fewer than the relation's (else two rows equal on them are one row) and it lists its candidates (not a
+    /// membership's answers, `exact`).
+    fn repeating(mut self, cols: Vec<usize>) -> Self {
+        // `RERAIL_CLASS_REPEATS=0`: every candidate taken (the skip's A/B).
+        let on = crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_CLASS_REPEATS").is_none_or(|v| v != "0"));
+        if on && !cols.is_empty() && cols.len() < self.k && cols.len() <= MAX_KEY && !matches!(self.form, Form::Tested(..) | Form::Hashed(..) | Form::None) {
+            self.repeat = cols;
+        }
+        self
+    }
+
+    fn found(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         match &self.form {
             Form::Runs { order, perm, wave, pending } => {
                 // The chunk's keys searched in the order's order: each run searched forward from where the key before
@@ -1019,7 +1116,9 @@ enum TMake {
 /// `keep`: rows whose verdict holds kept (`eq`, a test wanted), else those whose does not (`ne`).
 #[derive(Clone, Copy, Debug)]
 enum TextPart {
-    Made { x: TOp, make: TMake, to: usize, found: bool },
+    /// A made text into slot `to`: its place in the run's book, or (`found`) the atom it is, no row where none is, or
+    /// (`none` too) `NO_ATOM` there, which no relation holds (an atom's key, `Plan::anti`).
+    Made { x: TOp, make: TMake, to: usize, found: bool, none: bool },
     Is { range: usize, y: Key, keep: bool },
     Op { x: TOp, y: TOp, op: u32, keep: bool, split: bool },
     /// Node `from`'s text into slot `to`: its place in the run's book, or (`found`) the atom it is, no row where none
@@ -1219,7 +1318,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         kinds.push(Kind::MadeText);
         spans.push((steps.len() - 1, 0));
         fuseds.push(None);
-        texts.push(Some(TextPart::Made { x, make: TMake::Cat { dot: true, y }, to, found: false }));
+        texts.push(Some(TextPart::Made { x, make: TMake::Cat { dot: true, y }, to, found: false, none: false }));
         ts.made.push(to);
         bound.push(to);
         cat_head.push((col, to));
@@ -1339,8 +1438,8 @@ impl TextState {
         }
     }
     fn mentions_text(&self, step: &Step) -> bool {
-        // A negated atom reads a made text's atom from a slot of its own (`anti_step`).
-        let anti = |x: usize| matches!(step, Step::Atom { neg: true, .. }) && self.anti.iter().any(|a| a.0 == x);
+        // An atom reads a made text's atom from a slot of its own (`Plan::anti`).
+        let anti = |x: usize| matches!(step, Step::Atom { .. }) && self.anti.iter().any(|a| a.0 == x);
         self.made.iter().chain(self.held.iter().map(|(s, _)| s)).any(|&x| step.mentions(x) && !anti(x))
     }
 }
@@ -1411,11 +1510,12 @@ fn made_readers(j: &JoinRule, i: usize, x: usize) -> Result<(), &'static str> {
     made_readers_but(j, i, x, false)
 }
 
-/// `made_readers`, a negated atom keyed by it read too where `neg` (its key the atom it is, `Plan::anti`).
-fn made_readers_but(j: &JoinRule, i: usize, x: usize, neg: bool) -> Result<(), &'static str> {
+/// `made_readers`, an atom keyed by it (negated or not) read too where `atoms` (its key the atom it is, else
+/// `NO_ATOM`, which no relation holds: `Plan::anti`).
+fn made_readers_but(j: &JoinRule, i: usize, x: usize, atoms: bool) -> Result<(), &'static str> {
     for s in j.steps[i + 1..].iter().filter(|s| s.mentions(x)) {
         let ok = match s {
-            Step::Atom { neg: true, binds, .. } if neg => binds.iter().all(|&(_, y)| y != x),
+            Step::Atom { binds, .. } if atoms => binds.iter().all(|&(_, y)| y != x),
             Step::Eq { .. } | Step::Ne { .. } => true,
             Step::Test { op, p, .. } if literal_test(op) => !matches!(p, Key::Slot(y) if *y == x),
             // Any other test reads its texts from the book (`TextPart::Test`).
@@ -1457,12 +1557,23 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
     let made = |ts: &mut TextState, x: TOp, make: TMake, out: usize, bind: bool| -> Result<Vec<(Kind, usize, Option<TextPart>)>, &'static str> {
         if bind {
             let found = finds(true);
+            let mut parts = Vec::with_capacity(2);
             if !found {
-                made_readers(j, i, out)?;
+                if made_readers(j, i, out).is_err() {
+                    // Read by an atom's key too (reach_edges' `probe1-exists` by a cat compared by `ne` first): its
+                    // atom, else `NO_ATOM`, into a slot of the class's own first, which the atoms' keys read
+                    // (`Plan::anti`), as a node's text's is.
+                    made_readers_but(j, i, out, true)?;
+                    let to = ts.extra;
+                    ts.extra += 1;
+                    ts.anti.push((out, to));
+                    parts.push((Kind::MadeText, 0, Some(TextPart::Made { x, make, to, found: true, none: true })));
+                }
                 ts.made.push(out);
             }
             ts.last = Some(out);
-            return Ok(vec![(Kind::MadeText, 1, Some(TextPart::Made { x, make, to: out, found }))]);
+            parts.push((Kind::MadeText, 1, Some(TextPart::Made { x, make, to: out, found, none: false })));
+            return Ok(parts);
         }
         if ts.texty(out) {
             return Err("a made text compared with a text no symbol is");
@@ -1471,7 +1582,7 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
         ts.extra += 1;
         ts.made.push(to);
         ts.last = None;
-        Ok(vec![(Kind::MadeText, 0, Some(TextPart::Made { x, make, to, found: false })), (Kind::TextIs, 1, Some(TextPart::Is { range: to, y: Key::Slot(out), keep: true }))])
+        Ok(vec![(Kind::MadeText, 0, Some(TextPart::Made { x, make, to, found: false, none: false })), (Kind::TextIs, 1, Some(TextPart::Is { range: to, y: Key::Slot(out), keep: true }))])
     };
     if let Some((out, a, b, bind, dot)) = joined(step) {
         if i == 0 || unbound(&a) || unbound(&b) {
@@ -1818,6 +1929,13 @@ pub fn shape_parts(j: &JoinRule) -> Result<Vec<&'static str>, &'static str> {
     Ok(cut.ok_or("an atom past its tail that binds, not its last step")?.iter().map(|k| k.name()).collect())
 }
 
+/// The parts a class of `j` would be of (`shape_parts`), else those of its collecting walk (`chain`'s `all`, a walk
+/// whose atom past its tail binds): the chain `join-lab gen-classes --unfit` builds where none is.
+pub fn wanted_parts(j: &JoinRule) -> Result<Vec<&'static str>, &'static str> {
+    let Chain { cut, kinds, .. } = chain(j)?;
+    Ok(cut.or(kinds).ok_or("no chain of its parts")?.iter().map(|k| k.name()).collect())
+}
+
 impl Plan {
     /// Its parts for a walk that collects (`collect`) or offers.
     fn kinds(&self, collect: bool) -> Option<&[Kind]> {
@@ -1997,7 +2115,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         Form::Ranged(..) => true,
         _ => false,
     });
-    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range }
+    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range, repeat: Vec::new(), passed: RefCell::default() }
 }
 
 /// A profiled walk's step clock as a class's (`Clock`): a part's place is its first step's (`.1`, a place a part and
@@ -2028,6 +2146,8 @@ pub(super) struct Made {
     pub ends: Vec<usize>,
     /// Under a budget, what it spent and where it cut (`Spent`, as the walk hands it back).
     pub spent: Option<Spent>,
+    /// Candidates it passed over as repeats (`Ordered::repeat`): its bindings past them fewer than the walk's.
+    pub repeats: u64,
 }
 
 /// The rule's class run over the walk's arguments, as the walk runs (`run_join_in_each_unframed`): its head rows
@@ -2188,6 +2308,11 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
 
 fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: Option<&Limit>, mut drive: Drive<'_>) -> Result<Made> {
     let Args { j, head, store, fresh, preset, collect, paired, syms, screen } = a;
+    let repeated0 = REPEATED.with(Cell::get);
+    // Whether a repeat of a binding makes nothing new (`Ordered::repeat`): the head a set, nothing collected, no step
+    // that folds or counts the rows it reads (an aggregate's, a string join's), not from a level's pairs.
+    let sets_only = store.rels[head].lat.is_none() && !collecting && collect.is_none() && paired.is_none()
+        && !j.steps.iter().any(|st| matches!(st, Step::Scalar { .. } | Step::StrJoin { .. }));
     // A run's made texts (`Book::of_ids`), its atoms' texts read through a directory of the arena's runs as they are
     // now, their blocks held while it runs: every row it reads holds atoms from before it.
     let book: Option<Texts> = plan.texts.iter().any(Option::is_some).then(Book::of_ids);
@@ -2370,7 +2495,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     TOp::Made(x) => Opnd::Made(Val::Slot(x)),
                 };
                 parts.push(match text {
-                    TextPart::Made { x, make, to, found } => {
+                    TextPart::Made { x, make, to, found, none } => {
                         let make = match make {
                             TMake::Copy => Make::Copy,
                             TMake::Cat { dot, y } => Make::Cat { dot, y: op(y) },
@@ -2379,7 +2504,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                             TMake::Digits { n, width } => Make::Digits { n: val(n), width: width.map(val) },
                         };
                         let m = MadeTextSetup::new(atoms, book, op(x), make, to);
-                        Part::MadeText(if found { m.found(atom_hash) } else { m })
+                        Part::MadeText(match (found, none) {
+                            (true, true) => m.found(atom_hash).or_none(),
+                            (true, false) => m.found(atom_hash),
+                            _ => m,
+                        })
                     }
                     TextPart::Is { range, y, keep } => Part::TextIs(TextIsSetup::new(atoms, range, range, val(y), 0, keep).of_book(book)),
                     TextPart::Op { x, y, op: o, keep, split } => Part::TextOp(TextOpSetup { atoms, book, x: op(x), y: op(y), op: o, keep, split, host: false, unheld: Default::default() }),
@@ -2538,7 +2667,22 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         }
         let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(i, &(_, k))| (val(anti_key(&plan.anti, k)), i)).collect();
         let test = matches!(kind, Kind::Semi | Kind::Anti) && prog.tests.is_empty() && prog.binds.is_empty() && cols.len() == kcols.len() && range.is_none();
-        let probe = ProbeSetup::over(ordered_as(j, store, src, &kcols, cols, range, test), kv, prog).bounded(ends);
+        // A probe's candidates that repeat, on the columns the rule reads, the one before them of their key make the
+        // same bindings: passed over (`Ordered::repeat`).
+        let repeat = match step {
+            Step::Atom { binds, tests, neg: false, .. } if kind == Kind::Probe && sets_only && range.is_none() && !binds.is_empty() => {
+                let used = |x: usize| j.steps[i + 1..].iter().any(|t| t.mentions(x)) || j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x) || matches!(*t, Term::Cat(a, b) if a == x || b == x));
+                let mut rc: Vec<usize> = kcols.clone();
+                for c in binds.iter().filter(|b| used(b.1)).map(|b| b.0).chain(tests.iter().flat_map(|t| [t.0, t.1])) {
+                    if !rc.contains(&c) {
+                        rc.push(c);
+                    }
+                }
+                rc
+            }
+            _ => Vec::new(),
+        };
+        let probe = ProbeSetup::over(ordered_as(j, store, src, &kcols, cols, range, test).repeating(repeat), kv, prog).bounded(ends);
         // A match carries the slots bound before its step: its steps' before it, and a binding's.
         let carry = before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect();
         parts.push(match kind {
@@ -2707,7 +2851,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
     match st.error.take() {
         Some(e) => Err(e),
-        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent }),
+        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0 }),
     }
 }
 
@@ -3029,13 +3173,19 @@ impl Check {
     pub(super) fn compare(self, j: &JoinRule, n: u64, counts: &[[u64; 2]], work: u64) {
         let class = self.class.expect("a checked walk's class run");
         let w = j.out.len().max(1);
+        // A class that passed over repeats (`Ordered::repeat`) made a binding's rows fewer times: its distinct rows the
+        // walk's, its counts past them fewer.
+        let repeats = class.repeats > 0;
         let sorted = |v: &[i64]| {
             let mut rows: Vec<&[i64]> = v.chunks(w).collect();
             rows.sort_unstable();
+            if repeats {
+                rows.dedup();
+            }
             rows.into_iter().flatten().copied().collect::<Vec<i64>>()
         };
         let shape = shape_key(j);
-        assert_eq!(class.n, n, "a class made other rows than the walk ({shape})");
+        assert!(repeats || class.n == n, "a class made other rows than the walk ({shape}): {} against {n}", class.n);
         let rows = class.aside.as_deref().unwrap_or(&[]);
         let (cends, wends) = match &self.each {
             Some((_, _, ends)) => (class.ends.clone(), ends.clone()),
@@ -3048,7 +3198,7 @@ impl Check {
             assert!(c == wk, "a class's rows differ from the walk's ({shape}): {} against {} values", c.len(), wk.len());
             (c0, w0) = (c1, w1);
         }
-        assert_eq!(class.counts.as_slice(), counts, "a class counts otherwise than the walk ({shape})");
+        assert!(repeats || class.counts.as_slice() == counts, "a class counts otherwise than the walk ({shape}): {:?} against {counts:?}", class.counts);
 
         j.class_runs.add(1);
         if crate::code_rule_dsl::prof::on() {
@@ -3459,7 +3609,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 };
                 c.texts = true;
                 match plan.texts[q].ok_or("a text part of no text")? {
-                    TextPart::Made { x, make, to, found } => {
+                    TextPart::Made { x, make, to, found, none } => {
                         let make = match make {
                             TMake::Copy => Make::Copy,
                             TMake::Cat { dot, y } => Make::Cat { dot, y: op(y) },
@@ -3467,7 +3617,8 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                             TMake::LitReplace { y, z } => Make::LitReplace { y: Opnd::Sym(val(y)), z: Opnd::Sym(val(z)) },
                             TMake::Digits { n, width } => Make::Digits { n: val(n), width: width.map(val) },
                         };
-                        ClassPart::made_text(op(x), make, to, found)?
+                        let p = ClassPart::made_text(op(x), make, to, found)?;
+                        if none { p.or_none() } else { p }
                     }
                     TextPart::Is { range, y, keep } => ClassPart::text_op(Opnd::Made(Val::Slot(range)), Opnd::Sym(val(y)), 0, keep, false)?,
                     TextPart::Op { x, y, op: o, keep, split } => ClassPart::text_op(op(x), op(y), o, keep, split)?,

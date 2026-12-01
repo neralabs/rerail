@@ -299,6 +299,7 @@ fn lying_order<D: runs::RowData + ?Sized>(d: &D, k: usize, lo: u32, hi: u32, fir
     out
 }
 pub use class_site::{CompRows, DeviceClass, Inputs};
+pub use class_site::take_repeats as take_class_repeats;
 mod kinds;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use kinds::{batched_rows_for_tests as kind_batched_rows, force_for_tests as kind_batches_forced};
@@ -11968,7 +11969,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         // builds the classes of (`class::UNFIT`, `class::UNBUILT`).
         if crate::code_rule_dsl::prof::on()
             && matches!(j.class.get(), Some(Err(_)))
-            && let Ok(names) = class_site::shape_parts(j)
+            && let Ok(names) = class_site::wanted_parts(j)
             && !rerail_join_classes::class::built(&names)
         {
             use rerail_join_classes::class::{UNBUILT, UNFIT};
