@@ -79,6 +79,115 @@ rule pack bumps ([docs/pack-format.md](pack-format.md#release)).
 
 </details>
 
+**Release prep.** After every rebuild, `.github/workflows/release-prep.yml` checks the release notes, the docs and the
+[checklist](#before-merging) against what merged, and puts its edits in one commit on top. A rebuild is the refresh
+above: it recreates the branch from `main` and adds the Release commit, the bot's commit with the subject `Release`.
+Once release prep has run, the branch holds the Release commit and, on top, the release-prep commit, the bot's commit
+with the subject `Release prep through <sha>`, and nothing else. The release-prep commit is made even when it changes
+nothing.
+
+- **Hand edits.** Edits made by hand on the Release pull request are replaced at the next rebuild. Make lasting changes
+  through a pull request to `main` (an entry file, a doc), which the next run checks. While a commit by someone else is
+  on top, release prep pushes nothing and the merge guard fails, until the next rebuild.
+- **Each rebuild starts a run.** Release prep keeps its edits between runs as an edit set: exact text replacements
+  against the Release commit. With nothing relevant merged since the last run, a run puts the edit set back on the new
+  Release commit without a model call. Otherwise the model checks only the pull requests merged since the last run,
+  redoes each stored edit whose text a merge changed, and checks the lead again when the stable release (core's
+  `latest`) has moved. A pull request is relevant when it changes what core ships, a pack, a doc, a skill or the
+  release notes.
+- **Bursts.** One run at a time, never cancelled, and one waiting. The waiting run covers everything merged since the
+  last run. A run whose branch was rebuilt under it pushes nothing, but keeps its edit set for the next run, which then
+  checks only what merged after. GitHub keeps only the newest waiting run, so a run started by hand can be replaced by
+  a later rebuild's run; start it again.
+- **Status comment.** One comment by the app's bot on the Release pull request, edited in place: what release prep
+  checked, what it changed, and what needs a person (below).
+- **Merge guard.** While the repository variable `RELEASE_PREP_GUARD` is `on`, CI's `lint` job, and with it the
+  required `CI result` check, fails the Release pull request until the release-prep commit is on top of the Release
+  commit (`scripts/release/prep/guard.mjs`). A failed run holds the release until it is re-run.
+
+To run it by hand, from `main`:
+
+```bash
+gh workflow run release-prep.yml                       # check now, on what merged since the last run
+gh workflow run release-prep.yml -f entries=true       # also check every entry since the stable release again
+gh workflow run release-prep.yml -f full=true          # full pass: every entry and checklist item
+gh workflow run release-prep.yml -f promote=<version>  # also check the lead of a version being promoted
+```
+
+- **`entries=true`:** run it before merging, unless the status comment says every entry was checked through this
+  commit. It starts from the edit set and checks what merged as any run does, but does not check the docs or the
+  other checklist boxes as a whole, so it costs less than a full pass.
+- **`full=true`:** needed for the first run, and whenever no stored edit set matches the status comment, such as after
+  the stored one expired (it is kept 90 days). Until a full pass runs, every other run pushes nothing, and the status
+  comment names this command. A full pass starts from the Release commit, without the stored edits, and also checks
+  the docs and each checklist box.
+- **`promote=<version>`:** the lead is checked only on a run in which the model runs, so with nothing merged since the
+  last run, add `-f entries=true`. Its edit reaches `main` only when the Release pull request merges
+  ([Before promoting](#before-promoting)).
+
+<details>
+<summary>The status comment</summary>
+
+It opens with the hand-edit note, then four sections:
+
+- **Checklist status:** one line per checklist box: done, with what was checked and the evidence, or left, with what
+  is left. Scrub is never done ([Before merging](#before-merging)).
+- **Needs you:** what release prep could not fix or decide: a finding for a person, a stored edit it dropped, a check
+  that failed or did not run.
+- **Changes this run:** each file the release-prep commit changes, and why.
+- **Needs you (push step):** written by the job that pushes, not by the model. Its first line says how far the last
+  check of every entry is behind. Then come the edits it refused or could not apply, and, when the branch was rebuilt
+  during the run, that the edits are not on it yet.
+
+The first line of the push step's section reads "Every entry was checked through this commit." only after a full pass
+or an entries run found every check done for every entry since the stable release, with nothing relevant merged since.
+Otherwise it names the commit the last such run checked through and how many relevant pull requests merged since, or
+says no run has checked every entry since the stable release. A new stable release resets it.
+
+Hidden markers at the end, HTML comments, record what the next run starts from: among them the commit on `main` the
+last run checked through, the stable version it saw, the digest of the edit set it kept, and the commit the last check
+of every entry ran through. The comment is public, so a scrub hit is named by location only.
+
+</details>
+
+<details>
+<summary>Setup, for maintainers</summary>
+
+- **Secret `RELEASE_PREP_BEDROCK_API_KEY`:** an Amazon Bedrock API key that can call the models in `us-east-1`.
+- **Variable `RELEASE_PREP_MODEL`:** the Bedrock model id or inference profile of an Opus model. The orchestrator runs
+  on it. The lead and docs agents run on Opus and the per-item agents on Sonnet, as `.claude/agents/release-prep-*.md`
+  set.
+- **Variable `RELEASE_PREP_GUARD`:** `on` turns the merge guard on. Turn it on after the first green run, a full pass
+  by hand. Turn it off when the model cannot run at all, such as when Bedrock is down: the ruleset has no bypass.
+- The push uses the `neralabs-ci` app's token, as `release-pr.yml` does.
+
+</details>
+
+<details>
+<summary>Safety, and what release prep may edit</summary>
+
+- The model has no shell and no network. It reads the Release commit with the edit set applied, the stable release's
+  tree, and what the plan step fetched for it. It runs three trusted scripts, from a copy of the workflow's own commit:
+  `scripts/release/prep/apply.mjs`, which applies an edit set, and two notes checks, `notes-check.mjs` and
+  `scripts/release/core-changelog-check.mjs`.
+- A tool guard runs before every tool call, the subagents' included (`scripts/release/prep/tool-guard.mjs`). It limits
+  reads to those trees and writes to the model's own files in the run's folder, and refuses every other command and
+  tool.
+- The job the model runs in holds a read-only token and the Bedrock key. The job that pushes holds the only write
+  token. It checks out the workflow's commit afresh, treats the model's edit set and status as data, runs nothing the
+  model wrote, and pushes with a lease on the head it read.
+- Release prep edits only `CHANGELOG.md`, `README.md`, `context7.json`, Markdown under `docs/` (not
+  `docs/rule-syntax/lib/`, which ships with core), `skills/` and `plugins/*/skills/`, each pack's `CHANGELOG.md` and
+  `README.md`, and `keywords` and `repository` in a `package.json`; regular files only. It never adds an entry file to
+  `.changelog/` or `.changeset/`: the Release commit has already moved their entries into the changelogs. The job that
+  pushes refuses any other edit, and the status comment names it.
+- An edit applies wherever its old text occurs exactly once in the file, even mid-line, so review the release-prep
+  commit's diff as well as the status comment.
+- The scrub covers internal ticket ids and old product names only. Customer names, internal names and internal URLs are
+  the merger's to check.
+
+</details>
+
 ### Before merging
 
 The Release pull request's description ends with a checklist of what the merged commit holds. Whoever merges it ticks
@@ -92,12 +201,17 @@ each box first:
   one graduated or removed.
 - **Scrub.** No internal name, customer name, internal URL or old product name in the code, the docs, or the commit
   messages and pull request text since the last release. `npm run check` catches only internal ticket IDs and a few
-  stale paths in tracked files.
+  stale paths in tracked files, and release prep looks only for internal ticket ids and old product names.
 - **npm package pages.** `README.md`, and `keywords` and `repository` in `package.json`, are current for core and
   every pack.
 
 Each pull request's author confirms the same of their own change
 ([CONTRIBUTING.md](../CONTRIBUTING.md#before-you-open-a-pull-request)); this is the check of the release as a whole.
+
+Release prep checks the boxes against what merges, and fixes what it can
+([Release pull request](#release-pull-request)). Ticking them stays the merger's. Before merging, read the status
+comment's Checklist status and Needs you, and the release-prep commit's diff. Unless the status comment says every
+entry was checked through this commit, run `gh workflow run release-prep.yml -f entries=true` and wait for it.
 
 A push to `main` rewrites the description and clears the boxes, because what was checked is no longer what merging
 releases. Nothing in CI reads them: the checklist is the merger's word (`BEFORE_MERGING` in
@@ -120,7 +234,9 @@ never reaches `latest`.
   them. Each version keeps its own section in `CHANGELOG.md`. Before approving the promotion, rewrite the promoted
   version's lead on `main` to describe the whole change from the last stable version: the promotion reads `main`'s
   changelog, so a lead or note corrected there is what stable users read. The `CHANGELOG.md` inside each published
-  package stays as it was published.
+  package stays as it was published. Release prep can check that lead (`-f promote=<version>`,
+  [Release pull request](#release-pull-request)), but its edit reaches `main` only when the next Release pull request
+  merges; to promote before then, make the change on `main` through a pull request.
 
 ### Promoting
 
@@ -320,8 +436,11 @@ Release notes pitch the release to people who opt into each update; the GitHub R
 - **Entries.** Each pull request changing what core ships adds one file in `.changelog/`, its name opening with its
   change type (`added-`, `changed-`, `deprecated-`, `removed-`, `fixed-`, `security-`;
   [.changelog/README.md](../.changelog/README.md)): one or two plain sentences for the upgrader, at most 60 words.
-- **Lead.** Whoever readies the release writes a paragraph under `## Unreleased` at the top of `CHANGELOG.md` on
-  `main`: what the release gives and why to take it.
+- **Lead.** A paragraph at the top of the release's section: what the release gives and why to take it. Release prep
+  writes it on the Release pull request when there is none ([Release pull request](#release-pull-request)), and
+  changes it only when an upgrader from the stable release needs to know something it leaves out or says wrongly. To
+  write it yourself, write it under `## Unreleased` at the top of `CHANGELOG.md` on `main`; release prep keeps it by the
+  same rule.
 - **Format.** From 0.1.1 the notes follow [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), with the two
   differences `CHANGELOG.md`'s header states: headings read `## <version> (<date>)`, and pending entries wait in
   `.changelog/` rather than under `## Unreleased`. A pack's notes take the same format and types, its lead and rule
@@ -334,9 +453,9 @@ Release notes pitch the release to people who opt into each update; the GitHub R
 <summary>Why, assembly and CI checks</summary>
 
 Entry files mean pull requests never edit the same lines of `CHANGELOG.md`. Entries leave detail to the docs they link,
-and leave out commit hashes, ticket ids, pull request numbers and repository-internal maintenance. The lead goes before
-the first entry; add the `## Unreleased` heading if the last release took it. It belongs on `main` because every push
-rewrites the Release pull request.
+and leave out commit hashes, ticket ids, pull request numbers and repository-internal maintenance. A lead written by
+hand goes before the first entry; add the `## Unreleased` heading if the last release took it. It belongs on `main`
+because every push rewrites the Release pull request.
 
 **Assembly.** The Release pull request renames the heading `## <version> (<date>)`, dated the day it last updated from
 `main`. It puts pending entries under the lead, under a `### <type>` heading for each change type that has one (Added,
@@ -351,8 +470,10 @@ release.
   long, names a ticket, pull request or commit, or starts with its own `- `;
 - a pull request writing an entry into `CHANGELOG.md`'s first section, under `## Unreleased` or the last release's
   dated heading;
-- the Release pull request until the dated section has its lead. One pull request releases core and packs, so this
-  also holds back the packs' release.
+- the Release pull request until the dated section has its lead, which release prep writes. One pull request releases
+  core and packs, so this also holds back the packs' release.
+
+The same job runs the merge guard on the Release pull request ([Release pull request](#release-pull-request)).
 
 </details>
 
