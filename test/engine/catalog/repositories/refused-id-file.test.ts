@@ -116,16 +116,18 @@ describe("a clone id file Rerail refuses", () => {
     expect(readCloneIdAt(clone.identityPath)).toEqual({ kind: "refused", reason: expect.stringMatching(words) as unknown });
   });
 
-  it("refuses an id Rerail made, cut short, as malformed, and still takes an id of the earlier form, one that starts as a made id too", async () => {
+  it("refuses an id Rerail made, cut short before its newline, as malformed, and takes every id of the earlier form a writer ended, one that starts as a made id too", async () => {
     const { root } = await startedClone();
     const at = (text: string): unknown => {
       writeFileSync(join(root, "id"), text);
       return readCloneIdAt(join(root, "id"));
     };
     const malformed = { kind: "refused", reason: `malformed Rerail repository identity at ${join(root, "id")}` };
-    for (const cut of ["git:", "git:9d70", "git:9d703a2c-1234-56", "9d703a2c-1234-5678-9abc-def0123456"]) expect(at(cut), cut).toEqual(malformed);
+    const startsAsMade = ["git:42", "git:cafe", "git:deadbeef", "deadbeef-0"];
+    for (const cut of ["git:", "git:9d70", "git:9d703a2c-1234-56", "9d703a2c-1234-5678-9abc-def0123456", ...startsAsMade]) expect(at(cut), cut).toEqual(malformed);
     expect(at("git:9d703a2c-1234-5678-9abc-def012345678\n")).toEqual({ kind: "id", cloneId: "git:9d703a2c-1234-5678-9abc-def012345678" });
-    for (const id of ["legacy-id", "git:myproject", "20240101-api", "deadbeef-main"]) expect(at(`${id}\n`), id).toEqual({ kind: "id", cloneId: id });
+    for (const id of ["legacy-id", "git:myproject", "20240101-api", "deadbeef-main", ...startsAsMade]) expect(at(`${id}\n`), id).toEqual({ kind: "id", cloneId: id });
+    for (const id of ["git:myproject", "deadbeef-main"]) expect(at(id), `${id} with no newline`).toEqual({ kind: "id", cloneId: id });
   });
 
   it.for(REFUSED)("leaves a clone with no remote whose id file is %s on the checkout recorded at its path, says why and the id it was recorded with, and heals once that id is put back", async ([, damage, words], context) => {

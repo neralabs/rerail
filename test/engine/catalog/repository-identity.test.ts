@@ -154,11 +154,12 @@ describe("clone identity files", () => {
     expect(readCloneId(root)).toBe(cloneId);
   });
 
-  it("adopts a clone's rerail.repository-id config value that starts as an id Rerail makes but is none, such as git:myproject", () => {
+  it.for(["git:myproject", "git:42", "git:cafe", "git:deadbeef", "deadbeef-0"])("adopts a clone's rerail.repository-id config value %s, which starts as an id Rerail makes but is none, and reads it back", id => {
     const root = folder();
     execFileSync("git", ["init", "-q"], { cwd: root });
-    execFileSync("git", ["config", "rerail.repository-id", "git:myproject"], { cwd: root });
-    expect(resolveCloneId(root).cloneId).toBe("git:myproject");
+    execFileSync("git", ["config", "rerail.repository-id", id], { cwd: root });
+    expect(resolveCloneId(root).cloneId).toBe(id);
+    expect(readCloneId(root)).toBe(id);
   });
 
   it("names the system's code where the id file's open fails for any reason but a link or a folder", () => {

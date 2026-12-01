@@ -954,11 +954,14 @@ const MADE_ID_FORMS = ["git:00000000-0000-0000-0000-000000000000", "00000000-000
 const MAX_IDENTITY_BYTES = 128;
 
 /**
- * Whether `text` is a clone id: a token of the earlier form that is not an id Rerail made, cut short, as a write cut
- * short leaves one. So a config value such as `git:myproject`, which starts as a made id, stays an id.
+ * Whether `text`, an id file's text, holds a clone id: a token of the earlier form, unless it is an id Rerail made, cut
+ * short. Every writer ends the id with a newline, so a text that ends with one was written whole and its token is an
+ * id, `git:42` too. A text with none that the rest of a made id would complete, such as `git:42` or `deadbeef-0`, is
+ * refused as cut short; `git:myproject` with none stays an id, since no made id starts so.
  */
-function isCloneId(text: string): boolean {
-  return CLONE_ID.test(text) && !isCutMadeId(text);
+function holdsCloneId(text: string): boolean {
+  const token = text.trim();
+  return CLONE_ID.test(token) && (text.endsWith("\n") || !isCutMadeId(token));
 }
 
 /** Whether `text` starts as an id Rerail makes, is not one whole, and the rest of either form makes it one. */
@@ -1037,13 +1040,13 @@ export function readCloneIdAt(identityPath: string): CloneIdRead {
   }
 }
 
-/** The clone id in the id file open at `descriptor`, refused where it is no regular file or holds no whole id ({@link isCloneId}). */
+/** The clone id in the id file open at `descriptor`, refused where it is no regular file or holds no whole id ({@link holdsCloneId}). */
 function idInFile(identityPath: string, descriptor: number): CloneIdRead {
   if (!fstatSync(descriptor).isFile()) return refusal(identityPath, "not a file");
   const buffer = Buffer.alloc(MAX_IDENTITY_BYTES);
   const length = readSync(descriptor, buffer, 0, MAX_IDENTITY_BYTES, 0);
-  const cloneId = buffer.subarray(0, length).toString("utf8").trim();
-  return isCloneId(cloneId) ? { kind: "id", cloneId } : refusal(identityPath, "malformed");
+  const text = buffer.subarray(0, length).toString("utf8");
+  return holdsCloneId(text) ? { kind: "id", cloneId: text.trim() } : refusal(identityPath, "malformed");
 }
 
 /** `read`'s id, undefined with no file; the refusal's words thrown, for a reader or writer that cannot go on without an id. */
@@ -1062,6 +1065,7 @@ function readOrCreateIdentity(identityPath: string, candidate: () => string): st
   const existing = readIdentityFile(identityPath);
   if (existing !== undefined) return existing;
   const temporaryPath = `${identityPath}.${process.pid}.${randomUUID()}.tmp`;
+  // The newline ends every id written, so a reader takes a text that ends with one as written whole (holdsCloneId).
   writeFileSync(temporaryPath, `${candidate()}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
   try {
     try {
@@ -1088,7 +1092,8 @@ function gitCloneId(location: RepositoryIdentityLocation): string {
   const existing = readIdentityFile(location.identityPath);
   if (existing !== undefined) return existing;
   const legacyId = legacyIdAnswer(location.workspaceRoot, runGit(location.workspaceRoot, LEGACY_ID_ARGS));
-  return readOrCreateIdentity(location.identityPath, () => isCloneId(legacyId) ? legacyId : `git:${randomUUID()}`);
+  // Git keeps whole config values, so none is cut short: every well-formed one is an id, `git:42` too.
+  return readOrCreateIdentity(location.identityPath, () => CLONE_ID.test(legacyId) ? legacyId : `git:${randomUUID()}`);
 }
 
 /**
