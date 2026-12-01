@@ -104,7 +104,10 @@ interface Options {
 interface PackRun {
   pack: string;
   layout: PackLayout;
+  /** The rules compared: the originals with a translation, but for the tool-call rules. */
   ids: string[];
+  /** The tool-call rules, each with its `sample.source`: they match a coding agent's calls, not files. */
+  calls: Map<string, string>;
   work: string;
   o: Options;
   /** Each rule's translation files. */
@@ -800,10 +803,10 @@ function catalogChecks(run: PackRun): Partial<Record<Check, CheckReport>> {
   return out;
 }
 
-/** The pack's tool-call rules (`sample.boundary: "tool-call"`), each with its `sample.source`: their examples are calls, not files. */
-function toolCallRules(run: PackRun): Map<string, string> {
-  return new Map(run.ids.flatMap(id => {
-    const sample = readJson<{ sample?: { source?: string; boundary?: string } }>(originalPath(run.layout, id)).sample;
+/** Of `ids`, the tool-call rules (`sample.boundary: "tool-call"`), each with its `sample.source`: their examples are calls, not files. */
+function toolCallRules(layout: PackLayout, ids: readonly string[]): Map<string, string> {
+  return new Map(ids.flatMap(id => {
+    const sample = readJson<{ sample?: { source?: string; boundary?: string } }>(originalPath(layout, id)).sample;
     return sample?.boundary === "tool-call" ? [[id, sample.source ?? ""] as const] : [];
   }));
 }
@@ -814,7 +817,7 @@ async function runChecks(run: PackRun, notes: string[]): Promise<Partial<Record<
   const wants = (...names: Check[]): boolean => names.some(name => run.o.checks.includes(name));
   if (wants("conformance")) checks.conformance = await conformanceCheck(run);
   const needsCorpora = wants("messages", "fixes", "options");
-  const { corpora, incomplete } = needsCorpora ? packCorpora(run.pack, run.o.corpora, run.work, notes, toolCallRules(run)) : { corpora: [], incomplete: {} };
+  const { corpora, incomplete } = needsCorpora ? packCorpora(run.pack, run.o.corpora, run.work, notes, run.calls) : { corpora: [], incomplete: {} };
   const notCompared = Object.entries(incomplete).map(([corpus, why]) => `not compared on ${corpus}: ${why}`);
   if (wants("messages", "fixes")) {
     const rulesDirs = { original: writeRulesDir(run, "original", run.ids, join(run.work, "rules", "original")), translation: writeRulesDir(run, "translation", run.ids, join(run.work, "rules", "translation")) };
@@ -831,15 +834,17 @@ async function checkPack(pack: string, o: Options): Promise<ParityReport> {
   const layout = packLayout(ROOT, pack);
   const translations = translationFiles(layout);
   const untranslated: string[] = [];
-  const ids = originalIds(layout).filter(id => {
+  const translated = originalIds(layout).filter(id => {
     if (!translations.has(id)) untranslated.push(`not compared: ${id}: no translation`);
     return translations.has(id);
   });
+  const calls = toolCallRules(layout, translated);
+  const ids = translated.filter(id => !calls.has(id));
+  const notes = [...calls.keys()].map(id => `${id}: a tool-call rule, compared on its calls by the translation suite (translations.ts)`);
   const work = join(o.out, "work", pack);
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });
-  const run: PackRun = { pack, layout, ids, work, o, translations };
-  const notes: string[] = [];
+  const run: PackRun = { pack, layout, ids, calls, work, o, translations };
   const checks = await runChecks(run, notes);
   let { record, path } = readRecord(pack);
   const ran = new Set(ids);
