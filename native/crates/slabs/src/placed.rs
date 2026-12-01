@@ -45,15 +45,15 @@ pub fn device() -> Option<&'static rerail_device::device::Device> {
 }
 
 /// The home `bytes` lie in, as a views' directory names it (`view_reads::ViewHome`, decision 0353 step 3 on the CPU):
-/// its identity (the same for every tape of one slab), its host address, the offset of `bytes` in it, and where a
-/// device reads it (its device address and its slab's buffer, which a pass that reads it makes resident). A room that
+/// its identity (the same for every tape of one slab), its host address, the offset of `bytes` in it, and the slab's
+/// buffer where a device reads it (which a pass that reads it makes resident). A room that
 /// is no slab's, or no room (a tape or lines in a vector of their own), is a home of its own at `bytes`, which no
 /// device reads.
 pub struct HomeOf {
     pub id: usize,
     pub host: u64,
     pub at: u64,
-    pub device: Option<(u64, rerail_device::device::Buffer)>,
+    pub device: Option<rerail_device::device::Buffer>,
 }
 
 pub fn home_of(room: Option<&std::sync::Arc<dyn Room>>, bytes: &[u8]) -> HomeOf {
@@ -66,10 +66,9 @@ pub fn home_of(room: Option<&std::sync::Arc<dyn Room>>, bytes: &[u8]) -> HomeOf 
             && bytes.as_ptr() >= held.start
             && bytes.as_ptr_range().end <= held.end
         {
-            let buffer = slab.device_buffer();
-            let device = buffer.device_address().map(|address| (address, buffer.clone()));
-            // A row names this home by its descriptor; reads.rs takes its device base only to measure a cache's offset.
-            // address (0740): the slab's device base, never written into a row
+            // The slab's buffer, which the device reads the home through, on every device: a row names the home by
+            // its block's descriptor (decision 0740), resolved against the buffers a launch binds (decision 0749).
+            let device = Some(slab.device_buffer().clone());
             return HomeOf { id: host, host: host as u64, at: at as u64, device };
         }
     }

@@ -163,9 +163,14 @@ impl CpuBuffer {
         self.0.len
     }
 
-    /// The kernels' address of the buffer: the host's.
-    pub fn device_address(&self) -> u64 {
+    /// The address a launch binds it as: the host's (its kernels are the host's code).
+    pub(crate) fn device_address(&self) -> u64 {
         self.0.ptr as u64
+    }
+
+    /// Whether `other` is this buffer (a clone of it), not another over the same memory.
+    pub fn same(&self, other: &CpuBuffer) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub fn to_owned(&self) -> CpuBuffer {

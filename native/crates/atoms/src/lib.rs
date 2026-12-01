@@ -502,16 +502,11 @@ impl Kept {
         unsafe { &*self.cache().add(at as usize).cast::<std::sync::atomic::AtomicU32>() }
     }
 
-    /// Keeps the cache's statistics too (hits, waits, duplicates), for a test or a tuning run.
-    pub fn count_statistics(&self) {
-        self.header(rerail_clif::view::cache::STATS).store(1, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// The cache's counts, named: lookups with no room, misses, entries promoted, generations turned, and (with
-    /// `count_statistics`) hits, waits and duplicates.
+    /// The cache's counts, named (`view::cache::Counts`, always kept): lookups with no room, misses, entries
+    /// promoted, generations turned, waits, duplicates, and the sampled lookups and hits.
     pub fn counts(&self) -> String {
         use rerail_clif::view::cache as c;
-        [("failed", c::FAILED), ("misses", c::MISSES), ("promoted", c::PROMOTED), ("rotated", c::ROTATED), ("hits", c::HITS), ("waited", c::WAITED), ("duplicates", c::DUPLICATES)]
+        [("failed", c::FAILED), ("misses", c::MISSES), ("promoted", c::PROMOTED), ("rotated", c::ROTATED), ("waited", c::WAITED), ("duplicates", c::DUPLICATES), ("sampled lookups", c::LOOKUPS), ("sampled hits", c::HITS)]
             .map(|(name, at)| format!("{name} {}", self.header(at).load(std::sync::atomic::Ordering::Relaxed)))
             .join(", ")
     }

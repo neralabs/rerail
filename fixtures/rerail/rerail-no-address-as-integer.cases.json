@@ -39,6 +39,14 @@
     {
       "path": "gpu/src/library.rs",
       "content": "#[repr(C)]\n#[derive(Clone, Copy)]\npub struct ScanArgs { pub n: u32, pub data: *const u32 }\nunsafe impl Pod for ScanArgs {}\n"
+    },
+    {
+      "path": "native/crates/facts/src/code_rule_dsl/facts/vtab/syntax/made/reads.rs",
+      "content": "fn side(view: &mut TapeView, cache: &ZCache, tape_gpu: u64, at: u64) {\n    // A 16z view's cache: its device address less the tape's, written into the view (the write 0749 removed).\n    let rel = cache.buffer.as_ref().and_then(|b| b.device_address()).unwrap_or(0).wrapping_sub(tape_gpu + at) as i64;\n    (view.side[0], view.side[1]) = (rel as u32, (rel >> 32) as u32);\n}\n"
+    },
+    {
+      "path": "native/crates/facts/src/code_rule_dsl/facts/vtab/syntax/device_chunk.rs",
+      "content": "fn dir(buffer: &Buffer, at: usize) -> Option<u64> {\n    Some(buffer.device_address()? + at as u64)\n}\n"
     }
   ],
   "passed": [
@@ -73,6 +81,10 @@
     {
       "path": "native/crates/blocks/src/col.rs",
       "content": "fn bits(x: f64) -> u64 {\n    x.to_bits()\n}\n"
+    },
+    {
+      "path": "native/crates/tests_sql/src/code_rule_dsl/residency/slabs/tests.rs",
+      "content": "fn same(a: &Buffer, b: &Buffer) -> bool {\n    a.device_address() == b.device_address()\n}\n"
     }
   ]
 }

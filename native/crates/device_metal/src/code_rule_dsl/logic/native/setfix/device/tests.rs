@@ -2403,9 +2403,8 @@ head v0 v2");
         let rule = format!("pos {n} v0 v1\ntest prefix v0 x:{} 1\nhead v0 v1", hex("foo"));
         db.execute_batch("CREATE TEMP TABLE h0 (c0, c1);").unwrap();
         let spec = ["name dev_verdicts".to_owned(), "device".into(), "rel h0 si empty".into(), format!("seed 0 {}", hex(&rule))].join("\n");
-        // The cache's statistics mode on, so a failure says how it lost a verdict (`view::cache`'s counts).
+        // The cache's counts, so a failure says how it lost a verdict (`view::cache`'s, always kept).
         let counted = std::sync::Arc::clone(super::super::symbols(&db).unwrap().read().unwrap().atoms());
-        counted.kept().count_statistics();
         let kept_counts = move || counted.kept().counts();
         super::super::open(&db, &spec).unwrap();
         super::super::run(&db, "dev_verdicts", 0).unwrap();
@@ -3173,7 +3172,7 @@ head v0 v2");
         use crate::code_rule_dsl::model::FileInput;
         use crate::code_rule_dsl::transducer::packed::metal_join as mj;
         use std::sync::Arc;
-        if !mj::available() || !rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.has_addresses()) {
+        if !mj::available() || rerail_accel_gpu::gpu::join::device().is_err() {
             return;
         }
         crate::test_languages();
@@ -3297,7 +3296,7 @@ head v0 v2");
         let store_path = std::env::temp_dir().join(format!("rerail-chunk-views-{}-{nonce}.sqlite", std::process::id()));
         let store = crate::content_store::ContentStore::open(&store_path).unwrap();
         let all = sources(&store, docs).unwrap();
-        let device = rerail_accel_gpu::gpu::join::device().expect("the device");
+        rerail_accel_gpu::gpu::join::device().expect("the device");
         let (mut seen, mut in_place) = (0, 0);
         // `line` (`View::Line`, decision 0325 step 3): the view, not a relation of that name. `tape`, `ast_depth` and
         // `node_order` are read in place only (decision 0353 step 6: uploaded from the host before). `doc`'s rows, one a
@@ -3306,10 +3305,7 @@ head v0 v2");
         // a row a numbered node, its unit climbed to on the tape by its codes' flags in the batch's block (`view_unit`).
         for name in ["node", "child", "field", "core_node", "line", "tape", "ast_depth", "node_order", "doc", "visit_index", "def_unit"] {
             let src = &all.iter().find(|(n, s)| *n == name && s.python_batch().is_some()).unwrap_or_else(|| panic!("{name}")).1;
-            let Some(d) = src.device_view() else {
-                assert!(!device.has_addresses(), "{name}: read in place where buffers have addresses");
-                continue;
-            };
+            let d = src.device_view().unwrap_or_else(|| panic!("{name}: read in place on every device"));
             let (n, k) = (src.len(), src.columns().len());
             assert_eq!(d.rows, n, "{name}");
             assert!(n > 0, "{name}: rows");
@@ -3335,11 +3331,9 @@ head v0 v2");
                 in_place += 1;
             }
         }
-        // Read in place where every buffer has an address, memory wrapped in place too, which the views' directory is
-        // of (Metal's, CUDA's, the CPU's); given to the device by none of them elsewhere (decision 0440 step C:
-        // OpenCL's wraps have none, though its allocations may, Intel's unified shared memory).
-        let placed = if device.has_addresses() { 22 } else { 0 };
-        assert_eq!((seen, in_place), (placed, placed), "node, child, field, core_node, line, tape, ast_depth, node_order, doc, visit_index and def_unit read in place");
+        // Read in place on every device: the views' directory and the blocks it names are references, resolved
+        // against the buffers a launch binds (decision 0749).
+        assert_eq!((seen, in_place), (22, 22), "node, child, field, core_node, line, tape, ast_depth, node_order, doc, visit_index and def_unit read in place");
         // core.rerail's places (`View::Loc`), over nodes and the spans past them (tokens, the text, lines, end points).
         {
             use crate::code_rule_dsl::facts::vtab::syntax::{Guest, Made, Placement, Projection, shaped};
@@ -3369,15 +3363,14 @@ head v0 v2");
             }
             // Each document's places read in place (decision 0353 step 4d): the views' reads over the batch's
             // directory, its tapes and core.rerail's lines in the batch's block; a guest's (a copied stretch) through its
-            // host's lines and its placement. With the guest and without. None where the device's buffers have no
-            // addresses, which the directory is of (OpenCL 1.2's, decision 0440 step C).
+            // host's lines and its placement. With the guest and without. On every device (decision 0749).
             let own_views = shaped(&store, make(), &Projection::core()).unwrap();
             // `op` (decision 0353 row 7: its rows were core_rr's): each numbered node's anonymous children, their names
             // in each document's entry (`ViewDoc::names`), read in place as the host reads them, every column and one.
             {
                 let src = &own_views.iter().find(|(n, _)| *n == "op").expect("op").1;
                 let d = src.device_view();
-                assert_eq!(d.is_some(), device.has_addresses(), "op: read in place where buffers have addresses");
+                assert!(d.is_some(), "op: read in place on every device");
                 if let Some(d) = d {
                     let n = src.len();
                     assert!(n > 0, "op: rows");
@@ -3401,9 +3394,7 @@ head v0 v2");
             for views in [&core_views, &own_views] {
                 for name in ["line", "end_line", "col", "docof", "text", "line_text"] {
                     let src = &views.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name}")).1;
-                    let d = src.device_view();
-                    assert_eq!(d.is_some(), device.has_addresses(), "{name}: read in place where buffers have addresses");
-                    let Some(d) = d else { continue };
+                    let d = src.device_view().unwrap_or_else(|| panic!("{name}: read in place on every device"));
                     let n = src.len();
                     assert!(n > 0, "{name}: rows");
                     for cols in [vec![0, 1], vec![1]] {
@@ -3432,10 +3423,7 @@ head v0 v2");
                 let views = loc_views.iter().find(|(n, _)| *n == name).unwrap().1.len();
                 let n = src.len();
                 assert_eq!(n, views, "{name}: the view's rows, no line's (decision 0724 §3)");
-                let Some(d) = src.device_view() else {
-                    assert!(!device.has_addresses(), "{name}: read in place where buffers have addresses");
-                    continue;
-                };
+                let d = src.device_view().unwrap_or_else(|| panic!("{name}: read in place on every device"));
                 assert_eq!(d.rows, n, "{name}: the view's rows");
                 let (v, home) = (d.in_place.clone(), d.home.clone());
                 let placed = mj::DevRel::view_in(home, 2, n, v).unwrap();

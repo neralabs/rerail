@@ -1430,14 +1430,14 @@ mod tests {
         let lock = Mutex::new(());
         // 23 MiB: a class (24 MiB) no other test leases.
         let b = lease_block(kind::FACTS, 23 << 20).unwrap();
-        let first = b.device_buffer(layer().unwrap().device).unwrap().device_address();
+        let first = b.device_buffer(layer().unwrap().device).unwrap();
         let r = Relation::create(&b, &spec, None);
         RelW { block: &b, rel: r, lock: &lock }.extend(&(0..20_000).flat_map(|i| [i % 300, i % 7]).collect::<Vec<_>>());
         relation::freeze(&b, r, &spec, None);
         assert_eq!(View::full(r).live_len(), 2_100);
         drop(b);
         let b = lease_block(kind::FACTS, 23 << 20).unwrap();
-        assert_eq!(b.device_buffer(layer().unwrap().device).unwrap().device_address(), first, "the slab came back, with its buffer");
+        assert!(b.device_buffer(layer().unwrap().device).unwrap().whole().same(&first.whole()), "the slab came back, with its buffer");
         let r = Relation::create(&b, &spec, None);
         assert_eq!(r.rows.len(), 0);
         assert!(!r.is_frozen(), "a new relation in a recycled slab reads fresh");
@@ -1453,14 +1453,14 @@ mod tests {
         set_slab_idle_limit(1 << 30);
         // 27 MiB: a class (28 MiB) no other test leases.
         let l = lease(27 << 20).unwrap();
-        let addr = l.device_buffer().device_address();
+        let mine = l.device_buffer().whole();
         let cmd = sh.queue.new_command_buffer();
         l.after(cmd);
         cmd.commit();
         cmd.wait_until_completed();
         let t = std::time::Instant::now();
         loop {
-            let back = dev().pool.lock().unwrap().idle.get(&class(27 << 20)).is_some_and(|v| v.iter().any(|(_, b)| b.buffer.as_ref().is_some_and(|b| b.device_address() == addr)));
+            let back = dev().pool.lock().unwrap().idle.get(&class(27 << 20)).is_some_and(|v| v.iter().any(|(_, b)| b.whole().same(&mine)));
             if back {
                 break;
             }

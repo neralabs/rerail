@@ -507,8 +507,8 @@ pub trait GridBindContext {
     fn set_buffer_at(&mut self, arg_num: u64, buffer: &BufferRef, offset: u64) -> Result<(), String>;
     fn set_thread_group_memory(&mut self, arg_num: u64, n_bytes: u64);
     fn launch(&mut self, grid: &[u64], block: &[u64]) -> Result<(), String>;
-    /// Lets the kernel read and write `buffer` through an address another buffer holds (`Buffer::device_address`):
-    /// Metal's `useResource`; elsewhere the buffer is kept until the launch completes.
+    /// Makes `buffer` resident with the launch and held until it completes (Metal's `useResource`): a block its
+    /// work holds but does not bind (no kernel follows an address a buffer holds, decision 0749).
     fn use_buffer(&mut self, _buffer: &BufferRef) {}
     /// `use_buffer` of a buffer the kernel only reads through the address (a slab's, a view's directory): what a
     /// watch of the queue holds it as (decision 0487).

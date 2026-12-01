@@ -82,8 +82,7 @@ impl Over {
     /// `v`, the view read through the other directory, made this placed relation's read.
     pub(super) fn apply(&self, v: &mut crate::code_rule_dsl::facts::vtab::ViewInPlace) -> Option<()> {
         let on = &self.0;
-        // address (0740): the placed directory, made a reference by the encoder before any launch (`Binds::refer_words`)
-        v.dir = on.dir.device_address()?;
+        v.dir = on.dir_ref()?;
         v.buffers.push((*on.dir).clone());
         v.buffers.push(on.tail.clone());
         v.kind |= VIEW_PLACED;
@@ -92,6 +91,20 @@ impl Over {
     /// Its relation of no columns, which its indexes go in, where it keeps it.
     pub(super) fn home(&self) -> crate::code_rule_dsl::facts::rows::Part {
         self.0.home.clone()
+    }
+}
+
+/// A placed directory's reference (decision 0740): the block its ledger names at its first byte, and its offset there.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn placed_ref(at: *const u8) -> Option<rerail_blocks::descriptor::Ref> {
+    rerail_blocks::descriptor::of_address(at as usize)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl OnDevice {
+    /// Its `PlacedDir`'s reference: its buffer's bytes, which the host shares.
+    fn dir_ref(&self) -> Option<rerail_blocks::descriptor::Ref> {
+        placed_ref(self.dir.contents().cast::<u8>().cast_const())
     }
 }
 
@@ -202,8 +215,7 @@ impl Source for Places {
         let v = &mut d.in_place;
         let view_dir = v.dir_ref()?;
         let on = self.device.get_or_init(|| self.on_device(view_dir, self.first())).as_ref()?;
-        // address (0740): the placed directory, made a reference by the encoder before any launch (`Binds::refer_words`)
-        v.dir = on.dir.device_address()?;
+        v.dir = on.dir_ref()?;
         v.kind |= VIEW_PLACED;
         v.buffers.push((*on.dir).clone());
         v.buffers.push(on.tail.clone());

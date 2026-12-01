@@ -1715,7 +1715,7 @@ impl Source for Layered {
             let all: Vec<&super::Batch> = std::iter::once(&*batch).chain(dir.batches.iter().map(|b| &**b)).collect();
             super::Batch::kind_table_over(&all)
         }))?;
-        Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at, dirs: [dir.views.host.dir, dir.views.dir.unwrap_or(0)], dir_at: dir.views.at as u64 })
+        Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at, dir: dir.views.host.dir, dir_at: dir.views.at as u64 })
     }
     // A chunk's rows alone are its base's, which the device reads whole (`MadeRows` makes them).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]

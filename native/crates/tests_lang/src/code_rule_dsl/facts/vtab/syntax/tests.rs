@@ -3104,21 +3104,18 @@ fn the_view_reads_are_the_hosts_rows() {
     #[derive(Clone, Copy)]
     struct ViewP {
         d: u64,
-        tt: u64,
-        zc: u64,
-        ll: u64,
-        cd: u64,
         n: u32,
         nf: u32,
     }
-    rerail_gpu::pod_struct!(ViewP { d, tt, zc, ll, cd, n, nf });
+    rerail_gpu::pod_struct!(ViewP { d, n, nf });
     const KERNEL: &str = r#"
-// The tape and the lines are reached by their device addresses (a word each in the parameters, the buffers made
-// resident): no binding.
-typedef struct ViewP { uint64_t d; uint64_t tt; uint64_t zc; uint64_t ll; uint64_t cd; uint32_t n; uint32_t nf; } ViewP;
-UKL_REFLECT_STRUCT(ViewP, d, tt, zc, ll, cd, n, nf)
+// The tape, its 16z cache, the lines and the codes' directory are buffers it binds (decision 0749: no address in
+// its parameters).
+typedef struct ViewP { uint64_t d; uint32_t n; uint32_t nf; } ViewP;
+UKL_REFLECT_STRUCT(ViewP, d, n, nf)
 UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, ViewP, p, , ROBUFFER, uint32_t, tv, "[34]",
-                  RWBUFFER, int64_t, out, "[n * 16]", GID0, uint32_t, g, )
+                  ROBUFFER, uint8_t, tt, "[tape]", RWBUFFER, uint8_t, zc, "[cache]", ROBUFFER, uint8_t, ll, "[lines]",
+                  ROBUFFER, uint8_t, cd, "[codes]", RWBUFFER, int64_t, out, "[n * 16]", GID0, uint32_t, g, )
 {
     // A thread a (local, slot): each read is called once with its column a value, so the compiler makes one copy of
     // each (a column a constant, unrolled, had it make sixteen, each with 16z's decoder: minutes of compile on an M3).
@@ -3126,10 +3123,6 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
     if (l >= p.n) return;
     uint64_t d = p.d;
     uint32_t n = p.n, nf = p.nf;
-    UKL_GLOBAL const uint8_t* tt = (UKL_GLOBAL const uint8_t*)p.tt;
-    UKL_GLOBAL const uint8_t* zc = (UKL_GLOBAL const uint8_t*)p.zc;
-    UKL_GLOBAL const uint8_t* ll = (UKL_GLOBAL const uint8_t*)p.ll;
-    UKL_GLOBAL const uint8_t* cd = (UKL_GLOBAL const uint8_t*)p.cd;
     // The whole view, its 34 words (`TapeView`, `cells` its last): a shorter copy read `cells` past its end.
     uint32_t v[34];
     for (uint32_t q = 0u; q < 34u; q++) v[q] = tv[q];
@@ -3156,8 +3149,8 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
     // The atoms the entries' names are interned in (`ViewDoc::names`, the `op` view's), as a batch reading `op` has.
     let store = ContentStore::open(&temp("view-reads-op")).unwrap();
     let atoms = store.atoms_handle();
-    // The process's device, where its buffers have device addresses (OpenCL 1.2's have none: 0440 step C).
-    let probe = rerail_gpu::shared::get().filter(|_| alloc::<u8>(1).ok().and_then(|b| b.device_address()).is_some()).map(|shared| {
+    // The process's device.
+    let probe = rerail_gpu::shared::get().map(|shared| {
         let source = format!("#include <ukl/backend.h>\n#include <ukl/reads/view.h>\n{KERNEL}");
         let program = rerail_gpu::kernels::program("view_probe.uglykl", Box::leak(source.into_boxed_str())).unwrap_or_else(|e| panic!("the view reads compile: {e}"));
         (shared, program.function("view_probe").unwrap())
@@ -3268,7 +3261,7 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
                         let bdoc = Doc::new(entry, Tape::new(tape, &based, zc), &words, source.as_bytes(), (rerail_tape_format::codes_dir::kinds(entry.tag as u8), rerail_tape_format::codes_dir::fields(entry.tag as u8)));
                         for l in 0..n {
                             let cell = 1000 + (p.global(l) & 0xffff_ffff);
-                            assert_eq!((node(e, t, bv, ll, cd, l, 1), bdoc.node(l, 1)), (cell, cell), "{at}: node {l}'s based cell");
+                            assert_eq!((node(e, t, bv, zc, ll, cd, l, 1), bdoc.node(l, 1)), (cell, cell), "{at}: node {l}'s based cell");
                             assert_eq!(bdoc.loc_id(l), cell, "{at}: node {l}'s based Loc cell");
                         }
                     }
@@ -3354,14 +3347,12 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
                     let out = alloc::<i64>(n.max(1) as usize * WIDE).unwrap();
                     // Its lines where the device reads them: a test's buffer of their index.
                     let lb = buffer_of(&words).unwrap();
-                    let (tt_at, lb_at) = (tt.device_address().unwrap(), lb.device_address().unwrap());
-                    let cd_at = cb.device_address().unwrap();
                     // A 16z tape's blocks through a cache every thread shares (0353 step 4b): one of a block a
                     // generation, which turns all the time and may find no room (a failure counted: the device
                     // refuses the batch), and one with room.
                     for room in [1u32, 4, 64] {
                     let mut view = view;
-                    let spec = rerail_clif::view::cache::Spec::new(3, room, view.columns[3] as usize).with_stats();
+                    let spec = rerail_clif::view::cache::Spec::new(3, room, view.columns[3] as usize);
                     let cache = alloc::<u8>(spec.bytes()).unwrap();
                     if view.format == rerail_clif::view::F16Z_FORMAT {
                         // SAFETY: the buffer's bytes, shared with the host, not yet read by the device.
@@ -3374,13 +3365,13 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
                     let mut q = ComputeQueue::new(&shared.queue);
                     launch(&q, probe)
                         .buffer("b", &block.device_buffer(&shared.device).unwrap())
-                        .value("p", &ViewP { d, tt: tt_at, zc: cache.device_address().unwrap(), ll: lb_at, cd: cd_at, n, nf })
+                        .value("p", &ViewP { d, n, nf })
                         .buffer("tv", &tv)
+                        .buffer("tt", &tt)
+                        .buffer("zc", &cache)
+                        .buffer("ll", &lb)
+                        .buffer("cd", cb)
                         .buffer("out", &out)
-                        .uses(&tt)
-                        .uses(&lb)
-                        .uses(cb)
-                        .uses(&cache)
                         .run(&[(u64::from(n) * 16).div_ceil(64)], &[64])
                         .unwrap_or_else(|e| panic!("{e}"));
                     q.flush().await_().unwrap();
@@ -4492,13 +4483,15 @@ fn the_views_directory_is_the_hosts_too() {
     assert_eq!(host(dir.codes), rerail_tape_format::codes_dir::bytes().as_ptr() as u64, "the codes' home is the binary's directory");
     let reads: Vec<_> = (0..batch.docs.len()).map(|i| batch.docs.reads(i).expect("its row")).collect();
     let all_on_device = crate::code_rule_dsl::tape::placed::device().is_some() && reads.iter().all(|r| r.tape_device && r.lines_device);
-    assert_eq!(views.dir.is_some(), all_on_device, "the device's address only where it reads every tape and lines its rows name");
+    assert_eq!(views.dir.is_some(), all_on_device, "the device's reference only where it reads every tape and lines its rows name");
     // Its nodes' texts are read on the device only where it reaches every source too (`ViewsInPlace::sources`).
     let sources_on_device = all_on_device && reads.iter().all(|r| r.source_device);
     assert_eq!(views.sources, sources_on_device, "the device reads the sources where it reaches every one");
-    // The host's readers (setfix's classes, `Source::host_view`) read the directory at its own address in the block
-    // (53a8c256c2), device or none.
-    assert_eq!(views.host.dir, block.base_ptr() as u64 + views.at as u64, "the host's address of the directory");
+    // The directory's reference (decision 0740), the host's and the device's alike: its block's descriptor, its
+    // offset there.
+    let (d, off) = rerail_blocks::descriptor::split(views.host.dir);
+    assert_eq!(rerail_blocks::descriptor::host_base(d) + u64::from(off), block.base_ptr() as u64 + views.at as u64, "the directory's reference resolves to it");
+    assert!(views.dir.is_none_or(|r| r == views.host.dir), "the device names the directory by the host's reference");
 }
 
 /// Decision 0353, step 3 on the CPU (step 3): `Viewed` reads each row through its document's directory row

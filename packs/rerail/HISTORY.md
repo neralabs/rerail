@@ -507,6 +507,10 @@ from the sites decision 0749 lists:
   hand-written `unsafe impl Pod`. A type is `Pod` only through `pod_struct!` or `structure!`, which check every field,
   so a record holding a pointer or a `DeviceAddress` (opaque, never a number) does not compile. No use needs the cast:
   an offset is `byte_offset_from`, another slab a `SlabRef`, an identity `std::ptr::eq` or the pointer itself as a key.
+  Revision 2 adds arithmetic on a device address (`device_address() + at`, `.wrapping_sub(...)` of one): a sum or
+  difference of addresses is an address. The 16z views held the cache's device address less the tape's in `side`,
+  in a view that outlived its batch (0749 step 3'd removed it). The clause sees one expression: an address bound by
+  a `let` and subtracted later passes it.
 - **`rerail-no-address-in-kernels`** (UKL, OpenCL, Metal): a pointer field in a struct whose size is asserted
   (`UKL_STATIC_ASSERT(sizeof(...))`: laid out to match memory), a pointer made of an integer (an integer cast, or a
   value named as an address), and an integer made of a pointer. A struct holding pointers resolved into registers

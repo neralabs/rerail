@@ -5973,7 +5973,7 @@ impl Source for Viewed {
     }
     fn kind_table(&self) -> Option<crate::code_rule_dsl::facts::vtab::KindTableAt> {
         let v = device_chunk::views_in_place(&self.batch).filter(|_| matches!(self.view, View::Node))?;
-        Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at: self.batch.kind_table()?, dirs: [v.host.dir, v.dir.unwrap_or(0)], dir_at: v.at as u64 })
+        Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at: self.batch.kind_table()?, dir: v.host.dir, dir_at: v.at as u64 })
     }
     fn columns(&self) -> Vec<String> {
         Self::columns(self.view).iter().map(|c| (*c).to_owned()).collect()

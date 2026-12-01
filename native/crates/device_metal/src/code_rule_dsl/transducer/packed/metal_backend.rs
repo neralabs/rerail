@@ -79,7 +79,8 @@ pub struct PreparedAnchorScan {
     kernel: rerail_metal::lane::Kernel,
     /// The files, resident in one block: the kernel reads each node's kind, span and text there, in place.
     table: crate::code_rule_dsl::residency::slabs::DocTable,
-    docs: rerail_metal::lane::HostMapped,
+    /// The table's block (`DocTable::docs`): its views and its 16z cache.
+    docs: rerail_metal::lane::Buffer,
     group_enabled: rerail_metal::lane::Buffer,
     /// {node, group} pairs, appended by the kernel.
     hits: rerail_metal::lane::Buffer,
@@ -204,7 +205,7 @@ UKL_DEFINE_KERNEL(anchor_scan, anchors,
  uint32_t file=doc_index(docs,args.documents,id);
  DocView d=docs[file];
  // The documents' blocks (decision 0749), in registers.
- UklBlocks8 blocks=UKL_BLOCKS8_BOUND;TapeBlocks s=&blocks;
+ TapeBatch blocks=tape_batch(UKL_BLOCKS8_BOUND,docs,args.documents);TapeBlocks s=&blocks;
  uint32_t i=id-d.node_base,kind=tape_kind(s,d,i),start=tape_start(s,d,i),end=tape_end(s,d,i);
  UKL_GLOBAL const uint8_t* source=tape_source(s,d);
  uint32_t group=0xffffffffu; {tests}
@@ -216,7 +217,7 @@ UKL_DEFINE_KERNEL(anchor_scan, anchors,
     );
     let kernel = lane::kernel(&source, "anchors", Some(table.format().unwrap_or(0)));
     let device = lane::device()?;
-    let docs = if table.views.is_empty() { lane::HostMapped::zeroed::<DocView>(1)? } else { lane::HostMapped::from_slice(&table.views)? };
+    let docs = table.docs().clone();
     let group_enabled = lane::buffer_of(device, &group_enabled);
     let hits = lane::buffer_of(device, &vec![0_u32; 2 * table.nodes]);
     let hit_count = lane::buffer_of(device, &[0_u32]);
@@ -283,22 +284,19 @@ impl PreparedAnchorScan {
         command.fill(&self.hit_count, 0, 1, 0);
         let mut launch = command
             .launch(&self.kernel, "anchor_selection")
-            .buffer("docs", self.docs.buffer())
+            .buffer("docs", &self.docs)
             .buffer("groupEnabled", &self.group_enabled)
             .buffer("hits", &self.hits)
             .buffer("hitCount", &self.hit_count)
-            .value("args", &AnchorArgs { count, documents: self.table.views.len() as u32 })
+            .value("args", &AnchorArgs { count, documents: self.table.views().len() as u32 })
             .blocks(&blocks);
-        // Every slab its documents lie in, read through their blocks (decision 0749), and the 16z cache.
+        // Every slab its documents lie in, read through their blocks (decision 0749); its 16z cache is in `docs`.
         for slab in self.table.reads() {
             launch = launch.uses_read(slab.device_buffer());
         }
-        if let Some(cache) = self.table.cache() {
-            launch = launch.uses(cache);
-        }
         launch.threads(u64::from(count), 64);
         command.run()?;
-        if self.table.cache().is_some_and(|cache| rerail_metal::slabs::zcache_failed(cache) != 0) {
+        if self.table.cache_failed() != 0 {
             return Err(Error::BackendCapacity);
         }
         let dispatch_and_wait = dispatch_started.elapsed();
@@ -313,8 +311,8 @@ impl PreparedAnchorScan {
         // Atomic append order is undefined. Global node order is file order plus preorder order.
         hits.sort_unstable_by_key(|hit| hit[0]);
         for [node, group] in hits {
-            let file = self.table.views.partition_point(|view| view.node_base <= node) - 1;
-            let ordinal = node - self.table.views[file].node_base;
+            let file = self.table.views().partition_point(|view| view.node_base <= node) - 1;
+            let ordinal = node - self.table.views()[file].node_base;
             let programs = self
                 .group_programs
                 .get(group as usize)

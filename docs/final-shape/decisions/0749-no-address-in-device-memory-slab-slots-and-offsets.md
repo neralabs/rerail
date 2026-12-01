@@ -191,11 +191,118 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
      batch holds the cache in its block, `zcache_for`'s lease and its write of `side` removed; (3) the views layer
      the same, `ViewDir::cache` removed; (4) the statistics; (5) a case of `rerail-no-address-as-integer` for an
      address difference written into a view.
-   - Done: step 1. Until steps 2 and 3, the packed batch's kernels find the cache where its view's `side` puts it
-     (`device_tape.h`'s `tape_zcache`) and the join's at the directory's home of it (`view_zcache`); each read then
-     takes it apart from the view.
+   - Done: step 1.
+   - Done: step 2. The slabs' batch has one block (`DocTable::batch`, a pool lease): its `n` views, then its cache at
+     `cache_at(n)`, the views' size rounded to 64. Every kernel binds it as its documents (`docs`, `files`), so the
+     three copies of the views each consumer made (the anchor scan's, the label passes', the packed batch's) are
+     gone. A kernel's `TapeBatch` holds its blocks and the cache's first byte (`tape_batch(blocks, docs, n)`), which
+     its reads pass on. The header that places the cache is the view count every kernel already has: no word
+     records it. `zcache_for`, its lease and its write of `side` are removed; a batch's view keeps the document's
+     `side` (`a_batch_over_several_slabs_reads_each_document_where_it_lies`). The views lie only there:
+     `DocTable::views` reads them at the block's start, each written into its slot as it is numbered.
+   - Done: step 3. The views layer's cache is the longer-lived kind above: the batch's (`Docs::cache`), which a
+     held batch's renewal reuses (`a_held_sessions_batch_keeps_no_cache_between_runs`). So it stays a block of its
+     own (a pool lease), and the batch names it from its block's header as the design says: the directory's home
+     `3n` and `ViewDir::cache`, a descriptor and an offset, which the join's reads resolve (`view_zcache`). What is
+     removed is the views layer's write of `side`: the cache's device address less the tape's, into each 16z
+     view. `ViewDir::cache` is kept, not removed as the step list said: it is that header reference.
+   - Done: step 4. The statistics mode (`STATS`, `RERAIL_ZCACHE_STATS`, `Spec::with_stats`,
+     `count_statistics`) is gone: every cache keeps its statistics, in the three lookups alike (the host's
+     `cache::lookup`, the CLIF's `cache_lookup`, the UKL's `clif_tc_get`). The header grows to 128 bytes: exact
+     decodes (`MISSES`), their bytes (`BYTES`, a u64 over two words), waits, duplicates and failures; sampled
+     lookups, hits and carried hits (`LOOKUPS`, `HITS`, `CARRIED`: a lookup whose slot hash has its low 4 bits
+     zero, `SAMPLE`); and the batch's first epoch (`FIRST`, which `init` sets and `cache::begin` sets again where a
+     batch reads a cache kept from another). A carried hit is one on a generation older than `FIRST`: an entry
+     of the earlier batch still in the generation that was the head when this one began counts as this batch's,
+     so carried hits are a lower bound. `Counts::named` reports the sampled counts scaled by 16, the bytes in KiB
+     and the hit rate in thousandths (`zcache.hit_permille`); the slabs' batch at its drop, the views layer at its
+     release, each what it counted since it began (`Counts::since`), so a cache two batches share is not counted
+     twice. Not done: decodes per 16z node read. No read counts the nodes it reads; `zcache.misses` against
+     `zcache.blocks` (the batch's 16z blocks) gives decodes per block. Test:
+     `the_hosts_and_the_jits_lookups_count_alike`.
+   - Done: step 5. `rerail-no-address-as-integer` revision 2, clause `device-address-arithmetic`: a sum or
+     difference with a buffer's device address in one expression (`device_address()? + at`, `.wrapping_sub(..)`
+     of one). Its cases hold the removed `side` write, caught. It sees one expression: an address bound by a `let`
+     and subtracted later passes. It matches two sites left: the views directory's device address
+     (`device_chunk.rs`, `dir_on_device`) and the join capture's (`join_capture.rs`).
+   - Found on the way: an index over a view (`queue_index`) named its directory but did not bind its homes, so on
+     the CPU device the join program's Rust read through a null codes table (step 3'b; 50589ebfd8).
 3. The join program: `Job` and its records of `SlabRef`s; the kernels bind slots and resolve at a job's start; size
    scripts, sort and scan descriptors by slot and offset; `Rebase`/`readdress` removed.
-4. The atoms directory, the `has` sets, the fused joins' job table.
+   Done (3 and 4 with it): every record holds references from the moment it is written. A job reaches a buffer as
+   its reference (`Job::reach`: the block's descriptor, as a kernel binds it, and the offset), so its descriptor's
+   words, its parameters, its segments' counts, its scan levels, its sort passes and its size scripts' ops are
+   references as made; `Binds::refer_words` and `find`, which rewrote each address into a reference before a launch,
+   are removed, and the binder only checks that each reference names a block it binds (on the CPU device, a block no
+   buffer holds is wrapped in place). A buffer the host cannot read (a sort's room, the arena on the M1 Max) is named
+   by its reservation's own descriptor (`DeviceOnly`, `reference_in`). A block wrapped again (grown, an arena or a
+   sort's room mapped further) is bound again by its reference (`Binds::rewrap`); no record changes, so `Rebase`,
+   `retext` and `readdress` are removed. The views' directory is a reference too, the host's and the device's alike
+   (`ViewInPlace::dir`, `ViewsInPlace::dir`, `HostDir::dir`, a placed relation's `PlacedDir`), and so is a `node`
+   view's table by kind (`KindTableAt::dir`); `dir_on_device`'s address arithmetic is gone. The `has` sets
+   (`Stage::v_set`) are references; the atoms directory's place already was one, and is now reached as one. A
+   tape's home keeps no device address (`HomeOf::device` is the slab's buffer). The join capture writes no device
+   address (`region` lines lose theirs; the arena on Metal is found as the `counts` buffer itself), and the join lab
+   places a size op's reference through the blocks it binds (`Loaded::script_ops`). The two sites
+   `device-address-arithmetic` matched (3'd (5)) are gone with them.
+   The fused joins (`sort_all`, `probe_all`, decision 0100 §9): their job tables hold references, each kernel binds
+   `UKL_BLOCKS` and resolves its job's references once at its start (`bound_blocks` on the host). Any device runs
+   them (`Fused::can`: a device), so the batch's per-probe path for a device without addresses (`space.rs`'s
+   `Job::Each`) is removed.
+   The preprocessor's device batch (`pp_on`) names each buffer by its offset in the arena from a base of its own
+   (`ARENA_BASE`), on every device; the kernel already read each as the arena's pointer at its offset from `hb`. A
+   test kernel that took a tape, a cache, lines and the codes' directory by address
+   (`the_view_reads_are_the_hosts_rows`) binds them as buffers.
+   Tests: the join program's (`metal_join::tests`, 16) and the node texts read in place (2), on the CPU device and
+   on the M3's Metal; the fused joins' (`probe`, 5) on the CPU device and Metal; the view reads and the
+   preprocessor's device rungs on Metal.
+4. The atoms directory, the `has` sets, the fused joins' job table. Done with 3.
 5. The address machinery removed (6 above).
+   Done. The device layer gives no address: `Buffer::device_address` is gone, and the backends' own (CUDA's
+   device pointer, the CPU's host one) are the crate's, for binding a launch's arguments and naming a copy. A
+   buffer's identity is `Buffer::same` (the same object, at the same offset and length), and whether two buffers
+   reach a block's memory through one mapping is `Buffer::one_mapping` (the CPU's and CUDA's wraps of the same
+   memory are one; Metal's are two resources; OpenCL's may be two images), which the join program's check of a
+   block written through two wraps asks. `Device::has_addresses` and `allocations_have_addresses` are gone with
+   OpenCL's `AddressProbe`, `ClBuffer::address`, its launch's list of host allocations reached by address
+   (`CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL`) and the test of a kernel writing through a table of addresses. Intel's
+   unified shared memory stays a kind of allocation, checked at the opening by a kernel writing to one it is passed
+   (`writes_host_allocations`). An OpenCL reservation is the host's pages wrapped where the device follows the
+   host's addresses (a larger wrap is the same mapping there), and elsewhere a fixed allocation of its first bytes: a
+   wrap there is an OpenCL buffer of its own, a second image of the pages, which a launch binding the first cannot
+   also bind. The views are read in place on every device: a tape's home names its
+   slab's buffer, the codes' directory and the 16z cache need no address, and the tests that expected no in-place
+   reads where buffers had no address (`views_read_on_the_device_are_the_hosts_rows`, the slab batches') expect them
+   everywhere. The fused joins and the views' batches run on any device (`Fused::can`, `DocTable::new`).
+   The opaque `DeviceAddress` (step 1) is not made: with no address given out of the device layer there is none to
+   wrap, and the type system's refusal is `pod_struct!`'s (a pointer is not `Pod`) with the rules'.
+   Tests: the join program's, the node texts' and the views read in place (19) on the CPU device; on the M3's
+   Metal with the slab batches, the pools' and the fused joins'.
 6. Verified: every backend's tests; Apple's OpenCL under 10 concurrent processes; the Radeon; the GB10; CUDA.
+   The GB10 (after step 5): the join program's, the node texts', the views read in place and the fused joins' (28)
+   pass. Not yet: Apple's OpenCL under 10 processes, the Radeon, a discrete CUDA device.
+   Binding whole blocks (2026-12-01). A launch binds a block as its whole buffer: a lease's slot is its region's
+   buffer, its offset in `blkd` the region's from the block's first byte (`Binds::new`, `bound_blocks`); a block
+   reached through two wraps where neither holds the other is refused. OpenCL binds a row as two arguments, the
+   whole buffer and the offset the kernel adds (the shim's `GEN_OUTER_PARAMETER_RWBUFFER`): a sub-buffer was a second
+   image of the block's memory, and Apple's OpenCL kept the two apart within a launch (the fused joins' and the
+   accel tests' failures there). The CPU device wraps another backend's lease as its region's whole memory and binds
+   the lease as a range of it (`on_device`): a wrap of each lease's own bytes was a buffer each, several under one
+   descriptor.
+   A discrete CUDA device (the V100): the join program's, the node texts', the views read in place, the slab
+   batches', the fused joins' and the levels' (32) pass. The M3's Metal: the same set with the pools' and the
+   device layer's (45) pass; the M1 Max's Metal the join program's (16).
+   Apple's OpenCL (the M1 Max): 6 of the join program's 16 tests pass. The other 10 find an index marked built that
+   holds no row: its build read every key as one (its buckets all in the first). At 42291a1289, before step 3, 12
+   of 15 passed there, so 7 failures came with steps 3-5. Not the cause, each measured there: the buffers' sync at
+   each submission (`RERAIL_OPENCL_SYNCED=1`), how many buffer arguments a kernel binds (34 written, and one
+   buffer bound in 34 arguments at its offsets), the reservations (wrapped fails the same), a second OpenCL buffer
+   over live pages (none made), `const` rows, and the chain's dispatches (`RERAIL_PROGRAM_BUDGET=1`). Turning off a
+   scan's own tiles (`RERAIL_SCAN_OWN_TILES=1`) fails 13 of 16. The Radeon's run was lost with its host.
+   Where it came from, each revision's tree run on the M1 Max's OpenCL: step 2 (9123813459) passes 15 of 15; the
+   merge of Typing-support after it (2801b8053d) fails 11 of 16 with the same buckets; Typing-support alone
+   (045ab9b237) runs no join program on OpenCL (`UnsupportedBackend`). The merge brought 0740's references, which
+   the join program then resolved through a table of base addresses in device memory (`JB[r >> 32].p`), meaningless
+   to Apple's OpenCL. Step 3'b replaced the table with the bound blocks, and the failures stayed: every reference a
+   job record holds names a block the launch binds (`Binds::new`, which would refuse one), so what is left is in
+   the kernel's reads on that driver. Apple's OpenCL prints nothing from a kernel's `printf`.

@@ -115,11 +115,6 @@ pub trait Mirror: Send + Sync {
     /// Transfers the device's copy's bytes from `at`, `host.len()` of them, into `host`, now: the GPU's writes to it
     /// have completed. Only that range moves (a result code is its 8 bytes, not its block).
     fn download(&self, at: usize, host: &mut [u8]);
-    /// Where the copy lies on its device, for a descriptor table there to name (E2); `None` when the device gives
-    /// its buffers no address.
-    fn device_address(&self) -> Option<u64> {
-        None
-    }
     /// The device's buffer that holds the copy, for a kernel's launch to bind or name as used (`DeviceCopy`'s).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_buffer(&self) -> Option<rerail_device::device::Buffer> {
@@ -175,9 +170,6 @@ impl Mirror for DeviceCopy {
     fn download(&self, at: usize, host: &mut [u8]) {
         assert!(at + host.len() <= self.len, "a block's copy holds its bytes");
         rerail_device::device::copy_to_host_sync(&self.shared.device, &self.shared.queue, &self.buffer, at as u64, host).unwrap_or_else(|e| panic!("a block's download from its device copy: {e}"));
-    }
-    fn device_address(&self) -> Option<u64> {
-        self.buffer.device_address()
     }
     fn device_buffer(&self) -> Option<rerail_device::device::Buffer> {
         Some(self.buffer.clone())
@@ -384,15 +376,6 @@ impl Region {
     /// block's replica, `Directory::replicate`).
     pub fn has_copy_in(&self, domain: u32) -> bool {
         domain == 0 || self.mirror(domain).is_some()
-    }
-
-    /// Its copy's address in memory domain `domain`, as that device names it: `None` for the host's (0), for a
-    /// domain without a copy, or a device that gives its buffers no address.
-    pub fn copy_address(&self, domain: u32) -> Option<u64> {
-        if domain == 0 {
-            return None;
-        }
-        self.mirror(domain).and_then(|m| m.device_address())
     }
 
     /// Its copy's buffer in memory domain `domain` (`Mirror::device_buffer`): `None` for the host's (0), or a domain
@@ -977,11 +960,6 @@ impl BlockPin {
     /// Whether the block has a copy in memory domain `domain` (`Region::has_copy_in`).
     pub fn has_copy_in(&self, domain: u32) -> bool {
         self.r.has_copy_in(domain)
-    }
-
-    /// Its copy's address in memory domain `domain` (`Region::copy_address`).
-    pub fn copy_address(&self, domain: u32) -> Option<u64> {
-        self.r.copy_address(domain)
     }
 
     /// Its copy's buffer in memory domain `domain` (`Region::copy_buffer`).
@@ -1616,8 +1594,6 @@ mod tests {
         mem: Mutex<Vec<u8>>,
         ups: AtomicU64,
         downs: AtomicU64,
-        /// Where the copy lies on the device, when it gives one.
-        addr: Option<u64>,
     }
 
     struct OnDiscrete(Arc<Discrete>);
@@ -1632,9 +1608,6 @@ mod tests {
             let n = host.len().min(m.len().saturating_sub(at));
             host[..n].copy_from_slice(&m[at..at + n]);
             self.0.downs.fetch_add(1, SeqCst);
-        }
-        fn device_address(&self) -> Option<u64> {
-            self.0.addr
         }
     }
 
@@ -1868,11 +1841,11 @@ mod tests {
         assert!(e.contains("domain 1") && !r.has_copy_in(1) && r.has_copy_in(0), "{e}");
         assert!(pin_block(&b, "head", true).is_err(), "the read given back still holds the block");
         drop(r);
-        // A replica in domain 1: uploaded when behind, at its device's address.
-        let dev = Arc::new(Discrete { addr: Some(0x7000_0000), ..Discrete::default() });
+        // A replica in domain 1: uploaded when behind (decision 0749: the device layer gives no address).
+        let dev = Arc::new(Discrete::default());
         held.region().mirror_in(1, Box::new(OnDiscrete(dev.clone())));
         let r = pin_block(&b, "step", false).unwrap();
-        assert_eq!((r.has_copy_in(1), r.copy_address(1), r.copy_address(0)), (true, Some(0x7000_0000), None));
+        assert!(r.has_copy_in(1));
         let h = Fence::new();
         assert!(r.to_fence(&h, "step", 1).is_ok());
         assert_eq!(dev.ups.load(SeqCst), 1, "the replica brought to the latest version");

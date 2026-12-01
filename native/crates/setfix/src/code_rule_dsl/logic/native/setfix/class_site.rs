@@ -3209,7 +3209,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 let k = at.kind;
                 let own = if (1 + VIEW_LOC_LINE..=1 + VIEW_LOC_DOCOF).contains(&k) || k == read_kind(VIEW_UNIT) { 0 } else if k == 1 + VIEW_FIELD { 2 } else { 1 };
                 let owns = k == 1 + VIEW_NODE || k == 1 + VIEW_CHILD || k == 1 + VIEW_FIELD || own == 0;
-                let table = view.src.kind_table().filter(|t| at.dir != 0 && t.dirs.contains(&at.dir));
+                let table = view.src.kind_table().filter(|t| at.dir != 0 && t.dir == at.dir);
                 let (walk, vset, nset) = match &has {
                     Some((kinds, axis)) => {
                         if !tests.is_empty() || kinds.len() >= 1 << HAS_AXIS || *axis > 3 {

@@ -20,27 +20,29 @@
 typedef struct DeviceCode{uint16_t kind,field;uint8_t flags,classCount;uint16_t reserved;uint16_t classes[8];} DeviceCode;
 UKL_STATIC_ASSERT(sizeof(DeviceCode)==24u,"the code layout");
 #define TAPE_NONE 0xffffffffu
-// The blocks a launch bound (decision 0749: `UKL_BLOCKS8`, `UKL_BLOCKS3`), as the reads take them: the kernel's own,
-// in registers, never in memory a buffer holds.
-typedef UKL_PRIVATE const UklBlocks8* TapeBlocks;
+// The batch as its reads take it (decision 0749): the blocks a launch bound (`UKL_BLOCKS8`, `UKL_BLOCKS3`) and the
+// batch's 16z cache's first byte (`zc`), the kernel's own, in registers, never in memory a buffer holds.
+typedef struct TapeBatch{UklBlocks8 b;UKL_GLOBAL const uint8_t* zc;} TapeBatch;
+typedef UKL_PRIVATE const TapeBatch* TapeBlocks;
+// The batch's block (its `docs`) holds its `n` documents' views, then its 16z cache, 64-aligned: the cache's offset
+// there, a function of `n` (`slabs::cache_at`), so no view names the cache (decision 0749, step 3'd).
+UKL_INLINE uint64_t tape_cache_at(uint32_t n){return ((uint64_t)n*(uint64_t)sizeof(DocView)+63ul)&~(uint64_t)63ul;}
+UKL_INLINE TapeBatch tape_batch(UklBlocks8 b,UKL_GLOBAL const DocView* docs,uint32_t n){TapeBatch x;x.b=b;x.zc=(UKL_GLOBAL const uint8_t*)docs+tape_cache_at(n);return x;}
 // A document's first byte: its block (`at_high`, its descriptor) as the launch bound it, and its offset there (`at`).
 // Its parts are offsets from it.
-UKL_INLINE UKL_GLOBAL const uint8_t* tape_doc(TapeBlocks chunk,DocView d){return (UKL_GLOBAL const uint8_t*)ukl_block8_in(chunk,d.at_high)+d.at;}
+UKL_INLINE UKL_GLOBAL const uint8_t* tape_doc(TapeBlocks chunk,DocView d){return (UKL_GLOBAL const uint8_t*)ukl_block8_in(&chunk->b,d.at_high)+d.at;}
 // The document of a batch's global node `node`, of `count` views in node order: its number, and its view.
 UKL_INLINE uint32_t doc_index(UKL_GLOBAL const DocView* docs,uint32_t count,uint32_t node){uint32_t first=0u,last=count;while(last-first>1u){uint32_t middle=(first+last)/2u;if(docs[middle].node_base<=node)first=middle;else last=middle;}return first;}
 UKL_INLINE DocView doc_of(UKL_GLOBAL const DocView* docs,uint32_t count,uint32_t node){return docs[doc_index(docs,count,node)];}
 
 // ---- the reads (decision 0310): `<ukl/reads/tape.h>`, the tape's reads in CLIF written by hand (0524), which the CPU's
 // JIT and the tape crate read through too; each takes the document's first byte and its view.
-// A 16z tape's cache, which its reads take by its first byte (decision 0749): until it is a region of the batch's
-// block, where its view's `side` puts it from the document's first byte (format 16's reads reach none).
-UKL_INLINE UKL_GLOBAL const uint8_t* tape_zcache(UKL_GLOBAL const uint8_t* doc,DocView d){return doc+(int64_t)((uint64_t)d.side[0]|((uint64_t)d.side[1]<<32));}
-#define TAPE_READ(C,D) tape_doc(C,D),(CLIF_VIEW_SPACE const uint32_t*)&(D),tape_zcache(tape_doc(C,D),D)
+#define TAPE_READ(C,D) tape_doc(C,D),(CLIF_VIEW_SPACE const uint32_t*)&(D),(C)->zc
 UKL_SHARED uint32_t tape_size(TapeBlocks s,DocView d,uint32_t i){return clif_tape_size(TAPE_READ(s,d),i);}
 // The node's code's number in its document's (format 16: its language's) table.
-UKL_SHARED uint32_t tape_number(UKL_GLOBAL const uint8_t* doc,DocView d,uint32_t i){return clif_tape_number(doc,(CLIF_VIEW_SPACE const uint32_t*)&d,tape_zcache(doc,d),i);}
+UKL_SHARED uint32_t tape_number(UKL_GLOBAL const uint8_t* doc,UKL_GLOBAL const uint8_t* zc,DocView d,uint32_t i){return clif_tape_number(doc,(CLIF_VIEW_SPACE const uint32_t*)&d,zc,i);}
 // The node's code: its language's table, its slab's: `codes` from the document, modulo 2^32 (an i32), so a table before the document is reached too (decision 0336 §7).
-UKL_SHARED UKL_GLOBAL const DeviceCode* tape_code(TapeBlocks s,DocView d,uint32_t i){UKL_GLOBAL const uint8_t* doc=tape_doc(s,d);return ((UKL_GLOBAL const DeviceCode*)(doc+(int32_t)d.codes))+tape_number(doc,d,i);}
+UKL_SHARED UKL_GLOBAL const DeviceCode* tape_code(TapeBlocks s,DocView d,uint32_t i){UKL_GLOBAL const uint8_t* doc=tape_doc(s,d);return ((UKL_GLOBAL const DeviceCode*)(doc+(int32_t)d.codes))+tape_number(doc,s->zc,d,i);}
 UKL_SHARED uint32_t tape_kind(TapeBlocks s,DocView d,uint32_t i){return tape_code(s,d,i)->kind;}
 UKL_SHARED uint32_t tape_field(TapeBlocks s,DocView d,uint32_t i){return tape_code(s,d,i)->field;}
 UKL_SHARED uint32_t tape_flags(TapeBlocks s,DocView d,uint32_t i){return tape_code(s,d,i)->flags;}
@@ -63,7 +65,7 @@ UKL_SHARED uint32_t tape_first_child(TapeBlocks s,DocView d,uint32_t i){return c
 UKL_SHARED uint32_t tape_child_count(TapeBlocks s,DocView d,uint32_t i){return clif_tape_child_count(TAPE_READ(s,d),i);}
 UKL_SHARED uint32_t tape_child(TapeBlocks s,DocView d,uint32_t i,uint32_t k){return clif_tape_child(TAPE_READ(s,d),i,k);}
 // The source's first byte: its own block's base and its offset there, as the tape's.
-UKL_SHARED UKL_GLOBAL const uint8_t* tape_source(TapeBlocks s,DocView d){return (UKL_GLOBAL const uint8_t*)ukl_block8_in(s,d.source_high)+d.source;}
+UKL_SHARED UKL_GLOBAL const uint8_t* tape_source(TapeBlocks s,DocView d){return (UKL_GLOBAL const uint8_t*)ukl_block8_in(&s->b,d.source_high)+d.source;}
 UKL_SHARED uint8_t tape_byte(TapeBlocks s,DocView d,uint32_t at){return tape_source(s,d)[at];}
 // Lines (decision 0336 §6): the tape's newline index. A byte's line (from 0), and a line's first byte,
 // document-local.

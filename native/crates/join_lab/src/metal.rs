@@ -14,8 +14,6 @@ use rerail_device::device::Buffer;
 /// The lab's regions wrapped for the device, and the codes' directory's wrap (the binary's, held as long as it).
 pub struct Wraps {
     pub bufs: Vec<Buffer>,
-    /// Each region's device address.
-    pub dev: Vec<u64>,
     /// Whether the launch writes each (a reservation of the lab's) or only reads it (a block mapped from its file).
     pub writes: Vec<bool>,
     pub codes: Buffer,
@@ -29,7 +27,7 @@ impl Wraps {
         if shared.device.is_cpu() {
             return Err("the metal engine: the device is the host's (RERAIL_GPU=cpu), which runs no join program".into());
         }
-        let (mut bufs, mut dev, mut writes) = (Vec::with_capacity(mems.len()), Vec::with_capacity(mems.len()), Vec::with_capacity(mems.len()));
+        let (mut bufs, mut writes): (Vec<Buffer>, Vec<bool>) = (Vec::with_capacity(mems.len()), Vec::with_capacity(mems.len()));
         for m in mems {
             let b = match m {
                 // SAFETY: the reservation outlives the wrap (`Loaded` releases its wraps first), read and written by
@@ -42,20 +40,11 @@ impl Wraps {
                 Mem::Within { parent, at, len, .. } => bufs[*parent].range(*at as u64, *len as u64),
                 Mem::Mapped(b) => unsafe { rerail_device::device::wrap_host_memory(&shared.device, b.bytes(0, 0).as_ptr().cast_mut(), b.used().max(1).next_multiple_of(rerail_blocks::block::PAGE)) }?,
             };
-            dev.push(b.device_address().ok_or("the metal engine: a buffer without a device address")?);
             writes.push(matches!(m, Mem::Reserved { .. } | Mem::Within { .. }));
             bufs.push(b);
         }
-        // A measurement aid: `LAB_WRAPS` names each wrap whose device address is not its memory's.
-        if std::env::var_os("LAB_WRAPS").is_some() {
-            for (i, (m, d)) in mems.iter().zip(&dev).enumerate() {
-                if m.base() as u64 != *d {
-                    eprintln!("join-lab: wrap {i}: host {:#x}, device {d:#x}, {} bytes", m.base(), m.len());
-                }
-            }
-        }
         let codes = shared.wrap_static(rerail_tape_format::codes_dir::bytes())?;
-        Ok(Wraps { bufs, dev, writes, codes })
+        Ok(Wraps { bufs, writes, codes })
     }
 }
 

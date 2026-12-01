@@ -44,8 +44,6 @@ pub struct Region {
     pub name: String,
     pub role: String,
     pub base: u64,
-    /// Where the engine's device reached it: the address its words held (the host's on the CPU device).
-    pub dev: u64,
     pub len: usize,
     pub kind: u32,
     pub source: String,
@@ -143,9 +141,9 @@ impl Wave {
                 }
                 "region" => {
                     let f: Vec<&str> = rest.splitn(7, ' ').collect();
-                    let [name, role, base, dev, len, kind, source] = f[..] else { return Err(bad(format!("region: {line}"))) };
+                    let [name, role, base, len, kind, source] = f[..] else { return Err(bad(format!("region: {line} (a capture of before decision 0749's references: no device address)"))) };
                     let hex = |h: &str| u64::from_str_radix(h.trim_start_matches("0x"), 16).map_err(|e| bad(format!("region: {line}: {e}")));
-                    w.regions.push(Region { name: name.to_owned(), role: role.to_owned(), base: hex(base)?, dev: hex(dev)?, len: num(len)? as usize, kind: num(kind)? as u32, source: source.to_owned(), within: None });
+                    w.regions.push(Region { name: name.to_owned(), role: role.to_owned(), base: hex(base)?, len: num(len)? as usize, kind: num(kind)? as u32, source: source.to_owned(), within: None });
                 }
                 "within" => {
                     let f: Vec<&str> = rest.split(' ').collect();
@@ -708,20 +706,17 @@ impl Loaded {
 }
 
 impl Loaded {
-    /// Its size script's ops as loaded (`SizeOp`: an address `w`, a word `c`, its op and registers), each address
-    /// placed in the region whose wrap or memory holds it as the engine reaches them, and the word there as the host
-    /// reads it: how a device's address that reaches no region shows (its reads zeros).
+    /// Its size script's ops as loaded (`SizeOp`: a reference `w`, a word `c`, its op and registers), each reference
+    /// placed in the region its block's slot binds (decision 0749, `blocks`), and the word there: how a reference to
+    /// no bound block shows.
     pub fn script_ops(&self) -> Vec<String> {
         let script = self.bind_regions[6];
         let m = &self.mems[script];
-        let reach = |i: usize| -> u64 {
-            #[cfg(feature = "metal")]
-            if let Some(w) = &self.wraps {
-                return w.dev[i];
-            }
-            self.mems[i].base() as u64
+        let blocks = self.blocks();
+        let place = |r: u64| {
+            let a = blocks.resolve(r) as usize;
+            self.mems.iter().enumerate().find(|(_, mm)| mm.base() <= a && a < mm.base() + mm.len()).map(|(i, mm)| (i, a - mm.base()))
         };
-        let place = |a: u64| self.mems.iter().enumerate().find(|(i, mm)| reach(*i) <= a && a < reach(*i) + mm.len() as u64).map(|(i, _)| (i, (a - reach(i)) as usize));
         let word = |b: &[u8], k: usize| u64::from_ne_bytes(b[k..k + 8].try_into().expect("8 bytes"));
         let mut out = Vec::new();
         for i in 0..m.len() / 32 {
@@ -733,7 +728,7 @@ impl Loaded {
             let at = |a: u64| match place(a) {
                 Some((r, o)) => format!("{}+{o} ({:#x})", self.wave.regions[r].name, u32::from_ne_bytes(self.mems[r].bytes(o, 4).try_into().expect("4 bytes"))),
                 None if a == 0 => "0".to_owned(),
-                None => format!("{a:#x} IN NO REGION"),
+                None => format!("{a:#x} IN NO BOUND BLOCK"),
             };
             let k = |f: usize| u32::from_ne_bytes(b[f..f + 4].try_into().expect("4 bytes")) & 15;
             out.push(format!("op {i:>3}: {op:>2} r{} x{} y{} w {} c {}", k(20), k(24), k(28), at(w), if c > 1 << 32 { at(c) } else { format!("{c}") }));

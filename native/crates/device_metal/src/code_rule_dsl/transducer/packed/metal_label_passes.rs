@@ -1488,7 +1488,8 @@ struct Tapes {
     /// The batch's documents, resident (decision 0032): the label kernels read their tapes in
     /// place, `docs` holding each one's `DocView`.
     table: crate::code_rule_dsl::residency::slabs::DocTable,
-    docs: HostMapped,
+    /// The table's block (`DocTable::docs`): its views and its 16z cache.
+    docs: lane::Buffer,
     /// The label state: the prefix (head, labels, the sweeps' words), the scratch rows and the
     /// tallies (at `scratch_at`, `counts_at`, bytes), then the grammar's (node, class) pairs. One
     /// buffer, so a marking program (`packed_batch::MARKS`) reaches its rows from `run_batch`'s
@@ -2248,8 +2249,8 @@ fn tapes(
     let prefix_labels = rows.map_or(plan.labels, |(present, _)| present.len());
     // The labels, then the sweeps' round, failure and per group (by step) changes (`label_sweep`),
     // written in place with no host copy of the labels; then the scratch rows and tallies, each at
-    // 4,096 bytes (512 pairs), as a buffer offset is bound: OpenCL binds a region at a multiple of
-    // its base alignment, 4,096 bytes (Metal's 256). (Grammar classes are the tapes' codes.)
+    // 4,096 bytes (512 pairs), each bound at its offset in the block's buffer. (Grammar classes are
+    // the tapes' codes.)
     let at = |pairs: usize| pairs.div_ceil(512) * 512;
     let scratch_pair = at(1 + (prefix_labels * words + 2 + 2 * plan.steps.len()).div_ceil(2));
     let counts_pair = at(scratch_pair + scratch_words.div_ceil(2));
@@ -2284,11 +2285,7 @@ fn tapes(
     if table.nodes != files.iter().map(TapeDoc::transducer_len).sum::<usize>() {
         return Err(Error::BackendFailure);
     }
-    let docs = if table.views.is_empty() {
-        HostMapped::zeroed::<crate::code_rule_dsl::residency::slabs::DocView>(1)?
-    } else {
-        HostMapped::from_slice(&table.views)?
-    };
+    let docs = table.docs().clone();
     Ok(Tapes {
         scratch_at: 8 * scratch_pair as u64,
         counts_at: 8 * counts_pair as u64,
@@ -2333,9 +2330,6 @@ impl Runner<'_> {
         for slab in self.tapes.table.reads() {
             launch = launch.uses_read(slab.device_buffer());
         }
-        if let Some(cache) = self.tapes.table.cache() {
-            launch = launch.uses(cache);
-        }
         launch
     }
 
@@ -2352,9 +2346,7 @@ impl Runner<'_> {
         crate::code_rule_dsl::prof::count("gpu.commits", 1);
         // A 16z block that found no room in the batch's cache read its dead entry: the batch goes back to the wave,
         // to be split, before any of its results is read.
-        if let Some(cache) = self.tapes.table.cache()
-            && rerail_metal::slabs::zcache_failed(cache) > 0
-        {
+        if self.tapes.table.cache_failed() > 0 {
             return Err(capacity());
         }
         // The command's time on the device.
@@ -2945,7 +2937,7 @@ impl Runner<'_> {
             return Ok(());
         }
         let tests_buffer = self.upload(tests)?;
-        let docs = self.tapes.docs.buffer().clone();
+        let docs = self.tapes.docs.clone();
         let shape = Shape { target_count: tests.len() as u32, recursive: self.region() as u32, ..self.shape() };
         crate::code_rule_dsl::prof::count_named_args(format_args!("kernel.{}", KERNELS[LEAVES_KERNEL]), 1);
         crate::code_rule_dsl::prof::count("gpu.anchor_leaves", tests.len());
@@ -3039,7 +3031,7 @@ impl Runner<'_> {
             }
         };
         let leaves = leaves.cloned().unwrap_or_else(|| own.as_ref().expect("the group's leaves").buffer().clone());
-        let docs = self.tapes.docs.buffer().clone();
+        let docs = self.tapes.docs.clone();
         let head = self.tapes.supertypes.buffer().clone();
         let rules = self.root_words.as_ref().ok_or(Error::BackendFailure)?.buffer().clone();
         self.phase_dispatches(&programs, region, &[&docs, &head, &headers, &words, rows], &leaves, &targets, &rules, texts)?;
@@ -3276,7 +3268,7 @@ impl Runner<'_> {
             let task_count = (matches.len() / 6) as u32;
             // copy: not block data (the group's task list).
             let (items, constraints) = (self.upload(matches)?, constraints.clone().ok_or(Error::BackendFailure)?);
-            let docs = self.tapes.docs.buffer().clone();
+            let docs = self.tapes.docs.clone();
             let root_words = self.root_words.as_ref().ok_or(Error::BackendFailure)?.buffer().clone();
             let facts = self.facts.as_ref().map_or(self.flags.buffer(), |(_, buffer)| buffer).clone();
             let shape = Shape {
@@ -3360,7 +3352,7 @@ impl Runner<'_> {
         let tapes = &self.tapes;
         let blocks = self.blocks(3);
         let program_buffers = &prepared.program;
-        let files = tapes.docs.buffer();
+        let files = &tapes.docs;
         [
             prepared.tasks.buffer(),
             prepared.header.buffer(),
@@ -3546,7 +3538,7 @@ impl Runner<'_> {
         let mut shape = Shape { target_count: shape_levels.len() as u32, steps, ..self.shape() };
         let tapes = &self.tapes;
         let buffers = [
-            tapes.docs.buffer().clone(),
+            tapes.docs.clone(),
             tapes.supertypes.buffer().clone(),
             passes,
             words,
@@ -3792,7 +3784,7 @@ impl Runner<'_> {
             };
             let tapes = &self.tapes;
             let buffers = [
-                (&tapes.docs.buffer().clone(), 0),
+                (&tapes.docs.clone(), 0),
                 (&tapes.supertypes.buffer().clone(), 0),
                 (&passes, 0),
                 (&words, 0),
@@ -3864,7 +3856,7 @@ impl Runner<'_> {
             shape.profile = 1;
         }
         let tapes = &self.tapes;
-        let (docs, head) = (tapes.docs.buffer().clone(), tapes.supertypes.buffer().clone());
+        let (docs, head) = (tapes.docs.clone(), tapes.supertypes.buffer().clone());
         let (state, flags) = (self.tapes.supertypes.buffer().clone(), self.flags.buffer().clone());
         let buffers = [
             (&docs, 0),

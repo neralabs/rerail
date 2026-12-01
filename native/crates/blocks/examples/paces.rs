@@ -1125,5 +1125,5 @@ fn residency(cx: &Ctx) {
     let buf = gpu.wrap(&fb);
     cx.check(buf.length() == (fb.used().div_ceil(1 << 20) << 20) as u64, "a frozen (read-only) block wraps for the GPU, its used extent only".into());
     let again = gpu.wrap(&fb);
-    cx.check(again.device_address() == buf.device_address(), "a block's device buffer is kept: the second wrap is the first".into());
+    cx.check(again.same(&buf), "a block's device buffer is kept: the second wrap is the first".into());
 }

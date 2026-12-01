@@ -11,6 +11,7 @@
 #include <ukl/backend.h>
 #include <ukl/simd.h>
 #include <ukl/reads/relation.h>
+#include <ukl/blocks.h>
 // `join_common.h` before it (`join.rs`: `JoinP`, `join_tg_prefix`).
 
 // ---- Pairs as sort keys (`encode_sorted_pairs`). ----
@@ -116,30 +117,29 @@ UKL_DEFINE_KERNEL(join, col_narrow,
 
 // ---- One dispatch for a batch's small sorts, one for its probes (decision 0100 §9). ----
 //
-// Each job's buffers are reached through device addresses in a table the host writes (`Buffer::device_address`),
-// and made resident with the launch: a batch of any number of joins costs two dispatches. A device without
-// addresses for its allocations (OpenCL without Intel's unified shared memory) takes the radix sort and the probe
-// join instead (`Fused::can`).
+// Each job's buffers are references in a table the host writes (decision 0749: a block's descriptor and an offset,
+// never an address), resolved against the blocks the launch binds (`UKL_BLOCKS`) once at the job's start, into
+// registers: a batch of any number of joins costs two dispatches.
 
 typedef struct SortJob {
-  UKL_GLOBAL const int64_t* c[3];
-  UKL_GLOBAL uint32_t* perm;
-  UKL_GLOBAL uint32_t* starts;
-  UKL_GLOBAL uint64_t* rkeys;
-  UKL_GLOBAL uint32_t* nruns;
-  UKL_GLOBAL int64_t* o[2];
+  uint64_t c[3];
+  uint64_t perm;
+  uint64_t starts;
+  uint64_t rkeys;
+  uint64_t nruns;
+  uint64_t o[2];
   uint32_t n, m, k, pad;
 } SortJob;
 
 typedef struct ProbeJob {
-  UKL_GLOBAL const uint8_t* rkeys;
-  UKL_GLOBAL const uint32_t* starts;
-  UKL_GLOBAL const uint32_t* nruns;
-  UKL_GLOBAL const uint32_t* perm;
-  UKL_GLOBAL const uint64_t* l[3];
-  UKL_GLOBAL const uint8_t* r[2];
+  uint64_t rkeys;
+  uint64_t starts;
+  uint64_t nruns;
+  uint64_t perm;
+  uint64_t l[3];
+  uint64_t r[2];
   // The sort's screen (`Keyed::screen`): a `bloom::Bloom` at byte `screen_at`; `screen_at` NO_SCREEN for none.
-  UKL_GLOBAL const uint8_t* screen;
+  uint64_t screen;
   int64_t lbase[3];
   int64_t kbase;
   int64_t rbase[2];
@@ -167,6 +167,7 @@ UKL_STATIC_ASSERT(SORT_PER <= 64u, "sort_all: a thread's heads in 64 bits");
 // then the runs. The keys are offsets from `long`'s least (the runs' keys `^ 1 << 63`).
 UKL_DEFINE_KERNEL(join, sort_all,
                   ROBUFFER, SortJob,  jobs, "[groups]",
+                  UKL_BLOCKS,
                   ARGS,     JoinP,    a,    ,
                   SHARED,   int64_t,  K,    2048,
                   SHARED,   uint16_t, I,    2048,
@@ -176,10 +177,21 @@ UKL_DEFINE_KERNEL(join, sort_all,
                   LANE,     uint32_t, lane, )
 {
   UKL_GLOBAL const SortJob* j = &jobs[g];
-  uint32_t n = j->n, m = j->m;
+  UklBlocks B = UKL_BLOCKS_BOUND;
+  // Its buffers, resolved once.
+  UKL_GLOBAL const int64_t* c0 = (UKL_GLOBAL const int64_t*)ukl_ref(B, j->c[0]);
+  UKL_GLOBAL const int64_t* c1 = (UKL_GLOBAL const int64_t*)ukl_ref(B, j->c[1]);
+  UKL_GLOBAL const int64_t* c2 = (UKL_GLOBAL const int64_t*)ukl_ref(B, j->c[2]);
+  UKL_GLOBAL int64_t* o0 = (UKL_GLOBAL int64_t*)ukl_ref(B, j->o[0]);
+  UKL_GLOBAL int64_t* o1 = (UKL_GLOBAL int64_t*)ukl_ref(B, j->o[1]);
+  UKL_GLOBAL uint32_t* perm = (UKL_GLOBAL uint32_t*)ukl_ref(B, j->perm);
+  UKL_GLOBAL uint32_t* starts = (UKL_GLOBAL uint32_t*)ukl_ref(B, j->starts);
+  UKL_GLOBAL uint64_t* rkeys = (UKL_GLOBAL uint64_t*)ukl_ref(B, j->rkeys);
+  UKL_GLOBAL uint32_t* nruns = (UKL_GLOBAL uint32_t*)ukl_ref(B, j->nruns);
+  uint32_t n = j->n, m = j->m, k = j->k;
   for (uint32_t i = t; i < m; i += JOIN_TG) {
     bool live = i < n;
-    K[i] = live ? j->c[0][i] : JOIN_MOST;
+    K[i] = live ? c0[i] : JOIN_MOST;
     I[i] = live ? (uint16_t)i : (uint16_t)0xFFFFu;
   }
   ukl_tg_barrier();
@@ -212,35 +224,38 @@ UKL_DEFINE_KERNEL(join, sort_all,
     uint32_t i = i0 + q;
     if (i >= n) break;
     uint32_t pi = I[i];
-    j->perm[i] = pi;
-    for (uint32_t c = 1u; c < j->k; c++) j->o[c - 1u][i] = j->c[c][pi];
-    if ((heads >> q) & 1ul) { j->starts[run] = i; j->rkeys[run] = (uint64_t)K[i] ^ 0x8000000000000000UL; run++; }
+    perm[i] = pi;
+    if (k > 1u) o0[i] = c1[pi];
+    if (k > 2u) o1[i] = c2[pi];
+    if ((heads >> q) & 1ul) { starts[run] = i; rkeys[run] = (uint64_t)K[i] ^ 0x8000000000000000UL; run++; }
   }
   if (t == JOIN_TG - 1u) {
-    j->nruns[0] = total;
-    j->starts[total] = n;
+    nruns[0] = total;
+    starts[total] = n;
   }
 }
 
-// The run of a left row's key 0 (`*lo`, and whether there is one): a bounded binary search of the runs' keys.
-UKL_INLINE bool fused_find(uint64_t key, UKL_GLOBAL const ProbeJob* j, uint32_t runs, UKL_PRIVATE uint32_t* lo)
+// The run of a left row's key 0 (`*lo`, and whether there is one): a bounded binary search of the runs' keys
+// (`rkeys`, the job's, resolved).
+UKL_INLINE bool fused_find(uint64_t key, UKL_GLOBAL const ProbeJob* j, UKL_GLOBAL const uint8_t* rkeys, uint32_t runs, UKL_PRIVATE uint32_t* lo)
 {
   uint32_t l = 0u, hi = runs;
   for (uint32_t s = 0u; s < 34u && l < hi; s++) {
     uint32_t mid = (l + hi) / 2u;
-    int64_t v = (int64_t)(ld(j->rkeys, j->kw, mid) + (uint64_t)j->kbase);
+    int64_t v = (int64_t)(ld(rkeys, j->kw, mid) + (uint64_t)j->kbase);
     if (v < (int64_t)key) l = mid + 1u; else hi = mid;
   }
   *lo = l;
-  return l < runs && (int64_t)(ld(j->rkeys, j->kw, l) + (uint64_t)j->kbase) == (int64_t)key;
+  return l < runs && (int64_t)(ld(rkeys, j->kw, l) + (uint64_t)j->kbase) == (int64_t)key;
 }
 
-// Whether left row `r` and right place `q` agree on keys 1..
-UKL_INLINE bool fused_same(UKL_GLOBAL const ProbeJob* j, uint32_t r, uint32_t q)
+// Whether left row `r` and right place `q` agree on keys 1.. (the left's columns `l1`, `l2` and the right's `r0`,
+// `r1`, the job's, resolved).
+UKL_INLINE bool fused_same(UKL_GLOBAL const ProbeJob* j, UKL_GLOBAL const uint64_t* l1, UKL_GLOBAL const uint64_t* l2,
+                           UKL_GLOBAL const uint8_t* r0, UKL_GLOBAL const uint8_t* r1, uint32_t r, uint32_t q)
 {
-  for (uint32_t c = 1u; c < j->k; c++) {
-    if (j->l[c][r] + (uint64_t)j->lbase[c] != ld(j->r[c - 1u], j->rw[c - 1u], q) + (uint64_t)j->rbase[c - 1u]) return false;
-  }
+  if (j->k > 1u && l1[r] + (uint64_t)j->lbase[1] != ld(r0, j->rw[0], q) + (uint64_t)j->rbase[0]) return false;
+  if (j->k > 2u && l2[r] + (uint64_t)j->lbase[2] != ld(r1, j->rw[1], q) + (uint64_t)j->rbase[1]) return false;
   return true;
 }
 
@@ -253,6 +268,7 @@ UKL_DEFINE_KERNEL(join, probe_all,
                   RWBUFFER, uint32_t, head,   "[1]",
                   RWBUFFER, uint32_t, blocks, "[2 * blocks]",
                   RWBUFFER, uint32_t, flags,  "[1]",
+                  UKL_BLOCKS,
                   ARGS,     JoinP,    a,      ,
                   SHARED,   uint32_t, part,   JOIN_SGS,
                   SHARED,   uint32_t, place,  2,
@@ -262,8 +278,19 @@ UKL_DEFINE_KERNEL(join, probe_all,
 {
   uint32_t ex = table[4u * g], ey = table[4u * g + 1u], ez = table[4u * g + 2u];
   UKL_GLOBAL const ProbeJob* j = &jobs[ex];
+  UklBlocks B = UKL_BLOCKS_BOUND;
+  // Its buffers, resolved once.
+  UKL_GLOBAL const uint8_t* rkeys = (UKL_GLOBAL const uint8_t*)ukl_ref(B, j->rkeys);
+  UKL_GLOBAL const uint32_t* starts = (UKL_GLOBAL const uint32_t*)ukl_ref(B, j->starts);
+  UKL_GLOBAL const uint32_t* perm = (UKL_GLOBAL const uint32_t*)ukl_ref(B, j->perm);
+  UKL_GLOBAL const uint64_t* l0 = (UKL_GLOBAL const uint64_t*)ukl_ref(B, j->l[0]);
+  UKL_GLOBAL const uint64_t* l1 = (UKL_GLOBAL const uint64_t*)ukl_ref(B, j->l[1]);
+  UKL_GLOBAL const uint64_t* l2 = (UKL_GLOBAL const uint64_t*)ukl_ref(B, j->l[2]);
+  UKL_GLOBAL const uint8_t* r0 = (UKL_GLOBAL const uint8_t*)ukl_ref(B, j->r[0]);
+  UKL_GLOBAL const uint8_t* r1 = (UKL_GLOBAL const uint8_t*)ukl_ref(B, j->r[1]);
+  UKL_GLOBAL const uint8_t* screen = (UKL_GLOBAL const uint8_t*)ukl_ref(B, j->screen);
   uint32_t nl = j->nl;
-  uint32_t runs = j->nruns[0];
+  uint32_t runs = ((UKL_GLOBAL const uint32_t*)ukl_ref(B, j->nruns))[0];
   uint32_t at = ez * JOIN_TILE + t * JOIN_PER;
   uint32_t run[JOIN_PER];
   uint32_t c[JOIN_PER];
@@ -273,10 +300,10 @@ UKL_DEFINE_KERNEL(join, probe_all,
     c[i] = 0u;
     run[i] = 0xFFFFFFFFu;
     uint32_t lo = 0u;
-    uint64_t key = r < nl ? j->l[0][r] + (uint64_t)j->lbase[0] : 0ul;
-    if (r < nl && join_may_hold(j->screen, j->screen_at, key) && fused_find(key, j, runs, &lo)) {
+    uint64_t key = r < nl ? l0[r] + (uint64_t)j->lbase[0] : 0ul;
+    if (r < nl && join_may_hold(screen, j->screen_at, key) && fused_find(key, j, rkeys, runs, &lo)) {
       run[i] = lo;
-      for (uint32_t q = j->starts[lo]; q < j->starts[lo + 1u]; q++) c[i] += (uint32_t)fused_same(j, r, q);
+      for (uint32_t q = starts[lo]; q < starts[lo + 1u]; q++) c[i] += (uint32_t)fused_same(j, l1, l2, r0, r1, r, q);
     }
     mine += c[i];
   }
@@ -297,8 +324,8 @@ UKL_DEFINE_KERNEL(join, probe_all,
   for (uint32_t i = 0u; i < JOIN_PER; i++) {
     if (run[i] == 0xFFFFFFFFu) continue;
     uint32_t r = at + i;
-    for (uint32_t q = j->starts[run[i]]; q < j->starts[run[i] + 1u]; q++) {
-      if (fused_same(j, r, q)) { arena[2u * o] = r; arena[2u * o + 1u] = j->perm[q]; o++; }
+    for (uint32_t q = starts[run[i]]; q < starts[run[i] + 1u]; q++) {
+      if (fused_same(j, l1, l2, r0, r1, r, q)) { arena[2u * o] = r; arena[2u * o + 1u] = perm[q]; o++; }
     }
   }
 }

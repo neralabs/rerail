@@ -1390,15 +1390,43 @@ fn cache_add(b: &mut B<'_, '_>, p: Value, offset: i32, value: Value) -> Value {
     let p = b.f.ins().iadd_imm(p, i64::from(offset));
     b.f.ins().atomic_rmw(I32, MemFlags::trusted(), ir::AtomicRmwOp::Add, p, value)
 }
-/// The statistics mode's count at `at` (`view::cache::STATS`), added to where the cache keeps them.
-fn cache_stat(b: &mut B<'_, '_>, cache: Value, at: i32) {
-    let on = cache_load(b, cache, crate::view::cache::STATS);
-    let (count, after) = (b.f.create_block(), b.f.create_block());
-    b.f.ins().brif(on, count, &[], after, &[]);
-    b.f.switch_to_block(count);
-    cache_count(b, cache, at);
+/// `f` where `cond` holds, then on.
+fn cache_when(b: &mut B<'_, '_>, cond: Value, f: impl FnOnce(&mut B<'_, '_>)) {
+    let (then, after) = (b.f.create_block(), b.f.create_block());
+    b.f.ins().brif(cond, then, &[], after, &[]);
+    b.f.switch_to_block(then);
+    f(b);
     b.f.ins().jump(after, &[]);
     b.f.switch_to_block(after);
+}
+
+/// Whether a lookup of slot hash `h` is one of the sampled (`view::cache::SAMPLE`).
+fn cache_sampled(b: &mut B<'_, '_>, h: Value) -> Value {
+    let low = b.f.ins().band_imm(h, i64::from(crate::view::cache::SAMPLE));
+    b.f.ins().icmp_imm(IntCC::Equal, low, 0)
+}
+
+/// A sampled lookup's hit on a complete entry of the generation stamped `stamp`: carried where it is older than the
+/// batch's first (`view::cache::FIRST`).
+fn cache_hit(b: &mut B<'_, '_>, cache: Value, h: Value, stamp: Value) {
+    use crate::view::cache as c;
+    let sampled = cache_sampled(b, h);
+    cache_when(b, sampled, |b| {
+        cache_count(b, cache, c::HITS);
+        let first = cache_load(b, cache, c::FIRST);
+        let carried = b.f.ins().icmp(IntCC::UnsignedLessThan, stamp, first);
+        cache_when(b, carried, |b| cache_count(b, cache, c::CARRIED));
+    });
+}
+
+/// A miss's entry of `size` bytes taken: a block decoded, its bytes added to a u64 over two words.
+fn cache_decoded(b: &mut B<'_, '_>, cache: Value, size: Value) {
+    use crate::view::cache as c;
+    cache_count(b, cache, c::MISSES);
+    let low = cache_add(b, cache, c::BYTES, size);
+    let sum = b.f.ins().iadd(low, size);
+    let carry = b.f.ins().icmp(IntCC::UnsignedLessThan, sum, low);
+    cache_when(b, carry, |b| cache_count(b, cache, c::BYTES + 4));
 }
 
 fn cache_count(b: &mut B<'_, '_>, cache: Value, offset: i32) {
@@ -1441,6 +1469,8 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
     let t = b.f.ins().ireduce(I32, t);
     let t = b.f.ins().bor_imm(t, 1);
     let tag = b.f.ins().ishl_imm(t, i64::from(c::TAG_SHIFT));
+    let sampled = cache_sampled(b, h);
+    cache_when(b, sampled, |b| cache_count(b, cache, c::LOOKUPS));
     // Bounded by the most slots too, so a slot's offset has a bound the compiler sees (`cache::SLOTS_MAX`).
     let slot_mask = b.f.ins().iadd_imm(slots, -1);
     let slot_mask = b.f.ins().band_imm(slot_mask, i64::from(c::SLOTS_MAX - 1));
@@ -1537,7 +1567,7 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
     let spin = b.f.ins().iadd_imm(spin, 1);
     b.f.ins().brif(moved, read_slot, &[], slot_wait, &[spin.into()]);
     b.f.switch_to_block(slot_out);
-    cache_stat(b, cache, c::DUPLICATES);
+    cache_count(b, cache, c::DUPLICATES);
     let own = b.c32(1);
     b.f.ins().jump(miss, &[own.into()]);
     // A fence between the slot's number and its entry's offset, key and completion: the writer's fence before it put
@@ -1560,7 +1590,7 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
     let (counted_hit, not_complete) = (b.f.create_block(), b.f.create_block());
     b.f.ins().brif(hit, counted_hit, &[], not_complete, &[]);
     b.f.switch_to_block(counted_hit);
-    cache_stat(b, cache, c::HITS);
+    cache_hit(b, cache, h, stamp);
     b.f.ins().jump(found, &[e.into(), k.into(), stamp.into()]);
     // Its block being written by another thread (claimed first, indexed before it is decoded): waited for, a
     // bounded number of times, else decoded here too (a duplicate).
@@ -1590,10 +1620,10 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
     b.f.switch_to_block(again);
     b.f.ins().brif(still, wait, &[spin.into()], probe_on, &[]);
     b.f.switch_to_block(waited);
-    cache_stat(b, cache, c::WAITED);
+    cache_count(b, cache, c::WAITED);
     b.f.ins().jump(found, &[e.into(), k.into(), stamp.into()]);
     b.f.switch_to_block(run_out);
-    cache_stat(b, cache, c::DUPLICATES);
+    cache_count(b, cache, c::DUPLICATES);
     let own = b.c32(1);
     b.f.ins().jump(miss, &[own.into()]);
     b.f.switch_to_block(probe_on);
@@ -1661,7 +1691,7 @@ pub(crate) fn cache_lookup(b: &mut B<'_, '_>, cache: Value, key: Value, size: Va
     let (hit_miss, retry, fail) = (b.f.create_block(), b.f.create_block(), b.f.create_block());
     b.f.ins().brif(got, hit_miss, &[], retry, &[]);
     b.f.switch_to_block(hit_miss);
-    cache_count(b, cache, c::MISSES);
+    cache_decoded(b, cache, size);
     let taken = if open { b.f.ins().bor_imm(taken, TAKEN) } else { taken };
     b.f.ins().jump(done, &[taken.into()]);
     b.f.switch_to_block(retry);
@@ -3127,10 +3157,14 @@ mod ukl_header {
             ("C_MISSES", off(c::MISSES)),
             ("C_PROMOTED", off(c::PROMOTED)),
             ("C_ROTATED", off(c::ROTATED)),
-            ("C_STATS", off(c::STATS)),
+            ("C_LOOKUPS", off(c::LOOKUPS)),
             ("C_HITS", off(c::HITS)),
             ("C_WAITED", off(c::WAITED)),
             ("C_DUPLICATES", off(c::DUPLICATES)),
+            ("C_CARRIED", off(c::CARRIED)),
+            ("C_BYTES", off(c::BYTES)),
+            ("C_FIRST", off(c::FIRST)),
+            ("C_SAMPLE", c::SAMPLE.into()),
             ("C_HEAD", c::HEAD as u64),
             ("G_STAMP", off(c::STAMP)),
             ("G_USED", off(c::USED)),

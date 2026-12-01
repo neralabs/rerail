@@ -68,10 +68,35 @@ impl Look {
         self.header(at).fetch_add(1, SeqCst);
     }
 
-    /// The statistics mode's count at `at`.
-    fn stat(&self, at: i32) {
-        if self.header(STATS).load(SeqCst) != 0 {
+    /// Whether its lookup is one of the sampled (`SAMPLE`).
+    fn sampled(&self) -> bool {
+        self.h & SAMPLE == 0
+    }
+
+    /// A sampled lookup's count at `at`.
+    fn sample(&self, at: i32) {
+        if self.sampled() {
             self.count(at);
+        }
+    }
+
+    /// A hit on a complete entry of the generation stamped `stamp`, sampled: carried where it is older than the
+    /// batch's first (`FIRST`).
+    fn hit(&self, stamp: u32) {
+        if self.sampled() {
+            self.count(HITS);
+            if stamp < self.header(FIRST).load(SeqCst) {
+                self.count(CARRIED);
+            }
+        }
+    }
+
+    /// A miss's entry of `size` bytes taken: a block decoded, its bytes (a u64 over two words).
+    fn decoded(&self, size: u32) {
+        self.count(MISSES);
+        let low = self.header(BYTES).fetch_add(size, SeqCst);
+        if low.checked_add(size).is_none() {
+            self.count(BYTES + 4);
         }
     }
 
@@ -123,6 +148,7 @@ pub unsafe fn lookup(cache: *mut u8, key: u64, size: u32, fill: Option<Fill<'_>>
     let open = fill.is_none();
     let marked = |e: *mut u8, k: i64| if open { e as u64 | k as u64 } else { e as u64 };
     let live = l.gens - 1;
+    l.sample(LOOKUPS);
     for _ in 0..TRIES {
         let epoch = l.header(EPOCH).load(SeqCst);
         // Generation `k` back from the head.
@@ -162,7 +188,7 @@ pub unsafe fn lookup(cache: *mut u8, key: u64, size: u32, fill: Option<Fill<'_>>
                     if moved {
                         continue;
                     }
-                    l.stat(DUPLICATES);
+                    l.count(DUPLICATES);
                     break 'gens;
                 }
                 // The fence pairing with the writer's before it put the number.
@@ -172,7 +198,7 @@ pub unsafe fn lookup(cache: *mut u8, key: u64, size: u32, fill: Option<Fill<'_>>
                 let (same, ready) = unsafe { (key_of(e).load(SeqCst) == key, word(e, READY)) };
                 let now = ready.load(SeqCst);
                 if same && now == stamp {
-                    l.stat(HITS);
+                    l.hit(stamp);
                     found = Some((e, k, stamp));
                     break 'gens;
                 }
@@ -184,14 +210,14 @@ pub unsafe fn lookup(cache: *mut u8, key: u64, size: u32, fill: Option<Fill<'_>>
                     let mut spin = 0;
                     loop {
                         if spin >= SPIN {
-                            l.stat(DUPLICATES);
+                            l.count(DUPLICATES);
                             break 'gens;
                         }
                         fence(SeqCst);
                         let now = ready.load(SeqCst);
                         spin += 1;
                         if now == stamp {
-                            l.stat(WAITED);
+                            l.count(WAITED);
                             found = Some((e, k, stamp));
                             break 'gens;
                         }
@@ -242,7 +268,7 @@ pub unsafe fn lookup(cache: *mut u8, key: u64, size: u32, fill: Option<Fill<'_>>
         // SAFETY: the caller's.
         let taken = unsafe { take(&l, epoch, size, fill) };
         if !taken.is_null() {
-            l.count(MISSES);
+            l.decoded(size);
             return marked(taken, TAKEN);
         }
     }

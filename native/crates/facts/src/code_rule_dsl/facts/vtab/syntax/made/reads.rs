@@ -36,6 +36,9 @@ pub(super) struct Layer {
     /// The 16z documents' cache (decision 0353 step 4b, `view::cache`): the batch's (`Docs::cache`), which the host's
     /// reads of its tapes decode into, home `3n` of the directory from the first 16z row: every reader shares it.
     cache: OnceLock<Option<ZCache>>,
+    /// The cache's counts when the batch began to read it (`view::cache::begin`): a cache kept from an earlier batch
+    /// has that one's, and the batch reports its own (`report`).
+    began: OnceLock<rerail_clif::view::cache::Counts>,
     /// The codes' directory as the device reads it (decision 0697): the binary's, wrapped in place for the device
     /// (no copy) where the device's reads are set up, home `2n + 1`'s device address.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -50,6 +53,7 @@ impl Layer {
         Layer {
             rows: (0..n).map(|_| OnceLock::new()).collect(),
             cache: OnceLock::new(),
+            began: OnceLock::new(),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             codes: OnceLock::new(),
             held: std::sync::Mutex::new(Vec::new()),
@@ -72,12 +76,15 @@ impl Layer {
         Ok(r)
     }
 
-    /// Its cache's counts to the profile (the statistics mode's too, where it is on), while it holds its bytes.
+    /// Its cache's counts to the profile, while it holds its bytes: what the batch counted (`began`), with its hit
+    /// rate (`Counts::named`).
     fn report(&self) {
         if let Some(Some(cache)) = self.cache.get()
             && cache.cache.is_held()
         {
-            for (name, n) in cache.counts().named() {
+            let counts = cache.counts();
+            let counts = self.began.get().map_or(counts, |before| counts.since(before));
+            for (name, n) in counts.named() {
                 crate::code_rule_dsl::prof::count(name, n as usize);
             }
         }
@@ -148,6 +155,11 @@ impl Docs {
                 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
                 let buffer = None;
                 let cache = ZCache { cache: Arc::clone(cache), buffer, entry: cache.entry_size() };
+                // The batch begins to read it: a hit on an entry made before is carried, and what it counts from here
+                // is its own (a cache kept from an earlier batch, `syntax::batch_cache`).
+                // SAFETY: the cache's first byte, which it holds; its header's words are written by atomics alone.
+                unsafe { rerail_clif::view::cache::begin(cache.cache.at()) };
+                let _ = self.layer.began.set(cache.counts());
                 // Its home, `3n`: the directory names it (`ViewDir::cache`, its number + 1), by its block's descriptor.
                 let n = super::HOMES * self.len();
                 let r = self.layer.home(cache.cache.at() as u64, cache.cache.bytes()).ok()?;
@@ -178,7 +190,6 @@ impl Docs {
                 let buffer = rerail_device::shared::get()?
                     .wrap_static(rerail_tape_format::codes_dir::bytes())
                     .unwrap_or_else(|e| panic!("the device's wrap of the codes' directory: {e}"));
-                buffer.device_address()?;
                 Some(buffer)
             })
             .as_ref()
@@ -249,10 +260,10 @@ impl Docs {
         let source = &p.facts.source;
         let source_home = placed::home_of(source.home().room(), source.as_bytes());
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        let device_of = |h: &placed::HomeOf| h.device.as_ref().map_or(0, |d| d.0);
+        let on_device = |h: &placed::HomeOf| h.device.is_some();
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-        let device_of = |_: &placed::HomeOf| 0u64;
-        let (tape_gpu, lines_gpu, source_gpu) = (device_of(&tape_home), device_of(&lines_home), device_of(&source_home));
+        let on_device = |_: &placed::HomeOf| false;
+        let (tape_gpu, lines_gpu, source_gpu) = (on_device(&tape_home), on_device(&lines_home), on_device(&source_home));
         // Each home by its block's descriptor (decision 0740), what every executor resolves through its own table.
         let refs = [
             self.layer.home(tape_home.host, tape_home.at as usize + bytes.len())?,
@@ -264,15 +275,11 @@ impl Docs {
         let [Ok(t), Ok(l), Ok(o)] = offsets else { return Err("views.refused.offset_past_4g") };
         let offsets = [t, l, o];
         // A 16z tape's reads decode its blocks into the batch's cache: its entry size in the view, its reads checked
-        // (shared), and the device's offset of the cache from the tape (the kernels read the view where it lies).
+        // (shared). The view names no cache (decision 0749, step 3'd): the directory does (`ViewDir::cache`, the
+        // batch's reference to it in its block's header), and every read takes the cache's first byte from there.
         if view.format == rerail_clif::view::F16Z_FORMAT {
             let cache = self.zcache(view.columns[3] as usize).ok_or("views.refused.zcache_small")?;
             (view.columns[3], view.columns[4]) = (cache.entry as u32, 1);
-            let cache_gpu = cache.buffer.as_ref().and_then(|b| b.device_address()).unwrap_or(if crate::code_rule_dsl::tape::placed::device().is_none() { cache.cache.at() as u64 } else { 0 });
-            if cache_gpu != 0 && tape_gpu != 0 {
-                let rel = cache_gpu.wrapping_sub(tape_gpu + tape_home.at) as i64;
-                (view.side[0], view.side[1]) = (rel as u32, (rel >> 32) as u32); // bits: an offset's halves
-            }
         }
         // A text read as text only has no dialect, and no nodes (`ViewEntry::new` reads no kind of it); a document
         // with nodes and none is refused.
@@ -301,14 +308,14 @@ impl Docs {
             (&raw mut (*at).bytes).write(u32::try_from(bytes.len()).map_err(|_| "views.refused.tape_past_4g")?);
         }
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        let slabs: Vec<rerail_device::device::Buffer> = [&tape_home, &lines_home, &source_home].into_iter().filter_map(|h| h.device.as_ref().map(|d| d.1.clone())).collect();
+        let slabs: Vec<rerail_device::device::Buffer> = [&tape_home, &lines_home, &source_home].into_iter().filter_map(|h| h.device.clone()).collect();
         Ok(RowReads {
             entry: Some(entry),
             nodes,
             locs,
-            tape_device: tape_gpu != 0,
-            lines_device: lines_gpu != 0,
-            source_device: source_gpu != 0,
+            tape_device: tape_gpu,
+            lines_device: lines_gpu,
+            source_device: source_gpu,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             slabs,
         })

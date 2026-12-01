@@ -406,13 +406,14 @@ impl<B: GridBindContext> Launch<'_, B> {
         self.buffer("blkd", row)
     }
 
-    /// A buffer the kernel reaches through an address another buffer holds (`Buffer::device_address`).
+    /// A buffer the launch's work holds but does not bind: resident with it (Metal's `useResource`) and kept until it
+    /// completes. No kernel reaches a buffer through an address another holds (decision 0749).
     pub fn uses(mut self, buffer: &BufferRef) -> Self {
         self.ctx.use_buffer(buffer);
         self
     }
 
-    /// `uses` of a buffer the kernel only reads through the address (a view's directory, a slab).
+    /// `uses` of a buffer the launch's work only reads (a slab its rows name).
     pub fn uses_read(mut self, buffer: &BufferRef) -> Self {
         self.ctx.use_buffer_read(buffer);
         self
