@@ -1,0 +1,1 @@
+`cross-spawn`, which the MCP SDK installs with Rerail, moves from 7.0.6 to 7.1.2, closing GHSA-ghv9-86vm-4v8m and GHSA-w3gc-668g-rf8f: on Windows, arguments passed to a batch file could run other commands. Only the SDK's stdio client uses it, and Rerail never loads that client, so earlier versions were not exposed.
