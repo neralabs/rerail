@@ -1966,7 +1966,7 @@ fn repository_json_selectors_preserve_typed_rows_and_wildcard_keys() {
 .input entries(IO=json, filename="policy.json", path="/groups/*/entries", records=true)
 .decl title(t: symbol)
 .input title(IO=json, filename="policy.json", path="/title")
-.violation Row(at: place, family: symbol, value: symbol, n: number) "{family}:{value}:{n}"
+.violation Row(at: place, family: symbol, value: symbol, n: number) cross_file "{family}:{value}:{n}"
 Row(@place("policy.json", 1), "count", k, n) :- counts(k, n).
 Row(@place("policy.json", 1), g, name, n) :- entries(g, name, n).
 Row(@place("policy.json", 1), "title", t, 0) :- title(t).
@@ -2022,9 +2022,9 @@ fn repository_inputs_report_missing_and_malformed_without_partial_rows() {
 .input bad(IO=json, filename="bad.json")
 .decl missing(t: symbol)
 .input missing(IO=lines, filename="missing.txt")
-.violation Error(at: place, kind: symbol) "{kind}"
+.violation Error(at: place, kind: symbol) cross_file "{kind}"
 Error(@place(p, 1), kind) :- input_error(p, kind, _).
-.violation Leaked(at: place) "partial row leaked"
+.violation Leaked(at: place) cross_file "partial row leaked"
 Leaked(@place("bad.json", 1)) :- bad(_).
 "#).unwrap();
     let report = crate::code_rule_dsl::tools::run_rr(&rule, &dir, &dir.join("out"), &serde_json::Value::Null).unwrap();
@@ -2042,7 +2042,7 @@ allow_sig("original", "lint_admin_async_purity", "xN3ugqWFKXrfdfYHOWH14S9NfLPHCw
 allow_sig("tampered", "lint_admin_async_purity", "xN3ugqWFKXrfdfYHOWH14S9NfLPHCwnni7yf1errzrn17xHvVgd6C3y/QXR7mwfGPnFwpuq/HcCWAx9C2crzDg==").
 allow_entry("tampered", "added.py").
 allow_sig("unsigned", "lint_admin_async_purity", "UNSIGNED").
-.violation Status(at: place, name: symbol, status: symbol) "{name}:{status}"
+.violation Status(at: place, name: symbol, status: symbol) cross_file "{name}:{status}"
 Status(@place("allowlist.json", 1), name, status) :- allow_status(name, status).
 "#);
     let mut actual: Vec<_> = rows.iter().map(|r| r["message"].as_str().unwrap()).collect();
@@ -3389,9 +3389,9 @@ fn match_all_symbol_positions_keep_duplicate_matches_and_unicode_offsets() {
 .language python
 .decl sample(s: symbol)
 sample("é xx xx").
-.violation Found(at: place, ordinal: number, start: number, end: number, capture: symbol) code "MATCH" "found"
+.violation Found(at: place, ordinal: number, start: number, end: number, capture: symbol) cross_file code "MATCH" "found"
 Found(@place("a.py", 1), i, a, b, capture) :- sample(s), match_all("(?<capture>xx)", s, i, a, b).
-.violation Bare(at: place, ordinal: number, start: number, end: number) code "BARE" "found"
+.violation Bare(at: place, ordinal: number, start: number, end: number) cross_file code "BARE" "found"
 Bare(@place("a.py", 1), i, a, b) :- sample(s), match_all("x", s, i, a, b).
 "#;
     let wanted = |rows: &[serde_json::Value], code: &str| {

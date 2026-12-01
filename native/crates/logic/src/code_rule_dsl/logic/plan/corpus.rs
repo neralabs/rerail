@@ -2276,6 +2276,8 @@ fn run_observed_within(
     // run, its outputs are those relations.
     // Each fold's frame (`constants`, t33 K4), for the run's manifest to name.
     let constants_frames: std::cell::RefCell<Vec<[u8; 32]>> = Default::default();
+    // The components the last fold's own run solved natively, the run's (`Report::native`).
+    let constants_native: std::cell::Cell<usize> = Default::default();
     let fold_constants = |v: &mut Arc<crate::code_rule_dsl::logic::program_image::Version>, added: &added::Added| -> Result<(Vec<(String, String, String)>, Vector<[u8; 32]>)> {
         // The run's options, stated first (decision 0665), in the constants' own run too: a test of them is decided
         // before the run.
@@ -2289,8 +2291,9 @@ fn run_observed_within(
                 Ok(Default::default())
             }
             None => {
-                let (consulted, plans, frame) = constants::fold(v, programs, read, added, root, modes, binding, chunk_nodes, typing, options)?;
+                let (consulted, plans, frame, solved) = constants::fold(v, programs, read, added, root, modes, binding, chunk_nodes, typing, options)?;
                 constants_frames.borrow_mut().extend(frame);
+                constants_native.set(solved);
                 Ok((consulted, plans))
             }
         }
@@ -4152,6 +4155,8 @@ fn run_observed_within(
     // chunks is the same text parsed alike, its rows counted once, by the chunk that claims it first.
     let counted_docs_claimed = parking_lot::Mutex::new(rustc_hash::FxHashSet::<i64>::default());
     let (mut nodes, mut native, mut chunks) = (0, BTreeSet::new(), 0);
+    // The constants' fold ran first, over no documents: what it solved natively is this run's too.
+    native.extend((0..constants_native.get()).map(|i| format!("constants:{i}")));
     let (mut memo_hits, mut memo_unattributed) = (0usize, 0usize);
     // Why a chunk's rows were not memoised: the relation, and what its row named.
     let mut memo_why: BTreeSet<String> = BTreeSet::new();

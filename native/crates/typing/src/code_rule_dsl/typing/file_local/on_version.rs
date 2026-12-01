@@ -963,14 +963,17 @@ impl<'v> Program<'v> {
         // `git-inventory.rerail`) reads no document, nor does a native of such rows (its strings' match).
         use crate::code_rule_dsl::logic::plan::phased::{git, source_languages};
         let git_answer = |rel: &str| git::ANSWERS.contains(&rel) || source_languages::ENGINE.contains(&rel);
-        let no_document = |rel: &str| self.f.derives(rel) || self.run_constant(rel) || (self.fact(rel) && !self.f.is_input(rel)) || git_answer(rel);
+        let no_document = |rel: &str| self.f.derives(rel) || self.run_constant(rel) || (self.fact(rel) && !self.f.is_input(rel)) || git_answer(rel) || crate::code_rule_dsl::logic::rr::lower::TOOL_CALLS.contains(&rel);
         let mut phased = false;
         let none = self.f.natives().iter().all(|n| n.reads.iter().all(|&r| no_document(self.v.rel_name(r))))
             && self.rules.iter().flat_map(|r| r.body()).all(|l| match l.view() {
                 L::Atom(a) | L::Agg { atom: a, .. } => {
                     let rel = self.v.rel_name(a.rel());
                     let constant = self.run_constant(rel);
-                    phased |= (constant && !option_input(rel)) || git_answer(rel);
+                    // A coding agent's tool calls are the run's rows, no file's (`.scope tool_calls`), given as facts
+                    // or as an input: a policy reading them reads no document.
+                    let tool_call = crate::code_rule_dsl::logic::rr::lower::TOOL_CALLS.contains(&rel);
+                    phased |= (constant && !option_input(rel)) || git_answer(rel) || tool_call;
                     no_document(rel)
                 }
                 L::Cmp { .. } => true,
