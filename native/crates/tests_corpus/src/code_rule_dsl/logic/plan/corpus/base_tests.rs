@@ -1759,7 +1759,7 @@ fn str_answered_on_request_holds_the_eager_rows() {
 /// negated, a node a row holds and one bound before, a kind constant and a kind another atom bound.
 #[test]
 fn a_kind_test_of_a_node_the_atom_bound_is_read_in_its_row_program() {
-    on_the_cpu_walk();
+    let _cpu = on_the_cpu_walk(&[]);
     let dir = corpus("view-tests", &[TREE]);
     let program = r#"
 .decl pair(n: node, p: node)
@@ -2032,9 +2032,7 @@ chained_probed(n, k) :- pair(n, p), up(p, g), kinds(g, k).
 /// (`a_kind_test_of_a_node_the_atom_bound_is_read_in_its_row_program`); here they are the walk's steps.
 #[test]
 fn kind_tests_in_batches_give_each_rows_rows() {
-    on_the_cpu_walk();
-    // SAFETY: nextest runs each test in a process of its own.
-    unsafe { std::env::set_var("RERAIL_NO_ROW_PROGRAMS", "1") };
+    let _cpu = on_the_cpu_walk(&[("RERAIL_NO_ROW_PROGRAMS", "1")]);
     use crate::code_rule_dsl::logic::native::component::{kind_batched_rows, kind_batches_forced};
     let body: String = (0..400).map(|i| format!("x{i} = f{i}(a{i}, b{i}) + g(c{i})\nprint(x{i})\n")).collect();
     let files = [("a.py", body.as_str()), ("b.py", "def h(q):\n    return q(1, 2)\n\nh(len)\n")];
@@ -2177,7 +2175,7 @@ targets(p, l) :- assigned(a), field(a, "left", n), docof(n, d), doc(d, p, _), no
 /// `kind` unbound, so `kind` is the view, not rows made on demand for the tested nodes.
 #[test]
 fn kind_tests_by_a_bound_node_read_the_kinds_bits_built_ahead() {
-    on_the_cpu_walk();
+    let _cpu = on_the_cpu_walk(&[]);
     use crate::code_rule_dsl::logic::native::component::value_bit_tests;
     let sources: Vec<(String, String)> = (0..80).map(|i| (format!("g{i:02}.py"), (0..(i % 4 + 1)).map(|k| format!("a{k} = b{k} + c{k}\n")).collect())).collect();
     let files: Vec<(&str, &str)> = sources.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
@@ -2211,7 +2209,7 @@ kinds(k) :- kind(_, k).
 /// identifiers by name, those named `hit`, and the pairs of lines that name one identifier.
 #[test]
 fn node_texts_read_as_term_atoms_give_the_texts_rows() {
-    on_the_cpu_walk();
+    let _cpu = on_the_cpu_walk(&[]);
     use crate::code_rule_dsl::logic::native::component::node_text_term_atoms;
     let names = ["alpha", "hit", "beta", "hit", "gamma_long_enough_to_pass_the_inline_bound_of_text", "alpha"];
     let source: String = names.iter().map(|n| format!("{n}\n")).collect();
@@ -2408,12 +2406,12 @@ far(n, g) :- owner(n, f), pair(f, g), n < g, !seen(n, g).
 /// walk did. A per-file stratum (decision 0729 rule 2) may be placed on the device (`RERAIL_DEVICE_JOINS=off` keeps it
 /// off), and a CPU-bound one runs the device's join program on the host (`placement::host_joins`;
 /// `RERAIL_CPU_JOINS=scalar` keeps it on the walk): in neither does any of it run.
-fn on_the_cpu_walk() {
-    // SAFETY: nextest runs each test in a process of its own.
-    unsafe {
-        std::env::set_var("RERAIL_DEVICE_JOINS", "off");
-        std::env::set_var("RERAIL_CPU_JOINS", "scalar");
-    }
+/// The switches are the test's own (`switches::set`), held while the guard lives: set in the process, they reached
+/// every test run after it (`nodes_compared_after_a_fused_atom_are_ordered_in_its_row_program` lost its row program).
+fn on_the_cpu_walk(more: &[(&str, &str)]) -> super::switches::Set {
+    let mut vars = vec![("RERAIL_DEVICE_JOINS", "off"), ("RERAIL_CPU_JOINS", "scalar")];
+    vars.extend_from_slice(more);
+    super::switches::set(&vars)
 }
 
 /// Decision 0706 E5: `within(n, f)` with both nodes bound, and its negation, is asked a batch of pairs at a time
@@ -2429,7 +2427,7 @@ fn within_pairs_in_batches_give_each_pairs_rows() {
     // program, 08e90dd9bf).
     let _scalar = crate::code_rule_dsl::logic::plan::placement::set_host_joins(false);
     use crate::code_rule_dsl::logic::native::component::{keyed_batched_rows, keyed_batches_forced};
-    on_the_cpu_walk();
+    let _cpu = on_the_cpu_walk(&[]);
     let body: String = (0..100).map(|i| format!("def f{i}(a, c, e, g):\n    return a + b{i}\n")).collect();
     let body_on = format!("{body}# on\n");
     let (dir_off, dir_on) = (corpus("within-pairs-off", &[("a.py", body.as_str())]), corpus("within-pairs-on", &[("a.py", body_on.as_str())]));

@@ -739,7 +739,7 @@ pub fn place(shape: &Shape) -> Placement {
 pub fn host_joins() -> bool {
     match rerail_prof::code_rule_dsl::logic::profile::bound::<HostJoins>().0 {
         Some(on) => on,
-        None => rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_CPU_JOINS").map_or(true, |v| v != "scalar")),
+        None => rerail_prof::code_rule_dsl::logic::profile::setting(|| rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_CPU_JOINS").map_or(true, |v| v != "scalar")),
     }
 }
 
@@ -755,7 +755,7 @@ pub fn set_host_joins(on: bool) -> rerail_prof::code_rule_dsl::logic::profile::B
 /// A measurement aid only: `RERAIL_DEVICE_JOINS=off` keeps every stratum's joins on the CPU under a device binding,
 /// so a run can be paired against the same binding with them on. Placement still prices and reports as usual.
 pub fn device_joins_off() -> bool {
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_DEVICE_JOINS").is_ok_and(|v| v == "off"))
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| rerail_prof::code_rule_dsl::logic::profile::var("RERAIL_DEVICE_JOINS").is_ok_and(|v| v == "off"))
 }
 
 #[cfg(test)]
