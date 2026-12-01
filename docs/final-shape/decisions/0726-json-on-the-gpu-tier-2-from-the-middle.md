@@ -886,6 +886,34 @@ of its width at a constant offset); the UKL did not.
 Part 2b's code on the GB10: 141 K instructions, 104 K, 58.7 K (the writer 63 K of the middle one). What is left is
 Part 1's cursor (18 K) and B's lookups (14 K): the next change.
 
+### 26. Part 2b's lookups: every level of a run in one walk back (2026-12-01)
+
+A run read each frame open at its start by its own walk (`ukl_p1_frame_at`: back over its chunk's runs, up Part 1's
+tree, down), and each level its walk returned into at a READ by B's search (`ukl_b_open`, the same climb over B's
+tree): a run of `L` levels read the runs and nodes before it `L` times over, and a READ waited on a climb.
+
+- **The frames, at once** (`ukl_p2_frames`). One walk back finds every level from the innermost out: a run or node
+  whose low point reaches the innermost level not yet found finds it there (and the levels below, while it reaches
+  them), and the children of the runs and nodes between count to that level alone (one of a deeper low point is a
+  deeper level's). A level found at a node of the tree is found down from it, as `frame_at` does. The frames are
+  `frame_at`'s, level by level.
+- **B's kinds, at once** (`ukl_p2_kinds`). The levels a run can return into lie from its low point (its start depth
+  less its anti-opens) to its start; their kinds are found in one walk back over B's spans and tree, as `ukl_b_find`
+  finds one, and a READ reads its level's from the run's own (`UKL_P2_KINDS`, a run's records and one). A level past
+  them is still searched at its READ.
+
+| GPU | Part 2b before | after | the tape |
+|---|---|---|---|
+| M5 | 47.4 ms | 45.4 | 73.0 ms |
+| M3 | 72.2 | 74.8 | 115.3 |
+| GB10 | 102.7 | 76.8 | 125.0 |
+| M1 Max | 446.7 | 440.4 | 569.6 |
+| mini | 1761.5 | 1737.2 | 2175.1 |
+
+(One run each, on machines at their usual load.)
+
+Ordinary JSON is shallow, so the lookups were a small part of its Part 2b.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
