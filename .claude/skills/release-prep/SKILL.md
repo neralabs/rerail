@@ -101,7 +101,7 @@ items and what this step names for it, nothing else.
   `context/unmatched.md`.
 - **Every entry** (`kind` is `full` or `entries`): the entries since stable in batches of up to six consecutive ones,
   one `release-prep-entry` each, named `entry-<first>-<last>` by their numbers in the baseline. An `entries` run starts
-  these and the PR batches only: no docs or checklist agent.
+  no docs or checklist agent.
 - **Full pass** (`kind` is `full`): one `release-prep-docs`, `docs`, for the Documentation item; one
   `release-prep-checklist` per other checklist item, with its text, named `checklist-<label as a file-name slug>`,
   except Release notes and Scrub, which take one agent per range of pull requests. Cut

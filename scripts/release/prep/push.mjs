@@ -730,28 +730,29 @@ function entriesCheck({ comments, agent }, watermark, stable) {
 
 /**
  * Keeps the edit set `stored` for the next run in <out-dir>/edits.json, then writes the status comment (`keptRunBody`
- * with `comment` and the entries check): the set first, so it is kept even when writing the comment fails.
+ * with `comment`, the entries check among it): the set first, so it is kept even when writing the comment fails.
  */
-function keepRun(outDir, { pull, comments, agent }, stored, comment) {
+function keepRun(outDir, { pull, comments }, stored, comment) {
   writeFileSync(join(outDir, "edits.json"), `${JSON.stringify(stored, null, 2)}\n`);
-  const entries = entriesCheck({ comments, agent }, comment.watermark, comment.stable);
-  writeStatusComment(outDir, pull.number, comments.open, keptRunBody({ ...comment, ...entries, stored, previous: comments.open?.body ?? null }));
+  writeStatusComment(outDir, pull.number, comments.open, keptRunBody({ ...comment, stored, previous: comments.open?.body ?? null }));
 }
 
 /**
  * Applies the agent's edit set to the Release commit, commits, pushes with the lease (unless the branch already holds
- * that commit), keeps the applied set and writes the status comment; false, keeping nothing, when the lease failed.
+ * that commit), keeps the applied set and writes the status comment; false, keeping nothing, when the lease failed. The
+ * entries check is read before the push, so a failed read pushes nothing.
  */
 function pushEditSet(outDir, agentDir, { pull, commits, comments, stable, agent }) {
   const { edits, malformed } = readEditSet(agentFile(agentDir, "edits.json"));
   const status = agentFile(agentDir, "status.md");
   const subject = agentCommitSubject(commits.watermark);
+  const entries = entriesCheck({ comments, agent }, commits.watermark, stable);
   const scratch = mkdtempSync(join(tmpdir(), "release-prep-"));
   try {
     const result = stagedEdits(join(scratch, "index"), commits.release, edits);
     commit(join(scratch, "index"), commits.release, subject);
     if (!pushUnlessUnchanged(commits, subject)) return false;
-    keepRun(outDir, { pull, comments, agent }, result.applied, { status, lines: needsYouLines({ ...result, malformed }), watermark: commits.watermark, stable, moved: false });
+    keepRun(outDir, { pull, comments }, result.applied, { status, lines: needsYouLines({ ...result, malformed }), watermark: commits.watermark, stable, moved: false, ...entries });
     return true;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -807,7 +808,8 @@ function movedRun(outDir, agentDir, { pull, comments, agent }) {
   const { none, kept, watermark } = movedKeep(agentDir, { pull, comments, agent });
   if (none !== undefined) return notice(`${moved}; ${none}, so no edit set is kept and the next run redoes the work`);
   const stable = pushStable(agent.stable, () => npmStable(run));
-  keepRun(outDir, { pull, comments, agent }, kept.edits, { status: agentFile(agentDir, "status.md"), lines: kept.lines, watermark, stable, moved: true });
+  const entries = entriesCheck({ comments, agent }, watermark, stable);
+  keepRun(outDir, { pull, comments }, kept.edits, { status: agentFile(agentDir, "status.md"), lines: kept.lines, watermark, stable, moved: true, ...entries });
   notice(`${moved}; the agent's edit set is kept for the next run`);
 }
 
