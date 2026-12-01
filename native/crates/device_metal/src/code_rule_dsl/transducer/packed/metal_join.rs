@@ -542,7 +542,7 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
     }
     let mut params = AxisParams { dir: views.dir, n: n as u32, bits: u32::from(bits.is_some()), inside: u32::from(inside), pad: 0, rows_at: 0, rows: 0 };
     let start_bytes = (4 * (n + 1)).next_multiple_of(PAGE);
-    let start_at = block.try_alloc(start_bytes, PAGE).ok_or("the batch's block cannot hold the axis's starts")?;
+    let start_at = block.try_alloc_zeroed(start_bytes, PAGE).ok_or("the batch's block cannot hold the axis's starts")?;
     // SAFETY: the starts' pages lie in the batch's block, which outlives the work: it is waited for below.
     let starts = unsafe { rerail_device::device::wrap_host_memory(device, block.ptr::<u8>(start_at), start_bytes)? };
     let scan = Scan::owned(n)?;

@@ -73,9 +73,9 @@ pub struct Broken {
 
 impl NodeKeyed {
     fn make(block: &Block, nodes: u32, form: u32) -> Option<&NodeKeyed> {
-        let p: *mut NodeKeyed = block.try_alloc_t(1)?;
+        let p: *mut NodeKeyed = block.try_alloc_t_zeroed(1)?;
         let words = (nodes as usize).div_ceil(64);
-        let bits: *mut u64 = block.try_alloc_t(words.max(1))?;
+        let bits: *mut u64 = block.try_alloc_t_zeroed(words.max(1))?;
         // SAFETY: fresh, zeroed room of the block; one thread holds it until it is returned.
         unsafe {
             (*p).nodes = nodes;
@@ -93,7 +93,7 @@ impl NodeKeyed {
     /// An empty `ONE` of a document of `nodes` nodes.
     pub fn try_one(block: &Block, nodes: u32) -> Option<&NodeKeyed> {
         let p = Self::make(block, nodes, ONE)?;
-        let one: *mut u32 = block.try_alloc_t(nodes as usize)?;
+        let one: *mut u32 = block.try_alloc_t_zeroed(nodes as usize)?;
         // SAFETY: as `make`.
         unsafe {
             std::slice::from_raw_parts_mut(one, nodes as usize).fill(NONE);
@@ -106,8 +106,8 @@ impl NodeKeyed {
     pub fn try_fan<'b>(block: &'b Block, nodes: u32, pairs: &[(u32, u32)]) -> Option<&'b NodeKeyed> {
         let p = Self::make(block, nodes, FAN)?;
         let n = nodes as usize;
-        let starts: *mut u32 = block.try_alloc_t(n + 1)?;
-        let vals: *mut u32 = block.try_alloc_t(pairs.len().max(1))?;
+        let starts: *mut u32 = block.try_alloc_t_zeroed(n + 1)?;
+        let vals: *mut u32 = block.try_alloc_t_zeroed(pairs.len().max(1))?;
         // SAFETY: as `make`; `starts` and `vals` are this structure's alone.
         unsafe {
             let starts = std::slice::from_raw_parts_mut(starts, n + 1);

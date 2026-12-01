@@ -954,7 +954,7 @@ mod tests {
         let rows_get: Two = unsafe { std::mem::transmute::<*const u8, Two>(reads.function("rows_get")) };
         let block = Block::anon(kind::FACTS, 64 << 20).with_free_list();
         let lock = Mutex::new(());
-        let rows: &rerail_blocks::rows::Rows = unsafe { &*block.alloc_t::<rerail_blocks::rows::Rows>(1) };
+        let rows: &rerail_blocks::rows::Rows = unsafe { &*block.alloc_t_zeroed::<rerail_blocks::rows::Rows>(1) };
         let cols = 7;
         unsafe { rerail_blocks::rows::Rows::init(rows as *const rerail_blocks::rows::Rows as *mut rerail_blocks::rows::Rows, &block, &[8; 7], 4) };
         let n = 30_000u32;
@@ -1144,7 +1144,7 @@ mod tests {
         for words in [0usize, 64] {
             let f: &Bloom = if words == 0 {
                 // SAFETY: a zeroed descriptor in the block: a filter of no words.
-                unsafe { &*block.ptr::<Bloom>(block.alloc(64, 64)) }
+                unsafe { &*block.ptr::<Bloom>(block.alloc_zeroed(64, 64)) }
             } else {
                 // SAFETY: the filter just made in the block.
                 unsafe { &*block.ptr::<Bloom>(Bloom::try_create(&block, words).unwrap()) }

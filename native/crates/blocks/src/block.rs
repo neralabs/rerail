@@ -302,23 +302,35 @@ impl Block {
     }
 
     /// A chunk of `bytes` at `align`: in a block with a free list, of `bytes`' class (a power of two of at least
-    /// 64), taken from the list when one is there (zeroed); else from the front.
+    /// 64), taken from the list when one is there; else from the front. Handed out as it lies: a chunk taken again
+    /// holds what it held, and a dirty block's earlier bytes (the user, 2026-11-26). A structure whose clear state is
+    /// zero asks for it: `try_alloc_chunk_zeroed`.
     pub fn try_alloc_chunk(&self, bytes: usize, align: usize) -> Option<usize> {
-        self.chunk(bytes, align, true)
+        self.chunk(bytes, align).map(|(at, _)| at)
     }
 
-    fn chunk(&self, bytes: usize, align: usize, zeroed: bool) -> Option<usize> {
+    /// `try_alloc_chunk`, zeroed: for a structure whose clear state is zero (counts it adds to, bits it sets). Only
+    /// bytes that may hold earlier ones are zeroed (a chunk taken again, a dirty block's), and counted.
+    pub fn try_alloc_chunk_zeroed(&self, bytes: usize, align: usize) -> Option<usize> {
+        let (at, stale) = self.chunk(bytes, align)?;
+        if let Some(len) = stale {
+            // SAFETY: the chunk is the caller's, `len` bytes at `at` in the block.
+            unsafe { zero(self.base.add(at), len) };
+        }
+        Some(at)
+    }
+
+    /// A chunk, and the bytes of it that may hold earlier ones (`None`: fresh memory, which reads zero).
+    fn chunk(&self, bytes: usize, align: usize) -> Option<(usize, Option<usize>)> {
         if !self.listed {
-            return self.alloc_filled(bytes, align, zeroed);
+            let at = self.front(bytes, align)?;
+            return Some((at, self.dirty.then_some(bytes)));
         }
         let (class, size) = crate::free::class_of(bytes);
         // The list's chunk, or a larger one split down; the pages the ledger gave back are marked in use as it hands
         // the chunk out.
         if let Some(at) = self.ledger.pop(class) {
-            if zeroed {
-                unsafe { zero(self.base.add(at), size) };
-            }
-            return Some(at);
+            return Some((at, Some(size)));
         }
         // From the front, aligned to its size up to `ALIGN_MAX` (decision 0342 as amended by 0494 step 6): the bytes
         // skipped to align it onto the list as pieces, each aligned to its own size.
@@ -326,16 +338,7 @@ impl Block {
         if at > from.next_multiple_of(64) {
             self.free_pieces(from.next_multiple_of(64), at - from.next_multiple_of(64));
         }
-        if self.dirty && zeroed {
-            unsafe { zero(self.base.add(at), size) };
-        }
-        Some(at)
-    }
-
-    /// `try_alloc_chunk` for a chunk written before it is read (a relation's rows): a chunk taken again is left as
-    /// it was, and a dirty block's is not zeroed.
-    pub fn try_alloc_chunk_any(&self, bytes: usize, align: usize) -> Option<usize> {
-        self.chunk(bytes, align, false)
+        Some((at, self.dirty.then_some(size)))
     }
 
     /// Gives back a chunk `try_alloc_chunk` gave (`bytes` as asked): to the free list, when the block keeps one;
@@ -364,12 +367,12 @@ impl Block {
         self.ledger.push_never_live(at, bytes);
     }
 
-    /// A chunk of at least `bytes` at `align` that keeps little more (`try_alloc_chunk_any`'s, not zeroed): in a block
+    /// A chunk of at least `bytes` at `align` that keeps little more (`try_alloc_chunk`'s, not zeroed): in a block
     /// with a free list, `bytes` rounded up to an eighth of its class, the class's rest handed back to the list as
     /// smaller chunks at once (a class is up to twice what was asked). Its offset and the bytes kept, which
     /// `free_chunk_fit` takes back.
     pub fn try_alloc_chunk_fit(&self, bytes: usize, align: usize) -> Option<(usize, usize)> {
-        let at = self.chunk(bytes, align, false)?;
+        let (at, _) = self.chunk(bytes, align)?;
         if !self.listed {
             return Some((at, bytes));
         }
@@ -573,23 +576,36 @@ impl Block {
         unsafe { &mut *(self.base as *mut Header) }
     }
 
-    /// `size` bytes at `align`, from the front: many threads may allocate at once.
+    /// `size` bytes at `align`, from the front: many threads may allocate at once. Handed out as they lie (a dirty
+    /// block's hold its earlier bytes): `alloc_zeroed` for a structure whose clear state is zero.
     pub fn alloc(&self, size: usize, align: usize) -> usize {
         self.try_alloc(size, align).unwrap_or_else(|| panic!("block full: {} more bytes past {} of {}", size, self.used(), self.reserved))
     }
 
-    /// `size` bytes at `align`, or `None` when the block's reservation cannot hold them.
+    /// `size` bytes at `align`, or `None` when the block's reservation cannot hold them. Handed out as they lie.
     pub fn try_alloc(&self, size: usize, align: usize) -> Option<usize> {
-        self.alloc_filled(size, align, true)
+        self.front(size, align)
     }
 
-    /// `try_alloc`; a dirty block's memory is zeroed only when `zeroed` asks it.
-    fn alloc_filled(&self, size: usize, align: usize, zeroed: bool) -> Option<usize> {
-        let (start, _) = self.bump(size, align)?;
-        if self.dirty && zeroed {
+    /// `alloc`, zeroed.
+    pub fn alloc_zeroed(&self, size: usize, align: usize) -> usize {
+        self.try_alloc_zeroed(size, align).unwrap_or_else(|| panic!("block full: {} more bytes past {} of {}", size, self.used(), self.reserved))
+    }
+
+    /// `try_alloc`, zeroed: a dirty block's bytes are zeroed (and counted); a block that is not dirty reads zero
+    /// where it was never written, as its mapping gave it.
+    pub fn try_alloc_zeroed(&self, size: usize, align: usize) -> Option<usize> {
+        let start = self.front(size, align)?;
+        if self.dirty {
+            // SAFETY: `size` bytes at `start`, the caller's, in the block.
             unsafe { zero(self.base.add(start), size) };
         }
         Some(start)
+    }
+
+    /// `size` bytes at `align` from the front, as they lie.
+    fn front(&self, size: usize, align: usize) -> Option<usize> {
+        self.bump(size, align).map(|(start, _)| start)
     }
 
     /// `size` bytes at `align` from the front, handed out (`taken_front`): where, and the front before them.
@@ -633,7 +649,7 @@ impl Block {
     /// over which its structure writes its own state. Never zeroed as it is handed out, in a dirty block too. `None`
     /// when the block cannot hold them.
     pub fn try_claim(&self, bytes: usize, align: usize) -> Option<usize> {
-        self.alloc_filled(bytes, align, false)
+        self.front(bytes, align)
     }
 
     /// `n` `T`s, claimed as `try_claim` claims (aligned to at least 8), as they lie.
@@ -659,13 +675,13 @@ impl Block {
     }
 
     /// `n` zeroed `T`s, or `None` when the block cannot hold them.
-    pub fn try_alloc_t<T>(&self, n: usize) -> Option<*mut T> {
-        self.try_alloc(n * size_of::<T>(), align_of::<T>().max(8)).map(|at| self.ptr(at))
+    pub fn try_alloc_t_zeroed<T>(&self, n: usize) -> Option<*mut T> {
+        self.try_alloc_zeroed(n * size_of::<T>(), align_of::<T>().max(8)).map(|at| self.ptr(at))
     }
 
-    /// `n` zeroed `T`s. Memory never written is zero, as the mapping gives it.
-    pub fn alloc_t<T>(&self, n: usize) -> *mut T {
-        self.ptr(self.alloc(n * size_of::<T>(), align_of::<T>().max(8)))
+    /// `n` zeroed `T`s. Memory never written is zero, as the mapping gives it; a dirty block's is zeroed.
+    pub fn alloc_t_zeroed<T>(&self, n: usize) -> *mut T {
+        self.ptr(self.alloc_zeroed(n * size_of::<T>(), align_of::<T>().max(8)))
     }
 
     pub fn ptr<T>(&self, off: usize) -> *mut T {

@@ -579,7 +579,7 @@ impl KeptW {
         let block = Block::file(path, kind::KEPT, reserve)?;
         #[cfg(not(any(unix, windows)))]
         let block = Block::anon(kind::KEPT, reserve);
-        let root: *mut KeptRoot = block.try_alloc_t(1).ok_or_else(room)?;
+        let root: *mut KeptRoot = block.try_alloc_t_zeroed(1).ok_or_else(room)?;
         // SAFETY: the root just allocated in this open block, which has no other writer.
         unsafe { (*root).tag = tag };
         block.set_root(root);
@@ -708,9 +708,9 @@ impl KeptW {
             strings.extend_from_slice(&p.types);
             entries.push((rel_at, rel_len, reads_at, types_at));
         }
-        let es: *mut KeptEntry = self.block.try_alloc_t(self.pending.len().max(1)).ok_or_else(room)?;
-        let rs: *mut ReadDigest = self.block.try_alloc_t(reads.len().max(1)).ok_or_else(room)?;
-        let ss: *mut u8 = self.block.try_alloc_t(strings.len().max(1)).ok_or_else(room)?;
+        let es: *mut KeptEntry = self.block.try_alloc_t_zeroed(self.pending.len().max(1)).ok_or_else(room)?;
+        let rs: *mut ReadDigest = self.block.try_alloc_t_zeroed(reads.len().max(1)).ok_or_else(room)?;
+        let ss: *mut u8 = self.block.try_alloc_t_zeroed(strings.len().max(1)).ok_or_else(room)?;
         let root: *mut KeptRoot = self.block.ptr(self.root);
         // SAFETY: the arrays were just allocated in this open block, sized as written; the root is its own.
         unsafe {

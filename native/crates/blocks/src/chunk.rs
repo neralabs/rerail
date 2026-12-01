@@ -93,8 +93,8 @@ fn far_of(block: u32, at: usize) -> Far {
 pub fn open(schema: Arc<Schema>, reserve: usize, docs: &[DocIn], nhits: usize) -> Facts {
     let f = Facts::open(kind::CHUNK, 0, schema, reserve, None);
     let b = &f.block;
-    let dp: *mut Doc = b.alloc_t(docs.len().max(1));
-    let hp: *mut Far = b.alloc_t(nhits.max(1));
+    let dp: *mut Doc = b.alloc_t_zeroed(docs.len().max(1));
+    let hp: *mut Far = b.alloc_t_zeroed(nhits.max(1));
     for (i, d) in docs.iter().enumerate() {
         // SAFETY: row `i` of the documents just allocated, written before the block is read.
         unsafe {

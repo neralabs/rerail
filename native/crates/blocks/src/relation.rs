@@ -177,7 +177,7 @@ pub fn try_create_cols<'b>(block: &'b Block, cols: Cols<'_>, base: Option<&Relat
     // A chunk as it lies (in a dirty block too: nothing zeroes it as it is handed out), the descriptor's clear state
     // written over it whole, then its fields.
     let bytes = Relation::descriptor_bytes(cols.widths.len());
-    let at = block.try_alloc_chunk_any(bytes, 64)?;
+    let at = block.try_alloc_chunk(bytes, 64)?;
     let p: *mut Relation = block.ptr(at);
     let dirs: *mut crate::rows::ColDir = block.ptr(at + Relation::DIRS_AT);
     unsafe {
@@ -992,7 +992,7 @@ impl RelationW for Relation {
                 block.ptr::<u8>(o).write_bytes(0, ob);
                 (o, r)
             } else if self.flags.load(Acquire) & REWRITTEN != 0 {
-                let o = block.try_alloc_chunk(ob, 8)?;
+                let o = block.try_alloc_chunk_zeroed(ob, 8)?;
                 if n == 0 {
                     // No rows, no room for them: a span of none points nowhere (`RelSpan::set_bits`), and gives none back.
                     (o, o)
@@ -1230,7 +1230,7 @@ impl<'b> RelW<'b> {
 
     fn grow_pending(&self, cap: usize) {
         let rel = self.rel;
-        let p: *mut u32 = self.block.alloc_t(cap);
+        let p: *mut u32 = self.block.alloc_t_zeroed(cap);
         let slots = unsafe { std::slice::from_raw_parts_mut(p, cap) };
         let mut row = vec![0i64; rel.arity as usize];
         for i in 0..rel.rows.len() {
@@ -1370,7 +1370,7 @@ fn distinct_hashes(scratch: &crate::scratch::Scratch, hs: &[u64]) -> usize {
 /// (`layer_write::index`, one of these a call): one builder.
 #[allow(clippy::too_many_arguments)]
 fn build_indexes(block: &Block, keys: &[Vec<u16>], room: usize, every: &[u16], sort: Option<usize>, val: &dyn Fn(usize, usize) -> i64, order: &[u32], lo: &[i64], hi: &[i64], br: usize, scratch: &crate::scratch::Scratch) -> *mut Index {
-    let ixp: *mut crate::relation::Index = block.alloc_t(room.max(keys.len()).max(1));
+    let ixp: *mut crate::relation::Index = block.alloc_t_zeroed(room.max(keys.len()).max(1));
     for (x, icols) in keys.iter().enumerate() {
         // SAFETY: entry `x` of the directory just allocated.
         build_one_index(block, unsafe { &mut *ixp.add(x) }, icols, every, sort, val, order, lo, hi, br, scratch);
@@ -1610,7 +1610,7 @@ pub fn freeze_in(block: &Block, rel: &Relation, spec: &Spec, base: Option<&Relat
     // order. No order array, and no dead bits for its own rows (the dropped ones are gone). The statistics are
     // each column's range over the live rows.
     let moved: &mut [i64] = scratch.take(live);
-    let sp: *mut ColStats = block.alloc_t(a);
+    let sp: *mut ColStats = block.alloc_t_zeroed(a);
     for c in 0..a {
         let (mut l, mut h) = (i64::MAX, i64::MIN);
         for (d, &i) in moved.iter_mut().zip(order) {
@@ -1645,13 +1645,13 @@ pub fn freeze_in(block: &Block, rel: &Relation, spec: &Spec, base: Option<&Relat
             if tail != 0 {
                 dead[base_words - 1] &= (1u64 << tail) - 1;
             }
-            let words: *mut u64 = block.alloc_t(base_words);
+            let words: *mut u64 = block.alloc_t_zeroed(base_words);
             // The dead bits computed above, written once into the frozen relation's block.
             std::ptr::copy_nonoverlapping(dead.as_ptr(), words, base_words);
             block.span(&rel.dead, words, base_words);
         }
         if !changed.is_empty() {
-            let cp: *mut u32 = block.alloc_t(changed.len());
+            let cp: *mut u32 = block.alloc_t_zeroed(changed.len());
             // The change, computed here from the kills, written once where it is kept
             std::ptr::copy_nonoverlapping(changed.as_ptr(), cp, changed.len());
             block.span(&rel.changed, cp, changed.len());

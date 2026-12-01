@@ -502,9 +502,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// A file reused (an archived segment's) holds the old bytes: the block zeroes what it allocates.
+    /// A file reused (an archived segment's) holds the old bytes: an allocation asked zeroed reads zero; a plain one
+    /// is handed out as it lies (the user, 2026-11-26).
     #[test]
-    fn a_reused_file_reads_zero_where_allocated() {
+    fn a_reused_file_reads_zero_where_allocated_zeroed() {
         let d = dir("reuse");
         let path = d.join("seg-1");
         let slab = create(&path, 1 << 20, true);
@@ -512,9 +513,9 @@ mod tests {
         unsafe { std::ptr::write_bytes(slab.block().ptr::<u8>(off), 0xff, 64 << 10) };
         slab.seal().write_back(Flush::Synced).unwrap();
         let again = create(&path, 1 << 20, false);
-        let off = again.block().alloc(64 << 10, 64);
+        let off = again.block().alloc_zeroed(64 << 10, 64);
         let bytes = again.block().bytes(off, off + (64 << 10));
-        assert!(bytes.iter().all(|&b| b == 0), "an allocation in a reused file reads zero");
+        assert!(bytes.iter().all(|&b| b == 0), "an allocation asked zeroed in a reused file reads zero");
         drop(again);
         let _ = std::fs::remove_dir_all(&d);
     }

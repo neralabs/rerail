@@ -108,7 +108,7 @@ impl Arena {
         let block = rerail_accel::gpu::shared::lease_block_within(rerail_blocks::block::kind::SCRATCH, bytes + 2 * align + 4096)
             .map_err(|why| capacity(&format!("{}:{}: {why}", file!(), line!())))?;
         // Zeroed: a pooled slab may hold an earlier block's bytes.
-        let base = block.try_alloc(bytes, align).ok_or_else(|| capacity(concat!(file!(), ":", line!())))?;
+        let base = block.try_alloc_zeroed(bytes, align).ok_or_else(|| capacity(concat!(file!(), ":", line!())))?;
         let buffer = block.device_buffer(device).map_err(|_| Error::BackendFailure)?;
         let host = block.base_ptr();
         for (at, words) in self.0.init.borrow_mut().drain(..) {

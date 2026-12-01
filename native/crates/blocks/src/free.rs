@@ -53,11 +53,11 @@ mod tests {
         assert_eq!(b.free_bytes(), free + 4096);
         let other = b.try_alloc_chunk(8192, 64).unwrap();
         assert_ne!(other, a, "another size does not take it");
-        let again = b.try_alloc_chunk(4096, 64).unwrap();
+        let again = b.try_alloc_chunk_zeroed(4096, 64).unwrap();
         assert_eq!(again, a, "the next of its size takes it");
         assert_eq!(b.free_bytes(), free);
         let bytes = unsafe { std::slice::from_raw_parts(b.ptr::<u8>(again), 4096) };
-        assert!(bytes.iter().all(|&x| x == 0), "a reused chunk reads zero, as a fresh one");
+        assert!(bytes.iter().all(|&x| x == 0), "a reused chunk asked zeroed reads zero, as a fresh one");
         assert_eq!(b.used(), top + 8192, "only the other size bumped");
     }
 
@@ -212,8 +212,8 @@ mod tests {
         assert_eq!(unsafe { (*f.ptr::<u64>(before), *f.ptr::<u64>(after)) }, (7, 9));
     }
 
-    /// A chunk written before it is read (a relation's rows) is taken again as it was left: no bytes are zeroed
-    /// for it. One asked zeroed is, and the bytes zeroed are counted (the run's count: other tests zero too).
+    /// A chunk is taken again as it was left: no bytes are zeroed for it. One asked zeroed is, and the bytes zeroed
+    /// are counted (the run's count: other tests zero too).
     #[test]
     fn a_chunk_written_before_read_is_not_zeroed() {
         let _run = rerail_context::test_run();
@@ -222,11 +222,11 @@ mod tests {
         unsafe { std::ptr::write_bytes(b.ptr::<u8>(a), 0xab, 4096) };
         b.free_chunk(a, 4096);
         let zeroed = crate::block::zeroed_bytes();
-        assert_eq!(b.try_alloc_chunk_any(4096, 64), Some(a));
+        assert_eq!(b.try_alloc_chunk(4096, 64), Some(a));
         assert_eq!(unsafe { *b.ptr::<u8>(a + 100) }, 0xab, "left as it was");
         assert_eq!(crate::block::zeroed_bytes(), zeroed, "nothing zeroed");
         b.free_chunk(a, 4096);
-        assert_eq!(b.try_alloc_chunk(4096, 64), Some(a));
+        assert_eq!(b.try_alloc_chunk_zeroed(4096, 64), Some(a));
         assert_eq!(unsafe { *b.ptr::<u8>(a + 100) }, 0, "zeroed when asked");
         assert!(crate::block::zeroed_bytes() >= zeroed + 4096, "and counted");
     }

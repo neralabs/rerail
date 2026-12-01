@@ -85,7 +85,7 @@ unsafe impl Sync for Automata {}
 impl Default for Automata {
     fn default() -> Automata {
         let block = Block::anon(kind::SCRATCH, RESERVE);
-        let slots = block.alloc(SLOTS * std::mem::size_of::<Slot>(), ALIGN);
+        let slots = block.alloc_zeroed(SLOTS * std::mem::size_of::<Slot>(), ALIGN);
         Automata { block, slots, write: Mutex::new(()) }
     }
 }
@@ -143,7 +143,7 @@ impl Automata {
     }
 
     fn put(&self, bytes: &[u8], align: usize) -> Option<usize> {
-        let at = self.block.try_alloc(bytes.len().max(1), align)?;
+        let at = self.block.try_alloc_zeroed(bytes.len().max(1), align)?;
         // SAFETY: `bytes.len()` bytes just given at `at`, which no reader has yet.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.block.ptr::<u8>(at), bytes.len()) };
         Some(at)

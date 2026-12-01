@@ -193,7 +193,7 @@ impl Fact {
             let tape = file.root().get_doc();
             let words = tape.transducer_len().div_ceil(64);
             let place = || {
-                let at = block.try_alloc(8 * words, 8)?;
+                let at = block.try_alloc_zeroed(8 * words, 8)?;
                 // SAFETY: just allocated, zero, for `words` u64s; written only here.
                 self.write_bits(tape, siblings, unsafe { std::slice::from_raw_parts_mut(block.ptr::<u64>(at), words) });
                 Some(at)
@@ -207,7 +207,7 @@ impl Fact {
         let width = 1 + self.slots.len();
         let cap = file.root().get_doc().transducer_len();
         let size = 4 * width * cap;
-        let at = block.try_alloc(size.max(4), 4)?;
+        let at = block.try_alloc_zeroed(size.max(4), 4)?;
         let mut n = 0;
         self.each_row(file, starts, &mut |node, targets| {
             // SAFETY: at most `cap` rows, one a node, in the region allocated for them.

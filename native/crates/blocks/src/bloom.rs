@@ -39,8 +39,8 @@ pub trait BloomW {
 impl BloomW for Bloom {
     fn try_create(block: &Block, words: usize) -> Option<usize> {
         assert!(words.is_power_of_two(), "a filter's words are a power of two");
-        let at = block.try_alloc_chunk(DESC_BYTES, 64)?;
-        let Some(w) = block.try_alloc_chunk(8 * words, 64) else {
+        let at = block.try_alloc_chunk_zeroed(DESC_BYTES, 64)?;
+        let Some(w) = block.try_alloc_chunk_zeroed(8 * words, 64) else {
             block.free_chunk(at, DESC_BYTES);
             return None;
         };

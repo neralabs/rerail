@@ -86,7 +86,7 @@ fn make_doc(d: u32, ver: u32) -> Src {
     let mut r = rng(((d as u64) << 20) ^ ver as u64);
     let n = 1500 + (r() % 2400) as usize;
     let tape = rerail_blocks::alloc::host(kind::TAPE, 1 << 20);
-    let (kp, pp, mp): (*mut u16, *mut u32, *mut u32) = (tape.alloc_t(n), tape.alloc_t(n), tape.alloc_t(n));
+    let (kp, pp, mp): (*mut u16, *mut u32, *mut u32) = (tape.alloc_t_zeroed(n), tape.alloc_t_zeroed(n), tape.alloc_t_zeroed(n));
     // SAFETY: each column's `n` values were just allocated in the tape's block, written here once.
     let (kind, parent, name) = unsafe { (std::slice::from_raw_parts_mut(kp, n), std::slice::from_raw_parts_mut(pp, n), std::slice::from_raw_parts_mut(mp, n)) };
     for i in 0..n {

@@ -58,8 +58,8 @@ impl BlockFlat {
         let values = n * width * 8;
         let level_bytes = if levels { n * 4 } else { 0 };
         let block = rerail_blocks::block::Block::anon(rerail_blocks::block::kind::FACTS, values + level_bytes + 4096);
-        let at = block.alloc(values.max(8), 8);
-        let levels = levels.then(|| block.alloc(level_bytes.max(4), 4));
+        let at = block.alloc_zeroed(values.max(8), 8);
+        let levels = levels.then(|| block.alloc_zeroed(level_bytes.max(4), 4));
         use rerail_blocks::packed::Order;
         BlockFlat { block, at, n, width, levels, order: if given { Order::AsGiven } else { Order::Column } }
     }

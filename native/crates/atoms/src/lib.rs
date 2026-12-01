@@ -437,7 +437,7 @@ impl Kept {
         use rerail_clif::view::cache::{Spec, PAYLOAD};
         let spec = Spec::arena(3, KEPT_ENTRIES, KEPT_ARENA, PAYLOAD as usize + TEXT_MOST);
         let block = rerail_blocks::block::Block::anon(rerail_blocks::block::kind::SCRATCH, spec.bytes() + 2 * 4096);
-        let at = block.alloc(spec.bytes(), 256);
+        let at = block.alloc_zeroed(spec.bytes(), 256);
         // SAFETY: the cache's bytes, in the block, which no reader has yet: zero, as a fresh mapping gives them.
         spec.init_zeroed(unsafe { std::slice::from_raw_parts_mut(block.ptr::<u8>(at), spec.bytes()) }).expect("a cache of its size");
         Kept { block, at }

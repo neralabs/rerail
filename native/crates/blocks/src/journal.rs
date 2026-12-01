@@ -52,8 +52,8 @@ impl Journal {
         let _one = self.one.lock().unwrap();
         let b = &self.block;
         let start = b.mark(64);
-        let e: *mut MemoEntry = b.alloc_t(1);
-        let tbl: *mut Rel<Relation> = b.alloc_t(rels.len().max(1));
+        let e: *mut MemoEntry = b.alloc_t_zeroed(1);
+        let tbl: *mut Rel<Relation> = b.alloc_t_zeroed(rels.len().max(1));
         let lock = Mutex::new(());
         for (i, (spec, from, ids)) in rels.iter().enumerate() {
             let r = Relation::create(b, spec, None);
@@ -89,8 +89,8 @@ impl Journal {
 /// Makes `block` (a journal's kind, just made: a file, or a deferrable slab of the pool) a journal of room for
 /// `cap` entries.
 pub fn init(block: &Block, cap: usize) {
-    let root: *mut JournalRoot = block.alloc_t(1);
-    let locs: *mut EntryLoc = block.alloc_t(cap.max(1));
+    let root: *mut JournalRoot = block.alloc_t_zeroed(1);
+    let locs: *mut EntryLoc = block.alloc_t_zeroed(cap.max(1));
     unsafe { block.span(&raw const (*root).entries, locs, cap.max(1)) };
     block.set_root(root);
 }

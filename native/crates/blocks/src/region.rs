@@ -1187,7 +1187,7 @@ impl<T: crate::Pod> Mutable<T> {
     pub fn alloc_aligned(block: &Arc<Block>, n: usize, align: usize, name: &'static str) -> Option<Mutable<T>> {
         let bytes = (n * size_of::<T>()).max(1);
         let align = align.max(align_of::<T>()).max(8);
-        let (at, kept) = if block.has_free_list() { block.try_alloc_chunk_fit_zeroed(bytes, align)? } else { (block.try_alloc(bytes, align)?, 0) };
+        let (at, kept) = if block.has_free_list() { block.try_alloc_chunk_fit_zeroed(bytes, align)? } else { (block.try_alloc_zeroed(bytes, align)?, 0) };
         let r = Region {
             block: block.clone(),
             at,

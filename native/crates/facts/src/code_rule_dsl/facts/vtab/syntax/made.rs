@@ -61,15 +61,15 @@ pub(super) fn directory(block: &Block, docs: impl Iterator<Item = (u32, Option<V
     use rerail_clif::view_reads::{ViewDir, ViewHome, ViewRow};
     // Its rows: the numbers from its first document's to its last (plan "Chunk node numbers").
     let (first, span) = numbers_spanned(numbered.iter().map(|d| d.number));
-    let rows: *mut ViewRow = block.alloc_t((span as usize).max(1));
-    let given: *mut Given = block.alloc_t(n.max(1));
-    let homes: *mut ViewHome = block.alloc_t(HOMES * n + 2);
+    let rows: *mut ViewRow = block.alloc_t_zeroed((span as usize).max(1));
+    let given: *mut Given = block.alloc_t_zeroed(n.max(1));
+    let homes: *mut ViewHome = block.alloc_t_zeroed(HOMES * n + 2);
     // Its documents are in key order (`Docs::new`, `Docs::grown`): their order by key is their order's.
-    let by_key: *mut u32 = block.alloc_t(n.max(1));
-    let order: *mut u32 = block.alloc_t(n.max(1));
+    let by_key: *mut u32 = block.alloc_t_zeroed(n.max(1));
+    let order: *mut u32 = block.alloc_t_zeroed(n.max(1));
     // SAFETY: `span` rows, just allocated in `block`: the numbers none of its documents has.
     unsafe { write_absent(rows, first, span, numbered.iter().map(|d| d.number)) };
-    let dir: *mut ViewDir = block.alloc_t(1);
+    let dir: *mut ViewDir = block.alloc_t_zeroed(1);
     let mut k = 0;
     for (key, counts) in docs.take(n) {
         let row = numbered[k].number - first;

@@ -99,9 +99,9 @@ impl Facts {
             assert!(b.base.is_none(), "a delta names a full block, never another delta");
         }
         let block = crate::alloc::host(kind, reserve);
-        let root: *mut FactsRoot = block.alloc_t(1);
-        let rels: *mut Rel<Relation> = block.alloc_t(schema.rels.len());
-        let strata: *mut crate::facts::Range = block.alloc_t(schema.nstrata);
+        let root: *mut FactsRoot = block.alloc_t_zeroed(1);
+        let rels: *mut Rel<Relation> = block.alloc_t_zeroed(schema.rels.len());
+        let strata: *mut crate::facts::Range = block.alloc_t_zeroed(schema.nstrata);
         unsafe {
             (*root).phase = phase;
             (*root).nrel = schema.rels.len() as u32;

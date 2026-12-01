@@ -273,10 +273,10 @@ impl AtomsW {
     fn lay_out(block: &Block, first: u32, tag: u64, cap: u32, bytes_cap: u64) -> Raw {
         let cap64 = u64::from(cap.max(1));
         let n = slots(cap64);
-        let root: *mut AtomsRoot = block.alloc_t(1);
-        let ends: *mut u64 = block.alloc_t(cap64 as usize);
-        let hashes: *mut u64 = block.alloc_t(cap64 as usize);
-        let table: *mut AtomicU64 = block.alloc_t(n as usize);
+        let root: *mut AtomsRoot = block.alloc_t_zeroed(1);
+        let ends: *mut u64 = block.alloc_t_zeroed(cap64 as usize);
+        let hashes: *mut u64 = block.alloc_t_zeroed(cap64 as usize);
+        let table: *mut AtomicU64 = block.alloc_t_zeroed(n as usize);
         // The strings last, page-aligned: a frozen block truncates their unwritten tail.
         let strings: *mut u8 = block.ptr(block.alloc(bytes_cap as usize, PAGE));
         // SAFETY: every pointer is into this block, which is open and has no other writer.
@@ -709,8 +709,8 @@ impl AtomsDir {
         assert!(runs.windows(2).all(|w| w[0].0.end <= w[1].0.first), "a directory's runs sorted and apart");
         let mut blocks: Vec<std::sync::Arc<Block>> = Vec::new();
         let block = Block::anon(kind::ATOMS, 4 * PAGE + std::mem::size_of_val(runs) * 2 + 256);
-        let root: *mut AtomsDirRoot = block.alloc_t(1);
-        let entries: *mut DirEntry = block.alloc_t(runs.len().max(1));
+        let root: *mut AtomsDirRoot = block.alloc_t_zeroed(1);
+        let entries: *mut DirEntry = block.alloc_t_zeroed(runs.len().max(1));
         // SAFETY: the pointers are into this block, which no reader has yet.
         unsafe {
             for (k, (run, home)) in runs.iter().enumerate() {
@@ -772,7 +772,7 @@ impl AtomsDir {
         let blocks = self.launch_blocks()?;
         assert_eq!(descs.len(), blocks.len(), "a descriptor for each of the launch's blocks");
         let block = Block::anon(kind::ATOMS, 2 * PAGE);
-        let t: *mut AtomsArgs = block.alloc_t(1);
+        let t: *mut AtomsArgs = block.alloc_t_zeroed(1);
         let here = at(&block).ok_or("the launch's arguments have no address in its space")? + block.offset_of(t) as u64;
         let mut order: Vec<usize> = (0..blocks.len()).collect();
         order.sort_by_key(|&i| blocks[i].desc_id());

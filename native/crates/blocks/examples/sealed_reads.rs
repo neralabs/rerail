@@ -18,7 +18,7 @@ fn main() {
     for (sealed, label) in [(false, "raw chunks"), (true, "sealed")] {
         let block = Block::anon(kind::FACTS, 256 << 20).with_free_list();
         let lock = Mutex::new(());
-        let rows: &Rows = unsafe { &*block.alloc_t::<Rows>(1) };
+        let rows: &Rows = unsafe { &*block.alloc_t_zeroed::<Rows>(1) };
         unsafe { Rows::init(std::ptr::from_ref(rows).cast_mut(), &block, &[8; 6], 4) };
         let s = rows.claim(&block, &lock, n);
         for i in 0..n {

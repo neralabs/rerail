@@ -5015,7 +5015,7 @@ impl Batch {
             v += rows.len() as u32;
         }
         vstart.push(v);
-        let (pk, pv, ps, pt) = (block.alloc_t::<i64>(kinds.len().max(1)), block.alloc_t::<u32>(vstart.len()), block.alloc_t::<KindSeg>(segs.len().max(1)), block.alloc_t::<KindTable>(1));
+        let (pk, pv, ps, pt) = (block.alloc_t_zeroed::<i64>(kinds.len().max(1)), block.alloc_t_zeroed::<u32>(vstart.len()), block.alloc_t_zeroed::<KindSeg>(segs.len().max(1)), block.alloc_t_zeroed::<KindTable>(1));
         // SAFETY: each just allocated in the block, as many as written.
         unsafe {
             std::ptr::copy_nonoverlapping(kinds.as_ptr(), pk, kinds.len());

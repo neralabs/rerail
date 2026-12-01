@@ -322,7 +322,7 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
     // numbers"), a document's row its number less the first, as in each batch's own directory.
     let numbers = || sources.iter().flat_map(|s| (0..s.docs.len()).map(|i| s.docs.number(i)));
     let (first, span) = super::made::numbers_spanned(numbers());
-    let (rows, homes, order, dir): (*mut ViewRow, *mut ViewHome, *mut u32, *mut ViewDir) = (b.alloc_t((span as usize).max(1)), b.alloc_t(nhomes.max(1)), b.alloc_t(n.max(1)), b.alloc_t(1));
+    let (rows, homes, order, dir): (*mut ViewRow, *mut ViewHome, *mut u32, *mut ViewDir) = (b.alloc_t_zeroed((span as usize).max(1)), b.alloc_t_zeroed(nhomes.max(1)), b.alloc_t_zeroed(n.max(1)), b.alloc_t_zeroed(1));
     // SAFETY: `span` rows, just allocated in the chunk's block: the numbers none of its batches' documents has.
     unsafe { super::made::write_absent(rows, first, span, numbers()) };
     let (mut k, mut h, mut past) = (0usize, 0u32, [0u32; ROWS]);
@@ -353,7 +353,7 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
     // The documents' order by key, which a lookup by key bisects (`ViewDir::by_key`): the rows are the chunk's batch's,
     // then each values batch's, each in key order but not all together (t50 step 9, Metal at 512 MB: a value admitted
     // with a key below the chunk's was never found by its parents' walk, `tp_ident` and `tp_list` 9 rows short).
-    let by_key: *mut u32 = b.alloc_t(n.max(1));
+    let by_key: *mut u32 = b.alloc_t_zeroed(n.max(1));
     {
         // SAFETY: the order, all `n` written above.
         let mut keyed: Vec<u32> = (0..n).map(|m| unsafe { order.add(m).read() }).collect();

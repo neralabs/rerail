@@ -18,7 +18,7 @@ use rerail_delta_core::rows::sealed_bytes;
 /// A run table (`ColDir::runs`) of `n` runs in `block`, every run's first row 0 and high bits 0 until set
 /// (`put_run`): 8 bytes a run past its count.
 pub fn alloc_runs(block: &Block, n: usize) -> *mut u32 {
-    let t: *mut u32 = block.alloc_t((2 + 2 * n).max(4));
+    let t: *mut u32 = block.alloc_t_zeroed((2 + 2 * n).max(4));
     // SAFETY: just allocated, zeroed, for the count and `n` runs.
     unsafe { *t = u32::try_from(n).expect("runs in a u32") };
     t
@@ -82,7 +82,7 @@ impl RowsW for Rows {
     }
 
     unsafe fn try_init(this: *mut Rows, block: &Block, widths: &[u32], min_log: u32) -> bool {
-        let Some(cols) = block.try_alloc_t::<ColDir>(widths.len()) else { return false };
+        let Some(cols) = block.try_alloc_t_zeroed::<ColDir>(widths.len()) else { return false };
         unsafe { Rows::init_in(this, &block.region(), cols, widths, min_log) };
         true
     }
@@ -136,7 +136,7 @@ impl RowsW for Rows {
                 let d = self.col(c);
                 let bytes = rows * d.width as usize;
                 // Not zeroed: a value is read only below `len`, written before its row is claimed (0325 step 5).
-                let Some(off) = block.try_alloc_chunk_any(bytes, align(bytes)) else {
+                let Some(off) = block.try_alloc_chunk(bytes, align(bytes)) else {
                     // The chunks this round took go back (to the free list, when the block keeps one).
                     for (c2, &at) in taken.iter().enumerate().take(c.min(8)) {
                         block.free_chunk(at, rows * self.col(c2).width as usize);
@@ -204,7 +204,7 @@ impl RowsW for Rows {
                     if bytes * 4 > held * 3 {
                         return None;
                     }
-                    let at = block.try_alloc_chunk_any(bytes, 64)?;
+                    let at = block.try_alloc_chunk(bytes, 64)?;
                     // SAFETY: a fresh piece of `bytes` in this block: the descriptor, then its words.
                     unsafe {
                         std::ptr::write_bytes(block.ptr::<u8>(at), 0, bytes);
@@ -300,7 +300,7 @@ mod tests {
     fn sealed_chunks_read_as_their_rows_and_give_their_bytes_back() {
         let block = Block::anon(kind::FACTS, 64 << 20).with_free_list();
         let lock = Mutex::new(());
-        let rows: &Rows = unsafe { &*block.alloc_t::<Rows>(1) };
+        let rows: &Rows = unsafe { &*block.alloc_t_zeroed::<Rows>(1) };
         unsafe { Rows::init(rows as *const Rows as *mut Rows, &block, &[8, 8, 4, 8], MIN_LOG) };
         let n = 50_000u32;
         // Sorted with repeats (an order's lead), constant, small, and scattered.
@@ -381,7 +381,7 @@ mod tests {
     fn searches_agree_with_a_scan() {
         let block = Block::anon(kind::FACTS, 64 << 20);
         let lock = Mutex::new(());
-        let rows: &Rows = unsafe { &*block.alloc_t::<Rows>(1) };
+        let rows: &Rows = unsafe { &*block.alloc_t_zeroed::<Rows>(1) };
         unsafe { Rows::init(rows as *const Rows as *mut Rows, &block, &[4, 8], MIN_LOG) };
         // Sorted, with runs of 1 to 9 equal values.
         let vals: Vec<i64> = (0..20_000).map(|i: i64| i / (1 + i % 9) * 3).scan(0, |m, v| { *m = (*m).max(v); Some(*m) }).collect();
@@ -413,7 +413,7 @@ mod tests {
     fn a_signed_columns_values_read_as_written() {
         let block = Block::anon(kind::FACTS, 64 << 20);
         let lock = Mutex::new(());
-        let rows: &Rows = unsafe { &*block.alloc_t::<Rows>(1) };
+        let rows: &Rows = unsafe { &*block.alloc_t_zeroed::<Rows>(1) };
         unsafe { Rows::init(rows as *const Rows as *mut Rows, &block, &[I32, 4], MIN_LOG) };
         assert!(rows.col(0).is_signed() && !rows.col(0).has_runs() && !rows.col(1).is_signed());
         let vals: Vec<i64> = (0..5_000i64).map(|i| i64::from(i32::MIN) + i * 858_993).collect();
@@ -444,7 +444,7 @@ mod tests {
     fn a_columns_key_runs_read_as_its_values() {
         let block = Block::anon(kind::FACTS, 64 << 20).with_free_list();
         let lock = Mutex::new(());
-        let rows: &Rows = unsafe { &*block.alloc_t::<Rows>(1) };
+        let rows: &Rows = unsafe { &*block.alloc_t_zeroed::<Rows>(1) };
         unsafe { Rows::init(rows as *const Rows as *mut Rows, &block, &[4, 4], MIN_LOG) };
         // Documents of uneven rows (one of a single row), keys ascending as the values are (i64): one whose high bits
         // have their top bit set (a negative value) first, then keys past a u32 once shifted.

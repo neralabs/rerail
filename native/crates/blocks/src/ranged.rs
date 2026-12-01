@@ -62,8 +62,8 @@ pub fn pack(cols: &[&[i64]], split: &[u32], kind: u32) -> Block {
     let words: usize = choices.iter().flatten().map(|ch| ch.bytes() + 2 * 64).sum();
     let descr = size_of::<Columns>() + arity * size_of::<RangedCol>() + choices.iter().map(Vec::len).sum::<usize>() * size_of::<IntCol>();
     let block = crate::alloc::host(kind, descr + words + 512);
-    let root: *mut Columns = block.alloc_t(1);
-    let rc: *mut RangedCol = block.alloc_t(arity.max(1));
+    let root: *mut Columns = block.alloc_t_zeroed(1);
+    let rc: *mut RangedCol = block.alloc_t_zeroed(arity.max(1));
     /// One range of a column to pack, in parallel with the others: its column, its range there, its encoding, and its
     /// words laid out in the block (`IntCol::lay_out`).
     struct Job<'a> {
@@ -82,7 +82,7 @@ pub fn pack(cols: &[&[i64]], split: &[u32], kind: u32) -> Block {
             (*col).n = n as u32;
             (*col).split = split[c];
             (*col).parts = parts(c) as u32;
-            let ic: *mut IntCol = block.alloc_t(ch.len().max(1));
+            let ic: *mut IntCol = block.alloc_t_zeroed(ch.len().max(1));
             for (k, choice) in ch.iter().enumerate() {
                 let (data, runs) = IntCol::lay_out(ic.add(k), &block, choice);
                 jobs.push(Job { col: c, range: k, choice, data, runs });

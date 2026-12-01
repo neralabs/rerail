@@ -91,7 +91,7 @@ impl<T: Default> Desc<T> {
     pub fn new(block: &std::sync::Arc<Block>) -> Self {
         #[cfg(not(target_family = "wasm"))]
         {
-            let p: *mut T = block.try_alloc_t(1).expect("a batch's block holds its projection");
+            let p: *mut T = block.try_alloc_t_zeroed(1).expect("a batch's block holds its projection");
             // SAFETY: just allocated for this alone.
             unsafe { p.write(T::default()) };
             Desc { p, _block: std::sync::Arc::clone(block) }

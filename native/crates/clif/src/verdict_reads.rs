@@ -226,7 +226,7 @@ mod tests {
     fn a_verdict_kept_is_found(w: &Reads, r: &Reads) {
         let spec = Spec::new(3, 4, 32);
         let block = Block::anon(kind::SCRATCH, spec.bytes() + 4096);
-        let at = block.alloc(spec.bytes(), 64);
+        let at = block.alloc_zeroed(spec.bytes(), 64);
         // SAFETY: the cache's bytes, in the block, read by no one else.
         let buf = unsafe { std::slice::from_raw_parts_mut(block.ptr::<u8>(at), spec.bytes()) };
         spec.init(buf).unwrap();
@@ -264,7 +264,7 @@ mod tests {
         use crate::view::cache::{Counts, LEN, PAYLOAD};
         let spec = Spec::arena(3, 16, 1024, 256);
         let block = Block::anon(kind::SCRATCH, spec.bytes() + 4096);
-        let at = block.alloc(spec.bytes(), 256);
+        let at = block.alloc_zeroed(spec.bytes(), 256);
         // SAFETY: the cache's bytes, in the block, read by no one else.
         let buf = unsafe { std::slice::from_raw_parts_mut(block.ptr::<u8>(at), spec.bytes()) };
         spec.init(buf).unwrap();

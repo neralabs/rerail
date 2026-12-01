@@ -156,13 +156,13 @@ pub trait IntColW {
             (*this).slope = e.slope;
             (*this).rmin = e.rmin;
             if e.tag != CONST {
-                let d: *mut u64 = block.alloc_t(e.data.len());
+                let d: *mut u64 = block.alloc_t_zeroed(e.data.len());
                 // The column's encoding, as `encode` made it, written once into its block.
                 std::ptr::copy_nonoverlapping(e.data.as_ptr(), d, e.data.len());
                 block.span(&raw const (*this).data, d, e.data.len());
             }
             if !e.runs.is_empty() {
-                let r: *mut u64 = block.alloc_t(e.runs.len());
+                let r: *mut u64 = block.alloc_t_zeroed(e.runs.len());
                 // Its runs, the same.
                 std::ptr::copy_nonoverlapping(e.runs.as_ptr(), r, e.runs.len());
                 block.span(&raw const (*this).runs, r, e.runs.len());
@@ -189,13 +189,13 @@ pub trait IntColW {
             if c.tag == CONST {
                 return (&mut [], &mut []);
             }
-            let d: *mut u64 = block.alloc_t(c.data_words);
+            let d: *mut u64 = block.alloc_t_zeroed(c.data_words);
             block.span(&raw const (*this).data, d, c.data_words);
             let data = std::slice::from_raw_parts_mut(d, c.data_words);
             if c.runs_words == 0 {
                 return (data, &mut []);
             }
-            let r: *mut u64 = block.alloc_t(c.runs_words);
+            let r: *mut u64 = block.alloc_t_zeroed(c.runs_words);
             block.span(&raw const (*this).runs, r, c.runs_words);
             (data, std::slice::from_raw_parts_mut(r, c.runs_words))
         }
@@ -316,7 +316,7 @@ mod tests {
         for v in &cases {
             let e = encode(v);
             let block = crate::block::Block::anon(crate::block::kind::FACTS, 1 << 20);
-            let p: *mut IntCol = block.alloc_t(1);
+            let p: *mut IntCol = block.alloc_t_zeroed(1);
             unsafe { IntCol::place(p, &block, &e) };
             let c = unsafe { &*p };
             let got: Vec<i64> = (0..v.len()).map(|i| c.get(i)).collect();
@@ -351,8 +351,8 @@ mod tests {
                 let others = choose(v);
                 assert!(c.bytes() < others.bytes() && others.tag != DICT, "{c:?} against {others:?}");
                 let block = crate::block::Block::anon(crate::block::kind::FACTS, 8 << 20);
-                let p: *mut IntCol = block.alloc_t(1);
-                let words: *mut u64 = block.alloc_t(c.data_words + c.runs_words);
+                let p: *mut IntCol = block.alloc_t_zeroed(1);
+                let words: *mut u64 = block.alloc_t_zeroed(c.data_words + c.runs_words);
                 let (data, runs) = unsafe { IntCol::lay_out_at(p, &block, words, c) };
                 write(c, v, data, runs, dict);
                 let col = unsafe { &*p };
@@ -377,8 +377,8 @@ mod tests {
         assert_ne!(tag(&sorted), DICT);
         for_reads(&cases[0][..], |c, _, dict| {
             let block = crate::block::Block::anon(crate::block::kind::FACTS, 8 << 20);
-            let p: *mut IntCol = block.alloc_t(1);
-            let words: *mut u64 = block.alloc_t(c.data_words + c.runs_words);
+            let p: *mut IntCol = block.alloc_t_zeroed(1);
+            let words: *mut u64 = block.alloc_t_zeroed(c.data_words + c.runs_words);
             let (data, runs) = unsafe { IntCol::lay_out_at(p, &block, words, c) };
             write(c, &sorted, data, runs, dict);
             let col = unsafe { &*p };
@@ -417,7 +417,7 @@ mod tests {
             assert_eq!((a.tag, a.bits, a.nruns), (b.tag, b.bits, b.nruns));
             assert!(a.data == b.data && a.runs == b.runs, "{} words differ", a.tag);
             let block = crate::block::Block::anon(crate::block::kind::FACTS, 8 << 20);
-            let p: *mut IntCol = block.alloc_t(1);
+            let p: *mut IntCol = block.alloc_t_zeroed(1);
             unsafe { IntCol::place(p, &block, &b) };
             let c = unsafe { &*p };
             assert!((0..n).all(|i| c.get(i) == v[i]), "{} reads back", c.tag_name());
@@ -470,14 +470,14 @@ mod tests {
             let g = Choice { tag: GROUPS, data_words: data.len(), runs_words: runs.len(), ..groups_choice(v) };
             write(&g, v, &mut data, &mut runs, &[]);
             let block = crate::block::Block::anon(crate::block::kind::FACTS, 64 << 20);
-            let p: *mut IntCol = block.alloc_t(1);
+            let p: *mut IntCol = block.alloc_t_zeroed(1);
             let e = Encoded { tag: g.tag, bits: g.bits, rbits: g.rbits, nruns: g.nruns, base: g.base, slope: 0, rmin: 0, n: g.n, data, runs };
             unsafe { IntCol::place(p, &block, &e) };
             let col = unsafe { &*p };
             assert!((0..v.len()).all(|i| col.get(i) == v[i]), "groups reads back ({} chose {})", v.len(), TAG_NAMES[c.tag as usize]);
         }
         let block = crate::block::Block::anon(crate::block::kind::FACTS, 16 << 20);
-        let p: *mut IntCol = block.alloc_t(1);
+        let p: *mut IntCol = block.alloc_t_zeroed(1);
         unsafe { IntCol::place(p, &block, &encode(&sorted)) };
         let d = unsafe { &*p }.dec();
         for _ in 0..2000 {
@@ -527,7 +527,7 @@ mod tests {
         for v in &cases {
             let e = encode(v);
             let block = crate::block::Block::anon(crate::block::kind::FACTS, 1 << 20);
-            let p: *mut IntCol = block.alloc_t(1);
+            let p: *mut IntCol = block.alloc_t_zeroed(1);
             unsafe { IntCol::place(p, &block, &e) };
             let d = unsafe { &*p }.dec();
             let n = v.len();

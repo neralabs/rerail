@@ -496,8 +496,8 @@ impl Directory {
     }
 
     fn adopt_new(&mut self, b: Block, body: usize, file: Option<PathBuf>) -> BlockId {
-        assert_eq!(b.alloc(BODY_AT - gens::REFS_AT, 64), gens::REFS_AT, "a new block's first allocation is its reference table");
-        assert_eq!(b.alloc(body.max(8), 64), BODY_AT, "and its body follows");
+        assert_eq!(b.alloc_zeroed(BODY_AT - gens::REFS_AT, 64), gens::REFS_AT, "a new block's first allocation is its reference table");
+        assert_eq!(b.alloc_zeroed(body.max(8), 64), BODY_AT, "and its body follows");
         // Its reference table is its filler's (AD-003 A4): a new block's bytes are zero, which refers to nothing.
         let b = Arc::new(b);
         let weak = Arc::downgrade(&b);

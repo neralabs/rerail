@@ -509,9 +509,9 @@ type Job<'a> = (&'a Choice, JobVals<'a>, &'a mut [u64], &'a mut [u64]);
 /// Places `plan` in `block` (open): its descriptor first, then its columns' words, all from one point on, so the
 /// packed relation is one contiguous range of the block (decision 0456 K4: it moves by `memcpy`).
 fn place_at(block: &Block, plan: &Plan, okey: &[u16]) -> *mut Packed {
-    let p: *mut Packed = block.alloc_t(1);
-    let cp: *mut PCol = block.alloc_t(plan.arity);
-    let ip: *mut PIndex = block.alloc_t(plan.indexes.len().max(1));
+    let p: *mut Packed = block.alloc_t_zeroed(1);
+    let cp: *mut PCol = block.alloc_t_zeroed(plan.arity);
+    let ip: *mut PIndex = block.alloc_t_zeroed(plan.indexes.len().max(1));
     let n = plan.n;
     let mut jobs: Vec<Job> = Vec::new();
     unsafe {
