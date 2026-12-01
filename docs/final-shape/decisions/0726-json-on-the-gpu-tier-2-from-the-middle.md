@@ -1044,6 +1044,46 @@ What Part 2b's data asks of memory at 200 MB of short strings: about 0.5 to 0.7 
 source bytes at records, a 300 MB tape), 2 to 2.5 ms on the GB10 and about 1 ms on the M5 Max. The new kernel takes
 16.8 ms and 29.3 ms, the old 15.3 and 8.0.
 
+### 31. Part 2b v2 reads Part 1's output as streams: a window a turn, its reads a turn ahead (2026-12-01)
+
+A SIMD group decodes each turn's records from Part 1's lane blocks together: a lane a block, its words loaded at once
+(the record mask, the token-bearing masks, the block's token rank and its chunk's token base), the blocks' record
+counts scanned, and each block's records' starts and token places put in threadgroup memory (the turn's 64 records,
+the one before and the one after: 66 entries each). A round of blocks without a record (a long token's) is passed by
+the ranks. A chunk's first record is found from its run's span word by one round of the group back over the masks.
+The per-lane cursor, its forward select and its back seek are gone. The next turn's first round of blocks, its run's
+words and the lanes' records' places are loaded while a turn works. The tape blocks' rooms a turn writes (four, from
+the one holding the node before its first) are read once by the group into threadgroup memory, bounded by the file's
+blocks; a close further back reads the writer's table.
+
+Part 2b at 200 MB, against the old Part 2b in the same run:
+
+| GPU | ordinary | short strings |
+|---|---|---|
+| GB10 (spark2, a big core pinned) | 18.2 ms (24.3 at §29; old 72.5) | 11.7 ms (16.8; old 15.3) |
+| M5 Max (this Mac, load average 31 to 40) | 44.8 (old 52.6) | 30.8 (old 15.9) |
+| M3 Max | 55.7 (62.4; old 72.1) | 40.1 (47.8; old 18.9) |
+
+On the GB10, each step: the window 19.3 and 12.7 ms, its block's words loaded at once and a chunk's first found by
+the group 18.4 and 11.9, the reads ahead 18.3 and 11.8, the rooms 18.2 and 11.7 (the rooms within noise). By the
+kernel's clock (GB10, 20 MB, a turn of 64 records):
+
+| part | short strings | ordinary |
+|---|---|---|
+| the window (decode, the record before) | 6,288 cycles (28%) | 5,937 (18%) |
+| the rest of the start | 2,549 (11%) | 2,416 (7%) |
+| map, without tokens | 2,034 (9%) | 3,600 (11%) |
+| map, its records' tokens | 375 (1%) | 1,038 (3%) |
+| the scans | 1,559 (7%) | 1,401 (4%) |
+| the walks back and the frames | 4,811 (22%) | 5,688 (17%) |
+| write | 4,067 (18%) | 11,933 (37%) |
+
+A short-strings turn is about 22,000 cycles (34,000 at §30): the map's records and tokens fell from 8,500 to 2,400
+and the locate and the start from 12,500 to 8,800. The window itself is the largest part of a short-strings turn: a
+lane writes its block's records into the window one at a time (up to a block's 16), and the group waits on the
+slowest lane's. On the Apple GPUs the change is smaller (the M3 Max 11 to 16%), and short strings stay slower than
+the old kernel there.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
