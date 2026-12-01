@@ -1,0 +1,135 @@
+/**
+ * C3, shell writes (`.plan-release-journeys.md`, Task 12). In a React and TypeScript repository with the candidate set
+ * up in Claude Code and Cursor, a person creates a rule and adds a worktree of the repository beside the checkout. Each
+ * coding agent's session, started in the main checkout, writes files with a command in its shell:
+ *
+ * - a file in the checkout is checked at the command's result, and the steer comes in the answer to that result (#865);
+ * - a file in the other worktree, by a command that runs there (the hook names that folder), is recorded as the
+ *   session's and steers it: the walk of the repository's worktrees finds it after the hook answers, so the steer
+ *   comes with the session's next call;
+ * - known bug #1030: a command that runs in the checkout and starts with `cd <other worktree> &&` writes a file there,
+ *   and Rerail records it as no session's, in Log, so its writer is not steered.
+ *
+ * Only the session's own (ongoing) findings count: a scan runs in Log and never steers.
+ */
+import { existsSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { auditSettled, awaitFindings, type RecordedFinding } from "../support/audit.js";
+import { CORE_PACKAGE } from "../support/candidate-set.js";
+import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
+import { daemonClient } from "../support/daemon-client.js";
+import { setUpRerail } from "../support/install.js";
+import { knownBug } from "../support/known-bugs.js";
+import { journeyCandidate } from "../support/run-config.js";
+import { createSandbox, type Sandbox } from "../support/sandbox.js";
+import { inFolderCommand, scriptedSession, shellWriteCommand, type Host, type ScriptedSession } from "../support/scripted-agent.js";
+import { gitAsPerson, useGitIdentity } from "../support/situations.js";
+
+/** npx downloads core and its engine package. */
+const SETUP_TIMEOUT_MS = 1_200_000;
+const STEP_TIMEOUT_MS = 300_000;
+
+const HOSTS: Host[] = ["claude-code", "cursor"];
+const RULE: CreatedRule = { id: "local:journey-shell-call", marker: "shellCall", mode: "steer" };
+const BREAKS = `${RULE.marker}();\n`;
+
+interface Violation {
+  ruleId: string;
+  path: string | null;
+  sessionId: string | null;
+  logged: boolean;
+}
+
+/** Whose a finding is, and whether it was only logged. */
+const owner = (finding: { sessionId: string | null; logged: boolean }): { sessionId: string | null; logged: boolean } => ({ sessionId: finding.sessionId, logged: finding.logged });
+
+describe("files a coding agent writes with a shell command", () => {
+  let sandbox: Sandbox | undefined;
+  let failed = false;
+
+  const installed = (): Sandbox => {
+    if (sandbox === undefined) throw new Error("the sandbox was not set up");
+    return sandbox;
+  };
+  /** The worktree of the repository beside the checkout. */
+  const other = (): string => realpathSync(join(installed().root, "other"));
+  const api = () => daemonClient(installed());
+  const violations = async (query: Record<string, string>): Promise<Violation[]> =>
+    (await api().get<{ violations: Violation[] }>("/api/violations", { ruleId: RULE.id, since: "0", limit: "200", ...query })).violations;
+  const inSession = async (host: Host, sessionId: string, run: (session: ScriptedSession) => Promise<void>): Promise<void> => {
+    const session = scriptedSession(installed(), host, sessionId);
+    await session.start();
+    try {
+      await run(session);
+    } finally {
+      await session.stop();
+    }
+  };
+
+  beforeAll(async () => {
+    // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
+    failed = true;
+    const candidate = await journeyCandidate();
+    sandbox = await createSandbox({ name: "shell-writes" });
+    sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
+    await setUpRerail(sandbox, { version: candidate.core, agents: HOSTS });
+    await addCreatedRule(sandbox, RULE);
+    useGitIdentity(sandbox);
+    gitAsPerson(sandbox, ["worktree", "add", "-q", "--detach", join(sandbox.root, "other"), "HEAD"]);
+    failed = false;
+  }, SETUP_TIMEOUT_MS);
+
+  afterEach((context) => {
+    if (context.task.result?.state === "fail") failed = true;
+  });
+
+  afterAll(async () => {
+    if (sandbox === undefined) return;
+    await sandbox.rerail(["daemon", "stop"]);
+    if (failed) console.error(`shell-writes failed; its sandbox is kept at ${sandbox.root}`);
+    await sandbox.close({ keepFiles: failed });
+  }, 120_000);
+
+  for (const host of HOSTS) {
+    it(`${host}: a file written by a shell command is checked at the command's result, and steers the session (#865)`, async () => {
+      const sessionId = `shell-writes-${host}`;
+      await inSession(host, sessionId, async (session) => {
+        const written = await session.write(`src/shell-${host}.ts`, BREAKS, { via: "shell" });
+        expect(written.steeredAtResult, `${RULE.id} steers ${host} in the answer to the command's result:\n${written.output}`).toBe(true);
+        expect(written.output).toContain(RULE.id);
+        await auditSettled(api(), sessionId);
+      });
+      const own = await violations({ sessionId });
+      expect(own.map((each) => ({ path: each.path, logged: each.logged })), "the session's own findings of the rule").toEqual([{ path: expect.stringMatching(new RegExp(`shell-${host}\\.ts$`, "u")), logged: false }]);
+    }, STEP_TIMEOUT_MS);
+
+    it(`${host}: a file a shell command writes in another worktree, running there, is the session's and steers it`, async () => {
+      const sessionId = `shell-writes-other-${host}`;
+      const since = Date.now();
+      await inSession(host, sessionId, async (session) => {
+        const written = await session.write(`src/other-${host}.ts`, BREAKS, { via: "shell", cwd: other() });
+        const found = await awaitFindings(api(), { ruleId: RULE.id, since }, `other-${host}.ts`);
+        expect(found.map(owner), "who the finding is recorded for").toEqual([{ sessionId, logged: false }]);
+        const next = await session.shell("git status --short", { cwd: other() });
+        expect(written.steered || next.steered, `${RULE.id} steers ${host} for its write in the other worktree:\n${written.output}\n${next.output}`).toBe(true);
+      });
+    }, STEP_TIMEOUT_MS);
+  }
+
+  knownBug(1030, "a `cd <other worktree> && …` shell write is recorded as no session's, so its writer is not steered", async (bug) => {
+    const sessionId = "shell-writes-cd";
+    const since = Date.now();
+    const file = join(other(), "src", "cdWrite.ts");
+    let found: RecordedFinding[] = [];
+    await inSession("claude-code", sessionId, async (session) => {
+      // One command, run where the session started: it moves to the other worktree, then writes there.
+      const ran = await session.shell(inFolderCommand("claude-code", other(), shellWriteCommand("claude-code", join("src", "cdWrite.ts"), BREAKS)));
+      expect(ran.status, `${ran.stdout}\n${ran.stderr}`).toBe(0);
+      expect(existsSync(file), `the command wrote ${file}`).toBe(true);
+      // The bug's precondition: the write is checked and recorded, for whoever Rerail takes it to be.
+      found = await awaitFindings(api(), { ruleId: RULE.id, since }, "cdWrite.ts");
+    });
+    bug.expectFixed(() => expect(found.map(owner), `who ${file}'s finding is recorded for`).toEqual([{ sessionId, logged: false }]));
+  }, STEP_TIMEOUT_MS);
+});

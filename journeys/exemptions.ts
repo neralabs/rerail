@@ -14,4 +14,5 @@ export const EXEMPT: { [K in keyof Covers]-?: Record<string, string> } = {
     omp: "real OMP and Pi sessions run in CI's real-sessions job",
     pi: "real OMP and Pi sessions run in CI's real-sessions job",
   },
+  situations: {},
 };

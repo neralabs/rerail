@@ -12,6 +12,8 @@ export interface Covers {
   slashCommands?: string[];
   routes?: string[];
   hosts?: string[];
+  /** The situations a session is put in (`support/situations.ts`): where it writes, how, and what came before. */
+  situations?: string[];
 }
 
 export interface JourneyDeclaration {
@@ -34,6 +36,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
       commands: ["setup", "status", "version"],
       routes: ["GET /api/repository", "GET /api/repositories", "GET /api/rule-packs"],
       hosts: ["claude-code", "codex", "cursor"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "write:codex:shell", "write:cursor:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
     },
   },
   {
@@ -44,6 +47,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
       commands: ["update", "update status", "rules add", "packs"],
       routes: ["GET /api/library-rules", "GET /api/rule-packs", "GET /api/rules/activity", "GET /api/sessions", "GET /api/violations"],
       hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:upgraded-from-latest", "network:online"],
     },
   },
   {
@@ -54,13 +58,14 @@ export const JOURNEYS: JourneyDeclaration[] = [
       commands: ["packs", "packs add"],
       routes: ["GET /api/repository/rules", "PUT /api/repository/settings", "GET /api/violations", "GET /api/rules/activity", "GET /api/sessions/{sessionId}"],
       hosts: ["claude-code", "codex", "cursor"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "write:codex:shell", "write:cursor:edit-tool", "before:new", "sessions:one", "install:fresh", "network:online"],
     },
   },
   {
     id: "commands",
     file: "generated/commands.journey.ts",
     tier: "scripted",
-    covers: { commands: runCommands() },
+    covers: { commands: runCommands(), situations: ["install:fresh", "network:online"] },
   },
   {
     id: "slash-commands",
@@ -71,6 +76,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
       slashCommands: ["rerail", "rerail-manage", "rerail-create", "rerail-stop", "rerail-start", "rerail-update", "rerail-uninstall", "rerail-help", "rerail-show-me", "rerail-bug-report"],
       routes: ["GET /api/violations", "GET /api/sessions/{sessionId}"],
       hosts: ["claude-code", "codex", "cursor"],
+      situations: ["where:main-checkout", "before:clean", "sessions:one", "install:fresh", "network:online"],
     },
   },
   {
@@ -81,6 +87,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
       commands: ["rules test", "rules add", "rules show", "session"],
       routes: ["GET /api/library-rules", "GET /api/repository/rules"],
       hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
     },
   },
   {
@@ -91,13 +98,18 @@ export const JOURNEYS: JourneyDeclaration[] = [
       commands: ["packs add", "packs recommend"],
       routes: ["GET /api/rule-packs/recommendations", "PUT /api/repository/attachments"],
       hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
     },
   },
   {
     id: "pack-upgrade",
     file: "flows/pack-upgrade.journey.ts",
     tier: "scripted",
-    covers: { commands: ["packs", "packs add", "packs update", "packs remove"], routes: ["GET /api/rule-packs", "GET /api/repository/rules"] },
+    covers: {
+      commands: ["packs", "packs add", "packs update", "packs remove"],
+      routes: ["GET /api/rule-packs", "GET /api/repository/rules"],
+      situations: ["before:new", "install:fresh", "network:online"],
+    },
   },
   {
     id: "feedback",
@@ -107,6 +119,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
       commands: ["feedback", "feedback list"],
       routes: ["GET /api/violations"],
       hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
     },
   },
   {
@@ -117,6 +130,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
       commands: ["rules export", "rules import"],
       routes: ["GET /api/repository/rules", "PUT /api/repository/settings", "GET /api/violations"],
       hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
     },
   },
   {
@@ -127,6 +141,48 @@ export const JOURNEYS: JourneyDeclaration[] = [
       commands: ["install", "setup", "rules show"],
       routes: ["GET /api/repositories", "GET /api/library-rules", "GET /api/sessions", "GET /api/violations"],
       hosts: ["claude-code", "codex", "cursor"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
+    },
+  },
+  {
+    id: "worktree",
+    file: "flows/worktree.journey.ts",
+    tier: "scripted",
+    covers: {
+      commands: ["session"],
+      routes: ["GET /api/repository/rules", "GET /api/violations", "GET /api/audits", "GET /api/sessions/{sessionId}"],
+      hosts: ["claude-code"],
+      situations: ["where:main-checkout", "where:linked-worktree", "write:claude-code:edit-tool", "write:claude-code:shell", "write:git-command", "before:old-violations", "sessions:one", "install:fresh", "network:online"],
+    },
+  },
+  {
+    id: "old-violations",
+    file: "flows/old-violations.journey.ts",
+    tier: "scripted",
+    covers: {
+      routes: ["GET /api/violations", "GET /api/sessions/{sessionId}"],
+      hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "write:claude-code:shell", "write:git-command", "before:old-violations", "sessions:two", "install:fresh", "network:online"],
+    },
+  },
+  {
+    id: "shell-writes",
+    file: "flows/shell-writes.journey.ts",
+    tier: "scripted",
+    covers: {
+      routes: ["GET /api/violations", "GET /api/sessions/{sessionId}"],
+      hosts: ["claude-code", "cursor"],
+      situations: ["where:main-checkout", "where:other-worktree", "write:claude-code:shell", "write:cursor:shell", "before:clean", "sessions:one", "install:fresh", "network:online"],
+    },
+  },
+  {
+    id: "noisy-rule",
+    file: "flows/noisy-rule.journey.ts",
+    tier: "scripted",
+    covers: {
+      routes: ["GET /api/violations", "GET /api/sessions/{sessionId}", "PUT /api/repository/settings"],
+      hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
     },
   },
 ];

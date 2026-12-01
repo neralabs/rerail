@@ -1,22 +1,47 @@
 /**
  * A coding-agent session driven by code: the hook commands set-up registered in the host's own configuration, run as
  * the host runs them, with each event in the payload shape the host sends (the shapes `test/hosts/<host>/` and
- * `fixtures/host/hook-payloads/` record). Each `write` is one turn: the prompt, the tool call's pre event, the file
- * written to disk, the post event, and the turn's end. Codex writes files with its shell tool, which its hooks see, so
- * its write is a shell call (`ObservedFileWrite` in `src/engine/adapter-contract.ts`); Claude Code and Cursor use their
- * Write tool.
+ * `fixtures/host/hook-payloads/` record). Each `write` or `shell` is one turn: the prompt, the tool call's pre event,
+ * the call's real effect on disk, the post event with its result, and the turn's end.
+ *
+ * A file is written by the host's edit tool or by a command in its shell. Each host's own way is the one its hooks see
+ * (`ObservedFileWrite` in `src/engine/adapter-contract.ts`): Codex's shell, Claude Code's and Cursor's Write tool. A
+ * shell call runs its command for real, in the shell the host runs it in: POSIX `sh`, Git Bash for Claude Code on
+ * Windows, and PowerShell for Codex and Cursor on Windows. Each call may name the folder it runs in (`cwd`), as a host's
+ * hook names the folder a call runs in; the session's own folder is where it started.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { runProgram } from "./process.js";
+import { runProgram, type ProgramResult } from "./process.js";
 import type { Sandbox } from "./sandbox.js";
 
 export type Host = "claude-code" | "codex" | "cursor";
 
+/** How a coding agent writes a file: its edit tool, or a command in its shell. */
+export type WriteKind = "edit-tool" | "shell";
+
+/** What one turn's hooks answered. */
+export interface TurnResult {
+  /** Whether a hook of the turn steered the agent. */
+  steered: boolean;
+  /** Whether the answer to the tool call's result steered it: the check at the call's result, before the turn ended. */
+  steeredAtResult: boolean;
+  /** Every hook's answer in the turn, in order. */
+  output: string;
+}
+
+/** A shell call's turn, with what its command printed and its exit status. */
+export interface ShellResult extends TurnResult, ProgramResult {}
+
 export interface ScriptedSession {
   start(): Promise<void>;
-  /** Writes `text` to `path` (relative to the repository) in one turn; `steered` when a hook of that turn steered the agent. */
-  write(path: string, text: string): Promise<{ steered: boolean; output: string }>;
+  /**
+   * Writes `text` to `path` in one turn, by `via` (the host's own way by default). A relative `path` is in the folder
+   * the call runs in, `cwd`, which is the session's folder by default.
+   */
+  write(path: string, text: string, options?: { via?: WriteKind; cwd?: string }): Promise<TurnResult>;
+  /** Runs `command` in the host's shell as one tool call, in `cwd` (the session's folder by default). */
+  shell(command: string, options?: { cwd?: string }): Promise<ShellResult>;
   stop(): Promise<void>;
 }
 
@@ -80,48 +105,105 @@ function registeredHook(home: string, host: Host, event: string): HookEntry {
   return entry;
 }
 
-/** The events of one turn that writes a file, in the host's names and payload shapes. */
-interface HostEvents {
-  start: Array<Record<string, unknown>>;
-  turn(write: { path: string; text: string; before: string | undefined; index: number }): { before: Array<Record<string, unknown>>; after: Array<Record<string, unknown>> };
-  stop: Array<Record<string, unknown>>;
+type Payload = Record<string, unknown>;
+
+/** The tool call of a turn: the edit tool writing a file, or a command in the shell. */
+type ToolCall = { tool: "edit-tool"; path: string; text: string; before: string | undefined } | { tool: "shell"; command: string };
+
+/** The events of one turn, in the host's names and payload shapes: those before the call, its result's, and the end. */
+interface TurnEvents {
+  before: Payload[];
+  result(outcome: ProgramResult): Payload;
+  end: Payload[];
 }
 
-/** A shell command that writes `text` to `path`, as Codex's shell tool would run it. */
-function shellWrite(path: string, text: string): string {
-  return `cat > '${path.replaceAll("'", "'\\''")}' <<'RERAIL_EOF'\n${text}RERAIL_EOF`;
+interface HostEvents {
+  start: Payload[];
+  turn(call: ToolCall, index: number, cwd: string): TurnEvents;
+  stop: Payload[];
+}
+
+/** The person's prompt that asks for the call. */
+function promptFor(call: ToolCall): string {
+  return call.tool === "shell" ? `Run ${call.command}` : `Write ${call.path}.`;
+}
+
+/** Each host's own way to write a file so that its hooks see it (`ObservedFileWrite`). */
+const OWN_WRITE: Record<Host, WriteKind> = { "claude-code": "edit-tool", codex: "shell", cursor: "edit-tool" };
+
+/** The shell `host` runs its commands in on `platform`: PowerShell for Codex and Cursor on Windows, else a POSIX shell. */
+function hostShell(host: Host, platform: NodeJS.Platform): "posix" | "powershell" {
+  return platform === "win32" && host !== "claude-code" ? "powershell" : "posix";
+}
+
+const posixQuoted = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+const powershellQuoted = (value: string): string => `'${value.replaceAll("'", "''")}'`;
+/** A path as Git Bash on Windows takes it, with forward slashes; as it is elsewhere. */
+const posixPath = (path: string, platform: NodeJS.Platform): string => (platform === "win32" ? path.replaceAll("\\", "/") : path);
+
+/**
+ * A command in `host`'s shell that writes exactly `text` to `path`, relative to the folder it runs in or absolute:
+ * `printf` in a POSIX shell, `WriteAllText` (UTF-8, no byte order mark) in PowerShell.
+ */
+export function shellWriteCommand(host: Host, path: string, text: string, platform: NodeJS.Platform = process.platform): string {
+  if (hostShell(host, platform) === "powershell") {
+    return `[System.IO.File]::WriteAllText($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(${powershellQuoted(path)}), ${powershellQuoted(text)})`;
+  }
+  return `printf '%s' ${posixQuoted(text)} > ${posixQuoted(posixPath(path, platform))}`;
+}
+
+/** `command`, run in `folder` by one command line that moves there first: `cd <folder> && …`, or PowerShell's `Set-Location`. */
+export function inFolderCommand(host: Host, folder: string, command: string, platform: NodeJS.Platform = process.platform): string {
+  if (hostShell(host, platform) === "powershell") return `Set-Location -LiteralPath ${powershellQuoted(folder)}; ${command}`;
+  return `cd ${posixQuoted(posixPath(folder, platform))} && ${command}`;
+}
+
+/** How `host` starts `command` in its shell on `platform`: `sh -c`, Git Bash's `bash -c` on Windows, or PowerShell's `-Command`. */
+export function shellSpawn(host: Host, command: string, platform: NodeJS.Platform): { file: string; args: string[] } {
+  if (hostShell(host, platform) === "powershell") return { file: "powershell.exe", args: [...POWERSHELL, command] };
+  return { file: platform === "win32" ? "bash" : "sh", args: ["-c", command] };
+}
+
+/** The result Claude Code's tool gives: a Write's new file or replaced one (`claudeCodeEditResult` reads it), or Bash's output. */
+function claudeResponse(call: ToolCall, outcome: ProgramResult): Payload {
+  if (call.tool === "shell") return { stdout: outcome.stdout, stderr: outcome.stderr, interrupted: false, isImage: false, noOutputExpected: false };
+  return call.before === undefined
+    ? { type: "create", filePath: call.path, content: call.text, structuredPatch: [], originalFile: null }
+    : { type: "update", filePath: call.path, content: call.text, structuredPatch: [], originalFile: call.before };
 }
 
 function claudeEvents(sessionId: string, cwd: string, transcript: string): HostEvents {
-  const common = { session_id: sessionId, transcript_path: transcript, cwd };
+  const common = { session_id: sessionId, transcript_path: transcript };
   return {
-    start: [{ ...common, hook_event_name: "SessionStart", source: "startup" }],
-    turn: ({ path, text, before, index }) => {
-      const turn = { ...common, prompt_id: `prompt-${index}`, permission_mode: "default" };
-      const call = { ...turn, tool_name: "Write", tool_input: { file_path: path, content: text }, tool_use_id: `toolu_journey_${index}` };
-      // The result Claude Code's Write gives (`claudeCodeEditResult` reads it): a new file, or one it replaced.
-      const response = before === undefined
-        ? { type: "create", filePath: path, content: text, structuredPatch: [], originalFile: null }
-        : { type: "update", filePath: path, content: text, structuredPatch: [], originalFile: before };
+    start: [{ ...common, cwd, hook_event_name: "SessionStart", source: "startup" }],
+    turn: (call, index, callCwd) => {
+      // Claude Code's `cwd` follows the shell's folder, so every event of the turn names the folder the call runs in.
+      const turn = { ...common, cwd: callCwd, prompt_id: `prompt-${index}`, permission_mode: "default" };
+      const tool = call.tool === "shell"
+        ? { tool_name: "Bash", tool_input: { command: call.command, description: "Run a command" } }
+        : { tool_name: "Write", tool_input: { file_path: call.path, content: call.text } };
+      const pre = { ...turn, ...tool, tool_use_id: `toolu_journey_${index}` };
       return {
-        before: [{ ...turn, hook_event_name: "UserPromptSubmit", prompt: `Write ${path}.` }, { ...call, hook_event_name: "PreToolUse" }],
-        after: [{ ...call, hook_event_name: "PostToolUse", tool_response: response }, { ...turn, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Done." }],
+        before: [{ ...turn, hook_event_name: "UserPromptSubmit", prompt: promptFor(call) }, { ...pre, hook_event_name: "PreToolUse" }],
+        result: (outcome) => ({ ...pre, hook_event_name: "PostToolUse", tool_response: claudeResponse(call, outcome) }),
+        end: [{ ...turn, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Done." }],
       };
     },
-    stop: [{ ...common, hook_event_name: "SessionEnd", reason: "other" }],
+    stop: [{ ...common, cwd, hook_event_name: "SessionEnd", reason: "other" }],
   };
 }
 
 function codexEvents(sessionId: string, cwd: string): HostEvents {
-  const common = { session_id: sessionId, cwd };
   return {
-    start: [{ ...common, hook_event_name: "SessionStart", source: "startup" }],
-    turn: ({ path, text, index }) => {
-      const turn = { ...common, turn_id: `turn-${index}` };
-      const call = { ...turn, tool_name: "Bash", tool_use_id: `call_journey_${index}`, tool_input: { command: shellWrite(path, text) } };
+    start: [{ session_id: sessionId, cwd, hook_event_name: "SessionStart", source: "startup" }],
+    turn: (call, index, callCwd) => {
+      if (call.tool !== "shell") throw new Error("Codex's hooks do not see its edit tool (apply_patch): Codex writes a file with its shell");
+      const turn = { session_id: sessionId, cwd: callCwd, turn_id: `turn-${index}` };
+      const pre = { ...turn, tool_name: "Bash", tool_use_id: `call_journey_${index}`, tool_input: { command: call.command } };
       return {
-        before: [{ ...turn, hook_event_name: "UserPromptSubmit", prompt: `Write ${path}.` }, { ...call, hook_event_name: "PreToolUse" }],
-        after: [{ ...call, hook_event_name: "PostToolUse", tool_response: "" }, { ...turn, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Done." }],
+        before: [{ ...turn, hook_event_name: "UserPromptSubmit", prompt: promptFor(call) }, { ...pre, hook_event_name: "PreToolUse" }],
+        result: (outcome) => ({ ...pre, hook_event_name: "PostToolUse", tool_response: outcome.stdout }),
+        end: [{ ...turn, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Done." }],
       };
     },
     // Codex has no session end event.
@@ -133,12 +215,17 @@ function cursorEvents(sessionId: string, cwd: string): HostEvents {
   const common = { conversation_id: sessionId, model: "default", cursor_version: "1.7.2", workspace_roots: [cwd], user_email: null, transcript_path: null };
   return {
     start: [{ ...common, hook_event_name: "sessionStart" }],
-    turn: ({ path, text, index }) => {
+    turn: (call, index, callCwd) => {
       const turn = { ...common, generation_id: `generation-${index}` };
-      const call = { ...turn, cwd, tool_name: "Write", tool_use_id: `tool-journey-${index}`, tool_input: { file_path: path, content: text } };
+      const tool = call.tool === "shell"
+        ? { tool_name: "Shell", tool_input: { command: call.command } }
+        : { tool_name: "Write", tool_input: { file_path: call.path, content: call.text } };
+      // Cursor names the folder a tool call runs in on its tool events.
+      const pre = { ...turn, cwd: callCwd, ...tool, tool_use_id: `tool-journey-${index}` };
       return {
-        before: [{ ...turn, hook_event_name: "beforeSubmitPrompt", prompt: `Write ${path}.`, attachments: [] }, { ...call, hook_event_name: "preToolUse" }],
-        after: [{ ...call, hook_event_name: "postToolUse", tool_output: "written" }, { ...turn, hook_event_name: "stop", status: "completed", loop_count: 0 }],
+        before: [{ ...turn, hook_event_name: "beforeSubmitPrompt", prompt: promptFor(call), attachments: [] }, { ...pre, hook_event_name: "preToolUse" }],
+        result: (outcome) => ({ ...pre, hook_event_name: "postToolUse", tool_output: call.tool === "shell" ? outcome.stdout : "written" }),
+        end: [{ ...turn, hook_event_name: "stop", status: "completed", loop_count: 0 }],
       };
     },
     stop: [{ ...common, hook_event_name: "sessionEnd", reason: "completed" }],
@@ -148,60 +235,93 @@ function cursorEvents(sessionId: string, cwd: string): HostEvents {
 /** The text a hook's answer carries when it steers the agent: the agent-facing list every host's steer starts with. */
 const STEER = /Rerail found \d+ problems? in your last edit/u;
 
+/** How long one shell call may run: a Git command over the sandbox's small repository takes well under this. */
+const SHELL_TIMEOUT_MS = 120_000;
+
 /** Where a session's last steer is kept: `write` saves the text of each steer there, so a journey can read what the agent was told. */
 export function lastSteerPath(sandbox: Pick<Sandbox, "root">, sessionId: string): string {
   return join(sandbox.root, "steers", `${sessionId}.txt`);
 }
 
-export function scriptedSession(sandbox: Sandbox, host: Host, sessionId: string): ScriptedSession {
-  const cwd = sandbox.repo;
+/** A session of `host` started in `options.cwd`, the sandbox's repository by default. */
+export function scriptedSession(sandbox: Sandbox, host: Host, sessionId: string, options: { cwd?: string } = {}): ScriptedSession {
+  const cwd = options.cwd ?? sandbox.repo;
   const events = host === "claude-code"
     ? claudeEvents(sessionId, cwd, join(sandbox.root, "transcripts", `${sessionId}.jsonl`))
     : host === "codex" ? codexEvents(sessionId, cwd) : cursorEvents(sessionId, cwd);
   const env = sandbox.env({ agent: host, sessionId });
+  // Claude Code runs its hooks with `CLAUDE_PROJECT_DIR`, the folder it was started in, which names the session while
+  // each event's `cwd` follows the shell's folder (`src/setup/registered-hooks.ts` runs them the same way).
+  const hookEnv = host === "claude-code" ? { ...env, CLAUDE_PROJECT_DIR: cwd } : env;
 
   let sentEvents = 0;
   /**
    * Runs the hook registered for the payload's event as the host does, the payload on stdin or, for Cursor on Windows,
    * in a file; each event is kept under `<root>/hook-events`. A hook that fails throws.
    */
-  const send = async (payload: Record<string, unknown>): Promise<string> => {
+  const send = async (payload: Payload): Promise<string> => {
     const event = String(payload.hook_event_name);
     const eventFile = join(sandbox.root, "hook-events", `${host}-${sessionId}-${++sentEvents}.json`);
     mkdirSync(dirname(eventFile), { recursive: true });
     writeFileSync(eventFile, JSON.stringify(payload));
     const spawned = hookSpawn(host, registeredHook(sandbox.home, host, event), process.platform, eventFile);
-    const result = await runProgram(spawned.file, spawned.args, { cwd, env, ...(spawned.stdin ? { input: JSON.stringify(payload) } : {}), timeoutMs: 60_000 });
+    const result = await runProgram(spawned.file, spawned.args, { cwd, env: hookEnv, ...(spawned.stdin ? { input: JSON.stringify(payload) } : {}), timeoutMs: 60_000 });
     if (result.status !== 0) throw new Error(`${host}'s ${event} hook exited ${result.status}:\n${result.stdout}\n${result.stderr}`);
     return result.stdout;
   };
-  const sendAll = async (payloads: Array<Record<string, unknown>>): Promise<string[]> => {
+  const sendAll = async (payloads: Payload[]): Promise<string[]> => {
     const outputs: string[] = [];
     for (const payload of payloads) outputs.push(await send(payload));
     return outputs;
   };
 
   let turns = 0;
+  /** One turn around `call`, run in `callCwd`: the events before it, `perform` (the call's effect), its result, the end. */
+  const turn = async (call: ToolCall, callCwd: string, perform: () => Promise<ProgramResult>): Promise<ShellResult> => {
+    const turnEvents = events.turn(call, ++turns, callCwd);
+    const before = await sendAll(turnEvents.before);
+    const outcome = await perform();
+    const atResult = await send(turnEvents.result(outcome));
+    const end = await sendAll(turnEvents.end);
+    const output = [...before, atResult, ...end].join("\n");
+    const steered = STEER.test(output);
+    if (steered) {
+      const kept = lastSteerPath(sandbox, sessionId);
+      mkdirSync(dirname(kept), { recursive: true });
+      writeFileSync(kept, output);
+    }
+    return { steered, steeredAtResult: STEER.test(atResult), output, ...outcome };
+  };
+  const runShell = (command: string, callCwd: string): Promise<ProgramResult> => {
+    const spawned = shellSpawn(host, command, process.platform);
+    return runProgram(spawned.file, spawned.args, { cwd: callCwd, env, timeoutMs: SHELL_TIMEOUT_MS });
+  };
+
   return {
     start: async () => {
       await sendAll(events.start);
     },
-    write: async (path, text) => {
-      const absolute = isAbsolute(path) ? path : join(cwd, path);
-      const before = existsSync(absolute) ? readFileSync(absolute, "utf8") : undefined;
-      const turn = events.turn({ path: absolute, text, before, index: ++turns });
-      const outputs = await sendAll(turn.before);
+    write: async (path, text, writeOptions = {}) => {
+      const callCwd = writeOptions.cwd ?? cwd;
+      const absolute = isAbsolute(path) ? path : join(callCwd, path);
+      // The folder is there before the call, as when the agent made it in an earlier one.
       mkdirSync(dirname(absolute), { recursive: true });
-      writeFileSync(absolute, text);
-      outputs.push(...(await sendAll(turn.after)));
-      const output = outputs.join("\n");
-      const steered = STEER.test(output);
-      if (steered) {
-        const kept = lastSteerPath(sandbox, sessionId);
-        mkdirSync(dirname(kept), { recursive: true });
-        writeFileSync(kept, output);
+      if ((writeOptions.via ?? OWN_WRITE[host]) === "shell") {
+        const command = shellWriteCommand(host, absolute, text);
+        const { steered, steeredAtResult, output, status, stderr } = await turn({ tool: "shell", command }, callCwd, () => runShell(command, callCwd));
+        if (status !== 0) throw new Error(`${host}'s shell did not write ${absolute}: it exited ${status}\n${stderr}`);
+        return { steered, steeredAtResult, output };
       }
-      return { steered, output };
+      const before = existsSync(absolute) ? readFileSync(absolute, "utf8") : undefined;
+      const { steered, steeredAtResult, output } = await turn({ tool: "edit-tool", path: absolute, text, before }, callCwd, async () => {
+        writeFileSync(absolute, text);
+        return { status: 0, stdout: "", stderr: "" };
+      });
+      return { steered, steeredAtResult, output };
+    },
+    shell: async (command, shellOptions = {}) => {
+      const callCwd = shellOptions.cwd ?? cwd;
+      return await turn({ tool: "shell", command }, callCwd, () => runShell(command, callCwd));
     },
     stop: async () => {
       await sendAll(events.stop);

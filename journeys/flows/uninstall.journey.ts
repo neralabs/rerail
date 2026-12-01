@@ -23,6 +23,7 @@ import { installedInvocations } from "../support/command-files.js";
 import { addCreatedRule, breakingFile, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
+import { knownBug, unfiledBug } from "../support/known-bugs.js";
 import { slashCommands } from "../support/inventories.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
@@ -166,16 +167,21 @@ describe("uninstall keeping a backup, then reinstall", () => {
     expect(commandFilesOf(rerail).filter(existsSync).length, "command files after set-up").toBeGreaterThan(0);
   }, 900_000);
 
-  // TODO(Task 12): knownBug(<issue>) — no documented way to restore the uninstall backup; setup does not restore it.
-  // The removal says "Install Rerail again and restore this backup" and the skill says "ask it to restore the backup", but
-  // set-up brings nothing back, and no document says how. This asserts the user path: uninstall keeping a backup, set up
-  // again, and the rules and history are back, with no step of our own. It passes once set-up restores the backup.
-  it.fails("brings the rules and history back once Rerail is set up again, with nothing restored by hand", async () => {
-    const api = daemonClient(installed());
+  // No documented way restores the uninstall backup, and set-up does not restore it. The removal says "Install Rerail again
+  // and restore this backup" and the skill says "ask it to restore the backup", but set-up brings nothing back, and no
+  // document says how. This asserts the user path: uninstall keeping a backup, set up again, and the rules and history are
+  // back, with no step of our own.
+  knownBug(732, "the rules and history are not back once Rerail is set up again after an uninstall that kept a backup", async (bug) => {
+    const rerail = installed();
+    // The bug's preconditions: set-up ran again and its daemon answers.
+    expect(commandFilesOf(rerail).filter(existsSync).length, "command files after set-up").toBeGreaterThan(0);
+    const api = daemonClient(rerail);
     const { rules } = await api.get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules");
-    expect(rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(RULE.id);
     const { sessions } = await api.get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions", { limit: "200" });
-    expect(sessions.map((each) => each.sessionId), "the sessions").toContain(BEFORE_SESSION);
+    bug.expectFixed(() => {
+      expect(rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(RULE.id);
+      expect(sessions.map((each) => each.sessionId), "the sessions").toContain(BEFORE_SESSION);
+    });
   }, 300_000);
 
   // This checks what the backup holds, not a step a person can take: nothing documents how to restore it. The database
@@ -321,9 +327,13 @@ deletingEverything("uninstall deleting everything, with RERAIL_HOME elsewhere", 
     assertNothingLeft(sandbox(), removed(), homeRerail());
   });
 
-  // TODO(Task 12): knownBug(<issue>) — --delete-data leaves $HOME/.rerail/harness.sqlite when RERAIL_HOME is elsewhere
-  // The documented behaviour is that nothing Rerail wrote is left, so this asserts it and passes once the bug is fixed.
-  it.fails("leaves nothing in ~/.rerail, the coding agents' recovery records included", () => {
-    expect(existsSync(homeRerail()) ? readdirSync(homeRerail()) : [], `${homeRerail()} after --delete-data`).toEqual([]);
+  // TODO: knownBug(<issue>) once filed. --delete-data leaves $HOME/.rerail/harness.sqlite when RERAIL_HOME is elsewhere.
+  // The documented behaviour is that nothing Rerail wrote is left, so this asserts it.
+  unfiledBug("--delete-data leaves the coding agents' recovery records in ~/.rerail when RERAIL_HOME is elsewhere", async (bug) => {
+    // The bug's precondition: the removal ran and emptied the Rerail home.
+    expect(removed().stdout, "the removal's output").not.toBe("");
+    expect(existsSync(sandbox().rerailHome) ? readdirSync(sandbox().rerailHome) : [], `the Rerail home ${sandbox().rerailHome}`).toEqual([]);
+    const left = existsSync(homeRerail()) ? readdirSync(homeRerail()) : [];
+    bug.expectFixed(() => expect(left, `${homeRerail()} after --delete-data`).toEqual([]));
   });
 });

@@ -1,8 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startCandidateRegistry } from "./support/candidate-registry.js";
@@ -10,7 +11,7 @@ import { candidateSetHash, resolveCandidateSet, resolveLatestSet, type NpmView, 
 import { accessLink } from "./support/daemon-client.js";
 import { stateFolder, takePortBlock } from "./support/port-blocks.js";
 import { createSandbox } from "./support/sandbox.js";
-import { hookSpawn } from "./support/scripted-agent.js";
+import { hookSpawn, inFolderCommand, shellSpawn, shellWriteCommand } from "./support/scripted-agent.js";
 
 const CORE = "@neralabs/rerail";
 
@@ -450,6 +451,57 @@ describe("running a coding agent's hook command as the agent runs it", () => {
 
   it("refuses a Claude Code command line on Windows, where set-up registers only the exec form", () => {
     expect(() => hookSpawn("claude-code", { command: line }, "win32", event)).toThrow(/exec-form/u);
+  });
+});
+
+describe("a coding agent's shell command that writes a file", () => {
+  const text = "it's 100% \"quoted\"; $HOME `x` \\ end\nsecond line";
+
+  it("writes the exact text, with no newline added, in the POSIX shell every host runs off Windows", () => {
+    const folder = mkdtempSync(join(tmpdir(), "rerail-shell-write-test-"));
+    try {
+      const target = join(folder, "it's here.ts");
+      for (const host of ["claude-code", "codex", "cursor"] as const) {
+        const spawned = shellSpawn(host, shellWriteCommand(host, target, text, "linux"), "linux");
+        expect(spawned.file).toBe("sh");
+        const ran = spawnSync(spawned.file, spawned.args, { cwd: folder, encoding: "utf8" });
+        expect(ran.status, ran.stderr).toBe(0);
+        expect(readFileSync(target, "utf8"), host).toBe(text);
+      }
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("writes a path relative to the folder a leading cd moves to", () => {
+    const folder = mkdtempSync(join(tmpdir(), "rerail-shell-write-test-"));
+    try {
+      mkdirSync(join(folder, "other", "src"), { recursive: true });
+      const command = inFolderCommand("claude-code", join(folder, "other"), shellWriteCommand("claude-code", join("src", "x.ts"), text, "darwin"), "darwin");
+      expect(command).toMatch(/^cd '.*other' && printf /u);
+      const spawned = shellSpawn("claude-code", command, "darwin");
+      const ran = spawnSync(spawned.file, spawned.args, { cwd: folder, encoding: "utf8" });
+      expect(ran.status, ran.stderr).toBe(0);
+      expect(readFileSync(join(folder, "other", "src", "x.ts"), "utf8")).toBe(text);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("runs Claude Code's command in Git Bash on Windows, with forward slashes in its paths", () => {
+    const command = shellWriteCommand("claude-code", "C:\\repo\\src\\x.ts", "a", "win32");
+    expect(command).toBe("printf '%s' 'a' > 'C:/repo/src/x.ts'");
+    expect(shellSpawn("claude-code", command, "win32")).toEqual({ file: "bash", args: ["-c", command] });
+    expect(inFolderCommand("claude-code", "C:\\repo\\other", "true", "win32")).toBe("cd 'C:/repo/other' && true");
+  });
+
+  it("runs Codex's and Cursor's command in PowerShell on Windows, the text in a single-quoted string", () => {
+    for (const host of ["codex", "cursor"] as const) {
+      const command = shellWriteCommand(host, "C:\\repo\\it's.ts", "it's\n", "win32");
+      expect(command).toBe("[System.IO.File]::WriteAllText($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath('C:\\repo\\it''s.ts'), 'it''s\n')");
+      expect(shellSpawn(host, command, "win32")).toEqual({ file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", command] });
+      expect(inFolderCommand(host, "C:\\repo", "x", "win32")).toBe("Set-Location -LiteralPath 'C:\\repo'; x");
+    }
   });
 });
 
