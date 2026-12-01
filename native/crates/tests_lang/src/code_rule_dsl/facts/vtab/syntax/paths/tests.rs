@@ -145,6 +145,42 @@ fn a_node_path_decodes_to_its_node_in_every_language() {
 }
 
 /// An edit inside one function leaves every path of another function as it was: its granule's key and its steps.
+/// Anchors are placed from each parent's step lengths, counted once a walk (`Lengths`): one path in a deep granule
+/// makes the full steps of its own chain alone. The anchors' walk made every node's bits again from its base, and for
+/// every candidate above it, through the document's shared steps: quadratic in the depth, and every parent of the
+/// granule's steps made and held (50 M lookups on `all`, a third of the dead-code program's run).
+#[test]
+fn a_path_in_a_deep_granule_makes_its_own_chains_steps_alone() {
+    let sums = format!("x = {}1{}\n", "(1 + ".repeat(300), ")".repeat(300));
+    let facts = facts("python", "pkg/sums.py", &sums);
+    let dialect = Dialect::new(core::facts_tag(&facts)).unwrap();
+    let p = Projected::new(1, Arc::clone(&facts), Some(&dialect), Shape::Core, false, None);
+    let paths = DocPaths::new(&p, &dialect, "pkg/sums.py").unwrap();
+    let f = p.f();
+    // The deepest node the paths reach: the innermost `1`.
+    let reached = |x: u32| {
+        let mut up = x;
+        while let Some(q) = f.parent(up) {
+            if !is_path_child(f, up) {
+                return None;
+            }
+            up = q;
+        }
+        Some(x)
+    };
+    let depth = |x: u32| std::iter::successors(Some(x), |&y| f.parent(y)).count();
+    let x = (0..f.len() as u32).filter_map(reached).max_by_key(|&x| depth(x)).unwrap();
+    let atoms = Interned::default();
+    let word = paths.encode(&p, &dialect, &atoms, x).unwrap();
+    assert!(atoms.text((word >> 32) as u32).unwrap().contains("\t@"), "the deep node's path is under anchors");
+    assert_eq!(paths.decode(&p, &dialect, &atoms, word), Some(x));
+    let (walked, held) = paths.work();
+    let walked = walked as usize;
+    let parents = (0..f.len() as u32).filter(|&q| reached(q).is_some() && (0..f.len() as u32).any(|c| f.parent(c) == Some(q) && reached(c).is_some())).count();
+    assert!(walked > 300 && walked <= parents, "the anchors' walk counted each parent once: {walked} of {parents}");
+    assert!(held <= depth(x), "the steps held are the path's chain's: {held}, the chain {}", depth(x));
+}
+
 #[test]
 fn an_edit_in_one_function_leaves_another_functions_paths() {
     let before = "def f(a):\n    x = a\n    return x\n\ndef g(b):\n    if b:\n        return b(1, 2)\n    return 0\n";

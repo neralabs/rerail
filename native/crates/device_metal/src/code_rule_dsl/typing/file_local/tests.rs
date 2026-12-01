@@ -296,7 +296,8 @@ bad(f) :- param(f, d), sd = @doc(d), !skip(sd).
 /// `d`'s tree), as the tape's reads it is lowered to do. Staging decides on the program before that lowering: where the
 /// split counted a pattern cross-file, every relation above one was too, no per-file rule read a relation of names
 /// over them, and nothing was staged (internal_dead_code's `finding`, reading which definitions are dead by id). Here
-/// `called` is every file's names, staged, and `unused` is per-file.
+/// `called` is every file's names, declared `cross_file staged` (decision 0729: placement is declared, staging infers
+/// nothing), and `unused` is per-file.
 #[test]
 fn an_ast_pattern_places_its_document_so_names_above_it_are_staged() {
     let text = r##"
@@ -306,7 +307,7 @@ fn an_ast_pattern_places_its_document_so_names_above_it_are_staged() {
 fn_def(f, x) :- ast(d, f, {"language": "python", "rule": {"all": [{"kind": "function_definition"}, {"has": {"pattern": "$NAME", "field": "name"}}]}}, NAME: n), text(n, x).
 .decl call_of(c: node, name: symbol)
 call_of(c, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
-.decl called(name: symbol)
+.decl called(name: symbol) cross_file staged
 called(x) :- call_of(_, x).
 .decl unused(f: node)
 unused(f) :- fn_def(f, x), !called(x).
@@ -896,6 +897,31 @@ defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
     assert!(!pass.made.iter().any(|m| rules_of(&v, m).iter().any(|r| reads(&v, *r).iter().any(|x| x == "option"))), "no helper over `option` is left");
     // Each push: a round with the helper, and one with it a level less, whatever its readers; the pass pushes twice.
     assert!(pass.rounds <= 2 * 2, "{} rounds for {} readers", pass.rounds, kinds.len());
+}
+
+/// A join that reads no document (here the run's options; an earlier phase's exports the same) stays in its
+/// cross-file rule: pushed, it is a constant of the run, its every row made before the first chunk, though the rule's
+/// other reads bind it to a few. `flow0`'s join of `dead_traits` with itself by a name, pushed once 0729 staged
+/// `dead_traits`, was 20 M rows for the 2.5 M the cross part's `flowd` binds.
+#[test]
+fn a_join_that_reads_no_document_stays_in_its_cross_file_rule() {
+    let text = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl text(n: node, s: symbol)
+.decl option(k: symbol, v: symbol)
+.input node, text, option
+// Any file's names: no location column, so cross-file.
+.decl defined(s: symbol)
+defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
+.decl pair(a: symbol, b: symbol)
+.output pair
+pair(a, b) :- defined(x), option(x, a), option(a, b).
+"#;
+    let v = crossing(read(text), &["defined"]);
+    let (v, made) = pushed(v);
+    assert!(!made.iter().any(|m| rules_of(&v, m).iter().any(|r| reads(&v, *r).iter().any(|x| x == "option"))), "no helper over `option`: {made:?}");
+    let pair = rules_of(&v, "pair");
+    assert_eq!(reads(&v, pair[0]), ["defined", "option", "option"], "{}", v.show_rule(pair[0]));
 }
 
 /// A push's round after the first is written as an edit of the last round's program, which differs from it by the

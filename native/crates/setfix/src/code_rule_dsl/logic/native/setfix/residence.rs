@@ -116,6 +116,9 @@ pub fn readable(rel: &InRel, keys: usize) -> Result<(), String> {
     match &rel.view {
         Some(v) if (1..=2).contains(&keys) && rel.ndead == 0 && v.src.has_walk().is_some() => Ok(()),
         Some(v) if keys > 0 && v.src.made_on_lookup() && !v.src.complete_rows() => Err("an atom read by keys over a relation made on lookup".into()),
+        // A source whose scan reads more than the rows it gives (`Source::scan_cost`: a text test before its batch is
+        // made whole tests every string, every document made, where a lookup tests the keys alone).
+        Some(v) if keys > 0 && v.src.scan_cost() > 1.0 => Err("an atom read by keys over a relation whose scan makes more than its rows".into()),
         _ => Ok(()),
     }
 }

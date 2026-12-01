@@ -1998,12 +1998,13 @@ u(x) :- e0(_, x, _), x = 60.
 .decl roots(r: number, k: number)
 .layout roots key(r)
 roots(r, k) :- e0(r, _, _), (r = 40, k = 1 ; r = 10, k = 2 ; r = 50, k = 3).
-.decl hm(r: number, h: number, f: number)
+.decl hm(r: number, h: number, f: number) cross_file
 hm(r, h, f) :- dfs_first_memo(r, h, f, e, t, roots).
-.decl hu(r: number, h: number, f: number)
+.decl hu(r: number, h: number, f: number) cross_file
 hu(r, h, f) :- dfs_first_memo(r, h, f, e, u, roots).
 .output hm, hu
 "#;
+    // `hm` and `hu` read no document: the run's, declared `cross_file` (decision 0729 rule 3).
     let (got, native) = run_both("held_operators_keyed_roots", program, &["hm", "hu"]);
     assert!(native > 0, "the native set engine solved a component");
     let declined = {
@@ -2102,6 +2103,65 @@ seen(q, "c") :- c(_, _, q).
     let stored = corpus_outputs("per-name-call-off", &src, program, &["seen"]);
     unsafe { std::env::remove_var("RERAIL_SHAPE_PER_NAME") };
     assert_eq!(got, stored, "the start stored");
+}
+
+/// S1's pass a name forks a chain only where each reader enumerates from its driver atom. A reader that only looks the
+/// driver up (another atom binds the driver's variables beyond the key: `fd(f, x), dof(f, d), pm(d, m)`, as
+/// `inventory`'s `raw_function(f, name), docof(f, d), path_module(d, m)`) reads the driver's rows for those values
+/// alone, where the fork made the chain's relation for every driver row: `pn_path_module`, a row a node, 11.35 M on
+/// `all` for 3,089 documents' rows, 812 G of the dead-code program's run against 591 G without it. `st`, read beside
+/// the driver it enumerates (`nm(n, x)`), is still forked; both give the rows they give stored.
+#[test]
+fn a_chain_read_beside_a_looked_up_driver_is_not_forked() {
+    let program = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.input node
+.layout node key(n)
+.decl nm(n: node, x: number)
+nm(n, x) :- node(_, n, "identifier", x, _).
+.decl near(n: node, s: node)
+near(n, s) :- node(d, n, "identifier", _, _), node(d, s, "module", _, _).
+.decl st(n: node, s: node)
+.layout st key(n)
+st(n, s) :- nm(n, _), near(n, s).
+.decl a(n: node, x: number, s: node)
+a(n, x, s) :- nm(n, x), st(n, s).
+.decl b(n: node, x: number, s: node)
+b(n, x, s) :- st(n, s), nm(n, x), x > 10.
+.decl fd(f: node, x: number)
+fd(f, x) :- node(_, f, "function_definition", x, _).
+.decl cd(c: node, x: number)
+cd(c, x) :- node(_, c, "class_definition", x, _).
+.decl dof(n: node, d: number)
+dof(n, d) :- node(d, n, _, _, _).
+.decl pm(d: number, m: number)
+.layout pm key(d)
+pm(d, m) :- node(d, _, "module", m, _).
+.decl fm(f: node, x: number, m: number)
+fm(f, x, m) :- fd(f, x), dof(f, d), pm(d, m).
+.decl cm(c: node, x: number, m: number)
+cm(c, x, m) :- cd(c, x), dof(c, d), pm(d, m).
+.decl seen(x: number, w: symbol)
+seen(x, "a") :- a(_, x, _).
+seen(x, "b") :- b(_, x, _).
+seen(x, "f") :- fm(_, x, _).
+seen(x, "c") :- cm(_, x, _).
+.output seen
+"#;
+    let placed = body::Placed::whole(parse(program).unwrap());
+    let forked = crate::code_rule_dsl::logic::plan::keeps::fork::fork(&placed).unwrap().map(|(done, _)| done).unwrap_or_default();
+    assert!(forked.iter().any(|x| x == "st"), "the chain read beside the driver it enumerates is forked: {forked:?}");
+    assert!(!forked.iter().any(|x| x == "pm"), "the chain read beside a looked-up driver is not: {forked:?}");
+    let src = [("a.py", "class C:\n    pass\ndef f():\n    pass\ng = f\nprint(g, f)\n")];
+    let got = corpus_outputs("per-name-lookup", &src, program, &["seen"]);
+    for w in ["a", "f", "c"] {
+        assert!(got[0].iter().any(|r| r[1] == w), "{w}: {got:?}");
+    }
+    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
+    unsafe { std::env::set_var("RERAIL_SHAPE_PER_NAME", "off") };
+    let stored = corpus_outputs("per-name-lookup-off", &src, program, &["seen"]);
+    unsafe { std::env::remove_var("RERAIL_SHAPE_PER_NAME") };
+    assert_eq!(got, stored, "the chains stored");
 }
 
 /// A variable named `top` is a variable where an atom binds it, not the lattice's top: `child(p, top, _)` joins as

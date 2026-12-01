@@ -470,6 +470,9 @@ pub struct SharedInner {
     /// Whether each of the stage's chunks wrote its files' entries (or read them from the memo): a chunk's rows not
     /// attributable to its files left none, and the program then derives every relation itself.
     pub complete: bool,
+    /// Why the stage's run left the program a relation it cannot take: its run not memoised, or a chunk's rows not
+    /// attributable to its files (that chunk's `memo_why`). The program's run fails on any (decision 0734).
+    pub why: std::collections::BTreeSet<String>,
     /// The stage's run's `ast` matchers, by their patterns: one the program runs too is matched twice.
     pub matchers: BTreeSet<String>,
 }

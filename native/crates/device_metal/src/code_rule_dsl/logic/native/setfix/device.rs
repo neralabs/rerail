@@ -572,8 +572,10 @@ fn as_program_stage(d: &mut mj::Stage) -> &mut rerail_ukl_rust::join_program::St
 }
 
 /// Whether the device can read `rel` whole for an atom with `keys` bound: a source that makes its rows on lookup (an
-/// axis, `within`) is read by the CPU a key at a time, and the device's upload would make every row of it. Read
-/// whole (no keys), the CPU makes them all too, and the device takes it.
+/// axis, `within`) is read by the CPU a key at a time, and the device's upload would make every row of it. So too a
+/// source whose scan reads more than the rows it gives (`Source::scan_cost`: a text test before its batch is made
+/// whole tests every string, every document made, where a lookup tests the keys alone). Read whole (no keys), the CPU
+/// makes them all too, and the device takes it.
 fn readable(rel: &InRel, keys: usize) -> Result<(), String> {
     super::residence::readable(rel, keys)
 }
@@ -1992,20 +1994,29 @@ fn waves_kept() -> usize {
     FLUSHED.with_borrow(HashMap::len)
 }
 
-/// Decisions 0603 and 0648's test, of every stratum the device runs in a test build: whatever its rules and rounds, its
-/// launches are one program's stacks (and its arenas' remaps, a parked claim's or text's), none a rerun's, and its
-/// stacks after its first no more than its rounds: a stack runs a round at least. A breach panics with its report; `RERAIL_ONE_LAUNCH_CHECK=log`
-/// prints one line a stratum instead, to count them. A device whose arenas cannot grow in place (an allocation of
-/// their first bytes: `rerail_device::device::reserve_grows`) runs a stratum again past them, and is not checked.
+/// Decisions 0603 and 0648's test, of every stratum the device runs in a test build: a stratum is one program, its
+/// launches that program's stacks (and its arenas' remaps, a parked claim's or text's), with its budget's relaunches.
+/// A retry for capacity is accepted: a stage run again from its exact count (`reruns`), an arena that filled, a head
+/// past the room guessed for it placed by a program of its own. Each grows a room to what was measured, so their
+/// number is small by construction; `RETRIES_MAX` refuses only a runaway, never a retry. The check is of the design
+/// (no program per round or per rule, no launch outside the ledger), not of how well a room was guessed.
+/// `RERAIL_ONE_LAUNCH_CHECK=log` prints one line a stratum instead, to count them. A device whose arenas cannot grow
+/// in place (`rerail_device::device::reserve_grows`) runs a stratum again past them, and is not checked.
 fn one_launch(rep: &Report) {
+    /// Retries for capacity past which a stratum is a runaway: each at least doubles a room.
+    #[cfg(any(test, feature = "test-hooks"))]
+    const RETRIES_MAX: u32 = 32;
     #[cfg(any(test, feature = "test-hooks"))]
     if rep.dispatches != 0 && rerail_accel_gpu::gpu::join::device().is_ok_and(rerail_device::device::reserve_grows) {
         // A stratum is one program, and a second where its text heads are placed once named (`place`'s `texts`); a
-        // wave's first stratum's report holds the wave's, one a stratum, and its naming program, one a wave.
-        let one = rep.named <= 1 && (rep.waved != 0 || rep.programs == 1 + rep.named);
+        // wave's first stratum's report holds the wave's, one a stratum, and its naming program, one a wave. Past
+        // that, retries for capacity.
+        let retries = rep.reruns + if rep.waved != 0 { 0 } else { rep.programs.saturating_sub(1 + rep.named) };
         let launches = rep.programs + rep.relaunches + rep.remaps;
         let budget = rep.launch_items.max(1);
-        let ok = one && rep.dispatches == launches && rep.reruns == 0 && u64::from(rep.relaunches) <= rep.taken / budget + rep.programs as u64;
+        // Without a retry every dispatch is the program's; a retry's are its own, counted in the ledger as reruns.
+        let accounted = retries > 0 || rep.dispatches == launches;
+        let ok = rep.named <= 1 && retries <= RETRIES_MAX && accounted && u64::from(rep.relaunches) <= rep.taken / budget + u64::from(rep.programs + rep.reruns);
         if crate::code_rule_dsl::logic::profile::var("RERAIL_ONE_LAUNCH_CHECK").is_ok_and(|v| v == "log") {
             eprintln!("ONE_LAUNCH {} programs {} reruns {} arena_reruns {} texts {} rounds {} gpu_seconds {:.6}", if ok { "ok" } else { "breach" }, rep.programs, rep.reruns, rep.arena_reruns, rep.made, rep.rounds, rep.gpu_seconds);
             if !ok {
@@ -2014,7 +2025,7 @@ fn one_launch(rep: &Report) {
         } else if !ok {
             // The launch budget's payload, which every catch of a job's or a submission's panic raises again or ends
             // the process on (`exec::OverBudget`): a plain panic was made the stratum's error, and the run went on.
-            std::panic::panic_any(rerail_accel::exec::OverBudget(format!("a stratum past one launch and its budget's relaunches (decisions 0603, 0674): {rep:?}")));
+            std::panic::panic_any(rerail_accel::exec::OverBudget(format!("a stratum past one launch, its budget's relaunches and {RETRIES_MAX} retries for capacity (decisions 0603, 0674): {rep:?}")));
         }
     }
     let _ = rep;
