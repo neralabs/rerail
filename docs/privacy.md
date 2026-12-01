@@ -143,8 +143,8 @@ rule's own text, can still be stored.
 <details>
 <summary>How redaction works</summary>
 
-Redaction covers stored events, session ledgers, findings and `daemon.log`, but not a rule's own text, which is stored
-as written and which `rerail scrub` leaves. Rules and steers still see the original text in memory
+Redaction covers stored events, session ledgers, findings, work-link URLs and `daemon.log`, but not a rule's own text,
+which is stored as written and which `rerail scrub` leaves. Rules and steers still see the original text in memory
 (`src/engine/secret-scrub.ts`).
 
 - **Known formats** (cloud, Git host, chat, payment and AI keys and tokens; private keys; JWTs; URL passwords;
