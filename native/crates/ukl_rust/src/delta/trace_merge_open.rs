@@ -47,7 +47,7 @@ pub unsafe fn merge_open_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i99d154ed17f1bfca(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg8, arg8.wrapping_add(528), l.group[0], lid0, l.block[0]);
+			i5cf7beb253c4decf(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg8, arg8.wrapping_add(528), l.group[0], lid0, l.block[0]);
 		}
 	}
 }

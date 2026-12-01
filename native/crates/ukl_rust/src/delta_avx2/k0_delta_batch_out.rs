@@ -23,19 +23,19 @@ pub unsafe fn delta_batch_out_w8(argv: *const *const u8, l: &Launch) {
 	let arg2: *const u8 = (*argv.add(2) as *const *const u8).read_unaligned();
 	let arg3: *const u8 = (*argv.add(3) as *const *const u8).read_unaligned();
 	let x4: u32 = (*argv.add(4) as *const u32).read_unaligned();
-	let mut t14: bool = !arg3.is_null();
-	if t14 {
-		let mut t15: bool = l.group[0] >= (arg3.wrapping_add((x4 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t15 {
-			t15 = l.group[1] >= (arg3.wrapping_add((x4.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let mut t18: bool = !arg3.is_null();
+	if t18 {
+		let mut t19: bool = l.group[0] >= (arg3.wrapping_add((x4 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t19 {
+			t19 = l.group[1] >= (arg3.wrapping_add((x4.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t16: bool = t15;
-		if !t16 {
-			t16 = l.group[2] >= (arg3.wrapping_add((x4.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t20: bool = t19;
+		if !t20 {
+			t20 = l.group[2] >= (arg3.wrapping_add((x4.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t14 = t16;
+		t18 = t20;
 	}
-	if t14 {
+	if t18 {
 		return;
 	}
 	{
@@ -43,7 +43,7 @@ pub unsafe fn delta_batch_out_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i6e24d609e571cba4(l, lid0, x0, arg1, arg2);
+			i1ef39435bbf68aee(l, lid0, x0, arg1, arg2);
 		}
 	}
 }

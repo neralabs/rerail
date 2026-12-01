@@ -215,8 +215,15 @@ crate::params! {
     /// `replace_rows`: the state's head (`NONE`: empty), its arity, and how many leading columns are the key.
     pub struct ReplaceP {
         pub head: u64,
+        /// Where the given rows lie in their slot: a runs region whose block start is there (0: a runs block; a plan
+        /// block's section, AD-003 A5).
+        pub given_at: u64,
         pub arity: u32,
         pub key: u32,
+        /// 1: the given rows are the whole state (B6's want): a row the state holds and no given row is, goes too.
+        /// Its key is then the whole row.
+        pub whole: u32,
+        pub pad: u32,
     }
 }
 
@@ -231,9 +238,29 @@ pub const R_RUNS: usize = 2;
 /// A change of `replaced`: its sign, the state's row it retracts (none: the given row it adds), and the given row.
 type Replaced<'f, 't> = dyn FnMut(i32, Option<(&View<'t>, RowId)>, usize) + 'f;
 
-fn replaced<'t>(s: Option<&View<'t>>, given: &Runs<'_>, arity: usize, key: usize, f: &mut Replaced<'_, 't>) {
+fn replaced<'t>(s: Option<&View<'t>>, given: &Runs<'_>, arity: usize, key: usize, whole: bool, f: &mut Replaced<'_, 't>) {
     let cols: [ColumnIndex; MAX_COLS] = core::array::from_fn(|k| ColumnIndex::new(k as u16));
     let mut k = [0i64; MAX_COLS];
+    // The whole state given: each row it holds that no given row is, gone (an anti step of the state against them).
+    if let (true, Some(s)) = (whole, s) {
+        for id in s.live_ids() {
+            let given_too = (0..given.len()).any(|i| given.diff(i) > 0 && (0..arity).all(|c| Read::get(s, id, cols[c]) == given.get(i, c)));
+            if !given_too {
+                f(-1, Some((s, id)), usize::MAX);
+            }
+        }
+    }
+    // A given row of −1 is a key taken out: the state's rows of its key go, and none comes.
+    for i in (0..given.len()).filter(|&i| given.diff(i) < 0) {
+        for (c, v) in k[..key].iter_mut().enumerate() {
+            *v = given.get(i, c);
+        }
+        if let Some(s) = s {
+            for id in Read::matching(s, &cols[..key], &k[..key]) {
+                f(-1, Some((s, id)), i);
+            }
+        }
+    }
     for i in (0..given.len()).filter(|&i| given.diff(i) > 0) {
         for (c, v) in k[..key].iter_mut().enumerate() {
             *v = given.get(i, c);
@@ -255,16 +282,17 @@ fn replaced<'t>(s: Option<&View<'t>>, given: &Runs<'_>, arity: usize, key: usize
 /// `replace_rows`' one item: counted, claimed at once, then written in order.
 fn replace_rows(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let p = <ReplaceP as crate::Params>::read(c.params);
-    let (arity, key) = (p.arity as usize, p.key as usize);
+    let (arity, key, whole) = (p.arity as usize, p.key as usize, p.whole != 0);
     assert!(arity <= MAX_COLS && key <= arity, "a row of at most {MAX_COLS} columns, its key among them");
+    assert!(!whole || key == arity, "a whole state given is keyed on its whole row");
     let s = state(c.table, p.head, arity);
     let ([given], [runs]) = c.views([R_GIVEN], [R_RUNS]);
-    let given = Runs::new(given);
+    let given = Runs::new(&given[p.given_at as usize..]);
     let mut n = 0u32;
-    replaced(s.as_ref(), &given, arity, key, &mut |_, _, _| n += 1);
+    replaced(s.as_ref(), &given, arity, key, whole, &mut |_, _, _| n += 1);
     let Some(mut at) = runs_claim_in(runs, n) else { return };
     let mut row = [0i64; MAX_COLS];
-    replaced(s.as_ref(), &given, arity, key, &mut |sign, old, i| {
+    replaced(s.as_ref(), &given, arity, key, whole, &mut |sign, old, i| {
         for (k, v) in row[..arity].iter_mut().enumerate() {
             *v = match old {
                 Some((s, id)) => Read::get(s, id, ColumnIndex::new(k as u16)),

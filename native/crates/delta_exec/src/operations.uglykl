@@ -126,7 +126,7 @@ DECLARE_KERNEL2(delta_exec, replace_rows,
     ROBUFFER, ukl_facts_block, state, "[block]",
     ROBUFFER, ukl_scratch_block, given, "[block]",
     WOBUFFER, ukl_scratch_block, runs, "[block]",
-    RUNS, runs, of, "head",
+    RUNS, runs, like, "given",
     ARGS, ReplaceP, p, )
 
 // rerail_delta_exec::trace

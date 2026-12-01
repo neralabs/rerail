@@ -46,7 +46,7 @@ pub unsafe fn order_seal_items_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			icf44cc4e74b91bc9(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i6fa80d0cf4116d9f(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

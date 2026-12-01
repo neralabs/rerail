@@ -263,8 +263,10 @@ pub static PARSE: Signature = Signature::of(
 
 static PARSER: [TwinPhase; 1] = [TwinPhase { name: "parse", items: parse_items, run: parse, again: None }];
 
-/// A parse item's words in control, after its count: `(source's offset, its length, tape's offset, its length, code)`.
-pub const PARSE_WORDS: usize = 5;
+/// A parse item's words in control, after its count: `(source's offset, its length, tape's offset, its length, code,
+/// its nodes, its first ERROR node + 1 (0: none))`: the tape's counts are the parser's, written where it writes the
+/// tape (AD-003 B8), never read back from the tape.
+pub const PARSE_WORDS: usize = 7;
 
 /// Why a source was not parsed: its bytes are not UTF-8, or the parser refused it.
 pub const NOT_UTF8: i64 = 1;
@@ -277,7 +279,7 @@ pub fn parse_control(ops: &Runner, dir: &mut Directory, sources: &[(usize, usize
     ops.input(dir, kind::CONTROL, 8 * (1 + PARSE_WORDS * sources.len()), |b| {
         put_word(b, 0, sources.len() as i64);
         for (k, &(at, len)) in sources.iter().enumerate() {
-            for (i, v) in [at as i64, len as i64, 0, 0, 0].into_iter().enumerate() {
+            for (i, v) in [at as i64, len as i64, 0, 0, 0, 0, 0].into_iter().enumerate() {
                 put_word(b, 1 + PARSE_WORDS * k + i, v);
             }
         }
@@ -296,29 +298,39 @@ fn parse(c: &mut Ctx<'_, '_, '_>, t: Tile) {
             let ctl = c.read(P_CONTROL);
             (word(ctl, 1 + PARSE_WORDS * k) as usize, word(ctl, 2 + PARSE_WORDS * k) as usize)
         };
-        let (tape_at, tape_len, code) = if c.room(P_TAPES, room(len) - len) { parse_one(c, at, len) } else { (0, 0, REFUSED) };
+        let (tape_at, tape_len, code, nodes, error) = if c.room(P_TAPES, room(len) - len) { parse_one(c, at, len) } else { (0, 0, REFUSED, 0, 0) };
         let ctl = c.pin_mut(P_CONTROL).bytes_mut().expect("a write pin");
         put_word(ctl, 3 + PARSE_WORDS * k, tape_at);
         put_word(ctl, 4 + PARSE_WORDS * k, tape_len);
         put_word(ctl, 5 + PARSE_WORDS * k, code);
+        put_word(ctl, 6 + PARSE_WORDS * k, nodes);
+        put_word(ctl, 7 + PARSE_WORDS * k, error);
     }
 }
 
-/// The source at `(at, len)` of the slab parsed, its tape claimed in the slab: `(tape's offset, its length, code)`.
-fn parse_one(c: &mut Ctx<'_, '_, '_>, at: usize, len: usize) -> (i64, i64, i64) {
+/// The source at `(at, len)` of the slab parsed, its tape claimed in the slab: `(tape's offset, its length, code, its
+/// nodes, its first ERROR node + 1)`, the counts the parser's as it writes the tape (B8).
+fn parse_one(c: &mut Ctx<'_, '_, '_>, at: usize, len: usize) -> (i64, i64, i64, i64, i64) {
     let pin = c.pin_mut(P_TAPES);
     let slab = pin.block().clone();
-    let Ok(src) = std::str::from_utf8(&pin.bytes()[at..at + len]) else { return (0, 0, NOT_UTF8) };
-    let Ok((tape, deepest)) = rerail_rr_syntax::tape_in_deep(src, Arc::new(InBlock(slab.clone()))) else { return (0, 0, REFUSED) };
+    let Ok(src) = std::str::from_utf8(&pin.bytes()[at..at + len]) else { return (0, 0, NOT_UTF8, 0, 0) };
+    let Ok((tape, deepest)) = rerail_rr_syntax::tape_in_deep(src, Arc::new(InBlock(slab.clone()))) else { return (0, 0, REFUSED, 0, 0) };
+    // Its counts as the parser leaves it: its nodes, and its first ERROR leaf (a statement that does not parse).
+    let nodes = tape.len();
+    let error = {
+        let r = crate::tape::Reads::new(tape.reader(rerail_rr_syntax::tape::lang()).expect("an rr tape read with the rr table"), src);
+        (0..nodes).find(|&i| r.node(i).0 == rerail_rr_syntax::tape::ERROR).map_or(0, |i| i as i64 + 1)
+    };
+
     if !c.depth(deepest) {
-        return (0, 0, REFUSED);
+        return (0, 0, REFUSED, 0, 0);
     }
     match tape.home() {
         home::Home::Own(v) => match v.place() {
-            Some((b, tape_at)) if Arc::ptr_eq(b, &slab) => (tape_at as i64, tape.as_bytes().len() as i64, 0),
-            _ => (0, 0, REFUSED),
+            Some((b, tape_at)) if Arc::ptr_eq(b, &slab) => (tape_at as i64, tape.as_bytes().len() as i64, 0, nodes as i64, error),
+            _ => (0, 0, REFUSED, 0, 0),
         },
-        home::Home::Placed(_) => (0, 0, REFUSED),
+        home::Home::Placed(_) => (0, 0, REFUSED, 0, 0),
     }
 }
 
@@ -362,8 +374,17 @@ pub fn answer_load(ops: &Runner, dir: &mut Directory, slab: BlockId, root: &std:
     ran
 }
 
-/// A source's tape `(offset, length)` in its slab, or why it was refused (`NOT_UTF8`, `REFUSED`).
-pub type Parsed = Result<(usize, usize), i64>;
+/// A source's tape in its slab, as `parse` wrote it: its offset and length, its nodes and its first ERROR node (B8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParsedTape {
+    pub at: usize,
+    pub len: usize,
+    pub nodes: usize,
+    pub error: Option<usize>,
+}
+
+/// A source's tape, or why it was refused (`NOT_UTF8`, `REFUSED`).
+pub type Parsed = Result<ParsedTape, i64>;
 
 /// `parse` over the sources at `sources` in slab `slab`: each one's tape, or its refusal.
 pub fn parse_sources(ops: &Runner, dir: &mut Directory, slab: BlockId, sources: &[(usize, usize)]) -> Result<Vec<Parsed>, String> {
@@ -373,8 +394,9 @@ pub fn parse_sources(ops: &Runner, dir: &mut Directory, slab: BlockId, sources: 
         let c = l.block(0);
         Ok((0..sources.len())
             .map(|k| {
-                let (at, len, code) = (word(c, 3 + PARSE_WORDS * k), word(c, 4 + PARSE_WORDS * k), word(c, 5 + PARSE_WORDS * k));
-                if code == 0 { Ok((at as usize, len as usize)) } else { Err(code) }
+                let w = |i: usize| word(c, 1 + PARSE_WORDS * k + i);
+                let (at, len, code, nodes, error) = (w(2), w(3), w(4), w(5), w(6));
+                if code == 0 { Ok(ParsedTape { at: at as usize, len: len as usize, nodes: nodes as usize, error: (error > 0).then(|| error as usize - 1) }) } else { Err(code) }
             })
             .collect())
     });

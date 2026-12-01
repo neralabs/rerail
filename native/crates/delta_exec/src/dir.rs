@@ -471,6 +471,7 @@ impl Directory {
         }
         for (id, _) in &found {
             let Own::Frozen(f) = &dir.entries[*id as usize].own else { unreachable!("opened") };
+            // Its references, A4's reference table as its writer wrote it (AD-003 A6). host point: enters the engine
             let to: Vec<BlockId> = gens::refs(f.bytes(0, f.used())).unwrap_or_default().iter().map(|r| BlockId(r.id)).collect(); // a block its writer gave no table refers to nothing
             for t in to {
                 let Some(Own::Frozen(g)) = dir.entries.get(t.0 as usize).map(|e| &e.own) else {
@@ -983,8 +984,9 @@ impl Directory {
         }
         if let Some(e) = self.entries.get_mut(id.0 as usize) {
             e.own = Own::Released;
-            *e.placed.borrow_mut() = None;
         }
+        // Its copies go with its last holder (`sweep`): a check or a queued launch that still holds it may read what
+        // only a device's copy has (a launch's writes not yet brought to the host).
         self.sweep();
     }
 
@@ -996,6 +998,7 @@ impl Directory {
             let mut gone = false;
             for e in &mut self.entries {
                 if matches!(e.own, Own::Released) && e.weak.strong_count() == 0 {
+                    *e.placed.borrow_mut() = None;
                     // A kept block gone: its file too (the trace's folder holds the blocks it reaches, and no others).
                     if let Some(p) = e.file.take() {
                         let _ = rerail_blocks::kept::trace_folder::remove_block(&p);

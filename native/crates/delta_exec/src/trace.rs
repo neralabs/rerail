@@ -133,50 +133,8 @@ pub static MERGE: Signature = Signature::of(
     facts_of,
 );
 
-/// A layer's facts by meaning (F1), each a tagged row: its rows (id, values), its kills, its partitions' change, its
-/// kills by partition, each index (an order's ids, fences and prints by its key; a Bloom filter's words), each
-/// column's statistics, its counts and the layer below; a control block's words. Where the block put each structure
-/// is not a fact.
-pub fn facts_of(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
-    if slot == 2 {
-        return vec![(0..5).map(|i| word::<u64>(bytes, BODY_AT + 8 + 8 * i) as i64).collect()];
-    }
-    let l = Layer::new(bytes).expect("a committed layer");
-    let a = l.head.shape.arity();
-    let mut out = Vec::new(); // copy: derived (a check's reading of facts)
-    for id in l.own.ids() {
-        let mut r = vec![0, i64::from(id)];
-        r.extend((0..a).map(|c| l.get(id, c)));
-        out.push(r);
-    }
-    out.extend(l.kills().iter().map(|&k| vec![1, i64::from(k)]));
-    for id in l.parts.ids() {
-        out.push(vec![2, l.parts.own(id, 0), l.parts.own(id, 1), l.parts.own(id, 2), l.parts.own(id, 3)]);
-    }
-    for id in l.gone.ids() {
-        out.push(vec![3, l.gone.own(id, 0), l.gone.own(id, 1)]);
-    }
-    let s = &l.head.shape;
-    for x in 0..s.nidx as usize {
-        if let Some(b) = l.bloom(x) {
-            out.extend((0..b.len()).map(|i| vec![4, x as i64, i as i64, b.word(i) as i64]));
-            continue;
-        }
-        let cols: Vec<u16> = s.index_key(x).iter().map(|&c| u16::from(c)).collect();
-        let Some(o) = l.rows.find_order(&cols, l.n() as u32) else { continue };
-        let ix = l.rows.index_at(o);
-        out.extend(ix.rows.as_slice().iter().enumerate().map(|(i, &id)| vec![5, x as i64, i as i64, i64::from(id)]));
-        out.extend(ix.fences.as_slice().iter().enumerate().map(|(i, &f)| vec![6, x as i64, i as i64, f]));
-        out.extend(ix.prints.as_slice().iter().enumerate().map(|(i, &p)| vec![7, x as i64, i as i64, i64::from(p)]));
-    }
-    for c in 0..a {
-        let r = l.reading(c).unwrap_or_default();
-        out.push(vec![8, c as i64, r.rows as i64, r.ndv as i64, r.sq as i64]);
-    }
-    let h = l.head;
-    out.push(vec![9, i64::from(l.start()), i64::from(h.added), i64::from(h.ngone), i64::from(h.nparts), h.digest as i64, l.below().map_or(-1, |(b, _)| i64::from(b))]);
-    out
-}
+/// A layer's facts by meaning (F1): the twins crate's (AD-003 C2), beside the operations that write them.
+pub use rerail_delta_twins::trace::facts_of;
 
 /// Why `consolidate` refused a run's change, by its code.
 fn refusal_of(code: u64) -> &'static str {
@@ -231,8 +189,24 @@ pub enum RollUp {
 pub struct Trace {
     shape: ShapeW,
     head: Option<BlockId>,
+    /// Its chain's layers as the host made them, oldest first, the head last (B6: whether a state is the chain's is
+    /// the host's own record, never a walk of the layers); `from_empty`: the first is the chain's bottom (else a
+    /// resumed head, its layers below not listed).
+    chain: Vec<BlockId>,
+    from_empty: bool,
     roll: RollUp,
     written: Option<BlockId>,
+    /// Keyed rows the host gives this run (B5, B6: its own values, entering through a plan block), each replacing the
+    /// state's row of its key (`None`: taken out), by the key's leading columns: their change is `replace_rows`', at
+    /// the commit (`given_runs`).
+    given: Vec<(Vec<i64>, Option<Row>)>,
+    /// The layer a commit made whose check found its change empty (B1: a commit of nothing), once its launch is done.
+    empty: std::rc::Rc<std::cell::Cell<Option<BlockId>>>,
+    /// The row each key was last given and committed (`give`): a key given the same row again gives nothing (the
+    /// host's own record of its own rows). Cleared by any commit of rows not given.
+    gave: std::collections::HashMap<Vec<i64>, Option<Row>>,
+    /// Whether the runs being committed are given rows' (`given_runs`).
+    from_given: Option<Vec<(Vec<i64>, Option<Row>)>>,
     /// The newest layers due to merge after a commit (`due_to_merge`), with the layer it made: the commit's check's,
     /// once its launch is done (AD-002).
     due: std::rc::Rc<std::cell::Cell<Option<(BlockId, u64)>>>,
@@ -245,7 +219,7 @@ const FIRST_WRITTEN: usize = 64;
 impl Trace {
     /// An empty trace of `shape`; refused when the shape cannot be stored (P§11.2's grouping, what is not built).
     pub fn new(shape: &Shape) -> Result<Trace, String> {
-        Ok(Trace { shape: shape.encode()?, head: None, roll: RollUp::Geometric, written: None, due: Default::default() })
+        Ok(Trace { shape: shape.encode()?, head: None, chain: Vec::new(), from_empty: true, roll: RollUp::Geometric, written: None, given: Vec::new(), empty: Default::default(), gave: Default::default(), from_given: None, due: Default::default() })
     }
 
     /// A kept trace (`Placement::KeptFile`) opened from its blocks' folder (`Directory::open_kept`): its head the
@@ -257,7 +231,7 @@ impl Trace {
         }
         match dir.unreferred()[..] {
             [] => {}
-            [h] => t.head = Some(h),
+            [h] => (t.head, t.chain, t.from_empty) = (Some(h), vec![h], false),
             ref many => return Err(format!("a kept folder of one trace has one head, not {many:?}")),
         }
         Ok(t)
@@ -267,7 +241,7 @@ impl Trace {
     /// resumed at the committed state `head` a kept run left (`None`: empty): a constructor, as `open_kept` is.
     pub fn resumed(mut self, place: u32, head: Option<BlockId>) -> Trace {
         self.shape.placement = place;
-        Trace { head, ..self }
+        Trace { head, chain: head.into_iter().collect(), from_empty: head.is_none(), gave: Default::default(), from_given: None, ..self }
     }
 
     /// The trace with roll-up policy `roll`.
@@ -276,19 +250,19 @@ impl Trace {
     }
 
     /// Whether the state at `at` is one of its chain's (`at` its head or a layer below it): a reader's before that a
-    /// later state's change can be read from. A walk of its layers.
-    pub fn holds(&self, dir: &Directory, at: BlockId) -> Result<bool, String> {
-        let Some(head) = self.head else { return Ok(false) };
-        let l = dir.read("a trace's chain", &[head])?;
-        let table = l.table();
-        let mut id = Some(head.0);
-        while let Some(b) = id {
-            if b == at.0 {
-                return Ok(true);
-            }
-            id = Layer::new(table.block(b).ok_or("a layer below")?)?.below().map(|(b, _)| b);
-        }
-        Ok(false)
+    /// later state's change can be read from. The host's own record of the layers it made (B6); a layer below a
+    /// resumed head is not listed, and reads as not held (its reader reads from ∅).
+    pub fn holds(&self, at: BlockId) -> bool {
+        self.chain.contains(&at)
+    }
+
+    /// How many layers its chain has above the state `since` (`None`: ∅): the host's own record (B2, B6).
+    fn layers_since(&self, since: Option<BlockId>) -> Result<u32, String> {
+        let n = match since {
+            Some(s) => self.chain.iter().rposition(|&b| b == s).map(|i| self.chain.len() - 1 - i),
+            None => self.from_empty.then_some(self.chain.len()),
+        };
+        n.map(|n| n as u32).ok_or_else(|| format!("a state {since:?} not in the trace's chain as the host made it"))
     }
 
     /// Its roll-up policy set to `roll`.
@@ -387,6 +361,7 @@ impl Trace {
             let (runs, control, out) = (s[0], s[2], s[1]);
             let held = [dir.block(runs), dir.block(control)];
             let due_cell = std::rc::Rc::clone(&t.due);
+            let empty_cell = std::rc::Rc::clone(&t.empty);
             let check: crate::dir::Check = Box::new(move |dir: &Directory| {
                 let _held = held;
                 let (n, needed) = {
@@ -401,6 +376,11 @@ impl Trace {
                 match refused(l.block(0)) {
                     0 => {
                         due_cell.set(Some((out, due(l.block(0)))));
+                        // An empty change is a commit of nothing (B1): its control's counts, added and gone, say so.
+                        let (added, gone) = (word::<u64>(l.block(0), BODY_AT + 24), word::<u64>(l.block(0), BODY_AT + 32));
+                        if added + gone == 0 {
+                            empty_cell.set(Some(out));
+                        }
                         Ok(())
                     }
                     code => Err(format!("consolidate refused the run's change: {}", refusal_of(code))),
@@ -434,11 +414,25 @@ impl Trace {
         }
         for ((t, _), s) in items.iter_mut().zip(&slots) {
             let out = s[1];
+            // Its record of the rows given: those committed now (whether they changed it or not); any other commit
+            // changes rows the host did not give, and the record goes.
+            match t.from_given.take() {
+                Some(g) => t.gave.extend(g),
+                None => t.gave.clear(),
+            }
+            // Its check found the change empty: the trace stays where it was, and the layer goes.
+            if t.empty.get() == Some(out) {
+                t.empty.set(None);
+                t.due.set(None);
+                dir.release(out);
+                continue;
+            }
             dir.freeze(out)?;
             if let Some(h) = t.head {
                 dir.release(h);
             }
             t.head = Some(out);
+            t.chain.push(out);
             // Its check run (no batch open, or a roll-up may be due) found its roll-up due: made at once.
             if let Some((made, due)) = t.due.get()
                 && made == out
@@ -487,6 +481,120 @@ impl Trace {
         Ok(())
     }
 
+    /// The state's row keyed by `key` (its leading columns) to be `row` (`None`: taken out) at the run's commit: the
+    /// host's own value (B5), its change found on the device by `replace_rows` (B6: no probe of the state here). A key
+    /// given twice in a run keeps its last row.
+    pub fn give(&mut self, key: &[i64], row: Option<Row>) {
+        if self.gave.get(key) == Some(&row) && !self.given.iter().any(|(k, _)| k[..] == key[..]) {
+            return;
+        }
+        assert!(self.given.first().is_none_or(|(k, _)| k.len() == key.len()), "a trace's given rows share one key length");
+        match self.given.iter_mut().find(|(k, _)| k == key) {
+            Some(g) => g.1 = row,
+            None => self.given.push((key.to_vec(), row)), // copy: not block data (the host's own rows, entering the plan)
+        }
+    }
+
+    /// Whether the run gave it rows not yet committed.
+    pub fn is_given(&self) -> bool {
+        !self.given.is_empty()
+    }
+
+    /// The change of the rows given this run (`give`), made on the device: a plan block of them (AD-003 A5), and one
+    /// `replace_rows` over the head into a runs block of their room (a given row's key holds at most one row: its
+    /// old row goes and it comes). The runs block, which the caller commits (`None`: none given). A trace both written
+    /// and given in one run is refused: its rows are one or the other's.
+    pub fn given_runs(&mut self, ops: &Runner, dir: &mut Directory) -> Result<Option<BlockId>, String> {
+        if self.given.is_empty() {
+            return Ok(None);
+        }
+        if self.written.is_some() {
+            return Err("a trace both written and given rows in one run".into());
+        }
+        let given = std::mem::take(&mut self.given);
+        self.from_given = Some(given.clone()); // copy: not block data (the host's own rows, its record of them)
+        let key = given[0].0.len();
+        let arity = self.shape.arity();
+        // A row taken out enters as its key, -1: its key's rows go and none comes.
+        let rows: Vec<(Vec<i64>, i32)> = given
+            .iter()
+            .map(|(k, r)| match r {
+                Some(r) => (r.to_vec(), 1),
+                None => (k.iter().copied().chain(std::iter::repeat(0)).take(arity).collect(), -1),
+            })
+            .collect(); // copy: not block data (the host's own rows, entering the plan)
+        let plan = crate::plan::Plan::write(ops, dir, &[crate::plan::Section { tag: crate::plan::Tag::Given, shape: self.shape, rows: &rows }])?;
+        let runs = self.open(dir, 2 * rows.len());
+        let at = plan.at(crate::plan::Tag::Given).expect("the section just written");
+        let done = crate::semi::replace_given(ops, dir, self.head, arity, key, at, false, runs);
+        plan.release(dir);
+        if let Err(e) = done {
+            dir.release(runs);
+            return Err(e);
+        }
+        Ok(Some(runs))
+    }
+
+    /// `given_runs` of each of `traces`, in one wide launch of `replace_rows` (B6: the probes of a read's commit, one
+    /// operation): one plan block of every trace's given rows, a section each (AD-003 A5). Each trace's runs block
+    /// (`None`: none given).
+    pub fn given_runs_wide(ops: &Runner, dir: &mut Directory, traces: &mut [&mut Trace]) -> Result<Vec<Option<BlockId>>, String> {
+        let mut out = vec![None; traces.len()];
+        let at: Vec<usize> = (0..traces.len()).filter(|&i| !traces[i].given.is_empty()).collect(); // copy: not block data (which traces were given rows)
+        if at.is_empty() {
+            return Ok(out);
+        }
+        if let Some(&i) = at.iter().find(|&&i| traces[i].written.is_some()) {
+            return Err(format!("trace {i} both written and given rows in one run"));
+        }
+        let mut rows: Vec<Vec<(Vec<i64>, i32)>> = Vec::with_capacity(at.len()); // copy: not block data (the host's own rows, entering the plan)
+        for &i in &at {
+            let t = &mut *traces[i];
+            let given = std::mem::take(&mut t.given);
+            let arity = t.shape.arity();
+            rows.push(
+                given
+                    .iter()
+                    .map(|(k, r)| match r {
+                        Some(r) => (r.to_vec(), 1),
+                        None => (k.iter().copied().chain(std::iter::repeat(0)).take(arity).collect(), -1),
+                    })
+                    .collect(),
+            );
+            t.from_given = Some(given);
+        }
+        let sections: Vec<crate::plan::Section<'_>> = at.iter().zip(&rows).map(|(&i, r)| crate::plan::Section { tag: crate::plan::Tag::Given, shape: traces[i].shape, rows: r }).collect(); // copy: not block data (the plan's sections)
+        let plan = crate::plan::Plan::write(ops, dir, &sections)?;
+        let mut slots: Vec<[BlockId; 3]> = Vec::with_capacity(at.len()); // copy: not block data (the launch's slots)
+        let mut params: Vec<[u8; rerail_delta_twins::semi::ReplaceP::SIZE]> = Vec::with_capacity(at.len()); // copy: not block data (the launch's params)
+        let mut empties = Vec::new(); // copy: not block data (the empty states' stand-ins)
+        for (k, &i) in at.iter().enumerate() {
+            let t = &*traces[i];
+            let runs = t.open(dir, 2 * rows[k].len());
+            out[i] = Some(runs);
+            let head = t.head.unwrap_or_else(|| {
+                let e = dir.make(kind::FACTS, 8);
+                empties.push(e);
+                e
+            });
+            let (_, section) = plan.section(k);
+            let key = t.from_given.as_ref().expect("just given")[0].0.len();
+            let mut p = [0u8; rerail_delta_twins::semi::ReplaceP::SIZE];
+            rerail_delta_twins::semi::ReplaceP { head: t.head.map_or(rerail_delta_twins::semi::NONE, |h| u64::from(h.0)), given_at: section as u64, arity: t.shape.arity() as u32, key: key as u32, whole: 0, pad: 0 }.write(&mut p);
+            slots.push([head, plan.block, runs]);
+            params.push(p);
+        }
+        let wide: Vec<(&[BlockId], &[u8])> = slots.iter().zip(&params).map(|(s, p)| (&s[..], &p[..])).collect(); // copy: not block data (the launch's instances)
+        let ran = ops.run_wide(dir, &crate::semi::REPLACE_ROWS, &wide, Tiling::WHOLE);
+        empties.into_iter().for_each(|e| dir.release(e));
+        plan.release(dir);
+        if let Err(e) = ran {
+            out.into_iter().flatten().for_each(|r| dir.release(r));
+            return Err(e);
+        }
+        Ok(out)
+    }
+
     /// Its open runs, taken (`None`: nothing written since the last commit): the caller commits them
     /// (`commit_wide`) or lets them go.
     pub fn take_written(&mut self) -> Option<BlockId> {
@@ -510,6 +618,10 @@ impl Trace {
     pub fn commit_open(ops: &Runner, dir: &mut Directory, traces: &mut [&mut Trace], tiling: Tiling) -> Result<(), String> {
         let mut items = Vec::with_capacity(traces.len()); // copy: not block data (the traces to commit)
         for t in traces.iter_mut() {
+            if let Some(r) = t.given_runs(ops, dir)? {
+                items.push((&mut **t, r));
+                continue;
+            }
             if let Some(r) = t.take_written() {
                 if holds_rows(dir, r)? {
                     items.push((&mut **t, r));
@@ -527,6 +639,10 @@ impl Trace {
     /// The first row whose leading columns are `key` in the trace as the run has it now: at its head, then each pair
     /// its open runs hold, in order (a row gone, a row come), read where they lie.
     pub fn now(&self, dir: &Directory, key: &[i64]) -> Result<Option<Row>, String> {
+        // A row the host gave this run is its own value: no read.
+        if let Some((_, r)) = self.given.iter().find(|(k, _)| k[..] == key[..]) {
+            return Ok(*r);
+        }
         let mut row = self.probe(dir, self.head, key)?;
         if let Some(r) = self.written {
             let l = dir.read("a trace's open runs", &[r])?;
@@ -579,6 +695,9 @@ impl Trace {
         dir.freeze(out)?;
         dir.release(head);
         self.head = Some(out);
+        let keep = self.chain.len().saturating_sub(count as usize);
+        self.chain.truncate(keep);
+        self.chain.push(out);
         Ok(out)
     }
 
@@ -586,19 +705,10 @@ impl Trace {
     /// layer of it until its delta is read): the layers committed since `since` rolled up into one, then the geometric
     /// policy (`due_to_merge`) over the layers below, as a commit under `RollUp::Geometric` does. The head.
     pub fn roll_up_run(&mut self, ops: &Runner, dir: &mut Directory, since: Option<BlockId>, tiling: Tiling) -> Result<Option<BlockId>, String> {
-        let Some(head) = self.head else { return Ok(None) };
-        let count = {
-            let l = dir.read("a run's roll-up", &[head])?;
-            let table = l.table();
-            let (mut k, mut id) = (0u32, Some(head.0));
-            while let Some(b) = id
-                && Some(BlockId(b)) != since
-            {
-                k += 1;
-                id = Layer::new(table.block(b).expect("reached"))?.below().map(|(b, _)| b);
-            }
-            k
-        };
+        if self.head.is_none() {
+            return Ok(None);
+        }
+        let count = self.layers_since(since)?;
         if count >= 2 {
             self.roll_up(ops, dir, count, tiling)?;
         }
@@ -622,21 +732,18 @@ impl Trace {
         if let Some(h) = self.head.take() {
             dir.release(h);
         }
+        self.chain.clear();
+        self.from_empty = true;
+        self.gave.clear();
     }
 
     /// The digest of the state at `head`: the sum of its layers' digests (each its added rows' digests less its
     /// kills'), so a set has one digest whatever its layers. `None`, the empty state: 0.
     pub fn digest(&self, dir: &Directory, head: Option<BlockId>) -> Result<u64, String> {
         let Some(h) = head else { return Ok(0) };
+        // The head's state digest, its writer's (B3): one word, no walk of the layers.
         let l = dir.read("digest", &[h])?;
-        let table = l.table();
-        let (mut d, mut id) = (0u64, Some(h.0));
-        while let Some(i) = id {
-            let layer = Layer::new(table.block(i).ok_or("a layer below, reached by reference")?)?;
-            d = d.wrapping_add(layer.head.digest);
-            id = layer.below().map(|(b, _)| b);
-        }
-        Ok(d)
+        Ok(Layer::new(l.block(0))?.head.state_digest)
     }
 
     /// A launch reading the trace's layers from `heads` down: each pinned to read, with the descriptor table of them.

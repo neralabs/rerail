@@ -154,10 +154,25 @@ pub fn select(ops: &Runner, dir: &mut Directory, a: &Side, b: Option<(&Side, Blo
 #[allow(clippy::too_many_arguments)]
 pub fn replace(ops: &Runner, dir: &mut Directory, head: Option<BlockId>, arity: usize, key: usize, given: BlockId, runs: BlockId) -> Result<BlockId, String> {
     let Some(h) = head else { return Ok(given) };
-    let mut p = [0u8; ReplaceP::SIZE];
-    ReplaceP { head: u64::from(h.0), arity: arity as u32, key: key as u32 }.write(&mut p);
-    ops.run(dir, &REPLACE_ROWS, &[h, given, runs], &p, Tiling::WHOLE)?;
+    replace_given(ops, dir, Some(h), arity, key, (given, 0), false, runs)?;
     Ok(runs)
+}
+
+/// `replace_rows` of the state at `head` (none: empty) by the rows given at `given` (a block and where in it their runs
+/// region starts: a runs block's 0, or a plan block's section, AD-003 A5) into the open runs block `runs`; `whole`: the
+/// given rows are the whole state, keyed on their whole row (B6: the want's change, the anti step of each side against
+/// the other). One launch.
+#[allow(clippy::too_many_arguments)]
+pub fn replace_given(ops: &Runner, dir: &mut Directory, head: Option<BlockId>, arity: usize, key: usize, given: (BlockId, usize), whole: bool, runs: BlockId) -> Result<(), String> {
+    let mut p = [0u8; ReplaceP::SIZE];
+    ReplaceP { head: head.map_or(NONE, |h| u64::from(h.0)), given_at: given.1 as u64, arity: arity as u32, key: key as u32, whole: u32::from(whole), pad: 0 }.write(&mut p);
+    // An empty state: its slot a facts block of nothing, which the launch reads as `NONE` and never reads.
+    let empty = head.is_none().then(|| dir.make(rerail_blocks::block::kind::FACTS, 8));
+    let ran = ops.run(dir, &REPLACE_ROWS, &[head.or(empty).expect("a state or an empty one"), given.0, runs], &p, Tiling::WHOLE);
+    if let Some(e) = empty {
+        dir.release(e);
+    }
+    ran
 }
 
 #[cfg(test)]

@@ -46,7 +46,7 @@ pub unsafe fn consolidate_digests_items_w16(argv: *const *const u8, l: &Launch) 
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i9f4b01e64dfbf8d0(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i4df2f0e6c4b74dc8(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

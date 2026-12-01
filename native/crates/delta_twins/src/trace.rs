@@ -1015,6 +1015,10 @@ fn seal<O: Op>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         head.ngone = rel(block, head.gone).rows.len();
         head.nparts = pr.rows.len();
         head.digest = pr.ids().fold(0u64, |d, id| d.wrapping_add(pr.own(id, 1) as u64));
+        // The state's digest (B3): its own plus the layer below's, read from that layer's header where it lies.
+        let below = O::below(c.params);
+        let below_digest = if below == NONE { 0 } else { Layer::new(c.table.block(below).expect("the layer below, reached")).expect("a layer").head.state_digest };
+        head.state_digest = head.digest.wrapping_add(below_digest);
         head.blooms = blooms;
         (added, gone) = (u64::from(head.added), u64::from(head.ngone));
         let len = head.len as usize;
@@ -1111,3 +1115,50 @@ macro_rules! pipeline {
 
 pipeline!(CONSOLIDATE, Cons);
 pipeline!(MERGE, Merge);
+
+/// A layer's facts by meaning (F1), each a tagged row: its rows (id, values), its kills, its partitions' change, its
+/// kills by partition, each index (an order's ids, fences and prints by its key; a Bloom filter's words), each
+/// column's statistics, its counts and the layer below; a control block's words. Where the block put each structure
+/// is not a fact.
+#[cfg(feature = "facts")]
+pub fn facts_of(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> alloc::vec::Vec<alloc::vec::Vec<i64>> {
+    if slot == 2 {
+        return alloc::vec![(0..5).map(|i| word::<u64>(bytes, BODY_AT + 8 + 8 * i) as i64).collect()];
+    }
+    let l = Layer::new(bytes).expect("a committed layer");
+    let a = l.head.shape.arity();
+    let mut out = alloc::vec::Vec::new(); // copy: derived (a check's reading of facts)
+    for id in l.own.ids() {
+        let mut r = alloc::vec![0, i64::from(id)];
+        r.extend((0..a).map(|c| l.get(id, c)));
+        out.push(r);
+    }
+    out.extend(l.kills().iter().map(|&k| alloc::vec![1, i64::from(k)]));
+    for id in l.parts.ids() {
+        out.push(alloc::vec![2, l.parts.own(id, 0), l.parts.own(id, 1), l.parts.own(id, 2), l.parts.own(id, 3)]);
+    }
+    for id in l.gone.ids() {
+        out.push(alloc::vec![3, l.gone.own(id, 0), l.gone.own(id, 1)]);
+    }
+    let s = &l.head.shape;
+    for x in 0..s.nidx as usize {
+        if let Some(b) = l.bloom(x) {
+            out.extend((0..b.len()).map(|i| alloc::vec![4, x as i64, i as i64, b.word(i) as i64]));
+            continue;
+        }
+        let cols: alloc::vec::Vec<u16> = s.index_key(x).iter().map(|&c| u16::from(c)).collect();
+        let Some(o) = l.rows.find_order(&cols, l.n() as u32) else { continue };
+        let ix = l.rows.index_at(o);
+        out.extend(ix.rows.as_slice().iter().enumerate().map(|(i, &id)| alloc::vec![5, x as i64, i as i64, i64::from(id)]));
+        out.extend(ix.fences.as_slice().iter().enumerate().map(|(i, &f)| alloc::vec![6, x as i64, i as i64, f]));
+        out.extend(ix.prints.as_slice().iter().enumerate().map(|(i, &p)| alloc::vec![7, x as i64, i as i64, i64::from(p)]));
+    }
+    for c in 0..a {
+        let r = l.reading(c).unwrap_or_default();
+        out.push(alloc::vec![8, c as i64, r.rows as i64, r.ndv as i64, r.sq as i64]);
+    }
+    let h = l.head;
+    out.push(alloc::vec![9, i64::from(l.start()), i64::from(h.added), i64::from(h.ngone), i64::from(h.nparts), h.digest as i64, l.below().map_or(-1, |(b, _)| i64::from(b))]);
+    out
+}
+

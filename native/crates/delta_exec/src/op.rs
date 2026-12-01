@@ -387,6 +387,17 @@ pub enum RunsShape {
     Of(&'static str),
     /// A shape the operation fixes (`fixed_shape`): a K-form relation's, the asks'.
     Fixed(&'static str),
+    /// The shape of the runs region the named slot holds at params field `<slot>_at` (`replace_rows`' given rows: a
+    /// runs block, or a plan block's section, AD-003 A5).
+    Like(&'static str),
+}
+
+/// A `RUNS` row's `like` slot and the params field its runs region lies at.
+pub(crate) fn like_slot(sig: &Signature, slot: &str) -> Option<(usize, &'static Field)> {
+    let k = sig.slots.iter().position(|s| s.name == slot)?;
+    let at = format!("{slot}_at");
+    let f = sig.params.fields.iter().find(|x| x.name == at && matches!(x.c, "uint32_t" | "uint64_t"))?;
+    Some((k, f))
 }
 
 /// A shape an operation fixes for a runs slot, by its name in a `RUNS` row: `kform K`, the K-form relation `K`'s
@@ -661,6 +672,7 @@ impl Registry {
                     return Err(format!("{}: RUNS {}: the shape of {f}, which is not a block id among its params ({})", sig.name, r.slot, sig.params.name));
                 }
                 RunsShape::Fixed(n) if fixed_shape(n).is_none() => return Err(format!("{}: RUNS {}: {n} is not a shape it fixes", sig.name, r.slot)),
+                RunsShape::Like(n) if like_slot(sig, n).is_none() => return Err(format!("{}: RUNS {}: like {n}, which is not a slot with a {n}_at field among its params", sig.name, r.slot)),
                 _ => {}
             }
         }
@@ -885,6 +897,8 @@ pub struct Runner {
     mix: Option<Mix>,
     /// Its launches so far (`run`, and each `MAX_WIDE` of a `run_wide`), wherever each ran.
     launched: std::sync::atomic::AtomicU64,
+    /// Placement's costs (AD-003 A1): each operation's measured cost per byte on each side, the link's per byte.
+    costs: crate::place::Costs,
 }
 
 /// Each launch of a mixed runner on the CPU or its device, by a seed (`Runner::mixed`).
@@ -900,6 +914,16 @@ impl Runner {
     /// fills it (A4).
     pub fn input(&self, dir: &mut Directory, kind: u32, bytes: usize, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
         let id = dir.make(kind, bytes.max(8));
+        self.fill_input(dir, id, fill)
+    }
+
+    /// `input`, the block placed at `place` (`dir::PLACE_KEPT`: the run's answer kept across processes, AD-003 A6).
+    pub fn input_placed(&self, dir: &mut Directory, place: u32, kind: u32, bytes: usize, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
+        let id = dir.make_placed(place, kind, bytes.max(8), 0)?;
+        self.fill_input(dir, id, fill)
+    }
+
+    fn fill_input(&self, dir: &mut Directory, id: BlockId, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
         let b = dir.block(id).expect("just made");
         let pinned = rerail_blocks::region::pin_block(&b, "a launch's input", true); // host point: launch (the host's own inputs, AD-003 rule 4)
         match pinned {
@@ -926,7 +950,7 @@ impl Runner {
         crate::drop::register(&mut reg)?;
         crate::semi::register(&mut reg)?;
         crate::refs::register(&mut reg)?;
-        Ok(Runner { reg, device: None, mix: None, launched: 0.into() })
+        Ok(Runner { reg, device: None, mix: None, launched: 0.into(), costs: Default::default() })
     }
 
     /// Where the blocks a run on it makes live (`Kernels::memory`): `None`, the host's memory.
@@ -951,7 +975,7 @@ impl Runner {
     /// A runner of a test's own registry (its own operations and versions).
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn of(reg: Registry) -> Runner {
-        Runner { reg, device: None, mix: None, launched: 0.into() }
+        Runner { reg, device: None, mix: None, launched: 0.into(), costs: Default::default() }
     }
 
     /// A runner on `device` (`Runner::on`) that runs each launch there or on the CPU, picked by `seed`: both read and
@@ -1024,17 +1048,33 @@ impl Runner {
         let op = self.op(sig)?;
         for part in wide.chunks(MAX_WIDE) {
             self.launched.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let device = self.device.as_ref().filter(|_| {
-                let Some(m) = &self.mix else { return true };
+            let sig_of = self.reg.signature(op);
+            let device = self.device.as_ref().filter(|d| {
+                let Some(m) = &self.mix else {
+                    // Placement (A1): the cheaper side by its measured costs and the inputs' residency.
+                    return self.costs.choose(sig_of.name, need_of(dir, sig_of, part, d.domain())) == crate::place::Side::Device;
+                };
                 use std::sync::atomic::Ordering::Relaxed;
                 let s = rerail_blocks::layer::mix(m.seed.fetch_add(1, Relaxed));
                 m.on[(s & 1) as usize].fetch_add(1, Relaxed);
                 s & 1 == 1
             });
             let sig = self.reg.signature(op);
+            let began = std::time::Instant::now();
+            let work = need_of(dir, sig, part, 0).work;
             match device.and_then(|d| self.reg.device_version(op, &**d).map(|v| (d, v))) {
-                Some((d, v)) => execute(sig, v, dir, part, tiling, Some(&**d))?,
-                None => execute(sig, self.reg.cpu_version(op).ok_or_else(|| format!("{}: no twin registered", sig.name))?, dir, part, tiling, None)?,
+                Some((d, v)) => {
+                    let queued = dir.batching().is_some();
+                    execute(sig, v, dir, part, tiling, Some(&**d))?;
+                    // A launch run at once is measured; a queued one's time is its batch's.
+                    if !queued {
+                        self.costs.record(sig.name, crate::place::Side::Device, work, began.elapsed().as_nanos() as u64);
+                    }
+                }
+                None => {
+                    execute(sig, self.reg.cpu_version(op).ok_or_else(|| format!("{}: no twin registered", sig.name))?, dir, part, tiling, None)?;
+                    self.costs.record(sig.name, crate::place::Side::Cpu, work, began.elapsed().as_nanos() as u64);
+                }
             }
         }
         Ok(())
@@ -1102,7 +1142,17 @@ pub trait Kernels {
     }
     /// Commits its open batch's command and waits for it: whether each launch queued (in order) was skipped, an
     /// earlier one of the batch having stopped it (`OnDevice::encode`). No batch open: none.
-    fn flush_batch(&self) -> Result<Vec<bool>, String>;
+    fn flush_batch(&self) -> Result<BatchAnswer, String>;
+}
+
+/// A batch's answer (AD-003 A3), read once at its end: whether each launch queued (in order) was skipped, the launch
+/// whose refusal stopped the batch and how (1 faulted, 2 overflowed: AD-001's stop word, its reason), and the launches
+/// run (a counter).
+#[derive(Default, Debug)]
+pub struct BatchAnswer {
+    pub skipped: Vec<bool>,
+    pub refused: Option<(u32, u32)>,
+    pub launches: u32,
 }
 
 /// A launch bound on a device (`Kernels::bind`).
@@ -1499,6 +1549,26 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
     Ok(())
 }
 
+/// What a launch of `sig` over `wide` needs placed (AD-003 A1): its work, the bytes of the blocks it reads, and those
+/// with no copy in memory domain `domain` (0: none to move).
+fn need_of(dir: &Directory, sig: &Signature, wide: &Wide<'_>, domain: u32) -> crate::place::Need {
+    let mut n = crate::place::Need::default();
+    for (slots, _) in wide {
+        for (spec, &id) in sig.slots.iter().zip(slots.iter()) {
+            if spec.mode == Mode::Write || spec.mode == Mode::Scratch {
+                continue;
+            }
+            let Some(b) = dir.block(id) else { continue };
+            let bytes = b.used() as u64;
+            n.work += bytes;
+            if domain != 0 && !dir.has_copy_in(id, domain) {
+                n.to_device += bytes;
+            }
+        }
+    }
+    n
+}
+
 /// The directory's open batch committed and waited for (AD-001), its launches finished in order as `on_device`
 /// finishes one: each one's meters read back, its phases charged, its claims the blocks' (`claimed_to`), its fence
 /// completed, a device domain's writes brought back. An instance that needs room, and every launch the device skipped
@@ -1518,11 +1588,17 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
         for q in &queued {
             q.fence.mark_committed();
         }
-        let skipped = device.flush_batch();
+        let answer = device.flush_batch();
         let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
-        let mut err: Option<String> = skipped.as_ref().err().cloned();
-        // The launch whose refusal is the flush's (its checks, and those before, say why).
+        let mut err: Option<String> = answer.as_ref().err().cloned();
+        if let (Ok(a), true) = (&answer, dir.validating()) {
+            dir.account("batch", "launches", false, u64::from(a.launches), 0);
+        }
+        // The launch whose refusal is the flush's (its checks, and those before, say why): its read-back's. The
+        // answer's refusal word names the launch that stopped the batch, a fault or an overflow (a rerun, not a
+        // refusal), which each launch's read-back then says how.
         let mut refused_at: Option<usize> = None;
+        let skipped = answer.map(|a| a.skipped);
         let mut again: Vec<Queue> = Vec::new();
         for (i, mut q) in queued.into_iter().enumerate() {
             let skip = skipped.as_ref().map_or(true, |s| s.get(i).copied().unwrap_or(true));
@@ -1538,8 +1614,12 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
             q.fence.complete();
             if drove.is_some() {
                 for ((slots, _), room) in q.what.wide.iter().zip(&q.rooms) {
-                    for (((spec, &id), &front), &used) in sig.slots.iter().zip(slots).zip(&room.fronts).zip(&room.sealed) {
+                    for (k, (((spec, &id), &front), &used)) in sig.slots.iter().zip(slots).zip(&room.fronts).zip(&room.sealed).enumerate() {
                         if let (true, Some(b)) = (spec.mode.writes(), dir.block(id)) {
+                            // A runs slot's region is its block's reservation (`open_runs`), its header and its rows
+                            // the launch wrote there (its claims are the runs' own counter, not the block's front):
+                            // all of it is the block's written bytes, which a host read brings back.
+                            let front = if sig.runs.iter().any(|r| r.slot == k) { front.max(b.reserved()) } else { front };
                             b.claimed_to(front);
                             if used > 0 {
                                 dir.sealed_at(id, used);
@@ -1699,6 +1779,11 @@ fn twin_header(sig: &Signature, ctx: &mut Ctx<'_, '_, '_>) {
         }
         let shape = match r.shape {
             RunsShape::Fixed(n) => fixed_shape(n).expect("a shape it fixes (Registry::declare)"),
+            RunsShape::Like(n) => {
+                let (k, f) = like_slot(sig, n).expect("a like slot (Registry::declare)");
+                let at = if f.c == "uint64_t" { rerail_blocks::gens::word::<u64>(params, f.at) as usize } else { rerail_blocks::gens::word::<u32>(params, f.at) as usize };
+                rerail_blocks::layer::Runs::new(&ctx.read(k)[at..]).head.shape
+            }
             RunsShape::Of(f) => {
                 let id = block_id_in(sig, params, f).expect("a layer the launch begins from (`with_begins`)");
                 let b = ctx.table.block(id).expect("the layer a RUNS row names, reached by the launch");
@@ -1731,7 +1816,7 @@ fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8
     let mut begins = 0u32;
     for (k, r) in sig.runs.iter().enumerate() {
         let has = match r.shape {
-            RunsShape::Fixed(_) => true,
+            RunsShape::Fixed(_) | RunsShape::Like(_) => true,
             RunsShape::Of(f) => block_id_in(sig, params, f).is_some(),
         };
         if has && !dir.begun(slots[r.slot]) {

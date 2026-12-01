@@ -119,7 +119,11 @@ struct Batch {
 }
 
 /// `<ukl/delta/op.h>`'s batch words.
-const BATCH_SKIPPED_AT: usize = 1;
+/// The run's answer (AD-003 A3): its refusal word, the refusal's reason, the launches run.
+const ANSWER_REFUSAL_AT: usize = 0;
+const ANSWER_REASON_AT: usize = 1;
+const ANSWER_LAUNCHES_AT: usize = 2;
+const BATCH_SKIPPED_AT: usize = 8;
 const BATCH_LAUNCHES: usize = 64;
 const BATCH_FRONTS_AT: usize = BATCH_SKIPPED_AT + BATCH_LAUNCHES;
 const BATCH_FRONTS: usize = 4096;
@@ -227,8 +231,8 @@ impl Kernels for Gpu {
         })
     }
 
-    fn flush_batch(&self) -> Result<Vec<bool>, String> {
-        let Some(mut b) = self.batch.borrow_mut().take() else { return Ok(Vec::new()) };
+    fn flush_batch(&self) -> Result<rerail_delta_exec::op::BatchAnswer, String> {
+        let Some(mut b) = self.batch.borrow_mut().take() else { return Ok(Default::default()) };
         let began = std::time::Instant::now();
         b.q.flush().await_().map_err(|e| format!("a batch of {} launches: {e}", b.launches))?;
         if std::env::var_os("RERAIL_KERNEL_TIMES").is_some() {
@@ -236,7 +240,13 @@ impl Kernels for Gpu {
         }
         let words = transfer_to_host_sync::<u64>(&b.words, (BATCH_SKIPPED_AT + BATCH_LAUNCHES).div_ceil(2));
         let word = |k: usize| (words[k / 2] >> (32 * (k % 2)) & 0xFFFF_FFFF) as u32;
-        Ok((0..b.launches as usize).map(|i| word(BATCH_SKIPPED_AT + i) != 0).collect())
+        // host point: the run's answer (AD-003 A3), read once at the batch's end.
+        let refused = (word(ANSWER_REFUSAL_AT) != 0).then(|| (word(ANSWER_REASON_AT) >> 2, word(ANSWER_REASON_AT) & 3));
+        Ok(rerail_delta_exec::op::BatchAnswer {
+            skipped: (0..b.launches as usize).map(|i| word(BATCH_SKIPPED_AT + i) != 0).collect(),
+            refused,
+            launches: word(ANSWER_LAUNCHES_AT),
+        })
     }
 
     fn bind(&self, launch: &Launch, fence: &Arc<Fence>, wide: &[Instance<'_>], rooms: &[Meter]) -> Result<Box<dyn OnDevice>, String> {
@@ -423,7 +433,8 @@ impl OnDevice for GpuBound {
         if open.is_none() {
             let words = alloc_uninitialized_array_sync::<u64>(&self.shared.device, BATCH_WORDS.div_ceil(2));
             let q = ComputeQueue::new(&self.shared.queue);
-            // The stop word and every launch's skipped word, 0.
+            // The answer (its refusal word, reason and counters) and every launch's skipped word, begun at 0: the
+            // batch's own start, written explicitly.
             q.enqueue_copy_from_host(&words, 0, as_bytes(&[0u32; BATCH_FRONTS_AT]));
             *open = Some(Batch { q, words, launches: 0, fronts: HashMap::new(), maps_at: BATCH_MAPS_AT as u32 });
         }

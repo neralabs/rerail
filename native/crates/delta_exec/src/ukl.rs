@@ -113,6 +113,11 @@ pub fn header_kernels(sig: &Signature) -> String {
                 let read = if field.c == "uint64_t" { format!("(uint32_t)U64(p, {}u)", field.at) } else { format!("U32(p, {}u)", field.at) };
                 s += &format!("        delta_runs_shape_of(SLOT({}), blk(t, {read}));\n", r.slot);
             }
+            RunsShape::Like(n) => {
+                let (k, f) = crate::op::like_slot(sig, n).expect("a like slot (Registry::declare)");
+                let read = if f.c == "uint64_t" { format!("(uint32_t)U64(p, {}u)", f.at) } else { format!("U32(p, {}u)", f.at) };
+                s += &format!("        delta_runs_shape_like(SLOT({}), SLOT({k}) + {read});\n", r.slot);
+            }
             RunsShape::Fixed(n) => {
                 let shape = crate::op::fixed_shape(n).expect("a shape it fixes (Registry::declare)");
                 s += &format!("        // {n}'s shape, its words.\n");
@@ -311,7 +316,7 @@ fn replace_rows_large_case(dir: &mut Directory) -> Case {
     }
     drop(pin);
     let runs = t.open(dir, 512);
-    Case { slots: vec![head, given, runs], params: params(ReplaceP { head: u64::from(head.0), arity: 3, key: 1 }) }
+    Case { slots: vec![head, given, runs], params: params(ReplaceP { head: u64::from(head.0), given_at: 0, arity: 3, key: 1, whole: 0, pad: 0 }) }
 }
 
 /// `semi_change`'s params: `A` and `B` each from their first layer's state to their last's.
@@ -362,7 +367,7 @@ fn replace_rows_case(dir: &mut Directory) -> Case {
     }
     drop(pin);
     let runs = t.open(dir, 8);
-    Case { slots: vec![head, given, runs], params: params(ReplaceP { head: u64::from(head.0), arity: 3, key: 1 }) }
+    Case { slots: vec![head, given, runs], params: params(ReplaceP { head: u64::from(head.0), given_at: 0, arity: 3, key: 1, whole: 0, pad: 0 }) }
 }
 
 /// A document's rows for the K0 cases: its module, then its source's, tape's and symbols' blob names, four words
@@ -833,6 +838,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("LAYER_NGONE_AT", BODY_AT + offset_of!(LayerHead, ngone)),
         ("LAYER_NPARTS_AT", BODY_AT + offset_of!(LayerHead, nparts)),
         ("LAYER_DIGEST_AT", BODY_AT + offset_of!(LayerHead, digest)),
+        ("LAYER_STATE_DIGEST_AT", BODY_AT + offset_of!(LayerHead, state_digest)),
         ("LAYER_BODY", rerail_blocks::layer::LAYER_BODY),
         ("LAYER_MAGIC", rerail_blocks::layer::LAYER_MAGIC as usize),
         ("LAYER_OPEN", rerail_blocks::layer::OPEN as usize),

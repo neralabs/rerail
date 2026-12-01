@@ -208,7 +208,30 @@ UKL_INLINE bool same_cols(CBlk t, uint32_t s, uint32_t id, CBlk g, uint32_t k, u
 // rows of its key go (−1) and it comes (+1). Written at `at..` of `r` when set; how many. The state's rows are found
 // by a probe on the first column (every row for a key of none).
 UKL_INLINE uint32_t replaced_one(CBlk t, uint32_t s, CBlk g, uint32_t k, uint32_t arity, uint32_t key, Blk r, uint32_t at) {
-    if (runs_sign(g, k) <= 0) return 0u;
+    if (runs_sign(g, k) == 0) return 0u;
+    if (runs_sign(g, k) < 0) {
+        // A key taken out: the state's rows of its key go, and none comes.
+        if (s == NONE || key == 0u) return 0u;
+        uint32_t n = 0u;
+        Probe p = probe_of(t, s, 0u, runs_get(g, k, 0u));
+        for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p))
+            if (same_cols(t, s, id, g, k, key)) {
+                if (r != (Blk)0) {
+                    for (uint32_t c = 0u; c < arity; c++) runs_set(r, at + n, c, state_get(t, s, id, c));
+                    runs_diff(r, at + n, -1);
+                }
+                n++;
+            }
+        return n;
+    }
+    if (s == NONE) {
+        // No state: the given row comes.
+        if (r != (Blk)0) {
+            for (uint32_t c = 0u; c < arity; c++) runs_set(r, at, c, runs_get(g, k, c));
+            runs_diff(r, at, 1);
+        }
+        return 1u;
+    }
     Probe p = probe_of(t, s, 0u, runs_get(g, k, 0u));
     for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p))
         if (same_cols(t, s, id, g, k, arity)) return 0u;
@@ -240,21 +263,43 @@ UKL_INLINE uint32_t replaced_one(CBlk t, uint32_t s, CBlk g, uint32_t k, uint32_
     return n + 1u;
 }
 
-// One threadgroup: each given row's change counted (a lane a row), claimed at once, then written at its place.
+// The whole state given (B6): the state's row `id` goes (−1) when it is live and no given row is it. Written at `at` of
+// `r` when set; how many (0 or 1).
+UKL_INLINE uint32_t ungiven_one(CBlk t, uint32_t s, uint32_t id, CBlk g, uint32_t arity, Blk r, uint32_t at) {
+    if (!state_live(t, s, id)) return 0u;
+    for (uint32_t k = 0u, len = runs_len(g); k < len; k++)
+        if (runs_sign(g, k) > 0 && same_cols(t, s, id, g, k, arity)) return 0u;
+    if (r != (Blk)0) {
+        for (uint32_t c = 0u; c < arity; c++) runs_set(r, at, c, state_get(t, s, id, c));
+        runs_diff(r, at, -1);
+    }
+    return 1u;
+}
+
+// One threadgroup: each given row's change counted (a lane a row), claimed at once, then written at its place; with
+// the whole state given, the state's rows no given row is, first.
 DELTA_COUNT(replace_rows_replace_items) { return 1u; }
 DELTA_GROUPS(replace_rows_replace)
 {
     DELTA_GROUP_ITEM(one);
     ReplaceP q = PARAMS(ReplaceP);
     uint32_t s = (uint32_t)q.head;
-    CBlk given = SLOT(1);
+    CBlk given = SLOT(1) + q.given_at;
     Blk r = SLOT(2);
     uint32_t len = runs_len(given), n = 0u;
+    uint32_t end = q.whole != 0u && s != NONE ? state_end(t, s) : 0u;
+    for (uint32_t id = lid; id < end; id += lsz) n += ungiven_one(t, s, id, given, q.arity, (Blk)0, 0u);
     for (uint32_t k = lid; k < len; k += lsz) n += replaced_one(t, s, given, k, q.arity, q.key, (Blk)0, 0u);
     n = ukl_tg_sum(n, lid, lsz, scratch __UKL_ARGS);
     if (lid == 0u) sh[0] = runs_claim(r, n);
     ukl_tg_barrier();
     uint32_t at = sh[0], run = 0u;
+    for (uint32_t base = 0u; base < end; base += lsz) {
+        uint32_t id = base + lid, m = id < end ? ungiven_one(t, s, id, given, q.arity, (Blk)0, 0u) : 0u;
+        UklScan e = ukl_tg_exclusive_sum(m, lid, lsz, scratch __UKL_ARGS);
+        if (m != 0u && at != NONE) ungiven_one(t, s, id, given, q.arity, r, at + run + e.exclusive);
+        run += e.total;
+    }
     for (uint32_t base = 0u; base < len; base += lsz) {
         uint32_t k = base + lid, m = k < len ? replaced_one(t, s, given, k, q.arity, q.key, (Blk)0, 0u) : 0u;
         UklScan e = ukl_tg_exclusive_sum(m, lid, lsz, scratch __UKL_ARGS);

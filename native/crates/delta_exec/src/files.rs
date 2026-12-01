@@ -31,7 +31,7 @@ use crate::op::Runner;
 use crate::trace::{Row, Trace};
 use rerail_blocks::bistate::{ColumnIndex, Read, RowId};
 use rerail_blocks::relation::View;
-use rerail_blocks::layer::{ColType, Runs, Shape};
+use rerail_blocks::layer::{ColType, Shape};
 use rerail_blocks::block::kind;
 use rerail_observe::content_store::observe;
 use rerail_store::content_store::ContentStore;
@@ -366,7 +366,7 @@ impl Answerer for Intern<'_> {
 /// found)`, against the row the committed trace holds for its key, pushed as its change into a δ runs block, and
 /// committed as the run's layer (`World::commit_leaves`). A key's leaf is written once a run (its answer is).
 pub struct LeavesW {
-    pub(crate) runs: BlockId,
+    _run: (),
 }
 
 /// The leaves' rows (P§11.4: "leaves read: path, digest, hit or miss", the world's before): `(d, digest's four words,
@@ -399,18 +399,10 @@ pub fn probe(dir: &Directory, t: &Trace, key: &[i64]) -> Result<Option<Row>, Str
 
 /// `t`'s row keyed by `key` (its leading columns) replaced by `row` (`None`: taken out), written into its open runs
 /// (`Trace::write`), committed with the run's other traces; nothing written when it holds that row already.
-pub fn put_row(ops: &Runner, dir: &mut Directory, t: &mut Trace, key: &[i64], row: Option<Row>) -> Result<(), String> {
-    let old = probe(dir, t, key)?;
-    if old == row {
-        return Ok(());
-    }
-    let mut pairs = [(Row::default(), 0); 2];
-    let mut n = 0;
-    for p in old.map(|r| (r, -1)).into_iter().chain(row.map(|r| (r, 1))) {
-        pairs[n] = p;
-        n += 1;
-    }
-    t.write(ops, dir, &pairs[..n])
+pub fn put_row(_: &Runner, _: &mut Directory, t: &mut Trace, key: &[i64], row: Option<Row>) -> Result<(), String> {
+    // The host's own row, given (B5): its change against the state is `replace_rows`', at the commit (B6).
+    t.give(key, row);
+    Ok(())
 }
 
 /// A document's key (decision 0052 §3, `rerail_blocks::blob::doc_key`): from its path's hash, the next free one on a
@@ -519,44 +511,22 @@ impl World {
     fn leaf(&mut self, ops: &Runner, dir: &mut Directory, leaves: &mut LeavesW, d: i64, digest: Option<[u8; 32]>) -> Result<(), String> {
         let w = digest.map_or([0; 4], |g| BlobId(g).words());
         let row = Row::new(&[d, w[0], w[1], w[2], w[3], i64::from(digest.is_some())]);
-        let old = probe(dir, &self.leaves, &[d])?;
-        if old == Some(row) {
-            return Ok(());
-        }
-        // Not yet begun (AD-003 A4), it is empty, its room the host's own note of it.
-        let (len, cap) = if dir.begun(leaves.runs) {
-            let l = dir.read("the run's leaves", &[leaves.runs])?;
-            let r = Runs::new(l.block(0));
-            (r.len(), r.head.cap as usize)
-        } else {
-            (0, dir.noted(leaves.runs))
-        };
-        // Past its room: the layer so far committed, and the run's next leaves in a runs block twice the size.
-        if len + 2 > cap {
-            self.commit_leaves(ops, dir, LeavesW { runs: leaves.runs })?;
-            leaves.runs = self.leaves.open(dir, 2 * cap);
-        }
-        let pin = dir.runs_pin(leaves.runs, self.leaves.shape(), "the run's leaves")?;
-        let w = rerail_blocks::layer::RunsW::new(&pin);
-        for (r, diff) in old.map(|r| (r, -1)).into_iter().chain([(row, 1)]) {
-            w.push(&r, diff).ok_or("the run's leaves, full")?;
-        }
+        // The host's own leaf, given (B5): its change against the leaves is `replace_rows`', at the commit (B6).
+        let _ = (ops, dir, leaves);
+        self.leaves.give(&[d], Some(row));
         Ok(())
     }
 
     /// A run's layer of its leaves, open (`LeavesW`).
     pub fn leaves_w(&self, dir: &mut Directory) -> LeavesW {
-        LeavesW { runs: self.leaves.open(dir, 64) }
+        let _ = dir;
+        LeavesW { _run: () }
     }
 
     /// The run's leaves committed as a layer of the leaves trace (none when it read nothing new).
     pub fn commit_leaves(&mut self, ops: &Runner, dir: &mut Directory, leaves: LeavesW) -> Result<(), String> {
-        let n = if dir.begun(leaves.runs) { Runs::new(dir.read("the run's leaves", &[leaves.runs])?.block(0)).len() } else { 0 };
-        if n == 0 {
-            dir.release(leaves.runs);
-            return Ok(());
-        }
-        self.leaves.commit(ops, dir, leaves.runs, crate::op::Tiling::WHOLE).map(drop)
+        let _ = leaves;
+        Trace::commit_open(ops, dir, &mut [&mut self.leaves], crate::op::Tiling::WHOLE)
     }
 
     /// Document `d` at `path` through Δanswer, `before` the blobs it was last answered with (`answer`, for one), its
@@ -818,11 +788,12 @@ pub fn doc_of(ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, src: &str
 /// statement does not parse (the parser writes it as an ERROR leaf, and a file the engine refuses to run still has a
 /// tape).
 fn parsed_tape(dir: &Directory, slab: BlockId, src: Placed, tape: crate::answer::Parsed) -> Result<Placed, String> {
-    let (at, len) = tape.map_err(|c| if c == crate::answer::NOT_UTF8 { "not UTF-8".to_string() } else { "the parser refused it".to_string() })?;
-    let t = Placed { block: slab, at, len };
-    let l = dir.read("a parsed tape", &[slab])?;
-    let r = reads(l.block(0), src, l.block(0), t);
-    if let Some(i) = (0..r.len()).find(|&i| r.node(i).0 == rerail_rr_syntax::tape::ERROR) {
+    let p = tape.map_err(|c| if c == crate::answer::NOT_UTF8 { "not UTF-8".to_string() } else { "the parser refused it".to_string() })?;
+    let t = Placed { block: slab, at: p.at, len: p.len };
+    // Its first ERROR node, the parser's word (B8): the tape is read only to name the refused statement.
+    if let Some(i) = p.error {
+        let l = dir.read("a refused statement's text", &[slab])?;
+        let r = reads(l.block(0), src, l.block(0), t);
         return Err(format!("a statement that does not parse: {:?}", r.text(i)));
     }
     Ok(t)

@@ -319,6 +319,13 @@ pub trait WantRows {
     fn holds(&self, port: usize, key: i64) -> bool;
 }
 
+/// A plan block of `rows` as the run's want (AD-003 A5): `(port, key)` rows, each +1.
+pub fn want_plan(ops: &Runner, dir: &mut Directory, rows: &dyn WantRows) -> Result<crate::plan::Plan, String> {
+    let mut given = Vec::new(); // copy: not block data (the host's own want, entering the plan)
+    rows.each(&mut |p, k| given.push((vec![p as i64, k], 1)));
+    crate::plan::Plan::write(ops, dir, &[crate::plan::Section { tag: crate::plan::Tag::Want, shape: want_shape().encode()?, rows: &given }])
+}
+
 /// Every one of `ports` output ports wanted at `key` (a run's productions: every relation of one document).
 #[derive(Clone, Copy, Debug)]
 pub struct AtKey {
@@ -528,8 +535,15 @@ pub struct Instance {
     pub outs: Vec<Trace>,
     pub cache: OpCache,
     pub want: Trace,
+    /// Its want's rows, as the host last gave them (`set_want`): none when resumed from a kept run.
+    want_rows: Option<usize>,
+    /// The want it last gave and the head that left (`set_want`): the host's own record.
+    want_last: Option<WantGiven>,
     pub asks: Vec<Option<Trace>>,
 }
+
+/// The want an instance last gave, and the head that left (`Instance::set_want`).
+type WantGiven = (Option<BlockId>, Vec<(usize, i64)>);
 
 /// The want a run is under: its want trace between two heads (`Instance::set_want`), or `None`, every output wanted.
 pub type WantIn = Option<(Option<BlockId>, Option<BlockId>)>;
@@ -541,7 +555,7 @@ impl Instance {
         // A requests trace is read as a chain, as the want is: the document set reads its change since it last let
         // documents go (`DocSet::forget_unasked`); rolled up at a run's end (`roll_up_asks`).
         let asks = (0..ports.ins.len()).map(|p| O::Ports::ASKED.contains(&p).then(|| Trace::new(&asks_shape()).map(|t| t.with_roll_up(RollUp::Never))).transpose()).collect::<Result<_, _>>()?;
-        Ok(Instance { outs, cache: OpCache::new(dir), want: Self::want_trace()?, asks })
+        Ok(Instance { outs, cache: OpCache::new(dir), want: Self::want_trace()?, want_rows: Some(0), want_last: None, asks })
     }
 
     /// The want trace: no roll-up while a run reads it (its before is a layer in its chain); rolled up at the run's end
@@ -570,6 +584,8 @@ impl Instance {
     pub fn resumed(mut self, place: u32, outs: &[Option<BlockId>], want: Option<BlockId>, asks: &[Option<BlockId>]) -> Instance {
         self.outs = std::mem::take(&mut self.outs).into_iter().enumerate().map(|(k, t)| t.resumed(place, outs.get(k).copied().flatten())).collect();
         self.want = std::mem::replace(&mut self.want, Self::want_trace().expect("the want's shape")).resumed(place, want);
+        self.want_rows = if want.is_some() { None } else { Some(0) };
+        self.want_last = None;
         self.asks = std::mem::take(&mut self.asks).into_iter().enumerate().map(|(p, t)| t.map(|t| t.resumed(place, asks.get(p).copied().flatten()))).collect();
         self
     }
@@ -606,49 +622,58 @@ impl Instance {
         self.asks.get(p).and_then(Option::as_ref)
     }
 
-    /// Its want moved to `rows` (`(port, key)`), a layer of their change on its want trace, written into its runs as
-    /// it is found: the heads the run's want is between (the identity when they are the same rows).
+    /// Its want moved to `rows` (`(port, key)`): the rows entered as the want of a plan block of their own (AD-003 A5),
+    /// then `set_want_planned`.
+    /// The rows the same as it last gave, at the head it left: the identity, nothing launched (the host's own record of
+    /// its own input).
     pub fn set_want(&mut self, cx: &mut Cx<'_>, rows: &dyn WantRows) -> Result<(Option<BlockId>, Option<BlockId>), String> {
-        let before = self.want.head();
-        // The want's change, read where its state lies: its rows `rows` lacks, gone; those of `rows` it lacks, added
-        // (by its canonical order, key first).
-        let row = |s: &View<'_>, id| (Read::get(s, id, ColumnIndex::new(0)) as usize, Read::get(s, id, ColumnIndex::new(1)));
-        let held = |s: &View<'_>, p: usize, k: i64| Read::matching(s, &[ColumnIndex::new(1), ColumnIndex::new(0)], &[k, p as i64]).next().is_some();
-        let change = |s: &View<'_>, f: &mut dyn FnMut(usize, i64, i32)| {
-            for id in s.live_ids() {
-                let (p, k) = row(s, id);
-                if !rows.holds(p, k) {
-                    f(p, k, -1);
-                }
-            }
-            rows.each(&mut |p, k| {
-                if !held(s, p, k) {
-                    f(p, k, 1);
-                }
-            });
-        };
-        let n = self.want.reading(cx.dir, before, |s| {
-            let mut n = 0;
-            change(s, &mut |_, _, _| n += 1);
-            n
-        })?;
-        if n == 0 {
-            return Ok((before, before));
+        let mut given = Vec::new(); // copy: not block data (the host's own want)
+        rows.each(&mut |p, k| given.push((p, k)));
+        if let Some((h, last)) = &self.want_last
+            && *h == self.want.head()
+            && *last == given
+        {
+            return Ok((*h, *h));
         }
-        let after = push_with(cx.ops, cx.dir, &mut self.want, n, |dir, t, w| {
-            t.reading(dir, before, |s| {
-                let mut room = true;
-                change(s, &mut |p, k, diff| room &= w.push(&[p as i64, k], diff).is_some());
-                if room { Ok(()) } else { Err("room for the want's change".to_string()) }
-            })?
-        })?;
-        Ok((before, Some(after)))
+        let plan = want_plan(cx.ops, cx.dir, rows)?;
+        let set = self.set_want_planned(cx, &plan);
+        plan.release(cx.dir);
+        if let Ok((_, after)) = &set {
+            self.want_last = Some((*after, given));
+        }
+        set
+    }
+
+    /// Its want moved to the plan's want (B6): its change is `replace_rows`' over the whole want given, an anti step of
+    /// each side against the other (a given row the want lacks comes, a row of the want no given row is goes), written
+    /// on the device into a layer of the want trace. The host reads no row: the heads the run's want is between.
+    pub fn set_want_planned(&mut self, cx: &mut Cx<'_>, plan: &crate::plan::Plan) -> Result<(Option<BlockId>, Option<BlockId>), String> {
+        use crate::plan::Tag;
+        let before = self.want.head();
+        let given = plan.at(Tag::Want).ok_or("a plan without the run's want")?;
+        // Its room: every given row come and every row of the want gone, at most (the host's own counts: it gave both;
+        // a want resumed from a kept run has its rows counted where they lie).
+        let held = match self.want_rows {
+            Some(n) => n,
+            None => self.want.reading(cx.dir, before, |s| Read::end(s).get() as usize)?,
+        };
+        let runs = self.want.open(cx.dir, (plan.rows(Tag::Want) + held).max(1));
+        let arity = self.want.shape().arity();
+        if let Err(e) = crate::semi::replace_given(cx.ops, cx.dir, before, arity, arity, given, true, runs) {
+            cx.dir.release(runs);
+            return Err(e);
+        }
+        self.want.commit(cx.ops, cx.dir, runs, Tiling::WHOLE)?;
+        self.want_rows = Some(plan.rows(Tag::Want));
+        Ok((before, self.want.head()))
     }
 
     /// Empties its outputs, want and requests (a cold run's start).
     pub fn clear(&mut self, dir: &mut Directory) {
         self.outs.iter_mut().for_each(|t| t.clear(dir));
         self.want.clear(dir);
+        self.want_rows = Some(0);
+        self.want_last = None;
         self.asks.iter_mut().flatten().for_each(|t| t.clear(dir));
     }
 

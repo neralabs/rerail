@@ -141,6 +141,64 @@ whole, with its seal beside it (`FactsFn`'s `sealed`): intern's symbols block co
 its header alone, its rows past it. The meter is the launch's word the runner reads
 already; A3's answer block takes these lengths into its let-go list.
 
+## A5, B6, A3, A1, B3, B8, C2, A6: built so far
+
+**A5, the plan block** (`plan.rs`). A run's host-originated relations enter once, at binding, as one block of
+sections, each a runs region of its shape (`Plan::write`, through `Runner::input`: `host point: launch`): the want
+(`Tag::Want`), the documents a run names (`Tag::Asked`), and the rows a trace is given (`Tag::Given`). An operation
+reads a section as an input like any runs block: `replace_rows`' given rows lie at `given_at` in their slot, and its
+runs header's shape is the section's (`RUNS, runs, like, "given"`: `RunsShape::Like`, `delta_runs_shape_like`).
+
+**B6, probes into `replace_rows`.** `replace_rows` gained a whole mode (`ReplaceP::whole`), the anti step of each
+side against the other: a given row the state lacks comes, a row of the state no given row is goes. With it:
+- `Instance::set_want` is one launch over the plan's want; no probe of the want. The host's own record of what it last
+  gave, at the head it left, skips the launch when the want is the same (the identity run's one launch stays one).
+- `run`'s check of the asks against the documents it names is one launch (`Asked::of`): rows gone are requests it
+  names no path for, a row come a named document not asked. Read at the run's answer; kept while the asks' head and
+  the names stay.
+- `put_row` and the leaves no longer probe: the host gives a keyed row (`Trace::give`), and its change is found on
+  the device at the commit. A read's commit gives every trace's rows, the document set's tape among them, in one wide
+  launch (`Trace::given_runs_wide`), then one `consolidate` (the edit's read stays at 5 launches). A key given the same
+  row it last committed gives nothing (`Trace::gave`, cleared by any commit of rows not given).
+- `Trace::holds` and the run-end roll-up count are the host's record of the layers it made (`Trace::chain`), never a
+  walk of the layers.
+- An empty change is a commit of nothing (B1): the commit's check reads consolidate's control, added and gone, and on
+  zero the trace stays where it was.
+
+**A3, the answer.** The batch's words begin with the run's answer: the refusal word (AD-001's stop word), its reason
+(the refusing launch's place, fault or overflow) and a counter of launches run (`ANSWER_*` in `<ukl/delta/op.h>`).
+The host reads it once per flush (`Kernels::flush_batch` returns `BatchAnswer`), and the flush's refused launch is
+the answer's.
+
+**A1, placement** (`place.rs`). The runner chooses each launch's side by cost: its work (the bytes it reads) times
+the side's measured cost per byte for the operation, plus the bytes of its inputs with no copy on that side times the
+link's cost per byte. A side not yet measured for the operation is tried first. A mixed runner keeps its seeded
+choice.
+
+**B3, the state digest.** A layer's header holds `state_digest`, its own digest plus the layer below's, written by
+`seal` (twin and UKL); `Trace::digest` reads that one word.
+
+**B8, the tape's counts.** `parse` writes each tape's node count and first ERROR node beside its place
+(`PARSE_WORDS` 7, `ParsedTape`); `parsed_tape` reads those, and the tape only to name a refused statement.
+
+**C2 (part).** `facts_of` is the twins crate's (`trace::facts_of`, its `facts` feature, which allocates).
+
+**A6 (part).** The pins block is written through `Runner::input_placed`; reading it back, and a kept folder's
+reference tables, are marked `host point: enters the engine`.
+
+**Found on replicas.** A runs block a device launch began and wrote, committed by a launch queued behind it, read as
+zeros in the commit's check: the directory dropped the block's copies when it let the block go
+(`Directory::release`), while the check still held it and the latest bytes were the device's copy alone. A block's
+copies now go with its last holder (`sweep`). A runs slot's whole region is its launch's written bytes (its rows are
+claimed in the runs' own counter, not the block's front), so a host read brings back the header and the rows.
+`replace_rows` takes a given row of −1 as its key taken out (the state's rows of the key go, none comes), in the twin
+and the kernel.
+
+Rules: host reads 69 → 64, host writes 40 → 33, host compute 106 → 98.
+
+Verified: delta_exec 116, delta_twins, delta_core 35, delta_device 19 on Metal (the M5), the CPU program's Rust
+check under cargo; clippy clean.
+
 ## Tests
 
 - `rerail_gpu::device::memory_kind_tests`: a CUDA or HIP device's kind by its attributes (the GB10, the V100 on

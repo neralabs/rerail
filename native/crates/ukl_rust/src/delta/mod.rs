@@ -23,6 +23,7 @@ mod shared_14;
 mod shared_15;
 mod shared_16;
 mod shared_17;
+mod shared_18;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_cache_open_open_items;
@@ -179,10 +180,10 @@ mod cube_square_map;
 pub const PROGRAMS: [u64; 9] = [
     0xfd7b4ee0c5c92965, // cache
     0xf8cf8f005ecde218, // drop
-    0xe5d523332ea07d7f, // semi
+    0xa7bae5e129dfe991, // semi
     0xa833fffd63e57e55, // k0
     0x6a14e66ee0027a4c, // intern
-    0x0c91dd84f5fa0bb5, // trace
+    0x16e4344c400602e2, // trace
     0x0fd1d44a628acdbb, // refs
     0xc1d3a5ddb3c41265, // square
     0xfb64aac457033fa9, // cube
@@ -218,7 +219,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("drop_parts_header_items", drop_drop_parts_header_items::drop_parts_header_items_w8 as Kernel),
             ("drop_parts_header", drop_drop_parts_header::drop_parts_header_w8 as Kernel),
         ],
-        0xe5d523332ea07d7f => vec![
+        0xa7bae5e129dfe991 => vec![
             ("delta_batch_in", semi_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", semi_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("semi_change_semi_items", semi_semi_change_semi_items::semi_change_semi_items_w8 as Kernel),
@@ -266,7 +267,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("intern_scan_items", intern_intern_scan_items::intern_scan_items_w8 as Kernel),
             ("intern_scan", intern_intern_scan::intern_scan_w8 as Kernel),
         ],
-        0x0c91dd84f5fa0bb5 => vec![
+        0x16e4344c400602e2 => vec![
             ("delta_batch_in", trace_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", trace_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("consolidate_sort_items", trace_consolidate_sort_items::consolidate_sort_items_w8 as Kernel),

@@ -46,7 +46,7 @@ pub unsafe fn change_rows_header_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i524b9a6f4d089120(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
+			i3653be1d37fab56d(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
 		}
 	}
 }

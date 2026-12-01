@@ -46,7 +46,7 @@ pub unsafe fn order_passes_again_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			idaafed04304be0fa(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i95e0bc03eca8edce(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

@@ -197,8 +197,15 @@ UKL_INLINE uint32_t delta_first(UKL_GLOBAL uint32_t* meter, PhaseP ph, uint32_t 
 // word; the fronts table, a word a block the batch writes; then each launch's map, a word an instance's slot: its
 // block's place in the fronts table, or NONE (a slot read). `BatchP`: the launch's width, its slots an instance, its
 // place in the batch and its map's first word.
-#define BATCH_STOP_AT 0u
-#define BATCH_SKIPPED_AT 1u
+// The batch's words begin with the run's answer (AD-003 A3): its refusal word (AD-001's stop word: an earlier launch
+// overflowed or faulted), the refusal's reason (the refusing launch's place in the batch, and how: 1 faulted, 2
+// overflowed), and its counters (the launches run). The host reads the answer once, at the batch's end.
+#define ANSWER_REFUSAL_AT 0u
+#define ANSWER_REASON_AT 1u
+#define ANSWER_LAUNCHES_AT 2u
+#define ANSWER_WORDS 8u
+#define BATCH_STOP_AT ANSWER_REFUSAL_AT
+#define BATCH_SKIPPED_AT ANSWER_WORDS
 #define BATCH_LAUNCHES 64u
 #define BATCH_FRONTS_AT (BATCH_SKIPPED_AT + BATCH_LAUNCHES)
 #define BATCH_FRONTS 4096u
@@ -212,6 +219,7 @@ UKL_DEFINE_KERNEL(delta_exec, delta_batch_in, ARGS, BatchP, bp, , RWBUFFER, uint
     if (i != 0u) return;
     bool stop = batch[BATCH_STOP_AT] != 0u;
     if (stop) batch[BATCH_SKIPPED_AT + bp.launch] = 1u;
+    else batch[ANSWER_LAUNCHES_AT] += 1u;
     for (uint32_t j = 0u; j < bp.w; j++) {
         UKL_GLOBAL uint32_t* m = meter + j * DELTA_STATE_WORDS;
         if (stop) m[DELTA_OVER_AT] = 1u;
@@ -230,7 +238,10 @@ UKL_DEFINE_KERNEL(delta_exec, delta_batch_out, ARGS, BatchP, bp, , RWBUFFER, uin
     if (i != 0u) return;
     for (uint32_t j = 0u; j < bp.w; j++) {
         UKL_GLOBAL uint32_t* m = meter + j * DELTA_STATE_WORDS;
-        if (delta_stopped(m)) batch[BATCH_STOP_AT] = 1u;
+        if (delta_stopped(m) && batch[BATCH_STOP_AT] == 0u) {
+            batch[ANSWER_REASON_AT] = (bp.launch << 2u) | (m[DELTA_FAULT_AT] != 0u ? 1u : 0u) | (m[DELTA_OVER_AT] != 0u ? 2u : 0u);
+            batch[BATCH_STOP_AT] = 1u;
+        }
         for (uint32_t k = 0u; k < bp.ns; k++) {
             uint32_t f = batch[bp.map_at + j * bp.ns + k];
             if (f != NONE) batch[BATCH_FRONTS_AT + f] = m[2u * MAX_SLOTS + k];
@@ -293,6 +304,11 @@ UKL_INLINE void delta_refer(Blk b, UKL_GLOBAL const uint32_t* pairs, uint32_t n)
         k++;
     }
     U32(b, REFS_AT + 4u) = k;
+}
+
+// Runs block `r`'s rows' shape, the runs region `g`'s (a block start: its header at BODY_AT): a `RUNS` row's `like`.
+UKL_INLINE void delta_runs_shape_like(Blk r, CBlk g) {
+    for (uint32_t k = 0u; k < SHAPE_BYTES / 4u; k++) U32(r, RUNS_SHAPE_AT + 4u * k) = U32(g, RUNS_SHAPE_AT + 4u * k);
 }
 
 // Runs block `r`'s rows' shape, the layer `l`'s (its header's, where it lies): a `RUNS` row's `of` (AD-003 A4).
