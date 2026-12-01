@@ -832,9 +832,11 @@ pub fn count_handoff(back: bool) {
 /// order at it. Its work over its price is a floor, as a cut trial's is (decision 0267): it was cut while it ran, and
 /// it raises the order's kept ratio, never lowers it. Not kept, the next chunk's plan took the same order at the same
 /// price (`pre_546` on hogql: priced 360 to 513 for 102 K rows of work, at each of its trips).
-/// Whether line `key` is flagged in the order it runs (`flag_slow`): checked no more in it.
+/// Whether line `key` is flagged in the order it runs (`flag_slow`): checked no more in it. Read in the chunk's memo
+/// where a chunk runs here (decision 0742 §3 item 8): the run's takes each chunk's flags as it is filed, at the
+/// threads' times, so whether a chunk saw a flag an earlier one raised was a race.
 pub fn flagged(key: PlanKey, order: &[Step]) -> bool {
-    joins().memo.read().flagged.get(&pk(key)) == Some(&order_key(&steps(order)))
+    read(|m| m.flagged.get(&pk(key)) == Some(&order_key(&steps(order))))
 }
 
 /// How a running line's rows missed its order's estimate, step by step (`step_miss`).

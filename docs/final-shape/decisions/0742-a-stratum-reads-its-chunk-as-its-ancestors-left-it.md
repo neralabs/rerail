@@ -56,8 +56,12 @@ differed widely. Each cause below let a chunk read something whose value depende
    its line's work) is not read through the chunk's copy of the map.
 2. **A chunk's lines are its own.** The line runs a chunk's critical path reads (`lines_push`, `lines_take`) are
    kept on the chunk's view. One channel for the run let a chunk take the lines of the chunks beside it.
-3. **Seeds planned where they will run.** The strata loop plans a stratum's seed joins in its stratum view when
-   nothing it reads is still pending (`Board::issue`), else ahead (§2.4); a maintained level plans ahead.
+3. **Seeds planned ahead, never filed.** The strata loop plans a stratum's seed joins ahead of it (§2.4), read
+   there alone, as a maintained level's are. It first planned them in the stratum's own view when nothing it read
+   was still pending as its component was issued, and those plans were filed. Which strata had retired then is the
+   threads' timing: on the hub's per-document rules a seed plan (`public_best_route_rr_dk`) was filed by whichever
+   chunk happened to issue its stratum with its inputs done, chunk 37 in one run and 41 in the next. Its stratum's
+   own run plans under another key, so no other plan stood in for it.
 4. **Counters and samples by text.** A text-hashed column's AMS counters are kept by text (`JoinCounts::by_text`),
    and its Bloom sample is ranked by its texts' hashes (`offer_ranked`, `Reading::ranks`). Two ranked filters'
    shared keys are counted from their bottom-k samples (`shared_by_ranks`). Every key is offered to the sample, not
@@ -83,10 +87,15 @@ differed widely. Each cause below let a chunk read something whose value depende
    grammar's, stays as it is. On the floor's linear sketch (0678 step 10) the statistic's hash places the join
    counters too, on add and on removal alike, and a text-hashed column takes no page of counts by id.
 
-Still open: whether a stratum's seeds are planned in its view or ahead (item 3) follows `pending` when its
-component is issued, and which strata a component gathers as ready or chains follows which strata have retired by
-then, which is timing. After the merge one rule (`public_best_route_rr_dk`) is planned and filed in other chunks
-from run to run, with the same order.
+8. **A line's flag is read in its chunk's memo.** `joins::flagged`, which stops a slow line's checks in the order
+   flagged, read the run's memo, which takes each chunk's writes as it is filed. Whether chunk 55 saw the flag chunk
+   52 raised was a race; where it did not, the line was flagged again after its re-plan, a write filed in one run
+   and not the other. It reads the chunk's memo, as `next_due` beside it does.
+
+Still open, both rare: a line's `share` of its chunk's critical path is the critical path's by the strata's measured
+times, so in one of three runs a chunk filed its lines' shares about 3% apart (`critical` the same); and in one of
+six pairs of runs one or two chunks planned a different order for one rule (another rule each time), with every
+chunk's memo writes before them the same.
 
 ## Measured
 
@@ -124,6 +133,7 @@ stratum, still differed in 26 of 47 chunks run one at a time (§3 found their so
 | §3 | 0 of 65; observations and memo writes the same | 0 of 47; the same |
 | Merged with the hub (`0939e1e82d`), before item 7 | 65 of 65; memo writes 3 of 65 (hub alone: 64) | 47 of 47 |
 | Item 7 | 3–6 of 65 (one rule, the same order); memo writes 3–5 of 65 | 2 of 47 (the same rule) |
+| Items 3 (seeds ahead) and 8 | 0 of 65 in 5 of 6 pairs (2 in the other); memo writes the same, or one chunk's shares | 0 of 47 in 2 pairs; the same |
 
 The W head without the comparison's prints, the rows' hash the same in all six runs:
 
@@ -136,7 +146,8 @@ The W head without the comparison's prints, the rows' hash the same in all six r
 Not profiled. Merged with the hub (item 7 in), M1 Max at load 22–30, back to back with the hub alone: 523 / 524 G
 default against the hub's 513 / 515 G, 504 G one chunk at a time against 496 G. Not profiled. The rows are the hub's
 in each mode, the same run to run, but differ between the two modes (65,431 findings against 65,937), as they do on
-the hub alone.
+the hub alone. With items 3 and 8 as they are now, same host, load 6–15: 525 / 526 G default, 515 / 517 G one chunk at a
+time (about 2% over 504 G there); not profiled.
 
 ## Tests
 
@@ -157,6 +168,8 @@ Also: `filed` `a_snapshot_with_layers_files_them_in_order_over_it`, and `tests_l
   `a_chunk_takes_the_lines_its_strata_ran_never_a_neighbours`.
 - `setfix`: `a_symbol_columns_statistics_are_the_same_whatever_ids_its_texts_got` (4,000 texts, two id
   layouts) and `a_relations_symbol_columns_are_its_own_layouts_never_its_names`.
+- `planner` `ordered_tests`: `a_lines_flag_is_read_as_its_chunk_began_never_as_the_run_filed_beside_it` (fails
+  with the run's memo read).
 - `setfix` `verdict_tests`: `a_name_constant_is_keyed_by_its_texts_hash_not_its_id`; `blocks`
   `a_sketch_placed_by_a_statistics_hash_removes_by_it` asserts its counters by the statistic's hash.
 - `logic_core`: `counters_of_different_hashes_are_never_multiplied`. With `RERAIL_CHUNK_SEEN=off`, six rungs fail, as they

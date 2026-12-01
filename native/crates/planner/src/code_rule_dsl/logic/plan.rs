@@ -11484,6 +11484,27 @@ mod ordered_tests {
         assert!(noted(chunk)() && noted(beside)(), "the run's holds both");
     }
 
+    /// Decision 0742 §3 item 8: whether a line is flagged slow in the order it runs (`joins::flagged`, which stops its
+    /// checks) is read in the chunk's memo: a flag a chunk beside it raised is not seen, even once that chunk is filed
+    /// into the run's, until a chunk begins after the filing. Read in the run's, a chunk saw it by the threads' timing.
+    #[test]
+    fn a_lines_flag_is_read_as_its_chunk_began_never_as_the_run_filed_beside_it() {
+        let _own = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::profile::Shared::new());
+        let _plans = KeepPlans::start();
+        let mut ordered = OrderedPlans::begin(2).expect("a corpus run's plans");
+        let (key, order) = (0x0742_0008, [Step { at: 1, mode: None }, Step { at: 0, mode: None }]);
+        let flagged = || joins::flagged(key, &order);
+        let (v0, v1) = (ordered.next_view(), ordered.next_view());
+        let ((), m0) = in_view(&v0, || joins::flag_slow(key, 8, &order, 3.0, 9_000.0));
+        assert!(in_view(&v0, flagged).0, "the chunk that raised it");
+        ordered.file(m0);
+        assert!(flagged(), "the run's, once filed");
+        assert!(!in_view(&v1, flagged).0, "not the chunk beside it, filed or not");
+        let ((), m1) = in_view(&v1, || ());
+        ordered.file(m1);
+        assert!(in_view(&ordered.next_view(), flagged).0, "a chunk begun after its filing");
+    }
+
     /// Decision 0742 §3: a chunk's critical path reads the lines its own strata ran, never those of a chunk beside it
     /// (one log for the run had whichever chunk ended first take every chunk's lines); outside the chunks, the run's.
     #[test]
