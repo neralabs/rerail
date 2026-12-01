@@ -1060,8 +1060,8 @@ fn seal<O: Op>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         let below = O::below(O::over(c));
         if gated && below != NONE {
             let mut pair = [0u8; 8];
-            pair[..4].copy_from_slice(&below.to_le_bytes());
-            pair[4..].copy_from_slice(&(BODY_AT as u32).to_le_bytes());
+            pair[..4].copy_from_slice(&below.to_le_bytes()); // copy: not block data (a reference's words)
+            pair[4..].copy_from_slice(&(BODY_AT as u32).to_le_bytes()); // copy: not block data (a reference's words)
             rerail_blocks::gens::write_refs(c.pin_mut(OUT).bytes_mut().expect("a write pin"), &pair);
         }
         let (block, mut head) = out_block(c);

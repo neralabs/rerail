@@ -271,6 +271,21 @@ is keyed by it, so housing all three in one launch after intern needs the answer
 edit's read is 8 launches (`l1::tests`). `BlobRows::get` (its `row`, a probe by `Trace::now`) is still a host read:
 the answers decide by it whether a document's blobs are resident.
 
+## B5: the producing operation writes its own pairs
+
+The product has no host push into a runs block or a parts block left. Its rows were already written by operations
+or given through the plan block (B6's `give`: a leaf, the document set's answers). What remained:
+
+- `Parts::open` makes the block and writes nothing. Its writer seals it (`semi_change`, `change_rows`,
+  `named_blocks`, `docs_of` each seal in every path: the count and the length, twin and kernel). A block no launch
+  wrote is never read. `semi::select` says whether it launched, and `parts_of` gives a parts block it did not launch
+  as none (`Parts::bounded` at 0). L1's selection keeps its parts' bound at 0 then, so `room_of` does not read them.
+  `DocsOf`'s list is bound only when `docs_of` wrote it.
+- `k0_pass` always takes its documents gone. L1's cold run gives it the selection's parts: none retracted from ∅,
+  sealed by `change_rows`, which ran whenever there is a document. The host's empty parts block is gone.
+- `Trace::write`, `written_diff`, the operators' `Writer` (`Out::writer`, `Asks::writer`), `push_layer`, `push_with`
+  and `Parts::write` are test support: tests' operators (`toys`), the harness's inputs and the registry cases (C1).
+
 ## Tests
 
 - `rerail_gpu::device::memory_kind_tests`: a CUDA or HIP device's kind by its attributes (the GB10, the V100 on

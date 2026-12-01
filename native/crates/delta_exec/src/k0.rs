@@ -355,7 +355,8 @@ impl DocsIn {
 
     /// The open docs block `docs` of `n` documents, sealed, its blocks (the list `list` names) bound, and frozen.
     fn bound(ops: &Runner, dir: &mut Directory, docs: BlockId, list: BlockId, n: usize, nodes: u64, written: bool) -> Result<DocsIn, String> {
-        let holders = bind(ops, dir, docs, list);
+        // A list no `docs_of` wrote (no rows: nothing written) binds nothing, and is not read (AD-003 B5).
+        let holders = if written { bind(ops, dir, docs, list) } else { Ok(Vec::new()) };
         dir.release(list);
         match holders.and_then(|h| dir.freeze(docs).map(|()| h)) {
             Ok(holders) => Ok(DocsIn { first: docs, n, nodes, holders, written }),
@@ -422,12 +423,11 @@ impl DocsIn {
 /// Runs `k0_pass` once over the documents `docs` (their docs blocks, sealed), their rows pushed into `runs` (a K-form
 /// relation's δ runs block each) with sign `diff`, and their sizes kept in `cache` (L1's, opened for the run), where
 /// the modules the parts block `gone` lists let go of theirs: the rows it placed, or its first refusal by document and
-/// node order. With no cache (the plain function, which reads none) the sizes go to a block of the launch's own; with
-/// no `gone`, a parts block of none.
+/// node order. With no cache (the plain function, which reads none) the sizes go to a block of the launch's own.
 #[allow(clippy::too_many_arguments)]
-pub fn k0_pass(ops: &Runner, dir: &mut Directory, atoms: BlockId, docs: &DocsIn, gone: Option<&Parts>, diff: i32, runs: &[BlockId], cache: Option<BlockId>) -> Result<u64, Refused> {
+pub fn k0_pass(ops: &Runner, dir: &mut Directory, atoms: BlockId, docs: &DocsIn, gone: &Parts, diff: i32, runs: &[BlockId], cache: Option<BlockId>) -> Result<u64, Refused> {
     let fail = |why: String| Refused { module: -1, rule: -1, why };
-    if docs.is_empty() && gone.is_none_or(Parts::is_empty) {
+    if docs.is_empty() && gone.is_empty() {
         return Ok(0);
     }
     if !docs.written {
@@ -437,11 +437,6 @@ pub fn k0_pass(ops: &Runner, dir: &mut Directory, atoms: BlockId, docs: &DocsIn,
     // Control's room for a first guess of statements; `count` grows it to what they need (its capacity bound).
     let control = dir.make_capped(kind::CONTROL, twin::control_bytes(64), 0, CONTROL_RESERVE);
     let own_cache = cache.is_none().then(|| crate::cache::OpCache::new(dir).0);
-    let own_gone = match gone {
-        Some(_) => None,
-        None => Some(Parts::write(dir, 0, |_| {}).map_err(fail)?),
-    };
-    let gone = gone.or(own_gone.as_ref()).expect("a parts block");
     let ran = (|| {
         {
             let b = dir.block(control).expect("just made");
@@ -484,9 +479,6 @@ pub fn k0_pass(ops: &Runner, dir: &mut Directory, atoms: BlockId, docs: &DocsIn,
     dir.release(control);
     if let Some(c) = own_cache {
         dir.release(c);
-    }
-    if let Some(g) = own_gone {
-        g.release(dir);
     }
     ran
 }

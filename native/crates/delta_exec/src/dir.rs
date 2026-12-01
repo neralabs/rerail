@@ -561,7 +561,6 @@ impl Directory {
     }
 
     /// Whether block `id` is still held by anything.
-
     pub fn alive(&self, id: BlockId) -> bool {
         self.entries.get(id.0 as usize).is_some_and(|e| e.weak.strong_count() > 0)
     }

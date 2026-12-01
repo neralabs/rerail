@@ -7,6 +7,7 @@ use crate::op::{Across, Found, Independence, Inside, Output, ParamsLayout, Phase
 use rerail_blocks::block::kind;
 use rerail_blocks::gens::Table;
 use rerail_blocks::layer::Runs;
+#[cfg(any(test, feature = "test-hooks"))]
 use rerail_blocks::region::pin_block;
 use rerail_delta_twins::Params;
 use rerail_delta_twins::drop::{self as twin, DropP};
@@ -47,7 +48,9 @@ pub struct Parts {
 }
 
 impl Parts {
-    /// A parts block with room for `cap` partitions, each `fill` puts written in place, then sealed.
+    #[cfg(any(test, feature = "test-hooks"))]
+    /// A parts block with room for `cap` partitions, each `fill` puts written in place, then sealed (tests' and
+    /// registry cases' inputs, AD-003 B5).
     pub fn write(dir: &mut Directory, cap: usize, fill: impl FnOnce(&mut dyn FnMut(i64))) -> Result<Parts, String> {
         let id = dir.make(kind::CONTROL, twin::parts_bytes(cap));
         let b = dir.block(id).expect("just made");
@@ -71,10 +74,11 @@ impl Parts {
         Ok(Parts { id, n })
     }
 
-    /// A parts block with room for `cap` partitions, opened (it lists none) for an operation to write in place and
-    /// seal (`semi_change`, `change_rows`); read back as written with `sealed`.
+    /// A parts block with room for `cap` partitions, for an operation to write in place and seal (`semi_change`,
+    /// `change_rows`, `named_blocks`, `docs_of`: its writer's words, AD-003 B5, nothing written by the host); read back
+    /// as written with `sealed` once a launch wrote it, and never read when none did (`bounded` at 0).
     pub fn open(dir: &mut Directory, cap: usize) -> Result<BlockId, String> {
-        Parts::write(dir, cap, |_| {}).map(|p| p.id)
+        Ok(dir.make(kind::CONTROL, twin::parts_bytes(cap)))
     }
 
     /// The parts block `id` an operation sealed, as it lies.
@@ -104,6 +108,10 @@ impl Parts {
 
     /// `f` of each partition it lists, read where the block holds them.
     pub fn each(&self, dir: &Directory, f: &mut dyn FnMut(i64)) -> Result<(), String> {
+        // At most none: nothing to read (a block no launch wrote is never read).
+        if self.n == 0 {
+            return Ok(());
+        }
         let l = dir.read("a parts block", &[self.id])?;
         twin::parts(l.block(0)).for_each(f);
         Ok(())

@@ -24,14 +24,11 @@
 //! the old tape → the new one when it changed: the file is the grain. A file that does not parse, is not UTF-8, or
 //! cannot be read is refused, naming its path. Nothing here reads a file itself.
 
-use crate::contract::push_with;
 use crate::dir::{BlockId, Directory};
 use crate::answer::{Ask, READ_ANYWAY, answer_load, code, parse_sources};
 use crate::op::Runner;
 use crate::plan::{Plan, Section, Tag};
 use crate::trace::{Row, Trace};
-use rerail_blocks::bistate::{ColumnIndex, Read, RowId};
-use rerail_blocks::relation::View;
 use rerail_blocks::layer::{ColType, Shape};
 use rerail_blocks::block::kind;
 use rerail_observe::content_store::observe;
@@ -181,7 +178,7 @@ impl BlobRows {
     #[cfg(any(test, feature = "test-hooks"))]
     /// How many it holds, the ones housed since the last commit among them (a test's reading).
     pub fn len(&self, dir: &Directory) -> Result<usize, String> {
-        let n = self.rows.reading(dir, self.rows.head(), |s| s.live_ids().count())?;
+        let n = self.rows.reading(dir, self.rows.head(), |s| rerail_blocks::bistate::Read::live_ids(s).count())?;
         Ok((n as i64 + self.rows.written_diff(dir)?) as usize)
     }
 }

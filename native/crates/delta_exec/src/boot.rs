@@ -138,7 +138,7 @@ impl DocSet {
                 return Err(e);
             }
         };
-        let chosen = semi::select(&bench.ops, &mut bench.dir, &a, b.as_ref().map(|b| (b, keys)), How::UNMATCHED, rows, parts).and_then(|()| Parts::sealed(&bench.dir, parts));
+        let chosen = semi::select(&bench.ops, &mut bench.dir, &a, b.as_ref().map(|b| (b, keys)), How::UNMATCHED, rows, parts).and_then(|l| semi::parts_of(&bench.dir, l, parts));
         release(&mut bench.dir);
         let parts = match chosen {
             Ok(p) => p,
@@ -311,8 +311,7 @@ impl DocSet {
             Some(b) => named_blocks(&bench.ops, &mut bench.dir, h, TAPE_ARITY, n, b, DOC_COLS)?,
             // No blob at all: every document is to load (`change_rows` from ∅, the keys of the rows it adds).
             None => {
-                let none = Parts::open(&mut bench.dir, 0)?;
-                (Parts::sealed(&bench.dir, none)?, self.every_document(bench, h, n)?)
+                (Parts::bounded(Parts::open(&mut bench.dir, 0)?, 0), self.every_document(bench, h, n)?)
             }
         };
         let loaded = (|| {
@@ -344,7 +343,7 @@ impl DocSet {
             }
         };
         let a = Side { before: None, after: Some(h), arity: TAPE_ARITY, col: 0 };
-        let ran = semi::select(&bench.ops, &mut bench.dir, &a, None, How { neg: false, parts_sign: 1 }, rows, parts).and_then(|()| Parts::sealed(&bench.dir, parts));
+        let ran = semi::select(&bench.ops, &mut bench.dir, &a, None, How { neg: false, parts_sign: 1 }, rows, parts).and_then(|l| semi::parts_of(&bench.dir, l, parts));
         bench.dir.release(rows);
         if ran.is_err() {
             bench.dir.release(parts);

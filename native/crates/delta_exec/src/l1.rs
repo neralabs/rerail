@@ -122,7 +122,8 @@ pub const TAPE_ARITY: usize = 15;
 struct Selected {
     rows: BlockId,
     parts: BlockId,
-    /// Its parts' room: a bound on the partitions it retracts, the host's.
+    /// Its parts' room: a bound on the partitions it retracts, the host's; 0 where it did not launch (nothing wrote
+    /// its parts, AD-003 B5).
     parts_cap: usize,
     /// Its rows' bound, the host's: the documents it may read (its runs block's room is at least this).
     rows_cap: usize,
@@ -142,7 +143,7 @@ impl Selected {
         if r > 0 {
             return Err(format!("L1's selection outgrew its room by {r} rows: its bound is wrong"));
         }
-        Parts::sealed(dir, self.parts)
+        if self.parts_cap == 0 { Ok(Parts::bounded(self.parts, 0)) } else { Parts::sealed(dir, self.parts) }
     }
 }
 
@@ -150,7 +151,7 @@ impl L1 {
     /// `k0_pass` over documents `docs`, one launch, into the outputs' runs (+1), their sizes kept in `cache` where the
     /// modules `gone` let go of theirs.
     #[allow(clippy::too_many_arguments)]
-    fn pass(&self, cx: &mut Cx<'_>, atoms: BlockId, docs: &DocsIn, gone: Option<&Parts>, out: &Out<L1Ports>, cache: Option<BlockId>, work: &mut Work) -> Result<(), String> {
+    fn pass(&self, cx: &mut Cx<'_>, atoms: BlockId, docs: &DocsIn, gone: &Parts, out: &Out<L1Ports>, cache: Option<BlockId>, work: &mut Work) -> Result<(), String> {
         let runs: [BlockId; RELATIONS.len()] = core::array::from_fn(|k| out.block(L1Ports::relation(k)));
         work.rows_read += docs.n as u64;
         work.rows_written += k0_pass(cx.ops, cx.dir, atoms, docs, gone, 1, &runs, cache).map_err(|e| e.to_string())?;
@@ -199,12 +200,20 @@ impl DeltaOp for L1 {
                 return Err(e);
             }
         };
-        let docs = semi::select(cx.ops, cx.dir, &a, None, semi::How::RETRACTED, rows, none).and_then(|()| DocsIn::of_rows(cx.ops, cx.dir, rows, n, DOC_COLS, cx.blobs.head()));
+        // Its parts are the documents gone k0 is given: none retracted from ∅ (the host's own count, nothing read),
+        // sealed by the selection's launch, which every document k0 reads needs.
+        let docs = semi::select(cx.ops, cx.dir, &a, None, semi::How::RETRACTED, rows, none).and_then(|_| DocsIn::of_rows(cx.ops, cx.dir, rows, n, DOC_COLS, cx.blobs.head()));
         cx.dir.release(rows);
-        cx.dir.release(none);
-        let docs = docs?;
+        let docs = match docs {
+            Ok(d) => d,
+            Err(e) => {
+                cx.dir.release(none);
+                return Err(e);
+            }
+        };
         let mut work = Work::default();
-        let ran = self.pass(cx, atoms, &docs, None, out, None, &mut work);
+        let ran = self.pass(cx, atoms, &docs, &Parts::bounded(none, 0), out, None, &mut work);
+        cx.dir.release(none);
         docs.release(cx.dir);
         ran
     }
@@ -234,7 +243,7 @@ impl L1 {
         // Read after the launches that read it are queued (`Selected::sealed`, AD-002).
         let ran = semi::select(cx.ops, cx.dir, &a, b.as_ref().map(|(s, k)| (s, *k)), semi::How::RETRACTED, rows, parts);
         match ran {
-            Ok(()) => Ok(Selected { rows, parts, parts_cap: gone + want_gone, rows_cap }),
+            Ok(launched) => Ok(Selected { rows, parts, parts_cap: if launched { gone + want_gone } else { 0 }, rows_cap }),
             Err(e) => {
                 cx.dir.release(rows);
                 cx.dir.release(parts);
@@ -336,7 +345,7 @@ impl L1 {
                 work.rows_written += drop_parts(cx.ops, cx.dir, kept, parts, -1, out.block(k))?;
             }
         }
-        self.pass(cx, atoms, docs, Some(parts), out, Some(cache), work)?;
+        self.pass(cx, atoms, docs, parts, out, Some(cache), work)?;
         if cx.dir.puts_checks_off() {
             let synced = work.rows_written - counted;
             let held: Vec<_> = runs.iter().filter_map(|&r| cx.dir.block(r)).collect(); // copy: not block data (handles held)

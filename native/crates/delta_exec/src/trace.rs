@@ -511,8 +511,10 @@ impl Trace {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
     /// Writes `pairs` into the trace's open runs, as the run makes them (`now` reads them; `commit_open` commits them).
-    /// Past their room, what is open is committed, and the next pairs go into runs of twice the room.
+    /// Past their room, what is open is committed, and the next pairs go into runs of twice the room. Tests' and toys'
+    /// (AD-003 B5: a row is written by the operation that computes it).
     pub fn write<R: AsRef<[i64]>>(&mut self, ops: &Runner, dir: &mut Directory, pairs: &[(R, i32)]) -> Result<(), String> {
         let r = match self.written {
             Some(r) => {
@@ -693,7 +695,8 @@ impl Trace {
         Ok(r)
     }
 
-    /// The sum of the diffs its open runs hold: how many rows the run's writes add, net.
+    #[cfg(any(test, feature = "test-hooks"))]
+    /// The sum of the diffs its open runs hold: how many rows the run's writes add, net (a test's reading).
     pub fn written_diff(&self, dir: &Directory) -> Result<i64, String> {
         let Some(r) = self.written else { return Ok(0) };
         let l = dir.read("a trace's open runs", &[r])?;

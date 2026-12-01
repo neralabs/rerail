@@ -764,18 +764,22 @@ fn gated_launch(dir: &mut Directory, due: bool) -> Case {
 /// rows' open runs holding `open`'s (housed earlier in the run).
 fn house_launch(dir: &mut Directory, texts: &[Vec<u8>], known: &[u8], open: &[u8]) -> Case {
     use rerail_delta_twins::house as twin;
-    let mut body = Vec::new();
+    // Each blob at its place, 8-aligned, written into the block as the case's input (the host originates it).
+    let all: Vec<&[u8]> = texts.iter().map(Vec::as_slice).chain([known, open]).collect();
     let mut places = Vec::new();
-    for t in texts.iter().map(Vec::as_slice).chain([known, open]) {
-        places.push((BODY_AT + body.len(), t.len()));
-        body.extend_from_slice(t);
-        body.resize(body.len().next_multiple_of(8), 0);
+    let mut end = 0;
+    for t in &all {
+        places.push((BODY_AT + end, t.len()));
+        end = (end + t.len()).next_multiple_of(8);
     }
-    let b = dir.make(kind::TAPE, body.len().max(8));
+    let b = dir.make(kind::TAPE, end.max(8));
     {
         let blk = dir.block(b).expect("just made");
         let mut w = pin_block(&blk, "the blobs' bytes", true).expect("a write pin");
-        w.bytes_mut().expect("a write pin")[BODY_AT..BODY_AT + body.len()].copy_from_slice(&body);
+        let bytes = w.bytes_mut().expect("a write pin");
+        for (t, &(at, len)) in all.iter().zip(&places) {
+            bytes[at..at + len].copy_from_slice(t); // copy: not block data (a case's input bytes, the host's own)
+        }
     }
     dir.freeze(b).expect("frozen");
     let row = |k: usize, bytes: &[u8]| -> Vec<i64> {

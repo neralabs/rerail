@@ -364,7 +364,9 @@ fn k0_doc(fx: &Fx, d: &D, module: i64) -> crate::k0::K0Doc {
 fn k0_rows(fx: &mut Fx, docs: &[crate::k0::K0Doc]) -> Result<Vec<Vec<Vec<i64>>>, crate::kform::Refused> {
     let runs: Vec<crate::dir::BlockId> = (0..RELATIONS.len()).map(|k| Trace::new(&crate::kform::shape(k)).unwrap().open(&mut fx.dir, 4096)).collect();
     let d = crate::k0::DocsIn::of(&fx.ops, &mut fx.dir, docs).map_err(|why| crate::kform::Refused { module: -1, rule: -1, why })?;
-    let ran = crate::k0::k0_pass(&fx.ops, &mut fx.dir, fx.atoms.0, &d, None, 1, &runs, None);
+    let none = crate::drop::Parts::write(&mut fx.dir, 0, |_| {}).map_err(|why| crate::kform::Refused { module: -1, rule: -1, why })?;
+    let ran = crate::k0::k0_pass(&fx.ops, &mut fx.dir, fx.atoms.0, &d, &none, 1, &runs, None);
+    none.release(&mut fx.dir);
     d.release(&mut fx.dir);
     let got = runs
         .iter()
@@ -435,7 +437,7 @@ fn k0_pass_keeps_each_documents_sizes_and_a_gone_one_takes_its_entry() {
     let pass = |fx: &mut Fx, docs: &[crate::k0::K0Doc], gone: &[i64]| {
         let d = crate::k0::DocsIn::of(&fx.ops, &mut fx.dir, docs).unwrap();
         let g = crate::drop::Parts::write(&mut fx.dir, gone.len(), |put| gone.iter().copied().for_each(put)).unwrap();
-        let n = crate::k0::k0_pass(&fx.ops, &mut fx.dir, fx.atoms.0, &d, Some(&g), 1, &runs, Some(cache)).unwrap();
+        let n = crate::k0::k0_pass(&fx.ops, &mut fx.dir, fx.atoms.0, &d, &g, 1, &runs, Some(cache)).unwrap();
         d.release(&mut fx.dir);
         g.release(&mut fx.dir);
         n

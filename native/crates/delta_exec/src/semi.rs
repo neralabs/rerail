@@ -4,6 +4,7 @@
 //! a second runs block. L1's selection is one of them: which documents it retracts, which it reads, and its asks.
 
 use crate::dir::{BlockId, Directory};
+use crate::drop::Parts;
 use crate::op::{Across, Found, Independence, Inside, Output, ParamsLayout, Phase, Registry, Runner, Signature, Tiling, Unit, Version};
 use rerail_blocks::gens::Table;
 use rerail_blocks::layer::Runs;
@@ -140,19 +141,25 @@ fn params(a: &Side, b: Option<&Side>, how: How) -> [u8; SemiP::SIZE] {
 /// keys of its rows of sign `how.parts_sign` into the open parts block `parts` (`Parts::open`), and `B`'s keys'
 /// change into the open runs block `keys` (with `b`). One launch; nothing when `A` is empty, or `B` is and every row
 /// must match (`parts` then lists none). With `B` empty under `neg`, every row of `A` is unmatched: `A`'s change alone.
+/// Whether it launched: with none, nothing wrote `rows` and `parts`, and neither is read (AD-003 B5).
 #[allow(clippy::too_many_arguments)]
-pub fn select(ops: &Runner, dir: &mut Directory, a: &Side, b: Option<(&Side, BlockId)>, how: How, rows: BlockId, parts: BlockId) -> Result<(), String> {
+pub fn select(ops: &Runner, dir: &mut Directory, a: &Side, b: Option<(&Side, BlockId)>, how: How, rows: BlockId, parts: BlockId) -> Result<bool, String> {
     match (a.after, b) {
         // `B`'s keys' change is written with `A` empty too (the boot's first round asks for l0 of an empty set): an
         // empty `A` binds `B`'s head in its slot, and the launch reads it as `NONE`.
         (ah, Some((b, keys))) if b.after.is_some() => {
             let bh = b.after.expect("a head");
-            ops.run(dir, &SEMI_CHANGE, &[ah.unwrap_or(bh), bh, rows, parts, keys], &params(a, Some(b), how), Tiling::WHOLE)
+            ops.run(dir, &SEMI_CHANGE, &[ah.unwrap_or(bh), bh, rows, parts, keys], &params(a, Some(b), how), Tiling::WHOLE).map(|()| true)
         }
-        (None, _) => Ok(()),
-        (Some(_), Some(_)) if !how.neg => Ok(()),
-        (Some(ah), _) => ops.run(dir, &CHANGE_ROWS, &[ah, rows, parts], &params(a, None, how), Tiling::WHOLE),
+        (None, _) => Ok(false),
+        (Some(_), Some(_)) if !how.neg => Ok(false),
+        (Some(ah), _) => ops.run(dir, &CHANGE_ROWS, &[ah, rows, parts], &params(a, None, how), Tiling::WHOLE).map(|()| true),
     }
+}
+
+/// `select`'s parts block once it is done: sealed by its launch, or none listed where it did not launch.
+pub fn parts_of(dir: &Directory, launched: bool, parts: BlockId) -> Result<Parts, String> {
+    if launched { Parts::sealed(dir, parts) } else { Ok(Parts::bounded(parts, 0)) }
 }
 
 /// The change of a trace's state at `head` (`arity` columns, its first `key` the key) by the rows of the runs block

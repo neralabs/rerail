@@ -296,6 +296,7 @@ impl<P> Asks<P> {
         self.runs.get(port.0).copied().flatten().ok_or_else(|| format!("input port {} is not asked of (PortSet::ASKED)", port.0))
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
     /// A writer of its asks of input port `port`, pinned to write while it lives: refused for a port its port set
     /// does not ask of.
     pub fn writer(&self, dir: &Directory, port: PortIn<P>) -> Result<Writer, String> {
@@ -399,17 +400,20 @@ impl<P> Out<P> {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
     /// A writer of port `port`, pinned to write while it lives.
     pub fn writer(&self, dir: &Directory, port: PortOut<P>) -> Result<Writer, String> {
         Ok(Writer { pin: dir.runs_pin(self.runs[port.0], &self.shapes[port.0], "an operator's output")? })
     }
 }
 
-/// One output port's writer: pushes `(row, ±1)` into its runs block.
+#[cfg(any(test, feature = "test-hooks"))]
+/// One output port's writer: pushes `(row, ±1)` into its runs block (tests' operators', AD-003 B5).
 pub struct Writer {
     pin: BlockPin,
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 impl Writer {
     /// Pushes `row` with `diff`: false past the block's room (counted; the driver runs the operator again at the
     /// size it needed).
@@ -1262,7 +1266,8 @@ pub fn inputs_of(bench: &mut Bench, shapes: &[Shape], chain: &Chain) -> Result<I
     Ok((ins, heads))
 }
 
-/// Trace `t`'s next layer, of the `(row, ±1)` pairs `pairs`: its new head.
+#[cfg(any(test, feature = "test-hooks"))]
+/// Trace `t`'s next layer, of the `(row, ±1)` pairs `pairs`: its new head (tests' and the harness's inputs, AD-003 B5).
 pub fn push_layer<R: AsRef<[i64]>>(ops: &Runner, dir: &mut Directory, t: &mut Trace, pairs: &[(R, i32)]) -> Result<BlockId, String> {
     push_with(ops, dir, t, pairs.len(), |_, _, w| {
         for (r, d) in pairs {
@@ -1274,7 +1279,8 @@ pub fn push_layer<R: AsRef<[i64]>>(ops: &Runner, dir: &mut Directory, t: &mut Tr
 
 /// A layer of at most `n` pairs on `t`, committed: `fill` pushes them into its runs block, reading what it needs where
 /// it lies (a state of `t` itself among them: its layers are other blocks), so no pair is gathered first. The runs
-/// block is let go when `fill` fails.
+/// block is let go when `fill` fails. Tests' and the harness's (AD-003 B5).
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn push_with(ops: &Runner, dir: &mut Directory, t: &mut Trace, n: usize, fill: impl FnOnce(&Directory, &Trace, &RunsW<'_>) -> Result<(), String>) -> Result<BlockId, String> {
     let id = t.open(dir, n.max(1));
     let filled = {
