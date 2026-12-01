@@ -81,8 +81,8 @@ describe.runIf(NPM_RUNS)("release-version.mjs, the pull request's description", 
     const body = readFileSync(join(repo.root, "body.md"), "utf8");
     const checklist = body.slice(body.indexOf("## Before merging"));
     expect(body.indexOf(`\`${packName("fresh")}\``)).toBeLessThan(body.indexOf("## Before merging"));
-    expect(checklist.match(/^- \[ \] \*\*.+$/gmu)).toHaveLength(6);
-    for (const item of ["Release notes", "Documentation", "`context7.json`", "`docs/internal-testing.md`", "Scrub", "npm package pages"]) {
+    expect(checklist.match(/^- \[ \] \*\*.+$/gmu)).toHaveLength(7);
+    for (const item of ["Release notes", "Documentation", "`context7.json`", "Skills and slash commands", "`docs/internal-testing.md`", "Scrub", "npm package pages"]) {
       expect(checklist).toContain(`- [ ] **${item}.**`);
     }
   });

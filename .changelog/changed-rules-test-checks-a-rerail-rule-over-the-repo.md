@@ -1,0 +1,1 @@
+`rerail rules test <rule>.rerail` now also lists the rule's matches in your repository, as for a JSON draft, and `--json` prints the draft's report, with the file's tests under `tests`, instead of a bare list of tests. A run stopped past its deadline or memory budget is reported as not checked, never as no matches.

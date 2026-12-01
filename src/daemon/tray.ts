@@ -170,13 +170,14 @@ const cut = (name: string): string => {
 
 /**
  * The menu for a daemon whose health is `health`, in the Rerail home `homePath` names ({@link displayHomePath}).
- * `newer` is the newer Rerail the update check found, or null; `update` is where the menu's update is. The icon
- * carries its "!" badge only while the daemon is unhealthy or an update is there to click. The update's refresh
- * replaces this daemon with the new version's, whose icon no longer offers it, so the item says it is done only where
- * this daemon outlives the update: when the refresh keeps it running or could not replace it. The icon then drops its
- * badge, though `health.update.latest` stays newer until the new version replaces this daemon; a later release than
+ * `newer` is the release the menu offers ({@link offeredRelease}), or null; `update` is where the menu's update is.
+ * The icon carries its "!" badge only while the daemon is unhealthy or an update is there to click. The update's
+ * refresh replaces this daemon with the new version's, whose icon no longer offers it, so the item says it is done only
+ * where this daemon outlives the update: when the refresh keeps it running or could not replace it. The icon then drops
+ * its badge, though `health.update.latest` stays newer until the new version replaces this daemon; a later release than
  * the one installed is offered again, never an older one, as when a pulled release moves the channel back. `isNewer`
- * says whether release `latest` is newer than `running`.
+ * says whether release `latest` is newer than `running`. The version running, once promoted, is offered as "the <v>
+ * release": nothing installs, and the update moves this computer to releases.
  */
 export function trayMenuState(input: {
   health: DaemonHealth;
@@ -188,7 +189,7 @@ export function trayMenuState(input: {
   repositories: readonly TrayRepository[] | null;
 }): TrayMenuState {
   const { health, newer, update: run, isNewer } = input;
-  const update = updateItem(newer, run, isNewer);
+  const update = updateItem(newer, run, isNewer, health.version);
   return {
     healthy: health.healthy,
     status: health.healthy ? "Rerail is running" : `Rerail needs attention: ${unhealthyBecause(health)}`,
@@ -218,6 +219,20 @@ function updateOffered(newer: string | null, run: TrayUpdateRun, isNewer: TrayOp
   }
 }
 
+/**
+ * The release the menu's update offers for `health`, as the dashboard's `availableRelease` (`ui/settings-model.js`)
+ * decides it: the version under `latest` the daemon's update check found when it is newer than the one running, or, on
+ * a computer that updates from a channel other than `latest` (`next`, `beta`; `/healthz.updateChannel`), the version
+ * running once it is promoted, which a bare `rerail update` moves to releases. Null otherwise, never an older version.
+ */
+export function offeredRelease(health: DaemonHealth, isNewer: TrayOptions["isNewer"]): string | null {
+  const latest = health.update?.latest;
+  if (latest === undefined) return null;
+  if (isNewer(latest, health.version)) return latest;
+  const channel = health.updateChannel;
+  return latest === health.version && channel !== null && channel !== "latest" ? latest : null;
+}
+
 /** Why an unhealthy daemon cannot serve sessions, as the menu's status line says it. */
 function unhealthyBecause(health: DaemonHealth): string {
   if (!health.native.ok) return "native kernel unavailable";
@@ -229,15 +244,20 @@ function updateItem(
   newer: string | null,
   run: TrayUpdateRun,
   isNewer: TrayOptions["isNewer"],
+  running: string,
 ): TrayMenuState["update"] {
+  /** "the 0.3.0 release" for the version running, once promoted; the version alone for a newer one. */
+  const release = (version: string): string => (version === running ? `the ${version} release` : version);
   switch (run.state) {
     case "idle":
-      return newer === null ? null : { label: `Update to ${newer}`, enabled: true };
+      return newer === null ? null : { label: `Update to ${release(newer)}`, enabled: true };
     case "running":
-      return { label: `Updating to ${run.version}…`, enabled: false };
+      return { label: `Updating to ${release(run.version)}…`, enabled: false };
     case "done": {
       const next = updateOffered(newer, run, isNewer);
-      if (next !== null) return { label: `Update to ${next}`, enabled: true };
+      if (next !== null) return { label: `Update to ${release(next)}`, enabled: true };
+      // An update to the version running installed nothing: it moved this computer to releases.
+      if (run.version === running) return { label: `Updated to the ${running} release.`, enabled: false };
       return { label: `Updated to ${run.version}. New sessions use it.`, enabled: false };
     }
     case "failed":
@@ -347,11 +367,8 @@ export function startTray(options: TrayOptions): TrayHandle {
       return false;
     }
   };
-  /** The newer Rerail the daemon's update check found, if any. */
-  const newer = (health: DaemonHealth): string | null => {
-    const latest = health.update?.latest;
-    return latest !== undefined && isNewer(latest, health.version) ? latest : null;
-  };
+  /** The release the menu offers, if any ({@link offeredRelease}). */
+  const newer = (health: DaemonHealth): string | null => offeredRelease(health, isNewer);
   /** The repositories last read, kept while a read fails so the section never empties for an outage. */
   let repositories: readonly TrayRepository[] | null = null;
   /** Set while repositories cannot be read, so an outage is logged once, as {@link menuFailed} is. */
@@ -393,7 +410,8 @@ export function startTray(options: TrayOptions): TrayHandle {
   };
 
   const update = (): void => {
-    // Only what the menu offers: an update to a newer Rerail, or a retry of one that failed. One runs at a time.
+    // Only what the menu offers: an update to a newer Rerail or to the promoted one running, or a retry of one that
+    // failed. One runs at a time.
     const version = updateOffered(newer(daemon.health()), run, isNewer);
     if (version === null) return;
     run = { state: "running", version };

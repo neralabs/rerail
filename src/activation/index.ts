@@ -6,9 +6,11 @@
 export {
   ACTIVE_PROFILE_FILE,
   type ActivationTrustRoots,
+  CustomerActivationManager,
   type CustomerProfile,
+  CustomerProfileStore,
   type FlattenedJws,
   PROFILES_DIR,
   type SignedActivationRequest,
 } from "./customer-profile.js";
-export { DEVICE_SECRETS_DIR } from "./device-keystore.js";
+export { DEVICE_SECRETS_DIR, type DeviceSecretStore } from "./device-keystore.js";
