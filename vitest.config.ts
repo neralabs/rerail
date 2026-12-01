@@ -36,10 +36,11 @@ export default defineConfig({
     // shell exported.
     env: { RERAIL_AUTOSTART: "0", RERAIL_DEVICE_SECRET_STORE: "file", RERAIL_MODIFY_PATH: "0", RERAIL_EXPERIMENTAL_TRAY_ICON: "0" },
     // Points the temp folder at one folder per run, which the run removes when it ends and the next run removes if a
-    // kill ended this one first, so no test's temporary folder outlives the run. Then reads every shipped pack's
-    // `.rerail` rules once into that folder's image store, so no test pays a pack's cold read in its own time limit
-    // (test/engine/support/warm-pack-descriptions.ts); in that order, since the second needs the first's folder.
-    globalSetup: ["./test/support/temporary/run-folder.ts", "./test/engine/support/warm-pack-descriptions.ts"],
+    // kill ended this one first, so no test's temporary folder outlives the run. Then, in CI, reads every shipped
+    // pack's `.rerail` rules once into that folder's image store, so no test pays a pack's cold read in its own time
+    // limit on a slow runner (test/engine/support/warm-pack-descriptions.ts); in that order, since the second needs the
+    // first's folder. A local run, often of one file, reads a pack only when a test asks for it.
+    globalSetup: ["./test/support/temporary/run-folder.ts", ...(process.env.CI ? ["./test/engine/support/warm-pack-descriptions.ts"] : [])],
     // The setup file mutates process.env to give every test file its own catalog home. Forked
     // workers prevent that environment from racing with concurrently executing test files.
     pool: "forks",
