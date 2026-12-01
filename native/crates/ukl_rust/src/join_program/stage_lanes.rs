@@ -19,6 +19,22 @@ use core::cell::{Cell, UnsafeCell};
 use core::mem::MaybeUninit;
 use rerail_simd::{LaneCount, SupportedLaneCount};
 
+/// `stage_prof`'s counts of a keyed stage (no time: `note`): a count's tiles and their candidates (its groups' places),
+/// and its tiles and their rows out; a scatter's tiles walked again, and taken from their finds.
+const PROF_CANDS: u32 = 66;
+const PROF_OUT: u32 = 67;
+const PROF_REWALK: u32 = 68;
+const PROF_FOUND: u32 = 69;
+/// A walk's phases' ticks (`stage_prof` on, read once a tile or a chunk): its groups found (keys hashed, screened,
+/// looked up), its candidates expanded, its candidates' steps (rows found, keys and tests, the visit), and its chunks'
+/// and tiles' ends.
+const PROF_W_GROUP: u32 = 70;
+const PROF_W_EXPAND: u32 = 71;
+const PROF_W_STEPS: u32 = 72;
+const PROF_W_ENDS: u32 = 73;
+/// A count's groups longer than `FINDS_MAX` (no finds kept): their number and their candidates.
+const PROF_LONG: u32 = 74;
+
 /// The lanes a step: 8 (four 128-bit registers of 64-bit lanes: NEON, SSE).
 pub(super) const LANES: usize = 8;
 
@@ -265,6 +281,8 @@ trait Visit<const N: usize>
 where
     LaneCount<N>: SupportedLaneCount,
 {
+    /// Whether it is a scatter's (`stage_prof`'s walk phases are told apart by it, read 8 more).
+    const SCATTER: bool = false;
     /// A tile of `nt` bindings begins: each one's group's first place and length.
     fn tile(&mut self, _nt: u32, _first: &[u32], _len: &[u32]) {}
     /// Candidates `k..k + N` of a chunk: each lane's binding and row, `m` the lanes whose row matches.
@@ -446,7 +464,7 @@ impl Lanes<'_> {
 
     /// Bindings `t0..t1`' candidates, a tile of bindings at a time: their groups found `N` bindings a step, their
     /// places expanded into chunks of candidates, `N` candidates a step for `v`.
-    unsafe fn walk<const N: usize>(&self, f: *const u8, t0: u32, t1: u32, v: &mut impl Visit<N>)
+    unsafe fn walk<const N: usize, V: Visit<N>>(&self, f: *const u8, t0: u32, t1: u32, v: &mut V)
     where
         LaneCount<N>: SupportedLaneCount,
     {
@@ -457,9 +475,13 @@ impl Lanes<'_> {
         let (mut cb, mut cq) = ([0u32; CANDS + SLACK], [0u32; CANDS + SLACK]);
         let (mut sk, mut ek) = ([0u32; TILE + SLACK], [0u32; TILE + SLACK]);
         let mut row = Row::empty(self);
+        let prof = crate::stage_prof::on();
+        let tk = || if prof { crate::stage_prof::ticks() } else { 0 };
+        let mut ph = [0u64; 4];
         let mut ta = t0;
         while ta < t1 {
             let nt = (t1 - ta).min(TILE as u32);
+            let mut at = tk();
             // The tile's groups, `N` bindings a step: their keys one load each, hashed, screened and found together.
             let mut g = 0;
             while g < nt {
@@ -472,6 +494,9 @@ impl Lanes<'_> {
                 g += N as u32;
             }
             v.tile(nt, &first, &len);
+            let now = tk();
+            ph[0] += now.wrapping_sub(at);
+            at = now;
             // The candidates, `CANDS` a chunk: each binding's group's places in order (a group longer than the room
             // left goes on in the next chunk).
             let (mut i, mut j) = (0u32, 0u32);
@@ -497,6 +522,9 @@ impl Lanes<'_> {
                     j = 0;
                 }
                 let hi = if j > 0 { i + 1 } else { i };
+                let now = tk();
+                ph[1] += now.wrapping_sub(at);
+                at = now;
                 let mut k = 0;
                 while k < n {
                     let valid = (sr::<N>(k) + iota).simd_lt(sr(n));
@@ -525,10 +553,22 @@ impl Lanes<'_> {
                     v.each(self, &b, &row, m, k);
                     k += N as u32;
                 }
+                let now = tk();
+                ph[2] += now.wrapping_sub(at);
+                at = now;
                 v.chunk(n, lo, hi, &sk, &ek);
+                let now = tk();
+                ph[3] += now.wrapping_sub(at);
+                at = now;
             }
             v.tile_end(ta, nt);
+            ph[3] += tk().wrapping_sub(at);
             ta += nt;
+        }
+        if prof {
+            for (kind, d) in [PROF_W_GROUP, PROF_W_EXPAND, PROF_W_STEPS, PROF_W_ENDS].into_iter().zip(ph) {
+                crate::stage_prof::add_ticks(kind, s.mode + if V::SCATTER { 8 } else { 0 }, d, 0);
+            }
         }
     }
 
@@ -579,6 +619,13 @@ where
     bits: [u32; TILE + SLACK],
     seen: [u32; TILE + SLACK],
     pb: [u64; (CANDS + SLACK) / 64 + 2],
+    /// The candidates and rows out so far, and the groups longer than `FINDS_MAX` and their candidates: counted only
+    /// where `stage_prof` is on (`prof`).
+    prof: bool,
+    cands: u64,
+    out: u64,
+    long: u64,
+    long_cands: u64,
 }
 
 impl<const N: usize> Visit<N> for Count<N>
@@ -587,6 +634,15 @@ where
 {
     fn tile(&mut self, nt: u32, first: &[u32], len: &[u32]) {
         self.cnt[..nt as usize].fill(0);
+        if self.prof {
+            self.cands += len[..nt as usize].iter().map(|&l| u64::from(l)).sum::<u64>();
+            for &l in &len[..nt as usize] {
+                if l > FINDS_MAX {
+                    self.long += 1;
+                    self.long_cands += u64::from(l);
+                }
+            }
+        }
         if self.v.is_null() {
             return;
         }
@@ -655,6 +711,9 @@ where
     }
 
     unsafe fn tile_end(&mut self, ta: u32, nt: u32) {
+        if self.prof {
+            self.out += self.cnt[..nt as usize].iter().map(|&c| u64::from(c)).sum::<u64>();
+        }
         core::ptr::copy_nonoverlapping(self.cnt.as_ptr(), self.counts.add(ta as usize), nt as usize);
         if self.v.is_null() {
             return;
@@ -686,6 +745,19 @@ where
         bits: [0; TILE + SLACK],
         seen: [0; TILE + SLACK],
         pb: [0; (CANDS + SLACK) / 64 + 2],
+        prof: crate::stage_prof::on(),
+        cands: 0,
+        out: 0,
+        long: 0,
+        long_cands: 0,
+    };
+    let note = |v: &Count<N>| {
+        if v.prof {
+            crate::stage_prof::note(PROF_CANDS, s.mode, v.cands);
+            crate::stage_prof::note(PROF_OUT, s.mode, v.out);
+            crate::stage_prof::note(PROF_LONG, s.mode, v.long_cands);
+            crate::stage_prof::note(PROF_LONG + 1, s.mode, v.long);
+        }
     };
     if s.mode != 0 {
         // A semi-join's binding is 1 where its walk found a row, an anti-join's where it found none.
@@ -715,9 +787,11 @@ where
         }
         let mut e = Exists(v, s.mode == 2);
         l.walk(j.f, t0, t1, &mut e);
+        note(&e.0);
         return;
     }
     l.walk(j.f, t0, t1, &mut v);
+    note(&v);
     acc[0] += v.p0.reduce_sum() as u32;
     for (a, q) in acc[1..].iter_mut().zip(&v.q).take(s.npassed.min(16) as usize) {
         *a += q.reduce_sum() as u32;
@@ -771,6 +845,7 @@ impl<const N: usize> Visit<N> for Scatter
 where
     LaneCount<N>: SupportedLaneCount,
 {
+    const SCATTER: bool = true;
     unsafe fn each(&mut self, l: &Lanes, b: &BindAt<N>, row: &Row<N>, m: W<N>, _: u32) {
         if !m.any() {
             return;
@@ -817,18 +892,36 @@ where
     let end = (*offsets.add(t1 as usize)).wrapping_sub(o0).min(s.cap_out);
     let mut v = Scatter { o, run: (*offsets.add(t0 as usize)).wrapping_sub(o0), end };
     if N != 8 {
-        l.walk::<N>(j.f, t0, t1, &mut v);
+        l.walk::<N, _>(j.f, t0, t1, &mut v);
         return;
     }
-    // A tile at a time: its bindings' finds (`stage_count_one`'s) where each has them, else its walk again.
+    // A tile at a time, its bindings in order: each run of bindings with finds (`stage_count_one`'s) out by them,
+    // each binding without (its group longer than `FINDS_MAX`) walked again alone. A long group's binding is about
+    // one in 240 of `flow0`'s, and its tile's others were a re-walk's two thirds (decision 0748).
+    let prof = crate::stage_prof::on();
     let mut ta = t0;
     while ta < t1 {
         let nt = (t1 - ta).min(TILE as u32);
         let f = finds.add(ta as usize);
-        if (0..nt as usize).any(|i| *f.add(i) as u32 == NONE) {
-            l.walk::<N>(j.f, ta, ta + nt, &mut v);
-        } else {
-            l.found::<N>(f, ta, nt, &mut v);
+        let mut i = 0u32;
+        while i < nt {
+            if *f.add(i as usize) as u32 == NONE {
+                l.walk::<N, _>(j.f, ta + i, ta + i + 1, &mut v);
+                if prof {
+                    crate::stage_prof::note(PROF_REWALK, s.mode, 1);
+                }
+                i += 1;
+                continue;
+            }
+            let mut e = i + 1;
+            while e < nt && *f.add(e as usize) as u32 != NONE {
+                e += 1;
+            }
+            l.found::<N>(f.add(i as usize), ta + i, e - i, &mut v);
+            if prof {
+                crate::stage_prof::note(PROF_FOUND, s.mode, u64::from(e - i));
+            }
+            i = e;
         }
         ta += nt;
     }

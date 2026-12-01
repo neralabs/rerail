@@ -252,6 +252,26 @@ pub fn add(kind: u32, read: u32, since: Stamp, rows: u64) {
     });
 }
 
+/// Adds `ticks` measured by its caller (a phase within an item, timed by `ticks`) to this thread's table, as one item
+/// of that kind, with its rows. Only where the profile reads ticks.
+#[inline]
+pub fn add_ticks(kind: u32, read: u32, d: u64, rows: u64) {
+    let Some(g) = global() else { return };
+    if !g.by_ticks {
+        return;
+    }
+    let tag = tag();
+    with_table(g, |t| {
+        let e = t.entry((tag, kind, read)).or_default();
+        e.items += 1;
+        e.ticks += d;
+        e.rows += rows;
+        let b = &mut e.hist[(64 - d.leading_zeros()) as usize];
+        b.0 += 1;
+        b.1 += d;
+    });
+}
+
 /// Counts `rows` under a kind of no time (a mark's firsts and held hits): no tick read.
 #[inline]
 pub fn note(kind: u32, read: u32, rows: u64) {
