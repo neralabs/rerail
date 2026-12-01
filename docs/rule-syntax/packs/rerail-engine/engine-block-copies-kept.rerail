@@ -39,10 +39,11 @@
 //                  parser, so the rule cannot follow it, and the finding asks for it to be written as code.
 // Test code is left out. There is no mark that excuses a finding.
 //
-// Known false readings (2026-12-01, 0353's scope: 85 findings, 3 of them false). A read is known by its method's name
-// and arity (`get(row, column)`, `named(node)`), not its receiver's type: `ygraph`'s `Summaries::get(path, column)`
-// and a tape index's `named(kind)` read as rows. The type that tells them apart is another crate's, and a per-file
-// relation cannot read another file's facts (decision 0677).
+// Known false readings (2026-12-01, 0353's scope: 83 findings, 1 of them false). A read is known by its method's name
+// and arity (`get(row, column)`, `named(node)`), and by its receiver's type only where the file declares it (a field
+// of a struct the file declares: `ygraph`'s `Summaries::get(path, column)` is no read). `made.rs`'s kind index
+// (`let index = f.index()`, `index.named(kind)`) still reads as rows: its type is a method's return in another crate,
+// and a per-file relation cannot read another file's facts (decision 0677).
 // Known misses: a `while` loop over an index is not a row loop; a fill through a function called by a name another
 // function in the scope also has is found at its write, not at its callers.
 
@@ -245,9 +246,23 @@ loop_region(site, cl) :- rs_bind(_, _, _, site, "parameter"), nearest(site, cl, 
 node_read("start"). node_read("end"). node_read("named"). node_read("children"). node_read("parent").
 node_read("first_child"). node_read("next_sibling"). node_read("kind_of").
 .decl row_arg(c: node, a: node)
-row_arg(c, a) :- method_call(c, "get", _), call_arg(c, 1, _), !call_arg(c, 2, _), call_arg(c, 0, a).
-row_arg(c, a) :- method_call(c, "diff", _), call_arg(c, 0, a), !call_arg(c, 1, _).
-row_arg(c, a) :- method_call(c, y, _), node_read(y), call_arg(c, 0, a), !call_arg(c, 1, _).
+row_arg(c, a) :- method_call(c, "get", _), call_arg(c, 1, _), !call_arg(c, 2, _), call_arg(c, 0, a), !other_receiver(c).
+row_arg(c, a) :- method_call(c, "diff", _), call_arg(c, 0, a), !call_arg(c, 1, _), !other_receiver(c).
+row_arg(c, a) :- method_call(c, y, _), node_read(y), call_arg(c, 0, a), !call_arg(c, 1, _), !other_receiver(c).
+// A read is known by its name and arity. Where the file says what the receiver is, a field of a struct the file
+// declares (`let Shared { sums, .. } = sh;`, `struct Shared { sums: Summaries }`), and that type reads no block,
+// the call is no read. A type named elsewhere (a method's return, another file's struct) is not known.
+.decl reader_type(t: symbol)  // the implementors of `Read` and `Table` (blocks) and the tape's view
+reader_type("View"). reader_type("Kept"). reader_type("Marked"). reader_type("Counted"). reader_type("TapeView").
+.decl field_type(n: node, t: symbol)  // n binds field x of a struct the same file declares, of plain type t
+field_type(n, t) :- kind(fp, "field_pattern"), field(fp, "name", fx), text(fx, x), rs_bind(_, _, n, _, _), is_or_in(n, fp),
+    child(q, fp, _), kind(q, "struct_pattern"), field(q, "type", qt), text(qt, sx), docof(q, d),
+    kind(st, "struct_item"), field(st, "name", sn), text(sn, sx), docof(st, d), field(st, "body", b), child(b, fd, _),
+    kind(fd, "field_declaration"), field(fd, "name", fn), text(fn, x), field(fd, "type", ty), kind(ty, "type_identifier"),
+    text(ty, t), !rs_tparam(st, t, _, _).
+.decl other_receiver(c: node)
+other_receiver(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "field_expression"), field(f, "value", r),
+    kind(r, "identifier"), resolves(r, n), field_type(n, t), !reader_type(t).
 // row_iter(c): c's items are a block's rows or a tape's nodes.
 .decl row_iter(c: node)
 row_iter(c) :- method_call(c, y, _), (y = "live_ids" ; y = "node_ids" ; y = "nodes" ; y = "with_parents" ; y = "gone"
@@ -583,4 +598,28 @@ MACRO_UNREAD(at) :- kind(m, "macro_definition"), macro_tok(m, y), adds(y), macro
     .expect STAGED_LOCAL at "native/crates/blocks/src/table.rs":38
     .expect KEPT_ROWS at "native/crates/blocks/src/table.rs":42
     .expect STAGED_LOCAL at "native/crates/blocks/src/table.rs":45
+.end
+
+.test copies_kept_receivers exactly
+    .fixture "native/crates/ygraph/src/code_rule_dsl/facts/ygraph/world.rs" ```
+        pub struct Shared { pub sums: Summaries, pub rows: View }
+        pub struct Generic<R> { pub r: R }
+        fn other(sh: &Shared, affected: &[u32]) -> Map {
+            let mut out = Map::new();
+            for &p in affected { let Shared { sums, .. } = sh; out.insert(p, sums.get(p, 0)); }
+            out
+        }
+        fn reader(sh: &Shared, affected: &[u32]) -> Map {
+            let mut out = Map::new();
+            for &p in affected { let Shared { rows, .. } = sh; out.insert(p, rows.get(p, 0)); }
+            out
+        }
+        fn generic<R>(g: &Generic<R>, affected: &[u32]) -> Map {
+            let mut out = Map::new();
+            for &p in affected { let Generic { r, .. } = g; out.insert(p, r.get(p, 0)); }
+            out
+        }
+        ```
+    .expect STAGED_LOCAL at "native/crates/ygraph/src/code_rule_dsl/facts/ygraph/world.rs":10
+    .expect STAGED_LOCAL at "native/crates/ygraph/src/code_rule_dsl/facts/ygraph/world.rs":15
 .end
