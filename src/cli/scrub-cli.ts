@@ -356,9 +356,13 @@ function rewriteFindings(
   return { audits, auditPages };
 }
 
-/** The audit, or the audit's result page, a `FindingsRow` is, in the words a line of the report uses. */
+/**
+ * The audit, or the audit's result page, a `FindingsRow` is, in the words a line of the report uses: a key holding a
+ * character no terminal shows as itself (`UNSHOWN`) is named by its bytes, as the delete names it (`keyLiteral`).
+ */
 function auditPlace(row: FindingsRow): string {
-  return row.pageIndex === undefined ? `audit ${row.auditId}` : `result page ${row.pageIndex} of audit ${row.auditId}`;
+  const key = UNSHOWN.test(String(row.auditId)) ? keyLiteral(row.auditId) : String(row.auditId);
+  return row.pageIndex === undefined ? `audit ${key}` : `result page ${row.pageIndex} of audit ${key}`;
 }
 
 /** A real folder at `path`, never a link to one. */
@@ -725,17 +729,30 @@ function printUnreadAudits(path: string, unread: readonly UnreadAudit[]): boolea
   return unread.every(({ leftAudit }) => leftAudit === undefined);
 }
 
+/** A character no terminal shows as itself within one line: a control or format character, or a line break. */
+const UNSHOWN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+
+/**
+ * An SQL literal equal to the audit key `auditId` as stored, on one line: a text literal never equals a BLOB, so a key
+ * stored as one is named by its bytes (`X'<hex>'`), and a text key holding a character no terminal shows as itself
+ * (`UNSHOWN`), such as a newline, by its UTF-8 bytes read as text, as the database stores it.
+ */
+function keyLiteral(auditId: string | Buffer): string {
+  if (typeof auditId !== "string") return `X'${auditId.toString("hex")}'`;
+  if (UNSHOWN.test(auditId)) return `CAST(X'${Buffer.from(auditId).toString("hex")}' AS TEXT)`;
+  return `'${auditId.replaceAll("'", "''")}'`;
+}
+
 /**
  * The delete, with SQLite's own shell, of the audit `auditId` from the database at `path`, and of its result pages with
  * it (they cascade only where foreign keys are on). The history's delete triggers read no findings text, so a damaged
- * one does not refuse it. The key is named as stored: a text literal never equals a BLOB, so a key stored as one is
- * named by its bytes (`X'<hex>'`). The file and the statement each stand on a line of their own, quoted for no shell:
- * no one quoting reads the same in a POSIX shell, PowerShell and cmd, and the statement runs at `sqlite3`'s prompt.
+ * one does not refuse it. The key is named as stored (`keyLiteral`). The file and the statement each stand on a line of
+ * their own, quoted for no shell: no one quoting reads the same in a POSIX shell, PowerShell and cmd, and the statement
+ * runs at `sqlite3`'s prompt.
  */
 function auditDeletion(path: string, auditId: string | Buffer): string {
-  const id = typeof auditId === "string" ? `'${auditId.replaceAll("'", "''")}'` : `X'${auditId.toString("hex")}'`;
   return ": to delete it, open the file on the next line with sqlite3 and run the statement on the line after it at its prompt, "
-    + `then run rerail scrub again.\n${path}\nPRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = ${id};\n`;
+    + `then run rerail scrub again.\n${path}\nPRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = ${keyLiteral(auditId)};\n`;
 }
 
 /** Prints what `scrubDatabase` did to the file at `path`; false when some of it is left for another run. */

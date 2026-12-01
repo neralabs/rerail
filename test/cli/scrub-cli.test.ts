@@ -328,7 +328,7 @@ function damageAudits(
   live: ReturnType<typeof openRerailDatabase>,
   root: string,
   token: string,
-  damage: { a2Violations?: Damage; a3Failures?: Damage; pageViolations?: Damage; pageFailures?: Damage; blobs?: true; a2Key?: Buffer },
+  damage: { a2Violations?: Damage; a3Failures?: Damage; pageViolations?: Damage; pageFailures?: Damage; blobs?: true; a2Key?: string | Buffer },
 ): { damagedViolations: string } {
   const stored = (list: string): string | Buffer => (damage.blobs === true ? Buffer.from(list) : list);
   const violations = JSON.stringify([{
@@ -594,23 +594,25 @@ describe("rerail scrub alongside running sessions", () => {
     }
   });
 
-  it("names an audit whose key is stored as a BLOB by its bytes in the delete that finishes, and exits 0 once it runs", async () => {
+  it.each<[string, string | Buffer, string, string]>([
+    ["stored as a BLOB", Buffer.from("a2"), "a2", "X'6132'"],
+    ["a text holding a newline", "a\n2", "CAST(X'610a32' AS TEXT)", "CAST(X'610a32' AS TEXT)"],
+  ])("names an audit whose key is %s by its bytes in the delete that finishes, and exits 0 once it runs", async (_, key, named, literal) => {
     const { root, home, token, live, printed } = await scrubFixture();
     try {
       const path = join(home, "rerail.sqlite");
-      damageAudits(live, root, token, { a2Violations: FIRST_BYTE, a2Key: Buffer.from("a2") });
+      damageAudits(live, root, token, { a2Violations: FIRST_BYTE, a2Key: key });
 
       const exitCode = await runScrubCommand([], () => "usage");
       expect(printed()).not.toContain(`Could not scrub ${path}`);
       expect(exitCode).toBe(1);
       const lines = printed().split("\n").filter(line => line.startsWith(`In ${path}, `));
-      expect(lines).toEqual([
-        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(.+\), .+; left as they are, .+: to delete it, .+, then run rerail scrub again\.$/u),
-      ]);
+      expect(lines).toEqual([expect.stringMatching(/; left as they are, .+: to delete it, .+, then run rerail scrub again\.$/u)]);
+      expect(lines[0]).toContain(`, the stored violations of audit ${named} do not read as a findings list (`);
 
-      // A text literal, 'a2', would match no row: the line names the key as stored.
+      // The key as stored, on the statement's one line: a text literal never equals a BLOB, and a newline in one cuts the line.
       const { statement } = deletionAfter(printed(), lines[0]!);
-      expect(statement).toBe("PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = X'6132';");
+      expect(statement).toBe(`PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = ${literal};`);
       live.$client.exec(statement);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(live.$client.prepare("SELECT audit_id FROM audits ORDER BY audit_id").pluck().all()).toEqual(["a1", "a3", "a4"]);
