@@ -212,7 +212,7 @@ pub(in crate::code_rule_dsl) const TEXTFN_NODE_OP_AT: u32 = 25;
 /// values (`TEXTFN_UNHELD`).
 pub(in crate::code_rule_dsl) const TEXTFN_NODE_VALUE: u32 = 26;
 const _: () = assert!(rerail_reads::views::OP_UNHELD == 0xffff_fffe && rerail_reads::views::VALUE_UNHELD == 0xffff_fffe && rerail_reads::views::NO_ROW == u32::MAX);
-// `join_stages.uglykl`'s `KIND_NAME`, `KIND_VARIABLE`, `KIND_UNHELD`.
+// `<ukl/view_walks.h>`'s `KIND_NAME`, `KIND_VARIABLE`, `KIND_UNHELD` (and its `OP_UNHELD`, `VALUE_UNHELD`).
 const _: () = assert!(rerail_reads::views::KIND_NAME == 64 && rerail_reads::views::KIND_VARIABLE == 128 && rerail_reads::views::KIND_UNHELD == 0x10000 && rerail_reads::views::KIND_OPERATOR == 256);
 pub(in crate::code_rule_dsl) const TEXTFN_HOST: u32 = 2;
 /// A `ROW_VERDICT` stage met a symbol the atoms directory does not hold: the stratum runs on the host.
