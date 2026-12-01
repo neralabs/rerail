@@ -40,7 +40,7 @@ pub enum Origin {
 /// The headers under `ukl/` that are the engine's, not UglyKL's: its tapes' and its lexers' reads and writers.
 const RERAIL_HEADERS: &[&str] = &[
     "tape_view.h", "clif.h", "writer.h", "writer_mid.h", "lex_run.h", "lex_pool.h", "token.h", "z16_pieces.h", "join_common.h", "blx64.h", "long.h",
-    "warp.h", "pp.h",
+    "warp.h", "pp.h", "lane.h",
 ];
 
 /// Where the function written in `file` comes from.
@@ -54,6 +54,20 @@ pub fn origin(file: &str) -> Origin {
     if file.contains("/mldb/builtin/") || file.contains("/mldb/block/") { Origin::Ukl } else { Origin::Kernel }
 }
 
+/// Each function's origin, one for all of a name's overloads: the UglyKL library's where any is (a macro's overloads,
+/// as `ukl_min`'s, have the place of each use of the macro), else the engine's where any is.
+pub fn origins(p: &Program) -> Vec<Origin> {
+    let mut by_name: HashMap<&str, Origin> = HashMap::new();
+    for f in p.funcs.iter().filter(|f| f.node.is_some()) {
+        let o = origin(&f.file);
+        let e = by_name.entry(f.name.as_str()).or_insert(o);
+        if o == Origin::Ukl || (o == Origin::Rerail && *e == Origin::Kernel) {
+            *e = o;
+        }
+    }
+    p.funcs.iter().map(|f| by_name.get(f.name.as_str()).copied().unwrap_or(Origin::Kernel)).collect()
+}
+
 /// A library's Rust: its text, the functions written (by id) and those refused, with why.
 pub struct Library {
     pub text: String,
@@ -61,10 +75,14 @@ pub struct Library {
     pub refused: Vec<(String, String)>,
     /// How each function written is called.
     pub callees: HashMap<u32, Callee>,
+    /// Each function's shapes, as its callers see them.
+    pub sums: HashMap<u32, Summary>,
 }
 
 /// The functions of `p` that `take` names (and that have bodies), as one module of generic Rust headed by `head`.
-pub fn library(p: &Program, take: impl Fn(u32) -> bool, head: &str) -> Library {
+///
+/// `below`: a library of the same program these functions may call (its functions named as it names them).
+pub fn library(p: &Program, take: impl Fn(u32) -> bool, head: &str, below: Option<&Library>) -> Library {
     let v = View::new(&p.tape);
     let ids: Vec<u32> = (0..p.funcs.len() as u32).filter(|&i| p.funcs[i as usize].node.is_some() && !p.funcs[i as usize].kernel && take(i)).collect();
     // Callees first: a function's shape summary is its callers' (no function of a kernel recurses).
@@ -121,8 +139,8 @@ pub fn library(p: &Program, take: impl Fn(u32) -> bool, head: &str) -> Library {
         fvisit(p, &v, f, &members, &fam_of, &mut fseen, &mut fam_order);
     }
     let mut out = String::from(head);
-    let mut sums: HashMap<u32, Summary> = HashMap::new();
-    let mut callees: HashMap<u32, Callee> = HashMap::new();
+    let mut sums: HashMap<u32, Summary> = below.map_or_else(HashMap::new, |b| b.sums.clone());
+    let mut callees: HashMap<u32, Callee> = below.map_or_else(HashMap::new, |b| b.callees.clone());
     let (mut written, mut refused) = (Vec::new(), Vec::new());
     for fam in fam_order {
         // Each member's Rust, its name left to fill.
@@ -197,7 +215,10 @@ pub fn library(p: &Program, take: impl Fn(u32) -> bool, head: &str) -> Library {
             let _ = writeln!(out, "// - `{n}`: {why}");
         }
     }
-    Library { text: out, written, refused, callees }
+    let mine: HashSet<u32> = written.iter().copied().collect();
+    callees.retain(|id, _| mine.contains(id));
+    sums.retain(|id, _| mine.contains(id));
+    Library { text: out, written, refused, callees, sums }
 }
 
 /// How a library function is called: its Rust name and the element types it is generic over, for this instance.
@@ -560,9 +581,7 @@ impl<'a> Fun<'a> {
             }
             Kind::Expr => {
                 let e = self.expr(v.child(n, 0), &self.run())?;
-                if !e.code.is_empty() && e.code != "()" {
-                    self.line(format!("let _ = {};", e.code));
-                }
+                self.discard(&e.code);
             }
             Kind::Empty => {}
             Kind::If => {
@@ -676,10 +695,15 @@ impl<'a> Fun<'a> {
             return self.stmt(n, false);
         }
         let e = self.expr(n, &self.run())?;
-        if !e.code.is_empty() {
-            self.line(format!("let _ = {};", e.code));
-        }
+        self.discard(&e.code);
         Ok(())
+    }
+
+    /// A value no one reads, where computing it may do something (a name alone does nothing).
+    fn discard(&mut self, code: &str) {
+        if !code.is_empty() && !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            self.line(format!("let _ = {code};"));
+        }
     }
 
     /// Expression `n` as a condition.
@@ -847,9 +871,7 @@ impl<'a> Fun<'a> {
             }
             Kind::Comma => {
                 let a = self.expr(kids[0], run)?;
-                if !a.code.is_empty() {
-                    self.line(format!("let _ = {};", a.code));
-                }
+                self.discard(&a.code);
                 self.expr(kids[1], run)?
             }
             Kind::Call => {

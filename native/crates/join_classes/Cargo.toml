@@ -7,7 +7,7 @@ description = "Join shapes' classes (the join lab's design, §4): a shape's join
 
 [features]
 # The tests' variant of the blocks it reads (one compile of each workspace crate: `check_dev_features`).
-test-hooks = ["rerail-blocks/test-hooks"]
+test-hooks = ["rerail-blocks/test-hooks", "rerail-ukl-rust/test-hooks"]
 
 [dependencies]
 rerail-blocks = { path = "../blocks" }

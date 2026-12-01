@@ -6974,6 +6974,7 @@ name = "rerail-reads"
 version = "0.1.0"
 dependencies = [
  "memchr",
+ "rerail-ukl-lanes",
 ]
 
 [[package]]
@@ -7819,6 +7820,7 @@ dependencies = [
  "rerail-reads",
  "rerail-simd8",
  "rerail-tape-format",
+ "rerail-ukl-lanes",
  "rerail-vector",
  "rustc-hash",
  "sha2 0.11.1",
@@ -10037,9 +10039,6 @@ dependencies = [
 [[package]]
 name = "rerail-ukl-lanes"
 version = "0.1.0"
-dependencies = [
- "rerail-ukl-lanes",
-]
 
 [[package]]
 name = "rerail-ukl-rows"
