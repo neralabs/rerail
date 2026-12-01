@@ -370,10 +370,14 @@ async function cursorAnswer(
     // Cursor only exposes preToolUse.agent_message when a tool is denied.
     // Preserve the steer until a post-tool result can actually carry it.
     sessionStart: true, postToolUse: true,
-    // Experimental, with the missed-steer digest: the end of the agent's run carries what is waiting, the turn end's
-    // digest included (from the transcript too, which records it among the pending steers), until the follow-ups reach
-    // the bound.
-    ...(missedSteerDigestEnabled() && loopCountSchema.parse(input.loop_count) < CURSOR_FOLLOWUP_LOOP_LIMIT ? { stop: true } : {}),
+    // The end of the agent's run carries what is waiting, until the follow-ups reach the bound: on a Cursor cloud
+    // agent's VM, where a steer held past the turn's end may wait for a turn that boots a new VM, whose Rerail holds
+    // none of it (CC-8); elsewhere only with the experimental missed-steer digest, the turn end's digest included (from
+    // the transcript too, which records it among the pending steers). Only a run that ended on its own (`status`
+    // "completed", or none, as an older Cursor sends), never one the person aborted or that failed: Cursor submits the
+    // follow-up as the person's next message, which would start the agent again.
+    ...((cloud || missedSteerDigestEnabled()) && (input.status === undefined || input.status === "completed")
+      && loopCountSchema.parse(input.loop_count) < CURSOR_FOLLOWUP_LOOP_LIMIT ? { stop: true } : {}),
   });
   // The runtime records no links; the rules point at this checkout's dashboard only here.
   return cursorHookOutput(hook, await linkDeliveries(available, descriptor.cwd, answered), await answerNote(hook, { descriptor, path, answered, cloud }));

@@ -36,6 +36,7 @@ import { ConversationRuleRegistry } from "../engine/catalog/registry.js";
 import { repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import { folderContains, normalizeFolder, type CheckoutContext, type EffectiveRule, type LibraryRule, type RuleCatalog } from "../engine/catalog/repository-model.js";
 import type { JsonRuleDocument } from "../engine/catalog/rule-store.js";
+import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
 import type { RerailRule } from "../engine/catalog/rerail-rules/rerail-rule.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage } from "../engine/experimental-features.js";
@@ -995,6 +996,26 @@ function rerailFileShown(rule: RerailRule, ruleCatalog: RuleCatalog): ShownRule 
 }
 
 /**
+ * The rule `id` of `repo`'s checkout's own `.rerail/rules` (the pack `worktree`, as `rerail packs list` lists it), as
+ * the pack loads it; undefined where the checkout has no such rule. It changes in its file, and its content runs in
+ * Log until a person approves it.
+ */
+function worktreeRuleShown(database: RerailDatabase, installed: RuleCatalog, repo: string, id: string): ShownDraft | undefined {
+  const catalog = worktreeRuleCatalog(installed, repositoryIdentityLocation(repo).workspaceRoot);
+  const document = catalog.packOf.get(id) === WORKTREE_PACK_ID ? catalog.documents.get(id) : undefined;
+  // The folder's `.rerail` files are left out of its pack, so its rules are JSON.
+  if (document === undefined || document.kind === "rerail") return undefined;
+  const approved = isApproved(database, ruleSubject(id, ruleDocumentDigest(document)));
+  return {
+    draft: document,
+    notes: [
+      `${id} is this worktree's own rule, in ${WORKTREE_RULES_FOLDER} (pack ${WORKTREE_PACK_ID}), and runs here only: change it by editing its file there.`,
+      ...approved ? [] : [`It runs in Log until a person approves it: rerail rules approve ${id}`],
+    ],
+  };
+}
+
+/**
  * `document` with its pack's title for the By Rerail rule, from the pack's manifest, where the document has none: a
  * copy keeps the name the dashboard shows, and `rules add` takes it. A manifest title a rule may not carry (over 200
  * characters) is left out, and `rules show` says the draft needs one.
@@ -1027,8 +1048,9 @@ function keptNote(database: RerailDatabase, checkout: CheckoutContext | undefine
 }
 
 /**
- * The rule `id` as a draft for `rules test` and `rules add`: one of yours, or a By Rerail rule as it runs in `repo`'s
- * repository, which `rules add` stores as your copy. Reading records nothing.
+ * The rule `id` as a draft for `rules test` and `rules add`: one of yours, one of `repo`'s checkout's own
+ * `.rerail/rules`, or a By Rerail rule as it runs in `repo`'s repository, which `rules add` stores as your copy.
+ * Reading records nothing.
  */
 export function showRule(id: string, repo: string, databasePath = defaultRerailDatabasePath(), session: AgentSession | undefined = agentSession()): ShownRule {
   const database = openRerailDatabase(databasePath);
@@ -1044,9 +1066,11 @@ export function showRule(id: string, repo: string, databasePath = defaultRerailD
     }
     if (libraryHoldsId(database, id)) throw new RuleDraftError(`your rule ${id} could not be read; the dashboard shows why`);
     const ruleCatalog = loadRuleCatalog();
+    const worktree = worktreeRuleShown(database, ruleCatalog, repo, id);
+    if (worktree !== undefined) return worktree;
     const bundled = ruleCatalog.documents.get(id);
     if (bundled === undefined) {
-      throw new RuleDraftError(`there is no rule ${id}: it is neither yours nor in an installed pack. A worktree's own rules are files in its .rerail/rules/`);
+      throw new RuleDraftError(`there is no rule ${id}: it is neither yours, nor in an installed pack, nor in this worktree's ${WORKTREE_RULES_FOLDER}`);
     }
     if (bundled.kind === "rerail") return rerailFileShown(bundled.rule, ruleCatalog);
     const shown = rerailRuleShown(database, ruleCatalog, bundled, repo, id);
