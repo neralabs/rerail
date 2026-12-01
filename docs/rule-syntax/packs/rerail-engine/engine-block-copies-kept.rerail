@@ -39,11 +39,16 @@
 //                  parser, so the rule cannot follow it, and the finding asks for it to be written as code.
 // Test code is left out. There is no mark that excuses a finding.
 //
-// Known false readings (2026-12-01, 0353's scope: 83 findings, 1 of them false). A read is known by its method's name
-// and arity (`get(row, column)`, `named(node)`), and by its receiver's type only where the file declares it (a field
-// of a struct the file declares: `ygraph`'s `Summaries::get(path, column)` is no read). `made.rs`'s kind index
-// (`let index = f.index()`, `index.named(kind)`) still reads as rows: its type is a method's return in another crate,
-// and a per-file relation cannot read another file's facts (decision 0677).
+// A read is known by its method's name and arity (`get(row, column)`, `named(node)`), and by its receiver's type where
+// the file writes it (a field of a struct the file declares, a `let` with its type): a type the file does not write (a
+// method's return) is not known, and the code writes it where a false reading needs it (`made.rs`' `DocIndex`).
+//
+// The old engine's fault (2026-12-01): over 0353's whole scope (81 findings, none false) this rule misses one true
+// finding, `rules/…/admission/relational/syntax.rs:251` (a per-node `Vector` filled in a loop over `self.rows`), that
+// it reports over that file alone, its crate, or either half of the scope. The whole run evaluates files in groups
+// (about ten), and there `sees` drops the row for `id` at line 241, though each of its atoms holds for it there
+// (`use_of`, the `for`'s binding among its ancestors, the use in its body): the grouped join loses a row. A probe: a
+// violation `use_of(u, "id"), !sees(u, _)` in that file reports line 241 in the whole run only.
 // Known misses: a `while` loop over an index is not a row loop; a fill through a function called by a name another
 // function in the scope also has is found at its write, not at its callers.
 
@@ -250,8 +255,9 @@ row_arg(c, a) :- method_call(c, "get", _), call_arg(c, 1, _), !call_arg(c, 2, _)
 row_arg(c, a) :- method_call(c, "diff", _), call_arg(c, 0, a), !call_arg(c, 1, _), !other_receiver(c).
 row_arg(c, a) :- method_call(c, y, _), node_read(y), call_arg(c, 0, a), !call_arg(c, 1, _), !other_receiver(c).
 // A read is known by its name and arity. Where the file says what the receiver is, a field of a struct the file
-// declares (`let Shared { sums, .. } = sh;`, `struct Shared { sums: Summaries }`), and that type reads no block,
-// the call is no read. A type named elsewhere (a method's return, another file's struct) is not known.
+// declares (`let Shared { sums, .. } = sh;`, `struct Shared { sums: Summaries }`) or a `let` with its type written
+// (`let index: DocIndex<'_> = f.index();`), and that type reads no block, the call is no read. A type the file does
+// not write (a method's return, another file's struct) is not known.
 .decl reader_type(t: symbol)  // the implementors of `Read` and `Table` (blocks) and the tape's view
 reader_type("View"). reader_type("Kept"). reader_type("Marked"). reader_type("Counted"). reader_type("TapeView").
 .decl field_type(n: node, t: symbol)  // n binds field x of a struct the same file declares, of plain type t
@@ -260,9 +266,18 @@ field_type(n, t) :- kind(fp, "field_pattern"), field(fp, "name", fx), text(fx, x
     kind(st, "struct_item"), field(st, "name", sn), text(sn, sx), docof(st, d), field(st, "body", b), child(b, fd, _),
     kind(fd, "field_declaration"), field(fd, "name", fn), text(fn, x), field(fd, "type", ty), kind(ty, "type_identifier"),
     text(ty, t), !rs_tparam(st, t, _, _).
+.decl type_name(ty: node, t: symbol)  // a written type's name: its last segment, through `&` and `<…>`
+type_name(ty, t) :- kind(ty, "type_identifier"), text(ty, t).
+type_name(ty, t) :- kind(ty, "scoped_type_identifier"), field(ty, "name", x), text(x, t).
+type_name(ty, t) :- (kind(ty, "generic_type") ; kind(ty, "reference_type")), field(ty, "type", y), type_name(y, t).
+.decl let_type(n: node, t: symbol)  // `let n: T = …`, T no type parameter of the item or function around it
+let_type(n, t) :- kind(l, "let_declaration"), field(l, "pattern", n), kind(n, "identifier"), field(l, "type", ty),
+    type_name(ty, t), !tparam_around(l, t).
+.decl tparam_around(l: node, t: symbol)
+tparam_around(l, t) :- kind(l, "let_declaration"), rs_tparam(s, t, _, _), within(l, s).
 .decl other_receiver(c: node)
 other_receiver(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "field_expression"), field(f, "value", r),
-    kind(r, "identifier"), resolves(r, n), field_type(n, t), !reader_type(t).
+    kind(r, "identifier"), resolves(r, n), (field_type(n, t) ; let_type(n, t)), !reader_type(t).
 // row_iter(c): c's items are a block's rows or a tape's nodes.
 .decl row_iter(c: node)
 row_iter(c) :- method_call(c, y, _), (y = "live_ids" ; y = "node_ids" ; y = "nodes" ; y = "with_parents" ; y = "gone"
@@ -619,7 +634,24 @@ MACRO_UNREAD(at) :- kind(m, "macro_definition"), macro_tok(m, y), adds(y), macro
             for &p in affected { let Generic { r, .. } = g; out.insert(p, r.get(p, 0)); }
             out
         }
+        fn written(f: &Facts) -> Vec<u32> {
+            let index: rerail_tape_format::doc_index::DocIndex<'_> = f.index();
+            index.counts().filter(|&(c, _)| index.named(c)).map(|(c, _)| c).collect()
+        }
+        fn unwritten(f: &Facts) -> Vec<u32> {
+            let index = f.index();
+            index.counts().filter(|&(c, _)| index.named(c)).map(|(c, _)| c).collect()
+        }
+        fn typed_view<R>(v: &View, w: &R, rows: &[u32]) -> Vec<i64> {
+            let a: &View = v;
+            let b: &R = w;
+            let mut out = Vec::new();
+            for &i in rows { out.push(a.get(i, 0)); out.push(b.get(i, 0)); }
+            out
+        }
         ```
     .expect STAGED_LOCAL at "native/crates/ygraph/src/code_rule_dsl/facts/ygraph/world.rs":10
     .expect STAGED_LOCAL at "native/crates/ygraph/src/code_rule_dsl/facts/ygraph/world.rs":15
+    .expect STAGED_LOCAL at "native/crates/ygraph/src/code_rule_dsl/facts/ygraph/world.rs":24
+    .expect STAGED_LOCAL at "native/crates/ygraph/src/code_rule_dsl/facts/ygraph/world.rs":30
 .end

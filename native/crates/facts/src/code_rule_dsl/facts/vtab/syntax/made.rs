@@ -620,7 +620,7 @@ impl Docs {
             if !f.named(0) {
                 return None;
             }
-            let index = f.index();
+            let index: rerail_tape_format::doc_index::DocIndex<'_> = f.index();
             if !index.named_all_rooted() {
                 return None;
             }
