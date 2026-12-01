@@ -13,12 +13,16 @@
 //   enum E { A = 1, B = 1 }              → B          enum E { A = "a", B = `a` }   → B
 //   enum E { A = 1, B = "1" }            fine         enum E { A, B = 0 }           fine: A has no initializer
 //   enum E { A = 0, B = -0 }             fine         enum E { A = -1, B = -(1) }   → B
-.violation no_duplicate_enum_values(at: node, v: node) code "@typescript-eslint/no-duplicate-enum-values"
+// The message shows the later member's initializer as written, quotes and leading `+` dropped and -0 as 0, as
+// the plugin's String(value) does for these:  +1 → 1   -+1 → -1   'A' → A   -0 → 0
+.violation no_duplicate_enum_values(at: node, v: symbol) code "@typescript-eslint/no-duplicate-enum-values"
     "Duplicate enum member value {v}."
     suppress eslint "@typescript-eslint/no-duplicate-enum-values"
     suppress oxlint "no-duplicate-enum-values"
     suppress biome "lint/suspicious/noDuplicateEnumValues"
-no_duplicate_enum_values(m, x) :- same_value(b, m, x, e), e < m.
+no_duplicate_enum_values(m, v) :- same_value(b, m, _, e), e < m, enum_init(m, i), text(i, s),
+    q = @replace_all(s, "(?s)^['\"`](.*)['\"`]$", "${1}"), r = @replace_all(q, "^\\+*(-?)\\+*([0-9])", "${1}${2}"),
+    v = @replace_all(r, "^-(0+(?:\\.0*)?)$", "${1}").
 
 // same_value(b, m, x, e): members m and e of enum b have equal values (Object.is); x is m's initializer.
 .decl same_value(b: node, m: node, x: node, e: node)

@@ -28,9 +28,9 @@
     suppress biome "lint/style/noMagicNumbers"
 // Each body tests the tree first and reads a number's value (`signed`) last: rerail-engine drops a negated tree
 // test that follows an atom built on `value` (NOTES-typescript-02.md).
-no_magic_numbers(f, cat("No magic number: ", cat(raw, "."))) :- num(n, f), estree_parent(f, p), !excused(f),
+no_magic_numbers(f, cat("Replace `", cat(raw, "` with a named constant that says what it means."))) :- num(n, f), estree_parent(f, p), !excused(f),
     !ts_place(f, _), !kind(p, "variable_declarator"), !named(f, p), signed(n, f, raw, _).
-no_magic_numbers(at, cat("No magic number: ", cat(raw, "."))) :- num(n, f), ts_place(f, o),
+no_magic_numbers(at, cat("Replace `", cat(raw, "` with a named constant that says what it means."))) :- num(n, f), ts_place(f, o),
     !option(o, "true"), !listed_num(f), ts_shown(n, at, raw).
 no_magic_numbers(f, "Number constants declarations must use 'const'.") :- num(_, f), estree_parent(f, p),
     !excused(f), !ts_place(f, _), kind(p, "variable_declarator"), option("enforceConst", "true"), estree_parent(p, d),

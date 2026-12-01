@@ -10,7 +10,7 @@
 //   import { type A, type B } from "m";     → import type { A, B } from "m";
 //   import { type A, B } from "m";          fine: B is a value      import D, { type E } from "m";   fine
 .violation no_import_type_side_effects(at: node) code "@typescript-eslint/no-import-type-side-effects"
-    "TypeScript will only remove the inline type specifiers which will leave behind a side effect import at runtime. Convert this to a top-level type qualifier to properly remove the entire import."
+    "Replace the inline `type` qualifiers with one top-level `import type` so the whole import is erased."
     suppress eslint "@typescript-eslint/no-import-type-side-effects"
     suppress oxlint "no-import-type-side-effects"
     fix safe hoist_type "Use a top-level `import type`"

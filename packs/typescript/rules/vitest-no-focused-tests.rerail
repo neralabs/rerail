@@ -19,7 +19,7 @@
 // Which calls are Vitest's, and their names: tsx/typescript-04. The name must be it, test or describe (the
 // imported name, or a test context's own); the first `only` member, else an `only: true` option, is reported.
 // The `fixable` option only decides whether the plugin offers removing `.only`; not offered here.
-.violation no_focused_tests(at: node) code "vitest/no-focused-tests" "Remove .only: a focused test makes Vitest skip every other test."
+.violation no_focused_tests(at: node) code "vitest/no-focused-tests" "Remove .only from this test; it makes every other test in the file skip."
     suppress eslint "vitest/no-focused-tests"
     suppress oxlint "no-focused-tests"
 no_focused_tests(p) :- vitest_fn(c, x, _), focus_name(x), first_member(c, "only", p).

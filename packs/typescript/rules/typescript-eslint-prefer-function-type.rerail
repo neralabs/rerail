@@ -12,8 +12,8 @@
 //   interface H { (): void; a: 1 }   interface I extends J { (): void }   { (): void } with no return type   fine
 // An interface whose type mentions `this` (outside a nested type literal) cannot become a function type: then the
 // first `this` is reported, with a hint to use a `this` parameter. No options.
-// The fix writes the function type for a call signature, wrapped in parentheses inside a union, intersection or
-// array type. It is not offered for a construct signature, beside comments, or on `export default interface`.
+// The fix writes the function type for a call or construct signature, wrapped in parentheses inside a union,
+// intersection or array type. It is not offered beside comments, or on `export default interface`.
 .violation prefer_function_type(at: node, msg: symbol) code "@typescript-eslint/prefer-function-type" "{msg}"
     suppress eslint "@typescript-eslint/prefer-function-type"
     suppress oxlint "prefer-function-type"
@@ -53,20 +53,28 @@ this_type_in(i, t) :- kind(i, "interface_declaration"), sole_signature(i, _), ha
 first_this(i, t) :- this_in(i, t), node(_, t, _, a, _), a = min b : { this_in(i, u), node(_, u, _, b, _) }.
 
 // ---- the fix ----
+// The plugin's text: the member as written with its return annotation's `:` turned into ` =>`, without a final `;`
+// (an interface's alias puts it back). The applier indents a text's later lines to the replaced node's line, so that
+// line's indentation is taken off them first.
 to_function_type(s, m) :- prefer_function_type(s, m), sole_signature(o, s), kind(o, "object_type"), fn_text(s, f),
-    !wrapped(o) => replace(o, f).
+    !wrapped(o), line_indent(o, d), u = @replace_all(f, cat("\n", d), "\n") => replace(o, `$u`).
 to_function_type(s, m) :- prefer_function_type(s, m), sole_signature(o, s), kind(o, "object_type"), fn_text(s, f),
-    wrapped(o) => replace(o, cat("(", cat(f, ")"))).
+    wrapped(o), line_indent(o, d), u = @replace_all(cat("(", cat(f, ")")), cat("\n", d), "\n") => replace(o, `$u`).
 to_function_type(s, m) :- prefer_function_type(s, m), sole_signature(i, s), kind(i, "interface_declaration"),
-    fn_text(s, f), !default_export(i), field(i, "name", n), text(n, x), head_params(i, p), semi(s, e)
-    => replace(i, cat("type ", cat(x, cat(p, cat(" = ", cat(f, e)))))).
-// fn_text(s, f): call signature s as a function type: `<T>(a: T): R` gives `<T>(a: T) => R`. None beside comments.
+    fn_text(s, f), !default_export(i), field(i, "name", n), text(n, x), head_params(i, p), semi(s, e),
+    line_indent(i, d), u = @replace_all(cat("type ", cat(x, cat(p, cat(" = ", cat(f, e))))), cat("\n", d), "\n")
+    => replace(i, `$u`).
+// fn_text(s, f): signature s as a function type: `<T>(a: T): R` gives `<T>(a: T) => R`, `new (): R` gives
+// `new () => R`. None beside comments.
 .decl fn_text(s: node, f: symbol)
-fn_text(s, f) :- kind(s, "call_signature"), field(s, "parameters", ps), text(ps, pt), returns(s, r), text(r, rt),
-    child(b, s, _), !has(b, _, "comment"), tparams(s, tp), f = cat(tp, cat(pt, cat(" => ", rt))).
-.decl tparams(s: node, tp: symbol)  // s's `<…>` as written, or ""
-tparams(s, tp) :- returns(s, _), field(s, "type_parameters", t), text(t, tp).
-tparams(s, "") :- returns(s, _), !field(s, "type_parameters", _).
+fn_text(s, f) :- returns(s, _), annotation(s, a), text(s, st), text(a, at), child(b, s, _), !has(b, _, "comment"),
+    k = strlen(st) - strlen(at), substr(st, k, strlen(at)) = at,
+    f = cat(substr(st, 0, k), cat(" =>", substr(at, 1, strlen(at) - 1))).
+.decl annotation(s: node, a: node)  // s's return annotation, `: R`
+annotation(s, a) :- kind(s, "call_signature"), field(s, "return_type", a).
+annotation(s, a) :- kind(s, "construct_signature"), field(s, "type", a).
+.decl line_indent(n: node, d: symbol)  // the blanks that start the line n starts on
+line_indent(n, d) :- sole_signature(n, _), docof(n, c), line(n, l), split_line(c, l, x), match("(?s)(?<d>[ \\t]*).*", x).
 .decl head_params(i: node, p: symbol)  // the interface's own type parameters, kept on the alias
 head_params(i, p) :- kind(i, "interface_declaration"), field(i, "type_parameters", t), text(t, p).
 head_params(i, "") :- kind(i, "interface_declaration"), !field(i, "type_parameters", _).

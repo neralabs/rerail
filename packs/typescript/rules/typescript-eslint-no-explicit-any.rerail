@@ -11,15 +11,13 @@
 //   let x: any;     function f(a: Array<any>) {}     type K = keyof any;     → each `any`
 // ignoreRestArgs skips an `any` that types a rest parameter's elements: `...a: any[]`, `...a: Array<any>`,
 // `...a: readonly any[]` (and, as the plugin counts parents, `...a: [any]`); `...a: any` is still reported.
-// The suggestions are `unknown` and `never`, or `PropertyKey` for `keyof any`; with fixToUnknown they are applied.
+// The plugin offers `unknown` and `never`, or `PropertyKey` for `keyof any`, as suggestions only (its fix is null
+// unless fixToUnknown); with fixToUnknown, `unknown` (or `PropertyKey`) is its autofix.
 .violation no_explicit_any(at: node) code "@typescript-eslint/no-explicit-any"
-    "Unexpected any. Specify a different type."
+    "Replace `any` with `unknown` or a precise type."
     suppress eslint "@typescript-eslint/no-explicit-any"
     suppress biome "lint/suspicious/noExplicitAny"
     fix safe autofix "Use `unknown` (or `PropertyKey` for `keyof any`)"
-    fix to_unknown "Use `unknown` instead"
-    fix to_never "Use `never` instead"
-    fix to_property_key "Use `PropertyKey` instead, this is more explicit than `keyof any`"
 no_explicit_any(a) :- kind(a, "predefined_type"), text(a, "any"), !ignored_rest(a).
 
 // ignored_rest(a): the plugin's great-grandparent and great-great-grandparent tests. The parent of `any` is any
@@ -36,6 +34,3 @@ array_wrapper(q) :- kind(q, "generic_type"), field(q, "name", n), (text(n, "Arra
 keyof_any(a, k) :- type_parent(a, k), kind(k, "index_type_query").
 autofix(a) :- option("fixToUnknown", "true"), !keyof_any(a, _) => replace(a, `unknown`).
 autofix(a) :- option("fixToUnknown", "true"), keyof_any(a, k) => replace(k, `PropertyKey`).
-to_unknown(a) :- !option("fixToUnknown", "true"), !keyof_any(a, _) => replace(a, `unknown`).
-to_never(a) :- !option("fixToUnknown", "true"), !keyof_any(a, _) => replace(a, `never`).
-to_property_key(a) :- !option("fixToUnknown", "true"), keyof_any(a, k) => replace(k, `PropertyKey`).

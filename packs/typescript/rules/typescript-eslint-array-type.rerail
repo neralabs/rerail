@@ -24,11 +24,11 @@ array_type(at, id, cat(cat(cat("Array type using '", p), cat(t, "[]' is forbidde
     (m = "generic", id = "errorStringGeneric", why = "" ;
      m = "array-simple", !simple(y), id = "errorStringGenericSimple", why = " for non-simple types"),
     use = cat(cat(". Use '", c), cat(cat("<", t), ">' instead.")).
-// Array<T> where T[] is wanted:  Array type using 'Array<string>' is forbidden. Use 'string[]' instead.
-array_type(g, id, cat(cat(cat("Array type using '", c), cat(cat("<", t), ">' is forbidden")), cat(why, use))) :-
-    long_form(g, c, ro, _), mode(ro, m), (m = "array", why = "" ; m = "array-simple", simple_arg(g),
-    why = " for simple types"), names(ro, _, p), shown_arg(g, t), message_id(m, c, id),
-    (c = "Readonly", sfx = "" ; c != "Readonly", sfx = "[]"), use = cat(cat(". Use '", p), cat(t, cat(sfx, "' instead."))).
+// Array<T> where T[] is wanted:  Use `T[]` (or `readonly T[]`) instead of the generic array type.
+array_type(g, id, "Use `T[]` (or `readonly T[]`) instead of the generic array type.") :-
+    reported_long(g), long_form(g, c, ro, _), mode(ro, m), message_id(m, c, id).
+.decl reported_long(g: node)  // a long form the option forbids
+reported_long(g) :- long_form(g, _, ro, _), mode(ro, m), (m = "array" ; m = "array-simple", simple_arg(g)).
 
 // short_form(a, at, ro): array_type a, `readonly` (ro "readonly", reported at the operator) or not ("").
 .decl short_form(a: node, at: node, ro: symbol)
@@ -71,28 +71,46 @@ simple(x) :- kind(x, "generic_type"), field(x, "name", n), text(n, "Array"), fie
 simple_keyword("any"). simple_keyword("boolean"). simple_keyword("never"). simple_keyword("number").
 simple_keyword("bigint"). simple_keyword("object"). simple_keyword("string"). simple_keyword("symbol").
 simple_keyword("unknown"). simple_keyword("void"). simple_keyword("null"). simple_keyword("undefined").
-// simple_arg(g), shown_arg(g, t): of long form g's argument, keyed by g (decision 0652: keyed by the argument,
-// every file's forms met at the argument's "none").
+// simple_arg(g): of long form g's argument, keyed by g (decision 0652: keyed by the argument, every file's forms
+// met at the argument's "none").
 .decl simple_arg(g: node)  // no argument (any) counts as simple
 simple_arg(g) :- long_form(g, _, _, x), unset(x).
 simple_arg(g) :- long_form(g, _, _, x), simple(x).
 .decl shown(x: node, t: symbol)  // a simple type's text, else T
 shown(x, t) :- simple(x), text(x, t).
 shown(x, "T") :- type_child(_, x), !simple(x).
-.decl shown_arg(g: node, t: symbol)
-shown_arg(g, "any") :- long_form(g, _, _, x), unset(x).
-shown_arg(g, t) :- long_form(g, _, _, x), !unset(x), shown(x, t).
 
 // Fixes: T[] → Array<T> (parentheses go: `(A | B)[]` → Array<A | B>), and back, with parentheses where the
 // element would otherwise bind wrongly: a union, intersection, function, `keyof`, conditional or ReadonlyArray.
+// An element that is itself a forbidden long form is rewritten too, to three levels:
+// Array<Array<string>> → string[][], so the fix leaves no finding at its place.
 rewrite(at, id, _) :- (id = "errorStringGeneric" ; id = "errorStringGenericSimple"), short_form(a, at, ro),
     names(ro, c, _), child(a, e, 0), type_child(e, y) => replace(at, `$c<$y>`).
 rewrite(g, id, _) :- long_form(g, _, _, _), id != "errorStringGeneric", id != "errorStringGenericSimple",
     long_text(g, t), outer(g, t, r) => replace(g, `$r`).
+// long_text(g, t): g rewritten, its elements rewritten two levels down (long_text0, long_text1: the levels below).
+.decl parts(g: node, p: symbol, s: symbol, x: node)  // g's argument x, with the prefix and suffix around it
+parts(g, p, s, x) :- long_form(g, c, ro, x), !unset(x), names(ro, _, p), (c = "Readonly", s = "" ; c != "Readonly", s = "[]").
+.decl bare_text(g: node, t: symbol)  // `Array` alone is any[]
+bare_text(g, cat(p, "any[]")) :- long_form(g, _, ro, x), unset(x), names(ro, _, p).
+.decl long_text0(g: node, t: symbol)
+long_text0(g, cat(p, cat(w, s))) :- parts(g, p, s, x), text(x, a),
+    (elem_parens(x), w = cat("(", cat(a, ")")) ; !elem_parens(x), w = a).
+long_text0(g, t) :- bare_text(g, t).
+.decl arg1(x: node, a: symbol)
+arg1(x, a) :- parts(_, _, _, x), reported_long(x), long_text0(x, a).
+arg1(x, a) :- parts(_, _, _, x), !reported_long(x), text(x, a).
+.decl long_text1(g: node, t: symbol)
+long_text1(g, cat(p, cat(w, s))) :- parts(g, p, s, x), arg1(x, a),
+    (elem_parens(x), w = cat("(", cat(a, ")")) ; !elem_parens(x), w = a).
+long_text1(g, t) :- bare_text(g, t).
+.decl arg2(x: node, a: symbol)
+arg2(x, a) :- parts(_, _, _, x), reported_long(x), long_text1(x, a).
+arg2(x, a) :- parts(_, _, _, x), !reported_long(x), text(x, a).
 .decl long_text(g: node, t: symbol)
-long_text(g, cat(p, cat(w, s))) :- long_form(g, c, ro, x), !unset(x), names(ro, _, p), wrapped(x, w),
-    (c = "Readonly", s = "" ; c != "Readonly", s = "[]").
-long_text(g, cat(p, "any[]")) :- long_form(g, _, ro, x), unset(x), names(ro, _, p).
+long_text(g, cat(p, cat(w, s))) :- parts(g, p, s, x), arg2(x, a),
+    (elem_parens(x), w = cat("(", cat(a, ")")) ; !elem_parens(x), w = a).
+long_text(g, t) :- bare_text(g, t).
 // outer(g, t, r): a readonly array written as the element of another array needs parentheses:
 // ReadonlyArray<string>[] → (readonly string[])[], not readonly string[][].
 .decl outer(g: node, t: symbol, r: symbol)
@@ -100,9 +118,9 @@ outer(g, t, cat("(", cat(t, ")"))) :- long_text(g, t), readonly_element(g).
 outer(g, t, t) :- long_text(g, t), !readonly_element(g).
 .decl readonly_element(g: node)
 readonly_element(g) :- long_form(g, _, "readonly", _), child(a, g, 0), kind(a, "array_type").
-.decl wrapped(x: node, w: symbol)
-wrapped(x, cat("(", cat(t, ")"))) :- long_form(_, _, _, x), text(x, t), needs_parens(x).
-wrapped(x, t) :- long_form(_, _, _, x), text(x, t), !needs_parens(x).
+.decl elem_parens(x: node)  // ReadonlyArray<string> as an element becomes (readonly string[])
+elem_parens(x) :- long_form(_, _, _, x), needs_parens(x).
+elem_parens(x) :- long_form(_, _, _, x), reported_long(x), long_form(x, _, "readonly", _).
 .decl needs_parens(x: node)
 needs_parens(x) :- kind(x, k), (k = "union_type" ; k = "intersection_type" ; k = "function_type" ;
     k = "constructor_type" ; k = "conditional_type" ; k = "infer_type" ; k = "index_type_query" ;

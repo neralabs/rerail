@@ -253,7 +253,7 @@ kind_at(o, j, k) :- kind(o, "object_pattern"), child(o, c, j), kind(c, k).
 // place(s, x, at): the last write in x's own function scope (an initialiser too), else the first declaration.
 .decl write_at(s: node, x: symbol, w: node)
 write_at(s, x, w) :- var(s, x), resolves(w, s, x), writes(w), scope_of(w, u), variable_scope(u, a), variable_scope(s, a).
-write_at(s, x, id) :- var(s, x), variable(s, x, id, _), initialised(id).
+write_at(s, x, id) :- var(s, x), variable(s, x, id, _), init_write(id).
 .decl place(s: node, x: symbol, at: node)
 place(s, x, w) :- write_at(s, x, w), node(_, w, _, a, _), a = max b : { write_at(s, x, v), node(_, v, _, b, _) }.
 place(s, x, id) :- first_decl(s, x, id, _), !write_at(s, x, _).
@@ -262,7 +262,14 @@ action(s, x, "assigned a value") :- written(s, x).
 action(s, x, "defined") :- var(s, x), !written(s, x).
 .decl written(s: node, x: symbol)
 written(s, x) :- var(s, x), resolves(w, s, x), writes(w).
-written(s, x) :- var(s, x), variable(s, x, id, _), initialised(id).
+written(s, x) :- var(s, x), variable(s, x, id, _), init_write(id).
+// init_write(id): the declaration writes id. A parameter only with a default (`b = 1`, `[b = 1]`, `{ b = 1 }`):
+// scope-manager's referencingDefaultValue; a destructured name alone (`({ a: b }) => …`) has no write, though
+// tree-sitter's pair_pattern calls b its `value` (which initialised reads as a default).
+.decl init_write(id: node)
+init_write(id) :- initialised(id), !variable(_, _, id, "param").
+init_write(id) :- variable(_, _, id, "param"), child(p, id, _), (kind(p, "assignment_pattern") ;
+    kind(p, "object_assignment_pattern") ; (kind(p, "required_parameter") ; kind(p, "optional_parameter")), field(p, "value", _)).
 // note(s, x, pre, mid, n): ". Allowed unused args must match /^_/u", from the first declaration's kind and the
 // pattern options; "" when that option is unset.
 .decl note(s: node, x: symbol, pre: symbol, mid: symbol, n: symbol)

@@ -60,9 +60,9 @@ allowed("empty") :- option("allowEmpty", "true").
 allowed("onlyConstructor") :- option("allowConstructorOnly", "true").
 allowed("onlyStatic") :- option("allowStaticOnly", "true").
 .decl says(id: symbol, msg: symbol)
-says("empty", "Unexpected empty class. Remove it, or replace it with a plain object.").
-says("onlyConstructor", "Unexpected class with only a constructor. Replace it with a plain function.").
-says("onlyStatic", "Unexpected class with only static properties. Use module-level functions and constants.").
+says("empty", "Remove this empty class or replace it with a plain object.").
+says("onlyConstructor", "Replace this constructor-only class with a plain function.").
+says("onlyStatic", "Replace this static-only class with module-level functions and constants.").
 
 // ---- tests ------------------------------------------------------------------------------------------------------
 

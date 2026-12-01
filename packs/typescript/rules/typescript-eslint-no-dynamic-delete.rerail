@@ -15,7 +15,7 @@
 //   delete o["a"]       delete o[0]       delete o[-1]        fine
 //   delete o?.[key]     fine: the argument is a ChainExpression, not a member
 .violation no_dynamic_delete(at: node) code "@typescript-eslint/no-dynamic-delete"
-    "Do not delete dynamically computed property keys; use a Map and its delete() method."
+    "Use a Map and its delete() method instead of delete with a computed key."
     suppress eslint "@typescript-eslint/no-dynamic-delete"
     suppress oxlint "no-dynamic-delete"
 no_dynamic_delete(k) :- kind(u, "unary_expression"), op(u, "delete"), field(u, "argument", a), deparen(a, m),

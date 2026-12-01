@@ -13,7 +13,7 @@
 //   member_head
 
 // typescript-eslint's class-methods-use-this: an instance method that never uses `this` or `super`.
-//   class A { foo() { return 1; } }          → Expected 'this' to be used by class method 'foo'.
+//   class A { foo() { return 1; } }          → Make class method 'foo' static or a standalone function, since it never uses `this`.
 //   class A { foo() { return this.x; } }     fine
 //   class A { static foo() {} }              fine: static, as are constructors
 // Arrow functions see their method's `this`; a nested `function` has its own. Options:
@@ -22,12 +22,14 @@
 //   ignoreOverrideMethods         skip `override` methods
 //   ignoreClassesThatImplementAnInterface   true: skip classes with `implements`; "public-fields": only their
 //                                 members without `private` or `protected` (a #private one counts as public)
-.violation class_methods_use_this(at: loc, name: symbol) code "@typescript-eslint/class-methods-use-this"
-    "Expected 'this' to be used by class {name}. Make it static or move it out of the class."
+// An unnamed function's words ("arrow function", "function") read "Make this class arrow function …".
+.violation class_methods_use_this(at: loc, lead: symbol, name: symbol) code "@typescript-eslint/class-methods-use-this"
+    "{lead} {name} static or a standalone function, since it never uses `this`."
     suppress eslint "@typescript-eslint/class-methods-use-this"
     suppress oxlint "class-methods-use-this"
-class_methods_use_this(at, s) :- checked(h, f), !skipped(h), count : { uses_this(h, t) } = 0,
-    fn_words(f, s), head(f, at).
+class_methods_use_this(at, l, s) :- checked(h, f), !skipped(h), count : { uses_this(h, t) } = 0,
+    fn_words(f, s), head(f, at), (match("(async )?(generator )?(arrow )?function", s), l = "Make this class" ;
+    !match("(async )?(generator )?(arrow )?function", s), l = "Make class").
 
 // head(f, at): typescript-eslint's getFunctionHeadLoc, which differs from ESLint's (fn_head) in one place: a
 // decorated member's head starts at its first token after its decorators, where ESLint's starts at the first

@@ -1,5 +1,5 @@
 .policy "typescript-eslint-no-unused-expressions" revision 6
-.description "Remove TypeScript expression statements that have no effect, such as a bare value or comparison; they are usually a missing call or assignment."
+.description "Remove TypeScript expression statements that have no effect, such as a bare value or comparison, and rewrite short-circuit statements such as a && f() as an if that keeps the condition."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"

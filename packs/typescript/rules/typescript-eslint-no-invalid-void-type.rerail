@@ -19,9 +19,9 @@
     suppress oxlint "no-invalid-void-type"
     suppress biome "lint/suspicious/noConfusingVoidType"
 no_invalid_void_type(v, m) :- generic_arg(v, g), gen_list(), !option_item("allowInGenericTypeArguments", _, g),
-    m = cat(g, " may not have void as a type argument.").
+    m = cat("Pass undefined instead of void as the type argument to ", cat(g, ".")).
 no_invalid_void_type(v, m) :- generic_arg(v, _), option("allowInGenericTypeArguments", "false"), plain_message(m).
-no_invalid_void_type(v, "void is only valid as a return type or generic type argument.") :-
+no_invalid_void_type(v, "Replace void with undefined here; void belongs only in return types and generic type arguments.") :-
     in_default_param(v, p), !option("allowInGenericTypeArguments", "false"), field(p, "constraint", c), within(v, c).
 no_invalid_void_type(v, m) :- void(v), !generic_arg(v, _), !default_void(v), !union_ok(v), !overload_union(v),
     !this_ok(v), !valid_place(v), default_message(v, m).
@@ -102,14 +102,16 @@ bad_holder(p) :- (kind(p, "required_parameter") ; kind(p, "optional_parameter"))
     (kind(n, "identifier") ; kind(n, "this")).
 
 .decl plain_message(m: symbol)
-plain_message("void is only valid as return type or type of `this` parameter.") :- option("allowAsThisParameter", "true").
-plain_message("void is only valid as a return type.") :- !option("allowAsThisParameter", "true").
+plain_message("Replace void with undefined here; void belongs only in return types and `this` parameters.") :-
+    option("allowAsThisParameter", "true").
+plain_message("Replace void with undefined here; void belongs only in return types.") :-
+    !option("allowAsThisParameter", "true").
 .decl default_message(v: node, m: symbol)
-default_message(v, "void is only valid as a return type or generic type argument or the type of a `this` parameter.") :-
+default_message(v, "Replace void with undefined here; void belongs only in return types, generic type arguments and `this` parameters.") :-
     void(v), !option("allowInGenericTypeArguments", "false"), option("allowAsThisParameter", "true").
 default_message(v, m) :- void(v), !option("allowInGenericTypeArguments", "false"), !option("allowAsThisParameter", "true"),
-    (in_union(v), m = "void is not valid as a constituent in a union type" ;
-    !in_union(v), m = "void is only valid as a return type or generic type argument.").
+    (in_union(v), m = "Replace void with undefined in this union; void only means something on its own as a return type." ;
+    !in_union(v), m = "Replace void with undefined here; void belongs only in return types and generic type arguments.").
 .decl in_union(v: node)
 in_union(v) :- void(v), type_parent(v, p), kind(p, "union_type").
 default_message(v, m) :- void(v), option("allowInGenericTypeArguments", "false"), plain_message(m).

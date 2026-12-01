@@ -25,13 +25,24 @@
     suppress eslint "@typescript-eslint/unified-signatures"
     suppress oxlint "unified-signatures"
     suppress biome "lint/style/useUnifiedTypeSignatures"
-unified_signatures(q, msg) :- one_differs(a, b, p, q), opening(a, b, p, s), type_text(p, t1), type_text(q, t2),
-    msg = cat(s, cat(" can be combined into one signature taking `", cat(t1, cat(" | ", cat(t2, "`."))))).
+unified_signatures(q, msg) :- one_differs(a, b, p, q), opening(a, b, p, s), union_text(p, q, u),
+    msg = cat(s, cat(" can be combined into one signature taking `", cat(u, "`."))).
 unified_signatures(at, msg) :- identical(a, b), opening(a, b, a, s), estree_at(b, at),
     msg = cat(s, " can be combined into one signature with identical parameters.").
 unified_signatures(e, msg) :- one_extra(a, b, e, o), opening(a, b, o, s),
     (rest(e), w = "a rest parameter" ; !rest(e), w = "an optional parameter"),
     msg = cat(s, cat(" can be combined into one signature with ", cat(w, "."))).
+// union_text(p, q, u): the two parameters' types joined by ` | `, a function, constructor or conditional type in
+// parentheses (`(() => void) | string`); an untyped parameter adds nothing (`f(x)` and `f(x: string)`: `string`).
+.decl union_text(p: node, q: node, u: symbol)
+union_text(p, q, cat(x, cat(" | ", y))) :- one_differs(_, _, p, q), shown_type(p, x), shown_type(q, y).
+union_text(p, q, y) :- one_differs(_, _, p, q), !type_of(p, _), shown_type(q, y).
+union_text(p, q, x) :- one_differs(_, _, p, q), shown_type(p, x), !type_of(q, _).
+.decl shown_type(p: node, x: symbol)
+shown_type(p, cat("(", cat(x, ")"))) :- type_of(p, t), text(t, x), bare_needs_parens(t).
+shown_type(p, x) :- type_of(p, t), text(t, x), !bare_needs_parens(t).
+.decl bare_needs_parens(t: node)
+bare_needs_parens(t) :- kind(t, "function_type") ; kind(t, "constructor_type") ; kind(t, "conditional_type").
 // opening(a, b, n, s): "These overloads" for a group of two, else "This overload and the one on line <n's line>".
 .decl opening(a: node, b: node, n: node, s: symbol)
 opening(a, b, n, "These overloads") :- pair(a, b), (one_differs(a, b, n, _) ; one_extra(a, b, _, n) ; identical(a, b), n = a),
@@ -198,9 +209,11 @@ type_apart(a, b, k) :- pair(a, b), params(a, m), params(b, n), (m < n, k = m ; n
 rest_last(o, k) :- params(o, k), k > 0, sig_param(o, k - 1, p), rest(p).
 
 // ---- options ----
-// on(x): boolean option x is set true (a test gives it with `.given on`).
+// on(x): boolean option x is set true (a test gives it with `.given on`). Each is read by its name, so set-up maps
+// a lint config's options onto them.
 .decl on(x: symbol)
-on(x) :- option(x, "true").
+on("ignoreDifferentlyNamedParameters") :- option("ignoreDifferentlyNamedParameters", "true").
+on("ignoreOverloadsWithDifferentJSDoc") :- option("ignoreOverloadsWithDifferentJSDoc", "true").
 // named_apart(a, b): ignoreDifferentlyNamedParameters, and at some shared place both are plain names (or both
 // rest names), named differently.
 .decl named_apart(a: node, b: node)

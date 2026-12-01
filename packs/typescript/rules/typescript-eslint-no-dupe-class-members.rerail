@@ -15,7 +15,7 @@
 //   class A { ["foo"]() {} foo() {} }             fine: computed keys are skipped
 //   class A { get foo() {} set foo(v) {} }        fine        foo() {} static foo() {}    fine
 .violation no_dupe_class_members(at: node, x: symbol) code "@typescript-eslint/no-dupe-class-members"
-    "Duplicate name '{x}'. Rename or remove one of the two '{x}' members; the later declaration silently overwrites the earlier."
+    "Rename or remove one of the class members named '{x}'; the later one overwrites the earlier."
     suppress eslint "@typescript-eslint/no-dupe-class-members"
     suppress oxlint "no-dupe-class-members"
     suppress biome "lint/suspicious/noDuplicateClassMembers"

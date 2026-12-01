@@ -6,8 +6,6 @@
 
 #include "tsx/eslint-a-functions.rerail"
 //   ctor, fn_block, fn_param, call_arg, deparen
-#include "tsx/eslint-b-control.rerail"
-//   member_runs_on
 
 // typescript-eslint's no-useless-constructor: ESLint's rule, which does what the implicit constructor does: an
 // empty body in a base class, or only `super(…)` passing the parameters on in a derived class (`super(a, ...b)` for
@@ -18,22 +16,15 @@
 //   class B extends A { public constructor() { super(); } }  fine: public may widen a protected base constructor
 //   class A { public constructor() {} }   class A implements I { constructor() {} }    → reported
 // Types do not matter: `(a: string)` and `(a?: string)` are plain names. Overload signatures have no body and are
-// not constructors here. The suggestion deletes the constructor, leaving `;` where a following `[key]` member
-// would join the line before. No options.
+// not constructors here. ESLint's removal is a suggestion only, so no fix is offered. No options.
 .violation no_useless_constructor(at: node) code "@typescript-eslint/no-useless-constructor" "Useless constructor."
     suppress eslint "@typescript-eslint/no-useless-constructor"
     suppress oxlint "no-useless-constructor"
     suppress biome "lint/complexity/noUselessConstructor"
-    fix remove "Remove the constructor."
 no_useless_constructor(m) :- ctor(m), fn_block(m, b), !derived(m), stmts(b, 0), !kept(m).
 no_useless_constructor(m) :- ctor(m), fn_block(m, b), derived(m), stmts(b, 1), child(b, s, _), !not_stmt(s),
     kind(s, "expression_statement"), child(s, e, 0), deparen(e, c), kind(c, "call_expression"),
     field(c, "function", f), kind(f, "super"), !kept(m), !odd_param(m), passes_on(m, c).
-
-remove(m) :- keep_semi(m) => replace(m, `;`).
-remove(m) :- no_useless_constructor(m), !keep_semi(m) => delete(m).
-.decl keep_semi(m: node)
-keep_semi(m) :- ctor(m), token_after(m, t), text(t, "["), member_runs_on(m).
 
 // kept(m): TypeScript's reasons to keep a constructor that looks useless.
 .decl kept(m: node)

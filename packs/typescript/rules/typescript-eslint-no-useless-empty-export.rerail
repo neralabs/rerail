@@ -22,7 +22,8 @@
     suppress biome "lint/complexity/noUselessEmptyExport"
     fix safe remove_export "Remove the empty export"
 no_useless_empty_export(e) :- empty_export(b, e), other_port(b, _), docof(b, d), !definition_file(d).
-remove_export(e) :- no_useless_empty_export(e) => delete(e).
+// The plugin's fixer.remove takes the statement's bytes only, not its line: an empty replace, not delete.
+remove_export(e) :- no_useless_empty_export(e) => replace(e, ``).
 
 // empty_export(b, e): statement e of list b is `export {}` (also `export type {}` and `export {} from "x"`).
 .decl empty_export(b: node, e: node)

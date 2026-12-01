@@ -9,22 +9,20 @@
 
 // typescript-eslint's no-empty-function: ESLint's rule, with TypeScript's exceptions. A function whose `{ }` body
 // holds no statement and no comment.
-//   function foo() {}                  → Unexpected empty function 'foo'.
+//   function foo() {}                  → Add code to this empty function 'foo', or a comment explaining why it is empty.
 //   function foo() { /* no-op */ }     fine: the comment says why
 //   const f = () => 0;                 fine: no block at all
 // `allow` lists kinds that may be empty: functions, arrowFunctions, generatorFunctions, methods,
 // generatorMethods, getters, setters, constructors, asyncFunctions, asyncMethods; and TypeScript's
 // private-constructors, protected-constructors, decoratedFunctions (a decorated method, getter or setter) and
 // overrideMethods. A constructor with parameter properties (`constructor(private a) {}`) is never reported.
-// Reported at the body's `{`.
+// Reported at the body's `{`. No fix: upstream (ESLint's base rule) only offers a suggestion, a comment inside.
 .violation no_empty_function(at: node, name: symbol) code "@typescript-eslint/no-empty-function"
-    "Unexpected empty {name}. Implement it, or add a comment saying why it is intentionally empty."
+    "Add code to this empty {name}, or a comment explaining why it is empty."
     suppress eslint "@typescript-eslint/no-empty-function"
     suppress oxlint "no-empty-function"
     suppress biome "lint/suspicious/noEmptyBlockStatements"
-    fix explain "Add comment inside empty {name}."
 no_empty_function(b, s) :- fn_block(f, b), empty_block(b), sort(f, k), !allowed(f, k), fn_words(f, s).
-explain(b, _) => replace(b, `{ /* empty */ }`).
 
 // sort(f, k): ESLint's getKind. A method, getter, setter or constructor is its own kind; any other function,
 // an object or class property's value too, is a function. Then a generator or async prefix:

@@ -19,7 +19,6 @@
     suppress eslint "@typescript-eslint/consistent-indexed-object-style"
     fix safe to_record "Use a Record type"
     fix safe to_signature "Use an index signature"
-    fix signature_suggestion "Change into an index signature instead of a record."
 consistent_indexed_object_style(n, "preferRecord", "Use a `Record` type here instead of an object type whose only member is an index signature.") :-
     !option("option", "index-signature"), (lone_signature(n, _), !circular(n) ; free_mapped(n)).
 consistent_indexed_object_style(g, "preferIndexSignature", "An index signature is preferred over a record.") :-
@@ -93,12 +92,26 @@ free_mapped(b) :- mapped_type(b, c), !uses_key(b), field(c, "type", t), !kind(t,
 .decl uses_key(b: node)
 uses_key(b) :- mapped_type(b, c), child(s, c, _), field(c, "name", k), text(k, x), resolves(_, s, x).
 
-// The fixes. A Record drops a mapped type's `-readonly` (there is no Mutable), so that one is not fixed.
-to_record(n, _, _) :- lone_signature(n, s), !circular(n), type_literal(n), record_text(s, r) => replace(n, `$r`).
-to_record(n, _, _) :- lone_signature(n, s), !circular(n), kind(n, "interface_declaration"), record_text(s, r),
-    !extends_clause(n), !default_export(n), field(n, "name", i), text(i, x),
+// The fixes. A Record drops a mapped type's `-readonly` (there is no Mutable), so that one is not fixed. A comment
+// in the type outside the kept key and value would be lost: the plugin then only suggests, so no fix.
+to_record(n, _, _) :- lone_signature(n, s), !circular(n), type_literal(n), !unpreserved(n), record_text(s, r)
+    => replace(n, `$r`).
+to_record(n, _, _) :- lone_signature(n, s), !circular(n), kind(n, "interface_declaration"), !unpreserved(n),
+    record_text(s, r), !extends_clause(n), !default_export(n), field(n, "name", i), text(i, x),
     generics(n, g) => replace(n, `type $x$g = $r;`).
-to_record(b, _, _) :- mapped_record(b, r) => replace(b, `$r`).
+to_record(b, _, _) :- mapped_record(b, r), !unpreserved(b) => replace(b, `$r`).
+// kept(n, p): a part of type n the fix keeps: the key type (a mapped type's constraint without its parentheses, as
+// ESTree has it) and the value type.
+.decl kept(n: node, p: node)
+kept(n, k) :- lone_signature(n, s), field(s, "index_type", k).
+kept(n, v) :- lone_signature(n, s), field(s, "type", a), child(a, v, _), !kind(v, "comment").
+kept(b, t) :- mapped_type(b, c), field(c, "type", w), type_child(w, t).
+kept(b, v) :- mapped_type(b, _), child(b, s, _), kind(s, "index_signature"), field(s, "type", a), child(a, v, _),
+    !kind(v, "comment").
+kept(g, k) :- record_ref(g, k, _).
+kept(g, v) :- record_ref(g, _, v).
+.decl unpreserved(n: node)  // the plugin's hasUnpreservedComments
+unpreserved(n) :- kept(n, _), has(n, k, "comment"), count : { kept(n, p), within(k, p) } = 0.
 .decl record_text(s: node, r: symbol)
 record_text(s, r) :- field(s, "index_type", k), text(k, kt), field(s, "type", a), child(a, v, _), !kind(v, "comment"),
     text(v, vt), r0 = cat("Record<", cat(kt, cat(", ", cat(vt, ">")))),
@@ -117,7 +130,7 @@ mapped_value(s, v) :- field(s, "type", a), child(a, t, _), !kind(t, "comment"), 
 mapped_value(s, "any") :- kind(s, "index_signature"), !field(s, "type", _).
 .decl mapped_record(b: node, r: symbol)
 mapped_record(b, r) :- free_mapped(b), mapped_type(b, c), child(b, s, _), kind(s, "index_signature"), !op(s, "-"),
-    field(c, "type", t), text(t, kt), mapped_value(s, v), r0 = cat("Record<", cat(kt, cat(", ", cat(v, ">")))),
+    field(c, "type", ct), type_child(ct, t), text(t, kt), mapped_value(s, v), r0 = cat("Record<", cat(kt, cat(", ", cat(v, ">")))),
     optional(s, w), (w = "", r1 = r0 ; w != "", r1 = cat(w, cat("<", cat(r0, ">")))),
     (op(s, "readonly"), r = cat("Readonly<", cat(r1, ">")) ; !op(s, "readonly"), r = r1).
 // optional(s, w): `?:` and `+?:` make it Partial, `-?:` Required.
@@ -128,8 +141,8 @@ optional(s, "") :- field(s, "type", a), kind(a, "type_annotation").
 optional(s, "") :- kind(s, "index_signature"), !field(s, "type", _).
 
 // record_ref(g, k, v): `Record<K, V>`, the plain name with two arguments, as a type (not an `extends` or
-// `implements` entry, which TSESTree holds as heritage). Fixed when K is string, number or
-// symbol; otherwise suggested (`{ [key: K]: V }` only holds for those keys).
+// `implements` entry, which TSESTree holds as heritage). Fixed when K is string, number or symbol and no comment
+// is lost; otherwise the plugin only suggests (`{ [key: K]: V }` only holds for those keys), so no fix.
 .decl record_ref(g: node, k: node, v: node)
 record_ref(g, k, v) :- kind(g, "generic_type"), !heritage(g), field(g, "name", n), kind(n, "type_identifier"),
     text(n, "Record"),
@@ -138,8 +151,7 @@ record_ref(g, k, v) :- kind(g, "generic_type"), !heritage(g), field(g, "name", n
 ts_arg(a, t, i) :- child(a, t, _), !kind(t, "comment"), i = count : { child(a, o, _), o < t, !kind(o, "comment") }.
 .decl key_keyword(k: node)
 key_keyword(k) :- kind(k, "predefined_type"), (text(k, "string") ; text(k, "number") ; text(k, "symbol")).
-to_signature(g, _, _) :- record_ref(g, k, v), key_keyword(k), text(k, x), text(v, y) => replace(g, `{ [key: $x]: $y }`).
-signature_suggestion(g, _, _) :- record_ref(g, k, v), !key_keyword(k), text(k, x), text(v, y)
+to_signature(g, _, _) :- record_ref(g, k, v), key_keyword(k), !unpreserved(g), text(k, x), text(v, y)
     => replace(g, `{ [key: $x]: $y }`).
 
 // ---- tests: the review's counterexamples (typescript-eslint 8.74.0) -------------------------------------------

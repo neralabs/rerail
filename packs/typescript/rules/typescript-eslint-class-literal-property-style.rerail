@@ -20,8 +20,6 @@
     "{msg}"
     suppress eslint "@typescript-eslint/class-literal-property-style"
     suppress oxlint "class-literal-property-style"
-    fix to_field "Replace the literals with readonly fields."
-    fix to_getter "Replace the literals with getters."
 class_literal_property_style(k, "preferFieldStyle", "Replace this getter with a readonly field set to the literal, unless a subclass overrides it with `override get`.") :-
     style("fields"), literal_getter(g, _), key_node(g, k).
 class_literal_property_style(k, "preferGetterStyle", "Literals should be exposed using getters.") :-
@@ -132,20 +130,7 @@ assignee(e) :- estree_parent(e, a), (kind(a, "array_pattern") ; kind(a, "rest_pa
 assignee(e) :- estree_parent(e, w), (kind(w, "non_null_expression") ; kind(w, "as_expression") ;
     kind(w, "satisfies_expression") ; kind(w, "type_assertion")), assignee(w).
 
-// The suggestions: modifiers as printNodeModifiers prints them (accessibility, then static), then the key as
-// written. The field keeps the `;` after it, a harmless empty member after the getter.
-.decl modifiers(m: node, s: symbol)
-modifiers(m, cat(a, t)) :- (kind(m, "method_definition") ; kind(m, "public_field_definition")),
-    (child(m, x, _), kind(x, "accessibility_modifier"), text(x, y), a = cat(y, " ") ;
-    !kid(m, "accessibility_modifier"), a = ""),
-    (op(m, "static"), t = "static " ; !op(m, "static"), t = "").
-// The fix sits on the finding's node: a computed key's inside, while the text keeps its brackets.
-to_field(a, _, _) :- literal_getter(g, v), key_node(g, a), field(g, "name", k), modifiers(g, m), text(k, x), text(v, y),
-    z = cat(m, cat("readonly ", cat(x, cat(" = ", cat(y, ";")))))
-    => replace(g, `$z`).
-to_getter(a, _, _) :- literal_field(p, v), key_node(p, a), field(p, "name", k), modifiers(p, m), text(k, x), text(v, y),
-    z = cat(m, cat("get ", cat(x, cat("() { return ", cat(y, "; }")))))
-    => replace(p, `$z`).
+// The plugin's rewrites (a readonly field, a getter) are suggestions only, so no fix is offered.
 
 // ---- tests: the review's counterexamples (typescript-eslint 8.74.0) -------------------------------------------
 

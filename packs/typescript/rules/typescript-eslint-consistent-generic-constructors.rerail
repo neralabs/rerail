@@ -54,14 +54,25 @@ typed_array(c, x) :- free_ref(c, x), (x = "Int8Array" ; x = "Uint8Array" ; x = "
 // A typed annotation without arguments, `const a: Foo = new Foo<T>()`, is neither: in type-annotation mode the
 // plugin wants no annotation at all, and in constructor mode no arguments on the left.
 
-// The fixes: the arguments move to the other side, as text.
+// The fixes: the arguments move to the other side, as text. Comments of the annotation outside its arguments go
+// with them, before them in source order, as the plugin's fix moves them (a line comment with a line break after
+// it); with more than two such comments no fix is offered.
 move_arguments(h, "preferConstructor", _) :- annotated(h, _, a), field(h, "type", ta), init_new(h, _, n, c),
-    field(n, "arguments", _) => delete(ta), insert_after(c, `$a`).
+    field(n, "arguments", _), moved_lead(h, l) => delete(ta), insert_after(c, `$l$a`).
 move_arguments(h, "preferConstructor", _) :- annotated(h, _, a), field(h, "type", ta), init_new(h, _, n, c),
-    !field(n, "arguments", _) => delete(ta), insert_after(c, `$a()`).
+    !field(n, "arguments", _), moved_lead(h, l) => delete(ta), insert_after(c, `$l$a()`).
+.decl moved_comment(h: node, k: node)  // a comment in h's annotation, outside its type arguments
+moved_comment(h, k) :- annotated(h, _, a), field(h, "type", ta), has(ta, k, "comment"), !within(k, a).
+.decl moved_lead(h: node, l: symbol)  // the text that goes before the moved arguments
+moved_lead(h, "") :- annotated(h, _, _), !moved_comment(h, _).
+moved_lead(h, l) :- moved_comment(h, k), count : { moved_comment(h, _) } = 1, moved_text(k, l).
+moved_lead(h, cat(l, m)) :- moved_comment(h, k), moved_comment(h, j), count : { moved_comment(h, _) } = 2,
+    node(_, k, _, a, _), node(_, j, _, b, _), a < b, moved_text(k, l), moved_text(j, m).
+.decl moved_text(k: node, l: symbol)
+moved_text(k, l) :- moved_comment(_, k), text(k, t), (match("//.*", t), l = cat(t, "\n") ; !match("//.*", t), l = t).
 // `new Map ()`: the blanks between the constructor and its arguments go too, so the moved arguments sit against both.
 move_arguments(h, "preferConstructor", _) :- annotated(h, _, _), field(h, "type", _), init_new(h, _, n, _),
-    args_gap(n, w) => delete(w).
+    moved_lead(h, _), args_gap(n, w) => delete(w).
 .decl args_gap(n: node, w: span)  // blanks alone between `new C` and its `(`
 args_gap(n, w) :- init_new(_, _, n, _), field(n, "arguments", _), match("(?s)new\\s+[A-Za-z0-9_$]+(?<w>\\s+)\\(.*", n).
 move_arguments(h, "preferTypeAnnotation", _) :- init_new(h, id, n, c), field(n, "type_arguments", a)

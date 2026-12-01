@@ -17,20 +17,20 @@
 .violation ban_ts_comment(at: node, id: symbol, msg: symbol) code "@typescript-eslint/ban-ts-comment" "{msg}"
     suppress eslint "@typescript-eslint/ban-ts-comment"
     suppress oxlint "ban-ts-comment"
-    fix use_expect_error "Replace \"@ts-ignore\" with \"@ts-expect-error\"."
 ban_ts_comment(c, "tsIgnoreInsteadOfExpectError", "Use \"@ts-expect-error\" instead of \"@ts-ignore\", as \"@ts-ignore\" will do nothing if the following line is error-free.") :-
     live(c, "ignore", _), mode("ignore", "ban").
-ban_ts_comment(c, "tsDirectiveComment", cat("Do not use \"@ts-", cat(d, "\" because it alters compilation errors."))) :-
-    live(c, d, _), d != "ignore", mode(d, "ban").
-ban_ts_comment(c, "tsDirectiveCommentRequiresDescription", cat("Include a description after the \"@ts-", cat(d,
-    cat("\" directive to explain why it is necessary. The description must be ", cat(to_string(k), " characters or longer."))))) :-
+ban_ts_comment(c, "tsDirectiveComment", m) :- live(c, d, _), d != "ignore", mode(d, "ban"), ban_message(d, m).
+ban_ts_comment(c, "tsDirectiveCommentRequiresDescription", cat("Add a reason of at least ", cat(to_string(k),
+    cat(" characters after @ts-", cat(d, " saying why it is needed."))))) :-
     live(c, d, s), mode(d, "describe"), min_length(k), trimmed_length(c, n), n < k.
 ban_ts_comment(c, "tsDirectiveCommentDescriptionNotMatchPattern", cat("The description for the \"@ts-", cat(d,
     cat("\" directive must match the ", cat(f, " format."))))) :-
     live(c, d, s), mode(d, "describe"), min_length(k), trimmed_length(c, n), n >= k, format(d, f),
     !match(cat("[\\s\\S]*(?:", cat(f, ")[\\s\\S]*")), s).
-use_expect_error(c, "tsIgnoreInsteadOfExpectError", _) :- text(c, t), u = @replace_all(t, "@ts-ignore", "@ts-expect-error")
-    => replace(c, `$u`).
+.decl ban_message(d: symbol, m: symbol)
+ban_message("nocheck", "Remove this @ts-nocheck and fix the type errors it hides in this file.").
+ban_message("expect-error", "Remove this @ts-expect-error and fix the type error it suppresses.").
+ban_message("check", "Do not use \"@ts-check\" because it alters compilation errors.").
 
 // live(c, d, s): directive comment c, minus a `@ts-nocheck` at or after the first statement's line (TypeScript
 // reads it only in the file's leading comments).

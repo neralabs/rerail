@@ -9,13 +9,13 @@
 
 // typescript-eslint's max-params: ESLint's rule, also run on overload and `declare` signatures and on
 // function types. More than `max` parameters (default 3; `max`, `maximum` or the number form) is reported.
-//   function f(a, b, c, d) {}            → Function 'f' has too many parameters (4). Maximum allowed is 3.
+//   function f(a, b, c, d) {}            → Function 'f' has too many parameters (4, limit 3); group them into an options object.
 //   declare function f(a, b, c, d): void;   type T = (a, b, c, d) => void;        → reported too
 //   interface I { m(a, b, c, d): void }  fine: a method signature is not checked, nor a class overload
 // A first parameter `this: void` is not counted unless `countVoidThis: true`. The JSON's `countThis` (ESLint
 // 10's form) is honoured as well: "never" leaves out any `this` parameter, "always" counts it.
 .violation max_params(at: loc, name: symbol, k: number, m: number) code "@typescript-eslint/max-params"
-    "{name} has too many parameters ({k}). Maximum allowed is {m}; group them into one options object."
+    "{name} has too many parameters ({k}, limit {m}); group them into an options object."
     suppress eslint "@typescript-eslint/max-params"
     suppress oxlint "max-params"
     suppress biome "lint/complexity/useMaxParams"
@@ -26,12 +26,12 @@ most(m) :- !option("maximum", _), limit("max", 3, m).
 limit_rule("max", 3). limit_rule("maximum", 3).
 
 // checked(f, s, at): a function as ESLint names and places it, or a signature: `function f(…);` (at its
-// `declare`, if any) and a function type `(…) => T`, named "Function 'f'" and "Function".
+// `declare`, if any) and a function type `(…) => T`, named "Function 'f'" and (the original's wording) "Function type".
 .decl checked(f: node, s: symbol, at: loc)
 checked(f, s, at) :- function_node(f), fn_name_kind(f, s), fn_head(f, at).
 checked(f, cat("Function '", cat(x, "'")), at) :- kind(f, "function_signature"), field(f, "name", n), text(n, x),
     (child(at, f, _), kind(at, "ambient_declaration") ; !declared(f), at = f).
-checked(f, "Function", f) :- kind(f, "function_type").
+checked(f, "Function type", f) :- kind(f, "function_type").
 .decl declared(f: node)
 declared(f) :- child(a, f, _), kind(a, "ambient_declaration").
 

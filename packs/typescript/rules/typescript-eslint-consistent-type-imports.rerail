@@ -11,8 +11,8 @@
 
 // typescript-eslint's consistent-type-imports: imports used only as types are written `import type`.
 // prefer "type-imports" (the default):
-//   import { A } from "m"; let a: A;            → All imports in the declaration are only used as types.
-//   import { A, B } from "m"; let a: A; f(B);   → Imports "A" are only used as type.
+//   import { A } from "m"; let a: A;            → This import is only used as a type. Use import type.
+//   import { A, B } from "m"; let a: A; f(B);   → the same: A can move to `import type`
 //   import { A } from "m"; let a: typeof A;     → reported too: `typeof` is erased
 // A name with no use, or used as a value (an export, a call, JSX), keeps the import a value import. With JSX in the
 // file, `React` is used (the parser's jsxPragma). With experimentalDecorators and emitDecoratorMetadata, nothing
@@ -22,15 +22,14 @@
     "{msg}"
     suppress eslint "@typescript-eslint/consistent-type-imports"
     suppress oxlint "consistent-type-imports"
-consistent_type_imports(i, "typeOverValue", "All imports in the declaration are only used as types. Use `import type`.") :-
+consistent_type_imports(i, "typeOverValue", "This import is only used as a type. Use import type.") :-
     type_only(i, _), !mixed(i), !has(i, _, "import_attribute").
-consistent_type_imports(i, "someImportsAreOnlyTypes", cat("Imports ", cat(names, " are only used as type."))) :-
-    type_only(i, _), mixed(i),
-    names = join q by b sep ", " : { type_only(i, b), import_binding(b, x, _, _), q = cat("\"", cat(x, "\"")) }.
+consistent_type_imports(i, "someImportsAreOnlyTypes", "This import is only used as a type. Use import type.") :-
+    type_only(i, _), mixed(i).
 consistent_type_imports(n, "avoidImportType", "Use an `import` instead of an `import type`.") :-
     option("prefer", "no-type-imports"), (kind(n, "import_statement"), op(n, "type") ;
     kind(n, "import_specifier"), first_token(n, t), text(t, "type"), field(n, "name", m), t != m).
-consistent_type_imports(c, "noImportTypeAnnotations", "`import()` type annotations are forbidden.") :-
+consistent_type_imports(c, "noImportTypeAnnotations", "import() type annotations are forbidden; import the type with import type.") :-
     !option("disallowTypeAnnotations", "false"), kind(c, "call_expression"), field(c, "function", f), kind(f, "import"),
     in_type(c).
 

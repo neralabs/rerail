@@ -17,7 +17,7 @@
 //   it("t", () => expect(1).toBe(1))   it.skip("t", () => {})   it.todo("t")           fine
 // Options: assertFunctionNames (patterns: `*` any letters or digits, `**` any run with dots too:
 // "request.**.expect"), additionalTestBlockFunctions (more dotted callee names that are tests).
-.violation expect_expect(at: node) code "vitest/expect-expect" "This test asserts nothing, so it passes whatever the code does. Add an expect."
+.violation expect_expect(at: node) code "vitest/expect-expect" "Add an expect or assert call to this test; without one it passes whatever the code does."
     suppress eslint "vitest/expect-expect"
     suppress oxlint "expect-expect"
     suppress biome "lint/nursery/useExpect"
