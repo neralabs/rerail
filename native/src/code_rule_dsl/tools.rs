@@ -439,7 +439,9 @@ fn packed(paths: &[std::path::PathBuf], root: &std::path::Path, out: &std::path:
     let alone = false;
     let packed = !alone && std::env::var("RERAIL_BATCH_PACK").map_or(true, |v| v != "off");
     let texts = if packed { program_texts(&paths.iter().map(|p| p.as_path()).collect::<Vec<_>>()).ok() } else { None };
+    timeline_mark("the batch's policies read");
     let groups = texts.as_deref().map(|texts| policy_groups(texts, root, options)).unwrap_or_default();
+    timeline_mark("the batch's policies grouped");
     let mut done: Vec<Option<KeyedRow>> = paths.iter().map(|_| None).collect();
     for group in groups.iter().filter(|g| g.members.len() > 1) {
         let Some(each) = run_pack(paths, texts.as_deref().unwrap_or_default(), group, root, out, options)? else { continue };
@@ -493,13 +495,15 @@ fn kept(found: Vec<serde_json::Value>, dropped: &mut Vec<serde_json::Value>) -> 
 /// Policies of a batch that run as one pack: one language, the same dialects with files in scope, the same guest
 /// requests (`rr::GuestAsks`), each with its own policy id (its findings are told apart by it) and findings declared.
 /// `members` index the batch's paths; `metadata` is each one's; `dialects` the runs a policy alone makes
-/// (`corpus::run_dialects`: none for a language of one dialect).
+/// (`corpus::run_dialects`: none for a language of one dialect); `alone`: a group of one policy that no pack takes
+/// (`Joined::alone`).
 struct PolicyGroup {
     members: Vec<usize>,
     ids: Vec<String>,
     metadata: Vec<serde_json::Value>,
     dialects: Vec<&'static str>,
     asks: super::logic::rr::GuestAsks,
+    alone: bool,
 }
 
 /// The batch's policies (`texts`, as `program_texts` reads them) grouped by the grammar each run reads (decision
@@ -508,54 +512,81 @@ struct PolicyGroup {
 /// (`rr::Text::header`: its directives and declarations, no clause) and its clauses' guest reads, which is all a
 /// group needs before its run. A pack makes one set of guests for all its programs, and a rule that reaches a guest
 /// reads all of them: programs that ask for different guests would each read the others'. A policy whose own clauses
-/// ask for guests runs in a group of its own. The corpus is listed once for all of them.
+/// ask for guests, or add to a library's closed relation (`Joined::alone`), runs in a group of its own. The corpus is
+/// listed once for all of them.
 /// Findings are told apart by their policy's `.policy` id, so a group holds each id once (one policy of none). A
 /// policy whose header does not read, has an id another of its grammar has, or declares no findings runs as `run_rr`
 /// runs it (and fails there with its own error).
 fn policy_groups(texts: &[String], root: &std::path::Path, options: &serde_json::Value) -> Vec<PolicyGroup> {
-    use super::logic::{plan::corpus, rr};
-    let listing: std::cell::OnceCell<corpus::CorpusFiles> = std::cell::OnceCell::new();
-    let files = || -> super::logic::plan::Result<corpus::CorpusFiles> {
-        if let Some(f) = listing.get() {
-            return Ok(f.clone());
-        }
-        let f = corpus::run_listing(root, options)?;
-        let _ = listing.set(f.clone());
-        Ok(f)
-    };
+    let listing: std::cell::OnceCell<super::logic::plan::corpus::CorpusFiles> = std::cell::OnceCell::new();
+    let files = || listed(&listing, root, options);
     let mut groups: Vec<(&'static str, PolicyGroup)> = Vec::new();
     for (k, text) in texts.iter().enumerate() {
-        let own = rr::text_header(text).ok();
-        let joined = own.and_then(|own| {
-            let language = corpus::run_language(root, &own, &with_reuse(options)).ok()?;
-            // A language of several dialects (`.language typescript` over `.ts`, `.tsx` and `.js` files) is a run per
-            // dialect with files in the policy's scope, as `run_program` makes them: policies of the same dialects
-            // make the same runs, each one pack.
-            let dialects = corpus::run_dialects_in(&files, &own, &with_reuse(options)).ok()?;
-            let id = own.settings.iter().find(|(k, _)| k == "policy").and_then(|(_, t)| t.split('"').nth(1)).unwrap_or_default().to_owned();
-            let findings = own.outputs.iter().any(|o| rr::is_diagnostic(o));
-            let metadata = rr::metadata(&own).ok()?;
-            let asks = rr::guest_asks(text).ok()?;
-            findings.then_some((language, dialects, id, metadata, asks))
-        });
-        match joined {
-            Some((language, dialects, id, metadata, asks)) if !groups.iter().any(|(_, g)| g.ids.contains(&id)) => {
-                let at = match groups.iter().position(|(l, g)| *l == language && g.dialects == dialects && g.asks == asks && !asks.own) {
-                    Some(at) => at,
-                    None => {
-                        groups.push((language, PolicyGroup { members: Vec::new(), ids: Vec::new(), metadata: Vec::new(), dialects, asks }));
-                        groups.len() - 1
-                    }
-                };
-                let group = &mut groups[at].1;
-                group.members.push(k);
-                group.ids.push(id);
-                group.metadata.push(metadata);
-            }
-            _ => {}
+        let Some(joined) = Joined::of(text, root, options, &files) else { continue };
+        if groups.iter().any(|(_, g)| g.ids.contains(&joined.id)) {
+            continue;
         }
+        let group = joined.group(&mut groups);
+        group.members.push(k);
+        group.ids.push(joined.id);
+        group.metadata.push(joined.metadata);
     }
     groups.into_iter().map(|(_, g)| g).collect()
+}
+
+/// The corpus `root`'s listing for the batch's runs (`corpus::run_listing`), listed at the first ask and kept in
+/// `listing`.
+fn listed(listing: &std::cell::OnceCell<super::logic::plan::corpus::CorpusFiles>, root: &std::path::Path, options: &serde_json::Value) -> super::logic::plan::Result<super::logic::plan::corpus::CorpusFiles> {
+    if let Some(f) = listing.get() {
+        return Ok(f.clone());
+    }
+    let f = super::logic::plan::corpus::run_listing(root, options)?;
+    let _ = listing.set(f.clone());
+    Ok(f)
+}
+
+/// What groups a policy of a batch (`policy_groups`): its grammar, its dialects' runs, its id, its metadata, its guest
+/// requests, and whether it runs alone: its own clauses add rules or facts to a relation a library file it includes
+/// declares closed (decision 0263, `rr::adds_to_closed`). Alone, its program is its own, libraries and all (`rr::read_file`);
+/// in a pack the libraries are held once, every member's, and such a program is refused, which ran the whole group's
+/// policies alone (82 of the Python pack's, for one rule's two clauses; decision 0728).
+struct Joined {
+    language: &'static str,
+    dialects: Vec<&'static str>,
+    id: String,
+    metadata: serde_json::Value,
+    asks: super::logic::rr::GuestAsks,
+    alone: bool,
+}
+
+impl Joined {
+    /// Policy `text`'s, over `root` (listed by `files`) with `options`; `None` where its header does not read or it
+    /// declares no findings.
+    fn of(text: &str, root: &std::path::Path, options: &serde_json::Value, files: &dyn Fn() -> super::logic::plan::Result<super::logic::plan::corpus::CorpusFiles>) -> Option<Joined> {
+        use super::logic::{plan::corpus, rr};
+        let rr::Grouping { header: own, asks, alone } = rr::grouping(text).ok()?;
+        let language = corpus::run_language(root, &own, &with_reuse(options)).ok()?;
+        // A language of several dialects (`.language typescript` over `.ts`, `.tsx` and `.js` files) is a run per
+        // dialect with files in the policy's scope, as `run_program` makes them: policies of the same dialects make the
+        // same runs, each one pack.
+        let dialects = corpus::run_dialects_in(files, &own, &with_reuse(options)).ok()?;
+        let id = own.settings.iter().find(|(k, _)| k == "policy").and_then(|(_, t)| t.split('"').nth(1)).unwrap_or_default().to_owned();
+        let metadata = rr::metadata(&own).ok()?;
+        own.outputs.iter().any(|o| rr::is_diagnostic(o)).then_some(Joined { language, dialects, id, metadata, asks, alone })
+    }
+
+    /// Its group among `groups`: the one of its grammar, dialects and guest requests, else a new one; a new one of its
+    /// own where its own clauses ask for guests or it runs alone.
+    fn group<'g>(&self, groups: &'g mut Vec<(&'static str, PolicyGroup)>) -> &'g mut PolicyGroup {
+        let own = self.asks.own || self.alone;
+        let at = groups.iter().position(|(l, g)| *l == self.language && g.dialects == self.dialects && g.asks == self.asks && !own && !g.alone);
+        let at = at.unwrap_or_else(|| {
+            let group = PolicyGroup { members: Vec::new(), ids: Vec::new(), metadata: Vec::new(), dialects: self.dialects.clone(), asks: self.asks.clone(), alone: own };
+            groups.push((self.language, group));
+            groups.len() - 1
+        });
+        &mut groups[at].1
+    }
 }
 
 /// A pack member's findings and its run's record (`run_pack`).

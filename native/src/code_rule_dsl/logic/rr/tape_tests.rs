@@ -421,6 +421,49 @@ fn a_policy_beside_one_that_reads_annotations_finds_what_it_finds_alone() {
     assert_eq!(found(&beside, "t:cmps"), found(&alone, "t:cmps"), "{beside:#}");
 }
 
+/// A policy whose own clauses add to a relation a library it includes declares closed (decision 0263) runs alone, and
+/// the rest of its group packs (decision 0728). Alone its program is its own and its clauses extend its copy
+/// (`rr::read_file`); in a pack the library is held once, every member's, and the pack is refused, which ran every
+/// policy of the group alone. `wide` adds every call to pyflakes-format's `pct_value`; `pcts` reads the relation as
+/// the library makes it, and `calls` reads none of it: each finds what it finds alone.
+#[test]
+fn a_policy_that_adds_to_a_librarys_closed_relation_runs_alone_and_the_rest_pack() {
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension("closed-pack");
+    let (src, rules) = (root.join("src"), root.join("rules"));
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(src.join("x.py"), "a = \"%s\" % (1,)\nprint(a)\n").unwrap();
+    // The three include the same library: the same guest requests, one group.
+    let policy = |name: &str, body: &str| {
+        let path = rules.join(format!("{name}.rerail"));
+        std::fs::write(&path, format!(".policy \"t:{name}\" revision 1\n.language python\n#include \"python/pyflakes-format.rerail\"\n{body}\n")).unwrap();
+        path
+    };
+    let wide = policy("wide", ".violation Wide(at: node) code \"wide\" \"a value\"\npct_value(c) :- kind(c, \"call\").\nWide(v) :- pct_value(v).");
+    let pcts = policy("pcts", ".violation Pct(at: node) code \"pct\" \"a percent format\"\nPct(v) :- pct_value(v).");
+    let calls = policy("calls", ".violation Call(at: node) code \"call\" \"a call\"\nCall(c) :- kind(c, \"call\").");
+    let found = |report: &serde_json::Value| -> Vec<(String, u64)> {
+        let mut found: Vec<(String, u64)> = report["diagnostics"].as_array().unwrap().iter().map(|d| (d["code"].as_str().unwrap_or("").to_owned(), d["line"].as_u64().unwrap_or(0))).collect();
+        found.sort();
+        found
+    };
+    let paths = [wide, pcts, calls];
+    let run = |paths: &[PathBuf], out: &str| crate::code_rule_dsl::tools::run_policies(paths, &src, &root.join(out), &serde_json::Value::Null).unwrap();
+    let batch = run(&paths, "out");
+    let alone: Vec<serde_json::Value> = paths.iter().enumerate().map(|(k, p)| run(std::slice::from_ref(p), &format!("alone{k}"))).collect();
+    let _ = std::fs::remove_dir_all(&root);
+    let together: Vec<u64> = batch["runs"].as_array().unwrap().iter().map(|r| r["together"].as_u64().unwrap_or(0)).collect();
+    // Before, the pack of three was refused and each ran alone: [1, 1, 1].
+    assert_eq!(together, [1, 2, 2], "{batch:#}");
+    let mut each: Vec<(String, u64)> = alone.iter().flat_map(found).collect();
+    each.sort();
+    assert_eq!(found(&batch), each, "{batch:#}");
+    let f = |c: &str, l: u64| (c.to_owned(), l);
+    assert_eq!(found(&alone[0]), [f("wide", 1), f("wide", 2)], "{:#}", alone[0]);
+    assert_eq!(found(&alone[1]), [f("pct", 1)], "{:#}", alone[1]);
+    assert_eq!(found(&alone[2]), [f("call", 2)], "{:#}", alone[2]);
+}
+
 /// A batch's policies of a language of several dialects (`.language typescript`) run as one pack a dialect, as a
 /// policy alone runs once a dialect (`tools::run_program`): each policy's findings are its run alone's, from every
 /// dialect, and a policy whose scope gives other dialects runs in a pack of its own. Before, such policies ran alone.

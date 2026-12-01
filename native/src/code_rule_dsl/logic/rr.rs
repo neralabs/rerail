@@ -1562,6 +1562,52 @@ pub struct GuestAsks {
     pub own: bool,
 }
 
+/// Whether `src`'s own clauses add rules or facts to a relation a library file it includes declares, not `extensible`
+/// (decision 0263, `closed_program`). Read alone (`read_file`), its program is its own, libraries and all, and the
+/// clauses extend its copy; in a pack the libraries are held once for every program, and such a program is refused
+/// (`tools::policy_groups` runs it alone, decision 0728).
+pub fn adds_to_closed(src: &str) -> Result<bool, Error> {
+    Ok(match read_text(src)?.0 {
+        Read::Plain(_) => false,
+        Read::Modular { files, own } => closed_program(&files, &own).is_err(),
+    })
+}
+
+/// What a batch reads of a policy's text before its run (`tools::policy_groups`): its header (`text_header`), its
+/// guest requests (`guest_asks`), and whether its own clauses add to a library's closed relation (`adds_to_closed`).
+#[derive(Clone)]
+pub struct Grouping {
+    pub header: Program,
+    pub asks: GuestAsks,
+    pub alone: bool,
+}
+
+/// `src`'s `Grouping`, kept for the process by the text while every library file it includes reads as it did (one
+/// `stat` each, `LibraryFile::now`): a resident session's every check reads the same policies, and read each again,
+/// three times, at every check (decision 0728).
+pub fn grouping(src: &str) -> Result<Grouping, Error> {
+    use sha2::Digest as _;
+    type Kept = std::collections::HashMap<[u8; 32], (Vec<LibraryFile>, Grouping)>;
+    static KEPT: std::sync::LazyLock<std::sync::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
+    let key: [u8; 32] = sha2::Sha256::digest(src.as_bytes()).into();
+    if let Some((files, kept)) = KEPT.lock().expect("the policies' groupings").get(&key)
+        && files.iter().all(|file| LibraryFile::now(&file.path) == *file)
+    {
+        return Ok(kept.clone());
+    }
+    let files: Vec<LibraryFile> = match read_text(src)?.0 {
+        Read::Plain(_) => Vec::new(),
+        Read::Modular { files, .. } => files.iter().map(|(path, digest, _)| LibraryFile { path: path.clone(), sha256: Some(*digest) }).collect(),
+    };
+    let grouping = Grouping { header: text_header(src)?, asks: guest_asks(src)?, alone: adds_to_closed(src)? };
+    let mut kept = KEPT.lock().expect("the policies' groupings");
+    if kept.len() >= 4096 {
+        kept.clear();
+    }
+    kept.insert(key, (files, grouping.clone()));
+    Ok(grouping)
+}
+
 /// `src`'s guest requests (`GuestAsks`), read from its statements and its includes'.
 pub fn guest_asks(src: &str) -> Result<GuestAsks, Error> {
     use super::plan::corpus::guests::READS;
