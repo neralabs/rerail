@@ -65,12 +65,12 @@
       }
     },
     "ruff-d103-undocumented-public-function": {
-      "reason": "The remaining 19 fixture keys are undocumented public functions that Ruff 0.17.6 and the translation report but the JSON original omits; ruff/flake8_bugbear/B012.py:1 def a() is one counterexample.",
+      "reason": "The remaining 16 fixture keys are undocumented public functions that Ruff and the translation report but the JSON original omits; ruff/flake8_bugbear/B012.py:1 def a() is one counterexample.",
       "right": "translation",
       "counts": {
         "fixtures": {
           "originalOnly": 0,
-          "translationOnly": 19
+          "translationOnly": 16
         }
       }
     },
@@ -84,16 +84,6 @@
         }
       }
     },
-    "ruff-fast001-fast-api-redundant-response-model": {
-      "reason": "For `response_model=List[Item,]` versus `-> List[Item]`, Ruff reports FAST001 and so does the translation; the JSON original does not. Ruff treats the trailing subscript comma as insignificant when comparing these types.",
-      "right": "translation",
-      "counts": {
-        "fixtures": {
-          "originalOnly": 0,
-          "translationOnly": 1
-        }
-      }
-    },
     "ruff-isc001-single-line-implicit-string-concatenation": {
       "reason": "ruff/flake8_implicit_str_concat/ISC_syntax_error.py lines 3, 4, 10 and ISC_syntax_error_2.py line 4 are in files that do not parse: the original fails on them (source-incomplete) and reports nothing, the translation reports ISC001 on tree-sitter's recovered tree. Ruff 0.17.6 reports ISC001 at each of these four lines (and at ISC_syntax_error.py:11 and ISC_syntax_error_2.py:2, 3, 5, 7, which neither side reports).",
       "right": "translation",
@@ -101,16 +91,6 @@
         "fixtures": {
           "originalOnly": 0,
           "translationOnly": 4
-        }
-      }
-    },
-    "ruff-pt026-pytest-use-fixtures-without-parameters": {
-      "reason": "ruff/rerail/probes/PT026-bare-name-and-trailing-comment.py:23 is `@pytest.mark.usefixtures()` on `class TestE: ...`. The original's `inside` accepts a class_definition as well as a function_definition, so it reports it. Ruff 0.17.6 runs PT026 only on a def's decorators and reports lines 6, 10, 18 and 27 of that file, not 23. The translation reports the same four lines.",
-      "right": "translation",
-      "counts": {
-        "fixtures": {
-          "originalOnly": 1,
-          "translationOnly": 0
         }
       }
     },
@@ -134,26 +114,6 @@
         }
       }
     },
-    "ruff-pyi030-unnecessary-literal-union": {
-      "reason": "`\"list[int] | Literal[1]\" \"\"` has one Literal member; Ruff does not report it, the original does.",
-      "right": "translation",
-      "counts": {
-        "fixtures": {
-          "originalOnly": 1,
-          "translationOnly": 0
-        }
-      }
-    },
-    "ruff-pyi044-future-annotations-in-stub": {
-      "reason": "`from ..__future__ import annotations` and `from . __future__ import annotations` are relative imports of a package module, not future statements; Ruff does not report them, the original does.",
-      "right": "translation",
-      "counts": {
-        "fixtures": {
-          "originalOnly": 2,
-          "translationOnly": 0
-        }
-      }
-    },
     "ruff-ruf013-implicit-optional": {
       "reason": "ruff/modin-modin-pandas-series.py-049dcbbeb196/modin/pandas/series.py:1514 `method: str = None` sits in a method of `class Series`, which binds `str = CachedAccessor(\"str\", StringMethods)` later, at line 1821, and the file has `from __future__ import annotations`. Ruff 0.17.6 reports RUF013 at 1514:17, and so does the translation. The original does not; it seems to resolve `str` to the class attribute. Minimal case, which Ruff reports: `from __future__ import annotations` / `class S:` / `    def f(self, method: str = None): ...` / `    str = 1`.",
       "right": "translation",
@@ -161,16 +121,6 @@
         "samples-python": {
           "originalOnly": 0,
           "translationOnly": 1
-        }
-      }
-    },
-    "ruff-ruf061-legacy-form-pytest-raises": {
-      "reason": "The original reports pytest.raises(E, x) used as a `with` item (`with pytest.raises(Exception, \"hello\"):` at flake8_bugbear/B017_0.py:51, rerail/probes/B017-comment-before-argument.py:3, rerail/probes/RUF043-import-forms-and-other-calls.py:14). Ruff 0.17.6 (--preview, --isolated) reports none of the three: a call in a with statement's items is the context-manager form already. The translation skips calls inside a with_clause and matches ruff on every file of the fixtures and samples-python corpora.",
-      "right": "translation",
-      "counts": {
-        "fixtures": {
-          "originalOnly": 3,
-          "translationOnly": 0
         }
       }
     },
@@ -201,16 +151,6 @@
         "fixtures": {
           "originalOnly": 0,
           "translationOnly": 3
-        }
-      }
-    },
-    "ruff-up032-f-string": {
-      "reason": "The original reports a .format() call whose string mixes automatic and numbered fields: `\"{} {1}\".format(1, 2)` and `\"{0} {}\".format(1, 2)` (pyflakes/F525.py:1, 2; rerail/noqa/F525.py:1, 5, 7, 9). Ruff 0.17.6 reports none of them: f_strings.rs returns early when the summary has both autos and indices, as `str.format` raises ValueError there and an f-string would not. The translation skips mixed strings (`mixed(v)`) and matches Ruff on both files.",
-      "right": "translation",
-      "counts": {
-        "fixtures": {
-          "originalOnly": 6,
-          "translationOnly": 0
         }
       }
     },
