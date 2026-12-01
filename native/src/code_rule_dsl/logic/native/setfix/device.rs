@@ -652,7 +652,7 @@ pub(in crate::code_rule_dsl) fn compile(j: &JoinRule, spec: &str) -> Result<Plan
                     }
                     match (doc, src) {
                         (false, Key::Const(c)) => known.insert(out, c),
-                        (false, Key::Slot(x)) => known.get(&x).copied().map(|c| known.insert(out, c)).flatten(),
+                        (false, Key::Slot(x)) => known.get(&x).copied().and_then(|c| known.insert(out, c)),
                         _ => known.remove(&out),
                     };
                     n += 1;
@@ -2084,7 +2084,7 @@ fn group(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, f
     let mut batch = direct_batch(None)?;
     let runs = encode_runs(rules, &mut batch, rep, names)?;
     finish_timed(&mut batch, rep)?;
-    complete(runs, &rules[..], store, names, fresh, rep)
+    complete(runs, rules, store, names, fresh, rep)
 }
 
 /// The first rules of `rules` that fit one submission's space, each encoded into `batch`.
@@ -2230,6 +2230,7 @@ fn complete(mut runs: Vec<Run<'static>>, rules: &[(&Plan, &JoinRule, usize)], st
             rep.made += strs.len() as u64;
             Ok(Some(vals.into_iter().zip(ids).map(|(v, id)| (v, i64::from(id))).collect()))
         }).collect::<Result<_, _>>()?;
+        #[allow(clippy::needless_range_loop, reason = "`x` is the row, indexing every column (`cols[c][x]`), not `cols`")]
         for x in 0..distinct {
             for (c, h) in plan.head.iter().enumerate() {
                 row[c] = h.unwrap_or_else(|| cols[c][x]);

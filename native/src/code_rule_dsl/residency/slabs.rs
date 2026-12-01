@@ -271,10 +271,8 @@ fn place(
     // SAFETY: as the codes', `4 * lines` bytes.
     let lines = unsafe { std::slice::from_raw_parts_mut(base.add(lines_at).cast::<u32>(), plan.lines) };
     lines[0] = 0;
-    let mut line = 1;
-    for (at, _) in source.iter().enumerate().filter(|(_, byte)| **byte == b'\n') {
+    for (line, (at, _)) in (1..).zip(source.iter().enumerate().filter(|(_, byte)| **byte == b'\n')) {
         lines[line] = at as u32 + 1;
-        line += 1;
     }
     view.codes = at(codes_at)?;
     view.source = at(source_at)?;

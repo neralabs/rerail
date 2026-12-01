@@ -178,6 +178,7 @@ const SEGMENTS: rerail_metal::block_program::serial::Segments = rerail_metal::bl
 /// `tapes` on Metal: halves while the device refuses the batch for capacity; `false` when it
 /// cannot run it at all.
 #[cfg(target_os = "macos")]
+#[allow(clippy::explicit_counter_loop, reason = "the parse path's only loops are `for file in files` (`the_parse_path_is_compiled_code`)")]
 fn metal_tapes(c: &Compiled, files: &[&str], out: &mut Vec<Vec<u8>>) -> bool {
     use rerail_metal::block_program::serial::run_resident;
     let mut batch = Vec::with_capacity(files.len());
@@ -2201,7 +2202,7 @@ pub mod tests {
     /// codes are the interpreter's, over every file of the corpus and each case's edges: a JSON
     /// string's bad bytes, a comment, a `-`, a leading zero, a form feed, a float before a
     /// comment and at the file's end, and a number tier 1 refuses. In a file tier 1 refuses at a
-    /// token, the CPU's codes stop before that token (`refusing_token`).
+    /// token, the CPU's codes stop before that token and Metal's with it (`refusing_token`).
     #[test]
     fn the_marks_tests_are_the_masks() {
         let forms = MarksForms::new();
@@ -2353,14 +2354,19 @@ pub mod tests {
         }
 
         /// Metal's tier 1 of `refs`: Metal sets the gap marks tier 2 on the CPU tests itself, so
-        /// its codes are the interpreter's whole; the CPU's (`cpu`) are those up to its refusal.
+        /// its codes are the interpreter's whole, up to and with the token a refused file stops at
+        /// (the record pass's `stop`); the CPU's (`cpu`) are those up to its refusal.
         #[cfg(target_os = "macos")]
         fn check_metal(&self, refs: &[&[u8]], cpu: &[rerail_compiler::block::BlockRun]) {
             use rerail_metal::block_program::serial::{Segments, run_serial_split};
             let batch: Vec<rerail_compiler::block::BatchFile<'_>> = refs.iter().map(|b| rerail_compiler::block::BatchFile { bytes: b, program: 0 }).collect();
             let got = run_serial_split(&[&self.new.native], &batch, Segments { blocks: 29, warm: 1 }).expect("Metal runs tier 1");
+            let program = &self.new.program.block_programs[0];
+            let records = program.records.as_ref().expect("records");
             for (k, m) in got.run.files.iter().enumerate() {
-                assert_eq!(m.codes, self.new.program.block_programs[0].run(refs[k]).codes, "file {k}: Metal's codes");
+                let run = program.run(refs[k]);
+                let coded = refusing_token(records, refs[k], &run).map_or(run.codes.len(), |t| t + 1);
+                assert_eq!(m.codes, run.codes[..coded], "file {k}: Metal's codes");
                 assert_eq!(unlazy(&m.codes[..cpu[k].codes.len()], self.lazy), unlazy(&cpu[k].codes, self.lazy), "file {k}: Metal's codes, the CPU's");
                 assert_eq!(m.totals, cpu[k].totals, "file {k}: Metal's refusals");
             }
@@ -2372,7 +2378,8 @@ pub mod tests {
     /// escapes (`records::walk`'s `read` and `checked`). There the CPU branches out of its loop
     /// to its end, the file's flag set, as the lean lexer leaves its loop at its `BAD` token: the
     /// file goes to the fallback, and nothing after it is read (`native_cpu_block`). Its codes
-    /// stop before that token; the interpreter's, and Metal's, go on to the file's end.
+    /// stop before that token; Metal's stop after it (its record pass's `stop`), and the
+    /// interpreter's go on to the file's end.
     fn refusing_token(r: &rerail_compiler::records::Records, f: &[u8], run: &rerail_compiler::block::BlockRun) -> Option<usize> {
         use rerail_compiler::records::{CheckThen, EndRule, read_last, test_holds};
         let (starts, lasts) = (&run.positions[usize::from(r.starts)], &run.positions[usize::from(r.lasts)]);
@@ -2803,11 +2810,13 @@ pub mod tests {
         #[cfg(target_os = "macos")]
         {
             use rerail_metal::block_program::serial::Resident;
+            /// What `parts` gives each part to: its GPU seconds, its first file, its file count, its buffers.
+            type Each<'a> = dyn FnMut(f64, usize, usize, Option<&Resident>) + 'a;
             // Tier 1 on Metal over `files`, halved while the device refuses it for capacity (as
             // `metal_tapes`), each part's buffers given to `each` as they come (held all at once,
             // they pass the device's budget): its GPU seconds, its first file, its buffers (none:
             // a file past the device's room alone).
-            fn parts(c: &super::Compiled, files: &[rerail_compiler::block::BatchFile<'_>], digests: &[[u8; 32]], at: usize, each: &mut dyn FnMut(f64, usize, usize, Option<&Resident>)) {
+            fn parts(c: &super::Compiled, files: &[rerail_compiler::block::BatchFile<'_>], digests: &[[u8; 32]], at: usize, each: &mut Each<'_>) {
                 let (t, w) = (thread_cpu(), std::time::Instant::now());
                 let r = rerail_metal::block_program::serial::run_resident_digested(&[&c.native], files, Some(digests), super::SEGMENTS);
                 if std::env::var_os("RR_PARTS").is_some() {
