@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "../child-process.js";
+import { removeScratch } from "../file-replace.js";
 import { ENTRY_POINTS, PACKAGE_ROOT } from "../package-root.js";
 import { type RrBudgets, RUNNER_SETTINGS } from "./rr-budgets.js";
 import type { RrChildRequest, RrChildResult, RrMemoryReport } from "./rr-messages.js";
@@ -228,22 +229,26 @@ export function runChildSync(requestOf: RrChildRequestOf, options: Omit<RrChildO
   }
 }
 
-/** A checkout's resident session child as started (`startSessionChild`): the process, and the directory its session keeps its store in. */
+/**
+ * A checkout's resident session child as started (`startSessionChild`): the process, the directory its session keeps
+ * its store in, and the end of that directory's removal once the child has ended (it never fails).
+ */
 export interface StartedSessionChild {
   readonly child: ChildProcess;
   readonly directory: string;
+  readonly removed: Promise<void>;
 }
 
 /**
  * The resident session child of the checkout at `cwd` (`rr-child.ts --session`, decision 0727), started with the
- * thread cap and store setting of `budgets`, its session's store in a temporary directory of its own. Unlike a run's
- * child it lives on, answering runs over its IPC channel until it is killed; it is killed as this process exits, and
- * its directory removed once it has ended.
+ * thread cap and store setting of `budgets`, its session's store in a temporary directory of its own (each run's
+ * outputs too, in `out`, which the child empties before each run). Unlike a run's child it lives on, answering runs
+ * over its IPC channel until it is killed; it is killed as this process exits, and its directory removed once it has
+ * ended.
  */
 export function startSessionChild(cwd: string, budgets: RrBudgets): StartedSessionChild {
   const directory = mkdtempSync(join(tmpdir(), "rerail-rr-session-"));
   try {
-    mkdirSync(join(directory, "out"));
     killLiveOnExit();
     const child = spawn(process.execPath, [...childArguments(), "--session", directory], {
       cwd,
@@ -252,13 +257,16 @@ export function startSessionChild(cwd: string, budgets: RrBudgets): StartedSessi
     });
     live.set(child, directory);
     // A child that ends, or one that never started (its error may come with no close), leaves no directory behind.
+    // Removed as every temporary folder Rerail made is (`removeScratch`): a removal that fails, in a listener no caller
+    // waits on, leaves the folder to the system's temp cleanup rather than throw in this process.
+    const { promise: removed, resolve } = Promise.withResolvers<void>();
     const ended = (): void => {
-      live.delete(child);
-      removeDirectory(directory);
+      if (!live.delete(child)) return;
+      void removeScratch(directory).then(resolve);
     };
     child.once("close", ended);
     child.once("error", ended);
-    return { child, directory };
+    return { child, directory, removed };
   } catch (error) {
     removeDirectory(directory);
     throw error;

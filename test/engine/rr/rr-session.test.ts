@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { rrBudgets } from "../../../src/engine/rr/rr-budgets.js";
+import type { RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -16,6 +17,23 @@ const SHOUT = `.policy "rr-session-shout" revision 1
 .violation Shout(at: node) "shout() is called here"
 Shout(c) :- kind(c, "call"), field(c, "function", f), text(f, "shout").
 `;
+
+/** Each call of `name()`, with a fix that calls quiet() instead, and the call's argument (a regex group's span). */
+function called(name: string): string {
+  return `.policy "rr-session-${name}" revision 1
+.description "Calls of ${name}()."
+.language python
+.mode steer
+.scope include "**/*.py"
+
+.violation Called(at: node) "${name}() is called here"
+    fix quiet "Call quiet() instead"
+.violation Argument(at: loc) "${name}() is given an argument here"
+Called(c) :- kind(c, "call"), field(c, "function", f), text(f, "${name}").
+Argument(g) :- kind(c, "call"), field(c, "function", f), text(f, "${name}"), match("[a-z]+[(](?<g>[^)]*)[)]", c).
+quiet(c) :- field(c, "function", f) => replace(f, \`quiet\`).
+`;
+}
 
 /**
  * This file's temporary folder, which `os.tmpdir()` reads (TMPDIR, and TEMP and TMP on Windows) and the session's child
@@ -110,5 +128,54 @@ describe("a checkout's resident .rerail session", () => {
     expect(outcome.status).toBe("failed");
     expect(session.lost).toMatch(/^the \.rerail session process (exited|did not start)/);
     await expect.poll(() => sessionDirectories()).toEqual([]);
+  });
+
+  // Windows does not refuse a removal by a folder's mode bits.
+  it.skipIf(process.platform === "win32")("leaves its directory where it cannot be removed, and throws nothing in this process", async () => {
+    const held = join(temporary, "held");
+    mkdirSync(held);
+    process.env.TMPDIR = held;
+    const session = new RrSession(root, rrBudgets());
+    process.env.TMPDIR = temporary;
+    const [directory] = readdirSync(held);
+    chmodSync(held, 0o555);
+    try {
+      await session.close();
+      expect(readdirSync(held)).toEqual([directory]);
+    } finally {
+      chmodSync(held, 0o755);
+    }
+  });
+
+  it("finds after a rule set shrinks and a file changes what a run with nothing kept finds, spans and fixes alike", async () => {
+    const checkout = join(temporary, "shrinking");
+    mkdirSync(checkout);
+    const [a, b, c] = ["a", "b", "c"].map(name => {
+      const path = join(temporary, `${name}.rerail`);
+      writeFileSync(path, called(name));
+      return path;
+    }) as [string, string, string];
+    writeFileSync(join(checkout, "m.py"), "a(1)\nb(1)\nc(1)\n");
+    // Each policy runs alone, into an outputs directory of its own by its place in the run, as a policy of a language
+    // of its own does, or one that asks for guests: c's is the third in the first run, the second after.
+    process.env.RERAIL_BATCH_PACK = "off";
+    const session = new RrSession(checkout, rrBudgets());
+    const cold = new RrSession(checkout, rrBudgets());
+    delete process.env.RERAIL_BATCH_PACK;
+    try {
+      expect(await session.run({ policies: [a, b, c] }, 120_000)).toMatchObject({ status: "completed" });
+      expect(await session.run({ policies: [b, c] }, 120_000)).toMatchObject({ status: "completed" });
+      // c()'s argument moves along its line: a finding's span reads the columns its run's outputs give its line.
+      writeFileSync(join(checkout, "m.py"), "x = 0\nb(22)\ny = c(333)\nb(4)\n");
+      const kept = await session.run({ policies: [b, c] }, 120_000);
+      const fresh = await cold.run({ policies: [b, c] }, 120_000);
+      // In one order, whatever order a run gave them in.
+      const found = (outcome: RrRunOutcome) => outcome.status !== "completed" ? outcome
+        : [...outcome.findings].sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+      expect(found(fresh)).toHaveLength(6);
+      expect(found(kept)).toEqual(found(fresh));
+    } finally {
+      await Promise.all([session.close(), cold.close()]);
+    }
   });
 });

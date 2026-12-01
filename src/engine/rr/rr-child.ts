@@ -8,7 +8,7 @@
  * opens an engine session with its store in `directory` and answers each run its parent sends over the IPC channel
  * as a run of that session, until its parent is gone.
  */
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { Worker } from "node:worker_threads";
 import { loadNativeBinding, type NativeRrSession } from "../native/native.js";
@@ -93,9 +93,16 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** The session's answer to `request`: its run's result, parsed, or why there is none. */
+/**
+ * The session's answer to `request`: its run's result, parsed, or why there is none. The run writes its outputs into
+ * an empty directory (`out`, emptied here): the engine reads every outputs directory below the one it is given, and one
+ * an earlier run left there (a policy at a place in the run that this run's policies no longer fill) would place this
+ * run's findings and fixes by rows of files as they were then.
+ */
 async function sessionAnswer(session: NativeRrSession, request: RrSessionRequest): Promise<RrSessionAnswer> {
   try {
+    rmSync(request.run.out, { recursive: true, force: true, maxRetries: 5 });
+    mkdirSync(request.run.out, { recursive: true });
     return { id: request.id, ok: true, value: JSON.parse(await session.run(JSON.stringify(request.run))) as unknown };
   } catch (error) {
     return { id: request.id, ok: false, message: messageOf(error) };

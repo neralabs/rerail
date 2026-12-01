@@ -86,11 +86,12 @@ export class RrSession {
 
   /**
    * Ends the session: its child is killed, and every run waiting on it, or asked of it later, ends `killed`
-   * (`aborted`). Resolves once the child has exited.
+   * (`aborted`). Resolves once the child has exited and its directory is removed (or left, where it could not be).
    */
   async close(): Promise<void> {
     this.#kill("aborted");
     await this.#exited;
+    await this.#started.removed;
   }
 
   /** `run` sent to the child now, and its outcome once answered; a lost session's outcome at once. */
