@@ -1,6 +1,6 @@
 ---
 name: rerail-create
-description: Suggest, write, test, tune and approve Rerail rules for the repository you are in. Suggests rules from this repo's own sessions (the person's corrections, risky commands, which rules already steer) and its written standards, drafts each rule as a code rule or a command rule, tests it against cases and the whole repo, and reads it back. Every rule it adds runs in Log until the person approves it on its page in the dashboard; a rule the person asked for is added after its read-back. Also writes architecture rules (where code belongs, which way dependencies run) from the repo's design docs and maintainers' review comments, proved against the repo's history. Changes where a rule applies, shipped rules included. Audits a rule or pack that waits for approval before the person approves it in the dashboard. Use for /rerail-create, "suggest rules", "what rules should we have", "make a rule that…", "architecture rules", "layering rules", "this rule is wrong", "update the rule … I want it to apply to", "exclude tests from this rule", or "approve the rules" / a rule waiting for approval.
+description: Suggest, write, test and tune Rerail rules for the repository you are in. Suggests rules from this repo's own sessions (the person's corrections, risky commands, which rules already steer) and its written standards, drafts each rule as a code rule or a command rule, tests it against cases and the whole repo, and reads it back. Suggest adds every rule that passes its tests, in the mode its draft sets, and lists what it added; a rule the person asked for is added after its read-back. Every rule it adds runs as it is set at once. Also writes architecture rules (where code belongs, which way dependencies run) from the repo's design docs and maintainers' review comments, proved against the repo's history. Changes where a rule applies, shipped rules included. Use for /rerail-create, "suggest rules", "what rules should we have", "make a rule that…", "architecture rules", "layering rules", "this rule is wrong", "update the rule … I want it to apply to", or "exclude tests from this rule".
 ---
 
 # Create a Rerail rule
@@ -9,17 +9,17 @@ A Rerail rule checks the coding agent's work while it works, and tells the agent
 good rule catches what a reviewer of this repo would catch, and is right every time it fires. One that steers the agent to break
 working code is worse than no rule.
 
-You do four things here. You suggest rules from evidence, you write and test one, you tune a rule that misfires, and you audit a
-rule that waits for approval. The person decides what steers, and approves each rule themselves on its page in the
-dashboard: from your session `rerail rules approve` is refused. Every rule you add runs in Log until then, so the person
-sees it on the dashboard before it steers.
+You do three things here. You suggest rules from evidence, you write and test one, and you tune a rule that misfires.
+A rule you add runs as it is set at once: one set to Steer tells every coding agent at work in this repo, you included,
+when its work breaks the rule; one set to Log records what it would catch and tells no one. Rerail asks no one first,
+so Suggest adds only rules that pass their tests and lists each one it added, and Write adds a rule only after the
+person says yes.
 
-A rule Rerail did not publish (one created by you, one in a worktree's `.rerail/rules/`, a third party's or a folder's pack)
-steers no one until a person approves its content; until then it runs in Log. A dashboard link you pass on shows the
-dashboard only in a browser already connected to Rerail: say so with it, and that for another browser the person runs
-`rerail manage` in a terminal. An edit waits again. From your session, an
-edit of the person's approved rule is saved as a copy (`<id>-copy`) that runs in Log beside it, and the rule keeps running
-as it is until the person approves the copy, which turns the original off.
+An edit changes the rule in place, at once. An edit of a By Rerail rule is saved as the person's copy (`<id>-copy`),
+which turns the original off where the copy is added. A rule's page in the dashboard changes its mode, turns it off or
+removes it: `rules add` prints its link while the Rerail daemon runs. A dashboard link you pass on
+shows the dashboard only in a browser already connected to Rerail: say so with it, and that for another browser the
+person runs `rerail manage` in a terminal.
 
 ## Before you start
 
@@ -39,13 +39,12 @@ as it is until the person approves the copy, which turns the original off.
 | [references/conversation-rules.md](references/conversation-rules.md) | you draft a rule over a command the agent runs (internal testing) |
 | [references/architecture-rules.md](references/architecture-rules.md) | the rule is about where code belongs or which way dependencies run, or the person asks for architecture rules |
 | [references/rule-quality.md](references/rule-quality.md) | you check a draft before showing it, and when you tune a rule |
-| [references/approving-rules.md](references/approving-rules.md) | you approve a rule or pack you did not write in this session |
 
 ## Which path
 
 - **The person said what the rule should check:** go to [Write](#write).
 - **No words, or "suggest", "what rules should we have":** go to [Suggest](#suggest). It writes and tests each candidate, adds
-  those that pass in Log, and lists them for the person to approve in the dashboard.
+  those that pass in the mode each draft sets, and lists what it added.
 - **"Architecture rules", layering, or where code belongs:** read
   [references/architecture-rules.md](references/architecture-rules.md), then go to [Suggest](#suggest) or [Write](#write) as
   above. It adds evidence to gather in Suggest and a history check in Write.
@@ -54,8 +53,6 @@ as it is until the person approves the copy, which turns the original off.
   asks for is its misfire: the code the rule now gets wrong.
 - **Only where a rule applies changes** ("exclude tests from this rule", the dashboard's "Using Rerail, update the rule …
   I want it to apply to: …"): go to [Scope](#scope). This holds for a rule that ships with Rerail too.
-- **"Approve the rules", a rule or pack waiting for approval** (`rerail rules approve` lists them, `rerail packs list` says
-  "waiting for approval"): go to [Approve](#approve).
 
 ## Suggest
 
@@ -81,47 +78,45 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 4. **Write and test each one**, as [Write](#write) steps 1 to 5, without the read-back: pin down what it means, choose the kind,
    write the cases, test, get it reviewed. Only code rules: leave out a candidate that would be a conversation rule, and name
    it under Left out. A candidate that fails a gate, or does not pass after about five rounds, is left out too.
-5. **Add the ones that pass, in Log.** First leave out a candidate that does the same as a rule in `rules export`, and say
-   so under Left out. Then give each a new id if its id is taken, by a rule in `rules export` or a By Rerail rule
-   (`rerail rules show <id>` prints one): `rules add` would change that rule, or save the draft as an edited copy of it.
-   For each: `rerail rules add <tmp>/<name>.rerail`. A rule that is added but not approved runs in Log whatever its mode:
-   Rerail records what it would catch and tells the agent nothing. It waits on the dashboard's Overview, under "Your coding
-   agent added …", and the person approves it from its page there.
+5. **Add the ones that pass, in the mode each draft sets.** Do not ask first: step 6 lists what you added. First leave
+   out a candidate that does the same as a rule in `rules export`, and say so under Left out. Then give each a new id if
+   its id is taken, by a rule in `rules export` or a By Rerail rule (`rerail rules show <id>` prints one): `rules add`
+   would change that rule in place, or save the draft as the person's copy of the By Rerail rule and turn the original
+   off. A candidate with a row you are unsure of gets `.mode log` in its draft. For each: `rerail rules add
+   <tmp>/<name>.rerail`. The rule runs as it is set at once: a Steer rule tells the coding agent as it works, and a Log
+   rule records what it would catch and tells no one.
 6. **List them, in exactly this form.** One block per rule added, in the order added:
 
    ```text
-   I added <N> rules to <repo>. Until you approve them, they run in Log: Rerail records what each would catch and tells
-   no one. Approve each one you want on its page in the dashboard; once approved, each runs in its own mode.
+   I added <N> rules to <repo>. Each runs as it is set from now on.
 
      1. <the title, as the dashboard will list it>
         From             <the evidence, e.g. "you corrected this 3 times">
         Where it runs    When I edit a file under <folder>
         Tells the agent  "<its message, quoted exactly>"
-        Once approved    Steer: I'm told in the session and fix it | Log: Rerail keeps a record. I'm not told.
+        Mode             Steer: I'm told in the session and fix it | Log: Rerail keeps a record. I'm not told.
         Tested           Would have caught <N> places in this repo (<path:line>, …)
 
      2. …
 
    Left out: <candidate>: <why, in one line>
 
-   Approve them on their pages: <the dashboard link rules add printed for each>. The dashboard's Overview also sends you
-   to them, in Created by you. Want one changed first, or to see one's rule file? Say which.
+   To change a rule's mode, turn it off or remove it, open its page in the dashboard: <the link rules add printed>.
+   The dashboard also lists them in Created by you. Want one changed, or to see one's rule file? Say which.
    ```
 
-   - Each block opens with the rule's `.description` word for word, so the person approves the name they will find in
-     Created by you. The rows follow Write step 6's card: name the excludes that matter in Where it runs, and the folders
-     in Tested where `repository.folders` is not `[""]`. A row you are unsure of reads `Not sure`, and that rule's Once
-     approved is Log.
-   - **Tells the agent** is every message the rule can steer with, quoted exactly: the person approves what it says. Put
-     `Reviewed: by me only` above the list when no fresh subagent reviewed the drafts.
-   - Leave out the Left out line when nothing was left out. Where `rules add` printed no link (the daemon is not running),
-     write `rerail manage` opens the dashboard in its place. Pass on its line saying the repo was set up, if it printed one.
-   - Never run `rerail rules approve <id>` for the person: it is refused from your session, and their approval on the
-     rule's page is the point.
-7. **Answer what the person says.** To see a rule, print its file. To change one before they approve it, change it as
-   [Tune](#tune) does (raise its revision, test again), add it again, and show its block alone. Any rule can be removed
+   - Each block opens with the rule's `.description` word for word, so the person finds it by that name in Created by
+     you. The rows follow Write step 6's card: name the excludes that matter in Where it runs, and the folders in Tested
+     where `repository.folders` is not `[""]`. A row you are unsure of reads `Not sure`, and that rule's Mode is Log.
+   - **Tells the agent** is every message the rule can steer with, quoted exactly: a rule set to Steer sends it to the
+     coding agent from now on. Put `Reviewed: by me only` above the list when no fresh subagent reviewed the drafts.
+   - Leave out the Left out line when nothing was left out. Give the link `rules add` printed for each rule; where it
+     printed none (the daemon is not running), write `rerail manage` opens the dashboard in its place. Pass on its line
+     saying the repo was set up, if it printed one.
+7. **Answer what the person says.** To see a rule, print its file. To change one, change it as [Tune](#tune) does (raise
+   its revision, test again), add it again, and show its block alone. Any rule can be set to Log, turned off or removed
    from its page on the dashboard.
-8. **Offer to show one working**, as Write step 8, once the person says they approved one set to Steer.
+8. **Offer to show one working**, as Write step 8, for a rule added in Steer.
 
 ## Write
 
@@ -200,7 +195,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      What it checks   <in plain words>
      Where it runs    When I edit a file under <folder> | When I run <command> | When you or I say <…>
      Applies to       All of <this repo's name> | This worktree only (<its folder name>)
-     What happens     Steer, once you approve it: Rerail tells me as I work, and I fix it. Until then it runs in Log.
+     What happens     Steer: Rerail tells me as I work, and I fix it.
      How often        Every time | The first time only
      Tested           Would have caught <N> places in this repo | Would have caught <N> places under <folder>/
 
@@ -247,10 +242,10 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    rerail rules add <tmp>/<name>.rerail
    ```
 
-   It runs the file's tests again, and refuses the rule if one fails. It runs in Log until the person approves it on its page in the dashboard; `rerail rules approve` is refused from your
-   session. Reply in one line, `● <what it checks> is added, set to <Steer|Log>. It runs in Log until you approve it on its
-   page: <the link the command printed>.` (the command prints the link when the Rerail daemon is running; without one, say
-   `rerail manage` opens the dashboard). Pass on its line saying the repo was set up with this rule, if it printed one.
+   It runs the file's tests again, and refuses the rule if one fails. The rule runs as it is set at once. Reply in one
+   line, `● <what it checks> is added, set to <Steer|Log>. Its page changes its mode, turns it off or removes it: <the
+   link the command printed>.` (the command prints the link when the Rerail daemon is running; without one, say `rerail
+   manage` opens the dashboard). Pass on its line saying the repo was set up with this rule, if it printed one.
 
    For this worktree only, write the rule into the worktree's own rules folder instead; there is nothing to add:
    - Copy the rule file, tests and all, to `<worktree top level>/.rerail/rules/<short-kebab-name>.rerail` (`git rev-parse
@@ -262,9 +257,9 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - If `git check-ignore -q .rerail/rules/<short-kebab-name>.rerail` fails, the file is not ignored: say that committing it puts
      the rule in every checkout of the branch, and offer to add `.rerail/rules/` to `.git/info/exclude`. Change nothing in Git
      without a yes.
-   - Reply in one line, `● <what it checks> is in this worktree only, set to <Steer|Log>. It runs in Log until you approve it
-     on its page in the dashboard.` (`rerail manage` opens the dashboard.)
-8. **Offer to show it working (code rules only)**, once the person says they approved it. Ask: "Want to see it fire?
+   - Reply in one line, `● <what it checks> is in this worktree only, set to <Steer|Log>.` It runs as it is set from the
+     next edit there.
+8. **Offer to show it working (code rules only)**, for a rule set to Steer. Ask: "Want to see it fire?
    I'll write a throwaway file that breaks the rule, show you Rerail's message, then delete it."
    - On yes, write the file under the rule's scope. A `.rerail` rule runs once the checkout has had no write for 10 seconds,
      or your turn ends, and its `◆ Rerail` message reaches you at your next step after that: wait about 15 seconds without
@@ -286,14 +281,14 @@ around it.
 2. **Find out whose rule it is.**
    - A rule in this worktree's `.rerail/rules/` (`rerail packs list` lists them under "This worktree's own rules", and
      `rules show` says so) is the person's, whatever its id. Copy its file to `<tmp>`, change and test the copy, and after
-     the read-back write it over the file; Rerail reads it again at the next edit, in Log until the person approves it.
+     the read-back write it over the file; Rerail reads it again at the next edit.
    - Any other `local:` rule, or any rule in `rerail rules export`, is the person's. `rerail rules show <id>` prints it: a rule
      written in `.rerail` as its file, tests included, which you save as `<tmp>/<name>.rerail` and change; a JSON rule as a
      draft.
    - Any other rule ships with Rerail. Its file can't change, but the person can run their own copy of it in this repo:
      `rerail rules show <id>` prints it (a rule written in `.rerail` as its file, a JSON one as a draft), and `rules add` of
-     it with its id kept stores the person's copy (`<id>-copy`) where the original is; approving the copy turns the
-     original off there. Save a pack's `.rerail` rule as `<tmp>/<name>.rerail` and work on that copy: the files it includes
+     it with its id kept stores the person's copy (`<id>-copy`) where the original is, and turns the original off
+     there. Save a pack's `.rerail` rule as `<tmp>/<name>.rerail` and work on that copy: the files it includes
      from beside it in the pack (`lib/<name>.rerail`) come with it. A test of the pack's that reads its files from beside
      it in the pack (`from "…"`) cannot run from your copy, whose folder does not have those files: remove it first, write the
      cases your change touches inline (`rules test` fails, and `rules add` refuses the copy, until one of its tests
@@ -313,12 +308,11 @@ around it.
    both sides): change both here, not in Scope. Where what it catches changes, rewrite its description and message to
    match, and name a new description in the Changed line. Raise the revision by one for the person's own rule; keep it
    for a rule that ships with Rerail, whose copy is new. For such a copy, add a line above the card: `Saved as your copy
-   <id>-copy; approving it turns <id> off here.` A JSON rule from before titles has none: add one, as Write
+   <id>-copy; adding it turns <id> off here.` A JSON rule from before titles has none: add one, as Write
    step 2 says, and show it in the read-back.
-4. **Test, read back and add** as in Write, steps 4 to 7; a worktree rule's file is written over in place. The edit waits for
-   the person's approval on its page. An edit of an approved rule of theirs is saved as a copy (`<id>-copy`, which
-   `rules add` names): the rule keeps running as it is until they approve the copy, which turns it off. In the read-back,
-   add one line above the card, at most two sentences:
+4. **Test, read back and add** as in Write, steps 4 to 7; a worktree rule's file is written over in place. The edit
+   changes the person's rule in place and runs at once, in every repository the rule is added to. In the read-back, add
+   one line above the card, at most two sentences:
    `Changed: inline type imports (import { type User }) now pass; a mixed import is still caught.`
 
 ## Scope
@@ -332,9 +326,8 @@ handful of commands, not a new rule. `rules show` gives a rule that ships with R
    on stderr says what saving does. Go on after the first three lines below, start again with
    the rule they name after the next two, and after the rest say what the line says, and stop:
    - "is yours, added to <repo>": saving changes the person's rule where it is. If the line says it is also added to
-     other repositories, saving changes it there too: the card's Saved as row names them. When a second line says it "is
-     approved, so in … session rules add saves an edit of it as a copy", it is saved as that copy instead, here only.
-   - "ships with Rerail": saved as the person's copy, added where it is; approving the copy turns it off there.
+     other repositories, saving changes it there too: the card's Saved as row names them.
+   - "ships with Rerail": saved as the person's copy, added where it is; saving the copy turns the original off there.
    - "is this worktree's own rule": change the file it names, as Tune does for such a rule.
    - "already has your copy … Change that one": run `rules show` on the copy's id and start again with that one.
    - "is your copy of <original> for another repository": run `rules show <original>` and start again with that one.
@@ -369,7 +362,7 @@ handful of commands, not a new rule. `rules show` gives a rule that ships with R
      Left out now   tests/test_api.py, conftest.py
      Tested         Would catch <N> places in this repo | Would catch <N> places under <folder>/
      Unchanged      What it checks, its message, <Steer|Log>
-     Saved as       Your copy of <id>; the original turns off where the copy is added once you approve it
+     Saved as       Your copy of <id>; the original turns off where the copy is added
                     | <id>, revision <n>, here (and in <other repositories>)
 
      1. Yes, save it
@@ -381,34 +374,19 @@ handful of commands, not a new rule. `rules show` gives a rule that ships with R
    exactly these globs, every test or case passed, and that earlier preview said what saving does (what the Saved as row says),
    that yes stands: show the card without its question and save. Otherwise ask.
 5. **Save it, only after the person says yes.** `rerail rules add <tmp>/<name>.rerail`, or `<tmp>/draft.json` for a JSON
-   rule. The change runs in Log until the person approves it on its page in the dashboard, and a copy's approval turns
-   the original off. A rule in
-   `.rerail/rules/` is saved by writing its file, and waits for approval the same way. Reply in one line:
-   `● <id> applies to <the person's words> once you approve it on its page: <the link rules add printed>.`
+   rule. The change runs at once, and a copy turns the original off where it is added. A rule in `.rerail/rules/` is
+   saved by writing its file. Reply in one line: `● <id> now applies to <the person's words>.`
 
 Anything else you notice on the way (a message you would word differently, a match that looks wrong) is one line after
 the reply, offered as its own change. Never fold it into this one.
 
-## Approve
-
-Read [references/approving-rules.md](references/approving-rules.md) first.
-
-1. **See what waits:** `rerail rules approve` with no name lists every rule and pack waiting here, each with where it comes from.
-2. **Audit each one you did not write in this session**: read all of its content, and check what it would steer the agent with,
-   as the reference says. You are looking for anything a reviewer would not expect a code rule to say or do.
-3. **Tell the person with the reference's card**, one per rule or pack, with every flag you found. Recommend keeping it in Log
-   when you found anything.
-4. **The person approves it** on its page in the dashboard. `rerail rules approve` is refused from your session: give them
-   the page's link (`rerail manage --print` prints the dashboard's; a rule's page is `#rule/<id>` on it), or tell them
-   `rerail manage` opens the dashboard.
-
 ## Never
 
 - Add, change or remove a rule the person has not confirmed in this session, except adding the rules
-  [Suggest](#suggest) found, tested and listed for approval, unapproved, so they run in Log.
-- Approve a rule or pack, or import a rules dump: `rerail rules approve` and `rerail rules import` are the person's, and
-  refused from your session. Never get around that: not by unsetting the variable that marks your session, nor through
-  the dashboard's API or Rerail's database.
+  [Suggest](#suggest) found and tested, which you then list.
+- Import a rules dump: `rerail rules import` replaces the person's rule library, so it is theirs, and refused from your
+  session. Never get around that: not by unsetting the variable that marks your session, nor through the dashboard's
+  API or Rerail's database.
 - Offer "every repo". A rule from here belongs to this repo only, or to this worktree only.
 - Use `block` mode.
 - Invent evidence, cases or test numbers, or quote the person beyond what the evidence shows.

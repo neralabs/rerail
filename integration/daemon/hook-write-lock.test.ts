@@ -25,7 +25,6 @@ const PACKAGE_ROOT = resolve(".");
 const CLI = join(PACKAGE_ROOT, "dist", "cli", "cli.js");
 const HOOK = [join(PACKAGE_ROOT, "dist", "harness", "hook-launcher.js"), process.execPath, join(PACKAGE_ROOT, "dist", "hosts", "claude", "claude-hook.js")];
 const RULE = "complexity-cyclomatic-python";
-const PACK = "@neralabs/rerail-pack-complexity";
 
 let root: string;
 let repo: string;
@@ -178,7 +177,6 @@ beforeAll(async () => {
   await git(["add", "."], repo);
   await git(["commit", "-q", "-m", "base"], repo);
   await rerail(["packs", "add", join(PACKAGE_ROOT, "packs", "complexity")], root);
-  await rerail(["rules", "approve", PACK], root);
   setUpTestRepository(repo, { packs: ["complexity"] });
   await startDaemon();
 }, 120_000);

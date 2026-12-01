@@ -35,6 +35,7 @@ export interface RulePlacementDecision {
   on: boolean;
   mode: RuleMode;
   onFrom: Decider;
+  /** Audits recorded while rule approval existed may hold `{ by: "awaiting-approval" }`, which no rule is decided by now. */
   modeFrom: Decider;
   suppressions?: RuleSuppressions;
   suppressionsFrom?: Decider;
