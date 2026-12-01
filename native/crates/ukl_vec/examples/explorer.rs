@@ -501,11 +501,11 @@ fn own_lines(text: &str, main: &str) -> (String, usize) {
     let mut ours = false;
     let mut blank = false;
     for l in text.lines() {
-        if let Some(rest) = l.strip_prefix("# ").or_else(|| l.strip_prefix("#line ")) {
-            if let Some(q) = rest.split('"').nth(1) {
-                ours = q == main;
-                continue;
-            }
+        if let Some(rest) = l.strip_prefix("# ").or_else(|| l.strip_prefix("#line "))
+            && let Some(q) = rest.split('"').nth(1)
+        {
+            ours = q == main;
+            continue;
         }
         if !ours {
             continue;
