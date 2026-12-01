@@ -179,12 +179,10 @@ describe.each(WHERE)("a pack made in the repository, added from $name", ({ cwd, 
     expect(skipped ?? [], "packs left out").toEqual([]);
     expect(packs.find((pack) => pack.id === PACK_ID)).toMatchObject({ version: PACK_VERSION });
 
-    // `packs add` installs the pack and, on 0.2.2, does not add it to the repository, as docs/rule-packs.md says it does: a
-    // person adds it as the dashboard's Rule packs page does. A release whose `packs add` adds it too has nothing left to add.
+    // `packs add` adds the pack to the repository of the checkout it is run in (docs/rule-packs.md, "Where `add` adds it"). The
+    // daemon picks the change up a moment after the command returns, so the rules are polled for; nothing adds the pack for it.
     const attachment = { sourceKind: "pack", sourceId: PACK_ID };
-    if ((await ownRules()).length === 0) {
-      await api.put("/api/repository/attachments", { repository: repositoryKey, checkout: checkout(), add: [attachment] });
-    }
+    await expect.poll(async () => (await ownRules()).length, { timeout: 30_000, message: `rerail packs add did not add ${PACK_ID} to the repository, as docs/rule-packs.md says it does: no rule of it in /api/repository/rules after 30 s` }).toBeGreaterThan(0);
 
     // Added to the repository: both rules are listed, on and loaded.
     const own = await ownRules();

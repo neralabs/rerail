@@ -140,10 +140,12 @@ describe("a published pack, added at an earlier version, updated and removed", (
       const row = dashboard.page.locator(`[data-act="viewpack"][data-i="${pack.id}"]`).first();
       await expectPage(dashboard.page.locator("#content .ghead h2").first()).toContainText("Rule packs");
       if (version === null) {
-        // Gone from this computer: the page lists it, if at all, as published and not installed.
-        await expectPage(dashboard.page.locator(`[title$="on this computer"]`).filter({ hasText: `v${pack.earlier}` })).toHaveCount(0);
-        await expectPage(row.locator(".added")).toHaveCount(0);
+        // Gone from this computer: the page's own count of the packs it lists reads "0 of 0 added", which also shows it drew
+        // its data, and no installed row of the pack is left. (The sandbox's page does not list published packs.)
+        await expectPage(dashboard.page.locator("#content .ghead h2 .n2").first()).toHaveText("0 of 0 added");
+        await expectPage(row).toHaveCount(0);
       } else {
+        await expectPage(dashboard.page.locator("#content .ghead h2 .n2").first()).toHaveText("1 of 1 added");
         await expectPage(row.locator(`[title$="on this computer"]`)).toHaveText(`v${version}`);
         await expectPage(row.locator(".added")).toHaveCount(1);
       }
@@ -152,13 +154,11 @@ describe("a published pack, added at an earlier version, updated and removed", (
     }
   }
 
-  /** `packs add` installs the pack and, on 0.2.2, does not add it to the repository: a person adds it as the dashboard does. */
   it("is added at the earlier version, with its rules in the repository", async () => {
     await expectPackAt(null);
     await packs("add", `${pack.id}@${pack.earlier}`);
-    if ((await ownRules()).length === 0) {
-      await daemonClient(installed()).put("/api/repository/attachments", { repository: repositoryKey, checkout: checkout(), add: [{ sourceKind: "pack", sourceId: pack.id }] });
-    }
+    // `packs add` adds the pack to the repository (docs/rule-packs.md, "Where `add` adds it"); the daemon picks that up a moment after the command returns.
+    await expect.poll(async () => (await ownRules()).length, { timeout: 30_000, message: `rerail packs add did not add ${pack.id} to the repository, as docs/rule-packs.md says it does: no rule of it in /api/repository/rules after 30 s` }).toBeGreaterThan(0);
     await expectPackAt(pack.earlier);
   }, STEP_TIMEOUT_MS);
 

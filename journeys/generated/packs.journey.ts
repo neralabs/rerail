@@ -15,7 +15,7 @@
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect as expectPage } from "@playwright/test";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { APPROVAL_GUARD_SKIP_REASON, candidatePredatesApprovalRemoval } from "../support/approvals.js";
 import { auditSettled } from "../support/audit.js";
@@ -136,12 +136,11 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
     expect(repositories).toHaveLength(1);
     repositoryKey = repositories[0]!.repositoryKey;
 
-    // `rerail packs add` installs the pack on this machine and, on 0.2.2, does not add it to the repository. A person
-    // adds it there as the docs say (docs/rule-packs.md, "Using it like the study"): `PUT /api/repository/attachments`,
-    // what the dashboard's Add rule packs does. A release whose `packs add` adds it too has nothing left to add.
-    if ((await repositoryRules()).rules.every((rule) => rule.source.id !== id)) {
-      await api.put("/api/repository/attachments", { repository: repositoryKey, checkout: checkout(), add: [{ sourceKind: "pack", sourceId: id }] });
-    }
+    // `rerail packs add` adds the pack to the repository (docs/rule-packs.md, "Where `add` adds it"); the daemon picks that up
+    // a moment after the command returns. Nothing else adds it: a release that does not fails here.
+    await vi.waitFor(async () => {
+      if (!(await repositoryRules()).rules.some((rule) => rule.source.id === id)) throw new Error(`rerail packs add did not add ${id} to the repository, as docs/rule-packs.md says it does`);
+    }, { timeout: 30_000, interval: 500 });
     // Every rule on and steering, as a person sets them in the dashboard: some of a pack's rules start off or in Log.
     await api.put("/api/repository/settings", {
       repository: repositoryKey,
