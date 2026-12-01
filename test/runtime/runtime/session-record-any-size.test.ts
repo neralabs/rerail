@@ -4,11 +4,11 @@
  * a session could have left, of any size, and check what the open gives back and where the session's next line goes.
  */
 import { constants as bufferConstants } from "node:buffer";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, open, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readSessionLedger, RerailRuntime } from "../../../src/runtime/runtime.js";
 import { withExperiments } from "../../support/environment/experiments.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -92,16 +92,6 @@ function ruleLine(id: string): string {
   return `${JSON.stringify({ type: "rule-mutation", mutation: { operation: "upsert", rule, replace: false } })}\n`;
 }
 
-/** What JSON.parse says of `text`, the error an open gives for a line of it. */
-function jsonError(text: string): string {
-  try {
-    JSON.parse(text);
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-  throw new Error(`${text} is JSON`);
-}
-
 /** A padded line of `PADDED_LINE_BYTES`: an event entry and spaces after it, as `rerail scrub` pads a line it shortens. */
 const PADDED_LINE_BYTES = 1024 * 1024;
 function paddedLine(index: number): string {
@@ -155,12 +145,26 @@ describe("a session record of any size", () => {
     expect(await openedRules(at)).toEqual(expect.arrayContaining(["first", "second"]));
   });
 
-  it("fails to open a record with a line that is no JSON before its last, with JSON's own error, and writes nothing to it", async () => {
+  // A sample entry a write cut short, which the session's next entry ended (as a full disk leaves it), and a hand edit.
+  // The cut entry holds a token, so the note names the record and a line number, never a line's text. The empty line
+  // before it counts: the number is the line's in the file.
+  it("opens a record with whole lines that are no JSON, with every other entry, names the record and its first such line once, and leaves the lines", async () => {
     const at = await world();
-    const text = `${ruleLine("first")}not json\n${ruleLine("second")}`;
+    const token = `ghp_${randomUUID().replaceAll("-", "")}abcd`;
+    const cut = `{"type":"sample","item":{"text":"token ${token} here`;
+    const text = `${ruleLine("first")}\n${cut}\n${ruleLine("second")}not json\n${ruleLine("third")}`;
     await writeFile(at.record, text);
-    await expect(openedRules(at)).rejects.toThrow(jsonError("not json"));
-    expect(await readFile(at.record, "utf8")).toBe(text);
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      expect(await openedRules(at)).toEqual(expect.arrayContaining(["first", "second", "third"]));
+      expect(stderr.mock.calls.map(([chunk]) => String(chunk)).filter(line => line.includes("no JSON"))).toEqual([
+        `rerail: 2 lines of ${at.record} are, the first line 3, no JSON: Rerail read the file's other lines and left the file as it is\n`,
+      ]);
+    } finally {
+      stderr.mockRestore();
+    }
+    expect((await readFile(at.record, "utf8")).startsWith(text)).toBe(true);
+    expect((await linesAfter(at.record, Buffer.byteLength(text)))[0]).toEqual(TRACKING);
   });
 
   it("keeps the preimages of the calls still open and lets go of those of a call whose result came or whose id a later call took", async () => {

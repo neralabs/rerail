@@ -1126,27 +1126,56 @@ interface SessionStart {
   readonly steerStrategy: SteerStrategy;
 }
 
+/** The JSON value `line` holds, or undefined when it is no JSON. */
+function lineValue(line: string): { value: unknown } | undefined {
+  try {
+    return { value: JSON.parse(line) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What `daemon.log` says of the whole lines of the record file at `path` that are no JSON: how many, and the first
+ * one's number. Never their text, which may hold a secret the scrubber does not know.
+ */
+function unreadLinesNote(path: string, { count, first }: { count: number; first: number }): string {
+  const lines = count === 1 ? `line ${first} of ${path} is` : `${count} lines of ${path} are, the first line ${first},`;
+  return `rerail: ${lines} no JSON: Rerail read the file's other lines and left the file as it is\n`;
+}
+
 /**
  * Hands `take` the value of each line of a JSON-lines record file, read a line at a time (`readLedgerLines`), and says
- * where its next line goes. A line that is no JSON fails the read, except the last when no newline ends it: a write cut
- * short, which the next append cuts off (`truncateTo`, its first byte); a last line that is whole gets its newline first
- * (`prefix`).
+ * where its next line goes. A whole line that is no JSON (a write cut short that the next entry ended, or a hand edit)
+ * is passed over, so the session still opens with every other entry, and `daemon.log` names the file and the first such
+ * line once for each read (`unreadLinesNote`). The last line, when no newline ends it and it is no JSON, is a write cut
+ * short, which the next append cuts off (`truncateTo`, its first byte); a last line that is whole gets its newline
+ * first (`prefix`).
  */
 async function readLines(path: string, take: (value: unknown) => void): Promise<JsonlAppendState> {
+  const unread = { count: 0, first: 0 };
+  let number = 0;
   const last = await readLedgerLines(path, dirname(path), line => {
-    if (line !== "") take(JSON.parse(line));
+    number += 1;
+    if (line === "") return;
+    const read = lineValue(line);
+    if (read !== undefined) {
+      take(read.value);
+      return;
+    }
+    unread.count += 1;
+    if (unread.count === 1) unread.first = number;
   });
+  if (unread.count > 0) process.stderr.write(unreadLinesNote(path, unread));
   const appendState: JsonlAppendState = { prefix: "", truncateTo: null };
   if (last === undefined || last.text === "") return appendState;
-  let value: unknown;
-  try {
-    value = JSON.parse(last.text);
-  } catch {
+  const value = lineValue(last.text);
+  if (value === undefined) {
     appendState.truncateTo = last.start;
     return appendState;
   }
   appendState.prefix = "\n";
-  take(value);
+  take(value.value);
   return appendState;
 }
 
