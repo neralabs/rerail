@@ -63,6 +63,14 @@ interface LastRun extends RrSessionFindings {
  */
 const CHECK_DEADLINE_MS = 5 * 60_000;
 
+/**
+ * How much sooner than a boundary's wait the last check must have ended for the next to be waited for: 150 ms, for
+ * what a check costs around its run (the hook's own work, reading the files, the steer) and for its run's spread from
+ * check to check (the JavaScript pack's checks on a 600-file checkout: 0.73–0.78 s), so a pack whose checks end near
+ * a hook's second is not waited for at one edit and left overdue at the next.
+ */
+const QUICK_MARGIN_MS = 150;
+
 /** A run asked for and not started yet: the rules it will carry (the newest asked), and its end. */
 interface Waiting {
   rules: RrRuleSet;
@@ -81,8 +89,9 @@ export class CheckoutRrSession {
   /** Why no session runs here: it could not start, or it was lost. */
   #lost: string | undefined;
   #holders = 0;
-  /** The last completed run, and how long the last run after an earlier one of its rules took. */
+  /** The last completed run. */
   #last: LastRun | undefined;
+  /** How long the last run took after an earlier one of the same rules: 0 until one has, since a first run is cold. */
   #lastWallMs = 0;
   /** Whether the session was lost to a run that failed (`#runFailed`): the next rules load starts another (`warm`). */
   #failed = false;
@@ -109,12 +118,13 @@ export class CheckoutRrSession {
 
   /**
    * Whether a boundary that waits `waitMs` for an edit's checks (the host's cap) may wait for a check here: the session
-   * is ready, and its last run after an earlier one of the same rules ended within that wait. A check that cannot end
-   * within it would cost the boundary its whole wait for nothing, and one left going past a boundary's wait makes the
-   * session's later boundaries answer without waiting for any edit's check, JSON ones included, until it ends.
+   * is ready, and its last run after an earlier one of the same rules ended within that wait, `QUICK_MARGIN_MS` to
+   * spare. A check that cannot end within it would cost the boundary its whole wait for nothing, and one left going
+   * past a boundary's wait makes the session's later boundaries answer without waiting for any edit's check, JSON ones
+   * included, until it ends.
    */
   quickWithin(waitMs: number): boolean {
-    return this.ready && this.#lastWallMs <= waitMs;
+    return this.ready && this.#lastWallMs + QUICK_MARGIN_MS <= waitMs;
   }
 
   /** One more session of this process works in the checkout. */
@@ -179,8 +189,8 @@ export class CheckoutRrSession {
     if (outcome.status !== "completed") return { outcome, before };
     this.#last = { findings: outcome.findings, paths: new Set(outcome.paths ?? []), startedAt, rules };
     // A run of rules the session has not run reads every file cold for them: what a check costs is what a run after
-    // it costs.
-    if (before !== undefined) this.#lastWallMs = outcome.wallMs;
+    // it costs, unknown until one has run.
+    this.#lastWallMs = before === undefined ? 0 : outcome.wallMs;
     return { outcome, before };
   }
 

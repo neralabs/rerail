@@ -101,18 +101,23 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
    first run still going, or a pack whose checks take longer, Django's in a hook) the check goes on unwaited: a
    boundary would stop waiting for it anyway, and a check left going past a boundary's wait makes the session's later
    boundaries answer without waiting for any edit's check, JSON ones included, until it ends (`waitsBehind`). The
-   turn's end waits for such a check of the session's edits (`settleUnwaitedChecks`, never overdue): a hook's stop for
-   as long as its answer is waited for, the end of an OMP or Pi agent's run within its 10 s; its findings ride that
-   answer, as a JSON check's do, or, past it, steer at the next boundary.
+   turn's end waits for such a check of the session's edits, made once the session was ready (`settleUnwaitedChecks`,
+   never overdue): a hook's stop for at most 15 s (`HOOK_TURN_END_UNWAITED_MS`, half the 30 s its answer is waited
+   for), the end of an OMP or Pi agent's run within its 10 s; its findings ride that answer, as a JSON check's do, or,
+   past it, steer at the next boundary. A check made during the first run waits behind a cold run of the whole
+   checkout, which no turn's end waits out. A check is waited for at an edit only where the last one ended 150 ms
+   inside the host's wait (`QUICK_MARGIN_MS`); after the rules change, how long checks took is forgotten.
 6. **The whole-checkout runs after edits are the fallback only** (`rr-edit-runs.ts`): for a session's files whose text
    on disk is not what the edit wrote (another writer changed it, before or after the run), and for every file of a
    session's edits once the checkout's session is lost (killed at a budget, its process ended, or a run of it failed)
    or could not start. A session lost to a run that failed (the engine's error, or a panic it contained) may hold
    part of that run in its store: its child is killed, and the next load of the checkout's rules (a change, or another
    session's open) starts a new one. Any other lost session is not started again while sessions hold it; the next
-   session to open in the checkout after the last one closes starts a new one. Each run writes its outputs into an
-   emptied directory: the engine reads every outputs directory below the one it is given, and one an earlier run of
-   other rules left there placed a run's findings and fixes by files as they were.
+   session to open in the checkout after the last one closes starts a new one. A run of another rule set writes its
+   outputs in a directory of its own (`RrSession`'s `out/<n>`, the earlier ones removed): the engine reads every
+   outputs directory below the one it is given, and one an earlier run of other rules left there placed a run's
+   findings and fixes by files as they were. A run of the same rules writes over the last one's, as the engine does
+   best.
 7. **What invalidates the session.** Nothing is invalidated by hand: every run reads the checkout from disk, and the
    session keys a file's rows by its content, so a change outside the session (a `git checkout`, another tool) is
    simply what the next run reads, parsed and evaluated again. A change to the checkout's `.rerail` rules (a pack

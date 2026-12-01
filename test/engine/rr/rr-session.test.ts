@@ -130,8 +130,8 @@ describe("a checkout's resident .rerail session", () => {
     await expect.poll(() => sessionDirectories()).toEqual([]);
   });
 
-  // Windows does not refuse a removal by a folder's mode bits.
-  it.skipIf(process.platform === "win32")("leaves its directory where it cannot be removed, and throws nothing in this process", async () => {
+  // Windows does not refuse a removal by a folder's mode bits, and the superuser ignores them.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("leaves its directory where it cannot be removed, and throws nothing in this process", async () => {
     const held = join(temporary, "held");
     mkdirSync(held);
     process.env.TMPDIR = held;
@@ -147,7 +147,8 @@ describe("a checkout's resident .rerail session", () => {
     }
   });
 
-  it("finds after a rule set shrinks and a file changes what a run with nothing kept finds, spans and fixes alike", async () => {
+  // Four runs, two of them cold.
+  it("finds after a rule set shrinks and a file changes what a run with nothing kept finds, spans and fixes alike", { timeout: 60_000 }, async () => {
     const checkout = join(temporary, "shrinking");
     mkdirSync(checkout);
     const [a, b, c] = ["a", "b", "c"].map(name => {

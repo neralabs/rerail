@@ -98,6 +98,30 @@ describe("a checkout's resident .rerail session", () => {
     fake.runs[3]!.end(completed([], 700));
     await settle();
     expect(shared.quickWithin(1_000)).toBe(true);
+    // Within a hook's second, but too near it: the next check may well pass it.
+    void shared.check(RULES);
+    await settle();
+    fake.runs[4]!.end(completed([], 900));
+    await settle();
+    expect(shared.quickWithin(1_000)).toBe(false);
+  });
+
+  it("forgets how long its checks took once the rules change, their first run being cold", async () => {
+    const fake = fakeSession();
+    const { shared } = checkout(fake);
+    shared.warm(RULES);
+    await settle();
+    fake.runs[0]!.end(completed([]));
+    void shared.check(RULES);
+    await settle();
+    fake.runs[1]!.end(completed([], 25_000));
+    await settle();
+    expect(shared.quickWithin(10_000)).toBe(false);
+    shared.warm(OTHER_RULES);
+    await settle();
+    fake.runs[2]!.end(completed([], 40_000));
+    await settle();
+    expect(shared.quickWithin(1_000)).toBe(true);
   });
 
   it("warms again only when the rules change", async () => {
