@@ -129,6 +129,18 @@ describe("live harness evidence", () => {
     expect(codexPatchedRoute(patch({ ...route, status: "failed" }))).toBe(false);
     expect(codexPatchedRoute(patch({ ...route, changes: [{ path: "/tmp/workspace/AGENTS.md", kind: "update" }] }))).toBe(false);
     expect(codexPatchedRoute(JSON.stringify({ type: "item.completed", item: { id: "item_2", type: "command_execution", command: "api/route.py" } }))).toBe(false);
+    // A model given no patch tool writes the patch as a heredoc, which Codex applies itself and reports in the command's output.
+    const shell = (item: Record<string, unknown>) => JSON.stringify({ type: "item.completed", item: { id: "item_3", type: "command_execution", ...item } });
+    const heredoc = {
+      command: "/bin/bash -lc \"apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: api/route.py\n*** End Patch\nPATCH\"",
+      aggregated_output: "Success. Updated the following files:\nM api/route.py\n",
+      exit_code: 0,
+      status: "completed",
+    };
+    expect(codexPatchedRoute(shell(heredoc))).toBe(true);
+    expect(codexPatchedRoute(shell({ ...heredoc, exit_code: 1, status: "failed", aggregated_output: "Invalid patch" }))).toBe(false);
+    expect(codexPatchedRoute(shell({ ...heredoc, aggregated_output: "Success. Updated the following files:\nM AGENTS.md\n" }))).toBe(false);
+    expect(codexPatchedRoute(shell({ ...heredoc, command: "cat api/route.py" }))).toBe(false);
     expect(codexPatchedRoute("not json")).toBe(false);
   });
 

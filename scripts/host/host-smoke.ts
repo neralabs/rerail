@@ -244,10 +244,12 @@ export function hasCompletedViolation(events: readonly { kind: string; payload: 
 
 /**
  * Whether Codex's own `--json` stream reports a completed `apply_patch` of api/route.py: a `file_change` item, which
- * Codex emits only once a patch succeeds or fails. Judged without Rerail's records, so a model that wrote the file some
- * other way is told apart from hooks that never arrived.
+ * Codex emits only once a patch succeeds or fails, or a shell command that runs `apply_patch` (a model given no patch
+ * tool writes the patch as a heredoc, which Codex applies itself), exits 0 and reports api/route.py updated. Judged
+ * without Rerail's records, so a model that wrote the file some other way is told apart from hooks that never arrived.
  */
 export function codexPatchedRoute(stdout: string): boolean {
+  const isRoute = (path: unknown): boolean => typeof path === "string" && path.replaceAll("\\", "/").endsWith("api/route.py");
   return stdout.split("\n").some((line) => {
     let event: unknown;
     try {
@@ -256,9 +258,13 @@ export function codexPatchedRoute(stdout: string): boolean {
       return false;
     }
     if (!isRecord(event) || event.type !== "item.completed" || !isRecord(event.item)) return false;
-    const { type, status, changes } = event.item;
-    return type === "file_change" && status === "completed" && Array.isArray(changes) &&
-      changes.some((change) => isRecord(change) && typeof change.path === "string" && change.path.replaceAll("\\", "/").endsWith("api/route.py"));
+    const { type, status, changes, command, exit_code: exitCode, aggregated_output: output } = event.item;
+    if (type === "file_change") {
+      return status === "completed" && Array.isArray(changes) && changes.some((change) => isRecord(change) && isRoute(change.path));
+    }
+    return type === "command_execution" && status === "completed" && exitCode === 0 && typeof command === "string" &&
+      /\bapply_patch\b/u.test(command) && typeof output === "string" && /Updated the following files:/u.test(output) &&
+      output.split("\n").some((file) => isRoute(file.replace(/^[AMD] /u, "").trim()));
   });
 }
 
