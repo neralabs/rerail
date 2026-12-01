@@ -1,0 +1,236 @@
+/**
+ * A session's edits of one checkout checked by its `.rerail` rules at the edit itself (decision 0727): the edit's files
+ * go to the checkout's resident session (`rr-checkout-session.ts`), whose run after the edit reads again only what
+ * changed, and its findings steer in the edit's own answer when the run ends within the boundary's wait, as a JSON
+ * rule's do. A run that ends later steers at the session's next boundary, as a late steer does. Each check is an audit
+ * of its own (`ongoing`), with the shape of a run after edits' (`rr-edit-runs.ts`).
+ *
+ * What a check reports: the findings in the lines each file's edit wrote (in `touched-files` scope, the whole file),
+ * and, as the native workspace reports a source an edit gave other facts, the findings the run has in files the check
+ * did not write that the run before it read and did not have, where such a file was not written since that run
+ * started: a cross-file rule's finding the edit caused elsewhere.
+ *
+ * A file whose text on disk is not the text its edit wrote, before or after the run (another writer changed it), is
+ * left to the runs after edits, which wait for this session's next write of it; so are a check's files when the
+ * session is lost while it runs. A file the session could not read (another program held it) is recorded as a failure,
+ * as the native check records it, and checked at the write or walk that reads it.
+ */
+import { statSync } from "node:fs";
+import { resolve } from "node:path";
+import type { AuditFailure, AuditMode, AuditOwner, AuditRecorder, AuditResult, AuditScope } from "../audit/audit.js";
+import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
+import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
+import { editViolations, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
+import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
+import type { CheckoutRrSession, RrSessionCheck, RrSessionFindings } from "./rr-checkout-session.js";
+import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
+import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
+import { unchangedRules } from "./rr-rule-files.js";
+import { insideAny } from "./rr-rule-scope.js";
+import { rrFindingId, rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+
+/** What the session's checks of one checkout give its edit checks. */
+export interface RerailEditChecksHost {
+  readonly sessionId: string;
+  readonly workspaceRoot: string;
+  /** The checkout's active `.rerail` rules now. */
+  readonly rules: () => readonly RerailRuleEntry[];
+  /** The digest of the checkout's rules now, recorded with each audit. */
+  readonly catalogRevision: () => string;
+  readonly audits: AuditRecorder;
+  readonly steerTarget: SteerTarget;
+  /** Folders of the checkout that are checkouts of their own: findings there are theirs, not this checkout's. */
+  readonly nestedCheckouts: () => readonly string[];
+  readonly session: CheckoutRrSession;
+  /** Hands files to the runs after edits: those this check cannot report. */
+  readonly fallBack: (files: readonly Gathered[]) => void;
+}
+
+/** One check: its files, whose change it is, the rules its run carries, and its audit. */
+interface Check {
+  readonly files: readonly Gathered[];
+  readonly owner: AuditOwner;
+  readonly rules: readonly RerailRuleEntry[];
+  readonly changed: readonly AuditFailure[];
+  readonly auditId: string | undefined;
+}
+
+/** Whether `rule` is on in some folder of the checkout: the session's runs carry every such rule. */
+function isOn(rule: RerailRuleEntry): boolean {
+  return rule.placement.some(entry => entry.mode !== null);
+}
+
+/** Whether the file at `path` (relative to `root`) was not written since `since` (epoch ms): a missing one was not. */
+function unwrittenSince(root: string, path: string, since: number): boolean {
+  try {
+    return statSync(resolve(root, path)).mtimeMs <= since;
+  } catch {
+    return false;
+  }
+}
+
+export class RerailEditChecks {
+  readonly #host: RerailEditChecksHost;
+  /** Per file, the preimage of its oldest edit whose generated lines no check has reported yet. */
+  readonly #bases = new Map<string, ReportBase>();
+  /** Per file, the revision of its newest check: an older check of it reports nothing for it. */
+  readonly #newest = new Map<string, number>();
+  #closed = false;
+
+  constructor(host: RerailEditChecksHost) {
+    this.#host = host;
+  }
+
+  /**
+   * Checks the files of `edits` (each taken by some rule) in the session; resolves once the check is recorded and its
+   * steer, if any, delivered. Files whose text on disk is not their edit's go to the runs after edits at once. A
+   * change no session made (`owner` `repository`) is recorded as the repository's and steers no one, and only the
+   * session's own files go to the runs after edits, as they run only for a session.
+   */
+  async check(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner = "session"): Promise<void> {
+    if (this.#closed) return;
+    this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode }, owner);
+    const files = edits.filter(edit => edit.readError === undefined).map(edit => this.#gathered(edit, revision, scope, mode));
+    const written = files.filter(file => asWritten(this.#host.workspaceRoot, file));
+    this.#handOver(files.filter(file => !written.includes(file)), owner);
+    if (written.length === 0) return;
+    const check = this.#begin(written, owner);
+    if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
+    const ran = await this.#host.session.check({ policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules) });
+    await this.#settle(check, ran);
+  }
+
+  /** The files of `edits` the session could not read, each recorded as a failure to read it, none run. */
+  #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode">, owner: AuditOwner): void {
+    if (edits.length === 0) return;
+    const check = this.#begin(edits.map(edit => ({ edit, base: edit, ...at })), owner);
+    const failures = edits.map(edit => ({ clauseId: "source", code: "source-incomplete" as const, message: edit.readError!, path: edit.path, stage: "read" as const }));
+    this.#finish(check, { status: "failed", violations: [], failures });
+  }
+
+  /**
+   * Runs the rules a check carries now in the session, in the background, so the next check finds them warm; resolves
+   * once that run has ended.
+   */
+  warm(): Promise<void> {
+    const { rules } = unchangedRules(this.#host.rules().filter(isOn));
+    return this.#host.session.warm({ policies: rrRunPolicies(rules), options: rrRunOptions(rules) });
+  }
+
+  /** The session ends: no later check runs, and those running report nothing more. */
+  close(): void {
+    this.#closed = true;
+    this.#bases.clear();
+  }
+
+  /** `edit` as a check's file: it reports what was written since the oldest edit of it no check reported. */
+  #gathered(edit: CodeRuleEdit, revision: number, scope: AuditScope, mode: AuditMode): Gathered {
+    const base = this.#bases.get(edit.path) ?? edit;
+    this.#bases.set(edit.path, base);
+    this.#newest.set(edit.path, revision);
+    return { edit, base, revision, scope, mode };
+  }
+
+  /**
+   * `files` no check reports: a session's go to the runs after edits, which report their lines from here on; the
+   * repository's go nowhere, as no run after edits is the repository's.
+   */
+  #handOver(files: readonly Gathered[], owner: AuditOwner): void {
+    for (const file of files) this.#bases.delete(file.edit.path);
+    if (owner === "session") this.#host.fallBack(files);
+  }
+
+  /** The check of `files`, its audit started: every active rule, less those whose files changed since the catalog read them. */
+  #begin(files: readonly Gathered[], owner: AuditOwner): Check {
+    const { rules, failures } = unchangedRules(this.#host.rules().filter(isOn));
+    return { files, owner, rules, changed: failures, auditId: this.#startAudit(files, owner, rules) };
+  }
+
+  /**
+   * Records how `check`'s run ended and steers its findings. A file a newer check has taken reports there; one that
+   * changed on disk while the run read it goes to the runs after edits.
+   */
+  async #settle(check: Check, ran: RrSessionCheck): Promise<void> {
+    if (this.#closed) return this.#finish(check, { status: "interrupted" });
+    const current = check.files.filter(file => this.#newest.get(file.edit.path) === file.revision);
+    if (ran.outcome.status !== "completed") return this.#lost(check, current, ran.outcome);
+    const reported = current.filter(file => asWritten(this.#host.workspaceRoot, file));
+    this.#handOver(current.filter(file => !reported.includes(file)), check.owner);
+    for (const file of reported) this.#bases.delete(file.edit.path);
+    const found = rrViolations(ran.outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
+    const own = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
+    const violations = [...own, ...this.#causedElsewhere(check, found, ran.before)];
+    const failures = [...check.changed, ...rrRunFailures(ran.outcome.failures, check.rules)];
+    const status = current.length === 0 ? "superseded" : failures.length > 0 ? "failed" : "completed";
+    this.#finish(check, { status, violations, failures });
+    await this.#steer(check, reported, violations);
+  }
+
+  /**
+   * The check's run gave no findings: the session was lost (killed past a budget, or its child ended). Its files still
+   * current go to the runs after edits, and the check records why its rules did not run.
+   */
+  #lost(check: Check, current: readonly Gathered[], outcome: Exclude<RrSessionCheck["outcome"], { status: "completed" }>): void {
+    this.#handOver(current, check.owner);
+    this.#finish(check, { status: "failed", violations: [], failures: [...check.changed, ...rrStoppedFailures(outcome, check.rules)] });
+  }
+
+  /**
+   * The findings of `found` in files the check did not write that the run `before` it read and did not have, in files
+   * not written since that run started: what the check's edits caused there. None after the session's first run.
+   */
+  #causedElsewhere(check: Check, found: readonly CodeRuleViolation[], before: RrSessionFindings | undefined): CodeRuleViolation[] {
+    if (before === undefined) return [];
+    const own = new Set(check.files.map(file => file.edit.path));
+    const known = new Set(before.findings.map(rrFindingId));
+    return found.filter(({ id, path }) =>
+      !own.has(path!) && before.paths.has(path!) && !known.has(id) && unwrittenSince(this.#host.workspaceRoot, path!, before.startedAt));
+  }
+
+  /**
+   * The steering findings of the check, as one steer at its newest revision: those of the files whose edit steers, and
+   * those it caused elsewhere where one of its files' edits steers. A file whose edit only logs steers nothing.
+   */
+  async #steer(check: Check, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
+    const steering = files.filter(file => file.mode === "steer");
+    const logged = new Set(files.filter(file => file.mode !== "steer").map(file => file.edit.path));
+    const steered = violations.filter(violation => !logged.has(violation.path!));
+    if (check.owner !== "session" || steering.length === 0 || steered.length === 0) return;
+    const sourceOf = steerSourceOf(check.rules.map(rule => rule.provenance));
+    const revision = Math.max(...steering.map(file => file.revision));
+    const request = { revision, sourceScope: steering.map(file => file.edit.path), violations: steered, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true };
+    await deliverSteer(this.#host.steerTarget, request).catch((error: unknown) => {
+      process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
+    });
+  }
+
+  /** The audit of a check, started as it is asked for: whose change it is, the rules its run carries and its files. */
+  #startAudit(files: readonly Gathered[], owner: AuditOwner, rules: readonly RerailRuleEntry[]): string | undefined {
+    return this.#record(() => this.#host.audits.start({
+      sessionId: this.#host.sessionId,
+      owner,
+      workspaceRoot: this.#host.workspaceRoot,
+      scope: files.at(-1)!.scope,
+      mode: files.some(file => file.mode === "steer") ? "steer" : "log",
+      revision: Math.max(...files.map(file => file.revision)),
+      catalogRevision: this.#host.catalogRevision(),
+      ruleRevisions: rules.map(rule => ({ ruleId: rule.id, revision: rule.provenance.revision })),
+      paths: files.map(file => file.edit.path),
+      ruleProvenance: rules.map(rule => rule.provenance),
+    }));
+  }
+
+  #finish(check: Check, result: AuditResult): void {
+    if (check.auditId !== undefined) this.#record(() => this.#host.audits.finish(check.auditId!, result));
+  }
+
+  /** Records through the audit store; a store that fails (closed with the daemon) costs the record, never the session. */
+  #record<T>(operation: () => T): T | undefined {
+    try {
+      return operation();
+    } catch (error) {
+      process.stderr.write(`rerail: a .rerail check was not recorded: ${error instanceof Error ? error.message : String(error)}\n`);
+      return undefined;
+    }
+  }
+}

@@ -46,7 +46,11 @@ export function rrRunOptions(rules: readonly RunRule[]): Record<string, Readonly
 }
 
 export type RrRunOutcome =
-  | { status: "completed"; findings: RrFinding[]; failures: { policy: string | null; message: string }[]; files: number; wallMs: number; peakRssBytes: number }
+  | {
+      status: "completed"; findings: RrFinding[]; failures: { policy: string | null; message: string }[]; files: number; wallMs: number; peakRssBytes: number;
+      /** A session's run only (`rr-session.ts`): the files it read, as its start listed them. */
+      paths?: readonly string[];
+    }
   | {
       status: "killed"; reason: RrKillReason; wallMs: number; peakRssBytes: number;
       /** What the run was given; `reason` names the one it passed. */

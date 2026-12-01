@@ -3,12 +3,16 @@
  * addon, answers the request with `describeRr` or `runRr`, writes the answer to the result file and exits. While it
  * runs it reports its resident memory to its parent, which kills it past its budget, and it ends itself when its
  * parent is gone. It runs in the checkout it reads.
+ *
+ * `node rr-child.js --session <directory>` is a checkout's resident session child (`rr-session.ts`, decision 0727): it
+ * opens an engine session with its store in `directory` and answers each run its parent sends over the IPC channel
+ * as a run of that session, until its parent is gone.
  */
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { Worker } from "node:worker_threads";
-import { loadNativeBinding } from "../native/native.js";
-import type { RrChildRequest, RrChildResult, RrMemoryReport } from "./rr-messages.js";
+import { loadNativeBinding, type NativeRrSession } from "../native/native.js";
+import type { RrChildRequest, RrChildResult, RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
 
 /** How often the child reports its resident memory: often enough that a run growing by gigabytes a second is caught. */
 const MEMORY_REPORT_MS = 200;
@@ -89,7 +93,35 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function main([requestFile, resultFile]: string[]): Promise<void> {
+/** The session's answer to `request`: its run's result, parsed, or why there is none. */
+async function sessionAnswer(session: NativeRrSession, request: RrSessionRequest): Promise<RrSessionAnswer> {
+  try {
+    return { id: request.id, ok: true, value: JSON.parse(await session.run(JSON.stringify(request.run))) as unknown };
+  } catch (error) {
+    return { id: request.id, ok: false, message: messageOf(error) };
+  }
+}
+
+/**
+ * The resident session child: its session opened with its store in `directory`, and each run its parent sends answered
+ * once it ends (the session runs them one after another). It never returns: the child ends when its parent is gone.
+ */
+async function serveSession(directory: string | undefined): Promise<never> {
+  if (directory === undefined) throw new Error("usage: rr-child --session <directory>");
+  reportToParent(directory);
+  endWithParent(directory);
+  const Session = loadNativeBinding().RrSession;
+  if (Session === undefined) throw new Error("this build of the engine keeps no .rerail session (it has no RrSession)");
+  const session = new Session(directory);
+  process.on("message", (request: RrSessionRequest) => {
+    void sessionAnswer(session, request).then(answer => process.send?.(answer));
+  });
+  return await new Promise<never>(() => {});
+}
+
+async function main(args: string[]): Promise<void> {
+  if (args[0] === "--session") return await serveSession(args[1]);
+  const [requestFile, resultFile] = args;
   if (requestFile === undefined || resultFile === undefined) throw new Error("usage: rr-child <request file> <result file>");
   reportToParent(dirname(requestFile));
   endWithParent(dirname(requestFile));

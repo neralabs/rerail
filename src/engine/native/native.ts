@@ -438,6 +438,17 @@ export interface RrRunResult {
   failures: { policy: string | null; message: string }[];
   /** The files the largest of the run's runs read. */
   files: number;
+  /** A session's run (`NativeRrSession.run`) only: the corpus's files as its start listed them. */
+  paths?: string[];
+}
+
+/**
+ * An engine session's `.rerail` runs (`RrSession`): each a `runRr` request, run as a run of the session, which parses and
+ * evaluates again only the files changed since its last run and reruns only the cross-file strata their changes reach.
+ */
+export interface NativeRrSession {
+  /** `runRr` of `requestJson`, as a run of this session, off the JavaScript thread: a JSON `RrRunResult`. */
+  run(requestJson: string): Promise<string>;
 }
 
 /** One test of a `.rerail` file, as `testRr` reports it. */
@@ -684,6 +695,11 @@ export interface NativeBinding {
   CodeRuleDslRuntime: NativeCodeRuleDslRuntimeConstructor;
   CodeRuleDslWorkspace: NativeCodeRuleDslWorkspaceConstructor;
   CodeRuleSlice: NativeCodeRuleSliceConstructor;
+  /**
+   * A long-lived engine session over one checkout's `.rerail` rules, its store in `dir` (decision 0727): the resident
+   * session child (`rr-child.ts --session`) makes one. An engine built before it lacks it.
+   */
+  RrSession?: new (dir: string) => NativeRrSession;
   /**
    * `policies` lowered and dumped as `rir` without a store (`rerail engine dump`): every clause, or only `clause`
    * (`policy/clause` or a clause id); `fused` adds the packs and groups, `setplan` the set plan.

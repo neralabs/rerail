@@ -1,8 +1,9 @@
 /**
- * A session's `.rerail` runs after its edits in one checkout. A write in the scope of one of the checkout's active
- * `.rerail` rules is gathered; the checkout's queue (`rr-run-queue.ts`) runs the rules that take the gathered files
- * over the whole checkout, on the files on disk, one run at a time. The edit's own check never waits for it: its
- * findings are recorded as an audit of their own and steer at the session's next boundary, as a late steer does.
+ * A session's `.rerail` runs after its edits in one checkout, where the checkout's resident session cannot check them
+ * at the edit (`rr-edit-checks.ts`, decision 0727): it was lost, or a file's text on disk is not its edit's. Such a
+ * write is gathered; the checkout's queue (`rr-run-queue.ts`) runs the rules that take the gathered files over the
+ * whole checkout, on the files on disk, one run at a time. The edit's own check never waits for it: its findings are
+ * recorded as an audit of their own and steer at the session's next boundary, as a late steer does.
  *
  * A finding's position is read in the file on disk, while the lines an edit wrote are measured in the text it wrote.
  * So a file whose findings are kept by those lines runs only while the file on disk still holds that text, checked
@@ -61,7 +62,7 @@ export function editRunTiming(environment: NodeJS.ProcessEnv = process.env): RrR
 }
 
 /** A written file waiting for a run: its newest edit, the text its generated lines are measured from, and how it is audited. */
-interface Gathered {
+export interface Gathered {
   readonly edit: CodeRuleEdit;
   /** The preimage of the oldest edit of the file since its last run, whose generated lines no run has reported. */
   readonly base: ReportBase;
@@ -105,7 +106,7 @@ function newest(files: readonly Gathered[]): number {
 }
 
 /** The scope `file`'s violations are taken in: in a repository audit's edit, as in touched-files scope, its file's. */
-function reportScope(file: Gathered): AuditScope {
+export function reportScope(file: Gathered): AuditScope {
   return file.scope === "repository" ? "touched-files" : file.scope;
 }
 
@@ -113,7 +114,7 @@ function reportScope(file: Gathered): AuditScope {
  * Whether the file of `file` in the checkout at `root` holds the text its edit wrote, where its findings are kept by
  * the lines it wrote: their positions are read in the file on disk. One whose findings are all kept needs no check.
  */
-function asWritten(root: string, file: Gathered): boolean {
+export function asWritten(root: string, file: Gathered): boolean {
   if (reportsWholeFile(reportScope(file), file.edit, file.base)) return true;
   try {
     return readFileSync(resolve(root, file.edit.path), "utf8") === file.edit.generatedText;
@@ -149,6 +150,16 @@ export class RerailEditRuns implements RrRunOwner {
       this.#gathered.set(edit.path, { edit, base: waiting?.base ?? edit, revision, scope, mode });
     }
     if (taken.length > 0) this.#host.queue.want(this);
+  }
+
+  /**
+   * Takes `files` an edit check could not report (`rr-edit-checks.ts`) for the next run, each behind any newer edit of
+   * it gathered here and keeping the older preimage, and asks the queue for one; returns at once.
+   */
+  fallBack(files: readonly Gathered[]): void {
+    if (this.#closed || files.length === 0) return;
+    for (const file of files) this.#regather(file);
+    this.#host.queue.want(this);
   }
 
   /**

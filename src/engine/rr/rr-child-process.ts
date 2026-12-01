@@ -3,7 +3,8 @@
  * in a temporary directory of its own that holds the request, the answer and the run's outputs, removed when the
  * child ends however it ends. The child runs with a thread cap (`RERAIL_THREADS`); past its deadline, past its memory
  * budget, or when the caller aborts, it is killed. A child never outlives this process: they are killed as it exits,
- * and a child whose parent is gone ends itself (`rr-child.ts`).
+ * and a child whose parent is gone ends itself (`rr-child.ts`). A checkout's resident session child
+ * (`startSessionChild`, `rr-session.ts`) is started here too, and lives on from run to run.
  */
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -224,5 +225,42 @@ export function runChildSync(requestOf: RrChildRequestOf, options: Omit<RrChildO
     return finished(resultFile, `exited (${ran.signal ?? `code ${ran.status}`})${stderr === "" ? "" : `: ${stderr}`}`, wallMs, 0);
   } finally {
     removeDirectory(directory);
+  }
+}
+
+/** A checkout's resident session child as started (`startSessionChild`): the process, and the directory its session keeps its store in. */
+export interface StartedSessionChild {
+  readonly child: ChildProcess;
+  readonly directory: string;
+}
+
+/**
+ * The resident session child of the checkout at `cwd` (`rr-child.ts --session`, decision 0727), started with the
+ * thread cap and store setting of `budgets`, its session's store in a temporary directory of its own. Unlike a run's
+ * child it lives on, answering runs over its IPC channel until it is killed; it is killed as this process exits, and
+ * its directory removed once it has ended.
+ */
+export function startSessionChild(cwd: string, budgets: RrBudgets): StartedSessionChild {
+  const directory = mkdtempSync(join(tmpdir(), "rerail-rr-session-"));
+  try {
+    mkdirSync(join(directory, "out"));
+    killLiveOnExit();
+    const child = spawn(process.execPath, [...childArguments(), "--session", directory], {
+      cwd,
+      env: childEnvironment(budgets),
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+    });
+    live.set(child, directory);
+    // A child that ends, or one that never started (its error may come with no close), leaves no directory behind.
+    const ended = (): void => {
+      live.delete(child);
+      removeDirectory(directory);
+    };
+    child.once("close", ended);
+    child.once("error", ended);
+    return { child, directory };
+  } catch (error) {
+    removeDirectory(directory);
+    throw error;
   }
 }

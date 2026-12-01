@@ -1,0 +1,271 @@
+import { mkdirSync, mkdtempSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import type { AuditInput, AuditRecorder, AuditResult, AuditScope } from "../../../src/engine/audit/audit.js";
+import type { CodeRulePlacement } from "../../../src/engine/catalog/repository-model.js";
+import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
+import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
+import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
+import type { Gathered } from "../../../src/engine/rr/rr-edit-runs.js";
+import type { RrBudgets, RrFinding, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
+import { removeFolder } from "../../support/platform/remove-folder.js";
+
+const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-edit-checks-")));
+const BUDGETS: RrBudgets = { deadlineMs: 30_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
+
+afterAll(async () => {
+  await removeFolder(root);
+});
+
+/** A Python rule of one document, on at `placement`. */
+function rule(id: string, placement: CodeRulePlacement = [{ folder: "", mode: "steer" }]): RerailRuleEntry {
+  return {
+    id,
+    documents: [{ path: `/packs/sample/rules/${id}.rerail`, scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }],
+    placement,
+    files: [],
+    config: null,
+    provenance: {
+      ruleId: id, revision: 1, payloadHash: `hash-${id}`, source: { kind: "pack", id: "sample", packId: "sample" },
+      repositoryKey: "repository", checkoutPath: root, placement: [],
+    },
+  };
+}
+
+/** A finding of `policy` on `path` over the bytes `[startByte, endByte)` of line `line` (0-based). */
+function finding(policy: string, path: string, line: number, startByte: number, endByte: number): RrFinding {
+  return {
+    policy, clause: "Found", code: "F001", message: `found by ${policy}`, path, line: line + 1, tag: null, parameters: {}, fix: null,
+    span: { startByte, endByte, startLine: line, startColumn: 0, endLine: line, endColumn: endByte - startByte },
+  };
+}
+
+/** The files every fake run read, unless a test says otherwise. */
+const READ = ["a.py", "b.py", "shell.py", "moved.py", "app/a.py", "app/b.py", "app/kept.py", "app/models.py", "app/other.py", "app/views.py"];
+
+const completed = (findings: RrFinding[], paths: readonly string[] = READ): RrRunOutcome =>
+  ({ status: "completed", findings, failures: [], files: paths.length, wallMs: 1, peakRssBytes: 1, paths });
+
+/** Writes `text` to `path` in the checkout, as an edit or another writer leaves it on disk. */
+function onDisk(path: string, text: string, modifiedAt?: Date): void {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), text);
+  if (modifiedAt !== undefined) utimesSync(join(root, path), modifiedAt, modifiedAt);
+}
+
+const written = (path: string, generatedText: string, previousText?: string): CodeRuleEdit =>
+  ({ path, language: "python", generatedText, ...(previousText === undefined ? {} : { previousText }) });
+
+/**
+ * A session's edit checks over a checkout session whose resident process is a fake: its runs end when the test says.
+ * The audits, steers and the files handed to the runs after edits are recorded.
+ */
+function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files") {
+  const runs: ((outcome: RrRunOutcome) => void)[] = [];
+  let lost: string | undefined;
+  const resident: ResidentRrSession = {
+    get lost() {
+      return lost;
+    },
+    run: () => {
+      const { promise, resolve } = Promise.withResolvers<RrRunOutcome>();
+      runs.push(resolve);
+      return promise;
+    },
+    close: async () => undefined,
+  };
+  const session = new CheckoutRrSession(root, () => resident);
+  session.hold();
+  const started: AuditInput[] = [];
+  const finished: AuditResult[] = [];
+  const audits: AuditRecorder = {
+    start: input => `audit-${started.push(input)}`,
+    finish: (_auditId, result) => void finished.push(result),
+    progress: () => undefined,
+    interrupt: () => undefined,
+  };
+  const steers: { content: string; metadata: SteerMetadata | undefined }[] = [];
+  const delivery: RuleSteerDelivery = {
+    requestSteer: async (_sessionId, _delivery, content, metadata) => {
+      steers.push({ content, metadata });
+    },
+  };
+  const handedOver: Gathered[] = [];
+  const edits = new RerailEditChecks({
+    sessionId: "session",
+    workspaceRoot: root,
+    rules: () => rules,
+    catalogRevision: () => "catalog",
+    audits,
+    steerTarget: { sessionId: "session", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+    nestedCheckouts: () => [],
+    session,
+    fallBack: files => void handedOver.push(...files),
+  });
+  const check = (revision: number, ...edited: CodeRuleEdit[]) => edits.check(edited, revision, scope, "steer");
+  const lose = (why: string) => {
+    lost = why;
+  };
+  return { runs, started, finished, steers, handedOver, edits, check, lose };
+}
+
+/** The session warmed, its first run ended with `findings`: the run each check's changes are measured against. */
+async function warmed(fake: { edits: RerailEditChecks; runs: ((outcome: RrRunOutcome) => void)[] }, findings: RrFinding[] = []): Promise<void> {
+  fake.edits.warm();
+  await vi.waitFor(() => expect(fake.runs).toHaveLength(1));
+  fake.runs[0]!(completed(findings));
+}
+
+describe("a session's edits checked by its .rerail rules in the checkout's session", () => {
+  it("steers on the edit's own finding when the run after it ends, recorded as an audit of its own", async () => {
+    const complexity = rule("complexity");
+    const fake = checks([complexity]);
+    await warmed(fake);
+    onDisk("app/a.py", "def f():\n    pass\n");
+    const checked = fake.check(1, written("app/a.py", "def f():\n    pass\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    expect(fake.started).toMatchObject([{ scope: "touched-files", mode: "steer", revision: 1, paths: ["app/a.py"] }]);
+    fake.runs[1]!(completed([finding("complexity", "app/a.py", 0, 0, 8)]));
+    await checked;
+    expect(fake.finished).toMatchObject([{ status: "completed", failures: [] }]);
+    expect(fake.finished[0]!.violations?.map(({ ruleId, path, mode }) => ({ ruleId, path, mode }))).toEqual([{ ruleId: "complexity", path: "app/a.py", mode: "steer" }]);
+    expect(fake.steers).toHaveLength(1);
+    expect(fake.steers[0]!.metadata).toMatchObject({ revision: 1, background: true, ruleIds: ["complexity"], scope: ["app/a.py"] });
+  });
+
+  it("reports a finding the edit caused in a file it did not write, which the run before did not have", async () => {
+    const models = rule("models");
+    const fake = checks([models]);
+    const past = new Date(Date.now() - 60_000);
+    onDisk("app/views.py", "c.hits += 1\nc.save()\n", past);
+    await warmed(fake);
+    onDisk("app/models.py", "class C:\n    hits = IntegerField()\n");
+    const checked = fake.check(1, written("app/models.py", "class C:\n    hits = IntegerField()\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(completed([finding("models", "app/views.py", 0, 0, 11)]));
+    await checked;
+    expect(fake.finished[0]!.violations?.map(violation => violation.path)).toEqual(["app/views.py"]);
+    expect(fake.steers[0]!.metadata?.generatedEdit?.violations.map(violation => violation.path)).toEqual(["app/views.py"]);
+  });
+
+  it("leaves another file's finding the run before had, and one in a file written since that run started", async () => {
+    const models = rule("models");
+    const fake = checks([models]);
+    const past = new Date(Date.now() - 60_000);
+    onDisk("app/kept.py", "x = 1\n", past);
+    await warmed(fake, [finding("models", "app/kept.py", 0, 0, 5)]);
+    // Written after that run started.
+    onDisk("app/other.py", "y = 2\n", new Date(Date.now() + 60_000));
+    onDisk("app/b.py", "z = 3\n");
+    const checked = fake.check(1, written("app/b.py", "z = 3\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(completed([finding("models", "app/kept.py", 0, 0, 5), finding("models", "app/other.py", 0, 0, 5)]));
+    await checked;
+    expect(fake.finished[0]!.violations).toEqual([]);
+    expect(fake.steers).toEqual([]);
+  });
+
+  it("leaves a finding in a file the run before did not read, though nothing wrote it since", async () => {
+    const models = rule("models");
+    const fake = checks([models]);
+    // A file another program held from every read until now: its times are its write's, from before.
+    onDisk("app/held.py", "x = 1\n", new Date(Date.now() - 60_000));
+    await warmed(fake);
+    onDisk("app/b.py", "z = 3\n");
+    const checked = fake.check(1, written("app/b.py", "z = 3\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(completed([finding("models", "app/held.py", 0, 0, 5)], [...READ, "app/held.py"]));
+    await checked;
+    expect(fake.finished[0]!.violations).toEqual([]);
+    expect(fake.steers).toEqual([]);
+  });
+
+  it("records a file the session could not read as a failure to read it, and runs nothing for it", async () => {
+    const fake = checks([rule("assert")]);
+    await warmed(fake);
+    await fake.check(1, { path: "held.py", language: "python", readError: "EACCES: permission denied" });
+    expect(fake.runs).toHaveLength(1);
+    expect(fake.handedOver).toEqual([]);
+    expect(fake.finished).toEqual([{ status: "failed", violations: [], failures: [{ clauseId: "source", code: "source-incomplete", message: "EACCES: permission denied", path: "held.py", stage: "read" }] }]);
+  });
+
+  it("in ai-output scope keeps only the edit's own lines, measured from the oldest edit no check reported", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert], "ai-output");
+    await warmed(fake);
+    onDisk("a.py", "x = 1\nassert y\n");
+    const first = fake.check(1, written("a.py", "x = 1\nassert y\n", "x = 1\n"));
+    onDisk("a.py", "x = 1\nassert y\nassert z\n");
+    const second = fake.check(2, written("a.py", "x = 1\nassert y\nassert z\n", "x = 1\nassert y\n"));
+    // Both checks share the run after the warm one.
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 5), finding("assert", "a.py", 1, 6, 14), finding("assert", "a.py", 2, 15, 23)]));
+    await Promise.all([first, second]);
+    expect(fake.finished.map(result => result.status)).toEqual(["superseded", "completed"]);
+    expect(fake.finished[1]!.violations?.map(violation => violation.span?.startLine)).toEqual([1, 2]);
+  });
+
+  it("hands a file another writer changed to the runs after edits, before the run and after it", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert], "ai-output");
+    await warmed(fake);
+    onDisk("a.py", "written by someone else\n");
+    await fake.check(1, written("a.py", "x = 1\n", ""));
+    expect(fake.handedOver.map(file => file.edit.path)).toEqual(["a.py"]);
+    expect(fake.runs).toHaveLength(1);
+    onDisk("b.py", "y = 1\n");
+    const checked = fake.check(2, written("b.py", "y = 1\n", ""));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    onDisk("b.py", "changed while the run read it\n");
+    fake.runs[1]!(completed([finding("assert", "b.py", 0, 0, 5)]));
+    await checked;
+    expect(fake.handedOver.map(file => file.edit.path)).toEqual(["a.py", "b.py"]);
+    expect(fake.steers).toEqual([]);
+  });
+
+  it("hands its files to the runs after edits when the session is lost, recording why its rules gave nothing", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert]);
+    await warmed(fake);
+    onDisk("a.py", "x = 1\n");
+    const checked = fake.check(1, written("a.py", "x = 1\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.lose("the .rerail session process was stopped (memory)");
+    fake.runs[1]!({ status: "killed", reason: "memory", wallMs: 1, peakRssBytes: 2, budgets: BUDGETS });
+    await checked;
+    expect(fake.handedOver.map(file => file.edit.path)).toEqual(["a.py"]);
+    expect(fake.finished).toMatchObject([{ status: "failed", violations: [], failures: [{ ruleId: "assert", code: "budget-exceeded" }] }]);
+  });
+
+  it("records a change no session made as the repository's, steers no one, and hands nothing to the runs after edits", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert]);
+    await warmed(fake);
+    onDisk("shell.py", "assert x\n");
+    onDisk("moved.py", "written by someone else\n");
+    const checked = fake.edits.check([written("shell.py", "assert x\n"), written("moved.py", "y = 1\n", "")], 1, "ai-output", "log", "repository");
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(completed([finding("assert", "shell.py", 0, 0, 8)]));
+    await checked;
+    expect(fake.started).toMatchObject([{ owner: "repository", mode: "log", paths: ["shell.py"] }]);
+    expect(fake.finished[0]!.violations?.map(violation => violation.path)).toEqual(["shell.py"]);
+    expect(fake.steers).toEqual([]);
+    expect(fake.handedOver).toEqual([]);
+  });
+
+  it("reports nothing once the session's checks end", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert]);
+    await warmed(fake);
+    onDisk("a.py", "x = 1\n");
+    const checked = fake.check(1, written("a.py", "x = 1\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.edits.close();
+    fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 5)]));
+    await checked;
+    expect(fake.finished).toEqual([{ status: "interrupted" }]);
+    expect(fake.steers).toEqual([]);
+  });
+});
