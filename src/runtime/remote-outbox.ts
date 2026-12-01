@@ -1045,11 +1045,12 @@ export function startRemoteSink(options: OutboxOptions & { intervalMs?: number; 
 
 /**
  * What the remote sink is sent of a rule: its kind, a code rule's mode, and its document; a rule written in `.rerail`
- * without where its file and the files it includes are on this computer.
+ * without where its files and the files they include are on this computer.
  */
 function remoteRuleBody(ruleId: string, document: RuleDocument): Record<string, unknown> {
   if (document.kind === "conversation") return { ruleId, kind: document.kind, mode: null, document: document.rule };
   if (document.kind === "code") return { ruleId, kind: document.kind, mode: document.rule.mode, document: document.rule };
-  const { path: _path, includes: _includes, ...portable } = document.rule;
-  return { ruleId, kind: document.kind, mode: document.rule.mode, document: portable };
+  const { path: _path, includes: _includes, parts, ...portable } = document.rule;
+  const portableParts = parts.map(({ path: _partPath, includes: _partIncludes, ...part }) => part);
+  return { ruleId, kind: document.kind, mode: document.rule.mode, document: { ...portable, parts: portableParts } };
 }

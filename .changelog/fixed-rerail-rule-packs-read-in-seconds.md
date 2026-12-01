@@ -1,0 +1,1 @@
+A rule pack whose rules are written in `.rerail` is no longer left out because reading it took more than 30 seconds. Rerail now reads a pack's rule files together on all your cores and keeps what it read, so a pack loads in seconds; a slow first read has 60 seconds (`RERAIL_RR_DESCRIBE_DEADLINE_MS`).

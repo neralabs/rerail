@@ -9,7 +9,7 @@ use crate::code_rule_dsl::language::GrammarDialect;
 use crate::code_rule_dsl::model::{ClauseKind, Query};
 use crate::code_rule_dsl::facts::observe::roots::directory_root;
 use crate::code_rule_dsl::findings::contract::Coverage;
-use crate::code_rule_dsl::test_support::CAPABILITIES;
+use crate::code_rule_dsl::test_support::{CAPABILITIES, json_originals, json_rule_documents};
 use std::path::{Path, PathBuf};
 
 const WS: &str = "/slice";
@@ -35,13 +35,9 @@ fn files(directory: &Path, extension: &str, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// The Python pack's compiled policies, by file stem.
+/// The Python pack's compiled policies (`json_rule_documents`), by file stem.
 fn policies() -> Vec<(String, CompiledCodeRuleDsl)> {
-    let mut documents = Vec::new();
-    files(&pack().join("rules"), "json", &mut documents);
-    files(&pack().join("candidates/rules"), "json", &mut documents);
-    documents.sort();
-    documents
+    json_rule_documents(&pack())
         .into_iter()
         .filter_map(|path| {
             let text = std::fs::read_to_string(&path).ok()?;
@@ -389,7 +385,7 @@ fn broken(id: &str) -> Option<(String, CompiledCodeRuleDsl)> {
             _ => false,
         }
     }
-    let text = std::fs::read_to_string(pack().join(format!("rules/{id}.json")))
+    let text = std::fs::read_to_string(json_originals("python").join(format!("{id}.json")))
         .or_else(|_| std::fs::read_to_string(pack().join(format!("candidates/rules/{id}.json"))))
         .ok()?;
     let mut document: serde_json::Value = serde_json::from_str(&text).ok()?;
@@ -406,14 +402,52 @@ fn broken(id: &str) -> Option<(String, CompiledCodeRuleDsl)> {
 /// (O29, SIM300, was the one entry until the sweeps set and cleared their verdicts.)
 const KNOWN: [(&str, &str, &str); 0] = [];
 
-/// The packs' census (decision 0028): over every pack's rules and candidates, how many `forbid`
+/// One pack's tallies in `pack_census`.
+#[derive(Default)]
+struct Census {
+    rules: usize,
+    refused: usize,
+    clauses: usize,
+    unlowered: usize,
+    by: BTreeMap<String, [usize; 2]>,
+    examples: Vec<String>,
+    reasons: Vec<String>,
+}
+
+impl Census {
+    /// The `forbid` `ast` matchers of `compiled` (the rule at `path`) counted: lowered or not, and each lowered
+    /// program micro or general, by label kind and language (and by kind in `total`).
+    fn add(&mut self, path: &Path, compiled: &CompiledCodeRuleDsl, total: &mut BTreeMap<String, [usize; 2]>) {
+        use crate::code_rule_dsl::matcher::match_tree;
+        use crate::code_rule_dsl::transducer::packed::{LoweredMatcher, Micro};
+        for clause in &compiled.inner.clauses {
+            let ClauseKind::Forbid(Query::Ast { matchers, .. }) = &clause.kind else { continue };
+            for grammar in matchers.iter() {
+                self.clauses += 1;
+                let Some(matcher) = match_tree(grammar).ok().and_then(|tree| LoweredMatcher::lower(&tree).ok()) else {
+                    self.unlowered += 1;
+                    continue;
+                };
+                for (kind, program) in matcher.census() {
+                    let micro = Micro::of(program).is_some();
+                    let entry = self.by.entry(format!("{kind}/{}", crate::code_rule_dsl::language::label(grammar.language).unwrap_or("?"))).or_default();
+                    entry[usize::from(!micro)] += 1;
+                    total.entry(kind.to_owned()).or_default()[usize::from(!micro)] += 1;
+                    if !micro && kind != "pattern" && kind != "constrained" && self.examples.len() < 3 {
+                        self.examples.push(format!("{}#{} {kind}", path.file_stem().unwrap().to_string_lossy(), clause.id));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The packs' census (decision 0028): over every pack's JSON rules (`json_rule_documents`), how many `forbid`
 /// `ast` clauses lower (any language), and of their programs (root and label) how many are micro
 /// walks, the device's shape (0024), against those that need a general executor.
 #[test]
 #[ignore = "the packs' census; run with --ignored --nocapture"]
 fn pack_census() {
-    use crate::code_rule_dsl::matcher::match_tree;
-    use crate::code_rule_dsl::transducer::packed::{LoweredMatcher, Micro};
     let packs = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../packs");
     let mut names = std::fs::read_dir(&packs).unwrap().flatten().filter(|e| e.path().is_dir()).map(|e| e.path()).collect::<Vec<_>>();
     names.sort();
@@ -425,46 +459,23 @@ fn pack_census() {
     let mut total = BTreeMap::<String, [usize; 2]>::new();
     for dir in names {
         let pack = dir.file_name().unwrap().to_string_lossy().into_owned();
-        let mut documents = Vec::new();
-        files(&dir.join("rules"), "json", &mut documents);
-        files(&dir.join("candidates/rules"), "json", &mut documents);
-        let (mut rules, mut refused, mut clauses, mut unlowered) = (0, 0, 0, 0);
-        let mut by = BTreeMap::<String, [usize; 2]>::new();
-        let mut examples = Vec::new();
-        let mut reasons = Vec::new();
-        for path in documents {
+        let mut census = Census::default();
+        for path in json_rule_documents(&dir) {
             let text = std::fs::read_to_string(&path).unwrap();
             let compiled = match CodeRuleDslRuntime::compile(text, "json".to_owned(), CAPABILITIES.to_owned()) {
                 Ok(compiled) => compiled,
                 Err(error) => {
-                    refused += 1;
-                    if reasons.len() < 3 {
-                        reasons.push(error.reason.chars().take(160).collect::<String>());
+                    census.refused += 1;
+                    if census.reasons.len() < 3 {
+                        census.reasons.push(error.reason.chars().take(160).collect::<String>());
                     }
                     continue;
                 }
             };
-            rules += 1;
-            for clause in &compiled.inner.clauses {
-                let ClauseKind::Forbid(Query::Ast { matchers, .. }) = &clause.kind else { continue };
-                for grammar in matchers.iter() {
-                    clauses += 1;
-                    let Some(matcher) = match_tree(grammar).ok().and_then(|tree| LoweredMatcher::lower(&tree).ok()) else {
-                        unlowered += 1;
-                        continue;
-                    };
-                    for (kind, program) in matcher.census() {
-                        let micro = Micro::of(program).is_some();
-                        let entry = by.entry(format!("{kind}/{}", crate::code_rule_dsl::language::label(grammar.language).unwrap_or("?"))).or_default();
-                        entry[usize::from(!micro)] += 1;
-                        total.entry(kind.to_owned()).or_default()[usize::from(!micro)] += 1;
-                        if !micro && kind != "pattern" && kind != "constrained" && examples.len() < 3 {
-                            examples.push(format!("{}#{} {kind}", path.file_stem().unwrap().to_string_lossy(), clause.id));
-                        }
-                    }
-                }
-            }
+            census.rules += 1;
+            census.add(&path, &compiled, &mut total);
         }
+        let Census { rules, refused, clauses, unlowered, by, examples, reasons } = census;
         eprintln!("census {pack}: {rules} rules ({refused} refused), {clauses} forbid-ast matchers, {unlowered} not lowered; [micro, general] by label kind/language: {by:?}; general examples {examples:?}; refusals {reasons:?}");
     }
     eprintln!("census total [micro, general] by kind: {total:?}");
@@ -808,10 +819,7 @@ fn the_napi_slice_audits_and_applies_as_the_slice_does() {
     std::fs::create_dir_all(&dir).unwrap();
     write(&dir, "a.py", "assert x\nimport os\nos.chmod('f', 0o777)\n");
     write(&dir, "b.py", "def f():\n    password = 'hunter2'\n    return password\n");
-    let mut documents = Vec::new();
-    files(&pack().join("rules"), "json", &mut documents);
-    files(&pack().join("candidates/rules"), "json", &mut documents);
-    documents.sort();
+    let documents = json_rule_documents(&pack());
     let sources = documents
         .iter()
         .map(|path| napi::SlicePolicy {
@@ -1075,16 +1083,13 @@ fn files_of_one_tape_shape_keep_their_own_sources() {
 }
 
 /// Decision 0161 oracle (ignored): one pack's rules over a file list, interpreter only, keys to `RERAIL_DUMP_KEYS`.
-/// `RERAIL_PACK` (a directory under `packs/`), `RERAIL_FILES` (a list of paths), `RERAIL_MAX` (default 200).
+/// `RERAIL_PACK` (a directory under `packs/`, its JSON rules `json_rule_documents`), `RERAIL_FILES` (a
+/// list of paths), `RERAIL_MAX` (default 200).
 #[test]
 #[ignore = "Decision 0161 oracle: needs RERAIL_PACK and RERAIL_FILES"]
 fn rer131_pack_keys() {
     let pack = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../packs").join(std::env::var("RERAIL_PACK").unwrap());
-    let mut documents = Vec::new();
-    files(&pack.join("rules"), "json", &mut documents);
-    files(&pack.join("candidates/rules"), "json", &mut documents);
-    documents.sort();
-    let policies: Vec<_> = documents
+    let policies: Vec<_> = json_rule_documents(&pack)
         .into_iter()
         .filter_map(|path| {
             let text = std::fs::read_to_string(&path).ok()?;
@@ -1148,18 +1153,9 @@ fn rer131_pack_keys() {
     }
 }
 
-/// Decision 0161 oracle (ignored), any language: every policy of `RERAIL_PACK` evaluated by the runtime
-/// over `RERAIL_FILES` (first `RERAIL_MAX`, default 150), its violations as keys to `RERAIL_DUMP_KEYS`.
-#[test]
-#[ignore = "Decision 0161 oracle: needs RERAIL_PACK and RERAIL_FILES"]
-fn rer131_runtime_keys() {
-    let pack = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../packs").join(std::env::var("RERAIL_PACK").unwrap());
-    let mut documents = Vec::new();
-    files(&pack.join("rules"), "json", &mut documents);
-    files(&pack.join("candidates/rules"), "json", &mut documents);
-    documents.sort();
-    let max: usize = std::env::var("RERAIL_MAX").ok().and_then(|m| m.parse().ok()).unwrap_or(150);
-    let label = |path: &str| match Path::new(path).extension().and_then(|e| e.to_str()) {
+/// The registry label a file of `path` is read as by `rer131_runtime_keys`, or "" for a file it skips.
+fn language_label(path: &str) -> &'static str {
+    match Path::new(path).extension().and_then(|e| e.to_str()) {
         Some("ts" | "mts" | "cts") => "typescript",
         Some("tsx") => "tsx",
         Some("js" | "mjs" | "cjs" | "jsx") => "javascript",
@@ -1169,15 +1165,25 @@ fn rer131_runtime_keys() {
         Some("sql") => "sql",
         Some("vue") => "vue",
         _ => "",
-    };
+    }
+}
+
+/// Decision 0161 oracle (ignored), any language: every policy of `RERAIL_PACK` evaluated by the runtime
+/// over `RERAIL_FILES` (first `RERAIL_MAX`, default 150), its violations as keys to `RERAIL_DUMP_KEYS`.
+#[test]
+#[ignore = "Decision 0161 oracle: needs RERAIL_PACK and RERAIL_FILES"]
+fn rer131_runtime_keys() {
+    let pack = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../packs").join(std::env::var("RERAIL_PACK").unwrap());
+    let documents = json_rule_documents(&pack);
+    let max: usize = std::env::var("RERAIL_MAX").ok().and_then(|m| m.parse().ok()).unwrap_or(150);
     let list = std::fs::read_to_string(std::env::var("RERAIL_FILES").unwrap()).unwrap();
     let inputs: Vec<serde_json::Value> = list
         .lines()
-        .filter(|l| !label(l).is_empty())
+        .filter(|l| !language_label(l).is_empty())
         .filter_map(|path| Some((path, std::fs::read_to_string(path).ok()?)))
         .take(max)
         .enumerate()
-        .map(|(i, (path, source))| serde_json::json!({ "path": format!("f{i:05}-{}", Path::new(path).file_name().unwrap().to_string_lossy()), "language": label(path), "source": source }))
+        .map(|(i, (path, source))| serde_json::json!({ "path": format!("f{i:05}-{}", Path::new(path).file_name().unwrap().to_string_lossy()), "language": language_label(path), "source": source }))
         .collect();
     let snapshot = serde_json::json!({ "facts": [], "format": "rerail.repository-snapshot/v1", "revision": 0, "files": inputs }).to_string();
     let start = cpu();

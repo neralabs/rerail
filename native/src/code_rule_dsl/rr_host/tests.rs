@@ -1,7 +1,8 @@
 //! What `describeRr` and `runRr` report, read through their entries: a rule file's facts, a run that goes on past a
 //! policy that fails, and each finding's span.
 
-use super::{describe, run, spans::FileSpans};
+use super::{describe, run, spans::{self, FileSpans}};
+use crate::code_rule_dsl::logic::plan::corpus::session::Handle;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -77,8 +78,9 @@ fn describe_reads_what_a_rule_states_and_names_why_a_file_is_refused() {
     let row = &rows[0];
     assert_eq!(row["ok"], true, "{row:#}");
     assert_eq!([&row["id"], &row["revision"], &row["description"], &row["mode"], &row["language"]], [&json!("rr-host-shout"), &json!(2), &json!("Calls of shout()."), &json!("log"), &json!("python")]);
-    assert_eq!(row["scope"], json!({"include": ["**/*.py"], "exclude": ["vendor/**"], "text": [], "toolCalls": false}));
-    assert_eq!([&row["codes"], &row["tests"], &row["suppresses"], &row["fixes"]], [&json!(["Shout"]), &json!(1), &json!(true), &json!(false)]);
+    assert_eq!(row["scope"], json!({"include": ["**/*.py"], "exclude": ["vendor/**"], "text": [], "toolCalls": false, "calls": null}));
+    let violations = json!([{"name": "Shout", "suppress": [{"tool": "ruff", "rules": ["T201"]}], "fixes": []}]);
+    assert_eq!([&row["codes"], &row["tests"], &row["violations"], &row["options"]], [&json!(["Shout"]), &json!(1), &violations, &json!([])]);
     let files: Vec<&str> = row["files"].as_array().unwrap().iter().map(|file| file["path"].as_str().unwrap()).collect();
     assert!(files[0].ends_with("shout.rerail") && files.iter().any(|file| file.ends_with("lib/calls.rerail")), "{files:?}");
     let bad = rows[1]["error"].as_str().unwrap();
@@ -109,11 +111,90 @@ fn describe_gives_the_scope_the_run_selects_files_by() {
             "exclude": ["shop/migrations/**", "test/**", "**/test/**", "tests/**", "**/tests/**"],
             "text": ["**/*.md"],
             "toolCalls": false,
+            "calls": null,
         }),
         "{:#}",
         rows[0]
     );
-    assert_eq!(rows[1]["scope"], json!({"include": [], "exclude": ["vendor/**"], "text": [], "toolCalls": false}), "{:#}", rows[1]);
+    assert_eq!(rows[1]["scope"], json!({"include": [], "exclude": ["vendor/**"], "text": [], "toolCalls": false, "calls": null}), "{:#}", rows[1]);
+}
+
+/// A rule that reads tool calls is described with the calls a finding of it can be at: the tools and the arguments
+/// its positive atoms write, through the relations it derives (a rule needs what its narrowest atom does, a relation
+/// what any of its rules does, recursion included); an argument read by a variable key, or only under a negation,
+/// leaves the call open.
+#[test]
+fn describe_gives_the_calls_a_tool_call_rules_finding_can_be_at() {
+    let rule = |id: &str, body: &str| format!(".policy \"{id}\" revision 1\n.mode steer\n.scope tool_calls\n.violation V(at: symbol) code \"{id}\" \"found\"\n{body}\n");
+    let files = [
+        ("command.rerail", rule("rr-host-command", ".decl pushed(c: symbol)\npushed(c) :- tool_input(c, \"command\", s), match(\"(?s:.*)push(?s:.*)\", s).\n.decl quiet(c: symbol)\nquiet(c) :- tool_input(c, \"description\", s), match(\"quiet\", s).\nV(c) :- tool_call(c, _), pushed(c), !quiet(c).")),
+        ("either.rerail", rule("rr-host-either", "V(c) :- tool_call(c, \"Bash\"), (tool_input(c, \"command\", s) ; tool_input(c, \"script\", s)), match(\"(?s:.*)push(?s:.*)\", s).")),
+        ("any-key.rerail", rule("rr-host-any-key", "V(c) :- tool_input(c, k, s), k != \"description\", match(\"(?s:.*)secret(?s:.*)\", s).")),
+        ("negated.rerail", rule("rr-host-negated", "V(c) :- tool_call(c, \"Edit\"), !tool_input(c, \"file_path\", _).")),
+        ("recursive.rerail", rule("rr-host-recursive", ".decl a(c: symbol)\n.decl b(c: symbol)\na(c) :- tool_input(c, \"path\", _).\na(c) :- b(c).\nb(c) :- a(c), tool_call(c, \"Read\").\nV(c) :- b(c).")),
+    ];
+    let written: Vec<(&str, &str)> = files.iter().map(|(name, text)| (*name, text.as_str())).collect();
+    let root = folder("rr-host-describe-calls", &written);
+    let rows = describe::describe(&files.map(|(name, _)| root.join(name)));
+    let _ = std::fs::remove_dir_all(&root);
+    let calls: Vec<Value> = rows.iter().map(|row| row["scope"]["calls"].clone()).collect();
+    assert_eq!(calls, [
+        json!({"tools": null, "inputs": ["command"]}),
+        json!({"tools": ["Bash"], "inputs": ["command", "script"]}),
+        json!({"tools": null, "inputs": null}),
+        json!({"tools": ["Edit"], "inputs": null}),
+        json!({"tools": ["Read"], "inputs": ["path"]}),
+    ], "{rows:#?}");
+}
+
+/// Decision 0724: a file's description is kept as an image under a key of the files its program reads, and read again
+/// while each is as it was: an edit to an included file, or to the file itself, is another key, described afresh; the
+/// bytes put back find the first again. A file that does not describe is not kept.
+#[test]
+fn a_description_is_kept_while_the_files_it_read_hold() {
+    let coded = ".policy \"coded\" revision 1\n.language python\n.mode steer\n.violation Coded(at: node, c: symbol) code {c} \"x\"\nCoded(n, \"A1\") :- kind(n, \"call\").\n";
+    let root = folder("rr-host-describe-kept", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT), ("coded.rerail", coded)]);
+    let (shout, calls) = (root.join("shout.rerail"), root.join("lib/calls.rerail"));
+    assert_eq!(describe::kept(&shout), None, "nothing kept before the first describe");
+    let first = describe::describe(&[shout.clone(), root.join("coded.rerail")]);
+    assert_eq!(describe::kept(&shout).as_ref(), Some(&first[0]), "kept as described");
+    assert_eq!(describe::describe(std::slice::from_ref(&shout))[0], first[0], "read again as kept");
+    assert_eq!((&first[1]["ok"], describe::kept(&root.join("coded.rerail"))), (&json!(false), None), "a file that does not describe is not kept");
+    std::fs::write(&calls, CALLS.replace("text(f, \"shout\")", "text(f, \"shout\"), !option(\"quiet\", \"true\")")).unwrap();
+    assert_eq!(describe::kept(&shout), None, "an included file edited: another key");
+    let edited = describe::describe(std::slice::from_ref(&shout));
+    assert_eq!(edited[0]["options"], json!(["quiet"]), "described afresh: {:#}", edited[0]);
+    std::fs::write(&calls, CALLS).unwrap();
+    assert_eq!(describe::kept(&shout).as_ref(), Some(&first[0]), "its bytes put back: the first kept again");
+    std::fs::write(&shout, SHOUT.replace("Calls of shout().", "Each call of shout().")).unwrap();
+    assert_eq!(describe::kept(&shout), None, "the file edited: another key");
+    assert_eq!(describe::describe(std::slice::from_ref(&shout))[0]["description"], json!("Each call of shout()."));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Decision 0724 §6: the images a describe keeps (its files' graphs, their modules, their descriptions) join one run's
+/// waves, so the image store takes them in a few transactions, not one each: a cold Python pack's 1,077 commits grew
+/// the store's WAL to 25 MB, whose checkpoints the describe then waited for. A read of a key the wave still holds seals
+/// it (decision 0306), so there are a few; the store is the process's, which the tests beside this one write too, so
+/// the bound is a share of the images, not a count.
+#[test]
+fn a_describe_keeps_its_images_in_a_few_transactions() {
+    let files: Vec<(String, String)> = (0..12).map(|k| (format!("r{k}.rerail"), SHOUT.replace("rr-host-shout", &format!("rr-host-shout-{k}")))).collect();
+    let mut written: Vec<(&str, &str)> = files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
+    written.push(("lib/calls.rerail", CALLS));
+    let root = folder("rr-host-describe-waves", &written);
+    // Held through the describe, so its writer lives on: `written` waits for every wave the describe sealed.
+    let store = crate::code_rule_dsl::logic::rr::images::store().expect("the image store");
+    store.written().expect("the writes before");
+    let before = store.written_so_far();
+    let rows = describe::describe(&files.iter().map(|(name, _)| root.join(name)).collect::<Vec<_>>());
+    store.written().expect("the describe's writes");
+    let after = store.written_so_far();
+    let _ = std::fs::remove_dir_all(&root);
+    let (jobs, transactions) = (after.jobs - before.jobs, after.batches - before.batches);
+    assert!(rows.iter().all(|row| row["ok"] == true), "{rows:#?}");
+    assert!(jobs >= 24, "a graph and a description kept for each of the 12 files: {jobs} jobs");
+    assert!(transactions * 2 < jobs, "{transactions} transactions for {jobs} images");
 }
 
 #[test]
@@ -134,6 +215,269 @@ fn a_run_goes_on_past_a_policy_that_fails_and_spans_each_finding() {
     assert_eq!(finding("src/call.py")["span"], json!({"startByte": at, "endByte": MULTI_LINE.rfind(')').unwrap() + 1, "startLine": 1, "startColumn": "    return ".len(), "endLine": 3, "endColumn": 5}));
 }
 
+/// A source with bytes that are not UTF-8 in a string literal (a test fixture's binary string) is read as the host
+/// reads it, its bytes replacement characters: it fails no run, and is scanned as the other files are.
+#[test]
+fn a_file_with_bytes_that_are_not_utf8_in_a_literal_is_scanned_and_fails_no_run() {
+    let root = folder("rr-host-not-utf8", &[("src/text.py", MULTI_BYTE), ("src/call.py", MULTI_LINE)]);
+    std::fs::write(root.join("src/binary.py"), b"blob = '\xf0\xf0\xf0\xf0'; shout(3)\n").unwrap();
+    let rules = folder("rr-host-not-utf8-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT)]);
+    let result = run_over(&root, &[rules.join("shout.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    assert!(result["failures"].as_array().unwrap().is_empty(), "{result:#}");
+    let mut paths: Vec<&str> = result["findings"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["src/binary.py", "src/call.py", "src/text.py"], "{result:#}");
+    let finding = |path: &str| result["findings"].as_array().unwrap().iter().find(|f| f["path"] == path).cloned().unwrap();
+    assert_eq!(finding("src/text.py")["span"], span_of(MULTI_BYTE, "shout(\"ü\")"));
+    assert_eq!(finding("src/binary.py")["span"], span_of("blob = '\u{fffd}\u{fffd}\u{fffd}\u{fffd}'; shout(3)\n", "shout(3)"));
+}
+
+/// `run::run_kept` of `policies` over `root` as a run of `session`, into `out`, which the session keeps from run to run
+/// as the resident child keeps its own (`RrSession`).
+fn run_in_session(session: &Handle, root: &Path, out: &Path, policies: &[PathBuf]) -> Value {
+    let _bound = session.bind();
+    let request = json!({"root": root, "policies": policies, "out": out});
+    serde_json::from_str(&run::run_kept(&request.to_string()).unwrap()).unwrap()
+}
+
+/// A run's findings as (path, line), sorted.
+fn found_at(result: &Value) -> Vec<(String, i64)> {
+    let mut found: Vec<(String, i64)> = result["findings"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_owned(), f["line"].as_i64().unwrap())).collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_sessions_run_after_an_edit_finds_what_a_run_with_nothing_kept_finds() {
+    let root = folder("rr-host-session", &[("a.py", "shout(1)\n"), ("b.py", "x = 1\n")]);
+    let rules = folder("rr-host-session-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT)]);
+    let policies = [rules.join("shout.rerail")];
+    let (kept, out) = (root.with_extension("session"), root.with_extension("session-out"));
+    std::fs::create_dir_all(&out).unwrap();
+    let session = Handle::open(&kept).unwrap();
+    let first = run_in_session(&session, &root, &out, &policies);
+    std::fs::write(root.join("b.py"), "x = 1\nshout(2)\n").unwrap();
+    let after = run_in_session(&session, &root, &out, &policies);
+    let fresh = run_over(&root, &policies);
+    let _ = [&root, &rules, &kept, &out].map(std::fs::remove_dir_all);
+    assert_eq!(found_at(&first), [("a.py".to_owned(), 1)], "{first:#}");
+    assert_eq!(found_at(&after), [("a.py".to_owned(), 1), ("b.py".to_owned(), 2)], "{after:#}");
+    assert_eq!(after["findings"], fresh["findings"]);
+    assert_eq!((&first["paths"], &after["paths"]), (&json!(["a.py", "b.py"]), &json!(["a.py", "b.py"])), "the files each run listed");
+}
+
+/// The span of `needle`'s first place in `text`, as a finding's span gives it (byte and line, 0-based, the column in
+/// bytes).
+fn span_of(text: &str, needle: &str) -> Value {
+    let at = byte_offset(text, needle);
+    let end = at + needle.len();
+    let place = |byte: usize| (text[..byte].matches('\n').count(), byte - text[..byte].rfind('\n').map_or(0, |n| n + 1));
+    let ((line, column), (end_line, end_column)) = (place(at), place(end));
+    json!({"startByte": at, "endByte": end, "startLine": line, "startColumn": column, "endLine": end_line, "endColumn": end_column})
+}
+
+/// Each finding of `result` by its line: its span, and its fix applied to `text` (none: `text` as it is).
+fn spans_and_fixes(result: &Value, text: &str) -> Vec<(i64, Value, String)> {
+    let mut found: Vec<(i64, Value, String)> = result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["line"].as_i64().unwrap(), f["span"].clone(), if f["fix"].is_null() { text.to_owned() } else { applied(text, &f["fix"]) }))
+        .collect();
+    found.sort_by_key(|(line, _, _)| *line);
+    found
+}
+
+/// A Vue component whose code is guest trees of its file: its `<script>`'s, and its `{{ }}`'s.
+const VUE_CODE: &str = "<template>\n  <p>{{ shout(2) }}</p>\n</template>\n<script>\nshout(1)\n</script>\n";
+
+/// Each call of shout() in a Vue component's code, and its fix: the call's function renamed.
+const VUE_CALLS: &str = ".policy \"rr-host-vue-calls\" revision 1
+.language vue
+.mode log
+.scope include \"**/*.vue\"
+.violation Call(at: node) \"shout() is called here\"
+    fix quieted \"Quieten the call\"
+Call(c) :- kind(s, \"script_element\"), child(s, raw, _), kind(raw, \"raw_text\"), parsed(raw, \"javascript\", p),
+    within(c, p), kind(c, \"call_expression\"), field(c, \"function\", f), text(f, \"shout\").
+Call(c) :- kind(i, \"interpolation\"), child(i, raw, _), kind(raw, \"raw_text\"), parsed(raw, \"javascript\", p),
+    within(c, p), kind(c, \"call_expression\"), field(c, \"function\", f), text(f, \"shout\").
+quieted(c) :- field(c, \"function\", f) => replace(f, `quiet`).
+";
+
+/// Decision 0725: a finding at a node of a guest document (a Vue `<script>`'s, a `{{ }}`'s) spans the node's bytes in
+/// its file, as a finding at a node of the file's own tree does, not its line; and a fix on a guest's node composes
+/// from the node's bytes there.
+#[test]
+fn a_finding_in_a_vue_components_code_spans_its_node_and_its_fix_composes() {
+    let root = folder("rr-host-vue-guest", &[("c.vue", VUE_CODE)]);
+    let rules = folder("rr-host-vue-guest-rules", &[("calls.rerail", VUE_CALLS)]);
+    let result = run_over(&root, &[rules.join("calls.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let expected = vec![
+        (2, span_of(VUE_CODE, "shout(2)"), VUE_CODE.replacen("shout(2)", "quiet(2)", 1)),
+        (5, span_of(VUE_CODE, "shout(1)"), VUE_CODE.replacen("shout(1)", "quiet(1)", 1)),
+    ];
+    assert_eq!(spans_and_fixes(&result, VUE_CODE), expected, "{result:#}");
+}
+
+/// A Blade view's PHP: its `@php` block and its echoes, compiled to a PHP program whose nodes stand for the bytes of
+/// the template they came from.
+const BLADE: &str = "<div>\n@php\n    $x = shout(1);\n@endphp\n<p>{{ shout(2) }}</p>\n</div>\n";
+
+/// Decision 0725: a finding at a node of a Blade view's compiled PHP spans the template bytes the node stands for.
+#[test]
+fn a_finding_in_a_blade_views_php_spans_its_node_in_the_template() {
+    let calls = ".policy \"rr-host-blade-calls\" revision 1\n.language blade\n.mode log\n.scope include \"**/*.blade.php\"\n#include \"blade/syntax.rerail\"\n.violation Call(at: node) \"shout() is called here\"\nCall(c) :- blade_code(c), kind(c, \"function_call_expression\"), field(c, \"function\", f), text(f, \"shout\").\n";
+    let root = folder("rr-host-blade-guest", &[("v.blade.php", BLADE)]);
+    let rules = folder("rr-host-blade-guest-rules", &[("calls.rerail", calls)]);
+    let result = run_over(&root, &[rules.join("calls.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let expected = vec![(3, span_of(BLADE, "shout(1)"), BLADE.to_owned()), (5, span_of(BLADE, "shout(2)"), BLADE.to_owned())];
+    assert_eq!(spans_and_fixes(&result, BLADE), expected, "{result:#}");
+}
+
+/// Decision 0725: a Python string annotation is a guest parsed in a wrapper `( … )` one byte before the string's text;
+/// a finding at a node inside it spans the node's bytes inside the quotes. Decision 0726: in an annotation that is no
+/// plain copy of its string (here an escaped one), every node stands at the whole string, as Ruff places it.
+#[test]
+fn a_finding_in_a_string_annotation_spans_its_node_inside_the_string() {
+    let text = "def f(x: \"shout(1)\"):\n    pass\ndef g(y: \"shout(\\\"a\\\")\"):\n    pass\n";
+    let calls = ".policy \"rr-host-annotation-calls\" revision 1\n.language python\n.mode log\n.violation Call(at: node) \"shout() is called here\"\nCall(p) :- kind(s, \"string\"), parsed(s, \"annotation\", p), kind(p, \"call\"), field(p, \"function\", f), text(f, \"shout\").\n";
+    let root = folder("rr-host-annotation-guest", &[("a.py", text)]);
+    let rules = folder("rr-host-annotation-guest-rules", &[("calls.rerail", calls)]);
+    let result = run_over(&root, &[rules.join("calls.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let expected = vec![(1, span_of(text, "shout(1)"), text.to_owned()), (3, span_of(text, "\"shout(\\\"a\\\")\""), text.to_owned())];
+    assert_eq!(spans_and_fixes(&result, text), expected, "{result:#}");
+}
+
+/// A host node read through a relation that may hold a guest's nodes is not tested in the guest's grammar: `key(k)`
+/// reads `value`, whose requests also take the eslintDirective guests `item` reads, so the rule over it is cloned for
+/// those guests with its kinds named in their grammar. The clone held `!kind(k, "property_identifier")` (a kind that
+/// grammar lacks) for every host node, the property identifier `a` too; only the string key is not one.
+#[test]
+fn a_guest_clone_of_a_rule_tests_no_host_node_in_the_guests_grammar() {
+    let text = "var x = { a: b, ['a']: b };\n";
+    let keys = ".policy \"rr-host-guest-clone\" revision 1\n.language typescript\n.mode log\n#include \"core.rerail\"\n\
+        .violation NotIdentifier(at: node) \"not a property identifier\"\n.decl key(k: node)\n\
+        key(k) :- kind(k, \"property_identifier\").\nkey(k) :- kind(k, \"string\"), value(k, _).\n\
+        .decl item(r: node, x: symbol)\nitem(r, x) :- kind(c, \"comment\"), parsed(c, \"eslintDirective\", r), value(r, x).\n\
+        NotIdentifier(k) :- key(k), !kind(k, \"property_identifier\").\n.violation Item(at: node) \"an item\"\nItem(r) :- item(r, _).\n";
+    let root = folder("rr-host-guest-clone", &[("a.ts", text)]);
+    let rules = folder("rr-host-guest-clone-rules", &[("keys.rerail", keys)]);
+    let result = run_over(&root, &[rules.join("keys.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let at: Vec<i64> = result["findings"].as_array().unwrap().iter().map(|f| f["span"]["startByte"].as_i64().unwrap()).collect();
+    assert_eq!(at, [i64::try_from(text.find("'a'").unwrap()).unwrap()], "{result:#}");
+}
+
+/// Decision 0726: a finding at a `match` group's span (no node of the file's tree) spans its line's text from the column
+/// the run gave its `at`, not from the line's start: here the `except` keyword of a bare except, at the line's start and
+/// indented.
+#[test]
+fn a_finding_at_a_match_groups_span_starts_at_its_column() {
+    let text = "try:\n    pass\nexcept:\n    pass\ndef f():\n    try:\n        pass\n    except :\n        pass\n";
+    let bare = ".policy \"rr-host-bare-except\" revision 1\n.language python\n.mode log\n.violation Bare(at: loc) \"a bare except\"\nBare(kw) :- kind(x, \"except_clause\"), !field(x, \"value\", _), match(\"(?s)(?<kw>except)\\\\b.*\", x).\n";
+    let root = folder("rr-host-match-span", &[("a.py", text)]);
+    let rules = folder("rr-host-match-span-rules", &[("bare.rerail", bare)]);
+    let result = run_over(&root, &[rules.join("bare.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let expected = vec![(3, span_of(text, "except:"), text.to_owned()), (8, span_of(text, "except :"), text.to_owned())];
+    assert_eq!(spans_and_fixes(&result, text), expected, "{result:#}");
+}
+
+/// Declarations of several kinds on one line, each a finding whose message names its keyword.
+const KEYWORDS: &str = "var a; var b; let c; let d; const e = 1; const f = 2;\n";
+
+/// A policy reporting each declaration of `KEYWORDS` at `at` (`loc`: its keyword's `match` group span; `node`: the
+/// declaration), its message naming the keyword.
+fn keyword_policy(at: &str) -> String {
+    let head = if at == "loc" { "t" } else { "d" };
+    format!(".policy \"rr-host-keyword-{at}\" revision 1\n.language typescript\n.mode log\n\
+             .violation Kw(at: {at}, k: symbol) \"a '{{k}}' statement\"\n\
+             Kw({head}, k) :- (kind(d, \"variable_declaration\") ; kind(d, \"lexical_declaration\")),\n    \
+             match(\"(?s)(?<t>[a-z]+)\\\\b.*\", d), text(t, k).\n")
+}
+
+/// Each finding's span belongs to its message, as their rows pair them: several findings of a `.violation` on one
+/// line, their messages naming their own keyword, at a `match` group's span (placed at their line, then at the
+/// column of their row in the `violation` index) and at a node.
+#[test]
+fn each_findings_span_is_the_one_of_its_message() {
+    let root = folder("rr-host-keyword", &[("a.ts", KEYWORDS)]);
+    let rules = folder("rr-host-keyword-rules", &[("loc.rerail", &keyword_policy("loc")), ("node.rerail", &keyword_policy("node"))]);
+    let result = run_over(&root, &[rules.join("loc.rerail"), rules.join("node.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let found = |policy: &str| -> Vec<(i64, String)> {
+        let of = result["findings"].as_array().unwrap().iter().filter(|f| f["policy"] == policy);
+        let mut found: Vec<(i64, String)> = of.map(|f| (f["span"]["startColumn"].as_i64().unwrap(), f["message"].as_str().unwrap().to_owned())).collect();
+        found.sort();
+        found
+    };
+    let keywords = ["var a", "var b", "let c", "let d", "const e", "const f"];
+    let expected: Vec<(i64, String)> = keywords
+        .iter()
+        .map(|k| (i64::try_from(byte_offset(KEYWORDS, k)).unwrap(), format!("a '{}' statement", k.split(' ').next().unwrap())))
+        .collect();
+    assert_eq!(found("rr-host-keyword-loc"), expected, "at: loc: {result:#}");
+    assert_eq!(found("rr-host-keyword-node"), expected, "at: node: {result:#}");
+}
+
+/// A library whose text relation is `extensible`, and the look-alike `q`s of its words, at match spans in a word's span.
+const LOOK: &str = ".decl look_text(t: loc) extensible
+.decl look_word(t: loc, w: span)
+look_word(t, w) :- look_text(t), match_all(\"(?<w>[a-z]+)\", t).
+.decl look_char(t: loc, ch: span)
+look_char(t, ch) :- look_word(t, w), match_all(\"(?<ch>q)\", w).
+";
+
+/// A policy that adds `rows` to the library's text relation and reports each `q` of them.
+fn look_policy(id: &str, rows: &str) -> String {
+    format!(".policy \"{id}\" revision 1\n.language python\n.mode log\n#include \"lib/look.rerail\"\n\
+             .violation Look(at: span, ch: symbol) \"{{ch}} looks like q\"\nLook(c, x) :- look_text(p), look_char(p, c), text(c, x).\n{rows}\n")
+}
+
+/// Decision 0168: a batch's policies run as one pack find what each finds alone. Two policies that add different rows
+/// to one `extensible` library relation (its strings, its docstrings) each read their own rows only: no finding
+/// doubled, none at its line, none of one policy's under the other's id. The two bind the relation's column
+/// differently (`kind(p, "string_content")`, and first `child(s, p, _)` of a string), so the pack lists the library's
+/// `match_all` patterns under two overlapping kinds of span: each container is still scanned once per pattern.
+#[test]
+fn packed_policies_extending_one_library_relation_find_what_each_finds_alone() {
+    let text = "\"\"\"aq doc\"\"\"\nx = \"bq\"\n";
+    let strings = look_policy("rr-host-look-strings", "look_text(p) :- kind(p, \"string_content\").");
+    let docs = look_policy(
+        "rr-host-look-docs",
+        "look_text(p) :- kind(s, \"string\"), child(e, s, 0), kind(e, \"expression_statement\"), child(s, p, _), kind(p, \"string_content\").",
+    );
+    let root = folder("rr-host-look", &[("a.py", text)]);
+    let rules = folder("rr-host-look-rules", &[("lib/look.rerail", LOOK), ("strings.rerail", &strings), ("docs.rerail", &docs)]);
+    let (strings, docs) = (rules.join("strings.rerail"), rules.join("docs.rerail"));
+    // A finding at a match span starts at its column; its end is its line's (decision 0726).
+    let found = |result: &Value| -> Vec<(Value, Value, Value, Value)> {
+        let mut found: Vec<(Value, Value, Value, Value)> = result["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| (f["policy"].clone(), f["span"]["startLine"].clone(), f["span"]["startColumn"].clone(), f["message"].clone()))
+            .collect();
+        found.sort_by_key(|f| format!("{f:?}"));
+        found
+    };
+    let packed = run_over(&root, &[strings.clone(), docs.clone()]);
+    let mut alone = found(&run_over(&root, &[strings]));
+    alone.extend(found(&run_over(&root, &[docs])));
+    alone.sort_by_key(|f| format!("{f:?}"));
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let q = |policy: &str, line: usize, column: usize| (json!(policy), json!(line), json!(column), json!("q looks like q"));
+    let mut expected = vec![q("rr-host-look-docs", 0, 4), q("rr-host-look-strings", 0, 4), q("rr-host-look-strings", 1, 6)];
+    expected.sort_by_key(|f| format!("{f:?}"));
+    assert_eq!(alone, expected, "each alone");
+    assert_eq!(found(&packed), expected, "packed: {packed:#}");
+}
+
 #[test]
 fn a_finding_at_a_line_spans_its_text_and_one_at_the_file_its_start() {
     let root = folder("rr-host-lines", &[("m.py", "x = 1\ny = \"é\"\n")]);
@@ -144,6 +488,74 @@ fn a_finding_at_a_line_spans_its_text_and_one_at_the_file_its_start() {
     let whole = file.span(None, 0).unwrap();
     assert_eq!((whole.start_byte, whole.end_byte, whole.start_line, whole.end_line), (0, 0, 0, 0));
     assert!(file.span(None, 3).is_none());
+}
+
+/// A Vue file whose `<script>` holds calls: its own nodes are the template's and the script element's, the calls a
+/// guest's.
+const VUE: &str = "<template><p>x</p></template>\n<script>\nshout(1);\nshout(\n  2,\n);\n</script>\n";
+
+/// The span the suppressions stage keeps of a finding (`FileSpans::share`, from its read with the matchers' tree) is
+/// the one the findings would read again (`FileSpans::read`): at each node or position of the file, and at a line for
+/// a finding at none, in a Python file and in a Vue file, whose `<script>` is a guest. It is kept only while a
+/// `Shared` lives.
+#[test]
+fn a_shared_span_is_the_one_a_second_read_of_the_file_gives() {
+    let root = folder("rr-host-shared-spans", &[("m.py", MULTI_LINE), ("a.vue", VUE)]);
+    for (path, lines) in [("m.py", 5), ("a.vue", 8)] {
+        let label = crate::code_rule_dsl::language::label_of_path(path);
+        let again = FileSpans::read(&root, path, label).unwrap();
+        let places: Vec<(Option<i64>, i64)> = (0..64).flat_map(|low| (0..=lines).map(move |line| (Some(1 << 32 | low), line))).chain((0..=lines).map(|line| (None, line))).collect();
+        assert!(places.iter().any(|&(node, line)| node.is_some() && again.span(node, line).is_some() && again.span(node, line) != again.span(None, line)), "{path}: no place names a node of the file");
+        let shared = spans::Shared::enter();
+        FileSpans::read_with_tree(&root, path, label).unwrap().share(path, label, &places);
+        for &(node, line) in &places {
+            assert_eq!(spans::shared(path, label, node, line), Some(again.placed(node, line)), "{path}: {node:?} at line {line}");
+        }
+        drop(shared);
+        assert_eq!(spans::shared(path, label, None, 2), None);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Two policies over one file, one with a `suppress` line (whose stage reads the file and keeps its findings' spans,
+/// `FileSpans::share`) and one without: each finding's span is its call's bytes, a guest's node's too (decision
+/// 0725), and the two policies' findings on a line have the same span. In a Python file (one call over three lines)
+/// and in a Vue file's `<script>`.
+#[test]
+fn a_findings_span_is_a_read_of_its_file_with_or_without_a_suppress_line() {
+    let python_source = "x = 1\nshout(1)\nshout(\n    2,\n)\n";
+    let root = folder("rr-host-spans-run", &[("m.py", python_source), ("a.vue", VUE)]);
+    let vue = |id: &str, suppress: &str| {
+        format!(".policy \"{id}\" revision 1\n.language vue\n.mode log\n.violation Found(at: node) code \"no-shout\" \"shout() is called here\"{suppress}\n\
+            Found(c) :- kind(se, \"script_element\"), child(se, raw, _), kind(raw, \"raw_text\"), parsed(raw, \"javascript\", p),\n\
+                within(c, p), kind(c, \"call_expression\"), field(c, \"function\", f), text(f, \"shout\").\n")
+    };
+    let python = calls_of("rr-host-span-py-suppress", "python", "call", "shout", "SH001", "ruff \"SH001\"");
+    let files = [
+        ("py-suppress.rerail", python.clone()),
+        ("py.rerail", python.replace("rr-host-span-py-suppress", "rr-host-span-py").replace("\n    suppress ruff \"SH001\"", "")),
+        ("vue-suppress.rerail", vue("rr-host-span-vue-suppress", "\n    suppress eslint \"no-shout\"")),
+        ("vue.rerail", vue("rr-host-span-vue", "")),
+    ];
+    let rules = folder("rr-host-spans-run-rules", &files.iter().map(|(name, text)| (*name, text.as_str())).collect::<Vec<_>>());
+    let result = run_over(&root, &files.map(|(name, _)| rules.join(name)));
+    let findings = result["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 8, "{result:#}");
+    let mut by_line: std::collections::BTreeMap<(String, i64), Vec<Value>> = std::collections::BTreeMap::new();
+    for finding in findings {
+        let (path, line) = (finding["path"].as_str().unwrap(), finding["line"].as_i64().unwrap());
+        let again = FileSpans::read(&root, path, crate::code_rule_dsl::language::label_of_path(path)).unwrap();
+        let source = if path == "m.py" { python_source } else { VUE };
+        // The call starting on the finding's line: from its `shout(` to its `)`.
+        let start = source.match_indices("shout(").map(|(at, _)| at).find(|&at| source[..at].matches('\n').count() as i64 + 1 == line).unwrap();
+        let call = json!(again.bytes(start, start + source[start..].find(')').unwrap() + 1));
+        let span = &finding["span"];
+        assert_eq!(*span, call, "{path}:{line}: {finding:#}");
+        by_line.entry((path.to_owned(), line)).or_default().push(span.clone());
+    }
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    assert_eq!(by_line.len(), 4, "{result:#}");
+    assert!(by_line.values().all(|spans| spans.len() == 2 && spans[0] == spans[1]), "{by_line:#?}");
 }
 
 /// A policy of `language` that reports each call (a node of kind `call`) of `name()` with `code`, its `.violation`
@@ -287,4 +699,433 @@ fn a_vue_scripts_eslint_comments_drop_its_findings_on_a_warm_store_too() {
     let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
     assert_eq!(lines(&cold), [4], "{cold:#}");
     assert_eq!(lines(&warm), [4], "{warm:#}");
+}
+
+/// Calls of shout(), named as the `loud` option says (unset: quietly), with two fixes: one whose rule never holds, and
+/// one of two edits, the call's function and its arguments.
+const QUIETEN: &str = ".policy \"rr-host-quieten\" revision 1
+.language python
+.mode log
+.scope include \"**/*.py\"
+
+#include \"lib/calls.rerail\"
+
+.violation Shout(at: node, name: symbol) \"{name}() is called here\"
+    fix never \"Never offered\"
+    fix quiet \"Call a quiet function instead\"
+Shout(c, \"shout\") :- shout_call(c), !option(\"loud\", \"true\").
+Shout(c, \"SHOUT\") :- shout_call(c), option(\"loud\", \"true\").
+never(c, _) :- text(c, \"never\") => replace(c, `never()`).
+quiet(c, n) :- field(c, \"function\", f), field(c, \"arguments\", a) => replace(f, `quiet_$n`), replace(a, `($a, loud=False)`).
+";
+
+/// `run::run` of the policies over `root` with `options` (by policy), its outputs under `root/../<root>.out`.
+fn run_with(root: &Path, policies: &[PathBuf], options: Value) -> Value {
+    let out = root.with_extension("out");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let request = json!({"root": root, "policies": policies, "out": out, "options": options});
+    let result = run::run(&request.to_string()).unwrap();
+    let _ = std::fs::remove_dir_all(&out);
+    serde_json::from_str(&result).unwrap()
+}
+
+/// Decision 0720: a policy's option values are its own in a run of several (each set of values a run of its own), the
+/// options it takes are the names it reads, and a finding carries the first of its fixes whose every edit applies, as
+/// one replacement with each placeholder filled.
+#[test]
+fn a_policy_runs_with_its_own_options_and_its_findings_carry_their_fixes() {
+    let text = "x = 1\nshout(1)\n";
+    let root = folder("rr-host-fixes", &[("a.py", text)]);
+    // The same rule under another id, given no value in either run: it reads the option unset beside one given a value.
+    let unset = QUIETEN.replace("rr-host-quieten", "rr-host-unset");
+    let rules = folder("rr-host-fixes-rules", &[("lib/calls.rerail", CALLS), ("quieten.rerail", QUIETEN), ("unset.rerail", &unset), ("shout.rerail", SHOUT)]);
+    let policies = [rules.join("quieten.rerail"), rules.join("unset.rerail"), rules.join("shout.rerail")];
+    let quiet = run_with(&root, &policies, json!({}));
+    let mut values = serde_json::Map::new();
+    values.insert(rules.join("quieten.rerail").display().to_string(), json!({"loud": true}));
+    let loud = run_with(&root, &policies, Value::Object(values));
+    let describe = describe::describe(&[rules.join("quieten.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let finding = |result: &Value, policy: &str| result["findings"].as_array().unwrap().iter().find(|finding| finding["policy"] == policy).cloned().unwrap_or_else(|| panic!("no {policy} finding: {result:#}"));
+    let at = byte_offset(text, "shout(");
+    let span = json!({"startByte": at, "endByte": at + "shout(1)".len(), "startLine": 1, "startColumn": 0, "endLine": 1, "endColumn": "shout(1)".len()});
+    assert_eq!(finding(&quiet, "rr-host-quieten")["fix"], json!({"span": span, "text": "quiet_shout((1), loud=False)"}), "{quiet:#}");
+    assert_eq!(finding(&loud, "rr-host-unset")["message"], "shout() is called here", "{loud:#}");
+    assert_eq!(finding(&loud, "rr-host-quieten")["message"], "SHOUT() is called here", "{loud:#}");
+    assert_eq!(finding(&loud, "rr-host-quieten")["fix"]["text"], "quiet_SHOUT((1), loud=False)", "{loud:#}");
+    // The other policy, run beside it with no values of its own, offers no fix and finds as it did.
+    assert_eq!(finding(&loud, "rr-host-shout")["fix"], Value::Null);
+    let fixes = json!([{"name": "Shout", "suppress": [], "fixes": ["never", "quiet"]}]);
+    assert_eq!([&describe[0]["violations"], &describe[0]["options"]], [&fixes, &json!(["loud"])]);
+}
+
+/// Calls of shout() with three fixes, the first two not offered: two rules whose edits overlap (the call, and its
+/// function inside it), and a deletion of the call beside an insertion after its function, inside the call. The third
+/// is two rules, which rename the function and empty the arguments together.
+const UNFIXABLE: &str = ".policy \"rr-host-unfixable\" revision 1
+.language python
+.mode log
+.scope include \"**/*.py\"
+
+#include \"lib/calls.rerail\"
+
+.violation Shout(at: node) \"shout() is called here\"
+    fix overlapping \"Overlapping edits\"
+    fix removal \"Remove the call\"
+    fix rename \"Call whisper() instead\"
+Shout(c) :- shout_call(c).
+overlapping(c) => replace(c, `quiet()`).
+overlapping(c) :- field(c, \"function\", f) => replace(f, `quiet`).
+removal(c) :- field(c, \"function\", f) => delete(c), insert_after(f, `_now`).
+rename(c) :- field(c, \"function\", f) => replace(f, `whisper`).
+rename(c) :- field(c, \"arguments\", a) => replace(a, `()`).
+";
+
+/// Decision 0720: a fix's edits are those of every rule of it that holds, as core.rerail's rules derive them, and a
+/// finding carries its first fix whose edits all apply: not one whose edits overlap, whatever the edits are.
+#[test]
+fn a_fix_is_its_rules_edits_together_and_none_whose_edits_overlap_is_offered() {
+    let root = folder("rr-host-unfixable", &[("a.py", "shout(1)\n")]);
+    let rules = folder("rr-host-unfixable-rules", &[("lib/calls.rerail", CALLS), ("unfixable.rerail", UNFIXABLE)]);
+    let result = run_over(&root, &[rules.join("unfixable.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let findings = result["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{result:#}");
+    let span = json!({"startByte": 0, "endByte": 8, "startLine": 0, "startColumn": 0, "endLine": 0, "endColumn": 8});
+    assert_eq!((&findings[0]["code"], &findings[0]["fix"]), (&json!("Shout"), &json!({"span": span, "text": "whisper()"})), "{result:#}");
+}
+
+/// `text` with a finding's fix applied: its span's bytes replaced by its text.
+fn applied(text: &str, fix: &Value) -> String {
+    let byte = |key: &str| usize::try_from(fix["span"][key].as_u64().unwrap_or_else(|| panic!("no fix: {fix}"))).unwrap();
+    format!("{}{}{}", &text[..byte("startByte")], fix["text"].as_str().unwrap(), &text[byte("endByte")..])
+}
+
+/// Each finding of `result`'s `policy` by its line, with its fix applied to `text`.
+fn fixed_by_line(result: &Value, policy: &str, text: &str) -> Vec<(i64, String)> {
+    let findings = result["findings"].as_array().unwrap().iter().filter(|finding| finding["policy"] == policy);
+    let mut fixed: Vec<(i64, String)> = findings.map(|finding| (finding["line"].as_i64().unwrap(), applied(text, &finding["fix"]))).collect();
+    fixed.sort();
+    fixed
+}
+
+/// A policy over the calls of shout() whose one fix is `edit`, a rule of `fixed`, including `include` beside the calls.
+fn shout_fixed(id: &str, include: &str, edit: &str) -> String {
+    format!(".policy \"{id}\" revision 1\n.language python\n.mode log\n.scope include \"**/*.py\"\n\n#include \"lib/calls.rerail\"\n{include}\n.violation Shout(at: node) \"shout() is called here\"\n    fix fixed \"Fix the call\"\nShout(c) :- shout_call(c).\n{edit}\n")
+}
+
+/// core.rerail's `delete`: an item of a list takes one comma with it (the one after it, or for the last item the one
+/// before it), and a statement alone on its line takes the line.
+#[test]
+fn a_deletion_takes_one_separator_in_a_list_and_a_lone_statements_lines() {
+    let text = "f(shout(1), 2)\ng(1, shout(2))\nshout(3)\n";
+    let root = folder("rr-host-delete", &[("a.py", text)]);
+    let rules = folder("rr-host-delete-rules", &[("lib/calls.rerail", CALLS), ("drop.rerail", &shout_fixed("rr-host-drop", "", "fixed(c) => delete(c)."))]);
+    let result = run_over(&root, &[rules.join("drop.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let expected = [(1, "f(2)\ng(1, shout(2))\nshout(3)\n"), (2, "f(shout(1), 2)\ng(1)\nshout(3)\n"), (3, "f(shout(1), 2)\ng(1, shout(2))\n")];
+    assert_eq!(fixed_by_line(&result, "rr-host-drop", text), expected.map(|(line, fixed)| (line, fixed.to_owned())), "{result:#}");
+}
+
+/// core.rerail's `insert_before` and `insert_after`: beside a statement alone on its line, the text goes on a line of
+/// its own at the statement's indentation; beside an item of a list (one alone too), with a comma.
+#[test]
+fn an_insertion_goes_on_its_own_line_beside_a_statement_and_with_a_separator_in_a_list() {
+    let text = "def f():\n    shout(1)\n    g(shout(2))\n";
+    let root = folder("rr-host-insert", &[("a.py", text)]);
+    let before = shout_fixed("rr-host-before", "", "fixed(c) => insert_before(c, `log()`).");
+    let after = shout_fixed("rr-host-after", "", "fixed(c) => insert_after(c, `log()`).");
+    let rules = folder("rr-host-insert-rules", &[("lib/calls.rerail", CALLS), ("before.rerail", &before), ("after.rerail", &after)]);
+    let result = run_over(&root, &[rules.join("before.rerail"), rules.join("after.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let expect = |fixed: [(i64, &str); 2]| fixed.map(|(line, fixed)| (line, fixed.to_owned())).to_vec();
+    let before = expect([(2, "def f():\n    log()\n    shout(1)\n    g(shout(2))\n"), (3, "def f():\n    shout(1)\n    g(log(), shout(2))\n")]);
+    let after = expect([(2, "def f():\n    shout(1)\n    log()\n    g(shout(2))\n"), (3, "def f():\n    shout(1)\n    g(shout(2), log())\n")]);
+    assert_eq!(fixed_by_line(&result, "rr-host-before", text), before, "{result:#}");
+    assert_eq!(fixed_by_line(&result, "rr-host-after", text), after, "{result:#}");
+}
+
+/// A library's `.edit` relations: `hush` is two rules, the first never holding for a shout() call; the second
+/// renames the function and calls `unparen`, whose edits replace two regex groups of the call's text, spans the run
+/// makes.
+const HUSH: &str = ".edit unparen(c: node)
+unparen(c) :- match(\"[a-z_]+(?<o>[(]).*(?<e>[)])\", c) => replace(o, ` `), replace(e, \"\").
+.edit hush(c: node)
+hush(c) :- field(c, \"function\", f), text(f, \"never\") => replace(f, `x`).
+hush(c) :- field(c, \"function\", f) => replace(f, `whisper`), unparen(c).
+";
+
+/// A fix through a library's `.edit` relation is offered as the built-in edits it expands to, its rule's variables
+/// apart from the fix's (`f` in both), a regex group's span a target.
+#[test]
+fn a_library_edit_is_offered_as_the_built_in_edits_it_expands_to() {
+    let text = "x = 1\nshout(1)\n";
+    let root = folder("rr-host-library-edit", &[("a.py", text)]);
+    let policy = shout_fixed("rr-host-hush", "#include \"lib/hush.rerail\"\n", "fixed(c) :- field(c, \"arguments\", f) => hush(c).");
+    let rules = folder("rr-host-library-edit-rules", &[("lib/calls.rerail", CALLS), ("lib/hush.rerail", HUSH), ("hush.rerail", &policy)]);
+    let result = run_over(&root, &[rules.join("hush.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    assert_eq!(fixed_by_line(&result, "rr-host-hush", text), [(2, "x = 1\nwhisper 1\n".to_owned())], "{result:#}");
+}
+
+/// An option takes no name the run's own settings have: the run reads its values from the same object.
+#[test]
+fn describe_refuses_an_option_named_as_a_run_setting() {
+    let rule = QUIETEN.replace("\"loud\"", "\"dialect\"");
+    let root = folder("rr-host-describe-options", &[("lib/calls.rerail", CALLS), ("q.rerail", &rule)]);
+    let rows = describe::describe(&[root.join("q.rerail")]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(rows[0]["error"].as_str().is_some_and(|error| error.contains("it reads an option named dialect, the name of a run's own setting")), "{:#}", rows[0]);
+}
+
+/// A library's rule that reads an option by a variable, as the translations' `limit` does: the names are those the
+/// policy's facts give the variable.
+const LIMITS: &str = ".decl limit_rule(o: symbol, d: number)
+.decl limit(o: symbol, k: number)
+limit(o, k) :- limit_rule(o, d), option(o, v), k = to_number(v).
+limit(o, d) :- limit_rule(o, d), !option(o, _).
+";
+
+/// Decision 0720: the options a policy takes are the names its rules read, a variable's being those the policy's own
+/// facts give it (none, where it states no fact of the library's relation); a name no fact gives, or one only an
+/// aggregate's atom reads beside it, cannot be listed, and the policy then takes any; a policy that carries the
+/// converter's `.options` declaration is refused.
+#[test]
+fn describe_lists_the_options_a_rule_reads_by_text_or_by_its_facts() {
+    let rule = |body: &str| format!(".policy \"rr-host-limits\" revision 1\n.language python\n.mode log\n{body}\n.violation Long(at: node) \"too long\"\n");
+    let limited = "Long(c) :- kind(c, \"call\"), limit(_, k), k < 1";
+    let by_facts = rule(&format!("#include \"lib/limits.rerail\"\nlimit_rule(\"max\", 3). limit_rule(\"maximum\", 3).\n{limited}, !option(\"strict\", \"false\")."));
+    let no_facts = rule(&format!("#include \"lib/limits.rerail\"\n{limited}."));
+    let by_a_rule = rule(".decl named(o: symbol)\nnamed(o) :- kind(c, \"identifier\"), text(c, o).\nLong(c) :- kind(c, \"call\"), named(o), option(o, \"true\").");
+    let in_a_count = rule(".decl limit_rule(o: symbol, d: number)\nlimit_rule(\"max\", 3).\n.decl counted(o: symbol, n: number)\ncounted(o, n) :- option(o, _), n = count : { limit_rule(o, _) }.\nLong(c) :- kind(c, \"call\"), counted(_, n), n > 0.");
+    let declared = rule(".options {\"max\": {\"type\": \"integer\", \"default\": 3}}\nLong(c) :- kind(c, \"call\"), option(\"max\", \"3\").");
+    let files = [("facts.rerail", &by_facts), ("none.rerail", &no_facts), ("rule.rerail", &by_a_rule), ("count.rerail", &in_a_count), ("declared.rerail", &declared)];
+    let mut written: Vec<(&str, &str)> = files.iter().map(|(name, text)| (*name, text.as_str())).collect();
+    written.push(("lib/limits.rerail", LIMITS));
+    let root = folder("rr-host-describe-read", &written);
+    let rows = describe::describe(&files.map(|(name, _)| root.join(name)));
+    let _ = std::fs::remove_dir_all(&root);
+    let read = |k: usize| (rows[k]["options"].clone(), rows[k]["anyOption"].clone());
+    assert_eq!(read(0), (json!(["max", "maximum", "strict"]), json!(false)), "{:#}", rows[0]);
+    assert_eq!(read(1), (json!([]), json!(false)), "{:#}", rows[1]);
+    assert_eq!(read(2), (json!([]), json!(true)), "{:#}", rows[2]);
+    assert_eq!(read(3), (json!([]), json!(true)), "{:#}", rows[3]);
+    assert!(rows[4]["error"].as_str().is_some_and(|error| error.contains("it carries an `.options {…}` declaration")), "{:#}", rows[4]);
+    assert!(rows[0]["runSettings"].as_array().is_some_and(|names| names.contains(&json!("inputFiles")) && names.contains(&json!("phase_dir"))), "{:#}", rows[0]);
+}
+
+/// The names a policy reads by `option_item` alone are its list options: a value that is no list gives such a read no
+/// row. None where an `option` read's name cannot be listed, since that read may be any of them.
+#[test]
+fn describe_lists_the_options_a_rule_reads_only_as_lists() {
+    let rule = |body: &str| format!(".policy \"rr-host-lists\" revision 1\n.language python\n.mode log\n.violation Long(at: node) \"too long\"\n{body}\n");
+    let items = rule("Long(c) :- kind(c, \"call\"), text(c, x), option_item(\"allow\", _, x), option_item(\"both\", _, x), option(\"both\", _), !option(\"strict\", \"true\").");
+    let any = rule(".decl named(o: symbol)\nnamed(o) :- kind(c, \"identifier\"), text(c, o).\nLong(c) :- kind(c, \"call\"), text(c, x), option_item(\"allow\", _, x), named(o), option(o, \"true\").");
+    let root = folder("rr-host-describe-lists", &[("items.rerail", items.as_str()), ("any.rerail", any.as_str())]);
+    let rows = describe::describe(&[root.join("items.rerail"), root.join("any.rerail")]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!((rows[0]["options"].clone(), rows[0]["listOptions"].clone()), (json!(["allow", "both", "strict"]), json!(["allow"])), "{:#}", rows[0]);
+    assert_eq!((rows[1]["listOptions"].clone(), rows[1]["anyOption"].clone()), (json!([]), json!(true)), "{:#}", rows[1]);
+}
+
+/// Decision 0720 §1: the values a rule states an option takes, as `option_takes` facts, its library's among them, are
+/// listed, an included file's before the file's own; a file whose pattern is no regex the engine reads is refused, and
+/// one stating none lists none.
+#[test]
+fn describe_lists_the_values_a_rule_states_its_options_take() {
+    let rule = |body: &str| format!(".policy \"rr-host-takes\" revision 1\n.language python\n.mode log\n.violation Long(at: node) \"too long\"\n{body}\nLong(c) :- kind(c, \"call\"), option(\"max\", _).\n");
+    let library = "option_takes(\"max\", \"[1-9][0-9]*\", \"a whole number of at least 1\").\n";
+    let stated = rule("#include \"lib/takes.rerail\"\noption_takes(\"mode\", \"\\\"(?:strict|loose)\\\"\", \"\\\"strict\\\" or \\\"loose\\\"\").");
+    let none = rule("");
+    let unread = rule("option_takes(\"max\", \"[1-9\", \"a number\").");
+    let root = folder("rr-host-describe-takes", &[("lib/takes.rerail", library), ("stated.rerail", &stated), ("none.rerail", &none), ("unread.rerail", &unread)]);
+    let rows = describe::describe(&[root.join("stated.rerail"), root.join("none.rerail"), root.join("unread.rerail")]);
+    let _ = std::fs::remove_dir_all(&root);
+    let takes = |name: &str, pattern: &str, what: &str| json!({"name": name, "pattern": pattern, "what": what});
+    assert_eq!(
+        rows[0]["optionTakes"],
+        json!([takes("max", "[1-9][0-9]*", "a whole number of at least 1"), takes("mode", "\"(?:strict|loose)\"", "\"strict\" or \"loose\"")]),
+        "{:#}",
+        rows[0]
+    );
+    assert_eq!(rows[1]["optionTakes"], json!([]), "{:#}", rows[1]);
+    assert!(rows[2]["error"].as_str().is_some_and(|error| error.contains("option_takes(\"max\", \"[1-9\", …) gives no regex the engine reads")), "{:#}", rows[2]);
+}
+
+/// A policy given a value under a run setting's name does not run, and the others run without it: the value would be
+/// the run's own setting.
+#[test]
+fn a_policy_given_a_run_settings_name_as_an_option_does_not_run() {
+    let root = folder("rr-host-reserved", &[("a.py", "shout(1)\n")]);
+    let rules = folder("rr-host-reserved-rules", &[("lib/calls.rerail", CALLS), ("quieten.rerail", QUIETEN), ("shout.rerail", SHOUT)]);
+    let mut values = serde_json::Map::new();
+    values.insert(rules.join("quieten.rerail").display().to_string(), json!({"phase_dir": "elsewhere"}));
+    let result = run_with(&root, &[rules.join("quieten.rerail"), rules.join("shout.rerail")], Value::Object(values));
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let failures = result["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 1, "{result:#}");
+    assert!(failures[0]["policy"].as_str().unwrap().ends_with("quieten.rerail") && failures[0]["message"].as_str().unwrap().contains("a value for phase_dir, a run's own setting"), "{failures:?}");
+    let policies: Vec<&Value> = result["findings"].as_array().unwrap().iter().map(|finding| &finding["policy"]).collect();
+    assert_eq!(policies, [&json!("rr-host-shout")], "{result:#}");
+}
+
+/// A policy given, for an option it builds a regex's pattern from, text that is no regex the engine reads does not
+/// run, saying so: its test would match nothing, as if the option were unset. A pattern that reads runs.
+#[test]
+fn a_policy_given_no_regex_for_a_pattern_option_does_not_run() {
+    let rule = ".policy \"rr-host-pattern\" revision 1\n.language python\n.mode log\n.scope include \"**/*.py\"\n.violation Named(at: node) \"named\"\nNamed(c) :- kind(c, \"identifier\"), text(c, x), option(\"allowPattern\", p), match(cat(\"^(?:\", cat(p, \")\")), x).\n";
+    let root = folder("rr-host-pattern", &[("a.py", "ab = 1\n")]);
+    let rules = folder("rr-host-pattern-rules", &[("pattern.rerail", rule)]);
+    let given = |pattern: &str| {
+        let mut values = serde_json::Map::new();
+        values.insert(rules.join("pattern.rerail").display().to_string(), json!({"allowPattern": pattern}));
+        run_with(&root, &[rules.join("pattern.rerail")], Value::Object(values))
+    };
+    let (refused, read) = (given("(?<=a)b"), given("a."));
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let message = refused["failures"][0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("its option allowPattern is given \"(?<=a)b\", which is no regex the engine reads (look-around"), "{refused:#}");
+    assert_eq!(refused["findings"], json!([]), "{refused:#}");
+    assert_eq!((read["failures"].clone(), read["findings"].as_array().map(Vec::len)), (json!([]), Some(1)), "{read:#}");
+}
+
+/// Decision 0721: a request's tool calls reach every run of it, and a `.scope tool_calls` policy's finding is at its
+/// call: in no file, with no span, whatever files the root holds. A policy given option values runs apart and is given
+/// the calls too.
+#[test]
+fn a_requests_tool_calls_reach_a_tool_call_policy() {
+    let root = folder("rr-host-calls", &[("notes.txt", "git push\n")]);
+    let push = ".policy \"rr-host-push\" revision 1\n.scope tool_calls\n.violation Push(at: symbol) code \"no-push\" \"a push\"\nPush(c) :- tool_input(c, \"command\", s), match(\"(?s:.*)(?:git push)(?s:.*)\", s).\n";
+    let rules = folder("rr-host-calls-rules", &[("push.rerail", push), ("again.rerail", &push.replace("rr-host-push", "rr-host-push-again"))]);
+    let out = root.with_extension("out");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let calls = json!([{"id": "e1", "tool": "Bash", "input": {"command": "git push"}}, {"id": "e2", "tool": "Bash", "input": {"command": "ls"}}]);
+    let options = json!({rules.join("again.rerail").display().to_string(): {"strict": "true"}});
+    let request = json!({"root": root, "policies": [rules.join("push.rerail"), rules.join("again.rerail")], "out": out, "toolCalls": calls, "options": options});
+    let result: Value = serde_json::from_str(&run::run(&request.to_string()).unwrap()).unwrap();
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules), std::fs::remove_dir_all(&out));
+    assert_eq!(result["failures"], json!([]), "{result:#}");
+    let found: Vec<(Value, Value, Value, Value)> = result["findings"].as_array().unwrap().iter().map(|f| (f["policy"].clone(), f["code"].clone(), f["path"].clone(), f["span"].clone())).collect();
+    assert_eq!(found, [
+        (json!("rr-host-push"), json!("no-push"), json!(""), Value::Null),
+        (json!("rr-host-push-again"), json!("no-push"), json!(""), Value::Null),
+    ], "{result:#}");
+}
+
+/// `run::run` of `policies` over `root` given `files` (its `inputFiles`), its outputs under `root/../<root>.out`.
+fn run_given(root: &Path, policies: &[PathBuf], files: &[&str]) -> Value {
+    let out = root.with_extension("out");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let request = json!({"root": root, "policies": policies, "out": out, "inputFiles": files});
+    let result = run::run(&request.to_string()).unwrap();
+    let _ = std::fs::remove_dir_all(&out);
+    serde_json::from_str(&result).unwrap()
+}
+
+/// Each no-break space of a line, and each line, of the `.ts` and `.js` files in scope.
+const DIALECTS: &str = r#".policy "rr-host-dialects" revision 1
+.language typescript
+.mode steer
+.scope include "**/*.js", "**/*.ts"
+.violation P(at: span) code "p" "a no-break space"
+.violation Q(at: span) code "q" "a line"
+P(W) :- src_line(_, _, sp), match_all("(?<W>\\x{A0}+)", sp).
+Q(sp) :- src_line(_, _, sp).
+"#;
+
+/// A run given its files runs in the dialects they are of (`corpus::run_dialects`), and a run of one dialect reads a
+/// file of another as text, which that dialect's own run reports (decision 0337): a `.js` file given, beside a `.ts`
+/// file in scope it is not given, is one run's, each finding in it once and at its own span. Given both, each file's
+/// findings are still its own dialect's run's, once each.
+#[test]
+fn a_run_given_its_files_reads_each_in_its_own_dialect() {
+    let root = folder("rr-host-dialects", &[("x.ts", "interface I { x: number }\n"), ("y.js", "//\u{a0}\n")]);
+    let rules = folder("rr-host-dialects-rules", &[("dialects.rerail", DIALECTS)]);
+    let found = |result: &Value| -> Vec<(String, String, u64, u64)> {
+        let mut found: Vec<_> = result["findings"].as_array().unwrap().iter().map(|f| {
+            (f["code"].as_str().unwrap().to_owned(), f["path"].as_str().unwrap().to_owned(), f["span"]["startByte"].as_u64().unwrap(), f["span"]["endByte"].as_u64().unwrap())
+        }).collect();
+        found.sort();
+        found
+    };
+    let one = run_given(&root, &[rules.join("dialects.rerail")], &["y.js"]);
+    let both = run_given(&root, &[rules.join("dialects.rerail")], &["y.js", "x.ts"]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let y = [("p".to_owned(), "y.js".to_owned(), 2, 4), ("q".to_owned(), "y.js".to_owned(), 0, 4)];
+    assert_eq!((found(&one), &one["files"]), (y.to_vec(), &json!(1)), "{one:#}");
+    let x = ("q".to_owned(), "x.ts".to_owned(), 0, "interface I { x: number }".len() as u64);
+    assert_eq!(found(&both), [y[0].clone(), x, y[1].clone()], "{both:#}");
+}
+
+/// A run given its files reads those its policy's `.scope` selects, as a run over the listed corpus does: a file its
+/// `.scope exclude` names is not read when it is given.
+#[test]
+fn a_run_given_its_files_keeps_to_the_policys_scope() {
+    let root = folder("rr-host-given-scope", &[("a.py", "shout(1)\n"), ("vendor/b.py", "shout(2)\n")]);
+    let rules = folder("rr-host-given-scope-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT)]);
+    let result = run_given(&root, &[rules.join("shout.rerail")], &["a.py", "vendor/b.py"]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let paths: Vec<&str> = result["findings"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+    assert_eq!((paths, &result["files"]), (vec!["a.py"], &json!(1)), "{result:#}");
+}
+
+/// A run numbers an ECMAScript file's lines as ESLint does: U+2028 ends a line, so a node after one is on the next
+/// line, in the finding's `line` (from 1) and its span (from 0) alike.
+#[test]
+fn a_node_after_a_line_separator_is_on_the_next_line() {
+    let text = "var a = 1,\u{2028}c = 2;\n";
+    let root = folder("rr-host-separator", &[("a.js", text)]);
+    let policy = ".policy \"rr-host-separator\" revision 1\n.language typescript\n.mode steer\n.scope include \"**/*.js\"\n.violation C(at: node) code \"c\" \"c\"\nC(n) :- kind(n, \"identifier\"), text(n, \"c\").\n";
+    let rules = folder("rr-host-separator-rules", &[("c.rerail", policy)]);
+    let result = run_over(&root, &[rules.join("c.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let at = byte_offset(text, "c =");
+    let span = json!({"startByte": at, "endByte": at + 1, "startLine": 1, "startColumn": 0, "endLine": 1, "endColumn": 1});
+    assert_eq!((&result["findings"][0]["line"], &result["findings"][0]["span"]), (&json!(2), &span), "{result:#}");
+}
+
+/// A finding at a match span (no node) is on the line and at the column ESLint gives it: an ECMAScript file's lines
+/// end at `\r\n`, a lone `\r`, `\n`, U+2028 and U+2029, in the run (its `line`, from 1) as in the span (from 0).
+/// no-irregular-whitespace's cases: `foo<LS><LS>` has a finding on line 1 and one at line 2, column 1.
+#[test]
+fn a_match_span_is_on_eslints_line_and_column() {
+    let files = [
+        ("a.js", "var a = 'b',\u{2028}c = 'd',\ne = 'f'\u{2028}"),
+        ("b.js", "foo\u{2028}\u{2028}"),
+        ("c.js", "foo\u{2028}\n\u{2028}"),
+        ("d.js", "foo\u{b}\u{2028}\u{b}"),
+        ("e.js", "a\rb\u{a0};\n"),
+    ];
+    let root = folder("rr-host-match-separator", &files);
+    let policy = ".policy \"rr-host-match-separator\" revision 1\n.language typescript\n.mode steer\n.scope include \"**/*.js\"\n.violation P(at: span) code \"p\" \"p\"\nP(W) :- source(_, sp), match_all(\"(?<W>[\\\\x{0B}\\\\x{A0}]+|[\\\\x{2028}\\\\x{2029}])\", sp).\n";
+    let rules = folder("rr-host-match-separator-rules", &[("p.rerail", policy)]);
+    let result = run_over(&root, &[rules.join("p.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let mut found: Vec<(String, i64, i64, i64)> = result["findings"].as_array().unwrap().iter()
+        .map(|f| (f["path"].as_str().unwrap().to_owned(), f["line"].as_i64().unwrap(), f["span"]["startLine"].as_i64().unwrap(), f["span"]["startColumn"].as_i64().unwrap()))
+        .collect();
+    found.sort();
+    let want = [("a.js", 1, 0, 12), ("a.js", 3, 2, 7), ("b.js", 1, 0, 3), ("b.js", 2, 1, 0), ("c.js", 1, 0, 3), ("c.js", 3, 2, 0), ("d.js", 1, 0, 3), ("d.js", 1, 0, 4), ("d.js", 2, 1, 0), ("e.js", 2, 1, 1)];
+    assert_eq!(found, want.map(|(p, l, s, c)| (p.to_owned(), l, s, c)), "{result:#}");
+}
+
+/// An empty file has one line, empty: a finding at its line 1 is on line 1, column 1, as Ruff and ESLint report one
+/// (D104 on an empty `__init__.py`), in a Python document as in any other.
+#[test]
+fn an_empty_file_has_a_line_1() {
+    let root = folder("rr-host-empty", &[("pkg/__init__.py", ""), ("a.js", "")]);
+    let policy = |name: &str, language: &str, glob: &str| {
+        format!(".policy \"{name}\" revision 1\n.language {language}\n.mode steer\n.scope include \"{glob}\"\n.violation E(at: span) code \"e\" \"e\"\nE(@place(p, 1)) :- doc(_, p, _).\n")
+    };
+    let (py, js) = (policy("rr-host-empty-py", "python", "**/*.py"), policy("rr-host-empty-js", "typescript", "**/*.js"));
+    let rules = folder("rr-host-empty-rules", &[("py.rerail", py.as_str()), ("js.rerail", js.as_str())]);
+    let result = run_over(&root, &[rules.join("py.rerail"), rules.join("js.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let mut found: Vec<(String, Value)> = result["findings"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_owned(), json!([f["line"], f["span"]]))).collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let at_start = json!([1, {"startByte": 0, "endByte": 0, "startLine": 0, "startColumn": 0, "endLine": 0, "endColumn": 0}]);
+    assert_eq!(found, [("a.js".to_owned(), at_start.clone()), ("pkg/__init__.py".to_owned(), at_start)], "{result:#}");
 }

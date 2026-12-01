@@ -1,0 +1,1 @@
+A finding of a `.rerail` rule in a Vue component's `<script>` or template expression, or in a Blade view's PHP, now points at the code it is about instead of the start of its line, and a fix it offers there can be applied.

@@ -13,8 +13,6 @@
 //   src_env_shebang(d)       d's text starts with "#!/usr/bin/env" (ESLint reads the text without its byte order
 //                            mark)
 //   src_bom(d)               d's shebang comes after a byte order mark
-//   program_start(d, at)     where ESLint's Program node of d starts: its first token (comments and a shebang are
-//                            not part of it), or line 1 of an empty file
 //
 // Examples:
 //   n/hashbang              package.json { "bin": "./bin/cli.js" }: bin/cli.js needs `#!/usr/bin/env node`
@@ -27,7 +25,7 @@
 // gitignore's, read from those files, so it is native, like the package.json reader; no Datalog here. ECMAScript's
 // project reader makes it (`import_target::project`, decision 0710), for each file of the tree under a package.json.
 //
-// Builds on core only: doc, package_for, package_field, kind, text, col, first_token, @join, @place.
+// Builds on core only: doc, package_for, package_field, kind, text, col, @join, @place.
 
 .decl npm_ignored(path: symbol) by_path
 .input npm_ignored
@@ -54,14 +52,6 @@ src_shebang(d, t) :- node(d, h, "hash_bang_line", _, e), node(d, _, "program", _
 src_bom(d) :- kind(h, "hash_bang_line"), col(h, c), c > 0, docof(h, d).
 .decl src_env_shebang(d: number)
 src_env_shebang(d) :- src_shebang(d, t), prefix("#!/usr/bin/env", t).
-
-.decl program_start(d: number, at: loc)
-// Its first token starts its first child that is code (not a comment or the `#!` line).
-program_start(d, c) :- kind(p, "program"), docof(p, d), child(p, c, i), program_code(c),
-    i = min j : { child(p, x, j), program_code(x) }.
-program_start(d, @place(f, 1)) :- doc(d, f, _), kind(p, "program"), docof(p, d), count : { child(p, x, _), program_code(x) } = 0.
-.decl program_code(c: node)
-program_code(c) :- child(p, c, _), kind(p, "program"), !kind(c, "comment"), !kind(c, "hash_bang_line").
 
 // pkg_listed(d, opt). gitignore's rules: the last pattern that matches wins, and `!p` re-includes; a pattern with a
 // `/` before its end is anchored at the package root (a leading `/` only anchors), any other matches at any depth;

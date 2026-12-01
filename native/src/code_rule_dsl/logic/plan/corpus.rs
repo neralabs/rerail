@@ -326,10 +326,6 @@ pub struct Report {
     /// What the run consulted, as (what, path, digest): each workspace document's bytes, and what its requests read
     /// (`world::World::consulted`). A run whose consulted things are as they were derives the same (`unchanged`).
     pub(crate) consulted: Vec<(String, String, String)>,
-    /// Each document's rows of the per-file relations the requests' cone reads, as a digest, by path: node ids by
-    /// their rank in the document, so an edit that renumbers nodes and nothing else leaves it. Two runs whose
-    /// documents give the same digests, and whose requests are answered alike, load the same documents.
-    pub(crate) cone_inputs: BTreeMap<String, String>,
     /// An output that is not a union of file-local rows, if any. With none, each document's rows are its own,
     /// whatever else is read, and can be replaced on their own.
     pub(crate) not_per_document: Option<String>,
@@ -528,43 +524,6 @@ fn patched(old: &dyn crate::code_rule_dsl::facts::vtab::Source, plus: &dyn crate
     Arc::new(relation)
 }
 
-/// `Report::cone_inputs`: each document's rows of `per_file` (the exports held in memory, `exports`), by path. A value naming a node of the
-/// document is its rank among those its rows name; the rest (symbols, document keys, numbers) as they are.
-fn cone_digests<'a>(exports: &exports::Exports, per_file: &[String], locations: &BTreeMap<String, Vec<usize>>, program: &super::fields::Fields<'_>, docs: impl Iterator<Item = &'a (i64, String)>) -> Result<BTreeMap<String, String>> {
-    use sha2::{Digest, Sha256};
-    let mut by_doc: HashMap<i64, Vec<(usize, Vec<i64>)>> = HashMap::new();
-    for (i, rel) in per_file.iter().enumerate() {
-        let Some(at) = locations.get(rel).and_then(|l| l.first().copied()) else { continue };
-        let width = program.arity(rel).unwrap_or(0);
-        exports.visit(rel,width,|row| {
-            by_doc.entry(memo::document_of(row[at])).or_default().push((i,row.to_vec()));
-        });
-    }
-    let mut out = BTreeMap::new();
-    for (d, path) in docs {
-        let mut rows = by_doc.remove(d).unwrap_or_default();
-        let nodes: BTreeSet<i64> = rows.iter().flat_map(|(_, r)| r.iter().copied()).filter(|v| *v >= 1 << 32 && v >> 32 == *d).collect();
-        let rank: HashMap<i64, i64> = nodes.into_iter().enumerate().map(|(k, v)| (v, -1 - k as i64)).collect();
-        for (_, r) in &mut rows {
-            for v in r.iter_mut() {
-                if let Some(k) = rank.get(v) {
-                    *v = *k;
-                }
-            }
-        }
-        rows.sort();
-        let mut h = Sha256::new();
-        for (i, r) in &rows {
-            h.update((*i as u64).to_le_bytes());
-            for v in r {
-                h.update(v.to_le_bytes());
-            }
-        }
-        out.insert(path.clone(), h.finalize().iter().map(|b| format!("{b:02x}")).collect());
-    }
-    Ok(out)
-}
-
 pub mod session;
 
 /// Runs `program` (`.rerail` text, `logic::rr`) over the files T's `t_facts` names under `root`, in native `modes`, with `nearest`
@@ -712,6 +671,12 @@ impl<'a> Texts<'a> {
     }
 }
 
+/// How many programs the process keeps combined, prepared and planned (`combine_keyed`, `keep_prepared`,
+/// `choices::keep`): every program a resident session's check runs (decision 0727), its phases' and its constants' runs
+/// among them, so that a check after an edit combines, prepares and plans none again. A cache past its bound is cleared
+/// whole: at 32 and 16 the Python pack's check, about 60 programs, cleared them at every check (decision 0728).
+pub(in crate::code_rule_dsl) const PROGRAMS_KEPT: usize = 128;
+
 /// `combine`, the texts' include graphs' digests given (`Texts::graphs`), each program given the rows `extra` adds
 /// (`added::Added`), with the digest of its texts, messages masked (`masked`, decision 0225 §3), and those rows
 /// (`texts_digest`) it is kept by: a run keys what it prepares by the same digest. `read` is the program the one text
@@ -719,9 +684,8 @@ impl<'a> Texts<'a> {
 fn combine_keyed(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32]>], extra: &added::Added, read: Option<&front::Program>, lists: &front::Lists) -> Result<(front::Program, [u8; 32])> {
     use std::sync::{Mutex, OnceLock};
     // A function of the texts alone (`rr::parse` reads no file), so kept for the process by their digest: a session or
-    // a test that runs one program over many roots parses and hides it once. A few programs at a time are kept.
+    // a test that runs one program over many roots parses and hides it once.
     static COMBINED: OnceLock<Mutex<HashMap<[u8; 32], front::Program>>> = OnceLock::new();
-    const KEPT: usize = 32;
     let key = texts_digest(masked, graphs, extra);
     let cache = COMBINED.get_or_init(Default::default);
     if let Some(program) = cache.lock().expect("the combined programs").get(&key) {
@@ -734,7 +698,7 @@ fn combine_keyed(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32]>]
     let one = read.filter(|_| programs.len() == 1);
     let program = combine_stored(programs, extra, &key, lists, one)?;
     let mut kept = cache.lock().expect("the combined programs");
-    if kept.len() >= KEPT {
+    if kept.len() >= PROGRAMS_KEPT {
         kept.clear();
     }
     kept.insert(key, program.clone());
@@ -1203,7 +1167,7 @@ fn dump_split(path: &std::path::Path, split: &crate::code_rule_dsl::typing::file
 /// The prepared programs kept in the process, by program key, given to `f`: a few of each, one per store whose atoms
 /// it holds (`interned`), so a process serving two stores (a session's and another run's) does not prepare again on
 /// each switch. A test's are its own thread's: tests run side by side, and one filling the cache clears it
-/// (`PREPARED_KEPT`) under another that expects its program kept (`prepared::tests`).
+/// (`PROGRAMS_KEPT`) under another that expects its program kept (`prepared::tests`).
 pub fn with_prepared<R>(f: impl FnOnce(&mut HashMap<[u8; 32], Vec<Arc<Prepared>>>) -> R) -> R {
     #[cfg(not(any(test, feature = "test-hooks")))]
     {
@@ -1219,15 +1183,13 @@ pub fn with_prepared<R>(f: impl FnOnce(&mut HashMap<[u8; 32], Vec<Arc<Prepared>>
     }
 }
 
-/// A few prepared programs at a time are kept.
-const PREPARED_KEPT: usize = 16;
-/// And a few stores' of each.
+/// A few stores' of each prepared program kept (`PROGRAMS_KEPT` programs).
 const PREPARED_STORES: usize = 4;
 
 /// Keeps `p`, prepared under `key`, first among that key's.
 fn keep_prepared(key: [u8; 32], p: Arc<Prepared>) {
     with_prepared(|kept| {
-        if !kept.contains_key(&key) && kept.len() >= PREPARED_KEPT {
+        if !kept.contains_key(&key) && kept.len() >= PROGRAMS_KEPT {
             kept.clear();
         }
         let all = kept.entry(key).or_default();
@@ -2938,6 +2900,17 @@ fn compose_messages(part: &output::Rows, holes: usize, templates: &HashMap<(Stri
     composed
 }
 
+/// Whether a run keeps its statistics by file (decision 0096 §3, `keptstats::Keeper`): a memoised run that holds base
+/// relations for its cross-file part (`stored_none`: it holds none), or a session's that exports rows to it
+/// (`exports_none`: it exports none). A session's keeper counts the exports by file too (0096 step 3), so an unchanged
+/// file's memo hit holds no export row again: with no base relation held, a session's run replayed every hit's export
+/// rows at every run (64 MB of values, 0.8 s, in the JavaScript pack's run over a 600-file tree), edit or none
+/// (decision 0728). `RERAIL_STATS_KEEP=off` measures them as before.
+fn keeps_statistics(memoised: bool, stored_none: bool, session: bool, exports_none: bool) -> bool {
+    let held = !stored_none || (session && !exports_none);
+    memoised && held && std::env::var("RERAIL_STATS_KEEP").map_or(true, |v| v != "off")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_observed(
     given: &Texts<'_>,
@@ -3217,21 +3190,7 @@ fn run_observed(
         }
         None => {
             let (files, label) = if let Some(supplied) = options.get("inputFiles") {
-                let supplied = supplied.as_array().ok_or_else(|| Error::Plan("inputFiles must be a list of relative document paths".to_owned()))?;
-                let files = supplied.iter().map(|value| {
-                    let path = value.as_str().ok_or_else(|| Error::Plan("inputFiles must contain strings".to_owned()))?;
-                    if path.is_empty() || Path::new(path).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-                        return Err(Error::Plan(format!("inputFiles: invalid relative path {path:?}")));
-                    }
-                    Ok(path.to_owned())
-                }).collect::<Result<Vec<_>>>()?;
-                let label = match language.as_deref() {
-                    Some(name) if let Some(label) = crate::code_rule_dsl::language::label_named(name) => label,
-                    Some(other) => return Err(Error::Plan(format!("explicit input batch: unsupported corpus language {other:?}"))),
-                    None if files.iter().filter(|p| p.ends_with(".rs")).count() > files.len() / 2 => "rust",
-                    None => "python",
-                };
-                (files, label)
+                supplied_documents(supplied, &prog, language.as_deref(), options)?
             } else {
                 let (files, label) = match listing.take() {
                     Some(listed) => listed,
@@ -4535,7 +4494,6 @@ fn run_observed(
     // What loading made: each loaded document (key, path), and the rows the rest of the cross-file part reads of the
     // cone and of the answers.
     let mut loaded_docs: Vec<(i64, String)> = Vec::new();
-    let mut cone_inputs: BTreeMap<String, String> = BTreeMap::new();
     let no_loads = options.get("phase_no_loads").and_then(serde_json::Value::as_bool) == Some(true);
     let mut loading_rows: Vec<(String, Vec<Vec<i64>>)> = Vec::new();
     let mut cone_kept: Option<(usize, usize)> = None;
@@ -4547,7 +4505,7 @@ fn run_observed(
     // A session's base relations' statistics, kept by file across its runs (decision 0096 §3): each with every column
     // `input_columns` names. `RERAIL_STATS_KEEP=off` measures them as before.
     // Without a session, the tape cache's memo keeps them: read from the blob the last run of this plan wrote.
-    let keeping = memoised && !stored.is_empty() && std::env::var("RERAIL_STATS_KEEP").map_or(true, |v| v != "off");
+    let keeping = keeps_statistics(memoised, stored.is_empty(), session.is_some(), split.exports.is_empty());
     // The space's last program (`memo::last_program`) is this run's already: "none" is marked only before the run's
     // first entry is written, and the program again at its end only then. A run that writes no entry writes neither
     // (decision 0250; the run after a cold one wrote both).
@@ -7433,15 +7391,11 @@ fn run_observed(
                 loading_rows.push((rel, rows));
             }
         }
-        // Every file seen: the keeper ends here, so the digests read the run's exports (the counted ones).
+        // Every file seen: the keeper ends here.
         finished = Some(finish()?);
-        cone_inputs = cone_digests(&exports.borrow(), &per_file, &split.locations, &pf, docs.iter().chain(&loaded_docs))?;
         let summary = world.summary(pauses);
         consulted.extend(world.consulted());
         crate::code_rule_dsl::logic::profile::decision("file system and loaded documents (t21)", || summary);
-    } else {
-        // No requests: no cone, so each document reads into it nothing.
-        cone_inputs = docs.iter().map(|(_, p)| (p.clone(), String::new())).collect();
     }
     close_workers();
     // The builder ends with its channel.
@@ -9460,7 +9414,7 @@ fn run_observed(
     if !nested && !phase0::active() {
         crate::code_rule_dsl::logic::profile::run_ends(crate::code_rule_dsl::logic::profile::snapshot());
     }
-    let report = Report { settings: (!settings_scopes.is_empty()).then(|| settings.all()), phases, phase_instructions, phase_clock, files: docs.len(), nodes, native: native.len(), rows, chunks, typing: typed, text: (vocabulary.tests.len(), tested, text_cpu), phase_runs, memo: (memo_hits, memo_unattributed), memo_partial: partial_hits.load(std::sync::atomic::Ordering::Relaxed), memo_kept, cross: cross_counts, prepared: origin, cross_strata, cross_kept, cone_kept, cone_rounds, cross_maintained: (cross_maintained, cross_recursive, cross_derived_again), cross_quiet, cross_changed, cross_again, cross_delta_counts, consulted, cone_inputs, not_per_document, files_observed: Default::default(), plans: std::iter::once(memo::plan_digest(&memo_program)).chain(program_plans.iter().copied()).chain(part_keys.into_inner().expect("the parts' keys")).chain(nested_plans).collect() };
+    let report = Report { settings: (!settings_scopes.is_empty()).then(|| settings.all()), phases, phase_instructions, phase_clock, files: docs.len(), nodes, native: native.len(), rows, chunks, typing: typed, text: (vocabulary.tests.len(), tested, text_cpu), phase_runs, memo: (memo_hits, memo_unattributed), memo_partial: partial_hits.load(std::sync::atomic::Ordering::Relaxed), memo_kept, cross: cross_counts, prepared: origin, cross_strata, cross_kept, cone_kept, cone_rounds, cross_maintained: (cross_maintained, cross_recursive, cross_derived_again), cross_quiet, cross_changed, cross_again, cross_delta_counts, consulted, not_per_document, files_observed: Default::default(), plans: std::iter::once(memo::plan_digest(&memo_program)).chain(program_plans.iter().copied()).chain(part_keys.into_inner().expect("the parts' keys")).chain(nested_plans).collect() };
     handed.succeeded();
     Ok(report)
 }
@@ -10374,11 +10328,12 @@ fn json_scopes(policies: &[serde_json::Value]) -> Option<Vec<(Vec<String>, Vec<S
 }
 
 /// The dialects a run of `program` reads, when its `.language` names a language of several (TypeScript's: `.ts`,
-/// `.tsx` and `.js` files): those with files under `root` in the program's scope, the named one first. A program is
-/// lowered for one dialect (its kind names are that grammar's ids), so each is a run of its own, which reads the
-/// others' files as text (`lane::text_dialects`). Empty when the language has one dialect: the run reads it as before.
+/// `.tsx` and `.js` files): those with files in the program's scope among the run's (`run_listing`), the named one
+/// first. A program is lowered for one dialect (its kind names are that grammar's ids), so each is a run of its own,
+/// which reads the others' files as text (`lane::text_dialects`). Empty when the language has one dialect: the run
+/// reads it as before.
 pub fn run_dialects(root: &Path, prog: &front::Program, options: &serde_json::Value) -> Result<Vec<&'static str>> {
-    run_dialects_in(&|| corpus_files(root), prog, options)
+    run_dialects_in(&|| run_listing(root, options), prog, options)
 }
 
 /// [`run_dialects`] over a corpus listing `files` makes (once, for many programs).
@@ -10628,6 +10583,59 @@ pub fn corpus_files(root: &Path) -> Result<CorpusFiles> {
     let mut found = classified(corpus_paths(root)?);
     sample(&mut found);
     Ok(found)
+}
+
+/// The files a run of `options` reads before its scope: the `inputFiles` it is given (it reads those alone), else the
+/// corpus under `root` (`corpus_files`).
+pub fn run_listing(root: &Path, options: &serde_json::Value) -> Result<CorpusFiles> {
+    match options.get("inputFiles").and_then(serde_json::Value::as_array) {
+        Some(files) => Ok(classified(files.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect())),
+        None => corpus_files(root),
+    }
+}
+
+/// A run's documents when it is given its files (`inputFiles`: `supplied`), in the order given, and the grammar it
+/// parses them in (`supplied_label`). The program's `.scope` selects among them as it does among a listed corpus's
+/// files (`policies_scope`); a file of no grammar is the caller's to send, read as text with no `.scope text` glob.
+/// Of a run of one dialect of a language of several, the other dialects' files are read as text and reported by
+/// their own runs (`lane::with_other_dialects`), as a listed corpus's are.
+fn supplied_documents(supplied: &serde_json::Value, prog: &front::Program, language: Option<&str>, options: &serde_json::Value) -> Result<(Vec<String>, &'static str)> {
+    let mut files = supplied_paths(supplied)?;
+    let label = supplied_label(language, &files)?;
+    let doc_scopes = prog.doc_scopes.clone().or_else(|| json_scopes(&prog.policies));
+    if doc_scopes.is_some() {
+        let scopes = front::resolve_scopes(&doc_scopes, options);
+        files.retain(|p| front::in_doc_scopes(&scopes, p));
+    }
+    // Only the run's record of the other dialects' files it reads as text is wanted, not the listing it returns.
+    let _ = lane::with_other_dialects(classified(files.clone()), options);
+    Ok((files, label))
+}
+
+/// A run's `inputFiles` (`supplied`): each a path relative to the root, below it.
+fn supplied_paths(supplied: &serde_json::Value) -> Result<Vec<String>> {
+    let supplied = supplied.as_array().ok_or_else(|| Error::Plan("inputFiles must be a list of relative document paths".to_owned()))?;
+    supplied
+        .iter()
+        .map(|value| {
+            let path = value.as_str().ok_or_else(|| Error::Plan("inputFiles must contain strings".to_owned()))?;
+            if path.is_empty() || Path::new(path).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+                return Err(Error::Plan(format!("inputFiles: invalid relative path {path:?}")));
+            }
+            Ok(path.to_owned())
+        })
+        .collect()
+}
+
+/// The grammar a run given its `files` parses them in: its `.language`'s (`language`), else Rust's where most of them
+/// are `.rs` files, else Python's.
+fn supplied_label(language: Option<&str>, files: &[String]) -> Result<&'static str> {
+    Ok(match language {
+        Some(name) if let Some(label) = crate::code_rule_dsl::language::label_named(name) => label,
+        Some(other) => return Err(Error::Plan(format!("explicit input batch: unsupported corpus language {other:?}"))),
+        None if files.iter().filter(|p| p.ends_with(".rs")).count() > files.len() / 2 => "rust",
+        None => "python",
+    })
 }
 
 /// `paths` by grammar, each sorted; a path of no grammar is text, but a hidden file (`.env`, `.hidden.md`), as in W.

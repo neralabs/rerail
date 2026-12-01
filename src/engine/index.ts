@@ -70,7 +70,9 @@ export { getLibraryRule, listLibraryRules, storeLibraryRule, upsertLibraryRule, 
 export { createdRulesDirectory, readCreatedRerailRule } from "./catalog/rerail-rules/created-rerail-rule.js";
 export { BLOCK_STEERS_NOTE, RULE_MODES, type RuleMode } from "./catalog/rule-mode.js";
 export {
+  listedDocumentPaths,
   loadRulePacks,
+  readRulePack,
   RULE_PACK_RULE_ID,
   type RulePack,
   type RulePackFile,
@@ -80,17 +82,23 @@ export {
   rulePackPackageSchema,
   RULE_RISKS,
 } from "./catalog/rule-packs.js";
+export { portsOf } from "./catalog/lint-config/linter-config.js";
+export { readRepositoryLintConfig } from "./catalog/lint-config/repository-lint-config.js";
 export { type ConversationRule, parseConversationRule } from "./catalog/rule-schema.js";
 export { engineRegexIssues, type RegexIssue } from "./catalog/rule-regexes.js";
-export { type JsonRuleDocument, type RuleDocument, type StoredLibraryDocument, SqliteRuleStore } from "./catalog/rule-store.js";
+export { type JsonRuleDocument, type RuleDocument, ruleKindOf, type StoredLibraryDocument, SqliteRuleStore } from "./catalog/rule-store.js";
 export {
   describeRerailRules,
   RERAIL_DOCUMENT_EXTENSION,
+  RERAIL_SUPPRESS_KEYS,
+  rerailCallsOf,
+  rerailPartMismatch,
   unsupportedRerailRule,
   type RerailDescription,
   type RerailRule,
 } from "./catalog/rerail-rules/rerail-rule.js";
-export { runRerailPolicies, type RrDescription, type RrFinding, type RrRunOutcome } from "./rr/rr-runner.js";
+export { runRerailPolicies, type RrDescription, type RrFinding, type RrRunOutcome, type RrToolCall } from "./rr/rr-runner.js";
+export { rerailToolCallFindings, type RerailToolCallRule } from "./rr/rr-tool-calls.js";
 export { CodeRuleBridge } from "./code-rule/code-rule-bridge.js";
 export { RepositoryWorktreeWalks } from "./code-rule/worktree-walks.js";
 export {

@@ -352,7 +352,7 @@ pub mod tests {
     fn rule_files_with_tests_are_the_engines() {
         let machine = crate::compile_with(rerail_compiler::bitlex_masks::Shape::Machine).expect("compiles as one machine");
         for src in [
-            include_str!("../../../../docs/rule-syntax/packs/python/bandit-b101-assert-used.rerail"),
+            include_str!("../../../../packs/python/rules/bandit-b101-assert-used.rerail"),
             include_str!("../../../../docs/rule-syntax/spikes/rr-tests/print-calls.rerail"),
         ] {
             assert!(src.contains(".test "));

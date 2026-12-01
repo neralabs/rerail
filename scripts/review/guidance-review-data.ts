@@ -2,16 +2,19 @@
  * The data behind the guidance review (`just rerail-guidance-review`): every rule of every rule pack under packs/,
  * shipped and candidate, with its details, the cases it was run on, and the steer each case gives the coding agent.
  *
- * Cases come from the rule's `examples` in pack.json and from its upstream fixtures, run through the native engine
- * the way the conformance runner runs them (conformance/languages/runner.ts). Each caught case's guidance is
- * `renderSteer`'s output for that file's violations: the block the coding agent reads after an edit, verbatim.
+ * Cases come from the rule's `examples` in pack.json and from its upstream fixtures, run the way the conformance
+ * runner runs them (conformance/languages/runner.ts): a JSON document through the native engine, a rule written in
+ * `.rerail` through the product's `.rerail` runner (a child process per run), its fixture units in batches. Each caught
+ * case's guidance is `renderSteer`'s output for that file's violations: the block the coding agent reads after an
+ * edit, verbatim.
  *
  *   node --import tsx scripts/review/guidance-review-data.ts [--pack <id>]... [--out <file>]
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import {
@@ -21,9 +24,14 @@ import {
   loadNativeBinding,
   renderSteer,
   RULE_MODES,
+  runRerailPolicies,
   type CodeRuleSourceLanguage,
   type CodeRuleViolation,
   type NativeCompiledCodeRuleDsl,
+  type RrDescription,
+  type RrFinding,
+  type RrRunOutcome,
+  type RuleMode,
 } from "../../src/engine/index.js";
 import { capabilitiesJson } from "../../conformance/engine.js";
 import {
@@ -137,6 +145,10 @@ export interface ReviewRule {
   document: string;
   upstream: { tool: string; rule: string } | null;
   scope: { include: string[]; exclude: string[] };
+  /**
+   * A JSON document's every violation message; a `.rerail` rule's, the messages its findings in these cases carry (it
+   * builds its messages as it runs).
+   */
   messages: string[];
   counts: { caught: number; extra: number; missed: number; units: number };
   compileError: string | null;
@@ -162,6 +174,8 @@ export interface ReviewData {
 interface PackJsonRule {
   id: string;
   document: string;
+  /** A `.rerail` rule's other documents (decision 0721). */
+  parts?: string[];
   title: string;
   group?: string;
   on?: boolean;
@@ -234,10 +248,17 @@ interface Compiled {
   packRule: PackJsonRule | undefined;
   documentPath: string;
   document: RuleDocument;
-  text: string;
+  /** A JSON document's text, which its messages are read from; undefined for a `.rerail` rule. */
+  text: string | undefined;
+  /** A JSON document's executable. */
   compiled: NativeCompiledCodeRuleDsl | undefined;
+  /** A `.rerail` rule's documents (absolute paths: its file, then its parts), which the `.rerail` runner runs. */
+  rerail: readonly string[] | undefined;
   compileError: string | null;
 }
+
+/** A rule document as read: what {@link Compiled} holds of it. */
+type ReadRule = Pick<Compiled, "document" | "text" | "compiled" | "rerail" | "compileError">;
 
 interface PendingCase {
   kind: "caught" | "extra" | "missed" | "passes";
@@ -259,9 +280,84 @@ interface PackReview {
   readonly cases: Map<string, ReviewCase[]>;
   readonly counts: Map<string, ReviewRule["counts"]>;
   readonly pending: Map<string, PendingCase[]>;
+  /** The messages of each rule's findings in its cases, in the order they were found. */
+  readonly found: Map<string, string[]>;
 }
 
 type PageFailure = z.infer<typeof pageSchema>["failures"][number];
+
+/** What rules found on some files: their violations, and the failures of those that could not run. */
+interface RuleRun {
+  violations: CodeRuleViolation[];
+  failures: PageFailure[];
+}
+
+/** A `.rerail` finding as a violation of its rule (`policy`), at `mode`, as the audit records one (rr-violations.ts). */
+function rerailViolation(finding: RrFinding, mode: RuleMode): CodeRuleViolation {
+  return {
+    id: `${finding.policy}\0${finding.clause}\0${finding.path}\0${finding.span?.startByte ?? 0}`,
+    ruleId: finding.policy,
+    clauseId: finding.clause,
+    code: finding.code,
+    mode,
+    message: finding.message,
+    path: finding.path,
+    ...(finding.span === null ? {} : { span: finding.span }),
+    captures: {},
+    variables: {},
+    ...(finding.fix === null ? {} : { fix: finding.fix }),
+  };
+}
+
+/** Why a `.rerail` run that gave no findings stopped: it failed, or was killed past a budget. */
+function stoppedRun(outcome: Exclude<RrRunOutcome, { status: "completed" }>): string {
+  return outcome.status === "failed" ? `The .rerail run failed: ${outcome.message}` : `The .rerail run was stopped (${outcome.reason}) after ${outcome.wallMs} ms`;
+}
+
+/**
+ * The `.rerail` rules of `entries` run together by the product's `.rerail` runner over `inputFiles` of the folder
+ * `root`: each finding in a file a violation of its rule, each policy the run could not run a failure of its rule, and
+ * every rule's failure when the run gave nothing.
+ */
+async function runRerail(entries: readonly Compiled[], root: string, inputFiles: readonly string[]): Promise<RuleRun> {
+  const byPolicy = new Map(entries.flatMap(entry => (entry.rerail ?? []).map(path => [resolve(path), entry] as const)));
+  const outcome = await runRerailPolicies({ root, policies: [...byPolicy.keys()], inputFiles: [...inputFiles] });
+  if (outcome.status !== "completed") {
+    const message = stoppedRun(outcome);
+    return { violations: [], failures: entries.map(entry => ({ ruleId: entry.document.id, code: "adapter-error", message })) };
+  }
+  const modes = new Map(entries.map(entry => [entry.document.id, (entry.document.mode ?? "steer") as RuleMode]));
+  return {
+    violations: outcome.findings.flatMap(finding => {
+      const mode = modes.get(finding.policy);
+      return mode === undefined || finding.path === "" ? [] : [rerailViolation(finding, mode)];
+    }),
+    failures: outcome.failures.map(failure => ({
+      ruleId: failure.policy === null ? undefined : byPolicy.get(resolve(failure.policy))?.document.id,
+      code: "adapter-error",
+      message: `The .rerail engine could not run this rule: ${failure.message}`,
+    })),
+  };
+}
+
+/** `entry`'s `.rerail` rule run on a repository of `file` alone, written to a new folder that is removed after. */
+async function runRerailAlone(entry: Compiled, file: SourceFile): Promise<RuleRun> {
+  const root = mkdtempSync(join(tmpdir(), "rerail-guidance-example-"));
+  try {
+    mkdirSync(dirname(join(root, file.path)), { recursive: true });
+    writeFileSync(join(root, file.path), file.source);
+    return await runRerail([entry], root, [file.path]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+/** `entry`'s rule run on `file` alone: its compiled JSON document, or its `.rerail` rule. */
+async function runAlone(entry: Compiled, file: SourceFile): Promise<RuleRun> {
+  if (entry.compiled === undefined) return runRerailAlone(entry, file);
+  const result = await evaluate([entry.compiled], [file]);
+  return { violations: result.violations as CodeRuleViolation[], failures: result.failures };
+}
 
 function compileText(runtime: ReturnType<typeof loadNativeBinding>["CodeRuleDslRuntime"], text: string): Pick<Compiled, "compiled" | "compileError"> {
   try {
@@ -271,7 +367,31 @@ function compileText(runtime: ReturnType<typeof loadNativeBinding>["CodeRuleDslR
   }
 }
 
-/** Every rule document of the pack, compiled once each: conformance.json's rules, pack.json's, then the candidates. */
+/**
+ * A `.rerail` rule of `documents` (absolute paths) as the engine reads it (`describeRr`, nothing run), as the
+ * conformance runner reads one: its first document's id, mode, description and scope, or the first error.
+ */
+function rerailRule(runtime: ReturnType<typeof loadNativeBinding>["CodeRuleDslRuntime"], documents: readonly string[]): ReadRule {
+  const described = JSON.parse(runtime.describeRr(JSON.stringify(documents))) as RrDescription[];
+  const failed = described.find(row => !row.ok);
+  const first = described[0];
+  if (failed !== undefined || first === undefined || !first.ok) {
+    const compileError = failed !== undefined && !failed.ok ? failed.error : "the engine read none of its documents";
+    return { document: { id: basename(documents[0] ?? "", ".rerail") }, text: undefined, compiled: undefined, rerail: undefined, compileError };
+  }
+  const { id, mode, description, scope } = first;
+  const document = { id, mode, ...(description === null ? {} : { description }), scope: { include: scope.include, exclude: scope.exclude } };
+  return { document, text: undefined, compiled: undefined, rerail: documents, compileError: null };
+}
+
+/** The rule at `document` of the pack in `directory`: a JSON document, compiled, or a `.rerail` rule with its `parts`. */
+function readRule(runtime: ReturnType<typeof loadNativeBinding>["CodeRuleDslRuntime"], directory: string, document: string, parts: readonly string[]): ReadRule {
+  if (extname(document) === ".rerail") return rerailRule(runtime, [document, ...parts].map(path => join(directory, documentPath(path))));
+  const text = readFileSync(join(directory, document), "utf8");
+  return { document: JSON.parse(text) as RuleDocument, text, ...compileText(runtime, text), rerail: undefined };
+}
+
+/** Every rule document of the pack, read once each: conformance.json's rules, pack.json's, then the candidates. */
 function compiledEntries(directory: string, loaded: LoadedPack | undefined, packRules: readonly PackJsonRule[]): Compiled[] {
   const runtime = loadNativeBinding().CodeRuleDslRuntime;
   const byDocument = new Map(packRules.map(rule => [documentPath(rule.document), rule]));
@@ -281,8 +401,9 @@ function compiledEntries(directory: string, loaded: LoadedPack | undefined, pack
     const document = documentPath(path);
     if (seen.has(document)) return;
     seen.add(document);
-    const text = readFileSync(join(directory, document), "utf8");
-    entries.push({ rule, packRule: byDocument.get(document), documentPath: document, document: JSON.parse(text) as RuleDocument, text, ...compileText(runtime, text) });
+    const packRule = byDocument.get(document);
+    const parts = packRule?.parts ?? loaded?.parts.get(document) ?? [];
+    entries.push({ rule, packRule, documentPath: document, ...readRule(runtime, directory, document, parts) });
   };
   for (const rule of loaded?.pack.rules ?? []) add(rule, rule.policy);
   for (const rule of packRules) add(undefined, rule.document);
@@ -312,19 +433,27 @@ function caseOf(id: string, kind: ReviewCase["kind"], file: SourceFile, violatio
   };
 }
 
+/** Records `item` as one of rule `id`'s cases, and the messages of its `violations` among the rule's found ones. */
+function recordCase(review: PackReview, id: string, item: ReviewCase, violations: readonly CodeRuleViolation[]): void {
+  review.cases.get(id)?.push(item);
+  const found = review.found.get(id) ?? [];
+  for (const { message } of violations) if (!found.includes(message)) found.push(message);
+  review.found.set(id, found);
+}
+
 /** pack.json's examples of a rule: the caught case and the case that passes, each run alone. */
 async function addExampleCases(review: PackReview, entry: Compiled): Promise<void> {
   const examples = entry.packRule?.examples;
-  if (examples === undefined || entry.compiled === undefined) return;
+  if (examples === undefined || (entry.compiled === undefined && entry.rerail === undefined)) return;
   for (const [kind, example] of [["example", examples.caught], ["passes", examples.passes]] as const) {
     const path = example.path ?? "example";
     const language = languageFor(path);
     if (language === undefined) continue;
     const file = { path, language, source: example.text };
-    const result = await evaluate([entry.compiled], [file]);
-    const violations = result.violations.filter(item => item.ruleId === entry.document.id) as CodeRuleViolation[];
+    const result = await runAlone(entry, file);
+    const violations = result.violations.filter(item => item.ruleId === entry.document.id);
     const failures = result.failures.map(item => `${item.code}: ${item.message}`);
-    review.cases.get(entry.document.id)?.push(caseOf(entry.document.id, kind, file, violations, [], failures));
+    recordCase(review, entry.document.id, caseOf(entry.document.id, kind, file, violations, [], failures), violations);
   }
 }
 
@@ -401,15 +530,62 @@ function countUnit(review: PackReview, unitEntries: readonly Compiled[]): void {
   }
 }
 
-/** One fixture unit of a tool, run with the rules that cover it. */
-async function addFixtureUnit(review: PackReview, loaded: LoadedPack, tool: string, toolEntries: readonly Compiled[], expected: ReadonlyMap<string, ReadonlyMap<string, number[]>>, paths: readonly string[]): Promise<void> {
+/**
+ * The most fixture units one `.rerail` run reads, as the conformance runner's `RERAIL_BATCH_UNITS`: a run reads its
+ * policies once, which is most of a small unit's cost, so the units a set of `.rerail` rules covers run together.
+ */
+const RERAIL_BATCH_UNITS = 500;
+
+/** Fixture units whose `.rerail` rules (shipped, or candidates, alone) run together. */
+interface RerailBatch {
+  readonly entries: readonly Compiled[];
+  readonly units: (readonly string[])[];
+}
+
+/** The batches of a tool's fixture units: the one open for each set of rules, and all of them in order. */
+interface RerailBatches {
+  readonly open: Map<string, RerailBatch>;
+  readonly all: RerailBatch[];
+}
+
+/** Puts the unit at `paths` into the open batch of each group of `entries` (shipped and candidates apart), a new one once that holds `RERAIL_BATCH_UNITS`. */
+function queueRerailUnit(batches: RerailBatches, entries: readonly Compiled[], paths: readonly string[]): void {
+  const candidate = (entry: Compiled): boolean => entry.rule !== undefined && isCandidate(entry.rule);
+  for (const group of [entries.filter(entry => !candidate(entry)), entries.filter(candidate)]) {
+    if (group.length === 0) continue;
+    const key = group.map(entry => entry.document.id).join("\0");
+    let batch = batches.open.get(key);
+    if (batch === undefined || batch.units.length >= RERAIL_BATCH_UNITS) {
+      batch = { entries: group, units: [] };
+      batches.open.set(key, batch);
+      batches.all.push(batch);
+    }
+    batch.units.push(paths);
+  }
+}
+
+/** A batch's `.rerail` rules run once over every file of its units, each unit's files then recorded as its own unit's. */
+async function addRerailBatch(review: PackReview, loaded: LoadedPack, tool: string, batch: RerailBatch, expected: ReadonlyMap<string, ReadonlyMap<string, number[]>>): Promise<void> {
+  const run = { ...await runRerail(batch.entries, fixturesDirectory(loaded, tool), [...new Set(batch.units.flat())]), expected };
+  for (const files of batch.units.map(paths => unitFiles(loaded, tool, paths))) {
+    for (const entry of batch.entries) for (const file of files) recordFixtureFile(review, entry.document.id, entry.rule?.upstream.rule ?? "", file, run);
+  }
+}
+
+/** One fixture unit of a tool: its JSON rules run on it now, its `.rerail` rules queued into `batches`. */
+async function addFixtureUnit(
+  review: PackReview, loaded: LoadedPack, tool: string, toolEntries: readonly Compiled[], expected: ReadonlyMap<string, ReadonlyMap<string, number[]>>, paths: readonly string[],
+  batches: RerailBatches,
+): Promise<void> {
   const unitEntries = toolEntries.filter(entry => entry.rule !== undefined && paths.some(path => coversFixture(entry.rule as PackRule, path)));
   countUnit(review, unitEntries);
-  if (unitEntries.length === 0) return;
+  queueRerailUnit(batches, unitEntries.filter(entry => entry.rerail !== undefined), paths);
+  const json = unitEntries.filter(entry => entry.compiled !== undefined);
+  if (json.length === 0) return;
   const files = unitFiles(loaded, tool, paths);
   if (files.length === 0) return;
-  const run = { ...await evaluateUnit(unitEntries, files), expected };
-  for (const entry of unitEntries) {
+  const run = { ...await evaluateUnit(json, files), expected };
+  for (const entry of json) {
     for (const file of files) recordFixtureFile(review, entry.document.id, entry.rule?.upstream.rule ?? "", file, run);
   }
 }
@@ -419,9 +595,11 @@ async function addToolFixtures(review: PackReview, entries: readonly Compiled[],
   if (!existsSync(expectedPath)) return;
   const toolExpected = loadExpectedFindings(expectedPath) as FixtureExpectedFindings;
   if (toolExpected.source.kind !== "fixtures") return;
-  const toolEntries = entries.filter(entry => entry.rule?.upstream.tool === tool && entry.compiled !== undefined);
+  const toolEntries = entries.filter(entry => entry.rule?.upstream.tool === tool && (entry.compiled !== undefined || entry.rerail !== undefined));
   const expected = expectedLines(toolExpected.findings);
-  for (const unit of toolExpected.source.files) await addFixtureUnit(review, loaded, tool, toolEntries, expected, typeof unit === "string" ? [unit] : unit);
+  const batches: RerailBatches = { open: new Map(), all: [] };
+  for (const unit of toolExpected.source.files) await addFixtureUnit(review, loaded, tool, toolEntries, expected, typeof unit === "string" ? [unit] : unit, batches);
+  for (const batch of batches.all) await addRerailBatch(review, loaded, tool, batch, expected);
 }
 
 /** Each rule's cases: its own fixtures (written for this upstream rule) before ones written for another rule. */
@@ -431,30 +609,43 @@ function pickPendingCases(review: PackReview): void {
       const limit = kind === "caught" ? CAUGHT_CASES : OTHER_CASES;
       const kept = (review.cases.get(id) ?? []).filter(item => item.kind === kind).length;
       const picked = list.filter(item => item.kind === kind).sort((a, b) => Number(b.own) - Number(a.own)).slice(0, Math.max(0, limit - kept));
-      for (const item of picked) review.cases.get(id)?.push(caseOf(id, kind, item.file, item.mine, item.theirs, item.failures));
+      for (const item of picked) recordCase(review, id, caseOf(id, kind, item.file, item.mine, item.theirs, item.failures), item.mine);
     }
   }
 }
 
 const CASE_ORDER: Record<ReviewCase["kind"], number> = { example: 0, caught: 1, extra: 2, missed: 3, passes: 4 };
 
+/** What the rule's pack.json entry and its document state of it. */
+function statedDetails(entry: Compiled, candidate: boolean): Pick<ReviewRule, "title" | "description" | "on" | "mode" | "group" | "scope"> {
+  const { packRule, document } = entry;
+  return {
+    title: packRule?.title ?? (candidateTitle(entry.rule) || document.id),
+    description: document.description ?? "",
+    on: packRule?.on ?? !candidate,
+    mode: packRule?.mode ?? document.mode ?? "steer",
+    group: packRule?.group ?? null,
+    scope: { include: document.scope?.include ?? [], exclude: document.scope?.exclude ?? [] },
+  };
+}
+
 function reviewRuleOf(review: PackReview, pack: string, directory: string, entry: Compiled): ReviewRule {
   const id = entry.document.id;
-  const packRule = entry.packRule;
   const candidate = entry.rule === undefined ? entry.documentPath.startsWith("candidates/") : isCandidate(entry.rule);
+  const { title, description, on, mode, group, scope } = statedDetails(entry, candidate);
   const rule: Omit<ReviewRule, "digest"> = {
     id,
     pack,
-    title: packRule?.title ?? (candidateTitle(entry.rule) || id),
-    description: entry.document.description ?? "",
+    title,
+    description,
     candidate,
-    on: packRule?.on ?? !candidate,
-    mode: packRule?.mode ?? entry.document.mode ?? "steer",
-    group: packRule?.group ?? null,
+    on,
+    mode,
+    group,
     document: relative(RERAIL_ROOT, join(directory, entry.documentPath)),
     upstream: entry.rule === undefined ? null : entry.rule.upstream,
-    scope: { include: entry.document.scope?.include ?? [], exclude: entry.document.scope?.exclude ?? [] },
-    messages: messagesOf(JSON.parse(entry.text)),
+    scope,
+    messages: entry.text === undefined ? review.found.get(id) ?? [] : messagesOf(JSON.parse(entry.text)),
     counts: review.counts.get(id) ?? { caught: 0, extra: 0, missed: 0, units: 0 },
     compileError: entry.compileError,
     cases: (review.cases.get(id) ?? []).sort((a, b) => CASE_ORDER[a.kind] - CASE_ORDER[b.kind]),
@@ -478,6 +669,7 @@ async function packData(directory: string): Promise<ReviewPack | undefined> {
     cases: new Map(entries.map(entry => [entry.document.id, []])),
     counts: new Map(entries.map(entry => [entry.document.id, { caught: 0, extra: 0, missed: 0, units: 0 }])),
     pending: new Map(),
+    found: new Map(),
   };
   for (const entry of entries) await addExampleCases(review, entry);
   if (loaded !== undefined) await addFixtureCases(review, entries, loaded);

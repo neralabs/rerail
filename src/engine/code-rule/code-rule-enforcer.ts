@@ -51,6 +51,7 @@ import {
   type AuditMode,
   type AuditAttributed,
   type AuditOrigin,
+  type AuditOwner,
   type AuditResult,
   type AuditRuleProvenance,
   type AuditScope,
@@ -661,6 +662,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   readonly #followGitignore: boolean;
   readonly #openGitIgnore: (root: string) => NativeGitIgnoreMatcher | null;
   readonly #steerShell: SteerShell | undefined;
+  /** How long the session's boundaries wait for an edit's checks (`editCheckWaitMs`). */
+  readonly #editCheckWaitMs: number | undefined;
   /** Git's exclude stack for this checkout: undefined until first use, null outside Git or where it cannot be opened. */
   #gitIgnore: NativeGitIgnoreMatcher | null | undefined;
   /** The owner `#gitIgnore` was opened with: a new one (Git answered at last) opens it again. */
@@ -739,6 +742,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #evaluation = emptyEvaluation();
   /** The session's `.rerail` runs in this checkout (`#rerailRuns`). */
   #rerail: CheckoutRerailRuns | undefined;
+  /** Settles once `#rerail` has closed (`interrupt`): its session child, where this lane let the last hold go, exited. */
+  #rerailClosed: Promise<void> | undefined;
 
   constructor(
     catalog: CodeRuleDslCatalog,
@@ -769,6 +774,13 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       openGitIgnore?: (root: string) => NativeGitIgnoreMatcher | null;
       /** The shell the session's coding agent runs commands in, which a steer's command is written for (`steerShell`). */
       steerShell?: SteerShell | undefined;
+      /**
+       * How long the session's boundaries wait for an edit's checks: its host's cap. A `.rerail` check is waited for
+       * where the checkout's session ends one within it (`CheckoutRerailRuns.gather`). None for a session whose edits no
+       * boundary waits for (a headless scan makes none, the default): its checkout's `.rerail` rules open no resident
+       * session (decision 0727).
+       */
+      editCheckWaitMs?: number | undefined;
     },
   ) {
     this.#catalog = catalog;
@@ -784,6 +796,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#followGitignore = options.followGitignore ?? false;
     this.#openGitIgnore = options.openGitIgnore ?? (root => nativeGitAccess().openGitIgnoreMatcher(root));
     this.#steerShell = options.steerShell;
+    this.#editCheckWaitMs = options.editCheckWaitMs;
     this.#ownedAudits =
       options.audits === undefined
         ? new SqliteAuditStore(defaultRerailDatabasePath())
@@ -820,6 +833,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       audits: this.#audits,
       steerTarget: this.#steerTarget(this.#sessionId),
       nestedCheckouts: this.#nestedCheckouts,
+      editCheckWaitMs: this.#editCheckWaitMs,
     });
     return this.#rerail;
   }
@@ -929,6 +943,22 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
 
   /**
+   * Settles once the `.rerail` checks of this session's edits that may steer and that no boundary waited for have
+   * ended (`CheckoutRerailRuns.settleUnwaited`); never fails.
+   */
+  async settleUnwaitedChecks(): Promise<void> {
+    await this.#rerail?.settleUnwaited();
+  }
+
+  /**
+   * The run of the `.rerail` rules their last change started, for the boundary that read them
+   * (`CheckoutRerailRuns.takeRulesWarming`).
+   */
+  takeRulesWarming(): Promise<void> | undefined {
+    return this.#rerail?.takeRulesWarming();
+  }
+
+  /**
    * Waits until every accepted generated edit is checked and its findings published. With `steering`, only the edits that
    * may steer the session: a tool call's result waits for its own edit's check, not for a walk's `log` edits queued
    * around it, which steer no session.
@@ -994,6 +1024,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
         [failure("catalog", "adapter-error", errorMessage(error), undefined, "evaluate")],
       );
     }
+    // The checkout's `.rerail` session makes its first run of the rules now; the rules open once it has ended, or after
+    // a few seconds, the run going on in the background (decision 0727).
+    await this.#rerailRuns()?.open();
   }
 
   updateSettings(settings: Required<AuditSettings>): void {
@@ -1040,12 +1073,13 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const mode = batch.mode ?? this.#mode;
     const attributed = batch.attributed ?? {};
     const own = batch.edits.filter(edit => this.#ownsEdit(edit.path));
-    // The `.rerail` runs go on after the edit, on the files on disk: nothing here waits for them. Their audits and steers
-    // are the session's own, so a change no agent made (`unattributed`), or one only other sessions' agents claim, runs
-    // none of them.
-    const ownChange = attributed.attribution !== "unattributed"
-      && (attributed.claimants === undefined || attributed.claimants.some(claimant => claimant.sessionId === sessionId));
-    if (ownChange) this.#rerailRuns()?.gather(own, batch.revision, this.#scope, mode);
+    // The `.rerail` check of the edit runs in the checkout's session; its steer rides the edit's answer when it ends
+    // within the boundary's wait. A change no agent made (`unattributed`) is recorded as the repository's, as its JSON
+    // audit is, and steers no one; one only other sessions' agents claim is theirs to check.
+    if (attributed.attribution === "unattributed") this.#checkRerail(own, batch.revision, mode, "repository");
+    else if (attributed.claimants === undefined || attributed.claimants.some(claimant => claimant.sessionId === sessionId)) {
+      this.#checkRerail(own, batch.revision, mode, "session");
+    }
     if (this.#scope === "repository") return this.#auditRepositoryEdits(batch, mode, attributed);
     const scope = this.#scope;
     for (const edit of own.filter(edit => this.#readsPath(edit.path))) {
@@ -1142,6 +1176,15 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
         this.#release(stored);
       }
     }
+  }
+
+  /**
+   * The `.rerail` check of a batch's edits (`CheckoutRerailRuns.gather`), waited for as an edit's own check is where
+   * it may steer: a boundary's wait for the edit's checks waits for it too.
+   */
+  #checkRerail(edits: readonly CodeRuleEdit[], revision: number, mode: AuditMode, owner: AuditOwner): void {
+    const check = this.#rerailRuns()?.gather(edits, revision, this.#scope, mode, owner);
+    if (check !== undefined) this.#trackAudit(check, owner === "session" && mode !== "log");
   }
 
   /** Takes `revision` as the session's newest, with the rules as they are now. */
@@ -1279,7 +1322,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   interrupt(options?: AuditorCloseOptions): void {
     if (this.#closing) return;
     this.#keepPendingAudits();
-    this.#rerail?.close();
+    this.#rerailClosed = this.#rerail?.close();
     this.#closing = true;
     this.#interruptSessionAudits(options);
     this.#workspace?.workspace.close();
@@ -1309,6 +1352,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     if (this.#closed) return;
     this.#closed = true;
     this.interrupt(options);
+    // The checkout's `.rerail` session child, killed with the last session working in the checkout, has exited.
+    await this.#rerailClosed;
     await this.#pump;
     await Promise.allSettled(this.#scopeAudits);
     await Promise.allSettled(this.#storing);

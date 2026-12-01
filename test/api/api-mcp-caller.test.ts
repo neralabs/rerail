@@ -26,7 +26,7 @@ import {
   listLibraryRules,
 } from "../../src/engine/index.js";
 import { MOCK_CODE_RULES, MOCK_CONVERSATION_RULES } from "../../src/cli/index.js";
-import { installPack } from "../support/installed-packs.js";
+import { installJsonPack } from "../support/installed-packs.js";
 import { shortSpelling } from "../engine/support/short-path.js";
 import { linkFolder } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -34,8 +34,9 @@ import { withExperiments } from "../support/environment/experiments.js";
 
 withExperiments("REPOSITORY_SCAN");
 
-// Core ships no packs; these tests add, configure and copy the complexity pack's rules.
-installPack("complexity");
+// Core ships no packs; these tests add, configure and copy the complexity pack's rules. A rule created by you cannot be
+// a copy of a `.rerail` rule, so its Python rule is the JSON rule the pack shipped before it was written in `.rerail`.
+installJsonPack("complexity", ["complexity-cyclomatic-python"]);
 
 function git(cwd: string, ...args: string[]): void {
   execFileSync("git", args, { cwd, stdio: "ignore" });

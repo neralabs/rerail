@@ -33,8 +33,8 @@ bundled with Rerail, run on your machine. Tool-call conversation rules match pat
 
 ## What is a rule, under the hood?
 
-A code rule is a `rerail.policy/v1` JSON document. A rule pack can also ship rules in Rerail's own `.rerail`
-language. A rule says:
+A code rule is written in Rerail's own `.rerail` language, as every rule pack's rules are, or as a `rerail.policy/v1`
+JSON document. A rule says:
 
 - **Where it applies:** globs for the files it checks.
 - **What is wrong:** clauses such as "this must not appear", "each of these needs that", or "no more than this many",

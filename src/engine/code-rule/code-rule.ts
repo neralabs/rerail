@@ -1680,6 +1680,18 @@ export interface CodeRuleAuditor {
    */
   settleGeneratedEdits?(only?: "steering"): Promise<void>;
   /**
+   * Wait until the checks of the session's edits that may steer and that `settleGeneratedEdits` does not wait for (a
+   * `.rerail` check that cannot end within the host's wait, `CheckoutRerailRuns.gather`) have ended; never fails. A
+   * turn's end waits for them within its budget, so their steers ride its answer. Nothing to wait for when absent.
+   */
+  settleUnwaitedChecks?(): Promise<void>;
+  /**
+   * Wait until the run of the `.rerail` rules their last change started (`refreshCodeRules`) has ended; never fails. The
+   * boundary that read the changed rules (a user prompt) waits for it within its own wait, as opening waits for the
+   * first run, so the edit after it finds them warm and is waited for at its own answer. Nothing to wait for when absent.
+   */
+  settleRulesWarming?(): Promise<void>;
+  /**
    * Whether `settleGeneratedEdits("steering")` waits for a walk's `log` edits too: in repository scope every batch, a
    * walk's included, is checked by one audit of the whole repository. False when absent.
    */

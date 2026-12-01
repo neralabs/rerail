@@ -36,10 +36,11 @@ afterEach(async () => {
 
 let ruleCatalog: RuleCatalog;
 let ports: Port[];
+// Reading the pack's .rerail rules starts the engine's describe child, which takes many seconds on a loaded machine.
 beforeAll(() => {
   ruleCatalog = readRuleCatalog([repositoryPath("packs", "sql")]);
   ports = portsOf(ruleCatalog, ["sql"]).filter(port => port.suppress.sqlfluff.length > 0);
-});
+}, 300_000);
 
 /** The case's repository: probe.sql in every probe folder, and the case's files. */
 async function repository(oracleCase: OracleCase): Promise<string> {

@@ -13,6 +13,7 @@ use crate::code_rule_dsl::facts::producers::python::{
 };
 use crate::code_rule_dsl::facts::vtab::{self, Modules, Relation, Source};
 use crate::code_rule_dsl::{
+    fixtures::oracle,
     language::GrammarDialect,
     module_path::ModulePath,
     scope::{
@@ -28,19 +29,12 @@ use std::{
     time::Instant,
 };
 
+/// The async-call family's JSON documents, as the Python pack shipped them.
 pub const POLICIES: [&str; 4] = [
-    include_str!(
-        "../../../../../packs/python/rules/ruff-async210-blocking-http-call-in-async-function.json"
-    ),
-    include_str!(
-        "../../../../../packs/python/rules/ruff-async221-run-process-in-async-function.json"
-    ),
-    include_str!(
-        "../../../../../packs/python/rules/ruff-async222-wait-for-process-in-async-function.json"
-    ),
-    include_str!(
-        "../../../../../packs/python/rules/ruff-async230-blocking-open-call-in-async-function.json"
-    ),
+    oracle!("python/findings/json-rules/ruff-async210-blocking-http-call-in-async-function.json"),
+    oracle!("python/findings/json-rules/ruff-async221-run-process-in-async-function.json"),
+    oracle!("python/findings/json-rules/ruff-async222-wait-for-process-in-async-function.json"),
+    oracle!("python/findings/json-rules/ruff-async230-blocking-open-call-in-async-function.json"),
 ];
 pub const SELECT_TARGETS: &str = r#"
 WITH sites AS MATERIALIZED (SELECT * FROM call_sites),

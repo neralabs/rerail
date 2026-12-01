@@ -45,7 +45,7 @@ The pack follows the [pack structure and validation contract](../../docs/pack-fo
 | `upstream/react-practice/` | The practice rules' cases, one `<id>.cases.json` per rule, written by Rerail and listed in its `UPSTREAM.md`: pack test data in their own archive, pinned by `test-data.lock` and fetched by `npm run fixtures:pull`, with no upstream tool or generator |
 | `divergences.json` | Where the ports and the expected findings disagree by design: the plugins' findings on the authored files of other JSX libraries, sample lines under an `oxlint-disable` comment (or an `eslint-disable` naming another plugin's same-named rule), which silence the port as they silence Oxlint and not ESLint, and sample calls of a non-React `use` that ESLint labels as Hook calls (`react-hooks-rules-of-hooks`) |
 | `licenses/<project>/` | The upstream licence and `UPSTREAM.md`, per upstream repository: its source, the patterns of the files taken and how (each file's provenance is `provenance.json` in the tool's test-data archive) |
-| `rules/` | The shipped rules' code-rule documents. The ports are written by `scripts/generate/packs/react-policies.mjs` from `react-specs.mjs` beside it, or by hand for the ports `react-specs.mjs` lists in `HAND_WRITTEN`; the practice rules (`react-practice-*`) are written by hand |
+| `rules/` | The shipped rules, written in `.rerail`, one `<id>.rerail` per rule, and in `lib/` the generated table one of them includes. The JSON rules they replaced are kept, for the translation suite, in `docs/rule-syntax/packs/react/originals/`: the ports' are written by `scripts/generate/packs/react-policies.mjs` from `react-specs.mjs` beside it, or by hand for the ports `react-specs.mjs` lists in `HAND_WRITTEN`; the practice rules' (`react-practice-*`) by hand |
 | `candidates/` | Ports still being evaluated, scored but never shipped (`rules/`, none today), which `react-policies.mjs` also writes; `probes/` holds the hand-labelled React fact probes, whose rules `scripts/generate/packs/react-probes.mjs` writes |
 
 Taking a new snapshot is a maintainer deriving the pack's test data from its pins and publishing it
@@ -61,7 +61,7 @@ npm run fixtures:derive -- --pack react --tool eslint-plugin-react-hooks    # on
 npm run fixtures:stage -- --pack react --tool eslint-plugin-react-hooks     # copy what changed into upstream/eslint-plugin-react-hooks/publish/
 ```
 
-Rewriting the rule documents and `conformance.json` after editing `scripts/generate/packs/react-specs.mjs`, then
+Rewriting the ports' JSON originals and `conformance.json` after editing `scripts/generate/packs/react-specs.mjs`, then
 scoring one rule with every false positive and false negative printed (from the repository root):
 
 ```sh

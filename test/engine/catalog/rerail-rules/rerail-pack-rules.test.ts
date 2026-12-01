@@ -180,7 +180,7 @@ describe("the engine's readings kept between processes", () => {
   /** A reading of `path` as the engine gives one, with the rule file and the library file it includes. */
   const reading = (directory: string, path: string): RerailDescription => ({
     path, ok: true, id: "rr-sample-print-call", revision: 1, description: null, mode: "steer", language: "python",
-    scope: { include: ["**/*.py"], exclude: [], text: [], toolCalls: false }, codes: ["P001"], tests: 1, suppresses: false, fixes: false,
+    scope: { include: ["**/*.py"], exclude: [], text: [], toolCalls: false, calls: null }, codes: ["P001"], tests: 1, violations: [{ name: "P001", suppress: [], fixes: [] }], options: [], listOptions: [], anyOption: false, runSettings: ["inputFiles"], optionTakes: [],
     files: [path, join(directory, LIBRARY)].map(file => ({ path: file, sha256: sha256(file) })),
   });
 
@@ -214,7 +214,7 @@ describe("the engine's readings kept between processes", () => {
 });
 
 describe("the checkout catalog's .rerail rules", { timeout: CHILD_TIMEOUT }, () => {
-  it("places each active .rerail rule per folder for the .rerail runner, and refuses options for one", () => {
+  it("places each active .rerail rule per folder for the .rerail runner, and refuses an option its rules do not read", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "rerail-rr-checkout-")));
     temporary.push(root);
     execFileSync("git", ["init", "--quiet"], { cwd: root });
@@ -227,15 +227,15 @@ describe("the checkout catalog's .rerail rules", { timeout: CHILD_TIMEOUT }, () 
     try {
       const catalog = catalogs.catalog(root);
       expect(catalog.snapshot().codeRules).toEqual([]);
-      expect(catalog.snapshot().rerailRules.map(({ id, path, scope, language, placement }) => ({ id, path, scope, language, placement }))).toEqual([
-        { id: "rr-sample-assert", path: join(installed, "rules", "rr-sample-assert.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python", placement: [{ folder: "", mode: "steer" }] },
-        { id: "rr-sample-deprecated-call", path: join(installed, "rules", "rr-sample-deprecated-call.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python", placement: [{ folder: "", mode: "steer" }] },
-        { id: "rr-sample-print-call", path: join(installed, "rules", "rr-sample-print-call.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python", placement: [{ folder: "", mode: "steer" }] },
+      expect(catalog.snapshot().rerailRules.map(({ id, documents, placement }) => ({ id, documents, placement }))).toEqual([
+        { id: "rr-sample-assert", documents: [{ path: join(installed, "rules", "rr-sample-assert.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }], placement: [{ folder: "", mode: "steer" }] },
+        { id: "rr-sample-deprecated-call", documents: [{ path: join(installed, "rules", "rr-sample-deprecated-call.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }], placement: [{ folder: "", mode: "steer" }] },
+        { id: "rr-sample-print-call", documents: [{ path: join(installed, "rules", "rr-sample-print-call.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }], placement: [{ folder: "", mode: "steer" }] },
       ]);
       expect(catalog.status.ruleCount).toBe(3);
       const printCall = catalog.snapshot().rerailRules.find(entry => entry.id === "rr-sample-print-call")!;
       const printCallFile = join(installed, "rules", "rr-sample-print-call.rerail");
-      expect(printCall.files[0]).toEqual({ path: printCall.path, sha256: createHash("sha256").update(readFileSync(printCallFile)).digest("hex") });
+      expect(printCall.files[0]).toEqual({ path: printCall.documents[0]!.path, sha256: createHash("sha256").update(readFileSync(printCallFile)).digest("hex") });
       expect(printCall.files.map(file => file.path)).toContain(realpathSync(join(installed, LIBRARY)));
 
       setRuleSetting(database, { owner: { kind: "repository", repositoryKey: key }, folder: "legacy", targetKind: "rule", targetId: "rr-sample-assert", on: null, mode: "log" });
@@ -247,7 +247,7 @@ describe("the checkout catalog's .rerail rules", { timeout: CHILD_TIMEOUT }, () 
       ]);
       expect(catalog.quarantined()).toEqual([expect.objectContaining({
         ruleId: "rr-sample-print-call",
-        reason: "The repository's config for this rule does not apply: config: rr-sample-print-call is written in .rerail, and options for a rule written in .rerail are not supported yet",
+        reason: "The repository's config for this rule does not apply: config.ceiling: `ceiling` is not an option this rule reads",
       })]);
     } finally {
       catalogs.close();

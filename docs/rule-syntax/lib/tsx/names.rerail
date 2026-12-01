@@ -45,7 +45,8 @@ block_scope("class").
 // and classes, the identifier for parameters, the specifier for imports. form says which construct it was.
 // space exists because TypeScript keeps two namespaces: `type T = …` and `const T = …` can coexist, and
 // `let x: T` looks T up among types while `f(T)` looks it up among values.
-.decl decl_site(s: node, x: symbol, site: node, form: symbol, space: symbol)
+// `extensible`: vue/vue-01 adds the declarations of a Vue view's script.
+.decl decl_site(s: node, x: symbol, site: node, form: symbol, space: symbol) extensible
 // `var x = 1` anywhere in function f (even inside an if or a loop) declares x in f: var is function-scoped.
 decl_site(s, x, d, "var", "value")   :- kind(d, "variable_declarator"), field(d, "name", n), kind(n, "identifier"),
     text(n, x), child(v, d, _), kind(v, "variable_declaration"), nearest(d, s, fn_scope).
@@ -120,14 +121,14 @@ decl_site(s, x, sp, "import", "value") :- import_binding(sp, x, _, _), nearest(s
 decl_site(s, x, sp, "import", "type")  :- import_binding(sp, x, _, _), nearest(sp, s, "program").
 // pattern_name: in `const { a, b: [c] } = obj`, a and c are bound; b is a property key, not a binding.
 // a appears as shorthand_property_identifier_pattern, c as a plain identifier; keys sit in a "key" field.
-.decl pattern_name(p: node, x: symbol, d: node)  // a name bound by destructuring in declarator d
+.decl pattern_name(p: node, x: symbol, d: node) extensible  // a name bound by destructuring in declarator d (vue/vue-01 adds)
 pattern_name(p, x, d) :- kind(d, "variable_declarator"), field(d, "name", pat), kind(pat, k),
     (k = "object_pattern" ; k = "array_pattern"), within(p, pat), bound_name(p, x),
     nearest(p, f, fn_scope), nearest(d, f, fn_scope).   // not a parameter of a function in a default
 // bound_name(p, x): p is a name in a binding position of a pattern: directly in an object or array pattern, a pair's
 // value, a default's left side or a rest. Keys and default values are not: in `{ a: b = c }` only b is bound, and in
 // `{ a = g(c) }` c's parent is no pattern node. (Callers rule out patterns in functions nested inside a default.)
-.decl bound_name(p: node, x: symbol)
+.decl bound_name(p: node, x: symbol) extensible   // vue/vue-01 adds a view's
 bound_name(p, x) :- kind(p, pk), (pk = "shorthand_property_identifier_pattern" ; pk = "identifier"), text(p, x),
     child(par, p, _), kind(par, k), binding_parent(k), !field(par, "key", p), !field(par, "right", p).
 .decl binding_parent(kind: symbol)
@@ -531,11 +532,25 @@ global_directives(n, "eslint") :- ref(n, x, "value"), docof(n, d), directive_glo
 .decl imported_sym(n: node, q: symbol)
 imported_sym(n, q) :- sym_of(n, q), ref_site(n, sp), import_binding(sp, _, _, _).
 
-// es_global(x): names that exist without a declaration: "window", "document", "Promise", "process", ….
-// No rules here; the facts are generated and shipped with the library.
-.decl es_global(x: symbol)  // shipped as facts, generated from ESLint's and TypeScript's lib tables
+// es_global(x): names that exist without a declaration, ESLint's ECMAScript globals for the run's ecmaVersion (the
+// `ecmaVersion` option, as ESLint's languageOptions give it; "latest" without one): Promise from 2015 (6),
+// globalThis from 2020, Temporal from 2026. The rows (es_global_since, es_latest) are generated from the engine's
+// table and shipped with the library.
+.decl es_global(x: symbol)
+.decl es_global_since(x: symbol, v: number)  // x is a global from ecmaVersion v (3, 5, or a year)
+.decl es_latest(y: number)  // the year `ecmaVersion: "latest"` is
 #include "tsx/exports.rerail"
 #include "tsx/es-globals.rerail"
+es_global(x) :- es_global_since(x, v), ecma_year(y), v <= y.
+// ecma_year(y): the run's ecmaVersion as es_global_since numbers them: 3 and 5 as they are, 6 to 17 as their
+// years (6 is 2015), a year as it is, the latest year without the option or for "latest".
+.decl ecma_year(y: number)
+.decl ecma_given(n: number)
+ecma_given(to_number(v)) :- option("ecmaVersion", v), v != "latest".
+ecma_year(n) :- ecma_given(n), n < 6.
+ecma_year(n + 2009) :- ecma_given(n), n >= 6, n < 2015.
+ecma_year(n) :- ecma_given(n), n >= 2015.
+ecma_year(y) :- es_latest(y), !ecma_given(_).
 
 // write_anchor(a, d): where ESLint reports the variable that site d defines (main's `resolves.write: "last"`,
 // scope/usage/ecma.rs `anchor`): its last write made from its own function scope (eslint-scope's variableScope),

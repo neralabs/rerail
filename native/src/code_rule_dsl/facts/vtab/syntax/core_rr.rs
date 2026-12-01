@@ -103,10 +103,47 @@ impl Family {
     }
 }
 
+/// Where a document's lines end in a run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Breaks {
+    /// `\n`, a `\r` before it left out of the line's text: a document read as text, and the languages below do not
+    /// name.
+    Newline,
+    /// `\r\n`, a lone `\r` and `\n` (Ruff's).
+    Python,
+    /// `\r\n`, a lone `\r`, `\n`, U+2028 and U+2029: where the dialect's adapter declares ESLint's terminators
+    /// (`lines::Terminators::Eslint`), as the JSON engine's spans and ESLint count its lines.
+    Eslint,
+}
+
+impl Breaks {
+    /// The lines of a document in `dialect` (`None`: read as text).
+    pub(super) fn of(dialect: Option<&Dialect>) -> Self {
+        match dialect {
+            Some(d) if d.terminators == crate::code_rule_dsl::lines::Terminators::Eslint => Self::Eslint,
+            Some(d) if d.family == Family::Python => Self::Python,
+            _ => Self::Newline,
+        }
+    }
+
+    /// The terminator at byte `i` of `b`: where the line's text ends and the next line starts.
+    fn at(self, b: &[u8], i: usize) -> Option<(usize, usize)> {
+        let length = match (b[i], b.get(i + 1)) {
+            (b'\r', Some(b'\n')) => 2,
+            (b'\n', _) => 1,
+            (b'\r', _) if self != Self::Newline => 1,
+            // U+2028 and U+2029: E2 80 A8 and E2 80 A9.
+            (0xE2, Some(0x80)) if self == Self::Eslint && matches!(b.get(i + 2), Some(0xA8 | 0xA9)) => 3,
+            _ => return None,
+        };
+        Some((i, i + length))
+    }
+}
+
 /// A document's lines: where each starts and where its text ends (before its terminator).
 pub struct Lines {
     source: std::sync::Arc<String>,
-    python: bool,
+    breaks: Breaks,
     index: std::sync::OnceLock<LineIndex>,
 }
 struct LineIndex {
@@ -141,15 +178,16 @@ impl Lines {
             }
         })
     }
-    /// Python ends a line at `\n`, `\r\n` or a lone `\r`; the others at `\n`, a `\r` before it left out of the
-    /// line's text. A last line without a terminator counts when it is not empty (Python) or always (the others,
-    /// so an empty file has one empty line, as `split('\n')` gives).
-    pub fn new(src: &str, python: bool) -> Self {
+    /// A line ends at `breaks`' terminators. A last line without a terminator counts, and so an empty file has one
+    /// empty line (Ruff, ESLint and the JSON engine report a finding in it at line 1); a lone `\r` that ends a
+    /// `Breaks::Newline` document is left out of its last line's text.
+    pub fn new(src: &str, breaks: Breaks) -> Self {
         // A borrowed, one-shot source is indexed immediately without copying its text.
-        Self { source: std::sync::Arc::new(String::new()), python, index: std::sync::OnceLock::from(Self::build(src, python)) }
+        Self { source: std::sync::Arc::new(String::new()), breaks, index: std::sync::OnceLock::from(Self::build(src, breaks)) }
     }
-    pub(super) fn shared(source: std::sync::Arc<String>, python: bool) -> Self {
-        Self { source, python, index: Default::default() }
+    /// The lines of `source`, a document in `dialect` (`None`: read as text), indexed on first use.
+    pub(super) fn shared(source: std::sync::Arc<String>, dialect: Option<&Dialect>) -> Self {
+        Self { source, breaks: Breaks::of(dialect), index: Default::default() }
     }
     /// Each line's first byte, from line 1 (the device's `Loc` views read them in a chunk block).
     pub(super) fn starts(&self) -> &[u32] {
@@ -158,42 +196,29 @@ impl Lines {
     fn index(&self) -> &LineIndex {
         self.index.get_or_init(|| {
             let _span = crate::code_rule_dsl::logic::profile::span(|| "projection lines".into());
-            Self::build(&self.source, self.python)
+            Self::build(&self.source, self.breaks)
         })
     }
-    fn build(src: &str, python: bool) -> LineIndex {
+    fn build(src: &str, breaks: Breaks) -> LineIndex {
         let b = src.as_bytes();
         let (mut starts, mut ends) = (vec![0u32], Vec::new());
         let mut i = 0;
         while i < b.len() {
-            let end = match b[i] {
-                b'\n' => Some((i, i + 1)),
-                b'\r' if python && b.get(i + 1) == Some(&b'\n') => Some((i, i + 2)),
-                b'\r' if python => Some((i, i + 1)),
-                _ => None,
-            };
-            if let Some((text_end, next)) = end {
-                let text_end = if !python && text_end > 0 && b[text_end - 1] == b'\r' && text_end > *starts.last().unwrap() as usize {
-                    text_end - 1
-                } else {
-                    text_end
-                };
-                ends.push(text_end as u32);
-                starts.push(next as u32);
-                i = next;
-            } else {
-                i += 1;
+            match breaks.at(b, i) {
+                Some((text_end, next)) => {
+                    ends.push(text_end as u32);
+                    starts.push(next as u32);
+                    i = next;
+                }
+                None => i += 1,
             }
         }
         let last = *starts.last().unwrap() as usize;
-        if (python && last < b.len()) || (!python && !src.ends_with('\n')) {
-            let end = if !python && b.last() == Some(&b'\r') { b.len() - 1 } else { b.len() };
+        if last < b.len() || b.is_empty() {
+            let end = if breaks == Breaks::Newline && b.last() == Some(&b'\r') { b.len() - 1 } else { b.len() };
             ends.push(end.max(last) as u32);
         } else {
             starts.pop();
-        }
-        if starts.is_empty() {
-            starts.push(0);
         }
         LineIndex { starts, ends }
     }
@@ -526,7 +551,7 @@ pub(super) fn verdict(f: &Facts, dialect: &Dialect) -> Result<Option<(u32, Strin
     if let Some(own) = dialect_facts(dialect.family).and_then(|facts| facts.verdict(f)) {
         return own;
     }
-    Ok(first_error(f, &Lines::shared(std::sync::Arc::clone(&f.source), dialect.family == Family::Python), &|id| dialect.name(f, id)))
+    Ok(first_error(f, &Lines::shared(std::sync::Arc::clone(&f.source), Some(dialect)), &|id| dialect.name(f, id)))
 }
 
 /// The first error of a document, in preorder: its line and message (`syntax_error/3`). tree-sitter's ERROR and

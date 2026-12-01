@@ -368,20 +368,45 @@ export type RrDescription =
       description: string | null;
       mode: "block" | "steer" | "log";
       language: string | null;
-      /** The files it reads, as its run selects them: `text` names those read as text whatever their language. */
-      scope: { include: string[]; exclude: string[]; text: string[]; toolCalls: boolean };
+      /**
+       * The files it reads, as its run selects them: `text` names those read as text whatever their language. `calls`:
+       * of a rule that reads tool calls, the calls a finding of it can be at in a run given one call (one of `tools`, with
+       * one of `inputs` among its string arguments; null leaves either open); null for one that reads files.
+       */
+      scope: { include: string[]; exclude: string[]; text: string[]; toolCalls: boolean; calls: { tools: string[] | null; inputs: string[] | null } | null };
       /** The codes its findings can have, sorted. */
       codes: string[];
       /** How many `.test` blocks it holds. */
       tests: number;
-      /** Whether a `.violation` carries a `suppress` line. */
-      suppresses: boolean;
-      /** Whether a `.violation` carries a `fix` line. */
-      fixes: boolean;
+      /**
+       * Each `.violation`, in the order the file and its includes state them: its name, its `suppress` lines (the
+       * linter's comments that silence it: the tool and its rule names) and the fix relations its `fix` lines offer.
+       */
+      violations: { name: string; suppress: { tool: string; rules: string[] }[]; fixes: string[] }[];
+      /** The options it takes: the names its rules read `option` and `option_item` by, sorted. Nothing declares them. */
+      options: string[];
+      /** Of `options`, those it reads by `option_item` alone: it reads their value only as a list's items, so a value that is no list reaches it as nothing. */
+      listOptions: string[];
+      /** Whether it reads an option by a name its own facts do not give, so `options` cannot list every name it takes. */
+      anyOption: boolean;
+      /** The names of a run's own settings, which share the object a run's option values come in: no option takes one. */
+      runSettings: string[];
+      /**
+       * What the rule states an option of it takes (core.rerail's `option_takes` facts): a value whose JSON text the
+       * regex `pattern` matches whole, `what` saying which in words. Any other value of that option is refused.
+       */
+      optionTakes: { name: string; pattern: string; what: string }[];
       /** The rule file, then each file it includes: canonical path and the SHA-256 (hex) of its bytes. */
       files: { path: string; sha256: string }[];
     }
   | { path: string; ok: false; error: string };
+
+/** A coding agent's tool call as a `.rerail` run is given it: its id, the tool's name and its arguments. */
+export interface RrToolCall {
+  id: string;
+  tool: string;
+  input: Record<string, unknown>;
+}
 
 /** A `runRr` request: the policies (absolute paths) over the corpus at `root`, written into the empty directory `out`. */
 export interface RrRunRequest {
@@ -390,6 +415,10 @@ export interface RrRunRequest {
   out: string;
   /** Root-relative files the run reads alone; omitted: the whole corpus. */
   inputFiles?: string[];
+  /** Option values by policy (its absolute path, as in `policies`): a policy not named runs with no option set. */
+  options?: Record<string, Record<string, unknown>>;
+  /** The tool calls a `.scope tool_calls` policy reads (decision 0721); a finding of one is at its call, in no file. */
+  toolCalls?: RrToolCall[];
 }
 
 /** A finding of a `.rerail` run. `span` has `CodeRuleViolation.span`'s bases; null only for a finding in no file. */
@@ -403,6 +432,8 @@ export interface RrFinding {
   span: CodeRuleSourceSpan | null;
   tag: string | null;
   parameters: Record<string, string>;
+  /** The finding's first fix whose edits all apply, as one replacement: `text` replaces `span`. Null for none. */
+  fix: { span: CodeRuleSourceSpan; text: string } | null;
 }
 
 /** A `runRr` result. A failure's `policy` is the path of the policy whose run failed; the others ran without it. */
@@ -411,6 +442,17 @@ export interface RrRunResult {
   failures: { policy: string | null; message: string }[];
   /** The files the largest of the run's runs read. */
   files: number;
+  /** A session's run (`NativeRrSession.run`) only: the corpus's files as its start listed them. */
+  paths?: string[];
+}
+
+/**
+ * An engine session's `.rerail` runs (`RrSession`): each a `runRr` request, run as a run of the session, which parses and
+ * evaluates again only the files changed since its last run and reruns only the cross-file strata their changes reach.
+ */
+export interface NativeRrSession {
+  /** `runRr` of `requestJson`, as a run of this session, off the JavaScript thread: a JSON `RrRunResult`. */
+  run(requestJson: string): Promise<string>;
 }
 
 /** One test of a `.rerail` file, as `testRr` reports it. */
@@ -652,6 +694,11 @@ export interface NativeBinding {
   CodeRuleDslRuntime: NativeCodeRuleDslRuntimeConstructor;
   CodeRuleDslWorkspace: NativeCodeRuleDslWorkspaceConstructor;
   CodeRuleSlice: NativeCodeRuleSliceConstructor;
+  /**
+   * A long-lived engine session over one checkout's `.rerail` rules, its store in `dir` (decision 0727): the resident
+   * session child (`rr-child.ts --session`) makes one. An engine built before it lacks it.
+   */
+  RrSession?: new (dir: string) => NativeRrSession;
   /**
    * `policies` lowered and dumped as `rir` without a store (`rerail engine dump`): every clause, or only `clause`
    * (`policy/clause` or a clause id); `fused` adds the packs and groups, `setplan` the set plan.

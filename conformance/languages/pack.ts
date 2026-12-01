@@ -244,9 +244,10 @@ export const divergencesSchema = z.array(divergenceSchema);
 
 /**
  * The rule pack beside a conformance pack (`pack.json`, docs/pack-format.md), read only for which documents carry
- * `examples`; the pack's own validation (conformance/pack-validation.ts) checks the rest.
+ * `examples` and which `.rerail` documents have parts; the pack's own validation (conformance/pack-validation.ts) checks
+ * the rest.
  */
-const rulePackExamplesSchema = z.object({ rules: z.array(z.object({ document: nonEmpty, examples: z.unknown().optional() })) });
+const rulePackExamplesSchema = z.object({ rules: z.array(z.object({ document: nonEmpty, parts: z.array(nonEmpty).optional(), examples: z.unknown().optional() })) });
 
 export interface LoadedPack {
   pack: Pack;
@@ -255,10 +256,13 @@ export interface LoadedPack {
   oraclesDirectory: string;
   divergences: Divergence[];
   /**
-   * Documents (`rules/<id>.json`) that pack.json lists with `examples`: a caught case the pack checks prove fires, so
-   * the port has evidence it catches something even without a fixture TP. Empty without a pack.json.
+   * Documents (`rules/<id>.json`, `rules/<id>.rerail`) that pack.json lists with `examples`: a caught case the pack
+   * checks prove fires, so the port has evidence it catches something even without a fixture TP. Empty without a
+   * pack.json.
    */
   exampled: ReadonlySet<string>;
+  /** The other documents (`parts`, decision 0721) pack.json lists for a `.rerail` rule, by its document; none without a pack.json. */
+  parts: ReadonlyMap<string, readonly string[]>;
 }
 
 /** A rule document's path relative to its pack directory, as pack.json and a port's `policy` both spell it. */
@@ -289,6 +293,7 @@ export function loadPack(directory: string): LoadedPack {
     oraclesDirectory: resolve(directory, pack.oracles ?? "upstream"),
     divergences,
     exampled: new Set(listed.filter(rule => rule.examples !== undefined).map(rule => documentPath(rule.document))),
+    parts: new Map(listed.flatMap(rule => (rule.parts === undefined ? [] : [[documentPath(rule.document), rule.parts.map(documentPath)] as const]))),
   };
 }
 

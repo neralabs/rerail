@@ -20,7 +20,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-process-exit"
       },
-      "policy": "rules/n-no-process-exit.json",
+      "policy": "rules/n-no-process-exit.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -33,7 +33,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-new-require"
       },
-      "policy": "rules/n-no-new-require.json",
+      "policy": "rules/n-no-new-require.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -46,7 +46,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-process-env"
       },
-      "policy": "rules/n-no-process-env.json",
+      "policy": "rules/n-no-process-env.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -59,7 +59,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/global-require"
       },
-      "policy": "rules/n-global-require.json",
+      "policy": "rules/n-global-require.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -73,7 +73,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-exports-assign"
       },
-      "policy": "rules/n-no-exports-assign.json",
+      "policy": "rules/n-no-exports-assign.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -87,7 +87,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-sync"
       },
-      "policy": "rules/n-no-sync.json",
+      "policy": "rules/n-no-sync.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -100,7 +100,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-mixed-requires"
       },
-      "policy": "rules/n-no-mixed-requires.json",
+      "policy": "rules/n-no-mixed-requires.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -113,7 +113,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-global/buffer"
       },
-      "policy": "rules/n-prefer-global-buffer.json",
+      "policy": "rules/n-prefer-global-buffer.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -128,7 +128,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-global/console"
       },
-      "policy": "rules/n-prefer-global-console.json",
+      "policy": "rules/n-prefer-global-console.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -143,7 +143,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-global/process"
       },
-      "policy": "rules/n-prefer-global-process.json",
+      "policy": "rules/n-prefer-global-process.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -158,7 +158,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-global/url"
       },
-      "policy": "rules/n-prefer-global-url.json",
+      "policy": "rules/n-prefer-global-url.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -173,7 +173,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-global/url-search-params"
       },
-      "policy": "rules/n-prefer-global-url-search-params.json",
+      "policy": "rules/n-prefer-global-url-search-params.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -188,7 +188,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-global/text-decoder"
       },
-      "policy": "rules/n-prefer-global-text-decoder.json",
+      "policy": "rules/n-prefer-global-text-decoder.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -203,7 +203,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-global/text-encoder"
       },
-      "policy": "rules/n-prefer-global-text-encoder.json",
+      "policy": "rules/n-prefer-global-text-encoder.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -218,7 +218,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-promises/fs"
       },
-      "policy": "rules/n-prefer-promises-fs.json",
+      "policy": "rules/n-prefer-promises-fs.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -233,7 +233,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-promises/dns"
       },
-      "policy": "rules/n-prefer-promises-dns.json",
+      "policy": "rules/n-prefer-promises-dns.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -248,7 +248,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-node-protocol"
       },
-      "policy": "rules/n-prefer-node-protocol.json",
+      "policy": "rules/n-prefer-node-protocol.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -262,7 +262,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-path-concat"
       },
-      "policy": "rules/n-no-path-concat.json",
+      "policy": "rules/n-no-path-concat.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -277,7 +277,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/exports-style"
       },
-      "policy": "rules/n-exports-style.json",
+      "policy": "rules/n-exports-style.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -291,7 +291,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/handle-callback-err"
       },
-      "policy": "rules/n-handle-callback-err.json",
+      "policy": "rules/n-handle-callback-err.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -305,7 +305,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-callback-literal"
       },
-      "policy": "rules/n-no-callback-literal.json",
+      "policy": "rules/n-no-callback-literal.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -318,7 +318,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/callback-return"
       },
-      "policy": "rules/n-callback-return.json",
+      "policy": "rules/n-callback-return.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -331,7 +331,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-deprecated-api"
       },
-      "policy": "rules/n-no-deprecated-api.json",
+      "policy": "rules/n-no-deprecated-api.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -346,7 +346,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/hashbang"
       },
-      "policy": "rules/n-hashbang.json",
+      "policy": "rules/n-hashbang.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -359,7 +359,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-global/crypto"
       },
-      "policy": "rules/n-prefer-global-crypto.json",
+      "policy": "rules/n-prefer-global-crypto.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -374,7 +374,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-global/timers"
       },
-      "policy": "rules/n-prefer-global-timers.json",
+      "policy": "rules/n-prefer-global-timers.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -389,7 +389,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-import/assert-strict"
       },
-      "policy": "rules/n-prefer-import-assert-strict.json",
+      "policy": "rules/n-prefer-import-assert-strict.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -403,7 +403,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/prefer-process-get-builtin-module"
       },
-      "policy": "rules/n-prefer-process-get-builtin-module.json",
+      "policy": "rules/n-prefer-process-get-builtin-module.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -418,7 +418,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-unsupported-features/node-builtins"
       },
-      "policy": "rules/n-no-unsupported-features-node-builtins.json",
+      "policy": "rules/n-no-unsupported-features-node-builtins.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -433,7 +433,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-unsupported-features/es-builtins"
       },
-      "policy": "rules/n-no-unsupported-features-es-builtins.json",
+      "policy": "rules/n-no-unsupported-features-es-builtins.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -448,7 +448,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-unpublished-bin"
       },
-      "policy": "rules/n-no-unpublished-bin.json",
+      "policy": "rules/n-no-unpublished-bin.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -461,7 +461,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-top-level-await"
       },
-      "policy": "rules/n-no-top-level-await.json",
+      "policy": "rules/n-no-top-level-await.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -519,7 +519,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-missing-import"
       },
-      "policy": "rules/n-no-missing-import.json",
+      "policy": "rules/n-no-missing-import.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -533,7 +533,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-missing-require"
       },
-      "policy": "rules/n-no-missing-require.json",
+      "policy": "rules/n-no-missing-require.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -562,7 +562,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-unpublished-import"
       },
-      "policy": "rules/n-no-unpublished-import.json",
+      "policy": "rules/n-no-unpublished-import.rerail",
       "capabilities": [
         "syntax",
         "value",
@@ -576,7 +576,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-unpublished-require"
       },
-      "policy": "rules/n-no-unpublished-require.json",
+      "policy": "rules/n-no-unpublished-require.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -605,7 +605,7 @@
         "tool": "eslint-plugin-n",
         "rule": "n/no-extraneous-require"
       },
-      "policy": "rules/n-no-extraneous-require.json",
+      "policy": "rules/n-no-extraneous-require.rerail",
       "capabilities": [
         "syntax",
         "scope",

@@ -20,12 +20,24 @@ export const keptDescriptionSchema = z.object({
   description: z.string().nullable(),
   mode: z.enum(RULE_MODES),
   language: z.string().nullable(),
-  // A reading kept by an earlier build has no `text`; it is kept beside this build's, never read by it.
-  scope: z.object({ include: z.array(z.string()), exclude: z.array(z.string()), text: z.array(z.string()).default([]), toolCalls: z.boolean() }),
+  // A reading kept by an earlier build has no `text` or `calls`; it is kept beside this build's, never read by it.
+  scope: z.object({
+    include: z.array(z.string()), exclude: z.array(z.string()), text: z.array(z.string()).default([]), toolCalls: z.boolean(),
+    calls: z.object({ tools: z.array(z.string()).nullable(), inputs: z.array(z.string()).nullable() }).nullable().default(null),
+  }),
   codes: z.array(z.string()),
   tests: z.number(),
-  suppresses: z.boolean(),
-  fixes: z.boolean(),
+  // None of these is in a reading kept by a build before decision 0720; such a reading is never read by this build either.
+  violations: z.array(z.object({
+    name: z.string(),
+    suppress: z.array(z.object({ tool: z.string(), rules: z.array(z.string()) })),
+    fixes: z.array(z.string()),
+  })).default([]),
+  options: z.array(z.string()).default([]),
+  listOptions: z.array(z.string()).default([]),
+  anyOption: z.boolean().default(false),
+  runSettings: z.array(z.string()).default([]),
+  optionTakes: z.array(z.object({ name: z.string(), pattern: z.string(), what: z.string() })).default([]),
   files: z.array(z.object({ path: z.string(), sha256: z.string() })).min(1),
 }) satisfies z.ZodType<RerailDescription>;
 

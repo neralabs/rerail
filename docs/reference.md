@@ -838,38 +838,73 @@ Delivery is not an audit: it has no acceptance callback, acknowledgement persist
 #### Rules written in .rerail
 
 A pack's rules written in `.rerail` ([pack format](pack-format.md#rules-written-in-rerail)) run through a separate
-engine path: a short-lived process reads the checkout's files from disk and runs the rules over all of them. They
-run at different times from JSON rules.
+engine path: the engine reads the checkout's files from disk and runs the rules over all of them, in a process of its
+own that each checkout keeps while a session works in it.
 
 | When | What runs | Recorded as |
 | --- | --- | --- |
-| A session writes a file in the scope of a `.rerail` rule | Once the checkout has had no write for 10 seconds, or the agent's turn ends, the rules that take the written files run over the whole checkout. | An audit of its own (`ongoing`), separate from the edit's JSON audit. |
+| A checkout's rules open in a session | Every active `.rerail` rule over the whole checkout, in the checkout's engine session: its first run. `rerail scan` makes no edits and starts no engine session. | Nothing; its findings go to no one. |
+| A session writes a file in the scope of a `.rerail` rule | The session's run after the write, which reads again only the files changed since its last run and reruns only the cross-file work they reach. | An audit of its own (`ongoing`), separate from the edit's JSON audit. |
 | `rerail scan`, an audit request, the first repository audit | Every active `.rerail` rule, beside the JSON rules. | The same audit as the JSON rules; it finishes when both have. |
+| A session's tool call, where conversation rules run | The session's `.rerail` rules that read tool calls (`.scope tool_calls`), over that call alone, before the call's answer. | A delivery at the call, as a JSON tool-call rule's match is; no audit. |
 
-- **Steering.** An edit's check never waits for its `.rerail` run. The run's findings are selected as the session's
-  scope says (`ai-output`: lines written since the file's last run; `touched-files`: the whole written files) and
-  steer at the session's next boundary, as a late steer does. Findings of a rule in `log` mode are recorded only.
-- **One run at a time per checkout.** Writes made while a run goes on wait for the next run, which carries every
-  session's writes since. A run is never started with writes newer ones made stale. A change to the checkout's
-  `.rerail` rules (a rule turned off, a pack updated or removed) stops a session's running run, records it
-  `superseded`, and runs its files again with the new rules; a session that ends stops its run and records it
-  `interrupted`.
-- **Budgets.** A run after edits may take 5 minutes: a steer later than that reaches an agent that has moved on. On
-  a large repository that is not enough on a laptop (the Django pack needs about 2 minutes after a one-file edit of
-  a 1,300-file application on 16 threads), and such edits record each rule's budget gap instead of findings. A scan's
-  run takes the `.rerail` runner's default deadline, since no agent waits for it. `RERAIL_RR_DEADLINE_MS` replaces
-  both. A run is also bounded by memory (`RERAIL_RR_MEMORY_MB`) and threads (`RERAIL_RR_THREADS`).
-  `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period. A run stopped at a budget gives each of its rules a
-  `budget-exceeded` failure that names the setting to raise; the other rules' results stand. `RERAIL_RR_STORE=checkout`
-  keeps the engine's store of the checkout between runs: faster on a small project, slower and heavier on a large one.
-- **Reading the rules.** Rerail reads what a pack's `.rerail` rules say when it loads the pack, and waits at most 30
-  seconds for that; the runs' deadline does not change it, `RERAIL_RR_DESCRIBE_DEADLINE_MS` does. A pack whose rules
-  take longer is left out, with a message that names the limit; Rerail reads them again the next time it loads its
-  packs.
+- **Steering.** An edit's answer waits for its `.rerail` check as it waits for its JSON check (a hook up to 1 second,
+  OMP and Pi up to 10) where the checkout's last check ended within that wait, and the check's findings steer in it:
+  those in the lines the session wrote (`ai-output`) or in the whole written file (`touched-files`), and a finding the
+  write caused in a file it did not write, which the run before it, of the same rules, did not have and could have
+  had (its rule ran there). After a cold run (the checkout's first, or the first of rules just changed) the session
+  runs one check with nothing changed to measure what a check costs; until it ends, an edit's answer does not wait.
+  Where the last check took longer than the agent's wait (the Django pack's check on a medium application takes about
+  4 seconds, so a hook does not wait for it), the edit's answer goes on without it, so a slow check never keeps the
+  session's answers from waiting for the JSON checks. The turn's end waits for such a check instead, unless it waits
+  behind a cold run: a hook's stop up to 15 seconds for all the turn's checks together, the end of an OMP or Pi
+  agent's run within its 10 seconds. A check that ends later steers at the session's next boundary, as a late steer
+  does. Findings of a rule in `log` mode are recorded only.
+- **The first run.** A checkout's rules wait to open for the session's first run, and the check that measures it, for
+  at most 5 seconds; on a larger checkout it goes on after they open, and edits made meanwhile are checked once it
+  ends, their steers late. After a change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated)
+  the session runs the new rules in the background, and the user prompt that read them waits for that run and its
+  measuring check for at most 5 seconds, so the next edit is checked warm; the first check of them reports no finding
+  in another file as the edit's. One run at a time per checkout: writes made while one goes on share the next.
+- **Where a check is not made.** A file whose text on disk is not what the session wrote (another writer changed
+  it) waits for a run over the whole checkout, once it has had no write for 10 seconds or the agent's turn ends; so
+  do every write's files when the checkout's session is lost (stopped at a budget, its process ended, a run of it
+  failed, or ended by the sessions' shared memory budget), for as long as a session works in the checkout. Such a
+  run's findings steer at the session's next boundary. A session lost to a failed run starts again at the session's
+  next tool call, whether or not the rules changed, once for the same rules until one of its runs completes; one the
+  memory budget ended starts again at a tool call where what it held fits.
+- **Budgets.** The session's first run, and its first run of rules it has not run before, may take the `.rerail`
+  runner's default deadline, a run after a write 5 minutes, and a run over the whole checkout after edits 5 minutes. A
+  session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since
+  no agent waits for it.
+  `RERAIL_RR_DEADLINE_MS` replaces all of them. The daemon's `.rerail` children share half the machine: every run
+  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time, and
+  their memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the machine's by default, which also bounds each child
+  on its own; past it, the session no check used for longest and none is using now is ended). Each child's engine has
+  `RERAIL_RR_THREADS` threads, half the cores by default. `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period. A run stopped at
+  a budget gives each of its rules a `budget-exceeded` failure that names the setting to raise; the other rules'
+  results stand. `RERAIL_RR_STORE=checkout` keeps the engine's on-disk store of the checkout between runs over the
+  whole checkout: faster on a small project, slower and heavier on a large one.
+- **Reading the rules.** Rerail reads what a pack's `.rerail` rules say when it loads the pack, on every core
+  (`RERAIL_RR_THREADS` replaces that), and waits at most 60 seconds for that; the runs' deadline does not change it,
+  `RERAIL_RR_DESCRIBE_DEADLINE_MS` does. It keeps what it read, so only the first load of a pack version takes that
+  long; the daemon answers nothing meanwhile. A pack whose rules take longer is left out, with a message that names
+  the limit; Rerail reads them again the next time it loads its packs.
 - **Which files.** A `.rerail` run reads the files Git lists in the checkout (tracked, and untracked ones Git does
   not ignore), leaving out the folders Rerail's own walks never enter (`node_modules`, `dist`, `.git`, `.venv` and the
   like). It reads no file Git ignores, even where the repository's audits are set not to follow `.gitignore`.
   Findings in a checkout nested in this one are left to that checkout's own rules.
+- **Options and fixes.** A rule runs with the values the repository's settings give the options it reads; rules given
+  the same values share one run, and each other set of values takes a run of its own in the same process. A finding of a rule that offers a fix carries it, and its steer shows it as a suggested fix, as a JSON
+  rule's does.
+- **Rules of several documents.** A rule written as several `.rerail` files of one id, one a language (its `parts`),
+  runs each of them in the same run; a write starts a run when any of them takes the file, and every finding is the
+  rule's, under its id, mode and settings.
+- **Tool calls.** A rule that reads tool calls runs at each call of a session where conversation rules run, in a
+  process of its own that reads no file of the checkout, within 30 seconds (`RERAIL_RR_DEADLINE_MS` replaces it). It
+  waits for no other `.rerail` run. A call it cannot be found at starts no process: one of a tool it does not read, or
+  without a string at any argument it reads (a Read or an Edit, for a rule that reads only a `command`). Each finding
+  steers at the call, every time; a run that fails steers nothing and says why in the daemon's log.
 
 #### Command reference
 
