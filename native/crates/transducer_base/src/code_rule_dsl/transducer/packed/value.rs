@@ -747,6 +747,11 @@ pub struct ByteNfa {
 #[derive(Clone, Debug)]
 pub struct Required {
     literals: Vec<Vec<u8>>,
+    /// The literals are the pattern's every match (`regex_syntax`'s exact literals: no look, class or repeat around
+    /// them), so a text that holds one matches, with no run of the states: a module tested for whether it mentions a
+    /// word (`execute|query|…`, the data-layer programs' tests) held one in most modules, and ran the states over the
+    /// whole text for each.
+    exact: bool,
     searcher: aho_corasick::AhoCorasick,
 }
 
@@ -779,9 +784,22 @@ impl Required {
         if literals.is_empty() || literals.len() > Self::MOST || literals.iter().any(|literal| literal.len() < Self::LEAST) {
             return None;
         }
-        let searcher = aho_corasick::AhoCorasick::new(&literals).ok()?;
-        Some(Required { literals, searcher })
+        // The extractor reads a look (`\b`, `$`) as the empty string, so calls `\bclass\b`'s literal exact: a pattern
+        // with a look is not.
+        let exact = seq.is_exact() && hir.properties().look_set().is_empty();
+        // A module's whole text goes through it: a DFA, a table step a byte, where the literals are few enough for its
+        // table (the builder's own choice is an NFA's states a byte).
+        let bytes: usize = literals.iter().map(Vec::len).sum();
+        let searcher = aho_corasick::AhoCorasick::builder()
+            .kind((bytes <= Self::DFA_BYTES).then_some(aho_corasick::AhoCorasickKind::DFA))
+            .build(&literals)
+            .ok()?;
+        Some(Required { literals, exact, searcher })
     }
+
+    /// The most literal bytes the searcher is a DFA for: its states are about the literals' bytes, each a row of the
+    /// byte classes, a few megabytes of table at most.
+    const DFA_BYTES: usize = 4096;
 
     /// Whether `bytes` hold one of the literals: a match can start nowhere else.
     fn found_in(&self, bytes: &[u8]) -> bool {
@@ -1071,6 +1089,9 @@ impl ByteNfa {
             if !required.found_in(bytes) {
                 return Ok(false);
             }
+            if required.exact {
+                return Ok(true);
+            }
         }
         let (mut current, mut next, mut pending) = (rerail_blocks::vector::Vector::new(), rerail_blocks::vector::Vector::new(), rerail_blocks::vector::Vector::new());
         let mut seen = vec![0_u32; self.states.len()];
@@ -1182,6 +1203,26 @@ pub mod tests {
         let (_, cost) = nfa.test_work_count(long.as_bytes());
         assert_eq!(cost, 1 + long.len() / 64, "one scan");
         assert!(ByteNfa::compile("^import_module").unwrap().required.is_none(), "anchored: no scan");
+    }
+
+    /// A pattern that is its literals (a word list, `execute|query|load_with_includes`) is answered by the scan alone,
+    /// found or not: a long text that holds one costs the scan, not a step of the states per byte. One whose literals
+    /// only start its matches (`\bexecute`, `execute\s*\(`) still runs the states where one is found. The answers are the
+    /// regex crate's.
+    #[test]
+    fn a_pattern_that_is_its_literals_is_answered_by_the_scan() {
+        let long = "def f(x):\n    return x + 1\n".repeat(400);
+        let hit = format!("{long}    db.execute(q)\n");
+        for (pattern, exact) in [("execute|execute_async|query|load_with_includes", true), ("compile", true), (r"\bexecute", false), (r"execute\s*\(", false), (r"execute\(", true)] {
+            let nfa = ByteNfa::compile(pattern).unwrap();
+            assert_eq!(nfa.required.as_ref().map(|required| required.exact), Some(exact), "{pattern}");
+            for text in [long.as_str(), hit.as_str(), "execute", "executes", "xexecute(", ""] {
+                let (found, _) = nfa.test_work_count(text.as_bytes());
+                assert_eq!(found, Ok(Regex::new(pattern).unwrap().is_match(text)), "{pattern} on {text:.40}");
+            }
+            let (_, cost) = nfa.test_work_count(hit.as_bytes());
+            assert_eq!(cost == 1 + hit.len() / 64, exact, "{pattern}: the scan alone where exact ({cost})");
+        }
     }
 
     #[test]

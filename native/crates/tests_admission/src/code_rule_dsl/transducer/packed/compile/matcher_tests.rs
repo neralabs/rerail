@@ -313,6 +313,63 @@ fn a_recursive_utility_inside_another_settles() {
     assert_eq!(program.roots(&tape).unwrap(), expected);
 }
 
+/// A walk's text slots that the tape has no rows for are decided in one pass over the file's text (`Micro::texts`,
+/// `text::scan::Batch`), where each made a pass of its own: a module that mentions a word in an identifier, a string or
+/// a comment (the data-layer triggers' shape, three slots of three kinds). Each slot's batched bits are its own pass's at
+/// the nodes of its kind, the clause finds W's roots, and the shared pass ran.
+#[test]
+fn a_walks_text_slots_are_decided_in_one_pass_over_the_file() {
+    let policy = r#"{
+        "format": "rerail.policy/v1", "id": "mentions", "revision": 1, "mode": "steer",
+        "description": "A module that mentions a word.", "scope": { "include": ["**/*"], "exclude": [] },
+        "clauses": [{
+            "id": "mentions",
+            "forbid": { "ast": {
+                "language": "python",
+                "rule": { "kind": "module", "has": { "stopBy": "end", "any": [
+                    { "kind": "identifier", "regex": "runtime_ref|CompiledStep" },
+                    { "kind": "string_content", "regex": "runtime_ref|CompiledStep|def\\ compile" },
+                    { "kind": "comment", "regex": "runtime_ref|CompiledStep|def\\ compile" }
+                ] } }
+            } },
+            "violation": { "anchor": "witness.span", "code": "MENTIONS", "message": "A mention." }
+        }]
+    }"#;
+    let compiled = crate::code_rule_dsl::rule_api::compile(policy, "json", CAPABILITIES).expect("the policy compiles");
+    let (_, grammar) = python_matchers(&compiled).next().expect("a Python clause");
+    let matcher = LoweredMatcher::lower(&match_tree(grammar).expect("the clause lowers")).expect("the tree compiles");
+    let sources = [
+        "x = runtime_refs + 1\n",
+        "def f():\n    \"\"\"Calls def compile later.\"\"\"\n    return 1\n",
+        "# CompiledStep is gone\ny = 2\n",
+        "z = 'nothing here'\n",
+    ];
+    let before = super::compile_micro::TEXTS_BATCHED.load(std::sync::atomic::Ordering::Relaxed);
+    let mut found = Vec::new();
+    for source in sources {
+        let tape = python_tape(source);
+        for program in matcher.walked_programs() {
+            let Some(walk) = super::compile_micro::Micro::of(program).filter(|walk| walk.texts.len() > 1) else { continue };
+            let batched = walk.texts(program, &tape).expect("every slot decided");
+            for (slot, bits) in batched.iter().enumerate() {
+                let alone = walk.slot(program, slot, &tape).expect("the slot alone");
+                let kind = walk.texts[slot].1;
+                for node in (0..tape.transducer_len() as u32).filter(|&node| kind.is_none_or(|kind| tape.transducer_kind(node) == kind)) {
+                    let bit = |b: &Vector<u64>| b[node as usize / 64] >> (node % 64) & 1;
+                    assert_eq!(bit(bits), bit(&alone), "slot {slot} at node {node} of {source:?}");
+                }
+            }
+        }
+        let root = Root::doc(tape.clone());
+        let mut work = usize::MAX;
+        let expected = (0..tape.transducer_len() as u32).filter(|&n| grammar.match_root(node_at(&root, n), &mut work).ok().flatten().is_some()).collect::<BTreeSet<_>>();
+        assert_eq!(matcher.roots(&tape).unwrap(), expected, "{source:?}");
+        found.push(!expected.is_empty());
+    }
+    assert_eq!(found, [true, true, true, false], "a mention in an identifier, a docstring and a comment; none in the last");
+    assert!(super::compile_micro::TEXTS_BATCHED.load(std::sync::atomic::Ordering::Relaxed) > before, "the slots were decided in one pass");
+}
+
 /// The lowerings of t45's plan (decisions 0459, 0460), each a clause: a bare `$X` is the named-node test, not a
 /// pattern label; a clause that is one `inside … end` copies its label; the labels made inside an `all` that tests a
 /// neighbor (`inside` or `has`, by a field or not) start within the set of the nodes it holds at, a formula, not a
