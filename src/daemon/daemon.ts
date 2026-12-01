@@ -4,7 +4,7 @@ import { open, readFile, stat, rm, type FileHandle } from "node:fs/promises";
 import { createServer, type RequestListener, type Server as HttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createSecureContext } from "node:tls";
-import type { AddressInfo, Server as NetServer } from "node:net";
+import type { AddressInfo, Server as NetServer, Socket } from "node:net";
 import { basename, dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { tmpdir, userInfo } from "node:os";
 import { Readable } from "node:stream";
@@ -89,6 +89,14 @@ interface RepositoriesRead {
  * these. Loopback carries the largest native body in well under 60 seconds.
  */
 const HTTP_TIMEOUTS = { headersTimeout: 10_000, requestTimeout: 60_000 } as const;
+/**
+ * How long a connection may carry nothing before the system starts asking its peer whether it is still there (TCP
+ * keepalive): a peer that answers none of the probes is gone, and the system closes the connection. Only a request
+ * that waits this long meets it, such as a session's held `await-deliveries`: a client whose network drops, or whose
+ * machine sleeps, sends no close, and the probes are then what ends its request, so its session's lease runs again. A
+ * peer that answers costs one probe and its answer each period, which the system sends with no wake of the daemon.
+ */
+const PEER_PROBE_AFTER_MS = 30_000;
 const INTERNAL_ERROR_MESSAGE = "The Rerail daemon could not answer this request; daemon.log in the Rerail home has the cause.";
 
 export interface RerailDaemonOptions {
@@ -521,7 +529,8 @@ function daemonApp({ stores, options, publicHosts, accessToken, nativeToken, ses
     const read = await nativeBody(context, workspaceRoot);
     if ("refused" in read) return read.refused;
     try {
-      // The request's signal ends with its connection, which is how a held `await-deliveries` learns its client went away.
+      // The request's signal ends with its connection, which is how a held `await-deliveries` learns its client went away:
+      // by its close, or by the system's probes when it left with none (`PEER_PROBE_AFTER_MS`).
       return context.json(await sessions.handle(read.body, context.req.raw.signal));
     } catch (error) {
       return context.json({
@@ -554,9 +563,12 @@ function daemonApp({ stores, options, publicHosts, accessToken, nativeToken, ses
 function createDaemonServer(options: RerailDaemonOptions, app: Hono): DaemonServer {
   const listener = getRequestListener(app.fetch);
   const handle: RequestListener = (request, response) => void listener(request, response);
-  return options.tls === undefined
+  const server = options.tls === undefined
     ? createServer(HTTP_TIMEOUTS, handle)
     : createHttpsServer({ ...HTTP_TIMEOUTS, cert: options.tls.cert, key: options.tls.key }, handle);
+  // The TCP connection itself, before any TLS: the system's probes go below it.
+  server.on("connection", (socket: Socket) => socket.setKeepAlive(true, PEER_PROBE_AFTER_MS));
+  return server;
 }
 
 /** What a start has running so far, for a failed one to close. */

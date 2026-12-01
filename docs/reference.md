@@ -155,7 +155,7 @@ Harness adapters, runtimes and the daemon open the file from Node via `drizzle-o
 The schema is [Drizzle](https://orm.drizzle.team) tables in `src/engine/storage/schema.ts`. `npm run generate:schema` renders it to the committed `src/engine/storage/schema-sql.generated.ts` (`RERAIL_SCHEMA_STATEMENTS`). `openRerailDatabase` applies it to a fresh file; `test/engine/catalog/rule-store.test.ts` checks it for drift.
 
 - `sessions`: `host`, `cwd`, `repository_id`, `started_at`, `ended_at`. `repository_id`, the checkout's repository key, attributes history to a repository.
-- `events`: `kind`, `observed_at`, `payload_json`, or a `payload_v8` blob when not JSON-representable.
+- `events`: `kind`, `observed_at`, `payload_json` (`{"encoding":"node:v8"}` when not JSON-representable) and `payload_v8`, a `node:v8` copy written with every payload. Reads use `payload_json`; `rerail scrub` reads the copy first.
 - `work_links`: `kind` (such as `git-branch`, `github-pr`, `linear-issue`), `reference`, optional `url`. No foreign key, so links can precede the session row.
 - `steer_feedback`: local only; no foreign key.
 - `audits`: scope (`repository`, `touched-files`, `ai-output`), independent run mode (`steer`, `log`), session, paths, source revision, timestamps, violations and execution failures. Terminal records are immutable. Closing or reopening a session interrupts unfinished audits, keeping partial results.
