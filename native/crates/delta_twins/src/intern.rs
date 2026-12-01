@@ -58,23 +58,6 @@ pub const GIVEN_PATH_LEN_AT: usize = BODY_AT;
 pub const GIVEN_MODULE_LEN_AT: usize = BODY_AT + 4;
 pub const GIVEN_AT: usize = BODY_AT + 8;
 
-/// The names block's answer (AD-003 B9: `Atoms::count` a header word intern writes into the answer): the atoms' count
-/// once the scan is done, the word past the given bytes (`pl` and `ml` long).
-pub const fn count_at(pl: usize, ml: usize) -> usize {
-    (GIVEN_AT + pl + ml).next_multiple_of(4)
-}
-
-/// A names block's body bytes for a path and a module `pl` and `ml` long: their lengths, their bytes, the count.
-pub const fn given_bytes(pl: usize, ml: usize) -> usize {
-    count_at(pl, ml) + 4 - BODY_AT
-}
-
-/// The atoms' count the scan wrote into the names block.
-pub fn given_count(names: &[u8]) -> u32 {
-    let (p, m) = (word::<u32>(names, GIVEN_PATH_LEN_AT) as usize, word::<u32>(names, GIVEN_MODULE_LEN_AT) as usize);
-    word::<u32>(names, count_at(p, m))
-}
-
 /// The symbols block's words: the path's symbol, the module's, then each node's text and value symbols.
 pub const PATH_SYM_AT: usize = BODY_AT;
 pub const MODULE_SYM_AT: usize = BODY_AT + 4;
@@ -146,60 +129,6 @@ fn language(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let ([], [table]) = c.views([], [0]);
     write_language(table);
 }
-
-crate::params! {
-    /// `names`' params: where its two plan sections lie (the names' lengths, a row each; their bytes, back to back
-    /// in a column of words), how many names, and whether a name not found is made.
-    pub struct NamesP {
-        pub lens_at: u64,
-        pub bytes_at: u64,
-        pub n: u32,
-        pub make: u32,
-    }
-}
-
-/// `names`' slots: the plan (read: its two sections), the atoms (read, written to make a name) and the answer
-/// (written: the atoms' count, then each name's symbol, `NONE` for one not found).
-pub const N_PLAN: usize = 0;
-pub const N_ATOMS: usize = 1;
-pub const N_ANSWER: usize = 2;
-pub const ANSWER_COUNT_AT: usize = BODY_AT;
-/// No symbol: a name not found.
-pub const NO_SYMBOL: u32 = u32::MAX;
-
-/// A names answer's body bytes for `n` names.
-pub const fn names_answer_bytes(n: usize) -> usize {
-    (4 + 4 * n).next_multiple_of(8)
-}
-
-/// Name `k`'s symbol in a names answer.
-pub fn answer_symbol(answer: &[u8], k: usize) -> u32 {
-    word::<u32>(answer, ANSWER_COUNT_AT + 4 + 4 * k)
-}
-
-/// `names` (AD-003 B9): a name the host has turned into its symbol, as `intern` turns a document's: found, or made
-/// when the params say so, in order.
-fn names(c: &mut Ctx<'_, '_, '_>, _: Tile) {
-    let p = <NamesP as crate::Params>::read(c.params);
-    let ([plan], [atoms, answer]) = c.views([N_PLAN], [N_ATOMS, N_ANSWER]);
-    let lens = rerail_blocks::layer::Runs::new(&plan[p.lens_at as usize..]);
-    let region = &plan[p.bytes_at as usize..];
-    let bytes = &region[rerail_blocks::layer::Runs::new(region).col_at(0)..];
-    let n = p.n as usize;
-    assert_eq!(lens.len(), n, "the names its params count");
-    let mut at = 0;
-    for k in 0..n {
-        let len = lens.get(k, 0) as usize;
-        let s = core::str::from_utf8(&bytes[at..at + len]).expect("names written from a &str");
-        let id = if p.make != 0 { put(atoms, s) } else { find_in(atoms, s, hash_bytes(s.as_bytes())).unwrap_or(NO_SYMBOL) };
-        set_word::<u32>(answer, ANSWER_COUNT_AT + 4 + 4 * k, id);
-        at += len;
-    }
-    set_word::<u32>(answer, ANSWER_COUNT_AT, rerail_blocks::atoms::count_in(atoms));
-}
-
-/// `names`: one item.
-pub const NAMES_OP: &[TwinPhase] = &[TwinPhase { name: "find", items: |_| 1, run: names, again: None }];
 
 /// `language`: one item.
 pub const LANGUAGE: &[TwinPhase] = &[TwinPhase { name: "write", items: |_| 1, run: language, again: None }];
@@ -321,7 +250,7 @@ fn hash(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
 /// document's path and module, then every name the hash phase marked, in node order: new ids by that order.
 fn scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let p = <InternP as crate::Params>::read(c.params);
-    let ([source, tape], [atoms, syms, names]) = c.views([SOURCE, TAPE], [ATOMS, SYMS, NAMES]);
+    let ([source, tape, names], [atoms, syms]) = c.views([SOURCE, TAPE, NAMES], [ATOMS, SYMS]);
     let r = reads(source, tape, &p);
     let n_nodes = r.len();
     let last = language_names().next_back().expect("the language's names");
@@ -351,8 +280,6 @@ fn scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             set_word::<u32>(syms, at + 4, put_value(atoms, &s));
         }
     }
-    let (pl, ml) = (word::<u32>(names, GIVEN_PATH_LEN_AT) as usize, word::<u32>(names, GIVEN_MODULE_LEN_AT) as usize);
-    set_word::<u32>(names, count_at(pl, ml), rerail_blocks::atoms::count_in(atoms));
     c.seal(SYMS, syms_bytes(n_nodes));
 }
 

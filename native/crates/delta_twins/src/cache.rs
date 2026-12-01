@@ -36,51 +36,11 @@ use rerail_blocks::gens::{BODY_AT, set_word, word, words, words_mut};
 use rerail_blocks::layer::Layer;
 
 crate::params! {
-    /// The state a cache names (AD-003 B3): `cache_open`'s, the run's before; `cache_commit`'s, the state it made. Its
-    /// key is the host's part `state` (the globals' counts, its own record) mixed with the state digest word of each of
-    /// its `n` heads (`h0`…: the inputs' heads, then the want's; `NONE` the empty state), read where each head lies
-    /// (the key block's references reach them): `key`.
+    /// The state a cache names: `cache_open`'s, the run's before; `cache_commit`'s, the state it made. The host's key
+    /// of its operator's inputs' states (`rerail_delta_exec::cache::CacheKey`).
     pub struct CacheP {
         pub state: u64,
-        pub n: u32,
-        pub h0: u32,
-        pub h1: u32,
-        pub h2: u32,
-        pub h3: u32,
-        pub h4: u32,
-        pub h5: u32,
-        pub h6: u32,
-        pub h7: u32,
-        pub pad: u32,
     }
-}
-
-/// The heads a cache's key reads at most.
-pub const KEY_HEADS: usize = 8;
-
-impl CacheP {
-    /// Its heads, in order.
-    pub fn heads(&self) -> [u32; KEY_HEADS] {
-        [self.h0, self.h1, self.h2, self.h3, self.h4, self.h5, self.h6, self.h7]
-    }
-
-    /// The params of `state` and `heads` (at most `KEY_HEADS`).
-    pub fn of(state: u64, heads: &[u32]) -> CacheP {
-        assert!(heads.len() <= KEY_HEADS, "a cache's key reads at most {KEY_HEADS} heads");
-        let h = |i: usize| heads.get(i).copied().unwrap_or(rerail_blocks::layer::NONE);
-        CacheP { state, n: heads.len() as u32, h0: h(0), h1: h(1), h2: h(2), h3: h(3), h4: h(4), h5: h(5), h6: h(6), h7: h(7), pad: 0 }
-    }
-}
-
-/// The key of state `p` (AD-003 B3): its host part mixed with each head's state digest word, read where the head
-/// lies through `block` (the launch's descriptor table), in order. The cache's operations' and the host's tests'.
-pub fn key<'b>(p: &CacheP, block: impl Fn(u32) -> Option<&'b [u8]>) -> u64 {
-    let mut d = p.state;
-    for (i, &h) in p.heads().iter().take(p.n as usize).enumerate() {
-        let g = if h == rerail_blocks::layer::NONE { 0 } else { Layer::new(block(h).expect("a key's head, reached")).expect("a key's head is a layer").head.state_digest };
-        d = rerail_blocks::layer::mix(d ^ g.wrapping_add(i as u64));
-    }
-    d
 }
 
 crate::params! {
@@ -437,8 +397,7 @@ pub fn count(cache: &[u8]) -> usize {
 }
 
 fn open(c: &mut Ctx<'_, '_, '_>, _: Tile) {
-    let p = <CacheP as crate::Params>::read(c.params);
-    let from = key(&p, |h| c.table.block(h));
+    let from = <CacheP as crate::Params>::read(c.params).state;
     let ([], [h]) = c.views([], [CACHE]);
     let was = holds(h, from);
     set_word::<u64>(h, BODY_AT, CACHE_BYTES as u64);
@@ -455,8 +414,7 @@ fn open(c: &mut Ctx<'_, '_, '_>, _: Tile) {
 }
 
 fn commit(c: &mut Ctx<'_, '_, '_>, _: Tile) {
-    let p = <CacheP as crate::Params>::read(c.params);
-    let to = key(&p, |h| c.table.block(h));
+    let to = <CacheP as crate::Params>::read(c.params).state;
     let ([], [h]) = c.views([], [CACHE]);
     assert!(is_open(h), "a cache committed by the run that opened it");
     set_word::<u64>(h, STATE_AT, to);

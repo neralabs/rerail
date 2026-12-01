@@ -25,10 +25,6 @@ pub enum Tag {
     Places,
     /// The directory's live blocks, in id order: `(block)` rows (`forget_dead`'s anti step, B4).
     Live,
-    /// Names the host has (B9): each one's length, a `(len)` row each.
-    NameLens,
-    /// Their bytes, back to back, eight a `(word)` row (a column's cells lie back to back: the names read in place).
-    NameBytes,
 }
 
 /// One relation of a plan: its shape and its rows, each with its sign.

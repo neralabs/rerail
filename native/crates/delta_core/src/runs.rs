@@ -236,11 +236,6 @@ impl<'a> Runs<'a> {
         self.head.needed as usize
     }
 
-    /// Where column `c`'s cells begin, in its bytes (a column's cells lie back to back).
-    pub fn col_at(&self, c: usize) -> usize {
-        self.head.col_at[c] as usize
-    }
-
     pub fn get(&self, i: usize, c: usize) -> i64 {
         cell(self.bytes, self.head.col_at[c] as usize, self.head.shape.width(c), i)
     }

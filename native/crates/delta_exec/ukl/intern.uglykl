@@ -3,7 +3,6 @@
 // node order) makes them, so new ids follow node order. The document is read where it lies (`<ukl/delta/rr.h>`).
 #include <ukl/delta/atoms.h>
 #include <ukl/delta/rr.h>
-#include <ukl/delta/runs.h>
 
 // The launch's blocks: the source's, the tape's, the atoms, the symbols block and the language's table.
 UKL_INLINE Rr doc_of(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p) {
@@ -138,7 +137,7 @@ DELTA_GROUPS(intern_scan)
     Rr r = doc_of(t, slots, p);
     Atoms a = atoms_of(SLOT(2));
     Blk syms = SLOT(3);
-    Blk nm = SLOT(5);
+    CBlk nm = SLOT(5);
     uint32_t nn = rr_lang_names(r.lang), nodes = rr_nodes(&r);
     Text last = rr_lang_name(r.lang, nn - 1u);
     uint32_t nl = atoms_find(a, last, atom_hash(last)) == NONE ? nn : 0u, total = nl + 2u + 2u * nodes;
@@ -202,30 +201,5 @@ DELTA_GROUPS(intern_scan)
     }
     // The symbols block's body: its nodes' (AD-003 A4: the operation says what it used; its freeze keeps that much).
     if (lid == 0u) DELTA_SEAL(3u, SYMS_NODES_AT - BODY_AT + 8u * nodes);
-    // The answer's count word (AD-003 B9), past the names given: the atoms' count, this group's last write of it seen.
-    if (lid == 0u) {
-        uint32_t pl = U32(nm, GIVEN_PATH_LEN_AT), ml = U32(nm, GIVEN_MODULE_LEN_AT);
-        U32(nm, (GIVEN_AT + pl + ml + 3u) & ~3u) = atoms_word(a, ATOMS_COUNT_AT);
-    }
 }
 
-// `names` (`rerail_delta_twins::intern::names`, AD-003 B9): the names the host has turned into their symbols, found or
-// made in order by one lane (the atoms' one writer), with the atoms' count after, into the answer.
-DELTA_COUNT(names_find_items) { return 1u; }
-DELTA_LANES(names_find)
-{
-    DELTA_ITEM(i);
-    if (i != 0u) return;
-    NamesP q = PARAMS(NamesP);
-    CBlk ln = SLOT(0) + q.lens_at, by = SLOT(0) + q.bytes_at;
-    Atoms a = atoms_of(SLOT(1));
-    Blk out = SLOT(2);
-    uint32_t col = (uint32_t)U64(by, RUNS_COL_AT), at = 0u;
-    for (uint32_t k = 0u; k < q.n; k++) {
-        uint32_t len = (uint32_t)runs_get(ln, k, 0u);
-        Text x = text_in(by, col + at, col + at + len);
-        U32(out, BODY_AT + 4u + 4u * k) = q.make != 0u ? atoms_put(a, x) : atoms_find(a, x, atom_hash(x));
-        at += len;
-    }
-    U32(out, BODY_AT) = atoms_word(a, ATOMS_COUNT_AT);
-}

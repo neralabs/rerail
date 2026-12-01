@@ -767,6 +767,28 @@ impl Directory {
         self.hold(from, to)
     }
 
+    /// Block `from` names block `to` (AD-003 B7): a relation in `from` names it by id, its readers resolve it through the
+    /// launch's descriptor table, so a launch that reaches `from` reaches `to`, held while `from` is. The directory's
+    /// own record, beyond the references a block's table holds (no bound of `MAX_REFS`, no table written): for a block
+    /// never kept, whose relation's rows name the blocks a run's operations write them from.
+    pub fn name(&mut self, from: BlockId, to: BlockId) -> Result<(), String> {
+        if self.block(to).is_none() {
+            return Err(format!("{from} names {to}, which nothing holds"));
+        }
+        if from == to || self.refs(from).contains(&to) {
+            return Ok(());
+        }
+        // A `to` a queued launch writes, or whose freeze waits, is held once the batch is done (AD-002).
+        if self.puts_off(&[to]) {
+            self.later.push(Later::Hold(from, to));
+            return Ok(());
+        }
+        if !self.is_fixed(to, BODY_AT + 1) {
+            return Err(format!("{from} names {to}, a block not frozen"));
+        }
+        self.hold(from, to)
+    }
+
     /// Block `from` holds block `to`, which it refers to, while it is held.
     fn hold(&mut self, from: BlockId, to: BlockId) -> Result<(), String> {
         let target = self.block(to).ok_or_else(|| format!("a reference to {to}, which nothing holds"))?;

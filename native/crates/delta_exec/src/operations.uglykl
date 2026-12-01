@@ -21,13 +21,11 @@ DECLARE_KERNEL2(delta_exec, parse,
 // rerail_delta_exec::cache
 DECLARE_KERNEL2(delta_exec, cache_open,
     RWBUFFER, ukl_cache_block, cache, "[block]",
-    ROBUFFER, ukl_control_block, key, "[block]",
     ARGS, CacheP, p, )
 
 // rerail_delta_exec::cache
 DECLARE_KERNEL2(delta_exec, cache_commit,
     RWBUFFER, ukl_cache_block, cache, "[block]",
-    ROBUFFER, ukl_control_block, key, "[block]",
     ARGS, CacheP, p, )
 
 // rerail_delta_exec::cache
@@ -45,12 +43,6 @@ DECLARE_KERNEL2(delta_exec, drop_parts,
     ARGS, DropP, p, )
 
 // rerail_delta_exec::intern
-DECLARE_KERNEL2(delta_exec, names,
-    ROBUFFER, ukl_scratch_block, plan, "[block]",
-    RWBUFFER, ukl_atoms_block, atoms, "[block]",
-    WOBUFFER, ukl_control_block, answer, "[block]",
-    ARGS, NamesP, p, )
-
 DECLARE_KERNEL2(delta_exec, language,
     WOBUFFER, ukl_control_block, table, "[block]",
     ARGS, LanguageP, p, )
@@ -61,7 +53,7 @@ DECLARE_KERNEL2(delta_exec, intern,
     RWBUFFER, ukl_atoms_block, atoms, "[block]",
     RWBUFFER, ukl_facts_block, syms, "[block]",
     ROBUFFER, ukl_control_block, lang, "[block]",
-    RWBUFFER, ukl_control_block, names, "[block]",
+    ROBUFFER, ukl_control_block, names, "[block]",
     ARGS, InternP, p, )
 
 // rerail_delta_exec::k0
@@ -95,7 +87,6 @@ DECLARE_KERNEL2(delta_exec, docs_of,
     ROBUFFER, ukl_scratch_block, rows, "[block]",
     ROBUFFER, ukl_facts_block, blobs, "[block]",
     WOBUFFER, ukl_control_block, docs, "[block]",
-    WOBUFFER, ukl_control_block, blocks, "[block]",
     ARGS, DocsOfP, p, )
 
 // rerail_delta_exec::k0
@@ -148,15 +139,6 @@ DECLARE_KERNEL2(delta_exec, anti_rows,
     RUNS, runs, of, "head",
     ARGS, ReplaceP, p, )
 
-// rerail_delta_exec::semi
-// L9 in the validation mode (AD-003 C2): whether an output's change names a partition no input's change (nor its
-// demand's) does; its key block refers to every head the params name.
-DECLARE_KERNEL2(delta_exec, l9_check,
-    WOBUFFER, ukl_control_block, control, "[block]",
-    ROBUFFER, ukl_control_block, key, "[block]",
-    ROBUFFER, ukl_any_block, before, "[block]",
-    ARGS, L9P, p, )
-
 // rerail_delta_exec::house
 DECLARE_KERNEL2(delta_exec, house,
     ROBUFFER, ukl_scratch_block, plan, "[block]",
@@ -181,7 +163,6 @@ DECLARE_KERNEL2(delta_exec, merge,
     ROBUFFER, ukl_facts_block, newest, "[block]",
     WOBUFFER, ukl_facts_block, facts, "[block]",
     RWBUFFER, ukl_scratch_block, scratch, "[block]",
-    RWBUFFER, ukl_control_block, control, "[block]",
     REFERS, facts, below, "1",
     ARGS, MergeP, p, )
 

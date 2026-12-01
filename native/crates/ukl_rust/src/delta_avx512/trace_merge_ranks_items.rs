@@ -26,19 +26,19 @@ pub unsafe fn merge_ranks_items_w16(argv: *const *const u8, l: &Launch) {
 	let arg5: *const u8 = (*argv.add(5) as *const *const u8).read_unaligned();
 	let arg6: *const u8 = (*argv.add(6) as *const *const u8).read_unaligned();
 	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
-	let mut t116: bool = !arg6.is_null();
-	if t116 {
-		let mut t117: bool = l.group[0] >= (arg6.wrapping_add((x7 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t117 {
-			t117 = l.group[1] >= (arg6.wrapping_add((x7.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let mut t112: bool = !arg6.is_null();
+	if t112 {
+		let mut t113: bool = l.group[0] >= (arg6.wrapping_add((x7 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t113 {
+			t113 = l.group[1] >= (arg6.wrapping_add((x7.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t118: bool = t117;
-		if !t118 {
-			t118 = l.group[2] >= (arg6.wrapping_add((x7.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t114: bool = t113;
+		if !t114 {
+			t114 = l.group[2] >= (arg6.wrapping_add((x7.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t116 = t118;
+		t112 = t114;
 	}
-	if t116 {
+	if t112 {
 		return;
 	}
 	{
@@ -46,7 +46,7 @@ pub unsafe fn merge_ranks_items_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ic06fd742150799a1(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
+			i622465d1baa48ac7(l, lid0, arg0, arg1, arg2, x3, arg4, arg5);
 		}
 	}
 }

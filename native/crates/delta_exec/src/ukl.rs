@@ -17,7 +17,7 @@ use rerail_blocks::block::kind;
 use rerail_blocks::region::pin_block;
 use crate::trace::{CONSOLIDATE, MERGE, RollUp, Trace};
 use core::mem::offset_of;
-use rerail_blocks::gens::BODY_AT;
+use rerail_blocks::gens::{BODY_AT, set_word};
 use rerail_blocks::layer::{ColType, LayerHead, MAX_LAYERS, NONE, RunsHead, Shape, ShapeW};
 use rerail_blocks::relation::{ADDED_INDEXES, CONTINUES, DELTA, FAR_BASE, FROZEN, Index, MARK_REACH, Relation};
 use rerail_blocks::rows::{ColDir, Rows};
@@ -70,16 +70,14 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &CHANGE_ROWS, module: "semi", cases: &[change_rows_case, change_rows_large_case], shape: None },
     Ukl { sig: &REPLACE_ROWS, module: "semi", cases: &[replace_rows_case, replace_rows_large_case], shape: None },
     Ukl { sig: &crate::semi::ANTI_ROWS, module: "semi", cases: &[replace_anti_case], shape: None },
-    Ukl { sig: &crate::semi::L9_CHECK, module: "semi", cases: &[l9_beyond_case, l9_within_case], shape: None },
     Ukl { sig: &DOCS_OF, module: "k0", cases: &[docs_of_case, docs_of_large_case], shape: None },
     Ukl { sig: &ROOM_OF, module: "k0", cases: &[room_of_case], shape: None },
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
     Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
     Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case], shape: Some(&crate::trace::TRACE_UKL) },
-    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_gated_case, merge_not_due_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
-    Ukl { sig: &crate::intern::NAMES, module: "intern", cases: &[names_case, names_made_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
 ];
 
@@ -170,25 +168,15 @@ fn refs_case(dir: &mut Directory) -> Case {
     Case { slots: vec![b], params: p.to_vec() }
 }
 
-/// A runs block of `rows` (`shape`), entered as the host's inputs are (AD-003 C1): a plan of one section, whose block
-/// start is the block's, begun by the plan's write.
-fn given_runs(cpu: &Runner, dir: &mut Directory, shape: &ShapeW, rows: &[(Vec<i64>, i32)]) -> crate::dir::BlockId {
-    let plan = crate::plan::Plan::write(cpu, dir, &[crate::plan::Section { tag: crate::plan::Tag::Given, shape: *shape, rows }]).expect("a case's given rows");
-    dir.set_begun(plan.block);
-    plan.block
-}
-
-/// A parts block listing `keys` (at least one), made by the operation that lists keys (AD-003 C1): a trace of them
-/// from ∅, the keys of its rows added (`change_rows`, sealed: sorted, each once).
-fn parts_block(cpu: &Runner, dir: &mut Directory, keys: &[i64]) -> Parts {
-    let mut t = Trace::new(&Shape::run(vec![ColType::I64], vec![0], None)).expect("a trace").with_roll_up(RollUp::Never);
-    let rows: Vec<(Vec<i64>, i32)> = keys.iter().map(|&k| (vec![k], 1)).collect();
-    let head = push_layer(cpu, dir, &mut t, &rows).expect("the keys' layer");
-    let (runs, parts) = (t.open(dir, keys.len()), Parts::open(dir, keys.len()).expect("a parts block"));
-    let a = crate::semi::Side { before: None, after: Some(head), arity: 1, col: 0 };
-    crate::semi::select(cpu, dir, &a, None, crate::semi::How { neg: false, parts_sign: 1 }, runs, parts).expect("the keys listed");
-    dir.release(runs);
-    Parts::bounded(parts, keys.len())
+/// A runs block of `rows` (`shape`), the case's input written into it directly.
+fn given_runs(dir: &mut Directory, shape: &ShapeW, rows: &[(Vec<i64>, i32)]) -> crate::dir::BlockId {
+    let runs = crate::trace::open_runs(dir, shape, rows.len().max(1));
+    let pin = dir.runs_pin(runs, shape, "a case's rows").expect("a write pin");
+    let w = rerail_blocks::layer::RunsW::new(&pin);
+    for (r, d) in rows {
+        w.push(r, *d).expect("room for the case's rows");
+    }
+    runs
 }
 
 /// A case's params' bytes.
@@ -198,19 +186,12 @@ fn params<P: Params>(p: P) -> Vec<u8> {
     b
 }
 
-/// A cache key's block of no heads (AD-003 B3: a key of its host part alone), frozen.
-fn key_block(dir: &mut Directory) -> crate::dir::BlockId {
-    let k = dir.make(kind::CONTROL, 8);
-    dir.freeze(k).expect("a key block, frozen");
-    k
-}
-
 /// A cache committed at state `0xd1`, opened for another (`0xd2`): reset to ∅, then marked open.
 fn cache_open_case(dir: &mut Directory) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let c = OpCache::new(dir);
     c.open(&cpu, dir, &CacheKey::state(0)).and_then(|_| c.commit(&cpu, dir, &CacheKey::state(0xd1))).expect("a committed cache");
-    Case { slots: vec![c.0, key_block(dir)], params: params(CacheP::of(0xd2, &[])) }
+    Case { slots: vec![c.0], params: params(CacheP { state: 0xd2 }) }
 }
 
 /// A cache opened by a run, committed at the state it made (`0xd1`).
@@ -218,7 +199,7 @@ fn cache_commit_case(dir: &mut Directory) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let c = OpCache::new(dir);
     c.open(&cpu, dir, &CacheKey::state(0)).expect("an open cache");
-    Case { slots: vec![c.0, key_block(dir)], params: params(CacheP::of(0xd1, &[])) }
+    Case { slots: vec![c.0], params: params(CacheP { state: 0xd1 }) }
 }
 
 /// A layer of 150 rows (three fences) ordered by its second column then its first, into a cache holding another
@@ -253,7 +234,7 @@ fn drop_parts_case(dir: &mut Directory) -> Case {
     push_layer(&cpu, dir, &mut t, &[(vec![1, 10], 1), (vec![1, 11], 1), (vec![2, 20], 1), (vec![3, 30], 1)]).expect("a layer");
     let head = push_layer(&cpu, dir, &mut t, &[(vec![1, 11], -1), (vec![3, 31], 1), (vec![4, 40], 1)]).expect("a layer");
     let runs = t.open(dir, 16);
-    let parts = parts_block(&cpu, dir, &[3, 1]);
+    let parts = Parts::write(dir, 2, |put| [3, 1].into_iter().for_each(put)).expect("a parts block");
     Case { slots: vec![head, parts.id(), runs], params: params(DropP { head: u64::from(head.0), diff: -1 }) }
 }
 
@@ -264,8 +245,7 @@ fn drop_parts_large_case(dir: &mut Directory) -> Case {
     push_layer(&cpu, dir, &mut t, &(0..150).flat_map(|d| [(vec![d, 10 * d], 1), (vec![d, 10 * d + 1], 1)]).collect::<Vec<_>>()).expect("a layer");
     let head = push_layer(&cpu, dir, &mut t, &(0..150).step_by(4).flat_map(|d| [(vec![d, 10 * d], -1), (vec![d, 10 * d + 5], 1)]).collect::<Vec<_>>()).expect("a layer");
     let runs = t.open(dir, 400);
-    let keys: Vec<i64> = (0..150).filter(|d| d % 3 != 1).take(100).collect();
-    let parts = parts_block(&cpu, dir, &keys);
+    let parts = Parts::write(dir, 100, |put| (0..150).filter(|d| d % 3 != 1).take(100).for_each(put)).expect("a parts block");
     Case { slots: vec![head, parts.id(), runs], params: params(DropP { head: u64::from(head.0), diff: -1 }) }
 }
 
@@ -342,7 +322,7 @@ fn replace_rows_large_case(dir: &mut Directory) -> Case {
     push_layer(&cpu, dir, &mut t, &(0..200).map(|k| (vec![k, 10 * k, 100 * k], 1)).collect::<Vec<_>>()).expect("a layer");
     let head = push_layer(&cpu, dir, &mut t, &(0..200).step_by(5).flat_map(|k| [(vec![k, 10 * k, 100 * k], -1), (vec![k, 10 * k + 1, 100 * k], 1)]).collect::<Vec<_>>()).expect("a layer");
     let rows: Vec<(Vec<i64>, i32)> = (0..250).step_by(2).take(150).map(|k| (if k % 3 == 0 { vec![k, 10 * k, 100 * k] } else { vec![k, 10 * k + 3, 100 * k] }, 1)).collect();
-    let given = given_runs(&cpu, dir, t.shape(), &rows);
+    let given = given_runs(dir, t.shape(), &rows);
     let runs = t.open(dir, 512);
     Case { slots: vec![head, given, runs], params: params(ReplaceP { head: u64::from(head.0), given_at: 0, arity: 3, key: 1, whole: 0, anti: 0 }) }
 }
@@ -360,33 +340,6 @@ fn replace_anti_case(dir: &mut Directory) -> Case {
     let (pb, at) = plan.at(crate::plan::Tag::Live).expect("its section");
     let runs = t.open(dir, 512);
     Case { slots: vec![head, pb, runs], params: params(ReplaceP { head: u64::from(head.0), given_at: at as u64, arity: 3, key: 0, whole: 0, anti: 3 }) }
-}
-
-/// L9's check (AD-003 C2): an output's change over two layers (partition 1 edited, partition `last` added) against
-/// `semi_traces`' `A` (its documents 1, 2, 3 and 5 changed) and its wants (column 1: the documents whose demand moved).
-fn l9_launch(dir: &mut Directory, last: i64) -> Case {
-    let cpu = Runner::new().expect("the CPU's runner");
-    let (_, ah, bh) = semi_traces(&cpu, dir);
-    let mut o = Trace::new(&two_cols()).expect("a trace").with_roll_up(RollUp::Never);
-    let o0 = push_layer(&cpu, dir, &mut o, &[(vec![1, 5], 1), (vec![2, 6], 1), (vec![7, 7], 1)]).expect("a layer");
-    let o1 = push_layer(&cpu, dir, &mut o, &[(vec![1, 5], -1), (vec![1, 8], 1), (vec![last, 9], 1)]).expect("a layer");
-    let sides = [[o0.0, o1.0, 0, 2], [ah[0].0, ah[2].0, 0, 2], [bh[0].0, bh[2].0, 1, 2]];
-    let key = dir.make(kind::CONTROL, 8);
-    let refs: Vec<(crate::dir::BlockId, usize)> = [o1, ah[0], ah[2], bh[0], bh[2]].iter().map(|&h| (h, BODY_AT)).collect();
-    cpu.refer(dir, key, &refs).expect("the heads referred to");
-    dir.freeze(key).expect("a key block, frozen");
-    let control = dir.make(kind::CONTROL, rerail_delta_twins::semi::L9_BYTES);
-    Case { slots: vec![control, key, o0], params: params(rerail_delta_twins::semi::L9P::of(&sides)) }
-}
-
-/// A partition (9) no input's change nor the demand's names: beyond.
-fn l9_beyond_case(dir: &mut Directory) -> Case {
-    l9_launch(dir, 9)
-}
-
-/// Every partition named (2, by `A`'s change): within.
-fn l9_within_case(dir: &mut Directory) -> Case {
-    l9_launch(dir, 2)
 }
 
 /// `semi_change`'s params: `A` and `B` each from their first layer's state to their last's.
@@ -430,7 +383,7 @@ fn replace_rows_case(dir: &mut Directory) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let mut t = Trace::new(&Shape::run(vec![ColType::I32, ColType::I64, ColType::I64], vec![0, 1, 2], Some(0))).expect("a trace").with_roll_up(RollUp::Never);
     let head = push_layer(&cpu, dir, &mut t, &[(vec![1, 10, 100], 1), (vec![2, 20, 200], 1)]).expect("a layer");
-    let given = given_runs(&cpu, dir, t.shape(), &[(vec![1, 10, 100], 1), (vec![2, 21, 200], 1), (vec![3, 30, 300], 1)]);
+    let given = given_runs(dir, t.shape(), &[(vec![1, 10, 100], 1), (vec![2, 21, 200], 1), (vec![3, 30, 300], 1)]);
     let runs = t.open(dir, 8);
     Case { slots: vec![head, given, runs], params: params(ReplaceP { head: u64::from(head.0), given_at: 0, arity: 3, key: 1, whole: 0, anti: 0 }) }
 }
@@ -477,12 +430,12 @@ fn docs_of_large_case(dir: &mut Directory) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let blobs = blob_rows_of(&cpu, dir, 200);
     let sel: Vec<(Vec<i64>, i32)> = (1..=200).map(|d| (doc_row(d), if d % 11 == 0 { -1 } else { 1 })).collect();
-    let rows = given_runs(&cpu, dir, doc_trace().shape(), &sel);
+    let rows = given_runs(dir, doc_trace().shape(), &sel);
     // Its words are `docs_of`'s (AD-003 A4).
-    let (docs, list) = (dir.make(kind::CONTROL, k0_twin::docs_bytes(200)), Parts::open(dir, 600).expect("a parts block"));
+    let docs = dir.make(kind::CONTROL, k0_twin::docs_bytes(200));
     let c = DOC_ROW;
     let p = DocsOfP { blobs: u64::from(blobs.0), module: c.module as u32, source: c.source as u32, tape: c.tape as u32, syms: c.syms as u32 };
-    Case { slots: vec![rows, blobs, docs, list], params: params(p) }
+    Case { slots: vec![rows, blobs, docs], params: params(p) }
 }
 
 /// `named_blocks` at scale: a set of 200 documents over two layers (every ninth gone), some missing their tape.
@@ -499,16 +452,16 @@ fn named_blocks_large_case(dir: &mut Directory) -> Case {
 }
 
 /// A selection reading documents 1, 2 and 3 (3's tape in no blobs' row: missing) and retracting 4: the docs of 1 and
-/// 2, and the blocks they name.
+/// 2, and where their blobs lie.
 fn docs_of_case(dir: &mut Directory) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let blobs = blob_rows(&cpu, dir);
-    let rows = given_runs(&cpu, dir, doc_trace().shape(), &[(doc_row(1), 1), (doc_row(2), 1), (doc_row(3), 1), (doc_row(4), -1)]);
+    let rows = given_runs(dir, doc_trace().shape(), &[(doc_row(1), 1), (doc_row(2), 1), (doc_row(3), 1), (doc_row(4), -1)]);
     // Its words are `docs_of`'s (AD-003 A4).
-    let (docs, list) = (dir.make(kind::CONTROL, k0_twin::docs_bytes(4)), Parts::open(dir, 12).expect("a parts block"));
+    let docs = dir.make(kind::CONTROL, k0_twin::docs_bytes(4));
     let c = DOC_ROW;
     let p = DocsOfP { blobs: u64::from(blobs.0), module: c.module as u32, source: c.source as u32, tape: c.tape as u32, syms: c.syms as u32 };
-    Case { slots: vec![rows, blobs, docs, list], params: params(p) }
+    Case { slots: vec![rows, blobs, docs], params: params(p) }
 }
 
 /// Two documents interned in turn into one atoms block, the second's launch the case: names the first made (found),
@@ -543,46 +496,45 @@ fn intern_cold_case(dir: &mut Directory) -> Case {
     Case { slots: slots.to_vec(), params: p.to_vec() }
 }
 
-/// Documents of `srcs`, parsed and interned, document `k` of module `module(k)`: their docs block written by
-/// `docs_of` from a selection of their rows (AD-003 C1: the operation makes it), the blocks it names bound.
+/// Documents of `srcs`, parsed and interned, document `k` of module `module(k)`: a docs block over them, bound.
 fn k0_docs(cpu: &Runner, dir: &mut Directory, atoms: crate::sym::Atoms, srcs: &[&str], module: impl Fn(usize) -> i64) -> crate::k0::DocsIn {
     let mut blobs = crate::files::BlobRows::new();
-    let mut sel: Vec<(Vec<i64>, i32)> = Vec::new();
+    let mut docs = Vec::new();
     for (k, src) in srcs.iter().enumerate() {
         let ids = crate::files::doc_of(cpu, dir, &mut blobs, src).expect("a document");
-        let place = |dir: &mut Directory, blobs: &mut crate::files::BlobRows, id| blobs.place_now(dir, id).unwrap().expect("a blob housed");
-        let (s, t) = (place(dir, &mut blobs, &ids.source), place(dir, &mut blobs, &ids.tape));
+        let place = |dir: &Directory, blobs: &crate::files::BlobRows, id| blobs.place_now(dir, id).unwrap().expect("a blob housed");
+        let (s, t) = (place(dir, &blobs, &ids.source), place(dir, &blobs, &ids.tape));
         let path = format!("m{k}.rerail");
         let syms = crate::intern::intern(cpu, dir, &mut blobs, atoms, s, t, &path, &path[..2]).expect("interned");
-        let row: Vec<i64> = std::iter::once(module(k)).chain(ids.source.words()).chain(ids.tape.words()).chain(syms.words()).collect();
-        sel.push((row, 1));
+        docs.push(crate::k0::K0Doc { module: module(k), src: s, tape: t, syms: place(dir, &blobs, &syms).block });
     }
-    blobs.commit(cpu, dir).expect("the blobs' rows");
-    let rows = given_runs(cpu, dir, doc_trace().shape(), &sel);
-    crate::k0::DocsIn::of_rows(cpu, dir, rows, srcs.len(), DOC_ROW, blobs.head()).expect("the docs")
+    crate::k0::DocsIn::of(cpu, dir, &docs).expect("the docs")
 }
 
 /// Documents `srcs` read, interned and listed for `k0_pass` (module `k + 1` each), its launch over them with control
-/// at room for two statements (`count` grows it) and a cache holding their sizes from a pass of its own (AD-003 C1:
-/// the operation writes them), the first document's let go.
+/// at room for two statements (`count` grows it) and a cache holding document 2's sizes and a gone document's.
 fn k0_launch(dir: &mut Directory, srcs: &[&str]) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let atoms = crate::sym::Atoms::new(dir);
     let d = k0_docs(&cpu, dir, atoms, srcs, |k| k as i64 + 1);
-    let cache = OpCache::new(dir);
-    cache.begin(&cpu, dir, &CacheKey::state(0)).expect("an open cache");
-    {
-        // The cache's sizes, kept by a first pass (a refused one keeps none).
-        let none = parts_block(&cpu, dir, &[i64::MAX]);
-        let runs: Vec<crate::dir::BlockId> = (0..k0_twin::R).map(|k| Trace::new(&crate::kform::shape(k)).expect("a trace").open(dir, 4096)).collect();
-        let _ = crate::k0::k0_pass(&cpu, dir, atoms.0, &d, &none, 1, &runs, Some(cache.0));
-    }
     let control = dir.make_capped(kind::CONTROL, k0_twin::control_bytes(2), 0, 1 << 20);
     {
         let b = dir.block(control).expect("just made");
         k0_twin::init_control(pin_block(&b, "control", true).expect("a write pin").bytes_mut().expect("a write pin"));
     }
-    let gone = parts_block(&cpu, dir, &[1]);
+    let cache = OpCache::new(dir);
+    {
+        let b = dir.block(cache.0).expect("just made");
+        let mut w = pin_block(&b, "the cache", true).expect("a write pin");
+        let bytes = w.bytes_mut().expect("a write pin");
+        for w in [cache_twin::USED_AT, cache_twin::INDEX_AT, cache_twin::FILLED_AT, cache_twin::FREE_AT] {
+            set_word::<u64>(bytes, w, 0);
+        }
+        for d in [2u32, 9] {
+            cache_twin::append_sizes(bytes, d, &[1; k0_twin::R]);
+        }
+    }
+    let gone = Parts::write(dir, 1, |put| put(9)).expect("the gone");
     let mut slots = vec![control; k0_twin::LANG + 1];
     (slots[k0_twin::DOCS], slots[k0_twin::ATOMS], slots[k0_twin::GONE]) = (d.first, atoms.0, gone.id());
     for k in 0..k0_twin::R {
@@ -622,11 +574,10 @@ fn k0_refused_large_case(dir: &mut Directory) -> Case {
     k0_launch(dir, &["e(1, 2).\n", &a, "m(c) :- c = count : { e(_, _) }.\n"])
 }
 
-/// `consolidate`'s launch over the run of `pairs` on `t`, as `Trace::commit` makes it: the runs (the case's given
-/// pairs, a plan block's, AD-003 C1), the new layer's block over the head, control, and the scratch slot.
+/// `consolidate`'s launch over the run of `pairs` on `t`, as `Trace::commit` makes it: the runs, the new layer's block
+/// over the head, control, and the scratch slot.
 fn consolidate_launch(dir: &mut Directory, t: &Trace, pairs: &[(Vec<i64>, i32)]) -> Case {
-    let cpu = Runner::new().expect("the CPU's runner");
-    let runs = given_runs(&cpu, dir, t.shape(), pairs);
+    let runs = given_runs(dir, t.shape(), pairs);
     let n = pairs.len();
     let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(n), rerail_blocks::layer::layer_room(t.shape(), n)).expect("a layer's block");
     if let Some(h) = t.head() {
@@ -727,8 +678,7 @@ fn merge_large_case(dir: &mut Directory) -> Case {
     merge_launch(dir, &[first, second, third])
 }
 
-/// The newest two of `layers` merged over the first: the merge's room the pairs the host pushed into them (its own
-/// record, AD-003 C1: no layer read).
+/// The newest two of `layers` merged over the first: the merge's room the pairs the host pushed into them.
 fn merge_launch(dir: &mut Directory, layers: &[Vec<(Vec<i64>, i32)>]) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let mut t = Trace::new(&two_cols()).expect("a trace").with_roll_up(RollUp::Never);
@@ -739,42 +689,13 @@ fn merge_launch(dir: &mut Directory, layers: &[Vec<(Vec<i64>, i32)>]) -> Case {
     let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(rows), rerail_blocks::layer::layer_room(t.shape(), rows)).expect("a layer's block");
     dir.refer(out, first, BODY_AT).expect("the layer below referred to");
     let scratch = crate::trace::scratch_slot(dir, rows);
-    let control = dir.make(kind::CONTROL, rerail_delta_twins::trace::CONTROL_BYTES);
-    Case { slots: vec![head, out, scratch, control], params: params(rerail_delta_twins::trace::MergeP { head: head.0, count: 2, below: first.0, below_at: BODY_AT as u32, gate: 0 }) }
+    Case { slots: vec![head, out, scratch], params: params(rerail_delta_twins::trace::MergeP { head: head.0, count: 2, below: first.0, below_at: BODY_AT as u32 }) }
 }
 
-/// A commit's gated merge (AD-003 B2): the newest layer of three committed by `consolidate` over two, its control's
-/// due words the range it found (`due`), so the merge reads them where the commit left them.
-fn gated_launch(dir: &mut Directory, due: bool) -> Case {
-    // Geometric: each layer at most half the one below, then a layer big enough to be due over both (or not).
-    let first: Vec<(Vec<i64>, i32)> = (0..200).map(|i| (vec![i % 3, i], 1)).collect();
-    let second: Vec<(Vec<i64>, i32)> = (300..330).map(|i| (vec![i % 3, i], 1)).collect();
-    let n = if due { 60 } else { 4 };
-    let third: Vec<(Vec<i64>, i32)> = (300..310).map(|i| (vec![i % 3, i], -1)).chain((400..400 + n).map(|i| (vec![i % 3, i], 1))).collect();
-    let mut t = trace_of(dir, two_cols(), &[first, second]);
-    let ops = crate::op::Runner::new().expect("the engine's operations");
-    let below = t.head().expect("a head");
-    let runs = given_runs(&ops, dir, t.shape(), &third);
-    let made = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(third.len()), rerail_blocks::layer::layer_room(t.shape(), third.len())).expect("a layer's block");
-    dir.refer(made, below, BODY_AT).expect("the head referred to");
-    let control = dir.make(kind::CONTROL, rerail_delta_twins::trace::CONTROL_BYTES);
-    let scratch = crate::trace::scratch_slot(dir, third.len());
-    let p = params(rerail_delta_twins::trace::ConsolidateP { below: below.0, below_at: BODY_AT as u32 });
-    ops.run(dir, &CONSOLIDATE, &[runs, made, control, scratch], &p, crate::op::Tiling::WHOLE).expect("the commit");
-    dir.freeze(made).expect("frozen");
-    let rows = 30 + third.len();
-    let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(rows), rerail_blocks::layer::layer_room(t.shape(), rows)).expect("a layer's block");
-    let scratch = crate::trace::scratch_slot(dir, rows);
-    t.clear(dir);
-    Case { slots: vec![made, out, scratch, control], params: params(rerail_delta_twins::trace::MergeP { head: made.0, count: 0, below: NONE, below_at: BODY_AT as u32, gate: 1 }) }
-}
-
-/// `house` over `texts` (each a blob, laid in one frozen block, the case's input bytes), the blobs' rows holding
-/// `known`'s already, and the rows' open runs holding `open`'s (housed earlier in the run): each made by a `house` of
-/// its own (AD-003 C1: the operation names and writes them).
+/// `house` over `texts` (each a blob, laid in one frozen block), the blobs' rows holding `known`'s already, and the
+/// rows' open runs holding `open`'s (housed earlier in the run).
 fn house_launch(dir: &mut Directory, texts: &[Vec<u8>], known: &[u8], open: &[u8]) -> Case {
     use rerail_delta_twins::house as twin;
-    let ops = Runner::new().expect("the engine's operations");
     // Each blob at its place, 8-aligned, written into the block as the case's input (the host originates it).
     let all: Vec<&[u8]> = texts.iter().map(Vec::as_slice).chain([known, open]).collect();
     let mut places = Vec::new();
@@ -783,25 +704,29 @@ fn house_launch(dir: &mut Directory, texts: &[Vec<u8>], known: &[u8], open: &[u8
         places.push((BODY_AT + end, t.len()));
         end = (end + t.len()).next_multiple_of(8);
     }
-    let b = ops
-        .input(dir, kind::TAPE, end.max(8), |bytes| {
-            for (t, &(at, len)) in all.iter().zip(&places) {
-                bytes[at..at + len].copy_from_slice(t);
-            }
-        })
-        .expect("the blobs' bytes");
+    let b = dir.make(kind::TAPE, end.max(8));
+    {
+        let blk = dir.block(b).expect("just made");
+        let mut w = pin_block(&blk, "the blobs' bytes", true).expect("a write pin");
+        let bytes = w.bytes_mut().expect("a write pin");
+        for (t, &(at, len)) in all.iter().zip(&places) {
+            bytes[at..at + len].copy_from_slice(t);
+        }
+    }
     dir.freeze(b).expect("frozen");
+    let row = |k: usize, bytes: &[u8]| -> Vec<i64> {
+        let w = twin::words(&twin::sha256(bytes));
+        vec![w[0], w[1], w[2], w[3], i64::from(b.0), places[k].0 as i64, places[k].1 as i64]
+    };
     let n = texts.len();
-    let place = |k: usize| crate::files::Placed { block: b, at: places[k].0, len: places[k].1 };
-    let shape = crate::files::blobs_shape().encode().expect("a shape");
-    // The blobs' rows: `known`'s, housed and committed.
-    let mut t = Trace::new(&crate::files::blobs_shape()).expect("a trace").with_roll_up(RollUp::Never);
-    let first = crate::trace::open_runs(dir, &shape, 2);
-    crate::house::launch(&ops, dir, &[place(n)], None, first).expect("the known blob housed");
-    let head = t.commit(&ops, dir, first, crate::op::Tiling::WHOLE).expect("the blobs' rows").expect("a head");
-    // The rows' open runs: `open`'s, housed earlier in the run.
-    let runs = crate::trace::open_runs(dir, &shape, 2 * n + 2);
-    crate::house::launch(&ops, dir, &[place(n + 1)], Some(head), runs).expect("the open blob housed");
+    let t = trace_of(dir, crate::files::blobs_shape(), &[vec![(row(n, known), 1)]]);
+    let head = t.head().expect("a head");
+    let runs = crate::trace::open_runs(dir, t.shape(), 2 * n + 2);
+    {
+        let pin = dir.runs_pin(runs, t.shape(), "the open runs").expect("a write pin");
+        rerail_blocks::layer::RunsW::new(&pin).push(&row(n + 1, open), 1).expect("room");
+    }
+    let ops = Runner::new().expect("the engine's operations");
     let rows: Vec<(Vec<i64>, i32)> = (0..n).map(|k| (vec![i64::from(b.0), places[k].0 as i64, places[k].1 as i64], 1)).collect();
     let plan = crate::plan::Plan::write(&ops, dir, &[crate::plan::Section { tag: crate::plan::Tag::Places, shape: crate::house::places_shape().encode().expect("a shape"), rows: &rows }]).expect("a plan");
     let (pb, at) = plan.at(crate::plan::Tag::Places).expect("its section");
@@ -810,27 +735,6 @@ fn house_launch(dir: &mut Directory, texts: &[Vec<u8>], known: &[u8], open: &[u8
     dir.refer(names, b, far).expect("the blobs' block");
     let p = crate::house::HouseP::of(at as u64, head.0, &[(b.0, far as u32)]).expect("one block");
     Case { slots: vec![pb, head, runs, names], params: p.to_vec() }
-}
-
-/// `names` over an atoms block holding some names already (made by a launch of its own): `names` found and not.
-fn names_launch(dir: &mut Directory, make: bool) -> Case {
-    let cpu = Runner::new().expect("the CPU's runner");
-    let atoms = crate::sym::Atoms::new(dir);
-    crate::intern::symbols(&cpu, dir, atoms, &["a.rerail", "module", "\u{e9}t\u{e9}", "x"], true).expect("names made");
-    let names = ["x", "b.rerail", "a.rerail", "", "\u{e9}t\u{e9}", "b.rerail", "a name past eight bytes", "z"];
-    let (plan, p) = crate::intern::names_plan(&cpu, dir, &names, make).expect("the names' plan");
-    let answer = dir.make(kind::CONTROL, rerail_delta_twins::intern::names_answer_bytes(names.len()));
-    Case { slots: vec![plan.block, atoms.0, answer], params: p.to_vec() }
-}
-
-/// Names found and not, none made.
-fn names_case(dir: &mut Directory) -> Case {
-    names_launch(dir, false)
-}
-
-/// Names found and made, in order (a repeated new one made once).
-fn names_made_case(dir: &mut Directory) -> Case {
-    names_launch(dir, true)
 }
 
 /// Blobs new, known (in the rows), housed earlier in the run (in the open runs), repeated in the launch, and empty;
@@ -846,31 +750,24 @@ fn house_large_case(dir: &mut Directory) -> Case {
     house_launch(dir, &texts, &texts[7], &texts[11])
 }
 
-/// A gated merge with two layers below the commit's due: merged, its layer referring to the one below them.
-fn merge_gated_case(dir: &mut Directory) -> Case {
-    gated_launch(dir, true)
-}
-
-/// A gated merge with none due: no item runs.
-fn merge_not_due_case(dir: &mut Directory) -> Case {
-    gated_launch(dir, false)
-}
-
-/// A cache holding the sizes of documents 1 to 20 (kept by a pass of `k0_pass` over them, AD-003 C1), found by its
-/// index; 5 and 7 gone, 1 and 3 read: the room 5's and 7's kept rows take, and 1's and 3's nodes.
+/// A cache holding the sizes of documents 1 to 20, found by its index; 5 and 7 gone, 1 and 3 read: the room 5's and
+/// 7's kept rows take, and 1's and 3's nodes.
 fn room_of_case(dir: &mut Directory) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
+    let c = OpCache(dir.make(kind::CACHE, cache_twin::CACHE_BYTES + 4096));
+    c.open(&cpu, dir, &CacheKey::state(0)).and_then(|_| c.commit(&cpu, dir, &CacheKey::state(0xd1))).expect("a committed cache");
+    {
+        let b = dir.block(c.0).expect("just made");
+        let mut w = pin_block(&b, "the cache", true).expect("a write pin");
+        let bytes = w.bytes_mut().expect("a write pin");
+        // Twenty documents' sizes: the index made again at the ninth and the seventeenth.
+        for d in 1u32..=20 {
+            cache_twin::append_sizes(bytes, d, &core::array::from_fn::<u32, { k0_twin::R }, _>(|r| d * 10 + r as u32));
+        }
+        set_word::<u64>(bytes, BODY_AT, (cache_twin::CACHE_BYTES + cache_twin::used(bytes)) as u64);
+    }
+    let gone = Parts::write(dir, 2, |put| [5, 7].into_iter().for_each(put)).expect("a parts block");
     let atoms = crate::sym::Atoms::new(dir);
-    let srcs: Vec<String> = (1..=20).map(|d| (0..d % 4 + 1).map(|i| format!("p{d}(x) :- e(x, {i}).\n")).collect()).collect();
-    let srcs: Vec<&str> = srcs.iter().map(String::as_str).collect();
-    let all = k0_docs(&cpu, dir, atoms, &srcs, |k| k as i64 + 1);
-    let c = OpCache::new(dir);
-    c.begin(&cpu, dir, &CacheKey::state(0)).expect("an open cache");
-    let none = parts_block(&cpu, dir, &[i64::MAX]);
-    let runs: Vec<crate::dir::BlockId> = (0..k0_twin::R).map(|k| Trace::new(&crate::kform::shape(k)).expect("a trace").open(dir, 4096)).collect();
-    crate::k0::k0_pass(&cpu, dir, atoms.0, &all, &none, 1, &runs, Some(c.0)).expect("the sizes kept");
-    c.commit(&cpu, dir, &CacheKey::state(0xd1)).expect("a committed cache");
-    let gone = parts_block(&cpu, dir, &[5, 7]);
     let docs = k0_docs(&cpu, dir, atoms, &["e(1, 2).\np(x) :- e(x, _).\n", "q(\"s\").\n"], |k| [1, 3][k]);
     let room = dir.make(kind::CONTROL, 8 * k0_twin::R);
     Case { slots: vec![c.0, gone.id(), docs.first, room], params: vec![] }
@@ -1005,11 +902,6 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("TRACE_REFUSED_GONE", rerail_delta_twins::trace::REFUSED_GONE as usize),
         ("TRACE_REFUSED_ADDED", rerail_delta_twins::trace::REFUSED_ADDED as usize),
         ("TRACE_REFUSED_OUTGREW", rerail_delta_twins::trace::REFUSED_OUTGREW as usize),
-        ("TRACE_DUE_BELOW_AT", rerail_delta_twins::trace::DUE_BELOW_AT),
-        ("TRACE_HEAD_AT", rerail_delta_twins::trace::HEAD_AT),
-        ("TRACE_HEAD_BELOW", rerail_delta_twins::trace::HEAD_BELOW as usize),
-        ("TRACE_HEAD_MADE", rerail_delta_twins::trace::HEAD_MADE as usize),
-        ("TRACE_HEAD_MERGED", rerail_delta_twins::trace::HEAD_MERGED as usize),
         ("SKETCH_FEW", kept_form::FEW),
         ("SKETCH_REGISTERS", kept_form::REGISTERS),
         ("SKETCH_BUCKETS", kept_form::BUCKETS),

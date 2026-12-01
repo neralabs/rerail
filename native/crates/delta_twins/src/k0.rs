@@ -185,8 +185,8 @@ pub const LANG: usize = CACHE + 1;
 /// A docs block's words, at `BODY_AT`: its body's length, its documents' count, the first document a blob of which no
 /// blobs' row names (`NO_DOC`: none; `docs_of`'s), a bound on their nodes (each symbols blob's eighth: a node takes a
 /// word of it); then each document's: its module, its source's, its tape's and its symbols' blocks, where its source
-/// and its tape lie in theirs. The blocks they name are bound to the launch by
-/// reference, not by the docs block (it refers to at most `MAX_REFS`).
+/// and its tape lie in theirs. The blocks they name the launch reaches through the docs block's names (AD-003 B7: the
+/// directory's record, beyond the `MAX_REFS` its reference table holds).
 pub const DOCS_LEN_AT: usize = BODY_AT;
 pub const DOCS_N_AT: usize = BODY_AT + 8;
 pub const DOCS_MISSING_AT: usize = BODY_AT + 16;
@@ -499,12 +499,10 @@ crate::params! {
 }
 
 /// `docs_of`'s slots: the selection's rows (read: a runs block, its +1 rows the documents read), the blobs' rows' head
-/// (read; its layers below by reference), the docs block (write) and the blocks its documents name (write: a parts
-/// block, `drop::parts`, each `(block << 32) | the furthest offset referred to`, sorted, each once).
+/// (read; its layers below by reference) and the docs block (write: a row a document, where its blobs lie, AD-003 B7).
 pub const D_ROWS: usize = 0;
 pub const D_BLOBS: usize = 1;
 pub const D_DOCS: usize = 2;
-pub const D_BLOCKS: usize = 3;
 
 /// The blobs' rows' arity (`files::blobs_shape`: the name's four words, block, at, len).
 const BLOB_ARITY: usize = 7;
@@ -518,16 +516,16 @@ fn blob_at(s: &View<'_>, w: [i64; 4]) -> Option<(u32, u64, u64)> {
 }
 
 /// `docs_of`'s one item: each +1 row of the selection a document, its blobs found by their names where the blobs' rows
-/// lie, written into the docs block in the selection's order, and the blocks it names into the blocks' list.
+/// lie, written into the docs block in the selection's order.
 fn docs_of_rows(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let p = <DocsOfP as crate::Params>::read(c.params);
     let blobs = View::chain(c.table, Some(p.blobs as u32), BLOB_ARITY).expect("the blobs' rows, their layers reached by reference");
-    let ([rows], [docs, blocks]) = c.views([D_ROWS], [D_DOCS, D_BLOCKS]);
+    let ([rows], [docs]) = c.views([D_ROWS], [D_DOCS]);
     // The docs block begins here (AD-003 A4: the operation that fills it writes its header).
     open_docs(docs);
     let rows = Runs::new(rows);
     let words = |i: usize, at: u32| core::array::from_fn::<i64, 4, _>(|k| rows.get(i, at as usize + k));
-    let (mut n, mut nb, mut nodes) = (0usize, 0usize, 0u64);
+    let (mut n, mut nodes) = (0usize, 0u64);
     for i in (0..rows.len()).filter(|&i| rows.diff(i) > 0) {
         let module = rows.get(i, p.module as usize);
         let (Some(s), Some(t), Some(y)) = (blob_at(&blobs, words(i, p.source)), blob_at(&blobs, words(i, p.tape)), blob_at(&blobs, words(i, p.syms))) else {
@@ -539,14 +537,9 @@ fn docs_of_rows(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         put_doc(docs, n, &DocAt { module, source: s.0, tape: t.0, syms: y.0, src: (s.1, s.2), at: (t.1, t.2) });
         n += 1;
         nodes += syms_nodes(y.2);
-        for (b, at) in [(s.0, s.1), (t.0, t.1), (y.0, BODY_AT as u64)] {
-            crate::drop::put_part(blocks, nb, (i64::from(b) << 32) | at as i64);
-            nb += 1;
-        }
     }
     seal_docs(docs, n);
     set_word::<u64>(docs, DOCS_NODES_AT, nodes);
-    crate::drop::seal_parts(blocks, nb);
     c.seal(D_DOCS, docs_bytes(n));
 }
 

@@ -396,8 +396,9 @@ fn k0_pass_grows_control_past_its_first_room() {
     assert_eq!(one[0].len(), four[0].len());
 }
 
-/// One `k0_pass` launch over 20 documents (their blocks past one block's references, bound by holders): its rows are those of each
-/// document read alone, its phases launched once each, and a refusal names its own document.
+/// One `k0_pass` launch over 20 documents (their blocks past one block's references, named by the docs block: AD-003
+/// B7): its rows are those of each document read alone, its phases launched once each, and a refusal names its own
+/// document.
 #[test]
 fn one_k0_pass_launch_reads_every_document() {
     let mut fx = Fx::new();

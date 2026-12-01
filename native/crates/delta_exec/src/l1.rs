@@ -172,7 +172,8 @@ impl DeltaOp for L1 {
         // The documents read: the selection's added rows, joined with the blobs' rows by `docs_of`, at most its room
         // (the host's bound): nothing read before the launches that read them are queued (AD-002).
         let cap = sel.rows_cap;
-        let docs = match DocsIn::launch(cx.ops, cx.dir, sel.rows, cap, DOC_COLS, cx.blobs.head()) {
+        let named = cx.blobs.blocks(cx.dir);
+        let docs = match DocsIn::launch(cx.ops, cx.dir, sel.rows, cap, DOC_COLS, cx.blobs.head(), &named) {
             Ok(d) => d,
             Err(e) => {
                 sel.release(cx.dir);
@@ -199,7 +200,8 @@ impl DeltaOp for L1 {
         };
         // Its parts are the documents gone k0 is given: none retracted from ∅ (the host's own count, nothing read),
         // sealed by the selection's launch, which every document k0 reads needs.
-        let docs = semi::select(cx.ops, cx.dir, &a, None, semi::How::RETRACTED, rows, none).and_then(|_| DocsIn::of_rows(cx.ops, cx.dir, rows, n, DOC_COLS, cx.blobs.head()));
+        let named = cx.blobs.blocks(cx.dir);
+        let docs = semi::select(cx.ops, cx.dir, &a, None, semi::How::RETRACTED, rows, none).and_then(|_| DocsIn::of_rows(cx.ops, cx.dir, rows, n, DOC_COLS, cx.blobs.head(), &named));
         cx.dir.release(rows);
         let docs = match docs {
             Ok(d) => d,

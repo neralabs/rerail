@@ -293,20 +293,25 @@ fn the_boot_run_on_replicas_moves_only_what_the_host_reads() {
     let (n, bytes) = by.iter().fold((0, 0), |(n, b), m| (n + m.1, b + m.2));
     assert_eq!((n, bytes), (moves, moved), "every move is a host use's, named");
     assert!(by.iter().all(|m| m.0 != "eviction"), "no budget, no eviction: {by:?}");
-    // What may move (measured 2026-12-01, the same on the CPU device's replicas and on the M5's Metal: 31 moves,
-    // 12.5 MB of 274 MB placed): the answers and control words the host reads as they leave a run, the test's own
-    // reading of the K-form (`Trace::read`), and the inputs of an operator run on the host, which goes when AD-003
-    // moves the contract's operators into operations. Any other use bringing a block back fails here, by its name.
-    const MAY_MOVE: [&str; 9] = [
-        "the names' symbols",
+    // What may move (measured 2026-12-01 after AD-003's unwind, on the M5's Metal: 36 moves, 112 MB of 273 MB
+    // placed, 101 MB of it the atoms, a host read moving the whole copy): the answers, counts and control words the
+    // host reads as they leave a run, its lookups where the relations lie (the names in the atoms, a probe of a
+    // trace's open runs), the test's own reading of the K-form (`Trace::read`), and the inputs of an operator run on
+    // the host, which goes when AD-003 moves the contract's operators into operations. Any other use bringing a block
+    // back fails here, by its name.
+    const MAY_MOVE: [&str; 12] = [
         "the commit's answer",
         "the run's answer: its asks against its names",
         "the blobs' names",
-        "intern's answer",
         "a parts block's answer",
-        "the run's answer: its counters",
+        "k0_pass's docs",
+        "k0_pass",
+        "cache",
+        "atoms",
+        "a trace's open runs",
         "read",
         "an operator's inputs",
+        "a cache's key",
     ];
     let other: Vec<_> = by.iter().filter(|m| !MAY_MOVE.contains(&m.0)).collect();
     assert!(other.is_empty(), "a host use brought a device's block back: {other:?}");

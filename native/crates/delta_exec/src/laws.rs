@@ -134,8 +134,7 @@ impl PartialEq for EditAmong {
 
 impl Eq for EditAmong {}
 
-/// The roll-ups' launches in a ledger past a commit's own (`work_grows`): a run's end's (`Trace::roll_up`). A commit's
-/// gated merge (AD-003 B2) is launched beside data of any size, whether it merges or not.
+/// The merges' launches in a ledger (the geometric roll-up's, `Trace::roll_up`; `work_grows`).
 pub fn merges(l: &[PhaseWork]) -> u64 {
     l.iter().filter(|w| w.op == "merge" && w.phase == "rolled up").map(|w| w.launches).sum()
 }

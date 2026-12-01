@@ -398,7 +398,7 @@ fn a_twin_fits_its_signature() {
 #[test]
 fn params_give_ukl_their_layout() {
     let u = ParamsLayout::of::<rerail_delta_twins::trace::MergeP>().ukl();
-    assert!(u.contains("typedef struct MergeP {\n    uint32_t head;\n    uint32_t count;\n    uint32_t below;\n    uint32_t below_at;\n    uint32_t gate;\n} MergeP;"), "{u}");
+    assert!(u.contains("typedef struct MergeP {\n    uint32_t head;\n    uint32_t count;\n    uint32_t below;\n    uint32_t below_at;\n} MergeP;"), "{u}");
     assert!(u.contains("UKL_OFFSETOF(MergeP, below) == 8"), "{u}");
     assert_eq!(Mode::Read.ukl(), "ROBUFFER");
     assert_eq!(Mode::Scratch.ukl(), "RWBUFFER");

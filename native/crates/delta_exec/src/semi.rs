@@ -10,7 +10,7 @@ use rerail_blocks::gens::Table;
 use rerail_blocks::layer::Runs;
 use rerail_delta_twins::Params;
 use rerail_delta_twins::drop::parts;
-use rerail_delta_twins::semi::{self as twin, L9P, NONE, ReplaceP, SemiP};
+use rerail_delta_twins::semi::{self as twin, NONE, ReplaceP, SemiP};
 
 /// One phase, one item: walk, count, claim, write (an emit with one writer).
 static SEMI_PHASE: [Phase; 1] = [Phase { name: "semi", found: Found::Fixed, unit: Unit::Threadgroup, inside: Inside::Nothing, across: Across::Nothing, output: Output::ByScan, bounds: &[] }];
@@ -42,49 +42,6 @@ static ANTI_PHASE: [Phase; 1] = [Phase { name: "anti", found: Found::Fixed, unit
 /// `anti_rows` (AD-003 B4): read facts (the state's head) · read the keys given (a plan section) · write δ runs (the
 /// state's rows no key holds, gone).
 pub static ANTI_ROWS: Signature = Signature::of(&crate::op::interfaces::ANTI_ROWS, ParamsLayout::of::<ReplaceP>(), &ANTI_PHASE, Independence::Along("rows: a row's keep is its own"), replace_facts);
-
-static L9_PHASE: [Phase; 1] = [Phase { name: "l9", found: Found::Fixed, unit: Unit::Threadgroup, inside: Inside::Nothing, across: Across::Nothing, output: Output::InPlace, bounds: &[] }];
-
-/// `l9_check` (AD-003 C2): write control (L9's answer) · read the key block (its references reach every side's
-/// layers).
-pub static L9_CHECK: Signature = Signature::of(&crate::op::interfaces::L9_CHECK, ParamsLayout::of::<L9P>(), &L9_PHASE, Independence::Not("one answer over every side"), l9_facts);
-
-pub fn l9_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
-    vec![twin::l9_beyond(bytes).map_or(vec![0], |p| vec![1, p])]
-}
-
-/// L9, checked in the validation mode by one launch (AD-003 C2): whether the output's change (`sides[0]`) has a row
-/// whose partition no other side's change (its inputs', its demand's) has, each side's change read where its layers
-/// lie: the least partition beyond, if any. Its answer is the run's (read once).
-pub fn l9_check(ops: &Runner, dir: &mut Directory, sides: &[Side]) -> Result<Option<i64>, String> {
-    let ids: Vec<[u32; 4]> = sides.iter().map(|s| [s.before.map_or(u32::MAX, |b| b.0), s.after.map_or(u32::MAX, |b| b.0), s.col as u32, s.arity as u32]).collect();
-    let mut p = [0u8; L9P::SIZE];
-    L9P::of(&ids).write(&mut p);
-    // Each head once, as the sides name them; the output's before its own slot (its commit may have let it go: no
-    // block may refer to it, the launch pins it as the old read did).
-    let mut heads: Vec<BlockId> = Vec::new();
-    let out_before = sides.first().and_then(|s| s.before);
-    for h in sides.iter().flat_map(|s| [s.before, s.after]).flatten().filter(|&h| Some(h) != out_before) {
-        if !heads.contains(&h) {
-            heads.push(h);
-        }
-    }
-    let key = dir.make(rerail_blocks::block::kind::CONTROL, 8);
-    let control = dir.make(rerail_blocks::block::kind::CONTROL, twin::L9_BYTES);
-    let ran = (|| {
-        let refs: Vec<(BlockId, usize)> = heads.iter().map(|&h| (h, rerail_blocks::gens::BODY_AT)).collect();
-        if !refs.is_empty() {
-            ops.refer(dir, key, &refs)?;
-        }
-        dir.freeze(key)?;
-        ops.run(dir, &L9_CHECK, &[control, key, out_before.unwrap_or(key)], &p, Tiling::WHOLE)?;
-        let l = dir.read("L9's answer", &[control])?;
-        Ok(twin::l9_beyond(l.block(0)))
-    })();
-    dir.release(key);
-    dir.release(control);
-    ran
-}
 
 /// `replace_rows`: read facts (the state's head; the layers below by reference) · read the rows given (a runs block)
 /// · write δ runs (the state's change).
@@ -131,8 +88,6 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
     reg.register_reference(Version::twin(replace, "replace_rows twin", twin::REPLACE_ROWS, &REPLACE_PHASE))?;
     let anti = reg.declare(&ANTI_ROWS)?;
     reg.register_reference(Version::twin(anti, "anti_rows twin", twin::ANTI_ROWS, &ANTI_PHASE))?;
-    let l9 = reg.declare(&L9_CHECK)?;
-    reg.register_reference(Version::twin(l9, "l9_check twin", twin::L9_CHECK, &L9_PHASE))?;
     Ok(())
 }
 

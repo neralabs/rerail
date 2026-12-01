@@ -536,8 +536,8 @@ fn ports_of<O: DeltaOp>() -> Result<Ports, String> {
 /// An input port's trace and the heads of the run's two states.
 pub type InPort<'a> = (&'a Trace, Option<BlockId>, Option<BlockId>);
 
-/// The state a cache names (AD-003 B3): its operator's inputs' states, by content, port by port (their heads, whose
-/// digest words the cache's operations read where they lie), then its want's (a cache made under one want reads as ∅
+/// The state a cache names: its operator's inputs' states, by content, port by port (their heads' state digest words,
+/// read where they lie, `CacheKey::digest`), then its want's (a cache made under one want reads as ∅
 /// under another); and each global's count, the host's own part (an append-only block's content to its count is
 /// fixed).
 fn inputs_key(ports: &[Option<BlockId>], globals: &[Global], want: Option<Option<BlockId>>) -> CacheKey {
@@ -809,7 +809,7 @@ impl Instance {
                 self.cache.commit(cx.ops, cx.dir, &to)?;
             }
             if l9 {
-                self.changed_within(cx, ins, want, &outs_before)?;
+                self.changed_within(cx.dir, ins, want, &outs_before)?;
             }
             let mut work = work;
             work.rows_read += late_read;
@@ -835,28 +835,44 @@ impl Instance {
     /// L9, checked in the validation mode: a per-partition operator's step changed, in every output, only partitions
     /// its inputs' change or its demand's change names (the want's rows' keys, column 1). A cold input changes every
     /// partition: nothing to check. Refused, naming the output and the partitions, where it breaks.
-    fn changed_within(&self, cx: &mut Cx<'_>, ins: &[InPort<'_>], want: WantIn, outs_before: &[Option<BlockId>]) -> Result<(), String> {
+    fn changed_within(&self, dir: &Directory, ins: &[InPort<'_>], want: WantIn, outs_before: &[Option<BlockId>]) -> Result<(), String> {
         if ins.iter().any(|p| p.1.is_none()) {
             return Ok(());
         }
-        // Each side its trace's two heads and the column its partition lies in (AD-003 C2: one launch an output reads
-        // every change where its layers lie, an anti step on the partition column; the host compares nothing).
-        let side = |t: &Trace, before: Option<BlockId>, after: Option<BlockId>, col: Option<usize>| -> Result<crate::semi::Side, String> {
-            let col = col.or(t.shape().partition()).ok_or("L9: a port with no partition column")?;
-            Ok(crate::semi::Side { before, after, arity: t.shape().arity(), col })
-        };
-        let mut others = Vec::with_capacity(ins.len() + 1);
-        for (t, b, a) in ins {
-            others.push(side(t, *b, *a, None)?);
-        }
-        if let Some((b, a)) = want {
-            others.push(side(&self.want, b, a, Some(1))?);
+        let mut parts = BTreeSet::new();
+        {
+            let wanted = want.map_or(Vec::new(), |(b, a)| [b, a].into_iter().flatten().collect());
+            let heads: Vec<BlockId> = ins.iter().flat_map(|p| [p.1, p.2]).flatten().chain(wanted).collect();
+            let l = dir.read("L9's inputs", &heads)?;
+            let table = l.table();
+            for (t, b, a) in ins {
+                Bistate::new(t.state(&table, *b)?, t.state(&table, *a)?).changed_parts(&mut |p| {
+                    parts.insert(p);
+                });
+            }
+            if let Some((b, a)) = want {
+                let w = match b {
+                    None => Bistate::cold(self.want.state(&table, a)?),
+                    Some(_) => Bistate::new(self.want.state(&table, b)?, self.want.state(&table, a)?),
+                };
+                let key = ColumnIndex::new(1);
+                parts.extend(w.added().map(|id| Read::get(w.after(), id, key)));
+                if let Some(s) = w.before() {
+                    parts.extend(w.gone().map(|id| Read::get(s, id, key)));
+                }
+            }
         }
         for (k, (t, before)) in self.outs.iter().zip(outs_before).enumerate() {
-            let mut sides = vec![side(t, *before, t.head(), None)?];
-            sides.extend(others.iter().copied());
-            if let Some(p) = crate::semi::l9_check(cx.ops, cx.dir, &sides)? {
-                return Err(format!("L9: output {k} changed in partitions [{p}], which neither its inputs' change nor its demand's names"));
+            let l = t.read(dir, &[*before, t.head()])?;
+            let table = l.table();
+            let mut beyond = Vec::new();
+            t.change(&table, *before, t.head())?.changed_parts(&mut |p| {
+                if !parts.contains(&p) {
+                    beyond.push(p);
+                }
+            });
+            if !beyond.is_empty() {
+                return Err(format!("L9: output {k} changed in partitions {beyond:?}, which neither its inputs' change nor its demand's names ({parts:?})"));
             }
         }
         Ok(())
@@ -1211,9 +1227,14 @@ impl Bench {
         // letting it go), released, its file removed.
         if let Some((id, _)) = &pins {
             let mut keep = bench.dir.reach(&[*id]);
-            // The blocks the blobs' rows name beyond them: B4's anti step of the rows against them (AD-003 A6).
-            let named = bench.blobs.named_beyond(&bench.ops, &mut bench.dir, &keep)?;
-            keep.extend(named);
+            // The blocks the blobs' rows name (AD-003 A6, B7): B4's anti step of the rows against nothing, kept, and
+            // recorded as the blocks the rows' readers reach.
+            let named = bench.blobs.named(&bench.ops, &mut bench.dir)?;
+            for b in named {
+                if !keep.contains(&b) {
+                    keep.push(b);
+                }
+            }
             for b in bench.dir.owned() {
                 if !keep.contains(&b) {
                     bench.dir.release(b);

@@ -394,9 +394,33 @@ operation, as intern turns a document's:
 - B1's rooms before a launch: `room_read` and `cache_held` still read `room_of`'s block and the cache's held word to
   size L1's runs. The page's design has the next launch's reservation read the room on the device (an indirect size);
   the runner reserves a block at its making, on the host, today.
-- B7: `bind`, `DocsOf::finish`, `k0_pass`' control read and `DocsIn::launch` still walk the docs block's list on the
-  host to bind the holder blocks. A launch reaches only blocks referred to (at most 30 a block), so the holders as a
-  relation `docs_of` writes need the runner to reach blocks a relation names.
+- B7: done by names (below, "Unwound"): a launch reaches a block a held block names (`Directory::name`).
+
+## Unwound, 2026-12-01
+
+These steps moved host reads into operations where the host read only its own answers or a lookup, and made the
+engine worse for it. They are removed. The design page stays as agreed.
+
+- B2: `consolidate` no longer decides roll-ups for a gated merge after every commit. There is no head word, no
+  `take_answer`, `settle` or `Pending`, and no launch past the commit. The host reads the commit's control once the
+  commit is done: refused, rows changed, pairs taken, and `due`, as AD-002 has it. An empty change drops the layer.
+  When `due` is 2 or more, the host launches a merge of those layers over its own record of their rows. A run's
+  end rolls up the same way (`Trace::due`). Merge has no control slot. B1's outgrown refusal and `PAIRS_AT` stay.
+  One consolidate and one commit per run comes later, as a design page.
+- B3: there are no key blocks and no heads named in `CacheP`. The host reads each head's 8-byte digest word where it
+  lies (`CacheKey::digest`, one `read_range` each) and gives the cache's operations the key. The layer header keeps
+  its digest word.
+- B6's lookups: a lookup is no longer a `replace_rows` launch with key −1. `Trace::now` probes the state where it
+  lies, then the run's open runs. The `gave` and `known` records, which only saved those launches, are gone. Given
+  rows, `set_want` and the wide give stay.
+- B9: there is no `names` operation, no `NameLens` or `NameBytes` plan sections, no `sym::Answered`, and intern
+  writes no count word. The host finds a name in the atoms block where it lies (`Atoms::find`, `Atoms::count`). The
+  `language` operation stays.
+- C1: the registry's cases write their inputs directly: runs, parts, docs and caches by pin, and the blobs' rows
+  without a `house` launch of their own.
+- C2: L9 is the host's check in the validation mode (`changed_within`), not the `l9_check` operation.
+- B7's holders are names (`Directory::name`): no holder blocks, no `bind`, no 31-reference limit. Each parse pass
+  makes one `house`.
 
 ## Tests
 

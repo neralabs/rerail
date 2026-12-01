@@ -86,18 +86,17 @@ impl DocSet {
     }
 
     /// The document at `path` (decision 0052 §3: its key from its path's hash, the next one on a collision): its key
-    /// and its row, when the set has one, else the key it takes. Each key looked up in the set by `Trace::lookup`
-    /// (AD-003 B6: the host's record, else one step on the device), from the path's hash, until a key holds no row
-    /// or the path's own.
+    /// and its row, when the set has one, else the key it takes. Each key probed in the set where it lies
+    /// (`Trace::now`), from the path's hash, until a key holds no row or the path's own.
     fn walk(&mut self, bench: &mut Bench, atoms: Atoms, path: &str) -> Result<(i64, Option<Row>), String> {
         let p = match self.tape.head() {
-            Some(_) => self.world.names.symbol(&bench.ops, &mut bench.dir, atoms, path)?,
+            Some(_) => atoms.find(&bench.dir, path),
             None => None,
         };
         let mut k = rerail_blocks::blob::doc_key(path);
         loop {
             let row = match self.tape.head() {
-                Some(_) => self.tape.lookup(&bench.ops, &mut bench.dir, &[&[k]])?[0],
+                Some(_) => self.tape.now(&bench.dir, &[k])?,
                 None => None,
             };
             match row {
@@ -276,7 +275,7 @@ impl DocSet {
                 let one = std::slice::from_ref(a);
                 let syms = blob((Intern { at: reach!(), atoms, named: one }).answer(&key, leaves)?, "intern")?;
                 self.world.place(&bench.ops, &mut bench.dir, a.d, Some(doc.after.source))?;
-                let p = self.world.names.symbol(&bench.ops, &mut bench.dir, atoms, &a.path)?.ok_or("the path, interned")?;
+                let p = atoms.find(&bench.dir, &a.path).ok_or("the path, interned")?;
                 rows.push(tape_row(a.d, p, rerail_rr_syntax::grammar()[1], &doc.after, &syms));
             }
             out.push(doc);
@@ -284,7 +283,7 @@ impl DocSet {
         // The answers, given where they are made: the documents' rows of the set, by key. Their change of the set (each
         // old row gone where it differs, each new row come) is `replace_rows`', in the read's one wide launch of them.
         for r in &rows {
-            self.tape.give(&r[..1], Some(Row::new(&r[..])));
+            self.tape.give(&bench.dir, &r[..1], Some(Row::new(&r[..])))?;
         }
         self.commit_read(bench, leaves, None)?;
         Ok(out)
@@ -340,7 +339,7 @@ impl DocSet {
             // The documents to load from disk: the host reads files, outside the engine, so it reads which (one read
             // of the launch's answer, no count before it).
             for d in answered(&bench.dir, &missing)? {
-                let row = crate::files::lookup(&bench.ops, &mut bench.dir, &mut self.tape, &[d])?.ok_or("a document the set names, its row")?;
+                let row = crate::files::lookup(&bench.dir, &self.tape, &[d])?.ok_or("a document the set names, its row")?;
                 self.world.resident(&bench.ops, &mut bench.dir, &mut bench.blobs, d, row_blobs(&row).0)?;
             }
             // The blocks the set names, kept resident: the residency's own record (its answer).
@@ -544,7 +543,7 @@ impl Asked {
 #[allow(clippy::too_many_arguments)]
 pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms, docs: &mut DocSet, bench: &mut Bench, last: Option<&Pins>) -> Result<(Pins, Doc, Work), String> {
     match last {
-        Some(p) if p.tape != docs.tape.head() || p.outs != inst.heads() || p.want != inst.want.head() || p.asks != inst.ask_heads() || p.atoms.count != u64::from(docs.world.names.count(&bench.ops, &mut bench.dir, globals)?) => {
+        Some(p) if p.tape != docs.tape.head() || p.outs != inst.heads() || p.want != inst.want.head() || p.asks != inst.ask_heads() || p.atoms.count != u64::from(globals.count(&bench.dir)) => {
             return Err(format!("pins of another state: {p:?} (a run starts where the last run left its traces)"));
         }
         Some(_) => {}
@@ -572,7 +571,7 @@ pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms,
                 return Err(format!("a run past {MAX_ROUNDS} rounds: each asked what the last answered"));
             }
             docs.resident(bench)?;
-            let count = u64::from(docs.world.names.count(&bench.ops, &mut bench.dir, globals)?);
+            let count = u64::from(globals.count(&bench.dir));
             let ins = [(&docs.tape, from.0, docs.tape.head())];
             let atoms = [GlobalIn { block: globals.0, before: from.1, after: count }];
             work += inst.step(l1, &mut bench.cx(), &ins, &atoms, Some(want))?;
@@ -593,7 +592,7 @@ pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms,
                 doc = Some(docs.read(bench, &mut leaves, globals, l0, module)?);
                 answered = true;
             }
-            if docs.tape.head() == from.0 && u64::from(docs.world.names.count(&bench.ops, &mut bench.dir, globals)?) == count {
+            if docs.tape.head() == from.0 && u64::from(globals.count(&bench.dir)) == count {
                 break;
             }
         }

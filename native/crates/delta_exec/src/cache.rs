@@ -143,9 +143,9 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
     Ok(())
 }
 
-/// The state a cache names (AD-003 B3): its operator's inputs' heads (then its want's), whose state digest words the
-/// cache's operations read where the heads lie, and the host's own part, its globals' counts. The host compares no
-/// digest: `cache_open` does, on the device.
+/// The state a cache names: its operator's inputs' heads (then its want's), by their state digest words, and the
+/// host's own part, its globals' counts. Its key is read on the host: each head's word, 8 bytes where it lies
+/// (`Directory::read_range`), mixed with the host's part (`digest`), and a cache's operations are given that word.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheKey {
     pub state: u64,
@@ -158,40 +158,26 @@ impl CacheKey {
         CacheKey { state, heads: Vec::new() }
     }
 
-    fn params(&self) -> Result<CacheP, String> {
-        if self.heads.len() > twin::KEY_HEADS {
-            return Err(format!("a cache's key of {} heads: it reads at most {}", self.heads.len(), twin::KEY_HEADS));
-        }
-        let ids: Vec<u32> = self.heads.iter().map(|h| h.map_or(rerail_blocks::layer::NONE, |b| b.0)).collect();
-        Ok(CacheP::of(self.state, &ids))
-    }
-
-    /// `op` over the cache block `cache` under this key: its heads reached through a key block that refers to them
-    /// (made, referred and frozen for the launch, then let go).
+    /// `op` over the cache block `cache` under this key.
     fn launch(&self, ops: &Runner, dir: &mut Directory, op: &'static Signature, cache: BlockId) -> Result<(), String> {
         let mut p = [0u8; CacheP::SIZE];
-        self.params()?.write(&mut p);
-        let key = dir.make(kind::CONTROL, 8);
-        let refs: Vec<(BlockId, usize)> = self.heads.iter().flatten().map(|&h| (h, rerail_blocks::gens::BODY_AT)).collect();
-        let ran = (|| {
-            if !refs.is_empty() {
-                ops.refer(dir, key, &refs)?;
-            }
-            dir.freeze(key)?;
-            ops.run(dir, op, &[cache, key], &p, Tiling::WHOLE)
-        })();
-        dir.release(key);
-        ran
+        CacheP { state: self.digest(dir)? }.write(&mut p);
+        ops.run(dir, op, &[cache], &p, Tiling::WHOLE)
     }
 
-    /// Its key, the heads' digest words read on the host (a test's reading: `twin::key`'s).
-    #[cfg(any(test, feature = "test-hooks"))]
+    /// Its key: the host's part mixed with each head's state digest word (none for ∅), in order, each read as its own
+    /// 8 bytes where the head lies.
     pub fn digest(&self, dir: &Directory) -> Result<u64, String> {
-        let p = self.params()?;
-        let ids: Vec<BlockId> = self.heads.iter().flatten().copied().collect();
-        let l = dir.read("a cache's key", &ids)?;
-        let table = l.table();
-        Ok(twin::key(&p, |h| table.block(h)))
+        let at = rerail_blocks::gens::BODY_AT + core::mem::offset_of!(rerail_blocks::layer::LayerHead, state_digest);
+        let mut d = self.state;
+        for (i, h) in self.heads.iter().enumerate() {
+            let g = match h {
+                Some(h) => u64::from_le_bytes(dir.read_range("a cache's key", *h, at, 8)?.bytes().try_into().expect("a word")),
+                None => 0,
+            };
+            d = rerail_blocks::layer::mix(d ^ g.wrapping_add(i as u64));
+        }
+        Ok(d)
     }
 }
 

@@ -56,9 +56,6 @@ crate::params! {
         pub below: u32,
         /// Where in `below` the merged layer refers to: its body (`BODY_AT`).
         pub below_at: u32,
-        /// 1: gated on the control slot (AD-003 B2): `consolidate`'s due word is the count and its range's word the
-        /// layer below (`count` and `below` unused, `below` `NONE`), and nothing is merged when fewer than 2 are due.
-        pub gate: u32,
     }
 }
 
@@ -67,8 +64,6 @@ crate::params! {
 const SRC: usize = 0;
 const OUT: usize = 1;
 const CTL: usize = 2;
-/// A merge's control: the commit's (`consolidate`'s) when gated, read for its due words; written with the head word.
-const MERGE_CTL: usize = 3;
 
 /// The bytes of the scratch slot a launch over `cap` source items takes: a call's temporaries, one index's or one
 /// order's at a time (a key range's bitmap, 2^24 bits at most, and a few words a row), or a working sketch a column
@@ -88,23 +83,16 @@ pub const REFUSED_GONE: u64 = 2;
 pub const REFUSED_ADDED: u64 = 3;
 /// A recursive relation's key live at two levels after the change (0364: a rewrite kills the old level's row).
 pub const REFUSED_LEVELS: u64 = 4;
+
 /// `consolidate`'s runs claimed past their room (a writer counted the pairs it needed): the run's change is not all
-/// there, and the run is redone at the room it needed.
+/// there, and the run is redone at the room it needed (AD-003 B1).
 pub const REFUSED_OUTGREW: u64 = 5;
 
-/// Control's words (AD-003 B2): the layer below the range due to merge, and the head word, which layer the trace's
-/// state is at after the commit: the one below it (an empty change), the commit's, or the merged one.
-pub const DUE_BELOW_AT: usize = BODY_AT + 48;
-pub const HEAD_AT: usize = BODY_AT + 56;
-pub const HEAD_BELOW: u64 = 1;
-pub const HEAD_MADE: u64 = 2;
-pub const HEAD_MERGED: u64 = 3;
-
-/// Control's words: the refusal, the new layer's rows, its rows added and gone, the newest layers due to merge, the
-/// layer below them, the head word, and the pairs the commit took in.
-pub const CONTROL_BYTES: usize = 72;
+/// Control's words: the refusal, the new layer's rows, its rows added and gone, the newest layers due to merge, and
+/// the pairs the commit took in.
+pub const CONTROL_BYTES: usize = 56;
 /// The pairs a commit took in: its runs' (AD-003 B1: the count of what its writers pushed, the commit's answer).
-pub const PAIRS_AT: usize = BODY_AT + 64;
+pub const PAIRS_AT: usize = BODY_AT + 48;
 
 // ---- the source ---------------------------------------------------------------------------------------------------
 
@@ -172,27 +160,11 @@ impl<'a> Src<'a> {
 
 /// Which operation a pipeline runs as: where its source and its params' layer below come from.
 trait Op {
-    /// What the launch runs over: from its params, or (a gated merge) its control's due words.
-    fn over(c: &Ctx<'_, '_, '_>) -> Over;
-    /// A gated merge with fewer than 2 layers due: every phase has no item.
-    fn off(c: &Ctx<'_, '_, '_>) -> bool;
-    fn src<'a>(src: &'a [u8], table: &'a Table<'a>, over: Over) -> Src<'a>;
-    fn below(over: Over) -> u32 {
-        over.below
-    }
-    /// Its control slot.
-    const CTL_SLOT: usize;
+    fn src<'a>(src: &'a [u8], table: &'a Table<'a>, params: &[u8]) -> Src<'a>;
+    fn below(params: &[u8]) -> u32;
     const CONTROL: bool;
     /// Its scratch slot.
     const SCRATCH: usize;
-}
-
-/// What a pipeline runs over: (a merge's) the newest layer and how many from it down, and the layer below them.
-#[derive(Clone, Copy, Debug)]
-pub struct Over {
-    pub head: u32,
-    pub count: u32,
-    pub below: u32,
 }
 
 /// `consolidate`.
@@ -201,33 +173,19 @@ pub struct Cons;
 pub struct Merge;
 
 impl Op for Cons {
-    fn over(c: &Ctx<'_, '_, '_>) -> Over {
-        Over { head: NONE, count: 0, below: <ConsolidateP as crate::Params>::read(c.params).below }
-    }
-    fn off(_: &Ctx<'_, '_, '_>) -> bool {
-        false
-    }
-    fn src<'a>(src: &'a [u8], _: &'a Table<'a>, _: Over) -> Src<'a> {
+    fn src<'a>(src: &'a [u8], _: &'a Table<'a>, _: &[u8]) -> Src<'a> {
         Src::Runs(Runs::new(src))
     }
-    const CTL_SLOT: usize = CTL;
+    fn below(params: &[u8]) -> u32 {
+        <ConsolidateP as crate::Params>::read(params).below
+    }
     const CONTROL: bool = true;
     const SCRATCH: usize = 3;
 }
 
 impl Op for Merge {
-    fn over(c: &Ctx<'_, '_, '_>) -> Over {
-        let p = <MergeP as crate::Params>::read(c.params);
-        if p.gate == 0 {
-            return Over { head: p.head, count: p.count, below: p.below };
-        }
-        let ctl = c.read(MERGE_CTL);
-        Over { head: p.head, count: due(ctl) as u32, below: word::<u64>(ctl, DUE_BELOW_AT) as u32 }
-    }
-    fn off(c: &Ctx<'_, '_, '_>) -> bool {
-        <MergeP as crate::Params>::read(c.params).gate != 0 && due(c.read(MERGE_CTL)) < 2
-    }
-    fn src<'a>(src: &'a [u8], table: &'a Table<'a>, p: Over) -> Src<'a> {
+    fn src<'a>(src: &'a [u8], table: &'a Table<'a>, params: &[u8]) -> Src<'a> {
+        let p = <MergeP as crate::Params>::read(params);
         assert!(p.count >= 1 && p.count as usize <= MAX_LAYERS, "a merge of one layer or more, and at most a state's MAX_LAYERS");
         let mut layers = [None; MAX_LAYERS];
         let mut off = [0usize; MAX_LAYERS + 1];
@@ -245,8 +203,10 @@ impl Op for Merge {
         let chain = State::chain(table, Some(p.head), arity).expect("the merged layers and those below, reached");
         Src::Layers { chain, layers, off, k: p.count as usize }
     }
-    const CTL_SLOT: usize = MERGE_CTL;
-    const CONTROL: bool = true;
+    fn below(params: &[u8]) -> u32 {
+        <MergeP as crate::Params>::read(params).below
+    }
+    const CONTROL: bool = false;
     const SCRATCH: usize = 2;
 }
 
@@ -333,7 +293,7 @@ struct View<'a> {
 }
 
 fn view<'a, O: Op>(c: &'a mut Ctx<'_, '_, '_>) -> View<'a> {
-    let (table, params) = (c.table, O::over(c));
+    let (table, params) = (c.table, c.params);
     let ([s], [out]) = c.views([SRC], [OUT]);
     let src = O::src(s, table, params);
     let w = work(src.n());
@@ -352,7 +312,7 @@ impl View<'_> {
 
 /// The items of a phase, from the work's words: `f` of the source's size and the work.
 fn items_of<O: Op>(c: &Ctx<'_, '_, '_>, f: impl Fn(usize, &[u8]) -> usize) -> u32 {
-    let src = O::src(c.read(SRC), c.table, O::over(c));
+    let src = O::src(c.read(SRC), c.table, c.params);
     let w = work(src.n());
     f(src.n(), &c.read(OUT)[w.base..]) as u32
 }
@@ -594,7 +554,7 @@ fn place<O: Op>(c: &mut Ctx<'_, '_, '_>, t: Tile) {
     }
     // Open: each added row's values, at its place, from the chunk's rows out just placed.
     let rows = rel(block, head.rows);
-    let (table, params) = (c.table, O::over(c));
+    let (table, params) = (c.table, c.params);
     let (sb, pin) = c.read_and_pin(SRC, OUT);
     let src = O::src(sb, table, params);
     let w = work(src.n());
@@ -647,12 +607,12 @@ impl rerail_blocks::packed::RowsIn for Added<'_> {
 }
 
 fn encode_items<O: Op>(c: &Ctx<'_, '_, '_>) -> u32 {
-    let shape = O::src(c.read(SRC), c.table, O::over(c)).shape();
+    let shape = O::src(c.read(SRC), c.table, c.params).shape();
     if refused_so_far::<O>(c) || shape.encoding == ENC_OPEN { 0 } else { shape.arity() as u32 }
 }
 
 fn perm_items<O: Op>(c: &Ctx<'_, '_, '_>) -> u32 {
-    let shape = O::src(c.read(SRC), c.table, O::over(c)).shape();
+    let shape = O::src(c.read(SRC), c.table, c.params).shape();
     if refused_so_far::<O>(c) || shape.encoding == ENC_OPEN { 0 } else { perm_cols(&shape).1 as u32 }
 }
 
@@ -669,7 +629,7 @@ fn perm<O: Op>(c: &mut Ctx<'_, '_, '_>, t: Tile) {
 fn encoded<O: Op>(c: &mut Ctx<'_, '_, '_>, t: Tile, perms: bool) {
     let (block, head) = out_block(c);
     let rows = rel(block, head.rows);
-    let (table, params) = (c.table, O::over(c));
+    let (table, params) = (c.table, c.params);
     let (n_add, addsrc_at) = {
         let v = view::<O>(c);
         (v.word(W_NADD) as usize, v.w.base + v.w.addsrc)
@@ -716,8 +676,8 @@ fn kills<O: Op>(c: &mut Ctx<'_, '_, '_>, t: Tile) {
     let table = c.table;
     // A row's search reads the state below a layer a step: its bound fails a trace whose roll-up let it grow deep.
     let depth = {
-        let arity = O::src(c.read(SRC), table, O::over(c)).shape().arity();
-        below_chain(table, O::below(O::over(c)), arity).layers().count() as u32
+        let arity = O::src(c.read(SRC), table, c.params).shape().arity();
+        below_chain(table, O::below(c.params), arity).layers().count() as u32
     };
     if !t.items().is_empty() && !c.steps(depth) {
         return;
@@ -854,7 +814,7 @@ fn parts_items<O: Op>(c: &Ctx<'_, '_, '_>) -> u32 {
 fn parts<O: Op>(c: &mut Ctx<'_, '_, '_>, t: Tile) {
     let (block, head) = out_block(c);
     let (pr, gr) = (rel(block, head.parts), rel(block, head.gone));
-    let (table, params) = (c.table, O::over(c));
+    let (table, params) = (c.table, c.params);
     let (sb, pin) = c.read_and_pin(SRC, OUT);
     let src = O::src(sb, table, params);
     let w = work(src.n());
@@ -901,7 +861,7 @@ const PARTS_COLS: usize = 6;
 const GONE_COLS: usize = 2;
 
 fn stats_items<O: Op>(c: &Ctx<'_, '_, '_>) -> u32 {
-    (O::src(c.read(SRC), c.table, O::over(c)).shape().arity() + PARTS_COLS + GONE_COLS) as u32
+    (O::src(c.read(SRC), c.table, c.params).shape().arity() + PARTS_COLS + GONE_COLS) as u32
 }
 
 /// A column's range, an item each, over the rows, `parts` or `gone` (`layer_write::stat`).
@@ -926,7 +886,7 @@ fn stats<O: Op>(c: &mut Ctx<'_, '_, '_>, t: Tile) {
 }
 
 fn index_items<O: Op>(c: &Ctx<'_, '_, '_>) -> u32 {
-    layer_write::index_count(&O::src(c.read(SRC), c.table, O::over(c)).shape()) as u32
+    layer_write::index_count(&O::src(c.read(SRC), c.table, c.params).shape()) as u32
 }
 
 /// The layer's hashed indexes, an index an item (`layer_write::index`: its row index, and each `Hash` of its shape).
@@ -1007,7 +967,7 @@ fn orders<O: Op>(c: &mut Ctx<'_, '_, '_>, t: Tile) {
 }
 
 fn nidx<O: Op>(c: &Ctx<'_, '_, '_>) -> u32 {
-    O::src(c.read(SRC), c.table, O::over(c)).shape().nidx
+    O::src(c.read(SRC), c.table, c.params).shape().nidx
 }
 
 /// The layer's statistics, a column an item: its sketch of the state the layer ends, the state below's with its rows
@@ -1021,7 +981,7 @@ fn sketch<O: Op>(c: &mut Ctx<'_, '_, '_>, t: Tile) {
     let rows = rel(block, head.rows);
     let own = OwnRows::in_block(block, &head, rows);
     let a = head.shape.arity();
-    let below = O::below(O::over(c));
+    let below = O::below(c.params);
     let table = c.table;
     let chain = below_chain(table, below, a);
     let below_layer = (below != NONE).then(|| Layer::new(table.block(below).expect("reached")).expect("committed"));
@@ -1043,7 +1003,7 @@ fn gone_ids<'b>(block: &'b Block, head: &LayerHead) -> &'b [u32] {
 }
 
 fn arity_items<O: Op>(c: &Ctx<'_, '_, '_>) -> u32 {
-    O::src(c.read(SRC), c.table, O::over(c)).shape().arity() as u32
+    O::src(c.read(SRC), c.table, c.params).shape().arity() as u32
 }
 
 // ---- seal: the header, last ----------------------------------------------------------------------------------------
@@ -1054,19 +1014,10 @@ fn seal<O: Op>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         let blooms: [u64; MAX_IX] = core::array::from_fn(|x| v.word(W_BLOOM + 8 * x));
         (v.word(W_REFUSED), v.n_out() as u64, blooms)
     };
-    // Runs a writer claimed past their room: the change is not all there (AD-003 B2: the refusal is the answer's).
-    let refused = if refused == 0 && O::over(c).head == NONE && Runs::new(c.read(SRC)).needed() > 0 { REFUSED_OUTGREW } else { refused };
+    // Runs a writer claimed past their room: the change is not all there (AD-003 B1: the refusal is the commit's).
+    let refused = if refused == 0 && O::CONTROL && Runs::new(c.read(SRC)).needed() > 0 { REFUSED_OUTGREW } else { refused };
     let (mut added, mut gone) = (0u64, 0u64);
     if refused == 0 {
-        // A gated merge's layer refers to the layer below the range it merged, which its params could not name.
-        let gated = O::over(c).head != NONE && <MergeP as crate::Params>::read(c.params).gate != 0;
-        let below = O::below(O::over(c));
-        if gated && below != NONE {
-            let mut pair = [0u8; 8];
-            pair[..4].copy_from_slice(&below.to_le_bytes());
-            pair[4..].copy_from_slice(&(BODY_AT as u32).to_le_bytes());
-            rerail_blocks::gens::write_refs(c.pin_mut(OUT).bytes_mut().expect("a write pin"), &pair);
-        }
         let (block, mut head) = out_block(c);
         let (rows, pr) = (rel(block, head.rows), rel(block, head.parts));
         head.added = OwnRows::in_block(block, &head, rows).n();
@@ -1074,7 +1025,7 @@ fn seal<O: Op>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         head.nparts = pr.rows.len();
         head.digest = pr.ids().fold(0u64, |d, id| d.wrapping_add(pr.own(id, 1) as u64));
         // The state's digest (B3): its own plus the layer below's, read from that layer's header where it lies.
-        let below = O::below(O::over(c));
+        let below = O::below(c.params);
         let below_digest = if below == NONE { 0 } else { Layer::new(c.table.block(below).expect("the layer below, reached")).expect("a layer").head.state_digest };
         head.state_digest = head.digest.wrapping_add(below_digest);
         head.blooms = blooms;
@@ -1084,36 +1035,20 @@ fn seal<O: Op>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         // The layer's body, which its freeze keeps (AD-003 A4: the operation says what it used).
         c.seal(OUT, len);
     }
-    let cons = O::over(c).head == NONE;
-    let gated = !cons && <MergeP as crate::Params>::read(c.params).gate != 0;
-    if !cons {
-        assert_eq!(refused, 0, "a merge of committed layers refuses nothing");
-    }
-    // The roll-up decided here (AD-003 B2): the range due to merge over the new layer, which a gated merge queued
-    // after it reads; a gated merge decides nothing more, and says the head is its layer.
-    let (due, due_below) = if refused == 0 && !gated { due_range(c.table, O::below(O::over(c)), added + gone) } else { (0, NONE) };
-    let head = if refused != 0 {
-        0
-    } else if !cons {
-        HEAD_MERGED
-    } else if added + gone == 0 {
-        HEAD_BELOW
-    } else {
-        HEAD_MADE
-    };
-    let pairs = if cons { Runs::new(c.read(0)).len() as u64 } else { 0 };
-    let ([], [ctl]) = c.views([], [O::CTL_SLOT]);
-    if !gated {
+    if O::CONTROL {
+        let due = if refused == 0 { due_to_merge(c.table, O::below(c.params), added + gone) } else { 0 };
+        let pairs = Runs::new(c.read(SRC)).len() as u64;
+        let ([], [ctl]) = c.views([], [CTL]);
         set_word::<u64>(ctl, BODY_AT, CONTROL_BYTES as u64);
         set_word::<u64>(ctl, BODY_AT + 8, refused);
         set_word::<u64>(ctl, BODY_AT + 16, n_out);
         set_word::<u64>(ctl, BODY_AT + 24, added);
         set_word::<u64>(ctl, BODY_AT + 32, gone);
         set_word::<u64>(ctl, BODY_AT + 40, due);
-        set_word::<u64>(ctl, DUE_BELOW_AT, u64::from(due_below));
         set_word::<u64>(ctl, PAIRS_AT, pairs);
+    } else {
+        assert_eq!(refused, 0, "a merge of committed layers refuses nothing");
     }
-    set_word::<u64>(ctl, HEAD_AT, head);
     if refused != 0 {
         c.meter.fault.get_or_insert(crate::Fault::Refused(refused as u32));
     }
@@ -1139,30 +1074,10 @@ pub fn due_to_merge(table: &Table<'_>, below: u32, size: u64) -> u64 {
     k
 }
 
-/// `due_to_merge`, and the layer below the range due: `below` walked past the layers merged with the new one.
-pub fn due_range(table: &Table<'_>, below: u32, size: u64) -> (u64, u32) {
-    let k = due_to_merge(table, below, size);
-    let mut id = below;
-    for _ in 1..k {
-        id = Layer::new(table.block(id).expect("a layer merged, reached")).expect("committed").below().map_or(NONE, |(b, _)| b);
-    }
-    (k, id)
-}
-
-/// Control's head word (AD-003 B2): `HEAD_BELOW`, `HEAD_MADE` or `HEAD_MERGED`; 0 for a refused change.
-pub fn head_word(control: &[u8]) -> u64 {
-    word::<u64>(control, HEAD_AT)
-}
-
 /// The pairs a commit took in (AD-003 B1: the count is the writers' own, answered by `consolidate`): what the run's
 /// writes pushed into its runs.
 pub fn pairs_taken(control: &[u8]) -> u64 {
     word::<u64>(control, PAIRS_AT)
-}
-
-/// Control's layer below the range due to merge.
-pub fn due_below(control: &[u8]) -> u32 {
-    word::<u64>(control, DUE_BELOW_AT) as u32
 }
 
 /// The newest layers due to merge, in control after `consolidate` (`due_to_merge`).
@@ -1184,7 +1099,7 @@ pub fn below_of(params: &[u8], merge: bool) -> Option<Id> {
 // ---- the twins -----------------------------------------------------------------------------------------------------
 
 fn src_items<O: Op>(c: &Ctx<'_, '_, '_>) -> u32 {
-    O::src(c.read(SRC), c.table, O::over(c)).n() as u32
+    O::src(c.read(SRC), c.table, c.params).n() as u32
 }
 
 fn src_chunks<O: Op>(c: &Ctx<'_, '_, '_>) -> u32 {
@@ -1194,25 +1109,25 @@ fn src_chunks<O: Op>(c: &Ctx<'_, '_, '_>) -> u32 {
 macro_rules! pipeline {
     ($name:ident, $o:ty) => {
         pub const $name: &[TwinPhase] = &[
-            TwinPhase { name: "sort", items: |c| if <$o>::off(c) { 0 } else { (src_chunks::<$o>)(c) }, run: sort_first::<$o>, again: None },
-            TwinPhase { name: "passes", items: |c| if <$o>::off(c) { 0 } else { pass_items::<$o>(c) }, run: pass::<$o>, again: Some(|c| !<$o>::off(c) && pass_next::<$o>(c)) },
-            TwinPhase { name: "segments", items: |c| if <$o>::off(c) { 0 } else { (src_items::<$o>)(c) }, run: segments::<$o>, again: None },
-            TwinPhase { name: "count", items: |c| if <$o>::off(c) { 0 } else { (src_chunks::<$o>)(c) }, run: count::<$o>, again: None },
-            TwinPhase { name: "scan", items: |c| if <$o>::off(c) { 0 } else { (scan_items::<$o>)(c) }, run: scan::<$o>, again: None },
-            TwinPhase { name: "open", items: |c| if <$o>::off(c) { 0 } else { (|_| 1)(c) }, run: open::<$o>, again: None },
-            TwinPhase { name: "place", items: |c| if <$o>::off(c) { 0 } else { (src_chunks::<$o>)(c) }, run: place::<$o>, again: None },
-            TwinPhase { name: "encode", items: |c| if <$o>::off(c) { 0 } else { (encode_items::<$o>)(c) }, run: encode::<$o>, again: None },
-            TwinPhase { name: "perm", items: |c| if <$o>::off(c) { 0 } else { (perm_items::<$o>)(c) }, run: perm::<$o>, again: None },
-            TwinPhase { name: "kills", items: |c| if <$o>::off(c) { 0 } else { (n_out::<$o>)(c) }, run: kills::<$o>, again: None },
-            TwinPhase { name: "pstarts", items: |c| if <$o>::off(c) { 0 } else { (n_out::<$o>)(c) }, run: pstarts::<$o>, again: None },
-            TwinPhase { name: "pscan", items: |c| if <$o>::off(c) { 0 } else { (pscan_items::<$o>)(c) }, run: pscan::<$o>, again: None },
-            TwinPhase { name: "parts", items: |c| if <$o>::off(c) { 0 } else { (parts_items::<$o>)(c) }, run: parts::<$o>, again: None },
-            TwinPhase { name: "stats", items: |c| if <$o>::off(c) { 0 } else { (stats_items::<$o>)(c) }, run: stats::<$o>, again: None },
-            TwinPhase { name: "indexes", items: |c| if <$o>::off(c) { 0 } else { (index_items::<$o>)(c) }, run: indexes::<$o>, again: None },
-            TwinPhase { name: "freeze", items: |c| if <$o>::off(c) { 0 } else { (|_| 1)(c) }, run: freeze::<$o>, again: None },
-            TwinPhase { name: "orders", items: |c| if <$o>::off(c) { 0 } else { (nidx::<$o>)(c) }, run: orders::<$o>, again: None },
-            TwinPhase { name: "sketch", items: |c| if <$o>::off(c) { 0 } else { (arity_items::<$o>)(c) }, run: sketch::<$o>, again: None },
-            TwinPhase { name: "seal", items: |c| if <$o>::off(c) { 0 } else { (|_| 1)(c) }, run: seal::<$o>, again: None },
+            TwinPhase { name: "sort", items: src_chunks::<$o>, run: sort_first::<$o>, again: None },
+            TwinPhase { name: "passes", items: pass_items::<$o>, run: pass::<$o>, again: Some(pass_next::<$o>) },
+            TwinPhase { name: "segments", items: src_items::<$o>, run: segments::<$o>, again: None },
+            TwinPhase { name: "count", items: src_chunks::<$o>, run: count::<$o>, again: None },
+            TwinPhase { name: "scan", items: scan_items::<$o>, run: scan::<$o>, again: None },
+            TwinPhase { name: "open", items: |_| 1, run: open::<$o>, again: None },
+            TwinPhase { name: "place", items: src_chunks::<$o>, run: place::<$o>, again: None },
+            TwinPhase { name: "encode", items: encode_items::<$o>, run: encode::<$o>, again: None },
+            TwinPhase { name: "perm", items: perm_items::<$o>, run: perm::<$o>, again: None },
+            TwinPhase { name: "kills", items: n_out::<$o>, run: kills::<$o>, again: None },
+            TwinPhase { name: "pstarts", items: n_out::<$o>, run: pstarts::<$o>, again: None },
+            TwinPhase { name: "pscan", items: pscan_items::<$o>, run: pscan::<$o>, again: None },
+            TwinPhase { name: "parts", items: parts_items::<$o>, run: parts::<$o>, again: None },
+            TwinPhase { name: "stats", items: stats_items::<$o>, run: stats::<$o>, again: None },
+            TwinPhase { name: "indexes", items: index_items::<$o>, run: indexes::<$o>, again: None },
+            TwinPhase { name: "freeze", items: |_| 1, run: freeze::<$o>, again: None },
+            TwinPhase { name: "orders", items: nidx::<$o>, run: orders::<$o>, again: None },
+            TwinPhase { name: "sketch", items: arity_items::<$o>, run: sketch::<$o>, again: None },
+            TwinPhase { name: "seal", items: |_| 1, run: seal::<$o>, again: None },
         ];
     };
 }
@@ -1225,27 +1140,11 @@ pipeline!(MERGE, Merge);
 /// column's statistics, its counts and the layer below; a control block's words. Where the block put each structure
 /// is not a fact.
 #[cfg(feature = "facts")]
-pub fn facts_of(t: &Table<'_>, slot: usize, bytes: &[u8], n: Option<usize>) -> alloc::vec::Vec<alloc::vec::Vec<i64>> {
-    facts_at(CTL, t, slot, bytes, n)
-}
-
-/// `merge`'s facts (`facts_of`): its control in slot 3.
-#[cfg(feature = "facts")]
-pub fn merge_facts_of(t: &Table<'_>, slot: usize, bytes: &[u8], n: Option<usize>) -> alloc::vec::Vec<alloc::vec::Vec<i64>> {
-    facts_at(MERGE_CTL, t, slot, bytes, n)
-}
-
-#[cfg(feature = "facts")]
-fn facts_at(ctl: usize, _: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> alloc::vec::Vec<alloc::vec::Vec<i64>> {
-    if slot == ctl {
-        return alloc::vec![(0..7).map(|i| word::<u64>(bytes, BODY_AT + 8 + 8 * i) as i64).collect()];
+pub fn facts_of(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> alloc::vec::Vec<alloc::vec::Vec<i64>> {
+    if slot == 2 {
+        return alloc::vec![(0..5).map(|i| word::<u64>(bytes, BODY_AT + 8 + 8 * i) as i64).collect()];
     }
-    // A scratch slot (merge's, beside its control) holds no fact.
-    if slot != OUT {
-        return alloc::vec::Vec::new();
-    }
-    // A gated merge with none due writes no layer: no fact (a side that wrote one differs from it).
-    let Ok(l) = Layer::new(bytes) else { return alloc::vec![alloc::vec![-1]] };
+    let l = Layer::new(bytes).expect("a committed layer");
     let a = l.head.shape.arity();
     let mut out = alloc::vec::Vec::new();
     for id in l.own.ids() {
