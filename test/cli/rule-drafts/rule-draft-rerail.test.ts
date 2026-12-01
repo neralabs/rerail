@@ -227,6 +227,8 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
 
     vi.stubEnv("CLAUDECODE", "1");
+    // The agent works in the repository it changes the rule of.
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(repo);
     try {
       writeFileSync(file, printRule("local-no-print", { description: "Log, never print." }));
       const added = await run("add", [file, "--repo", repo]);
@@ -234,6 +236,7 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
       expect(added.stdout).toContain("● Added local-no-print to ");
     } finally {
       vi.unstubAllEnvs();
+      cwd.mockRestore();
     }
     expect(library().filter(id => id.startsWith("local-no-print"))).toEqual(["local-no-print"]);
     expect((await run("show", ["local-no-print", "--repo", repo])).stdout).toBe(printRule("local-no-print", { description: "Log, never print." }));

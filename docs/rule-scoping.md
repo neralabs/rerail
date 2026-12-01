@@ -284,6 +284,7 @@ Anything else is refused with `403 agent-not-permitted` and the dashboard URL wh
 
 - `rerail rules import` is refused: it replaces your rule library.
 - `rerail packs add` changes nothing in a set-up repository: as through the API, a coding agent adds a pack to the whole repository only while it is not set up.
+- `rerail rules add` adds only to the repository the agent works in, or a checkout inside its own: `--repo` naming another repository is refused, as the API refuses it.
 - `rerail rules add` of a draft that changes one of your rules changes it in place, in every repository it is added to, as it does in a terminal of your own.
 
 Like the API's, this holds a coding agent to the path it is given. It is not a security boundary: the agent runs as you, and can unset the variable before it runs a command.

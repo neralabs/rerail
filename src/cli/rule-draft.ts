@@ -66,6 +66,8 @@ import { parseConversationRule, ruleTitleSchema, sampleSourceSchema, SAMPLE_BOUN
 import { readRulesDashboard } from "../presentation/session-presentation.js";
 import { deniedByPathBoundary } from "../engine/path-boundary.js";
 import { stableJsonText } from "../engine/stable-json.js";
+import { agentRunsText, agentSession, type AgentSession } from "../engine/agent-session.js";
+import { physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
 import type { CodeRuleSourceLanguage } from "../engine/code-rule/code-rule.js";
 import { UNLISTED_TEXT_LANGUAGE } from "../engine/code-rule/code-rule-languages.js";
 import { clean } from "../harness/setup-screens.js";
@@ -1062,20 +1064,38 @@ function attachLibraryRule(database: RerailDatabase, checkout: CheckoutContext, 
 }
 
 /**
+ * The checkout at `repo` that `rules add` adds to, recorded. In a coding agent's session (`session`), only the repository
+ * the agent works in (`cwd`'s) or a checkout inside the agent's own, as the API allows a coding agent
+ * (`guardAgentRepository`): a rule added elsewhere would steer at once in a repository the agent does not work in.
+ */
+function addTarget(database: RerailDatabase, repo: string, session: AgentSession | undefined, cwd: string): CheckoutContext {
+  const checkout = recordCheckout(database, repo);
+  if (session === undefined) return checkout;
+  const ownRoot = physicalPath(repositoryIdentityLocation(cwd).workspaceRoot);
+  if (withinCheckout(ownRoot, checkout.checkoutPath)) return checkout;
+  const own = lookupCheckout(database, ownRoot);
+  if (own?.repositoryKey === checkout.repositoryKey) return checkout;
+  throw new RuleDraftError(`${agentRunsText(`rules add to ${repositoryName(checkout.checkoutPath)}, another repository,`, session)}: `
+    + `a coding agent changes rules only in the repository it works in${own === undefined ? "" : `, ${own.repositoryKey}`}. Run it in a terminal of your own.`);
+}
+
+/**
  * Store the draft's rule in your library, through the same validation as `library_rules_upsert`, and add it to
- * `repo`'s repository ({@link attachLibraryRule}). A By Rerail rule is never replaced: a draft with its id is stored
- * as your copy ({@link addRerailRuleCopy}).
+ * `repo`'s repository ({@link attachLibraryRule}), which in a coding agent's session is its own ({@link addTarget}). A
+ * By Rerail rule is never replaced: a draft with its id is stored as your copy ({@link addRerailRuleCopy}).
  */
 export function addRuleDraft(
   draft: RuleDraft,
   repo: string,
   databasePath = defaultRerailDatabasePath(),
+  session: AgentSession | undefined = agentSession(),
+  cwd: string = process.cwd(),
 ): AddedRule {
   const untitled = untitledRuleRefusal(draft.rule);
   if (untitled !== undefined) throw new RuleDraftError(untitled);
   const database = openRerailDatabase(databasePath);
   try {
-    return addLibraryEdit(database, loadRuleCatalog(), recordCheckout(database, repo), draftEdit(draft));
+    return addLibraryEdit(database, loadRuleCatalog(), addTarget(database, repo, session, cwd), draftEdit(draft));
   } finally {
     database.$client.close();
   }
@@ -1283,11 +1303,13 @@ export function addRerailRuleFile(
   file: string,
   repo: string,
   databasePath = defaultRerailDatabasePath(),
+  session: AgentSession | undefined = agentSession(),
+  cwd: string = process.cwd(),
 ): AddedRule {
   const read = readRerailFile(file);
   const database = openRerailDatabase(databasePath);
   try {
-    const checkout = recordCheckout(database, repo);
+    const checkout = addTarget(database, repo, session, cwd);
     const ruleCatalog = loadRuleCatalog();
     const base = libraryHoldsId(database, read.id) ? getLibraryRule(database, read.id)?.document : ruleCatalog.documents.get(read.id);
     const { edit, notes } = rerailEdit(read, base, database.$client.name);

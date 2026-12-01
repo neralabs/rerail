@@ -468,11 +468,9 @@ runs as it is set at once: `rerail rules add` and `/rerail-create` add a coding 
 An edit of a rule created by you changes it in place, in every repository it is added to. A copy of a By Rerail rule
 turns the original off wherever the copy is added. In Claude Code, `/rerail-create`'s command file pre-approves
 `rerail rules add`, so the host asks no one; elsewhere the host's permission flow decides whether the person is asked.
-`rerail rules add --repo <dir>` adds the rule to whichever repository it names, not only the one the agent works in;
-the MCP API refuses another repository, the CLI does not. A rule file the agent writes into a worktree's
-`.rerail/rules/` needs no Rerail command at all. So a prompt-injected agent can put a message in front of every later
-session where its rule runs (T3), or swap a By Rerail rule for a copy that checks less (T4), with no person in the
-loop.
+A rule file the agent writes into a worktree's `.rerail/rules/` needs no Rerail command at all. So a prompt-injected
+agent can put a message in front of every later session where its rule runs (T3), or swap a By Rerail rule for a copy
+that checks less (T4), with no person in the loop.
 
 <details>
 <summary>What narrows it</summary>
@@ -482,7 +480,9 @@ loop.
   Rules created by you are not: `rerail rules add`, `/rerail-create` and the dashboard store them in `rerail.sqlite`
   on this machine, and no diff shows them. Nor does a diff show a `.rerail/rules/` that `.git/info/exclude` ignores.
 - **Agent-session refusals.** In a coding agent's session `rerail rules import` is refused, since it replaces the
-  person's rule library, and `rerail packs add` changes nothing in a set-up repository. Through MCP, an agent changes
+  person's rule library; `rerail rules add` is refused for another repository than the one the agent works in (a
+  checkout inside its own is allowed), as the API refuses it; and `rerail packs add` changes nothing in a set-up
+  repository. Through MCP, an agent changes
   a set-up repository only by adding a rule it creates in the same call, or a copy of a By Rerail rule it edits, and
   changes nothing in another repository ([Coding agents](rule-scoping.md#coding-agents)). The CLI reads the session
   from a variable the agent sets and can unset, so these refusals are advisory.

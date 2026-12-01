@@ -1357,8 +1357,12 @@ describe("rerail rules add", () => {
     });
   });
 
-  describe("in a coding agent's session, a draft that changes your rule", () => {
-    afterEach(() => { vi.unstubAllEnvs(); });
+  describe("in a coding agent's session", () => {
+    let cwd: { mockRestore(): void } | undefined;
+    afterEach(() => { vi.unstubAllEnvs(); cwd?.mockRestore(); cwd = undefined; });
+
+    /** The agent works in `repo`, as a session started there runs its shell there. */
+    const workIn = (repo: string): void => { cwd = vi.spyOn(process, "cwd").mockReturnValue(repo); };
 
     /** Rule `id` as `noConsolePolicy` writes it; the library is shared by this file's tests, so each takes its own id. */
     const policy = (id: string, pattern?: string) => ({ ...noConsolePolicy(pattern), id });
@@ -1375,12 +1379,13 @@ describe("rerail rules add", () => {
       }
     }
 
-    it("changes it in place, where it runs as set at once, as rules show says", async () => {
+    it("changes your rule in place, where it runs as set at once, as rules show says", async () => {
       const id = "acme:agent-edit";
       const repo = await repository();
       setUpEmpty(repo);
       expect((await run("add", [writeDraft(repo, { kind: "code", rule: policy(id) }), "--repo", repo])).exit).toBe(0);
       vi.stubEnv("CLAUDECODE", "1");
+      workIn(repo);
 
       const shown = (await run("show", [id, "--repo", repo])).stderr;
       expect(shown).toMatch(new RegExp(`^● ${id} is yours, added to rerail-rule-draft-\\w+; saving changes it where it is\\.\\n`));
@@ -1391,6 +1396,31 @@ describe("rerail rules add", () => {
       expect(getLibraryRuleDocument(id)).toEqual(edit(id));
       expect(running(repo)).toEqual({ [id]: { on: true, mode: "steer" } });
       expect(rulesOf(repo).library.filter(rule => rule.startsWith(`${id}-copy`))).toEqual([]);
+    });
+
+    it("refuses rules add to another repository, which a person in a terminal of their own can run", async () => {
+      const id = "acme:agent-elsewhere";
+      const own = await repository();
+      const other = await repository();
+      setUpEmpty(other);
+      const file = writeDraft(other, { kind: "code", rule: policy(id) });
+      vi.stubEnv("CLAUDECODE", "1");
+      workIn(own);
+
+      const refused = await run("add", [file, "--repo", other]);
+
+      expect(refused.exit).toBe(1);
+      expect(refused.stderr).toMatch(new RegExp(
+        "^● The rule was not added: rules add to rerail-rule-draft-\\w+, another repository, is a person's, and Claude Code runs this command "
+          + "\\(CLAUDECODE is set\\): a coding agent changes rules only in the repository it works in\\. Run it in a terminal of your own\\.\\n$",
+      ));
+      expect(rulesOf(other).library).not.toContain(id);
+      // A checkout inside the agent's own is its work, as the API allows.
+      expect((await run("add", [writeDraft(own, { kind: "code", rule: policy(`${id}-own`) }), "--repo", own])).exit).toBe(0);
+
+      vi.unstubAllEnvs();
+      expect((await run("add", [file, "--repo", other])).exit).toBe(0);
+      expect(running(other)).toEqual({ [id]: { on: true, mode: "steer" } });
     });
   });
 });
