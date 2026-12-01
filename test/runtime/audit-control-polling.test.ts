@@ -462,21 +462,30 @@ describe("The control timer when a read throws", () => {
     }
   });
 
-  it("writes each different message once while reads fail, and again after a tick that read", async () => {
+  // A cause is the error's class and SQLite's result code: SQLite words one code's failures by the page or table they
+  // met, and gives one text to several codes (every SQLITE_IOERR_* reads "disk I/O error").
+  it("writes one line for each SQLite code whatever its message says, and again after a tick that read", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const { runtime, root, databasePath } = await idleRuntime(["a"]);
+    const errors = [
+      new Database.SqliteError("database disk image is malformed", "SQLITE_CORRUPT"),
+      new Database.SqliteError("malformed database schema (audit_settings)", "SQLITE_CORRUPT"),
+      new Database.SqliteError("disk I/O error", "SQLITE_IOERR_READ"),
+      new Database.SqliteError("disk I/O error", "SQLITE_IOERR_SHORT_READ"),
+    ];
     let calls = 0;
     const reads = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings").mockImplementation(() => {
       calls += 1;
-      throw new Error(calls % 2 === 0 ? "second cause" : "first cause");
+      throw errors[(calls - 1) % errors.length]!;
     });
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       vi.advanceTimersByTime(8 * 250);
+      expect(reads).toHaveBeenCalledTimes(8);
       reads.mockRestore();
       vi.advanceTimersByTime(250);
       vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings").mockImplementation(() => {
-        throw new Error("first cause");
+        throw errors[1]!;
       });
       // A save through another connection, whose commit has the next tick read the session again.
       const other = new SqliteAuditControlStore(databasePath);
@@ -484,7 +493,8 @@ describe("The control timer when a read throws", () => {
       other.close();
       vi.advanceTimersByTime(4 * 250);
       expect(controlLines(stderr)).toEqual([
-        unreadLine(root, "first cause"), unreadLine(root, "second cause"), readAgainLine(root), unreadLine(root, "first cause"),
+        unreadLine(root, "database disk image is malformed"), unreadLine(root, "disk I/O error"), unreadLine(root, "disk I/O error"),
+        readAgainLine(root), unreadLine(root, "malformed database schema (audit_settings)"),
       ]);
     } finally {
       await runtime.dispose();

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import Database from "better-sqlite3";
 import { z } from "zod/v4";
 import {
   ADAPTER_CAPABILITIES,
@@ -1205,6 +1206,16 @@ function leftToAnother({ kind }: FoundGitignore): boolean {
   return kind === "missing" || kind === "another account's" || (kind === "unreadable" && process.platform === "win32");
 }
 
+/**
+ * What makes two errors of the control timer one cause, which the daemon's log names once: the error's class and, for a
+ * SQLite error, its result code (`SQLITE_CORRUPT`, `SQLITE_IOERR`). Never its message, whose text names the row, column
+ * or page it met and is SQLite's or the library's to word.
+ */
+function controlErrorCause(error: unknown): string {
+  if (error instanceof Database.SqliteError) return `${Database.SqliteError.name} ${error.code}`;
+  return error instanceof Error ? error.constructor.name : typeof error;
+}
+
 /** Whether a file operation failed because this account may not do it there (EACCES, or EPERM as Windows reports it). */
 function accessRefused(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException).code;
@@ -1464,8 +1475,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   /** The control timer (`#pollControlsWhileSessionsOpen`): set only while some session is open here. */
   #controlTimer: NodeJS.Timeout | undefined;
   /**
-   * The message of each error the control timer met since its last tick that read with none, each written to the
-   * daemon's log once (`#controlsUnread`): a cause that stands writes one line, not four a second.
+   * The cause (`controlErrorCause`) of each error the control timer met since its last tick that read with none, each
+   * written to the daemon's log once (`#controlsUnread`): a cause that stands writes one line, not four a second.
    */
   readonly #controlErrors = new Set<string>();
   /** The folder this runtime's sessions work in, which the control timer's lines in the daemon's log name. */
@@ -1613,14 +1624,15 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * Writes why the control timer could not read to the daemon's log, once for each message until a tick reads again;
+   * Writes why the control timer could not read to the daemon's log, once for each cause until a tick reads again;
    * a database this build can no longer open goes to `onDatabaseRefused` instead (`#refusedDatabase`).
    */
   #controlsUnread(error: unknown): void {
     if (this.#refusedDatabase()) return;
+    const cause = controlErrorCause(error);
+    if (this.#controlErrors.has(cause)) return;
+    this.#controlErrors.add(cause);
     const message = error instanceof Error ? error.message : String(error);
-    if (this.#controlErrors.has(message)) return;
-    this.#controlErrors.add(message);
     // On one line: a validation error's message spans several.
     process.stderr.write(`rerail daemon: could not read the scan settings for ${this.#workspaceRoot}: ${message.replace(/\s*\n\s*/gu, " ")}. `
       + "Its sessions keep the settings they had, and scans asked for there wait; each later check reads them again.\n");
