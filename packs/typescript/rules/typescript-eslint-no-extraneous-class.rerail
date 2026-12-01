@@ -1,0 +1,92 @@
+.policy "typescript-eslint-no-extraneous-class" revision 3
+.description "Avoid classes that are empty, hold only a constructor, or hold only static members; use plain functions, objects or modules instead."
+.language typescript
+.mode steer
+.scope include "**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"
+
+#include "tsx/ts-a.rerail"
+//   ts_member(b, m, i), ts_ctor(m), param_property(p), class_of(b, c), extends_of(c)
+
+// typescript-eslint's no-extraneous-class: a class used as a namespace. A class that extends nothing (and,
+// with allowWithDecorator, has no decorator) is reported when it is
+//   empty                class A {}                                       (allowEmpty)
+//   only a constructor   class A { constructor() { f(); } }               (allowConstructorOnly)
+//   only static          class A { static x = 1; static f() {} }          (allowStaticOnly)
+// A constructor with parameter properties, an instance member or an abstract one makes it a real class. A
+// constructor without them and a static block do not count against "only static".
+// Reported at a class declaration's name; a class expression (`const A = class B {}`) or a nameless class at `class`.
+.violation no_extraneous_class(at: node, id: symbol, msg: symbol) code "@typescript-eslint/no-extraneous-class"
+    "{msg}"
+    suppress eslint "@typescript-eslint/no-extraneous-class"
+    suppress oxlint "no-extraneous-class"
+    suppress biome "lint/complexity/noStaticOnlyClass"
+no_extraneous_class(at, id, m) :- checked(b, at), shape(b, id), !allowed(id), says(id, m).
+
+.decl checked(b: node, at: node)  // class body b, reported at at
+checked(b, at) :- class_of(b, c), !extends_of(c), !(with_decorator(), decorated(c)),
+    (!kind(c, "class"), field(c, "name", at) ; (kind(c, "class") ; !field(c, "name", _)), at = c).
+// with_decorator(): the option allowWithDecorator. A test gives it (`.given with_decorator`), as a test cannot set
+// options.
+.decl with_decorator()
+with_decorator() :- option("allowWithDecorator", "true").
+// decorated(c): c carries a decorator. An exported class's decorators may stand before `export`
+// (`@NgModule({}) export class A {}`): ESTree gives them to the class, tree-sitter to the export_statement.
+.decl decorated(c: node)
+decorated(c) :- child(c, d, _), kind(d, "decorator").
+decorated(c) :- child(e, c, _), kind(e, "export_statement"), child(e, d, _), kind(d, "decorator").
+
+// shape(b, id): the plugin's onlyConstructor wins over onlyStatic.
+.decl shape(b: node, id: symbol)
+shape(b, "empty") :- checked(b, _), !ts_member(b, _, _).
+shape(b, "onlyConstructor") :- checked(b, _), ts_member(b, _, _), count : { ts_member(b, m, _), !plain_ctor(m) } = 0.
+shape(b, "onlyStatic") :- checked(b, _), ts_member(b, m, _), !plain_ctor(m), !instance_like(b).
+.decl plain_ctor(m: node)  // a constructor (or its overload) without parameter properties
+plain_ctor(m) :- ts_ctor(m), !ctor_with_properties(m).
+.decl ctor_with_properties(m: node)
+ctor_with_properties(m) :- ts_ctor(m), field(m, "parameters", ps), child(ps, p, _), param_property(p).
+// instance_like(b): a member that makes b more than a namespace: a constructor with parameter properties, a
+// method, field, accessor, overload or index signature that is not static, or an abstract member. (The recorded
+// 8.70 counts `[k: string]: T` as an instance member; 8.56 did not.)
+.decl instance_like(b: node)
+instance_like(b) :- ts_member(b, m, _), ctor_with_properties(m).
+instance_like(b) :- ts_member(b, m, _), !ts_ctor(m), !op(m, "static"),
+    (kind(m, "method_definition") ; kind(m, "method_signature") ; kind(m, "public_field_definition") ;
+     kind(m, "index_signature")).
+instance_like(b) :- ts_member(b, m, _), (kind(m, "abstract_method_signature") ; kind(m, "public_field_definition"),
+    op(m, "abstract") ; kind(m, "method_definition"), op(m, "abstract")).
+
+.decl allowed(id: symbol)
+allowed("empty") :- option("allowEmpty", "true").
+allowed("onlyConstructor") :- option("allowConstructorOnly", "true").
+allowed("onlyStatic") :- option("allowStaticOnly", "true").
+.decl says(id: symbol, msg: symbol)
+says("empty", "Remove this empty class or replace it with a plain object.").
+says("onlyConstructor", "Replace this constructor-only class with a plain function.").
+says("onlyStatic", "Replace this static-only class with module-level functions and constants.").
+
+// ---- tests ------------------------------------------------------------------------------------------------------
+
+// With allowWithDecorator, a decorator before `export` exempts the class as one after it does.
+.test a_decorator_before_export_is_the_class_s exactly
+    .given with_decorator
+    with_decorator().
+    .fixture "a.ts" ```
+        @NgModule({ imports: [] })
+        export class AppModule {}
+        @Injectable() export default class Store {}
+        export @Directive() class AfterExport {}
+        export class Bare {}
+        ```
+    .expect "@typescript-eslint/no-extraneous-class" at "a.ts":5
+.end
+
+// At the default, decorated classes are reported, the exported ones at their names.
+.test decorated_classes_are_reported_at_the_default exactly
+    .fixture "a.ts" ```
+        @NgModule({ imports: [] })
+        export class AppModule {}
+        @Injectable() export default class Store {}
+        ```
+    .expect "@typescript-eslint/no-extraneous-class" at "a.ts":2:14
+    .expect "@typescript-eslint/no-extraneous-class" at "a.ts":3:36
+.end

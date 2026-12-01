@@ -28,7 +28,7 @@ import {
   type RuleSuppressions,
 } from "../engine/catalog/repository-model.js";
 import { checkoutRealpath } from "../engine/catalog/checkout-control.js";
-import { repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
+import { idRefusedNotice, repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
 import {
   checkoutStatus,
   linkAlias,
@@ -51,7 +51,7 @@ import {
   validateLibraryDocument,
   writeLibraryRule,
 } from "../engine/catalog/rule-library.js";
-import { configureBundledCodeRule, rerailOptionsRefusal } from "../engine/catalog/rule-config.js";
+import { configureBundledCodeRule } from "../engine/catalog/rule-config.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
 import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
@@ -436,12 +436,10 @@ function foldedChanges(changes: readonly SettingChange[]): SettingChange[] {
   return [...folded.values()];
 }
 
-/** Why options for `id` do not apply where it is your library rule, which takes none; undefined where it is not one. */
+/** Why options for `id` do not apply where it is your library rule, JSON or `.rerail`, which takes none; undefined where it is not one. */
 function libraryOptionsRefusal(stores: RerailApiStores, id: string): string | undefined {
-  const library = stores.database().select({ kind: sql<unknown>`json_extract(${libraryRules.document}, '$.kind')` })
-    .from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
-  if (library === undefined) return undefined;
-  return library.kind === "rerail" ? rerailOptionsRefusal(id) : `config applies to rules by Rerail; ${id} is your library rule`;
+  const library = stores.database().select({ ruleId: libraryRules.ruleId }).from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
+  return library === undefined ? undefined : `config applies to rules by Rerail; ${id} is your library rule`;
 }
 
 /**
@@ -658,6 +656,7 @@ export const repositoryOperations: readonly Operation[] = [
           folder: target.folder,
           // As the runtime reads it: the row at its path decides, even one another repository recorded there.
           state: stateOf(effectiveStatus(stores.database(), target.checkout)),
+          ...(target.checkout.idRefused === undefined ? {} : { idRefused: idRefusedNotice(target.checkout.idRefused, target.checkout.recordedCloneId) }),
         },
       };
     },

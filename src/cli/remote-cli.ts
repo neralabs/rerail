@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArguments } from "../daemon/daemon.js";
 import { lookupCheckout } from "../engine/catalog/repository-registry.js";
-import { readCloneId, readRemoteAddress, repositoryIdentityLocation, repositoryKeyOf } from "../engine/catalog/repository-identity.js";
+import { readCloneId, readCloneIdOrThrow, readRemoteAddress, repositoryIdentityLocation, repositoryKeyOf } from "../engine/catalog/repository-identity.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE } from "../engine/storage/database.js";
 import { addRemote, readRemoteConfig, remoteStateKey, removeRemote, setRepositoryExcluded } from "../runtime/remote-config.js";
 import { RemoteOutbox, type RemoteStatus } from "../runtime/remote-outbox.js";
@@ -57,7 +57,8 @@ function repositoryKeyAt(home: string, dir: string): string {
   }
   const { workspaceRoot } = repositoryIdentityLocation(dir);
   const remote = readRemoteAddress(workspaceRoot);
-  const cloneId = readCloneId(workspaceRoot);
+  // A remote names the repository; with none only the clone id does, so an id file Rerail refuses gives its words.
+  const cloneId = remote === undefined ? readCloneIdOrThrow(workspaceRoot) : readCloneId(workspaceRoot);
   if (remote === undefined && cloneId === undefined) throw new Error(`Rerail has not seen the repository at ${dir} yet, and it has no Git remote to name it by`);
   return repositoryKeyOf(remote, cloneId ?? "");
 }

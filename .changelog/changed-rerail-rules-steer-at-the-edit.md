@@ -1,0 +1,1 @@
+Rules written in `.rerail` steer your coding agent in its edit's answer, as JSON rules do, including a finding the edit causes in another file. Rerail keeps each checkout's `.rerail` rules running, all checkouts within half your machine. A check longer than your agent waits, or queued behind another checkout's, steers at the turn's end or next step.

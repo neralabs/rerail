@@ -3,7 +3,7 @@
  * local directory into the prefix's `node_modules` and records it in the prefix's `package.json` as `file:<path>`.
  * Core ships no packs, so a test that needs one installs it.
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { defaultRerailHome, installedPacksPrefix, rulePackPackageOf, type ConversationRule } from "../../src/engine/index.js";
 import type { PackStore } from "../../src/setup/index.js";
@@ -85,13 +85,55 @@ export function fileSpecDirectory(spec: string): string | undefined {
   return at === -1 ? undefined : spec.slice(at + "@file:".length);
 }
 
+/** A pack's rule as its pack.json lists it. */
+interface PackRuleEntry {
+  readonly id: string;
+  readonly document: string;
+  readonly parts?: readonly string[];
+}
+
 /**
- * A copy in `copy` of the pack in `source`, as one published for an earlier Rerail: its rule `ruleId` asks for the
- * `print` token of Python 2's `print >>f, x`, which a print statement implies and parsed files now leave out, so this
- * Rerail loads the pack and does not run that rule. Returns `copy`.
+ * A copy in `copy` of the pack in `source` (its pack.json, package.json and rules) with each rule of `ruleIds` (every
+ * rule, by default) as the JSON code rule it was before the pack shipped `.rerail`: its original, pinned at
+ * docs/rule-syntax/packs/<pack>/originals/. A rule the pack already writes in JSON is kept as it is. A test whose
+ * subject is a JSON rule's mechanics (copying a By Rerail rule, an older pack's rule form, an option's declared type)
+ * takes its rule from here. Returns `copy`.
+ */
+export function withJsonRules(source: string, copy: string, ruleIds?: readonly string[]): string {
+  for (const entry of ["pack.json", "package.json", "rules"]) cpSync(join(source, entry), join(copy, entry), { recursive: true });
+  const manifest = join(copy, "pack.json");
+  const pack = JSON.parse(readFileSync(manifest, "utf8")) as { id: string; rules: PackRuleEntry[] };
+  const missing = ruleIds?.find(id => !pack.rules.some(rule => rule.id === id));
+  if (missing !== undefined) throw new Error(`pack ${pack.id} has no rule ${missing}`);
+  const rules = pack.rules.map(rule => {
+    if (!rule.document.endsWith(".rerail") || (ruleIds !== undefined && !ruleIds.includes(rule.id))) return rule;
+    for (const document of [rule.document, ...(rule.parts ?? [])]) rmSync(join(copy, document));
+    const document = `rules/${rule.id}.json`;
+    copyFileSync(repositoryPath("docs", "rule-syntax", "packs", pack.id, "originals", `${rule.id}.json`), join(copy, document));
+    const { parts: _parts, ...entry } = rule;
+    return { ...entry, document };
+  });
+  writeFileSync(manifest, JSON.stringify({ ...pack, rules }));
+  return copy;
+}
+
+/**
+ * Installs `packs/<id>` into `home` as {@link installPack} does, with each rule of `ruleIds` (every rule, by default) as
+ * its JSON original ({@link withJsonRules}): the copy is kept in the home, so it goes with it. Returns the installed path.
+ */
+export function installJsonPack(id: string, ruleIds?: readonly string[], home: string = defaultRerailHome()): string {
+  const copy = withJsonRules(repositoryPath("packs", id), join(home, "json-packs", id), ruleIds);
+  return installPackDirectory(copy, id, home, versionOf(copy));
+}
+
+/**
+ * A copy in `copy` of the pack in `source`, as one published for an earlier Rerail: its rule `ruleId`, a JSON code rule
+ * as such a pack wrote it ({@link withJsonRules}), asks for the `print` token of Python 2's `print >>f, x`, which a
+ * print statement implies and parsed files now leave out, so this Rerail loads the pack and does not run that rule.
+ * Returns `copy`.
  */
 export function withOlderTokenRule(source: string, copy: string, ruleId: string): string {
-  for (const entry of ["pack.json", "package.json", "rules"]) cpSync(join(source, entry), join(copy, entry), { recursive: true });
+  withJsonRules(source, copy, [ruleId]);
   const path = join(copy, "rules", `${ruleId}.json`);
   const document = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   writeFileSync(path, JSON.stringify({

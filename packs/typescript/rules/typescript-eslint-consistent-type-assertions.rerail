@@ -1,0 +1,88 @@
+.policy "typescript-eslint-consistent-type-assertions" revision 2
+.description "Write TypeScript type assertions with as instead of angle brackets; the angle-bracket form can't be used in TSX files."
+.language typescript
+.mode steer
+.scope include "**/*"
+
+#include "tsx/ts-a.rerail"
+//   assertion(n, e, w), cast_text(n, s), cast_type(n, t), const_cast(n); estree_parent, deparen
+
+// typescript-eslint's consistent-type-assertions: one way of writing type assertions.
+//   assertionStyle "as" (the default):     <T>x          → Use `value as T` instead of the angle-bracket assertion `<T>value`.
+//   assertionStyle "angle-bracket":        x as T        → Use '<T>' instead of 'as T'.
+//   assertionStyle "never":                x as T        → Do not use any type assertions. (`as const` is fine)
+// With the preferred style, objectLiteralTypeAssertions and arrayLiteralTypeAssertions ("allow", the default,
+// "allow-as-parameter" or "never") also forbid asserting a literal's type, unless the type is any, unknown or
+// const, or (allow-as-parameter) the assertion is an argument, a callee, a thrown value, a default value, a
+// JSX expression or a tagged template's substitution:
+//   const x = {} as Foo;   → Always prefer const x: T = { ... }.        f({} as Foo)  fine with allow-as-parameter
+.violation consistent_type_assertions(at: node, id: symbol, msg: symbol)
+    code "@typescript-eslint/consistent-type-assertions" "{msg}"
+    suppress eslint "@typescript-eslint/consistent-type-assertions"
+    fix to_as "Write the assertion with `as`"
+consistent_type_assertions(n, "as", "Use `value as T` instead of the angle-bracket assertion `<T>value`.") :-
+    style("as"), assertion(n, _, "angle-bracket"), cast_text(n, _).
+consistent_type_assertions(n, "angle-bracket", cat("Use '<", cat(s, cat(">' instead of 'as ", cat(s, "'."))))) :-
+    style("angle-bracket"), assertion(n, _, "as"), cast_text(n, s).
+consistent_type_assertions(n, "never", "Do not use any type assertions.") :- style("never"), assertion(n, _, _),
+    !const_cast(n).
+consistent_type_assertions(n, "unexpectedObjectTypeAssertion", "Always prefer const x: T = { ... }.") :-
+    literal_cast(n, "object", "objectLiteralTypeAssertions").
+consistent_type_assertions(n, "unexpectedArrayTypeAssertion", "Always prefer const x: T[] = [ ... ].") :-
+    literal_cast(n, "array", "arrayLiteralTypeAssertions").
+
+.decl style(w: symbol)  // assertionStyle
+style(w) :- option("assertionStyle", w).
+style("as") :- !option("assertionStyle", _).
+
+// literal_cast(n, k, o): n asserts the type of a literal of kind k in the preferred style, and option o forbids it.
+.decl literal_cast(n: node, k: symbol, o: symbol)
+literal_cast(n, k, o) :- style(w), w != "never", assertion(n, e, w), kind(e, k), (k = "object" ; k = "array"),
+    literal_option(k, o), (option(o, "never") ; option(o, "allow-as-parameter"), !as_parameter(n)), checked_type(n).
+.decl literal_option(k: symbol, o: symbol)
+literal_option("object", "objectLiteralTypeAssertions"). literal_option("array", "arrayLiteralTypeAssertions").
+// checked_type(n): any, unknown and const are always allowed (a qualified `A.const` is not const).
+.decl checked_type(n: node)
+checked_type(n) :- cast_type(n, _), !top_cast(n).
+.decl top_cast(n: node)  // `as any`, `as (unknown)`
+top_cast(n) :- cast_type(n, t), type_child(t, y), kind(y, "predefined_type"), (text(y, "any") ; text(y, "unknown")).
+// as_parameter(n): isAsParameter, on ESTree's parent (parentheses aside).
+.decl as_parameter(n: node)
+as_parameter(n) :- estree_parent(n, p), (kind(p, "call_expression") ; kind(p, "new_expression") ;
+    kind(p, "throw_statement") ; kind(p, "jsx_expression") ; kind(p, "assignment_pattern") ;
+    kind(p, "object_assignment_pattern") ; kind(p, "required_parameter") ; kind(p, "optional_parameter")).
+as_parameter(n) :- estree_parent(n, a), kind(a, "arguments"), estree_parent(a, c),
+    (kind(c, "call_expression") ; kind(c, "new_expression")).
+as_parameter(n) :- estree_parent(n, s), kind(s, "template_substitution"), estree_parent(s, t),
+    estree_parent(t, c), kind(c, "call_expression").
+
+// Fix (the plugin's autofix; its annotation and `satisfies` fixes for literals are suggestions, not offered here).
+// `<T>x` → `x as T`, as the plugin writes it from TypeScript's operator precedences: x loses its own parentheses
+// unless it binds looser than `as` (`<T>(b || c)` → `(b || c) as T`), and the result is wrapped unless it stands
+// in parentheses already or where a looser operator or no operator holds it: `let a = x as T`, but `f((x as T))`.
+to_as(n, "as", _) :- assertion(n, _, "angle-bracket"), child(n, x, 1), cast_text(n, s), as_operand(x, e), bare(n)
+    => replace(n, `$e as $s`).
+to_as(n, "as", _) :- assertion(n, _, "angle-bracket"), child(n, x, 1), cast_text(n, s), as_operand(x, e), !bare(n)
+    => replace(n, `($e as $s)`).
+// as_operand(x, e): the operand as the fix writes it: without parentheses, unless it binds looser than `as`.
+.decl as_operand(x: node, e: node)
+as_operand(x, e) :- assertion(n, _, "angle-bracket"), child(n, x, 1), deparen(x, e), !loose(e).
+as_operand(x, x) :- assertion(n, _, "angle-bracket"), child(n, x, 1), deparen(x, e), loose(e).
+.decl loose(e: node)  // an expression binding looser than a relational operator
+loose(e) :- kind(e, k), (k = "assignment_expression" ; k = "augmented_assignment_expression" ;
+    k = "ternary_expression" ; k = "arrow_function" ; k = "sequence_expression" ; k = "yield_expression").
+loose(e) :- kind(e, "binary_expression"), op(e, o), loose_op(o).
+.decl loose_op(o: symbol)
+loose_op("&&"). loose_op("||"). loose_op("??"). loose_op("=="). loose_op("!="). loose_op("==="). loose_op("!==").
+loose_op("&"). loose_op("|"). loose_op("^").
+// bare(n): where n stands no parentheses are needed: in parentheses, as a statement, initialiser, returned or thrown
+// value, property value, template substitution, spread, operand of `?:`, `,`, yield, an arrow's body, an
+// assignment's right side, or an operand of a looser binary operator.
+.decl bare(n: node)
+bare(n) :- assertion(n, _, "angle-bracket"), child(p, n, _), kind(p, k), (k = "parenthesized_expression" ;
+    k = "expression_statement" ; k = "variable_declarator" ; k = "public_field_definition" ; k = "return_statement" ;
+    k = "throw_statement" ; k = "pair" ; k = "template_substitution" ; k = "spread_element" ;
+    k = "ternary_expression" ; k = "sequence_expression" ; k = "yield_expression").
+bare(n) :- assertion(n, _, "angle-bracket"), child(p, n, _), (kind(p, "arrow_function"), field(p, "body", n) ;
+    (kind(p, "assignment_expression") ; kind(p, "augmented_assignment_expression")), field(p, "right", n) ;
+    kind(p, "binary_expression"), op(p, o), loose_op(o)).

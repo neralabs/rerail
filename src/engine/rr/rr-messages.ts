@@ -10,3 +10,12 @@ export type RrChildResult = ({ ok: true; value: unknown } | { ok: false; message
 export interface RrMemoryReport {
   rssBytes: number;
 }
+
+/** What a checkout's resident session child (`rr-child.ts --session`) is asked over its IPC channel: a run of its session, by id. */
+export interface RrSessionRequest {
+  id: number;
+  run: RrRunRequest;
+}
+
+/** What the session child answers a request: the addon's answer, parsed, or the error it threw. */
+export type RrSessionAnswer = { id: number } & ({ ok: true; value: unknown } | { ok: false; message: string });

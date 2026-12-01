@@ -60,7 +60,7 @@ describe("a rule whose stored options no longer apply, on the page", () => {
 
   it("keeps the API's reason, and counts the rule switched on but not running as off", () => {
     const entry = body.rules.find(candidate => candidate.rule.id === RULE)!;
-    expect(entry).toMatchObject({ on: true, configError: expect.stringMatching(/`opton` is not an option this document declares/u) });
+    expect(entry).toMatchObject({ on: true, configError: expect.stringMatching(/`opton` is not an option this rule reads/u) });
 
     const stored = toStoredRules(body.rules).get(RULE)!;
     expect(stored).toMatchObject({ enabled: true, configError: entry.configError });

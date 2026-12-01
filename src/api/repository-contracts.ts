@@ -14,7 +14,7 @@ import { engineRegexIssues, type RegexIssue } from "../engine/catalog/rule-regex
 import { EngineUnavailableError } from "../engine/code-rule/code-rule-compile.js";
 import { RULE_APPROVAL_SUBJECTS, RULE_KINDS } from "../engine/storage/schema.js";
 import { conversationRulesEnabled, experimentOffMessage } from "../engine/experimental-features.js";
-import type { RerailRule } from "../engine/catalog/rerail-rules/rerail-rule.js";
+import type { RerailRule, RerailRuleDocument } from "../engine/catalog/rerail-rules/rerail-rule.js";
 import type { RuleDocument } from "../engine/catalog/rule-store.js";
 
 const START_STATES = ["started", "stopped", "not-set-up"] as const;
@@ -65,6 +65,9 @@ export const repositoryContextSchema = z.object({
     checkoutPath: z.string(),
     folder: z.string().describe("The folder of the target (or the calling agent's folder) inside the checkout."),
     state: startStateSchema,
+    idRefused: z.string().optional().describe(
+      "Why Rerail refuses this checkout's clone id file (empty, damaged, cut off, no regular file, not readable), and the id the checkout was recorded with where its row is there; absent when the file holds an id or is not there. While it is refused the checkout is the one recorded at its path, and a session started there is neither checked nor recorded.",
+    ),
   }).strict().nullable().describe("The checkout the target or the calling agent names; null for a repository-only target."),
 }).strict();
 
@@ -120,22 +123,35 @@ export function inactiveOf(kind: string, rule: unknown, notRun?: string | null):
   return inactive === undefined ? {} : { inactive };
 }
 
-/** A rule written in `.rerail`, as the API returns it: what the engine reads from the file, and its text. */
+/** One of a `.rerail` rule's files as the API returns it: its language, scope and text. */
+const rerailDocumentBodyShape = {
+  language: z.string().nullable(),
+  scope: z.object({ include: z.array(z.string()), exclude: z.array(z.string()) }).strict(),
+  source: z.string().describe("The text of the rule's .rerail file."),
+};
+const rerailDocumentBodySchema = z.object(rerailDocumentBodyShape).strict();
+
+/** A rule written in `.rerail`, as the API returns it: what the engine reads from its files, and their text. */
 export const rerailRuleBodySchema = z.object({
   id: z.string(),
   revision: z.number().int(),
   mode: z.enum(RULE_MODES).describe("The mode the file's .mode names; the effective mode is the record's own mode."),
   description: z.string().nullable(),
-  language: z.string().nullable(),
-  scope: z.object({ include: z.array(z.string()), exclude: z.array(z.string()) }).strict(),
+  ...rerailDocumentBodyShape,
   codes: z.array(z.string()).describe("The violation codes the rule reports."),
-  source: z.string().describe("The text of the rule's .rerail file."),
-}).strict().describe("A rule written in .rerail: a rule pack's, one created by you (rerail rules add <file>.rerail), or one in a checkout's .rerail/rules. It takes no options.");
+  options: z.array(z.string()).describe("The options the rule reads, by name: a setting's config gives a pack rule's values."),
+  parts: z.array(rerailDocumentBodySchema).describe("The rule's other .rerail files, each in a language of its own: one rule."),
+}).strict().describe("A rule written in .rerail: a rule pack's, one created by you (rerail rules add <file>.rerail), or one in a checkout's .rerail/rules.");
 
-/** `rule` as the API returns it: everything but where the file and its includes are on this computer. */
+/** A `.rerail` file of a rule as the API returns it: everything but where it and its includes are on this computer. */
+function rerailDocumentBody({ language, scope, source }: RerailRuleDocument): z.infer<typeof rerailDocumentBodySchema> {
+  return { language, scope: { include: [...scope.include], exclude: [...scope.exclude] }, source };
+}
+
+/** `rule` as the API returns it: everything but where its files and their includes are on this computer. */
 export function rerailRuleBody(rule: RerailRule): z.infer<typeof rerailRuleBodySchema> {
-  const { id, revision, mode, description, language, scope, codes, source } = rule;
-  return { id, revision, mode, description, language, scope: { include: [...scope.include], exclude: [...scope.exclude] }, codes: [...codes], source };
+  const { id, revision, mode, description, codes, options, parts } = rule;
+  return { id, revision, mode, description, ...rerailDocumentBody(rule), codes: [...codes], options: [...options], parts: parts.map(rerailDocumentBody) };
 }
 
 /**

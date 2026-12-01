@@ -25,8 +25,9 @@ import {
   ruleSubject,
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand, type RuleDraftReport } from "../../src/cli/rule-draft.js";
+import { runRuleApproveCommand } from "../../src/cli/rule-approval-cli.js";
 import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
-import { installPack, installPackDirectory, withOlderTokenRule } from "../support/installed-packs.js";
+import { installJsonPack, installPackDirectory, withOlderTokenRule } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -35,9 +36,10 @@ import { withExperiments } from "../support/environment/experiments.js";
 withExperiments("CONVERSATION_RULES", "BLOCK_MODE");
 
 // Core ships no packs; these tests add, configure and copy the complexity pack's rules, and show the typescript pack's
-// with option values set.
-installPack("complexity");
-installPack("typescript");
+// with option values set. A rule created by you cannot be a copy of a `.rerail` rule, so the rules they copy are the
+// JSON rules their packs shipped before they were written in `.rerail`.
+installJsonPack("complexity");
+installJsonPack("typescript", ["typescript-eslint-consistent-type-definitions"]);
 
 // rules add compiles every installed pack's rules, once in a process while the installed packs stay the same: done
 // here, that one compile is no single case's work, and does not count against that case's time limit.
@@ -1006,6 +1008,26 @@ describe("rerail rules add", () => {
     expect((await run("show", [rule.id, "--repo", elsewhere])).stderr).toContain("acme:no-console-shared is yours and not added to rerail-rule-draft-");
   });
 
+  it("shows a worktree's own rule from its .rerail/rules, which runs in Log until a person approves it", async () => {
+    const repo = await repository();
+    mkdirSync(join(repo, ".rerail", "rules"), { recursive: true });
+    const rule = { ...noConsolePolicy(), id: "acme:no-console-worktree" };
+    writeFileSync(join(repo, ".rerail", "rules", "no-console.json"), JSON.stringify(rule));
+
+    const shown = await run("show", [rule.id, "--repo", repo]);
+
+    expect(shown.exit).toBe(0);
+    expect(JSON.parse(shown.stdout)).toEqual({ kind: "code", rule });
+    expect(shown.stderr).toBe(
+      "● acme:no-console-worktree is this worktree's own rule, in .rerail/rules (pack worktree), and runs here only: change it by editing its file there.\n"
+      + "● It runs in Log until a person approves it: rerail rules approve acme:no-console-worktree\n",
+    );
+    expect((await run("show", ["acme:no-console-elsewhere", "--repo", repo])).stderr).toMatch(/^● there is no rule acme:no-console-elsewhere:/u);
+
+    expect(runRuleApproveCommand([rule.id, "--repo", repo], () => "usage", { stdout: { write: () => true } }, defaultRerailDatabasePath(), {})).toBe(0);
+    expect((await run("show", [rule.id, "--repo", repo])).stderr).not.toContain("runs in Log");
+  });
+
   it("says a rule added on Block steers in this release, and stores it on Block", async () => {
     const repo = await repository();
     setUpEmpty(repo);
@@ -1218,7 +1240,7 @@ describe("rerail rules add", () => {
         expect(stderr.split("\n")[0]).toBe(`● ${SHIPPED} does not run, whether it is on or off. ${loadRuleCatalog().notRun.get(SHIPPED)}`);
         expect(loadRuleCatalog().notRun.get(SHIPPED)).toMatch(/^This Rerail no longer runs the rule as Function complexity /u);
       } finally {
-        installPack("complexity");
+        installJsonPack("complexity");
       }
     });
 

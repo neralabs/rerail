@@ -7,7 +7,7 @@ import type { AuditInput, AuditRecorder, AuditResult, AuditScope } from "../../.
 import type { CodeRulePlacement } from "../../../src/engine/catalog/repository-model.js";
 import { rulePackFileSchema } from "../../../src/engine/catalog/rule-packs.js";
 import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
-import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import type { RerailRuleEntry, RerailRunDocument } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { RrAuditRun } from "../../../src/engine/rr/rr-audit-run.js";
 import { RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RrRunQueue } from "../../../src/engine/rr/rr-run-queue.js";
@@ -27,14 +27,14 @@ afterAll(async () => {
   await removeFolder(root);
 });
 
-function rule(id: string, placement: CodeRulePlacement): RerailRuleEntry {
+/** A Python rule of one document, its file `/packs/rr-sample/rules/<id>.rerail`, read with `scope`. */
+function rule(id: string, placement: CodeRulePlacement, scope: RerailRunDocument["scope"] = { include: ["**/*.py"], exclude: [], text: [] }): RerailRuleEntry {
   return {
     id,
-    path: `/packs/rr-sample/rules/${id}.rerail`,
+    documents: [{ path: `/packs/rr-sample/rules/${id}.rerail`, scope, language: "python" }],
     placement,
-    scope: { include: ["**/*.py"], exclude: [], text: [] },
-    language: "python",
     files: [],
+    config: null,
     provenance: {
       ruleId: id, revision: 1, payloadHash: `hash-${id}`, source: { kind: "pack", id: "rr-sample", packId: "rr-sample" },
       repositoryKey: "repository", checkoutPath: root, placement: [],
@@ -42,10 +42,13 @@ function rule(id: string, placement: CodeRulePlacement): RerailRuleEntry {
   };
 }
 
+/** The file of `entry`, a rule of one document: the policy a run of it is given. */
+const policyOf = (entry: RerailRuleEntry): string => entry.documents[0]!.path;
+
 /** A finding of `policy` on `path` over the bytes `[startByte, endByte)` of line `line` (0-based). */
 function finding(policy: string, path: string, line: number, startByte: number, endByte: number): RrFinding {
   return {
-    policy, clause: "Found", code: "F001", message: `found by ${policy}`, path, line: line + 1, tag: null, parameters: {},
+    policy, clause: "Found", code: "F001", message: `found by ${policy}`, path, line: line + 1, tag: null, parameters: {}, fix: null,
     span: { startByte, endByte, startLine: line, startColumn: 0, endLine: line, endColumn: endByte - startByte },
   };
 }
@@ -108,7 +111,7 @@ describe("a session's .rerail runs after its edits", () => {
     const { runs, started, finished, steers, write } = session([legacyLogged, appOnly]);
     write(1, written("app/a.py"), written("legacy/b.py"));
     await vi.waitFor(() => expect(runs).toHaveLength(1));
-    expect(runs[0]!.run.policies).toEqual([appOnly.path, legacyLogged.path]);
+    expect(runs[0]!.run.policies).toEqual([policyOf(appOnly), policyOf(legacyLogged)]);
     expect(started).toMatchObject([{ scope: "touched-files", mode: "steer", revision: 1, paths: ["app/a.py", "legacy/b.py"] }]);
     expect(started[0]!.ruleProvenance?.map(entry => entry.ruleId)).toEqual(["rr-legacy-logged", "rr-app-only"]);
     runs[0]!.end(completed([
@@ -179,7 +182,7 @@ describe("a session's .rerail runs after its edits", () => {
     const { runs, finished, write } = session([changed, assert]);
     write(1, written("a.py"));
     await vi.waitFor(() => expect(runs).toHaveLength(1));
-    expect(runs[0]!.run.policies).toEqual([assert.path]);
+    expect(runs[0]!.run.policies).toEqual([policyOf(assert)]);
     runs[0]!.end(completed([]));
     await vi.waitFor(() => expect(finished).toHaveLength(1));
     expect(finished[0]).toMatchObject({ status: "failed", failures: [{ ruleId: "rr-changed", message: expect.stringContaining(`${library} changed since Rerail read it`) }] });
@@ -201,7 +204,7 @@ describe("a session's .rerail runs after its edits", () => {
     runs[0]!.end(completed([]));
     await holding;
     await vi.waitFor(() => expect(runs).toHaveLength(2));
-    expect(runs[1]!.run.policies).toEqual([assert.path]);
+    expect(runs[1]!.run.policies).toEqual([policyOf(assert)]);
     // Its audit, started as its turn came, carries both rules.
     expect(started[0]!.ruleProvenance?.map(entry => entry.ruleId)).toEqual(["rr-edited-while-waiting", "rr-sample-assert"]);
     runs[1]!.end(completed([]));
@@ -272,7 +275,7 @@ describe("a session's .rerail runs after its edits", () => {
 
   it("starts no run for a write outside the rule's `.scope dirs`, and one for a file it reads as text whatever its language", () => {
     // As describe gives `.scope dirs "shop"`, `.scope tests false` and `.scope text "**/*.md"`.
-    const shop = { ...rule("rr-shop", [{ folder: "", mode: "steer" }]), scope: { include: ["shop/**"], exclude: ["tests/**", "**/tests/**"], text: ["**/*.md"] } };
+    const shop = rule("rr-shop", [{ folder: "", mode: "steer" }], { include: ["shop/**"], exclude: ["tests/**", "**/tests/**"], text: ["**/*.md"] });
     const { edits } = session([shop]);
     expect(edits.takes("shop/views.py")).toBe(true);
     expect(edits.takes("docs/conf.py")).toBe(false);
@@ -310,9 +313,24 @@ describe("a session's .rerail runs when the session or its rules change", () => 
     expect(finished[1]!.violations?.map(violation => violation.path)).toEqual(["a.py"]);
   });
 
+  it("kills the run when only a rule's option values change, and runs its files again with the new values", async () => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const rules = [assert];
+    const { runs, finished, edits, write } = session(rules);
+    write(1, written("a.py"));
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    expect(runs[0]!.run.options).toEqual({});
+    rules[0] = { ...assert, config: { ceiling: 3 } };
+    edits.rulesChanged();
+    expect(runs[0]!.run.signal?.aborted).toBe(true);
+    expect(finished).toEqual([{ status: "superseded" }]);
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
+    expect(runs[1]!.run.options).toEqual({ [policyOf(assert)]: { ceiling: 3 } });
+  });
+
   it("leaves the run going when a rule that takes none of its files changes, is turned on or is turned off", async () => {
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
-    const templates = { ...rule("rr-templates", [{ folder: "", mode: null }]), scope: { include: ["**/*.html"], exclude: [], text: [] } };
+    const templates = rule("rr-templates", [{ folder: "", mode: null }], { include: ["**/*.html"], exclude: [], text: [] });
     const rules = [assert, templates];
     const { runs, finished, edits, write } = session(rules);
     write(1, written("a.py"));
@@ -334,7 +352,7 @@ describe("an audit's .rerail run", () => {
     const off = rule("rr-off", [{ folder: "", mode: null }]);
     const run = new RrAuditRun({ root, rules: [assert, off], paths: ["src"], nestedCheckouts: ["src/vendored"] },
       new RrRunSlots(async request => {
-        expect(request.policies).toEqual([assert.path]);
+        expect(request.policies).toEqual([policyOf(assert)]);
         return completed([
           finding("rr-sample-assert", "src/a.py", 0, 0, 5),
           finding("rr-sample-assert", "src/vendored/b.py", 0, 0, 5),
