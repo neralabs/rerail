@@ -691,9 +691,9 @@ describe("native sessions at rest", () => {
     // The daemon's own ends: the client's fetch probes its ends too, from ports of its own.
     const probes = asked.filter(({ local }) => local === new URL(daemon.url).port).map(({ args }) => args);
 
-    // Every connection the session opened, the held ask's last, is probed after a quiet shorter than a lease, so a
-    // session whose client vanished is released, never kept.
-    expect(probes.length).toBeGreaterThanOrEqual(3);
+    // Every connection the session opened (fetch may carry its three requests on one) is probed after a quiet shorter
+    // than a lease, so a session whose client vanished is released, never kept.
+    expect(probes.length).toBeGreaterThanOrEqual(1);
     expect(probes.every(([enable, after]) => enable === true && typeof after === "number" && after > 0 && after < 60_000)).toBe(true);
     await daemon.close();
     await Promise.allSettled([asking]);
