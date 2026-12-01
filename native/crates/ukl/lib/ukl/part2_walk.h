@@ -1,5 +1,5 @@
-// ukl/part2_walk.h: tier 2's Part 2b (decision 0726 §33) as Part 2a's walk again, now writing: count, then write.
-// Written by hand: generic over the grammar's step table (`UKL_P1_TABLE`, `UKL_P2S_*`).
+// ukl/part2_walk.h: tier 2's Part 2b (decision 0726 §33): Part 2a's walk again, now writing: count, then write.
+// Written by hand: generic over the grammar's step table (`UKL_P1_TABLE`, `UKL_P2_*`, the printer's).
 //
 // Part 2a's walk (in Part 1) counts each run from its true place: its nodes, the frames it leaves open, its run words,
 // each record's place and byte classes. A run's cells can only be written once every run before it is counted: its
@@ -7,14 +7,132 @@
 // walks each run once more, a thread a run, from all of that, and writes every cell as it makes the node: through the
 // writer's own frame stack (`UklWMid`: open, leaf, leaf in, close), seeded with the frames open at the run's start (the
 // frame walk). A record's step is its stored place and classes' table entry, its token the token pass's word: no byte
-// of the source is read, no level searched. A token of more than its node and content is the rare list's (`ukl_p2s_rare`).
+// of the source is read, no level searched. A token of more than its node and content is walked apart, a thread a
+// token (the rare list, `ukl_p2_rare`).
 
 #pragma once
 
-#define UKL_P2_PH_WALK 4u
+// The rare list's tag (an entry's list, past the side lists'): its first entry's, its second's.
+#define UKL_P2_RARE 4u
+#define UKL_P2_RARE2 5u
+
+// A record's step: its start, its entry (`UKL_P2_X_*`), its token's answer.
+#define UKL_P2_X_NONE 0xffffffffu
+#define UKL_P2_X_END 0x80000000u
+typedef struct UklP2Rec {
+    uint32_t pos, x, te, tl, kt;
+} UklP2Rec;
+
+// A record's step from its entry: its ops (`word`), their arguments, what it leaves the last token's end.
+typedef struct UklP2Step {
+    uint32_t word, a0, a1, eff, kind, tn;
+} UklP2Step;
+UKL_INLINE UklP2Step ukl_p2_step(UKL_PRIVATE const UklP2Rec* r)
+{
+    UklP2Step t;
+    t.kind = r->kt & 127u;
+    t.tn = r->kt >> 8;
+    t.eff = UKL_P2_E_KEEP;
+    t.word = UKL_P1_PLACES;
+    t.a0 = t.a1 = 0u;
+    if (r->x == UKL_P2_X_NONE)
+        return t;
+    if ((r->x & UKL_P2_X_END) != 0u) {
+        uint32_t p = r->x & ~UKL_P2_X_END;
+        t.word = UKL_P2_END(p);
+        t.a0 = UKL_P2_END_ARGS(2u * p);
+        t.a1 = UKL_P2_END_ARGS(2u * p + 1u);
+    } else {
+        t.word = UKL_P1_TABLE(r->x);
+        t.a0 = UKL_P2_ARGS(2u * r->x);
+        t.a1 = UKL_P2_ARGS(2u * r->x + 1u);
+        t.eff = UKL_P2_E(r->x);
+    }
+    if ((t.word & 63u) == UKL_P1_PLACES)
+        t.word = UKL_P1_PLACES;
+    return t;
+}
+
+// The node number a record's op `o` (its argument `arg`) gives: a token's by its kind.
+UKL_INLINE uint32_t ukl_p2_code(UKL_PRIVATE const UklP2Step* t, uint32_t op, uint32_t arg)
+{
+    return op == UKL_P1_T_OP_TOKEN ? UKL_P2_TOKEN_CODE(arg + t->kind) : arg;
+}
+
+// A token's nodes as written: 1 a leaf, 2 a leaf in (a node and its content: the token pass's `leaf_in`, kept in its
+// word), else the rare list's.
+UKL_INLINE uint32_t ukl_p2_shape(UKL_PRIVATE const UklP2Rec* r)
+{
+    uint32_t tn = r->kt >> 8;
+    return tn == 1u ? 1u : tn == 2u && ((r->kt >> 7) & 1u) != 0u ? 2u : 3u;
+}
+
+// Op `k` of a record's step and its argument.
+UKL_INLINE uint32_t ukl_p2_op(UKL_PRIVATE const UklP2Step* t, uint32_t k) { return (t->word >> (16u + 4u * k)) & 15u; }
+UKL_INLINE uint32_t ukl_p2_arg(UKL_PRIVATE const UklP2Step* t, uint32_t k) { return ((k < 2u ? t->a0 : t->a1) >> (16u * (k & 1u))) & 0xffffu; }
+
+// The token pass's answer at token place `k` (`ukl_p1_token_at`'s) for the record starting at `pos`: 1 a token (its
+// kind, with 128 where it is a leaf in its delimiters alone; its nodes, last node's start, end), else 0.
+UKL_INLINE uint32_t ukl_p2_token(UKL_GLOBAL const uint32_t* tokens, uint32_t room, uint32_t k, uint32_t pos, UKL_PRIVATE uint32_t* kind,
+                                  UKL_PRIVATE uint32_t* nodes, UKL_PRIVATE uint32_t* last, UKL_PRIVATE uint32_t* end)
+{
+    if (k == UKL_P1_NONE)
+        return 0u;
+    uint32_t w = tokens[k];
+    uint32_t tag = w & 15u;
+    if (tag == UKL_TOKEN_NONE || tag == UKL_TOKEN_REFUSED)
+        return 0u;
+    if (tag == UKL_TOKEN_LONG) {
+        UKL_GLOBAL const uint32_t* t = tokens + room + UKL_TOKEN_LONG_WORDS * (w >> 4);
+        if (t[6] != UKL_P1_NONE)
+            return 0u;
+        *end = t[2];
+        *kind = t[3] | (t[7] != 0u ? 128u : 0u);
+        *nodes = t[4];
+        *last = t[5];
+    } else {
+        uint32_t f = (w >> 4) & 15u;
+        *kind = tag | (f == 0u ? 128u : 0u);
+        *nodes = f == 0u ? 2u : f;
+        *last = pos + ((w >> 8) & 255u);
+        *end = pos + (w >> 16);
+    }
+    return 1u;
+}
+
+// Rare list entry `k` (its first: `UKL_P2_RARE`): the token at its record walked by the grammar's walk (`UklP2`), from
+// its node, its parent's frame (its rank and last sibling) and the start before it.
+UKL_INLINE void ukl_p2_rare(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_t* tokens, UKL_GLOBAL const uint8_t* t, UKL_GLOBAL uint32_t* kept, uint32_t k)
+{
+    if (k + 1u >= kept[UKL_WMID_K_COUNT] || k + 1u >= kept[UKL_WMID_K_ROOM])
+        return;
+    UKL_GLOBAL const uint32_t* en = kept + ukl_wmid_pool(kept) + (uint64_t)k * UKL_WMID_K_ENTRY;
+    if ((en[1] & 7u) != UKL_P2_RARE)
+        return;
+    UklB bv = *fb;
+    UKL_PRIVATE const UklB* b = &bv;
+    uint32_t i = en[0], code = en[1] >> 3;
+    UklP1Recs recs;
+    ukl_p1_recs(&recs, b, b->count, i, ukl_b_locate(b, i));
+    uint32_t f[2u * UKL_WMID_FRAME];
+    f[0] = en[3];
+    f[1] = en[4];
+    f[2] = en[6] == UKL_P1_NONE ? CLIF_W_NONE : en[6];
+    f[3] = 0u;
+    f[4] = 0u;
+    UklP2 d;
+    d.w = ukl_wmid_resume(t, 0u, en[2], en[7], f, en[3] == UKL_P1_NONE ? 0u : 1u, kept);
+    d.tokens = tokens;
+    d.room = UKL_B_M(b)[UKL_LEX_ROOM];
+    uint32_t n[UKL_P2_PRIM_N];
+    for (uint32_t q = 0u; q < UKL_P2_PRIM_N; q++)
+        n[q] = code;
+    uint32_t ip = i;
+    UKL_P2_PRIMITIVE(b->src, &recs, &d, &ip, n);
+}
 
 // Run `j`'s cells into the writer at `t` (its state at byte 0), its side entries and rare tokens kept in `kept`.
-UKL_INLINE void ukl_p2w_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_t* tokens, uint32_t j, UKL_GLOBAL const uint8_t* t, UKL_GLOBAL uint32_t* kept)
+UKL_INLINE void ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_t* tokens, uint32_t j, UKL_GLOBAL const uint8_t* t, UKL_GLOBAL uint32_t* kept)
 {
     UklB bv = *fb;
     UKL_PRIVATE const UklB* b = &bv;
@@ -64,63 +182,63 @@ UKL_INLINE void ukl_p2w_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32
         uint32_t ent = pb[at_end ? ukl_p1_place_at(count - 1u) + 1u : ukl_p1_place_at(i)], p = ent & 255u;
         if (p >= UKL_P1_PLACES)
             break;
-        UklP2sRec r;
+        UklP2Rec r;
         r.te = r.tl = r.kt = 0u;
         if (at_end) {
             r.pos = b->n;
-            r.x = UKL_P2S_X_END | p;
+            r.x = UKL_P2_X_END | p;
         } else {
             r.pos = UklP1Recs_get(&recs, i);
             uint32_t kind = 0u, tn = 0u;
-            if (ukl_p2s_token(tokens, room, ukl_p1_token_at(&recs, r.pos), r.pos, &kind, &tn, &r.tl, &r.te) == 1u) {
+            if (ukl_p2_token(tokens, room, ukl_p1_token_at(&recs, r.pos), r.pos, &kind, &tn, &r.tl, &r.te) == 1u) {
                 r.kt = kind | (tn << 8);
                 recs.skip = r.te;
             }
             // Its step's entry: its place and the byte classes Part 2a stored.
             r.x = p * UKL_P1_CLASSES * UKL_P1_CLASSES + (ent >> 8);
         }
-        UklP2sStep s = ukl_p2s_step(&r);
+        UklP2Step s = ukl_p2_step(&r);
         uint32_t ein = e;
         for (uint32_t o = 0u; o < 4u; o++) {
-            uint32_t op = ukl_p2s_op(&s, o);
+            uint32_t op = ukl_p2_op(&s, o);
             if (op == 0u)
                 break;
-            uint32_t arg = ukl_p2s_arg(&s, o);
+            uint32_t arg = ukl_p2_arg(&s, o);
             if (op == UKL_P1_T_OP_CLOSE) {
-                uint32_t end = arg == UKL_P2S_END_E ? ein : arg == UKL_P2S_END_TOKEN ? r.te : arg == UKL_P2S_END_RECORD ? r.pos + 1u : b->n;
+                uint32_t end = arg == UKL_P2_END_E ? ein : arg == UKL_P2_END_TOKEN ? r.te : arg == UKL_P2_END_RECORD ? r.pos + 1u : b->n;
                 UklWMid_close(&w, end);
                 continue;
             }
-            uint32_t st = op == UKL_P1_T_OP_CHILD_PREV ? bp : r.pos, code = ukl_p2s_code(&s, op, arg);
+            uint32_t st = op == UKL_P1_T_OP_CHILD_PREV ? bp : r.pos, code = ukl_p2_code(&s, op, arg);
             if (op == UKL_P1_T_OP_OPEN) {
                 UklWMid_open(&w, code, st);
             } else if (op != UKL_P1_T_OP_TOKEN) {
                 UklWMid_leaf(&w, code, st, r.pos + 1u);
             } else {
-                uint32_t sh = ukl_p2s_shape(&r);
+                uint32_t sh = ukl_p2_shape(&r);
                 if (sh == 1u) {
                     UklWMid_leaf(&w, code, st, r.te);
                 } else if (sh == 2u) {
-                    UklWMid_leaf_in(&w, code, UKL_P2S_CHILD, st, st + 1u, r.te - 1u, r.te);
+                    UklWMid_leaf_in(&w, code, UKL_P2_CHILD, st, st + 1u, r.te - 1u, r.te);
                 } else {
                     // The rare list: its record, number, node, parent, rank, last sibling and the start before it; the
                     // writer past its nodes, as if it wrote them (the rare walk writes them and the link before them).
-                    uint32_t xi = w.n, pp = UKL_FS_NONE, rank = 0u, last = UKL_FS_NONE;
+                    uint32_t xi = w.n, pp = UKL_P1_NONE, rank = 0u, last = UKL_P1_NONE;
                     UKL_WMID_F uint32_t* top = w.f + (w.open_len - 1u) * UKL_WMID_FRAME;
                     if (w.open_len != 0u) {
                         pp = top[0];
                         rank = top[1];
-                        last = top[2] == CLIF_W_NONE ? UKL_FS_NONE : top[2];
+                        last = top[2] == CLIF_W_NONE ? UKL_P1_NONE : top[2];
                     }
                     uint32_t kk = ukl_atomic_add(kept + UKL_WMID_K_COUNT, 2u);
                     if (kk + 1u < kept[UKL_WMID_K_ROOM]) {
                         UKL_GLOBAL uint32_t* en = kept + ukl_wmid_pool(kept) + (uint64_t)kk * UKL_WMID_K_ENTRY;
                         en[0] = i;
-                        en[1] = UKL_P2S_RARE | (code << 3);
+                        en[1] = UKL_P2_RARE | (code << 3);
                         en[2] = xi;
                         en[3] = pp;
                         en[4] = rank;
-                        en[5] = UKL_P2S_RARE2;
+                        en[5] = UKL_P2_RARE2;
                         en[6] = last;
                         en[7] = xi == 0u ? st : (uint32_t)w.prev_start;
                     }
@@ -135,9 +253,9 @@ UKL_INLINE void ukl_p2w_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32
                 }
             }
         }
-        if (s.eff == UKL_P2S_E_TOKEN)
+        if (s.eff == UKL_P2_E_TOKEN)
             e = r.te;
-        else if (s.eff == UKL_P2S_E_RECORD)
+        else if (s.eff == UKL_P2_E_RECORD)
             e = r.pos + 1u;
         bp = r.pos;
     }

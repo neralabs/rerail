@@ -1,13 +1,13 @@
-// ukl/part2.h: what tier 2's Part 2b walk writes through (decision 0726's four functions, version 4, step 3), for the
-// grammar's walk a record at a time (`run_step`), which the printer prints over it after this is included;
-// `<ukl/part2_run.h>` runs it, after the printed walk.
+// ukl/part2.h: what tier 2's Part 2b's rare tokens are walked through (decision 0726's four functions, version 4, step
+// 3): the grammar's primitive walk (`UKL_P2_PRIMITIVE`), which the printer prints over it after this is included;
+// `<ukl/part2_walk.h>` runs it, a thread a token, for a token of more than its node and content.
 //
 //   UklP2  the walk's `Out`: format 16's cursor from the middle (`<ukl/writer_mid.h>`), its frames the thread's own. A
 //          token of the node alone or the node and its content (`short`: a string without escapes, however long) is
 //          written from the token pass's answer; any other is walked, its nodes written (`known` none).
 //
-// Each run's rows are written once, from its place (Part 1's), its first node and the start before it (Part 2a's), and
-// the frames open at its start that it closes or writes into (the frame walk's); its side entries kept for Part 2c.
+// Part 2b's runs (`<ukl/part2_walk.h>`) write through the same cursor, from their places and the frames open at their
+// starts; their side entries kept for Part 2c.
 
 #pragma once
 // Part 2's step and token walks inlined into the run's loop: no function out of line takes the cursor's or the

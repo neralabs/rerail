@@ -131,8 +131,6 @@ pub struct Lexer {
 pub const PART2_PHASES: u32 = 3;
 /// Part 2b's rare tokens' phase (`UKL_P2_PH_RARE`), launched after its rows in phase 0.
 const PART2_RARE: u32 = 3;
-/// Part 2b's walk (`<ukl/part2_walk.h>`'s `UKL_P2_PH_WALK`).
-const PART2_WALK: u32 = 4;
 
 impl Lexer {
     /// Part 2b and 2c (`<ukl/part2_run.h>`) of `lex`, its Part 1 run: its rows written into the writer's region `wt`
@@ -153,13 +151,9 @@ impl Lexer {
     pub fn part2_phase(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, aux: &crate::device::Buffer, rows: &crate::device::Buffer, nodes: usize, room: usize, phase: u32) {
         let sw = crate::device::simd_width() as usize;
         // `lex`'s tier 1 row alone, as a batch of one.
-        let file = kept.get("Part 2's file", 24 + 64);
+        let file = kept.get("Part 2's file", 24);
         words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
-        if phase == 0 {
-            // MEASURE(p2s): the kernel's parts' cycles, past the row (`UKL_P2S_CLK`), zeroed a round.
-            words_of(&file, 22)[6..].fill(0);
-        }
-        // Part 2b a SIMD group a chunk (`<ukl/part2_scan_run.h>`: map, prefix sum, write), then its rare tokens a thread
+        // Part 2b a thread a run (`<ukl/part2_walk.h>`: Part 2a's walk again, writing), then its rare tokens a thread
         // an entry kept (`UKL_P2_PH_RARE`); Part 2c a thread a block, then a thread an entry.
         let launch = |q: &mut crate::device::ComputeQueue, kernel: &str, groups: usize, phase: u32| {
             crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_{kernel}", self.grammar.name)).unwrap())
@@ -174,16 +168,8 @@ impl Lexer {
         };
         match phase {
             // The old rows, a lane a run, to measure against until they are removed (decision 0726, Part 2b v2's step 6).
-            0 if std::env::var_os("RERAIL_P2_OLD_ROWS").is_some() => launch(q, "p2", lex.rchunks, 0),
-            // Part 2b v2 (map, prefix sum, write), to measure against until it is removed (decision 0726 §33).
-            0 if std::env::var_os("RERAIL_P2_V2").is_some() => {
-                launch(q, "p2s", lex.rchunks, 0);
-                q.barrier();
-                launch(q, "p2", room.div_ceil(sw).max(1), PART2_RARE);
-            }
-            // Part 2b: Part 2a's walk again, a thread a run, writing (`<ukl/part2_walk.h>`); then the rare tokens.
             0 => {
-                launch(q, "p2", lex.rchunks, PART2_WALK);
+                launch(q, "p2", lex.rchunks, 0);
                 q.barrier();
                 launch(q, "p2", room.div_ceil(sw).max(1), PART2_RARE);
             }
