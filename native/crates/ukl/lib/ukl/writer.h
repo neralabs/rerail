@@ -35,9 +35,11 @@
 #define CLIF_W_TABLE 16u
 // A block's laid parts: four (start in `laid`, length) pairs of u32s.
 #define CLIF_W_LAID_AT 32u
-// A side area: four lists' entry counts (u32s), then each list's node offsets (u16s, `Z`) and values (u64s, `Z`).
-#define CLIF_W_SIDE_LIST 10240u
-#define CLIF_W_SIDE_AREA 41488u
+// A side area: its head (4 counts, its room `C` an entry a list, 4 bytes more), the lists' values (`C` u64s each), their
+// offsets (`C` u16s each); at its table entry, its byte in SIDES over `SIDE_UNIT`. A writer's own have room for `Z`.
+#define CLIF_W_SIDE_HEAD 24u
+#define CLIF_W_SIDE_UNIT 8u
+#define CLIF_W_SIDE_AREA 40984u
 // 16z's piece index entry: start, stored length, raw length, kind, next in its bucket (u32s); its hash (u64 at 24).
 #define CLIF_W_PIECE 32u
 #define CLIF_W_RAW 0u
@@ -267,7 +269,7 @@ UKL_INLINE uint64_t ukl_w_rooms(UKL_W_T, uint64_t s)
 UKL_INLINE uint64_t ukl_w_room_of(UKL_W_T, uint64_t s, uint32_t b) { return ukl_w_rooms(t, s) + ukl_w_ld32(t, ukl_w_entry(t, s, b)); }
 UKL_INLINE uint64_t ukl_w_area_of(UKL_W_T, uint64_t s, uint32_t b)
 {
-    return ukl_w_part(t, s, CLIF_W_PART_SIDES) + (uint64_t)ukl_w_ld32(t, ukl_w_entry(t, s, b) + 4u) * CLIF_W_SIDE_AREA;
+    return ukl_w_part(t, s, CLIF_W_PART_SIDES) + (uint64_t)ukl_w_ld32(t, ukl_w_entry(t, s, b) + 4u) * CLIF_W_SIDE_UNIT;
 }
 
 // List `q` of a side area: its count's address, its offsets', its values'.
@@ -278,9 +280,11 @@ typedef struct UklWList {
 UKL_INLINE UklWList ukl_w_list(UKL_W_T, uint64_t area, uint32_t q)
 {
     UklWList l;
+    // An area's room `C` an entry a list (`writer.rs`'s `SIDE_HEAD`): the lists' values, then their offsets.
+    uint64_t c = ukl_w_ld32(t, area + 16u);
     l.count_at = area + 4u * (uint64_t)q;
-    l.js = area + (uint64_t)q * CLIF_W_SIDE_LIST + 16u;
-    l.vs = l.js + 2u * CLIF_W_Z;
+    l.vs = area + CLIF_W_SIDE_HEAD + 8u * c * q;
+    l.js = area + CLIF_W_SIDE_HEAD + 32u * c + 2u * c * q;
     l.count = ukl_w_ld32(t, l.count_at);
     return l;
 }
@@ -410,17 +414,20 @@ UKL_COLD uint32_t clif_w_new_block(UKL_W_T, uint64_t s, uint32_t b)
     }
     uint64_t table = ((uint64_t)b + 1u) * CLIF_W_TABLE;
     UKL_W_TRY(ukl_w_room(t, s, CLIF_W_PART_TABLE, table));
-    // A side area given back, else a new one.
-    uint32_t area;
+    // A side area given back (one with room for `Z`: a writer's own), else a new one.
+    uint32_t area = CLIF_W_NONE;
     uint64_t free = ukl_w_len(t, s, CLIF_W_PART_FREE);
-    if (free == 0u) {
+    if (free != 0u) {
+        ukl_w_set_len(t, s, CLIF_W_PART_FREE, free - 4u);
+        uint32_t k = ukl_w_ld32(t, ukl_w_part(t, s, CLIF_W_PART_FREE) + free - 4u);
+        if (ukl_w_ld32(t, ukl_w_part(t, s, CLIF_W_PART_SIDES) + (uint64_t)k * CLIF_W_SIDE_UNIT + 16u) == CLIF_W_Z)
+            area = k;
+    }
+    if (area == CLIF_W_NONE) {
         uint64_t made = ukl_w_len(t, s, CLIF_W_PART_SIDES);
         UKL_W_TRY(ukl_w_room(t, s, CLIF_W_PART_SIDES, made + CLIF_W_SIDE_AREA));
         ukl_w_set_len(t, s, CLIF_W_PART_SIDES, made + CLIF_W_SIDE_AREA);
-        area = (uint32_t)(made / CLIF_W_SIDE_AREA);
-    } else {
-        ukl_w_set_len(t, s, CLIF_W_PART_FREE, free - 4u);
-        area = ukl_w_ld32(t, ukl_w_part(t, s, CLIF_W_PART_FREE) + free - 4u);
+        area = (uint32_t)(made / CLIF_W_SIDE_UNIT);
     }
     clif_w_zero(t, s, ukl_w_rooms(t, s) + room, stride);
     ukl_w_grow(t, s, CLIF_W_PART_TABLE, table);
@@ -431,6 +438,7 @@ UKL_COLD uint32_t clif_w_new_block(UKL_W_T, uint64_t s, uint32_t b)
     uint64_t counts = ukl_w_area_of(t, s, b);
     ukl_w_st64(t, counts, 0u);
     ukl_w_st64(t, counts + 8u, 0u);
+    ukl_w_st32(t, counts + 16u, CLIF_W_Z);
     ukl_w_set32(t, s, CLIF_W_AT_BLOCKS, b + 1u);
     if ((ukl_w_get32(t, s, CLIF_W_AT_FLAGS) & 1u) != 0u) {
         uint64_t bytes = ukl_w_presence_bytes(t, s);

@@ -26,25 +26,56 @@ pub const OPEN: u64 = 24;
 pub const TABLE: u64 = 16;
 /// A final block's laid side-list parts: for each list, its start and length in `laid` (u32s).
 pub const LAID_AT: u64 = 32;
-/// A side list: up to `Z` u16 offsets, then up to `Z` u64 values, after 16 bytes; an area: 4 counts, 4 lists.
-pub const SIDE_LIST: u64 = 2 * Z as u64 + 8 * Z as u64;
+/// A side area: its head (four lists' counts, u32s; the entries each list has room for, `C`, a u32; 4 bytes more), the
+/// four lists' values (`C` u64s each), then their node offsets (`C` u16s each); at its block's table entry, its byte in
+/// SIDES over `SIDE_UNIT`. A writer's own have room for `Z` (`SIDE_AREA`), and only those are given back and taken
+/// again; the writers from the middle make each block's for its entries alone (`State::mid_areas`, decision 0726).
+pub const SIDE_HEAD: u64 = 24;
+pub const SIDE_UNIT: u64 = 8;
 /// The ERROR node's code: the presence's bit a fault sets (`crate::ERROR_CODE` is this one).
 pub const ERROR_CODE: u16 = 0;
 /// A kind word's bit that says its code is MISSING (`f16::presence::FAULT` is this one), and its kind's bits.
 pub const FAULT: u32 = 1 << 15;
 pub const KIND_MASK: u32 = FAULT - 1;
-pub const SIDE_AREA: u64 = 16 + 4 * SIDE_LIST + 4 * (Z as u64 / 8);
-/// An area's masks: each list's rows (`Z` bits), for the writers from the middle (decision 0726: `State::mid_entry`).
-pub const SIDE_MASKS: u64 = 16 + 4 * SIDE_LIST;
-/// The kept entries of the writers from the middle (decision 0726's Part 2b): a value a row of each of a block's side
-/// lists, `KEPT_LISTS * Z` u64s a block, until Part 2c places them (`State::mid_place`).
-pub const KEPT_LISTS: usize = 4;
+pub const SIDE_AREA: u64 = SIDE_HEAD + 10 * 4 * Z as u64;
+/// The scratch of the writers from the middle (decision 0726's Part 2b and 2c, "the chunk's scratch"), its own
+/// buffer: a head of four u32s (the entries kept so far, the room for them, the side areas' units made, the blocks),
+/// each block's four lists' masks of their rows (`Z` bits each), then the entries kept (`KEPT_ENTRY` bytes each: the
+/// node, its list, its value), in any order. A run past the room keeps counting: the next run is given the count.
+pub const KEPT_HEAD: usize = 16;
+pub const KEPT_MASKS: usize = 4 * Z as usize / 8;
+pub const KEPT_ENTRY: usize = 16;
 
-/// Row `j`'s entry of list `q` of block `b` in the kept entries: its u64's index.
-#[inline(always)]
-pub const fn kept_at(b: u32, q: usize, j: u32) -> usize {
-    (b as usize * KEPT_LISTS + q) * Z as usize + j as usize
+/// The scratch's bytes for `blocks` blocks and room for `room` entries.
+pub const fn kept_bytes(blocks: u32, room: u32) -> usize {
+    KEPT_HEAD + blocks as usize * KEPT_MASKS + room as usize * KEPT_ENTRY
 }
+
+/// The scratch at `kept` (`kept_bytes(blocks, room)` of them) set for a run: no entry, its masks clear.
+///
+/// # Safety
+/// `kept` holds `kept_bytes(blocks, room)` bytes, aligned to 8.
+pub unsafe fn kept_init(kept: *mut u8, blocks: u32, room: u32) {
+    // SAFETY: the caller's.
+    unsafe {
+        let k = kept as usize;
+        st32(k, 0);
+        st32(k + 4, room);
+        st32(k + 8, 0);
+        st32(k + 12, blocks);
+        zero(k + KEPT_HEAD, (blocks as usize * KEPT_MASKS) as u64);
+    }
+}
+
+/// The entries a run kept (`kept_init`'s scratch, after it): more than its room where it ran past it.
+///
+/// # Safety
+/// As `kept_init`'s.
+pub unsafe fn kept_count(kept: *const u8) -> u32 {
+    // SAFETY: the caller's.
+    unsafe { ld32(kept as usize) }
+}
+
 /// 16z: a piece's entry, its kinds, the smallest piece a repeat names and LZ4 is tried on.
 pub const PIECE: u64 = 32;
 pub const RAW: u32 = 0;
@@ -274,10 +305,10 @@ struct List {
 
 impl List {
     unsafe fn of(area: usize, q: usize) -> List {
-        let base = area + q * SIDE_LIST as usize;
         // SAFETY: the caller's: `area` is a side area's.
-        let count = unsafe { ld32(area + 4 * q) };
-        List { count_at: area + 4 * q, js: base + 16, vs: base + 16 + 2 * Z as usize, count }
+        let (count, c) = unsafe { (ld32(area + 4 * q), ld32(area + 16) as usize) };
+        let h = area + SIDE_HEAD as usize;
+        List { count_at: area + 4 * q, vs: h + 8 * c * q, js: h + 32 * c + 2 * c * q, count }
     }
     unsafe fn j(&self, k: u32) -> u32 {
         // SAFETY: an entry of the list's room (`Z` of them).
@@ -491,7 +522,7 @@ impl State {
         unsafe {
             Block {
                 room: self.rooms().wrapping_add(ld32(e) as usize),
-                area: self.part(part::SIDES).wrapping_add((ld32(e + 4) as usize).wrapping_mul(SIDE_AREA as usize)),
+                area: self.part(part::SIDES).wrapping_add((ld32(e + 4) as usize).wrapping_mul(SIDE_UNIT as usize)),
             }
         }
     }
@@ -597,6 +628,13 @@ impl State {
 
     /// Room for block `b` (zeroed), a side area, its table entry, its presence where kept.
     unsafe fn new_block(&mut self, b: u32) -> R {
+        // SAFETY: the caller's.
+        unsafe { self.new_block_with(b, true) }
+    }
+
+    /// `new_block`, with a side area of room for `Z` where `area`; else none yet (`NONE`: the writers from the middle's
+    /// blocks, `mid_areas` makes each its own).
+    unsafe fn new_block_with(&mut self, b: u32, area: bool) -> R {
         let stride = u64::from(self.stride);
         let b64 = u64::from(b);
         // The block's room: in 16 its place in the tape; in 16z one given back, else a new one.
@@ -620,29 +658,39 @@ impl State {
         };
         let te = (b64 + 1) * TABLE;
         self.room(part::TABLE, te)?;
-        // A side area given back, else a new one.
+        // A side area given back (one with room for `Z`: a writer's own), else a new one.
+        let mut k = NONE;
         let free = self.len(part::FREE);
-        let area = if free == 0 {
+        if area && free != 0 {
+            self.set_len(part::FREE, free - 4);
+            // SAFETY: as the room's; an area given back is in SIDES.
+            unsafe {
+                let a = ld32(self.part(part::FREE) + free as usize - 4);
+                if ld32(self.part(part::SIDES) + a as usize * SIDE_UNIT as usize + 16) == Z {
+                    k = a;
+                }
+            }
+        }
+        if area && k == NONE {
             let made = self.len(part::SIDES);
             self.room(part::SIDES, made + SIDE_AREA)?;
             self.set_len(part::SIDES, made + SIDE_AREA);
-            (made / SIDE_AREA) as u32
-        } else {
-            self.set_len(part::FREE, free - 4);
-            // SAFETY: as the room's.
-            unsafe { ld32(self.part(part::FREE) + free as usize - 4) }
-        };
+            k = (made / SIDE_UNIT) as u32;
+        }
         // SAFETY: each in its part's room, checked above.
         unsafe {
             zero(self.rooms() + room as usize, stride);
             self.grow(part::TABLE, te);
             let e = self.entry(b);
             st32(e, room as u32);
-            st32(e + 4, area);
+            st32(e + 4, k);
             st32(e + 8, 0);
-            let block = self.block(b);
-            st64(block.area, 0);
-            st64(block.area + 8, 0);
+            if area {
+                let block = self.block(b);
+                st64(block.area, 0);
+                st64(block.area + 8, 0);
+                st32(block.area + 16, Z);
+            }
         }
         self.blocks = b + 1;
         if self.flags & 1 != 0 {
@@ -656,52 +704,89 @@ impl State {
         Ok(())
     }
 
-    /// Row `j`'s entry `v` in side list `q` of block `b` (`block`), from a cursor from the middle (decision 0726's
-    /// Part 2b): its bit set in the list's mask (an atomic or: chunks write at once), and the entry kept at its row in
-    /// `kept` (`KEPT_LISTS` lists of `Z` values a block). Part 2c places each kept entry at its rank among its mask's
-    /// rows (`mid_place`), so each has its place whatever order the chunks write in; `end_middle` sets the counts.
+    /// Row `j`'s entry `v` in side list `q` of block `b`, from a cursor from the middle (decision 0726's Part 2b): its
+    /// bit set in the list's mask (an atomic or: chunks write at once), and the entry kept in the scratch `kept`
+    /// (`kept_init`'s) at the next place (an atomic add), past its room only counted. Part 2c makes each block's side
+    /// area for its lists' rows (`mid_areas`) and places each entry at its rank among its mask's rows (`mid_place`).
     #[inline(always)]
-    unsafe fn mid_entry(&self, block: Block, b: u32, q: usize, j: u32, v: u64, kept: usize) {
-        let masks = block.area + SIDE_MASKS as usize + q * (Z as usize / 8);
-        // SAFETY: the caller's: `block` is made, `j` a row of it; the masks are its area's; `kept` has room for every
-        // block's rows.
+    unsafe fn mid_entry(&self, b: u32, q: usize, j: u32, v: u64, kept: usize) {
+        use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        // SAFETY: the caller's: `kept` is the scratch of every block, `j` a row of block `b`.
         unsafe {
-            let word = masks + 8 * (j / 64) as usize;
-            core::sync::atomic::AtomicU64::from_ptr(word as *mut u64).fetch_or(1u64 << (j % 64), core::sync::atomic::Ordering::Relaxed);
-            st64(kept + 8 * kept_at(b, q, j), v);
+            let word = kept + KEPT_HEAD + b as usize * KEPT_MASKS + q * (Z as usize / 8) + 4 * (j / 32) as usize;
+            AtomicU32::from_ptr(word as *mut u32).fetch_or(1u32 << (j % 32), Relaxed);
+            let k = AtomicU32::from_ptr(kept as *mut u32).fetch_add(1, Relaxed);
+            if k < ld32(kept + 4) {
+                let blocks = ld32(kept + 12) as usize;
+                let at = kept + KEPT_HEAD + blocks * KEPT_MASKS + k as usize * KEPT_ENTRY;
+                st32(at, b * Z + j);
+                st32(at + 4, q as u32);
+                st64(at + 8, v);
+            }
         }
     }
 
-    /// Part 2c: the kept entries of nodes `from..to` (`mid_entry`'s) each at its rank among its list's mask's rows.
+    /// Part 2c's first half (decision 0726): each block's side area made for its lists' rows (the masks in `kept`, the
+    /// writers from the middle's), its counts set; a run whose entries ran past the scratch's room
+    /// fails (`fail::FULL`): the next is given room for its count (`kept_count`).
     ///
     /// # Safety
-    /// Every chunk's entries are kept (Part 2b is done); no other caller places these nodes' entries.
-    pub(crate) unsafe fn mid_place(&self, kept: usize, from: u32, to: u32) {
-        let mut i = from;
-        while i < to {
-            let (b, j0) = (i / Z, i % Z);
-            let end = to.min((b + 1) * Z) - b * Z;
-            // SAFETY: the caller's: block `b` is made, its masks set.
-            unsafe {
-                let area = self.block(b).area;
-                for q in 0..KEPT_LISTS {
-                    let masks = area + SIDE_MASKS as usize + q * (Z as usize / 8);
-                    let list = List::of(area, q);
-                    // The rank of row `j0` in the mask, then each row's past it.
-                    let mut k = (ld64(masks + 8 * (j0 / 64) as usize) & ((1u64 << (j0 % 64)) - 1)).count_ones();
-                    for w in 0..j0 / 64 {
-                        k += ld64(masks + 8 * w as usize).count_ones();
-                    }
-                    for j in j0..end {
-                        if ld64(masks + 8 * (j / 64) as usize) >> (j % 64) & 1 != 0 {
-                            st16(list.js + 2 * k as usize, j);
-                            st64(list.vs + 8 * k as usize, ld64(kept + 8 * kept_at(b, q, j)));
-                            k += 1;
-                        }
+    /// Every chunk's entries are kept (Part 2b is done); the blocks are `make_blocks`'.
+    pub(crate) unsafe fn mid_areas(&mut self, kept: usize) -> R {
+        // SAFETY: the caller's.
+        unsafe {
+            if ld32(kept) > ld32(kept + 4) {
+                return self.fail(fail::FULL + part::SIDES as u32, 0);
+            }
+            for b in 0..self.blocks {
+                let masks = kept + KEPT_HEAD + b as usize * KEPT_MASKS;
+                let mut counts = [0u32; 4];
+                for (q, c) in counts.iter_mut().enumerate() {
+                    for w in 0..(Z / 32) as usize {
+                        *c += ld32(masks + q * (Z as usize / 8) + 4 * w).count_ones();
                     }
                 }
+                let c = counts.iter().copied().max().unwrap_or(0);
+                let made = self.len(part::SIDES);
+                let end = made + SIDE_HEAD + 4 * 10 * u64::from(c);
+                let end = end.next_multiple_of(SIDE_UNIT);
+                self.room(part::SIDES, end)?;
+                self.set_len(part::SIDES, end);
+                let area = self.part(part::SIDES) + made as usize;
+                for (q, &n) in counts.iter().enumerate() {
+                    st32(area + 4 * q, n);
+                }
+                st32(area + 16, c);
+                st32(area + 20, 0);
+                st32(self.entry(b) + 4, (made / SIDE_UNIT) as u32);
             }
-            i = b * Z + end;
+        }
+        Ok(())
+    }
+
+    /// Part 2c's second half: the kept entries `from..to` (`mid_entry`'s) each at its rank among its list's mask's
+    /// rows, in its block's area (`mid_areas`').
+    ///
+    /// # Safety
+    /// Every chunk's entries are kept, `mid_areas` run; no other caller places these entries.
+    pub(crate) unsafe fn mid_place(&self, kept: usize, from: u32, to: u32) {
+        // SAFETY: the caller's.
+        unsafe {
+            let blocks = ld32(kept + 12) as usize;
+            let to = to.min(ld32(kept)).min(ld32(kept + 4));
+            for k in from..to {
+                let at = kept + KEPT_HEAD + blocks * KEPT_MASKS + k as usize * KEPT_ENTRY;
+                let (i, q, v) = (ld32(at), ld32(at + 4) as usize, ld64(at + 8));
+                let (b, j) = (i / Z, i % Z);
+                let masks = kept + KEPT_HEAD + b as usize * KEPT_MASKS + q * (Z as usize / 8);
+                let mut r = (ld32(masks + 4 * (j / 32) as usize) & ((1u32 << (j % 32)) - 1)).count_ones();
+                for w in 0..(j / 32) as usize {
+                    r += ld32(masks + 4 * w).count_ones();
+                }
+                let list = List::of(self.block(b).area, q);
+                st16(list.js + 2 * r as usize, j);
+                st64(list.vs + 8 * r as usize, v);
+            }
         }
     }
 
@@ -712,7 +797,7 @@ impl State {
         // SAFETY: the caller's.
         unsafe {
             if v >= esc {
-                self.mid_entry(block, b, a + 1, j, v, kept);
+                self.mid_entry(b, a + 1, j, v, kept);
             }
             X::put(self, a, block.room + X::at(self, a + 1) as usize + j as usize * X::w(self, a) as usize, esc, v.min(esc));
         }
@@ -730,7 +815,7 @@ impl State {
             }
             let t = number - cut;
             st8(block.room + j as usize, cut + t / self.per);
-            self.mid_entry(block, b, 0, j, u64::from(t % self.per), kept);
+            self.mid_entry(b, 0, j, u64::from(t % self.per), kept);
         }
     }
 
@@ -743,15 +828,8 @@ impl State {
             return self.fail(fail::OUTSIDE, 0);
         }
         for b in 0..n.div_ceil(Z).max(1) {
-            // SAFETY: the parts' room is the caller's (`reserve_run`); the masks are the area's, written before the
-            // chunks mark them.
-            unsafe {
-                self.new_block(b)?;
-                let masks = self.block(b).area + SIDE_MASKS as usize;
-                for w in 0..(4 * Z / 64) as usize {
-                    st64(masks + 8 * w, 0);
-                }
-            }
+            // SAFETY: the parts' room is the caller's (`reserve_middle`).
+            unsafe { self.new_block_with(b, false)? };
         }
         Ok(())
     }
@@ -763,18 +841,6 @@ impl State {
         self.prev_start = prev_start;
         self.open_len = 0;
         self.frontier = n;
-        // Each side list's count: its mask's rows.
-        for b in 0..self.blocks {
-            // SAFETY: each block is made, its masks set.
-            unsafe {
-                let area = self.block(b).area;
-                for q in 0..4usize {
-                    let masks = area + SIDE_MASKS as usize + q * (Z as usize / 8);
-                    let c: u32 = (0..(Z / 64) as usize).map(|w| ld64(masks + 8 * w).count_ones()).sum();
-                    st32(area + 4 * q, c);
-                }
-            }
-        }
     }
 
     /// Block `b` made final, if it is: every node in it closed, the node after its last opened, the frontier past
@@ -2237,13 +2303,21 @@ pub unsafe fn w_make_blocks(desc: *const u8, n: u32) -> u32 {
     unsafe { code(state(desc).make_blocks(n)) }
 }
 
-/// Part 2c (decision 0726): the kept entries of nodes `from..to` each at its rank among its list's mask's rows
-/// (`State::mid_place`).
+/// Part 2c's first half (decision 0726): each block's side area made for its entries (`State::mid_areas`).
 ///
 /// # Safety
 /// `desc` is a writer's state whose cursors from the middle kept their entries in `kept` (`Cursor::resume`), every
-/// chunk written; no other caller places these nodes' entries.
-pub unsafe fn w_mid_place(desc: *const u8, kept: *const u64, from: u32, to: u32) {
+/// chunk written.
+pub unsafe fn w_mid_areas(desc: *const u8, kept: *const u8) -> u32 {
+    // SAFETY: the caller's.
+    unsafe { code(state(desc).mid_areas(kept as usize)) }
+}
+
+/// Part 2c's second half: the kept entries `from..to` each at its rank among its list's rows (`State::mid_place`).
+///
+/// # Safety
+/// As `w_mid_areas`', after it; no other caller places these entries.
+pub unsafe fn w_mid_place(desc: *const u8, kept: *const u8, from: u32, to: u32) {
     // SAFETY: the caller's.
     unsafe { state(desc).mid_place(kept as usize, from, to) }
 }
@@ -2314,7 +2388,7 @@ impl<X: CellWidths> Cursor<X, true> {
     /// nodes, and the frames are the nodes open at node `n` of the tape the chunks write.
     ///
     /// Each side-list entry's row is marked in its list's mask and the entry kept in `kept` (room for every block's
-    /// rows: `kept_at`); once every chunk is written, `w_mid_place` places each at its rank.
+    /// (`kept_init`'s scratch); once every chunk is written, `w_mid_areas` and `w_mid_place` place each at its rank.
     pub unsafe fn resume(desc: *mut u8, buf: *mut u8, n: u32, prev_start: u64, frames: &[(u32, u32, u32, u64)], kept: *mut u64) -> Self {
         // SAFETY: the caller's.
         unsafe {

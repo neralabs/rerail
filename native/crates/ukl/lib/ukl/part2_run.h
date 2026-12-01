@@ -1,23 +1,25 @@
 // ukl/part2_run.h: tier 2's Part 2b and Part 2c (decision 0726's four functions, version 4, step 3), after the
 // grammar's walk printed over `UklP2` (`UKL_P2_STEP`). Written by hand: generic over the grammar.
 //
-// Two phases (`UKL_P2_PH_*`), a launch each, a thread a run, then a thread a block, the grid the widest file's by the
-// files; the writer's region (its blocks made: `writer16::State::make_blocks`) and the kept entries the file's own.
+// Three phases (`UKL_P2_PH_*`), a launch each: a thread a run, a thread a block, a thread a kept entry, the grid the
+// widest file's by the files; the writer's region (its blocks made: `writer16::State::make_blocks`) and the scratch
+// (`writer16::kept_init`'s) the file's own.
 //
 //   ROWS   Part 2b: each run's rows written once, by the grammar's walk from its place (Part 1's), its first node and
 //          the start before it (Part 2a's), the frames open at its start it closes or writes into (the frame walk's),
 //          the levels below its start B's; each side entry's row marked in its list's mask, the entry kept.
-//   PLACE  Part 2c: each block's kept entries at their ranks among their lists' rows; each list's count. A SIMD group a
-//          block, the file's nodes Part 1's total.
+//   SIZE   Part 2c: each block's side area made for its lists' rows, its counts set; the blocks Part 1's nodes'.
+//   PLACE  each kept entry at its rank among its list's rows, in its block's area.
 
 #pragma once
 
 #define UKL_P2_PH_ROWS 0u
-#define UKL_P2_PH_PLACE 1u
+#define UKL_P2_PH_SIZE 1u
+#define UKL_P2_PH_PLACE 2u
 // The frames a run reads from before it and opens, at most: its records times the most one step closes and opens, and
 // the one it writes into.
 #define UKL_P2_FRAMES (UKL_B_RUN * (UKL_P1_OPENS_MAX + UKL_P1_CLOSES_MAX) + 1u)
-// A file's row for the phases: its writer's state's byte in the region, its kept entries' word, its nodes.
+// A file's row for the phases: its writer's state's byte in the region, its scratch's word, its nodes.
 #define UKL_P2_ROW 3u
 
 // Run `j`'s rows into the writer at `t` (its state at byte 0), its side entries kept in `kept`.
@@ -104,7 +106,7 @@ UKL_INLINE void ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_
 }
 
 // Thread `j` of phase `ph` of the file whose tier 1 row is `at`, its writer's region `wt` and row `row`
-// (`UKL_P2_ROW` words), its kept entries in `aux`.
+// (`UKL_P2_ROW` words), its scratch in `aux`.
 UKL_INLINE void ukl_p2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL uint8_t* wt, UKL_GLOBAL uint32_t* aux,
                               UKL_GLOBAL const uint32_t* row, uint32_t ph, uint32_t j)
 {
@@ -120,10 +122,12 @@ UKL_INLINE void ukl_p2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
             ukl_p2_lane(&b, blk + at[4], j, t, kept);
         return;
     }
-    // A SIMD group a block (`j`'s group), its nodes Part 1's file total.
-    uint32_t n = ukl_p1_sum(&b, b.chunks)[1], blk_ = j / UKL_SIMD_WIDTH;
-    if (blk_ < (n + CLIF_W_Z - 1u) / CLIF_W_Z) {
-        uint32_t rows = n - blk_ * CLIF_W_Z < CLIF_W_Z ? n - blk_ * CLIF_W_Z : CLIF_W_Z;
-        ukl_wmid_place_sg(t, 0u, kept, blk_, rows, j % UKL_SIMD_WIDTH);
+    if (ph == UKL_P2_PH_SIZE) {
+        // A thread a block, its nodes Part 1's file total.
+        uint32_t n = ukl_p1_sum(&b, b.chunks)[1];
+        if (j < (n + CLIF_W_Z - 1u) / CLIF_W_Z || j == 0u)
+            ukl_wmid_size(t, 0u, kept, j);
+        return;
     }
+    ukl_wmid_place(t, 0u, kept, j);
 }

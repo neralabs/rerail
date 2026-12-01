@@ -812,6 +812,50 @@ The mini ran out of GPU memory at 200 MB in Part 2b: its kept entries are laid a
 1.8 GB here), most of them never written. Part 2b is the cost now: three quarters of the tape's time everywhere.
 A string with escapes is still walked by one lane (2 MB of `ab\n` strings: 2.8 s in Part 2b on the M5).
 
+### 24. Part 2's memory: side areas by their entries, the scratch compact (2026-12-01)
+
+At 200 MB Part 2 needed about 4 GB: a side area of 41,488 bytes a block (room for `Z` entries in each of four lists,
+and their masks), 2.3 GB for 55 K blocks, and kept entries laid at 32 bytes a node (1.8 GB), for 267 K side entries
+in all. The mini could not run it. Now:
+
+- **A side area has its own room.** Its head holds the four counts and `C`, the entries each list has room for; then
+  the four lists' values (`C` u64s each) and offsets (`C` u16s each). The table entry holds its byte in SIDES over 8
+  (`SIDE_UNIT`), not an area's number. A writer's own areas have room for `Z` (`SIDE_AREA`) as before, and only those
+  are taken again from the free list. The four copies of the layout are one change: `writer16.rs`, the CLIF ops
+  (`clif/src/writer.rs`, the JIT's and the device's), `f16/ops.rs`'s constants test, and `<ukl/writer.h>`.
+- **The writers from the middle make no area until Part 2c.** `make_blocks` (and MAKE) leave each block's area
+  `NONE`. Part 2b marks each entry's row in its list's mask and keeps the entry in **the scratch** (the binding
+  page's "the chunk's scratch", `writer16::kept_init`): a head (the entries kept, their room, the areas' units, the
+  blocks), each block's four masks (512 bytes), then the entries (16 bytes: node, list, value) at the next place, by
+  an atomic add. Past its room an entry is only counted, and Part 2c fails the run (`FULL` + SIDES): the next is
+  given room for the count (`kept_count`).
+- **Part 2c is two launches.** SIZE, a thread a block: its counts from its masks, its area (24 + 40 C bytes) at the
+  next units of SIDES by an atomic add, its table entry. PLACE, a thread an entry: its rank among its mask's rows, in
+  its block's area. The Rust copy is `State::mid_areas` and `mid_place`; `end_middle` no longer counts.
+- **The region is reserved for the run, once.** `reserve_middle(nodes, depth, entries, faults)` and
+  `reserve_device_finish(nodes, entries, faults)` size the side areas, the laid lists (`laid_most`: 40 bytes a block
+  and 9 an entry) and the faults' lists by the run's rooms, not `Z` a list and a fault a node; and exactly
+  (`reserve_exact`), not by `reserve`'s doubling, which is a host writer's growth. The device's writer starts with no
+  size hint (the host's is half the bytes as nodes).
+
+At 200 MB of ordinary JSON: the writer's region 282 MB (the tape is 258 MB) and the scratch 33 MB, from about 4 GB.
+The tests start the entries' room at a node in 128 and the faults' at a node in 1,024; `escapes_1mb` runs past the
+first (131 K entries for 1 M nodes) and goes again with its count.
+
+| GPU | Part 2b | Part 2c | the tape | region + scratch |
+|---|---|---|---|---|
+| M5 | 67.9 ms | 0.08 + 0.05 | 95.2 ms | 282 + 33 MB |
+| M3 | 92.2 | 0.09 + 0.07 | 132.5 | 282 + 33 |
+| GB10 | 141.3 | 0.22 + 0.19 | 189.4 | 282 + 33 |
+| M1 Max | 534.6 | 0.16 + 0.21 | 664.2 | 282 + 33 |
+| mini | 2156.6 | 0.80 + 0.74 | 2598.8 | 282 + 33 |
+
+(Part 2c was 0.9–6.4 ms; the mini ran out of GPU memory before.)
+
+Part 2b is unchanged by this. Its costs are the next three changes: the frame walk's and B's lookups (a tree climb a
+level, per lane), its code (each string's escape walk inlined at every place a string is read), and its stores (a
+lane's rows about 33 rows from its neighbour's).
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

@@ -641,32 +641,55 @@ fn json_tier1_pathological() {
             continue;
         }
         let lang = json_lang();
-        let mut best = [f64::MAX; 9];
+        let mut best = [f64::MAX; 10];
         let (mut sizes, mut checked) = ((0usize, 0usize), false);
-        for _ in 0..3 {
-            let mut mw = json_writer(&lang, &fs[0]);
-            mw.reserve_run(nodes.max(1), (1024 + 1) * 3 + 1);
+        // The scratch's room for side entries: a guess, then a run's count where it ran past it; the faults' room a
+        // guess, then one a node where the finish found it short (F2's failures 4 and 5).
+        let (mut room, mut faults, mut rounds, mut memory) = (nodes / 128 + 1024, nodes / 1024 + 64, 0, (0usize, 0usize, 0usize));
+        while rounds < 3 {
+            let mut mw = json_device_writer(&lang, &fs[0]);
+            mw.reserve_middle(nodes.max(1), (1024 + 1) * 3 + 1, room, faults);
             mw.final_as_written();
-            mw.reserve_device_finish(nodes.max(1));
+            mw.reserve_device_finish(nodes.max(1), room, faults);
             let len = mw.device_region_len();
             let wt = kept.get("Part 2's region", len);
             // SAFETY: the buffer holds `len` bytes; no launch runs while the host writes it.
             mw.device_region_into(unsafe { std::slice::from_raw_parts_mut(wt.contents().cast::<u8>(), len) });
-            let aux = kept.get("Part 2's kept entries", 4 * 2 * 4 * 1024 * nodes.div_ceil(1024).max(1));
+            let blocks = nodes.div_ceil(1024).max(1) as u32;
+            let kb = rerail_tape_format::writer16::kept_bytes(blocks, room as u32);
+            let aux = kept.get("Part 2's scratch", kb);
+            // SAFETY: the buffer holds `kb` bytes; no launch runs while the host writes it.
+            unsafe { rerail_tape_format::writer16::kept_init(aux.contents().cast::<u8>(), blocks, room as u32) };
             let rows = kept.get("Part 2's row", 12);
             crate::lex::words_of(&rows, 3).copy_from_slice(&[0, 0, nodes as u32]);
             let fin = lx.fin_lay(&mut kept, nodes.div_ceil(1024), len);
-            for (k, b) in best.iter_mut().enumerate() {
+            let mut times = [0f64; 10];
+            for (k, b) in times.iter_mut().enumerate() {
                 let g = crate::device::gpu_seconds_awaited();
                 match k {
                     0 => lx.fin(&mut q, &mut kept, &lex, &wt, &fin, 0),
-                    1 | 2 => lx.part2_phase(&mut q, &mut kept, &lex, &wt, &aux, &rows, nodes, k as u32 - 1),
-                    _ => lx.fin(&mut q, &mut kept, &lex, &wt, &fin, k as u32 - 2),
+                    1..=3 => lx.part2_phase(&mut q, &mut kept, &lex, &wt, &aux, &rows, nodes, room, k as u32 - 1),
+                    _ => lx.fin(&mut q, &mut kept, &lex, &wt, &fin, k as u32 - 3),
                 }
                 q.flush().await_().unwrap_or_else(|e| panic!("{name}: phase {k} of the rest of tier 2 and 16z ({nodes} nodes): {e}"));
-                *b = b.min(crate::device::gpu_seconds_awaited() - g);
+                *b = crate::device::gpu_seconds_awaited() - g;
+            }
+            // SAFETY: the launches are done.
+            let count = unsafe { rerail_tape_format::writer16::kept_count(aux.contents().cast::<u8>()) } as usize;
+            if count > room {
+                room = count;
+                continue;
+            }
+            rounds += 1;
+            memory = (len, kb, count);
+            for (b, t) in best.iter_mut().zip(times) {
+                *b = b.min(t);
             }
             let (failed, done, end) = fin.verdict();
+            if (failed == 4 || failed == 5) && faults < nodes.max(1) {
+                faults = nodes.max(1);
+                continue;
+            }
             assert_eq!((failed, done), (0, 1), "{name}: the finish's failure, and whether the tape finished");
             if !checked {
                 // SAFETY: as above; the launches are done.
@@ -679,10 +702,10 @@ fn json_tier1_pathological() {
                 (sizes, checked) = ((got.len(), end as usize), true);
             }
         }
-        let tier2: f64 = best[..6].iter().sum();
-        let z: f64 = best[6..].iter().sum();
+        let tier2: f64 = best[..7].iter().sum();
+        let z: f64 = best[7..].iter().sum();
         eprintln!(
-            "  {name:16} {nodes:9} nodes: MAKE {:6.2} Part 2b {:7.2} Part 2c {:6.2} F1 {:6.2} F2 {:6.2} Z2 {:6.2} ms; 16z: ZKEY {:7.2} ZSTORE {:6.2} ZPLACE {:7.2} ms; the tape (the serial one, {} bytes) {:8.2} ms GPU from the bytes ({:6.0} MB/s), 16z ({} bytes) {:8.2} ms more",
+            "  {name:16} {nodes:9} nodes: MAKE {:6.2} Part 2b {:7.2} Part 2c {:6.2} + {:6.2} F1 {:6.2} F2 {:6.2} Z2 {:6.2} ms; 16z: ZKEY {:7.2} ZSTORE {:6.2} ZPLACE {:7.2} ms; the tape (the serial one, {} bytes) {:8.2} ms GPU from the bytes ({:6.0} MB/s), 16z ({} bytes) {:8.2} ms more; the writer's region {} MB, Part 2's scratch {} MB ({} side entries)",
             1e3 * best[0],
             1e3 * best[1],
             1e3 * best[2],
@@ -692,11 +715,15 @@ fn json_tier1_pathological() {
             1e3 * best[6],
             1e3 * best[7],
             1e3 * best[8],
+            1e3 * best[9],
             sizes.0,
             1e3 * (gpu + tier2),
             mbs(gpu + tier2),
             sizes.1,
-            1e3 * z
+            1e3 * z,
+            memory.0 >> 20,
+            memory.1 >> 20,
+            memory.2
         );
     }
 }
@@ -1338,20 +1365,27 @@ fn json_tier2_part1() {
                 let want = rerail_json_aot::parse_lexed(&buf, &rerail_json_aot::lex(&buf, n), &mut sw_).ok().map(|()| sw_.finish().expect("the serial tape").tape.as_bytes().to_vec());
                 let want = want.expect("the serial walk refused where Part 1 did not");
                 let (nodes, last) = (total.0[1] as usize, total.0[6]);
-                let mut mw = json_writer(&lang, f);
-                mw.reserve_run(nodes.max(1), (1024 + 1) * 3 + 1);
+                // The scratch's room: every entry a node can make (four lists), so no run goes again (the 200 MB files'
+                // test runs past its room and again).
+                let room = 4 * nodes + 64;
+                let mut mw = json_device_writer(&lang, f);
+                mw.reserve_middle(nodes.max(1), (1024 + 1) * 3 + 1, room, nodes.max(1));
                 mw.final_as_written();
-                mw.reserve_device_finish(nodes.max(1));
+                mw.reserve_device_finish(nodes.max(1), room, nodes.max(1));
                 let len = mw.device_region_len();
                 let wt = kept.get("Part 2's region", len);
                 // SAFETY: the buffer holds `len` bytes; no launch runs while the host writes it.
                 mw.device_region_into(unsafe { std::slice::from_raw_parts_mut(wt.contents().cast::<u8>(), len) });
-                let aux = kept.get("Part 2's kept entries", 4 * 2 * 4 * 1024 * nodes.div_ceil(1024).max(1));
+                let blocks = nodes.div_ceil(1024).max(1) as u32;
+                let kb = rerail_tape_format::writer16::kept_bytes(blocks, room as u32);
+                let aux = kept.get("Part 2's scratch", kb);
+                // SAFETY: the buffer holds `kb` bytes; no launch runs while the host writes it.
+                unsafe { rerail_tape_format::writer16::kept_init(aux.contents().cast::<u8>(), blocks, room as u32) };
                 let rows = kept.get("Part 2's row", 12);
                 crate::lex::words_of(&rows, 3).copy_from_slice(&[0, 0, nodes as u32]);
                 let fin = lx.fin_lay(&mut kept, nodes.div_ceil(1024), len);
                 lx.fin(&mut q, &mut kept, &lex, &wt, &fin, 0);
-                lx.part2(&mut q, &mut kept, &lex, &wt, &aux, &rows, nodes);
+                lx.part2(&mut q, &mut kept, &lex, &wt, &aux, &rows, nodes, room);
                 for phase in 1..crate::lex::FIN_ZKEY {
                     lx.fin(&mut q, &mut kept, &lex, &wt, &fin, phase);
                 }
@@ -1378,14 +1412,16 @@ fn json_tier2_part1() {
                 let zgot = fin.z_bytes(end as usize);
                 // The CPU's: the same blocks written from the middle (the host's made, Part 2's rows) in a 16z writer,
                 // finished by phases with the device's encoder.
-                let mut zw = rerail_tape_format::f16::Writer::new(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, true, true, f.len() / 2 + 16);
-                zw.reserve_run(nodes.max(1), (1024 + 1) * 3 + 1);
+                let mut zw = rerail_tape_format::f16::Writer::new(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, true, true, 0);
+                zw.reserve_middle(nodes.max(1), (1024 + 1) * 3 + 1, room, nodes.max(1));
                 zw.make_blocks(nodes).unwrap_or_else(|e| panic!("{}", at(&e)));
                 let zlen = zw.device_region_len();
                 let zt = kept.get("16z's writer's region", zlen);
                 // SAFETY: the buffer holds `zlen` bytes; no launch runs while the host writes it.
                 zw.device_region_into(unsafe { std::slice::from_raw_parts_mut(zt.contents().cast::<u8>(), zlen) });
-                lx.part2(&mut q, &mut kept, &lex, &zt, &aux, &rows, nodes);
+                // SAFETY: as above.
+                unsafe { rerail_tape_format::writer16::kept_init(aux.contents().cast::<u8>(), blocks, room as u32) };
+                lx.part2(&mut q, &mut kept, &lex, &zt, &aux, &rows, nodes, room);
                 q.flush().await_().unwrap();
                 // SAFETY: as above; the launches are done.
                 zw.from_device_region(unsafe { std::slice::from_raw_parts(zt.contents().cast::<u8>(), zlen) });
@@ -1581,6 +1617,12 @@ pub(crate) fn json_lang() -> rerail_tape_format::f16::Lang {
 /// A format 16 writer of `f`'s tape, its blocks' presence kept.
 pub(crate) fn json_writer(lang: &rerail_tape_format::f16::Lang, f: &[u8]) -> rerail_tape_format::f16::Writer {
     rerail_tape_format::f16::Writer::new(lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, false, true, f.len() / 2 + 16)
+}
+
+/// A format 16 writer for the device's run from the middle: no size hint, its room the run's (`reserve_middle`,
+/// `reserve_device_finish`), laid once.
+fn json_device_writer(lang: &rerail_tape_format::f16::Lang, f: &[u8]) -> rerail_tape_format::f16::Writer {
+    rerail_tape_format::f16::Writer::new(lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, false, true, 0)
 }
 
 #[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
