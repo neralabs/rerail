@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { setFlagsFromString } from "node:v8";
+import { runInThisContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { containsSecret, MAX_SCRUB_CHARS, scrubSecrets, scrubValue } from "../../src/engine/secret-scrub.js";
 
@@ -56,6 +58,126 @@ const PATTERN_SECRETS: ReadonlyArray<{ kind: string; text: string; secret: strin
   { kind: "authorization", text: "Authorization: Bearer 9f2c7Kq2mZ9vL4pR8tN1wB6x", secret: "9f2c7Kq2mZ9vL4pR8tN1wB6x" },
   { kind: "authorization", text: `Authorization: Basic ${Buffer.from("deploy:Zq8Lm2Vx9Rt").toString("base64")}`, secret: Buffer.from("deploy:Zq8Lm2Vx9Rt").toString("base64") },
 ];
+
+setFlagsFromString("--allow-natives-syntax");
+/**
+ * A copy of an expression whose search fails once it has backtracked `limit` times. V8 counts every backtrack of a
+ * search, and a test reads that count only through this intrinsic; a count, unlike a time, does not move with load.
+ */
+const withBacktrackLimit = runInThisContext("(source, flags, limit) => %NewRegExpWithBacktrackLimit(source, flags, limit)") as
+  (source: string, flags: string, limit: number) => RegExp;
+/** The backtracks a search may make for each character it moves past. */
+const BACKTRACKS_PER_CHARACTER = 16;
+/** The backtracks any one search may make beyond that: its tries at the place it stops. */
+const BACKTRACKS_PER_SEARCH = 256;
+/** The characters the scrubber's own loops may read for each character of the text. */
+const LOOP_READS_PER_CHARACTER = 4;
+
+/**
+ * Each expression scrubSecrets runs over `text` itself, not over a match or a key. `text` must be one no rule redacts,
+ * so that every rule reads that same string: a redaction gives the rules after it a new one.
+ */
+function expressionsOver(text: string): RegExp[] {
+  const expressions = new Set<RegExp>();
+  const exec = RegExp.prototype.exec;
+  RegExp.prototype.exec = function (this: RegExp, subject: string) {
+    if (subject === text) expressions.add(this);
+    return exec.call(this, subject);
+  };
+  try {
+    scrubSecrets(text);
+  } finally {
+    RegExp.prototype.exec = exec;
+  }
+  return [...expressions];
+}
+
+/**
+ * The first repetition of `source` with no upper bound (`*`, `+` or `{n,}`), or undefined when each has one. V8 does
+ * not count every step of such a repetition: a look-ahead of one class with no bound kept about one backtrack a
+ * character while its search scanned to the end of the text from every start, so it could fit any budget.
+ */
+function unboundedRepetition(source: string): string | undefined {
+  // An escaped character and a character class repeat nothing: each becomes one plain character first.
+  const outsideClasses = source.replace(/\\.|\[(?:\\.|[^\]\\])*\]/g, "_");
+  return /[*+]|\{\d+,\}/.exec(outsideClasses)?.[0];
+}
+
+type BudgetedSearch = (from: number, characters: number) => RegExpExecArray | null;
+
+/**
+ * A search of `text` from a place with a twin of `expression` that may backtrack BACKTRACKS_PER_CHARACTER times for
+ * each of `characters`, plus BACKTRACKS_PER_SEARCH. The twin also matches at the end of the text, so a search past the
+ * last match ends in a match too and comes back null only when its backtrack limit cuts it.
+ */
+function budgetedSearch(expression: RegExp, text: string): BudgetedSearch {
+  const source = `(?:${expression.source})|(?![\\s\\S])`;
+  const flags = `${expression.flags.replace(/[gy]/g, "")}g`;
+  const twins = new Map<number, RegExp>();
+  return (from, characters) => {
+    const limit = BACKTRACKS_PER_CHARACTER * characters + BACKTRACKS_PER_SEARCH;
+    const twin = twins.get(limit) ?? withBacktrackLimit(source, flags, limit);
+    twins.set(limit, twin);
+    twin.lastIndex = from;
+    return twin.exec(text);
+  };
+}
+
+/**
+ * Where the search after the one from `from` starts, or undefined when that one backtracks more than its budget. It
+ * first gets the budget of the whole text, so a rule that would scan for hours stops there; the match it finds is
+ * then held to the budget of the characters it moved past.
+ */
+function nextSearch(search: BudgetedSearch, from: number, length: number): number | undefined {
+  const found = search(from, length);
+  if (found === null) return undefined;
+  const moved = found.index + found[0].length - from;
+  if (moved < length && search(from, moved) === null) return undefined;
+  return found.index + Math.max(found[0].length, 1);
+}
+
+/**
+ * Where the first search of `expression` over `text` starts that backtracks more than its budget, searching from each
+ * match to the next as the scrubber does (once, from the start, for an expression with no global flag); undefined when
+ * none does.
+ */
+function searchOverBudget(expression: RegExp, text: string): number | undefined {
+  const search = budgetedSearch(expression, text);
+  for (let from = 0; from <= text.length;) {
+    const next = nextSearch(search, from, text.length);
+    if (next === undefined) return from;
+    if (!expression.global) return undefined;
+    from = next;
+  }
+  return undefined;
+}
+
+/**
+ * The characters the scrubber's own loops read while it scrubs `text`: each `indexOf` from where it starts to the end
+ * of what it finds, or of the text, and each match of a sticky expression.
+ */
+function loopReads(text: string): number {
+  let read = 0;
+  const indexOf = String.prototype.indexOf;
+  const exec = RegExp.prototype.exec;
+  String.prototype.indexOf = function (this: string, search: string, position = 0) {
+    const found = indexOf.call(this, search, position);
+    read += (found === -1 ? this.length : found + search.length) - position;
+    return found;
+  };
+  RegExp.prototype.exec = function (this: RegExp, subject: string) {
+    const match = exec.call(this, subject);
+    if (this.sticky && match !== null) read += match[0].length;
+    return match;
+  };
+  try {
+    scrubSecrets(text);
+  } finally {
+    String.prototype.indexOf = indexOf;
+    RegExp.prototype.exec = exec;
+  }
+  return read;
+}
 
 describe("scrubSecrets", () => {
   it.each(PATTERN_SECRETS)("redacts a $kind with a marker that names it and hashes it, and keeps nothing of it", ({ kind, text, secret }) => {
@@ -209,37 +331,33 @@ describe("scrubSecrets", () => {
     expect(scrubSecrets("-----BEGIN RSA PRIVATE KEY-----!".repeat(100_000))).not.toContain("-----BEGIN");
   });
 
-  // Each run starts a candidate match every few characters; none may make a pass cost more than linear time. One pass
-  // over a megabyte costs as much as four over a quarter megabyte when the cost is linear and 4 times as much when it
-  // is quadratic: the bound of 2 sits between them.
+  // Each run starts a candidate match every few characters; none may make the scrubber's work grow faster than the
+  // text. The work is counted, not timed, so a busy runner cannot fail the case. Each expression scrubSecrets runs over
+  // the text searches a megabyte of the run again, from each match to the next as the scrubber does, and each search
+  // may make BACKTRACKS_PER_CHARACTER backtracks for each character it moves past, where the rules make a few. A JWT
+  // rule that started after `\b` would scan up to 4096 characters again from each `eyJ` of `eyJ-eyJ-...` and make
+  // hundreds, and its search stops at the limit. A repetition with no bound fails the case before any search, since V8
+  // does not count all of its work. The scrubber's own loop over private key headers is held to
+  // LOOP_READS_PER_CHARACTER characters read for each character of the text.
   it.each([
     "eyJ-", ".eyJ", `eyJ${"a".repeat(10)}.`, ` eyJ${"a".repeat(5000)}`, "sk-", ` sk-${"a".repeat(300)}`, "AIza-",
     `-sk_live_${"a".repeat(300)}_`, "glpat-", "xoxb-", "pypi-", "a.a.a.a.a.a.a.a.a.a://u:", `a://${"a".repeat(255)}:${"a".repeat(255)} `,
     "Bearer ", "token=", "aws_secret_access_key=", "-----END PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----!",
   ].map(unit => ({ unit, shown: JSON.stringify(unit.length > 24 ? `${unit.slice(0, 24)}...` : unit) })))("scrubs a megabyte of $shown repeated in linear time", ({ unit }) => {
     const text = (size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
-    const quarter = text(256 * 1024);
     const whole = text(1024 * 1024);
-    scrubSecrets(text(64 * 1024));
-    // The two sides do the same work when the cost is linear, so they last as long and a CPU shared with other test
-    // files' workers cuts into both alike: one quarter pass, shorter than the scheduler's time slice, could end uncut
-    // where every megabyte pass was cut, and a linear scan read as quadratic. Each side's cost is the least of its
-    // turns, since load only adds to a turn, and the sides take turns, so a stretch of load slows both.
-    const elapsed = (passes: number, subject: string): number => {
-      const started = performance.now();
-      for (let pass = 0; pass < passes; pass++) scrubSecrets(subject);
-      return performance.now() - started;
-    };
-    let quarters = Number.POSITIVE_INFINITY;
-    let megabyte = Number.POSITIVE_INFINITY;
-    for (let round = 0; round < 5; round++) {
-      quarters = Math.min(quarters, elapsed(4, quarter));
-      megabyte = Math.min(megabyte, elapsed(1, whole));
-    }
-    // The ratio is the guard, and the case's own time limit its only clock: a fixed bound on one pass reads a busy
-    // runner's load as well as a slow rule. A rule linear in the text but slow on each character reads 1 here too; the
-    // five turns scan 10 MB, so vitest's 5 s limit on Linux ends a case whose rule takes about 500 ms a megabyte.
-    expect(megabyte).toBeLessThan(2 * quarters);
+    // Every rule runs over a text that holds an anchor, and `eyJ` after a dot is one no rule redacts. A sticky
+    // expression tries one place, which the scrubber's loop gives it: loopReads counts what it reads.
+    const sample = ".eyJ".repeat(16 * 1024);
+    expect(scrubSecrets(sample)).toBe(sample);
+    const searches = expressionsOver(sample).filter(expression => !expression.sticky);
+    expect(searches.length).toBeGreaterThan(10);
+    const unbounded = searches.map(expression => ({ expression: String(expression), repetition: unboundedRepetition(expression.source) }));
+    expect(unbounded.filter(({ repetition }) => repetition !== undefined)).toEqual([]);
+    const overBudget = searches.map(expression => ({ expression: String(expression), from: searchOverBudget(expression, whole) }));
+    expect(overBudget.filter(({ from }) => from !== undefined)).toEqual([]);
+    // Counted after the searches, so a rule over its budget fails the case before the scrubber runs it to its end.
+    expect(loopReads(whole)).toBeLessThanOrEqual(LOOP_READS_PER_CHARACTER * whole.length);
   });
 
   it("tells whether text holds a secret", () => {
