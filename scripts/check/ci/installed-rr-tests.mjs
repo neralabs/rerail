@@ -69,7 +69,7 @@ function report(stdout) {
   }
 }
 
-/** Why the run (its exit status and its report) is not a pass of every test, or null. */
+/** Why the run (its exit status and its report's `tests`) is not a pass of every test, or null. */
 function failure(status, results) {
   if (!Array.isArray(results) || results.length === 0) return `rerail rules test ran no test (exit ${status})`;
   const failed = results.filter((result) => result.status !== "pass");
@@ -86,7 +86,7 @@ function main(installed) {
       env: packageOnlyEnvironment(join(work, "home")),
       encoding: "utf8",
     });
-    const results = report(run.stdout);
+    const results = report(run.stdout)?.tests;
     const why = failure(run.status, results);
     if (why !== null) {
       console.error(`The installed package could not run ${RULE_FILE}'s tests:\n${why}\n${run.stdout}${run.stderr}`);

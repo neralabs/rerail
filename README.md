@@ -65,9 +65,18 @@ The agent drafts the rule from your description, tests it against the repository
 
 A session in OMP: Rerail steers the agent on `eslint-eqeqeq` from the `javascript` pack, and the line under the edit says so, with `why?` opening the rule on your local dashboard. The agent fixes its edit in the same turn, and the footer counts the steer; `R E R A I L`, the rule count and the steer count link to the session and the rules on the dashboard.
 
+In short:
+
+- **No model judges your code.** Code rules are regex and syntax-tree patterns that Rerail's engine matches.
+- **A fix is checked like any edit.** If it breaks another rule, the agent is steered again. By default a steer is advice, and the edit stays on disk.
+- **Your linters are not run.** Packs port their rules into Rerail's engine, and set-up can read your lint config to turn on the same ones.
+- **Architecture rules work** when the code shows the decision, such as layer boundaries or calls that must go through a service.
+
+[How Rerail checks your agent](docs/how-rerail-checks.md) answers each of these in full.
+
 ## Capabilities
 
-- **Code rules.** A rule you write is a JSON `rerail.policy/v1` document, which `/rerail-create`, `rerail rules add` and a worktree's `.rerail/rules/` take. Rule packs can also ship rules in Rerail's new rule language, `.rerail`, as the Django pack does ([rules written in .rerail](docs/pack-format.md#rules-written-in-rerail)). Each JSON clause is `forbid`, `require_each` or `budget`, built from regex, syntax-tree and relational queries; the [code-rule DSL reference](https://neralabs.github.io/rerail/code-rule-dsl-reference.html) documents every construct. The native engine runs both kinds the same way every time, within set limits on time and size.
+- **Code rules.** A rule you write is a `.rerail` file, in Rerail's new rule language, or a JSON `rerail.policy/v1` document. `/rerail-create` writes `.rerail`, and `rerail rules add` and a worktree's `.rerail/rules/` take either ([adding a rule written in .rerail](docs/writing-rules.md#testing-a-draft)). A `.rerail` rule cannot yet Block, carry a `fix`, take options or check the commands the agent runs, so those rules stay JSON ([what it cannot do yet](docs/pack-format.md#rules-written-in-rerail)). Rule packs ship both; the Django pack is written in `.rerail`. Each JSON clause is `forbid`, `require_each` or `budget`, built from regex, syntax-tree and relational queries; the [code-rule DSL reference](https://neralabs.github.io/rerail/code-rule-dsl-reference.html) documents every JSON construct. The native engine runs both kinds the same way every time. A JSON rule's limits count work and file size, not time; a `.rerail` run also has a time budget, and a run that hits it records a gap instead of findings ([how Rerail checks](docs/how-rerail-checks.md#is-it-a-model-or-deterministic-checks)).
 - **Only the agent's new work is judged.** Code rules report only the lines the agent changed in the session, so existing code does not bury the signal.
 - **Runtime steering.** Violations go back into the live session while the change is still being made, not later in review.
 - **Rules belong to the repository.** Every clone and worktree of a remote shares its rules. Turn a rule or pack on, off or to log-only per repository, folder or checkout, and choose whether linters' suppression comments (`eslint-disable`, `noqa`, ...) silence it; changes apply on the next tool call. See [Rule scoping](docs/rule-scoping.md).
@@ -86,19 +95,13 @@ To add a pack after set-up, first see the packs that fit this repository, and wh
 rerail packs recommend
 ```
 
-Install one into `~/.rerail/packs`:
+Install one into `~/.rerail/packs` and add it to this repository:
 
 ```sh
 rerail packs add complexity
 ```
 
-Then open the dashboard and add it to this repository on the **Rule packs** page:
-
-```sh
-rerail manage
-```
-
-`rerail packs add` installs a pack but turns it on nowhere; it runs only in the repositories you add it to.
+Run in a repository Rerail is set up or started in, `rerail packs add` adds the pack to that repository, for the whole repository, setting it up if it is not yet. Run in a folder Rerail does not know, a pack from a folder or tarball inside such a repository is added to that repository: `rerail packs add ./web-client/.rerail`, run in the folder holding the `web-client` repository, adds it there. Run anywhere else, it only installs the pack. A pack runs only in the repositories it is added to; add it to another one from that repository, or on the dashboard's **Rule packs** page (`rerail manage`).
 
 Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equivalent) to it.
 
@@ -107,7 +110,7 @@ Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equiv
 | `python` | Ruff v0.16, Bandit v1 |
 | `javascript` | ESLint v10, eslint-plugin-unicorn v76 |
 | `typescript` | typescript-eslint v8, @vitest/eslint-plugin v1 |
-| `next` | @next/eslint-plugin-next v16 |
+| `next` | @next/eslint-plugin-next v16; also Rerail's own App Router rules for swallowed redirects and revalidation paths |
 | `react` | eslint-plugin-react v7, eslint-plugin-react-hooks v7 |
 | `node` | eslint-plugin-n v18 |
 | `sql` | SQLFluff v4 |
@@ -117,12 +120,15 @@ Packs that port a linter are [linter-equivalent](docs/rule-packs.md#linter-equiv
 | `php` | PHP_CodeSniffer v4, PHPStan v2, Psalm v6 |
 | `complexity` | none: counts like lizard v1, for cyclomatic complexity above 6 in Python, TypeScript, JavaScript, PHP, Blade, Rust, Vue and Java |
 | `django` | none: Rerail's own rules for Django models, querysets, transactions, views and settings, from the Django docs and maintainers' review advice |
+| `tanstack-query` | none: Rerail's own rules for copied query state, unchecked fetch responses and Server Actions used as query functions |
+| `prisma` | none: Rerail's own rules for client reuse, unchecked request data and side effects in transactions |
+| `postgres-migrations` | none: Rerail's own rules for scans and blocking indexes on existing PostgreSQL tables, and missing lock timeouts |
 
 A ported rule ships only once it passes the conformance check: it is scored against the original tool's own findings on the tool's tests, at the exact release the pack pins, and on real-code samples. Ports that are not ready yet sit in each pack's `candidates/`, scored but never shipped. Each pack is versioned with changesets and released separately from core. See [Rule packs](docs/rule-packs.md), the [pack format](docs/pack-format.md) and [the conformance check](conformance/README.md#the-gate).
 
 Set-up reads the repository's own linter config, as data, and turns pack rules on and off to match it: the same rules on, the same rules off. `rerail packs calibrate` reads it again after the config changes, and keeps any setting you made yourself ([the repository's own lint config](docs/rule-scoping.md#the-repositorys-own-lint-config)).
 
-A worktree can also carry rules of its own: each rule document in its `.rerail/rules/` folder runs in that worktree only, with nothing to install or add, and `rerail packs list` there shows what loaded ([a rule for one worktree only](docs/writing-rules.md#a-rule-for-one-worktree-only)). `/rerail-create` writes a rule there when you ask for this worktree only.
+A worktree can also carry rules of its own: each JSON or `.rerail` rule file in its `.rerail/rules/` folder runs in that worktree only, with nothing to install or add, and `rerail packs list` there shows what loaded ([a rule for one worktree only](docs/writing-rules.md#a-rule-for-one-worktree-only)). `/rerail-create` writes a rule there when you ask for this worktree only.
 
 Rules can target Python, TypeScript, JavaScript, PHP, Blade, Rust, SQL, Vue, Java, C, C++, C#, Go, HTML, CSS, Markdown and JSON; regex rules and `file` rules read every text file in their scope, `Justfile`, `LICENSE` and lock files included ([Writing path and text rules](docs/path-and-text-rules.md)). Move your own rules between machines with `rerail rules export` and `rerail rules import`.
 
@@ -206,7 +212,7 @@ Each is off until its `RERAIL_EXPERIMENTAL_<FEATURE>` variable is set. Their lis
 - [docs/reference.md](docs/reference.md): rules and their configuration, the database, updates, the daemon and its API.
 - [docs/code-rule-dsl-reference.html](https://neralabs.github.io/rerail/code-rule-dsl-reference.html): every construct of the `rerail.policy/v1` rule language.
 - [docs/rule-packs.md](docs/rule-packs.md) and [docs/pack-format.md](docs/pack-format.md): how packs work and what each must prove.
-- [packs/complexity/rules/](packs/complexity/rules/) and [docs/architecture-rule-examples.md](docs/architecture-rule-examples.md): real rules to copy when writing your own.
+- [packs/django/rules/](packs/django/rules/) (`.rerail`), [packs/complexity/rules/](packs/complexity/rules/) (JSON) and [docs/architecture-rule-examples.md](docs/architecture-rule-examples.md): real rules to copy when writing your own.
 - [src/README.md](src/README.md): the layers and which may import which.
 
 ## Contributing

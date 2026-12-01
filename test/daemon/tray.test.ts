@@ -9,7 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DAEMON_STATE_FILE, probeDaemon, readDaemonState, type DaemonHealth } from "../../src/runtime/index.js";
 import { serveRerailDaemon } from "../../src/daemon/daemon.js";
 import { openRerailDatabase, repositories } from "../../src/engine/index.js";
-import { accountHome, displayHomePath, MENU_REPOSITORIES, openTrayPage, runRerailUpdate, startDaemonTray, startTray, trayGate, trayMenuState, type TrayDaemon, type TrayRepository, type TrayGateFacts, type TrayHandle, type TrayOptions, type TrayUpdateRun, type UpdateExit } from "../../src/daemon/tray.js";
+import { accountHome, displayHomePath, MENU_REPOSITORIES, offeredRelease, openTrayPage, runRerailUpdate, startDaemonTray, startTray, trayGate,
+  trayMenuState, type TrayDaemon, type TrayRepository, type TrayGateFacts, type TrayHandle, type TrayOptions, type TrayUpdateRun, type UpdateExit } from "../../src/daemon/tray.js";
 import { fakeMachine } from "../support/platform/daemon-machine.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { until } from "../support/processes/daemon-home.js";
@@ -50,6 +51,7 @@ function health(overrides: Partial<DaemonHealth> = {}): DaemonHealth {
     installedAt: null,
     experiments: [],
     update: null,
+    updateChannel: null,
     ...overrides,
   };
 }
@@ -282,6 +284,49 @@ describe("trayMenuState", () => {
       update: { label: "Update failed, see daemon.log", enabled: true },
       attention: true,
     });
+  });
+  it("the version running, once promoted, is offered as its release, and the update moves to it", () => {
+    const next = health({ updateChannel: "next", update: { latest: "0.2.2", checkedAt: 0 } });
+    expect(menu({ health: next, newer: "0.2.2" })).toMatchObject({
+      update: { label: "Update to the 0.2.2 release", enabled: true },
+      attention: true,
+    });
+    expect(menu({ health: next, newer: "0.2.2", update: { state: "running", version: "0.2.2" } }).update).toEqual({
+      label: "Updating to the 0.2.2 release…",
+      enabled: false,
+    });
+    // The update recorded latest, so the release is no longer offered.
+    const moved = health({ updateChannel: "latest", update: { latest: "0.2.2", checkedAt: 0 } });
+    expect(menu({ health: moved, newer: null, update: { state: "done", version: "0.2.2" } })).toMatchObject({
+      update: { label: "Updated to the 0.2.2 release.", enabled: false },
+      attention: false,
+    });
+  });
+});
+
+describe("offeredRelease", () => {
+  const isNewer = (latest: string, running: string): boolean => latest.localeCompare(running, undefined, { numeric: true }) > 0;
+  const offered = (latest: string | null, updateChannel: string | null) =>
+    offeredRelease(health({ update: latest === null ? null : { latest, checkedAt: 0 }, updateChannel }), isNewer);
+
+  it("offers a newer release on any channel", () => {
+    expect(offered("0.2.3", "latest")).toBe("0.2.3");
+    expect(offered("0.2.3", "next")).toBe("0.2.3");
+    expect(offered("0.2.3", null)).toBe("0.2.3");
+  });
+
+  it.each(["next", "beta"])("offers the version running once promoted, on %s", channel => {
+    expect(offered("0.2.2", channel)).toBe("0.2.2");
+  });
+
+  it("offers the version running neither on latest nor where the channel is unknown", () => {
+    expect(offered("0.2.2", "latest")).toBeNull();
+    expect(offered("0.2.2", null)).toBeNull();
+  });
+
+  it("never offers an older version, nor one the check has not found", () => {
+    expect(offered("0.2.1", "next")).toBeNull();
+    expect(offered(null, "next")).toBeNull();
   });
 });
 

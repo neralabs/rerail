@@ -22,11 +22,12 @@ import {
 } from "./activation-cli.js";
 import { CustomerActivationManager, CustomerProfileStore } from "../activation/customer-profile.js";
 import {
-  checkoutRuleCounts, readOnlyStartState, stopRerail, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
+  checkoutRuleCounts, idRefusedStatus, readOnlyStartState, stopRerail, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
 } from "../runtime/repository-start.js";
 import { repositoryFolderName, repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import { gitExecutable, GitUnavailableError } from "../engine/git.js";
 import { checkSetupAnswer, setupAgents, setupPacks, startRerail } from "./repository-setup.js";
+import { CURSOR_CLOUD_FLAG, startForCursorCloud } from "../hosts/cursor/cursor-cloud-start.js";
 import { isPreSetupHealthCheck, skipsSessionsApproval, startForPreSetupHealthCheck } from "../runtime/pre-setup-health-check.js";
 import {
   assertHostBindable,
@@ -161,10 +162,20 @@ function printUpdateResult(result: UpdateResult, home: string, tookMs: number): 
   const from = result.previous === undefined ? "" : `${result.previous.version} → `;
   process.stdout.write(result.changed
     ? `Updated Rerail ${from}${result.current.version} in ${formatDuration(tookMs)}; new harness sessions will use it.\n`
-    : `Rerail ${result.current.version} is current for channel ${result.channel}.\n`);
+    : `${unchangedLine(result)}\n`);
+  if (result.channelBefore !== undefined) process.stdout.write(`Rerail and its rule packs now update from ${result.channel}, not ${result.channelBefore}.\n`);
   if (!result.changed) return;
   const leftOut = packsLeftOutByCore(home, result.current.version, result.previous?.version);
   if (leftOut.length > 0) process.stdout.write(`${leftOutPackLines(result.current.version, leftOut).join("\n")}\n`);
+}
+
+/**
+ * What an update that installed nothing says: the version is current, or, ahead of the channel asked about (a `next`
+ * build `latest` has not reached), that it stays.
+ */
+function unchangedLine({ current, channel, asked }: UpdateResult): string {
+  if (asked === undefined || asked.version === current.version) return `Rerail ${current.version} is current for channel ${asked?.channel ?? channel}.`;
+  return `Rerail ${current.version} is newer than ${asked.version} on ${asked.channel}, so it stays until ${asked.channel} reaches it.`;
 }
 
 /** The installed rule packs core `coreVersion` leaves out, each with why, and how to install a version that fits. */
@@ -198,10 +209,10 @@ function selectedChannel(args: readonly string[]): string | undefined {
 function usage(): string {
   return [
     "Usage:",
-    "  rerail setup [--answer <answer>] [--repo <dir>] [--agents omp,pi,claude-code,codex,cursor] [--repository] [--port <n>] [--json] [--relay] [--database <file>]",
+    "  rerail setup [--answer <answer>] [--allow-sessions] [--repo <dir>] [--agents omp,pi,claude-code,codex,cursor] [--repository] [--port <n>] [--json] [--relay] [--database <file>]",
     "  rerail install [--root <package>] [--agents <list>] [--remove [--delete-data]] [--dry-run]",
     "  rerail install --refresh",
-    "  rerail start [--repo <dir>] [--repository] [--agents <list>] [--answer <answer>] [--json] [--relay] [--database <file>]",
+    "  rerail start [--repo <dir>] [--repository] [--agents <list>] [--answer <answer>] [--json] [--relay] [--database <file>] [--cursor-cloud]",
     "  rerail stop [<host> [<session-id>]] [--repo <dir>] [--repository] [--database <file>]",
     "  rerail state [--set-up] [--repo <dir>] [--database <file>]",
     "  rerail status",
@@ -223,7 +234,7 @@ function usage(): string {
     "  rerail rules import <rules.json> [--approve]",
     "  rerail rules show <rule id> [--repo <dir>]",
     "  rerail rules test <draft.json | rule.json | rule.rerail> [--repo <dir>] [--json]",
-    "  rerail rules add <draft.json> [--repo <dir>]",
+    "  rerail rules add <draft.json | rule.rerail> [--repo <dir>]",
     "  rerail rules evidence [--repo <dir>] [--days <n>] [--limit <n>] [--json]",
     "  rerail rules approve [<rule id | pack> …] [--repo <dir>]",
     "  rerail show-me [--cleanup] [--repo <dir>] [--json]",
@@ -407,6 +418,8 @@ function workspaceStatus(workspace: string): string {
   const state = workspaceStartState(workspace);
   const location = repositoryIdentityLocation(workspace);
   const name = repositoryFolderName(location);
+  const refused = idRefusedStatus(location, name, state);
+  if (refused !== undefined) return refused;
   // Without a Git Rerail can run, every folder reads as no repo; say what is actually missing.
   if (!location.git && state === "stopped") return noRepoStatus(workspace);
   if (state === "stopped") return `Rerail is stopped in ${name}. Start it with rerail start.\n`;
@@ -593,10 +606,10 @@ async function runEvents(policy?: SignedUpdatePolicy): Promise<number> {
   return await runChild(process.execPath, [join(packageRoot, ENTRY_POINTS.eventStream)]);
 }
 
-/** `rerail update check`: the status, and the version the channel offers. */
+/** `rerail update check`: the status, and the version `latest` (or the channel given) offers. */
 function printUpdateCheck(result: UpdateCheck): void {
   printStatus(result);
-  process.stdout.write(`Available: ${result.availableVersion}\n`);
+  process.stdout.write(`Available on ${result.availableChannel}: ${result.availableVersion}\n`);
   process.stdout.write(`Update available: ${result.updateAvailable ? "yes" : "no"}\n`);
 }
 
@@ -801,10 +814,14 @@ function runStopCommand(args: readonly string[], positionals: readonly string[],
   return 0;
 }
 
+/**
+ * `rerail start`; with `--cursor-cloud`, on a Cursor cloud agent's VM, the same start and then what that VM needs for
+ * the agent's hooks to reach Rerail (`startForCursorCloud`).
+ */
 async function runStartCommand(args: readonly string[], context: SetupContext, io: ReturnType<typeof setupIo>): Promise<number> {
   const { flags, options } = parseArguments(
     args,
-    { flags: [SETUP_FLAGS.relay, ...CARRIED_FLAG_NAMES], options: ["--repo", "--agents", SETUP_FLAGS.packs, "--answer", "--database"] },
+    { flags: [SETUP_FLAGS.relay, CURSOR_CLOUD_FLAG, ...CARRIED_FLAG_NAMES], options: ["--repo", "--agents", SETUP_FLAGS.packs, "--answer", "--database"] },
     argument => `Unknown start option: ${argument}\n\n${usage()}`,
   );
   const workspace = resolve(options.get("--repo") ?? process.cwd());
@@ -814,7 +831,14 @@ async function runStartCommand(args: readonly string[], context: SetupContext, i
     return 0;
   }
   const carried = carriedFlags(({ flag }) => flags.has(flag));
-  const report = await startRerail(workspace, io, startOptions(args, carried, options, context, { lane: io.lane, workspace }));
+  const start = () => startRerail(workspace, io, startOptions(args, carried, options, context, { lane: io.lane, workspace }));
+  if (flags.has(CURSOR_CLOUD_FLAG)) {
+    await startForCursorCloud({
+      workspace, ...databasePathOption(options), root: registrationRoot(context.home, context.packageRoot), say: text => io.say(text), start,
+    });
+    return 0;
+  }
+  const report = await start();
   // Ending the set-up's questions early is a failure.
   return report.setUpRan && report.cancelled ? 1 : 0;
 }
