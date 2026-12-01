@@ -49,6 +49,12 @@
 // a true finding that it reported over that file alone or any part of the scope holding it: run over many files,
 // evaluated about ten at a time, `sees` dropped one row whose atoms each held. A probe: a violation
 // `use_of(u, x), !sees(u, _)` over the file reports the lost use in the whole run only.
+// Findings weighed and kept (2026-12-01; a copy is a cost, weighed against what it buys):
+// - `delta_exec/src/trace.rs`' `gave`, the host's record of rows it gave or looked up: without it an identity run's
+//   launches go from 1 to 6, and an edit's lookups each become a `replace_rows` (the `l1` tests' counts).
+// - `blocks/src/packed.rs`' and `relation.rs`' freeze and pack scratch, each column decoded once: packing 1M rows
+//   from the relation's chunks in place (`Rows::read_range`, `get` by the sort's order) took 61-73 ms against the
+//   scratch's 34-37 ms, the same packed rows, on one thread and many. The scratch is the pass's, freed after.
 // Known misses: a `while` loop over an index is not a row loop; a fill through a function called by a name another
 // function in the scope also has is found at its write, not at its callers.
 
