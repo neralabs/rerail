@@ -720,6 +720,8 @@ pub fn mask_words<const N: usize>(c: C<L, N>) -> [u32; N] {
 
 /// The UglyKL library's functions, generic over their elements, their arguments' shapes and the lanes (generated).
 pub mod lib_ukl;
+#[cfg(target_arch = "aarch64")]
+pub mod neon;
 
 #[cfg(test)]
 mod tests;

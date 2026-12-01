@@ -1397,7 +1397,7 @@ fn the_nearest_kernels_rust_masks_only_where_its_lanes_part() {
     // (2) The bounds check decided for a chunk at once.
     assert!(lines.iter().any(|l| l.contains("as u64 + 7")), "`cell >= args.cells` not decided for the chunk:\n{rust}");
     // (3) Mask tests of the mask's bits.
-    assert!(rust.contains("fn any(") && !own_code(&rust).contains("minv(&") && !own_code(&rust).contains("vmaxvq_u32(vorrq_u32"), "mask tests by reductions:\n{rust}");
+    assert!(rust.contains("use rerail_ukl_lanes::neon::w8::*;") && !own_code(&rust).contains("minv(&") && !own_code(&rust).contains("vmaxvq_u32(vorrq_u32"), "mask tests by reductions:\n{rust}");
     // (4) No variable set by a mask's select; `steps` counted by its mask.
     let selected: Vec<&&str> = lines.iter().filter(|l| { let t = l.trim_start(); t.starts_with('x') && t.contains(" = R([vbslq_u32(") }).collect();
     assert!(selected.is_empty(), "variables set by a select: {selected:?}\n{rust}");
@@ -2007,5 +2007,20 @@ fn the_librarys_generic_rust_is_the_checked_in_one() {
         eprintln!("{at}: {} written, {} refused", lib.written.len(), lib.refused.len());
         let kept = std::fs::read_to_string(at).unwrap_or_default();
         assert!(kept == lib.text, "{at} is not the library's Rust (UKL_RS_WRITE=1 writes it)");
+    }
+}
+
+/// The prelude of kernels' Rust on NEON at each width, checked in as rerail-ukl-lanes' `neon::w{w}`, which each
+/// kernel's module reads; each is the text a kernel's module wrote before it read the library's.
+#[test]
+fn the_neon_preludes_are_the_checked_in_ones() {
+    for w in super::rs::NEON_WIDTHS {
+        let text = super::rs::neon_prelude(w);
+        let at = format!("{}/../ukl_lanes/src/neon/w{w}.rs", env!("CARGO_MANIFEST_DIR"));
+        if std::env::var_os("UKL_RS_WRITE").is_some() {
+            std::fs::write(&at, &text).unwrap();
+        }
+        let kept = std::fs::read_to_string(&at).unwrap_or_default();
+        assert!(kept == text, "{at} is not the prelude's Rust (UKL_RS_WRITE=1 writes it)");
     }
 }

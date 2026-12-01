@@ -743,6 +743,44 @@ pub fn for_target(text: &str, t: Target) -> String {
     o
 }
 
+/// The widths whose prelude on NEON is `rerail_ukl_lanes::neon`'s (`neon_prelude`), which a kernel's Rust at one of them
+/// reads (`use rerail_ukl_lanes::neon::w{w}::*`), not writing it.
+pub const NEON_WIDTHS: [u32; 4] = [4, 8, 16, 32];
+
+/// The prelude of every kernel's Rust at `w` lanes of NEON (`NEON_WIDTHS`), as `rerail_ukl_lanes::neon::w{w}`'s module:
+/// the lanes' indexes, the registers' type and its operators, and the functions of masks, of lanes and of their
+/// words (`helpers`); at 32 lanes those at `NARROW` lanes too and a chunk's (`narrow_prelude`, `chunk_prelude`), which
+/// the calls of a shared kernel's functions of no cross-lane operation use. Its text is what `Em::module` wrote in each
+/// kernel's module, by the same passes, each item public.
+pub fn neon_prelude(w: u32) -> String {
+    let (t, p) = (Target::Neon, w / Target::Neon.lanes());
+    let narrow = w == 32;
+    let mut text = format!("{}
+
+{}
+", lane_const(t.lanes(), p), helpers(t, p, true).trim_end());
+    if narrow {
+        text.push_str(narrow_prelude().trim_end());
+        text.push('\n');
+        text.push_str(chunk_prelude().trim_end());
+        text.push('\n');
+    }
+    let body = merge_instances(&tidy(&typed(&fold(&text), p, narrow)));
+    let public: String = body
+        .split_inclusive('\n')
+        .map(|l| {
+            let l = l.replace("pub(super) ", "pub ");
+            if ["unsafe fn ", "const ", "static ", "fn "].iter().any(|f| l.starts_with(f)) { format!("pub {l}") } else { l }
+        })
+        .collect();
+    format!(
+        "//! The prelude of every kernel's Rust at {w} lanes on NEON ({p} registers a value), written by rerail-ukl-vec's Rust\n\
+         //! (`rs::neon_prelude`): do not edit; `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _checked_in_one` writes it again.\n\n\
+         #![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]\n\n\
+         use core::arch::aarch64::*;\n\n{public}"
+    )
+}
+
 /// The lanes' indexes, `LANE`: register `r`'s lanes `l * r..l * (r + 1)`, `l` a register's (`Target::lanes`).
 fn lane_const(l: u32, p: u32) -> String {
     let rows: Vec<String> = (0..p).map(|r| format!("[{}]", (l * r..l * (r + 1)).map(|j| j.to_string()).collect::<Vec<_>>().join(", "))).collect();
@@ -2140,19 +2178,28 @@ impl Em<'_> {
         self.line("use crate::Launch;");
         self.line(format!("use {};", t.arch()));
         self.line("use core::sync::atomic::{AtomicU32, Ordering::Relaxed};");
-        self.line("");
-        self.line(lane_const(self.l, p));
+        // NEON's prelude at the kernel's width is the library's (`neon_prelude`); another's, the module's own.
+        let library = t == Target::Neon && NEON_WIDTHS.contains(&w);
+        if library {
+            self.line(format!("use rerail_ukl_lanes::neon::w{w}::*;"));
+        }
+        if !library {
+            self.line("");
+            self.line(lane_const(self.l, p));
+        }
         if (0..self.v.len()).any(|i| self.v.kind(i) == Kind::Global) {
             self.line("");
             self.line("/// The program's constant memory, which its `__constant` variables are.");
             let bytes: Vec<String> = self.data.iter().map(|b| b.to_string()).collect();
             self.line(format!("static DATA: [u8; {}] = [{}];", self.data.len(), bytes.join(", ")));
         }
-        self.line("");
-        self.line_at(helpers(t, p, true).trim_end());
+        if !library {
+            self.line("");
+            self.line_at(helpers(t, p, true).trim_end());
+        }
         // Of the kernels whose instances are shared, the prelude at 8 lanes too, its names `_n`'s: a call of a function
         // of no cross-lane operation runs its instance at 8 lanes a chunk at a time (`Em::narrow`).
-        if self.sharing && self.w == 32 {
+        if self.sharing && self.w == 32 && !library {
             self.line_at(narrow_prelude().trim_end());
             self.line_at(chunk_prelude().trim_end());
         }
