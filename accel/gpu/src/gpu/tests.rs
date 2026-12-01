@@ -350,10 +350,12 @@ fn a_pooled_held_buffer_is_found_by_its_address() {
     let f = rerail_blocks::ledger::Fence::new();
     assert!(f.uses_address(at), "a bind of a pooled buffer is the ledger's");
     assert!(f.uses_address(at + 64), "found by any address in it");
+    // The lease's own ledger (its memory a chunk of its region's block, decision 0749, whose ledger outlives it).
+    let own = |at: usize| rerail_blocks::ledger::of_address(at).is_some_and(|l| l.base() == at);
     drop(held);
-    assert!(rerail_blocks::ledger::Fence::new().uses_address(at), "held by the queued work after its drop");
+    assert!(own(at), "held by the queued work after its drop");
     f.complete();
-    assert!(!rerail_blocks::ledger::Fence::new().uses_address(at), "back to the pool once the work completed");
+    assert!(!own(at), "back to the pool once the work completed");
 }
 
 /// Decision 0491 step 4: the process's device names the memory domain its kernels read. Apple's GPU reads the host's
@@ -454,7 +456,7 @@ fn level_batches(ex: &Executor, seed: u64, lanes: &str) {
             assert!(got.iter().all(|&(l, r)| (l as usize) < left.len() && (r as usize) < right.len()), "{lanes} lanes, batch {batch} join {i}: a pair past its sides ({} x {})", left.len(), right.len());
             let side = |s: &[i64]| rerail_accel::col::Col::from(rerail_blocks::vector::Vector::from(s));
             let want: Vec<(u32, u32)> = rerail_accel::cpu::join(&vec![side(left)].into(), &vec![side(right)].into(), None).iter().map(|&[l, r]| (l, r)).collect();
-            assert_eq!(got.len(), want.len(), "{lanes} lanes, batch {batch} join {i}: pairs");
+            assert_eq!(got.len(), want.len(), "{lanes} lanes, batch {batch} join {i}: pairs ({} x {} rows)", left.len(), right.len());
             assert!(got == want, "{lanes} lanes, batch {batch} join {i}: the host's pairs, in its order");
         }
     }

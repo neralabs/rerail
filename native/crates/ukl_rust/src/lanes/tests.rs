@@ -364,8 +364,9 @@ fn the_scalar_reads_are_the_compiled_reads() {
     let dir = AtomsDir::new(&runs);
     let root = dir.root();
     use crate::join_program::reads as jr;
-    // The host's table of bases (decision 0740): where a run's reference resolves here.
-    let hb = rerail_blocks::descriptor::host_table().cast::<*mut u8>();
+    // The host's places of the blocks (decision 0740): where a run's reference resolves here.
+    let host = crate::join_program::Blocks::host(|d| rerail_blocks::descriptor::host_base(d) as *mut u8);
+    let hb = &raw const host;
     // SAFETY: a host directory over blocks that live here, its references resolved through the host's table.
     unsafe {
         assert_eq!(jr::atoms_runs(root), atoms_runs(root), "atoms_runs");

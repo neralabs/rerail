@@ -30,7 +30,7 @@ UKL_DEFINE_KERNEL(tests, t_aux_index,
     if (i >= args.threads)
         return;
     // The index where the tape's home holds it, after its presence (decision 0656 step 3).
-    UKL_GLOBAL const uint8_t* aux = tape + ukl_aux_in_home(tape, view);
+    UKL_GLOBAL const uint8_t* aux = tape + ukl_aux_in_home(tape, view, tape);
     RWBUFFER(uint32_t) o = out + i * 28u;
     o[0] = ukl_aux_leaf_rank(aux, i);
     o[1] = ukl_aux_leaf_node(aux, i);
@@ -47,17 +47,17 @@ UKL_DEFINE_KERNEL(tests, t_aux_index,
     o[10] = (uint32_t)th;
     o[11] = (uint32_t)(th >> 32);
     if (i < args.n) {
-        uint32_t p = clif_tape_parent(tape, view, i);
-        uint32_t k = ukl_aux_place(tape, view, aux, i);
+        uint32_t p = clif_tape_parent(tape, view, tape, i);
+        uint32_t k = ukl_aux_place(tape, view, tape, aux, i);
         o[12] = k;
-        o[13] = p == CLIF_T_NONE ? CLIF_T_NONE : ukl_aux_child(tape, view, aux, p, k);
-        o[14] = ukl_aux_child(tape, view, aux, i, i % 37u);
+        o[13] = p == CLIF_T_NONE ? CLIF_T_NONE : ukl_aux_child(tape, view, tape, aux, p, k);
+        o[14] = ukl_aux_child(tape, view, tape, aux, i, i % 37u);
         o[15] = ukl_aux_eighth(aux, i, 1u);
         o[16] = ukl_aux_eighth(aux, i, 2u);
         uint64_t e = p == CLIF_T_NONE ? 0u : ukl_aux_eighth_at_or_before(aux, p, i);
         o[17] = (uint32_t)e;
         o[18] = (uint32_t)(e >> 32);
-        o[26] = ukl_aux_place_past_comments(tape, view, aux, i);
+        o[26] = ukl_aux_place_past_comments(tape, view, tape, aux, i);
     }
     o[19] = ukl_aux_count(aux, i);
     uint64_t r = ukl_aux_rare_range(aux, i);

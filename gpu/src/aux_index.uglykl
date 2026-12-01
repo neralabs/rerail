@@ -133,15 +133,15 @@ UKL_DEFINE_KERNEL(aux, aux_nodes,
     uint32_t d = aux_doc_of(nodeAt, args.docs, g), i = g - nodeAt[d];
     UKL_GLOBAL const uint8_t* t = tapes + docs[d].tape;
     UKL_GLOBAL const uint32_t* v = views + 32u * d;
-    uint32_t end = clif_tape_end_of(t, v, i), code = clif_tape_number(t, v, i);
+    uint32_t end = clif_tape_end_of(t, v, t, i), code = clif_tape_number(t, v, t, i);
     if (code >= 65536u || args.docs >= AUX_PAD_DOC)
         bad[1] = 1u;
     leaf[g] = end == i + 1u ? 1u : 0u;
     codeKey[g] = (d << 16) | (code & 0xffffu);
     iota[g] = g;
     uint32_t k = 0u;
-    for (uint32_t c = i + 1u; c < end; c = clif_tape_end_of(t, v, c))
-        k += aux_is_named(named, docs[d], clif_tape_number(t, v, c));
+    for (uint32_t c = i + 1u; c < end; c = clif_tape_end_of(t, v, t, c))
+        k += aux_is_named(named, docs[d], clif_tape_number(t, v, t, c));
     sibN[g] = k > UKL_AUX_K ? (k - 1u) / UKL_AUX_K : 0u;
     strayN[g] = aux_is_named(named, docs[d], code) != 0u ? 0u : k;
 }
@@ -176,7 +176,7 @@ UKL_DEFINE_KERNEL(aux, aux_leaf_hash,
     uint32_t g = leafNode[l], d = aux_doc_of(nodeAt, args.docs, g), i = g - nodeAt[d];
     UKL_GLOBAL const uint8_t* t = tapes + docs[d].tape;
     UKL_GLOBAL const uint32_t* v = views + 32u * d;
-    uint32_t s = clif_tape_start(t, v, i), e = clif_tape_end(t, v, i);
+    uint32_t s = clif_tape_start(t, v, t, i), e = clif_tape_end(t, v, t, i);
     uint64_t h = ukl_aux_text_hash(sources, docs[d].src + s, e - s);
     hashKey[l] = h;
     leafHash[l] = h;
@@ -306,8 +306,8 @@ UKL_DEFINE_KERNEL(aux, aux_leaf_terms,
     UKL_GLOBAL const uint8_t* t = tapes + docs[d].tape;
     UKL_GLOBAL const uint32_t* v = views + 32u * d;
     uint32_t a = leafNode[l] - nodeAt[d], b = leafNode[h] - nodeAt[d];
-    uint32_t as = clif_tape_start(t, v, a), al = clif_tape_end(t, v, a) - as;
-    uint32_t bs = clif_tape_start(t, v, b), bl = clif_tape_end(t, v, b) - bs;
+    uint32_t as = clif_tape_start(t, v, t, a), al = clif_tape_end(t, v, t, a) - as;
+    uint32_t bs = clif_tape_start(t, v, t, b), bl = clif_tape_end(t, v, t, b) - bs;
     uint32_t same = al == bl ? 1u : 0u;
     for (uint32_t k = 0u; same != 0u && k < al; k++)
         same = aux_byte(sources, docs, d, as + k) == aux_byte(sources, docs, d, bs + k) ? 1u : 0u;
@@ -629,7 +629,7 @@ UKL_DEFINE_KERNEL(aux, aux_vocab,
     UKL_GLOBAL const uint8_t* t = tapes + docs[d].tape;
     UKL_GLOBAL const uint32_t* v = views + 32u * d;
     uint32_t i = leafNode[first] - nodeAt[d];
-    uint32_t s = clif_tape_start(t, v, i), e = clif_tape_end(t, v, i);
+    uint32_t s = clif_tape_start(t, v, t, i), e = clif_tape_end(t, v, t, i);
     uint64_t h = leafHash[first];
     W(16u + 16u * x, (uint32_t)h);
     W(20u + 16u * x, (uint32_t)(h >> 32));
@@ -669,9 +669,9 @@ UKL_DEFINE_KERNEL(aux, aux_siblings,
     UKL_GLOBAL const uint8_t* t = tapes + docs[d].tape;
     UKL_GLOBAL const uint32_t* v = views + 32u * d;
     uint32_t counts = outAt[d] + f[I_SEC + 7u] + 16u + 8u * docs[d].comment_words;
-    uint32_t end = clif_tape_end_of(t, v, i), at = sibAt[g] - f[I_SIB0], k = 0u, q = 0u;
-    for (uint32_t c = i + 1u; c < end; c = clif_tape_end_of(t, v, c)) {
-        uint32_t code = clif_tape_number(t, v, c);
+    uint32_t end = clif_tape_end_of(t, v, t, i), at = sibAt[g] - f[I_SIB0], k = 0u, q = 0u;
+    for (uint32_t c = i + 1u; c < end; c = clif_tape_end_of(t, v, t, c)) {
+        uint32_t code = clif_tape_number(t, v, t, c);
         if (aux_is_named(named, docs[d], code) == 0u)
             continue;
         if (k > 0u && k % UKL_AUX_K == 0u) {

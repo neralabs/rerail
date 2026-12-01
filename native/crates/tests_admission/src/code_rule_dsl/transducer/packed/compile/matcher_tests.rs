@@ -1716,6 +1716,9 @@ fn sibling_shape(words: &[u32]) -> bool {
 fn spilled_walks_find_the_cpus_roots() {
     use super::compile_matcher::Backend;
     use metal_program_backend::label_passes::SPILL_BUDGET_TEST;
+    // A run bound to the device, so its tapes are placed where the device reads them: a CPU run's are held apart and
+    // refused by the residency (t57 step 3), and the wave would run on the CPU.
+    let _bound = crate::code_rule_dsl::logic::plan::placement::set_binding(crate::code_rule_dsl::logic::plan::placement::Binding::Metal);
     let mut tapes = fixtures();
     tapes.truncate(24);
     let (compiled, mut lowered, mut names) = (clauses(), Vec::new(), Vec::new());

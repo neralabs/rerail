@@ -52,6 +52,9 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/radix.h", include_str!("../lib/ukl/radix.h")),
     ("ukl/hash.h", include_str!("../lib/ukl/hash.h")),
     ("ukl/workqueue.h", include_str!("../lib/ukl/workqueue.h")),
+    // A launch's slabs and a reference into one (decision 0749): no address is stored in device memory.
+    // The blocks a launch binds, and a reference resolved against them (decision 0749).
+    ("ukl/blocks.h", include_str!("../lib/ukl/blocks.h")),
     // UglyCL's runtime on the device (decision 0731 §2): its gate, seed, launch by kind and segmented scan.
     ("ukl/uglycl.h", include_str!("../lib/ukl/uglycl.h")),
     ("ukl/stages.h", include_str!("../lib/ukl/stages.h")),

@@ -97,12 +97,13 @@ const EST_MARGIN: f64 = 2.0;
 /// below are those at 512 MB, scaled with the budget, `metal_share`):
 /// the most bytes one binding table is expected to take: past it a warning is counted (decision 0728), the rule runs;
 fn table_max() -> usize { rerail_accel::budget::metal_share(48 << 20) }
-/// the most bytes one submission's tables may take: past it the rules after go into the next submission;
+/// the most bytes a component's units' tables may take to share the wave (`submit_units`): past it each runs as a
+/// stratum of its own;
 fn batch_max() -> usize { rerail_accel::budget::metal_share(64 << 20) }
 /// The largest text arena a batch runs again with; past it, the stratum's texts are made on the host.
 fn arena_max() -> usize { rerail_accel::budget::metal_share(64 << 20) }
-/// the budget a submission leaves for its stages run again after an overflow: with less left, the rules after go
-/// into the next submission.
+/// the budget a wave must have left to take a stratum or a component's units: with less, each runs in a submission
+/// of its own, whose buffers go back when it ends.
 fn headroom() -> usize { rerail_accel::budget::metal_share(48 << 20) }
 
 /// How a stage reads.
@@ -2803,14 +2804,16 @@ impl<'p> Run<'p> {
                 };
                 // SAFETY: the program's record and the device's are one layout (asserted below); the view's blocks are
                 // held by its relation, which the run holds.
-                let view = self.views[k].as_ref().map(|(st, r, rf)| rerail_join_classes::view::BoundStage {
+                // Its places are references (decision 0749), resolved only against a launch's blocks: a description
+                // names its forms (`form_names`, `fits`), never its places, so its view's and automaton's are none.
+                let view = self.views[k].as_ref().map(|(st, _, _)| rerail_join_classes::view::BoundStage {
                     stage: unsafe { &*(&**st as *const mj::Stage).cast::<rerail_ukl_rust::join_program::Stage>() },
-                    r: *r as *const u8,
-                    rf: *rf as *const u8,
+                    r: std::ptr::null(),
+                    rf: std::ptr::null(),
                 });
                 let mut desc = rerail_join_classes::desc!(d, whole.map(|w| w.0), whole.map_or(0, |w| w.1), form, view);
                 // Its stage's automaton where the automata block holds it (the stage's own bytes).
-                desc.auto = self.autos[k].as_ref().and_then(|(b, n)| b.address().ok().map(|a| (a as *const u8, *n)));
+                desc.auto = self.autos[k].as_ref().map(|(_, n)| (std::ptr::null(), *n));
                 // Its id in the store's rolling cache: a verdict's test, a row text's functions (`ROW_KEPT`).
                 desc.cache_id = match &s.kind {
                     Kind::Verdict { test, .. } => Some(*test),
@@ -2819,7 +2822,7 @@ impl<'p> Run<'p> {
                 };
                 desc.witness = self.witness[k]
                     .iter()
-                    .map(|(st, r, rf)| rerail_join_classes::view::BoundStage { stage: unsafe { &*(&**st as *const mj::Stage).cast::<rerail_ukl_rust::join_program::Stage>() }, r: *r as *const u8, rf: *rf as *const u8 })
+                    .map(|(st, _, _)| rerail_join_classes::view::BoundStage { stage: unsafe { &*(&**st as *const mj::Stage).cast::<rerail_ukl_rust::join_program::Stage>() }, r: std::ptr::null(), rf: std::ptr::null() })
                     .collect();
                 desc
             })
@@ -3380,24 +3383,15 @@ fn run_here(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner
     });
     let c0 = thread_cpu();
     let mut rep = Report { rules: rules.len() as u32, stages: rules.iter().map(|r| r.0.stages.len() as u32).sum(), ..Report::default() };
-    let mut out = rerail_blocks::vector::Vector::with_capacity(rules.len());
-    let mut from = 0;
-    let mut cleared = false;
-    while from < rules.len() {
-        match group(&rules[from..], store, names, fresh, &mut rep) {
-            Ok(rows) => {
-                from += rows.len();
-                out.extend(rows);
-            }
-            // Out of device buffers: the relations kept resident and the pool's free buffers give theirs back, once,
-            // and the group runs again.
-            Err(e) if !cleared && e.contains("BackendCapacity") => {
-                mj::give_back();
-                cleared = true;
-            }
-            Err(e) => return Err(e),
+    let out = match group(rules, store, names, fresh, &mut rep) {
+        // Out of device buffers: the relations kept resident and the pool's free buffers give theirs back, once, and
+        // the stratum runs again.
+        Err(e) if e.contains("BackendCapacity") => {
+            mj::give_back();
+            group(rules, store, names, fresh, &mut rep)?
         }
-    }
+        r => r?,
+    };
     rep.encode_cpu = (thread_cpu() - c0 - rep.wait_cpu - rep.decode_cpu).max(0.0);
     let rows: u64 = rep.rows;
     crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "head rows read back", rows);
@@ -3579,20 +3573,13 @@ fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner)
         // finds them.
         let fresh: Vec<Fresh> = vec![Fresh::default(); store.rels.len()];
         let pre = match &runs {
-            Ok(r) if r.len() == rules.len() => encode_place(r, rules, store, &fresh, &mut rep, batch),
+            Ok(r) => encode_place(r, rules, store, &fresh, &mut rep, batch),
             _ => Ok(None),
         };
         let committed = batch.commit_open().map_err(|e| format!("{e:?}"));
         runs.and_then(|runs| pre.and_then(|pre| committed.map(|()| (*n, runs, pre))))
     })?;
     let (wave, runs, pre) = encoded;
-    if runs.len() < rules.len() {
-        // Encoded work it will not wait for: the wave runs it and nothing reads it, but it writes the runs' buffers.
-        // They go now: the wave's submissions' fences hold them until that work completes (decision 0491 step 2), so
-        // none goes back to the pool while the GPU writes it.
-        drop(runs);
-        return Ok(None);
-    }
     rep.encode_cpu = thread_cpu() - c0;
     let t = TICKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let texts = text_heads(&runs, rules, store, names);
@@ -3649,7 +3636,7 @@ fn resume_(ticket: u64, rules: &[(&Plan, &JoinRule, usize)], store: &Store, name
     Ok(spliced(all, &live, out))
 }
 
-/// The first rules of `rules` that fit one submission's space, run: their head rows as `run`'s.
+/// `rules`, run as one program: their head rows as `run`'s.
 fn group(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh], rep: &mut Report) -> Result<Vector<u64>, String> {
     let before = rep.clone();
     // Encoded again where its encoding grew a block its work had bound (`Done::rewrapped`): a head's room grows the
@@ -3701,7 +3688,6 @@ fn group(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner, f
 /// finds them wrapped whole.
 const REWRAPS_MOST: usize = 3;
 
-/// The first rules of `rules` that fit one submission's space, each encoded into `batch`.
 /// Each relation the rules' stages read, made as `resident` reads it (`len`, and a view's source's), outside the wave.
 fn made_before_encoding(rules: &[(&Plan, &JoinRule, usize)]) {
     let made = |rel: &Arc<InRel>| {
@@ -3734,22 +3720,14 @@ fn encode_runs(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batch, rep: 
 
 fn encode_runs_bounded(rules: &[(&Plan, &JoinRule, usize)], batch: &mut mj::Batch, rep: &mut Report, names: &Interner, store: &Store) -> Result<Vec<Run<'static>>, String> {
     let _h = crate::code_rule_dsl::logic::lanes::prof::host("device join (decision 0095)", "encode: uploads, sorts, stages");
-    // The rules whose tables' expected bytes (`Plan::expected`, as `admitted` reserves them) fit one submission's
-    // space, encoded together, level-major: their stages at each depth launch together (decision 0601). Not the
-    // device's budget: past it is a warning (decision 0728), and a stratum's rules in groups were programs of their
-    // own, past one launch (decision 0603: a run at a 256 MB budget failed the check, units or none).
-    let (mut take, mut bytes) = (0, 0);
-    for (plan, _, _) in rules {
-        if take > 0 && bytes > batch_max() {
-            break;
-        }
-        bytes += plan.expected().0;
-        take += 1;
-    }
+    // Every rule, encoded together, level-major: their stages at each depth launch together (decision 0601), the
+    // stratum one program (decision 0603). Its tables lie in its program's arena, whose pages are mapped as its claims
+    // reach them (`mj::Batch::table`), so no guess of their bytes splits the rules: a split by one (past 64 MB) made
+    // a stratum two programs over the whole tree (decision 0740).
     let mut slab = mj::WordsSlab::new();
-    let mut runs = rules[..take].iter().map(|(plan, _, _)| Run::new(plan, store.stratum, &mut slab)).collect::<Result<Vec<Run<'static>>, String>>()?;
+    let mut runs = rules.iter().map(|(plan, _, _)| Run::new(plan, store.stratum, &mut slab)).collect::<Result<Vec<Run<'static>>, String>>()?;
     // Each head's rows made distinct in its first order where its bounds pack it (t58 increment A).
-    let bounds = head_bounds(&rules[..take], store);
+    let bounds = head_bounds(rules, store);
     for (r, (plan, _, h)) in runs.iter_mut().zip(rules) {
         r.key = bounds.get(h).and_then(|b| run_key(plan, &r.uniq_cols, &store.rels[*h], b));
     }
@@ -4558,9 +4536,8 @@ fn place(runs: &[Run<'static>], rules: &[(&Plan, &JoinRule, usize)], store: &Sto
             Some(b) => b,
             None => batch.insert(direct_batch(None)?),
         };
-        // Less the rows the head holds, and those the stratum's earlier groups placed for it and the store has not
-        // taken yet (`Fresh::placed`: a stratum whose rules did not fit one submission, `encode_runs_bounded`), each
-        // read where it lies. The store takes every lot as it lies: left out, a lot repeated an earlier one's rows (t50
+        // Less the rows the head holds, and those other writers placed for it that the store has not taken yet
+        // (`Fresh::placed`), each read where it lies. The store takes every lot as it lies: left out, a lot repeated an earlier one's rows (t50
         // step 9, Metal at 512 MB: `xd_raw_parameter_annotation`'s two rules in two groups, about twice its rows in
         // 13 of 36 chunks).
         let mut against: Vec<(crate::code_rule_dsl::facts::rows::InBlock, usize, usize)> = Vec::new();

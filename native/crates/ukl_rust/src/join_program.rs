@@ -246,10 +246,9 @@ impl Stage {
 
 use rerail_reads::views::{KindSeg, KindTable, NO_ROW, ViewDir, ViewRow};
 
-/// A place a record of the program names (decision 0737): its buffer's slot in the program's table of bases (the high
-/// 32 bits) and the offset into the buffer (the low 32); 0 names none. No record holds an address: the table is the
-/// one place the buffers' addresses lie, written by the host when it binds a buffer and when the buffer is wrapped
-/// again.
+/// A place a record of the program names (decisions 0737, 0740): its block's descriptor (the high 32 bits) and the
+/// offset from the block's first byte (the low 32); 0 names none. No record holds an address, and no table of them is
+/// in memory: a launch binds its blocks as its buffers (`Blocks`, decision 0749), and a reference resolves against them.
 #[repr(transparent)]
 pub struct Ref<T>(u64, core::marker::PhantomData<*mut T>);
 impl<T> Clone for Ref<T> {
@@ -259,19 +258,81 @@ impl<T> Clone for Ref<T> {
 }
 impl<T> core::marker::Copy for Ref<T> {}
 
-std::thread_local! {
-    /// The running program's table of bases (`join_run`'s argument), for its group's thread.
-    static BASES: core::cell::Cell<*const *mut u8> = const { core::cell::Cell::new(core::ptr::null()) };
+/// The blocks a launch binds (`<ukl/blocks.h>`'s `UKL_BLOCK_SLOTS`).
+pub const BLOCK_SLOTS: usize = 20;
+
+/// The blocks a launch binds (decision 0749, `<ukl/blocks.h>`): each slot's block's first byte (its buffer less the
+/// buffer's offset in the block) and descriptor (0: none). A reference resolves by its descriptor's slot. A host
+/// reader of the views' reads (`reads::doc`, a test's) resolves through the host's own place of a block instead
+/// (`host`).
+#[derive(Clone, Copy)]
+pub struct Blocks {
+    at: [*mut u8; BLOCK_SLOTS],
+    d: [u32; BLOCK_SLOTS],
+    host: Option<fn(u32) -> *mut u8>,
 }
 
-/// Sets this thread's table of bases outside a program's run (`join_run_timed` sets it for one): a host reader of the
-/// views' reads (`reads::doc`), which resolves a directory's homes (decision 0740) through the host's table.
-pub fn set_bases(b: *const *mut u8) {
+impl Blocks {
+    /// The blocks `join_run` was passed: its buffers `slots` (each the address of a buffer's address) and their row
+    /// `row` (each slot's descriptor, then its buffer's offset in its block).
+    ///
+    /// # Safety
+    ///
+    /// `slots` holds `BLOCK_SLOTS` arguments, `row` `2 * BLOCK_SLOTS` words.
+    pub unsafe fn bound(slots: *const *const u8, row: *const u32) -> Blocks {
+        let mut b = Blocks { at: [core::ptr::null_mut(); BLOCK_SLOTS], d: [0; BLOCK_SLOTS], host: None };
+        for k in 0..BLOCK_SLOTS {
+            b.d[k] = row.add(2 * k).read_unaligned();
+            let off = row.add(2 * k + 1).read_unaligned() as usize;
+            b.at[k] = (*slots.add(k) as *const *mut u8).read_unaligned().wrapping_sub(off);
+        }
+        b
+    }
+
+    /// A host reader's: each descriptor's block where the host placed it (`f`: `rerail_blocks::descriptor::host_base`).
+    pub fn host(f: fn(u32) -> *mut u8) -> Blocks {
+        Blocks { at: [core::ptr::null_mut(); BLOCK_SLOTS], d: [0; BLOCK_SLOTS], host: Some(f) }
+    }
+
+    /// The first byte of descriptor `d`'s block; null where none is bound.
+    #[inline(always)]
+    pub fn base(&self, d: u32) -> *mut u8 {
+        for k in 0..BLOCK_SLOTS {
+            if self.d[k] == d && d != 0 {
+                return self.at[k];
+            }
+        }
+        match self.host {
+            Some(f) => f(d),
+            None => core::ptr::null_mut(),
+        }
+    }
+
+    /// Where reference `r` refers to; null for none (0).
+    #[inline(always)]
+    pub fn resolve(&self, r: u64) -> *mut u8 {
+        if r == 0 {
+            return core::ptr::null_mut();
+        }
+        let b = self.base((r >> 32) as u32);
+        if b.is_null() { b } else { b.wrapping_add(r as u32 as usize) }
+    }
+}
+
+std::thread_local! {
+    /// The running program's blocks (`join_run`'s), for its group's thread.
+    static BASES: core::cell::Cell<*const Blocks> = const { core::cell::Cell::new(core::ptr::null()) };
+}
+
+/// Sets this thread's blocks outside a program's run (`join_run_timed` sets its own for one): a host reader of the
+/// views' reads (`reads::doc`), which resolves a directory's homes (decision 0740) through them. `b` lives while it
+/// reads.
+pub fn set_blocks(b: *const Blocks) {
     BASES.with(|c| c.set(b));
 }
 
 impl<T> Ref<T> {
-    /// Its place, through the running program's table.
+    /// Its place, against the running program's blocks.
     #[inline(always)]
     fn p(self) -> *mut T {
         if self.0 == 0 {
@@ -280,14 +341,11 @@ impl<T> Ref<T> {
         self.in_table(BASES.with(|b| b.get()))
     }
 
-    /// Its place through table `b`, read once by a caller that resolves several (`JobAt::job`).
+    /// Its place against blocks `b`, taken once by a caller that resolves several (`JobAt::job`).
     #[inline(always)]
-    fn in_table(self, b: *const *mut u8) -> *mut T {
-        if self.0 == 0 {
-            return core::ptr::null_mut();
-        }
-        // SAFETY: a reference the host made, its slot one of the running program's table's.
-        unsafe { (*b.add((self.0 >> 32) as usize)).add(self.0 as u32 as usize) }.cast()
+    fn in_table(self, b: *const Blocks) -> *mut T {
+        // SAFETY: the running program's blocks, live while it runs.
+        unsafe { (*b).resolve(self.0) }.cast()
     }
 
     #[inline(always)]
@@ -1123,8 +1181,7 @@ impl St<'_> {
 
     /// Whether program column `k` is a node's text its bind makes (`text_made`): a call (`CALL`) of `ARITH_NODE_TEXT`.
     fn makes_text(&self, k: u32) -> bool {
-        let s = self.s;
-        s.col_kind[k as usize] == 2 && s.arith[(s.col_idx[k as usize] & 7) as usize][0] == 8
+        makes_text(self.s, k)
     }
 
     /// Program column `k`'s node text (`join_stages`' `text_made`): its bytes where its document's source lies
@@ -1156,8 +1213,7 @@ impl St<'_> {
 
     /// Whether any bind of the stage makes a node's text (`makes_text`).
     fn makes_texts(&self) -> bool {
-        let s = self.s;
-        (0..s.nbinds.min(16) as usize).any(|b| s.bind_kind[b] == 0 && self.makes_text(s.bind_idx[b]))
+        makes_texts(self.s)
     }
 
     /// The range's unheld node texts (`texts_unheld`) into the stage's counter's word past its counts.
@@ -3033,6 +3089,8 @@ mod dedup;
 mod dedup_lanes;
 pub mod reads;
 mod stage_lanes;
+#[cfg(feature = "test-hooks")]
+pub use stage_lanes::scan_looks_at_lanes;
 
 struct Bufs {
     l: *const i64,
@@ -4200,8 +4258,12 @@ unsafe fn scan_count_range(st: &St, j: &Job, b: &Bufs, t0: u32, t1: u32) {
         return;
     }
     let mut acc = [0u32; 17];
-    for r in t0..t1.min(cands.n) {
-        scan_count_one(st, b, &kv, &cands, r, &mut acc);
+    if stage_lanes::scan_at_lanes(s, &cands) {
+        stage_lanes::scan_count_lanes::<{ stage_lanes::LANES }>(st, &cands, b.c, b.v, t0.min(cands.n), t1.min(cands.n), &mut acc);
+    } else {
+        for r in t0..t1.min(cands.n) {
+            scan_count_one(st, b, &kv, &cands, r, &mut acc);
+        }
     }
     if s.counter != NONE {
         for (m, &a) in acc.iter().enumerate().filter(|(_, a)| **a > 0) {
@@ -4275,6 +4337,10 @@ unsafe fn scan_scatter_range(st: &St, j: &Job, b: &Bufs, r0: u32, r1: u32) {
     let (_, cands) = st.scan_cands(b.v);
     if r0 == 0 && r1 > 0 {
         *j.totals.add(s.out_slot as usize) = (*offsets.add(cands.n as usize)).wrapping_sub(o0);
+    }
+    if stage_lanes::scan_at_lanes(s, &cands) {
+        stage_lanes::scan_scatter_lanes::<{ stage_lanes::LANES }>(st, &cands, offsets, b.o, b.v, r0.min(cands.n), r1.min(cands.n));
+        return;
     }
     let all = scan_keeps_all(s, &cands);
     kept_runs(offsets, o0, r0, r1.min(cands.n), |r, a, len| {
@@ -5430,6 +5496,17 @@ const PHASE_GROUPS: u32 = 1 << 12;
 /// A segment whose count of none starts no group (decision 0647): its `per`'s top bit.
 const SEG_EMPTY: u32 = 1 << 31;
 
+/// Whether program column `k` of stage `s` is a node's text its bind makes (`join_stages`' `makes_text`).
+fn makes_text(s: &Stage, k: u32) -> bool {
+    s.col_kind[k as usize] == 2 && s.arith[(s.col_idx[k as usize] & 7) as usize][0] == 8
+}
+
+/// Whether a bind of stage `s` makes a node's text (`join_stages`' `makes_texts`): its rows out write texts into the
+/// text arena.
+fn makes_texts(s: &Stage) -> bool {
+    (0..s.nbinds.min(16) as usize).any(|b| s.bind_kind[b] == 0 && makes_text(s, s.bind_idx[b]))
+}
+
 fn seg_cap(ns: u32) -> u32 {
     PHASE_GROUPS / ns.max(1)
 }
@@ -5578,18 +5655,23 @@ impl Prog {
         if ns == 0 { count } else { self.ctl(10 + (self.a.phases + q) as usize).load(SeqCst) }
     }
 
-    /// A segment's items that run a text's rows again (`seg_text_items`): those its groups reach, at most its items.
-    /// Whether item `i` makes texts into the arena, run again where its phase found it full: a row text's, or a class
-    /// job's scatter or grow whose run makes texts (its arena bound: `TextArena::holds`).
-    unsafe fn makes_texts(&self, i: u32) -> bool {
+    /// Whether item `i` writes texts into the text arena, run again when they found it full (`phase_texts`): a row
+    /// text's; the scatter of a stage whose binds make a node's text (`makes_texts`, `text_made`); or a class job's
+    /// scatter or grow whose run makes texts (its arena bound: `TextArena::holds`).
+    unsafe fn writes_texts(&self, i: u32) -> bool {
         let what = (*self.items.add(i as usize)).what;
-        match what >> 24 {
-            PK_ROW_TEXT => true,
-            PK_CLASS_SCATTER | PK_CLASS_GROW => (*self.jobs.add((what & 0xff_ffff) as usize)).a.0 != 0,
-            _ => false,
-        }
+        let (kind, x) = (what >> 24, what & 0xff_ffff);
+        let s = match kind {
+            PK_ROW_TEXT => return true,
+            PK_CLASS_SCATTER | PK_CLASS_GROW => return (*self.jobs.add(x as usize)).a.0 != 0,
+            PK_STAGE_SCATTER => (*self.jobs.add(x as usize)).ws.c(),
+            PK_SCAN_SCATTER => (*self.jobs.add(x as usize)).s.c(),
+            _ => return false,
+        };
+        !s.is_null() && makes_texts(&*s)
     }
 
+    /// A segment's items that run a text's rows again (`seg_text_items`): those its groups reach, at most its items.
     unsafe fn seg_text_items(&self, seg: *const Seg, cap: u32) -> u32 {
         seg_groups(seg, cap).min((*seg).items)
     }
@@ -5620,9 +5702,18 @@ impl Prog {
                 g -= n;
                 continue;
             }
+            // A segment of a count: its one item as each group its count needs, where it writes texts.
+            if ns != 0 && (*self.segs.add((s0 + s) as usize)).per & !SEG_EMPTY != 0 {
+                let n = if self.writes_texts(at_) { seg_groups(self.segs.add((s0 + s) as usize), cap) } else { 0 };
+                if g < n {
+                    return (at_, g);
+                }
+                g -= n;
+                continue;
+            }
             let n = if ns == 0 { count } else { self.seg_text_items(self.segs.add((s0 + s) as usize), cap) };
             for i in 0..n {
-                if !self.makes_texts(at_ + i) {
+                if !self.writes_texts(at_ + i) {
                     continue;
                 }
                 if g == 0 {
@@ -5634,7 +5725,8 @@ impl Prog {
         (NONE, 0)
     }
 
-    /// Phase `p`'s text items to run again (`phase_texts`): its count emptied, its items to count them; their number.
+    /// Phase `p`'s text items to run again (`phase_texts`): those that write texts (`writes_texts`), a segment of a
+    /// count's as each group its count needs; its count emptied, its items to count them; their number.
     unsafe fn phase_texts(&self, p: u32) -> u32 {
         let [first, count, s0, ns] = self.phase(p);
         let cap = seg_cap(ns);
@@ -5644,10 +5736,14 @@ impl Prog {
                 (first, count)
             } else {
                 let seg = self.segs.add((s0 + g) as usize);
+                if (*seg).per & !SEG_EMPTY != 0 {
+                    m += if self.writes_texts((*seg).first) { seg_groups(seg, cap) } else { 0 };
+                    continue;
+                }
                 ((*seg).first, self.seg_text_items(seg, cap))
             };
             for i in 0..n {
-                m += u32::from(self.makes_texts(a + i));
+                m += u32::from(self.writes_texts(a + i));
             }
         }
         self.ctl(10 + (self.a.phases + p) as usize).store(m.max(1), SeqCst);
@@ -6108,9 +6204,10 @@ pub unsafe fn join_run_timed(argv: *const *const u8, l: &Launch, clock: *mut Ite
     let threads = l.block[0] * l.block[1] * l.block[2];
     assert!(threads == TG, "join_run: a group of {TG} threads, not {threads}");
     let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
-    let a = (*argv.add(10) as *const ProgP).read_unaligned();
-    // Its table of bases: every reference its records hold is resolved through it (decision 0737).
-    BASES.with(|b| b.set(buf(9) as *const *mut u8));
+    let a = (*argv.add(10 + BLOCK_SLOTS) as *const ProgP).read_unaligned();
+    // Its blocks: every reference its records hold is resolved against them (decisions 0737, 0749).
+    let blocks = Blocks::bound(argv.add(9), buf(9 + BLOCK_SLOTS) as *const u32);
+    BASES.with(|b| b.set(&raw const blocks));
     let prog = Prog {
         jobs: buf(0) as *mut JobAt,
         items: buf(1) as *const Item,
@@ -6162,21 +6259,32 @@ pub struct Record {
     pub kept: Option<(*const u8, u32)>,
 }
 
-/// The address reference `w` names in the running program (decision 0737), through the table of bases its `join_run`
-/// bound on this thread: what a class job's records hold (`rerail_join_classes::item::records`, run by its item). Null
+/// The address reference `w` names in the running program (decision 0737), through the blocks its `join_run` bound on
+/// this thread (decision 0749): what a class job's records hold (`rerail_join_classes::item::records`, run by its item). Null
 /// for none (0).
 pub fn named(w: u64) -> *mut u8 {
     Ref::<u8>(w, core::marker::PhantomData).p()
 }
 
-/// The address reference `w` names in the launch whose buffers `argv` holds (decision 0737: `slot << 32 | offset`,
-/// through its table of bases, `argv`'s tenth): null for none (0).
+/// The address reference `w` names in the launch whose arguments `argv` holds (decisions 0737, 0749: its block's
+/// descriptor `<< 32 | offset`, resolved against the blocks it binds, `argv`'s 10th to `9 + BLOCK_SLOTS`th): null for
+/// none (0).
 ///
 /// # Safety
 ///
 /// As `join_run`'s: `argv` the kernel's arguments, `w` a reference its program made.
 pub unsafe fn resolved(argv: *const *const u8, w: u64) -> *mut u8 {
-    Ref::<u8>(w, core::marker::PhantomData).in_table((*argv.add(9) as *const *const *mut u8).read_unaligned())
+    launch_blocks(argv).resolve(w)
+}
+
+/// The blocks the launch whose arguments `argv` holds binds (`join_run`'s order: its nine buffers, its blocks, their
+/// row).
+///
+/// # Safety
+///
+/// As `join_run`'s.
+unsafe fn launch_blocks(argv: *const *const u8) -> Blocks {
+    Blocks::bound(argv.add(9), (*argv.add(9 + BLOCK_SLOTS) as *const *const u32).read_unaligned())
 }
 
 /// A class job of a launch (`class_jobs`): its job, its kind (a count's, `PK_CLASS_COUNT`, or a grow's), its
@@ -6202,8 +6310,8 @@ pub struct ClassJob {
 pub unsafe fn class_jobs(argv: *const *const u8, items: usize) -> Vec<ClassJob> {
     let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
     let (jobs, its) = (buf(0) as *const JobAt, buf(1) as *const Item);
-    // Its jobs hold references, resolved through its table of bases (decision 0737).
-    let bases = buf(9) as *const *mut u8;
+    // Its jobs hold references, resolved against its blocks (decisions 0737, 0749).
+    let blocks = launch_blocks(argv);
     let mut seen = std::collections::BTreeMap::new();
     for i in 0..items {
         let it = *its.add(i);
@@ -6212,17 +6320,19 @@ pub unsafe fn class_jobs(argv: *const *const u8, items: usize) -> Vec<ClassJob> 
             seen.entry(x).or_insert(kind);
         }
     }
-    // Its jobs' places resolved as the program's are (`JobAt::job`).
-    BASES.with(|b| b.set(bases));
+    // Its jobs' places resolved as the program's are (`JobAt::job`), this thread's blocks put back after.
+    let before = BASES.with(|b| b.replace(&raw const blocks));
     let arena = buf(8) as *mut i64;
-    seen.into_iter()
+    let out = seen.into_iter()
         .map(|(x, kind)| {
             let j = (*jobs.add(x as usize)).job();
             let o_at = core::ptr::addr_of!(j.at).cast::<u32>().add(5).read_volatile();
             let o = if o_at != 0 { arena.add(o_at as usize - 1) as *const i64 } else { j.o as *const i64 };
             ClassJob { job: x, kind, p: j.p as *mut u8, stage: j.s as *const Stage, o, totals: j.totals as *const u32, counters: j.counters as *const u32, a: j.a as *const u32 }
         })
-        .collect()
+        .collect();
+    BASES.with(|b| b.set(before));
+    out
 }
 
 /// The stage records of the launch whose buffers `argv` holds (`join_run`'s), each once, in its jobs' order: the jobs
@@ -6234,8 +6344,10 @@ pub unsafe fn class_jobs(argv: *const *const u8, items: usize) -> Vec<ClassJob> 
 pub unsafe fn records(argv: *const *const u8, items: usize) -> Vec<Record> {
     let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
     let (jobs, its, counts) = (buf(0) as *const JobAt, buf(1) as *const Item, buf(8) as *mut u32);
-    // Its jobs hold references, resolved through its table of bases (decision 0737), as `join_run` resolves them.
-    BASES.with(|b| b.set(buf(9) as *const *mut u8));
+    // Its jobs hold references, resolved against its blocks (decisions 0737, 0749), as `join_run` resolves them; this
+    // thread's blocks put back after.
+    let blocks = launch_blocks(argv);
+    let before = BASES.with(|b| b.replace(&raw const blocks));
     let mut seen = std::collections::BTreeMap::new();
     for i in 0..items {
         let it = *its.add(i);
@@ -6245,7 +6357,7 @@ pub unsafe fn records(argv: *const *const u8, items: usize) -> Vec<Record> {
         }
     }
     let arena = counts as *mut i64;
-    seen.into_iter()
+    let out = seen.into_iter()
         .map(|(x, kind)| {
             let j = &(*jobs.add(x as usize)).job();
             let jw = |k: usize| j.at[k];
@@ -6255,7 +6367,9 @@ pub unsafe fn records(argv: *const *const u8, items: usize) -> Vec<Record> {
             let kept = (kind == PK_ROW_TEXT && !j.vc.is_null() && !j.p.is_null()).then(|| (j.vc as *const u8, *j.p.add(5)));
             Record { kind, job: x, stage: j.s, l: pick(jw(4), j.l as *mut i64), o: pick(jw(5), j.o), r: j.r as *const u8, rf: j.rf, totals: j.totals, counters: j.counters, d: j.d, a: j.a, f: j.f, witness, auto, kept }
         })
-        .collect()
+        .collect();
+    BASES.with(|b| b.set(before));
+    out
 }
 
 #[cfg(test)]

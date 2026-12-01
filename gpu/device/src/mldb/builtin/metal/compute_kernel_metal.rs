@@ -176,8 +176,7 @@ fn get_kernel_type_from_data_type(data_type: MTLDataType) -> Result<KernelBaseTy
         ULong2 => basic("u64", 8, &[2]),
         ULong3 => basic("u64", 8, &[3]),
         ULong4 => basic("u64", 8, &[4]),
-        // A device pointer a structure holds (a directory's tape): its address, which the host writes
-        // (`Buffer::device_address`), as the CUDA and CPU shims' rows give it.
+        // A pointer a structure holds: 8 bytes in its layout. None is written to device memory (decision 0749).
         Pointer => basic("u64", 8, &[1]),
         other => return Err(format!("getKernelTypeFromDataType: unknown type {other:?}")),
     })

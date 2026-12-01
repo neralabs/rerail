@@ -10050,6 +10050,7 @@ dependencies = [
  "rerail-clif",
  "rerail-reads",
  "rerail-simd",
+ "rerail-ukl-rust",
 ]
 
 [[package]]

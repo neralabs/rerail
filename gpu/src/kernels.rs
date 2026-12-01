@@ -330,6 +330,9 @@ impl Program {
     }
 }
 
+/// The most block slots a kernel binds (`UKL_BLOCK_SLOTS`, `<ukl/blocks.h>`).
+pub const BLOCK_SLOTS: usize = 20;
+
 /// One launch of a kernel on a queue, its arguments bound by name. The first binding that fails is the launch's error.
 pub struct Launch<'a, B: GridBindContext> {
     function: &'a ComputeFunction,
@@ -396,13 +399,30 @@ impl<B: GridBindContext> Launch<'_, B> {
         self
     }
 
-    /// A buffer the kernel reaches through an address another buffer holds (`Buffer::device_address`).
+    /// The blocks the kernel reaches by reference (`<ukl/blocks.h>`, decision 0749), by slot: `blk0` is
+    /// `blocks[0]`, a slot past them bound to slot 0's, and `row` their descriptors' row (`blkd`: two words a slot of
+    /// `BLOCK_SLOTS`, each block's descriptor and its buffer's offset from its first byte; 0 past the used slots).
+    pub fn blocks(mut self, blocks: &[&BufferRef], row: &BufferRef) -> Self {
+        // The kernel's slots: `UKL_BLOCKS` (20), `UKL_BLOCKS8` or `UKL_BLOCKS3`.
+        let slots = (0..BLOCK_SLOTS).take_while(|k| self.function.get_argument_info().iter().any(|a| a.name == format!("blk{k}"))).count();
+        if blocks.is_empty() || blocks.len() > slots {
+            self.error.get_or_insert(format!("{} blocks: the kernel binds 1 to {slots}", blocks.len()));
+            return self;
+        }
+        for k in 0..slots {
+            self = self.buffer(&format!("blk{k}"), blocks.get(k).unwrap_or(&blocks[0]));
+        }
+        self.buffer("blkd", row)
+    }
+
+    /// A buffer the launch's work holds but does not bind: resident with it (Metal's `useResource`) and kept until it
+    /// completes. No kernel reaches a buffer through an address another holds (decision 0749).
     pub fn uses(mut self, buffer: &BufferRef) -> Self {
         self.ctx.use_buffer(buffer);
         self
     }
 
-    /// `uses` of a buffer the kernel only reads through the address (a view's directory, a slab).
+    /// `uses` of a buffer the launch's work only reads (a slab its rows name).
     pub fn uses_read(mut self, buffer: &BufferRef) -> Self {
         self.ctx.use_buffer_read(buffer);
         self

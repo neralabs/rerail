@@ -1,6 +1,6 @@
 // The preprocessor's evaluator over tapes (decision 0436): plain MSL passes over a unit's files,
 // each a source's bytes and its preprocessor tape (format 16, decision 0468 §1), both where the
-// slab residency placed them: `data` is the unit's table of bases (decision 0740), through which
+// slab residency placed them: `data` is the unit's blocks (decisions 0740, 0749), against which
 // each view's references (its tape's, its source's) are resolved, and `files` their views (`DocView`,
 // the residency's layout). The tape is read through the reads
 // written once in CLIF (decision 0310; `<ukl/reads/tape.h>`, their kernels' copy, 0524), each node where it lies: nothing is
@@ -16,11 +16,12 @@
 // (`at`, its block's descriptor `at_high`).
 typedef DocView PpFile;
 
-// The table of bases: word `d` is descriptor `d`'s block's base.
-typedef struct PpBase { UKL_GLOBAL const uint8_t* p; } PpBase;
+#include <ukl/blocks.h>
+// The unit's blocks (decision 0749): the launch's own (`UKL_BLOCKS`), in registers, never in memory a buffer holds.
+typedef UKL_PRIVATE const UklBlocks* PpData;
 
-// A file's first byte, its reference resolved through `data`.
-UKL_INLINE UKL_GLOBAL const uint8_t* pf_doc(UKL_GLOBAL const uint8_t* data, PpFile f) { return ((UKL_GLOBAL const PpBase*)data)[f.at_high].p + f.at; }
+// A file's first byte, its reference resolved against the blocks.
+UKL_INLINE UKL_GLOBAL const uint8_t* pf_doc(PpData data, PpFile f) { return (UKL_GLOBAL const uint8_t*)ukl_block_in(data, f.at_high) + f.at; }
 
 // The tape's kinds the passes read (`rerail_c_pp::tape`).
 #define K_IDENTIFIER (28u)
@@ -35,7 +36,7 @@ typedef struct Tape {
     UKL_GLOBAL const uint8_t* codes;
 } Tape;
 
-UKL_INLINE Tape tape_at(UKL_GLOBAL const uint8_t* data, UKL_GLOBAL const PpFile* files, uint32_t f) {
+UKL_INLINE Tape tape_at(PpData data, UKL_GLOBAL const PpFile* files, uint32_t f) {
     Tape t;
     t.v = files + f;
     t.d = pf_doc(data, *t.v);
@@ -46,7 +47,7 @@ UKL_INLINE Tape tape_at(UKL_GLOBAL const uint8_t* data, UKL_GLOBAL const PpFile*
 
 // A file's source's first byte: its own reference (`source`, `source_high`) resolved through `data`,
 // 16-byte aligned in its slab (where a name's words are read from, `name_key`).
-UKL_INLINE UKL_GLOBAL const uint8_t* pf_src(UKL_GLOBAL const uint8_t* data, PpFile f) { return ((UKL_GLOBAL const PpBase*)data)[f.source_high].p + f.source; }
+UKL_INLINE UKL_GLOBAL const uint8_t* pf_src(PpData data, PpFile f) { return (UKL_GLOBAL const uint8_t*)ukl_block_in(data, f.source_high) + f.source; }
 
 
 // The tape's reads are calls (`UKL_ONCE`), compiled once: inlined at each of their ~600 sites
@@ -56,15 +57,15 @@ UKL_INLINE UKL_GLOBAL const uint8_t* pf_src(UKL_GLOBAL const uint8_t* data, PpFi
 // Node `i`'s key: its code's kind and field (`kind | field << 10`; a preprocessor tape's codes
 // have no flags), from its number in the language's table (`DeviceCode`s, 24 bytes each).
 UKL_ONCE uint32_t node_key(Tape t, uint32_t i) {
-    UKL_GLOBAL const uint16_t* c = (UKL_GLOBAL const uint16_t*)(t.codes + 24u * clif_tape_number(t.d, (UKL_GLOBAL const uint32_t*)t.v, i));
+    UKL_GLOBAL const uint16_t* c = (UKL_GLOBAL const uint16_t*)(t.codes + 24u * clif_tape_number(t.d, (UKL_GLOBAL const uint32_t*)t.v, t.d, i));
     return ((uint32_t)(c[0])) | ((uint32_t)(c[1])) << 10;
 }
 UKL_INLINE uint32_t node_kind(Tape t, uint32_t i) { return node_key(t, i) & 0x3ffu; }
-UKL_ONCE uint32_t node_size(Tape t, uint32_t i) { return clif_tape_size(t.d, (UKL_GLOBAL const uint32_t*)t.v, i); }
-UKL_ONCE uint32_t node_start(Tape t, uint32_t i) { return clif_tape_start(t.d, (UKL_GLOBAL const uint32_t*)t.v, i); }
-UKL_ONCE uint32_t node_end(Tape t, uint32_t i) { return clif_tape_end(t.d, (UKL_GLOBAL const uint32_t*)t.v, i); }
+UKL_ONCE uint32_t node_size(Tape t, uint32_t i) { return clif_tape_size(t.d, (UKL_GLOBAL const uint32_t*)t.v, t.d, i); }
+UKL_ONCE uint32_t node_start(Tape t, uint32_t i) { return clif_tape_start(t.d, (UKL_GLOBAL const uint32_t*)t.v, t.d, i); }
+UKL_ONCE uint32_t node_end(Tape t, uint32_t i) { return clif_tape_end(t.d, (UKL_GLOBAL const uint32_t*)t.v, t.d, i); }
 // The line (from 0) of byte `x` of the file: by its tape's newline index.
-UKL_INLINE uint32_t tape_line_of(Tape t, uint32_t x) { return clif_tape_line(t.d, (UKL_GLOBAL const uint32_t*)t.v, x); }
+UKL_INLINE uint32_t tape_line_of(Tape t, uint32_t x) { return clif_tape_line(t.d, (UKL_GLOBAL const uint32_t*)t.v, t.d, x); }
 
 // --- The unit's nodes: a count a file, a prefix sum, a node's file --------------------------------
 
@@ -162,7 +163,7 @@ UKL_INLINE uint64_t name_key(PP_GLOBAL const uint64_t* d, uint32_t a, uint32_t l
 #define KEY_PUNCT (0x100ul)
 // Each identifier leaf's key, a one-byte punctuator's its byte's (`KEY_PUNCT`), 0 for every other
 // node: one thread a node of the unit.
-UKL_INLINE void pp_names(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* total, PP_GLOBAL uint64_t* keys, uint32_t n_files, uint32_t g) {
+UKL_INLINE void pp_names(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* total, PP_GLOBAL uint64_t* keys, uint32_t n_files, uint32_t g) {
     if (g >= total[0]) return;
     uint32_t f = file_of(bases, n_files, g);
     Tape t = tape_at(data, files, f);
@@ -180,7 +181,7 @@ UKL_INLINE void pp_names(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_
 }
 
 // For tests: each node of the unit as the reader gives it (key, start, end, size).
-UKL_INLINE void pp_nodes(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* total, PP_GLOBAL uint32_t* out, uint32_t n_files, uint32_t g) {
+UKL_INLINE void pp_nodes(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* total, PP_GLOBAL uint32_t* out, uint32_t n_files, uint32_t g) {
     if (g >= total[0]) return;
     uint32_t f = file_of(bases, n_files, g);
     Tape t = tape_at(data, files, f);
@@ -238,7 +239,7 @@ UKL_INLINE uint32_t pp_latest(PP_GLOBAL const uint64_t* keys, uint32_t n, uint32
 
 // Each node's flags: a row's, a group's; a group's depth events (+1 after its node, -1 past its
 // end: `dev`, words that wrap); and the text map's seed (an interior node's place).
-UKL_INLINE void pp_node_flags(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* total, PP_GLOBAL uint32_t* dflag, PP_GLOBAL uint32_t* gflag, PP_GLOBAL uint32_t* dev, PP_GLOBAL uint32_t* owner_in, uint32_t n_files, uint32_t g) {
+UKL_INLINE void pp_node_flags(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* total, PP_GLOBAL uint32_t* dflag, PP_GLOBAL uint32_t* gflag, PP_GLOBAL uint32_t* dev, PP_GLOBAL uint32_t* owner_in, uint32_t n_files, uint32_t g) {
     uint32_t n = total[0];
     if (g >= n) return;
     uint32_t f = file_of(bases, n_files, g);
@@ -259,7 +260,7 @@ UKL_INLINE void pp_node_flags(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const u
 
 // Each node's arm flag (an arm's kind inside a group), its text flag (a leaf of a text line), and a
 // group's key (its depth, its place) at its rank.
-UKL_INLINE void pp_node_depths(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* total, PP_GLOBAL const uint32_t* depth, PP_GLOBAL const uint32_t* dev, PP_GLOBAL const uint32_t* gflag, PP_GLOBAL const uint32_t* grank, PP_GLOBAL const uint32_t* owner, PP_GLOBAL uint32_t* aflag, PP_GLOBAL uint32_t* tflag, PP_GLOBAL uint64_t* gkeys, uint32_t n_files, uint32_t g) {
+UKL_INLINE void pp_node_depths(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* total, PP_GLOBAL const uint32_t* depth, PP_GLOBAL const uint32_t* dev, PP_GLOBAL const uint32_t* gflag, PP_GLOBAL const uint32_t* grank, PP_GLOBAL const uint32_t* owner, PP_GLOBAL uint32_t* aflag, PP_GLOBAL uint32_t* tflag, PP_GLOBAL uint64_t* gkeys, uint32_t n_files, uint32_t g) {
     if (g >= total[0]) return;
     uint32_t f = file_of(bases, n_files, g);
     Tape t = tape_at(data, files, f);
@@ -294,7 +295,7 @@ UKL_INLINE uint32_t pp_arm_of(PP_GLOBAL const uint64_t* akeys, uint32_t n_arms, 
 // Each directive's row at its rank: its node, kind and text before it; an arm's group (its
 // chain's), the group it opens and its chain (its group's rank in the file); an `#endif`'s its
 // chain's group; any other's the group it is read in.
-UKL_INLINE void pp_rows(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* total, PP_GLOBAL const uint32_t* dflag, PP_GLOBAL const uint32_t* drank, PP_GLOBAL const uint32_t* depth, PP_GLOBAL const uint32_t* dev, PP_GLOBAL const uint32_t* trank, PP_GLOBAL const uint32_t* arank, PP_GLOBAL const uint32_t* grank, PP_GLOBAL const uint64_t* akeys, PP_GLOBAL const uint32_t* n_arms, PP_GLOBAL const uint64_t* gkeys, PP_GLOBAL const uint32_t* n_groups, PP_GLOBAL PpDir* rows, uint32_t n_files, uint32_t g) {
+UKL_INLINE void pp_rows(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint32_t* total, PP_GLOBAL const uint32_t* dflag, PP_GLOBAL const uint32_t* drank, PP_GLOBAL const uint32_t* depth, PP_GLOBAL const uint32_t* dev, PP_GLOBAL const uint32_t* trank, PP_GLOBAL const uint32_t* arank, PP_GLOBAL const uint32_t* grank, PP_GLOBAL const uint64_t* akeys, PP_GLOBAL const uint32_t* n_arms, PP_GLOBAL const uint64_t* gkeys, PP_GLOBAL const uint32_t* n_groups, PP_GLOBAL PpDir* rows, uint32_t n_files, uint32_t g) {
     if (g >= total[0] || dflag[g] == 0u) return;
     uint32_t f = file_of(bases, n_files, g);
     Tape t = tape_at(data, files, f);
@@ -371,7 +372,7 @@ UKL_INLINE void pp_guards(PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint3
 #define PK_PRAGMA_TEXT (40u)
 
 // Whether leaf `j`'s bytes are the `n` bytes of `w`.
-UKL_INLINE bool pp_leaf_is(Tape t, UKL_GLOBAL const uint8_t* data, PpFile f, uint32_t j, UKL_PRIVATE const uint8_t* w, uint32_t n) {
+UKL_INLINE bool pp_leaf_is(Tape t, PpData data, PpFile f, uint32_t j, UKL_PRIVATE const uint8_t* w, uint32_t n) {
     uint32_t s = node_start(t, j);
     if (node_end(t, j) - s != n) return false;
     for (uint32_t k = 0u; k < n; k++)
@@ -380,7 +381,7 @@ UKL_INLINE bool pp_leaf_is(Tape t, UKL_GLOBAL const uint8_t* data, PpFile f, uin
 }
 
 // A pragma's act, and the key of a push's or pop's name (the string's bytes inside its quotes).
-UKL_INLINE uint32_t pp_pragma_act(Tape t, UKL_GLOBAL const uint8_t* data, PpFile f, uint32_t node, UKL_PRIVATE uint64_t* key) {
+UKL_INLINE uint32_t pp_pragma_act(Tape t, PpData data, PpFile f, uint32_t node, UKL_PRIVATE uint64_t* key) {
     uint32_t end = node + node_size(t, node), j = node + 3u;
     if (j >= end || node_kind(t, j) != PK_PRAGMA_TEXT) return A_NONE;
     uint32_t te = j + node_size(t, j), w = j + 1u;
@@ -399,7 +400,7 @@ UKL_INLINE uint32_t pp_pragma_act(Tape t, UKL_GLOBAL const uint8_t* data, PpFile
     return act;
 }
 
-UKL_INLINE void pp_dir_keys(UKL_GLOBAL const PpFile* files, UKL_GLOBAL const uint8_t* data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL const PpDir* rows, PP_GLOBAL uint64_t* dir_keys, PP_GLOBAL uint32_t* acts, uint32_t n_files, uint32_t r) {
+UKL_INLINE void pp_dir_keys(UKL_GLOBAL const PpFile* files, PpData data, PP_GLOBAL const uint32_t* bases, PP_GLOBAL const uint64_t* keys, PP_GLOBAL const uint32_t* dir_bases, PP_GLOBAL const uint32_t* dir_total, PP_GLOBAL const PpDir* rows, PP_GLOBAL uint64_t* dir_keys, PP_GLOBAL uint32_t* acts, uint32_t n_files, uint32_t r) {
     if (r >= dir_total[0]) return;
     uint32_t f = file_of(dir_bases, n_files, r);
     Tape t = tape_at(data, files, f);

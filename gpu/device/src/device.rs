@@ -23,9 +23,9 @@ mod native {
         alloc_uninitialized_array_sync, gpu_seconds_awaited, transfer_to_device_immutable, transfer_to_host_sync, wrap_host_memory, MetalComputeEvent as Event,
         MetalComputeFunction as Function, MetalComputeFunctionLibrary as Library, MetalComputeQueue as Queue,
     };
-    /// The kernels' address of a buffer's first byte.
-    pub fn device_address(b: &Buffer) -> Option<u64> {
-        Some(b.gpu_address())
+    /// Whether two Metal buffers are one: the same object, not two wraps of the same pages.
+    pub fn same(a: &Buffer, b: &Buffer) -> bool {
+        std::ptr::eq::<metal::BufferRef>(&**a, &**b)
     }
     pub type Device = metal::Device;
     pub type Buffer = metal::Buffer;
@@ -47,9 +47,9 @@ mod native {
         CudaComputeEvent as Event, CudaComputeFunction as Function, CudaComputeFunctionLibrary as Library, CudaComputeQueue as Queue, CudaDevice as Device,
         CudaQueueRoot as QueueRoot, CudaSharedEvent as SharedEvent,
     };
-    /// The kernels' address of a buffer's first byte.
-    pub fn device_address(b: &Buffer) -> Option<u64> {
-        Some(b.device_address())
+    /// Whether two buffers are one: the same allocation, not two over the same memory.
+    pub fn same(a: &Buffer, b: &Buffer) -> bool {
+        a.same(b)
     }
     /// CUDA, or HIP where the process opened AMD's driver (`compute_kernel_cuda::Vendor`).
     pub fn name() -> &'static str {
@@ -92,6 +92,12 @@ pub fn simd_width() -> u32 {
     crate::shared::get().map_or(32, |s| s.device.simd_width())
 }
 
+/// The most threads one threadgroup barrier spans in the process's device's kernels shaped by it
+/// (`UKL_MAX_BARRIER_WIDTH`): the join kernels' threadgroup, a scan's and a radix tile's threads.
+pub fn max_barrier_width() -> u32 {
+    crate::shared::get().map_or(256, |s| s.device.max_barrier_width())
+}
+
 /// The most threads a threadgroup of the process's device can have.
 pub fn max_threadgroup() -> u32 {
     crate::shared::get().map_or(1024, |s| s.device.max_threadgroup())
@@ -109,18 +115,12 @@ pub fn backend() -> &'static str {
     }
 }
 
-/// Whether the process's device is Metal's (Apple's GPUs), where a join program's kernels are compiled call-free
-/// (decision 0641: on the M3, an indirect dispatch of a pipeline that makes calls hung the GPU).
-pub fn is_metal() -> bool {
-    cfg!(target_os = "macos") && matches!(crate::shared::get().map(|s| &s.device), Some(Device::Native(_)))
-}
-
 /// A buffer as the CPU's: its own, or another backend's host memory by its address (a pooled lease, a block's
 /// slab), which the host device's work reads in place (decision 0353: no copy).
 fn on_cpu(b: &Buffer) -> cpu::CpuBuffer {
-    match b {
-        Buffer::Cpu(c) => c.clone(),
-        b => {
+    match &b.whole {
+        Whole::Cpu(c) if b.at == 0 && b.len == c.length() => c.clone(),
+        _ => {
             let at = b.contents().cast::<u8>();
             assert!(!at.is_null(), "a buffer the host cannot address bound to the CPU's work");
             // SAFETY: the buffer outlives the work, as its own would (the caller's binds hold it).
@@ -130,12 +130,11 @@ fn on_cpu(b: &Buffer) -> cpu::CpuBuffer {
 }
 
 /// `b` as `device` binds it: a CPU device's wrap of another backend's host memory by its address (`on_cpu`), else
-/// `b` itself. What a buffer's address (`Buffer::device_address`) is on that device: a pooled lease of the process's
-/// GPU bound by the host's work is its host address there.
+/// `b` itself: a pooled lease of the process's GPU bound by the host's work is its host memory there.
 pub fn on_device(device: &Device, b: &Buffer) -> Buffer {
-    match (device, b) {
-        (Device::Cpu(_), Buffer::Cpu(_)) | (Device::Native(_), _) | (Device::OpenCl(_), _) => b.clone(),
-        (Device::Cpu(_), b) => Buffer::Cpu(on_cpu(b)),
+    match (device, &b.whole) {
+        (Device::Cpu(_), Whole::Cpu(_)) | (Device::Native(_), _) | (Device::OpenCl(_), _) => b.clone(),
+        (Device::Cpu(_), _) => Buffer::from(Whole::Cpu(on_cpu(b))),
     }
 }
 
@@ -213,6 +212,16 @@ impl Device {
         }
     }
 
+    /// The most threads one threadgroup barrier spans in its kernels shaped by it (`UKL_MAX_BARRIER_WIDTH`, ukl/backend.h):
+    /// OpenCL's as its SIMD groups need (`ClDevice::max_barrier_width`); 256 on every other backend, whose kernels are
+    /// built ahead for their target (CUDA's, Metal's) or are the CPU's.
+    pub fn max_barrier_width(&self) -> u32 {
+        match self {
+            Device::OpenCl(d) => d.max_barrier_width(),
+            _ => 256,
+        }
+    }
+
     /// The lanes of the device's SIMD groups, as its kernels are compiled (`UKL_SIMD_WIDTH`).
     pub fn simd_width(&self) -> u32 {
         match self {
@@ -236,25 +245,6 @@ impl Device {
             #[cfg(target_os = "macos")]
             Device::Native(_) => 0,
             Device::Cpu(_) | Device::OpenCl(_) => 0,
-        }
-    }
-
-    /// Whether every buffer has a kernels' address (`Buffer::device_address`), memory wrapped in place too: every
-    /// backend's, OpenCL's where its opening's check passed (its addresses read by a kernel, `ClDevice::has_addresses`).
-    pub fn has_addresses(&self) -> bool {
-        match self {
-            Device::OpenCl(d) => d.has_addresses(),
-            _ => true,
-        }
-    }
-
-    /// Whether the buffers it allocates have a kernels' address (not memory wrapped in place): every backend's, and
-    /// OpenCL's where its addresses are read by a kernel, or are Intel's unified shared memory's
-    /// (`ClDevice::allocations_have_addresses`).
-    pub fn allocations_have_addresses(&self) -> bool {
-        match self {
-            Device::OpenCl(d) => d.allocations_have_addresses(),
-            _ => true,
         }
     }
 
@@ -332,60 +322,139 @@ impl Device {
     }
 }
 
-/// Memory the host and the kernels read in place.
+/// A block's memory as a backend holds it: one buffer, the only one the kernels ever bind for that memory (decision
+/// 0749: a kernel is passed whole blocks, each one buffer, and reaches inside them by offsets).
 #[derive(Clone)]
-pub enum Buffer {
+pub enum Whole {
     Native(native::Buffer),
     Cpu(cpu::CpuBuffer),
     OpenCl(cl::ClBuffer),
 }
 
+impl Whole {
+    fn contents(&self) -> *mut std::ffi::c_void {
+        match self {
+            Whole::Native(b) => b.contents(),
+            Whole::Cpu(b) => b.contents(),
+            Whole::OpenCl(b) => b.contents(),
+        }
+    }
+
+    fn length(&self) -> u64 {
+        match self {
+            Whole::Native(b) => b.length(),
+            Whole::Cpu(b) => b.length(),
+            Whole::OpenCl(b) => b.length(),
+        }
+    }
+}
+
+/// Memory the host and the kernels read in place: bytes `at..at + len` of a block's one buffer (`Whole`). A kernel
+/// binds the block's buffer at `at`, never a buffer of its own over these bytes, so no memory is ever reached by two
+/// buffers (decision 0749: on Metal two wraps of the same pages are two resources, which no hazard orders): a pooled
+/// lease is a range of its region's block (`rerail_accel::gpu::shared`), and a buffer made whole is the range of all
+/// of it.
+#[derive(Clone)]
+pub struct Buffer {
+    whole: Whole,
+    at: u64,
+    len: u64,
+}
+
 pub type BufferRef = Buffer;
+
+impl From<Whole> for Buffer {
+    fn from(whole: Whole) -> Buffer {
+        let len = whole.length();
+        Buffer { whole, at: 0, len }
+    }
+}
 
 impl std::fmt::Debug for Buffer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Buffer::Native(_) => write!(f, "Buffer({} bytes)", self.length()),
-            Buffer::Cpu(b) => b.fmt(f),
-            Buffer::OpenCl(b) => b.fmt(f),
+        match &self.whole {
+            Whole::Native(_) => write!(f, "Buffer({} bytes at {})", self.len, self.at),
+            Whole::Cpu(b) => write!(f, "{b:?} at {}, {} bytes", self.at, self.len),
+            Whole::OpenCl(b) => write!(f, "{b:?} at {}, {} bytes", self.at, self.len),
         }
     }
 }
 
 impl Buffer {
+    /// Bytes `at..at + len` of this buffer, as a buffer: the same block's buffer, bound at their offset.
+    pub fn range(&self, at: u64, len: u64) -> Buffer {
+        assert!(at + len <= self.len, "a range at {at}, {len} bytes, of a {}-byte buffer", self.len);
+        Buffer { whole: self.whole.clone(), at: self.at + at, len }
+    }
+
+    /// The block's buffer this is a range of, all of it.
+    pub fn whole(&self) -> Buffer {
+        Buffer::from(self.whole.clone())
+    }
+
+    /// Its offset in its block's buffer (`whole`).
+    pub fn offset(&self) -> u64 {
+        self.at
+    }
+
+    /// Whether it is the CPU device's own memory.
+    pub fn is_cpu(&self) -> bool {
+        matches!(self.whole, Whole::Cpu(_))
+    }
+
     pub fn contents(&self) -> *mut std::ffi::c_void {
-        match self {
-            Buffer::Native(b) => b.contents(),
-            Buffer::Cpu(b) => b.contents(),
-            Buffer::OpenCl(b) => b.contents(),
+        let p = self.whole.contents();
+        if p.is_null() {
+            return p;
         }
+        // SAFETY: within the whole buffer's host mapping (`range` checks the bounds).
+        unsafe { p.cast::<u8>().add(self.at as usize).cast() }
     }
 
     pub fn length(&self) -> u64 {
-        match self {
-            Buffer::Native(b) => b.length(),
-            Buffer::Cpu(b) => b.length(),
-            Buffer::OpenCl(b) => b.length(),
+        self.len
+    }
+
+    /// Whether `other` is this buffer: a range of the same block's buffer (the same object, not another over the
+    /// same memory) at the same offset and length. A buffer has no address the engine reads (decision 0749): identity
+    /// is this, a place is a reference (`rerail_blocks::descriptor`).
+    pub fn same(&self, other: &Buffer) -> bool {
+        let whole = match (&self.whole, &other.whole) {
+            (Whole::Native(a), Whole::Native(b)) => native::same(a, b),
+            (Whole::Cpu(a), Whole::Cpu(b)) => a.same(b),
+            (Whole::OpenCl(a), Whole::OpenCl(b)) => a.same(b),
+            _ => false,
+        };
+        whole && self.at == other.at && self.len == other.len
+    }
+
+    /// Whether a kernel reaches the blocks' buffers of `self` and `other` (`whole`) through one mapping of their
+    /// memory, so that a write through one is seen through the other within a launch. Yes for the same buffer, and
+    /// for two buffers over the same memory where the device follows the host's (or its own) one address for it: the
+    /// CPU's, CUDA's. Two Metal buffers over the same pages are two resources, which no hazard orders, and an OpenCL
+    /// device may keep an image of each buffer: not one mapping. The address is the device layer's own, never given
+    /// out (decision 0749).
+    pub fn one_mapping(&self, other: &Buffer) -> bool {
+        match (&self.whole, &other.whole) {
+            (Whole::Cpu(a), Whole::Cpu(b)) => a.contents() == b.contents(),
+            #[cfg(not(target_os = "macos"))]
+            (Whole::Native(a), Whole::Native(b)) => a.device_address() == b.device_address(),
+            #[cfg(target_os = "macos")]
+            (Whole::Native(a), Whole::Native(b)) => native::same(a, b),
+            (Whole::OpenCl(a), Whole::OpenCl(b)) => a.same(b),
+            _ => false,
         }
     }
 
-    /// The kernels' address of the buffer's first byte, for a pointer that a buffer holds (a directory of tapes, a
-    /// view's rows): Metal's GPU address, CUDA's device pointer, the host's on the CPU, an OpenCL host allocation's
-    /// (Intel's unified shared memory), else the one a kernel reads (`ClBuffer::address`). `None` on an OpenCL
-    /// device whose opening's check failed, whose kernels follow no pointer a buffer holds.
-    pub fn device_address(&self) -> Option<u64> {
-        match self {
-            Buffer::Native(b) => native::device_address(b),
-            Buffer::Cpu(b) => Some(b.device_address()),
-            Buffer::OpenCl(b) => b.address(),
-        }
-    }
-
-    /// The Metal buffer, when the process's device is Metal.
+    /// The Metal buffer, when the process's device is Metal and this is all of it (a range is bound at its offset,
+    /// through the device layer alone).
     #[cfg(target_os = "macos")]
     pub fn metal(&self) -> Option<&metal::Buffer> {
-        match self {
-            Buffer::Native(b) => Some(b),
+        match &self.whole {
+            Whole::Native(b) => {
+                assert!(self.at == 0 && self.len == b.length(), "a range of a block's buffer used as a Metal buffer of its own (decision 0749)");
+                Some(b)
+            }
             _ => None,
         }
     }
@@ -495,20 +564,25 @@ impl ComputeQueue {
 
     pub fn enqueue_copy_from_host(&self, dst: &Buffer, dst_offset: u64, bytes: &[u8]) {
         self.sees(dst, true, "a copy from the host");
-        match (&self.kind, dst) {
-            (QueueKind::Native(q), Buffer::Native(d)) => q.enqueue_copy_from_host(d, dst_offset, bytes),
-            (QueueKind::Cpu(q), d) => q.enqueue_copy_from_host(&on_cpu(d), dst_offset, bytes),
-            (QueueKind::OpenCl(q), Buffer::OpenCl(d)) => q.enqueue_copy_from_host(d, dst_offset, bytes),
+        let at = dst.at + dst_offset;
+        match (&self.kind, &dst.whole) {
+            (QueueKind::Native(q), Whole::Native(d)) => q.enqueue_copy_from_host(d, at, bytes),
+            (QueueKind::Cpu(q), _) => q.enqueue_copy_from_host(&on_cpu(dst), dst_offset, bytes),
+            (QueueKind::OpenCl(q), Whole::OpenCl(d)) => q.enqueue_copy_from_host(d, at, bytes),
             _ => other(),
         }
     }
 
     pub fn enqueue_fill_array<T: crate::Pod>(&self, dst: &Buffer, value: &T, offset: usize, count: Option<usize>) {
         self.sees(dst, true, "a fill");
-        match (&self.kind, dst) {
-            (QueueKind::Native(q), Buffer::Native(d)) => q.enqueue_fill_array(d, value, offset, count),
-            (QueueKind::Cpu(q), d) => q.enqueue_fill_array(&on_cpu(d), value, offset, count),
-            (QueueKind::OpenCl(q), Buffer::OpenCl(d)) => q.enqueue_fill_array(d, value, offset, count),
+        // In the block's buffer: past the range's offset, to its end at most.
+        let size = std::mem::size_of::<T>();
+        assert!((dst.at as usize).is_multiple_of(size), "a fill of a range not at a multiple of its value's size");
+        let (from, n) = (dst.at as usize / size + offset, Some(count.unwrap_or(dst.len as usize / size - offset)));
+        match (&self.kind, &dst.whole) {
+            (QueueKind::Native(q), Whole::Native(d)) => q.enqueue_fill_array(d, value, from, n),
+            (QueueKind::Cpu(q), _) => q.enqueue_fill_array(&on_cpu(dst), value, offset, count),
+            (QueueKind::OpenCl(q), Whole::OpenCl(d)) => q.enqueue_fill_array(d, value, from, n),
             _ => other(),
         }
     }
@@ -516,10 +590,11 @@ impl ComputeQueue {
     pub fn enqueue_copy_between_device_regions(&self, src: &Buffer, dst: &Buffer, src_offset: u64, dst_offset: u64, length: u64) {
         self.sees(src, false, "a copy's source");
         self.sees(dst, true, "a copy's destination");
-        match (&self.kind, src, dst) {
-            (QueueKind::Native(q), Buffer::Native(s), Buffer::Native(d)) => q.enqueue_copy_between_device_regions(s, d, src_offset, dst_offset, length),
-            (QueueKind::Cpu(q), s, d) => q.enqueue_copy_between_device_regions(&on_cpu(s), &on_cpu(d), src_offset, dst_offset, length),
-            (QueueKind::OpenCl(q), Buffer::OpenCl(s), Buffer::OpenCl(d)) => q.enqueue_copy_between_device_regions(s, d, src_offset, dst_offset, length),
+        let (so, dof) = (src.at + src_offset, dst.at + dst_offset);
+        match (&self.kind, &src.whole, &dst.whole) {
+            (QueueKind::Native(q), Whole::Native(s), Whole::Native(d)) => q.enqueue_copy_between_device_regions(s, d, so, dof, length),
+            (QueueKind::Cpu(q), _, _) => q.enqueue_copy_between_device_regions(&on_cpu(src), &on_cpu(dst), src_offset, dst_offset, length),
+            (QueueKind::OpenCl(q), Whole::OpenCl(s), Whole::OpenCl(d)) => q.enqueue_copy_between_device_regions(s, d, so, dof, length),
             _ => other(),
         }
     }
@@ -766,7 +841,7 @@ impl BindContext<'_> {
     fn sees(&self, arg_num: u64, buffer: &Buffer) {
         if let Some(w) = self.watch {
             let row = self.args.iter().find(|a| a.compute_function_arg_index == arg_num);
-            let write = row.is_none_or(|a| a.ty.access != MemoryRegionAccess::Read);
+            let write = row.is_none_or(GridComputeFunctionArgument::pins_written);
             w.reaches(buffer, write, if row.is_some() { "a kernel's buffer row" } else { "a kernel's row it does not declare" });
         }
     }
@@ -792,10 +867,14 @@ impl crate::compute_kernel_grid::GridBindContext for BindContext<'_> {
 
     fn set_buffer(&mut self, arg_num: u64, buffer: &BufferRef) {
         self.sees(arg_num, buffer);
-        match (&mut self.kind, buffer) {
-            (BindKind::Native(c), Buffer::Native(b)) => c.set_buffer(arg_num, b),
-            (BindKind::Cpu(c), b) => c.set_buffer(arg_num, &on_cpu(b)),
-            (BindKind::OpenCl(c), Buffer::OpenCl(b)) => c.set_buffer(arg_num, b),
+        // The block's one buffer, at the range's offset.
+        let at = buffer.at;
+        match (&mut self.kind, &buffer.whole) {
+            (BindKind::Native(c), Whole::Native(b)) if at == 0 => c.set_buffer(arg_num, b),
+            (BindKind::Native(c), Whole::Native(b)) => c.set_buffer_at(arg_num, b, at).expect("a range bound at its offset"),
+            (BindKind::Cpu(c), _) => c.set_buffer(arg_num, &on_cpu(buffer)),
+            (BindKind::OpenCl(c), Whole::OpenCl(b)) if at == 0 => c.set_buffer(arg_num, b),
+            (BindKind::OpenCl(c), Whole::OpenCl(b)) => c.set_buffer_at(arg_num, b, at).expect("a range bound at its offset"),
             _ => other(),
         }
     }
@@ -805,10 +884,11 @@ impl crate::compute_kernel_grid::GridBindContext for BindContext<'_> {
             return Err(format!("argument {arg_num} bound at byte {offset} of a {}-byte buffer", buffer.length()));
         }
         self.sees(arg_num, buffer);
-        match (&mut self.kind, buffer) {
-            (BindKind::Native(c), Buffer::Native(b)) => c.set_buffer_at(arg_num, b, offset),
-            (BindKind::Cpu(c), b) => c.set_buffer_at(arg_num, &on_cpu(b), offset),
-            (BindKind::OpenCl(c), Buffer::OpenCl(b)) => c.set_buffer_at(arg_num, b, offset),
+        let at = buffer.at + offset;
+        match (&mut self.kind, &buffer.whole) {
+            (BindKind::Native(c), Whole::Native(b)) => c.set_buffer_at(arg_num, b, at),
+            (BindKind::Cpu(c), _) => c.set_buffer_at(arg_num, &on_cpu(buffer), offset),
+            (BindKind::OpenCl(c), Whole::OpenCl(b)) => c.set_buffer_at(arg_num, b, at),
             _ => other(),
         }
     }
@@ -842,10 +922,11 @@ impl crate::compute_kernel_grid::GridBindContext for BindContext<'_> {
         if let Some(w) = self.watch {
             w.reaches(buffer, true, "a resident buffer");
         }
-        match (&mut self.kind, buffer) {
-            (BindKind::Native(c), Buffer::Native(b)) => c.use_buffer(b),
-            (BindKind::Cpu(c), b) => c.use_buffer(&on_cpu(b)),
-            (BindKind::OpenCl(c), Buffer::OpenCl(b)) => c.use_buffer(b),
+        // The whole block's buffer resident: the one resource for its memory.
+        match (&mut self.kind, &buffer.whole) {
+            (BindKind::Native(c), Whole::Native(b)) => c.use_buffer(b),
+            (BindKind::Cpu(c), _) => c.use_buffer(&on_cpu(buffer)),
+            (BindKind::OpenCl(c), Whole::OpenCl(b)) => c.use_buffer(b),
             _ => other(),
         }
     }
@@ -857,10 +938,11 @@ impl crate::compute_kernel_grid::GridBindContext for BindContext<'_> {
         if let Some(w) = self.watch {
             w.reaches(groups, false, "an indirect launch's counts");
         }
-        match (&mut self.kind, groups) {
-            (BindKind::Native(c), Buffer::Native(b)) => c.launch_indirect(b, offset, max_groups, block),
-            (BindKind::Cpu(c), b) => c.launch_indirect(&on_cpu(b), offset, max_groups, block),
-            (BindKind::OpenCl(c), Buffer::OpenCl(b)) => c.launch_indirect(b, offset, max_groups, block),
+        let at = groups.at + offset;
+        match (&mut self.kind, &groups.whole) {
+            (BindKind::Native(c), Whole::Native(b)) => c.launch_indirect(b, at, max_groups, block),
+            (BindKind::Cpu(c), _) => c.launch_indirect(&on_cpu(groups), offset, max_groups, block),
+            (BindKind::OpenCl(c), Whole::OpenCl(b)) => c.launch_indirect(b, at, max_groups, block),
             _ => other(),
         }
     }
@@ -876,14 +958,14 @@ impl crate::compute_kernel_grid::GridBindContext for BindContext<'_> {
 
     fn launch_tailed(&mut self, grid: &[u64], block: &[u64], tail: &mut Self, counts: &BufferRef, offset: u64, max_groups: &[u64], tail_block: &[u64]) -> Result<(), String> {
         #[cfg(not(target_os = "macos"))]
-        if let (BindKind::Native(c), BindKind::Native(t), Buffer::Native(b)) = (&mut self.kind, &mut tail.kind, counts) {
+        if let (BindKind::Native(c), BindKind::Native(t), Whole::Native(b)) = (&mut self.kind, &mut tail.kind, &counts.whole) {
             if !offset.is_multiple_of(4) || offset + 12 > counts.length() {
                 return Err(format!("a tail launch's counts at byte {offset} of a {}-byte buffer", counts.length()));
             }
             if let Some(w) = tail.watch {
                 w.reaches(counts, false, "a tail launch's counts");
             }
-            return c.launch_tailed(grid, block, t, b, offset, max_groups, tail_block);
+            return c.launch_tailed(grid, block, t, b, counts.at + offset, max_groups, tail_block);
         }
         self.launch(grid, block)?;
         tail.launch_indirect(counts, offset, max_groups, tail_block)
@@ -893,9 +975,9 @@ impl crate::compute_kernel_grid::GridBindContext for BindContext<'_> {
 /// `allocUninitializedArraySync`: memory for `length` elements (at least 16 bytes).
 pub fn alloc_uninitialized_array_sync<T>(device: &Device, length: usize) -> Buffer {
     match device {
-        Device::Native(d) => Buffer::Native(native::alloc_uninitialized_array_sync::<T>(d, length)),
-        Device::Cpu(d) => Buffer::Cpu(cpu::alloc_uninitialized_array_sync::<T>(d, length)),
-        Device::OpenCl(d) => Buffer::OpenCl(cl::alloc_uninitialized_array_sync::<T>(d, length)),
+        Device::Native(d) => Whole::Native(native::alloc_uninitialized_array_sync::<T>(d, length)).into(),
+        Device::Cpu(d) => Whole::Cpu(cpu::alloc_uninitialized_array_sync::<T>(d, length)).into(),
+        Device::OpenCl(d) => Whole::OpenCl(cl::alloc_uninitialized_array_sync::<T>(d, length)).into(),
     }
 }
 
@@ -908,9 +990,9 @@ pub fn alloc_uninitialized_array_sync<T>(device: &Device, length: usize) -> Buff
 pub unsafe fn wrap_host_memory(device: &Device, ptr: *mut u8, len: usize) -> Result<Buffer, String> {
     unsafe {
         Ok(match device {
-            Device::Native(d) => Buffer::Native(native::wrap_host_memory(d, ptr, len)?),
-            Device::Cpu(d) => Buffer::Cpu(cpu::wrap_host_memory(d, ptr, len)?),
-            Device::OpenCl(d) => Buffer::OpenCl(cl::wrap_host_memory(d, ptr, len)?),
+            Device::Native(d) => Whole::Native(native::wrap_host_memory(d, ptr, len)?).into(),
+            Device::Cpu(d) => Whole::Cpu(cpu::wrap_host_memory(d, ptr, len)?).into(),
+            Device::OpenCl(d) => Whole::OpenCl(cl::wrap_host_memory(d, ptr, len)?).into(),
         })
     }
 }
@@ -939,6 +1021,8 @@ enum ReservedKind {
     /// The host's pages, wrapped over the bytes mapped: every wrap made (the last the one the kernels use now), then
     /// the pages, unmapped after the wraps are dropped (field order).
     Wrapped(std::sync::Mutex<Vec<(Buffer, usize)>>, Device, std::sync::Arc<HostPages>),
+    /// An allocation of its first bytes: a discrete CUDA device's memory, which the host cannot map.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Fixed(usize),
 }
 
@@ -1050,7 +1134,7 @@ pub fn reserve(device: &Device, bytes: usize, mapped: usize, host_reads: bool) -
         Device::Native(d) => {
             if let Some(s) = crate::compute_kernel_metal::Sparse::new(d, bytes) {
                 s.map(d, mapped)?;
-                let buffer = Buffer::Native(s.buffer.clone());
+                let buffer = Buffer::from(Whole::Native(s.buffer.clone()));
                 return Ok(Reserved { buffer, kind: ReservedKind::Sparse(std::sync::Arc::new(s), d.clone()) });
             }
             // Without sparse buffers (they need Metal 4: none on macOS 15, the M3's): the host's address space wrapped
@@ -1070,14 +1154,16 @@ pub fn reserve(device: &Device, bytes: usize, mapped: usize, host_reads: bool) -
             }
             // SAFETY: the pages outlive the buffer: `Reserved` drops its buffer before them, and a clone of the buffer
             // a queue's work holds is let go before its `Reserved` (the engine holds both together).
-            let buffer = Buffer::Cpu(unsafe { cpu::wrap_host_memory(d, ptr, len)? });
+            let buffer = Buffer::from(Whole::Cpu(unsafe { cpu::wrap_host_memory(d, ptr, len)? }));
             Ok(Reserved { buffer, kind: ReservedKind::Host(pages, std::sync::atomic::AtomicUsize::new(mapped)) })
         }
-        // OpenCL where its kernels read a wrap's address (`Device::has_addresses`): the host's pages wrapped, as
-        // macOS 15's Metal's are, each `map` a larger wrap at another address. Before, a fixed allocation of its first
-        // bytes: a program's arena past them could only run again.
-        Device::OpenCl(d) if d.has_addresses() => wrapped(),
-        _ => Ok(Reserved { buffer: alloc_uninitialized_array_sync::<u8>(device, mapped), kind: ReservedKind::Fixed(mapped) }),
+        // OpenCL: the host's pages wrapped, as macOS 15's Metal's are, each `map` a larger wrap bound again by its
+        // block's reference (decision 0749). Before, where its kernels read no wrap's address, a fixed allocation of
+        // its first bytes: a program's arena past them could only run again.
+        Device::OpenCl(_) => wrapped(),
+        // A discrete CUDA device's memory, which the host cannot map: a fixed allocation of its first bytes.
+        #[cfg(not(target_os = "macos"))]
+        Device::Native(_) => Ok(Reserved { buffer: alloc_uninitialized_array_sync::<u8>(device, mapped), kind: ReservedKind::Fixed(mapped) }),
     }
 }
 
@@ -1178,18 +1264,26 @@ impl Reserved {
 /// `transferToDeviceImmutable`: memory holding `data`.
 pub fn transfer_to_device_immutable<T: crate::Pod>(device: &Device, data: &[T]) -> Buffer {
     match device {
-        Device::Native(d) => Buffer::Native(native::transfer_to_device_immutable(d, data)),
-        Device::Cpu(d) => Buffer::Cpu(cpu::transfer_to_device_immutable(d, data)),
-        Device::OpenCl(d) => Buffer::OpenCl(cl::transfer_to_device_immutable(d, data)),
+        Device::Native(d) => Whole::Native(native::transfer_to_device_immutable(d, data)).into(),
+        Device::Cpu(d) => Whole::Cpu(cpu::transfer_to_device_immutable(d, data)).into(),
+        Device::OpenCl(d) => Whole::OpenCl(cl::transfer_to_device_immutable(d, data)).into(),
     }
 }
 
 /// `transferToHostSync`: the first `length` elements (the work writing them must have completed).
 pub fn transfer_to_host_sync<T: crate::Pod + Clone>(buffer: &Buffer, length: usize) -> Vec<T> {
-    match buffer {
-        Buffer::Native(b) => native::transfer_to_host_sync(b, length),
-        Buffer::Cpu(b) => cpu::transfer_to_host_sync(b, length),
-        Buffer::OpenCl(b) => cl::transfer_to_host_sync(b, length),
+    if buffer.at != 0 {
+        // A range: read where it lies in the host's mapping.
+        assert!(length * std::mem::size_of::<T>() <= buffer.len as usize, "a read past its range");
+        let p = buffer.contents().cast::<T>();
+        assert!(!p.is_null(), "a range the host cannot address read by the host");
+        // SAFETY: within the range, whose work has completed.
+        return unsafe { std::slice::from_raw_parts(p, length).to_vec() };
+    }
+    match &buffer.whole {
+        Whole::Native(b) => native::transfer_to_host_sync(b, length),
+        Whole::Cpu(b) => cpu::transfer_to_host_sync(b, length),
+        Whole::OpenCl(b) => cl::transfer_to_host_sync(b, length),
     }
 }
 

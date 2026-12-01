@@ -98,11 +98,9 @@ impl Over {
     /// `v`, the view read through the other directory, made this placed relation's read.
     pub(super) fn apply(&self, v: &mut crate::code_rule_dsl::facts::vtab::ViewInPlace) -> Option<()> {
         match self {
-            // address (0740): a host address, read by the join programs on the host, never by a device
-            Over::Host(on) => v.dir = std::ptr::from_ref::<PlacedDir>(&**on.dir) as u64,
+            Over::Host(on) => v.dir = on.dir_ref()?,
             Over::Device(on) => {
-                // address (0740): the placed directory, made a reference by the encoder before any launch (`Binds::refer_words`)
-                v.dir = on.dir.device_address()?;
+                v.dir = on.dir_ref()?;
                 v.buffers.push((*on.dir).clone());
                 v.buffers.push(on.tail.clone());
             }
@@ -116,6 +114,28 @@ impl Over {
             Over::Host(on) => on.home.clone(),
             Over::Device(on) => on.home.clone(),
         }
+    }
+}
+
+/// A placed directory's reference (decision 0740): the block its ledger names at its first byte, and its offset there.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn placed_ref(at: *const u8) -> Option<rerail_blocks::descriptor::Ref> {
+    rerail_blocks::descriptor::of_address(at as usize)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl OnHost {
+    /// Its `PlacedDir`'s reference.
+    fn dir_ref(&self) -> Option<rerail_blocks::descriptor::Ref> {
+        placed_ref(std::ptr::from_ref::<PlacedDir>(&**self.dir).cast())
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl OnDevice {
+    /// Its `PlacedDir`'s reference: its buffer's bytes, which the host shares.
+    fn dir_ref(&self) -> Option<rerail_blocks::descriptor::Ref> {
+        placed_ref(self.dir.contents().cast::<u8>().cast_const())
     }
 }
 
@@ -245,16 +265,14 @@ impl Source for Places {
         let view_dir = v.dir_ref()?;
         if super::device_chunk::ViewsInPlace::read_on_host() {
             let on = self.host.get_or_init(|| self.on_host(view_dir, self.first())).as_ref()?;
-            // address (0740): a host address, read by the join programs on the host, never by a device
-            v.dir = std::ptr::from_ref::<PlacedDir>(&**on.dir) as u64;
+            v.dir = on.dir_ref()?;
             v.kind |= VIEW_PLACED;
             d.rows = self.len();
             d.home = on.home.clone();
             return Some(d);
         }
         let on = self.device.get_or_init(|| self.on_device(view_dir, self.first())).as_ref()?;
-        // address (0740): the placed directory, made a reference by the encoder before any launch (`Binds::refer_words`)
-        v.dir = on.dir.device_address()?;
+        v.dir = on.dir_ref()?;
         v.kind |= VIEW_PLACED;
         v.buffers.push((*on.dir).clone());
         v.buffers.push(on.tail.clone());

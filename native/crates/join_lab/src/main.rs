@@ -20,7 +20,7 @@
 //! - `join-lab diverge <capture> --engine a,b [--only <text>]`: where two engines' replays of each launch first part:
 //!   the first dispatch after which their regions differ, the phase it ran and its items' kinds.
 //! - `join-lab script <capture> --engine e [--upto K] [--only <text>]`: each launch's size script as the engine's
-//!   load binds it (after its first K dispatches ran), each address placed in the region that holds it (or none).
+//!   load binds it (after its first K dispatches ran), each reference placed in the region its block lies in (or none).
 //! - `join-lab chains <capture> [--only <text>]`: each launch's runs' chains of stage records, as the program ran them.
 //! - `join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html`: the page of a profile's results.
 
@@ -438,10 +438,10 @@ fn main() {
                 let name = w.name();
                 match w.load() {
                     Ok(l) => {
-                        if let Some(of) = flag(&args, "--relocs") {
-                            for r in l.relocations().unwrap_or_default() {
+                        if let Some(of) = flag(&args, "--refs") {
+                            for r in l.reference_lines() {
                                 if of.split(',').any(|n| r.starts_with(&format!("{n} "))) {
-                                    println!("{name} reloc {r}");
+                                    println!("{name} ref {r}");
                                 }
                             }
                         }

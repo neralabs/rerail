@@ -1,0 +1,65 @@
+{
+  "format": "rerail.policy/v1",
+  "id": "rerail-no-address-in-kernels",
+  "revision": 1,
+  "mode": "log",
+  "description": "A record a kernel reads from memory never holds a pointer, and a kernel never makes a pointer of an integer or an integer of a pointer (decision 0749, 0260 §1, 0266 §3): it reaches its own block by an offset from the block's start and another block by a reference (its descriptor and an offset, decision 0740) resolved against the blocks its launch binds (`ukl_ref`, <ukl/blocks.h>), into a pointer held in a register.",
+  "scope": {
+    "include": [
+      "**/*.uglykl",
+      "native/crates/ukl/lib/**/*.h",
+      "native/crates/ukl/mldb/**/*.h",
+      "native/crates/ukl/mldb/**/*.cl",
+      "accel/**/*.h",
+      "gpu/**/*.metal",
+      "gpu/**/*.h"
+    ],
+    "exclude": [
+      "**/target/**"
+    ]
+  },
+  "clauses": [
+    {
+      "id": "record-pointer",
+      "forbid": {
+        "regex": {
+          "pattern": "(?:typedef\\s+)?struct\\s*[A-Za-z_0-9]*\\s*\\{[^{}]*?(?:(?:const|volatile|JSPACE|UKL_GLOBAL|UKL_DEVICE|UKL_CONSTANT|UKL_COHERENT|UKL_LOCAL|__global|__constant|__local|device|constant|threadgroup)\\s+)*[A-Za-z_]\\w*(?:\\s+const)?\\s*\\*+\\s*(?:const\\s+)?[A-Za-z_]\\w*\\s*(?:\\[[^\\]]*\\])?\\s*;[^{}]*\\}\\s*[A-Za-z_0-9]*\\s*;\\s*(?://[^\\n]*\\s*)*UKL_STATIC_ASSERT\\s*\\(\\s*sizeof",
+          "source": "file.content"
+        }
+      },
+      "violation": {
+        "code": "POINTER_IN_RECORD",
+        "anchor": "witness.span",
+        "message": "Don't declare a pointer in a record laid out to match memory (its size asserted): a pointer stored in device memory is an address another device, another launch or a moved buffer cannot follow (decision 0749). Hold an offset in the same block, or a reference (descriptor and offset) for another, and resolve it against the launch's blocks (`ukl_ref`) into a pointer in a register."
+      }
+    },
+    {
+      "id": "integer-to-pointer",
+      "forbid": {
+        "regex": {
+          "pattern": "\\(\\s*(?:(?:const|volatile|JSPACE|UKL_GLOBAL|UKL_DEVICE|UKL_CONSTANT|UKL_COHERENT|UKL_LOCAL|__global|__constant|__local|device|constant|threadgroup)\\s+)*[A-Za-z_]\\w*(?:\\s+const)?\\s*\\*+\\s*\\)\\s*\\(*\\s*(?:\\(\\s*(?:uint64_t|int64_t|ulong|long|uintptr_t|intptr_t|size_t|ptrdiff_t)\\s*\\)|[A-Za-z_]\\w*(?:__at|_addr|_address|addr|address)\\b)",
+          "source": "file.content"
+        }
+      },
+      "violation": {
+        "code": "INTEGER_TO_POINTER",
+        "anchor": "witness.span",
+        "message": "Don't make a pointer of an integer: it follows an address that was stored or passed as a number (decision 0749). Bind the block as the kernel's argument, and reach another block by a reference resolved against the launch's bound blocks (`ukl_ref`, <ukl/blocks.h>)."
+      }
+    },
+    {
+      "id": "pointer-to-integer",
+      "forbid": {
+        "regex": {
+          "pattern": "\\(\\s*(?:uint64_t|int64_t|ulong|long|uintptr_t|intptr_t|size_t|ptrdiff_t)\\s*\\)\\s*\\(*\\s*&|\\(\\s*(?:uintptr_t|intptr_t)\\s*\\)",
+          "source": "file.content"
+        }
+      },
+      "violation": {
+        "code": "POINTER_TO_INTEGER",
+        "anchor": "witness.span",
+        "message": "Don't make a number of a pointer: it is how an address gets stored (decision 0749). Keep offsets: from the slab's start, or between two pointers into one slab."
+      }
+    }
+  ]
+}

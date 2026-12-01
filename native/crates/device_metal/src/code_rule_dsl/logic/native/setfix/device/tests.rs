@@ -1123,8 +1123,10 @@ use rerail_blocks::vector::Vector;
                 assert!(wave.lines().any(|l| l.starts_with(&format!("region {role} {role} "))), "its {role}: {wave}");
                 assert!(w.join(format!("{role}.zst")).exists() && w.join(format!("{role}.after.zst")).exists(), "{role} before and after");
             }
-            let relocs = zstd::bulk::decompress(&std::fs::read(w.join("relocs.zst")).unwrap(), 1 << 30).unwrap();
-            assert!(!relocs.is_empty() && relocs.len() % 32 == 0, "its addresses as (region, offset, region, offset)");
+            // Its blocks by slot (decision 0749), and no relocations: no word holds an address.
+            assert!(wave.lines().any(|l| l.starts_with("block ")), "the blocks it binds: {wave}");
+            assert!(wave.lines().any(|l| l.starts_with("region blkd blkd ")), "its blocks' row: {wave}");
+            assert!(!w.join("relocs.zst").exists(), "nothing to bind again");
             for l in wave.lines().filter(|l| l.starts_with("region ")) {
                 let source = l.rsplit(' ').next().unwrap();
                 if let Some(b) = source.strip_prefix("blocks/") {
@@ -1137,11 +1139,11 @@ use rerail_blocks::vector::Vector;
         for w in rerail_join_lab::Wave::all(&dir).unwrap() {
             let wave = std::fs::read_to_string(w.dir.join("wave.txt")).unwrap_or_default();
             let regions: Vec<&str> = wave.lines().filter(|l| l.starts_with("unresolved_in ") || l.starts_with("region ")).collect();
-            assert_eq!(w.unresolved, 0, "every address its regions hold is in a region it names: {}\n{}", w.dir.display(), regions.join("\n"));
+            assert_eq!(w.unresolved, 0, "every block it binds is a region it names: {}\n{}", w.dir.display(), regions.join("\n"));
             let unbound_in: Vec<&str> = wave.lines().filter(|l| l.starts_with("unbound_in ") || l.starts_with("region ")).collect();
             assert_eq!(w.unbound, 0, "every address its encoding wrote is named: {}\n{}", w.dir.display(), unbound_in.join("\n"));
             let mut l = w.load().unwrap();
-            assert!(l.relocations > 0, "its addresses bound again");
+            assert!(!l.references().is_empty(), "its records' references, to the blocks it binds");
             let ran = l.run();
             assert!(ran.dispatches > 0 && ran.groups > 0, "it ran: {ran:?}");
             // Each region it may write, as the launch left it; one it never touched (a lease no row reached: no page
@@ -1353,6 +1355,52 @@ use rerail_blocks::vector::Vector;
         assert!(r.refused.is_none(), "{r:?}");
         assert_eq!(rows, N, "every b row's: {r:?}");
         assert_eq!(r.programs, 1, "one program, its head placed in it: {r:?}");
+        assert_eq!(r.dispatches, 1 + r.relaunches + r.remaps, "one launch, its relaunches and its remaps: {r:?}");
+    }
+
+    /// Decision 0603 where a stratum's rules are priced past one submission's guessed space: three rules, each a stage
+    /// the planner expects far more rows of than one table's share holds (`Plan::expected`, 100 M rows). Its tables
+    /// lie in its program's arena, mapped as its claims reach them, so the guess splits nothing: the three rules are
+    /// one program (the whole tree's run of `engine-device-addresses` on Metal, 2026-11-30: a guess past 64 MB sent a
+    /// stratum's second rule to a second program). Each head's rows are its join's.
+    #[test]
+    fn a_stratums_rules_priced_past_a_submission_stay_one_program() {
+        use super::super::spec::{ComponentSpec, Est, Line};
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        db.execute_batch(
+            "CREATE TEMP TABLE a (c0); CREATE TEMP TABLE b (c0, c1);
+             CREATE TEMP TABLE h0 (c0, c1); CREATE TEMP TABLE h1 (c0, c1); CREATE TEMP TABLE h2 (c0, c1);
+             WITH RECURSIVE s(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM s WHERE v < 100) INSERT INTO a SELECT v FROM s;
+             WITH RECURSIVE s(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM s WHERE v < 100) INSERT INTO b SELECT v, 2 * v FROM s;",
+        )
+        .unwrap();
+        let a = format!("t:x:{}:{}:i", hex("temp.a"), hex("c0"));
+        let b = format!("t:x:{}:{}:ii", hex("temp.b"), hex("c0, c1"));
+        let rules = [format!("pos {a} v0\npos {b} v0 v1\nhead v0 v1"), format!("pos {b} v0 v1\npos {a} v0\nhead v1 v0"), format!("pos {b} v0 v1\npos {a} v1\nhead v0 v1")];
+        let mut spec = vec!["name dev_priced".to_owned(), "device".into(), "rel h0 ii empty".into(), "rel h1 ii empty".into(), "rel h2 ii empty".into()];
+        spec.extend(rules.iter().enumerate().map(|(h, r)| format!("seed {h} {}", hex(r))));
+        let mut parsed = ComponentSpec::parse(&spec.join("\n")).unwrap();
+        for line in &mut parsed.lines {
+            if let Line::Seed { est, .. } = line {
+                *est = Est(Vector::from(&[1e8; 8][..]));
+            }
+        }
+        super::super::open_spec(&db, &parsed.encode()).unwrap();
+        super::super::run(&db, "dev_priced", 0).unwrap();
+        let r = super::take_report().expect("a device report");
+        super::super::close(&db, "dev_priced").unwrap();
+        let rows = |h: &str| -> i64 { db.query_row(&format!("SELECT count(*) FROM temp.{h}"), [], |r| r.get(0)).unwrap() };
+        assert!(r.refused.is_none(), "{r:?}");
+        assert_eq!(r.rules, 3, "the three rules in one stratum: {r:?}");
+        assert_eq!((rows("h0"), rows("h1"), rows("h2")), (100, 100, 50), "each head's join's rows: {r:?}");
+        assert_eq!(r.programs, 1, "one program, whatever its rules' guessed bytes: {r:?}");
         assert_eq!(r.dispatches, 1 + r.relaunches + r.remaps, "one launch, its relaunches and its remaps: {r:?}");
     }
 
@@ -1888,9 +1936,8 @@ use rerail_blocks::vector::Vector;
         let rule = format!("pos {n} v0 v1\ntest prefix v0 x:{} 1\nhead v0 v1", hex("foo"));
         db.execute_batch("CREATE TEMP TABLE h0 (c0, c1);").unwrap();
         let spec = ["name dev_verdicts".to_owned(), "device".into(), "rel h0 si empty".into(), format!("seed 0 {}", hex(&rule))].join("\n");
-        // The cache's statistics mode on, so a failure says how it lost a verdict (`view::cache`'s counts).
+        // The cache's counts, so a failure says how it lost a verdict (`view::cache`'s, always kept).
         let counted = std::sync::Arc::clone(super::super::symbols(&db).unwrap().read().unwrap().atoms());
-        counted.kept().count_statistics();
         let kept_counts = move || counted.kept().counts();
         super::super::open(&db, &spec).unwrap();
         super::super::run(&db, "dev_verdicts", 0).unwrap();
@@ -3077,7 +3124,7 @@ use rerail_blocks::vector::Vector;
         use crate::code_rule_dsl::model::FileInput;
         use crate::code_rule_dsl::transducer::packed::metal_join as mj;
         use std::sync::Arc;
-        if !mj::available() || !rerail_accel_gpu::gpu::join::device().is_ok_and(|d| d.has_addresses()) {
+        if !mj::available() || rerail_accel_gpu::gpu::join::device().is_err() {
             return;
         }
         crate::test_languages();
@@ -3201,7 +3248,7 @@ use rerail_blocks::vector::Vector;
         let store_path = std::env::temp_dir().join(format!("rerail-chunk-views-{}-{nonce}.sqlite", std::process::id()));
         let store = crate::content_store::ContentStore::open(&store_path).unwrap();
         let all = sources(&store, docs).unwrap();
-        let device = rerail_accel_gpu::gpu::join::device().expect("the device");
+        rerail_accel_gpu::gpu::join::device().expect("the device");
         let (mut seen, mut in_place) = (0, 0);
         // `line` (`View::Line`, decision 0325 step 3): the view, not a relation of that name. `tape`, `ast_depth` and
         // `node_order` are read in place only (decision 0353 step 6: uploaded from the host before). `doc`'s rows, one a
@@ -3210,10 +3257,7 @@ use rerail_blocks::vector::Vector;
         // a row a numbered node, its unit climbed to on the tape by its codes' flags in the batch's block (`view_unit`).
         for name in ["node", "child", "field", "core_node", "line", "tape", "ast_depth", "node_order", "doc", "visit_index", "def_unit"] {
             let src = &all.iter().find(|(n, s)| *n == name && s.python_batch().is_some()).unwrap_or_else(|| panic!("{name}")).1;
-            let Some(d) = src.device_view() else {
-                assert!(!device.has_addresses(), "{name}: read in place where buffers have addresses");
-                continue;
-            };
+            let d = src.device_view().unwrap_or_else(|| panic!("{name}: read in place on every device"));
             let (n, k) = (src.len(), src.columns().len());
             assert_eq!(d.rows, n, "{name}");
             assert!(n > 0, "{name}: rows");
@@ -3239,11 +3283,9 @@ use rerail_blocks::vector::Vector;
                 in_place += 1;
             }
         }
-        // Read in place where every buffer has an address, memory wrapped in place too, which the views' directory is
-        // of (Metal's, CUDA's, the CPU's); given to the device by none of them elsewhere (decision 0440 step C:
-        // OpenCL's wraps have none, though its allocations may, Intel's unified shared memory).
-        let placed = if device.has_addresses() { 22 } else { 0 };
-        assert_eq!((seen, in_place), (placed, placed), "node, child, field, core_node, line, tape, ast_depth, node_order, doc, visit_index and def_unit read in place");
+        // Read in place on every device: the views' directory and the blocks it names are references, resolved
+        // against the buffers a launch binds (decision 0749).
+        assert_eq!((seen, in_place), (22, 22), "node, child, field, core_node, line, tape, ast_depth, node_order, doc, visit_index and def_unit read in place");
         // core.rerail's places (`View::Loc`), over nodes and the spans past them (tokens, the text, lines, end points).
         {
             use crate::code_rule_dsl::facts::vtab::syntax::{Guest, Made, Placement, Projection, shaped};
@@ -3273,15 +3315,14 @@ use rerail_blocks::vector::Vector;
             }
             // Each document's places read in place (decision 0353 step 4d): the views' reads over the batch's
             // directory, its tapes and core.rerail's lines in the batch's block; a guest's (a copied stretch) through its
-            // host's lines and its placement. With the guest and without. None where the device's buffers have no
-            // addresses, which the directory is of (OpenCL 1.2's, decision 0440 step C).
+            // host's lines and its placement. With the guest and without. On every device (decision 0749).
             let own_views = shaped(&store, make(), &Projection::core()).unwrap();
             // `op` (decision 0353 row 7: its rows were core_rr's): each numbered node's anonymous children, their names
             // in each document's entry (`ViewDoc::names`), read in place as the host reads them, every column and one.
             {
                 let src = &own_views.iter().find(|(n, _)| *n == "op").expect("op").1;
                 let d = src.device_view();
-                assert_eq!(d.is_some(), device.has_addresses(), "op: read in place where buffers have addresses");
+                assert!(d.is_some(), "op: read in place on every device");
                 if let Some(d) = d {
                     let n = src.len();
                     assert!(n > 0, "op: rows");
@@ -3305,9 +3346,7 @@ use rerail_blocks::vector::Vector;
             for views in [&core_views, &own_views] {
                 for name in ["line", "end_line", "col", "docof", "text", "line_text"] {
                     let src = &views.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name}")).1;
-                    let d = src.device_view();
-                    assert_eq!(d.is_some(), device.has_addresses(), "{name}: read in place where buffers have addresses");
-                    let Some(d) = d else { continue };
+                    let d = src.device_view().unwrap_or_else(|| panic!("{name}: read in place on every device"));
                     let n = src.len();
                     assert!(n > 0, "{name}: rows");
                     for cols in [vec![0, 1], vec![1]] {
@@ -3335,11 +3374,8 @@ use rerail_blocks::vector::Vector;
                 let src = &span_views.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name}")).1;
                 let views = loc_views.iter().find(|(n, _)| *n == name).unwrap().1.len();
                 let n = src.len();
-                assert_eq!(n, views, "{name}: the view's rows, no line's (decision 0724 §3)");
-                let Some(d) = src.device_view() else {
-                    assert!(!device.has_addresses(), "{name}: read in place where buffers have addresses");
-                    continue;
-                };
+                assert_eq!(n, views, "{name}: the view's rows alone, no line's");
+                let d = src.device_view().unwrap_or_else(|| panic!("{name}: read in place on every device"));
                 assert_eq!(d.rows, n, "{name}: the view's rows");
                 let (v, home) = (d.in_place.clone(), d.home.clone());
                 let placed = mj::DevRel::view_in(home, 2, n, v).unwrap();
@@ -3528,10 +3564,12 @@ use rerail_blocks::vector::Vector;
         let source = |name: &str| Arc::clone(&all.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name}")).1);
         let (long, node) = (source(LONG_TEXT_NODES), source("node"));
         let view = long.node_texts_in_place().expect("the node view in place, at the host's addresses");
-        let d = view.dir as *const ViewDir;
-        // A node's cell is its document's base and its tape position (decision 0724 §9): its document by its page,
-        // its position past the base, as the join program's text read (`node_txt`) finds them.
-        rerail_ukl_rust::join_program::set_bases(rerail_blocks::descriptor::host_table().cast::<*mut u8>());
+        // The directory by its reference (decision 0740), through the host's table of descriptors.
+        let d = rerail_blocks::descriptor::split(view.dir);
+        let d = (rerail_blocks::descriptor::host_base(d.0) + u64::from(d.1)) as *const ViewDir;
+        // The homes through the host's table of descriptors (decision 0740), as a host executor reads them.
+        let host = rerail_ukl_rust::join_program::Blocks::host(|d| rerail_blocks::descriptor::host_base(d) as *mut u8);
+        rerail_ukl_rust::join_program::set_blocks(&raw const host);
         let read = |id: i64| -> Option<String> {
             // SAFETY: the directory is the batch's, at the host's addresses, held by `view`.
             unsafe {
@@ -3598,10 +3636,12 @@ use rerail_blocks::vector::Vector;
         let find = |name: &str| Arc::clone(&sources.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name}")).1);
         let long: Arc<dyn Source> = Arc::new(Layered::new(LONG_TEXT_NODES, find(LONG_TEXT_NODES), Arc::clone(&values)));
         let view = long.node_texts_in_place().expect("the node view over the chunk and its value, in place");
-        let d = view.dir as *const ViewDir;
-        // A node's cell (the chunk's or the value's, in the growth's ids, decision 0724 §9): its document by its page,
-        // its position past the base.
-        rerail_ukl_rust::join_program::set_bases(rerail_blocks::descriptor::host_table().cast::<*mut u8>());
+        // The directory by its reference (decision 0740), through the host's table of descriptors.
+        let d = rerail_blocks::descriptor::split(view.dir);
+        let d = (rerail_blocks::descriptor::host_base(d.0) + u64::from(d.1)) as *const ViewDir;
+        // The homes through the host's table of descriptors (decision 0740), as a host executor reads them.
+        let host = rerail_ukl_rust::join_program::Blocks::host(|d| rerail_blocks::descriptor::host_base(d) as *mut u8);
+        rerail_ukl_rust::join_program::set_blocks(&raw const host);
         let read = |id: i64| -> Option<String> {
             // SAFETY: the layered directory, at the host's addresses, held by `view`.
             unsafe {
@@ -4608,6 +4648,84 @@ use rerail_blocks::vector::Vector;
         assert_eq!(got[0].0, want, "the CPU's rows are the host's reads");
         assert_eq!(got[1].0, got[0].0, "the device's rows are the CPU's");
         assert_eq!(got[1].1, got[0].1, "the device's counts per step are the CPU's");
+    }
+
+    /// A join's stage that makes its head's node texts (`mj::ARITH_NODE_TEXT`) past the text arena's first room
+    /// (`mj::ARENA_START`): its phase parks, the host maps the arena further, and its scatter runs again, each of its
+    /// groups (`phase_texts`), in the same program. Its texts were not among those run again (only a row text's
+    /// were): the program went on with no groups and was left undone, its stratum on the CPU (2026-11-30, the
+    /// device-addresses rule over `kotlin_aot`'s tier2.rs).
+    #[test]
+    fn a_stages_node_texts_past_the_arena_run_again_in_one_program() {
+        use crate::code_rule_dsl::facts::core::{self, Built};
+        use crate::code_rule_dsl::facts::vtab::Source as _;
+        use crate::code_rule_dsl::facts::vtab::syntax::{Document, Projection, shaped};
+        use crate::code_rule_dsl::facts::vtab::LONG_TEXT_NODES;
+        use crate::code_rule_dsl::model::FileInput;
+        use std::sync::Arc;
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        crate::test_languages();
+        // Its nodes' texts past the arena's 64 KB: the module's (the whole source), each statement's, each call's.
+        let source: String = (0..1500).map(|i| format!("x{i} = f({i}, 'a text of row {i}')\n")).collect();
+        let text = crate::code_rule_dsl::tape::placed::housed(Arc::new(source.into()));
+        let file = FileInput::new("big.py".to_owned(), "python".to_owned(), text, None, None, "core").unwrap();
+        let facts = match core::build(&file).unwrap() { Built::Facts(f) => Arc::new(f), Built::Unparsed => panic!("big.py") };
+        let doc = Document { key: 7, core: "/w#core:big.py".to_owned(), digest: core::digest(&facts), path: "big.py".to_owned(), facts, tape: None, guest: None, module: None, unpackaged: false };
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let content = crate::content_store::ContentStore::open(&std::env::temp_dir().join(format!("rerail-node-text-arena-{}-{nonce}.sqlite", std::process::id()))).unwrap();
+        let all = shaped(&content, vec![doc], &Projection::core()).unwrap();
+        let node = &all.iter().find(|(n, s)| *n == "node" && s.python_batch().is_some()).unwrap().1;
+        let nodes = Arc::clone(&all.iter().find(|(n, _)| *n == LONG_TEXT_NODES).expect("the long-text nodes").1);
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        db.execute_batch("CREATE TEMP TABLE q (c0);").unwrap();
+        let mut bytes = 0usize;
+        for r in 0..node.len() {
+            let id = node.value(r, 1);
+            db.execute("INSERT INTO q VALUES (?1)", [id]).unwrap();
+            if let Some(rusqlite::types::Value::Text(t)) = nodes.node_read("rr_node_text_any", id, &[]) {
+                bytes += t.len();
+            }
+        }
+        assert!(bytes > 2 * crate::code_rule_dsl::transducer::packed::metal_join::ARENA_START, "{bytes} bytes of node texts");
+        let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
+        modules.bind(&db, LONG_TEXT_NODES, Arc::clone(&nodes)).unwrap();
+        let q = format!("t:x:{}:{}:i", hex("temp.q"), hex("c0"));
+        // h0(t, n) :- q(n), t = rr_node_text_any(n).
+        let rule = format!("pos {q} v0\nfunc rr_node_text_any v1 v0\nhead v1 v0");
+        let mut got = Vec::new();
+        for device in [false, true] {
+            db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+            let mut spec = vec!["name node_text_arena".to_owned()];
+            if device {
+                spec.push("device".into());
+            }
+            spec.push("rel h0 si empty".into());
+            spec.push(format!("seed 0 {}", hex(&rule)));
+            super::super::open(&db, &spec.join("\n")).unwrap();
+            super::super::run(&db, "node_text_arena", 0).unwrap();
+            let report = super::take_report();
+            super::super::close(&db, "node_text_arena").unwrap();
+            if device {
+                let r = report.as_ref().expect("a device run");
+                assert!(r.refused.is_none(), "read on the device: {r:?}");
+                // The texts made in the join: its stage's, or its class's NodeText part where the run is a class
+                // job (decision 0724's class rounds).
+                assert!(r.stages == 1 || (r.classed == 1 && r.class_node_texts == 1), "the texts made in the join's stage: {r:?}");
+                // One program, and its naming program's (`Report::named`).
+                assert!(r.remaps >= 1 && r.reruns == 0 && r.arena_reruns == 0 && r.programs == 1 + r.named, "the arena grown in the one program: {r:?}");
+            }
+            let mut rows: Vec<(String, i64)> = db.prepare("SELECT sym_text(c0), c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            rows.sort_unstable();
+            got.push(rows);
+        }
+        assert!(got[0].len() > 4000, "{} rows", got[0].len());
+        assert_eq!(got[1], got[0], "the device's rows are the CPU's");
     }
 
     /// `child` probed by its parent is walked on the tape (`by_parent`) over a chunk's documents and the tape values

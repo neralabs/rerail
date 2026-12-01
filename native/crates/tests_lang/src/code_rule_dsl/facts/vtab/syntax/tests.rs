@@ -3007,7 +3007,7 @@ fn the_kernels_id_reads_are_the_hosts() {
         n: u32,
         pad: u32,
     }
-    unsafe impl rerail_gpu::Pod for IdsP {}
+    rerail_gpu::pod_struct!(IdsP { d, n, pad });
     const KERNEL: &str = r#"
 typedef struct IdsP { uint64_t d; uint32_t n; uint32_t pad; } IdsP;
 UKL_REFLECT_STRUCT(IdsP, d, n, pad)
@@ -3098,26 +3098,24 @@ fn the_view_reads_are_the_hosts_rows() {
     use rerail_gpu::device::ComputeQueue;
     use rerail_gpu::kernels::{alloc, buffer_of, launch, read};
     const WIDE: usize = 16;
-    /// The probe's parameters: the entry's offset in its block, the tape's, the lines' and the codes' directory's
-    /// device addresses, the projection's nodes and fields.
+    /// The probe's parameters: the entry's offset in its block, the tape's, the 16z cache's, the lines' and the codes'
+    /// directory's device addresses, the projection's nodes and fields.
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct ViewP {
         d: u64,
-        tt: u64,
-        ll: u64,
-        cd: u64,
         n: u32,
         nf: u32,
     }
-    unsafe impl rerail_gpu::Pod for ViewP {}
+    rerail_gpu::pod_struct!(ViewP { d, n, nf });
     const KERNEL: &str = r#"
-// The tape and the lines are reached by their device addresses (a word each in the parameters, the buffers made
-// resident): no binding.
-typedef struct ViewP { uint64_t d; uint64_t tt; uint64_t ll; uint64_t cd; uint32_t n; uint32_t nf; } ViewP;
-UKL_REFLECT_STRUCT(ViewP, d, tt, ll, cd, n, nf)
+// The tape, its 16z cache, the lines and the codes' directory are buffers it binds (decision 0749: no address in
+// its parameters).
+typedef struct ViewP { uint64_t d; uint32_t n; uint32_t nf; } ViewP;
+UKL_REFLECT_STRUCT(ViewP, d, n, nf)
 UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARGS, ViewP, p, , ROBUFFER, uint32_t, tv, "[34]",
-                  RWBUFFER, int64_t, out, "[n * 16]", GID0, uint32_t, g, )
+                  ROBUFFER, uint8_t, tt, "[tape]", RWBUFFER, uint8_t, zc, "[cache]", ROBUFFER, uint8_t, ll, "[lines]",
+                  ROBUFFER, uint8_t, cd, "[codes]", RWBUFFER, int64_t, out, "[n * 16]", GID0, uint32_t, g, )
 {
     // A thread a (local, slot): each read is called once with its column a value, so the compiler makes one copy of
     // each (a column a constant, unrolled, had it make sixteen, each with 16z's decoder: minutes of compile on an M3).
@@ -3125,28 +3123,25 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
     if (l >= p.n) return;
     uint64_t d = p.d;
     uint32_t n = p.n, nf = p.nf;
-    UKL_GLOBAL const uint8_t* tt = (UKL_GLOBAL const uint8_t*)p.tt;
-    UKL_GLOBAL const uint8_t* ll = (UKL_GLOBAL const uint8_t*)p.ll;
-    UKL_GLOBAL const uint8_t* cd = (UKL_GLOBAL const uint8_t*)p.cd;
     // The whole view, its 34 words (`TapeView`, `cells` its last): a shorter copy read `cells` past its end.
     uint32_t v[34];
     for (uint32_t q = 0u; q < 34u; q++) v[q] = tv[q];
     int64_t r = 0;
     // The lines by their buffer's base and their offset in it (none: a buffer of their own).
-    if (k < 5u) r = (int64_t)clif_view_node(b, d, tt, v, ll, 0u, cd, l, k);
-    else if (k < 8u) r = l + 1u < n ? (int64_t)clif_view_child(b, d, tt, v, ll, 0u, cd, l, k - 5u) : 0;
-    else if (k < 11u) r = l < nf ? (int64_t)clif_view_field(b, d, tt, v, ll, 0u, cd, l, k - 8u) : 0;
-    else if (k < 14u) r = (int64_t)clif_view_core(b, d, tt, v, ll, 0u, cd, l, k - 11u);
-    else r = (int64_t)clif_view_line(b, d, tt, v, ll, 0u, cd, l, k - 14u);
+    if (k < 5u) r = (int64_t)clif_view_node(b, d, tt, v, zc, ll, 0u, cd, l, k);
+    else if (k < 8u) r = l + 1u < n ? (int64_t)clif_view_child(b, d, tt, v, zc, ll, 0u, cd, l, k - 5u) : 0;
+    else if (k < 11u) r = l < nf ? (int64_t)clif_view_field(b, d, tt, v, zc, ll, 0u, cd, l, k - 8u) : 0;
+    else if (k < 14u) r = (int64_t)clif_view_core(b, d, tt, v, zc, ll, 0u, cd, l, k - 11u);
+    else r = (int64_t)clif_view_line(b, d, tt, v, zc, ll, 0u, cd, l, k - 14u);
     out[l * 16u + k] = r;
 }
 "#;
     // The kernel copies the view's words whole: as many as `TapeView` has.
     assert_eq!(std::mem::size_of::<TapeView>(), 34 * 4, "the probe kernel's copy of the view is its words");
     let jit = rerail_clif::jit::Reads::new();
-    // SAFETY: `view_node`'s signature: the entry, the tape's base, its view, the lines' base, the codes' directory, a
-    // local, a column.
-    let read_of = |name: &str| -> extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32, u32) -> i64 { unsafe { std::mem::transmute(jit.function(name)) } };
+    // SAFETY: `view_node`'s signature: the entry, the tape's base, its view, its 16z cache, the lines' base, the codes'
+    // directory, a local, a column.
+    let read_of = |name: &str| -> extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32, u32) -> i64 { unsafe { std::mem::transmute(jit.function(name)) } };
     // The codes' directory, the binary's (decision 0697).
     let cd = rerail_tape_format::codes_dir::bytes().as_ptr();
     let (node, child, field, core_node, line) = (read_of("view_node"), read_of("view_child"), read_of("view_field"), read_of("view_core"), read_of("view_line"));
@@ -3154,8 +3149,8 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
     // The atoms the entries' names are interned in (`ViewDoc::names`, the `op` view's), as a batch reading `op` has.
     let store = ContentStore::open(&temp("view-reads-op")).unwrap();
     let atoms = store.atoms_handle();
-    // The process's device, where its buffers have device addresses (OpenCL 1.2's have none: 0440 step C).
-    let probe = rerail_gpu::shared::get().filter(|_| alloc::<u8>(1).ok().and_then(|b| b.device_address()).is_some()).map(|shared| {
+    // The process's device.
+    let probe = rerail_gpu::shared::get().map(|shared| {
         let source = format!("#include <ukl/backend.h>\n#include <ukl/reads/view.h>\n{KERNEL}");
         let program = rerail_gpu::kernels::program("view_probe.uglykl", Box::leak(source.into_boxed_str())).unwrap_or_else(|e| panic!("the view reads compile: {e}"));
         (shared, program.function("view_probe").unwrap())
@@ -3187,8 +3182,11 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
             let (tape, view) = facts.tape.as_ref().unwrap().in_place().unwrap();
             // A 16z tape's reads decode its blocks into a cache made for it (0353 step 4b).
             let cache = facts.own_cache();
-            let view = cache.as_ref().map_or(view, |c| c.view_for(&view, tape.as_ptr()));
+            let view = cache.as_ref().map_or(view, |c| c.view_for(&view));
             let v = &raw const view;
+            // The 16z cache where it lies (`ZCache::at`), which every read takes apart from the view, as the batch's
+            // reads take theirs (`made::reads`); none for format 16.
+            let zc = cache.as_ref().map_or(std::ptr::null(), |c| c.at().cast_const());
             for (shape, narrowed) in [(Shape::Core, false), (Shape::T, false), (Shape::Core, true)] {
                 let p = if narrowed { Projected::anchored(7, Arc::clone(&facts), Some(&dialect), shape, &anchors) } else { Projected::new(7, Arc::clone(&facts), Some(&dialect), shape, false, None) };
                 let at = format!("{label} {} {shape:?}{}", format.name(), if narrowed { " narrowed" } else { "" });
@@ -3226,11 +3224,11 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
                 let ll = words.as_ptr();
                 let jitted: Vector<i64> = (0..n)
                     .flat_map(|l| {
-                        let mut row: Vector<i64> = (0..5).map(|c| node(e, t, v, ll, cd, l, c)).collect();
-                        row.extend((0..3).map(|c| if l + 1 < n { child(e, t, v, ll, cd, l, c) } else { 0 }));
-                        row.extend((0..3).map(|c| if l < nf { field(e, t, v, ll, cd, l, c) } else { 0 }));
-                        row.extend((0..3).map(|c| core_node(e, t, v, ll, cd, l, c)));
-                        row.extend((0..2).map(|c| line(e, t, v, ll, cd, l, c)));
+                        let mut row: Vector<i64> = (0..5).map(|c| node(e, t, v, zc, ll, cd, l, c)).collect();
+                        row.extend((0..3).map(|c| if l + 1 < n { child(e, t, v, zc, ll, cd, l, c) } else { 0 }));
+                        row.extend((0..3).map(|c| if l < nf { field(e, t, v, zc, ll, cd, l, c) } else { 0 }));
+                        row.extend((0..3).map(|c| core_node(e, t, v, zc, ll, cd, l, c)));
+                        row.extend((0..2).map(|c| line(e, t, v, zc, ll, cd, l, c)));
                         row
                     })
                     .collect();
@@ -3239,11 +3237,6 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
                 // lines; a 16z tape's blocks through the reader's cache, the one the JIT's reads above share.
                 {
                     use rerail_tape_format::view_reads::{Doc, Tape};
-                    // The 16z cache where it lies (`ZCache::at`, the address `view_for` names relative to the tape), as
-                    // the batch's reads pass it (`made::reads`); none for format 16. Not the bytes after the view: the
-                    // view is a copy on this stack, so a 16z read took them as a cache with no generations and
-                    // `lookup`'s `gens - 1` overflowed (Linux).
-                    let zc = cache.as_ref().map_or(std::ptr::null(), |c| c.at().cast_const());
                     // SAFETY: the reader's view, the tape's bytes, the entry in its block, which the projection holds.
                     let rv = unsafe { &*v };
                     let entry = unsafe { &*e.cast::<rerail_clif::view_reads::ViewDoc>() };
@@ -3268,29 +3261,29 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
                         let bdoc = Doc::new(entry, Tape::new(tape, &based, zc), &words, source.as_bytes(), (rerail_tape_format::codes_dir::kinds(entry.tag as u8), rerail_tape_format::codes_dir::fields(entry.tag as u8)));
                         for l in 0..n {
                             let cell = 1000 + (p.global(l) & 0xffff_ffff);
-                            assert_eq!((node(e, t, bv, ll, cd, l, 1), bdoc.node(l, 1)), (cell, cell), "{at}: node {l}'s based cell");
+                            assert_eq!((node(e, t, bv, zc, ll, cd, l, 1), bdoc.node(l, 1)), (cell, cell), "{at}: node {l}'s based cell");
                             assert_eq!(bdoc.loc_id(l), cell, "{at}: node {l}'s based Loc cell");
                         }
                     }
                     // A parent's first child, a child's next, a node by its id's low bits: the JIT's.
-                    // SAFETY: each read's signature: the entry, the tape's base, its view, the lines' base, the codes'
-                    // directory, its argument.
-                    let probe_of = |name: &str| -> extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32) -> u32 { unsafe { std::mem::transmute(jit.function(name)) } };
+                    // SAFETY: each read's signature: the entry, the tape's base, its view, its 16z cache, the lines'
+                    // base, the codes' directory, its argument.
+                    let probe_of = |name: &str| -> extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32) -> u32 { unsafe { std::mem::transmute(jit.function(name)) } };
                     let (first, next, number) = (probe_of("view_child_first"), probe_of("view_child_next"), probe_of("view_number"));
                     // SAFETY: `view_text_span`'s signature, as the probes' but an i64.
-                    let text_span: extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32) -> i64 = unsafe { std::mem::transmute(jit.function("view_text_span")) };
+                    let text_span: extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32) -> i64 = unsafe { std::mem::transmute(jit.function("view_text_span")) };
                     for l in 0..n {
                         // A node's text read where its source lies (decision 0287 §2): the JIT's range and the Rust
                         // read's text, the projection's.
                         let x = p.ranks().select(Item::Node, l).unwrap();
-                        assert_eq!(text_span(e, t, v, ll, cd, l) as u64, doc.text_span(l), "{at}: node {l}'s text span, the JIT's");
+                        assert_eq!(text_span(e, t, v, zc, ll, cd, l) as u64, doc.text_span(l), "{at}: node {l}'s text span, the JIT's");
                         assert_eq!(doc.text(l), Some(p.f().text(x)), "{at}: node {l}'s text");
-                        assert_eq!(doc.child_first(l), first(e, t, v, ll, cd, l), "{at}: node {l}'s first child");
+                        assert_eq!(doc.child_first(l), first(e, t, v, zc, ll, cd, l), "{at}: node {l}'s first child");
                         if l + 1 < n {
-                            assert_eq!(doc.child_next(l), next(e, t, v, ll, cd, l), "{at}: child row {l}'s next");
+                            assert_eq!(doc.child_next(l), next(e, t, v, zc, ll, cd, l), "{at}: child row {l}'s next");
                         }
                         let low = (p.global(l) & 0xffff_ffff) as u32;
-                        assert_eq!(doc.number(low), number(e, t, v, ll, cd, low), "{at}: node {l} by its id");
+                        assert_eq!(doc.number(low), number(e, t, v, zc, ll, cd, low), "{at}: node {l} by its id");
                         assert_eq!(doc.number(low), l, "{at}: node {l} by its id");
                         // The views no CLIF reads: the host's rows.
                         assert_eq!(doc.size(l), p.size(l as usize), "{at}: node {l}'s size");
@@ -3300,7 +3293,7 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
                     // A line's text read where its source lies (decision 0353 row 7): the JIT's range and terminator
                     // length, the Rust read's, and its text `LineTable::text_of`'s (the whole source at 0); a guest's
                     // lines are its host's, read on the host.
-                    let line_span: extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32) -> i64 = unsafe { std::mem::transmute(jit.function("view_line_span")) };
+                    let line_span: extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32) -> i64 = unsafe { std::mem::transmute(jit.function("view_line_span")) };
                     // SAFETY: `lines_terminator_length`'s signature: the source's base, the terminator's last byte.
                     let terminator: extern "C" fn(*const u8, u32) -> u32 = unsafe { std::mem::transmute(jit.function("lines_terminator_length")) };
                     // SAFETY: `view_line_terminated`'s signature, as the probes'.
@@ -3313,8 +3306,8 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
                     assert_eq!(doc.line_span(p.global(0) as u32), rerail_clif::view_reads::NO_SPAN, "{at}: a node is no line");
                     for l in 0..=lines.count() as u32 + 1 {
                         let low = line_low(l);
-                        assert_eq!(line_span(e, t, v, ll, cd, low) as u64, doc.line_span(low), "{at}: line {l}'s span, the JIT's");
-                        assert_eq!(terminated(e, t, v, ll, cd, low) != 0, doc.line_terminated(low), "{at}: line {l} terminated, the JIT's");
+                        assert_eq!(line_span(e, t, v, zc, ll, cd, low) as u64, doc.line_span(low), "{at}: line {l}'s span, the JIT's");
+                        assert_eq!(terminated(e, t, v, zc, ll, cd, low) != 0, doc.line_terminated(low), "{at}: line {l} terminated, the JIT's");
                         if doc.line_span(low) == rerail_clif::view_reads::NO_SPAN {
                             assert!(doc.entry.own_text == 0 || l > lines.count() as u32, "{at}: line {l} read");
                             continue;
@@ -3342,7 +3335,7 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
                         let node = p.global(p.f().parent(x).map_or(0, |q| p.local_of_node(q)));
                         let name = i64::from(atoms.intern(dialect.name(p.f(), x)).unwrap());
                         assert_eq!([doc.op(i, 0), doc.op(i, 1)], [node, name], "{at}: op row {i}");
-                        assert_eq!([view_op(e, t, v, ll, cd, i, 0), view_op(e, t, v, ll, cd, i, 1)], [node, name], "{at}: op row {i}, the JIT's");
+                        assert_eq!([view_op(e, t, v, zc, ll, cd, i, 0), view_op(e, t, v, zc, ll, cd, i, 1)], [node, name], "{at}: op row {i}, the JIT's");
                     }
                 }
                 if let (Some((shared, probe)), Some(cb)) = (probe, cb.as_ref()) {
@@ -3354,20 +3347,17 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
                     let out = alloc::<i64>(n.max(1) as usize * WIDE).unwrap();
                     // Its lines where the device reads them: a test's buffer of their index.
                     let lb = buffer_of(&words).unwrap();
-                    let (tt_at, lb_at) = (tt.device_address().unwrap(), lb.device_address().unwrap());
-                    let cd_at = cb.device_address().unwrap();
                     // A 16z tape's blocks through a cache every thread shares (0353 step 4b): one of a block a
                     // generation, which turns all the time and may find no room (a failure counted: the device
                     // refuses the batch), and one with room.
                     for room in [1u32, 4, 64] {
                     let mut view = view;
-                    let spec = rerail_clif::view::cache::Spec::new(3, room, view.columns[3] as usize).with_stats();
+                    let spec = rerail_clif::view::cache::Spec::new(3, room, view.columns[3] as usize);
                     let cache = alloc::<u8>(spec.bytes()).unwrap();
                     if view.format == rerail_clif::view::F16Z_FORMAT {
                         // SAFETY: the buffer's bytes, shared with the host, not yet read by the device.
                         spec.init(unsafe { std::slice::from_raw_parts_mut(cache.contents().cast::<u8>(), spec.bytes()) }).unwrap();
-                        let rel = cache.device_address().unwrap().wrapping_sub(tt_at) as i64;
-                        (view.side[0], view.side[1], view.columns[3], view.columns[4]) = (rel as u32, (rel >> 32) as u32, spec.entry_bytes() as u32, 1);
+                        (view.columns[3], view.columns[4]) = (spec.entry_bytes() as u32, 1);
                     }
                     // SAFETY: a `TapeView` is u32s alone, `#[repr(C)]`.
                     let view_words = unsafe { std::slice::from_raw_parts((&raw const view).cast::<u32>(), std::mem::size_of::<TapeView>() / 4) };
@@ -3375,13 +3365,13 @@ UKL_DEFINE_KERNEL(syntax_tests, view_probe, ROBUFFER, uint8_t, b, "[block]", ARG
                     let mut q = ComputeQueue::new(&shared.queue);
                     launch(&q, probe)
                         .buffer("b", &block.device_buffer(&shared.device).unwrap())
-                        .value("p", &ViewP { d, tt: tt_at, ll: lb_at, cd: cd_at, n, nf })
+                        .value("p", &ViewP { d, n, nf })
                         .buffer("tv", &tv)
+                        .buffer("tt", &tt)
+                        .buffer("zc", &cache)
+                        .buffer("ll", &lb)
+                        .buffer("cd", cb)
                         .buffer("out", &out)
-                        .uses(&tt)
-                        .uses(&lb)
-                        .uses(cb)
-                        .uses(&cache)
                         .run(&[(u64::from(n) * 16).div_ceil(64)], &[64])
                         .unwrap_or_else(|e| panic!("{e}"));
                     q.flush().await_().unwrap();
@@ -4503,12 +4493,15 @@ fn the_views_directory_is_the_hosts_too() {
     assert_eq!(host(dir.codes), rerail_tape_format::codes_dir::bytes().as_ptr() as u64, "the codes' home is the binary's directory");
     let reads: Vec<_> = (0..batch.docs.len()).map(|i| batch.docs.reads(i).expect("its row")).collect();
     let all_on_device = crate::code_rule_dsl::tape::placed::device().is_some() && reads.iter().all(|r| r.tape_device && r.lines_device);
-    assert_eq!(views.dir.is_some(), all_on_device, "the device's address only where it reads every tape and lines its rows name");
+    assert_eq!(views.dir.is_some(), all_on_device, "the device's reference only where it reads every tape and lines its rows name");
     // Its nodes' texts are read on the device only where it reaches every source too (`ViewsInPlace::sources`).
     let sources_on_device = all_on_device && reads.iter().all(|r| r.source_device);
     assert_eq!(views.sources, sources_on_device, "the device reads the sources where it reaches every one");
-    // The host's join programs read the directory at its own address in the block (53a8c256c2), device or none.
-    assert_eq!(views.host.dir, block.base_ptr() as u64 + views.at as u64, "the host's address of the directory");
+    // The directory's reference (decision 0740), the host's and the device's alike: its block's descriptor, its
+    // offset there.
+    let (d, off) = rerail_blocks::descriptor::split(views.host.dir);
+    assert_eq!(rerail_blocks::descriptor::host_base(d) + u64::from(off), block.base_ptr() as u64 + views.at as u64, "the directory's reference resolves to it");
+    assert!(views.dir.is_none_or(|r| r == views.host.dir), "the device names the directory by the host's reference");
 }
 
 /// Decision 0353, step 3 on the CPU (step 3): `Viewed` reads each row through its document's directory row
@@ -4629,15 +4622,15 @@ fn the_join_programs_view_reads_are_the_jits() {
     use rerail_clif::view::{F16Z_FORMAT, TapeView};
     use rerail_clif::view_reads::{VIEWS, ViewDir};
     use rerail_ukl_rust::join_program::reads::{at, block, col, doc, home, row};
-    type Row = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32, u32) -> u64;
-    type Walk = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32) -> u32;
+    type Row = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32, u32) -> u64;
+    type Walk = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32) -> u32;
     let jit = rerail_clif::jit::Reads::new();
-    // SAFETY: each read's signature: the entry, the tape's base, its view, the lines' base, the codes' directory, then
-    // its arguments.
+    // SAFETY: each read's signature: the entry, the tape's base, its view, its 16z cache, the lines' base, the codes'
+    // directory, then its arguments.
     // A token's `Loc` views (`view_tok_*`, slots 13 to 16) are read by the node's (`view_loc_*`): a row is its position
     // (decision 0724 §3), so the JIT has no reads of their own.
     let rows: Vec<Row> = VIEWS.iter().map(|name| unsafe { std::mem::transmute::<*const u8, Row>(jit.function(&name.replace("view_tok_", "view_loc_"))) }).collect();
-    type Walk2 = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, u32, u32) -> u32;
+    type Walk2 = extern "C" fn(*const u8, *const u8, *const TapeView, *const u8, *const u8, *const u8, u32, u32) -> u32;
     // SAFETY: as `walks`', of two arguments.
     let op_at = unsafe { std::mem::transmute::<*const u8, Walk2>(jit.function("view_op_at")) };
     let walks: [Walk; 11] = ["view_child_first", "view_child_next", "view_up", "view_end", "view_number", "view_loc_number", "view_unit_wrapped", "view_unit_step", "view_unit_root", "view_kind_flags", "view_value"].map(|name| unsafe { std::mem::transmute::<*const u8, Walk>(jit.function(name)) });
@@ -4662,18 +4655,16 @@ fn the_join_programs_view_reads_are_the_jits() {
             for m in 0..dir.ndocs - 1 {
                 // SAFETY: the directory's document `m`, its homes' bytes where they lie.
                 // The homes through the host's table of descriptors (decision 0740), as a host executor reads them.
-                let hb = rerail_blocks::descriptor::host_table().cast::<*mut u8>();
-                rerail_ukl_rust::join_program::set_bases(hb);
-                let (doc, e, t, mut v, l, c) = unsafe {
+                let host = rerail_ukl_rust::join_program::Blocks::host(|d| rerail_blocks::descriptor::host_base(d) as *mut u8);
+                let hb = &raw const host;
+                rerail_ukl_rust::join_program::set_blocks(hb);
+                let (doc, e, t, v, l, c) = unsafe {
                     let w = row(d, m);
                     (doc(d, m), block(d).add(w.entry as usize), home(hb, d, w.homes[0], u64::from(w.tape)), w.view, home(hb, d, w.homes[1], u64::from(w.lines)), home(hb, d, dir.codes, 0))
                 };
-                // The JIT's 16z reads find the directory's cache by its offset from the tape, at its host address.
-                if dir.cache != 0 && v.format == F16Z_FORMAT {
-                    // SAFETY: the directory's cache home.
-                    let rel = (unsafe { home(hb, d, dir.cache - 1, 0) } as i64).wrapping_sub(t as i64);
-                    (v.side[0], v.side[1]) = (rel as u32, (rel >> 32) as u32);
-                }
+                // The JIT's 16z reads take the directory's cache by its first byte, at its host address.
+                // SAFETY: the directory's cache home.
+                let zc = if dir.cache != 0 && v.format == F16Z_FORMAT { unsafe { home(hb, d, dir.cache - 1, 0) } } else { std::ptr::null() };
                 let v = &raw const v;
                 let place = format!("{} document {m}", format.name());
                 for k in 0..VIEWS.len() {
@@ -4682,7 +4673,7 @@ fn the_join_programs_view_reads_are_the_jits() {
                     for r in 0..n {
                         let found = at(doc.clone(), k as u32, r);
                         for col in 0..cols {
-                            assert_eq!(found.col(col), rows[k](e, t, v, l, c, r, col), "{place}: {} row {r} column {col}", VIEWS[k]);
+                            assert_eq!(found.col(col), rows[k](e, t, v, zc, l, c, r, col), "{place}: {} row {r} column {col}", VIEWS[k]);
                             tried += 1;
                         }
                     }
@@ -4708,35 +4699,35 @@ fn the_join_programs_view_reads_are_the_jits() {
                     // SAFETY: the directory, and a cell of its document `m`.
                     let low = unsafe { ViewDir::pos_of_cell(d, doc.loc_id(r)) };
                     for q in [low, low ^ 1, u32::MAX - 1, 0x7fff_0000] {
-                        assert_eq!(doc.loc_number(q), walks[5](e, t, v, l, c, q), "{place}: loc_number {q:#x}");
+                        assert_eq!(doc.loc_number(q), walks[5](e, t, v, zc, l, c, q), "{place}: loc_number {q:#x}");
                     }
                     assert_eq!(doc.loc_number(low), r, "{place}: loc_number of docof row {r}'s id {low:#x}");
                     tried += 1;
                 }
                 let nodes = doc.entry.nodes;
                 for x in 0..nodes {
-                    assert_eq!(doc.child_first(x), walks[0](e, t, v, l, c, x), "{place}: child_first {x}");
+                    assert_eq!(doc.child_first(x), walks[0](e, t, v, zc, l, c, x), "{place}: child_first {x}");
                     if x + 1 < nodes {
-                        assert_eq!(doc.child_next(x), walks[1](e, t, v, l, c, x), "{place}: child_next {x}");
+                        assert_eq!(doc.child_next(x), walks[1](e, t, v, zc, l, c, x), "{place}: child_next {x}");
                     }
-                    assert_eq!(doc.up(x), walks[2](e, t, v, l, c, x), "{place}: up {x}");
-                    assert_eq!(doc.end(x), walks[3](e, t, v, l, c, x), "{place}: end {x}");
+                    assert_eq!(doc.up(x), walks[2](e, t, v, zc, l, c, x), "{place}: up {x}");
+                    assert_eq!(doc.end(x), walks[3](e, t, v, zc, l, c, x), "{place}: end {x}");
                     // A unit's walk's steps (`by_unit`; the documents hold decorated definitions).
-                    assert_eq!(doc.unit_wrapped(x), walks[6](e, t, v, l, c, x), "{place}: unit_wrapped {x}");
-                    assert_eq!(doc.unit_step(x), walks[7](e, t, v, l, c, x), "{place}: unit_step {x}");
-                    assert_eq!(doc.unit_root(x), walks[8](e, t, v, l, c, x), "{place}: unit_root {x}");
+                    assert_eq!(doc.unit_wrapped(x), walks[6](e, t, v, zc, l, c, x), "{place}: unit_wrapped {x}");
+                    assert_eq!(doc.unit_step(x), walks[7](e, t, v, zc, l, c, x), "{place}: unit_step {x}");
+                    assert_eq!(doc.unit_root(x), walks[8](e, t, v, zc, l, c, x), "{place}: unit_root {x}");
                     // Its kind's flags (`@rr_node_name`'s test of its kind on the device).
-                    assert_eq!(doc.kind_flags(x), walks[9](e, t, v, l, c, x), "{place}: kind_flags {x}");
+                    assert_eq!(doc.kind_flags(x), walks[9](e, t, v, zc, l, c, x), "{place}: kind_flags {x}");
                     // Its operators at each place and past them (`@rr_node_op_at`'s on the device).
                     for i in 0..3 {
-                        assert_eq!(doc.op_at(x, i), op_at(e, t, v, l, c, x, i), "{place}: op_at {x} {i}");
+                        assert_eq!(doc.op_at(x, i), op_at(e, t, v, zc, l, c, x, i), "{place}: op_at {x} {i}");
                     }
                     // Its value's atom (`@rr_node_value`'s on the device).
-                    assert_eq!(doc.value(x), walks[10](e, t, v, l, c, x), "{place}: value {x}");
+                    assert_eq!(doc.value(x), walks[10](e, t, v, zc, l, c, x), "{place}: value {x}");
                     valued += usize::from(doc.value(x) < rerail_clif::view_reads::VALUE_UNHELD);
                     let low = doc.node_id(x) as u32;
                     for q in [low, low ^ 1, low.wrapping_add(nodes), u32::MAX - 1] {
-                        assert_eq!(doc.number(q), walks[4](e, t, v, l, c, q), "{place}: number {q:#x}");
+                        assert_eq!(doc.number(q), walks[4](e, t, v, zc, l, c, q), "{place}: number {q:#x}");
                     }
                     tried += 1;
                 }
@@ -4969,7 +4960,7 @@ fn the_kernels_directory_searches_are_the_hosts() {
         n: u32,
         pad: u32,
     }
-    unsafe impl rerail_gpu::Pod for DirP {}
+    rerail_gpu::pod_struct!(DirP { d, n, pad });
     const KERNEL: &str = r#"
 typedef struct DirP { uint64_t d; uint32_t n; uint32_t pad; } DirP;
 UKL_REFLECT_STRUCT(DirP, d, n, pad)

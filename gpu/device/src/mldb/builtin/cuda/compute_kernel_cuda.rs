@@ -1117,9 +1117,15 @@ impl CudaBuffer {
         self.0.len
     }
 
-    /// The device's address of the buffer's bytes.
-    pub fn device_address(&self) -> u64 {
+    /// The device's address of the buffer's bytes, as a launch's argument and a copy name it (the driver's
+    /// binding; never written to device memory, decision 0749).
+    pub(crate) fn device_address(&self) -> u64 {
         self.0.dev
+    }
+
+    /// Whether `other` is this buffer (a clone of it), not another over the same memory.
+    pub fn same(&self, other: &CudaBuffer) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub fn to_owned(&self) -> CudaBuffer {

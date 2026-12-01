@@ -79,7 +79,7 @@ const NIL: u32 = u32::MAX;
 #[repr(C)]
 struct Post { head: u32, len: u32, dlen: u32, wave: u32 }
 // SAFETY: `repr(C)`, four `u32`s.
-unsafe impl rerail_blocks::Pod for Post {}
+rerail_blocks::pod_struct!(Post { head, len, dlen, wave });
 /// A hash index of a relation on a key-column set. A key's rows are chained newest first through `next` (one slot
 /// per row), so a posting costs no allocation, and since a wave's new rows are the newest, a key's delta rows are a
 /// prefix of its chain.

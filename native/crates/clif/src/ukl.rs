@@ -146,10 +146,10 @@ pub fn translate_view_reads(funcs: &[(u32, ir::Function, &str)], prefix: &str) -
         let outer = signature(f, &format!("{prefix}{n}"), family, hot)?;
         writeln!(head, "{outer};").unwrap();
         let args: String = (family.pointers()..f.signature.params.len()).map(|k| format!(",a{k}")).collect();
-        let pass = format!("t,a0,tt,v,ll,la,cd{args}");
+        let pass = format!("t,a0,tt,v,zc,ll,la,cd{args}");
         writeln!(
             each,
-            "{outer}{{\n if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ({ret},tt,v,{prefix}f16z_{n}({pass}))\n return {prefix}f16_{n}({pass});\n}}"
+            "{outer}{{\n if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ({ret},tt,v,zc,{prefix}f16z_{n}({pass}))\n return {prefix}f16_{n}({pass});\n}}"
         )
         .unwrap();
     }
@@ -248,7 +248,7 @@ fn low_words(f: &ir::Function, family: Family) -> std::collections::HashSet<ir::
 /// The pointers a read of `family` takes, as its parameters and as a call passes them on.
 fn pointers(family: Family) -> (&'static str, &'static str) {
     match family {
-        Family::Tape => ("UKL_GLOBAL const uint8_t* t,CLIF_VIEW_SPACE const uint32_t* v", "t,v"),
+        Family::Tape => ("UKL_GLOBAL const uint8_t* t,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc", "t,v,zc"),
         // A relation's block's base in the space its kernel reads blocks in (`CLIF_BLOCK_SPACE`, decision 0603); a
         // view's tape and directory, which no dispatch writes, as they are, and so a document's line index (decision
         // 0612: in its tape, or in a slab's room beside it), whose words are the tape's and read as the tape's: by its
@@ -258,7 +258,7 @@ fn pointers(family: Family) -> (&'static str, &'static str) {
         Family::Lines => ("UKL_GLOBAL const uint8_t* t,uint64_t a0", "t"),
         // The codes' directory (decision 0697): its device buffer's start, which a view read passes on (`cd`).
         Family::Codes => ("UKL_GLOBAL const uint8_t* t,uint64_t a0", "t"),
-        Family::View => ("UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd", "t"),
+        Family::View => ("UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd", "t"),
     }
 }
 
@@ -933,11 +933,11 @@ fn instruction(f: &ir::Function, inst: ir::Inst, name: &dyn Fn(ir::Value) -> Str
             let to = crate::reads::READS.get(callee as usize).map_or(family, |read| read.family);
             let more: Vec<&String> = args.iter().skip(to.pointers()).collect();
             let pointers = match (family, to) {
-                (Family::View, Family::Tape) => "tt,v".to_owned(),
+                (Family::View, Family::Tape) => "tt,v,zc".to_owned(),
                 (Family::View, Family::Lines) => "ll,la".to_owned(),
                 (Family::View, Family::Codes) => "cd,0ul".to_owned(),
                 (Family::Lines, Family::Lines) | (Family::Codes, Family::Codes) => "t,a0".to_owned(),
-                (Family::View, Family::View) => format!("t,{},tt,v,ll,la,cd", args[0]),
+                (Family::View, Family::View) => format!("t,{},tt,v,zc,ll,la,cd", args[0]),
                 (_, Family::Relation) => format!("t,{}", args[0]),
                 (Family::Tape, _) => pointers(family).1.to_owned(),
                 (from, to) => return Err(format!("a {from:?} read's call of a {to:?} read")),

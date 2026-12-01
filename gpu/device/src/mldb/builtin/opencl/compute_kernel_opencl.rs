@@ -14,19 +14,19 @@
 //!   that holds its own image of it (a discrete device's memory, or NVIDIA's on a GB10) is made current at each
 //!   submission's edges by a map and unmap (`DeviceInner::synced`): the device's memory holding what it reads
 //!   while it computes is not a copy (decision 0353).
-//! - **Addresses:** with `RERAIL_OPENCL_USM=1`, where the device has Intel's unified shared memory, a buffer it
-//!   allocates is a host allocation of it (`clHostMemAllocINTEL`), whose address kernels follow from a table
-//!   (`ClBuffer::address`; the fused sorts and probes). It is bound and copied as itself
+//! - **Host allocations:** with `RERAIL_OPENCL_USM=1`, where the device has Intel's unified shared memory, a buffer
+//!   it allocates is a host allocation of it (`clHostMemAllocINTEL`), bound and copied as itself
 //!   (`clSetKernelArgMemPointerINTEL`, `clEnqueueMemcpyINTEL`): Intel's driver keeps an OpenCL buffer made over it
-//!   apart from its pages. Elsewhere a buffer's address is read by a kernel (`AddressProbe`), memory wrapped in place
-//!   too. A device whose driver keeps its own image of a buffer but whose GPU follows the host's addresses (NVIDIA's on
+//!   apart from its pages. No kernel follows an address a buffer holds (decision 0749): a place in another buffer is a
+//!   reference, resolved against the buffers a launch binds. A device whose driver keeps its own image of a buffer
+//!   but whose GPU follows the host's addresses (NVIDIA's on
 //!   a GB10, `follows_host_addresses`) makes no OpenCL buffer at all: each is bound as its host address, an integer
 //!   (`UKL_OPENCL_HOST_ADDRESSES`), and copied by a kernel (`FILL`'s `ukl_copy`).
 //! - **The SIMD group** is the device's sub-group at its native width where it has OpenCL 3.0's (`lanes`: Intel's
 //!   GPUs, 16 lanes on Xe2), AMD's wave, NVIDIA's warp (its instructions in inline PTX), else emulated through
 //!   threadgroup memory at 32 lanes (`ukl_opencl_shim.h`, Apple's OpenCL 1.2), or one lane
-//!   (`RERAIL_OPENCL_SIMD_WIDTH=1`). The emulation's exchange is the threadgroup's barrier, so it is right only
-//!   where every SIMD group of a threadgroup reaches each operation; the join program's are not (decision 0731).
+//!   (`RERAIL_OPENCL_SIMD_WIDTH=1`). The emulation's exchange is the threadgroup's barrier, so its kernels run at a
+//!   threadgroup of one SIMD group (`max_barrier_width`), and the exchange is a function never inlined (decision 0731).
 //! - **A queue** holds its operations until a flush, which enqueues them in order on its root's in-order command
 //!   queue, then a marker: the event. A queue's work never interleaves with another's, as with Metal's command
 //!   buffers. A wait for a host-signalled event holds the rest on the host, and the root's later flushes behind it,
@@ -65,7 +65,6 @@ const CL_DEVICE_WARP_SIZE_NV: ClUint = 0x4003;
 const CL_DEVICE_HOST_MEM_CAPABILITIES_INTEL: ClUint = 0x4190;
 /// `cl_intel_unified_shared_memory`: the host allocations a launch reaches through addresses that buffers hold, not
 /// its arguments (Metal's `useResource`).
-const CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL: ClUint = 0x4203;
 const CL_BUFFER_CREATE_TYPE_REGION: ClUint = 0x1220;
 const CL_MEM_READ_WRITE: u64 = 1;
 const CL_MEM_USE_HOST_PTR: u64 = 1 << 3;
@@ -127,8 +126,6 @@ struct Api {
     flush: unsafe extern "C" fn(Ptr) -> ClInt,
     finish: unsafe extern "C" fn(Ptr) -> ClInt,
     get_extension_function_address_for_platform: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
-    /// OpenCL 2.0's; absent from Apple's 1.2.
-    set_kernel_exec_info: Option<unsafe extern "C" fn(Ptr, ClUint, usize, *const c_void) -> ClInt>,
     /// OpenCL 2.0's (`on_device_queue`).
     create_command_queue_with_properties: Option<unsafe extern "C" fn(Ptr, Ptr, *const u64, *mut ClInt) -> Ptr>,
 }
@@ -143,13 +140,12 @@ type SetKernelArgMemPointer = unsafe extern "C" fn(Ptr, ClUint, *const c_void) -
 type EnqueueMemcpy = unsafe extern "C" fn(Ptr, ClUint, Ptr, *const c_void, usize, ClUint, *const Ptr, *mut Ptr) -> ClInt;
 
 /// `cl_intel_unified_shared_memory`'s entry points (the platform's extension functions): host allocations, which
-/// have an address kernels follow.
+/// the device reads in place.
 struct Usm {
     /// `clHostMemAllocINTEL(context, properties, size, alignment, errcode)`.
     host_mem_alloc: HostMemAlloc,
     /// `clMemBlockingFreeINTEL(context, ptr)`: frees once the device's work with it has completed.
     mem_blocking_free: MemBlockingFree,
-    set_kernel_exec_info: unsafe extern "C" fn(Ptr, ClUint, usize, *const c_void) -> ClInt,
     /// `clSetKernelArgMemPointerINTEL(kernel, index, ptr)`: an argument that is a host allocation.
     set_kernel_arg_mem_pointer: SetKernelArgMemPointer,
     /// `clEnqueueMemcpyINTEL(queue, blocking, dst, src, size, waits, wait list, event)`.
@@ -254,8 +250,6 @@ fn api() -> Result<&'static Api, String> {
             finish: f!("clFinish"),
             get_extension_function_address_for_platform: f!("clGetExtensionFunctionAddressForPlatform"),
             // SAFETY: OpenCL 2.0's function of that name, where the library has it.
-            set_kernel_exec_info: sym("clSetKernelExecInfo").ok().map(|p| unsafe { std::mem::transmute::<Ptr, _>(p) }),
-            // SAFETY: as above.
             create_command_queue_with_properties: sym("clCreateCommandQueueWithProperties").ok().map(|p| unsafe { std::mem::transmute::<Ptr, _>(p) }),
         })
     })
@@ -477,7 +471,6 @@ fn usm(a: &Api, platform: Ptr, device: Ptr) -> Option<Usm> {
     Some(Usm {
         host_mem_alloc: unsafe { std::mem::transmute::<Ptr, HostMemAlloc>(f("clHostMemAllocINTEL")?) },
         mem_blocking_free: unsafe { std::mem::transmute::<Ptr, MemBlockingFree>(f("clMemBlockingFreeINTEL")?) },
-        set_kernel_exec_info: a.set_kernel_exec_info?,
         set_kernel_arg_mem_pointer: unsafe { std::mem::transmute::<Ptr, SetKernelArgMemPointer>(f("clSetKernelArgMemPointerINTEL")?) },
         enqueue_memcpy: unsafe { std::mem::transmute::<Ptr, EnqueueMemcpy>(f("clEnqueueMemcpyINTEL")?) },
     })
@@ -551,122 +544,6 @@ struct DeviceInner {
     /// Its default queue on the device (`on_device_queue`), where its kernels enqueue their indirect launches
     /// themselves (`UKL_HAS_DEVICE_ENQUEUE`); none on a device without one.
     device_queue: Option<Ptr>,
-    /// Its buffers' addresses read by a kernel (`AddressProbe`), where the device follows them (checked at the
-    /// opening): every buffer's address on plain OpenCL 1.2, Intel's unified shared memory an optimization on top.
-    probe: OnceLock<AddressProbe>,
-}
-
-/// A buffer's address read by a one-work-item kernel it is an argument of (`ukl_address`), for the pointers a
-/// buffer holds (a directory of tapes, a view's rows: `ClBuffer::address`). OpenCL 1.2 gives no buffer an address the
-/// host can read, and a kernel's cast of a pointer to an integer is one: on the drivers checked (NVIDIA's on the GB10,
-/// AMD's on the Radeon 680M) it holds across launches and other allocations, and a launch follows it with the buffer
-/// not among its arguments, which `check` asks of each device at its opening.
-struct AddressProbe {
-    kernel: Mutex<Kernel>,
-    queue: Ptr,
-    /// 8 bytes the kernel writes the address into: an OpenCL buffer of its own (no `Allocation`, which would hold
-    /// the device that holds the probe).
-    out: Ptr,
-    _lib: ClComputeFunctionLibrary,
-}
-
-unsafe impl Send for AddressProbe {}
-unsafe impl Sync for AddressProbe {}
-
-impl Drop for AddressProbe {
-    fn drop(&mut self) {
-        if let Ok(a) = api() {
-            unsafe {
-                (a.release_mem_object)(self.out);
-                (a.release_command_queue)(self.queue);
-            }
-        }
-    }
-}
-
-impl AddressProbe {
-    const SOURCE: &str = "__kernel void ukl_address(__global uchar* b, __global ulong* o) { o[0] = (ulong)b; }\n\
-        __kernel void ukl_follow(__global const ulong* t, __global uchar* bound, uint v) { __global uint* p = (__global uint*)t[0]; p[3] = v; if (v == 0u) bound[0] = 1; }";
-
-    fn new(device: &ClDevice) -> Result<AddressProbe, String> {
-        let a = api()?;
-        let lib = ClComputeFunctionLibrary::compile_from_source(device, Self::SOURCE, "the address probe")?;
-        let kernel = Mutex::new(lib.kernel("ukl_address")?);
-        let mut e = 0;
-        let queue = unsafe { (a.create_command_queue)(device.0.context, device.0.device, 0, &mut e) };
-        check("clCreateCommandQueue", e)?;
-        let out = unsafe { (a.create_buffer)(device.0.context, CL_MEM_READ_WRITE, 8, std::ptr::null_mut(), &mut e) };
-        if e != CL_SUCCESS {
-            unsafe { (a.release_command_queue)(queue) };
-            return Err(format!("clCreateBuffer: {e}"));
-        }
-        Ok(AddressProbe { kernel, queue, out, _lib: lib })
-    }
-
-    /// The address of OpenCL buffer `mem`'s first byte, as a kernel reads it.
-    fn address(&self, mem: Ptr) -> Result<u64, String> {
-        let a = api()?;
-        let k = self.kernel.lock().unwrap();
-        let mut v = 0u64;
-        check("the address probe's argument", unsafe { (a.set_kernel_arg)(k.0, 0, std::mem::size_of::<Ptr>(), (&mem as *const Ptr).cast()) })?;
-        check("the address probe's argument", unsafe { (a.set_kernel_arg)(k.0, 1, std::mem::size_of::<Ptr>(), (&self.out as *const Ptr).cast()) })?;
-        let one = 1usize;
-        check("the address probe", unsafe { (a.enqueue_nd_range_kernel)(self.queue, k.0, 1, std::ptr::null(), &one, &one, 0, std::ptr::null(), std::ptr::null_mut()) })?;
-        check("the address probe's read", unsafe {
-            (a.enqueue_read_buffer)(self.queue, self.out, CL_TRUE, 0, 8, (&raw mut v).cast(), 0, std::ptr::null(), std::ptr::null_mut())
-        })?;
-        Ok(v)
-    }
-
-    /// Whether the device follows its addresses: a buffer's read twice, other buffers made between, is the same, and
-    /// a launch writes through it from a table with the buffer an argument and with it not.
-    fn check(&self, device: &ClDevice) -> Result<(), String> {
-        let a = api()?;
-        let follow = self._lib.kernel("ukl_follow")?;
-        let mut e = 0;
-        let mut made = Vec::new();
-        let mut buffer = |n: usize| -> Result<Ptr, String> {
-            let m = unsafe { (a.create_buffer)(device.0.context, CL_MEM_READ_WRITE, n, std::ptr::null_mut(), &mut e) };
-            check("clCreateBuffer", e)?;
-            made.push(m);
-            Ok(m)
-        };
-        let r = (|| {
-            let (data, table, other) = (buffer(64)?, buffer(8)?, buffer(64)?);
-            let first = self.address(data)?;
-            for _ in 0..4 {
-                let o = buffer(1 << 16)?;
-                self.address(o)?;
-            }
-            if self.address(data)? != first {
-                return Err("a buffer's address moved between launches".to_owned());
-            }
-            check("the address check's table", unsafe {
-                (a.enqueue_write_buffer)(self.queue, table, CL_TRUE, 0, 8, (&first as *const u64).cast(), 0, std::ptr::null(), std::ptr::null_mut())
-            })?;
-            for (bound, v) in [(data, 0x0A11u32), (other, 0x0B22u32)] {
-                for (i, m) in [table, bound].into_iter().enumerate() {
-                    check("the address check's argument", unsafe { (a.set_kernel_arg)(follow.0, i as u32, std::mem::size_of::<Ptr>(), (&m as *const Ptr).cast()) })?;
-                }
-                check("the address check's argument", unsafe { (a.set_kernel_arg)(follow.0, 2, 4, (&v as *const u32).cast()) })?;
-                let one = 1usize;
-                check("the address check", unsafe { (a.enqueue_nd_range_kernel)(self.queue, follow.0, 1, std::ptr::null(), &one, &one, 0, std::ptr::null(), std::ptr::null_mut()) })?;
-                let mut seen = [0u32; 4];
-                check("the address check's read", unsafe {
-                    (a.enqueue_read_buffer)(self.queue, data, CL_TRUE, 0, 16, seen.as_mut_ptr().cast(), 0, std::ptr::null(), std::ptr::null_mut())
-                })?;
-                if seen[3] != v {
-                    let how = if bound == data { "an argument" } else { "not an argument" };
-                    return Err(format!("a kernel's write through a buffer's address, the buffer {how} of its launch, is not in it"));
-                }
-            }
-            Ok(())
-        })();
-        for m in made {
-            unsafe { (a.release_mem_object)(m) };
-        }
-        r
-    }
 }
 
 unsafe impl Send for DeviceInner {}
@@ -718,7 +595,7 @@ impl ClDevice {
         let max_alloc = u64::from_ne_bytes(ma[..8].try_into().unwrap());
         let (mut width, mut groups) = lanes(a, device);
         // Heap buffers first: memory wrapped in place (a block, a mapped tape) is read through one.
-        let probe = ClDevice(Arc::new(DeviceInner { device, context, name: name.clone(), max_group, compute_units, groups, width, base_align, max_alloc, usm: None, synced: false, host: false, dot: None, units: None, device_queue: None, probe: OnceLock::new() }));
+        let probe = ClDevice(Arc::new(DeviceInner { device, context, name: name.clone(), max_group, compute_units, groups, width, base_align, max_alloc, usm: None, synced: false, host: false, dot: None, units: None, device_queue: None }));
         // A driver whose kernels' writes reach the host's pages only through a map is made current at each
         // submission's edges (`synced`); a device's own memory holding a buffer while it computes is not a copy (0353).
         // `RERAIL_OPENCL_SYNCED=1` takes this path on any device (its tests on a driver that needs no map).
@@ -757,40 +634,18 @@ impl ClDevice {
         let dot = dots(a, device, groups);
         let units = units(a, device, groups, width);
         let device_queue = on_device_queue(a, device, context, groups);
-        let d = ClDevice(Arc::new(DeviceInner { device, context, name: name.clone(), max_group, compute_units, groups, width, base_align, max_alloc, usm: None, synced, host, dot, units, device_queue, probe: OnceLock::new() }));
+        let d = ClDevice(Arc::new(DeviceInner { device, context, name: name.clone(), max_group, compute_units, groups, width, base_align, max_alloc, usm: None, synced, host, dot, units, device_queue }));
         if synced || host {
-            return Ok(d.probed());
+            return Ok(d);
         }
-        let Some(usm) = usm(a, platform, device) else { return Ok(d.probed()) };
-        let with = ClDevice(Arc::new(DeviceInner { device, context, name, max_group, compute_units, groups, width, base_align, max_alloc, usm: Some(usm), synced, host, dot, units, device_queue, probe: OnceLock::new() }));
-        // Without the check's pass its buffers stay the heap's, their addresses the probe's (one context; nothing
-        // releases it).
-        if let Err(e) = with.follows_addresses() {
-            eprintln!("rerail-device: {e}: OpenCL buffers' addresses probed");
-            return Ok(d.probed());
+        let Some(usm) = usm(a, platform, device) else { return Ok(d) };
+        let with = ClDevice(Arc::new(DeviceInner { device, context, name, max_group, compute_units, groups, width, base_align, max_alloc, usm: Some(usm), synced, host, dot, units, device_queue }));
+        // Without the check's pass its buffers stay the heap's (one context; nothing releases it).
+        if let Err(e) = with.writes_host_allocations() {
+            eprintln!("rerail-device: {e}: OpenCL buffers on the heap");
+            return Ok(d);
         }
-        Ok(with.probed())
-    }
-
-    /// The device with its address probe, where its check passes (`AddressProbe::check`); else without, and its
-    /// buffers have no address (a join runs on the host).
-    fn probed(self) -> ClDevice {
-        // The host's addresses are its buffers' (`ClBuffer::address`): no probe.
-        if self.0.host {
-            return self;
-        }
-        match AddressProbe::new(&self).and_then(|p| p.check(&self).map(|()| p)) {
-            Ok(p) => {
-                let _ = self.0.probe.set(p);
-            }
-            Err(e) => eprintln!("rerail-device: OpenCL device {}: {e}: its buffers have no addresses", self.0.name),
-        }
-        self
-    }
-
-    /// Whether every buffer has an address kernels follow (`ClBuffer::address`): memory wrapped in place too.
-    pub fn has_addresses(&self) -> bool {
-        self.0.host || self.0.probe.get().is_some()
+        Ok(with)
     }
 
     /// Whether its kernels follow the host's addresses in place (`DeviceInner::host`).
@@ -907,32 +762,26 @@ impl ClDevice {
         Ok(())
     }
 
-    /// Whether a kernel follows a host allocation's address that a buffer holds, and its writes there are in the
-    /// host's pages: a table in one allocation names a second, the kernel writes through it. A driver whose buffer
-    /// over a host allocation is not that allocation (another address, or a copy) fails it.
-    fn follows_addresses(&self) -> Result<(), String> {
+    /// Whether a kernel's writes to a host allocation it is passed are in the host's pages. A driver whose binding
+    /// of a host allocation is not that allocation (a copy) fails it.
+    fn writes_host_allocations(&self) -> Result<(), String> {
         const SEEN: u32 = 0x0440_05E1;
         let lib = ClComputeFunctionLibrary::compile_from_source(
             self,
-            "__kernel void ukl_follows(__global const ulong* t) { __global uint* p = (__global uint*)t[0]; p[3] = 0x044005E1u; }",
-            "the address probe",
+            "__kernel void ukl_writes(__global uint* p) { p[3] = 0x044005E1u; }",
+            "the host allocations' check",
         )?;
         let a = api()?;
-        let k = lib.kernel("ukl_follows")?;
-        let u = self.0.usm.as_ref().ok_or("no host allocations")?;
-        let table = alloc_uninitialized_array_sync::<u64>(self, 4);
+        let k = lib.kernel("ukl_writes")?;
+        self.0.usm.as_ref().ok_or("no host allocations")?;
         let out = alloc_uninitialized_array_sync::<u32>(self, 4);
-        let at = out.address().ok_or("a host allocation without an address")?;
-        check("clSetKernelExecInfo", unsafe { (u.set_kernel_exec_info)(k.0, CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL, 8, (&at as *const u64).cast()) })?;
-        // SAFETY: the table's host pages, which no kernel uses yet.
-        unsafe { table.contents().cast::<u64>().write_volatile(at) };
         let mut e = 0;
         let q = unsafe { (a.create_command_queue)(self.0.context, self.0.device, 0, &mut e) };
         check("clCreateCommandQueue", e)?;
         let r = (|| {
-            check("clSetKernelArg", unsafe { set_buffer_arg(a, self.0.usm.as_ref(), k.0, 0, table.mem()) })?;
+            check("clSetKernelArg", unsafe { set_buffer_arg(a, self.0.usm.as_ref(), k.0, 0, out.mem()) })?;
             let one = 1usize;
-            check("the address probe", unsafe { (a.enqueue_nd_range_kernel)(q, k.0, 1, std::ptr::null(), &one, &one, 0, std::ptr::null(), std::ptr::null_mut()) })?;
+            check("the host allocations' check", unsafe { (a.enqueue_nd_range_kernel)(q, k.0, 1, std::ptr::null(), &one, &one, 0, std::ptr::null(), std::ptr::null_mut()) })?;
             check("clFinish", unsafe { (a.finish)(q) })
         })();
         unsafe { (a.release_command_queue)(q) };
@@ -940,15 +789,9 @@ impl ClDevice {
         // SAFETY: the buffer's host pages, which no kernel uses now.
         let seen = unsafe { std::ptr::read_volatile(out.contents().cast::<u32>().add(3)) };
         if seen != SEEN {
-            return Err(format!("OpenCL device {}: a kernel's write through a host allocation's address is not in its pages", self.0.name));
+            return Err(format!("OpenCL device {}: a kernel's write to a host allocation is not in its pages", self.0.name));
         }
         Ok(())
-    }
-
-    /// Whether its buffers made here (not memory wrapped in place) have an address kernels follow: host
-    /// allocations of Intel's unified shared memory (`usm`), checked by a kernel at the opening.
-    pub fn allocations_have_addresses(&self) -> bool {
-        self.0.usm.is_some() || self.has_addresses()
     }
 
     pub fn name(&self) -> &str {
@@ -986,7 +829,7 @@ impl ClDevice {
     /// The defines its kernels' preprocessing takes: the SIMD width, the largest threadgroup, and whether the SIMD
     /// groups are the device's sub-groups (`UKL_OPENCL_SUBGROUPS`), AMD's waves (`UKL_OPENCL_AMD` too) (`lanes`).
     pub fn defines(&self) -> Vec<(&'static str, String)> {
-        let mut d = vec![("UKL_SIMD_WIDTH", format!("{}u", self.0.width)), ("UKL_TG_MAX", format!("{}u", self.max_group()))];
+        let mut d = vec![("UKL_SIMD_WIDTH", format!("{}u", self.0.width)), ("UKL_MAX_BARRIER_WIDTH", format!("{}u", self.max_barrier_width())), ("UKL_TG_MAX", format!("{}u", self.max_group()))];
         if matches!(self.0.groups, Groups::Required | Groups::Amd) {
             d.push(("UKL_OPENCL_SUBGROUPS", "1".into()));
         }
@@ -1031,6 +874,24 @@ impl ClDevice {
         self.0.width
     }
 
+    /// The most threads one threadgroup barrier spans in the kernels shaped by it (`UKL_MAX_BARRIER_WIDTH`, ukl/backend.h):
+    /// with emulated SIMD groups of more than one lane, one SIMD group, always: the emulation's exchange is the
+    /// threadgroup's barrier, and the join program's text stages run a SIMD group a row, each group on its own path
+    /// (`row_strjoin`, `row_text_one`), so a threadgroup of more than one group would pair their barriers wrongly.
+    /// Else 256. `RERAIL_MAX_BARRIER_WIDTH=N` asks for N: a power of two from the SIMD width to 256, and with the
+    /// emulation only its width.
+    pub fn max_barrier_width(&self) -> u32 {
+        let width = self.0.width;
+        let emulated = self.0.groups == Groups::Emulated && width > 1;
+        if let Ok(v) = std::env::var("RERAIL_MAX_BARRIER_WIDTH") {
+            let n: u32 = v.parse().unwrap_or_else(|_| panic!("RERAIL_MAX_BARRIER_WIDTH={v}: a number"));
+            assert!(n.is_power_of_two() && n >= width && n <= 256, "RERAIL_MAX_BARRIER_WIDTH={n}: a power of two from the SIMD width ({width}) to 256");
+            assert!(!emulated || n == width, "RERAIL_MAX_BARRIER_WIDTH={n}: the emulated SIMD group's threadgroup is one SIMD group ({width})");
+            return n;
+        }
+        if emulated { width } else { 256 }
+    }
+
     pub fn new_shared_event(&self) -> ClSharedEvent {
         ClSharedEvent(Arc::new(Mutex::new(Signal { value: 0, waiting: Vec::new() })))
     }
@@ -1040,7 +901,7 @@ impl ClDevice {
 enum Owner {
     /// The process's heap.
     Heap(std::alloc::Layout),
-    /// A host allocation of the device's unified shared memory (`usm`), whose address kernels follow.
+    /// A host allocation of the device's unified shared memory (`usm`).
     Usm(ClDevice),
     /// Memory wrapped in place (`wrap_host_memory`), its owner's; or a sub-buffer's, its buffer's.
     Borrowed,
@@ -1051,14 +912,11 @@ struct Allocation {
     ptr: *mut u8,
     len: u64,
     owner: Owner,
-    /// Whether kernels follow `ptr` as an address: a host allocation's, or a region of one.
+    /// Whether it is bound as `ptr` (no OpenCL buffer): a host allocation, or a region of one.
     addressed: bool,
     mem: Ptr,
     /// A sub-buffer's buffer (`set_buffer_at`): kept while the region is.
     _parent: Option<ClBuffer>,
-    /// Its device, whose probe reads its address (`ClBuffer::address`), and the address once read.
-    device: Option<ClDevice>,
-    probed: OnceLock<Option<u64>>,
 }
 
 unsafe impl Send for Allocation {}
@@ -1103,25 +961,9 @@ impl ClBuffer {
         self.0.len
     }
 
-    /// The address kernels follow to its first byte: a host allocation's (Intel's unified shared memory), else the
-    /// probe's (`AddressProbe`, read once at the first ask); a region's is its buffer's plus its offset. None on a
-    /// device whose check failed.
-    pub fn address(&self) -> Option<u64> {
-        if self.0.addressed {
-            return Some(self.0.ptr as u64);
-        }
-        if let Some(parent) = &self.0._parent {
-            return parent.address().map(|at| at + (self.0.ptr as u64 - parent.0.ptr as u64));
-        }
-        let device = self.0.device.as_ref()?;
-        let probe = device.0.probe.get()?;
-        *self.0.probed.get_or_init(|| match probe.address(self.0.mem) {
-            Ok(at) => Some(at),
-            Err(e) => {
-                eprintln!("rerail-device: {}: {e}", device.0.name);
-                None
-            }
-        })
+    /// Whether `other` is this buffer (a clone of it), not another over the same memory.
+    pub fn same(&self, other: &ClBuffer) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     /// What arguments and copies name of it: a host allocation (or a region of one) has no OpenCL buffer.
@@ -1133,8 +975,8 @@ impl ClBuffer {
 /// `allocUninitializedArraySync`: memory for `length` elements (at least 16 bytes), zeroed, page-aligned and a whole
 /// number of cache lines: what drivers ask of host memory they use in place (Intel's: 4,096-aligned, a multiple of
 /// 64 bytes). A host write after a buffer's first use is seen by the next launch (the armed prediction's test). On a
-/// device with unified shared memory it is a host allocation of it, whose address kernels follow (`ClBuffer::address`);
-/// the buffer over it is that allocation, not a copy (`ClDevice::follows_addresses`).
+/// device with unified shared memory it is a host allocation of it, bound as itself: not a copy
+/// (`ClDevice::writes_host_allocations`).
 pub fn alloc_uninitialized_array_sync<T>(device: &ClDevice, length: usize) -> ClBuffer {
     let len = (length * std::mem::size_of::<T>()).max(16);
     let page = crate::os::page_bytes();
@@ -1158,7 +1000,7 @@ pub fn alloc_uninitialized_array_sync<T>(device: &ClDevice, length: usize) -> Cl
     let addressed = matches!(owner, Owner::Usm(_)) || device.0.host;
     // A host allocation is bound and copied as itself: an OpenCL buffer over it would be a copy (Intel's driver
     // keeps one apart from its pages). So is any memory on a device whose kernels follow the host's addresses.
-    let mut held = Allocation { ptr, len: len as u64, owner, addressed, mem: std::ptr::null_mut(), _parent: None, device: Some(device.clone()), probed: OnceLock::new() };
+    let mut held = Allocation { ptr, len: len as u64, owner, addressed, mem: std::ptr::null_mut(), _parent: None };
     if !addressed {
         let a = api().expect("an OpenCL device without its library");
         let mut e = 0;
@@ -1185,13 +1027,13 @@ pub unsafe fn wrap_host_memory(device: &ClDevice, ptr: *mut u8, len: usize) -> R
     }
     if device.0.host {
         // Its kernels follow the host's addresses: the memory is bound as itself.
-        return Ok(ClBuffer(Arc::new(Allocation { ptr, len: len as u64, owner: Owner::Borrowed, addressed: true, mem: std::ptr::null_mut(), _parent: None, device: Some(device.clone()), probed: OnceLock::new() })));
+        return Ok(ClBuffer(Arc::new(Allocation { ptr, len: len as u64, owner: Owner::Borrowed, addressed: true, mem: std::ptr::null_mut(), _parent: None })));
     }
     let a = api()?;
     let mut e = 0;
     let mem = unsafe { (a.create_buffer)(device.0.context, CL_MEM_READ_WRITE | CL_MEM_USE_HOST_PTR, len, ptr.cast(), &mut e) };
     check("clCreateBuffer", e)?;
-    Ok(ClBuffer(Arc::new(Allocation { ptr, len: len as u64, owner: Owner::Borrowed, addressed: false, mem, _parent: None, device: Some(device.clone()), probed: OnceLock::new() })))
+    Ok(ClBuffer(Arc::new(Allocation { ptr, len: len as u64, owner: Owner::Borrowed, addressed: false, mem, _parent: None })))
 }
 
 /// `transferToDeviceImmutable`: memory holding `data`.
@@ -1501,6 +1343,8 @@ struct RootState {
     device: ClDevice,
     /// The fill kernel (`FILL`) and its library, compiled at the root's first fill.
     fill: Option<Result<FillKernel, String>>,
+    /// The queue's order word (`ClComputeQueue::order`), made at its first launch.
+    order: Option<ClBuffer>,
 }
 
 /// The fill and copy kernels and the library they were compiled in.
@@ -1554,7 +1398,7 @@ impl ClQueueRoot {
         let mut e = 0;
         let q = unsafe { (a.create_command_queue)(device.0.context, device.0.device, CL_QUEUE_PROFILING_ENABLE, &mut e) };
         check("clCreateCommandQueue", e)?;
-        Ok(ClQueueRoot(Arc::new(Mutex::new(RootState { q, backlog: Default::default(), device: device.clone(), fill: None }))))
+        Ok(ClQueueRoot(Arc::new(Mutex::new(RootState { q, backlog: Default::default(), device: device.clone(), fill: None, order: None }))))
     }
 
     /// The fill and copy kernels (`FILL`), compiled at the first fill or copy.
@@ -1751,11 +1595,24 @@ impl ClComputeQueue {
 
     pub fn new_bind_context<'a>(&'a self, function: &'a ClComputeFunction) -> ClBindContext<'a> {
         // The rows' parameters, then the indirect launch's counts and their first word (`GEN_OUTER_PARAMETER_GROUPS`:
-        // none, a direct launch).
-        let mut params = vec![None; function.param_sizes.len() + 2];
+        // none, a direct launch), then the queue's order word.
+        let mut params = vec![None; function.param_sizes.len() + 3];
         let n = function.param_sizes.len();
         (params[n], params[n + 1]) = (Some(Param::Null), Some(Param::Bytes(0u32.to_ne_bytes().to_vec())));
-        ClBindContext { queue: self, function, params, used: Vec::new() }
+        params[n + 2] = Some(Param::Buffer(self.order()));
+        ClBindContext { queue: self, function, params }
+    }
+
+    /// The word every launch on the queue binds and writes (the shim's `__ukl_order`), so that each launch's
+    /// arguments overlap the one's before it. A driver may order an in-order queue's kernels by their arguments
+    /// alone and run two whose arguments do not overlap at once (AMD's on the Radeon 680M): a kernel that reaches a
+    /// buffer by its address, which no argument names, then read what the kernel before it had not yet written (a
+    /// fused probe of its batch's small sort found none of its pairs). Each launch after another is a write after a
+    /// write of the word, which that driver orders, its caches made current between them, as the queue's order asks.
+    fn order(&self) -> ClBuffer {
+        let mut root = self.root.0.lock().unwrap();
+        let device = root.device.clone();
+        root.order.get_or_insert_with(|| alloc_uninitialized_array_sync::<u32>(&device, 4)).clone()
     }
 
     fn push(&self, op: impl FnOnce(&mut Enqueue) -> Result<(), String> + Send + 'static) {
@@ -1987,8 +1844,6 @@ pub struct ClBindContext<'a> {
     queue: &'a ClComputeQueue,
     function: &'a ClComputeFunction,
     params: Vec<Option<Param>>,
-    /// The host allocations the launch reaches through addresses buffers hold (`use_buffer`).
-    used: Vec<u64>,
 }
 
 #[derive(Clone)]
@@ -2035,7 +1890,7 @@ impl ClBindContext<'_> {
         };
         // SAFETY: inside the buffer, which the region keeps.
         let ptr = unsafe { buffer.0.ptr.add(offset as usize) };
-        let sub = ClBuffer(Arc::new(Allocation { ptr, len: buffer.length() - offset, owner: Owner::Borrowed, addressed: buffer.0.addressed, mem, _parent: Some(buffer.clone()), device: None, probed: OnceLock::new() }));
+        let sub = ClBuffer(Arc::new(Allocation { ptr, len: buffer.length() - offset, owner: Owner::Borrowed, addressed: buffer.0.addressed, mem, _parent: Some(buffer.clone()) }));
         self.set_buffer(arg_num, &sub);
         Ok(())
     }
@@ -2045,11 +1900,9 @@ impl ClBindContext<'_> {
         self.params[arg_num as usize] = Some(Param::Local((n_bytes as usize).max(16)));
     }
 
-    /// A buffer the launch reaches through an address another holds: kept until the work completes, and a host
-    /// allocation named to the driver (`CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL`), which makes it the launch's.
+    /// A buffer the launch's work holds (resident with it): kept until the work completes.
     pub fn use_buffer(&mut self, buffer: &ClBuffer) {
         self.queue.keep_buffer(buffer);
-        self.used.extend(buffer.address());
     }
 
     /// An indirect launch (decision 0731). Where the device has a queue on it and the kernel its enqueue
@@ -2112,16 +1965,8 @@ impl ClBindContext<'_> {
                 self.queue.keep_buffer(b);
             }
         }
-        let used = std::mem::take(&mut self.used);
         self.queue.push(move |c| {
             let k = kernel.lock().unwrap();
-            // The list is the kernel's until the next is set: a kernel that follows addresses names them at each
-            // launch (the fused sorts' and probes').
-            if let (Some(u), false) = (c.usm, used.is_empty()) {
-                check(&format!("{name}: its host allocations"), unsafe {
-                    (u.set_kernel_exec_info)(k.0, CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL, 8 * used.len(), used.as_ptr().cast())
-                })?;
-            }
             for (i, p) in params.iter().enumerate() {
                 let e = match p {
                     Param::Bytes(b) => unsafe { (c.a.set_kernel_arg)(k.0, i as u32, b.len(), b.as_ptr().cast()) },
@@ -2275,72 +2120,6 @@ UKL_DEFINE_KERNEL(t, t_groups,
             let want = if enqueued { u64::from(counts).min(held) } else { held.min(4096) };
             assert_eq!(u64::from(groups), want, "enqueued {enqueued}");
         }
-    }
-
-    const FOLLOWS: &str = r#"
-#include <ukl/backend.h>
-
-UKL_DEFINE_KERNEL(t, t_follow,
-                  ROBUFFER, uint64_t, table, "[2]",
-                  GID0,     uint32_t, i,    )
-{
-    if (i == 0u) {
-        UKL_GLOBAL uint32_t* p = (UKL_GLOBAL uint32_t*)table[0];
-        p[1] = 0x0601u;
-        UKL_GLOBAL uint32_t* q = (UKL_GLOBAL uint32_t*)table[1];
-        q[0] = 0x0602u;
-    }
-}
-"#;
-
-    /// Every buffer has an address kernels follow on a device whose opening's check passed, with no extension: a
-    /// buffer made here and memory wrapped in place (at an offset into it), each written through a table, neither an
-    /// argument of the launch but kept by it (`use_buffer`); read again after a submission, the same.
-    #[test]
-    fn a_kernel_writes_through_every_buffers_address() {
-        let Some((device, lib)) = compile("follows.uglykl", FOLLOWS) else { return };
-        eprintln!("{}: addresses {}, unified shared memory {}", device.name(), device.has_addresses(), device.0.usm.is_some());
-        if !device.has_addresses() {
-            return;
-        }
-        let f = lib.get_function(&device, "t_follow").unwrap();
-        let root = ClQueueRoot::new(&device).unwrap();
-        let made = alloc_uninitialized_array_sync::<u32>(&device, 64);
-        let page = crate::os::page_bytes();
-        let layout = std::alloc::Layout::from_size_align(2 * page, page).unwrap();
-        // SAFETY: a non-zero size; freed below, after the work completed.
-        let host = unsafe { std::alloc::alloc_zeroed(layout) };
-        // SAFETY: the memory outlives the buffer, dropped before it is freed.
-        let wrapped = unsafe { wrap_host_memory(&device, host, 2 * page) }.unwrap();
-        let table = alloc_uninitialized_array_sync::<u64>(&device, 2);
-        let at = 64u64.max(device.0.base_align);
-        let (a, w) = (made.address().unwrap(), wrapped.address().unwrap());
-        assert_eq!(made.address(), Some(a), "read once, the same");
-        // SAFETY: the table's host pages, which no work uses yet.
-        unsafe { table.contents().cast::<[u64; 2]>().write([a, w + at]) };
-        let mut q = ClComputeQueue::new(&root);
-        let mut ctx = q.new_bind_context(&f);
-        ctx.set_buffer(0, &table);
-        ctx.use_buffer(&made);
-        ctx.use_buffer(&wrapped);
-        ctx.launch(&[1], &[32]).unwrap();
-        q.flush().await_().unwrap();
-        // SAFETY: the work completed.
-        unsafe {
-            assert_eq!(std::ptr::read_volatile(made.contents().cast::<u32>().add(1)), 0x0601, "a buffer made here");
-            assert_eq!(std::ptr::read_volatile(host.add(at as usize).cast::<u32>()), 0x0602, "memory wrapped in place, at an offset");
-        }
-        // The addresses read anew after a submission (a synced device's maps at its edges): the same. On a device whose
-        // kernels follow the host's addresses, they are the host's.
-        if device.host_addresses() {
-            assert_eq!((a, w), (made.contents() as u64, host as u64), "the host's addresses");
-        } else {
-            let probe = device.0.probe.get().unwrap();
-            assert_eq!((probe.address(made.0.mem).unwrap(), probe.address(wrapped.0.mem).unwrap()), (a, w), "the addresses after a submission");
-        }
-        drop((wrapped, q));
-        // SAFETY: allocated above; nothing uses it now.
-        unsafe { std::alloc::dealloc(host, layout) };
     }
 
     fn write(q: &ClComputeQueue, f: &ClComputeFunction, out: &ClBuffer, value: u32) {

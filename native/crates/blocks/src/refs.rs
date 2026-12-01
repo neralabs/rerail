@@ -1,7 +1,7 @@
 //! References inside a block: each one relative to its own address (Boost's `offset_ptr`, MLDB's `MappedPtr`).
 //! A range that holds both a reference and its target can be moved by `memcpy` with nothing to fix up.
 
-use crate::{KernelField, Pod};
+use crate::KernelField;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
 
@@ -12,7 +12,7 @@ pub struct Ptr<T> {
     _t: PhantomData<fn() -> T>,
 }
 
-unsafe impl<T: 'static> Pod for Ptr<T> {}
+crate::pod_struct!(Ptr<T> where [T: 'static] { off, _t });
 
 impl<T> Ptr<T> {
     #[inline]
@@ -60,7 +60,7 @@ pub struct Span<T> {
     _t: PhantomData<fn() -> T>,
 }
 
-unsafe impl<T: 'static> Pod for Span<T> {}
+crate::pod_struct!(Span<T> where [T: 'static] { off, len, _t });
 
 impl<T> Span<T> {
     #[inline]

@@ -21,17 +21,17 @@ pub unsafe fn block(d: *const ViewDir) -> *const u8 {
     d.cast::<u8>().wrapping_sub((*d).at as usize)
 }
 
-/// Home `h`'s bytes at `at`: its reference (decision 0740) resolved through the running program's table of bases
-/// (`b`, `BASES`: word `d` the base of descriptor `d`'s block as this launch reaches it), as the UKL's `view_home`;
+/// Home `h`'s bytes at `at`: its reference (decision 0740) resolved against the running program's blocks (`b`,
+/// decision 0749), as the UKL's `view_home`;
 /// null for a home never written (0).
 #[inline]
-pub unsafe fn home(b: *const *mut u8, d: *const ViewDir, h: u32, at: u64) -> *const u8 {
+pub unsafe fn home(b: *const super::Blocks, d: *const ViewDir, h: u32, at: u64) -> *const u8 {
     let homes = block(d).add((*d).homes as usize).cast::<ViewHome>();
     let r = (*homes.add(h as usize)).r;
     if r == 0 {
         return core::ptr::null();
     }
-    (*b.add((r >> 32) as usize)).cast_const().wrapping_add(r as u32 as usize).wrapping_add(at as usize)
+    (*b).resolve(r).cast_const().wrapping_add(at as usize)
 }
 
 /// Directory `d`'s row `m`.
@@ -284,10 +284,10 @@ pub unsafe fn atoms_run(dir: *const u8, id: u32) -> u64 {
     if lo != 0 && id < r32(e, E_END) { r64(e, E_RUN) } else { 0 }
 }
 
-/// Reference `r` resolved through table `b` (word `d` descriptor `d`'s base, as this launch reaches it).
+/// Reference `r` resolved against blocks `b`.
 #[inline(always)]
-pub unsafe fn resolve(b: *const *mut u8, r: u64) -> *const u8 {
-    (*b.add((r >> 32) as usize)).cast_const().wrapping_add(r as u32 as usize)
+pub unsafe fn resolve(b: *const super::Blocks, r: u64) -> *const u8 {
+    (*b).resolve(r).cast_const()
 }
 
 /// The offsets in its strings where atom `id` of the run whose root is `run` begins and ends.
@@ -312,10 +312,10 @@ pub unsafe fn atoms_at_in(run: *const u8, id: u32) -> *const u8 {
     follow(run, atoms_at::R_STRINGS).wrapping_add(atoms_bounds(run, id).0 as usize)
 }
 
-/// The length of atom `id`'s string in directory `dir`, its runs resolved through table `b`; `u32::MAX` for an id no
+/// The length of atom `id`'s string in directory `dir`, its runs resolved against blocks `b`; `u32::MAX` for an id no
 /// run holds (0 for id 0): `rerail_blocks::atoms::str_in`'s, as the kernels' `atom_str` reads it.
 #[inline]
-pub unsafe fn atoms_len(b: *const *mut u8, dir: *const u8, id: u32) -> u32 {
+pub unsafe fn atoms_len(b: *const super::Blocks, dir: *const u8, id: u32) -> u32 {
     if id == 0 {
         return 0;
     }
@@ -325,10 +325,10 @@ pub unsafe fn atoms_len(b: *const *mut u8, dir: *const u8, id: u32) -> u32 {
     }
 }
 
-/// The address of atom `id`'s string's first byte in directory `dir`, through table `b` (the directory's own for an
+/// The address of atom `id`'s string's first byte in directory `dir`, against blocks `b` (the directory's own for an
 /// id no run holds, or for id 0's empty string).
 #[inline]
-pub unsafe fn atoms_str(b: *const *mut u8, dir: *const u8, id: u32) -> *const u8 {
+pub unsafe fn atoms_str(b: *const super::Blocks, dir: *const u8, id: u32) -> *const u8 {
     if id == 0 {
         return dir;
     }

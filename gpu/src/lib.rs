@@ -7,7 +7,7 @@
 #![cfg(any(target_os = "macos", target_os = "linux", windows))]
 
 // The device layer, below the preprocessor (`rerail-device`): its paths are this crate's too.
-pub use rerail_device::{compute_kernel, compute_kernel_cpu, compute_kernel_grid, compute_kernel_opencl, device, os, shared, store, Pod};
+pub use rerail_device::{compute_kernel, compute_kernel_cpu, compute_kernel_grid, compute_kernel_opencl, device, os, pod_struct, shared, store, Pod};
 /// The preprocessor and its targets (decision 0645), for a caller that names one.
 pub use rerail_ukl as ukl;
 #[cfg(not(target_os = "macos"))]

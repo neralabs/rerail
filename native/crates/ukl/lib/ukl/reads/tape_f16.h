@@ -12,7 +12,7 @@ UKL_INLINE uint64_t clif_f16_ld(CLIF_T_ARGS, uint32_t base, uint32_t off, uint32
 
 #define CLIF_16(name) clif_f16_##name
 #define CLIF_16_ARGS CLIF_T_ARGS
-#define CLIF_16_PASS t, v
+#define CLIF_16_PASS t, v, zc
 // The side read, the rare case (`UKL_RARE`: a call, but on OpenCL, ukl/backend.h).
 #define CLIF_16_RARE UKL_RARE
 #include <ukl/body/tape_f16.h>
@@ -27,7 +27,7 @@ UKL_INLINE uint64_t clif_f16_parent_step(CLIF_T_ARGS, uint32_t i)
     if (i == 0u)
         return CLIF_T_NONE;
     uint32_t before = i - 1u;
-    uint64_t s = clif_f16_slot(t, v, before);
+    uint64_t s = clif_f16_slot(t, v, zc, before);
     if ((s & 1u) == 0u)
         return before;
     uint32_t step = (uint32_t)(s >> 2);
@@ -44,9 +44,9 @@ UKL_INLINE uint64_t clif_f16_parent_step(CLIF_T_ARGS, uint32_t i)
 // The node's parent, or NONE at the root: its walk's steps, each to a node before the last (at most K - 1 siblings).
 UKL_INLINE uint32_t clif_f16_parent(CLIF_T_ARGS, uint32_t i)
 {
-    uint64_t r = clif_f16_parent_step(t, v, i);
+    uint64_t r = clif_f16_parent_step(t, v, zc, i);
     while ((r & CLIF_T_LINK) != 0u)
-        r = clif_f16_parent_step(t, v, (uint32_t)r);
+        r = clif_f16_parent_step(t, v, zc, (uint32_t)r);
     return (uint32_t)r;
 }
 
@@ -62,9 +62,9 @@ UKL_INLINE uint32_t clif_f16_lines_part(CLIF_T_ARGS, uint32_t offset) { return c
 // Newline `i`'s low part (`l` bits).
 UKL_INLINE uint64_t clif_f16_line_low(CLIF_T_ARGS, uint32_t i, uint32_t l)
 {
-    uint32_t before = (clif_f16_lines_field(t, v, 2u) + clif_f16_lines_field(t, v, 3u) + clif_f16_lines_field(t, v, 4u)) * 8u;
+    uint32_t before = (clif_f16_lines_field(t, v, zc, 2u) + clif_f16_lines_field(t, v, zc, 3u) + clif_f16_lines_field(t, v, zc, 4u)) * 8u;
     uint64_t bit = (uint64_t)i * (uint64_t)l;
-    uint64_t word = clif_t_ld(t, clif_f16_lines_part(t, v, before), (uint32_t)(bit >> 3), 8u);
+    uint64_t word = clif_t_ld(t, clif_f16_lines_part(t, v, zc, before), (uint32_t)(bit >> 3), 8u);
     return (word >> (bit & 7u)) & (((uint64_t)1 << (l & 63u)) - 1u);
 }
 
@@ -74,13 +74,13 @@ UKL_INLINE uint64_t clif_f16_line_low(CLIF_T_ARGS, uint32_t i, uint32_t l)
 // select there walked it all (2026-11-20, a GPU held; decision 0463).
 UKL_INLINE uint32_t clif_f16_line_select(CLIF_T_ARGS, uint32_t ones, uint32_t j)
 {
-    uint32_t zs = clif_f16_lines_field(t, v, 2u);
-    uint32_t os = clif_f16_lines_field(t, v, 3u);
-    uint32_t sample = clif_f16_lines_part(t, v, (ones != 0u ? zs * 8u : 0u) + (j >> CLIF_T_LINES_SAMPLE_SHIFT) * 8u);
+    uint32_t zs = clif_f16_lines_field(t, v, zc, 2u);
+    uint32_t os = clif_f16_lines_field(t, v, zc, 3u);
+    uint32_t sample = clif_f16_lines_part(t, v, zc, (ones != 0u ? zs * 8u : 0u) + (j >> CLIF_T_LINES_SAMPLE_SHIFT) * 8u);
     uint32_t w = (uint32_t)clif_t_ld(t, sample, 0u, 4u);
     uint32_t before = (uint32_t)clif_t_ld(t, sample, 4u, 4u);
-    uint32_t high = clif_f16_lines_part(t, v, (zs + os) * 8u);
-    uint32_t words = clif_f16_lines_field(t, v, 4u);
+    uint32_t high = clif_f16_lines_part(t, v, zc, (zs + os) * 8u);
+    uint32_t words = clif_f16_lines_field(t, v, zc, 4u);
     for (;;) {
         if (w >= words)
             return words * 64u;
@@ -98,17 +98,17 @@ UKL_INLINE uint32_t clif_f16_line_select(CLIF_T_ARGS, uint32_t ones, uint32_t j)
 // then a search of the bucket's low parts).
 UKL_INLINE uint32_t clif_f16_line(CLIF_T_ARGS, uint32_t x)
 {
-    if (clif_f16_lines_field(t, v, 0u) == 0u)
+    if (clif_f16_lines_field(t, v, zc, 0u) == 0u)
         return 0u;
-    uint32_t l = clif_f16_lines_field(t, v, 1u);
+    uint32_t l = clif_f16_lines_field(t, v, zc, 1u);
     uint32_t h = x >> (l & 31u);
     uint64_t xl = x & ((1u << (l & 31u)) - 1u);
-    uint32_t lo = h == 0u ? 0u : clif_f16_line_select(t, v, 0u, h - 1u) - (h - 1u);
-    uint32_t hi = clif_f16_line_select(t, v, 0u, h) - h;
+    uint32_t lo = h == 0u ? 0u : clif_f16_line_select(t, v, zc, 0u, h - 1u) - (h - 1u);
+    uint32_t hi = clif_f16_line_select(t, v, zc, 0u, h) - h;
     // The bucket's first newline whose low part is at or past `x`'s.
     while (lo < hi) {
         uint32_t middle = (lo + hi) >> 1;
-        if (clif_f16_line_low(t, v, middle, l) < xl)
+        if (clif_f16_line_low(t, v, zc, middle, l) < xl)
             lo = middle + 1u;
         else
             hi = middle;
@@ -123,7 +123,7 @@ UKL_INLINE uint32_t clif_f16_line_start(CLIF_T_ARGS, uint32_t k)
     if (k == 0u)
         return 0u;
     uint32_t i = k - 1u;
-    uint32_t bucket = clif_f16_line_select(t, v, 1u, i) - i;
-    uint32_t l = clif_f16_lines_field(t, v, 1u);
-    return ((bucket << (l & 31u)) | (uint32_t)clif_f16_line_low(t, v, i, l)) + 1u;
+    uint32_t bucket = clif_f16_line_select(t, v, zc, 1u, i) - i;
+    uint32_t l = clif_f16_lines_field(t, v, zc, 1u);
+    return ((bucket << (l & 31u)) | (uint32_t)clif_f16_line_low(t, v, zc, i, l)) + 1u;
 }

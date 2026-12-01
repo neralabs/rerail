@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 description = "UKL kernels the engine runs as Rust (decision 0567 step 3): rerail-ukl-vec's Rust of a kernel's vector tape, checked in with the digest of the source it was written from, which the CPU device runs in place of its compiler's build of that source."
 
+[features]
+# The tests' counters (`join_program::scan_looks_at_lanes`): a test proves the path it ran.
+test-hooks = []
+
 [dependencies]
 # std::simd's interface on stable (`lanes`): replaced by std::simd once it is.
 rerail-simd = { path = "../simd" }
@@ -15,6 +19,8 @@ rerail-simd = { path = "../simd" }
 rerail-reads = { path = "../reads" }
 
 [dev-dependencies]
+# Its own tests with its test hooks (one build for them and the crates above).
+rerail-ukl-rust = { path = ".", features = ["test-hooks"] }
 # The JIT of the CLIF reads, which the Rust reads are held to (`lanes::tests`; the views' in tests_lang).
 rerail-clif = { path = "../clif", features = ["test-hooks", "ir"] }
 rerail-blocks = { path = "../blocks", features = ["test-hooks"] }

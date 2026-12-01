@@ -581,7 +581,7 @@ struct Passed {
 }
 
 // SAFETY: `repr(C)`, two words and four `u32`s: no padding, no address.
-unsafe impl Pod for Passed {}
+rerail_vector::pod_struct!(Passed { node, end_at, key, start, end, pad });
 
 impl Passing {
     fn fail(&mut self, why: impl FnOnce() -> String) {
@@ -612,7 +612,7 @@ struct Held {
 }
 
 // SAFETY: `repr(C)`, four `u32`s.
-unsafe impl Pod for Held {}
+rerail_vector::pod_struct!(Held { key, start, nodes, end });
 
 /// A closed leaf to put in before the node at `at` (`Writer::insert_leaves`).
 #[derive(Clone, Copy, Debug)]
