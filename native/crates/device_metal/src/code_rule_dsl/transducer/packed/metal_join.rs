@@ -43,6 +43,8 @@
 //! A parameter block past a launch's own (a stage's, a copy's, a dedup's, an index's: their arrays and a view's
 //! address) lies in a buffer of its own (`Batch::block`), which the batch keeps until its work completes.
 
+use rerail_blocks::rows::RowsW;
+use rerail_blocks::relation::RelationW;
 use rerail_blocks::vector::Vector;
 use super::Error;
 use rerail_accel_gpu::gpu::join::{FREE, Held, Pass, Reach, Scan, Submitted, Width, groups, pipeline, scratch, simd_group};
@@ -50,11 +52,16 @@ use rerail_device::device::Buffer;
 use std::sync::Arc;
 
 
-/// A stage record's field values: the program's definition (`join_program::rec`), one for its every encoder and reader.
-pub(in crate::code_rule_dsl) use rerail_ukl_rust::join_program::rec::{
-    BIND_ARITH, BIND_COLUMN, BIND_PARAM, BIND_RIGHT, CALL, CALLED, CONST, LEFT, LOOK, LOOKED, MAX_BINDS, MAX_COLS, MAX_KEYS, MAX_OPS, MAX_OUTPUTS, MAX_PARAMS, MAX_TESTS, NONE, OP_AND, OP_ANDNOT,
-    OP_CMP, OP_CONST, OP_NOT, OP_OR, OP_XOR, RHS_PARAM, RIGHT, SLOT,
-};
+/// No output or step: `Stage::last`, `Stage::passed`.
+pub(in crate::code_rule_dsl) const NONE: u32 = u32::MAX;
+/// The most keys, column tests, program columns, parameters, binds and operations a stage holds.
+pub(in crate::code_rule_dsl) const MAX_KEYS: usize = 8;
+pub(in crate::code_rule_dsl) const MAX_TESTS: usize = 8;
+pub(in crate::code_rule_dsl) const MAX_COLS: usize = 16;
+pub(in crate::code_rule_dsl) const MAX_PARAMS: usize = 16;
+pub(in crate::code_rule_dsl) const MAX_BINDS: usize = 16;
+pub(in crate::code_rule_dsl) const MAX_OPS: usize = 64;
+pub(in crate::code_rule_dsl) const MAX_OUTPUTS: usize = 16;
 
 /// A stage's mode.
 pub(in crate::code_rule_dsl) const JOIN: u32 = 0;
@@ -111,7 +118,7 @@ pub(in crate::code_rule_dsl) const ACOL: u32 = 2;
 /// A lookup's key from an earlier lookup's row (`Stage::nlooks`): `key_slot` is `k << 16 | c`, lookup k's column c.
 pub(in crate::code_rule_dsl) const LCOL: u32 = 3;
 /// The most probes a witness makes per candidate.
-pub(in crate::code_rule_dsl) use rerail_ukl_rust::join_program::rec::WITNESS_PROBES;
+pub(in crate::code_rule_dsl) const WITNESS_PROBES: usize = 3;
 /// `cat`'s text of X and Y ("." between when X is not empty).
 pub(in crate::code_rule_dsl) const ROW_CAT: u32 = 0;
 /// `str_concat`'s text of X and Y.
@@ -252,6 +259,26 @@ pub(in crate::code_rule_dsl) const NODE_TEXT: u32 = 2;
 /// An arena text's value: the sign bit, its offset from bit 24, its length in the low 24 bits.
 pub(in crate::code_rule_dsl) const ARENA_TEXT: i64 = i64::MIN;
 
+/// A program column's or a bind's source: a candidate's column, or the binding's slot.
+pub(in crate::code_rule_dsl) const RIGHT: u32 = 0;
+pub(in crate::code_rule_dsl) const LEFT: u32 = 1;
+/// A program column computed per row: arithmetic entry `col_idx` (`Stage::arith`), a fused call's
+/// (`rowcode::Word::Call`); 0 where it has none (an overflow, a node the view does not number).
+pub(in crate::code_rule_dsl) const CALL: u32 = 2;
+/// Whether arithmetic entry `col_idx` has a value for the row, 1 or 0 (`rowcode::Word::Has`), which the program tests.
+pub(in crate::code_rule_dsl) const CALLED: u32 = 3;
+/// A lookup's value (`rowcode::Word::Look`): `col_idx` is `k << 16 | c`, lookup k's row's column c; 0 where it found
+/// none.
+pub(in crate::code_rule_dsl) const LOOK: u32 = 4;
+/// Whether lookup `col_idx` found a row, 1 or 0 (`rowcode::Word::Held`; a negated one's, whether it found none).
+pub(in crate::code_rule_dsl) const LOOKED: u32 = 5;
+/// A bind's value: a program column, a parameter, or a candidate's column as it is.
+pub(in crate::code_rule_dsl) const BIND_COLUMN: u32 = 0;
+pub(in crate::code_rule_dsl) const BIND_PARAM: u32 = 1;
+pub(in crate::code_rule_dsl) const BIND_RIGHT: u32 = 2;
+/// A bind's value computed by integer arithmetic (`Stage::arith[bind_idx]`): a row where it has no value (an
+/// overflow, a zero divisor) is dropped, as the CPU's `Func` step drops it.
+pub(in crate::code_rule_dsl) const BIND_ARITH: u32 = 3;
 /// The most arithmetic binds a stage holds.
 pub(in crate::code_rule_dsl) const MAX_ARITH: usize = 8;
 /// An arithmetic bind's operation (`Stage::arith[j][0]`), and its operands' sources (`[j][3]`: bit 0 the first is a
@@ -274,6 +301,19 @@ pub(in crate::code_rule_dsl) const ARITH_NODE_ORDER: u32 = 7;
 /// arena is full the program's flag 64 (`ctl[6]`): the phase parks and runs again once the host maps the arena further.
 /// A stage of the CPU's fusion makes it, not a copy stage of its own (`setfix::device`'s `device_call`).
 pub(in crate::code_rule_dsl) const ARITH_NODE_TEXT: u32 = 8;
+/// A key's or a parameter's source: a slot of the binding, or a constant.
+pub(in crate::code_rule_dsl) const SLOT: u32 = 1;
+pub(in crate::code_rule_dsl) const CONST: u32 = 0;
+/// An operation's kind (`Stage::ops`, `[kind, a, b, c]`).
+pub(in crate::code_rule_dsl) const OP_CMP: u32 = 0;
+pub(in crate::code_rule_dsl) const OP_CONST: u32 = 1;
+pub(in crate::code_rule_dsl) const OP_NOT: u32 = 2;
+pub(in crate::code_rule_dsl) const OP_AND: u32 = 3;
+pub(in crate::code_rule_dsl) const OP_OR: u32 = 4;
+pub(in crate::code_rule_dsl) const OP_XOR: u32 = 5;
+pub(in crate::code_rule_dsl) const OP_ANDNOT: u32 = 6;
+/// A comparison's right side is a parameter when this bit is set in its `b`.
+pub(in crate::code_rule_dsl) const RHS_PARAM: u32 = 0x8000_0000;
 
 /// Field `f` (a path: `at.base`) of record type `T` as a `WordAt`: a compile error unless it is a `u32`.
 macro_rules! word_at {
@@ -381,9 +421,19 @@ pub(in crate::code_rule_dsl) struct Stage {
     /// The node view a stage that reads another view reads nodes' texts through (`bind_node_texts`; 0: its `v_dir`).
     pub(in crate::code_rule_dsl) n_dir: u64,
     pub(in crate::code_rule_dsl) n_pad: u64,
+    /// A keyless stage's range (setfix's `Ranged`, `JoinRule::ranged_scan`): its column `g_col` between constants, its
+    /// rows found by two searches of them in that column's order (`scan_rows`): `g_how` 0 none, 1 the rows themselves
+    /// are in it, 2 the order `r_index` of the relation's directory lists them in it. From the first row not below
+    /// `g_lo` (`g_ends` bit 0) to the first not below `g_hi` (bit 1).
+    pub(in crate::code_rule_dsl) g_lo: i64,
+    pub(in crate::code_rule_dsl) g_hi: i64,
+    pub(in crate::code_rule_dsl) g_how: u32,
+    pub(in crate::code_rule_dsl) g_col: u32,
+    pub(in crate::code_rule_dsl) g_ends: u32,
+    pub(in crate::code_rule_dsl) g_pad: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<Stage>() == 2384 && std::mem::size_of::<Stage>().is_multiple_of(16));
+const _: () = assert!(std::mem::size_of::<Stage>() == 2416 && std::mem::size_of::<Stage>().is_multiple_of(16));
 
 /// `Stage::rng`'s bits.
 pub(in crate::code_rule_dsl) const RNG_LO: u32 = 1;
@@ -482,21 +532,12 @@ pub(in crate::code_rule_dsl) fn run_view_format() -> u32 {
 /// are_the_hosts_rows`, the M1 Max, 2026-11-30; the M3 reads right). Its large bodies (`UKL_LARGE`) stay calls there:
 /// inlining them changed nothing.
 ///
-/// On the host it is the program's Rust (`rerail_ukl_rust::join_program`), which runs for the texts it was written
-/// from (`JOIN_PROGRAM`). Another text is fatal: it ran as the vector path's build, or, refused there, the strata's
-/// seeds ran on the scalar joins, each with no word (the hm runs of 2026-11-25).
+/// The CPU runs no join program: setfix's classes are the CPU's joins (decision 0724).
 fn program_pipe(format: u32) -> Result<Arc<rerail_accel_gpu::gpu::join::Pipe>, String> {
-    let host = rerail_accel::gpu::shared::is_on_host();
     pipeline(&format!("joinprog{format}"), "join_run", || {
         let text = program_source(format);
-        if host && !rerail_ukl_rust::kernels(&text, &[]).is_ok_and(|k| k.iter().any(|(name, _)| *name == "join_run")) {
-            panic!(
-                "join_stages.uglykl (views of format {format}) is not the text rerail_ukl_rust::join_program was written from ({:#018x}, not of JOIN_PROGRAM): bring the program to it, then its digests",
-                rerail_ukl_rust::digest(&text, &[])
-            );
-        }
         #[cfg(target_os = "macos")]
-        if !host && rerail_accel::gpu::shared::get().is_some_and(|s| rerail_device::compute_kernel_metal::is_g13(&s.device)) {
+        if rerail_accel::gpu::shared::get().is_some_and(|s| rerail_device::compute_kernel_metal::is_g13(&s.device)) {
             return format!("#define UKL_COLD static inline\n{text}");
         }
         text
@@ -534,24 +575,10 @@ fn probed<'r>(rel: &'r DevRel, index: Option<&'r DevIndex>) -> &'r DevRel {
     index.map_or(rel, |ix| ix.of(rel))
 }
 
-/// The fewest rows a dedup is split for: `SPLIT_ROWS`, or a test build's `RERAIL_SPLIT_ROWS` (1: every dedup on the
-/// CPU, so the device's tests run the split).
-fn split_rows() -> usize {
-    #[cfg(feature = "test-hooks")]
-    if let Some(n) = std::env::var("RERAIL_SPLIT_ROWS").ok().and_then(|v| v.parse().ok()) {
-        return n;
-    }
-    SPLIT_ROWS
-}
-
-/// Whether the join programs run on the CPU here (its Rust, `rerail_ukl_rust::join_program`).
-fn join_on_cpu() -> bool {
-    matches!(rerail_accel_gpu::gpu::join::device(), Ok(rerail_device::device::Device::Cpu(_)))
-}
-
-/// Whether the process has the device the stages run on.
+/// Whether the process has the device the stages run on: a GPU's. The CPU's device runs no join program: setfix's
+/// classes are the CPU's joins (decision 0724).
 pub fn available() -> bool {
-    rerail_accel_gpu::gpu::join::device().is_ok()
+    rerail_accel_gpu::gpu::join::device().is_ok_and(|d| !d.is_cpu())
 }
 
 /// The in-place axis solve's parameters (`axis_count`'s `AxisP`): the views' directory's reference (decision 0740,
@@ -953,6 +980,15 @@ impl DevRel {
         self.part.clone().or_else(|| self.kept.clone())
     }
 
+    /// The order of its relation's directory on column `col` of its rows (`Relation::find_order`): a ranged scan's,
+    /// searched where it lies (`Stage::g_how` 2). None for words, a view, or a delta of its rows.
+    pub(in crate::code_rule_dsl) fn order_on(&self, col: u32) -> Option<u32> {
+        if self.at == 0 || self.view.is_some() || self.has.is_some() || self.from != 0 || self.live {
+            return None;
+        }
+        self.relation().find_order(&[u16::try_from(col).ok()?], self.rows as u32).map(|i| i as u32)
+    }
+
     /// Its relation's descriptor.
     pub(in crate::code_rule_dsl) fn relation(&self) -> &rerail_blocks::relation::Relation {
         let home = self.home.as_ref().expect("a relation, not words");
@@ -1254,34 +1290,6 @@ fn bind_right(stage: &mut Stage, rel: &DevRel, index: Option<&DevIndex>) {
     }
 }
 
-/// Stage record `stage` over `rel` (read by keys through `index`) as `Batch::stage` binds it (`bind_right`), and the
-/// addresses of the block its relation lies in and of its far base's (0: its own): what a class's view part reads the
-/// view through on the CPU device (`rerail_join_classes::view::BoundStage`), as the program's job reads it. Its screen
-/// is not bound (a class reads every candidate).
-pub(in crate::code_rule_dsl) fn bound_right(mut stage: Stage, rel: &DevRel, index: Option<&DevIndex>) -> Result<(Stage, u64, u64), Error> {
-    let rel = index.map_or(rel, |ix| ix.of(rel));
-    bind_right(&mut stage, rel, index);
-    stage.screen = 0;
-    let r = address(&rel.wrap()?)?;
-    let rf = rel.far.as_ref().map_or(Ok(0), |f| address(&f.buffer))?;
-    Ok((stage, r, rf))
-}
-
-/// A class job's stage as its records hold it (`Batch::class_item`, `rerail_join_classes::item::Rec`): its flags
-/// (`item::VIEW`, …), its index's number, its record as its part reads it, the addresses of its relation's block and
-/// its far base's (0: none), its id in the rolling cache, its automaton where the automata block holds it (the
-/// stage's own, `DevBytes`) with its numbers, a witness's probes bound.
-pub(in crate::code_rule_dsl) struct ClassRecord {
-    pub(in crate::code_rule_dsl) flags: u64,
-    pub(in crate::code_rule_dsl) index: u64,
-    pub(in crate::code_rule_dsl) stage: Stage,
-    pub(in crate::code_rule_dsl) r: u64,
-    pub(in crate::code_rule_dsl) rf: u64,
-    pub(in crate::code_rule_dsl) cache: Option<u32>,
-    pub(in crate::code_rule_dsl) auto: Option<(std::rc::Rc<DevBytes>, [u32; 4])>,
-    pub(in crate::code_rule_dsl) witness: Vec<(Stage, u64, u64)>,
-}
-
 /// An index whose builder runs in a batch: marked built (`Relation::index_built`) once the batch's work completes.
 struct Building {
     home: std::sync::Arc<crate::code_rule_dsl::facts::rows::Facts>,
@@ -1412,7 +1420,7 @@ impl Building {
         use rerail_blocks::relation::Relation;
         use std::mem::{offset_of, size_of};
         let now = Building::descriptor(self.rel);
-        let fixed = [(offset_of!(Relation, arity), 4), (offset_of!(Relation, base_rows), 4), (offset_of!(Relation, indexes), size_of::<rerail_blocks::Span<rerail_blocks::relation::Index>>())];
+        let fixed = [(offset_of!(Relation, arity), 4), (offset_of!(Relation, base_rows), 4), (offset_of!(Relation, indexes), size_of::<rerail_blocks::RelSpan<rerail_blocks::relation::Index>>())];
         // An index count only grows: another index reserved meanwhile adds one.
         let count = |b: &[u8]| u32::from_le_bytes(b[offset_of!(Relation, nindex)..][..4].try_into().unwrap());
         if fixed.iter().all(|&(at, n)| now[at..at + n] == self.before[at..at + n]) && count(&now) >= count(&self.before) {
@@ -1559,7 +1567,16 @@ impl Table {
         let out = unsafe { std::slice::from_raw_parts_mut(t.buffer.buffer.contents().cast::<u8>().add(t.at as usize).cast::<i64>(), slots.max(1)) };
         out.fill(0);
         out[..values.len()].copy_from_slice(values);
-        // Its bytes are written already in its slab's: a slab's words are all the host's (`Words::zeroed`'s `wrote`).
+        Ok(t)
+    }
+
+    /// A table of `n` rows its maker writes on the host (`write`: its values, a slot's `cap` of them after another's,
+    /// and `cap`): a class's rows (`setfix::device::run_classes`), where the program would have written them.
+    pub(in crate::code_rule_dsl) fn written(slots: usize, n: usize, write: impl FnOnce(&mut [i64], usize)) -> Result<Table, Error> {
+        let t = Table::new(slots, n.max(1))?;
+        // SAFETY: the buffer holds `slots.max(1) * cap` values, and nothing else refers to it yet (not placed, no job).
+        let out = unsafe { std::slice::from_raw_parts_mut(t.buffer.buffer.contents().cast::<i64>(), slots.max(1) * t.cap) };
+        write(out, t.cap);
         Ok(t)
     }
 
@@ -1762,11 +1779,6 @@ pub(in crate::code_rule_dsl) struct DevBytes {
 }
 
 impl DevBytes {
-    /// Its bytes' address (the device's: on the CPU device, the host's).
-    pub(in crate::code_rule_dsl) fn address(&self) -> Result<u64, Error> {
-        Ok(address(&self.buffer)? + self.at)
-    }
-
     pub(in crate::code_rule_dsl) fn of(a: &crate::code_rule_dsl::text::automata::Automaton) -> Result<DevBytes, Error> {
         let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
         let of = crate::code_rule_dsl::text::automata::automata();
@@ -1970,9 +1982,9 @@ impl Arena {
     /// heads keep made texts.
     pub(in crate::code_rule_dsl) fn canonical(cap: usize) -> Result<Arena, Error> {
         let mut arena = Arena::new(cap)?;
-        let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
         // At most a place a text of four bytes or more (its length is four), twice over.
         let most = (text_arena_max() / 2).next_power_of_two().max(CANON_START);
+        let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
         let reserved = reserve(device, CANON_HEADER + 4 * most, CANON_HEADER + 4 * CANON_START, true)?;
         let canon = Canon { reserved: Arc::new(reserved) };
         // SAFETY: its first places' bytes, mapped; nothing uses the table yet.
@@ -2515,6 +2527,12 @@ impl Batch {
         self.open()
     }
 
+    /// The open submission, for a join class stratum's launch encoded into this batch (decision 0724, a wave's:
+    /// committed with it, `commit_open`), the programs queued before it launched first.
+    pub(in crate::code_rule_dsl) fn class_pass(&mut self) -> Result<&Pass, Error> {
+        self.pass()
+    }
+
     /// The open submission (a new one when none is open), the level left queued: what a queued job makes resident.
     fn open(&mut self) -> Result<&Pass, Error> {
         if self.pass.is_none() {
@@ -2889,7 +2907,7 @@ impl Batch {
             let origin = if rel.view.is_some() { "a view read in place" } else if rel.part.is_some() { "the device's own" } else { "a relation in its block" };
             panic!(
                 "an index of a full relation, not a continuation (Q265): {origin} of {} rows, {} columns, at {} of a block of kind {} (magic {:#x}, {} used of {}); its header: arity {}, base rows {} ({:#x}), {} indexes, {} order keys; when made: arity {}, base rows {}\n  descriptor {}",
-                rel.rows, rel.cols, rel.at, h.kind, h.magic, home.block.used(), home.block.reserved(), r.arity, r.base_rows, r.base_rows, r.nindex.load(std::sync::atomic::Ordering::Relaxed), r.nokey, rel.made.0, rel.made.1,
+                rel.rows, rel.cols, rel.at, h.kind, h.magic, home.block.used(), home.block.reserved(), r.arity, r.base_rows, r.base_rows, r.nindex.load(std::sync::atomic::Ordering::Relaxed), r.nokey.load(std::sync::atomic::Ordering::Relaxed), rel.made.0, rel.made.1,
                 Building::descriptor(std::ptr::from_ref(r)).as_chunks::<8>().0.iter().map(|w| format!("{:016x}", u64::from_le_bytes(*w))).collect::<Vec<_>>().join(" ")
             );
         }
@@ -3270,105 +3288,6 @@ impl Batch {
         self.queue(job)
     }
 
-    /// A class job (CPU device only, the "Drop-in Join Classes" design): a run's chain of stages by its shape's
-    /// generated class, in its first stage's level, run over the blocks its stages reach as they lie
-    /// (`rerail_join_classes::item`). Its parameters are its functions (`class`, `join_program::ClassP`'s bytes) and
-    /// the chain's records (`recs`, each stage's as the batch bound it), with its rows' slots `slots`, its stages'
-    /// tables `io` and counters `counter`; and, where a stage reads names (`texts`), the batch's atoms directory and
-    /// rolling cache, as a text stage reaches them; where one makes texts (`makes`), the batch's text arena and its
-    /// canonical table (none where its texts are not kept one value a content), which its scatter or grow writes as
-    /// those stages' `row_text` does. Its rows go into `out`, their count slot `out_slot` of `totals`, its
-    /// stages' counts and counters into `totals` and `counters`: counted (its count word the level's scan's), then
-    /// written where its count placed `out`; or, `grow`, written straight into `out`'s room (not placed), which the
-    /// gate holds its rows to. `reads`: the addresses of what it reads that its level's jobs may write, which order it
-    /// after them. Every address its records hold is named, so a capture binds it again.
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::code_rule_dsl) fn class_item(&mut self, class: &[u8], recs: &[ClassRecord], slots: &[usize], io: &[(usize, usize)], counter: &[Option<usize>], texts: bool, makes: bool, reads: &[u64], out_slot: usize,
-                                               totals: &Words, counters: &Words, out: &Table, grow: bool) -> Result<(), Error> {
-        use rerail_join_classes::item::{head_words, stage_words};
-        assert_eq!(out.placed(), !grow, "a class job's table placed by its count, or its room fixed where it grows");
-        let stage = Stage { cap_in: 1, cap_out: out.room() as u32, in_slot: 0, out_slot: out_slot as u32, counter: NONE, nslots: out.slots as u32, ..Stage::default() };
-        let mut job = Job::new(if grow { JobKind::ClassGrow } else { JobKind::Class }, 0, stage);
-        let dummy = self.dummy.buffer.clone();
-        job.desc.l = job.reach(&dummy, 0, false)?;
-        job.desc.r = job.desc.l;
-        job.desc.a = job.desc.l;
-        job.desc.f = job.desc.l;
-        job.desc.d = job.desc.l;
-        // Its text parts' symbols and kept texts, where its stages' text jobs read them: the batch's atoms directory
-        // and its one rolling cache.
-        let (atoms, cache) = if texts {
-            let atoms = self.atoms.clone().ok_or(Error::BackendCapacity)?;
-            let cache = self.kept.clone().ok_or(Error::BackendCapacity)?;
-            atoms.resident_in(self.open()?);
-            job.desc.d = job.reach(&atoms.dir.0, atoms.dir.1, false)?;
-            job.desc.vc = job.reach(&cache.cache.0, cache.cache.1, true)?;
-            (job.desc.d, job.desc.vc)
-        } else {
-            (0, 0)
-        };
-        // Its made texts' arena (`TextArena`: none, null, where it makes none), and its canonical table (null: none).
-        job.desc.a = 0;
-        job.desc.h = 0;
-        if makes {
-            let arena = self.arena()?;
-            job.desc.a = job.reach(&arena.buffer(), 0, true)?;
-            if let Some(t) = arena.canon_buffer() {
-                job.desc.h = job.reach(&t, 0, true)?;
-            }
-        }
-        let mut p = class.to_vec();
-        // The words of its records that hold an address (decision 0740: named by place, never found by value): its
-        // head's atoms and cache, each stage's block, far base and automaton, each witness probe's block and far base,
-        // and every stage record's places (`v_dir`, `v_set`, `n_dir`), as a job's own stage's are.
-        let stage_refs = [std::mem::offset_of!(Stage, v_dir), std::mem::offset_of!(Stage, v_set), std::mem::offset_of!(Stage, n_dir)];
-        let mut refs = vec![p.len() + 8, p.len() + 16];
-        p.extend(head_words(atoms, cache, slots, io, counter).iter().flat_map(|w| w.to_ne_bytes()));
-        let named = |job: &mut Job, a: u64| if a == 0 { 0 } else { job.names(a) };
-        for r in recs {
-            let (rr, rf) = (named(&mut job, r.r), named(&mut job, r.rf));
-            let auto = match &r.auto {
-                Some((b, n)) => Some((job.reach(&b.buffer, b.at, false)?, *n)),
-                None => None,
-            };
-            // `stage_words`' block, far base and automaton (words 2, 3 and 5).
-            refs.extend([p.len() + 16, p.len() + 24, p.len() + 40]);
-            for w in stage_words(r.flags, r.index, rr, rf, r.cache, auto, r.witness.len()) {
-                p.extend(w.to_ne_bytes());
-            }
-            refs.extend(stage_refs.map(|o| p.len() + o));
-            p.extend_from_slice(r.stage.bytes());
-            job.reached.extend([r.stage.v_dir, r.stage.v_set, r.stage.n_dir].into_iter().filter(|&a| a != 0));
-            for (st, wr, wf) in &r.witness {
-                let (wr, wf) = (named(&mut job, *wr), named(&mut job, *wf));
-                refs.extend([p.len(), p.len() + 8]);
-                p.extend(wr.to_ne_bytes());
-                p.extend(wf.to_ne_bytes());
-                refs.extend(stage_refs.map(|o| p.len() + o));
-                p.extend_from_slice(st.bytes());
-                job.reached.extend([st.v_dir, st.v_set, st.n_dir].into_iter().filter(|&a| a != 0));
-            }
-        }
-        job.p = Some(p);
-        job.p_refs = refs;
-        job.makes_placed(out, &[(0, CAP_OUT)]);
-        job.desc.totals = totals.reach(&mut job, 0, true)?;
-        job.desc.counters = counters.reach(&mut job, 0, true)?;
-        job.desc.o = out.reach_by(&mut job, true)?;
-        // Its count's thread and its counts' end; its rows the first's (`m`). Grown, one thread and no counts.
-        if grow {
-            (job.n, job.count, job.scatter) = (0, 1, 0);
-        } else {
-            (job.n, job.count, job.scatter) = (2, 2, 2);
-            job.m = (None, 1);
-        }
-        let o = out.key(job.desc.o);
-        let mut r = reads.to_vec();
-        r.push(job.desc.totals);
-        job.order(&r, &[o, job.desc.totals, job.desc.counters]);
-        self.queue(job)
-    }
-
     /// A witness stage (`WITNESS`, decision 0277) from `left` into `out`: per binding, the candidates of `right` in
     /// order until one that each of `rest`'s probes (semi- or anti-joins, at most `WITNESS_PROBES`) passes; then the
     /// bindings that have one, as a semi-join writes them. `stage`'s sizes, and the probes', are set here.
@@ -3579,12 +3498,6 @@ impl Batch {
             }
             None => None,
         };
-        // Split by its hashes (decision 0747, `Dedup<Cols, ByHash, Table, _>`): on the CPU, where its rows are many, its
-        // parts each one thread's.
-        let split = key.is_none() && table.room() >= split_rows() && join_on_cpu();
-        if split {
-            d[25] = 2;
-        }
         // Sorted (t58 increment A): its keys in the level's wide sort, no places.
         if let Some(k) = key {
             d[25] = 1;
@@ -3606,18 +3519,16 @@ impl Batch {
         };
         // Its places placed with its input where that is placed: twice its rows, a power of two (5d); and as many
         // again past them, each row's place (`dedup_claim_one`'s, its mark's), then its rows' hashes' low halves and
-        // high (its claim's, its mark's and its placing's: decision 0747). A sorted one has none. A split one's 9
-        // words a place (`dedup::SplitAt`).
-        let p = self.scratch(if table.placed() || key.is_some() { 16 } else { 4 * if split { 9 } else { 4 } * places })?;
+        // high (its claim's, its mark's and its placing's: decision 0747). A sorted one has none.
+        let p = self.scratch(if table.placed() || key.is_some() { 16 } else { 4 * 4 * places })?;
         let n = table.room() + 1;
         let mut job = Job::new(JobKind::Dedup, 0, Stage::default());
         job.dedup = Some(d);
         job.dedup_map = held.and_then(|(_, m)| m.grows);
         job.reads_placed(table, &[(3, DD_CAP)]);
         job.makes_placed(out, &[(3, DD_OCAP)]);
-        // 4 words a place (its places, its rows' places, their hashes' halves); a split one's 9: its parts' lists,
-        // hashes, slots and tables (`dedup::SplitAt`).
-        job.h_place = (table.placed() && key.is_none()).then_some(HPlace { block: 3, places: Some(DD_PLACES), mask: DD_MASK, arrays: if split { 9 } else { 4 } });
+        // 4 words a place: its places, its rows' places, their hashes' halves.
+        job.h_place = (table.placed() && key.is_none()).then_some(HPlace { block: 3, places: Some(DD_PLACES), mask: DD_MASK, arrays: 4 });
         job.desc.l = table.reach_by(&mut job, false)?;
         job.desc.totals = totals.reach(&mut job, 0, true)?;
         job.desc.h = p.reach(&mut job, 0, true)?;
@@ -3641,7 +3552,6 @@ impl Batch {
         }
         // Its clear a thread for 4 places (`dedup_clear_one`); a sorted one's keys instead (`dedup_key_one`).
         (job.n, job.count, job.scatter, job.clear, job.claim) = if key.is_some() { (n, n, n, 0, 0) } else { (n, n, n, places / 4, table.room()) };
-        job.part = if split { table.room() } else { 0 };
         job.m = (Some(job.desc.totals + 4 * in_slot as u64), table.room());
         job.own_words.push(p);
         job.order(&reads, &writes);
@@ -3981,10 +3891,6 @@ impl Batch {
                 RoundOp::Sum(to, from) => {
                     assert!(from.len <= to.len, "counts summed into fewer words");
                     (to.reach(&mut job, 0, true)?, from.reach(&mut job, 0, false)?, 5, from.len)
-                }
-                RoundOp::SumAt(to, from, at, n) => {
-                    assert!(at + n <= from.len && at + n <= to.len, "counts summed past their words");
-                    (to.reach(&mut job, 4 * *at as u64, true)?, from.reach(&mut job, 4 * *at as u64, false)?, 5, *n)
                 }
             };
             if to != 0 {
@@ -4428,9 +4334,9 @@ impl Batch {
             return Err(Error::BackendCapacity);
         }
         prog.levels += 1;
-        let groups = |threads: usize| threads.div_ceil(rerail_accel_gpu::gpu::join::GROUP as usize).max(1);
+        let groups = |threads: usize| threads.div_ceil(rerail_accel_gpu::gpu::join::group() as usize).max(1);
         // A row stage's SIMD groups, a worker's group of them an item.
-        let rows_a_group = rerail_accel_gpu::gpu::join::GROUP as usize / simd_group();
+        let rows_a_group = rerail_accel_gpu::gpu::join::group() as usize / simd_group();
         // A dedup's clear: its input's rows' count and 4, as its places are its rows' (`dedup_mask`: twice its rows, a
         // power of two, 16 at least), 4 a thread. A fold's, its clear's and its merge's count its mask's word and one.
         let clears: Vec<Option<(u64, u32)>> = jobs.iter().zip(&placed).map(|(j, at)| match (j.kind, j.dedup) {
@@ -4455,10 +4361,9 @@ impl Batch {
                         let n = if what == PK_ROW_TEXT { threads(j).div_ceil(rows_a_group).max(1) } else { groups(threads(j)) };
                         // Its items as many as its rows' count needs, where its kernel's threads past them do nothing;
                         // else all of them (`per` 0).
-                        // A split dedup's mark: a part a group, whatever its rows.
-                        let word = j.rows_word().filter(|_| ROWS_ITEMS.contains(&what) && !(what == PK_DEDUP_MARK && j.part > 0)).or_else(|| clears[i].filter(|_| matches!(what, PK_DEDUP_CLEAR | PK_LAT_CLEAR | PK_LAT_MERGE))).or_else(|| tails[i].filter(|_| matches!(what, PK_LAT_HCLEAR | PK_LAT_REHASH)));
+                        let word = j.rows_word().filter(|_| ROWS_ITEMS.contains(&what)).or_else(|| clears[i].filter(|_| matches!(what, PK_DEDUP_CLEAR | PK_LAT_CLEAR | PK_LAT_MERGE))).or_else(|| tails[i].filter(|_| matches!(what, PK_LAT_HCLEAR | PK_LAT_REHASH)));
                         let (count, per, plus) = match word {
-                            Some((count, plus)) => (count, rerail_accel_gpu::gpu::join::GROUP as u32, plus),
+                            Some((count, plus)) => (count, rerail_accel_gpu::gpu::join::group() as u32, plus),
                             None => (0, 0, 0),
                         };
                         // A segment of a count runs its first item as each group its count needs (`phase_group`): its
@@ -4535,7 +4440,6 @@ impl Batch {
             (JobKind::Map, PK_MAP, |j| j.count),
         ]);
         job_phase(prog, &[(JobKind::Dedup, PK_DEDUP_CLAIM, |j| j.claim)]);
-        job_phase(prog, &[(JobKind::Dedup, PK_DEDUP_PART, |j| j.part)]);
         // The wide sort's passes (t58 increment A), as the index sort's: each pass's tiles' histograms, their scan,
         // its tiles' keys and places at their places.
         // Its region and its keys are its size script's (`SortWords::wide`, `n`): its pointers none.
@@ -4558,12 +4462,9 @@ impl Batch {
         job_phase(prog, &[
             (JobKind::Stage, PK_STAGE_COUNT, |j| j.count),
             (JobKind::Scan, PK_SCAN_COUNT, |j| j.count),
-            (JobKind::Class, PK_CLASS_COUNT, |j| j.count),
-            (JobKind::ClassGrow, PK_CLASS_GROW, |j| j.count),
             (JobKind::Witness, PK_WITNESS_COUNT, |j| j.count),
             (JobKind::Row, PK_ROW_TEXT, |j| j.count),
-            // A split dedup's (`Job::part`), a part a group.
-            (JobKind::Dedup, PK_DEDUP_MARK, |j| if j.part > 0 { PARTS_MAX * rerail_accel_gpu::gpu::join::GROUP as usize } else { j.count }),
+            (JobKind::Dedup, PK_DEDUP_MARK, |j| j.count),
         ]);
         if total > 0 {
             let level = prog.scan_sized(total);
@@ -4578,7 +4479,6 @@ impl Batch {
                 (JobKind::Stage, PK_STAGE_SCATTER, |j| j.scatter),
                 (JobKind::Witness, PK_STAGE_SCATTER, |j| j.scatter),
                 (JobKind::Scan, PK_SCAN_SCATTER, |j| j.scatter),
-                (JobKind::Class, PK_CLASS_SCATTER, |j| j.scatter),
                 (JobKind::Row, PK_ROW_SCATTER, |j| j.scatter),
                 (JobKind::Dedup, PK_DEDUP_SCATTER, |j| j.scatter),
             ]);
@@ -5499,8 +5399,6 @@ pub(in crate::code_rule_dsl) enum RoundOp<'a> {
     Any(At<'a>),
     /// Each of `from`'s words added to `to`'s: a round's counts summed over the rounds.
     Sum(&'a Words, &'a Words),
-    /// Words `at..at + n` of `from` added to the same words of `to`: a stage's count words, summed over the rounds.
-    SumAt(&'a Words, &'a Words, usize, usize),
     /// Rows a stage made this round: the round's work, against `round_end`'s `narrow`.
     Work(At<'a>),
 }
@@ -6097,13 +5995,6 @@ const PK_RADIX_HIST: u32 = 3;
 const PK_RADIX_SCATTER: u32 = 4;
 /// A sorted dedup's keys (t58 increment A, `dedup_key_one`).
 const PK_DEDUP_KEY: u32 = 32;
-/// A split dedup's rows into its parts' lists (decision 0747, the CPU's: `rerail_ukl_rust::join_program::dedup`), after
-/// the class items (the join program's 35 to 37): no kind of `join_stages.uglykl`.
-const PK_DEDUP_PART: u32 = 38;
-/// A split dedup's parts at most, and its mark's threads a part (each part a group, `GROUP`): the join program's.
-const PARTS_MAX: usize = 256;
-/// The fewest rows a dedup is split for (`dedup_with`).
-const SPLIT_ROWS: usize = 1 << 14;
 const PK_SET_PLACE: u32 = 33;
 /// A scan's candidates found once (`scan_prep_one`), before its level's size script.
 const PK_SCAN_PREP: u32 = 34;
@@ -6257,14 +6148,10 @@ const PK_ROUND: u32 = 28;
 const PK_SIZE: u32 = 29;
 const PK_IX_OFFS: u32 = 30;
 const PK_IX_MARK: u32 = 31;
-// After `PK_SCAN_PREP` (34): the class items are the CPU device's Rust alone, no kind of the UKL source.
-const PK_CLASS_COUNT: u32 = 35;
-const PK_CLASS_SCATTER: u32 = 36;
-const PK_CLASS_GROW: u32 = 37;
 /// The phases whose items are their jobs' rows' (`Job::rows_word`): each kernel's threads past its rows do nothing.
 /// Not a row's text (its SIMD groups stride its rows), an index (its sort is of every key), a clear, a fold's map or
 /// places, a scan's or a sort's tiles.
-const ROWS_ITEMS: [u32; 19] = [PK_SET_PLACE, PK_COPY, PK_MAP, PK_DEDUP_KEY, PK_DEDUP_CLAIM, PK_DEDUP_PART, PK_STAGE_COUNT, PK_SCAN_COUNT, PK_WITNESS_COUNT, PK_DEDUP_MARK, PK_STAGE_SCATTER, PK_SCAN_SCATTER,
+const ROWS_ITEMS: [u32; 18] = [PK_SET_PLACE, PK_COPY, PK_MAP, PK_DEDUP_KEY, PK_DEDUP_CLAIM, PK_STAGE_COUNT, PK_SCAN_COUNT, PK_WITNESS_COUNT, PK_DEDUP_MARK, PK_STAGE_SCATTER, PK_SCAN_SCATTER,
                                PK_ROW_SCATTER, PK_DEDUP_SCATTER, PK_LAT_CLAIM, PK_LAT_BEST, PK_IX_KEY, PK_IX_PLACE, PK_IX_MARK];
 
 /// A job's items in a phase as many as a count on the device needs (`join_stages`' `Seg`).
@@ -6669,7 +6556,7 @@ pub(in crate::code_rule_dsl) fn rooms_mapped() -> Option<usize> {
         return Some(n);
     }
     let leased_from = rerail_accel::gpu::shared::device().or_else(|_| rerail_accel_gpu::gpu::join::device());
-    (leased_from.is_ok_and(rerail_device::device::map_commits) || rerail_accel::gpu::shared::is_on_host()).then_some(0)
+    leased_from.is_ok_and(rerail_device::device::map_commits).then_some(0)
 }
 
 /// Whether mapping a reserved arena's pages commits real memory on this run's device (Metal's do;
@@ -6820,11 +6707,6 @@ enum JobKind {
     /// A placed table its level's size script places (`Job::o_rows`): no items of its own (a union's, its rows its
     /// sources' total: `Batch::append_rows`).
     Place,
-    /// A class item (`Batch::class_item`): its class counted (`PK_CLASS_COUNT`, its count the level's scan's), then
-    /// its rows copied where its count placed its table (`PK_CLASS_SCATTER`).
-    Class,
-    /// A class item run straight into its table's room (`PK_CLASS_GROW`), the gate holding it to that room.
-    ClassGrow,
 }
 
 impl JobKind {
@@ -6861,8 +6743,6 @@ struct Job {
     scatter: usize,
     clear: usize,
     claim: usize,
-    /// A split dedup's (`Dedup::sorted` 2, decision 0747): its rows into its parts' lists, a thread a row; 0: not one.
-    part: usize,
     /// An index's buckets, its keys' span in the level's sort.
     buckets: usize,
     /// A sorted dedup's (t58 increment A): its rows at most, its keys' span in the level's wide sort; and its key's
@@ -6992,7 +6872,6 @@ impl Job {
             scatter: 0,
             clear: 0,
             claim: 0,
-            part: 0,
             buckets: 0,
             wide: 0,
             key_bits: 0,
@@ -7496,13 +7375,10 @@ pub mod tests {
     /// keys. Built once: the next request, in the same batch or a later one, finds it the relation's own.
     #[test]
     fn the_devices_index_of_a_relation_is_the_hosts() {
-        // The process's device's builder, where it has one, and the join program's Rust on the host (`on_host`, a
-        // run bound to the CPU), wherever it runs.
+        // The process's device's builder, where it has one.
         if rerail_accel_gpu::gpu::join::device().is_ok() {
             devices_index_is_the_hosts();
         }
-        let _host = rerail_accel::gpu::shared::on_host();
-        devices_index_is_the_hosts();
     }
 
     fn devices_index_is_the_hosts() {
@@ -7545,7 +7421,7 @@ pub mod tests {
             let (d, w) = (r.index_at(ix.index as usize), h.index_at(hosts));
             // The case is a GPU's buffer binding: the host's reads its block where it lies, and a CPU device binds a
             // block's whole reservation (`Block::device_buffer`), which no index is past.
-            if std::ptr::eq(dev, &placed) && !rerail_accel::gpu::shared::is_on_host() && !rerail_accel_gpu::gpu::join::device().unwrap().is_cpu() {
+            if std::ptr::eq(dev, &placed) && !rerail_accel_gpu::gpu::join::device().unwrap().is_cpu() {
                 let end = dev.home.as_ref().unwrap().block.offset_of(d.rows.as_slice().as_ptr()) + 4 * n;
                 // A device binds a block by a wrap of its used extent; the host (the CPU device) by its whole
                 // reservation, which no index outgrows (`Block::device_buffer`): there the case cannot arise.
@@ -8176,19 +8052,4 @@ fn lat_bytes(p: &LatParams) -> &[u8] {
     unsafe { std::slice::from_raw_parts((p as *const LatParams).cast::<u8>(), std::mem::size_of::<LatParams>()) }
 }
 
-
-#[cfg(test)]
-mod join_rust {
-    /// The join program's Rust (`rerail_ukl_rust::join_program`, decision 0567) was written from this source: each view
-    /// format's program text, as `program_pipe` assembles it off Metal, has a digest it runs for. A change to the
-    /// source is a change to that Rust too.
-    #[test]
-    fn the_join_programs_rust_is_of_this_source() {
-        let digests: Vec<u64> = [0, 16, rerail_clif::view::F16Z_FORMAT]
-            .iter()
-            .map(|&f| rerail_ukl_rust::digest(&super::program_source(f), &[]))
-            .collect();
-        assert_eq!(digests, rerail_ukl_rust::JOIN_PROGRAM, "join_stages.uglykl changed: bring rerail_ukl_rust::join_program to it, then its digests ({digests:#018x?})");
-    }
-}
 

@@ -1016,6 +1016,10 @@ UKL_INLINE uint32_t phase_row(UKL_GLOBAL const uint32_t* head,UKL_GLOBAL const u
 // (`tape_parent`) from that sibling. Then the links in the block are followed by pointer jumping: a run of siblings
 // between two that name the parent is at most `K - 1`, so three rounds resolve every one, and no hop is read twice.
 #define PHASE_HEADS 256u
+// The entry of `up` of the block's node `k` (word `k / 32`, bit `k % 32`): a bit's entries of the block's words lie
+// side by side, so the group's threads' entries of one bit are one row (a SIMD group's load or store of them is one,
+// and each thread's is its own threadgroup memory bank).
+#define PHASE_ENTRY(k) (((k)%32u)*PHASE_WORDS+(k)/32u)
 UKL_INLINE void phase_parents(UKL_GLOBAL const DocView* docs,uint32_t files,UKL_GLOBAL const uint8_t* chunk,DocView d,uint32_t rs,uint32_t lw,uint32_t valid,uint32_t lane,uint32_t first,UKL_LOCAL uint32_t* up,UKL_LOCAL uint32_t* heads){
   if(lane==0u)ukl_atomic_store_local(&heads[PHASE_HEADS],0u);
   // The document's first byte, resolved through the batch's table once (decision 0740), not at each node's slot.
@@ -1033,7 +1037,7 @@ UKL_INLINE void phase_parents(UKL_GLOBAL const DocView* docs,uint32_t files,UKL_
         else e=tape_parent(chunk,d,e&~PHASE_LINK);
       }
     }
-    up[lane*32u+b]=e;
+    up[b*PHASE_WORDS+lane]=e;
   }
   ukl_tg_barrier();
   // A head's word may be another file's than the taker's: its file by the same search as a thread's own.
@@ -1041,15 +1045,15 @@ UKL_INLINE void phase_parents(UKL_GLOBAL const DocView* docs,uint32_t files,UKL_
   for(uint32_t h=lane;h<count;h+=PHASE_WORDS){
     uint32_t k=heads[h],gw=first+k/32u,file=0u,last=files;
     while(last-file>1u){uint32_t middle=(file+last)/2u;if(FORMULA_REGION(docs[middle],middle)<=gw)file=middle;else last=middle;}
-    up[k]=tape_parent(chunk,docs[file],up[k]&~PHASE_LINK);
+    up[PHASE_ENTRY(k)]=tape_parent(chunk,docs[file],up[PHASE_ENTRY(k)]&~PHASE_LINK);
   }
   ukl_tg_barrier();
   for(uint32_t round=0u;round<3u;round++){
     for(uint32_t b=0u;b<32u;b++){
-      uint32_t e=up[lane*32u+b];
+      uint32_t e=up[b*PHASE_WORDS+lane];
       if(e==TAPE_NONE||(e&PHASE_LINK)==0u)continue;
       uint32_t j=e&~PHASE_LINK,jw=rs+j/32u;
-      if(jw>=first&&jw<first+PHASE_WORDS)up[lane*32u+b]=up[(jw-first)*32u+j%32u];
+      if(jw>=first&&jw<first+PHASE_WORDS)up[b*PHASE_WORDS+lane]=up[(j%32u)*PHASE_WORDS+(jw-first)];
     }
     ukl_tg_barrier();
   }
@@ -1077,7 +1081,7 @@ UKL_DEFINE_KERNEL(label_passes, label_parents,
   bool inside=gw>=rs&&gw<shape.recursive&&lw*32u<nodes;
   uint32_t valid=!inside?0u:(lw*32u+32u<=nodes?0xffffffffu:((1u<<(nodes-lw*32u))-1u));
   phase_parents(docs,shape.fileCount,chunk,d,rs,lw,valid,lane,block*PHASE_WORDS,up,heads);
-  if(gw<shape.recursive)for(uint32_t b=0u;b<32u;b++)parents[gw*32u+b]=up[lane*32u+b];
+  if(gw<shape.recursive)for(uint32_t b=0u;b<32u;b++)parents[gw*32u+b]=up[b*PHASE_WORDS+lane];
 }
 
 // The largest of a threadgroup's 64 values (its two SIMD groups'), in every thread.

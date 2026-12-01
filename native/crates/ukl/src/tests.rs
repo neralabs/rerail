@@ -61,7 +61,7 @@ fn same_as_clang(backend: Backend, main: &str, min_tokens: usize) {
         let show = |v: &[String]| v[k.saturating_sub(8)..(k + 8).min(v.len())].join(" ");
         panic!("token {k} differs (ours {}, clang {}):\n  ours:  {}\n  clang: {}", a.len(), b.len(), show(&a), show(&b));
     }
-    assert!(a.len() > min_tokens, "too few tokens ({}) for {main}", a.len());
+    assert!(a.len() >= min_tokens, "too few tokens ({}) for {main}", a.len());
 }
 
 /// Each library header alone, for each backend: it takes what it needs by `#include`, and preprocesses as clang does.
@@ -71,9 +71,10 @@ fn every_library_header_stands_alone_on_every_backend() {
     let backends = [Backend::Metal { version: 310 }, Backend::Cuda { sm: 121 }, Backend::Cuda { sm: 70 }, Backend::Hip { wave: 32 }, Backend::Hip { wave: 64 }, Backend::Cpu, Backend::OpenCl, Backend::Vec];
     for backend in backends {
         // A body is included by its header, with its parameters, and refuses to stand alone.
-        for (name, _) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/")) {
-            // The shim's tokens, at least, and the header's own.
-            same_as_clang(backend, &format!("{dir}/{name}"), 300);
+        for (name, text) in LIBRARY.iter().filter(|(n, _)| !n.starts_with("ukl/body/")) {
+            // The shim's tokens, at least, and the header's own; a header that includes nothing (a generated one of
+            // constants, `ukl/delta/layout.h`) has its own alone.
+            same_as_clang(backend, &format!("{dir}/{name}"), if text.contains("#include") { 300 } else { 0 });
         }
     }
 }

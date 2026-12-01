@@ -225,6 +225,17 @@ pub fn transfer_to_device_immutable<T: crate::Pod>(device: &CpuDevice, data: &[T
     b
 }
 
+/// `dst.len()` bytes of `buffer` from `offset` into `dst` (its writers completed): the CPU device's memory of its own,
+/// as a discrete GPU's is (`alloc_private`'s, a forced replica's).
+pub fn copy_to_host_sync(buffer: &CpuBuffer, offset: u64, dst: &mut [u8]) -> Result<(), String> {
+    if offset + dst.len() as u64 > buffer.length() {
+        return Err(format!("a read of {} bytes at {offset} past a buffer of {}", dst.len(), buffer.length()));
+    }
+    // SAFETY: the range lies in the buffer, and its writers completed.
+    unsafe { std::ptr::copy_nonoverlapping(buffer.contents().cast::<u8>().add(offset as usize), dst.as_mut_ptr(), dst.len()) };
+    Ok(())
+}
+
 /// `transferToHostSync`: the first `length` elements (the work writing them must have completed).
 pub fn transfer_to_host_sync<T: crate::Pod + Clone>(buffer: &CpuBuffer, length: usize) -> Vec<T> {
     assert!(length * std::mem::size_of::<T>() <= buffer.length() as usize);
@@ -577,8 +588,6 @@ struct Worker {
     stacks: Option<crate::os::Stacks>,
     page: usize,
     sched: Vec<u64>,
-    /// Its work runs in its flush (`CpuQueueRoot::inline`): a host signal it waits for must have come.
-    inline: bool,
 }
 
 impl Worker {
@@ -594,22 +603,18 @@ impl Worker {
     }
 }
 
-/// What a queue's work goes to (`metal::CommandQueue`): a thread that runs the work its queues flush, in order; or
-/// (`inline`) the flushing thread itself, its work done when the flush returns.
+/// What a queue's work goes to (`metal::CommandQueue`): a thread that runs the work its queues flush, in order.
 #[derive(Clone)]
 pub struct CpuQueueRoot(Root);
 
 #[derive(Clone)]
 enum Root {
     Thread(Arc<Mutex<mpsc::Sender<Batch>>>),
-    /// The workers between flushes (a flush takes one, or makes one, and gives it back): each flush's on its own
-    /// thread, so the flushing threads' work runs side by side, as each one's caller's.
-    Inline(Arc<Mutex<Vec<Worker>>>),
 }
 
 impl Worker {
     fn new() -> Worker {
-        Worker { stacks: None, page: crate::os::page_bytes(), sched: vec![0; SCHED_BYTES / 8], inline: false }
+        Worker { stacks: None, page: crate::os::page_bytes(), sched: vec![0; SCHED_BYTES / 8] }
     }
 
     /// The ops of a batch in order, the first error stopping them, and the seconds they took.
@@ -626,13 +631,6 @@ impl Worker {
 }
 
 impl CpuQueueRoot {
-    /// A root whose work runs on the thread that flushes it, in the flush (the engine's CPU joins': each job's
-    /// launches on its own thread, beside the others' as the machine's pool runs them). Its work cannot wait for a
-    /// host signal that comes after its flush: such a wait fails.
-    pub fn inline(_device: CpuDevice) -> CpuQueueRoot {
-        CpuQueueRoot(Root::Inline(Arc::default()))
-    }
-
     pub fn new(_device: CpuDevice) -> CpuQueueRoot {
         let (tx, rx) = mpsc::channel::<Batch>();
         std::thread::Builder::new()
@@ -713,10 +711,7 @@ impl CpuComputeQueue {
     /// Holds the root's later work until the host signals `event` with `value` or more (Metal's `encodeWaitForEvent`).
     pub fn wait_for_event(&self, event: &CpuSharedEvent, value: u64) {
         let event = event.clone();
-        self.push(move |w| {
-            if w.inline && event.signaled_value() < value {
-                return Err(format!("a wait for a host signal ({value}) in work that runs as it is flushed, before it"));
-            }
+        self.push(move |_| {
             event.wait_for(value);
             Ok(())
         });
@@ -744,12 +739,6 @@ impl CpuComputeQueue {
                 // The flusher's run, where it holds one (a run's thread, or a test's): never a read outside any run.
                 let run = rerail_context::starter_object().and_then(|_| rerail_context::job_run());
                 tx.lock().unwrap().send(Batch { ops, done: done.clone(), run }).expect("the CPU queue's thread is gone")
-            }
-            Root::Inline(workers) => {
-                let mut w = workers.lock().unwrap().pop().unwrap_or_else(Worker::new);
-                w.inline = true;
-                *done.result.lock().unwrap() = Some(w.run(ops));
-                workers.lock().unwrap().push(w);
             }
         }
         CpuComputeEvent { done }
@@ -799,15 +788,6 @@ enum Grid {
 /// The groups a Rust launch has at least for the pool's threads to run them (`Run::Host`), and the groups a task of
 /// theirs takes at least.
 const POOL_GROUPS: u64 = 32;
-/// The groups from which an inline flush's launch (`CpuQueueRoot::inline`, the engine's CPU joins) is offered to the
-/// engine's pool (`cores_map`). Its thread is one of that pool's, beside the other strata's: a smaller launch offered
-/// wakes idle threads for little work, and gains no wall. The data layer's 57 rules over 50 files, every inline launch
-/// of 32 groups or more split (rayon's `into_par_iter` then): 17.3-18.9 s user, 3.9-4.8 s sys; from 4096: 16.7 s, 2.6
-/// s; none split: 16.3-16.7 s, 2.1 s; the wall the same (7.1-8.7 s against 7.2-7.5 s). Offered by `cores_map`, `all`
-/// with the join program and the `.rerail` Python analysis on m3 (load 16-36), two runs each: from 32 groups 127.2,
-/// 123.0 s user and 17.2, 21.9 s sys; from 256: 127.8, 115.5 s and 14.3, 18.7 s; from 4096: 110.5, 116.2 s and 12.9,
-/// 15.2 s; never: 112.8, 119.0 s and 12.5, 13.5 s; the wall within the load's noise (29.6-41.0 s).
-const INLINE_POOL_GROUPS: u64 = 4096;
 const POOL_TASK_GROUPS: u64 = 4;
 
 /// A Rust launch's arguments (`Run::Host`), read by its groups on the pool's threads: the addresses of the launch's
@@ -931,12 +911,11 @@ impl CpuBindContext<'_> {
                     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         // A launch of few groups on this thread: waking the pool's threads for it costs more than its
                         // groups (a recursive stratum's rounds are thousands of launches of a few groups each).
-                        if groups < POOL_GROUPS || (w.inline && groups < INLINE_POOL_GROUPS) {
+                        if groups < POOL_GROUPS {
                             (0..groups).for_each(one);
                         } else {
                             // Offered to the cores (`cores_map`): the threads free take its groups' tasks as they
-                            // finish theirs, this one too; on the flushing thread (inline), the pool's it is on, else
-                            // its flusher's run's machine's.
+                            // finish theirs, this one too; its flusher's run's machine's.
                             rerail_context::cores_map(groups as usize, POOL_TASK_GROUPS as usize, 0, |r| r.for_each(|i| one(i as u64)));
                         }
                     }));

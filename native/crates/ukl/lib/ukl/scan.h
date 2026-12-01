@@ -20,8 +20,9 @@
 #include <ukl/group.h>
 
 // Values a thread scans, and a tile's (`UKL_SCAN_THREADS` threads).
-#define UKL_SCAN_ITEMS 4u
-#define UKL_SCAN_THREADS 256u
+// `UKL_MAX_BARRIER_WIDTH` threads; a tile 1,024 values whatever they are (4 a thread at 256).
+#define UKL_SCAN_THREADS UKL_MAX_BARRIER_WIDTH
+#define UKL_SCAN_ITEMS (1024u / UKL_SCAN_THREADS)
 #define UKL_SCAN_TILE (UKL_SCAN_ITEMS * UKL_SCAN_THREADS)
 // A sized scan's levels at most, and its `sizes` words: each level's count (0..8), its tiles as a grid
 // (8 + 3k..), and a grid over the `n + 1` outputs for the launches around it (32..35).

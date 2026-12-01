@@ -227,7 +227,8 @@ is stored whole.
 The user's question: with immutable blocks and deltas (0266), the last run's state is a block read in place and
 this run's change of every relation is its delta. Is anything more needed for maintenance?
 
-`native/crates/blocks/examples/maintain.rs` answers it on the spike's blocks.
+`native/crates/blocks/examples/maintain.rs` answered it on the spike's blocks; since 2026-11-28 it is
+`native/crates/delta_exec/examples/maintain.rs`, each relation a trace (0736), its run's change read off the trace.
 - **The evaluator:** a generic rule evaluator over `View`s (base and delta read as one).
 - **The program:** five strata over documents' `def`, `imp` and `call` rows:
   - `edge`, a projection: a head row with many derivations;

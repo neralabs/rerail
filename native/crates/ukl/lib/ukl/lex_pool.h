@@ -36,6 +36,12 @@ typedef UKL_COHERENT uint32_t* UklLexPool;
 #define UKL_LEX_LONGS 24u
 #define UKL_LEX_LONG_ROOM 25u
 
+// Tier 2's B (`<ukl/brackets.h>`): its area (words from the pool's start), the host's; the first byte a bracket refuses
+// the file at (a min; all ones: none), set to none by the host; its kinds' arrays' room (bytes each), the host's.
+#define UKL_LEX_B 26u
+#define UKL_LEX_B_BAD 27u
+#define UKL_LEX_B_ROOM 28u
+
 // The file's newlines (the line index's `m`), said by the sums' root.
 #define UKL_LEX_NEWLINES 31u
 

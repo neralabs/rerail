@@ -573,7 +573,6 @@ pub fn record(key: &str, placed: &Placement, refused: Option<Option<String>>) {
     {
         use crate::code_rule_dsl::logic::profile;
         let (ran, device): (&'static str, Vec<String>) = match (placed.gpu, &refused) {
-            (true, Some(None)) if placed.host => ("host program", Vec::new()),
             (true, Some(None)) => ("Metal", Vec::new()),
             (true, Some(Some(why))) => ("native CPU", vec![format!("refused at run time: {why}")]),
             (true, None) => ("native CPU", vec!["placed, no device report".into()]),
@@ -613,8 +612,6 @@ pub fn device_on() -> bool {
 pub struct Placement {
     /// Whether it runs on the device.
     pub gpu: bool,
-    /// Whether its device run is the host's (the run bound to the CPU: `host_joins`).
-    pub host: bool,
     /// Whether the GPU's estimate is under `GPU_BIAS` times the CPU's.
     pub(in crate::code_rule_dsl) gpu_cheaper: bool,
     /// The forms the device lacks (none when it has them all).
@@ -725,31 +722,9 @@ pub fn place(shape: &Shape) -> Placement {
     let device = binding != Binding::Cpu;
     // The GPU while its price is under `GPU_BIAS` times the CPU's (decision 0321).
     let gpu_cheaper = device_s < cpu_work_s * gpu_bias();
-    // Bound to the CPU: the device's join program on the host (`host_joins`) wherever it has every form, the scalar
-    // joins for what it lacks (and for everything with `RERAIL_CPU_JOINS=scalar`).
-    let host = !device && host_joins();
-    let gpu = missing.is_empty() && (binding == Binding::Always || device && gpu_cheaper || host);
-    Placement { gpu, host: gpu && host, gpu_cheaper, missing, cpu_s, gpu_s, device, joins, lacking: shape.lacking(), terms }
-}
-
-/// Whether a run bound to the CPU runs the device's join program on the host (`rerail_accel::gpu::shared::on_host`):
-/// `rerail_ukl_rust`'s `join_program`, on `rerail_simd`. The default (user decision, 2026-11-27, reversing the scalar
-/// default of 0f8bdec00d): the join program is the CPU's join engine, and its shapes are measured one by one in the
-/// join lab. `RERAIL_CPU_JOINS=scalar` (or a caller's `set_host_joins(false)`) keeps the scalar joins, a measurement aid.
-pub fn host_joins() -> bool {
-    match rerail_prof::code_rule_dsl::logic::profile::bound::<HostJoins>().0 {
-        Some(on) => on,
-        None => rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_CPU_JOINS").map_or(true, |v| v != "scalar")),
-    }
-}
-
-/// A caller's choice of `host_joins` (a test's), over the environment's.
-#[derive(Clone, Copy, Default)]
-struct HostJoins(Option<bool>);
-
-/// The CPU binding's joins on the join program (`on`) or the scalar joins, until the guard drops.
-pub fn set_host_joins(on: bool) -> rerail_prof::code_rule_dsl::logic::profile::Bound {
-    rerail_prof::code_rule_dsl::logic::profile::bind(HostJoins(Some(on)))
+    // Bound to the CPU: setfix's joins, a rule whose shape has a join class run by its class (decision 0724).
+    let gpu = missing.is_empty() && (binding == Binding::Always || device && gpu_cheaper);
+    Placement { gpu, gpu_cheaper, missing, cpu_s, gpu_s, device, joins, lacking: shape.lacking(), terms }
 }
 
 /// A measurement aid only: `RERAIL_DEVICE_JOINS=off` keeps every stratum's joins on the CPU under a device binding,
@@ -804,9 +779,8 @@ pub mod tests {
         assert!(p.gpu_cheaper && !p.gpu, "{p:?}");
         assert_eq!(p.missing, vec![Form::Computed]);
         assert!(p.why().contains("no computed term"), "{}", p.why());
-        // Without the computed head, under the Metal binding, the device takes it; under the CPU binding, the join
-        // program on the host by default (`host_joins`, its Rust SIMD form), wherever it has every form, and the
-        // scalar joins when asked.
+        // Without the computed head, under the Metal binding, the device takes it; under the CPU binding, setfix's
+        // joins (its classes, decision 0724).
         let mut plain = Shape::default();
         adds(&mut plain, &[atom("kind", false), atom("within", true)], &[T::Var("x")], 4e6, false);
         assert!(plain.missing_none());
@@ -815,11 +789,7 @@ pub mod tests {
         drop(device);
         assert!(p.gpu && p.missing.is_empty(), "{p:?}");
         let p = place(&plain);
-        assert!(p.gpu && p.host && !p.device, "the CPU binding runs it on the join program on the host: {p:?}");
-        let scalar = set_host_joins(false);
-        let p = place(&plain);
-        assert!(!p.gpu && !p.host && !p.device, "with the scalar joins asked, it stays on them: {p:?}");
-        drop(scalar);
+        assert!(!p.gpu && !p.device, "the CPU binding runs it on setfix's joins: {p:?}");
         // `@doc(x) = @doc(y)` and `@in(x, {…})` are row code, and so is `z = cat(x, y)` (a text the device makes);
         // `sha256(x)` is not; a cat in a recursive stratum is (its rounds keep their texts one value a content,
         // decision 0661), and so is `lower(x)`, there or not (a text the device makes into the component's arena,
@@ -893,15 +863,9 @@ pub mod tests {
         let wide = at(1.5);
         assert!(wide.gpu && wide.gpu_s > wide.cpu_s, "the GPU taken though priced above the CPU: {wide:?}");
         assert!(!at(2.5).gpu, "{:?}", at(2.5));
-        // Bound to the CPU, the join program on the host is taken whatever its price: at 2.5 times, and at 100.
+        // Bound to the CPU, setfix's joins whatever the device's price.
         let cpu = set_device(false);
-        for ratio in [2.5, 100.0] {
-            let p = at(ratio);
-            assert!(p.gpu && p.host && p.gpu_s > p.cpu_s, "the CPU binding's join program at {ratio} times the scalar joins' price: {p:?}");
-        }
-        let scalar = set_host_joins(false);
-        assert!(!at(100.0).gpu, "the scalar joins when asked");
-        drop(scalar);
+        assert!(!at(1.5).gpu && !at(100.0).gpu, "the CPU binding's own joins");
         drop(cpu);
         let cut = |walked: f64| Shape { work: 2e6, rows: 1e3, rules: 1, steps: 2, joins: vec![JoinEst { rel: "node".into(), input: 1e3, relation: 1e6, output: 1e3, walked: (1e3, walked), keys: 1, range: false, cost: 1.0 }], ..Shape::default() };
         assert!(place(&cut(1e3)).gpu_s < place(&cut(1e7)).gpu_s, "every row walked costs the device more");

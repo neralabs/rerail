@@ -1,7 +1,7 @@
-//! A launch's runs' chains of stage records (`rerail_ukl_rust::join_program::records`), read in place: what a class's
+//! A launch's runs' chains of stage records (`crate::layout::records`), read in place: what a class's
 //! parts are set up from, and the rows the program left in each run's last table (the class's oracle).
 
-use rerail_ukl_rust::join_program::{Record, Stage, item_kind_name};
+use crate::layout::{Record, Stage, item_kind_name};
 
 /// A run's stage records, first to last: each one's `in_slot` the one before's `out_slot`.
 pub struct Chain {
@@ -37,11 +37,6 @@ impl Chain {
     }
 }
 
-/// A record's job's kind's name (`item_kind_name`'s).
-pub fn item_kind(r: &Record) -> &'static str {
-    item_kind_name(r.kind as usize)
-}
-
 /// A stage's rows' width: its slots, and its binds' slots past them.
 pub fn width(s: &Stage) -> usize {
     let binds = s.bind_slot[..s.nbinds.min(16) as usize].iter().map(|&b| b as usize + 1).max().unwrap_or(0);
@@ -49,13 +44,11 @@ pub fn width(s: &Stage) -> usize {
 }
 
 /// `records`' chains. Slots are numbered within a run (two runs' stages share slot numbers, each its own tables), so a
-/// record's rows in are those of the latest record before it (in job order) whose table out is its table in, a map's
-/// (a `Let`, its table written in place) the latest whose table out is the one it writes; a chain begins at a record
-/// none feeds and follows each one to the first record it feeds.
+/// record's rows in are those of the latest record before it (in job order) whose table out is its table in; a chain
+/// begins at a record none feeds and follows each one to the first record it feeds.
 pub fn chains(mut records: Vec<Record>) -> Vec<Chain> {
     records.sort_by_key(|r| r.job);
-    let feeds = |j: &Record, i: &Record| j.o == i.l || (item_kind_name(i.kind as usize) == "map" && j.o == i.o);
-    let feeder: Vec<Option<usize>> = (0..records.len()).map(|i| (0..i).rev().find(|&j| feeds(&records[j], &records[i]))).collect();
+    let feeder: Vec<Option<usize>> = (0..records.len()).map(|i| (0..i).rev().find(|&j| records[j].o == records[i].l)).collect();
     let mut left: Vec<Option<Record>> = records.into_iter().map(Some).collect();
     let mut out = Vec::new();
     for i in 0..left.len() {
@@ -121,7 +114,7 @@ impl crate::Loaded {
         let items = self.wave.regions.iter().find(|r| r.role == "items").map_or(0, |r| r.len / 16);
         let argv: Vec<*const u8> = self.binds_argv();
         // SAFETY: the program's buffers' addresses where the lab placed them, its items region `items` long.
-        unsafe { rerail_ukl_rust::join_program::records(argv.as_ptr(), items) }
+        unsafe { crate::layout::records(argv.as_ptr(), items) }
     }
 
     /// Its launch's runs' chains (`chains`).

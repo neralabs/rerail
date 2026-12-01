@@ -239,7 +239,7 @@ fn json_tier2_timings() {
         let mut w = Writer::empty();
         let mut sizes = (0usize, 0usize);
         let mut lean = |z: bool| {
-            w.begin(&theirs, &f, rerail_tape_format::newlines::Terminators::Newlines, 0, z, true, nodes);
+            w.begin(&rerail_tape_format::f16::Document::new(&theirs, &f, 0, z, true, nodes), rerail_tape_format::newlines::Terminators::Newlines);
             lp.events(&f, &kinds, &mut |words| {
                 for e in words.as_chunks::<3>().0 {
                     let number = numbers[(e[0] >> 8) as usize];
@@ -260,7 +260,7 @@ fn json_tier2_timings() {
         let l16z = best(&mut || lean(true));
         let mut w = Writer::empty();
         let mut bitlex = |z: bool| {
-            w.begin(&lang, &f, rerail_tape_format::newlines::Terminators::Newlines, 0, z, true, nodes);
+            w.begin(&rerail_tape_format::f16::Document::new(&lang, &f, 0, z, true, nodes), rerail_tape_format::newlines::Terminators::Newlines);
             rerail_json_aot::parse(&buf, n, &mut w).expect("parses");
             let t = w.finish().expect("finishes");
             w.recycle(std::hint::black_box(t).tape);
@@ -281,7 +281,7 @@ fn json_tier2_timings() {
         // The writer kept too, its tape given back each round (`recycle`).
         let mut m = rerail_tape_format::f16::Writer::empty();
         for round in 0..5 {
-            m.begin(&lang, &f, rerail_tape_format::newlines::Terminators::Newlines, 0, false, true, f.len() / 2 + 16);
+            m.begin(&rerail_tape_format::f16::Document::new(&lang, &f, 0, false, true, f.len() / 2 + 16), rerail_tape_format::newlines::Terminators::Newlines);
             let (g0, t) = (crate::device::gpu_seconds_awaited(), std::time::Instant::now());
             let lex = Lex::go(&mut q, &mut kept, p1, p, &buf, n, t1_span());
             let (gl, tl) = (crate::device::gpu_seconds_awaited(), t.elapsed());
@@ -291,7 +291,7 @@ fn json_tier2_timings() {
             for phase in 0..Ph::PHASES {
                 let g = crate::device::gpu_seconds_awaited();
                 phs.launch(&mut q, p, phase);
-                q.barrier();
+                q.memory_barrier();
                 if timed {
                     q.flush().await_().unwrap();
                     each[phase as usize] = crate::device::gpu_seconds_awaited() - g;
@@ -325,6 +325,7 @@ fn json_tier2_timings() {
     }
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The program's phases (`<ukl/t2_phases.h>`'s numbers) by the page's names: each name's first and past-last phase.
 const PHASE_GROUPS: [(&str, usize, usize); 9] = [("B", 0, 2), ("Part 1", 2, 3), ("Part 2a", 3, 4), ("Part 2b", 4, 5), ("Part 2c", 5, 6), ("F1", 6, 7), ("F2 + Z1", 7, 8), ("Z2", 8, 9), ("16z", 9, 12)];
 
@@ -446,8 +447,8 @@ fn json_tier1_batch_timings() {
     let mut kept = Kept::default();
     let Rounds { wall, up, gpu, phases, all, .. } = device_rounds(&mut q, &lx, &mut kept, &fs, &inputs);
 
-    let names = if lx.opts.shape == 2 { ["CARRY", "WRITE_G", "BASES", "TOKENS", "LONG"] } else { ["CARRY", "COUNT", "WRITE", "TOKENS", "LONG"] };
-    eprintln!("  the device's launches apart (shape {}): {} (GPU), {:.2} ms in all", lx.opts.shape, (0..5).map(|k| format!("{} {:.2} ms", names[k], 1e3 * phases[k])).collect::<Vec<_>>().join(", "), 1e3 * phases.iter().sum::<f64>());
+    let names = if lx.opts.shape == 2 { ["CARRY", "WRITE_G", "BASES", "TOKENS", "LONG", "B COUNT", "B CHECK"] } else { ["CARRY", "COUNT", "WRITE", "TOKENS", "LONG", "B COUNT", "B CHECK"] };
+    eprintln!("  the device's launches apart (shape {}): {} (GPU), {:.2} ms in all", lx.opts.shape, (0..LEX_PHASES as usize).map(|k| format!("{} {:.2} ms", names[k], 1e3 * phases[k])).collect::<Vec<_>>().join(", "), 1e3 * phases.iter().sum::<f64>());
     // What WRITE writes: the records, their types' numbers, their tokens' none (4, 4 and 20 bytes each).
     let (rec, typed) = all.files.iter().fold((0usize, 0usize), |(r, t), l| {
         let (_, n, ty) = l.said();
@@ -478,7 +479,7 @@ struct Rounds {
     up: f64,
     gpu: f64,
     /// Each launch's GPU seconds: tier 1's three, the token pass and the long pass.
-    phases: [f64; 5],
+    phases: [f64; LEX_PHASES as usize],
     /// The token pass and the long pass launched at once (no barrier between them): their GPU seconds together.
     both: f64,
     all: Lexes,
@@ -489,7 +490,7 @@ fn device_rounds(q: &mut crate::device::ComputeQueue, lx: &Lexer, kept: &mut Kep
     q.set_concurrent(true);
     let mut rooms: Vec<usize> = fs.iter().map(|f| kept.records_room(f.len())).collect();
     let (mut wall, mut up, mut gpu) = (f64::MAX, f64::MAX, f64::MAX);
-    let mut phases = [f64::MAX; 5];
+    let mut phases = [f64::MAX; LEX_PHASES as usize];
     let mut both = f64::MAX;
     let mut round = 0;
     let all = loop {
@@ -498,7 +499,7 @@ fn device_rounds(q: &mut crate::device::ComputeQueue, lx: &Lexer, kept: &mut Kep
         let all: Lexes = lx.lay(kept, LEX_BATCH, &specs);
         let laid = t.elapsed().as_secs_f64();
         // Odd rounds time each launch apart; even ones the token pass and the long pass at once.
-        let mut each = [0.0; 5];
+        let mut each = [0.0; LEX_PHASES as usize];
         let apart = round % 2 == 1;
         let mut together = f64::MAX;
         for phase in 0..LEX_PHASES as usize {
@@ -613,7 +614,7 @@ fn json_tier1_pathological() {
         let Rounds { gpu, phases, both, .. } = device_rounds(&mut q, &lx, &mut kept, &fs, &inputs);
         let mbs = |secs: f64| fs[0].len() as f64 / secs / 1e6;
         eprintln!(
-            "  {name:16} {:6.1} MB, {count:9} records, {longs:5} long: CARRY {:7.2} WRITE_G {:7.2} BASES {:6.2} TOKENS {:8.2} LONG {:8.2} ms, at once {:8.2} ms; GPU {:8.2} ms ({:6.0} MB/s; the token pass {:6.0} MB/s)",
+            "  {name:16} {:6.1} MB, {count:9} records, {longs:5} long: CARRY {:7.2} WRITE_G {:7.2} BASES {:6.2} TOKENS {:8.2} LONG {:8.2} ms, at once {:8.2} ms; B {:6.2} {:6.2} ms; GPU {:8.2} ms ({:6.0} MB/s; the token pass {:6.0} MB/s)",
             fs[0].len() as f64 / 1e6,
             1e3 * phases[0],
             1e3 * phases[1],
@@ -621,6 +622,8 @@ fn json_tier1_pathological() {
             1e3 * phases[3],
             1e3 * phases[4],
             1e3 * both,
+            1e3 * phases[5],
+            1e3 * phases[6],
             1e3 * gpu,
             mbs(gpu),
             mbs(phases[3])
@@ -703,6 +706,161 @@ fn json_tier1_long_records() {
     eprintln!("{}: {checked} files' long records the host's ({longs} of them), in both forms", crate::device::backend());
 }
 
+/// B's walk on the device (`<ukl/brackets.h>`'s `ukl_b_find`), a thread a query: query `j`'s span and level in, the
+/// kind of the open of that level at the span's start out (all ones: none).
+const B_LEVELS_UKL: &str = r#"
+UKL_DEFINE_KERNEL(tier2, json_t2_test_levels,
+               RWBUFFER, uint32_t, blk,   "[n]",
+               ROBUFFER, uint32_t, files, "[6]",
+               RWBUFFER, uint32_t, q,     "[3 * n + 1]",
+               GID0,     uint32_t, j,     )
+{
+    if (j >= q[0])
+        return;
+    UklB r;
+    ukl_b_file(&r, blk, blk, files);
+    UKL_GLOBAL uint32_t* x = q + 1u + 3u * j;
+    uint32_t at = ukl_b_open(&r, x[0], (int32_t)ukl_b_span(&r, x[0])[0], (int32_t)x[1]);
+    x[2] = at == UKL_B_NONE ? UKL_B_NONE : (uint32_t)ukl_b_kinds(&r)[at];
+}
+"#;
+
+/// The serial bracket walk over a file's records (`starts`, `n` bytes), by the grammar's table (`BRACKET`): the stack
+/// of open levels' kinds at each of `spans` spans' starts (`first` the first span's byte, `size` a span's bytes), each
+/// span's first record and its own word's kinds (its anti-opens', then its opens': the closers it cannot match in
+/// itself, the opens it leaves open), and the first byte a bracket refuses the file at: a closer of another kind than the open it meets,
+/// one with none open, an open past `depth` levels, or the end with a level open.
+fn brackets_serial(src: &[u8], starts: &[u32], n: usize, first: usize, size: usize, spans: usize, depth: usize) -> (Vec<Vec<u8>>, Vec<(usize, Vec<u8>, Vec<u8>)>, Option<u32>) {
+    let code = |r: usize| rerail_json_aot::BRACKET[src[starts[r] as usize] as usize];
+    let (mut stack, mut at, mut words, mut bad) = (Vec::new(), Vec::new(), vec![(0, Vec::new(), Vec::new()); spans], None);
+    let mut r = 0;
+    for s in 0..spans {
+        let (lo, hi) = (first + s * size, first + (s + 1) * size);
+        while r < starts.len() && (starts[r] as usize) < lo {
+            r += 1;
+        }
+        at.push(stack.clone());
+        words[s].0 = r;
+        let mut own: Vec<u8> = Vec::new();
+        while r < starts.len() && (starts[r] as usize) < hi {
+            let (c, pos) = (code(r), starts[r]);
+            r += 1;
+            if c == 0 {
+                continue;
+            }
+            let kind = (c - 1) >> 1;
+            if (c - 1) & 1 == 1 {
+                if stack.len() + 1 > depth {
+                    bad = bad.or(Some(pos));
+                }
+                stack.push(kind);
+                own.push(kind);
+                continue;
+            }
+            match stack.pop() {
+                Some(k) if k != kind => bad = bad.or(Some(pos)),
+                None => bad = bad.or(Some(pos)),
+                _ => {}
+            }
+            if own.pop().is_none() {
+                words[s].1.push(kind);
+            }
+        }
+        words[s].2 = own;
+    }
+    if !stack.is_empty() {
+        bad = bad.or(Some(n as u32));
+    }
+    (at, words, bad)
+}
+
+/// B on the device (`<ukl/brackets.h>`): each span's start depth, every level open at its start (by the walk on B's
+/// tree, `ukl_b_open`) and the kinds every span pushed are the serial walk's, up to the file's first refusal; and the
+/// refusal is the serial one's byte. Spans of 1, 3 and 16 blocks, the test files, nested files, mismatched, unclosed
+/// and over-closed brackets, nests past the levels' bound and across many spans.
+#[test]
+fn json_tier2_brackets() {
+    let Some(shared) = crate::shared::get() else { return };
+    if Options::from_env().shape != 2 {
+        return;
+    }
+    let mut q = crate::device::ComputeQueue::new(&shared.queue);
+    let sw = crate::device::simd_width() as usize;
+    let depth = rerail_json_aot::middle::STEP_DEPTH;
+    let mut all = files();
+    all.extend(nested());
+    all.push(b"[1, {\"a\": 2]}".to_vec());
+    all.push(b"[1]]".to_vec());
+    all.push(b"[[1]".to_vec());
+    all.push(b"]".to_vec());
+    all.push(format!("{}1{}", "[".repeat(depth), "]".repeat(depth)).into_bytes());
+    all.push(format!("{}1{}", "[".repeat(depth + 1), "]".repeat(depth + 1)).into_bytes());
+    all.push(format!("{}{}", "[{\"k\": ".repeat(300), "}]".repeat(300)).into_bytes());
+    all.push(format!("{}1{}", "[".repeat(900), "]".repeat(899)).into_bytes());
+    all.push(format!("{}1{}}}{}", "[".repeat(700), "]".repeat(400), "]".repeat(299)).into_bytes());
+    all.push(json_of(300_000, 3));
+    let p = crate::kernels::program("json_tier2_b_levels.uglykl", &format!("{}{}", rerail_json_aot::TIER2_UKL, B_LEVELS_UKL)).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+    let (mut runs, mut levels, mut refused) = (0, 0usize, 0);
+    for blocks in [1usize, 3, 16] {
+        let lx = lexer(Options { span: blocks, ..Options::from_env() });
+        let mut kept = Kept::default();
+        for (k, f) in all.iter().enumerate() {
+            let at = |what: &str| format!("{}: file {k}, spans of {blocks} blocks: {what}", crate::device::backend());
+            let (buf, n) = (rerail_json_aot::padded(f), f.len());
+            let typed = rerail_json_aot::lex_typed(&buf, n, LEX_BLOCKS);
+            let lex = lx.lex(&mut q, &mut kept, &buf, n);
+            if typed.lexed.refused {
+                continue;
+            }
+            let off = if f.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
+            let spans = lex.b_spans(sw);
+            let (stacks, words, bad) = brackets_serial(&buf, &typed.lexed.starts[..typed.lexed.count], n, off, 64 * blocks, spans, depth);
+            assert_eq!(lex.b_refusal(), bad, "{}", at("the refusal"));
+            refused += usize::from(bad.is_some());
+            // The kinds pushed: from each span's first record's place, its anti-opens', then its opens'.
+            let kinds = lex.b_kinds(sw, typed.lexed.count);
+            for (s, (r0, anti, opens)) in words.iter().enumerate() {
+                if anti.len() + opens.len() > 0 {
+                    assert!(kinds[*r0..*r0 + anti.len()] == anti[..], "{}", at(&format!("span {s}'s anti-opens' kinds")));
+                    assert!(kinds[*r0 + anti.len()..*r0 + anti.len() + opens.len()] == opens[..], "{}", at(&format!("span {s}'s opens' kinds")));
+                }
+            }
+            // Each span's start depth and its levels, up to the refusal.
+            let mut qs = vec![0u32];
+            let mut want = Vec::new();
+            for (s, st) in stacks.iter().enumerate() {
+                if bad.is_some_and(|b| (b as usize) < off + s * 64 * blocks) {
+                    break;
+                }
+                assert_eq!(lex.b_span(s)[0] as usize, st.len(), "{}", at(&format!("span {s}'s start depth")));
+                for (l, &kind) in st.iter().enumerate() {
+                    if want.len() < 1 << 20 {
+                        qs.extend_from_slice(&[s as u32, l as u32 + 1, 0]);
+                        want.push(u32::from(kind));
+                    }
+                }
+            }
+            runs += 1;
+            if want.is_empty() {
+                continue;
+            }
+            qs[0] = want.len() as u32;
+            let qb = kept.get("B's queries", 4 * qs.len());
+            crate::lex::words_of(&qb, qs.len()).copy_from_slice(&qs);
+            let rows = kept.get("B's row", 24);
+            crate::lex::words_of(&rows, 6).copy_from_slice(&crate::lex::words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
+            crate::kernels::launch(&mut q, p.function("json_t2_test_levels").unwrap()).buffer("blk", &lex.src).buffer("files", &rows).buffer("q", &qb).run(&[want.len().div_ceil(64) as u64], &[64]).unwrap();
+            q.flush().await_().unwrap();
+            let got = crate::lex::words_of(&qb, qs.len());
+            for (j, &w) in want.iter().enumerate() {
+                assert_eq!(got[3 + 3 * j], w, "{}", at(&format!("span {}'s level {}", got[1 + 3 * j], got[2 + 3 * j])));
+            }
+            levels += want.len();
+        }
+    }
+    eprintln!("{}: B on {runs} runs: every span's start depth and kinds pushed, {levels} levels by the walk on its tree, the serial walk's; {refused} refusals at its bytes", crate::device::backend());
+}
+
 /// A JSON file of at least `bytes` bytes: a list of objects (numbers, strings, lists, a nest every 50), its numbers
 /// from `seed`.
 pub(crate) fn json_of(bytes: usize, seed: usize) -> Vec<u8> {
@@ -756,7 +914,7 @@ fn json_batch_timings() {
             let (mut wall, mut gpu) = (std::time::Duration::MAX, f64::MAX);
             for _ in 0..3 {
                 for (m, f) in ms.iter_mut().zip(&fs[..count]) {
-                    m.begin(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, false, true, f.len() / 2 + 16);
+                    m.begin(&rerail_tape_format::f16::Document::new(&lang, f, 0, false, true, f.len() / 2 + 16), rerail_tape_format::newlines::Terminators::Newlines);
                 }
                 let (g0, t) = (crate::device::gpu_seconds_awaited(), std::time::Instant::now());
                 let (out, launches) = batch(&mut q, &mut kept[..count], p1, p, &inputs[..count], 16, &mut ms[..count]);
@@ -782,7 +940,7 @@ fn json_batch_timings() {
                                     break;
                                 }
                                 let f = &fs[i];
-                                w.begin(lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, true, true, f.len() / 2 + 16);
+                                w.begin(&rerail_tape_format::f16::Document::new(lang, f, 0, true, true, f.len() / 2 + 16), rerail_tape_format::newlines::Terminators::Newlines);
                                 rerail_json_aot::parse(&inputs[i].0, f.len(), w).unwrap();
                                 let done = w.finish().unwrap();
                                 w.recycle(std::hint::black_box(done).tape);
@@ -899,7 +1057,7 @@ fn batch(q: &mut crate::device::ComputeQueue, kept: &mut [Kept], p1: &crate::ker
             all.launch(q, p1, p, phase);
             launches += 1;
             if phase != LEX_TOKENS {
-                q.barrier();
+                q.memory_barrier();
             }
         }
         q.flush().await_().unwrap();
@@ -919,7 +1077,7 @@ fn batch(q: &mut crate::device::ComputeQueue, kept: &mut [Kept], p1: &crate::ker
     for phase in 0..Ph::PHASES {
         phs.launch(q, p, phase);
         launches += 1;
-        q.barrier();
+        q.memory_barrier();
     }
     q.flush().await_().unwrap();
     q.set_concurrent(false);
@@ -1022,6 +1180,7 @@ fn json_launches_are_fixed() {
     eprintln!("{}: the smallest file (2 bytes) and the largest ({} bytes), alone and at once: {} launches each", crate::device::backend(), large.len(), LEX_PHASES + Ph::PHASES);
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The programs' threadgroups: `RERAIL_T2_GROUPS` (the timings' knob), else 512 (on the M3 Max, 2 MB of JSON: tier 2's
 /// phases 11.6 ms of GPU at 64, 7.4 at 512, 7.9 at 2,048).
 fn groups() -> u64 {
@@ -1066,7 +1225,9 @@ struct T2PArgs {
 unsafe impl Pod for T2PArgs {}
 
 /// The runner's header and the program's (`<ukl/phases_run.h>`, `<ukl/t2_phases.h>`).
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 const PH_H: usize = 200;
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 const T2_H: usize = PH_H + 80;
 
 
@@ -1134,7 +1295,7 @@ impl Ph {
         let phs = Phs::lay(kept, &[lex], size, std::slice::from_mut(mw));
         for phase in 0..Ph::PHASES {
             phs.launch(q, p, phase);
-            q.barrier();
+            q.memory_barrier();
         }
         q.flush().await_().unwrap();
         phs.files.into_iter().next().expect("the file")
@@ -1308,23 +1469,7 @@ impl Phs {
     }
 }
 
-/// B's walk on its tree (`b_find`, printed), a thread a query: query `j`'s chunk, start depth, opens before it, level,
-/// leaves, tree's offset in the pool and opens' offset in the arrays in, the level's kind out (`NONE`: not found).
-const B_LEVELS_UKL: &str = r#"
-UKL_DEFINE_KERNEL(tier2, json_t2_test_levels,
-               ROBUFFER, uint32_t, pool,   "[pool]",
-               ROBUFFER, uint32_t, arrays, "[arrays]",
-               RWBUFFER, uint32_t, q,      "[7 * n + 1]",
-               GID0,     uint32_t, j,      )
-{
-    if (j >= q[0])
-        return;
-    UKL_GLOBAL uint32_t* x = q + 1u + 7u * j;
-    uint32_t at = json_t2_b_find(pool + x[5], x[4], x[0], x[1], x[2], x[3]);
-    x[0] = at == 4294967295u ? 4294967295u : arrays[x[6] + at];
-}
-"#;
-
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The frame walk on Part 1's tree (`f_find`, printed), a thread a query: query `j`'s chunk, level, leaves, the
 /// tree's offset in the pool, the sums' and the frames' in the arrays in; the frame's words (`FRAME_W`) and the walk's
 /// answer (0: found) out.

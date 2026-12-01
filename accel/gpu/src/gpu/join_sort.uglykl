@@ -61,13 +61,13 @@ UKL_INLINE void join_tg_sums(UKL_LOCAL uint64_t* S, UKL_LOCAL uint64_t* C, uint3
 {
   S[t] = sq; C[t] = cube;
   ukl_tg_barrier();
-  for (uint32_t s = 128u; s > 0u; s >>= 1) {
+  for (uint32_t s = JOIN_TG / 2u; s > 0u; s >>= 1) {
     if (t < s) { S[t] += S[t + s]; C[t] += C[t + s]; }
     ukl_tg_barrier();
   }
 }
 
-// Each run's length (0 past the runs), 1,024 a threadgroup, four a thread; the group's sums of lengths squared and
+// Each run's length (0 past the runs), 1,024 a threadgroup (`JOIN_TILE`), `JOIN_PER` a thread; the group's sums of lengths squared and
 // cubed into `part` (two words a group). p0: the rows.
 UKL_DEFINE_KERNEL(join, col_stats,
                   ROBUFFER, uint32_t, starts, "[a.p0 + 1]",
@@ -75,16 +75,16 @@ UKL_DEFINE_KERNEL(join, col_stats,
                   RWBUFFER, uint32_t, lens,   "[a.p0]",
                   RWBUFFER, uint64_t, part,   "[2 * tiles]",
                   ARGS,     JoinP,    a,      ,
-                  SHARED,   uint64_t, S,      256,
-                  SHARED,   uint64_t, C,      256,
+                  SHARED,   uint64_t, S,      JOIN_TG,
+                  SHARED,   uint64_t, C,      JOIN_TG,
                   TGID0,    uint32_t, g,      ,
                   LID0,     uint32_t, t,      )
 {
   uint32_t n = a.p0;
   uint32_t runs = n > 0u ? nruns[0] : 0u;
   uint64_t sq = 0u, cube = 0u;
-  for (uint32_t i = 0u; i < 4u; i++) {
-    uint32_t r = g * 1024u + i * 256u + t;
+  for (uint32_t i = 0u; i < JOIN_PER; i++) {
+    uint32_t r = g * JOIN_TILE + i * JOIN_TG + t;
     if (r >= n) break;
     uint32_t len = r < runs ? starts[r + 1u] - starts[r] : 0u;
     lens[r] = len;
@@ -102,13 +102,13 @@ UKL_DEFINE_KERNEL(join, col_sum,
                   ROBUFFER, uint32_t, nruns, "[1]",
                   RWBUFFER, uint64_t, out,   "[3]",
                   ARGS,     JoinP,    a,     ,
-                  SHARED,   uint64_t, S,     256,
-                  SHARED,   uint64_t, C,     256,
+                  SHARED,   uint64_t, S,     JOIN_TG,
+                  SHARED,   uint64_t, C,     JOIN_TG,
                   LID0,     uint32_t, t,     )
 {
   uint32_t n = a.p0, groups = a.p1;
   uint64_t sq = 0u, cube = 0u;
-  for (uint32_t g = t; g < groups; g += 256u) { sq += part[2u * g]; cube += part[2u * g + 1u]; }
+  for (uint32_t g = t; g < groups; g += JOIN_TG) { sq += part[2u * g]; cube += part[2u * g + 1u]; }
   join_tg_sums(S, C, t, sq, cube);
   if (t == 0u) { out[0] = n > 0u ? nruns[0] : 0u; out[1] = S[0]; out[2] = C[0]; }
 }

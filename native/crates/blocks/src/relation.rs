@@ -3,250 +3,40 @@
 //! **Freeze** turns rows written in any order (by many threads, or a GPU's claims) into a relation read in a
 //! fixed order:
 //!
-//! - **Set semantics.** It drops duplicate rows, and in a delta it also drops rows its base still holds live.
-//! - **The canonical order.** The live rows, sorted by the relation's order key (its declared columns first,
-//!   then the rest), moved into that order in place: an own row's id is then its place in the order, so there is
-//!   no order array, and no dead bits for its own rows (the duplicates are gone, not marked).
-//! - **Hash indexes** on the declared keys. Each key's rows are grouped in canonical order, so a probe's answer
-//!   comes in a fixed order too.
+//! - **Set semantics.** It drops duplicate rows, and in a delta it also drops rows its base still holds live. Both
+//!   are found by hashing whole rows: a table of them in scratch for its own rows, and the base's row index for the
+//!   base's (decision 0678 step 8). A row the delta killed and pushed again is the base's row brought back.
+//! - **One sort column, or none.** The live rows, sorted on the relation's sort column when it has one (ties in
+//!   the order they came), else left in that order, moved into it in place: an own row's id is then its place, so
+//!   there is no order array, and no dead bits for its own rows (the duplicates are gone, not marked). Rows that
+//!   came in order on another column (a join's output, in its probe side's order) are left so, and that column is
+//!   the one recorded (`Relation::sort_col`); a delta's rows are sorted on its base's.
+//! - **Hash indexes** on the declared keys, and a **row index** on every column (when it has at most `MAX_KEY`):
+//!   each key's rows grouped in id order, so a probe's answer comes in a fixed order too.
 //! - **Dead bits and statistics.** The dead bits are a delta's kills of its base's rows (none in a full
 //!   relation); the statistics are each column's minimum and maximum.
 //!
 //! **A delta** is a relation whose ids continue after its base's (`base_rows`). Its kills name base rows or its
-//! own. `View` reads a base and its delta as one relation: liveness from both, the merged canonical order, and
-//! probes of both indexes merged.
+//! own. `View` reads a base and its delta as one relation: liveness from both, the two merged on the sort column
+//! (the base's row first on a tie), and probes of both indexes merged.
 
 use crate::block::Block;
-use crate::refs::Span;
-use crate::rows::Rows;
-use crate::{key_hash, structure};
+use rerail_delta_core::flat::RelSpan;
+use crate::rows::{Rows, RowsW};
+use crate::key_hash;
+// The relation's format and its reads: the floor's one definition (`rerail_delta_core::relation`).
+pub use rerail_delta_core::hash::row_digest;
+pub use rerail_delta_core::relation::leading;
+pub use rerail_delta_core::relation::{
+    ADDED, ADDED_INDEXES, ALIASED, CONTINUES, ColStats, DEAD, DELTA, FAR_BASE, FILTER, FILTER_BITS, FROZEN, HASHED, Index, IndexRoom, Known, MARK_REACH,
+    MARK_SAME, MAX_KEY, NO_BLOCK, NODE_BITS, NODE_ROWS, NodeGroup, NodeHead, NodeIndex, ORDER, ORDER_ROWS, REWRITTEN, Relation, fill_marks,
+    index_rows_bytes, mark_tag, node_low, node_place,
+};
 use std::cmp::Ordering;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicU64, Ordering::*};
 
-pub const FROZEN: u32 = 1;
-pub const DELTA: u32 = 2;
-/// Its index directory and every index in it were added (`try_reserve_index`), each a chunk of the block's: given back
-/// with the relation (`release`), or when forgotten (`forget_indexes`). A built relation's indexes lie with its rows.
-pub const ADDED: u32 = 4;
-/// Its rows' values change in place (a lattice's fold, decision 0384 step 5), so its indexes are forgotten after each
-/// change and built again: each is a whole chunk of its class (`Block::try_alloc_chunk`), which the next index of its
-/// size takes back from the free list. A fitted chunk (every other relation's, `try_alloc_chunk_fit`) goes back as
-/// smaller pieces that a chunk of its size cannot take.
-pub const REWRITTEN: u32 = 8;
-/// A continuation of another relation (decision 0384 step 7): its ids below `base_rows` are its base's rows, which
-/// lies in the same block at `base_off` from it (`try_continue`); every read of a row by its id goes there for them
-/// (`rel_get`), so a reader binds it as one relation of `base_rows + own` rows.
-pub const CONTINUES: u32 = 16;
-/// Its rows are another relation's of the same block, where they lie (`try_link`): its row directories are that
-/// relation's, so its release gives none of them back (that relation's holder does).
-pub const ALIASED: u32 = 32;
-/// A continuation whose base lies in another block (`try_link`, decision 0353 step 6): `base_off` is the base's
-/// descriptor's offset from that block's start, which a reader binds beside its own (`rel_get`'s `far`).
-pub const FAR_BASE: u32 = 64;
-/// A key's columns at most: the device's probes' (decision 0325 step 5).
-pub const MAX_KEY: usize = 8;
-/// Indexes and sorted orders a relation can be given after it is made (`try_add_index`, `try_add_order`): its
-/// directory's room. 16: a frozen relation's orders (up to one a column) beside the hash indexes probes build.
-pub const ADDED_INDEXES: usize = 16;
-
-structure! {
-    pub struct Index {
-        pub ncols: u32,
-        /// 1 when the key is the order key's first columns: its rows are one range of the sorted rows, found by
-        /// binary search, and the index holds no buckets or rows.
-        pub ordered: u32,
-        /// Its key's columns, `ncols` of them. An added index not yet built has `ncols` 0 (`find_index` skips it).
-        pub key: [u16; 8],
-        /// Buckets less one (a power of two less one).
-        pub mask: u64,
-        /// Bucket `b`'s rows are `rows[offs[b]..offs[b + 1]]`: every key whose hash falls in `b`, in canonical
-        /// order. A reader checks the key (4 bytes a bucket, about one key a bucket; no hash kept). In a sorted order
-        /// (`ORDER`), `rows` is every row in the key's order, and `offs` is empty.
-        pub offs: Span<u32>,
-        pub rows: Span<u32>,
-        /// A hashed index's: each place's mark (decision 0671), as many as `rows`, after them in their chunk: its
-        /// key's tag (`mark_tag`) and `MARK_SAME`. Empty in a sorted order.
-        pub marks: Span<u32>,
-        /// A sorted order's (`ORDER`, `ORDER_ROWS`; decision 0478 step 5b): the leading column's value at every
-        /// `FENCE`th row of the order, each row's key print (an order probed by whole keys). Empty when the order keeps
-        /// none. `tags` is always empty: orders sorted by their lead's hash are gone (decision 0187 P1), and the span
-        /// stays so an entry is laid out as kept files written before hold it.
-        pub fences: Span<i64>,
-        pub tags: Span<u16>,
-        pub prints: Span<u8>,
-        /// The bytes of the chunks a sorted order's `rows`, `fences`, `tags` and `prints` keep, given back when it is
-        /// forgotten; 0 for a span it does not own.
-        pub held: [u64; 4],
-        /// A hashed index's first row: it holds rows `from..from + rows.len()` (a recursive head's delta, its rows past
-        /// those it held, read in place: decision 0353 step 6), 0 for one of every row.
-        pub from: u32,
-        /// `DEAD` once given back (`give_back_index`): its room is the block's again, and the next reservation takes
-        /// its entry.
-        pub state: u32,
-    }
-}
-
-/// `Index::marks`' bit 0 (decision 0671): the place's key is its bucket's previous place of its tag's, that place
-/// among the `MARK_REACH` before it. Clear where there is none or it holds another key. A walk that met that place
-/// has its verdict; one that did not (its first place of the tag, wherever in the group the walk starts) compares.
-pub const MARK_SAME: u32 = 1;
-/// The places before one a builder looks back over for its tag (decision 0671).
-pub const MARK_REACH: usize = 8;
-
-/// A key's tag, from its hash (`key_hash`): its high 32 bits but bit 0, which is `MARK_SAME`'s. A bucket is the
-/// hash's low bits, so the two are independent.
-#[inline]
-pub fn mark_tag(h: u64) -> u32 {
-    (h >> 32) as u32 & !MARK_SAME
-}
-
-/// A hashed index's rows' chunk for `n` rows: the rows, then their marks.
-#[inline]
-pub fn index_rows_bytes(n: usize) -> usize {
-    8 * n.max(1)
-}
-
-/// The marks of an index's places (decision 0671): `tag(t)` of place `t`'s key, `same(t, u)` whether places `t` and
-/// `u` hold one key. Each place's tag, and `MARK_SAME` where its bucket's previous place of the tag is among the
-/// `MARK_REACH` before it and holds its key. The device's builder writes them as these are.
-pub fn fill_marks(offs: &[u32], marks: &mut [u32], tag: &dyn Fn(usize) -> u32, same: &dyn Fn(usize, usize) -> bool) {
-    for (t, m) in marks.iter_mut().enumerate() {
-        *m = tag(t);
-    }
-    for b in 0..offs.len().saturating_sub(1) {
-        let (lo, hi) = (offs[b] as usize, offs[b + 1] as usize);
-        for t in lo..hi {
-            let prev = (t.saturating_sub(MARK_REACH).max(lo)..t).rev().find(|&u| marks[u] & !MARK_SAME == marks[t] & !MARK_SAME);
-            marks[t] |= u32::from(prev.is_some_and(|u| same(u, t)));
-        }
-    }
-}
-
-/// An index entry given back (`Relation::give_back_index`): no reader finds it, and a reservation takes it.
-pub const DEAD: u32 = 1;
-
-/// `Index::ordered`: a hashed index (buckets of rows).
-pub const HASHED: u32 = 0;
-/// `Index::ordered`: a sorted order whose rows are listed in `rows`, sorted by the key (decision 0478 step 5b).
-pub const ORDER: u32 = 2;
-/// `Index::ordered`: a sorted order of the rows `lo..hi` themselves, already in the key's order (`mask` holds
-/// `lo << 32 | hi`), so no list of them is kept.
-pub const ORDER_ROWS: u32 = 3;
-/// `Index::ordered`: a node-keyed index of one column (`Relation::try_add_node_index`, decision 0694): its values as
-/// bits (`NodeIndex`). `rows` is its chunk; no other field is its. No hashed index's or order's finder finds it.
-pub const NODE_BITS: u32 = 4;
-/// `Index::ordered`: a node-keyed index of one column with each value's rows (`NodeIndex::rows`): `rows` its bits'
-/// chunk, as `NODE_BITS`'s, and `offs` its rows' chunk. No other finder finds it.
-pub const NODE_ROWS: u32 = 5;
-
-/// A value's low bits within its `NodeIndex` group: below `ID_SPLIT` (a granule's index; by tape position, a place
-/// in a stretch of 2^18).
-#[inline]
-fn node_low(v: i64) -> u32 {
-    (v & ((1 << crate::packed::ID_SPLIT) - 1)) as u32
-}
-
-/// A node-keyed index's head, at the start of its bits' chunk.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct NodeHead {
-    pub groups: u32,
-    pub words: u32,
-    /// Its distinct values (`NODE_ROWS`; 0 for `NODE_BITS`).
-    pub values: u32,
-    /// The relation's rows it holds, `0..rows`.
-    pub rows: u32,
-}
-
-/// A group of a node-keyed index: the values whose bits above `ID_SPLIT` are `key`, a bit each from `base` (the
-/// least one's low bits), in words from `start` to the next group's.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct NodeGroup {
-    pub key: i64,
-    pub base: u32,
-    pub start: u32,
-}
-
-/// A node-keyed index read in place (`Relation::node_index`): its bits' chunk is its head, its groups by key, their
-/// words, and for `NODE_ROWS` each word's rank (the values before it); its rows' chunk is each value's first row's
-/// place and the end (`values + 1`), then the rows, by value, each value's in row order.
-#[derive(Clone, Copy)]
-pub struct NodeIndex<'a> {
-    pub head: &'a NodeHead,
-    pub groups: &'a [NodeGroup],
-    pub words: &'a [u64],
-    rank: &'a [u32],
-    offs: &'a [u32],
-    ids: &'a [u32],
-}
-
-impl<'a> NodeIndex<'a> {
-    /// The groups' place in the bits' chunk: past the head.
-    const GROUPS: usize = std::mem::size_of::<NodeHead>();
-
-    /// The bits' chunk's bytes: its head, groups, words, and their ranks where it keeps rows.
-    fn bits_bytes(groups: usize, words: usize, ranked: bool) -> usize {
-        Self::GROUPS + std::mem::size_of::<NodeGroup>() * groups + 8 * words + if ranked { 4 * words } else { 0 }
-    }
-
-    /// The groups' and words' places in a bits' chunk of `groups` and `words`.
-    fn places(groups: usize) -> (usize, usize) {
-        (Self::GROUPS, Self::GROUPS + std::mem::size_of::<NodeGroup>() * groups)
-    }
-
-    /// # Safety
-    /// `base` is a built node index's bits' chunk (`try_add_node_index`), 8-aligned, unchanged for `'a`; `rows` its
-    /// rows' chunk where it keeps rows.
-    unsafe fn at(base: *const u8, rows: Option<&'a [u32]>) -> Self {
-        // SAFETY: the caller's.
-        unsafe {
-            let head = &*base.cast::<NodeHead>();
-            let (g, w) = Self::places(head.groups as usize);
-            let groups = std::slice::from_raw_parts(base.add(g).cast::<NodeGroup>(), head.groups as usize);
-            let words = std::slice::from_raw_parts(base.add(w).cast::<u64>(), head.words as usize);
-            let (rank, offs, ids) = match rows {
-                Some(r) => {
-                    let rank = std::slice::from_raw_parts(base.add(w + 8 * head.words as usize).cast::<u32>(), head.words as usize);
-                    let (offs, ids) = r.split_at(head.values as usize + 1);
-                    (rank, offs, ids)
-                }
-                None => (&[][..], &[][..], &[][..]),
-            };
-            NodeIndex { head, groups, words, rank, offs, ids }
-        }
-    }
-
-    /// A bits' chunk made by `node_bits_chunk` (no rows), read in place.
-    ///
-    /// # Safety
-    /// `base` is such a chunk, 8-aligned, unchanged for `'a`.
-    #[inline]
-    pub unsafe fn in_chunk(base: *const u8) -> Self {
-        // SAFETY: the caller's.
-        unsafe { Self::at(base, None) }
-    }
-
-    /// Whether it holds `v`. `hint` is the group of the last probe: tried first, then the one after it, then searched.
-    #[inline]
-    pub fn has(&self, v: i64, hint: &mut u32) -> bool {
-        node_place(self.groups, self.words.len(), v, hint).is_some_and(|(w, b)| self.words[w] >> b & 1 != 0)
-    }
-
-    /// The rows whose column holds `v`, in row order (`NODE_ROWS`; none for `NODE_BITS`): its rank among the bits,
-    /// then its rows. `hint` as `has`'s.
-    #[inline]
-    pub fn rows(&self, v: i64, hint: &mut u32) -> &'a [u32] {
-        let Some((w, b)) = node_place(self.groups, self.words.len(), v, hint) else { return &[] };
-        let word = self.words[w];
-        if self.offs.is_empty() || word >> b & 1 == 0 {
-            return &[];
-        }
-        let x = (self.rank[w] + (word & ((1u64 << b) - 1)).count_ones()) as usize;
-        &self.ids[self.offs[x] as usize..self.offs[x + 1] as usize]
-    }
-}
+pub mod layer_write;
 
 /// A node-keyed index's bits' chunk in `block` over values `at(0..n)` (`try_add_node_index`'s, and a view's set of
 /// nodes by a constant, `NodeIndex::in_chunk`): its head, groups and words written, and with `ranked` room for each
@@ -306,7 +96,7 @@ pub fn node_bits_chunk(block: &Block, n: u32, at: impl Fn(u32) -> i64, ranked: b
     let (group, w) = unsafe {
         // Its head and groups written whole below, its ranks by the caller; its words' bits set one by one, so cleared
         // where the chunk was used before (never zeroed fresh: its pages stay untouched until written).
-        block.clear_where_used(b_at + w_at, 8 * words, b_fresh);
+        block.zero_where_used(b_at + w_at, 8 * words, b_fresh);
         *base.cast::<NodeHead>() = NodeHead { groups: groups as u32, words: words as u32, values: 0, rows: n };
         let group = std::slice::from_raw_parts_mut(base.add(g_at).cast::<NodeGroup>(), groups);
         let w = std::slice::from_raw_parts_mut(base.add(w_at).cast::<u64>(), words);
@@ -327,39 +117,6 @@ pub fn node_bits_chunk(block: &Block, n: u32, at: impl Fn(u32) -> i64, ranked: b
     }
     Some((b_at, b_kept, bytes))
 }
-
-/// Where value `v`'s bit lies among `groups` and their `words` words: its word and bit; `None` where no group holds
-/// it. `hint` the last probe's group: tried first, then the one after it (probes in node order), then searched.
-#[inline]
-fn node_place(groups: &[NodeGroup], words: usize, v: i64, hint: &mut u32) -> Option<(usize, u32)> {
-    let key = v >> crate::packed::ID_SPLIT;
-    let h = *hint as usize;
-    let k = if groups.get(h).is_some_and(|g| g.key == key) {
-        h
-    } else if groups.get(h + 1).is_some_and(|g| g.key == key) {
-        h + 1
-    } else {
-        let k = groups.partition_point(|g| g.key < key);
-        if groups.get(k).is_none_or(|g| g.key != key) {
-            return None;
-        }
-        k
-    };
-    *hint = k as u32;
-    let g = groups[k];
-    let x = node_low(v).checked_sub(g.base)?;
-    let w = g.start as usize + x as usize / 64;
-    let end = groups.get(k + 1).map_or(words, |n| n.start as usize);
-    (w < end).then_some((w, x % 64))
-}
-
-/// `Index::ordered`: a membership filter on `key` (`try_add_filter`, decision 0706 E2): `fences` its words, in
-/// `bloom`'s format (decision 0488, the reads written once in CLIF), `mask` the rows it holds. A key it answers "no" for is in no row; one it answers
-/// "maybe" for is probed. No hashed index's or order's finder finds it.
-pub const FILTER: u32 = 6;
-/// A membership filter's bits a row (`try_add_filter`): a power of two of `bloom`'s words at least this many bits a
-/// row, so about one absent key in 400 passes (`bloom::K` bits a key).
-pub const FILTER_BITS: usize = 16;
 
 /// A chunk of a relation's block an order is given (`Relation::try_add_order`): its offset, its items, and the bytes
 /// its chunk keeps (0: one it does not own, given back by its owner).
@@ -387,130 +144,96 @@ pub struct GivenOrder {
     pub prints: Given,
 }
 
-structure! {
-    pub struct ColStats { pub min: i64, pub max: i64 }
-}
-
-structure! {
-    pub struct Relation {
-        pub arity: u32,
-        pub flags: AtomicU32,
-        /// A delta's base's row count: its own rows' ids start here.
-        pub base_rows: u32,
-        /// Live rows of its own, once frozen.
-        pub live: AtomicU32,
-        /// The order key: columns compared first, `nokey` of them, then the rest in order.
-        pub okey: [u16; 8],
-        pub nokey: u32,
-        pub nindex: AtomicU32,
-        pub rows: Rows,
-        /// Row ids killed: a delta's of its base, or of its own.
-        pub killed: Rows,
-        pub dead: Span<u64>,
-        pub indexes: Span<Index>,
-        pub stats: Span<ColStats>,
-        /// An open relation's set test (`insert_unique`): slots holding row id + 1.
-        pub pending: Span<u32>,
-        pub pend_used: AtomicU64,
-        /// A continuation's base (`CONTINUES`): its descriptor's offset from this one's, in the same block; 0 for none.
-        pub base_off: AtomicI64,
-        /// A continuation's jump: an ancestor down its chain in the same block (Myers' skew-binary jumps), its
-        /// descriptor's offset from this one's; 0 for none (a relation of its own, or a base in another block). A read
-        /// of an id below `jump_rows` goes there at once, so a read down a chain of `n` takes O(log n) steps, and a
-        /// chain needs no length bound (decision 0353 step 6: none of it is merged).
-        pub jump_off: AtomicI64,
-        /// The jump's `base_rows`: an id below them lies at or past the jump.
-        pub jump_rows: u32,
-        /// Its depth in its block's chain: 0 for a relation that continues none here (a full one, or a far base's link).
-        pub depth: u32,
-        /// Its row ranges known to be in an order already (decision 0180), written once when it is frozen into an
-        /// input (decision 0478 step 5c), in row order; and the bytes of their chunk, given back at its release.
-        pub known: Span<Known>,
-        pub known_kept: AtomicU64,
-        /// A frozen relation's dead rows (bit `id`; decision 0478 step 5d), given to it once and given back at its
-        /// release; the bytes of their chunk. Its kills delta (`try_kills_at`) reads them here.
-        pub own_dead: Span<u64>,
-        pub own_dead_kept: AtomicU64,
-    }
-}
-
-structure! {
-    /// Rows `lo..hi` of a relation are in the order on `cols` (`ncols` of them; decision 0180): a writer wrote them
-    /// sorted, so an order built later takes them in place.
-    pub struct Known {
-        pub lo: u32,
-        pub hi: u32,
-        pub ncols: u32,
-        pub cols: [u16; MAX_KEY],
-    }
-}
-
-/// An index's room in its relation's block (`Relation::try_reserve_index`): its number, its buckets' and rows'
-/// offsets in the block, its mask, and the rows it covers.
-#[derive(Clone, Copy, Debug)]
-pub struct IndexRoom {
-    pub index: usize,
-    pub offs: usize,
-    pub rows: usize,
-    /// Its marks' offset in the block (decision 0671): after its rows, as many.
-    pub marks: usize,
-    pub mask: u64,
-    pub rows_n: u32,
-    /// Its key's columns: `ncols` of `key`.
-    pub key: [u16; MAX_KEY],
-    pub ncols: usize,
-    /// Its first row (`Index::from`).
-    pub from: u32,
-}
-
 /// What a relation is: its columns' widths, and what freeze builds for its readers.
 #[derive(Clone, Debug)]
 pub struct Spec {
     pub widths: Vec<u32>,
-    /// Columns compared first in the canonical order.
-    pub order: Vec<u16>,
+    /// The one column its rows are sorted on (decision 0678 step 8: zero or one): ties keep the order the rows came
+    /// in. `None`: they stay in that order. Rows that come in order on another column stay in it, and the relation
+    /// records that column (`Relation::sort_col`); a delta lies in its base's order. Rows are made distinct by their
+    /// row index, never by a sort.
+    pub sort: Option<u16>,
     /// The keys probes ask by.
     pub indexes: Vec<Vec<u16>>,
     /// The first chunk holds `2^min_log` rows.
     pub min_log: u32,
 }
 
-impl Relation {
-    /// Makes an empty relation in `block`: a delta of `base` when given. Returns its descriptor.
-    pub fn create<'b>(block: &'b Block, spec: &Spec, base: Option<&Relation>) -> &'b Relation {
-        Relation::try_create(block, spec, base).unwrap_or_else(|| panic!("block full: a relation of {} columns", spec.widths.len()))
+/// A relation's columns as it is made with them, borrowed (a `Spec`'s, or a layer's fixed `layer::LayerSpec`): their
+/// widths, its sort column, and the chunk size its rows start at. What making a relation reads of a spec.
+#[derive(Clone, Copy, Debug)]
+pub struct Cols<'a> {
+    pub widths: &'a [u32],
+    pub sort: Option<u16>,
+    pub min_log: u32,
+}
+
+impl Spec {
+    pub fn cols(&self) -> Cols<'_> {
+        Cols { widths: &self.widths, sort: self.sort, min_log: self.min_log }
     }
+}
+
+/// `RelationW::try_create` of `cols`: the descriptor and both row sets' column directories, in one chunk of `block`.
+pub fn try_create_cols<'b>(block: &'b Block, cols: Cols<'_>, base: Option<&Relation>) -> Option<&'b Relation> {
+    // A chunk as it lies (in a dirty block too: nothing zeroes it as it is handed out). Every field written: the
+    // descriptor's empty value (`KernelField::empty`), then its fields; its columns' directories by `Rows::init_in`.
+    let bytes = Relation::descriptor_bytes(cols.widths.len());
+    let at = block.try_alloc_chunk(bytes, 64)?;
+    let p: *mut Relation = block.ptr(at);
+    let dirs: *mut crate::rows::ColDir = block.ptr(at + Relation::DIRS_AT);
+    unsafe {
+        Relation::write_empty(p);
+        (*p).arity = cols.widths.len() as u32;
+        (*p).flags.store(if base.is_some() { DELTA } else { 0 }, Relaxed);
+        (*p).base_rows = base.map_or(0, |b| {
+            // A continuation's delta (its kills, which read no rows through it) counts its base's rows too.
+            if b.continues() {
+                return b.base_rows + b.rows.len();
+            }
+            assert_eq!(b.base_rows, 0, "a delta's base is a full relation");
+            b.rows.len()
+        });
+        // A delta lies in its base's order, so a view merges the two on one column.
+        (*p).set_sort_col(match base {
+            Some(b) => b.sort_col(),
+            None => cols.sort.map(usize::from),
+        });
+        Rows::init_in(&raw mut (*p).rows, &block.region(), dirs, cols.widths, cols.min_log);
+        Rows::init_in(&raw mut (*p).killed, &block.region(), dirs.add(cols.widths.len()), &[4], 6);
+        (*p).base_block = NO_BLOCK;
+        Some(&*p)
+    }
+}
+
+/// `RelationW::try_continue_far` of `cols`.
+pub fn try_continue_far_cols<'b>(block: &'b Block, cols: Cols<'_>, below: Option<(u32, usize, &Relation, u32)>) -> Option<&'b Relation> {
+    let rel = try_create_cols(block, cols, None)?;
+    let Some((id, at, b, end)) = below else { return Some(rel) };
+    if !b.is_frozen() || id == NO_BLOCK || at == 0 || block.holds(std::ptr::from_ref(b)) || end < b.len_all() {
+        // SAFETY: just made in `block`; no one has it.
+        unsafe { rel.release(block) };
+        return None;
+    }
+    // SAFETY: just made, this caller's alone.
+    unsafe {
+        let me = std::ptr::from_ref(rel).cast_mut();
+        (*me).base_rows = end;
+        (*me).base_block = id;
+    }
+    rel.base_off.store(at as i64, Release);
+    rel.flags.fetch_or(DELTA | CONTINUES | FAR_BASE, Release);
+    Some(rel)
+}
+
+/// A relation's writes that take room from a block, a pin, or the heap: blocks' own, over the floor's `Relation`.
+pub trait RelationW {
+    /// Makes an empty relation in `block`: a delta of `base` when given. Returns its descriptor.
+    fn create<'b>(block: &'b Block, spec: &Spec, base: Option<&Relation>) -> &'b Relation;
 
     /// `create`, or `None` when the block cannot hold the relation's descriptor and directories (what it took of
     /// the block then stays unused).
-    pub fn try_create<'b>(block: &'b Block, spec: &Spec, base: Option<&Relation>) -> Option<&'b Relation> {
-        // The descriptor and both row sets' column directories, one chunk: given back whole (`release`).
-        let at = block.try_alloc_chunk(Relation::descriptor_bytes(spec.widths.len()), 64)?;
-        let p: *mut Relation = block.ptr(at);
-        let cols: *mut crate::rows::ColDir = block.ptr(at + Relation::DIRS_AT);
-        unsafe {
-            // Every field written: the chunk holds what was there.
-            Relation::write_empty(p);
-            (*p).arity = spec.widths.len() as u32;
-            (*p).flags.store(if base.is_some() { DELTA } else { 0 }, Relaxed);
-            (*p).base_rows = base.map_or(0, |b| {
-                // A continuation's delta (its kills, which read no rows through it) counts its base's rows too.
-                if b.continues() {
-                    return b.base_rows + b.rows.len();
-                }
-                assert_eq!(b.base_rows, 0, "a delta's base is a full relation");
-                b.rows.len()
-            });
-            assert!(spec.order.len() <= 8);
-            for (i, &c) in spec.order.iter().enumerate() {
-                (*p).okey[i] = c;
-            }
-            (*p).nokey = spec.order.len() as u32;
-            Rows::init_in(&raw mut (*p).rows, cols, &spec.widths, spec.min_log);
-            Rows::init_in(&raw mut (*p).killed, cols.add(spec.widths.len()), &[4], 6);
-            Some(&*p)
-        }
-    }
+    fn try_create<'b>(block: &'b Block, spec: &Spec, base: Option<&Relation>) -> Option<&'b Relation>;
 
     /// A relation that continues the first `base_rows` rows `base` reads (decision 0384 step 7): its ids below them
     /// are `base`'s, read there, and its own rows come after (a second relation started from rows whose writer
@@ -518,7 +241,228 @@ impl Relation {
     /// whose own rows it then reads past its base's: ids are read down the chain (`rel_get`). It lies in `base`'s
     /// block, which every reader binding it binds. `None` when the block has no room, or `base` is neither (a delta of
     /// kills), or `base_rows` is not within the rows `base` reads past its own base's.
-    pub fn try_continue<'b>(block: &'b Block, spec: &Spec, base: &Relation, base_rows: u32) -> Option<&'b Relation> {
+    fn try_continue<'b>(block: &'b Block, spec: &Spec, base: &Relation, base_rows: u32) -> Option<&'b Relation>;
+
+    /// A relation of `block` that reads a relation of several parts as one, nothing copied (decision 0353 step 6):
+    /// rows `0..base_rows` its base's, read down the base's chain (`base`: the base and the block it lies in, this
+    /// one or another, `FAR_BASE`; none for a first part, `base_rows` 0), then `rows_of`'s first `len` own rows, where
+    /// they lie in `block` (`ALIASED`). `None` when `block` cannot hold its descriptor, or `rows_of` is not `block`'s.
+    fn try_link<'b>(block: &'b Block, spec: &Spec, base: Option<(&Block, &Relation)>, base_rows: u32, rows_of: &Relation, len: u32) -> Option<&'b Relation>;
+
+    /// A trace's layer (decision 0736 B2; P§12: "a layer is one `blocks::relation::Relation`"): an empty relation
+    /// of `block` that continues `below`, the layer under it, which lies in another block, frozen: `below` is that
+    /// block's id, its descriptor's offset there, and the descriptor, read through the pin of that block. Its ids
+    /// follow `below`'s (`base_rows`: every id `below` reads), and the reference is by block id and offset
+    /// (`base_block`, `base_off`), which a reader resolves through its launch's descriptor table. `None` for the
+    /// first layer of a trace (a relation of its own), when `block` has no room, or when `below` is not frozen.
+    /// `below`'s `end` is the first id past every id it reads: its own rows' end, wherever they lie (a layer's rows
+    /// may lie encoded beside its relation, `layer::OwnRows`).
+    fn try_continue_far<'b>(block: &'b Block, spec: &Spec, below: Option<(u32, usize, &Relation, u32)>) -> Option<&'b Relation>;
+
+    /// The relation whose descriptor lies at `at` of `block` (an offset its maker recorded): `None` past the block's
+    /// reservation.
+    fn in_block(block: &Block, at: usize) -> Option<&Relation>;
+
+    /// Gives a layer frozen just now a sorted order on `cols` (P§11.2's `Order`; decision 0478 step 5b's form),
+    /// through the write pin of its block: `ids`, its own ids in the key's order, and beside them `fences` (the
+    /// leading value of every `order::FENCE`th) and `prints` (each one's print of its whole key), each written into a
+    /// chunk of the block as the order keeps it. Its number in the directory; `None` when the block or the directory
+    /// has no room.
+    fn add_order(&self, pin: &mut crate::region::BlockPin, cols: &[u16], ids: &[u32], fences: &[i64], prints: &[u8]) -> Option<usize>;
+
+    /// Gives an open relation `n` own rows, to be written (`put_own`), and returns the first. `pin` pins `block`,
+    /// the relation's, to write: no other writer of it can be live. False when the block has no room.
+    fn claim_own(&self, pin: &mut crate::region::BlockPin, n: u32) -> Option<u32>;
+
+    /// Writes cell `c` of own row `i` (claimed, `claim_own`) of an open relation, through the write pin of its block.
+    fn put_own(&self, pin: &mut crate::region::BlockPin, i: u32, c: usize, v: i64);
+
+    /// `get`, a base in another block (`FAR_BASE`) read in `far`, the block it lies in (`rel_get`'s `far`).
+    fn get_far(&self, far: Option<&Block>, id: u32, c: usize) -> i64;
+
+    /// A delta of `base` with no rows of its own whose dead bits are `words` (row `id` dead when bit `id` of them is
+    /// set): a relation's kills of the rows it shares, read beside them where they lie (decision 0325: the device
+    /// skips a dead row by its bit, `rel_dead`). `None` when the block cannot hold it.
+    /// `try_kills`, its dead bits the ones `base` keeps (`own_dead`), read where they lie: nothing copied.
+    fn try_kills_own<'b>(block: &'b Block, spec: &Spec, base: &Relation) -> Option<&'b Relation>;
+
+    /// Its dead bits are a chunk of their own, so a delta replaced when they change goes back whole
+    /// (`release_kills`).
+    fn try_kills<'b>(block: &'b Block, spec: &Spec, base: &Relation, words: &[u64]) -> Option<&'b Relation>;
+
+    /// Gives a kills delta (`try_kills`) back to the block's free list: its dead bits' chunk, then itself
+    /// (`release`). Returns the bytes given to the OS with them.
+    ///
+    /// # Safety
+    /// It is a delta `try_kills` made in `block`, and no one reads it after (its last holder's).
+    unsafe fn release_kills(&self, block: &Block) -> usize;
+
+    /// Gives its chunks back to the block's free list (decision 0342), when the block keeps one. Returns the bytes
+    /// given to the OS with them (`Block::free_chunk`).
+    ///
+    /// # Safety
+    /// It lies in `block`, and no one reads or writes it after (its last holder's).
+    unsafe fn release(&self, block: &Block) -> usize;
+
+    /// Takes its dead rows' bits, `len` words in the chunk at `at` of `block` (`kept` bytes), written: kept from now on,
+    /// given back at its release (decision 0478 step 5d). False when it has some already.
+    ///
+    /// # Safety
+    /// It lies in `block`; the chunk is the caller's to give and nothing writes it after; nothing else writes its
+    /// descriptor meanwhile.
+    unsafe fn adopt_dead(&self, block: &Block, at: usize, len: usize, kept: usize) -> bool;
+
+    /// Writes its known ranges (decision 0478 step 5c), once: `(lo, hi, cols)` each, in row order. False when they
+    /// were written already, a key is past `MAX_KEY`, or `block` has no room.
+    ///
+    /// # Safety
+    /// It lies in `block`, and nothing else writes its descriptor meanwhile (its writer's, at freeze).
+    unsafe fn try_set_known(&self, block: &Block, ranges: &[(u32, u32, &[u16])]) -> bool;
+
+    /// The number of this relation's next directory entry, its directory made first where it has none
+    /// (`ADDED_INDEXES` entries, a chunk of `block`); `None` when the directory is full or `block` has no room.
+    ///
+    /// # Safety
+    /// As `try_reserve_index`'s: this relation's descriptor is the caller's to change.
+    unsafe fn next_entry(&self, block: &Block) -> Option<usize>;
+
+    /// Gives back index `room`, reserved and not marked built (`index_built`), or built and no longer read: its buckets
+    /// and rows go back to the block's free list, and its entry to the directory, for the next reservation. In a block
+    /// of no free list (whose chunks given back are never taken again) the entry keeps them, for the next index that
+    /// fits them (`dead_room`). For an index a batch built that another built meanwhile (both found none, each in its
+    /// own batch), and one whose builder failed.
+    ///
+    /// # Safety
+    /// `room` is this relation's, in `block`; nothing reads it now or after (its builder is done), and no other thread
+    /// adds an index to this relation meanwhile (its owner's lock).
+    unsafe fn give_back_index(&self, block: &Block, room: &IndexRoom);
+
+    /// Gives this relation a sorted order on `cols` (decision 0478 step 5b): `order`'s rows, and its fences, tags
+    /// and prints, each a chunk of `block` written already. The relation keeps them from now on and gives them back
+    /// when its indexes are forgotten. Its number; `None` when its directory has no room (the chunks are then still
+    /// the caller's).
+    ///
+    /// # Safety
+    /// As `try_reserve_index`'s; each chunk lies in `block` and is the caller's to give, written, and nothing writes
+    /// it after.
+    unsafe fn try_add_order(&self, block: &Block, cols: &[u16], order: GivenOrder) -> Option<usize>;
+
+    /// Gives this relation a node-keyed index on column `col` of its rows `0..n` (decision 0694 step 1): its values
+    /// as bits, in groups of a value's bits above `ID_SPLIT` (a document and a granule's slot; by tape position, a
+    /// stretch of 2^18), a bit a value from its group's least (`NodeIndex`). With `rows` (`NODE_ROWS`), also each
+    /// value's rows in row order, found by the value's rank among the bits: the shape kernel's keyed read, a probe by
+    /// position, not a search of an order's runs.
+    ///
+    /// Made from the rows read where they lie, with no copy and no sort of them: once for each group's span (a
+    /// group's rows mostly lie together; only those runs are sorted and merged), once for the bits, and with `rows`
+    /// twice more (each value's count, then its rows). Refused (`None`) where a value is negative or the words would
+    /// be more than 4 bytes a row: a probe then reads the hashed index, as without it (a sorted copy of the values and
+    /// words up to 16 bytes a row held 1.5 GB of the heap in a run on `all`, d2036b8dfa). Also `None` when the
+    /// directory is full or `block` has no room.
+    ///
+    /// # Safety
+    /// As `try_reserve_index`'s: this relation's descriptor is the caller's to change, its rows `0..n` written.
+    unsafe fn try_add_node_index(&self, block: &Block, col: u16, n: u32, rows: bool) -> Option<usize>;
+
+    /// Gives this relation a membership filter on `cols` of its rows `0..n` (decision 0706 E2): a blocked Bloom filter
+    /// in `bloom`'s format, `FILTER_BITS` a row at least (its words a power of two), each row's key placed by
+    /// `bloom::key` of its `cols`, in order. A probe whose key it rejects reads no row. Its number; `None` when its
+    /// directory is full or `block` has no room.
+    ///
+    /// # Safety
+    /// As `try_reserve_index`'s: this relation's descriptor is the caller's to change, its rows `0..n` written.
+    unsafe fn try_add_filter(&self, block: &Block, cols: &[u16], n: u32) -> Option<usize>;
+
+    /// Room for an index on `cols` of rows `0..n` in `block`, which holds this relation: its directory's entry, its
+    /// `2^log` buckets (`n`'s power of two at least) and its rows, which a builder fills (`build_index`, or the
+    /// device's), then marks built (`index_built`). Its number, its buckets' and rows' offsets in the block, and its
+    /// mask; `None` when the block or the directory has no room.
+    ///
+    /// # Safety
+    /// No other thread adds an index to this relation meanwhile (its owner's lock), and its rows `0..n` are written.
+    unsafe fn try_reserve_index(&self, block: &Block, cols: &[u16], n: u32) -> Option<IndexRoom>;
+
+    /// `try_reserve_index` of its rows `from..from + n` (`Index::from`): a recursive head's delta read in place.
+    ///
+    /// # Safety
+    /// As `try_reserve_index`'s, its rows `from..from + n` written.
+    unsafe fn try_reserve_index_from(&self, block: &Block, cols: &[u16], from: u32, n: u32) -> Option<IndexRoom>;
+
+    /// `try_reserve_index` with room for `keys` distinct keys: `keys`' power of two buckets (at most `n`'s), about
+    /// one key a bucket. A key of few values (a kind) is a few buckets, not one a row: its index is about 4 bytes a
+    /// row and 4 a key.
+    ///
+    /// # Safety
+    /// As `try_reserve_index`'s.
+    unsafe fn try_reserve_index_buckets(&self, block: &Block, cols: &[u16], n: u32, keys: usize) -> Option<IndexRoom>;
+
+    /// `try_reserve_index_from` of room for `n` rows with `buckets` buckets (a power of two), whatever its rows: a live
+    /// relation's, whose rows grow past its first room within a program (`grow_index_rows`), its buckets as they are.
+    ///
+    /// # Safety
+    /// As `try_reserve_index`'s, its rows `from..` written as the device claims them.
+    unsafe fn try_reserve_index_live(&self, block: &Block, cols: &[u16], from: u32, n: u32, buckets: usize) -> Option<IndexRoom>;
+
+    /// `try_reserve_index_buckets` of `cap` buckets (a power of two).
+    ///
+    /// # Safety
+    /// As `try_reserve_index`'s.
+    unsafe fn try_reserve_index_cap(&self, block: &Block, cols: &[u16], n: u32, cap: usize) -> Option<IndexRoom>;
+
+    /// Index `index`'s rows given room for `n` rows (more than it has), its buckets as they are: a live relation's,
+    /// whose rows a program of rounds maps as they reach them (decision 0603), between its launches. Its old rows' room
+    /// goes back to the block as `forget_indexes` gives it. The new room's offset in the block, or `None` where the
+    /// block has no room for it (the index as it was).
+    ///
+    /// # Safety
+    /// The entry is the caller's, built by the device only, and nothing reads or writes it meanwhile.
+    unsafe fn grow_index_rows(&self, block: &Block, index: usize, n: u32) -> Option<usize>;
+
+    /// Fills index `room` on the host: each row's bucket by its key's hash, the buckets' starts, then the rows in id
+    /// order within each bucket, as the device's builder places them.
+    ///
+    /// # Safety
+    /// `room` is this relation's, reserved and not yet built, and nothing reads it meanwhile.
+    unsafe fn build_index(&self, room: &IndexRoom);
+
+    /// `build_index`, each row's key hash given (`hash(i)` for its row `i`: `SEED` mixed with its key's values, as
+    /// `key_hash`): for a relation whose key values are read elsewhere (a view's home of no columns, decision 0478
+    /// step 5e). Its keys are not compared: no mark says `MARK_SAME` (decision 0671).
+    ///
+    /// # Safety
+    /// As `build_index`'s.
+    unsafe fn build_index_hashed(&self, room: &IndexRoom, hash: &dyn Fn(u32) -> u64);
+
+    /// `build_index` of each row's key hash (`hash(i)` of its `i`th row from its first) and whether two rows (by id)
+    /// hold one key: each row's bucket, the buckets' starts, then the rows in id order within each bucket, as the
+    /// device's builder places them, and their marks (decision 0671).
+    ///
+    /// # Safety
+    /// As `build_index`'s.
+    unsafe fn build_index_with(&self, room: &IndexRoom, hash: &dyn Fn(u32) -> u64, same: &dyn Fn(u32, u32) -> bool);
+
+    /// Every index added forgotten, its buckets and rows given back to `block`'s free list (`try_reserve_index`'s
+    /// chunks): for a relation whose rows' values change in place (a lattice's fold, decision 0384 step 5), whose
+    /// indexes built before no longer hold. The next reader that probes a key builds its index again, in room the
+    /// block takes from its free list.
+    ///
+    /// # Safety
+    /// `block` holds this relation, whose indexes were all added (`try_reserve_index`, none of a built relation's);
+    /// under its owner's index lock, and no reader probes an index of it meanwhile, or after.
+    unsafe fn forget_indexes(&self, block: &Block);
+}
+
+impl RelationW for Relation {
+    fn create<'b>(block: &'b Block, spec: &Spec, base: Option<&Relation>) -> &'b Relation {
+        Relation::try_create(block, spec, base).unwrap_or_else(|| panic!("block full: a relation of {} columns", spec.widths.len()))
+    }
+
+    fn try_create<'b>(block: &'b Block, spec: &Spec, base: Option<&Relation>) -> Option<&'b Relation> {
+        // The descriptor and both row sets' column directories, one chunk: given back whole (`release`).
+        try_create_cols(block, spec.cols(), base)
+    }
+
+    fn try_continue<'b>(block: &'b Block, spec: &Spec, base: &Relation, base_rows: u32) -> Option<&'b Relation> {
         let full = base.base_rows == 0 && !base.is_delta();
         let from = if base.continues() { base.base_rows } else { 0 };
         if !(full || base.continues()) || base_rows < from || base_rows > base.len_all() || !block.holds(std::ptr::from_ref(base)) {
@@ -553,11 +497,7 @@ impl Relation {
         Some(rel)
     }
 
-    /// A relation of `block` that reads a relation of several parts as one, nothing copied (decision 0353 step 6):
-    /// rows `0..base_rows` its base's, read down the base's chain (`base`: the base and the block it lies in, this
-    /// one or another, `FAR_BASE`; none for a first part, `base_rows` 0), then `rows_of`'s first `len` own rows, where
-    /// they lie in `block` (`ALIASED`). `None` when `block` cannot hold its descriptor, or `rows_of` is not `block`'s.
-    pub fn try_link<'b>(block: &'b Block, spec: &Spec, base: Option<(&Block, &Relation)>, base_rows: u32, rows_of: &Relation, len: u32) -> Option<&'b Relation> {
+    fn try_link<'b>(block: &'b Block, spec: &Spec, base: Option<(&Block, &Relation)>, base_rows: u32, rows_of: &Relation, len: u32) -> Option<&'b Relation> {
         if !block.holds(std::ptr::from_ref(rows_of)) || len > rows_of.rows.len() || rows_of.rows.ncols as usize != spec.widths.len() {
             return None;
         }
@@ -591,87 +531,77 @@ impl Relation {
             dst.nchunks.store(src.nchunks.load(Acquire), Relaxed);
             dst.reserved.store(len, Relaxed);
             dst.len.store(len, Release);
-            Span::set(&dst.cols, src.cols.as_ptr(), src.cols.len());
+            block.span(&dst.cols, src.cols.as_ptr(), src.cols.len());
         }
         rel.flags.fetch_or(ALIASED | FROZEN, Release);
         Some(rel)
     }
 
-    /// Whether its base lies in another block (`try_link`).
-    #[inline]
-    pub fn far_base(&self) -> bool {
-        self.flags.load(Relaxed) & FAR_BASE != 0
+    fn try_continue_far<'b>(block: &'b Block, spec: &Spec, below: Option<(u32, usize, &Relation, u32)>) -> Option<&'b Relation> {
+        try_continue_far_cols(block, spec.cols(), below)
     }
 
-    /// Whether it continues another relation's rows (`try_continue`).
-    #[inline]
-    pub fn continues(&self) -> bool {
-        self.flags.load(Relaxed) & CONTINUES != 0
-    }
-
-    /// The relation it continues (`try_continue`).
-    pub fn base(&self) -> Option<&Relation> {
-        let off = self.base_off.load(Acquire);
-        // SAFETY: a continuation's base lies in its block at `off`, kept while it is (its holder's). A base in another
-        // block is read through that block (`far_base`).
-        (self.continues() && off != 0 && !self.far_base()).then(|| unsafe { &*(std::ptr::from_ref(self).cast::<u8>().offset(off as isize).cast::<Relation>()) })
-    }
-
-    /// Rows it reads by id: its own, and a continuation's base's first `base_rows` before them.
-    pub fn len_all(&self) -> u32 {
-        if self.continues() { self.base_rows + self.rows.len() } else { self.rows.len() }
-    }
-
-    /// Row `id`'s value in column `c` (the CLIF's `rel_get`, the kernels' and the JIT's): a continuation's id below
-    /// `base_rows` read in its base, down the chain of bases (a fork of a fork) to the one whose own rows hold it;
-    /// its own rows from `base_rows` on (a delta's own ids count from its base's too).
-    #[inline]
-    pub fn get(&self, id: u32, c: usize) -> i64 {
-        self.get_far(None, id, c)
-    }
-
-    /// `get`, a base in another block (`FAR_BASE`) read in `far`, the block it lies in (`rel_get`'s `far`).
-    #[inline]
-    pub fn get_far(&self, far: Option<&Block>, id: u32, c: usize) -> i64 {
-        let mut rel = self;
-        loop {
-            let off = rel.base_off.load(Relaxed);
-            if id >= rel.base_rows || off == 0 {
-                break;
-            }
-            let jump = rel.jump_off.load(Relaxed);
-            rel = if jump != 0 && id < rel.jump_rows {
-                // SAFETY: its jump lies in its block `jump` bytes from it, an ancestor its holder keeps.
-                unsafe { &*std::ptr::from_ref(rel).cast::<u8>().offset(jump as isize).cast::<Relation>() }
-            } else if rel.far_base() {
-                let far = far.expect("a relation whose base lies in another block, read with that block");
-                // SAFETY: its base's descriptor lies `off` bytes into `far`, kept while it is (its holder's).
-                unsafe { &*far.ptr::<Relation>(off as usize) }
-            } else {
-                // SAFETY: a continuation's base lies in its block `off` bytes from it, kept while it is (its holder's).
-                unsafe { &*std::ptr::from_ref(rel).cast::<u8>().offset(off as isize).cast::<Relation>() }
-            };
+    fn in_block(block: &Block, at: usize) -> Option<&Relation> {
+        if at == 0 || at + size_of::<Relation>() > block.reserved() || !at.is_multiple_of(align_of::<Relation>()) {
+            return None;
         }
-        rel.rows.get(id.wrapping_sub(rel.base_rows), c)
+        // SAFETY: within the block's reservation and aligned, where its maker put a descriptor.
+        Some(unsafe { &*block.ptr::<Relation>(at) })
     }
 
-    /// A delta of `base` with no rows of its own whose dead bits are `words` (row `id` dead when bit `id` of them is
-    /// set): a relation's kills of the rows it shares, read beside them where they lie (decision 0325: the device
-    /// skips a dead row by its bit, `rel_dead`). `None` when the block cannot hold it.
-    /// `try_kills`, its dead bits the ones `base` keeps (`own_dead`), read where they lie: nothing copied.
-    pub fn try_kills_own<'b>(block: &'b Block, spec: &Spec, base: &Relation) -> Option<&'b Relation> {
+    fn add_order(&self, pin: &mut crate::region::BlockPin, cols: &[u16], ids: &[u32], fences: &[i64], prints: &[u8]) -> Option<usize> {
+        let block: &Block = pin.block();
+        assert!(block.holds(std::ptr::from_ref(self)) && pin.writes() && self.is_frozen(), "a frozen layer of a block pinned to write");
+        fn chunk<T: Copy>(block: &Block, v: &[T]) -> Option<Given> {
+            if v.is_empty() {
+                return Some(Given::default());
+            }
+            let (at, kept) = block.try_alloc_chunk_fit(size_of_val(v), 8)?;
+            // SAFETY: a chunk of `v`'s bytes, just taken, in the block the caller's pin holds to write.
+            // copy: derived: an order's column, computed by its writer, written once where the relation keeps it
+            unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), block.ptr::<T>(at), v.len()) };
+            Some(Given { at, len: v.len(), kept })
+        }
+        let order = GivenOrder { rows: OrderRows::Listed(chunk(block, ids)?), fences: chunk(block, fences)?, prints: chunk(block, prints)? };
+        // SAFETY: the pin is the block's one writer, so no one else adds to the directory meanwhile; each chunk is
+        // written and lies in the block.
+        unsafe { self.try_add_order(block, cols, order) }
+    }
+
+    fn claim_own(&self, pin: &mut crate::region::BlockPin, n: u32) -> Option<u32> {
+        let block: &Block = pin.block();
+        assert!(block.holds(std::ptr::from_ref(self)) && pin.writes() && !self.is_frozen(), "an open relation of a block pinned to write");
+        let at = self.rows.len();
+        if !self.rows.try_reserve(block, u64::from(at) + u64::from(n)) {
+            return None;
+        }
+        // SAFETY: reserved just now, under the block's one write pin.
+        Some(unsafe { self.rows.claim_reserved(n) })
+    }
+
+    fn put_own(&self, pin: &mut crate::region::BlockPin, i: u32, c: usize, v: i64) {
+        assert!(pin.block().holds(std::ptr::from_ref(self)) && pin.writes() && !self.is_frozen(), "an open relation of a block pinned to write");
+        assert!(i < self.rows.len() && c < self.arity as usize, "a claimed row's cell");
+        // SAFETY: claimed, and the pin is the block's one writer.
+        unsafe { self.rows.put(i, c, v) };
+    }
+
+    #[inline]
+    fn get_far(&self, far: Option<&Block>, id: u32, c: usize) -> i64 {
+        self.get_at(far.map(|b| b.ptr::<u8>(0).cast_const()), id, c)
+    }
+
+    fn try_kills_own<'b>(block: &'b Block, spec: &Spec, base: &Relation) -> Option<&'b Relation> {
         let words = base.own_dead();
         assert!(!words.is_empty(), "a relation's own dead rows");
         let rel = Relation::try_create(block, spec, Some(base))?;
         // SAFETY: `words` lie in `block` (`base`'s), which `base` keeps while its delta lives (the delta's holder keeps
         // `base`).
-        unsafe { Span::set(&rel.dead, words.as_ptr(), words.len()) };
+        unsafe { block.span(&rel.dead, words.as_ptr(), words.len()) };
         Some(rel)
     }
 
-    /// Its dead bits are a chunk of their own, so a delta replaced when they change goes back whole
-    /// (`release_kills`).
-    pub fn try_kills<'b>(block: &'b Block, spec: &Spec, base: &Relation, words: &[u64]) -> Option<&'b Relation> {
+    fn try_kills<'b>(block: &'b Block, spec: &Spec, base: &Relation, words: &[u64]) -> Option<&'b Relation> {
         let rel = Relation::try_create(block, spec, Some(base))?;
         let Some(at) = block.try_alloc_chunk(Relation::kills_bytes(words.len()), 64) else {
             // SAFETY: just made in `block`; no one has it.
@@ -681,34 +611,20 @@ impl Relation {
         let w: *mut u64 = block.ptr(at);
         // SAFETY: `w` holds `words.len()` words, just allocated in `block`, as `rel` is.
         unsafe {
+            // copy: derived: the kills the caller computed (setfix's dead bits), written once into the delta's block.
             std::ptr::copy_nonoverlapping(words.as_ptr(), w, words.len());
-            Span::set(&rel.dead, w, words.len());
+            block.span(&rel.dead, w, words.len());
         }
         Some(rel)
     }
 
-    /// The chunk a kills delta's `n` dead words take (`try_kills`).
-    fn kills_bytes(n: usize) -> usize {
-        n.max(1) * size_of::<u64>()
-    }
-
-    /// Gives a kills delta (`try_kills`) back to the block's free list: its dead bits' chunk, then itself
-    /// (`release`). Returns the bytes given to the OS with them.
-    ///
-    /// # Safety
-    /// It is a delta `try_kills` made in `block`, and no one reads it after (its last holder's).
-    pub unsafe fn release_kills(&self, block: &Block) -> usize {
+    unsafe fn release_kills(&self, block: &Block) -> usize {
         let dead = self.dead.as_slice();
         let given = block.free_chunk(block.offset_of(dead.as_ptr()), Relation::kills_bytes(dead.len()));
         given + unsafe { self.release(block) }
     }
 
-    /// Gives its chunks back to the block's free list (decision 0342), when the block keeps one. Returns the bytes
-    /// given to the OS with them (`Block::free_chunk`).
-    ///
-    /// # Safety
-    /// It lies in `block`, and no one reads or writes it after (its last holder's).
-    pub unsafe fn release(&self, block: &Block) -> usize {
+    unsafe fn release(&self, block: &Block) -> usize {
         // Aliased rows are their own relation's, given back with it.
         let own_rows = if self.flags.load(Acquire) & ALIASED != 0 { 0 } else { unsafe { self.rows.release(block) } };
         let given = own_rows + unsafe { self.killed.release(block) };
@@ -731,139 +647,20 @@ impl Relation {
         given + block.free_chunk(at, bytes)
     }
 
-    /// Where the column directories lie in a descriptor's chunk.
-    const DIRS_AT: usize = size_of::<Relation>().next_multiple_of(64);
-
-    /// A descriptor's chunk: the relation, and the directories of its `arity` columns and its killed rows' one.
-    pub fn descriptor_bytes(arity: usize) -> usize {
-        Relation::DIRS_AT + (arity + 1) * size_of::<crate::rows::ColDir>()
-    }
-
-    #[inline]
-    pub fn is_frozen(&self) -> bool {
-        self.flags.load(Acquire) & FROZEN != 0
-    }
-
-    #[inline]
-    pub fn is_delta(&self) -> bool {
-        self.flags.load(Relaxed) & DELTA != 0
-    }
-
-    /// Its own rows' id range: `base_rows ..`.
-    pub fn ids(&self) -> std::ops::Range<u32> {
-        self.base_rows..self.base_rows + self.rows.len()
-    }
-
-    #[inline]
-    pub fn own(&self, id: u32, c: usize) -> i64 {
-        self.rows.get(id - self.base_rows, c)
-    }
-
-    /// Whether the dead bits mark row `id` (the CLIF's `rel_dead`, decision 0325): none past the bits.
-    #[inline]
-    pub fn dead_bit(&self, id: u32) -> bool {
-        self.dead.as_slice().get((id >> 6) as usize).is_some_and(|w| w >> (id & 63) & 1 != 0)
-    }
-
-    #[inline]
-    pub fn index_at(&self, i: usize) -> &Index {
-        &self.indexes.as_slice()[i]
-    }
-
-    /// One relation's rows for a key of hash `h` on index `i`, before liveness and key equality: its bucket (the
-    /// CLIF's `rel_group`, decision 0325). None for an index of no buckets.
-    #[inline]
-    pub fn group(&self, i: usize, h: u64) -> &[u32] {
-        let ix = self.index_at(i);
-        let offs = ix.offs.as_slice();
-        if offs.is_empty() {
-            return &[];
-        }
-        let b = (h & ix.mask) as usize;
-        &ix.rows.as_slice()[offs[b] as usize..offs[b + 1] as usize]
-    }
-
-    /// `group`, with each place's mark (decision 0671): its key's tag (`mark_tag`) and `MARK_SAME`. The marks are
-    /// empty where the index keeps none for its rows.
-    pub fn group_marked(&self, i: usize, h: u64) -> (&[u32], &[u32]) {
-        let ix = self.index_at(i);
-        let offs = ix.offs.as_slice();
-        if offs.is_empty() {
-            return (&[], &[]);
-        }
-        let b = (h & ix.mask) as usize;
-        let (lo, hi) = (offs[b] as usize, offs[b + 1] as usize);
-        let marks = ix.marks.as_slice();
-        let marks = if marks.len() == ix.rows.len() { &marks[lo..hi] } else { &[] };
-        (&ix.rows.as_slice()[lo..hi], marks)
-    }
-
-    /// Index `i`'s buckets, each its rows before liveness and key equality (`group`'s, every one): none for an index
-    /// of no buckets.
-    pub fn buckets(&self, i: usize) -> impl Iterator<Item = &[u32]> + '_ {
-        let ix = self.index_at(i);
-        let (offs, rows) = (ix.offs.as_slice(), ix.rows.as_slice());
-        offs.windows(2).map(move |w| &rows[w[0] as usize..w[1] as usize])
-    }
-
-    /// The index whose key is `cols` over its rows `0..rows` (a hashed one: an ordered index holds no buckets), built.
-    /// An index of fewer rows (built before the relation grew) is not it.
-    pub fn find_index(&self, cols: &[u16], rows: u32) -> Option<usize> {
-        self.find_index_from(cols, 0, rows)
-    }
-
-    /// `find_index` of its rows `from..from + rows` (a recursive head's delta read in place).
-    pub fn find_index_from(&self, cols: &[u16], from: u32, rows: u32) -> Option<usize> {
-        let n = (self.nindex.load(Acquire) as usize).min(self.indexes.len());
-        let ix = self.indexes.as_slice();
-        // SAFETY: an entry's `ncols` is written once, last (`index_built`); read as written, then the index after it.
-        let built = |i: usize| unsafe { std::ptr::read_volatile(&raw const ix[i].ncols) } as usize;
-        let found = (0..n).find(|&i| ix[i].ordered == 0 && built(i) == cols.len() && ix[i].key[..cols.len()] == *cols && ix[i].from == from && ix[i].rows.len() == rows as usize);
-        std::sync::atomic::fence(Acquire);
-        found
-    }
-
-    /// Its dead rows' bits as given (`adopt_dead`): empty when none were.
-    pub fn own_dead(&self) -> &[u64] {
-        if self.own_dead_kept.load(Acquire) == 0 {
-            return &[];
-        }
-        self.own_dead.as_slice()
-    }
-
-    /// Takes its dead rows' bits, `len` words in the chunk at `at` of `block` (`kept` bytes), written: kept from now on,
-    /// given back at its release (decision 0478 step 5d). False when it has some already.
-    ///
-    /// # Safety
-    /// It lies in `block`; the chunk is the caller's to give and nothing writes it after; nothing else writes its
-    /// descriptor meanwhile.
-    pub unsafe fn adopt_dead(&self, block: &Block, at: usize, len: usize, kept: usize) -> bool {
+    unsafe fn adopt_dead(&self, block: &Block, at: usize, len: usize, kept: usize) -> bool {
         if self.own_dead_kept.load(Acquire) != 0 || len == 0 || kept == 0 {
             return false;
         }
         // SAFETY: the caller's.
         unsafe {
             let me = std::ptr::from_ref(self).cast_mut();
-            Span::set(&raw mut (*me).own_dead, block.ptr::<u64>(at), len);
+            block.span(&raw const (*me).own_dead, block.ptr::<u64>(at), len);
         }
         self.own_dead_kept.store(kept as u64, Release);
         true
     }
 
-    /// Its row ranges known to be in an order (`Known`): none until `try_set_known`.
-    pub fn known(&self) -> &[Known] {
-        if self.known_kept.load(Acquire) == 0 {
-            return &[];
-        }
-        self.known.as_slice()
-    }
-
-    /// Writes its known ranges (decision 0478 step 5c), once: `(lo, hi, cols)` each, in row order. False when they
-    /// were written already, a key is past `MAX_KEY`, or `block` has no room.
-    ///
-    /// # Safety
-    /// It lies in `block`, and nothing else writes its descriptor meanwhile (its writer's, at freeze).
-    pub unsafe fn try_set_known(&self, block: &Block, ranges: &[(u32, u32, &[u16])]) -> bool {
+    unsafe fn try_set_known(&self, block: &Block, ranges: &[(u32, u32, &[u16])]) -> bool {
         if ranges.is_empty() {
             return true;
         }
@@ -876,58 +673,23 @@ impl Relation {
         unsafe {
             for (i, &(lo, hi, cols)) in ranges.iter().enumerate() {
                 let mut c = [0u16; MAX_KEY];
+                // copy: not block data: a range's key columns, into its descriptor.
                 c[..cols.len()].copy_from_slice(cols);
                 p.add(i).write(Known { lo, hi, ncols: cols.len() as u32, cols: c });
             }
             let me = std::ptr::from_ref(self).cast_mut();
-            Span::set(&raw mut (*me).known, p, ranges.len());
+            block.span(&raw const (*me).known, p, ranges.len());
         }
         self.known_kept.store(kept as u64, Release);
         true
     }
 
-    /// The sorted order on `cols` over `rows` rows (decision 0478 step 5b), built: its number.
-    pub fn find_order(&self, cols: &[u16], rows: u32) -> Option<usize> {
-        let n = (self.nindex.load(Acquire) as usize).min(self.indexes.len());
-        let ix = self.indexes.as_slice();
-        // SAFETY: as `find_index`'s.
-        let built = |i: usize| unsafe { std::ptr::read_volatile(&raw const ix[i].ncols) } as usize;
-        let found = (0..n).find(|&i| (ix[i].ordered == ORDER || ix[i].ordered == ORDER_ROWS) && built(i) == cols.len() && ix[i].key[..cols.len()] == *cols && Self::order_rows(&ix[i]) == rows as usize);
-        std::sync::atomic::fence(Acquire);
-        found
-    }
-
-    /// The sorted orders built, by number: every one `find_order` can find.
-    pub fn orders(&self) -> impl Iterator<Item = usize> + '_ {
-        let n = (self.nindex.load(Acquire) as usize).min(self.indexes.len());
-        let ix = self.indexes.as_slice();
-        // SAFETY: as `find_index`'s.
-        let built = move |i: usize| unsafe { std::ptr::read_volatile(&raw const ix[i].ncols) } != 0;
-        let found: Vec<usize> = (0..n).filter(|&i| (ix[i].ordered == ORDER || ix[i].ordered == ORDER_ROWS) && built(i)).collect();
-        std::sync::atomic::fence(Acquire);
-        found.into_iter()
-    }
-
-    /// The rows a sorted order holds.
-    pub fn order_rows(ix: &Index) -> usize {
-        if ix.ordered == ORDER_ROWS {
-            ((ix.mask & 0xffff_ffff) - (ix.mask >> 32)) as usize
-        } else {
-            ix.rows.len()
-        }
-    }
-
-    /// The number of this relation's next directory entry, its directory made first where it has none
-    /// (`ADDED_INDEXES` entries, a chunk of `block`); `None` when the directory is full or `block` has no room.
-    ///
-    /// # Safety
-    /// As `try_reserve_index`'s: this relation's descriptor is the caller's to change.
     unsafe fn next_entry(&self, block: &Block) -> Option<usize> {
         if self.indexes.is_empty() {
             let (at, _) = block.try_alloc_chunk_fit(ADDED_INDEXES * size_of::<Index>(), 8)?;
             let me = std::ptr::from_ref(self).cast_mut();
             // SAFETY: the caller's.
-            unsafe { Span::set(&raw mut (*me).indexes, block.ptr::<Index>(at), ADDED_INDEXES) };
+            unsafe { block.span(&raw const (*me).indexes, block.ptr::<Index>(at), ADDED_INDEXES) };
             self.flags.fetch_or(ADDED, Release);
         }
         let n = (self.nindex.load(Relaxed) as usize).min(self.indexes.len());
@@ -945,23 +707,7 @@ impl Relation {
         Some(i)
     }
 
-    /// A dead entry whose room (kept: its block has no free list) holds `buckets` buckets and `n` rows: its number.
-    fn dead_room(&self, buckets: usize, n: usize) -> Option<usize> {
-        let ix = self.indexes.as_slice();
-        let m = (self.nindex.load(Relaxed) as usize).min(ix.len());
-        (0..m).find(|&i| ix[i].state == DEAD && ix[i].offs.len() >= buckets && ix[i].rows.len() >= n.max(1))
-    }
-
-    /// Gives back index `room`, reserved and not marked built (`index_built`), or built and no longer read: its buckets
-    /// and rows go back to the block's free list, and its entry to the directory, for the next reservation. In a block
-    /// of no free list (whose chunks given back are never taken again) the entry keeps them, for the next index that
-    /// fits them (`dead_room`). For an index a batch built that another built meanwhile (both found none, each in its
-    /// own batch), and one whose builder failed.
-    ///
-    /// # Safety
-    /// `room` is this relation's, in `block`; nothing reads it now or after (its builder is done), and no other thread
-    /// adds an index to this relation meanwhile (its owner's lock).
-    pub unsafe fn give_back_index(&self, block: &Block, room: &IndexRoom) {
+    unsafe fn give_back_index(&self, block: &Block, room: &IndexRoom) {
         let ix = std::ptr::from_ref(&self.indexes.as_slice()[room.index]).cast_mut();
         // SAFETY: the caller's; `find_index` skips an entry whose `ncols` is 0.
         unsafe {
@@ -972,33 +718,16 @@ impl Relation {
                 (*ix).state = DEAD;
                 return;
             }
-            let (offs, rows) = (4 * (*ix).offs.len(), index_rows_bytes((*ix).rows.len()));
-            let (o, r) = (block.offset_of((*ix).offs.as_ptr()), block.offset_of((*ix).rows.as_ptr()));
-            if self.flags.load(Acquire) & REWRITTEN != 0 {
-                block.free_chunk_resident(o, offs);
-                block.free_chunk_resident(r, rows);
-            } else {
-                block.free_chunk_fit_resident(o, block.fit_kept(offs));
-                block.free_chunk_fit_resident(r, block.fit_kept(rows));
-            }
-            for (off, len) in [(&(*ix).offs.off, &(*ix).offs.len), (&(*ix).rows.off, &(*ix).rows.len), (&(*ix).marks.off, &(*ix).marks.len)] {
-                off.store(0, Relaxed);
-                len.store(0, Relaxed);
-            }
+            give_back_spans(block, self.flags.load(Acquire) & REWRITTEN != 0, ((*ix).offs.as_ptr(), (*ix).offs.len()), ((*ix).rows.as_ptr(), (*ix).rows.len()));
+            (*ix).offs.clear();
+            (*ix).rows.clear();
+            (*ix).marks.clear();
             (*ix).key = [0; MAX_KEY];
             (*ix).state = DEAD;
         }
     }
 
-    /// Gives this relation a sorted order on `cols` (decision 0478 step 5b): `order`'s rows, and its fences, tags
-    /// and prints, each a chunk of `block` written already. The relation keeps them from now on and gives them back
-    /// when its indexes are forgotten. Its number; `None` when its directory has no room (the chunks are then still
-    /// the caller's).
-    ///
-    /// # Safety
-    /// As `try_reserve_index`'s; each chunk lies in `block` and is the caller's to give, written, and nothing writes
-    /// it after.
-    pub unsafe fn try_add_order(&self, block: &Block, cols: &[u16], order: GivenOrder) -> Option<usize> {
+    unsafe fn try_add_order(&self, block: &Block, cols: &[u16], order: GivenOrder) -> Option<usize> {
         assert!(!cols.is_empty() && cols.len() <= MAX_KEY, "a key of {} columns", cols.len());
         let GivenOrder { rows, fences, prints } = order;
         // SAFETY: the caller's: this relation's descriptor is ours to change.
@@ -1009,15 +738,12 @@ impl Relation {
             (*ix).from = 0;
             (*ix).state = 0;
             let mut key = [0u16; MAX_KEY];
+            // copy: not block data: the index's key columns, into its descriptor.
             key[..cols.len()].copy_from_slice(cols);
             (*ix).key = key;
-            /// An empty span, as a zeroed directory holds it (its target its own place, never address 0).
-            fn clear<T>(dst: *mut Span<T>) {
+            fn clear<T>(dst: *mut RelSpan<T>) {
                 // SAFETY: the caller's: `dst` is the entry's.
-                unsafe {
-                    (*dst).off.store(0, Relaxed);
-                    (*dst).len.store(0, Relaxed);
-                }
+                unsafe { (*dst).clear() }
             }
             clear(&raw mut (*ix).offs);
             let ids = match rows {
@@ -1030,17 +756,17 @@ impl Relation {
                 OrderRows::Listed(ids) => {
                     (*ix).ordered = ORDER;
                     (*ix).mask = 0;
-                    Span::set(&raw mut (*ix).rows, block.ptr::<u32>(ids.at), ids.len);
+                    block.span(&raw const (*ix).rows, block.ptr::<u32>(ids.at), ids.len);
                     ids
                 }
             };
-            fn set<T>(block: &Block, dst: *mut Span<T>, g: Given) {
+            fn set<T>(block: &Block, dst: *mut RelSpan<T>, g: Given) {
                 if g.len == 0 {
                     clear(dst);
                     return;
                 }
                 // SAFETY: the caller's: `dst` is the entry's, `g` a chunk of `block`.
-                unsafe { Span::set(dst, block.ptr::<T>(g.at), g.len) }
+                unsafe { block.span(dst, block.ptr::<T>(g.at), g.len) }
             }
             set(block, &raw mut (*ix).fences, fences);
             clear(&raw mut (*ix).tags);
@@ -1068,7 +794,7 @@ impl Relation {
     ///
     /// # Safety
     /// As `try_reserve_index`'s: this relation's descriptor is the caller's to change, its rows `0..n` written.
-    pub unsafe fn try_add_node_index(&self, block: &Block, col: u16, n: u32, rows: bool) -> Option<usize> {
+    unsafe fn try_add_node_index(&self, block: &Block, col: u16, n: u32, rows: bool) -> Option<usize> {
         if n == 0 || col as usize >= self.rows.ncols as usize {
             return None;
         }
@@ -1105,7 +831,7 @@ impl Relation {
             let (offs, ids) = unsafe {
                 let p = block.ptr::<u32>(r_at);
                 // The counts are added to: clear where used; the rows are written each.
-                block.clear_where_used(r_at, 4 * v1, r_fresh);
+                block.zero_where_used(r_at, 4 * v1, r_fresh);
                 (std::slice::from_raw_parts_mut(p, v1), std::slice::from_raw_parts_mut(p.add(v1), n as usize))
             };
             let rank = &*rank;
@@ -1149,20 +875,15 @@ impl Relation {
             (*e).key = key;
             (*e).ordered = if rows { NODE_ROWS } else { NODE_BITS };
             (*e).mask = 0;
-            for s in [&raw mut (*e).offs, &raw mut (*e).marks] {
-                (*s).off.store(0, Relaxed);
-                (*s).len.store(0, Relaxed);
-            }
-            (*e).fences.off.store(0, Relaxed);
-            (*e).fences.len.store(0, Relaxed);
-            (*e).tags.off.store(0, Relaxed);
-            (*e).tags.len.store(0, Relaxed);
-            (*e).prints.off.store(0, Relaxed);
-            (*e).prints.len.store(0, Relaxed);
+            (*e).offs.clear();
+            (*e).marks.clear();
+            (*e).fences.clear();
+            (*e).tags.clear();
+            (*e).prints.clear();
             // Its bits' chunk in `rows`, and with rows their chunk in `offs` (`node_index`).
-            Span::set(&raw mut (*e).rows, base.cast::<u32>(), bytes / 4);
+            block.span(&raw const (*e).rows, base.cast::<u32>(), bytes / 4);
             if more.1 > 0 {
-                Span::set(&raw mut (*e).offs, block.ptr::<u32>(more.0), values + 1 + n as usize);
+                block.span(&raw const (*e).offs, block.ptr::<u32>(more.0), values + 1 + n as usize);
             }
             (*e).held = [b_kept as u64, more.1 as u64, 0, 0];
             self.nindex.fetch_max(i as u32 + 1, Release);
@@ -1179,7 +900,7 @@ impl Relation {
     ///
     /// # Safety
     /// As `try_reserve_index`'s: this relation's descriptor is the caller's to change, its rows `0..n` written.
-    pub unsafe fn try_add_filter(&self, block: &Block, cols: &[u16], n: u32) -> Option<usize> {
+    unsafe fn try_add_filter(&self, block: &Block, cols: &[u16], n: u32) -> Option<usize> {
         if n == 0 || cols.is_empty() || cols.len() > MAX_KEY || cols.iter().any(|&c| c as usize >= self.rows.ncols as usize) {
             return None;
         }
@@ -1189,7 +910,7 @@ impl Relation {
         // SAFETY: the chunk was just allocated, this index's alone until it is marked built.
         unsafe {
             // Its bits are set one by one: clear where the chunk was used before.
-            block.clear_where_used(w_at, 8 * words, w_fresh);
+            block.zero_where_used(w_at, 8 * words, w_fresh);
             let mut key = [0i64; MAX_KEY];
             for id in 0..n {
                 for (k, &c) in key.iter_mut().zip(cols) {
@@ -1210,18 +931,16 @@ impl Relation {
             (*ix).from = 0;
             (*ix).state = 0;
             let mut key = [0u16; MAX_KEY];
+            // copy: not block data: the index's key columns, into its descriptor.
             key[..cols.len()].copy_from_slice(cols);
             (*ix).key = key;
             (*ix).ordered = FILTER;
             (*ix).mask = u64::from(n);
-            (*ix).offs.off.store(0, Relaxed);
-            (*ix).offs.len.store(0, Relaxed);
-            (*ix).tags.off.store(0, Relaxed);
-            (*ix).tags.len.store(0, Relaxed);
-            (*ix).prints.off.store(0, Relaxed);
-            (*ix).prints.len.store(0, Relaxed);
-            Span::set(&raw mut (*ix).rows, w.cast::<u32>(), 0);
-            Span::set(&raw mut (*ix).fences, w.cast::<i64>(), words);
+            (*ix).offs.clear();
+            (*ix).tags.clear();
+            (*ix).prints.clear();
+            block.span(&raw const (*ix).rows, w.cast::<u32>(), 0);
+            block.span(&raw const (*ix).fences, w.cast::<i64>(), words);
             (*ix).held = [0, w_kept as u64, 0, 0];
             self.nindex.fetch_max(i as u32 + 1, Release);
             std::sync::atomic::fence(Release);
@@ -1230,68 +949,12 @@ impl Relation {
         }
     }
 
-    /// The membership filter on `cols` over its rows `0..rows` (`try_add_filter`), built: its number.
-    pub fn find_filter(&self, cols: &[u16], rows: u32) -> Option<usize> {
-        let n = (self.nindex.load(Acquire) as usize).min(self.indexes.len());
-        let ix = self.indexes.as_slice();
-        // SAFETY: as `find_index`'s.
-        let built = |i: usize| unsafe { std::ptr::read_volatile(&raw const ix[i].ncols) } as usize;
-        let found = (0..n).find(|&i| ix[i].ordered == FILTER && built(i) == cols.len() && ix[i].key[..cols.len()] == *cols && ix[i].mask == u64::from(rows));
-        std::sync::atomic::fence(Acquire);
-        found
-    }
-
-    /// Whether filter `i` (`find_filter`) may hold the key `bloom::key` places at `h`: `false` is certain (no row has
-    /// it), `true` is to be probed.
-    #[inline]
-    pub fn filter_may_hold(&self, i: usize, h: u64) -> bool {
-        let f = self.index_at(i).fences.as_slice();
-        let (w, mask) = crate::bloom::place(h, f.len());
-        f[w] as u64 & mask == mask
-    }
-
-    /// The node-keyed index of `kind` (`NODE_BITS`, `NODE_ROWS`) on `col` over its rows `0..rows`
-    /// (`try_add_node_index`), built: its number.
-    pub fn find_node_index(&self, kind: u32, col: u16, rows: u32) -> Option<usize> {
-        let n = (self.nindex.load(Acquire) as usize).min(self.indexes.len());
-        let ix = self.indexes.as_slice();
-        // SAFETY: as `find_index`'s.
-        let built = |i: usize| unsafe { std::ptr::read_volatile(&raw const ix[i].ncols) } as usize;
-        (0..n).find(|&i| {
-            let found = ix[i].ordered == kind && built(i) == 1 && ix[i].key[0] == col;
-            // Its head read after it is seen built.
-            std::sync::atomic::fence(Acquire);
-            found && self.node_index(i).head.rows == rows
-        })
-    }
-
-    /// Node-keyed index `i` (`find_node_index`), read in place.
-    #[inline]
-    pub fn node_index(&self, i: usize) -> NodeIndex<'_> {
-        let e = self.index_at(i);
-        let rows = (e.ordered == NODE_ROWS).then(|| e.offs.as_slice());
-        // SAFETY: a built node index's `rows` is its bits' chunk and `offs` its rows' (`try_add_node_index`),
-        // unchanged once built, as long as the relation.
-        unsafe { NodeIndex::at(e.rows.as_ptr().cast::<u8>(), rows) }
-    }
-
-    /// Room for an index on `cols` of rows `0..n` in `block`, which holds this relation: its directory's entry, its
-    /// `2^log` buckets (`n`'s power of two at least) and its rows, which a builder fills (`build_index`, or the
-    /// device's), then marks built (`index_built`). Its number, its buckets' and rows' offsets in the block, and its
-    /// mask; `None` when the block or the directory has no room.
-    ///
-    /// # Safety
-    /// No other thread adds an index to this relation meanwhile (its owner's lock), and its rows `0..n` are written.
-    pub unsafe fn try_reserve_index(&self, block: &Block, cols: &[u16], n: u32) -> Option<IndexRoom> {
+    unsafe fn try_reserve_index(&self, block: &Block, cols: &[u16], n: u32) -> Option<IndexRoom> {
         // SAFETY: the caller's.
         unsafe { self.try_reserve_index_buckets(block, cols, n, n as usize) }
     }
 
-    /// `try_reserve_index` of its rows `from..from + n` (`Index::from`): a recursive head's delta read in place.
-    ///
-    /// # Safety
-    /// As `try_reserve_index`'s, its rows `from..from + n` written.
-    pub unsafe fn try_reserve_index_from(&self, block: &Block, cols: &[u16], from: u32, n: u32) -> Option<IndexRoom> {
+    unsafe fn try_reserve_index_from(&self, block: &Block, cols: &[u16], from: u32, n: u32) -> Option<IndexRoom> {
         // SAFETY: the caller's.
         let mut room = unsafe { self.try_reserve_index_buckets(block, cols, n, n as usize) }?;
         let ix = std::ptr::from_ref(&self.indexes.as_slice()[room.index]).cast_mut();
@@ -1301,23 +964,12 @@ impl Relation {
         Some(room)
     }
 
-    /// `try_reserve_index` with room for `keys` distinct keys: `keys`' power of two buckets (at most `n`'s), about
-    /// one key a bucket. A key of few values (a kind) is a few buckets, not one a row: its index is about 4 bytes a
-    /// row and 4 a key.
-    ///
-    /// # Safety
-    /// As `try_reserve_index`'s.
-    pub unsafe fn try_reserve_index_buckets(&self, block: &Block, cols: &[u16], n: u32, keys: usize) -> Option<IndexRoom> {
+    unsafe fn try_reserve_index_buckets(&self, block: &Block, cols: &[u16], n: u32, keys: usize) -> Option<IndexRoom> {
         // SAFETY: the caller's.
         unsafe { self.try_reserve_index_cap(block, cols, n, keys.min(n as usize).next_power_of_two().max(1)) }
     }
 
-    /// `try_reserve_index_from` of room for `n` rows with `buckets` buckets (a power of two), whatever its rows: a live
-    /// relation's, whose rows grow past its first room within a program (`grow_index_rows`), its buckets as they are.
-    ///
-    /// # Safety
-    /// As `try_reserve_index`'s, its rows `from..` written as the device claims them.
-    pub unsafe fn try_reserve_index_live(&self, block: &Block, cols: &[u16], from: u32, n: u32, buckets: usize) -> Option<IndexRoom> {
+    unsafe fn try_reserve_index_live(&self, block: &Block, cols: &[u16], from: u32, n: u32, buckets: usize) -> Option<IndexRoom> {
         assert!(buckets.is_power_of_two(), "{buckets} buckets");
         // SAFETY: the caller's.
         let mut room = unsafe { self.try_reserve_index_cap(block, cols, n, buckets) }?;
@@ -1328,10 +980,6 @@ impl Relation {
         Some(room)
     }
 
-    /// `try_reserve_index_buckets` of `cap` buckets (a power of two).
-    ///
-    /// # Safety
-    /// As `try_reserve_index`'s.
     unsafe fn try_reserve_index_cap(&self, block: &Block, cols: &[u16], n: u32, cap: usize) -> Option<IndexRoom> {
         assert!(!cols.is_empty() && cols.len() <= MAX_KEY, "a key of {} columns", cols.len());
         // SAFETY: the caller's: this relation's descriptor is ours to change.
@@ -1349,24 +997,35 @@ impl Relation {
             let (offs_at, rows_at) = if let Some(d) = reused {
                 let d = &self.indexes.as_slice()[d];
                 let (o, r) = (block.offset_of(d.offs.as_ptr()), block.offset_of(d.rows.as_ptr()));
-                block.clear_where_used(o, ob, false);
+                block.zero_where_used(o, ob, false);
                 (o, r)
             } else if self.flags.load(Acquire) & REWRITTEN != 0 {
                 let (o, fresh) = block.try_alloc_chunk_fresh(ob, 8)?;
-                let Some(r) = block.try_alloc_chunk(rb, 8) else {
-                    block.free_chunk(o, ob);
-                    return None;
-                };
-                block.clear_where_used(o, ob, fresh);
-                (o, r)
+                if n == 0 {
+                    // No rows, no room for them: a span of none points nowhere (`RelSpan::set_bits`), and gives none back.
+                    block.zero_where_used(o, ob, fresh);
+                    (o, o)
+                } else {
+                    let Some(r) = block.try_alloc_chunk(rb, 8) else {
+                        block.free_chunk(o, ob);
+                        return None;
+                    };
+                    block.zero_where_used(o, ob, fresh);
+                    (o, r)
+                }
             } else {
                 let (o, _, fresh) = block.try_alloc_chunk_fit_fresh(ob, 8)?;
-                let Some((r, _)) = block.try_alloc_chunk_fit(rb, 8) else {
-                    block.free_chunk_fit(o, block.fit_kept(ob));
-                    return None;
-                };
-                block.clear_where_used(o, ob, fresh);
-                (o, r)
+                if n == 0 {
+                    block.zero_where_used(o, ob, fresh);
+                    (o, o)
+                } else {
+                    let Some((r, _)) = block.try_alloc_chunk_fit(rb, 8) else {
+                        block.free_chunk_fit(o, block.fit_kept(ob));
+                        return None;
+                    };
+                    block.zero_where_used(o, ob, fresh);
+                    (o, r)
+                }
             };
             let (offs, rows): (*mut u32, *mut u32) = (block.ptr(offs_at), block.ptr(rows_at));
             let ix = std::ptr::from_ref(&self.indexes.as_slice()[i]).cast_mut();
@@ -1376,53 +1035,43 @@ impl Relation {
             (*ix).held = [0; 4];
             (*ix).state = 0;
             let mut key = [0u16; MAX_KEY];
+            // copy: not block data: the index's key columns, into its descriptor.
             key[..cols.len()].copy_from_slice(cols);
             (*ix).key = key;
             (*ix).mask = (cap - 1) as u64;
-            Span::set(&raw mut (*ix).offs, offs, cap + 1);
-            Span::set(&raw mut (*ix).rows, rows, n as usize);
-            Span::set(&raw mut (*ix).marks, rows.add(n as usize), n as usize);
+            block.span(&raw const (*ix).offs, offs, cap + 1);
+            block.span(&raw const (*ix).rows, rows, n as usize);
+            // Its marks after its rows, as many (decision 0671: `index_rows_bytes`).
+            block.span(&raw const (*ix).marks, rows.wrapping_add(n as usize), n as usize);
             self.nindex.fetch_max(i as u32 + 1, Release);
-            let marks = block.offset_of(rows.add(n as usize));
+            let marks = block.offset_of(rows.wrapping_add(n as usize));
             Some(IndexRoom { index: i, offs: block.offset_of(offs), rows: block.offset_of(rows), marks, mask: (cap - 1) as u64, rows_n: n, key: (*ix).key, ncols: cols.len(), from: 0 })
         }
     }
 
-    /// Index `index`'s rows given room for `n` rows (more than it has), its buckets as they are: a live relation's,
-    /// whose rows a program of rounds maps as they reach them (decision 0603), between its launches. Its old rows' room
-    /// goes back to the block as `forget_indexes` gives it. The new room's offset in the block, or `None` where the
-    /// block has no room for it (the index as it was).
-    ///
-    /// # Safety
-    /// The entry is the caller's, built by the device only, and nothing reads or writes it meanwhile.
-    pub unsafe fn grow_index_rows(&self, block: &Block, index: usize, n: u32) -> Option<usize> {
+    unsafe fn grow_index_rows(&self, block: &Block, index: usize, n: u32) -> Option<usize> {
         let ix = std::ptr::from_ref(&self.indexes.as_slice()[index]).cast_mut();
         // SAFETY: the caller's: the entry is ours, and no reader runs.
         unsafe {
-            let (old, len) = (block.offset_of((*ix).rows.as_ptr()), index_rows_bytes((*ix).rows.len()));
-            if (n as usize) <= (*ix).rows.len() {
+            let (old, len) = (room_at(block, (*ix).rows.as_ptr()), index_rows_bytes((*ix).rows.len()));
+            if let Some(old) = old.filter(|_| (n as usize) <= (*ix).rows.len()) {
                 return Some(old);
             }
             let rb = index_rows_bytes(n as usize);
             let rewritten = self.flags.load(Acquire) & REWRITTEN != 0;
             let r = if rewritten { block.try_alloc_chunk(rb, 8)? } else { block.try_alloc_chunk_fit(rb, 8)?.0 };
-            if rewritten {
-                block.free_chunk_resident(old, len);
-            } else {
-                block.free_chunk_fit_resident(old, block.fit_kept(len));
+            match old {
+                Some(old) if rewritten => block.free_chunk_resident(old, len),
+                Some(old) => block.free_chunk_fit_resident(old, block.fit_kept(len)),
+                None => {}
             }
-            Span::set(&raw mut (*ix).rows, block.ptr::<u32>(r), n as usize);
-            Span::set(&raw mut (*ix).marks, block.ptr::<u32>(r).add(n as usize), n as usize);
+            block.span(&raw const (*ix).rows, block.ptr::<u32>(r), n as usize);
+            block.span(&raw const (*ix).marks, block.ptr::<u32>(r).wrapping_add(n as usize), n as usize);
             Some(r)
         }
     }
 
-    /// Fills index `room` on the host: each row's bucket by its key's hash, the buckets' starts, then the rows in id
-    /// order within each bucket, as the device's builder places them, and their marks (decision 0671).
-    ///
-    /// # Safety
-    /// `room` is this relation's, reserved and not yet built, and nothing reads it meanwhile.
-    pub unsafe fn build_index(&self, room: &IndexRoom) {
+    unsafe fn build_index(&self, room: &IndexRoom) {
         let key = &room.key[..room.ncols];
         // A continuation's values are of every row it reads (its base's first); a delta's its own rows'. By row id.
         let value = |i: u32, c: u16| if self.continues() { self.get(i, c as usize) } else { self.rows.get(i - self.base_rows, c as usize) };
@@ -1433,22 +1082,11 @@ impl Relation {
         unsafe { self.build_index_with(room, &hash, &same) }
     }
 
-    /// `build_index`, each row's key hash given (`hash(i)` for its row `i`: `SEED` mixed with its key's values, as
-    /// `key_hash`): for a relation whose key values are read elsewhere (a view's home of no columns, decision 0478
-    /// step 5e). Its keys are not compared: no mark says `MARK_SAME` (decision 0671).
-    ///
-    /// # Safety
-    /// As `build_index`'s.
-    pub unsafe fn build_index_hashed(&self, room: &IndexRoom, hash: &dyn Fn(u32) -> u64) {
+    unsafe fn build_index_hashed(&self, room: &IndexRoom, hash: &dyn Fn(u32) -> u64) {
         // SAFETY: the caller's.
         unsafe { self.build_index_with(room, hash, &|_, _| false) }
     }
 
-    /// `build_index` of each row's key hash (`hash(i)` of its `i`th row from its first) and whether two rows (by id)
-    /// hold one key.
-    ///
-    /// # Safety
-    /// As `build_index`'s.
     unsafe fn build_index_with(&self, room: &IndexRoom, hash: &dyn Fn(u32) -> u64, same: &dyn Fn(u32, u32) -> bool) {
         let ix = &self.indexes.as_slice()[room.index];
         let n = room.rows_n as usize;
@@ -1478,32 +1116,7 @@ impl Relation {
         fill_marks(offs, &mut marks[..n], &|t| mark_tag(hash(rows[t] - base)), &|t, u| same(rows[t], rows[u]));
     }
 
-    /// Index `room` built (by the host or the device): `find_index` finds it from now on.
-    ///
-    /// # Safety
-    /// Its builder has finished.
-    pub unsafe fn index_built(&self, room: &IndexRoom) {
-        let ix = std::ptr::from_ref(&self.indexes.as_slice()[room.index]).cast_mut();
-        std::sync::atomic::fence(Release);
-        // SAFETY: the caller's; `ncols` is a u32 written once, after the index (the fence above).
-        unsafe { std::ptr::write_volatile(&raw mut (*ix).ncols, room.ncols as u32) };
-    }
-
-    /// Marks its rows' values as changed in place (`REWRITTEN`): before any index is added.
-    pub fn rewritten(&self) {
-        debug_assert!(self.indexes.is_empty(), "marked rewritten after an index was added");
-        self.flags.fetch_or(REWRITTEN, Release);
-    }
-
-    /// Every index added forgotten, its buckets and rows given back to `block`'s free list (`try_reserve_index`'s
-    /// chunks): for a relation whose rows' values change in place (a lattice's fold, decision 0384 step 5), whose
-    /// indexes built before no longer hold. The next reader that probes a key builds its index again, in room the
-    /// block takes from its free list.
-    ///
-    /// # Safety
-    /// `block` holds this relation, whose indexes were all added (`try_reserve_index`, none of a built relation's);
-    /// under its owner's index lock, and no reader probes an index of it meanwhile, or after.
-    pub unsafe fn forget_indexes(&self, block: &Block) {
+    unsafe fn forget_indexes(&self, block: &Block) {
         assert!(self.flags.load(Acquire) & ADDED != 0 || self.indexes.is_empty(), "a built relation's indexes forgotten");
         let n = (self.nindex.load(Acquire) as usize).min(self.indexes.len());
         for ix in &self.indexes.as_slice()[..n] {
@@ -1534,76 +1147,43 @@ impl Relation {
                 }
                 continue;
             }
-            let (offs, rows) = (4 * ix.offs.len(), index_rows_bytes(ix.rows.len()));
-            let (o, r) = (block.offset_of(ix.offs.as_ptr()), block.offset_of(ix.rows.as_ptr()));
             // Left resident, as an index's room was before it went back (a few bytes a row; the next index takes it).
-            if self.flags.load(Acquire) & REWRITTEN != 0 {
-                block.free_chunk_resident(o, offs);
-                block.free_chunk_resident(r, rows);
-            } else {
-                block.free_chunk_fit_resident(o, block.fit_kept(offs));
-                block.free_chunk_fit_resident(r, block.fit_kept(rows));
-            }
+            give_back_spans(block, self.flags.load(Acquire) & REWRITTEN != 0, (ix.offs.as_ptr(), ix.offs.len()), (ix.rows.as_ptr(), ix.rows.len()));
         }
         self.nindex.store(0, Release);
     }
+}
 
-    /// `held_bytes` by part: values written, chunk room unwritten, order, index buckets, index rows, dead bits,
-    /// descriptors.
-    pub fn held_parts(&self) -> [usize; 7] {
-        let cap = crate::rows::capacity(self.rows.nchunks.load(Relaxed), self.rows.min_log) as usize;
-        let width: usize = (0..self.rows.ncols as usize).map(|c| self.rows.col(c).width as usize).sum();
-        let n = self.rows.len() as usize;
-        let ix = self.indexes.as_slice();
-        [
-            n * width,
-            (cap - n) * width,
-            0,
-            ix.iter().map(|i| i.offs.len() * 4).sum(),
-            ix.iter().map(|i| i.rows.len() * 4 + i.marks.len() * 4).sum(),
-            self.dead.len() * 8,
-            size_of::<Relation>() + self.rows.ncols as usize * size_of::<crate::rows::ColDir>() + size_of::<crate::rows::ColDir>(),
-        ]
+
+/// Where `p` lies in `block`, or none: a span of no items points nowhere (`RelSpan::set_bits`), and holds no room.
+fn room_at<T>(block: &Block, p: *const T) -> Option<usize> {
+    block.holds(p).then(|| block.offset_of(p))
+}
+
+/// The bytes of `rel`'s indexes in memory now (`mem::resident`: their buckets, rows and marks, an order's fences,
+/// tags and prints): a profile's measure.
+pub fn index_resident(rel: &Relation) -> usize {
+    fn of<T: rerail_delta_core::Pod>(s: &RelSpan<T>) -> usize {
+        crate::mem::resident(s.as_ptr() as usize, s.len() * size_of::<T>())
     }
+    let n = (rel.nindex.load(Acquire) as usize).min(rel.indexes.len());
+    rel.indexes.as_slice()[..n]
+        .iter()
+        .filter(|ix| ix.ncols > 0 && ix.state != DEAD)
+        .map(|ix| of(&ix.offs) + of(&ix.rows) + of(&ix.marks) + of(&ix.fences) + of(&ix.tags) + of(&ix.prints))
+        .sum()
+}
 
-    /// Bytes its block holds for it: the chunks made (written or not), the order, the indexes and the bits.
-    pub fn held_bytes(&self) -> usize {
-        let cap = crate::rows::capacity(self.rows.nchunks.load(Relaxed), self.rows.min_log) as usize;
-        let width: usize = (0..self.rows.ncols as usize).map(|c| self.rows.col(c).width as usize).sum();
-        let ix: usize =
-            self.indexes.as_slice().iter().map(|i| i.offs.len() * 4 + i.rows.len() * 4 + i.marks.len() * 4).sum();
-        cap * width + self.dead.len() * 8 + ix + size_of::<Relation>()
-    }
-
-    /// The bytes of its indexes in memory now (`mem::resident`: their buckets, rows and marks, an order's fences,
-    /// tags and prints): a profile's measure.
-    pub fn index_resident(&self) -> usize {
-        fn of<T>(s: &crate::refs::Span<T>) -> usize {
-            crate::mem::resident(s.as_ptr() as usize, s.len() * size_of::<T>())
+/// A hashed index's buckets and rows given back to `block`, each that holds room (an index of no rows has no rows
+/// room), resident: the next index takes it.
+fn give_back_spans(block: &Block, rewritten: bool, offs: (*const u32, usize), rows: (*const u32, usize)) {
+    let spans = [(room_at(block, offs.0), 4 * offs.1), (room_at(block, rows.0), index_rows_bytes(rows.1))];
+    for (at, bytes) in spans {
+        match at {
+            Some(at) if rewritten => block.free_chunk_resident(at, bytes),
+            Some(at) => block.free_chunk_fit_resident(at, block.fit_kept(bytes)),
+            None => {}
         }
-        let n = (self.nindex.load(Acquire) as usize).min(self.indexes.len());
-        self.indexes.as_slice()[..n]
-            .iter()
-            .filter(|ix| ix.ncols > 0 && ix.state != DEAD)
-            .map(|ix| of(&ix.offs) + of(&ix.rows) + of(&ix.marks) + of(&ix.fences) + of(&ix.tags) + of(&ix.prints))
-            .sum()
-    }
-
-    /// Bytes this relation's values, order, indexes and bits take (what a reader may touch: a continuation's chain's
-    /// rows too, decision 0384 step 7).
-    pub fn bytes(&self) -> usize {
-        let ix: usize =
-            self.indexes.as_slice().iter().map(|i| i.offs.len() * 4 + i.rows.len() * 4 + i.marks.len() * 4).sum();
-        self.rows.value_bytes() + self.chain_value_bytes() + self.dead.len() * 8 + ix
-    }
-
-    /// A continuation's chain's values it reads (0 for one that continues none): what a copy of it holds past its own.
-    pub fn chain_value_bytes(&self) -> usize {
-        if !self.continues() {
-            return 0;
-        }
-        let width: usize = (0..self.rows.ncols as usize).map(|c| self.rows.col(c).width as usize).sum();
-        self.base_rows as usize * width
     }
 }
 
@@ -1689,7 +1269,7 @@ impl<'b> RelW<'b> {
             slots[s] = i + 1;
         }
         rel.pend_used.fetch_add((cap * 4) as u64, Relaxed);
-        unsafe { Span::set(&rel.pending, p, cap) };
+        unsafe { self.block.span(&rel.pending, p, cap) };
     }
 }
 
@@ -1714,72 +1294,223 @@ fn bits_for(range: u64) -> u32 {
     64 - range.leading_zeros()
 }
 
-/// Sorts `ids` (rows of `cols`: column `c`'s `n` values at `cols[c * n..]`, ranging over `lo[c]..=hi[c]`) into the
-/// canonical order of `key`. When the key packs into 64 bits (each column less its minimum, in the bits its range
-/// needs, the first highest), the packed keys are radix sorted with the ids and returned alongside them: equal
-/// keys are equal rows. Else the ids are sorted by comparing the rows.
-pub(crate) fn sort_canonical<'s>(
-    scratch: &'s crate::scratch::Scratch,
-    cols: &[i64],
-    n: usize,
-    key: &[usize],
-    lo: &[i64],
-    hi: &[i64],
-    ids: &mut [u32],
-) -> Option<&'s [u64]> {
-    let m = ids.len();
-    let kbits: Vec<u32> = key.iter().map(|&c| if n == 0 { 0 } else { bits_for((hi[c] as i128 - lo[c] as i128) as u64) }).collect();
-    let packed_bits: u32 = kbits.iter().sum();
-    let val = |c: usize, i: usize| cols[c * n + i];
-    if packed_bits > 64 {
-        ids.sort_unstable_by(|&x, &y| {
-            for &c in key {
-                let o = val(c, x as usize).cmp(&val(c, y as usize));
-                if o != Ordering::Equal {
-                    return o;
-                }
-            }
-            Ordering::Equal
-        });
+/// The column the rows `ids` (read by `val(column, row)`) already lie in order on: `want` when they lie in its order,
+/// else, when `others`, the first column they lie in order on (a join's output usually lies in its probe side's
+/// order) whose values are not all one (an order that says nothing); `None` when there is none. Each column's check
+/// stops at its first row out of order.
+pub(crate) fn in_order_on(val: impl Fn(usize, usize) -> i64, a: usize, want: Option<usize>, others: bool, ids: &[u32]) -> Option<usize> {
+    let sorted = |c: usize| ids.windows(2).all(|w| val(c, w[0] as usize) <= val(c, w[1] as usize));
+    if let Some(c) = want.filter(|&c| sorted(c)) {
+        return Some(c);
+    }
+    if !others {
         return None;
     }
-    let keys: &mut [u64] = scratch.take(m);
-    for (k, &i) in keys.iter_mut().zip(ids.iter()) {
-        let mut x = 0u64;
-        for (j, &c) in key.iter().enumerate() {
-            // A column of one value takes no bits; `checked_shl` keeps a 64-bit shift of an empty key defined.
-            x = x.checked_shl(kbits[j]).unwrap_or(0) | (val(c, i as usize) as i128 - lo[c] as i128) as u64;
+    let varies = |c: usize| ids.first().zip(ids.last()).is_some_and(|(&f, &l)| val(c, f as usize) != val(c, l as usize));
+    (0..a).filter(|&c| Some(c) != want).find(|&c| varies(c) && sorted(c))
+}
+
+/// Arranges the rows `ids` (read by `val(column, row)`) for a relation that asks to be sorted on `want` (none: as
+/// they came) and drops duplicates, without a sort on every column (decision 0678 step 8). The rows are kept in the
+/// order they came when they lie in order on `want`, or, when `others`, on another column (`in_order_on`: the user,
+/// 2026-11-25, "If relations arrive already sorted on a different column (common after joins), then we should keep it
+/// sorted on the different column"); else they are radix sorted on `want` (its range `lo..=hi`), stably, so ties
+/// keep their order. Then each row equal to one before it, found in a table of the rows' hashes in `scratch`, is
+/// dropped. The rows left are moved to the front of `ids`, in order. Returns their count, and the column they lie
+/// sorted on.
+pub(crate) fn distinct_sorted(scratch: &crate::scratch::Scratch, val: impl Fn(usize, usize) -> i64, a: usize, want: Option<(usize, i64, i64)>, others: bool, ids: &mut [u32]) -> (usize, Option<usize>) {
+    let m = ids.len();
+    let on = in_order_on(&val, a, want.map(|w| w.0), others, ids);
+    if let Some((c, lo, hi)) = want.filter(|_| on.is_none()) {
+        let bits = bits_for((hi as i128 - lo as i128) as u64);
+        if m > 1 && bits > 0 {
+            let keys: &mut [u64] = scratch.take(m);
+            for (k, &i) in keys.iter_mut().zip(ids.iter()) {
+                *k = (val(c, i as usize) as i128 - lo as i128) as u64;
+            }
+            let (tk, ti) = (scratch.take::<u64>(m), scratch.take::<u32>(m));
+            crate::sort::radix_pairs(keys, ids, bits, tk, ti);
         }
-        *k = x;
     }
-    let (tk, ti) = (scratch.take::<u64>(m), scratch.take::<u32>(m));
-    crate::sort::radix_pairs(keys, ids, packed_bits, tk, ti);
-    Some(keys)
+    let cap = (2 * m).next_power_of_two().max(2);
+    let mask = cap - 1;
+    let slots: &mut [u32] = scratch.take(cap);
+    slots.fill(u32::MAX);
+    let mut left = 0;
+    for p in 0..m {
+        let i = ids[p] as usize;
+        let mut h = crate::SEED;
+        for c in 0..a {
+            h = crate::mix(h, val(c, i));
+        }
+        let mut at = h as usize & mask;
+        let seen = loop {
+            match slots[at] {
+                u32::MAX => {
+                    slots[at] = i as u32;
+                    break false;
+                }
+                j if (0..a).all(|c| val(c, j as usize) == val(c, i)) => break true,
+                _ => at = (at + 1) & mask,
+            }
+        };
+        if !seen {
+            ids[left] = ids[p];
+            left += 1;
+        }
+    }
+    (left, on.or(want.map(|w| w.0)))
 }
 
-/// Whether the row at sorted place `p` equals the one before it (`sort_canonical`'s keys, or the rows).
-#[inline]
-pub(crate) fn same_row(cols: &[i64], n: usize, key: &[usize], keys: Option<&[u64]>, ids: &[u32], p: usize) -> bool {
-    match keys {
-        Some(k) => k[p] == k[p - 1],
-        None => key.iter().all(|&c| cols[c * n + ids[p] as usize] == cols[c * n + ids[p - 1] as usize]),
+/// How many distinct values `hs` holds, by a table of them in `scratch`: no sort.
+fn distinct_hashes(scratch: &crate::scratch::Scratch, hs: &[u64]) -> usize {
+    let cap = (2 * hs.len()).next_power_of_two().max(2);
+    let mask = cap - 1;
+    let slots: &mut [u64] = scratch.take(cap);
+    let used: &mut [u64] = scratch.zeroed(cap.div_ceil(64));
+    let mut d = 0;
+    for &h in hs {
+        let mut at = (h ^ h >> 29) as usize & mask;
+        loop {
+            if used[at >> 6] >> (at & 63) & 1 == 0 {
+                used[at >> 6] |= 1 << (at & 63);
+                slots[at] = h;
+                d += 1;
+                break;
+            }
+            if slots[at] == h {
+                break;
+            }
+            at = (at + 1) & mask;
+        }
     }
+    d
 }
 
-/// The canonical order's columns: the order key's, then the rest.
-pub(crate) fn canonical_cols(spec: &Spec, a: usize) -> Vec<usize> {
-    spec.order.iter().map(|&c| c as usize).chain((0..a).filter(|c| !spec.order.contains(&(*c as u16)))).collect()
+/// Builds the indexes on `keys` of a relation frozen just now, its live rows `order` (read by `val(column, row)`,
+/// written back in that order, so row `j` of it is id `br + j`), each column's range `lo..=hi`: each key's rows grouped,
+/// in id order within a group, a hashed index's buckets from the number of distinct keys; a key of one column, the
+/// one the rows lie sorted on (`sort`), is that order (`ordered`, no buckets). The directory holds `room` entries
+/// (`keys` first; the rest left for orders added later, `try_add_order`). Freeze's (`freeze_in`) and a trace's layer's
+/// (`layer_write::index`, one of these a call): one builder.
+#[allow(clippy::too_many_arguments)]
+fn build_indexes(block: &Block, keys: &[Vec<u16>], room: usize, every: &[u16], sort: Option<usize>, val: &dyn Fn(usize, usize) -> i64, order: &[u32], lo: &[i64], hi: &[i64], br: usize, scratch: &crate::scratch::Scratch) -> *mut Index {
+    let entries = room.max(keys.len()).max(1);
+    let ixp: *mut crate::relation::Index = block.alloc_t(entries);
+    // Every entry written empty first: the block's memory holds what was there, and an entry built ordered writes
+    // only its key.
+    for x in 0..entries {
+        // SAFETY: entry `x` of the directory just allocated, this build's alone.
+        unsafe { Index::write_empty(ixp.add(x)) };
+    }
+    for (x, icols) in keys.iter().enumerate() {
+        // SAFETY: entry `x` of the directory just allocated.
+        build_one_index(block, unsafe { &mut *ixp.add(x) }, icols, every, sort, val, order, lo, hi, br, scratch);
+    }
+    ixp
+}
+
+/// Builds one index of `build_indexes` into its directory entry `ix`: a trace's layer builds each as an item of its
+/// own (`layer_write::index`).
+#[allow(clippy::too_many_arguments)]
+fn build_one_index(block: &Block, ix: &mut Index, icols: &[u16], every: &[u16], sort: Option<usize>, val: &dyn Fn(usize, usize) -> i64, order: &[u32], lo: &[i64], hi: &[i64], br: usize, scratch: &crate::scratch::Scratch) {
+    let live = order.len();
+    {
+        assert!(icols.len() <= MAX_KEY);
+        ix.ncols = icols.len() as u32;
+        for (j, &c) in icols.iter().enumerate() {
+            ix.key[j] = c;
+        }
+        if icols.len() == 1 && sort == Some(icols[0] as usize) {
+            ix.ordered = 1;
+            return;
+        }
+        let kv = |j: usize| -> [i64; MAX_KEY] {
+            let mut k = [0i64; MAX_KEY];
+            for (t, &c) in icols.iter().enumerate() {
+                k[t] = val(c as usize, order[j] as usize);
+            }
+            k
+        };
+        let nk = icols.len();
+        // Distinct keys: a bitmap over the key's packed range when it is at most 2^24, else the hashes sorted.
+        let ibits: [u32; MAX_KEY] = core::array::from_fn(|t| icols.get(t).map_or(0, |&c| bits_for((hi[c as usize] as i128 - lo[c as usize] as i128) as u64)));
+        let span: u32 = ibits.iter().sum();
+        let distinct = if live == 0 {
+            0
+        } else if icols == every {
+            live
+        } else if span <= 24 {
+            let words: &mut [u64] = scratch.zeroed((1usize << span).div_ceil(64));
+            let mut d = 0usize;
+            for j in 0..live {
+                let k = kv(j);
+                let mut p = 0u64;
+                for (t, &c) in icols.iter().enumerate() {
+                    p = (p << ibits[t]) | (k[t] - lo[c as usize]) as u64;
+                }
+                let (w, b) = ((p >> 6) as usize, p & 63);
+                d += (words[w] >> b & 1 == 0) as usize;
+                words[w] |= 1 << b;
+            }
+            d
+        } else {
+            let hs: &mut [u64] = scratch.take(live);
+            for (j, h) in hs.iter_mut().enumerate() {
+                *h = key_hash(&kv(j)[..nk]);
+            }
+            distinct_hashes(scratch, hs)
+        };
+        let cap = distinct.next_power_of_two().max(1);
+        let mask = (cap - 1) as u64;
+        // One counting pass: each row's bucket, the buckets' sizes, then the rows placed in order.
+        let bucket: &mut [u32] = scratch.take(live);
+        let tags: &mut [u32] = scratch.take(live);
+        // Exact claims: the buckets' counts start at zero, written so; every row and mark is written below. The rows,
+        // then their marks (decision 0671).
+        let bp: *mut u32 = block.try_claim_clear_t(cap + 1).expect("room in the block for an index's buckets");
+        let rp: *mut u32 = block.try_claim_t(2 * live.max(1)).expect("room in the block for an index's rows");
+        let offs = unsafe { std::slice::from_raw_parts_mut(bp, cap + 1) };
+        for (j, b) in bucket.iter_mut().enumerate() {
+            let h = key_hash(&kv(j)[..nk]);
+            *b = (h & mask) as u32;
+            tags[j] = mark_tag(h);
+            offs[*b as usize + 1] += 1;
+        }
+        for b in 0..cap {
+            offs[b + 1] += offs[b];
+        }
+        let at: &mut [u32] = scratch.take(cap);
+        at.copy_from_slice(&offs[..cap]); // copy: not block data (each bucket's write cursor, in scratch)
+        let rows_out = unsafe { std::slice::from_raw_parts_mut(rp, live.max(1)) };
+        for (j, &b) in bucket.iter().enumerate() {
+            rows_out[at[b as usize] as usize] = (br + j) as u32;
+            at[b as usize] += 1;
+        }
+        // SAFETY: the marks' half of the rows' claim, `live` of them, written here alone.
+        let marks = unsafe { std::slice::from_raw_parts_mut(rp.add(live), live) };
+        let rows_out = &rows_out[..live];
+        let j = |t: usize| rows_out[t] as usize - br;
+        fill_marks(offs, marks, &|t| tags[j(t)], &|t, u| kv(j(t))[..nk] == kv(j(u))[..nk]);
+        ix.mask = mask;
+        unsafe {
+            block.span(&raw const ix.offs, bp, cap + 1);
+            block.span(&raw const ix.rows, rp, live);
+            block.span(&raw const ix.marks, rp.add(live), live);
+        }
+    }
 }
 
 /// `freeze`, its temporaries from `scratch`. How, for `n` rows of `a` columns:
 ///
 /// - each column is read once, a chunk at a time, into `n` values;
-/// - the order key is packed into a `u64` (each column less its minimum, in the bits its range needs) and radix
-///   sorted with the row ids, when it fits 64 bits; else the ids are sorted by comparing the rows;
-/// - a duplicate is a row whose packed key equals the one before it;
+/// - unless the rows lie in order on the sort column, or (a full relation's) on another, the sort column, when there
+///   is one, is radix sorted with the row ids, stably (`distinct_sorted`);
+/// - a duplicate is a row equal to one before it in a table of the rows' hashes; a row the base holds is found in
+///   the base's row index;
 /// - each column is written back in order, a chunk at a time;
 /// - an index's buckets are filled by one counting pass over the rows in order, its bucket count from the
-///   number of distinct keys (a bitmap of the key's range, when that is small).
+///   number of distinct keys (a bitmap of the key's range, when that is small, else a table of their hashes).
 pub fn freeze_in(block: &Block, rel: &Relation, spec: &Spec, base: Option<&Relation>, scratch: &crate::scratch::Scratch) -> FreezeStats {
     assert!(!rel.is_frozen());
     let a = rel.arity as usize;
@@ -1815,8 +1546,12 @@ pub fn freeze_in(block: &Block, rel: &Relation, spec: &Spec, base: Option<&Relat
     }
     let val = |c: usize, i: usize| cols[c * n + i];
 
-    // The canonical order: the order key's columns, then the rest.
-    let key = canonical_cols(spec, a);
+    // The rows left once duplicates go, and the column they lie sorted on: a full relation's the spec's, or one its
+    // rows came in order on; a delta's its base's, so a view merges the two on one column.
+    let want = match base {
+        Some(b) => b.sort_col(),
+        None => spec.sort.map(|c| c as usize),
+    };
     let ids: &mut [u32] = scratch.take(n);
     let mut m = 0;
     for i in 0..n {
@@ -1825,46 +1560,85 @@ pub fn freeze_in(block: &Block, rel: &Relation, spec: &Spec, base: Option<&Relat
             m += 1;
         }
     }
-    let ids = &mut ids[..m];
-    let keys = sort_canonical(scratch, cols, n, &key, &lo, &hi, ids);
-    let same = |p: usize| same_row(cols, n, &key, keys, ids, p);
+    let (m, sort) = distinct_sorted(scratch, val, a, want.map(|c| (c, lo[c], hi[c])), base.is_none(), &mut ids[..m]);
+    rel.set_sort_col(sort);
+    let ids = &ids[..m];
 
-    // Set semantics: a row once, and in a delta, not a row its base still holds live.
-    let base_live = |i: usize| -> bool {
-        let Some(b) = base else { return false };
-        let (mut l, mut h) = (0u32, b.rows.len());
-        while l < h {
-            let mid = (l + h) / 2;
-            let mut o = Ordering::Equal;
-            for &c in &key {
-                o = b.rows.get(mid, c).cmp(&val(c, i));
-                if o != Ordering::Equal {
-                    break;
-                }
+    // Set semantics: a row once, and in a delta, not a row its base holds. The base row equal to own row `i`, if
+    // the base holds one: one probe of the base's row index, else of its sort column's range, else a scan (a base
+    // of more than `MAX_KEY` columns and no sort column).
+    let every: Vec<u16> = (0..a as u16).collect();
+    let base_ix = base.and_then(|b| b.find_index(&every, b.rows.len()));
+    let base_row = |i: usize| -> Option<u32> {
+        let b = base?;
+        let same = |id: u32| (0..a).all(|c| b.rows.get(id, c) == val(c, i));
+        if let Some(x) = base_ix {
+            let mut key = [0i64; MAX_KEY];
+            for (c, k) in key.iter_mut().enumerate().take(a) {
+                *k = val(c, i);
             }
-            match o {
-                Ordering::Less => l = mid + 1,
-                Ordering::Greater => h = mid,
-                Ordering::Equal => return !b.dead_bit(mid) && !is_dead(dead, mid as usize),
-            }
+            return b.group(x, key_hash(&key[..a])).iter().copied().find(|&id| same(id));
         }
-        false
+        let (lo, hi) = match b.sort_col() {
+            None => (0, b.rows.len()),
+            Some(c) => {
+                let lo = b.rows.lower_bound(c, 0, b.rows.len(), val(c, i));
+                (lo, b.rows.upper_from(c, lo, b.rows.len(), val(c, i)))
+            }
+        };
+        (lo..hi).find(|&id| same(id))
     };
-    // Decided against the kills alone: a duplicate dropped here is one of its own rows, never a base row.
+    // An own row its base holds is dropped. When the delta killed that base row, the row pushed again brings it
+    // back (the user, 2026-11-24: resurrected rather than inserted again): its kill is cancelled, so its id stays
+    // what it was and the change is the least one. A base row dead in the base itself is not brought back: a full
+    // relation's rows are all live, so none is.
     let order: &mut [u32] = scratch.take(m);
-    let mut live = 0;
-    for (p, &id) in ids.iter().enumerate().take(m) {
+    let back: &mut [u32] = scratch.take(m);
+    let (mut live, mut nback) = (0, 0);
+    for &id in ids {
         let i = id as usize;
-        if (p > 0 && same(p)) || base_live(i) {
+        if let Some(b) = base_row(i) {
+            let based = base.expect("a base row's base");
+            if !based.dead_bit(b) && is_dead(dead, b as usize) {
+                back[nback] = b;
+                nback += 1;
+            }
             continue;
         }
         order[live] = i as u32;
         live += 1;
     }
+    for &b in &back[..nback] {
+        dead[b as usize >> 6] &= !(1u64 << (b & 63));
+    }
+    // The change: each base row killed that was live in the base and stays killed, ascending, once.
+    let changed: &mut [u32] = scratch.take(nkilled as usize);
+    let mut nchanged = 0;
+    if let Some(b) = base {
+        for k in 0..nkilled {
+            let id = rel.killed.get(k, 0) as usize;
+            if id < br && !b.dead_bit(id as u32) && is_dead(dead, id) {
+                changed[nchanged] = id as u32;
+                nchanged += 1;
+            }
+        }
+    }
+    let changed = &mut changed[..nchanged];
+    changed.sort_unstable();
+    let changed = {
+        let mut u = 0;
+        for j in 0..changed.len() {
+            if j == 0 || changed[j] != changed[j - 1] {
+                changed[u] = changed[j];
+                u += 1;
+            }
+        }
+        &changed[..u]
+    };
     let order = &order[..live];
     let dropped = (m - live) as u64;
 
-    // Sorted in place: each column written back in canonical order, so an own row's id is its place in that
+    // Sorted in place: each column written back in its order, so an own row's id is its place in that
     // order. No order array, and no dead bits for its own rows (the dropped ones are gone). The statistics are
     // each column's range over the live rows.
     let moved: &mut [i64] = scratch.take(live);
@@ -1882,95 +1656,17 @@ pub fn freeze_in(block: &Block, rel: &Relation, spec: &Spec, base: Option<&Relat
     }
     rel.rows.len.store(live as u32, Release);
 
-    // Indexes: each key's rows grouped, in canonical order within a group.
-    let ixp: *mut crate::relation::Index = block.alloc_t(spec.indexes.len().max(1));
-    for (x, icols) in spec.indexes.iter().enumerate() {
-        assert!(icols.len() <= MAX_KEY);
-        let lead = &spec.order[..icols.len().min(spec.order.len())];
-        let ix = unsafe { &mut *ixp.add(x) };
-        ix.ncols = icols.len() as u32;
-        for (j, &c) in icols.iter().enumerate() {
-            ix.key[j] = c;
-        }
-        if icols.len() <= spec.order.len() && icols.iter().all(|c| lead.contains(c)) {
-            ix.ordered = 1;
-            continue;
-        }
-        let kv = |j: usize| -> [i64; MAX_KEY] {
-            let mut k = [0i64; MAX_KEY];
-            for (t, &c) in icols.iter().enumerate() {
-                k[t] = val(c as usize, order[j] as usize);
-            }
-            k
-        };
-        let nk = icols.len();
-        // Distinct keys: a bitmap over the key's packed range when it is at most 2^24, else the hashes sorted.
-        let ibits: Vec<u32> = icols.iter().map(|&c| bits_for((hi[c as usize] as i128 - lo[c as usize] as i128) as u64)).collect();
-        let span: u32 = ibits.iter().sum();
-        let distinct = if live == 0 {
-            0
-        } else if span <= 24 {
-            let words: &mut [u64] = scratch.zeroed((1usize << span).div_ceil(64));
-            let mut d = 0usize;
-            for j in 0..live {
-                let k = kv(j);
-                let mut p = 0u64;
-                for (t, &c) in icols.iter().enumerate() {
-                    p = (p << ibits[t]) | (k[t] - lo[c as usize]) as u64;
-                }
-                let (w, b) = ((p >> 6) as usize, p & 63);
-                d += (words[w] >> b & 1 == 0) as usize;
-                words[w] |= 1 << b;
-            }
-            d
-        } else {
-            let hs: &mut [u64] = scratch.take(live);
-            for (j, h) in hs.iter_mut().enumerate() {
-                *h = key_hash(&kv(j)[..nk]);
-            }
-            hs.sort_unstable();
-            1 + hs.windows(2).filter(|w| w[0] != w[1]).count()
-        };
-        let cap = distinct.next_power_of_two().max(1);
-        let mask = (cap - 1) as u64;
-        // One counting pass: each row's bucket, the buckets' sizes, then the rows placed in order.
-        let bucket: &mut [u32] = scratch.take(live);
-        let tags: &mut [u32] = scratch.take(live);
-        // Its buckets, counted into: written clear where the block's memory was used before.
-        let (b_at, fresh) = block.try_alloc_fresh(4 * (cap + 1), 8).unwrap_or_else(|| panic!("block full: an index's {} buckets", cap + 1));
-        // SAFETY: just taken, this build's alone.
-        unsafe { block.clear_where_used(b_at, 4 * (cap + 1), fresh) };
-        let bp: *mut u32 = block.ptr(b_at);
-        // The rows, then their marks (decision 0671).
-        let rp: *mut u32 = block.alloc_t(2 * live.max(1));
-        let offs = unsafe { std::slice::from_raw_parts_mut(bp, cap + 1) };
-        for (j, b) in bucket.iter_mut().enumerate() {
-            let h = key_hash(&kv(j)[..nk]);
-            *b = (h & mask) as u32;
-            tags[j] = mark_tag(h);
-            offs[*b as usize + 1] += 1;
-        }
-        for b in 0..cap {
-            offs[b + 1] += offs[b];
-        }
-        let at: &mut [u32] = scratch.take(cap);
-        at.copy_from_slice(&offs[..cap]);
-        let rows_out = unsafe { std::slice::from_raw_parts_mut(rp, live.max(1)) };
-        for (j, &b) in bucket.iter().enumerate() {
-            rows_out[at[b as usize] as usize] = (br + j) as u32;
-            at[b as usize] += 1;
-        }
-        let marks = unsafe { std::slice::from_raw_parts_mut(rp.add(live), live) };
-        let rows_out = &rows_out[..live];
-        let j = |t: usize| rows_out[t] as usize - br;
-        fill_marks(offs, marks, &|t| tags[j(t)], &|t, u| kv(j(t))[..nk] == kv(j(u))[..nk]);
-        ix.mask = mask;
-        unsafe {
-            Span::set(&raw mut ix.offs, bp, cap + 1);
-            Span::set(&raw mut ix.rows, rp, live);
-            Span::set(&raw mut ix.marks, rp.add(live), live);
-        }
+    // Indexes: each key's rows grouped, in id order within a group; then the row index, on every column, which a
+    // delta's freeze finds its base's rows in (when the relation has at most `MAX_KEY` columns and no declared index
+    // is on them all). Only a full relation is a delta's base, so only a full relation has one. A relation with no
+    // declared index is given its row index as an added one, after it is frozen (below), so its directory keeps its
+    // room for the indexes its readers add (`try_reserve_index`).
+    let row_index = base.is_none() && a > 0 && a <= MAX_KEY && !spec.indexes.contains(&every);
+    let mut keys: Vec<Vec<u16>> = spec.indexes.clone();
+    if row_index && !keys.is_empty() {
+        keys.push(every.clone());
     }
+    let ixp = build_indexes(block, &keys, keys.len().max(1), &every, sort, &val, order, &lo, &hi, br, scratch);
 
     // Dead bits: only the base's rows a delta killed.
     unsafe {
@@ -1982,53 +1678,150 @@ pub fn freeze_in(block: &Block, rel: &Relation, spec: &Spec, base: Option<&Relat
                 dead[base_words - 1] &= (1u64 << tail) - 1;
             }
             let words: *mut u64 = block.alloc_t(base_words);
+            // copy: derived: the dead bits computed above, written once into the frozen relation's block.
             std::ptr::copy_nonoverlapping(dead.as_ptr(), words, base_words);
-            Span::set(&rel.dead, words, base_words);
+            block.span(&rel.dead, words, base_words);
         }
-        Span::set(&rel.indexes, ixp, spec.indexes.len());
-        Span::set(&rel.stats, sp, a);
+        if !changed.is_empty() {
+            let cp: *mut u32 = block.alloc_t(changed.len());
+            // copy: derived: the change, computed here from the kills, written once where it is kept
+            std::ptr::copy_nonoverlapping(changed.as_ptr(), cp, changed.len());
+            block.span(&rel.changed, cp, changed.len());
+        }
+        block.span(&rel.indexes, ixp, keys.len());
+        block.span(&rel.stats, sp, a);
     }
-    rel.nindex.store(spec.indexes.len() as u32, Relaxed);
+    rel.nindex.store(keys.len() as u32, Relaxed);
     rel.live.store(live as u32, Relaxed);
     rel.flags.fetch_or(FROZEN, Release);
+    if row_index && keys.is_empty() && live > 0 {
+        // SAFETY: frozen just now, by its only writer; its rows `0..live` are written.
+        unsafe {
+            let room = rel.try_reserve_index(block, &every, live as u32).expect("block full: a row index");
+            rel.build_index(&room);
+            rel.index_built(&room);
+        }
+    }
     FreezeStats { rows: n as u64, live: live as u64, dropped, bytes: (block.used() - before) as u64 }
 }
 
-/// A relation as readers see it: a full relation alone, or a base and its delta read as one. Ids `..base_rows`
-/// are the base's, the rest the delta's. A probe and the ordered scan come in the canonical order.
+/// The own rows of a frozen relation whose columns `cols` equal `key`, by its indexes: a range of its sorted rows when
+/// `cols` starts with the column they lie sorted on (`leading`, checked against the rest of the key), else a hashed
+/// index's bucket on exactly `cols` (checked against the key), else every own row checked; with how many rows it read.
+pub fn own_matching<'r>(rel: &'r Relation, cols: &'r [u16], key: &'r [i64]) -> (impl Iterator<Item = u32> + 'r, usize) {
+    let same = move |id: u32| cols.iter().zip(key).all(|(&c, &k)| rel.own(id, c as usize) == k);
+    let lead = rel.sort_col().and_then(|s| cols.iter().position(|&c| c as usize == s));
+    let (ids, read): (Ids<'r>, usize) = if let Some(p) = lead {
+        let r = leading(rel, &cols[p..p + 1], &key[p..p + 1]);
+        let n = r.len();
+        (Ids::Range(rel.base_rows + r.start..rel.base_rows + r.end), n)
+    } else if let Some(x) = rel.find_index(cols, rel.rows.len()) {
+        let g = rel.group(x, key_hash(key));
+        (Ids::Slice(g.iter()), g.len())
+    } else {
+        (Ids::Range(rel.ids()), rel.rows.len() as usize)
+    };
+    (ids.filter(move |&id| same(id)), read)
+}
+
+/// A relation's state as readers see it (P§12's `Version`; the rebuild plan's B2: "its View generalized from a base and
+/// one delta to n layers"), read where its rows lie. Three forms, one definition:
+///
+/// - a full relation alone (`full`): its own rows, less its dead bits;
+/// - a delta and its base in hand (`new`): ids `..base_rows` the base's, the rest the delta's; a base row is live
+///   unless either marks it dead;
+/// - a trace's state (`chain`): a layer and every layer below it, each a frozen continuation of the one below by block
+///   id and offset (`Relation::far`), reached through a launch's descriptor table. Each layer's own ids are
+///   `base_rows ..` its rows' end, and a row is live when no layer above its own, up to the state's, names it in its
+///   kills (`Relation::changed`). Restricted to a partition (`States::restrict`), only that partition's rows: each
+///   layer's range of them and its kills of them, by the layer's `parts` and `gone` (`layer::Layer`).
+///
+/// The empty state (`top` none) has no rows. A probe and the ordered scan come in order on the sort column (a chain's,
+/// in the trace's canonical order). Its reads can be counted (`counted`): every row and liveness word they touch.
 #[derive(Clone, Copy)]
 pub struct View<'a> {
     pub base: Option<&'a Relation>,
-    pub top: &'a Relation,
+    /// Its top relation: `None` for the empty state.
+    pub top: Option<&'a Relation>,
+    pub(crate) arity: u32,
+    /// A trace's state: the launch's descriptor table its layers are reached through, and the top layer's block.
+    /// A trace's state (`View::chain`): the floor's, its layers reached through the launch's descriptor table, its
+    /// restriction and its reads' count.
+    pub(crate) chain: Option<rerail_delta_core::trace::State<'a>>,
 }
 
 impl<'a> View<'a> {
+    /// A delta and its base (or a full relation alone, `base` none).
+    pub fn new(base: Option<&'a Relation>, top: &'a Relation) -> View<'a> {
+        View { base, top: Some(top), arity: top.arity, chain: None }
+    }
+
     pub fn full(r: &'a Relation) -> View<'a> {
-        View { base: None, top: r }
+        View::new(None, r)
+    }
+
+    /// Its top relation: a relation's view's, not the empty state's.
+    #[inline]
+    pub fn rel(&self) -> &'a Relation {
+        self.top.expect("a relation's view, not the empty state")
+    }
+
+    /// The same state, its reads counted into `reads`.
+    pub fn counted(self, reads: &'a AtomicU64) -> View<'a> {
+        View { chain: self.chain.map(|s| s.counted(reads)), ..self }
+    }
+
+
+    /// Whether it is a trace's state (`chain`).
+    #[inline]
+    pub fn is_chain(&self) -> bool {
+        self.chain.is_some()
+    }
+
+    /// A trace's state's top layer's block: `None` for the empty state and for a relation's view.
+    pub fn head(&self) -> Option<crate::gens::Id> {
+        self.chain.and_then(|s| s.head())
+    }
+
+    /// The partition it is restricted to.
+    pub fn part(&self) -> Option<i64> {
+        self.chain.and_then(|s| s.part())
     }
 
     #[inline]
     pub fn arity(&self) -> usize {
-        self.top.arity as usize
+        self.arity as usize
     }
 
     /// Every id, live or not: `0 .. total`.
     #[inline]
     pub fn total(&self) -> u32 {
-        self.top.base_rows + self.top.rows.len()
+        if self.is_chain() {
+            // A trace's state: its newest layer's end, wherever its rows lie (`layer::OwnRows`).
+            return self.chain_end();
+        }
+        self.top.map_or(0, |t| t.base_rows + t.rows.len())
     }
 
     #[inline]
     pub fn get(&self, id: u32, c: usize) -> i64 {
-        if id < self.top.base_rows { self.base.expect("a delta's base").rows.get(id, c) } else { self.top.own(id, c) }
+        if self.is_chain() {
+            return self.chain_get(id, c);
+        }
+        let t = self.rel();
+        if id < t.base_rows { self.base.expect("a delta's base").rows.get(id, c) } else { t.own(id, c) }
     }
 
     #[inline]
     pub fn live(&self, id: u32) -> bool {
-        if self.top.dead_bit(id) {
+        if self.is_chain() {
+            return self.chain_live(id);
+        }
+        let Some(t) = self.top else { return false };
+        if t.dead_bit(id) {
             return false;
         }
-        if id < self.top.base_rows {
+        if id < t.base_rows {
             return !self.base.expect("a delta's base").dead_bit(id);
         }
         // An open relation's own rows are live; a frozen one's dead bits cover its dropped duplicates.
@@ -2039,89 +1832,82 @@ impl<'a> View<'a> {
         (0..self.arity()).map(|c| self.get(id, c)).collect()
     }
 
+    /// Two rows by the sort column: equal when it has none (a merge then takes the base's row first).
     fn cmp(&self, x: u32, y: u32) -> Ordering {
-        let ok = &self.top.okey[..self.top.nokey as usize];
-        for &c in ok {
-            let o = self.get(x, c as usize).cmp(&self.get(y, c as usize));
-            if o != Ordering::Equal {
-                return o;
-            }
+        match self.rel().sort_col() {
+            None => Ordering::Equal,
+            Some(c) => self.get(x, c).cmp(&self.get(y, c)),
         }
-        for c in 0..self.arity() {
-            if ok.contains(&(c as u16)) {
-                continue;
-            }
-            let o = self.get(x, c).cmp(&self.get(y, c));
-            if o != Ordering::Equal {
-                return o;
-            }
-        }
-        Ordering::Equal
     }
 
-    /// Live ids in the canonical order: the base's (less what the delta killed) merged with the delta's.
+    /// Live ids in order: the base's (less what the delta killed) merged with the delta's on the sort column, the
+    /// base's first on a tie; with no sort column, the base's, then the delta's.
     pub fn ordered(&self) -> Vec<u32> {
         self.ordered_iter().collect()
     }
 
-    /// `ordered`, read in place: no allocation.
+    /// `ordered`, read in place: no allocation. A relation and its one base (a chain's is `bistate::Read::scan`).
     pub fn ordered_iter(&self) -> impl Iterator<Item = u32> + '_ {
-        assert!(self.top.is_frozen(), "an ordered read needs a frozen relation");
-        let own = self.top.base_rows..self.top.base_rows + self.top.rows.len();
+        assert!(!self.is_chain(), "an ordered read of a relation and its one base (a chain's is `bistate::Read::scan`)");
+        assert!(self.rel().is_frozen(), "an ordered read needs a frozen relation");
+        let own = self.rel().base_rows..self.rel().base_rows + self.rel().rows.len();
         let based = 0..self.base.map_or(0, |b| b.rows.len());
         Merge::new(self, based.filter(|&id| self.live(id)), own)
     }
 
     pub fn live_len(&self) -> usize {
-        let own = self.top.rows.len() as usize;
+        if self.is_chain() || self.top.is_none() {
+            return (0..self.total()).filter(|&id| self.live(id)).count();
+        }
+        let own = self.rel().rows.len() as usize;
         match self.base {
             None => own,
             Some(b) => own + (0..b.rows.len()).filter(|&id| self.live(id)).count(),
         }
     }
 
-    /// The live rows whose index-`i` columns equal `key`, in canonical order.
+    /// The live rows whose index-`i` columns equal `key`, in order (`ordered`'s).
     pub fn probe(&self, i: usize, key: &[i64]) -> Vec<u32> {
         self.probe_iter(i, key).collect()
     }
 
     /// `probe`, read in place: both groups filtered and merged as they are walked, no allocation.
     pub fn probe_iter<'k>(&'k self, i: usize, key: &'k [i64]) -> Probe<'k> {
-        let ix = self.top.index_at(i);
+        assert!(!self.is_chain(), "a probe by index number reads a relation and its one base (a chain's is `bistate::Read::matching`)");
+        let ix = self.rel().index_at(i);
         let cols = &ix.key[..ix.ncols as usize];
         let (own, based, exact) = if ix.ordered == 1 {
-            let own = leading(self.top, cols, key);
+            let own = leading(self.rel(), cols, key);
             let based = self.base.map_or(0..0, |b| leading(b, cols, key));
-            (Ids::Range(self.top.base_rows + own.start..self.top.base_rows + own.end), Ids::Range(based), true)
+            (Ids::Range(self.rel().base_rows + own.start..self.rel().base_rows + own.end), Ids::Range(based), true)
         } else {
             let h = key_hash(key);
             let based: &[u32] = self.base.map_or(&[], |b| b.group(i, h));
-            (Ids::Slice(self.top.group(i, h).iter()), Ids::Slice(based.iter()), false)
+            (Ids::Slice(self.rel().group(i, h).iter()), Ids::Slice(based.iter()), false)
         };
-        let own0 = self.top.rows.reader(cols[0] as usize);
+        let own0 = self.rel().rows.reader(cols[0] as usize);
         let base0 = self.base.map_or(own0, |b| b.rows.reader(cols[0] as usize));
-        Probe { v: *self, key, cols, own0, base0, exact, own, based, ha: None, hb: None, primed: false }
+        Probe { v: *self, top: self.rel(), key, cols, own0, base0, exact, own, based, ha: None, hb: None, primed: false }
     }
 
-    /// A digest of the live rows in canonical order: the same for the same set, whatever wrote it, in any order.
+    /// A digest of the live rows: the same for the same set, whatever wrote it, in any order (a sum of each row's
+    /// hash, so no order is needed; `Packed::digest` is the same).
     pub fn digest(&self) -> u64 {
-        let mut h = crate::SEED;
-        let mut n = 0u64;
-        for id in self.ordered() {
-            for c in 0..self.arity() {
-                h = crate::mix(h, self.get(id, c));
-            }
+        let (mut sum, mut n) = (0u64, 0u64);
+        for id in (0..self.total()).filter(|&id| self.live(id)) {
+            sum = sum.wrapping_add(row_digest((0..self.arity()).map(|c| self.get(id, c))));
             n += 1;
         }
-        crate::mix(h, n as i64)
+        crate::mix(sum, n as i64)
     }
 }
 
-/// A probe's answer, in canonical order: a frozen relation's own rows (always live: its dead bits name only its
+/// A probe's answer, in order (`View::ordered`'s): a frozen relation's own rows (always live: its dead bits name only its
 /// base's rows), and when it is a delta, its base's live rows, merged. A leading key's ranges are exact; a bucket's
 /// rows are checked against the key.
 pub struct Probe<'k> {
     v: View<'k>,
+    top: &'k Relation,
     /// The key, and its first column resolved once: the delta's (or the full relation's) own, and its base's. A
     /// key of more columns checks the rest by `cols` (`rest_match`).
     key: &'k [i64],
@@ -2146,14 +1932,14 @@ fn rest_match(rows: &Rows, cols: &[u16], key: &[i64], row: u32) -> bool {
 impl Probe<'_> {
     #[inline(always)]
     fn next_own(&mut self) -> Option<u32> {
-        let br = self.v.top.base_rows;
+        let br = self.top.base_rows;
         loop {
             let id = self.own.next()?;
             if self.exact {
                 return Some(id);
             }
             let row = id - br;
-            if self.own0.get(row) == self.key[0] && (self.cols.len() == 1 || rest_match(&self.v.top.rows, self.cols, self.key, row)) {
+            if self.own0.get(row) == self.key[0] && (self.cols.len() == 1 || rest_match(&self.top.rows, self.cols, self.key, row)) {
                 return Some(id);
             }
         }
@@ -2164,7 +1950,7 @@ impl Probe<'_> {
         let b = self.v.base?;
         loop {
             let id = self.based.next()?;
-            if self.v.top.dead_bit(id) {
+            if self.top.dead_bit(id) {
                 continue;
             }
             if self.exact || (self.base0.get(id) == self.key[0] && (self.cols.len() == 1 || rest_match(&b.rows, self.cols, self.key, id))) {
@@ -2223,20 +2009,9 @@ impl Iterator for Ids<'_> {
     }
 }
 
-/// The positions of `rel`'s own rows (sorted in place) whose columns `cols`, the order key's first ones, equal
-/// `key`: one range, by binary search on each leading column in turn.
-fn leading(rel: &Relation, cols: &[u16], key: &[i64]) -> std::ops::Range<u32> {
-    let (mut lo, mut hi) = (0u32, rel.rows.len());
-    for &oc in &rel.okey[..cols.len()] {
-        let k = key[cols.iter().position(|&c| c == oc).expect("a leading column")];
-        let a = rel.rows.lower_bound(oc as usize, lo, hi, k);
-        hi = rel.rows.upper_from(oc as usize, a, hi, k);
-        lo = a;
-    }
-    lo..hi
-}
 
-/// Two id streams, each in canonical order, merged into one.
+
+/// Two id streams, each in order on the sort column, merged into one.
 struct Merge<'v, A: Iterator<Item = u32>, B: Iterator<Item = u32>> {
     v: &'v View<'v>,
     a: std::iter::Peekable<A>,
@@ -2272,7 +2047,7 @@ mod tests {
     #[test]
     fn a_released_relations_chunks_are_taken_by_the_next() {
         let block = Block::anon(kind::FACTS, 64 << 20).with_free_list();
-        let spec = Spec { widths: vec![8, 8, 8], order: Vec::new(), indexes: Vec::new(), min_log: crate::rows::MIN_LOG };
+        let spec = Spec { widths: vec![8, 8, 8], sort: None, indexes: Vec::new(), min_log: crate::rows::MIN_LOG };
         let fill = |r: &Relation, base: i64| {
             assert!(r.rows.try_reserve(&block, 50_000));
             unsafe {
@@ -2297,6 +2072,8 @@ mod tests {
 
     use super::*;
     use crate::block::kind;
+    use crate::ids::ColumnIndex;
+    use crate::table::Table;
     use std::collections::BTreeSet;
 
     /// Decision 0671: a place's mark is its key's tag, with `MARK_SAME` where its bucket's previous place of the tag
@@ -2321,7 +2098,7 @@ mod tests {
     #[test]
     fn a_built_indexs_marks_are_its_keys() {
         let block = Block::anon(kind::FACTS, 16 << 20).with_free_list();
-        let spec = Spec { widths: vec![8, 8], order: Vec::new(), indexes: Vec::new(), min_log: crate::rows::MIN_LOG };
+        let spec = Spec { widths: vec![8, 8], sort: None, indexes: Vec::new(), min_log: crate::rows::MIN_LOG };
         let r = Relation::try_create(&block, &spec, None).unwrap();
         let n = 5_000u32;
         assert!(r.rows.try_reserve(&block, u64::from(n)));
@@ -2363,7 +2140,7 @@ mod tests {
     #[test]
     fn a_continuation_reads_its_bases_rows_where_they_lie() {
         let block = Block::anon(kind::FACTS, 16 << 20).with_free_list();
-        let spec = Spec { widths: vec![8, 8], order: Vec::new(), indexes: Vec::new(), min_log: crate::rows::MIN_LOG };
+        let spec = Spec { widths: vec![8, 8], sort: None, indexes: Vec::new(), min_log: crate::rows::MIN_LOG };
         let put = |r: &Relation, from: u32, n: u32, tag: i64| {
             assert!(r.rows.try_reserve(&block, u64::from(r.rows.len() + n)));
             let at = r.rows.len();
@@ -2436,7 +2213,7 @@ mod tests {
     #[test]
     fn a_forgotten_index_gives_its_room_back() {
         let block = Block::anon(kind::FACTS, 16 << 20).with_free_list();
-        let spec = Spec { widths: vec![8, 8], order: Vec::new(), indexes: Vec::new(), min_log: crate::rows::MIN_LOG };
+        let spec = Spec { widths: vec![8, 8], sort: None, indexes: Vec::new(), min_log: crate::rows::MIN_LOG };
         let rel = Relation::try_create(&block, &spec, None).unwrap();
         rel.rewritten();
         let n = 20_000u32;
@@ -2474,6 +2251,51 @@ mod tests {
         assert!(block.free_bytes() >= free + 4 * n as usize + 16 * n as usize, "rows, index and directory given back");
     }
 
+    /// An index of an empty relation holds buckets and no rows room: its rows span points nowhere (`RelSpan::set_bits`,
+    /// a span of no items). Forgotten, given back and released, it gives back its buckets and reads no address from
+    /// the empty span (`offset_of` past the block, which panicked), with and without a rewritten relation's chunks; one
+    /// made again takes the same room.
+    #[test]
+    fn an_index_of_no_rows_holds_no_rows_room_and_goes_back_cleanly() {
+        for rewritten in [false, true] {
+            let block = Block::anon(kind::FACTS, 16 << 20).with_free_list();
+            let spec = Spec { widths: vec![8, 8], sort: None, indexes: Vec::new(), min_log: crate::rows::MIN_LOG };
+            let rel = Relation::try_create(&block, &spec, None).unwrap();
+            if rewritten {
+                rel.rewritten();
+            }
+            let index = |r: &Relation| unsafe {
+                let room = r.try_reserve_index(&block, &[0], 0).expect("room");
+                r.build_index(&room);
+                r.index_built(&room);
+            };
+            index(rel);
+            let i = rel.find_index(&[0], 0).expect("built");
+            assert!(rel.group(i, crate::mix(crate::SEED, 5)).is_empty(), "no rows in any group");
+            let used = block.used();
+            unsafe { rel.forget_indexes(&block) };
+            index(rel);
+            assert_eq!(block.used(), used, "{rewritten}: made again in the buckets the last gave back");
+            let room = unsafe { rel.try_reserve_index(&block, &[1], 0) }.expect("room");
+            unsafe { rel.give_back_index(&block, &room) };
+            unsafe { rel.release(&block) };
+        }
+    }
+
+    /// Rows as a sorted set (each once), to compare sets.
+    fn as_set(rows: &[Vec<i64>]) -> Vec<Vec<i64>> {
+        let set: BTreeSet<Vec<i64>> = rows.iter().cloned().collect();
+        assert_eq!(set.len(), rows.len(), "a row twice");
+        let mut by: Vec<Vec<i64>> = set.into_iter().collect();
+        by.sort_by_key(|r| (r[1], r[0], r[2]));
+        by
+    }
+
+    /// Whether `rows` are in order on column `c`.
+    fn sorted_on(rows: &[Vec<i64>], c: usize) -> bool {
+        rows.windows(2).all(|w| w[0][c] <= w[1][c])
+    }
+
     fn rows_of(v: &View) -> Vec<Vec<i64>> {
         v.ordered_iter().map(|id| v.row(id)).collect()
     }
@@ -2485,7 +2307,7 @@ mod tests {
     fn an_added_index_groups_each_keys_rows_in_id_order() {
         let block = Block::anon(kind::FACTS, 16 << 20);
         let lock = Mutex::new(());
-        let spec = Spec { widths: vec![8; 9], order: Vec::new(), indexes: Vec::new(), min_log: 4 };
+        let spec = Spec { widths: vec![8; 9], sort: None, indexes: Vec::new(), min_log: 4 };
         let rel = Relation::create(&block, &spec, None);
         let rows: Vec<[i64; 9]> = (0..2_000i64).map(|i| std::array::from_fn(|c| if c == 0 { i % 37 } else { (i * 7 + c as i64) % 5 - 2 })).collect();
         RelW { block: &block, rel, lock: &lock }.extend(&rows.iter().flatten().copied().collect::<Vec<_>>());
@@ -2520,7 +2342,7 @@ mod tests {
     fn an_index_is_of_its_rows_from_and_one_given_back_is_taken_again() {
         let block = Block::anon(kind::FACTS, 16 << 20).with_free_list();
         let lock = Mutex::new(());
-        let spec = Spec { widths: vec![8; 2], order: Vec::new(), indexes: Vec::new(), min_log: 4 };
+        let spec = Spec { widths: vec![8; 2], sort: None, indexes: Vec::new(), min_log: 4 };
         let rel = Relation::create(&block, &spec, None);
         let rows: Vec<i64> = (0..2_000i64).flat_map(|i| [i % 37, i]).collect();
         RelW { block: &block, rel, lock: &lock }.extend(&rows);
@@ -2573,12 +2395,12 @@ mod tests {
         assert!(block.used() > used);
     }
 
-    /// Freeze keeps a set in canonical order, a delta's set being its base's less its kills plus its own rows; the
-    /// probes answer as a scan does. Both sorts: the packed key, and a key too wide to pack.
+    /// Freeze keeps a set sorted on its one column, a delta's set being its base's less its kills plus its own rows;
+    /// the probes answer as a scan does, in the same order. Small values and values too wide to pack together.
     #[test]
     fn freeze_and_probes_agree_with_a_set() {
         for wide in [false, true] {
-            let spec = Spec { widths: vec![8, 4, 4], order: vec![1, 0], indexes: vec![vec![1], vec![2]], min_log: 4 };
+            let spec = Spec { widths: vec![8, 4, 4], sort: Some(1), indexes: vec![vec![1], vec![2]], min_log: 4 };
             let big = if wide { 1i64 << 50 } else { 1 };
             let mut x = 7u64;
             let mut next = |m: u64| {
@@ -2596,7 +2418,8 @@ mod tests {
             let set: BTreeSet<(i64, i64, i64)> = rows.iter().map(|r| (r[1], r[0], r[2])).collect();
             let v = View::full(rel);
             let want: Vec<Vec<i64>> = set.iter().map(|&(b, a, c)| vec![a, b, c]).collect();
-            assert_eq!(rows_of(&v), want, "wide {wide}: the set, in canonical order");
+            assert_eq!(as_set(&rows_of(&v)), want, "wide {wide}: the set, each row once");
+            assert!(sorted_on(&rows_of(&v), 1), "wide {wide}: sorted on its column");
 
             // A delta: kills of base rows and of its own, repeats of base rows, new rows.
             let dblock = Block::anon(kind::FACTS, 16 << 20);
@@ -2623,17 +2446,99 @@ mod tests {
                 }
             }
             freeze(&dblock, d, &spec, Some(rel));
-            let dv = View { base: Some(rel), top: d };
+            let dv = View::new(Some(rel), d);
             let want: Vec<Vec<i64>> = now.iter().map(|&(b, a, c)| vec![a, b, c]).collect();
-            assert_eq!(rows_of(&dv), want, "wide {wide}: the delta's set");
+            assert_eq!(as_set(&rows_of(&dv)), want, "wide {wide}: the delta's set");
+            assert!(sorted_on(&rows_of(&dv), 1), "wide {wide}: the delta's rows merged on its column");
             assert_eq!(dv.live_len(), now.len());
+            let order: Vec<u32> = dv.ordered();
             for (ix, col) in [(0usize, 1usize), (1, 2)] {
                 for k in [0i64, 3, 17, 31, 33, 250, 499, 1_000] {
-                    let got: Vec<Vec<i64>> = dv.probe_iter(ix, &[k]).map(|id| dv.row(id)).collect();
-                    let scan: Vec<Vec<i64>> = want.iter().filter(|r| r[col] == k).cloned().collect();
-                    assert_eq!(got, scan, "wide {wide}: probe of column {col} for {k}");
+                    let got: Vec<u32> = dv.probe_iter(ix, &[k]).collect();
+                    let scan: Vec<u32> = order.iter().copied().filter(|&id| dv.get(id, col) == k).collect();
+                    assert_eq!(got, scan, "wide {wide}: probe of column {col} for {k}, in the ordered read's order");
                 }
             }
+        }
+    }
+
+    /// Decision 0678 step 8. With no sort column, freeze keeps the rows in the order they came, each once. A delta
+    /// finds the base row a pushed row equals through the base's row index, whether the base has declared indexes
+    /// (it is appended to them) or none (it is added, and the directory keeps room for more); a row the delta killed
+    /// and pushed again is brought back. A base wider than `MAX_KEY` has no row index and is searched instead.
+    #[test]
+    fn rows_are_sorted_on_one_column_or_none_and_found_by_their_row_index() {
+        let lock = Mutex::new(());
+        // No sort: arrival order, duplicates gone.
+        let spec = Spec { widths: vec![8, 8], sort: None, indexes: Vec::new(), min_log: 4 };
+        let block = Block::anon(kind::FACTS, 16 << 20);
+        let rel = Relation::create(&block, &spec, None);
+        let came = [[5i64, 1], [3, 9], [5, 1], [1, 2], [3, 9], [9, 0]];
+        RelW { block: &block, rel, lock: &lock }.extend(&came.iter().flatten().copied().collect::<Vec<_>>());
+        freeze(&block, rel, &spec, None);
+        assert_eq!(rows_of(&View::full(rel)), vec![vec![5, 1], vec![3, 9], vec![1, 2], vec![9, 0]], "in the order they came, each once");
+        assert!(rel.find_index(&[0, 1], 4).is_some(), "a row index, added");
+        assert!(unsafe { rel.try_reserve_index(&block, &[1], 4) }.is_some(), "room for an index a reader adds");
+        assert_eq!(rel.sort_col(), None, "in order on no column");
+
+        // Rows that come in order on a column other than the one asked for (a join's output, in its probe side's
+        // order) stay in it, and it is the column recorded; with none asked for, likewise.
+        for want in [Some(0), None] {
+            let spec = Spec { widths: vec![8, 8], sort: want, indexes: vec![vec![0], vec![1]], min_log: 4 };
+            let block = Block::anon(kind::FACTS, 16 << 20);
+            let rel = Relation::create(&block, &spec, None);
+            let came = [[5i64, 1], [3, 2], [5, 2], [3, 2], [1, 7]];
+            RelW { block: &block, rel, lock: &lock }.extend(&came.iter().flatten().copied().collect::<Vec<_>>());
+            freeze(&block, rel, &spec, None);
+            let v = View::full(rel);
+            assert_eq!(rows_of(&v), vec![vec![5, 1], vec![3, 2], vec![5, 2], vec![1, 7]], "{want:?}: as they came, each once");
+            assert_eq!((rel.sort_col(), v.sort()), (Some(1), Some(ColumnIndex::new(1))), "{want:?}: column 1 recorded");
+            assert_eq!(v.probe(1, &[2]), vec![1, 2], "{want:?}: column 1's index is its order");
+            assert_eq!(v.probe(0, &[5]), vec![0, 2], "{want:?}: column 0's is hashed");
+            // A delta lies in its base's order, whatever order its own rows came in.
+            let dblock = Block::anon(kind::FACTS, 16 << 20);
+            let d = Relation::create(&dblock, &spec, Some(rel));
+            let dw = RelW { block: &dblock, rel: d, lock: &lock };
+            dw.push(&[0, 9]);
+            dw.push(&[9, 0]);
+            dw.push(&[8, 3]);
+            freeze(&dblock, d, &spec, Some(rel));
+            let dv = View::new(Some(rel), d);
+            assert_eq!(d.sort_col(), Some(1));
+            assert_eq!(rows_of(&dv), vec![vec![9, 0], vec![5, 1], vec![3, 2], vec![5, 2], vec![8, 3], vec![1, 7], vec![0, 9]], "{want:?}: merged on column 1");
+        }
+
+        for (indexes, widths) in [(Vec::new(), vec![8u32, 8]), (vec![vec![0u16]], vec![8, 8]), (Vec::new(), vec![8; 9])] {
+            let a = widths.len();
+            let spec = Spec { widths, sort: Some(0), indexes, min_log: 4 };
+            let block = Block::anon(kind::FACTS, 16 << 20);
+            let rel = Relation::create(&block, &spec, None);
+            // In order on no column: sorted on column 0.
+            let row = |i: i64| (0..a as i64).map(|c| if c == 0 { i % 7 } else { (i * 37 % 200) * 10 + c }).collect::<Vec<i64>>();
+            let w = RelW { block: &block, rel, lock: &lock };
+            for i in 0..200 {
+                w.push(&row(i));
+            }
+            freeze(&block, rel, &spec, None);
+            let every: Vec<u16> = (0..a as u16).collect();
+            assert_eq!(rel.find_index(&every, 200).is_some(), a <= MAX_KEY, "{a} columns: a row index when it fits");
+            let v = View::full(rel);
+            let id_of = |i: i64| (0..200).find(|&id| v.row(id) == row(i)).expect("a row");
+            let dblock = Block::anon(kind::FACTS, 16 << 20);
+            let d = Relation::create(&dblock, &spec, Some(rel));
+            let dw = RelW { block: &dblock, rel: d, lock: &lock };
+            let (gone, back, again) = (id_of(3), id_of(40), id_of(41));
+            dw.kill(gone);
+            dw.kill(back);
+            dw.push(&row(40));
+            dw.push(&row(41));
+            dw.push(&row(500));
+            freeze(&dblock, d, &spec, Some(rel));
+            let dv = View::new(Some(rel), d);
+            assert!(!dv.live(gone) && dv.live(back) && dv.live(again), "{a} columns: the kill of a row pushed again is cancelled");
+            assert_eq!(d.rows.len(), 1, "{a} columns: only the new row is the delta's own");
+            assert_eq!(d.changed.as_slice(), &[gone], "{a} columns: the change is the one kill that stands");
+            assert!(sorted_on(&rows_of(&dv), 0));
         }
     }
 }

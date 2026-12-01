@@ -22,7 +22,7 @@
 //! Every scan is the UKL library's multi-level exclusive scan (`Scan`): 1,024 values a threadgroup, the threadgroups'
 //! sums scanned again in place into their offsets. Every loop is bounded.
 //!
-//! **Launches** (`Pass`): every kernel runs threadgroups of 256 threads (`GROUP`) over its buffers, bound in the
+//! **Launches** (`Pass`): every kernel runs threadgroups of the device's barrier width, 256 unless it needs fewer (`group()`), over its buffers, bound in the
 //! order the kernel declares them, and one parameter block, its `ARGS` row `a`: a `JoinP` (`join_common.h`) of up
 //! to eight words and eight longs, or a caller's own structure (`Pass::run_bytes`).
 
@@ -102,14 +102,12 @@ pub struct Column {
     pub rows: usize,
 }
 
-/// The device the join programs run on here (`shared::join_layer`): the host's where they run on the host
-/// (`shared::on_host`), else the process's (`shared::device`).
+/// The device the join programs run on: the process's (`shared::device`).
 pub fn device() -> Result<&'static rerail_device::device::Device, String> {
-    shared::join_layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
+    shared::layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
 }
 
-/// `b` as the join programs' device binds it (`device`): a pooled lease of the process's GPU as the host's wrap of
-/// it by its address, where they run on the host (`shared::on_host`).
+/// `b` as the join programs' device binds it (`device`).
 fn bound_here(b: &Buffer) -> Buffer {
     match device() {
         Ok(d) => rerail_device::device::on_device(d, b),
@@ -132,8 +130,11 @@ pub fn say_failure(why: &str) {
     });
 }
 
-/// The threads of a join kernel's group: every launch's (`Pass::run*`) but a SIMD group's (`Pass::run_bytes_simd`).
-pub const GROUP: u64 = 256;
+/// The threads of a join kernel's group: every launch's (`Pass::run*`) but a SIMD group's (`Pass::run_bytes_simd`). The
+/// device's barrier width (`JOIN_TG`, `UKL_MAX_BARRIER_WIDTH`): 256 unless it needs fewer.
+pub fn group() -> u64 {
+    device().map_or(256, |d| u64::from(d.max_barrier_width()))
+}
 
 /// The groups a chain's phase is launched at where the GPU has no indirect dispatch (decision 0674): each runs the
 /// phase's virtual groups `g`, `g + CHAIN_GROUPS`, … below its count (the shims' re-dispatcher). The same for every
@@ -224,20 +225,16 @@ fn pipes() -> Arc<Pipes> {
 /// source is compiled once, into one library, and each of its kernels made from that library. A kernel that does not
 /// compile is fatal (decision 0382): the run stops, naming it, and no caller runs another path on it.
 pub fn pipeline(variant: &str, name: &str, source: impl FnOnce() -> String) -> Result<Arc<Pipe>, String> {
-    let host = shared::is_on_host();
-    let key = format!("join {}{variant} {name}", if host { "host " } else { "" });
+    let key = format!("join {variant} {name}");
     if let Some(p) = pipes().0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
         return Ok(Arc::clone(p));
     }
     device()?;
-    let function = match host {
-        true => rerail_accel::score::phase("compile", || super::kernels::host_function(&source(), name)),
-        false => rerail_accel::score::phase("compile", || super::kernels::function_fixed(&source(), name, None)),
-    };
-    // Launched at `GROUP` threads a group: a pipeline that allows fewer (its registers, its group's memory) is fatal,
+    let function = rerail_accel::score::phase("compile", || super::kernels::function_fixed(&source(), name, None));
+    // Launched at `group()` threads a group: a pipeline that allows fewer (its registers, its group's memory) is fatal,
     // as a kernel that does not compile is.
     if let Some(most) = function.max_threads_per_group() {
-        assert!(most >= GROUP, "the kernel {name} ({variant}) allows {most} threads a group, under the {GROUP} it is launched with");
+        assert!(most >= group(), "the kernel {name} ({variant}) allows {most} threads a group, under the {} it is launched with", group());
     }
     let mut args: Vec<_> = function.get_argument_info().to_vec();
     args.sort_by_key(|a| a.compute_function_arg_index);
@@ -594,7 +591,7 @@ impl Held {
     }
 }
 
-/// A launch's grid: `groups` threadgroups of `threads`, or as many of `GROUP` as three words of a buffer say when it
+/// A launch's grid: `groups` threadgroups of `threads`, or as many of `group()` as three words of a buffer say when it
 /// runs (at most `most`).
 enum Grid<'a> {
     Groups(usize, u64),
@@ -646,7 +643,7 @@ pub struct Pass {
 
 impl Pass {
     pub fn new() -> Result<Pass, String> {
-        Ok(Pass { queue: shared::Queue::on(shared::join_layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
+        Ok(Pass { queue: shared::Queue::on(shared::layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
     }
 
     fn pointer(&self) -> usize {
@@ -672,8 +669,9 @@ impl Pass {
     /// between two (Metal's over buffers: its blocks are reached by address, which no binding tracks), so each
     /// dispatch, its counts' read too, sees the writes of those before it; the CPU's, CUDA's and OpenCL's queues run
     /// in order. One launch in the ledger, however many phases (the user's); its resident buffers declared once, on
-    /// the encoder its dispatches share. Where a GPU has no indirect dispatch, each phase's indirect launch is the
-    /// framework's (decision 0731: a device-side enqueue, else the re-dispatcher), at most `CHAIN_GROUPS` groups.
+    /// the encoder its dispatches share. Where a GPU has no indirect dispatch, each phase runs as the device's indirect
+    /// launches do (`rerail_device::device::indirect`, decision 0731: a device-side enqueue, else `CHAIN_GROUPS` groups
+    /// that run its count's groups between them, the shims' re-dispatcher).
     pub fn chain_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], counts: &Buffer, offsets: &[u64]) {
         for (p, &offset) in offsets.iter().enumerate() {
             if p > 0 && self.error.borrow().is_none() {
@@ -683,12 +681,23 @@ impl Pass {
         }
     }
 
+    /// `chain_at` going on from the chain before it in this pass, in the same launch: its phases after that chain's
+    /// (a memory barrier before each), none charged. A stratum's rules' chains, one launch (decision 0603): no host
+    /// step between them, as between a chain's own phases.
+    pub fn chain_on(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], counts: &Buffer, offsets: &[u64]) {
+        for &offset in offsets {
+            if self.error.borrow().is_none() {
+                self.queue.memory_barrier();
+            }
+            self.launch_with(pipe, buffers, bytes, Grid::Indirect { grid: counts, offset, most: CHAIN_GROUPS }, None, Some(false));
+        }
+    }
+
     /// A launch's buffers held and its charge to the budget, before it is enqueued: past the budget, the hard failure
-    /// (decision 0601). A chain's dispatch (`chained`: whether it is its chain's first, the one charged) is charged as
-    /// its chain's (decision 0674).
+    /// (decision 0601). A chain's dispatch (`chained`: whether it is its chain's first) is charged as the chain's: its
+    /// buffers held once, at its first dispatch (every later one binds the same buffers in the same pass, whose fence
+    /// holds them already: each phase's region lookups were 0.3 s of the join program's staging on m3's `all`).
     fn charge(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], grid: &Grid<'_>, chained: Option<bool>) {
-        // Held once a chain, at its first dispatch: every later one binds the same buffers in the same pass, whose
-        // fence holds them already (each phase's region lookups were 0.3 s of the join program's staging on m3's `all`).
         if chained != Some(false) {
             for (i, (b, _)) in buffers.iter().enumerate() {
                 self.holds(b, pipe.op, i, pipe.writes.get(i).copied().unwrap_or(true));
@@ -700,7 +709,7 @@ impl Pass {
         };
         let group = match grid {
             Grid::Groups(_, threads) => [*threads, 1, 1],
-            Grid::Indirect { .. } => [GROUP, 1, 1],
+            Grid::Indirect { .. } => [group(), 1, 1],
         };
         let bound = buffers.iter().map(|(b, _)| (b.contents() as usize, b.length())).collect();
         match chained {
@@ -751,7 +760,7 @@ impl Pass {
             self.applied.set((span, resident.len()));
             match (grid, tail) {
                 (Grid::Groups(groups, threads), None) => l.run(&[groups.max(1) as u64, 1, 1], &[threads, 1, 1]),
-                (Grid::Indirect { grid, offset, most }, None) => l.run_indirect(grid, offset, &[most.max(1) as u64, 1, 1], &[GROUP, 1, 1]),
+                (Grid::Indirect { grid, offset, most }, None) => l.run_indirect(grid, offset, &[most.max(1) as u64, 1, 1], &[group(), 1, 1]),
                 (Grid::Groups(groups, threads), Some(t)) => {
                     let mut bad = None;
                     let r = l.run_tailed(&[groups.max(1) as u64, 1, 1], &[threads, 1, 1], &t.pipe.function, || {
@@ -766,7 +775,7 @@ impl Pass {
                             tl = tl.bytes("a", t.bytes);
                         }
                         tl
-                    }, t.counts, t.offset, &[t.most.max(1) as u64, 1, 1], &[GROUP, 1, 1]);
+                    }, t.counts, t.offset, &[t.most.max(1) as u64, 1, 1], &[group(), 1, 1]);
                     bad.map_or(r, Err)
                 }
                 (Grid::Indirect { .. }, Some(_)) => Err("an indirect launch with a tail".to_string()),
@@ -782,7 +791,7 @@ impl Pass {
     /// `groups` threadgroups of 256 threads over `buffers`, `bytes` its parameter block (the kernel's `ARGS`
     /// structure, laid out as the kernel's).
     pub fn run_bytes(&self, pipe: &Pipe, buffers: &[&Buffer], bytes: &[u8], groups: usize) {
-        self.launch(pipe, buffers, bytes, Grid::Groups(groups, GROUP));
+        self.launch(pipe, buffers, bytes, Grid::Groups(groups, group()));
     }
 
     /// `run_bytes` in threadgroups of one SIMD group (`simd_group` threads), `groups` of them: a kernel
@@ -794,7 +803,7 @@ impl Pass {
 
     /// `run_bytes`, each buffer bound at its offset (a structure inside a block: decision 0478 step 2c).
     pub fn run_bytes_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], groups: usize) {
-        self.launch_at(pipe, buffers, bytes, Grid::Groups(groups, GROUP));
+        self.launch_at(pipe, buffers, bytes, Grid::Groups(groups, group()));
     }
 
     /// `run_bytes_simd`, each buffer bound at its offset.
@@ -818,7 +827,7 @@ impl Pass {
     /// it itself once it has written them (`ukl_tail_launch`, decision 0731), else the two launches in turn.
     #[allow(clippy::too_many_arguments)]
     pub fn run_bytes_tailed_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], tail: &Pipe, tail_buffers: &[(&Buffer, u64)], tail_bytes: &[u8], grid: &Buffer, offset: u64, most: usize) {
-        self.launch_with(pipe, buffers, bytes, Grid::Groups(1, GROUP), Some(Tail { pipe: tail, buffers: tail_buffers, bytes: tail_bytes, counts: grid, offset, most }), None);
+        self.launch_with(pipe, buffers, bytes, Grid::Groups(1, group()), Some(Tail { pipe: tail, buffers: tail_buffers, bytes: tail_bytes, counts: grid, offset, most }), None);
     }
 
     /// `run` of `params`, its threadgroups the three words at `offset` of `grid`, at most `most`.
@@ -828,7 +837,7 @@ impl Pass {
 
     /// `groups` threadgroups of 256 threads over `buffers`, `params` and `longs` its `JoinP`.
     pub fn run(&self, pipe: &Pipe, buffers: &[&Buffer], params: &[u32], longs: &[i64], groups: usize) {
-        self.launch(pipe, buffers, &join_p(params, longs), Grid::Groups(groups, GROUP));
+        self.launch(pipe, buffers, &join_p(params, longs), Grid::Groups(groups, group()));
     }
 
     /// Launches of the UKL library's (`rerail_gpu::library`) on this pass's queue, in order with its own: `call`
@@ -1170,8 +1179,9 @@ fn screen_words(rows: usize) -> Option<usize> {
     (rows <= MOST * 16).then(|| (rows / 8).next_power_of_two().clamp(32, MOST))
 }
 
+/// The groups of a kernel of a thread a row over `n` rows.
 pub fn groups(n: usize) -> usize {
-    n.div_ceil(256).max(1)
+    n.div_ceil(group() as usize).max(1)
 }
 
 impl Drop for Keyed {
@@ -2090,6 +2100,7 @@ impl Fused {
 
 #[cfg(test)]
 mod tests {
+    use rerail_blocks::bloom::BloomW;
     use super::*;
 
     fn rows(n: usize, seed: u64, modulus: i64, high: i64) -> Vec<i64> {
@@ -2336,6 +2347,42 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
     /// others between them; 16 and 64-bit sorts) finds the host join's pairs with the filter and without it. The
     /// filter at its most words (`screen_words`' clamp, 4,000,000 rows) is the same kernel at another size: its sizes
     /// are held below, not sorted here (a sort of millions on the CPU backend took 155 s, a test's seconds many times).
+    /// A small sort in the batch's sort dispatch (`sort_all`, at most `SMALL` rows), probed in its probe dispatch
+    /// (`probe_all`): its runs are the key's distinct values, and its pairs the host join's. Sizes about a
+    /// threadgroup's rows and a group's: 1, 3, 539 and `SMALL` rows.
+    #[test]
+    fn a_fused_small_sort_and_probe_find_the_hosts_pairs() {
+        if device().is_err() || !Fused::can() {
+            return;
+        }
+        for (n, modulus) in [(1usize, 5i64), (3, 5), (539, 200), (SMALL, 3000)] {
+            let right = rows(n, 7 + n as u64, modulus, -1000);
+            let left = rows(4 * n + 100, 11 + n as u64, modulus, -1000);
+            let mut want = rerail_accel::rows::join(&[&left], &[&right]);
+            want.sort_unstable();
+            let mut distinct = right.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            let _evaluation = launch::LaunchScope::enter();
+            let pass = Pass::new().unwrap();
+            let mut fused = Fused::default();
+            let (rcol, lcol) = (rerail_accel::col::Col::from(rerail_blocks::vector::Vector::from(&right[..])), rerail_accel::col::Col::from(rerail_blocks::vector::Vector::from(&left[..])));
+            let (sorted, _held) = fused.sort(vec![Column::raw(&rcol).unwrap()]).unwrap();
+            let mut arena = Arena::new(2 * left.len() + want.len(), probe_blocks(left.len())).unwrap();
+            let probed = [Column::raw(&lcol).unwrap()];
+            let one = fused.probe(&probed, &sorted, &mut arena).unwrap();
+            let mut keep = Vec::new();
+            fused.dispatch(&pass, &arena, &mut keep).unwrap();
+            pass.commit_wait().unwrap();
+            assert_eq!(sorted.runs(), distinct.len(), "{n} rows: the sort's runs");
+            assert_eq!(sorted.run_keys(), distinct, "{n} rows: the runs' keys");
+            let mut got = one.pairs(&arena).expect("the pairs fit");
+            got.sort_unstable();
+            assert_eq!(got.len(), want.len(), "{n} rows: a fused probe's pairs");
+            assert_eq!(got, want, "{n} rows: a fused probe");
+        }
+    }
+
     #[test]
     fn a_screened_probe_finds_the_hosts_pairs() {
         assert_eq!(screen_words(4_000_000), Some(1 << 19));

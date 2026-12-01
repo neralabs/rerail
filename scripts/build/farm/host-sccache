@@ -1,0 +1,126 @@
+#!/usr/bin/python3
+"""Installs the farm's patched sccache on the hosts, for their own compile cache (farm 68; README, "A
+host's compile cache"). Usage:
+
+    scripts/build/farm/host-sccache [HOST...]        (default: every host that is up, but Windows)
+
+A Mac host takes this Mac's (`build-sccache`'s, the same architecture). A Linux host takes a build of
+the same upstream commit and patches, made once per architecture on a host of it (without
+sccache's default features: a local disk cache needs no cloud backend nor OpenSSL), kept here in
+the installed farm's `host-sccache/linux-<arch>/`, and copied to the others. Each install is stamped
+with the source's key, so a host is sent a new one only when the patches or the commit change.
+`setup` runs this; a host without it builds as before, without a cache.
+"""
+import hashlib
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import farm  # noqa: E402
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+REPO = os.path.realpath(os.path.join(HERE, "../../.."))
+# The farm's directory on a host (farm-agent's FARM).
+FARM_DIR = 'if [ "$(uname)" = Darwin ]; then f=$HOME/Library/Caches/rerail-farm; else f=${XDG_CACHE_HOME:-$HOME/.cache}/rerail-farm; fi'
+
+
+def source():
+    """(upstream commit, the patches' texts, the source's key)."""
+    base = re.search(r"^BASE=(\w+)", open(os.path.join(HERE, "build-sccache")).read(), re.M).group(1)
+    d = os.path.join(HERE, "sccache-patches")
+    patches = [open(os.path.join(d, n)).read() for n in sorted(os.listdir(d)) if n.endswith(".patch")]
+    return base, patches, hashlib.sha1((base + "".join(patches)).encode()).hexdigest()[:16]
+
+
+def toolchain():
+    return re.search(r'^channel\s*=\s*"([^"]+)"', open(os.path.join(REPO, "rust-toolchain.toml")).read(), re.M).group(1)
+
+
+def ssh(host, command, **kw):
+    return subprocess.run(farm.ssh(host, command, "health"), capture_output=True, **kw)
+
+
+def build_linux(host, arch, base, patches, stamp):
+    """Builds the patched sccache on `host` and brings it here: its path, or None."""
+    here = os.path.join(farm.SHARE, "host-sccache", f"linux-{arch}")
+    os.makedirs(here, exist_ok=True)
+    feed = "".join(f"cat > \"$s/p{i}.patch\" <<'RERAIL_PATCH_END'\n{p}RERAIL_PATCH_END\n" for i, p in enumerate(patches))
+    script = (f"set -eu\n{FARM_DIR}\ns=$f/sccache-src\nmkdir -p $f\n"
+              "[ -d $s/.git ] || git clone -q https://github.com/mozilla/sccache.git $s\n"
+              f"cd $s\ngit cat-file -e {base}^{{commit}} 2>/dev/null || git fetch -q origin\n"
+              f"git -c advice.detachedHead=false checkout -q -f {base}\n" + feed +
+              "for p in $s/p*.patch; do git apply $p; done\nrm -f $s/p*.patch\n"
+              f"RUSTC_WRAPPER= nice -n 19 $HOME/.cargo/bin/cargo +{toolchain()} build -q --release --no-default-features\n"
+              "echo $s/target/release/sccache\n")
+    print(f"{host}: building sccache for linux-{arch} (a few minutes, once)", flush=True)
+    out = subprocess.run(farm.ssh(host, "sh -s", "health"), input=script.encode(), capture_output=True, timeout=3600)
+    if out.returncode != 0:
+        print(f"{host}: the build failed: {out.stderr.decode(errors='replace').strip()[-600:]}")
+        return None
+    built = out.stdout.decode().strip().splitlines()[-1]
+    data = ssh(host, f"cat {shlex.quote(built)}", timeout=600).stdout
+    if len(data) < 1 << 20:
+        print(f"{host}: the built sccache did not come back")
+        return None
+    path = os.path.join(here, "sccache")
+    with open(path + ".tmp", "wb") as f:
+        f.write(data)
+    os.chmod(path + ".tmp", 0o755)
+    os.replace(path + ".tmp", path)
+    open(path + ".stamp", "w").write(stamp)
+    return path
+
+
+def install(host, base, patches, stamp):
+    out = ssh(host, f"{FARM_DIR}; uname -s; uname -m; cat $f/bin/sccache.stamp 2>/dev/null || true", timeout=60)
+    if out.returncode != 0:
+        print(f"{host}: not reached")
+        return
+    lines = out.stdout.decode().split()
+    system, arch, have = lines[0], lines[1], (lines[2] if len(lines) > 2 else "")
+    if have == stamp:
+        print(f"{host}: has it")
+        return
+    if system == "Darwin":
+        binary = os.path.join(farm.SHARE, "bin", "sccache")
+        if arch != os.uname().machine:
+            print(f"{host}: a Mac of another architecture ({arch}): none to send")
+            return
+    else:
+        binary = os.path.join(farm.SHARE, "host-sccache", f"linux-{arch}", "sccache")
+        try:
+            ok = open(binary + ".stamp").read().strip() == stamp
+        except OSError:
+            ok = False
+        if not ok:
+            binary = build_linux(host, arch, base, patches, stamp)
+            if not binary:
+                return
+    data = open(binary, "rb").read()
+    cmd = (f"{FARM_DIR}; mkdir -p $f/bin && cat > $f/bin/sccache.tmp && chmod 755 $f/bin/sccache.tmp && "
+           f"$f/bin/sccache.tmp --version >/dev/null && mv $f/bin/sccache.tmp $f/bin/sccache && echo {stamp} > $f/bin/sccache.stamp")
+    out = subprocess.run(farm.ssh(host, cmd, "health"), input=data, capture_output=True, timeout=600)
+    print(f"{host}: installed" if out.returncode == 0 else f"{host}: not installed: {out.stderr.decode(errors='replace').strip()[-300:]}")
+
+
+def main(argv):
+    base, patches, stamp = source()
+    if argv:
+        hosts = argv
+    else:
+        import guest
+        hosts = [h["name"] for h in farm.hosts() if h.get("enabled", True) and farm.host_os(h) != "windows"
+                 and h.get("tests", True)
+                 and not (guest.spec(h)[1] and guest.record(guest.spec(h)[0]["name"]).get("state") != "running")]
+    for h in hosts:
+        try:
+            install(h, base, patches, stamp)
+        except subprocess.TimeoutExpired:
+            print(f"{h}: timed out")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

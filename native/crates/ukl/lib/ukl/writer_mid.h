@@ -170,6 +170,14 @@ UKL_INLINE uint32_t ukl_wmid_node(UKL_PRIVATE UklWMid* d, bool first, uint32_t n
     return j;
 }
 
+// A kind's number in the writer's language (`Cursor::number`): the device's tapes take `ENTRIES`' own numbers, as
+// a serial walk with no table (`numbers` empty).
+UKL_INLINE uint32_t UklWMid_number(UKL_PRIVATE UklWMid* d, uint32_t number)
+{
+    (void)d;
+    return number;
+}
+
 // A node opened at `start` (`Cursor::open`).
 UKL_INLINE void UklWMid_open(UKL_PRIVATE UklWMid* d, uint32_t number, uint64_t start)
 {

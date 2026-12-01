@@ -23,11 +23,11 @@ pub struct Wraps {
 
 impl Wraps {
     /// `mems` wrapped for the process's device: an error where it has none, or where it is the host's
-    /// (`RERAIL_GPU=cpu`), as the program's engine is that one.
+    /// (`RERAIL_GPU=cpu`), which runs no join program (decision 0724).
     pub fn of(mems: &[Mem]) -> Result<Wraps, String> {
         let shared = rerail_device::shared::get().ok_or("the metal engine: no device here (it runs on a Mac with Metal)")?;
         if shared.device.is_cpu() {
-            return Err("the metal engine: the device is the host's (RERAIL_GPU=cpu); the program engine is that one".into());
+            return Err("the metal engine: the device is the host's (RERAIL_GPU=cpu), which runs no join program".into());
         }
         let (mut bufs, mut dev, mut writes) = (Vec::with_capacity(mems.len()), Vec::with_capacity(mems.len()), Vec::with_capacity(mems.len()));
         for m in mems {

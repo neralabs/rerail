@@ -2046,11 +2046,10 @@ impl spike_strata::Inputs for Run<'_, '_> {
 /// its rows: in a maintained form its relation's rules are its old rows and its new ones (`maintain`), made as rules,
 /// while its `h__ins` and a stratum derived again are the definition.
 /// Decision 0707: whether the indexes the strata about to run probe by (their seed joins) are built ahead of them, as
-/// the device would compile them: `Some(host)` where the strata run on the device (`false`) or its join programs on the
-/// host (`true`), so each stratum finds each built and none builds its own beside another's (decision 0730: each an
-/// item, `ahead_items`).
-fn ahead_device() -> Option<bool> {
-    (placement::device_on() || placement::host_joins()).then(|| !placement::device_on())
+/// the device would compile them: where the strata run on the device, so each stratum finds each built and none builds
+/// its own beside another's (decision 0730: each an item, `ahead_items`).
+fn ahead_device() -> bool {
+    placement::device_on()
 }
 
 /// Builds `items` now, each a job of the stream, beside each other: what a maintained level's strata, which the loop
@@ -4703,7 +4702,7 @@ impl<'a> Run<'a, '_> {
                 *whole = Some(w);
                 wholes.insert(k, order);
             }
-            spec.lines.insert(0, SpecLine::Device { host: placed.host });
+            spec.lines.insert(0, SpecLine::Device);
             None
         };
         // The spec, encoded once now that its lines are final (decision 0628 §4): what the engine opens, the lab
@@ -8736,7 +8735,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 // What the level's strata wait for (decision 0730), built now, beside each other: the loop runs them
                 // one by one.
                 let reads: BTreeSet<String> = if native.contains("program") { (at..end).flat_map(|j| level_reads[j].iter().cloned()).collect() } else { BTreeSet::new() };
-                let items = super::native::component::ahead_items(db, &reads, &wants, &specs.iter().map(|s| &s.0).collect::<Vec<_>>(), ahead_device().filter(|_| !specs.is_empty()))?;
+                let items = super::native::component::ahead_items(db, &reads, &wants, &specs.iter().map(|s| &s.0).collect::<Vec<_>>(), ahead_device() && !specs.is_empty())?;
                 if !items.is_empty() {
                     let offered = items.len();
                     let built = build_now(stream, &ambient, items)?;
@@ -9288,7 +9287,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                             b.stage(j, issue::Prep::new(reads, wants, mine.iter().map(|s| s.0.clone()).collect(), ahead_device()));
                         }
                     }
-                    None => ahead.push((j, super::native::component::ahead_items(db, &reads, &wants, &mine.iter().map(|s| &s.0).collect::<Vec<_>>(), ahead_device().filter(|_| !mine.is_empty()))?)),
+                    None => ahead.push((j, super::native::component::ahead_items(db, &reads, &wants, &mine.iter().map(|s| &s.0).collect::<Vec<_>>(), ahead_device() && !mine.is_empty())?)),
                 }
                 if k < level.len() {
                     own += mine.iter().filter(|s| s.1).count();

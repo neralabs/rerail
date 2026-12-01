@@ -871,8 +871,7 @@ fn parity_row_texts_past_the_arena() {
     assert!(report.arena_reruns == 0 && report.reruns == 0 && report.remaps >= 1, "the arena grown in place: {report:?}");
     assert!(crows.len() > 10_000, "{} rows", crows.len());
     assert_eq!(drows, crows, "the device's rows are the CPU's");
-    // Its counts and the CPU's ranged reads; not the steps each run walks inside a row program (`unwalked_steps`),
-    // which are each run's own (a device run's, its stages').
-    assert_eq!((&dcounts.0, &dcounts.1), (&ccounts.0, &ccounts.1));
+    // Its counts per step, a run of steps the CPU walks as one (`unwalked_steps`) compared as one (`counts_agree`).
+    super::tests::counts_agree(&ccounts.0, &dcounts.0, &ccounts.1, &ccounts.2).unwrap_or_else(|e| panic!("{e}"));
 }
 

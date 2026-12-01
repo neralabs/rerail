@@ -113,7 +113,7 @@ rerail-accel-gpu = { path = "../../../accel/gpu" }
 # A join's shape for the join lab's catalogue (`setfix::device::shape_of`).
 rerail-join-shapes = { path = "../join_shapes" }
 # The shapes' classes (the join lab's design, §4): a run of one on the CPU device runs by it, not the program's stages.
-rerail-join-classes = { path = "../join_classes" }
+rerail-join-classes = { path = "../join_classes", features = ["device"] }
 # The device layer's buffers and host-memory wraps, which the joins' and row programs' kernels bind (decision 0440).
 rerail-device = { path = "../../../gpu/device" }
 rerail-compiler = { path = "../compiler" }

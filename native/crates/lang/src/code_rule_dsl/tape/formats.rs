@@ -130,7 +130,7 @@ fn sixteen(language: GrammarDialect, terminators: crate::code_rule_dsl::lines::T
     let (lang, tag, z) = run_16(language)?;
     // The machine's writers (decision 0442): one made a parse worker, given back at each tape's finish.
     let writers = Some(machine_writers());
-    Ok(rerail_tape_format::Sixteen { lang, terminators, tag, z, blocks: true, number: Arc::new(move |key| number(lang, key)), writers, sha256: None, rooms: super::placed::rooms() })
+    Ok(rerail_tape_format::Sixteen { lang, terminators, tag, z, blocks: true, number: Arc::new(move |key| number(lang, key)), room: None, writers, sha256: None, rooms: super::placed::rooms() })
 }
 
 /// The language's format 16 table, its tag and whether the run stores 16z; `Err` for a language with no tape tag or

@@ -313,7 +313,10 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 // An indirect launch's group counts (null for a direct launch) and the word they start at, parameters after the
 // rows' that no row names (decision 0440 step B). OpenCL 1.2 has no indirect launch: the host launches the caller's
 // bound of groups, and the groups past the counts return first, so a kernel sees the grid the counts give.
-#define GEN_OUTER_PARAMETER_GROUPS(Type, Name) __global const Type * Name, uint Name##_at
+// Then the queue's order word (`__ukl_order`, `ClComputeQueue::order`), which every launch binds and its first
+// work-item writes (`__UKL_ORDER_MARK`): each launch's arguments then overlap the one's before it, and a driver that
+// orders an in-order queue's kernels by their arguments alone (AMD's) orders them all, buffers reached by address too.
+#define GEN_OUTER_PARAMETER_GROUPS(Type, Name) __global const Type * Name, uint Name##_at, __global uint * __ukl_order
 #define __UKL_GROUPS_DECL
 #define __UKL_OUT_PARAM __global ulong * __ukl_out
 #define __UKL_OUT_DECL
@@ -335,15 +338,20 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
 #define GEN_OUTER_PARAMETER_RWBUFFER(Type, Name) ulong Name
 #define GEN_OUTER_PARAMETER_ROBUFFER(Type, Name) ulong Name
 #define GEN_OUTER_PARAMETER_CONSTBUFFER(Type, Name) ulong Name
-#define GEN_OUTER_PARAMETER_GROUPS(Type, Name) ulong Name##__at, uint Name##_at
+#define GEN_OUTER_PARAMETER_GROUPS(Type, Name) ulong Name##__at, uint Name##_at, ulong __ukl_order__at
 #define PASS_INNER_ARG_RWBUFFER(Type, Name) ((__global Type *)Name)
 #define PASS_INNER_ARG_ROBUFFER(Type, Name) ((__global const Type *)Name)
 #define PASS_INNER_ARG_CONSTBUFFER(Type, Name) ((__global const Type *)Name)
-#define __UKL_GROUPS_DECL __global const uint * __ukl_groups = (__global const uint *)__ukl_groups__at;
+#define __UKL_GROUPS_DECL __global const uint * __ukl_groups = (__global const uint *)__ukl_groups__at; \
+    __global uint * __ukl_order = (__global uint *)__ukl_order__at;
 #define __UKL_OUT_PARAM ulong __ukl_out__at
 #define __UKL_OUT_DECL __global ulong * __ukl_out = (__global ulong *)__ukl_out__at;
 #endif
 #define GEN_SHARED_DECL_SHARED(Type, Name, Bounds) __UKL_LOCAL_STORAGE Type Name[Bounds];
+// The launch's write of the order word (`GEN_OUTER_PARAMETER_GROUPS`): its first work-item's.
+#define __UKL_ORDER_MARK \
+    if (__ukl_order && get_global_id(0) == 0 && get_global_id(1) == 0 && get_global_id(2) == 0) \
+        __ukl_order[0] = 1u;
 
 #define GEN_OUTER_PARAMETER2(Access, Type, Name, Bounds) CALL2_A(GEN_OUTER_PARAMETER_, Access, Type, Name)
 
@@ -416,6 +424,7 @@ static inline uint32_t ukl_simdgroup_broadcast_first(uint32_t val, uint16_t simd
         uint __ukl_lx, uint __ukl_ly, uint __ukl_lz, uint __ukl_most ) \
     { \
         __UKL_GROUPS_DECL \
+        __UKL_ORDER_MARK \
         const uint __ukl_c0 = __ukl_groups[__ukl_groups_at], __ukl_c1 = __ukl_groups[__ukl_groups_at + 1u], \
                    __ukl_c2 = __ukl_groups[__ukl_groups_at + 2u]; \
         if (__ukl_c0 == 0u || __ukl_c1 == 0u || __ukl_c2 == 0u) \
@@ -524,6 +533,7 @@ static inline uint __ukl_cl_text(__global ulong * out, uint at, __constant char 
     __kernel __UKL_SG_ATTR void Name ( __UKL_FOREACH_QUAD(GEN_OUTER_PARAMETER2, __VA_ARGS__, GROUPS, uint, __ukl_groups, ) ) \
     { \
         __UKL_GROUPS_DECL \
+        __UKL_ORDER_MARK \
         /* The re-dispatcher (decision 0674): OpenCL 1.2 has no indirect launch; a launched group runs the virtual */ \
         /* groups along x below the counts', its barrier between two. */ \
         if (__ukl_groups && (get_group_id(1) >= __ukl_groups[__ukl_groups_at + 1u] || get_group_id(2) >= __ukl_groups[__ukl_groups_at + 2u])) \

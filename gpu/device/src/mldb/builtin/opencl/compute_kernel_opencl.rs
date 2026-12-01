@@ -25,8 +25,8 @@
 //! - **The SIMD group** is the device's sub-group at its native width where it has OpenCL 3.0's (`lanes`: Intel's
 //!   GPUs, 16 lanes on Xe2), AMD's wave, NVIDIA's warp (its instructions in inline PTX), else emulated through
 //!   threadgroup memory at 32 lanes (`ukl_opencl_shim.h`, Apple's OpenCL 1.2), or one lane
-//!   (`RERAIL_OPENCL_SIMD_WIDTH=1`). The emulation's exchange is the threadgroup's barrier, so it is right only
-//!   where every SIMD group of a threadgroup reaches each operation; the join program's are not (decision 0731).
+//!   (`RERAIL_OPENCL_SIMD_WIDTH=1`). The emulation's exchange is the threadgroup's barrier, so its kernels run at a
+//!   threadgroup of one SIMD group (`max_barrier_width`), and the exchange is a function never inlined (decision 0731).
 //! - **A queue** holds its operations until a flush, which enqueues them in order on its root's in-order command
 //!   queue, then a marker: the event. A queue's work never interleaves with another's, as with Metal's command
 //!   buffers. A wait for a host-signalled event holds the rest on the host, and the root's later flushes behind it,
@@ -683,6 +683,13 @@ impl std::fmt::Debug for ClDevice {
 }
 
 impl ClDevice {
+    /// What its memory is to the host (`device::MemoryKind`): the host's, read in place (a device that shares the
+    /// host's memory and reads its pages as they lie), or the driver's own image of each buffer, made current only at a
+    /// submission's start and end (`synced`): no coherent host access, so a block's copy there is a replica.
+    pub fn memory(&self) -> crate::device::MemoryKind {
+        if self.0.synced { crate::device::MemoryKind::Private } else { crate::device::MemoryKind::Unified }
+    }
+
     /// The OpenCL device (the module's notes say which), or why there is none.
     pub fn open() -> Result<ClDevice, String> {
         let a = api()?;
@@ -986,7 +993,7 @@ impl ClDevice {
     /// The defines its kernels' preprocessing takes: the SIMD width, the largest threadgroup, and whether the SIMD
     /// groups are the device's sub-groups (`UKL_OPENCL_SUBGROUPS`), AMD's waves (`UKL_OPENCL_AMD` too) (`lanes`).
     pub fn defines(&self) -> Vec<(&'static str, String)> {
-        let mut d = vec![("UKL_SIMD_WIDTH", format!("{}u", self.0.width)), ("UKL_TG_MAX", format!("{}u", self.max_group()))];
+        let mut d = vec![("UKL_SIMD_WIDTH", format!("{}u", self.0.width)), ("UKL_MAX_BARRIER_WIDTH", format!("{}u", self.max_barrier_width())), ("UKL_TG_MAX", format!("{}u", self.max_group()))];
         if matches!(self.0.groups, Groups::Required | Groups::Amd) {
             d.push(("UKL_OPENCL_SUBGROUPS", "1".into()));
         }
@@ -1029,6 +1036,24 @@ impl ClDevice {
     /// Its SIMD groups' lanes (`lanes`).
     pub fn simd_width(&self) -> u32 {
         self.0.width
+    }
+
+    /// The most threads one threadgroup barrier spans in the kernels shaped by it (`UKL_MAX_BARRIER_WIDTH`, ukl/backend.h):
+    /// with emulated SIMD groups of more than one lane, one SIMD group, always: the emulation's exchange is the
+    /// threadgroup's barrier, and the join program's text stages run a SIMD group a row, each group on its own path
+    /// (`row_strjoin`, `row_text_one`), so a threadgroup of more than one group would pair their barriers wrongly.
+    /// Else 256. `RERAIL_MAX_BARRIER_WIDTH=N` asks for N: a power of two from the SIMD width to 256, and with the
+    /// emulation only its width.
+    pub fn max_barrier_width(&self) -> u32 {
+        let width = self.0.width;
+        let emulated = self.0.groups == Groups::Emulated && width > 1;
+        if let Ok(v) = std::env::var("RERAIL_MAX_BARRIER_WIDTH") {
+            let n: u32 = v.parse().unwrap_or_else(|_| panic!("RERAIL_MAX_BARRIER_WIDTH={v}: a number"));
+            assert!(n.is_power_of_two() && n >= width && n <= 256, "RERAIL_MAX_BARRIER_WIDTH={n}: a power of two from the SIMD width ({width}) to 256");
+            assert!(!emulated || n == width, "RERAIL_MAX_BARRIER_WIDTH={n}: the emulated SIMD group's threadgroup is one SIMD group ({width})");
+            return n;
+        }
+        if emulated { width } else { 256 }
     }
 
     pub fn new_shared_event(&self) -> ClSharedEvent {
@@ -1501,6 +1526,8 @@ struct RootState {
     device: ClDevice,
     /// The fill kernel (`FILL`) and its library, compiled at the root's first fill.
     fill: Option<Result<FillKernel, String>>,
+    /// The queue's order word (`ClComputeQueue::order`), made at its first launch.
+    order: Option<ClBuffer>,
 }
 
 /// The fill and copy kernels and the library they were compiled in.
@@ -1554,7 +1581,7 @@ impl ClQueueRoot {
         let mut e = 0;
         let q = unsafe { (a.create_command_queue)(device.0.context, device.0.device, CL_QUEUE_PROFILING_ENABLE, &mut e) };
         check("clCreateCommandQueue", e)?;
-        Ok(ClQueueRoot(Arc::new(Mutex::new(RootState { q, backlog: Default::default(), device: device.clone(), fill: None }))))
+        Ok(ClQueueRoot(Arc::new(Mutex::new(RootState { q, backlog: Default::default(), device: device.clone(), fill: None, order: None }))))
     }
 
     /// The fill and copy kernels (`FILL`), compiled at the first fill or copy.
@@ -1751,11 +1778,24 @@ impl ClComputeQueue {
 
     pub fn new_bind_context<'a>(&'a self, function: &'a ClComputeFunction) -> ClBindContext<'a> {
         // The rows' parameters, then the indirect launch's counts and their first word (`GEN_OUTER_PARAMETER_GROUPS`:
-        // none, a direct launch).
-        let mut params = vec![None; function.param_sizes.len() + 2];
+        // none, a direct launch), then the queue's order word.
+        let mut params = vec![None; function.param_sizes.len() + 3];
         let n = function.param_sizes.len();
         (params[n], params[n + 1]) = (Some(Param::Null), Some(Param::Bytes(0u32.to_ne_bytes().to_vec())));
+        params[n + 2] = Some(Param::Buffer(self.order()));
         ClBindContext { queue: self, function, params, used: Vec::new() }
+    }
+
+    /// The word every launch on the queue binds and writes (the shim's `__ukl_order`), so that each launch's
+    /// arguments overlap the one's before it. A driver may order an in-order queue's kernels by their arguments
+    /// alone and run two whose arguments do not overlap at once (AMD's on the Radeon 680M): a kernel that reaches a
+    /// buffer by its address, which no argument names, then read what the kernel before it had not yet written (a
+    /// fused probe of its batch's small sort found none of its pairs). Each launch after another is a write after a
+    /// write of the word, which that driver orders, its caches made current between them, as the queue's order asks.
+    fn order(&self) -> ClBuffer {
+        let mut root = self.root.0.lock().unwrap();
+        let device = root.device.clone();
+        root.order.get_or_insert_with(|| alloc_uninitialized_array_sync::<u32>(&device, 4)).clone()
     }
 
     fn push(&self, op: impl FnOnce(&mut Enqueue) -> Result<(), String> + Send + 'static) {

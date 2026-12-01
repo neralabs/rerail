@@ -10,8 +10,8 @@
 //!   (`rerail_accel::gpu::shared::lease_block_within`, 0266 §16), so a retired slab's buffer is
 //!   recycled whole by the next lease of its class, the residency's or any other user's. Objects are
 //!   the block's allocations, at 16 bytes; a slab is append-only until it is retired whole: no
-//!   compaction. A recycled slab holds its last lease's bytes, so the block zeroes each room as it
-//!   hands it out; a new one reads zero.
+//!   compaction. A room is handed out as it lies (a recycled slab holds its last lease's bytes, a
+//!   room given back its taker's): each taker writes what it reads, a source its margin too.
 //! - **A batch reads its documents where they lie** (`DocTable::new`): it binds its first
 //!   document's slab, makes its other slabs resident, and reaches a document in another slab by the
 //!   slabs' GPU addresses (decision 0353 step 4, 0471). Nothing is copied between slabs.
@@ -32,7 +32,7 @@
 //! - **Leases** are the `Arc`s a batch holds: a retired slab's memory goes when the last batch
 //!   reading it lets go.
 //! - **Budget.** Slabs are leased within the one Metal budget, with every other GPU buffer; the
-//!   residency may hold `RESIDENT_SHARE` of it, the rest being the runs' workspaces. Past either,
+//!   residency may hold its share of it (`rerail_accel::budget::resident`), the rest being the runs' workspaces. Past either,
 //!   the least recently used slabs not read by the admission are retired; a batch that still does
 //!   not fit is refused (`Error::BackendCapacity`), and the wave splits it.
 //! - **Eviction.** The residency is the pool's evictor (`set_evictor`, from `device`): when
@@ -44,10 +44,12 @@
 #![cfg(any(target_os = "macos", target_os = "linux", windows))]
 
 pub use rerail_error::Error;
+pub mod placed;
+
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// The process's device in the device layer (the pool's, `rerail_accel::gpu::shared`), or `UnsupportedBackend`
 /// without one. The residency's slabs give way when the budget is short (`evict`, after the pool's idle buffers:
@@ -58,12 +60,9 @@ pub fn device() -> Result<&'static rerail_device::device::Device, Error> {
     rerail_accel::gpu::shared::layer().map(|l| l.device).ok_or(Error::UnsupportedBackend)
 }
 
-/// A slab's bytes (PIAT §20.2.1's default).
-pub const SLAB_BYTES: usize = 64 << 20;
-/// How long after a full execution everything resident is dropped.
-pub const DROP_AFTER: Duration = Duration::from_secs(120);
-/// The share of the Metal buffer budget the residency may hold: half, the rest for the runs.
-const RESIDENT_SHARE: (usize, usize) = (1, 2);
+/// A slab's bytes, and how long after a full execution everything resident is dropped: the budget's (one definition,
+/// the delta executor's directory takes them too).
+pub use rerail_accel::budget::{DROP_AFTER, SLAB_BYTES};
 const ALIGN: usize = 16;
 
 pub fn aligned(length: usize) -> usize {
@@ -174,18 +173,17 @@ impl Slab {
         self.block.reserved()
     }
 
-    /// A room of `bytes` at 16 bytes (as the slab's memory holds it: its holder writes it), or `None` when the slab
-    /// cannot hold it.
+    /// A room of `bytes` at 16 bytes, as it lies (its taker writes what it reads), or `None` when the slab cannot hold
+    /// it.
     fn room(&self, bytes: usize) -> Option<usize> {
-        self.block.try_alloc(bytes, ALIGN)
+        self.block.try_claim(bytes, ALIGN)
     }
 
     /// A room's (`tape_room`'s, `bytes` long at `at`) tail past its first `keep` bytes given back to the slab, where no
-    /// room came after it: whether it was. Its taker reads the tail no more; it is zeroed first, as the block's
-    /// next room takes its memory as zero.
+    /// room came after it: whether it was. Its taker reads the tail no more. It is given back as it lies, not zeroed
+    /// (zeroing it touched pages nothing wrote): a slab's rooms are taken only through `room`, whose takers write
+    /// what they read, so the block's next room reading zero is no promise here.
     pub fn give_back(&self, at: usize, bytes: usize, keep: usize) -> bool {
-        // SAFETY: `at + keep..at + bytes` is the taker's room, inside the slab's mapping, read by no one else.
-        unsafe { std::ptr::write_bytes(self.host().add(at + keep), 0, bytes - keep) };
         self.block.shrink_last(at, bytes, keep)
     }
 }
@@ -522,9 +520,9 @@ pub fn held() -> Held {
     Held { slabs: state.slabs.len(), documents: state.documents.len(), sources: state.sources.len(), pools: state.pools }
 }
 
-/// The residency's limit: its share of the Metal buffer budget.
+/// The residency's limit: its share of the Metal buffer budget (`rerail_accel::budget::resident`).
 fn limit() -> usize {
-    rerail_accel::budget::metal() / RESIDENT_SHARE.1 * RESIDENT_SHARE.0
+    rerail_accel::budget::resident()
 }
 
 
@@ -537,7 +535,7 @@ impl State {
         self.documents.values().map(|document| usize::from(document.slab.id == id) + usize::from(document.source.as_ref().is_some_and(|source| source.id == id))).sum()
     }
 
-    /// A slab with `bytes` free, as (index, offset), zero: the newest slab's room, else a new
+    /// A slab with `bytes` free, as (index, offset), as it lies: the newest slab's room, else a new
     /// slab (retiring the least recently used ones not in `keep` while the budget is short).
     fn room(&mut self, bytes: usize, keep: &[u64]) -> Result<(usize, usize), Error> {
         if let Some(offset) = self.slabs.last().and_then(|last| last.slab.room(bytes)) {
@@ -624,10 +622,19 @@ fn source_room(len: usize) -> usize {
     aligned(len.max(1) + SOURCE_MARGIN)
 }
 
-/// Zero bytes past each source in its slab, written with its bytes (a recycled slab holds an earlier
-/// user's): tier 2 reads its words in place, a window past the file's end reading zeros, as the
-/// batch's layout (`block_native::BACK`).
+/// Zero bytes past each source in its slab, written by its admission (`zero_margin`: a room is
+/// handed out as it lies): tier 2 reads its words in place, a window past the file's end reading
+/// zeros, as the batch's layout (`block_native::BACK`).
 pub const SOURCE_MARGIN: usize = 256;
+
+/// A source's margin (`SOURCE_MARGIN`, to its room's end) written zero by its admission: what its readers read past
+/// the file's end, over the room it takes.
+///
+/// # Safety
+/// `p..p + n` is the source's room, inside its slab's mapping, written by no one else.
+unsafe fn zero_margin(p: *mut u8, n: usize) {
+    unsafe { std::ptr::write_bytes(p, 0, n) };
+}
 
 /// Files' bytes resident as sources, in order: hits by SHA-256 from the residency, misses copied
 /// into slabs once (the one copy a file's bytes take on their way to the device). The slabs of
@@ -663,12 +670,10 @@ pub fn admit_sources_digested(files: &[&[u8]], digests: &[[u8; 32]]) -> Result<V
         let room = source_room(bytes.len());
         let (at, offset) = state.room(room, &keep)?;
         let entry = &mut state.slabs[at];
-        // SAFETY: `room` gave this range to this source alone, inside the slab's mapping: its bytes, then the zeros its
-        // readers' window reads past them (`SOURCE_MARGIN`), up to the room's end.
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), entry.slab.host().add(offset), bytes.len());
-            std::ptr::write_bytes(entry.slab.host().add(offset + bytes.len()), 0, room - bytes.len());
-        }
+        // SAFETY: `room` gave this range to this source alone, inside the slab's mapping.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), entry.slab.host().add(offset), bytes.len()) };
+        // SAFETY: the rest of the source's room, its alone.
+        unsafe { zero_margin(entry.slab.host().add(offset + bytes.len()), room - bytes.len()) };
         entry.last_use = clock;
         let slab = Arc::clone(&entry.slab);
         keep.push(slab.id);
@@ -914,9 +919,10 @@ mod tests {
     use super::*;
 
     /// The residency's slabs are the pool's: one evicted goes back to it whole, and the next slab leased of its class is
-    /// that buffer, holding the last lease's bytes: a source placed there writes its margin's zeros with it.
+    /// that buffer. Its rooms are handed out as they lie, the last lease's bytes in them: a source's margin reads zero,
+    /// written by its admission.
     #[test]
-    fn an_evicted_slab_is_recycled_and_a_source_writes_its_margin() {
+    fn an_evicted_slab_is_recycled_and_a_sources_margin_reads_zero() {
         if crate::device().is_err() {
             return;
         }
@@ -938,7 +944,7 @@ mod tests {
         let again = admit_sources(&[&small]).unwrap();
         assert_eq!(again[0].slab.device_buffer().device_address(), address, "the evicted slab's buffer served the next lease");
         assert_eq!(again[0].bytes(), &small[..]);
-        // SAFETY: the room's margin, inside the slab, written with the source.
+        // SAFETY: the room's margin, inside the slab, written by no one but its admission (`zero_margin`).
         let margin = unsafe { std::slice::from_raw_parts(again[0].slab.host().add(again[0].offset + small.len()), SOURCE_MARGIN) };
         assert!(margin.iter().all(|&b| b == 0), "a source's margin in a recycled slab is zero");
         drop(again);

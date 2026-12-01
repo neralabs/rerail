@@ -26,7 +26,8 @@
 //!   arguments a row's values or parameters) is computed too, after the tests, for each row still passing them
 //!   (`Word::Call`, `Fused::calls`): the walk evaluates it as its own step does (`call`), so a value is the walk's
 //!   whichever way it reads it (a node read where it lies, a text's atom, a scratch text); a row with none fails, as
-//!   the walk's call does. `rf_same_qn`'s two orders and their comparison were three steps of 96 rows each.
+//!   the walk's call does (`Word::Has`: whether it has one, apart from the value, which may be any number).
+//!   `rf_same_qn`'s two orders and their comparison were three steps of 96 rows each.
 //! - a split at its last "." (`$q = @cat($b, $f)` with `$q` bound, `Step::Split::last`): one split a row, so each part
 //!   it binds is a call's value (`Call::part`), computed as the walk splits it (`last_split`); a row with no split
 //!   fails, as the walk's does. `rf_member_fn`'s split of each named function was a step of 80 rows of its own.
@@ -60,10 +61,11 @@ pub enum Word {
     /// A slot bound before the atom, for a chunk that spans the rows of many bindings (`spanning`): each row's value
     /// is its binding's (its document's, `doc`), gathered beside the atom's columns.
     Bound { slot: usize, doc: bool },
-    /// Call `k`'s value (`Fused::calls`) for the row, computed after the tests; 0 for a row it has none.
+    /// Call `k`'s value (`Fused::calls`) for the row, computed after the tests; 0 for a row it has none (`Has`).
     Call(usize),
-    /// Whether call `k` has a value for the row: 1, else 0 (an overflow, a node no view numbers). Its own word, not a
-    /// value of the call's: a call's every value is one (`@add` gives `i64::MIN`).
+    /// Whether call `k` has a value for the row (`Fused::calls`): 1 where it has, else 0. Apart from its value, which
+    /// may be any number: an arithmetic call's `i64::MIN` (`-9223372036854775807 + -1`) is a value, which an in-band
+    /// "none" of `i64::MIN` read as none, its row dropped.
     Has(usize),
 }
 
@@ -176,107 +178,6 @@ pub struct Fused {
 pub enum Bind {
     Column(usize),
     Param(usize),
-}
-
-/// A fused program's columns, parameters, operations, outputs and passed counts, into stage record `d` (the join
-/// program's: what the device's stage runs and a class's part reads, `class::record_prog`); the source of a column
-/// (`Word::Col(c)`) is `kind` (`rec::RIGHT`, a candidate's column, or `rec::LEFT`, the binding's slot `c`). One
-/// encoding, the device's and the walk's classes'. The device's calls' arithmetic entries are its own (`setfix::device`'s
-/// `program`).
-pub fn encode_program(d: &mut rerail_ukl_rust::join_program::Stage, f: &Fused, kind: u32) -> Result<(), String> {
-    use rerail_ukl_rust::join_program::rec::*;
-    if f.columns.len() > MAX_COLS || f.params.len() > MAX_PARAMS || f.program.ops().len() > MAX_OPS || f.program.outputs().len() > MAX_OUTPUTS || f.steps > MAX_OUTPUTS || f.binds.len() > MAX_BINDS {
-        return Err("a row program larger than a stage holds".into());
-    }
-    for (k, w) in f.columns.iter().enumerate() {
-        let (c, doc, kind) = match *w {
-            Word::Col(c) => (c, 0, kind),
-            Word::Doc(c) => (c, 1, kind),
-            // The device's own fusion's (`setfix::device`'s `device_call`, `look_blocks`): a call's arithmetic entry
-            // and whether it has a value, a lookup's column (`k << 16 | c`) and whether it found a row. A class's part
-            // reads none (`JoinRule::program_fusion`'s have none; `class::record_prog` refuses them).
-            Word::Call(c) => (c, 0, CALL),
-            Word::Has(c) => (c, 0, CALLED),
-            Word::Look(t, c) => ((t << 16) | c, 0, LOOK),
-            Word::Held(t) => (t, 0, LOOKED),
-            Word::Bound { .. } => return Err("a fusion that spans rows (`JoinRule::program_fusion`'s do not)".into()),
-        };
-        d.col_kind[k] = kind;
-        d.col_idx[k] = c as u32;
-        d.col_doc[k] = doc;
-    }
-    d.ncols = f.columns.len() as u32;
-    for (k, p) in f.params.iter().enumerate() {
-        match p.key {
-            Key::Slot(s) => {
-                d.par_kind[k] = SLOT;
-                d.par_slot[k] = s as u32;
-            }
-            Key::Const(c) => {
-                d.par_kind[k] = CONST;
-                d.par_const[k] = c;
-            }
-        }
-        d.par_doc[k] = u32::from(p.doc);
-    }
-    d.nparams = f.params.len() as u32;
-    for (x, op) in f.program.ops().iter().enumerate() {
-        d.ops[x] = match *op {
-            BlockOp::Cmp { col, op, rhs, width } => {
-                let b = match rhs {
-                    Rhs::Col(c) => u32::from(c),
-                    Rhs::Param(p) => RHS_PARAM | u32::from(p),
-                };
-                let o = match op {
-                    CmpOp::Eq => 0,
-                    CmpOp::Ne => 1,
-                    CmpOp::Lt => 2,
-                    CmpOp::Le => 3,
-                };
-                [OP_CMP, u32::from(col), b, o | (u32::from(width) << 8)]
-            }
-            BlockOp::Const(0) => [OP_CONST, 0, 0, 0],
-            BlockOp::Const(u64::MAX) => [OP_CONST, 1, 0, 0],
-            BlockOp::Not(a) => [OP_NOT, u32::from(a), 0, 0],
-            BlockOp::And(a, b) => [OP_AND, u32::from(a), u32::from(b), 0],
-            BlockOp::Or(a, b) => [OP_OR, u32::from(a), u32::from(b), 0],
-            BlockOp::Xor(a, b) => [OP_XOR, u32::from(a), u32::from(b), 0],
-            BlockOp::AndNot(a, b) => [OP_ANDNOT, u32::from(a), u32::from(b), 0],
-            other => return Err(format!("a row program's {other:?}")),
-        };
-    }
-    d.nops = f.program.ops().len() as u32;
-    for (k, &o) in f.program.outputs().iter().enumerate() {
-        d.outputs[k] = u32::from(o);
-    }
-    d.noutputs = f.program.outputs().len() as u32;
-    for (m, p) in f.passed.iter().enumerate() {
-        d.passed[m] = p.map_or(NONE, |k| k as u32);
-    }
-    d.npassed = f.steps as u32;
-    d.last = f.last as u32;
-    Ok(())
-}
-
-/// The binds of a fused program, into stage record `d` (`encode_program`'s); an identity bind of a slot to itself, a
-/// filter's (`filter`), is left out.
-pub fn encode_binds(d: &mut rerail_ukl_rust::join_program::Stage, f: &Fused, filter: bool) {
-    use rerail_ukl_rust::join_program::rec::{BIND_COLUMN, BIND_PARAM};
-    let mut n = 0;
-    for &(slot, b) in &f.binds {
-        let (kind, idx) = match b {
-            Bind::Column(k) => (BIND_COLUMN, k),
-            Bind::Param(k) => (BIND_PARAM, k),
-        };
-        if filter && kind == BIND_COLUMN && f.columns[idx] == Word::Col(slot) {
-            continue;
-        }
-        d.bind_slot[n] = slot as u32;
-        d.bind_kind[n] = kind;
-        d.bind_idx[n] = idx as u32;
-        n += 1;
-    }
-    d.nbinds = n as u32;
 }
 
 /// Program assembly: the inputs interned, the operations in order.
@@ -1017,10 +918,13 @@ impl Fused {
         }
     }
 
-    /// The chunk's calls (`Word::Call`), after its tests: each row that passed the tests of the steps before the
-    /// call's given call `k`'s value by `call(k, row, columns, params)` (the walk's, as its step evaluates it), and
-    /// whether it has one (`Word::Has`). Not only the rows passing every test: a row a later test drops reached the
-    /// call's step, and is counted there as the walk counts it (`passed`).
+    /// The chunk's calls (`Word::Call`), after its tests: each row still passing them given call `k`'s value by
+    /// `call(k, row, columns, params)` (the walk's, as its step evaluates it), and whether it has one (`Word::Has`).
+    /// A row that failed a test of a step before the call's has none, and so has one where an earlier call it reads
+    /// has none. A test of a step after it is no part of it: the tests run first (`tests`), but each step's passes
+    /// are counted in step order (`program`), as the walk and the device count them. Asked only of the rows that
+    /// passed every test, a call had no value for a row a later test dropped, and its step counted that test's
+    /// drops (a call then a negation: 506 in, 173 out where the walk counts 506 out).
     pub(super) fn calls(&self, s: &mut Scratch, mut call: impl FnMut(usize, usize, &[Vector<i64>], &[i64]) -> Option<i64>) {
         if self.calls.is_empty() {
             return;
@@ -1029,29 +933,33 @@ impl Fused {
         super::run_counts().chunk_calls.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
         for c in 0..self.calls.len() {
             let k = self.columns.iter().position(|&w| w == Word::Call(c)).expect("a call's column");
-            let h = self.columns.iter().position(|&w| w == Word::Has(c)).expect("a call's test");
+            let h = self.columns.iter().position(|&w| w == Word::Has(c)).expect("a call's test of its value");
+            // The earlier calls' tests of their values its arguments read.
+            let reads: InlineVec<usize, 8> = self.calls[c].args.iter().filter_map(|&(_, b)| match b {
+                Bind::Column(a) => match self.columns[a] {
+                    Word::Call(d) => self.columns.iter().position(|&w| w == Word::Has(d)),
+                    _ => None,
+                },
+                Bind::Param(_) => None,
+            }).collect();
+            // The verdicts of the tests of the steps before it (`Word::Held`): 1 where the row passed.
+            let before: InlineVec<usize, 8> = self.tests.iter().enumerate()
+                .filter(|(_, t)| t.at < self.calls[c].at)
+                .map(|(t, _)| self.columns.iter().position(|&w| w == Word::Held(t)).expect("a test's column"))
+                .collect();
             let (mut out, mut has) = (std::mem::take(&mut s.columns[k]), std::mem::take(&mut s.columns[h]));
             out.clear();
             out.resize(n, 0);
             has.clear();
             has.resize(n, 0);
-            // The verdicts of the tests before the call's step (`Word::Held`: 1 where a row reached the test and
-            // passed it).
-            let at = self.calls[c].at;
-            let before: InlineVec<usize, 8> = (0..self.tests.len())
-                .filter(|&t| self.tests[t].at < at)
-                .map(|t| self.columns.iter().position(|&w| w == Word::Held(t)).expect("a test's column"))
-                .collect();
             for r in 0..n {
-                if before.iter().all(|&t| s.columns[t][r] == 1)
+                if before.iter().chain(&reads).all(|&a| s.columns[a][r] == 1)
                     && let Some(v) = call(c, r, &s.columns, &s.params)
                 {
-                    out[r] = v;
-                    has[r] = 1;
+                    (out[r], has[r]) = (v, 1);
                 }
             }
-            s.columns[k] = out;
-            s.columns[h] = has;
+            (s.columns[k], s.columns[h]) = (out, has);
         }
     }
 

@@ -244,12 +244,8 @@ impl Docs {
         // where it was loaded there (0353 step 7, row 13), else a home of its own no device reads.
         let source = &p.facts.source;
         let source_home = placed::home_of(source.home().room(), source.as_bytes());
-        // With no process device the join programs run on the host, which reads every home where it lies: its device
-        // address its host address (`ViewsInPlace::read_on_host`).
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        let host_reads = crate::code_rule_dsl::tape::placed::device().is_none();
-        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        let device_of = |h: &placed::HomeOf| h.device.as_ref().map_or(if host_reads { h.host } else { 0 }, |d| d.0);
+        let device_of = |h: &placed::HomeOf| h.device.as_ref().map_or(0, |d| d.0);
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         let device_of = |_: &placed::HomeOf| 0u64;
         let (tape_gpu, lines_gpu, source_gpu) = (device_of(&tape_home), device_of(&lines_home), device_of(&source_home));

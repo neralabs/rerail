@@ -6,6 +6,7 @@
 //! cargo run -p rerail-blocks --profile profiling --example encodings
 //! ```
 
+use rerail_blocks::relation::RelationW;
 use rerail_blocks::block::{Block, kind};
 // The device's columns (macOS, Linux and Windows, decision 0440 step C) are its only readers.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -49,7 +50,7 @@ fn main() {
     rayon::broadcast(|_| ());
     let flat = rows();
     let mut m = M { lines: Vec::new() };
-    let spec = Spec { widths: vec![4; 3], order: vec![0, 1, 2], indexes: vec![vec![0], vec![1]], min_log: 10 };
+    let spec = Spec { widths: vec![4; 3], sort: Some(0), indexes: vec![vec![0], vec![1]], min_log: 10 };
 
     // In place: rows claimed into chunks, frozen where they are.
     let block = Block::anon(kind::FACTS, 1 << 30);
@@ -57,7 +58,7 @@ fn main() {
     let rel: &Relation = Relation::create(&block, &spec, None);
     RelW { block: &block, rel, lock: &lock }.extend(&flat);
     let st = m.time("freeze in place (sort in place, hash index on col 1)", || relation::freeze(&block, rel, &spec, None));
-    let v = View { base: None, top: rel };
+    let v = View::new(None, rel);
     let in_place = rel.held_bytes();
 
     // Packed, two ways: from the frozen view (a roll-up's path), and straight from open rows.
@@ -573,7 +574,7 @@ fn gpu() {
             let t_choose = t.elapsed().as_secs_f64() * 1e3;
             let mut data = vec![0u64; ch.data_words];
             let t = Instant::now();
-            col::write(&ch, &vals, &mut data, &mut []);
+            col::write(&ch, &vals, &mut data, &mut [], &[]);
             let t_write = t.elapsed().as_secs_f64() * 1e3;
             let insn = retired() - i0;
             assert_eq!(data, e.data);

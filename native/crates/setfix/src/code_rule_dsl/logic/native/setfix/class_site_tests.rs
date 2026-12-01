@@ -67,9 +67,18 @@ fn spec() -> String {
 }
 
 /// Each relation's rows, then each probe's step counts, after the component runs to its fixpoint in `mode` (1 walked,
-/// 2 by class, 3 both, held to each other), under `budget` where given.
-fn ran(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i64)>>) {
-    class_site::set_mode(mode);
+/// 2 by class, 3 both, held to each other: `class_site::Mode`), under `budget` where given; and each probe's runs of
+/// its class (`class_runs`).
+fn ran(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i64)>>, Vec<u64>) {
+    let m = match mode {
+        1 => class_site::Mode::Off,
+        2 => class_site::Mode::On,
+        _ => class_site::Mode::Check,
+    };
+    class_site::with_mode(m, || ran_in(mode, budget))
+}
+
+fn ran_in(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i64)>>, Vec<u64>) {
     let db = connection();
     setup(&db);
     open(&db, &spec()).unwrap();
@@ -91,6 +100,7 @@ fn ran(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i6
         run(&db, "cls", 0).unwrap();
     }
     let counts = step_counts(&db, "cls").unwrap();
+    let classes: Vec<u64> = class_runs(&db, "cls").unwrap().iter().copied().collect();
     close(&db, "cls").unwrap();
     let rows: Vec<Vec<(i64, i64)>> = ["path", "reach", "two", "kept", "range", "open", "mapped", "cnt", "mx", "sm"]
         .iter()
@@ -99,7 +109,6 @@ fn ran(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i6
             db.prepare(&format!("SELECT DISTINCT {cols} FROM {t} ORDER BY 1, 2")).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
         })
         .collect();
-    class_site::set_mode(0);
     // Each rule's rows as SQL makes them from the closure's: every row of `path` was a delta once.
     let oracle = |sql: &str| -> Vec<(i64, i64)> { db.prepare(sql).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap() };
     let want = [
@@ -119,7 +128,7 @@ fn ran(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i6
         let (got, all): (std::collections::BTreeSet<_>, std::collections::BTreeSet<_>) = (rows[i + 1].iter().copied().collect(), want.iter().copied().collect());
         assert!(got == all, "mode {mode}: rule {} against SQL: {} rows, SQL's {}; only made {:?}; only SQL's {:?}", i + 1, got.len(), all.len(), got.difference(&all).take(5).collect::<Vec<_>>(), all.difference(&got).take(5).collect::<Vec<_>>());
     }
-    (rows, counts)
+    (rows, counts, classes)
 }
 
 /// Each rule's class makes the walk's rows and counts.
@@ -138,16 +147,13 @@ fn a_rules_class_makes_the_walks_rows_and_counts() {
     assert_eq!(checked.0, walked.0);
 }
 
-/// Every rule's chain is one a class is built of: none of them is walked. A joined atom's filters after it are its
-/// part's (fused, as the device's stage fuses them: `JoinRule::program_fusion`), so the chain is the device's.
+/// Every rule's chain is one a class is built of: each runs by its class, none walked; but the sum (rule 9), which
+/// the walk makes (`part_at`: a sum may pass 64 bits, the walk's pending sum), its rows still held to the SQL's.
 #[test]
 fn each_rule_of_the_component_has_a_class() {
-    ran(2, None);
-    let planned = class_site::PLANNED.lock().unwrap().clone();
-    let want: std::collections::BTreeSet<String> =
-        ["Scan,Probe", "Scan,Semi,Anti", "Scan,Probe,Probe", "Scan,Probe,Semi", "Scan,Probe,Anti", "Scan,Map,Semi,Probe", "Scan,Agg"].iter().map(|s| s.to_string()).collect();
-    // Each of ours planned: the process's other tests plan theirs into the same set meanwhile.
-    assert!(want.is_subset(&planned), "rules without a class: {:?}", want.difference(&planned).collect::<Vec<_>>());
+    let (_, _, classes) = ran(2, None);
+    assert_eq!(classes.len(), 10, "a probe per rule");
+    assert!(classes[..9].iter().all(|&n| n > 0), "every rule but the sum run by its class: {classes:?}");
 }
 
 /// Under a budget (decision 0206), cut a chunk of first-step rows at a time and gone on from the rows left, the
@@ -164,40 +170,3 @@ fn a_class_cut_at_its_budget_makes_the_walks_rows() {
     assert_eq!(checked.0, walked.0, "the relations, checked");
 }
 
-
-/// A closure over edges that repeat under labels no rule reads (`e3(a, b, label)`, each edge under three labels):
-/// `lp(x, z) :- lp(x, y), e3(y, z, _), x != z`. The class passes over a candidate equal on the columns the rule reads to the one
-/// before it (`Order::repeat`): it makes the walk's rows from fewer bindings.
-#[test]
-fn a_candidate_repeating_the_columns_its_rule_reads_is_passed_over() {
-    let e3 = format!("t:b:{}:{}:iii", hex("e3"), hex("c0, c1, c2"));
-    let spec = [
-        "name rep".to_owned(),
-        format!("rel lp ii from {}", hex("SELECT c0, c1 FROM e3 WHERE c0 < 20")),
-        // `x != z`, as flow0's step past a node: a join, not the closure's own algorithm (`closure`).
-        format!("join 0 0 {}", hex(&format!("pos d0 v0 v1\npos {e3} v1 v2 _\nne v0 v2\nhead v0 v2"))),
-    ]
-    .join("\n");
-    let run_mode = |mode: u8| -> (Vec<(i64, i64)>, u64) {
-        class_site::set_mode(mode);
-        let db = connection();
-        let rows: Vec<String> = (0..200).flat_map(|i| [format!("({i}, {}, 0)", i + 1), format!("({i}, {}, 1)", i + 1), format!("({i}, {}, 2)", i + 1), format!("({i}, {}, 0)", (i * 7) % 200)]).collect();
-        db.execute_batch(&format!("CREATE TABLE lp(c0, c1); CREATE TABLE e3(c0, c1, c2); INSERT INTO e3 VALUES {};", rows.join(", "))).unwrap();
-        open(&db, &spec).unwrap();
-        class_site::take_repeats();
-        run(&db, "rep", 0).unwrap();
-        let repeats = class_site::take_repeats();
-        close(&db, "rep").unwrap();
-        class_site::set_mode(0);
-        let got = db.prepare("SELECT DISTINCT c0, c1 FROM lp ORDER BY 1, 2").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-        (got, repeats)
-    };
-    let (walked, _) = run_mode(1);
-    assert!(walked.len() > 1000, "the closure's rows: {}", walked.len());
-    let (by_class, class_repeats) = run_mode(2);
-    assert_eq!(by_class, walked, "the class's rows, the walk's");
-    assert!(class_repeats > 0, "the class passed over the edges' repeats under other labels");
-    // Each call held to the walk: its rows (not its counts: fewer bindings past the repeats).
-    let (checked, _) = run_mode(3);
-    assert_eq!(checked, walked);
-}

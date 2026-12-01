@@ -324,36 +324,6 @@ pub fn device() -> Result<&'static rerail_device::device::Device, String> {
     layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
 }
 
-/// The host as a device (`rerail_gpu::shared::host`): the CPU's, its queue's work run on the flushing thread. What
-/// a run bound to the CPU runs the device's join programs on (`on_host`), beside the process's device.
-pub fn host_layer() -> Layer {
-    crate::blocks::install();
-    let one = rerail_device::shared::host();
-    Layer { device: &one.device, queue: &one.queue, max_buffer: one.device.max_buffer_length() }
-}
-
-/// Whether the device's join programs run on the host here (`on_host`): the run's context's.
-#[derive(Clone, Copy, Default)]
-struct OnHost(bool);
-
-/// The device's join programs run on the host (`host_layer`) until the guard drops: on this thread, and in every job
-/// taken here. A run bound to the CPU's.
-pub fn on_host() -> rerail_context::Bound {
-    rerail_context::bind(OnHost(true))
-}
-
-/// Whether the device's join programs run on the host here.
-pub fn is_on_host() -> bool {
-    // Read where the context holds it (`read_bound`): `bound`'s clone of the run's chain, which every thread shares,
-    // was a count written at every lease of the join program's launches.
-    rerail_context::read_bound::<OnHost, _>(|h| h.0)
-}
-
-/// The device the join programs run on here: the host's (`on_host`), else the process's.
-pub fn join_layer() -> Option<Layer> {
-    if is_on_host() { Some(host_layer()) } else { layer() }
-}
-
 /// Holds what a queue's work reaches: the block or pooled lease each buffer lies in (by its contents' address), on
 /// the submission's fence, read or written as the work declares (decision 0491 step 2). A buffer of the device's own
 /// (`contents` 0, or memory no block or lease holds) is the device's to keep: its command buffer retains it.
@@ -382,7 +352,7 @@ impl Queue {
         Queue::on(layer().ok_or("no device")?)
     }
 
-    /// One submission on `layer`'s queue (the process's, or the host's: `host_layer`).
+    /// One submission on `layer`'s queue (the process's).
     pub fn on(layer: Layer) -> Result<Queue, String> {
         let fence = rerail_blocks::ledger::Fence::new();
         let queue = rerail_device::device::ComputeQueue::watched(layer.queue, std::sync::Arc::new(Holds(fence.clone())));
@@ -908,7 +878,6 @@ pub fn lease(bytes: usize) -> Result<Pooled, String> {
     // The process's device's memory, which the host's work reads in place too; the host's where it has none.
     let shared = match layer() {
         Some(l) => l,
-        None if is_on_host() => host_layer(),
         None => return Err("no device".to_owned()),
     };
     let class = class(bytes);
@@ -1021,7 +990,7 @@ pub fn lease_within(bytes: usize) -> Result<Pooled, String> {
     // on-CPU 55.9 s on m3's `all`, 2026-11-29); an idle small buffer adds no memory, and one past the budget makes
     // room (and warns) as before.
     if need <= CPU_POOLED_MAX
-        && layer().or_else(|| is_on_host().then(host_layer)).is_some_and(|l| l.device.is_cpu())
+        && layer().is_some_and(|l| l.device.is_cpu())
         && other() + dev().live.load(std::sync::atomic::Ordering::Relaxed) + reserved() + need <= crate::budget::metal()
         && let Some((b, ledger)) = take_small(need)
     {
@@ -1213,6 +1182,7 @@ pub(crate) fn big_leases() -> std::sync::MutexGuard<'static, ()> {
 
 #[cfg(test)]
 mod tests {
+    use rerail_blocks::relation::RelationW;
     use super::*;
 
     /// Whether the pool holds an idle buffer at `at`.
@@ -1406,7 +1376,7 @@ mod tests {
         }
         let _big = big_leases();
         set_slab_idle_limit(1 << 30);
-        let spec = Spec { widths: vec![4, 4], order: vec![0, 1], indexes: vec![vec![1]], min_log: 10 };
+        let spec = Spec { widths: vec![4, 4], sort: Some(0), indexes: vec![vec![1]], min_log: 10 };
         let lock = Mutex::new(());
         // 23 MiB: a class (24 MiB) no other test leases.
         let b = lease_block(kind::FACTS, 23 << 20).unwrap();
@@ -1458,7 +1428,7 @@ mod tests {
             return;
         }
         let _big = big_leases();
-        let spec = Spec { widths: vec![4, 4], order: vec![0, 1], indexes: vec![vec![1]], min_log: 10 };
+        let spec = Spec { widths: vec![4, 4], sort: Some(0), indexes: vec![vec![1]], min_log: 10 };
         let lock = Mutex::new(());
         let b = lease_block(kind::FACTS, 17 << 20).unwrap();
         let off = {
@@ -1506,10 +1476,9 @@ mod tests {
         };
         assert_eq!(live(), before + class(SLAB_MIN), "a deferrable lease counts in the budget while open");
         journal::init(d.block(), 8);
-        let src = rerail_blocks::Block::anon(kind::SCRATCH, 1 << 20);
-        let start = src.alloc(4096, 64);
-        unsafe { std::ptr::write_bytes(src.ptr::<u8>(start), 0x5a, 4096) };
-        journal::add(d.block(), &src, start, start + 4096, start, 7, 0xfeed);
+        // An entry written where it is kept, by its maker.
+        let at = journal::place(d.block(), 4096, 64, 7, 0xfeed).expect("room for the entry");
+        unsafe { std::ptr::write_bytes(d.block().ptr::<u8>(at), 0x5a, 4096) };
         let slab_len = d.slab_len();
         let sealed = d.seal();
         assert_eq!(live(), before, "the seal takes it out of the budget");
