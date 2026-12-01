@@ -297,3 +297,13 @@ export function compactGate(rawBytes: number, document: { clauses?: unknown }): 
     metrics,
   };
 }
+
+/**
+ * compact, for a port written in `.rerail`: its documents' bytes against the same flag. The expansion checks read a JSON
+ * document's clauses; a `.rerail` rule states a relation once and the engine joins it, so there is no written-out
+ * product of cases to measure, and its size is reported only.
+ */
+export function rerailCompactGate(rawBytes: number): Check[] {
+  const over = rawBytes > SIZE_FLAG_BYTES;
+  return [{ id: "size", ok: true, detail: `${rawBytes} bytes of .rerail, ${over ? "over" : "under"} the ${SIZE_FLAG_BYTES}-byte flag` }];
+}

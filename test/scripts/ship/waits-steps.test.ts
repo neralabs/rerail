@@ -50,5 +50,8 @@ describe("rule edits", () => {
   it("changes only the rule's description", () => {
     const before = { id: "r", description: "Avoid any.", clauses: [{ id: "c" }] };
     expect(JSON.parse(editRuleDocument(JSON.stringify(before)))).toEqual({ ...before, description: "Avoid any. (edited)" });
+    const rerail = '.policy "r" revision 2\n.description "Avoid \\"any\\"."\n.language typescript\n\nr(x) :- x.\n';
+    expect(editRuleDocument(rerail)).toBe('.policy "r" revision 2\n.description "Avoid \\"any\\". (edited)"\n.language typescript\n\nr(x) :- x.\n');
+    expect(() => editRuleDocument('.policy "r" revision 2\n')).toThrow(/no description/);
   });
 });

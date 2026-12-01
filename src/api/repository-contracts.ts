@@ -12,9 +12,9 @@ import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 import { conversationRuleSchema } from "../engine/catalog/rule-schema.js";
 import { engineRegexIssues, type RegexIssue } from "../engine/catalog/rule-regexes.js";
 import { EngineUnavailableError } from "../engine/code-rule/code-rule-compile.js";
-import { RULE_APPROVAL_SUBJECTS, RULE_KINDS } from "../engine/storage/schema.js";
+import { RULE_KINDS } from "../engine/storage/schema.js";
 import { conversationRulesEnabled, experimentOffMessage } from "../engine/experimental-features.js";
-import type { RerailRule } from "../engine/catalog/rerail-rules/rerail-rule.js";
+import type { RerailRule, RerailRuleDocument } from "../engine/catalog/rerail-rules/rerail-rule.js";
 import type { RuleDocument } from "../engine/catalog/rule-store.js";
 
 const START_STATES = ["started", "stopped", "not-set-up"] as const;
@@ -76,16 +76,7 @@ export const deciderSchema = z.discriminatedUnion("by", [
   z.object({ by: z.literal("repository"), folder: z.string(), target: z.enum(RULE_SETTING_TARGET_KINDS) }).strict(),
   z.object({ by: z.literal("pack-start"), packId: z.string() }).strict(),
   z.object({ by: z.literal("rule-default") }).strict(),
-  z.object({ by: z.literal("awaiting-approval") }).strict()
-    .describe("The rule's content waits for a person's approval, so it runs in Log whatever its settings say."),
 ]);
-
-/** What a person approves, the rule by its id or its pack by package name, at the digest of its content. */
-export const approvalSubjectSchema = z.object({
-  kind: z.enum(RULE_APPROVAL_SUBJECTS).describe("rule: the rule's own content; pack: everything its pack ships, at its version."),
-  id: z.string().describe("The rule's id, or the pack's package name."),
-  digest: z.string().describe("The digest of the content: approval holds for this content only, and an edit waits again."),
-}).strict();
 
 /**
  * The code of a conversation rule kept while this daemon runs without conversation rules: listed, never checked, as
@@ -123,22 +114,35 @@ export function inactiveOf(kind: string, rule: unknown, notRun?: string | null):
   return inactive === undefined ? {} : { inactive };
 }
 
-/** A rule written in `.rerail`, as the API returns it: what the engine reads from the file, and its text. */
+/** One of a `.rerail` rule's files as the API returns it: its language, scope and text. */
+const rerailDocumentBodyShape = {
+  language: z.string().nullable(),
+  scope: z.object({ include: z.array(z.string()), exclude: z.array(z.string()) }).strict(),
+  source: z.string().describe("The text of the rule's .rerail file."),
+};
+const rerailDocumentBodySchema = z.object(rerailDocumentBodyShape).strict();
+
+/** A rule written in `.rerail`, as the API returns it: what the engine reads from its files, and their text. */
 export const rerailRuleBodySchema = z.object({
   id: z.string(),
   revision: z.number().int(),
   mode: z.enum(RULE_MODES).describe("The mode the file's .mode names; the effective mode is the record's own mode."),
   description: z.string().nullable(),
-  language: z.string().nullable(),
-  scope: z.object({ include: z.array(z.string()), exclude: z.array(z.string()) }).strict(),
+  ...rerailDocumentBodyShape,
   codes: z.array(z.string()).describe("The violation codes the rule reports."),
-  source: z.string().describe("The text of the rule's .rerail file."),
-}).strict().describe("A rule written in .rerail: a rule pack's, one created by you (rerail rules add <file>.rerail), or one in a checkout's .rerail/rules. It takes no options.");
+  options: z.array(z.string()).describe("The options the rule reads, by name: a setting's config gives a pack rule's values."),
+  parts: z.array(rerailDocumentBodySchema).describe("The rule's other .rerail files, each in a language of its own: one rule."),
+}).strict().describe("A rule written in .rerail: a rule pack's, one created by you (rerail rules add <file>.rerail), or one in a checkout's .rerail/rules.");
 
-/** `rule` as the API returns it: everything but where the file and its includes are on this computer. */
+/** A `.rerail` file of a rule as the API returns it: everything but where it and its includes are on this computer. */
+function rerailDocumentBody({ language, scope, source }: RerailRuleDocument): z.infer<typeof rerailDocumentBodySchema> {
+  return { language, scope: { include: [...scope.include], exclude: [...scope.exclude] }, source };
+}
+
+/** `rule` as the API returns it: everything but where its files and their includes are on this computer. */
 export function rerailRuleBody(rule: RerailRule): z.infer<typeof rerailRuleBodySchema> {
-  const { id, revision, mode, description, language, scope, codes, source } = rule;
-  return { id, revision, mode, description, language, scope: { include: [...scope.include], exclude: [...scope.exclude] }, codes: [...codes], source };
+  const { id, revision, mode, description, codes, options, parts } = rule;
+  return { id, revision, mode, description, ...rerailDocumentBody(rule), codes: [...codes], options: [...options], parts: parts.map(rerailDocumentBody) };
 }
 
 /**
@@ -184,9 +188,7 @@ const effectiveRuleBase = {
     .describe("Epoch milliseconds the attachment that brings the rule in (its pack, or the rule itself) was added at this folder."),
   updatedAt: z.number().int().nullable().describe("Epoch milliseconds a rule created by you was last edited; null for rules by Rerail."),
   copiedFromRuleId: z.string().nullable()
-    .describe("The rule a rule created by you is an edited copy of (a By Rerail rule, or your approved rule a coding agent edited); approving the copy turns that rule off where the copy is added. Null for any other rule."),
-  approval: z.object({ subject: approvalSubjectSchema, approved: z.boolean() }).strict().optional()
-    .describe("Present for a rule Rerail did not publish (created by you, in a worktree's .rerail/rules, or in a third party's or a folder's pack): until a person approves its content it runs in Log."),
+    .describe("The By Rerail rule a rule created by you is an edited copy of; making the copy turned that rule off where the copy is added. Null for any other rule."),
 };
 export const effectiveRuleSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("code"), rule: codeRuleSchema, ...effectiveRuleBase, ...inactiveField }).strict(),
@@ -264,7 +266,7 @@ export const attachmentRecordSchema = z.object({
 const libraryRuleBase = {
   revision: z.number().int().positive(),
   payloadHash: z.string(),
-  copiedFromRuleId: z.string().nullable().describe("The rule this rule is an edited copy of: a By Rerail rule, or your approved rule a coding agent edited."),
+  copiedFromRuleId: z.string().nullable().describe("The By Rerail rule this rule is an edited copy of."),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 };
@@ -321,7 +323,7 @@ export const libraryUpsertResultSchema = z.object({
   rule: libraryRuleRecordSchema,
   copiedFromRuleId: z.string().nullable().describe("Set when the write edited a By Rerail rule and stored a copy instead."),
   attached: z.object({ repositoryKey: z.string(), folders: z.array(z.string()) }).strict().nullable()
-    .describe("Where the rule (or the copy) was added; a copy switches the original off there once it is approved."),
+    .describe("Where the rule (or the copy) was added; a copy switches the original off there."),
   ...blockNoteShape,
 }).strict();
 

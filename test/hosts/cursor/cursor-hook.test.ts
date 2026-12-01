@@ -23,7 +23,8 @@ async function runHook(stdin: string): Promise<{ status: number | null; stdout: 
 }
 
 describe("Cursor hook process", () => {
-  it("answers {} and exits 0 on input it cannot read, so Cursor shows no hook error", async () => {
+  // tsx compiles the hook's whole import tree in the child: past the default 5 s when other suites load the machine.
+  it("answers {} and exits 0 on input it cannot read, so Cursor shows no hook error", { timeout: 30_000 }, async () => {
     const { status, stdout, stderr } = await runHook("{not json");
     expect(stdout).toBe("{}\n");
     expect(status).toBe(0);

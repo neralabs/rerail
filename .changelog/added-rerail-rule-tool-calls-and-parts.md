@@ -1,0 +1,1 @@
+A rule pack's rule written in `.rerail` can now read your coding agent's tool calls, steering at a call as a JSON tool-call rule does, and one rule can be several `.rerail` files, one a language, listed as its `parts` in `pack.json`: you turn it on, off or to a mode as one rule. Such a pack needs Rerail 0.2.3.

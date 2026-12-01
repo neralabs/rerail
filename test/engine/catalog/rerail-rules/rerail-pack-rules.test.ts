@@ -13,7 +13,6 @@ import type * as RrRunner from "../../../../src/engine/rr/rr-runner.js";
 import { keptRerailDescriber } from "../../../../src/engine/catalog/rerail-rules/kept-rerail-descriptions.js";
 import { packCompileChecks, PACK_COMPILE_CHECKS_FILE } from "../../../../src/engine/catalog/pack-compile-checks.js";
 import type { RerailDescription } from "../../../../src/engine/catalog/rerail-rules/rerail-rule.js";
-import { packApprovalDigest } from "../../../../src/engine/catalog/rule-approval.js";
 import { catalogDigest, loadRuleCatalog, readRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
 import { setRuleSetting } from "../../../../src/engine/catalog/rule-configuration.js";
 import { readRulePack } from "../../../../src/engine/catalog/rule-packs.js";
@@ -92,7 +91,7 @@ describe("a pack's rules written in .rerail", { timeout: CHILD_TIMEOUT }, () => 
     expect(catalog.sources.has("rr-sample-print-call")).toBe(false);
   });
 
-  it("moves the rule's, the pack's and the approval's digests with a file the rule includes, and only that rule's", () => {
+  it("moves the rule's and the pack's digests with a file the rule includes, and only that rule's", () => {
     const directory = samplePack();
     const before = readRuleCatalog([directory]);
     appendFileSync(join(directory, LIBRARY), "// an edit\n");
@@ -101,7 +100,6 @@ describe("a pack's rules written in .rerail", { timeout: CHILD_TIMEOUT }, () => 
     expect(digest(after, "rr-sample-print-call")).not.toBe(digest(before, "rr-sample-print-call"));
     expect(digest(after, "rr-sample-assert")).toBe(digest(before, "rr-sample-assert"));
     expect(after.digest).not.toBe(before.digest);
-    expect(packApprovalDigest(after, after.packs.get("rr-sample")!)).not.toBe(packApprovalDigest(before, before.packs.get("rr-sample")!));
   });
 
   it("keeps the rule's digest wherever the pack is installed", () => {
@@ -110,15 +108,14 @@ describe("a pack's rules written in .rerail", { timeout: CHILD_TIMEOUT }, () => 
     expect(catalogDigest([there])).toBe(catalogDigest([here]));
   });
 
-  it("reads an installed pack again when a file its .rerail rule includes changes, so the edit waits for approval", () => {
-    // A folder install runs in Log until approved; the runner reads the files from disk, so the catalog must see an edit.
+  it("reads an installed pack again when a file its .rerail rule includes changes", () => {
+    // The runner reads the files from disk, so the catalog must see an edit.
     const installed = installPackDirectory(samplePack(), "rr-sample");
     const before = loadRuleCatalog();
     appendFileSync(join(installed, LIBRARY), "// an edit\n");
     const after = loadRuleCatalog();
     expect(after).not.toBe(before);
     expect(ruleDocumentDigest(after.documents.get("rr-sample-print-call")!)).not.toBe(ruleDocumentDigest(before.documents.get("rr-sample-print-call")!));
-    expect(packApprovalDigest(after, after.packs.get("rr-sample")!)).not.toBe(packApprovalDigest(before, before.packs.get("rr-sample")!));
     expect(loadRuleCatalog()).toBe(after);
   });
 
@@ -180,7 +177,7 @@ describe("the engine's readings kept between processes", () => {
   /** A reading of `path` as the engine gives one, with the rule file and the library file it includes. */
   const reading = (directory: string, path: string): RerailDescription => ({
     path, ok: true, id: "rr-sample-print-call", revision: 1, description: null, mode: "steer", language: "python",
-    scope: { include: ["**/*.py"], exclude: [], text: [], toolCalls: false }, codes: ["P001"], tests: 1, suppresses: false, fixes: false,
+    scope: { include: ["**/*.py"], exclude: [], text: [], toolCalls: false, calls: null }, codes: ["P001"], tests: 1, violations: [{ name: "P001", suppress: [], fixes: [] }], options: [], listOptions: [], anyOption: false, runSettings: ["inputFiles"], optionTakes: [],
     files: [path, join(directory, LIBRARY)].map(file => ({ path: file, sha256: sha256(file) })),
   });
 
@@ -214,7 +211,7 @@ describe("the engine's readings kept between processes", () => {
 });
 
 describe("the checkout catalog's .rerail rules", { timeout: CHILD_TIMEOUT }, () => {
-  it("places each active .rerail rule per folder for the .rerail runner, and refuses options for one", () => {
+  it("places each active .rerail rule per folder for the .rerail runner, and refuses an option its rules do not read", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "rerail-rr-checkout-")));
     temporary.push(root);
     execFileSync("git", ["init", "--quiet"], { cwd: root });
@@ -227,15 +224,15 @@ describe("the checkout catalog's .rerail rules", { timeout: CHILD_TIMEOUT }, () 
     try {
       const catalog = catalogs.catalog(root);
       expect(catalog.snapshot().codeRules).toEqual([]);
-      expect(catalog.snapshot().rerailRules.map(({ id, path, scope, language, placement }) => ({ id, path, scope, language, placement }))).toEqual([
-        { id: "rr-sample-assert", path: join(installed, "rules", "rr-sample-assert.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python", placement: [{ folder: "", mode: "steer" }] },
-        { id: "rr-sample-deprecated-call", path: join(installed, "rules", "rr-sample-deprecated-call.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python", placement: [{ folder: "", mode: "steer" }] },
-        { id: "rr-sample-print-call", path: join(installed, "rules", "rr-sample-print-call.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python", placement: [{ folder: "", mode: "steer" }] },
+      expect(catalog.snapshot().rerailRules.map(({ id, documents, placement }) => ({ id, documents, placement }))).toEqual([
+        { id: "rr-sample-assert", documents: [{ path: join(installed, "rules", "rr-sample-assert.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }], placement: [{ folder: "", mode: "steer" }] },
+        { id: "rr-sample-deprecated-call", documents: [{ path: join(installed, "rules", "rr-sample-deprecated-call.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }], placement: [{ folder: "", mode: "steer" }] },
+        { id: "rr-sample-print-call", documents: [{ path: join(installed, "rules", "rr-sample-print-call.rerail"), scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }], placement: [{ folder: "", mode: "steer" }] },
       ]);
       expect(catalog.status.ruleCount).toBe(3);
       const printCall = catalog.snapshot().rerailRules.find(entry => entry.id === "rr-sample-print-call")!;
       const printCallFile = join(installed, "rules", "rr-sample-print-call.rerail");
-      expect(printCall.files[0]).toEqual({ path: printCall.path, sha256: createHash("sha256").update(readFileSync(printCallFile)).digest("hex") });
+      expect(printCall.files[0]).toEqual({ path: printCall.documents[0]!.path, sha256: createHash("sha256").update(readFileSync(printCallFile)).digest("hex") });
       expect(printCall.files.map(file => file.path)).toContain(realpathSync(join(installed, LIBRARY)));
 
       setRuleSetting(database, { owner: { kind: "repository", repositoryKey: key }, folder: "legacy", targetKind: "rule", targetId: "rr-sample-assert", on: null, mode: "log" });
@@ -247,7 +244,7 @@ describe("the checkout catalog's .rerail rules", { timeout: CHILD_TIMEOUT }, () 
       ]);
       expect(catalog.quarantined()).toEqual([expect.objectContaining({
         ruleId: "rr-sample-print-call",
-        reason: "The repository's config for this rule does not apply: config: rr-sample-print-call is written in .rerail, and options for a rule written in .rerail are not supported yet",
+        reason: "The repository's config for this rule does not apply: config.ceiling: `ceiling` is not an option this rule reads",
       })]);
     } finally {
       catalogs.close();

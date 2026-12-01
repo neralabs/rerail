@@ -1,0 +1,56 @@
+.policy "eslint-no-extra-bind" revision 4
+.description "Remove bind() calls that do nothing because the function is an arrow function or never uses this."
+.language typescript
+.mode steer
+.scope include "**/*"
+
+#include "tsx/eslint-a-functions.rerail"
+//   deparen, static_prop, call_arg, this_frame, this_annotation
+
+// ESLint's no-extra-bind: `.bind(x)` called directly on a function that cannot use it: an arrow, or a
+// function whose own `this` never appears (an arrow inside it shares its `this`; a nested function, a class
+// field's value and a static block have their own, as in ESLint 10).
+//   const f = function () { foo(); }.bind(bar);          → The function binding is unnecessary.
+//   const f = (() => this.x).bind(bar);                  the same
+//   const f = function () { this.foo(); }.bind(bar);     fine
+// Only bind with exactly one argument: more would also fix arguments. No options. Reported at `bind`.
+// The fix removes `.bind(…)` when the argument has no side effects (a literal, a name, `this`, a function)
+// and no comment would be lost.
+.violation no_extra_bind(at: node) code "no-extra-bind" "The function binding is unnecessary."
+    suppress eslint "no-extra-bind"
+    suppress oxlint "no-extra-bind"
+    fix unbind "Remove the unnecessary .bind()"
+no_extra_bind(p) :- bound(f, _, p), (kind(f, "arrow_function") ; !uses_this(f)).
+
+// bound(f, c, p): call c is `f.bind(x)` with one argument that is not a spread; p is the `bind` key.
+.decl bound(f: node, c: node, p: node)
+bound(f, c, p) :- kind(c, "call_expression"), field(c, "function", m), deparen(m, e), static_prop(e, f, "bind"),
+    (kind(f, "function_expression") ; kind(f, "generator_function") ; kind(f, "arrow_function")), count : { call_arg(c, x, i) } = 1, call_arg(c, a, 0), !kind(a, "spread_element"),
+    bind_key(e, p).
+.decl bind_key(e: node, p: node)  // `.bind` gives the name, `["bind"]` the string
+bind_key(e, p) :- kind(e, "member_expression"), field(e, "property", p).
+bind_key(e, p) :- kind(e, "subscript_expression"), field(e, "index", p).
+// uses_this(f): a `this` in bound function f is f's own: no other `this` frame (common's this_frame: a function
+// other than an arrow, a class field's value, a static block) stands between them. A field's computed key is
+// not one:   function () { class C { x = this.y; } }.bind(b)   is reported, `[this.k] = 1` is not.
+// The body starts from bound(f) and within(t, f): a negated relation over the tree alone, `has(f) :-
+// this_owner(_, f)`, held for no f, so `!has(f)` (and `count : { this_owner(_, f) } = 0`) held for every one.
+.decl uses_this(f: node)
+uses_this(f) :- bound(f, _, _), !kind(f, "arrow_function"), kind(t, "this"), !this_annotation(t), within(t, f),
+    !shielded(t, f).
+.decl shielded(t: node, f: node)  // a frame of its own `this` stands between `this` t and f
+shielded(t, f) :- bound(f, _, _), kind(t, "this"), within(t, f), this_frame(r), within(t, r), within(r, f).
+
+// ESLint's fix removes `.bind` (or `?.bind`, `["bind"]`) and the arguments (with a `?.` before them); the function
+// and every parenthesis stay as written: `(() => a).bind(b)()` becomes `(() => a)()`, and
+// `(function () {}.bind)(b)` becomes `(function () {})`.
+unbind(p) :- unbound(c, p, e, o, g), !optional_call(c, _) => replace(e, `$o`), delete(g).
+unbind(p) :- unbound(c, p, e, o, g), optional_call(c, t) => replace(e, `$o`), delete(t), delete(g).
+.decl unbound(c: node, p: node, e: node, o: node, g: node)  // c's fixable parts: member e, its object o, arguments g
+unbound(c, p, e, o, g) :- bound(_, c, p), call_arg(c, a, 0), pure(a), field(c, "function", m), deparen(m, e),
+    field(e, "object", o), field(c, "arguments", g), count : { has(c, k, "comment"), !within(k, o) } = 0.
+.decl optional_call(c: node, t: node)  // the `?.` of `f?.(x)`
+optional_call(c, t) :- unbound(c, _, _, _, _), child(c, t, _), kind(t, "optional_chain").
+.decl pure(a: node)  // ESLint's side-effect-free argument kinds
+pure(a) :- kind(a, k), (k = "string" ; k = "number" ; k = "true" ; k = "false" ; k = "null" ; k = "regex" ;
+    k = "identifier" ; k = "undefined" ; k = "this" ; k = "function_expression" ; k = "generator_function").

@@ -9,7 +9,7 @@ import type { AuditFailure, RepositoryAuditRuleProvenance } from "../audit/audit
 import { folderContains } from "../catalog/repository-model.js";
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
-import type { RrRun } from "./rr-runner.js";
+import { rrRunOptions, rrRunPolicies, type RrRun } from "./rr-runner.js";
 import { leftRun, PROCESS_SLOTS, type RrRunEnd, type RrRunSlots } from "./rr-run-slots.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny } from "./rr-rule-scope.js";
@@ -73,14 +73,14 @@ export class RrAuditRun {
 
   /**
    * The run, made as its child is about to start: a rule whose file changed since the catalog read it is left out,
-   * with a failure, so the child never reads text nobody approved. Undefined with no rule left.
+   * with a failure, so the child never reads text the catalog did not read. Undefined with no rule left.
    */
   #run(): RrRun | undefined {
     const { rules, failures } = unchangedRules(this.#placed);
     this.#rules = rules;
     this.#changed = failures;
     if (rules.length === 0) return undefined;
-    return { root: this.#request.root, policies: rules.map(rule => rule.path), signal: this.#controller.signal };
+    return { root: this.#request.root, policies: rrRunPolicies(rules), options: rrRunOptions(rules), signal: this.#controller.signal };
   }
 
   /** Kills the run: the audit it belongs to ended without it. */

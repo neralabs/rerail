@@ -357,7 +357,7 @@ describe("T4 / C4 recommended rule packs", () => {
     const text = stripAnsi(renderRecommendedPacks({ ...PACKS, packs: [acme, PACKS.packs[1]!] }, "terminal"));
 
     expect(text).toMatch(/^ {2}Acme SQL \(by @acme\)\s+\d+/mu);
-    expect(text).toContain("  △ @acme/rerail-pack-sql is by @acme, not Rerail. Rerail has not reviewed it: its rules run in Log until you approve them (rerail rules approve @acme/rerail-pack-sql), then their steer text reaches the coding agent.");
+    expect(text).toContain("  △ @acme/rerail-pack-sql is by @acme, not Rerail. Rerail has not reviewed it: its rules run as they are set, and their steer text reaches the coding agent.");
     expect(text.match(/not Rerail/gu)).toHaveLength(1);
   });
 

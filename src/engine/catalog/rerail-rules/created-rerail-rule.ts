@@ -3,8 +3,8 @@
  * keeps it as its file's text and the files it includes from beside it (a pack rule's `lib/<name>.rerail`), by their
  * paths relative to it. The `.rerail` runner reads a rule from its files, so each is written out by its content under
  * `created-rules/` beside the database, and the engine reads it there as it reads a pack's rule (`describeRerailRules`):
- * its includes resolve against core's library first, then beside it, and it has the limits a pack's `.rerail` rule has
- * (`unsupportedRerailRule`).
+ * its includes resolve against core's library first, then beside it. It has the limits a pack's `.rerail` rule has
+ * (`unsupportedRerailRule`), and two more ({@link unsupportedOutsidePack}): it reads no tool calls and offers no fix.
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
@@ -108,7 +108,7 @@ export function coreRerailLibrary(): string {
 
 /**
  * Each file `described` includes that is neither below its rule file's folder nor in core's library: a rule created by
- * you stores the first and leaves the second to core, so it can neither keep such a file nor have it approved.
+ * you stores the first and leaves the second to core, so it cannot keep such a file.
  */
 export function includesOutside(described: Pick<RerailDescription, "path" | "files">): string[] {
   const folder = physicalPath(dirname(described.path));
@@ -126,16 +126,6 @@ export function includesOutside(described: Pick<RerailDescription, "path" | "fil
  */
 export function ownRerailFiles(described: Pick<RerailDescription, "path" | "files">): Record<string, string> {
   return Object.fromEntries(ownFilesNow(described).flatMap(file => file.bytes === undefined ? [] : [[file.path, file.bytes.toString("utf8")]]));
-}
-
-/**
- * {@link ownRerailFiles} as the engine read them: undefined where one of them can't be read now, or its bytes are not
- * the ones whose SHA-256 the engine's reading holds, so a person is never shown other text than the one they approve.
- */
-export function ownRerailFilesAsRead(described: Pick<RerailDescription, "path" | "files">): Record<string, string> | undefined {
-  const files = ownFilesNow(described);
-  if (files.some(file => file.bytes === undefined || createHash("sha256").update(file.bytes).digest("hex") !== file.sha256)) return undefined;
-  return Object.fromEntries(files.map(file => [file.path, file.bytes!.toString("utf8")]));
 }
 
 /** Each file `described` reads from beside its rule file, by its `/` path relative to that folder, with its bytes now. */
@@ -156,15 +146,6 @@ function bytesAt(path: string): Buffer | undefined {
   } catch {
     return undefined;
   }
-}
-
-/**
- * `rule` as `rules approve` shows it before a person approves it: as the library stores it, its own files the bytes
- * the engine read ({@link ownRerailFilesAsRead}); undefined where one changed or went since.
- */
-export function shownRerailRuleOf(rule: Pick<RerailRule, "id" | "source" | "path" | "sha256" | "includes">): StoredRerailRule | undefined {
-  const files = ownRerailFilesAsRead({ path: rule.path, files: [{ path: rule.path, sha256: rule.sha256 }, ...rule.includes] });
-  return files === undefined ? undefined : { id: rule.id, source: rule.source, files };
 }
 
 /** `rule` as the library stores it: its file's text and the files it includes from beside it. */
@@ -192,9 +173,21 @@ export function policyIdOf(source: string): string | undefined {
 export type CreatedRerailRuleRead = { readonly ok: true; readonly rule: RerailRule } | { readonly ok: false; readonly reason: string };
 
 /**
+ * Why `described`, a rule outside a pack, cannot run where a pack's could, or undefined. A pack's rule reads tool calls
+ * and offers fixes (decisions 0720, 0721); a rule of yours or a worktree's does neither yet, since your rules' library
+ * and conversation runs take a `.rerail` rule as a code rule without fixes.
+ */
+function unsupportedOutsidePack(described: RerailDescription): string | undefined {
+  if (described.scope.toolCalls) return "a .rerail rule that reads tool calls (.scope tool_calls) is supported only in a rule pack yet";
+  if (described.violations.some(violation => violation.fixes.length > 0)) return "a .rerail rule whose findings carry a fix is supported only in a rule pack yet";
+  return undefined;
+}
+
+/**
  * The engine's reading of `described`'s rule, a rule outside a pack (yours or a worktree's), or why it is refused: the
- * engine's words, a limit a pack's `.rerail` rule has too, or a file it includes outside its folder and core's library
- * ({@link includesOutside}), which `rules approve` would not show. The engine refuses such an include already.
+ * engine's words, a limit a pack's `.rerail` rule has too or one outside a pack ({@link unsupportedOutsidePack}), or a
+ * file it includes outside its folder and core's library ({@link includesOutside}), which the library would not store.
+ * The engine refuses such an include already.
  */
 export function createdRerailRuleOf(described: RrDescription, source: string): CreatedRerailRuleRead {
   if (!described.ok) return { ok: false, reason: described.error };
@@ -202,9 +195,9 @@ export function createdRerailRuleOf(described: RrDescription, source: string): C
   if (outside.length > 0) {
     return { ok: false, reason: `it includes ${outside.join(", ")}, outside its own folder and core's .rerail library: put the file beside the rule, under a folder of its own such as lib/` };
   }
-  const unsupported = unsupportedRerailRule(described, undefined);
+  const unsupported = unsupportedRerailRule(described, undefined) ?? unsupportedOutsidePack(described);
   if (unsupported !== undefined) return { ok: false, reason: unsupported };
-  return { ok: true, rule: rerailRuleOf(described, source) };
+  return { ok: true, rule: rerailRuleOf([{ described, source }]) };
 }
 
 /**

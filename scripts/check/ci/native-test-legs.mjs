@@ -47,7 +47,20 @@ const SELECTED = [
     filters: ["code_rule_dsl::workspace::", "code_rule_dsl::matcher::anchors::", "code_rule_dsl::transducer::"],
     skip: [],
   },
-  { id: "logic-rules", name: "tests, logic rules and converters", filters: ["code_rule_dsl::logic::rr::", "code_rule_dsl::logic::convert::"], skip: [] },
+  {
+    id: "logic-rules",
+    name: "tests, logic rules and converters",
+    filters: ["code_rule_dsl::logic::rr::", "code_rule_dsl::logic::convert::"],
+    skip: ["code_rule_dsl::logic::rr::tests::rule_files_pass_their_own_tests"],
+  },
+  // Every .test block of every rule file, one after another: about 9 of the logic rules leg's 19.5 minutes once every
+  // shipped pack's rules were .rerail (CI run 46678578700), and a slower runner passed the job's 20.
+  {
+    id: "rule-file-tests",
+    name: "tests, rule files' own tests",
+    filters: ["code_rule_dsl::logic::rr::tests::rule_files_pass_their_own_tests"],
+    skip: [],
+  },
   {
     id: "logic",
     name: "tests, logic and typing",

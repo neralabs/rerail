@@ -1,27 +1,11 @@
 use super::*;
 use crate::code_rule_dsl::CodeRuleDslRuntime;
-use crate::code_rule_dsl::test_support::CAPABILITIES;
-use std::path::{Path, PathBuf};
+use crate::code_rule_dsl::test_support::{CAPABILITIES, json_rule_documents};
 
-fn files(directory: &Path, found: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            files(&path, found);
-        } else if path.extension().is_some_and(|e| e == "json") {
-            found.push(path);
-        }
-    }
-}
-
-/// A pack's compiled policies, by file stem.
+/// A pack's compiled policies (`json_rule_documents`), by file stem.
 fn policies(pack: &str) -> Vec<(String, CompiledCodeRuleDsl)> {
     let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../packs").join(pack);
-    let mut paths = Vec::new();
-    files(&root.join("rules"), &mut paths);
-    files(&root.join("candidates/rules"), &mut paths);
-    paths.sort();
-    paths
+    json_rule_documents(&root)
         .into_iter()
         .filter_map(|path| {
             let compiled = CodeRuleDslRuntime::compile(std::fs::read_to_string(&path).ok()?, "json".to_owned(), CAPABILITIES.to_owned()).ok()?;

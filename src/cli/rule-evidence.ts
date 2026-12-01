@@ -453,13 +453,14 @@ function tallySteer(tally: EvidenceTally, event: StoredEvent): void {
 }
 
 function tallyPrompt(tally: EvidenceTally, event: StoredEvent, host: string): void {
-  const { text } = payloadOf(event);
+  const { text, captured } = payloadOf(event);
   if (typeof text !== "string") return;
-  // A session's first prompt states the task; corrections come after the agent has done something.
+  // A session's first prompt states the task; corrections come after the agent has done something. A prompt the host
+  // never sent (`captured: false`) still stands for one, though its text is Rerail's, never the person's words.
   const followUp = tally.tasked.has(event.sessionId);
   tally.tasked.add(event.sessionId);
   tally.prompts += 1;
-  const families = followUp ? correctionFamilies(text) : [];
+  const families = followUp && captured !== false ? correctionFamilies(text) : [];
   if (families.length === 0) return;
   tally.corrections.push({
     sessionId: event.sessionId,

@@ -1,12 +1,16 @@
-// Writes the React pack from react-specs.mjs: each spec's policy, packs/react/rules/<id>.json (ported) or
-// packs/react/candidates/rules/<id>.json (`candidate: true`), and packs/react/conformance.json, the manifest that lists
-// every port (the specs and the hand-written HAND_WRITTEN ports) and the pack's own rules (OWN, written by hand, no
-// upstream). The conformance runner gates the ports under rules/ and scores and reports the candidates without gating
-// them. The documents are listed in scripts/generate/README.md; edit the specs, not the JSON.
+// Writes the React pack from react-specs.mjs: each spec's policy as a JSON document,
+// docs/rule-syntax/packs/react/originals/<id>.json (ported: the JSON original of a shipped rule, which the pack ships as
+// its hand-written translation, packs/react/rules/<id>.rerail) or packs/react/candidates/rules/<id>.json
+// (`candidate: true`), and packs/react/conformance.json, the manifest that lists every port (the specs and the
+// hand-written HAND_WRITTEN ports, each ported one by its .rerail document) and the pack's own rules (OWN, written by
+// hand, no upstream). The conformance runner gates the ports under rules/ and scores and reports the candidates without
+// gating them. The documents are listed in scripts/generate/README.md; edit the specs, not the JSON. A change to an
+// original is carried into its translation by hand.
 // Each violation carries the suppression comments its rule honours: `eslint-disable` for the upstream rule, Oxlint
 // 1.88.0's for a rule its `react` plugin implements (OXLINT_REACT), and Biome's for the rules Biome marks the same
 // (conformance/biome-same-sources.generated.ts, which scripts/generate/packs/biome-suppression.mjs writes). A document
-// keeps its committed revision when nothing else changes; a shipped one (rules/) that changes gets the next revision.
+// keeps its committed revision when nothing else changes; a shipped one (an original) that changes gets the next
+// revision.
 // Score: node --import tsx conformance/languages/cli.ts --pack react [--fixtures]
 // Usage (from the repository root): node scripts/generate/packs/react-policies.mjs
 // Run offline by a maintainer, never in CI.
@@ -16,8 +20,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { BIOME_SAME_SOURCES } from "../../../conformance/biome-same-sources.generated.ts";
 import { HAND_WRITTEN, OWN, SPECS } from "./react-specs.mjs";
 
-const PACK_DIRECTORY = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packs", "react");
-const CANDIDATES = join(PACK_DIRECTORY, "candidates");
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const PACK_DIRECTORY = join(ROOT, "packs", "react");
+const ORIGINALS = join(ROOT, "docs", "rule-syntax", "packs", "react", "originals");
+const CANDIDATES = join(PACK_DIRECTORY, "candidates", "rules");
 // The pack's tool pins, which its upstream generators share; loaded by path, as the react recipe reads them
 // (scripts/pack-data/recipes/react.ts), since no shared script imports a pack's harness (structure metric #15).
 const { PINS } = await import(pathToFileURL(join(PACK_DIRECTORY, "upstream", "common.mjs")).href);
@@ -110,13 +116,13 @@ function revised(next, committed, shipped) {
 }
 
 for (const spec of SPECS) {
-  const directory = join(spec.candidate ? CANDIDATES : PACK_DIRECTORY, "rules");
-  const other = join(spec.candidate ? PACK_DIRECTORY : CANDIDATES, "rules", `${spec.id}.json`);
+  const directory = spec.candidate ? CANDIDATES : ORIGINALS;
+  const other = join(spec.candidate ? ORIGINALS : CANDIDATES, `${spec.id}.json`);
   const path = join(directory, `${spec.id}.json`);
   const committed = [path, other].filter(existsSync).map(file => JSON.parse(readFileSync(file, "utf8")))[0];
   mkdirSync(directory, { recursive: true });
   writeFileSync(path, `${JSON.stringify(revised(document(spec), committed, !spec.candidate), null, 2)}\n`);
-  // A spec that moves between candidates/rules/ and rules/ leaves no copy behind.
+  // A spec that moves between candidates/rules/ and the originals leaves no copy behind.
   rmSync(other, { force: true });
 }
 
@@ -127,7 +133,7 @@ const TOOLS = ["eslint-plugin-react", "eslint-plugin-react-hooks"];
 const port = spec => ({
   id: spec.id,
   upstream: { tool: spec.tool, rule: spec.upstream },
-  policy: `${spec.candidate ? "candidates/" : ""}rules/${spec.id}.json`,
+  policy: spec.candidate ? `candidates/rules/${spec.id}.json` : `rules/${spec.id}.rerail`,
   capabilities: spec.capabilities,
   match: spec.match,
 });
