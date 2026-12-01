@@ -1650,32 +1650,45 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       this.#controlsUnread(error);
       return;
     }
-    let read = true;
+    const reads = new Set<boolean | undefined>();
     for (const [sessionId, state] of this.#sessions) {
-      if (state.controlsVersion !== version) read = this.#readControls(sessionId, version) && read;
+      if (state.controlsVersion !== version) reads.add(this.#readControls(sessionId, state, version));
     }
-    if (read) this.#controlsReadAgain();
+    // A tick that read no session leaves the causes standing: the session whose read failed may have closed since.
+    if (reads.has(true) && !reads.has(false)) this.#controlsReadAgain();
   }
 
-  /** `#scheduleAuditRequests` for the control timer: false, with the error in the daemon's log, when it throws. */
-  #readControls(sessionId: string, version: number): boolean {
+  /**
+   * `#scheduleAuditRequests` for the control timer, the read and what applies its settings each under its own catch:
+   * true once the session took its settings, false when either threw, with the error in the daemon's log, and undefined
+   * for a session that takes none now.
+   */
+  #readControls(sessionId: string, state: RuntimeSessionState, version: number): boolean | undefined {
+    if (state.closed || state.ownerClaim === undefined) return undefined;
+    let settings: CheckoutAuditSettings;
     try {
-      this.#scheduleAuditRequests(sessionId, version);
-      return true;
+      settings = this.#workspaceSettings(state);
     } catch (error) {
       this.#controlsUnread(error);
+      return false;
+    }
+    try {
+      this.#applyControls(sessionId, state, settings, version);
+      return true;
+    } catch (error) {
+      this.#controlsNotApplied(error);
       return false;
     }
   }
 
   /**
    * Writes why the control timer could not read to the daemon's log, once for each cause until a tick reads again;
-   * a database this build can no longer open goes to `onDatabaseRefused` instead (`#refusedDatabase`).
+   * a database this build can no longer open goes to `onDatabaseRefused` instead (`#refusedDatabase`). Only a new cause
+   * reads the file's version for that: one that stands costs no such read at each tick.
    */
   #controlsUnread(error: unknown): void {
-    if (this.#refusedDatabase()) return;
     const cause = controlErrorCause(error);
-    if (this.#controlErrors.has(cause)) return;
+    if (this.#controlErrors.has(cause) || this.#refusedDatabase()) return;
     this.#controlErrors.add(cause);
     const message = error instanceof Error ? error.message : String(error);
     // On one line: a validation error's message spans several.
@@ -1696,7 +1709,19 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     return true;
   }
 
-  /** Says once in the daemon's log that the control timer reads again, after a tick that met no error. */
+  /**
+   * Writes an error thrown as a session took the settings it read (its steer strategy, its evaluator's settings) to the
+   * daemon's log in its own words and with its stack, once for each cause until a tick reads again: the read worked, so
+   * the fault is this build's, and its stack locates it.
+   */
+  #controlsNotApplied(error: unknown): void {
+    const cause = `applying ${controlErrorCause(error)}`;
+    if (this.#controlErrors.has(cause)) return;
+    this.#controlErrors.add(cause);
+    process.stderr.write(`rerail daemon: could not apply the scan settings for ${this.#workspaceRoot}: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  }
+
+  /** Says once in the daemon's log that the control timer reads again, after a tick that read a session and met no error. */
   #controlsReadAgain(): void {
     if (this.#controlErrors.size === 0) return;
     this.#controlErrors.clear();
@@ -3517,19 +3542,30 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     state.eventDeliveries.set(sample.eventId, [...state.eventDeliveries.get(sample.eventId) ?? [], delivery]);
   }
 
-  /**
-   * Internal testing: explicit audit requests, the work behind `rerail scan` and `audit_requests_create`. `version` is
-   * the database's `data_version` the control timer read; the session counts as read at it once its queue is claimed
-   * from, and a session busy with a request is read again on the next tick.
-   */
-  #scheduleAuditRequests(sessionId: string, version?: number): void {
+  /** Internal testing: explicit audit requests, the work behind `rerail scan` and `audit_requests_create`. */
+  #scheduleAuditRequests(sessionId: string): void {
     const state = this.#sessions.get(sessionId);
     if (state === undefined || state.closed || state.ownerClaim === undefined) return;
-    // Read by the folder as the session spelt it and the repository it was recorded in, the facts its row holds, never
-    // through the row: another program can remove a running session's row (a database put back from a copy), and
-    // neither the control timer nor the session's events need it. The session's next recorded event puts the row back,
-    // and this runtime's claim on the session with it (`#claimAgain`).
-    const settings = this.#controls.getWorkspaceSettings(state.descriptor.cwd, this.#repositoryKey(state.checkout)) ?? this.#auditSettings;
+    this.#applyControls(sessionId, state, this.#workspaceSettings(state));
+  }
+
+  /**
+   * The scan settings saved for the session's folder, else the runtime's. Read by the folder as the session spelt it and
+   * the repository it was recorded in, the facts its row holds, never through the row: another program can remove a
+   * running session's row (a database put back from a copy), and neither the control timer nor the session's events
+   * need it. The session's next recorded event puts the row back, and this runtime's claim on the session with it
+   * (`#claimAgain`).
+   */
+  #workspaceSettings(state: RuntimeSessionState): CheckoutAuditSettings {
+    return this.#controls.getWorkspaceSettings(state.descriptor.cwd, this.#repositoryKey(state.checkout)) ?? this.#auditSettings;
+  }
+
+  /**
+   * Hands `settings` to the session and starts its queued audit requests. `version` is the database's `data_version` the
+   * control timer read; the session counts as read at it once its queue is claimed from, and a session busy with a
+   * request is read again on the next tick.
+   */
+  #applyControls(sessionId: string, state: RuntimeSessionState, settings: CheckoutAuditSettings, version?: number): void {
     state.steerStrategy = effectiveSteerStrategy(settings);
     state.codeRuleBridge?.updateSettings(settings);
     if (state.auditRequestWork !== undefined) return;

@@ -228,18 +228,20 @@ describe("the engine service's runtimes", () => {
   // The idle sweep runs on a timer, outside any request: a rejection that came out of it reached Node unhandled and
   // ended the daemon, with every session it held. Its steps report their own failures; a clock that cannot be read
   // throws where none of them catches.
-  it("writes an idle sweep that failed to the daemon's log, and the daemon goes on", async () => {
+  // What comes this far is most likely a fault of Rerail's own, so its line carries the stack that locates it.
+  it("writes an idle sweep that failed to the daemon's log with its stack, and the daemon goes on", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
       const { first, start, clock } = await twoCheckouts(undefined);
       await start("a", first);
+      const unreadable = new Error("the clock could not be read");
       Object.defineProperty(clock, "now", { get: () => {
-        throw new Error("the clock could not be read");
+        throw unreadable;
       } });
       const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       await vi.advanceTimersByTimeAsync(MINUTE);
       expect(stderr.mock.calls.map(([text]) => String(text)).filter(text => text.includes("idle sessions")))
-        .toEqual(["rerail daemon: the sweep of idle sessions failed: the clock could not be read\n"]);
+        .toEqual([`rerail daemon: the sweep of idle sessions failed: ${unreadable.stack}\n`]);
     } finally {
       vi.useRealTimers();
     }
@@ -1888,6 +1890,34 @@ describe("the engine service's idle close", () => {
     expect([endedAt(otherDatabase, "o"), ownedLive(otherDatabase, "o")]).toEqual([clock.now, false]);
     await service.ingest({ kind: "user-prompt", eventId: "o:back", sessionId: "o", session, text: "back" }, configuration);
     expect([endedAt(otherDatabase, "o"), ownedLive(otherDatabase, "o")]).toEqual([null, true]);
+  });
+
+  // Only a refusal of the service's own database stops the daemon: a runtime an event's configuration puts over another
+  // file writes that file's failed reads to the daemon's log and goes on.
+  it("leaves onDatabaseRefused alone when a newer Rerail raised the floor of another database a runtime records in", async () => {
+    const refused = vi.fn<(refusal: string) => void>();
+    const { service, databasePath } = await idleService({ onDatabaseRefused: refused });
+    const elsewhere = join(dirname(databasePath), "elsewhere");
+    const checkout = join(elsewhere, "repo");
+    await mkdir(checkout, { recursive: true });
+    const otherDatabase = join(elsewhere, "rerail.sqlite");
+    startTestRepository(checkout, otherDatabase);
+    const configuration = { storageRoot: join(elsewhere, "state"), modelPath: resolve("model"), databasePath: otherDatabase, workspaceRoot: checkout };
+    await service.ingest({ kind: "session-start", eventId: "o:start", session: { host: "claude-code", sessionId: "o", cwd: checkout } }, configuration);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const unread = () => stderr.mock.calls.map(([text]) => String(text)).filter(text => text.startsWith("rerail daemon: could not read the scan settings for "));
+    const later = new Database(otherDatabase);
+    const floor = Number(later.pragma("user_version", { simple: true }));
+    try {
+      later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next; PRAGMA user_version = 1000;");
+      await vi.waitFor(() => expect(refused.mock.calls.length + unread().length).toBeGreaterThan(0), { timeout: 10_000 });
+      expect({ refused: refused.mock.calls, unread: unread() }).toEqual({ refused: [], unread: [expect.stringContaining("no such column")] });
+    } finally {
+      // Put back, so the service's close ends the session over that file as it ends any other.
+      later.exec(`ALTER TABLE audit_settings RENAME COLUMN settings_json_next TO settings_json; PRAGMA user_version = ${floor};`);
+      later.close();
+      stderr.mockRestore();
+    }
   });
 
   // A close whose runtime fails to close leaves that runtime's sessions open and owned. The close removed its lock's file

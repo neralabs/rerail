@@ -565,6 +565,33 @@ describe("NativeSessionServer request boundary", () => {
       later.close();
     }
   }, 30_000);
+
+  // Only a refusal of the daemon's own database stops it: a session whose start names another file runs over that file
+  // alone, and a newer Rerail that raised that file's floor leaves the daemon serving every other session.
+  it("leaves onDatabaseRefused alone when a newer Rerail raised the floor of another database a session names, and writes that session's failed read once", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-native-server-"));
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    const otherDatabase = join(root, "other.sqlite");
+    startTestRepository(root, otherDatabase);
+    const refused = vi.fn<(refusal: string) => void>();
+    const opened = new NativeSessionServer({ workspaceRoot: root, modelPath: resolve("model"), databasePath: join(root, "rerail.sqlite"), onDatabaseRefused: refused });
+    server = opened;
+    const session = { workspaceRoot: root, sessionId: "s", host: "omp" as const };
+    await opened.handle({ ...session, operation: "initialize", entries: [], input: { databasePath: otherDatabase } });
+    await opened.handle({ ...session, operation: "await-code-rules" });
+    const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const unread = () => said.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith("rerail daemon: could not read the scan settings for "));
+    const later = new Database(otherDatabase);
+    try {
+      later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next; PRAGMA user_version = 1000;");
+      await vi.waitFor(() => expect(refused.mock.calls.length + unread().length).toBeGreaterThan(0), { timeout: 15_000 });
+      expect({ refused: refused.mock.calls, unread: unread() }).toEqual({ refused: [], unread: [expect.stringContaining("no such column")] });
+      await expect(opened.close()).resolves.toBeUndefined();
+    } finally {
+      said.mockRestore();
+      later.close();
+    }
+  }, 30_000);
 });
 
 describe("native sessions at rest", () => {

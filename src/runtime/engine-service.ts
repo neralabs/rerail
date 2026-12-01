@@ -746,9 +746,12 @@ async function sweepIdle(state: EngineRoutingState, options: EngineServiceOption
   await Promise.all([state.kept.sweep(), sweepSessions(state, idleMs, options.now ?? Date.now, databasePath)]);
 }
 
-/** Writes an idle sweep's failure that none of its steps reported to the daemon's log; the next sweep runs as ever. */
+/**
+ * Writes an idle sweep's failure that none of its steps reported to the daemon's log, with its stack: what comes this
+ * far is most likely a fault of this build, which the stack locates. The next sweep runs as ever.
+ */
 function reportIdleSweepFailure(error: unknown): void {
-  process.stderr.write(`rerail daemon: the sweep of idle sessions failed: ${error instanceof Error ? error.message : String(error)}\n`);
+  process.stderr.write(`rerail daemon: the sweep of idle sessions failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
 }
 
 /**
