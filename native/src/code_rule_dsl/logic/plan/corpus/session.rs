@@ -56,7 +56,7 @@ pub struct Handle {
     generation: u64,
     session: Arc<parking_lot::Mutex<Session>>,
     /// The exports each phase's readers in this session's runs read (`phases::run_phase`, decision 0728), by the
-    /// phase's key, each with the last batch that read it: a run of a batch makes them all at once, so the next batch's
+    /// phase's key, each with the last check that read it: a run of a batch makes them all at once, so the next check's
     /// runs of it are one run of one program. Outside the lock: a phase runs inside its reader's run, which holds it.
     phase_exports: Arc<Mutex<PhaseExports>>,
     /// Each policy text's grouping (`rr::grouping`, decision 0728), by the text's digest, with the library files it
@@ -77,12 +77,23 @@ pub(in crate::code_rule_dsl) type PhaseProgram = Arc<(String, crate::code_rule_d
 /// A phase program as a session keeps it: the files it reads, as they read, and its text and program.
 type KeptPhase = (Vec<crate::code_rule_dsl::logic::rr::LibraryFile>, PhaseProgram);
 
-/// The exports a session's phases' readers read (`phase_exports`): the batches begun so far, and by phase, each export
-/// with the last batch that read it.
+/// The exports a session's phases' readers read (`phase_exports`): the checks begun so far (`check`, `batch_begins`),
+/// the checks under way, and by phase, each export with the last check that read it.
 #[derive(Default)]
 struct PhaseExports {
-    batch: u64,
+    checks: u64,
+    checking: usize,
     by_phase: std::collections::HashMap<[u8; 32], std::collections::BTreeMap<String, u64>>,
+}
+
+impl PhaseExports {
+    /// A check begins, unless one is under way: the batches a check runs (a `runRr` request's, one an option group)
+    /// are its own, not checks.
+    fn begin(&mut self) {
+        if self.checking == 0 {
+            self.checks += 1;
+        }
+    }
 }
 
 impl Handle {
@@ -169,23 +180,48 @@ pub(super) fn generation() -> Option<u64> {
 }
 
 /// The exports the phase `phase` names (`phases::Shared`) is to run with in this thread's session: `wanted`, and those
-/// its runs' readers read in this batch or the one before (`batch_begins`), `wanted` now among them: an export no
-/// reader read since (its rule turned off) is no longer made. `wanted` alone outside a session (or in a full run).
+/// its runs' readers read in this check or the one before (`check`), `wanted` now among them: an export no reader read
+/// since (its rule turned off) is no longer made. `wanted` alone outside a session (or in a full run).
 pub fn phase_exports(phase: [u8; 32], wanted: &std::collections::BTreeSet<String>) -> std::collections::BTreeSet<String> {
     let Some(handle) = generation().and_then(|_| BOUND.with(|b| b.borrow().clone())) else { return wanted.clone() };
     let mut kept = handle.phase_exports.lock().expect("the session's phase exports");
-    let batch = kept.batch;
+    let check = kept.checks;
     let exports = kept.by_phase.entry(phase).or_default();
-    exports.extend(wanted.iter().map(|e| (e.clone(), batch)));
-    exports.retain(|_, read| *read + 1 >= batch);
+    exports.extend(wanted.iter().map(|e| (e.clone(), check)));
+    exports.retain(|_, read| *read + 1 >= check);
     exports.keys().cloned().collect()
 }
 
-/// A batch of this thread's session begins (`phases::Batch`): the exports its phases' readers read are counted from it.
+/// A batch of this thread's session begins (`phases::Batch`): a check of its own, outside a check under way (a
+/// command's `run-policies`).
 pub fn batch_begins() {
     if let Some(handle) = BOUND.with(|b| b.borrow().clone()) {
-        handle.phase_exports.lock().expect("the session's phase exports").batch += 1;
+        handle.phase_exports.lock().expect("the session's phase exports").begin();
     }
+}
+
+/// A check of this thread's session, until dropped (`check`): its batches count as one.
+pub struct Check(Option<Handle>);
+
+impl Drop for Check {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.phase_exports.lock().expect("the session's phase exports").checking -= 1;
+        }
+    }
+}
+
+/// A check of this thread's session begins (a `runRr` request, `rr_host::run`): the batches it runs, one an option
+/// group, are one check, so a phase's exports its first group's readers read are not forgotten by its third (decision
+/// 0729 §4). Nothing outside a session.
+pub fn check() -> Check {
+    let handle = BOUND.with(|b| b.borrow().clone());
+    if let Some(handle) = &handle {
+        let mut kept = handle.phase_exports.lock().expect("the session's phase exports");
+        kept.begin();
+        kept.checking += 1;
+    }
+    Check(handle)
 }
 
 /// The grouping this thread's session keeps for the policy text of digest `key`, where `fresh` takes it (its library

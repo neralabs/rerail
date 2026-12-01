@@ -48,9 +48,15 @@ export rows and each file's memo misses written out), first to answer whether an
    `source` (phase 1's `sources.rerail`) read through it. Outside a session each read is its own, as before.
 3. **`Report::cone_inputs` and `cone_digests` are gone.** A pure deletion: `run_observed` went from 6,511 lines and
    2,153 condition tokens (`if`, `&&`, `||`, `for`, `while`, `=>`, `?`) to 6,506 and 2,152.
-4. **A phase runs with the exports its readers read in this batch or the one before** (`session::phase_exports`,
-   `batch_begins`): 0728 §1 remembered every export any reader ever read, so a rule turned off kept its phase making
-   its exports for the session's life.
+4. **A phase runs with the exports its readers read in this check or the one before** (`session::phase_exports`,
+   `session::check`): 0728 §1 remembered every export any reader ever read, so a rule turned off kept its phase making
+   its exports for the session's life. A check is a `runRr` request (`rr_host::run`), whose option groups each run a
+   batch of their own; a batch outside a request (a command's `run-policies`) is a check of its own. Counted by batch
+   at first, a request of three groups whose readers read different exports of a phase forgot its first group's
+   exports by its third, so each group ran the phase with an export set of its own, a program of its own, at every
+   check. The Django pack as three groups (9, 8 and 8 rules, three batches a check, the release CLI's `run-policies`
+   lines in one session): unchanged checks 7.4–8.6 s, 11.1–11.9 s after an edit; with one export set for the
+   check's groups, as `check` keeps it, 2.6 s and 6.3–7.1 s.
 
 ## Measured
 
@@ -94,5 +100,6 @@ Dependency keys by name, what each file looked up of a module, are the route (Ga
 - **The rule tests.** `rule_files_pass_their_own_tests` (the Python and Django packs' and the libraries' `.test`
   blocks): as before.
 - **Tests.** `phases::tests::a_sessions_phase_program_is_read_again_once_its_file_changed` (a session's runs read
-  the edited phase program, as a run of no session does); `session::tests::a_phases_exports_are_those_its_readers_read_since_the_last_batch`
-  (an export no reader read since the last batch is no longer made; another session's are its own).
+  the edited phase program, as a run of no session does); `session::tests::a_phases_exports_are_those_its_readers_read_since_the_last_check`
+  (an export no reader read since the last check is no longer made; a check's three batches are one check, each
+  running the phase with the same exports; another session's are its own).

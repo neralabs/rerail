@@ -68,6 +68,8 @@ fn read(request: &str) -> Result<Request, String> {
 fn ran(request: &Request) -> Result<Outcome, String> {
     // The spans the run's suppressions stage reads are the findings' too: a file is parsed once for both.
     let _shared = super::spans::Shared::enter();
+    // The request is one check of its session, however many option groups it runs (decision 0729 §4).
+    let _check = crate::code_rule_dsl::logic::plan::corpus::session::check();
     // The guests the runs make are recorded, so a finding at a guest's node is placed in its file (decision 0725).
     let made = Recording::start();
     let ran = run_groups(request, &made);
