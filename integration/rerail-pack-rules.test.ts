@@ -174,11 +174,15 @@ function audits(): AuditRecord[] {
   }
 }
 
-/** Waits for the finished audit of a `.rerail` check or run (one that carried `rule`) over `path`. */
-async function rerailAuditOf(path: string, rule = "rr-sample-assert"): Promise<AuditRecord> {
+/**
+ * Waits for the finished audit of a `.rerail` check or run (one that carried `rule`) over `path`; with `sessionId`, one
+ * of that session's, so an earlier test's audit of the same file is not taken for it.
+ */
+async function rerailAuditOf(path: string, rule = "rr-sample-assert", sessionId?: string): Promise<AuditRecord> {
   let found: AuditRecord | undefined;
   await vi.waitFor(() => {
-    found = audits().find(audit => audit.paths.includes(path) && audit.status !== "running" && audit.ruleProvenance.some(entry => entry.ruleId === rule));
+    found = audits().find(audit => audit.paths.includes(path) && audit.status !== "running"
+      && audit.ruleProvenance.some(entry => entry.ruleId === rule) && (sessionId === undefined || audit.sessionId === sessionId));
     expect(found).toBeDefined();
   }, { timeout: 120_000, interval: 250 });
   return found!;
@@ -407,7 +411,7 @@ describe("rules written in .rerail, against a daemon of this build", () => {
       const answer = await session.write("app/slow.py", TOO_COMPLEX);
       expect(contextOf(answer)).not.toContain(`[${COMPLEXITY_RULE}]`);
       await session.endTurn();
-      const audit = await rerailAuditOf("app/slow.py");
+      const audit = await rerailAuditOf("app/slow.py", "rr-sample-assert", "rr-deadline-session");
       expect(audit.status).toBe("failed");
       expect(audit.failures).toEqual(expect.arrayContaining([
         expect.objectContaining({ ruleId: "rr-sample-assert", code: "budget-exceeded", message: expect.stringContaining("RERAIL_RR_DEADLINE_MS") }),
