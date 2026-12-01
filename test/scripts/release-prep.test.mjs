@@ -365,12 +365,65 @@ describe("prepPathRefusal", () => {
 describe("packageJsonRefusal", () => {
   const base = JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a"] }, null, 2);
   it("allows keywords and repository only", () => {
-    expect(packageJsonRefusal(base, JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a", "b"], repository: "r" }, null, 2))).toBeNull();
+    expect(packageJsonRefusal(base, JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a", "b"], repository: "github:neralabs/rerail" }, null, 2))).toBeNull();
     expect(packageJsonRefusal(base, JSON.stringify({ name: "p", version: "1.0.1", keywords: ["a"] }, null, 2))).toMatch(/version/);
   });
   it("names the first other key that differs, including one added or removed", () => {
     expect(packageJsonRefusal(base, JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a"], scripts: {} }))).toMatch(/scripts/);
     expect(packageJsonRefusal(base, JSON.stringify({ version: "1.0.0", keywords: ["a"] }))).toMatch(/name/);
+  });
+
+  const withKey = (key, value) => JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a"], [key]: value });
+  const REPOSITORY = 'package.json `repository` may change only to this repository, https://github.com/neralabs/rerail, in a form npm reads (docs/release.md, "Release pull request")';
+  const KEYWORDS = 'package.json `keywords` must be an array of at most 20 strings of 1 to 50 characters each (docs/release.md, "Release pull request")';
+
+  it("lets repository change only to this repository, in each form npm reads, with a plain relative directory", () => {
+    const urls = ["git+https://github.com/neralabs/rerail.git", "https://github.com/neralabs/rerail", "github:neralabs/rerail"];
+    for (const url of urls) {
+      expect(packageJsonRefusal(base, withKey("repository", url))).toBeNull();
+      expect(packageJsonRefusal(base, withKey("repository", { type: "git", url }))).toBeNull();
+      expect(packageJsonRefusal(base, withKey("repository", { type: "git", url, directory: "packs/php" }))).toBeNull();
+    }
+  });
+
+  it("refuses repository changed to another repository or form, or removed, without echoing it", () => {
+    const refused = [
+      "https://github.com/someone/rerail",
+      "git+https://github.com/neralabs/rerail-fork.git",
+      "https://github.com/neralabs/rerail.git/../other",
+      "github:neralabs/rerail#main",
+      "neralabs/rerail",
+      { type: "git", url: "https://example.com/neralabs/rerail" },
+      { type: "svn", url: "https://github.com/neralabs/rerail" },
+      { url: "https://github.com/neralabs/rerail" },
+      { type: "git", url: "https://github.com/neralabs/rerail", directory: "../other" },
+      { type: "git", url: "https://github.com/neralabs/rerail", directory: "/packs/php" },
+      { type: "git", url: "https://github.com/neralabs/rerail", directory: "packs/./php" },
+      { type: "git", url: "https://github.com/neralabs/rerail", directory: "" },
+      { type: "git", url: "https://github.com/neralabs/rerail", directory: "packs\\php" },
+      { type: "git", url: "https://github.com/neralabs/rerail", bugs: "x" },
+      ["https://github.com/neralabs/rerail"],
+      null,
+      7,
+    ];
+    for (const value of refused) expect(packageJsonRefusal(base, withKey("repository", value)), JSON.stringify(value)).toBe(REPOSITORY);
+    const held = withKey("repository", "github:neralabs/rerail");
+    expect(packageJsonRefusal(held, JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a"] }))).toBe(REPOSITORY);
+  });
+
+  it("leaves a repository it did not change alone, whatever it holds", () => {
+    const odd = withKey("repository", "https://example.com/elsewhere");
+    expect(packageJsonRefusal(odd, odd.replace('["a"]', '["a","b"]'))).toBeNull();
+  });
+
+  it("lets keywords be at most 20 strings of 1 to 50 characters, and refuses any other change, a removal included", () => {
+    expect(packageJsonRefusal(base, withKey("keywords", Array.from({ length: 20 }, (_, index) => `k${index}`)))).toBeNull();
+    expect(packageJsonRefusal(base, withKey("keywords", ["x".repeat(50), "y"]))).toBeNull();
+    expect(packageJsonRefusal(base, withKey("keywords", []))).toBeNull();
+    for (const value of [Array.from({ length: 21 }, (_, index) => `k${index}`), ["x".repeat(51)], [""], ["a", 1], "a", { a: 1 }, null]) {
+      expect(packageJsonRefusal(base, withKey("keywords", value)), JSON.stringify(value)).toBe(KEYWORDS);
+    }
+    expect(packageJsonRefusal(base, JSON.stringify({ name: "p", version: "1.0.0" }))).toBe(KEYWORDS);
   });
 });
 

@@ -186,9 +186,12 @@ hit is named by location only.
   run's Actions caches through the runner's token: the workflow saves none, and the job that pushes restores none.
 - Release prep edits only `CHANGELOG.md`, `README.md`, `context7.json`, Markdown under `docs/` (not
   `docs/rule-syntax/lib/`, which ships with core), `skills/` and `plugins/*/skills/`, each pack's `CHANGELOG.md` and
-  `README.md`, and `keywords` and `repository` in a `package.json`; regular files only. It never adds an entry file to
-  `.changelog/` or `.changeset/`: the Release commit has already moved their entries into the changelogs. The job that
-  pushes refuses any other edit, and the status comment names it.
+  `README.md`, and `keywords` and `repository` in an existing `package.json`; regular files only. `keywords` may
+  become at most 20 strings of 1 to 50 characters each. `repository` may only point at this repository:
+  `git+https://github.com/neralabs/rerail.git`, `https://github.com/neralabs/rerail` or `github:neralabs/rerail`, or
+  an object with `type` `git`, one of those as `url`, and optionally a plain relative `directory`. Removing either key
+  is refused. It never adds an entry file to `.changelog/` or `.changeset/`: the Release commit has already moved their
+  entries into the changelogs. The job that pushes refuses any other edit, and the status comment names it.
 - An edit applies wherever its old text occurs exactly once in the file, even mid-line, so review the release-prep
   commit's diff as well as the status comment.
 - The scrub covers internal ticket ids and old product names only. Customer names, internal names and internal URLs are

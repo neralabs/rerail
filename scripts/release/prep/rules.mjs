@@ -234,15 +234,45 @@ export const prepPathRefusal = (path) =>
     ? null
     : `\`${shown(path)}\` is not a path release prep edits (docs/release.md, "Release pull request")`;
 
-/** The package.json keys release prep may change. */
-const EDITABLE_KEYS = ["keywords", "repository"];
+/** This repository's URL, in each form npm reads a package.json `repository` in. */
+const REPOSITORY_URLS = ["git+https://github.com/neralabs/rerail.git", "https://github.com/neralabs/rerail", "github:neralabs/rerail"];
+
+/** A `repository.directory`: a plain relative path, its segments letters, digits, `.`, `_`, `@` and `-`, never `.` or `..`. */
+const plainDirectory = (directory) => typeof directory === "string" && /^[A-Za-z0-9._@-]+(?:\/[A-Za-z0-9._@-]+)*$/u.test(directory) && !directory.split("/").some((segment) => segment === "." || segment === "..");
+
+/** Whether `value` is a JSON object, not an array or null. */
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** Whether `value` is `{ type: "git", url, directory? }`, its `url` one of REPOSITORY_URLS and its directory plain, with no other key. */
+const repositoryObject = (value) =>
+  Object.keys(value).every((key) => ["type", "url", "directory"].includes(key)) && value.type === "git" && REPOSITORY_URLS.includes(value.url) && (!Object.hasOwn(value, "directory") || plainDirectory(value.directory));
+
+/** Whether `value` is a `repository` naming this repository: one of REPOSITORY_URLS, or an object with one (repositoryObject). */
+const thisRepository = (value) => (typeof value === "string" ? REPOSITORY_URLS.includes(value) : isObject(value) && repositoryObject(value));
+
+/** Whether `value` is a `keywords` npm shows plainly: an array of at most 20 strings of 1 to 50 characters each. */
+const plainKeywords = (value) => Array.isArray(value) && value.length <= 20 && value.every((keyword) => typeof keyword === "string" && [...keyword].length >= 1 && [...keyword].length <= 50);
+
+/** The package.json keys release prep may change, each with what it may change to and why anything else is refused. */
+const EDITABLE_KEYS = {
+  keywords: { allowed: plainKeywords, refusal: "package.json `keywords` must be an array of at most 20 strings of 1 to 50 characters each" },
+  repository: { allowed: thisRepository, refusal: "package.json `repository` may change only to this repository, https://github.com/neralabs/rerail, in a form npm reads" },
+};
+
+const RULE = '(docs/release.md, "Release pull request")';
 
 /**
  * Why release prep may not change a package.json from `before` to `after` (their texts), or null: it names the first
- * key other than `keywords` and `repository` that differs, one added or removed included.
+ * key other than `keywords` and `repository` that differs, one added or removed included; else, of those two, one that
+ * changed to what it may not (EDITABLE_KEYS: a `repository` that is not this repository's, `keywords` that are not at
+ * most 20 short strings), one removed included. A reason never shows the value, which is the agent's: the status
+ * comment is public. A key that did not change is left alone, whatever it holds.
  */
 export function packageJsonRefusal(before, after) {
-  const [was, now] = [before, after].map((text) => Object.fromEntries(Object.entries(JSON.parse(text)).filter(([key]) => !EDITABLE_KEYS.includes(key))));
-  const key = [...new Set([...Object.keys(was), ...Object.keys(now)])].find((name) => JSON.stringify(was[name]) !== JSON.stringify(now[name]));
-  return key === undefined ? null : `package.json \`${shown(key)}\` is not a key release prep edits (docs/release.md, "Release pull request")`;
+  const [was, now] = [before, after].map((text) => JSON.parse(text));
+  const changed = (name) => JSON.stringify(was[name]) !== JSON.stringify(now[name]);
+  const key = [...new Set([...Object.keys(was), ...Object.keys(now)])].find((name) => !Object.hasOwn(EDITABLE_KEYS, name) && changed(name));
+  if (key !== undefined) return `package.json \`${shown(key)}\` is not a key release prep edits ${RULE}`;
+  const refused = Object.entries(EDITABLE_KEYS).find(([name, { allowed }]) => changed(name) && !allowed(now[name]));
+  return refused === undefined ? null : `${refused[1].refusal} ${RULE}`;
 }
