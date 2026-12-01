@@ -17,7 +17,7 @@ import { capped, changelogBullets, commitList, entriesTotal, entryHistory, entry
 import { readChangelogEntries, releaseChangelog } from "../../scripts/release/core.mjs";
 import { releasedPackChangelog } from "../../scripts/release/pack-changelog.mjs";
 import { changesetNotes, readChangesets } from "../../scripts/release/packs.mjs";
-import { LEAD_WORDS, leadWords, notesCheck, notesRefusals } from "../../scripts/release/prep/notes-check.mjs";
+import { LEAD_WORDS, leadWords, notesCheck, notesRefusals, publishedChanged } from "../../scripts/release/prep/notes-check.mjs";
 import { toolRefusal, within } from "../../scripts/release/prep/tool-guard.mjs";
 
 const LOG = ["@aaaaaaaaaa\tAdd a flag (#12)", "src/cli/a.ts", "docs/a.md", "", "@bbbbbbbbbb\tRelease (#11)", "package.json", "", "@cccccccccc\tTidy the tests (#10)", "test/a.test.ts", "", "@dddddddddd\tBump pack data", "packs/php/x.json", ""].join("\n");
@@ -366,6 +366,25 @@ describe("leadWords", () => {
   it("counts the words of the first section's lead, or none without one", () => {
     expect(leadWords("# Changelog\n\n## 0.2.3 (2026-11-30)\n\n0.2.3 brings  two\nfixes.\n\n### Fixed\n\n- x\n")).toBe(4);
     expect(leadWords("# Changelog\n\n## 0.2.3 (2026-11-30)\n\n### Fixed\n\n- x\n")).toBe(0);
+  });
+});
+
+describe("publishedChanged", () => {
+  // Lines: 1 title, 3 0.2.3's heading, 5 its lead, 7 a bullet, 9 0.2.2's heading, 11 its lead, 13 and 14 bullets, 16 0.2.1's heading.
+  const changelog = "# Changelog\n\n## 0.2.3 (2026-12-01)\n\nLead.\n\n- New.\n\n## 0.2.2 (2026-11-25)\n\nOld lead.\n\n- One.\n- Two.\n\n## 0.2.1 (2026-11-01)\n\n- Old.\n";
+  const diff = (...hunks) => ["diff --git a/CHANGELOG.md b/CHANGELOG.md", "--- a/CHANGELOG.md", "+++ b/CHANGELOG.md", ...hunks].join("\n");
+
+  it("names each section below the first whose bullet or lead the run changed, a removal by the line it follows", () => {
+    expect(publishedChanged(diff("@@ -7 +7 @@", "-- Neu.", "+- New."), changelog)).toEqual([]);
+    expect(publishedChanged(diff("@@ -11 +11 @@", "-Old leed.", "+Old lead."), changelog)).toEqual(["0.2.2"]);
+    expect(publishedChanged(diff("@@ -15 +14,0 @@", "-- Three."), changelog)).toEqual(["0.2.2"]);
+    expect(publishedChanged(diff("@@ -7 +7 @@", "-- Neu.", "+- New.", "@@ -18 +18 @@", "-- Olde.", "+- Old.", "@@ -13,2 +13,2 @@", "-- 1.", "-- 2.", "+- One.", "+- Two."), changelog)).toEqual(["0.2.2", "0.2.1"]);
+  });
+
+  it("reads only CHANGELOG.md's hunks, not a pack's", () => {
+    const pack = ["diff --git a/packs/php/CHANGELOG.md b/packs/php/CHANGELOG.md", "+++ b/packs/php/CHANGELOG.md", "@@ -13 +13 @@", "-- x", "+- y"].join("\n");
+    expect(publishedChanged(pack, changelog)).toEqual([]);
+    expect(notesCheck({ diff: diff("@@ -11 +11 @@", "-Old leed.", "+Old lead."), changelog, changed: ["CHANGELOG.md"] }).published).toEqual(["0.2.2"]);
   });
 });
 

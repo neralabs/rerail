@@ -193,17 +193,19 @@ node <trusted>/scripts/release/prep/notes-check.mjs <release>
 ```
 
 The first fails while the first section has no lead, or when the lead names a ticket, pull request or commit. The second
-prints `{ "ok", "refusals", "lead", "changed" }`: each bullet the run wrote that a release note may not say, by file and
-line, a lead over `lead.limit` words, and a changed `context7.json` outside its schema's limits; and `changed`, the
-files the work tree differs from the Release commit in. Send a failure back once to the agent whose edit wrote that text
-(for a lead over the limit, the lead agent, with the count; for `context7.json`, each agent whose edits file names it:
-Grep `context7.json` in `<out>/edits/`), naming `<out>/edits/<name>-check.json` for its new edits; apply them as in step
-4, as `<name>-check`, and run the checks again. When the failure stays, revert that agent's sets, newest first
-(`undo/<name>-check.json`, `undo/<name>-retry.json`, then `undo/<name>.json`, each that exists), each with `node
-<trusted>/scripts/release/prep/apply.mjs <out>/undo/<file>` and no second argument. Write each of its `fixed` findings
-again, same item, as `needs-you` to `<out>/findings/<name>-not-applied.json` and put the failure under "Needs you"; when
-a revert is stale, say the text could not be reverted. A check that cannot run is not a pass: say under "Needs you" that
-it did not run, and why. Never quote a scrub hit from check output: say the file "names an internal ticket id".
+prints `{ "ok", "refusals", "lead", "published", "changed" }`: each bullet the run wrote that a release note may not
+say, by file and line, a lead over `lead.limit` words, and a changed `context7.json` outside its schema's limits;
+`published`, the version of each dated section of `CHANGELOG.md` below the first that the run changed, whose notes are
+already published; and `changed`, the files the work tree differs from the Release commit in. Send a failure back once
+to the agent whose edit wrote that text (for a lead over the limit, the lead agent, with the count; for `context7.json`,
+each agent whose edits file names it: Grep `context7.json` in `<out>/edits/`), naming `<out>/edits/<name>-check.json`
+for its new edits; apply them as in step 4, as `<name>-check`, and run the checks again. When the failure stays, revert
+that agent's sets, newest first (`undo/<name>-check.json`, `undo/<name>-retry.json`, then `undo/<name>.json`, each that
+exists), each with `node <trusted>/scripts/release/prep/apply.mjs <out>/undo/<file>` and no second argument. Write each
+of its `fixed` findings again, same item, as `needs-you` to `<out>/findings/<name>-not-applied.json` and put the failure
+under "Needs you"; when a revert is stale, say the text could not be reverted. A check that cannot run is not a pass:
+say under "Needs you" that it did not run, and why. Never quote a scrub hit from check output: say the file "names an
+internal ticket id".
 
 ## 7. Status
 
@@ -232,8 +234,9 @@ counts as none: build the status afresh.
   remove one this run fixed. A scrub hit outside the editable files is named by location only: commit hash, PR number
   and field, or file and line. With none, write `- Nothing from the run's checks.`
 - **Changes this run:** one line per path in the last notes check's `changed`, ``- `<path>`: <what changed and why>``.
-  What changed is the evidence of the `fixed` findings whose edits changed that path, copied, not paraphrased or
-  summed up. Say when an entry or doc a PR author wrote was corrected, retyped, shortened, merged or deleted. With
-  none, write `- Nothing.`
+  What changed is the evidence of the `fixed` findings whose edits changed that path, copied, not paraphrased or summed
+  up. For each version in the last notes check's `published`, the `CHANGELOG.md` line says the run changes that
+  version's published notes ("changes 0.2.2's published notes"). Say when an entry or doc a PR author wrote was
+  corrected, retyped, shortened, merged or deleted. With none, write `- Nothing.`
 
 Then stop. Say in two lines what changed and what needs a person.
