@@ -703,8 +703,13 @@ const TITLE_WORKERS = 4;
 /** sessionId → `eventCount` the current or last lookup covered; a retry waits for new events. */
 const titleTried = new Map();
 
-function titleFromEvents(events) {
-  return titleFromPrompts(events.filter(e => e.kind === "user-prompt").map(e => String(e.payload?.text ?? "")).filter(Boolean));
+/**
+ * The title of a session from its first events (`titleFromPrompts`). A prompt Rerail never received (`captured: false`,
+ * a stand-in it recorded in its place) is never the title.
+ */
+export function titleFromEvents(events) {
+  const prompts = events.filter(e => e.kind === "user-prompt" && e.payload?.captured !== false);
+  return titleFromPrompts(prompts.map(e => String(e.payload?.text ?? "")).filter(Boolean));
 }
 
 /**
