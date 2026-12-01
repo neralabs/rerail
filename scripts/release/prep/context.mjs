@@ -170,16 +170,41 @@ function openingWords(text) {
 }
 
 /**
+ * `bullets` in order, each set of copies made one: bullets of the same `key` (null: never a copy) in different
+ * changelogs, such as one changeset the Release commit wrote into several packs' notes, as the first with `copies`, the
+ * bullets of the set in order. A second bullet of that key in a changelog the set already has stays its own.
+ */
+export function withCopies(bullets, key) {
+  const sets = new Map();
+  return bullets.flatMap((bullet) => {
+    const shared = key(bullet);
+    const set = shared === null ? undefined : sets.get(shared);
+    if (set !== undefined && !set.copies.some(({ path }) => path === bullet.path)) {
+      set.copies.push(bullet);
+      return [];
+    }
+    const own = { ...bullet, copies: [bullet] };
+    if (shared !== null && set === undefined) sets.set(shared, own);
+    return [own];
+  });
+}
+
+/** Where a bullet's other copies are, ` (also in <path> <version>, ...)`, or nothing when it has none. */
+const alsoIn = (copies) => (copies.length < 2 ? "" : ` (also in ${copies.slice(1).map(({ path, section }) => `${path} ${section.split(" ")[0]}`).join(", ")})`);
+
+/**
  * The entries since the stable release the `changelogs` (sinceStable's, in its order) hold, numbered from 1: the work
- * tree's bullets (`edited`, as agents read them) in each one's sections above its `until` (changelogBullets), each as
- * `<n>. <path> <version> <type>: <opening words>`, `(no type)` above a section's first `### ` heading. The plan step
- * writes it to context/entries.md; the release-prep skill copies it into the baseline verbatim, and the export step
- * checks the baseline against it (export.mjs, entriesComplete).
+ * tree's bullets (`edited`, as agents read them) in each one's sections above its `until` (changelogBullets), the copies
+ * of one bullet in several changelogs one entry (withCopies, by the trimmed text), each as `<n>. <path> <version>
+ * <type>: <opening words>`, `(no type)` above a section's first `### ` heading, with ` (also in <path> <version>, ...)`
+ * after the type for an entry with copies. The plan step writes it to context/entries.md; the release-prep skill copies
+ * it into the baseline verbatim, and the export step checks the baseline against it (export.mjs, entriesComplete).
  */
 export const entryList = (changelogs) =>
-  changelogs
-    .flatMap((changelog) => changelogBullets({ ...changelog, text: changelog.edited }))
-    .map(({ path, section, type, text }, index) => `${index + 1}. ${path} ${section.split(" ")[0]} ${type ?? "(no type)"}: ${openingWords(text)}`);
+  withCopies(
+    changelogs.flatMap((changelog) => changelogBullets({ ...changelog, text: changelog.edited })),
+    ({ text }) => text.trim(),
+  ).map(({ path, section, type, text, copies }, index) => `${index + 1}. ${path} ${section.split(" ")[0]} ${type ?? "(no type)"}${alsoIn(copies)}: ${openingWords(text)}`);
 
 /** How many entries since the stable release the `changelogs` hold: entryList's length, so 1 to N is every entry. */
 export const entriesTotal = (changelogs) => entryList(changelogs).length;
@@ -290,8 +315,9 @@ function overlapping({ number, sha }, bullets, commits) {
   });
 }
 
-/** Where a bullet is: its file, its section's heading and its type in the work tree. */
-const placed = ({ path, section, shown }) => `${path}, ${section}, ${shown.type ?? "under no type heading"}`;
+/** Where a bullet is: its file, its section's heading and its type in the work tree, and where its other copies are. */
+const placed = ({ path, section, shown, copies = [] }) =>
+  `${path}, ${section}, ${shown.type ?? "under no type heading"}${copies.slice(1).map((copy) => `; also in ${copy.path}, ${copy.section}`).join("")}`;
 
 /** A bullet as the work tree has it, or the Release commit's text and where to look when a previous run may have edited it. */
 const inFull = ({ path, shown }) => `${shown.text}\n${shown.moved ? `\nA previous run may have edited this bullet: find it in \`${path}\`.\n` : ""}`;
@@ -328,7 +354,9 @@ function unmatchedText(bullets) {
  */
 export function overlapContext({ entryLog, textAt, commits, changelogs, prs }) {
   const entries = entryHistory(entryLog).map((entry) => ({ ...entry, versions: entry.versions.map((version) => ({ ...version, text: textAt(version.sha, version.path) })).filter(({ text }) => text !== null) }));
-  const bullets = matchBullets(changelogs.flatMap(releasedBullets), entries);
+  // Copies of one entry file's text, the same in the work tree: a bullet a previous run may have edited is its own.
+  const copyKey = ({ shown, entries: matched }) => (shown.moved ? null : JSON.stringify([matched.map((entry) => entries.indexOf(entry)), shown.text.trim()]));
+  const bullets = withCopies(matchBullets(changelogs.flatMap(releasedBullets), entries), copyKey);
   return {
     overlap: prs.map((pull) => ({ number: pull.number, text: overlapText(pull.number, overlapping(pull, bullets, commits)) })),
     unmatched: unmatchedText(bullets.filter(({ entries: matched }) => matched.length === 0)),

@@ -78,10 +78,12 @@ with evidence `dropped: <why>` when it should go.
 
 ## What you may change
 
-Only your bullets, and for a duplicate the other bullet, in their changelogs. Never add a file to `.changelog/` or
-`.changeset/`: the next release would publish it again. Never change a section's lead
-paragraph: the lead agent owns it. Something wrong outside the entry (code, docs) is a `needs-you` finding naming the
-file and what is wrong.
+Only your bullets, and for a duplicate the other bullet, in their changelogs. An entry with copies (`also in ...` in the
+baseline's list) is one bullet the Release commit wrote into each of those changelogs: check it once, and write every
+edit to it once per copy, the same `old` and `new` with each copy's path, so the copies stay the same. Never add a file
+to `.changelog/` or `.changeset/`: the next release would publish it again. Never change a section's lead paragraph: the
+lead agent owns it. Something wrong outside the entry (code, docs) is a `needs-you` finding naming the file and what is
+wrong.
 
 ## What you can use
 

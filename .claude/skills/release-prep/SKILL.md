@@ -57,7 +57,8 @@ The context the plan step wrote, in `<out>/context/`:
 - `unmatched.md`: the bullets since stable in the Release commit that no entry file added since then reads as
   (written by hand, generated from a pack's rules, or from a changeset older than the stable release), each in full.
 - `entries.md`: the entries since stable, numbered from 1, one per line, each with its changelog, version, type and
-  opening words.
+  opening words. A bullet the Release commit wrote into several changelogs (one changeset for several packs) is one
+  entry, `also in` its other copies; `overlap/<n>.md` lists it once the same way.
 - `shipping-prs.md`: each pull request merged since the stable release and what it ships.
 - `checklist.md`: the items of the Release pull request's "Before merging" checklist.
 - `npm.json`: for core and each pack, what npm's registry has (`dist-tags`, `keywords`, `repository`, `readme`), null when it

@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
+import { applyEdits } from "../../scripts/release/prep/edits.mjs";
 import { entriesComplete, exportInputs, listedEntries, overlapBullets, prsComplete, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
 import { capped, changelogBullets, commitList, entriesTotal, entryHistory, entryList, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
 import { readChangelogEntries, releaseChangelog } from "../../scripts/release/core.mjs";
@@ -250,6 +251,17 @@ describe("overlapContext", () => {
     expect(overlap[0].text).toContain("## 2. packs/php/CHANGELOG.md");
     expect(overlap[0].text).not.toContain("## 3.");
     expect(unmatched).toContain("## packs/js/CHANGELOG.md, 0.2.0 (d), Fixed");
+  });
+
+  it("lists a changeset's copies in several packs' changelogs as one bullet naming every copy, and a different bullet apart", () => {
+    const commits = [{ sha: "p".repeat(40), subject: "Touch (#9)", files: ["src/a.ts"] }, { sha: "e".repeat(40), subject: "Entries (#1)", files: ["src/a.ts", ".changeset/changed-y.md", ".changeset/changed-z.md"] }];
+    const entryLog = `@${"e".repeat(40)}\tEntries (#1)\nA\t.changeset/changed-y.md\nA\t.changeset/changed-z.md\n`;
+    const texts = { ".changeset/changed-y.md": changeset(["@neralabs/php", "@neralabs/js", "@neralabs/go"], "Same words."), ".changeset/changed-z.md": changeset(["@neralabs/js"], "Other words.") };
+    const changelogs = ["php", "js", "go"].map((id) => ({ path: `packs/${id}/CHANGELOG.md`, pack: `@neralabs/${id}`, until: null, text: `## 0.2.0 (d)\n\n### Changed\n\n- Same words.\n${id === "js" ? "- Other words.\n" : ""}` })).map(unedited);
+    const { overlap } = overlapContext({ entryLog, textAt: (_, path) => texts[path] ?? null, commits, changelogs, prs: pulls({ 9: "p".repeat(40) }) });
+    expect(overlap[0].text).toContain("## 1. packs/php/CHANGELOG.md, 0.2.0 (d), Changed; also in packs/js/CHANGELOG.md, 0.2.0 (d); also in packs/go/CHANGELOG.md, 0.2.0 (d): from #1\n\nShared paths: `src/a.ts`\n\n- Same words.\n");
+    expect(overlap[0].text).toContain("## 2. packs/js/CHANGELOG.md, 0.2.0 (d), Changed: from #1\n\nShared paths: `src/a.ts`\n\n- Other words.\n");
+    expect(overlap[0].text).not.toContain("## 3.");
   });
 
   it("counts no shared documentation, test, Markdown or context7.json path as overlap: shared code is the signal", () => {
@@ -546,6 +558,32 @@ describe("entryList", () => {
       "4. packs/php/CHANGELOG.md 0.2.0 (no type): New.",
     ]);
     expect(entryList(changelogs)).toHaveLength(entriesTotal(changelogs));
+  });
+});
+
+describe("copies of one bullet", () => {
+  const pack = (id, version, bullets) => `# @neralabs/${id}\n\n## ${version} (2026-12-01)\n\n### Changed\n\n${bullets.map((bullet) => `- ${bullet}\n`).join("")}\n## 0.1.0 (2026-01-01)\n\n- Old.\n`;
+  const shared = "Every rule now ships in `.rerail`.";
+  const texts = { "packs/a/CHANGELOG.md": pack("a", "0.2.0", [shared, "Only a."]), "packs/b/CHANGELOG.md": pack("b", "0.3.0", [shared]), "packs/c/CHANGELOG.md": pack("c", "0.2.0", [shared, shared]) };
+  const changelogs = Object.entries(texts).map(([path, text]) => ({ path, pack: `@neralabs/${path.split("/")[1]}`, until: "0.1.0", text, edited: text }));
+
+  it("lists a changeset rendered into three packs' changelogs as one entry naming every copy, and counts it once", () => {
+    expect(entryList(changelogs)).toEqual([
+      "1. packs/a/CHANGELOG.md 0.2.0 Changed (also in packs/b/CHANGELOG.md 0.3.0, packs/c/CHANGELOG.md 0.2.0): Every rule now ships in `.rerail`.",
+      "2. packs/a/CHANGELOG.md 0.2.0 Changed: Only a.",
+      // A second bullet of the same text in one changelog is its own entry, a duplicate for the entry agent.
+      "3. packs/c/CHANGELOG.md 0.2.0 Changed: Every rule now ships in `.rerail`.",
+    ]);
+    expect(entriesTotal(changelogs)).toBe(3);
+  });
+
+  it("lands the entry agent's edit, written once per copy, identically in all three", () => {
+    const edits = ["packs/a/CHANGELOG.md", "packs/b/CHANGELOG.md"].map((path) => ({ path, old: shared, new: "Every rule now ships in `.rerail`, Rerail's rule language." }));
+    const single = { ...texts, "packs/c/CHANGELOG.md": pack("c", "0.2.0", [shared]) };
+    const { files, stale } = applyEdits((path) => single[path] ?? null, [...edits, { ...edits[0], path: "packs/c/CHANGELOG.md" }]);
+    expect(stale).toEqual([]);
+    const rewritten = [...files.values()].map((text) => changelogBullets({ path: "", pack: null, text, until: "0.1.0" })[0].text);
+    expect(rewritten).toEqual(Array.from({ length: 3 }, () => "- Every rule now ships in `.rerail`, Rerail's rule language."));
   });
 });
 

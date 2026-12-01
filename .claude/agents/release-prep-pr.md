@@ -98,12 +98,14 @@ your edits redo it, `needs-you` with evidence `dropped: <why>` when it should go
 ## What you may change
 
 Only these paths: `CHANGELOG.md`, `packs/*/CHANGELOG.md`, `README.md`, `docs/**/*.md` except `docs/rule-syntax/lib/`,
-`context7.json`, `packs/*/README.md`, `skills/**/*.md`, `plugins/*/skills/**/*.md`, and `keywords` or `repository` in
-a `package.json`. Never add a file to `.changelog/` or `.changeset/`: the Release commit already moved their entries
-into the changelogs, and the next release would publish a new one again. Never change a section's lead paragraph: the lead agent owns it; say what it needs in `lead-impact`.
-Anything else that is wrong (code, CLI help text, a test) is a `needs-you` finding naming the file and what is wrong. A
-fix to a shipped skill or README that changes what an upgrader sees adds its own bullet under `### Fixed`, unless the
-PR's entry already says it.
+`context7.json`, `packs/*/README.md`, `skills/**/*.md`, `plugins/*/skills/**/*.md`, and `keywords` or `repository` in a
+`package.json`. Never add a file to `.changelog/` or `.changeset/`: the Release commit already moved their entries into
+the changelogs, and the next release would publish a new one again. Never change a section's lead paragraph: the lead
+agent owns it; say what it needs in `lead-impact`. A bullet with copies (`also in ...` in the baseline's list or the
+overlap file) is one bullet the Release commit wrote into each of those changelogs: write every edit to it once per
+copy, the same `old` and `new` with each copy's path. Anything else that is wrong (code, CLI help text, a test) is a
+`needs-you` finding naming the file and what is wrong. A fix to a shipped skill or README that changes what an upgrader
+sees adds its own bullet under `### Fixed`, unless the PR's entry already says it.
 
 ## What you can use
 
