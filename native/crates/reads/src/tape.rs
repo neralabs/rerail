@@ -574,15 +574,10 @@ pub mod f16z {
             dst[p..p + 4].copy_from_slice(&0u32.to_le_bytes());
             dst[p + 4..p + 8].copy_from_slice(&side[q].to_le_bytes());
         }
-        // A format 17 tape (`view.parts[0]`, `f17`) stores each block's first checkpoint alone: the rest are rebuilt
-        // from its gaps once its pieces are in.
-        let form17 = v.parts[0] == 17;
-        if !form17 {
-            // Its checkpoints, raw where the tape stores them (`Z / K` a block, `cw` bytes each).
-            let from = v.columns[2] as usize + (block.wrapping_mul(Z_BLOCK / K).wrapping_mul(cw)) as usize;
-            let (at, len) = (ckpt_at as usize, ckpt_len as usize);
-            dst[at..at + len].copy_from_slice(&t[from..from + len]);
-        }
+        // Its checkpoints, raw where the tape stores them (`Z / K` a block, `cw` bytes each).
+        let from = v.columns[2] as usize + (block.wrapping_mul(Z_BLOCK / K).wrapping_mul(cw)) as usize;
+        let (at, len) = (ckpt_at as usize, ckpt_len as usize);
+        dst[at..at + len].copy_from_slice(&t[from..from + len]);
         // Its pieces, one a turn: the piece index's start, length and kind (a repeat's, the piece it names).
         let pieces = blocks.wrapping_mul(PIECES);
         let starts = v.columns[0];
@@ -613,44 +608,25 @@ pub mod f16z {
                 dst[to..to + n].copy_from_slice(&t[src..src + n]);
             }
         }
-        if form17 {
-            let o = super::f17::Out {
-                gaps: nb.wrapping_mul(c[2]) as usize,
-                w: w[2] as usize,
-                side: ends[2] as usize,
-                side_len: side[2] as usize,
-                vw: ((v.widths >> (16 + 4 * 2)) & 15) as usize,
-                ckpt: ckpt_at as usize,
-                cw: cw as usize,
-            };
-            let at = v.columns[2] as usize + (block.wrapping_mul(cw)) as usize;
-            let mut b = [0u8; 8];
-            let Some(first) = t.get(at..at + cw as usize) else { return false };
-            b[..cw as usize].copy_from_slice(first);
-            return super::f17::checkpoints(dst, &o, nb as usize, u64::from_le_bytes(b)).is_some();
-        }
         true
     }
 }
 
-/// Format 17's blocks (AD-002, which replaces AD-001's block form): 16z's pieces as they are, and no checkpoints but
-/// each block's first. A block decodes as 16z's does, its pieces where the block's view places them; its checkpoints
-/// are then its first and the running sum of its gaps, every `K`-th node's start. One rebuild: the CPU's cache fill
-/// (`rerail_tape_format::f16::F16Z`) and the views' (`f16z::decode`) call it.
+/// Format 17's reads (AD-003): a format 17 tape read standalone, in place, with no cache and no decode. Its blocks are
+/// 16z's pieces, every one raw: a block's column of each array (codes, slots, gaps, lengths) at the language's
+/// widths, then its side part; and its checkpoints, every `K`-th node's start, as format 16's. A read finds its node's
+/// piece in the piece index and reads it where it lies, as format 16 reads its block.
 pub mod f17 {
-    use crate::view::F16_K as K;
+    use super::{NONE, TapeView, width};
+    use crate::view::{F16_K as K, F16Z_BLOCK as Z, F16Z_PIECES as PIECES};
 
-    /// Where a decoded block's parts lie in `dst`: its gaps' column (`w` bytes a cell, all ones escaped) and their
-    /// side part (`side_len` bytes: its sub-blocks' running counts, their low bytes, then the values at `vw`), and
-    /// its checkpoints (`cw` bytes each).
-    pub struct Out {
-        pub gaps: usize,
-        pub w: usize,
-        pub side: usize,
-        pub side_len: usize,
-        pub vw: usize,
-        pub ckpt: usize,
-        pub cw: usize,
+    /// A format 17 tape as its reads take it: its bytes and its own view (`Tape16Z::view`: the piece index at
+    /// `columns[0]`, the side lists' part starts at `columns[1]`, the checkpoints at `columns[2]`, the payload at
+    /// `stride`).
+    #[derive(Clone, Copy)]
+    pub struct S<'a> {
+        pub t: &'a [u8],
+        pub v: &'a TapeView,
     }
 
     #[inline(always)]
@@ -658,154 +634,195 @@ pub mod f17 {
         if w >= 8 { u64::MAX } else { (1u64 << (8 * w)) - 1 }
     }
 
-    /// The block's `nb` nodes' checkpoints, its first node's start `first`: each the one before and the next `K`
-    /// gaps. At a width of 1 or 2 bytes, a checkpoint's gaps are one or two words, each summed by folding its lanes, its
-    /// escaped lanes (all ones) masked off and their values added from the side part in order; at another width, gap
-    /// by gap. None where a part does not fit `dst`.
-    pub fn checkpoints(dst: &mut [u8], o: &Out, nb: usize, first: u64) -> Option<()> {
-        const SUB: usize = 256;
-        const MAX: usize = crate::view::F16Z_BLOCK as usize / K as usize;
-        let count = nb.div_ceil(K as usize);
-        if count > MAX || o.vw > 8 || !(1..=8).contains(&o.cw) {
-            return None;
+    #[inline(always)]
+    fn le(b: &[u8], at: usize, w: usize) -> u64 {
+        let mut x = [0u8; 8];
+        x[..w].copy_from_slice(&b[at..at + w]);
+        u64::from_le_bytes(x)
+    }
+
+    #[inline(always)]
+    fn word(b: &[u8], at: usize) -> u64 {
+        u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+    }
+
+    #[inline(always)]
+    fn u16le(b: &[u8], at: usize) -> usize {
+        usize::from(u16::from_le_bytes([b[at], b[at + 1]]))
+    }
+
+    /// Side list `q`'s value width.
+    #[inline(always)]
+    fn vw(v: &TapeView, q: usize) -> usize {
+        ((v.widths >> (16 + 4 * q)) & 15) as usize
+    }
+
+    impl<'a> S<'a> {
+        /// Where piece `q` (0 codes, 1 slots, 2 gaps, 3 lengths) of block `block` starts in the tape: its column's
+        /// cells, then its side part.
+        #[inline(always)]
+        pub fn piece(&self, block: usize, q: usize) -> usize {
+            let j = block * PIECES as usize + q;
+            let at = self.v.columns[0] as usize + 4 * j;
+            self.v.stride as usize + u32::from_le_bytes(self.t[at..at + 4].try_into().unwrap()) as usize
         }
-        // The gaps' column, with room past it for a word's load.
-        let gaps = dst.get(o.gaps..o.gaps + nb * o.w + 16)?;
-        let side = dst.get(o.side..o.side + o.side_len)?;
-        // The side part's values: after its sub-blocks' counts and its escapes' low bytes (a block with none has an
-        // empty part).
-        let nsub = nb.div_ceil(SUB);
-        let escapes = if o.side_len == 0 { 0 } else { usize::from(u16::from_le_bytes(side.get(2 * nsub - 2..2 * nsub)?.try_into().ok()?)) };
-        let values = if o.side_len == 0 { &[][..] } else { side.get(2 * nsub + escapes..)? };
-        let mut sums = [0u64; MAX];
-        let mut e = Escapes { values, vw: o.vw, next: 0 };
-        // The first node's gap is not summed (its start is `first`): where it is escaped, its value is passed over.
-        if nb > 0 && gap(gaps, 0, o.w) == mask(o.w) {
-            e.take(1)?;
+
+        /// Block `block`'s nodes.
+        #[inline(always)]
+        pub fn nodes_of(&self, block: usize) -> usize {
+            (self.v.nodes as usize - block * Z as usize).min(Z as usize)
         }
-        match o.w {
-            1 => run::<1>(gaps, &mut sums[..count], first, &mut e)?,
-            2 => run::<2>(gaps, &mut sums[..count], first, &mut e)?,
-            _ => run_gaps(gaps, o.w, &mut sums[..count], first, &mut e)?,
+
+        /// Piece `q`'s cell width.
+        #[inline(always)]
+        fn w(&self, q: usize) -> usize {
+            if q == 0 { 1 } else { width(self.v, q as u32 - 1) as usize }
         }
-        let out = dst.get_mut(o.ckpt..o.ckpt + count * o.cw)?;
-        match o.cw {
-            3 => put::<3>(out, &sums[..count]),
-            4 => put::<4>(out, &sums[..count]),
-            cw => {
-                for (cell, &v) in out.chunks_exact_mut(cw).zip(&sums[..count]) {
-                    cell.copy_from_slice(&v.to_le_bytes()[..cw]);
+
+        /// Node `i`'s cell in piece `q` (1 slots, 2 gaps, 3 lengths), an escape's value from the side part.
+        #[inline(always)]
+        fn cell(&self, q: usize, i: u32) -> u64 {
+            let (block, x) = ((i / Z) as usize, (i % Z) as usize);
+            let (at, w) = (self.piece(block, q), self.w(q));
+            let value = le(self.t, at + x * w, w);
+            if value != mask(w) {
+                return value;
+            }
+            side_value(self.t, at + self.nodes_of(block) * w, self.nodes_of(block), vw(self.v, q), x)
+        }
+
+        /// The node's code's number (`f16::number`).
+        #[inline]
+        pub fn number(&self, i: u32) -> u32 {
+            let (block, x) = ((i / Z) as usize, (i % Z) as usize);
+            let at = self.piece(block, 0);
+            let byte = u32::from(self.t[at + x]);
+            let v = self.v;
+            if byte < v.cut {
+                return byte;
+            }
+            let nb = self.nodes_of(block);
+            let low = side_value(self.t, at + nb, nb, vw(v, 0), x) as u32;
+            v.cut.wrapping_add((byte - v.cut).wrapping_mul(v.per)).wrapping_add(low)
+        }
+
+        /// The node's slot (`f16::slot`).
+        #[inline]
+        pub fn slot(&self, i: u32) -> u64 {
+            self.cell(1, i)
+        }
+
+        /// The node's subtree's size, at least 1 (`f16::size`).
+        #[inline]
+        pub fn size(&self, i: u32) -> u32 {
+            let s = self.slot(i);
+            if s & 1 != 0 { 1 } else { ((s >> 1) as u32).max(1) }
+        }
+
+        /// The node's length in bytes (`f16::length`).
+        #[inline]
+        pub fn length(&self, i: u32) -> u32 {
+            self.cell(3, i) as u32
+        }
+
+        /// Checkpoint `c`: node `c * K`'s start.
+        #[inline(always)]
+        fn checkpoint(&self, c: u32) -> u64 {
+            let cw = width(self.v, 3) as usize;
+            le(self.t, self.v.columns[2] as usize + c as usize * cw, cw)
+        }
+
+        /// The node's start as the tape states it: its checkpoint, then the gaps of the nodes after it to its own
+        /// (`f16::start_stated`): at a byte's width one word, folded, unless a gap is escaped.
+        pub fn start_stated(&self, i: u32) -> u32 {
+            let c = i / K;
+            let from = self.checkpoint(c);
+            let first = c * K;
+            let r = i - first;
+            if r == 0 {
+                return from as u32;
+            }
+            if width(self.v, 1) == 1 {
+                let (block, x) = ((first / Z) as usize, (first % Z) as usize);
+                let m = (u64::MAX >> ((K - 1 - r) * 8)) & !0xff;
+                let g = word(self.t, self.piece(block, 2) + x) & m;
+                let n = !g;
+                let escaped = !(((n & 0x7f7f_7f7f_7f7f_7f7f).wrapping_add(0x7f7f_7f7f_7f7f_7f7f)) | n) & 0x8080_8080_8080_8080 & m;
+                if escaped == 0 {
+                    let g = (g & 0x00ff_00ff_00ff_00ff) + ((g >> 8) & 0x00ff_00ff_00ff_00ff);
+                    let g = (g & 0x0000_ffff_0000_ffff) + ((g >> 16) & 0x0000_ffff_0000_ffff);
+                    return from.wrapping_add((g & 0xffff_ffff) + (g >> 32)) as u32;
                 }
             }
+            (first + 1..=i).fold(from, |sum, j| sum.wrapping_add(self.cell(2, j))) as u32
         }
-        Some(())
-    }
 
-    /// The side part's escaped values, taken in order.
-    struct Escapes<'a> {
-        values: &'a [u8],
-        vw: usize,
-        next: usize,
-    }
+        /// The node's start, held to the source (`f16::start`).
+        #[inline]
+        pub fn start(&self, i: u32) -> u32 {
+            self.start_stated(i).min(self.v.source_len)
+        }
 
-    impl Escapes<'_> {
-        /// The next `count` values' sum.
-        #[inline(never)]
-        fn take(&mut self, count: u32) -> Option<u64> {
-            let mut sum = 0u64;
-            for _ in 0..count {
-                let at = self.next * self.vw;
-                let mut b = [0u8; 8];
-                b[..self.vw].copy_from_slice(self.values.get(at..at + self.vw)?);
-                self.next += 1;
-                sum = sum.wrapping_add(u64::from_le_bytes(b));
+        /// The node's end, held between its start and the source's end (`f16::end`).
+        #[inline]
+        pub fn end(&self, i: u32) -> u32 {
+            self.span(i).1
+        }
+
+        /// The node's start and end together: its start read once.
+        #[inline]
+        pub fn span(&self, i: u32) -> (u32, u32) {
+            let stated = self.start_stated(i);
+            let start = stated.min(self.v.source_len);
+            (start, stated.wrapping_add(self.length(i)).max(start).min(self.v.source_len))
+        }
+
+        /// The node's start given the node before's (`f16::start_next`): its gap added, or its checkpoint.
+        #[inline]
+        pub fn start_next(&self, i: u32, prev: u32) -> u32 {
+            if i % K == 0 { self.checkpoint(i / K) as u32 } else { prev.wrapping_add(self.cell(2, i) as u32) }
+        }
+
+        /// The node's parent, or `NONE` at the root (`f16::parent`): the walk's steps back over slots, a step past a
+        /// block's start read in the block before.
+        pub fn parent(&self, i: u32) -> u32 {
+            let mut j = i;
+            while j != 0 {
+                let s = self.slot(j - 1);
+                if s & 1 == 0 {
+                    return j - 1;
+                }
+                let step = (s >> 2) as u32;
+                if step.wrapping_sub(1) >= j {
+                    return NONE;
+                }
+                let back = j - step;
+                if s & 2 != 0 {
+                    return back;
+                }
+                j = back;
             }
-            Some(sum)
+            NONE
         }
     }
 
-    /// Gap `j`'s cell at width `w`.
-    #[inline(always)]
-    fn gap(gaps: &[u8], j: usize, w: usize) -> u64 {
-        let mut b = [0u8; 8];
-        b[..w].copy_from_slice(&gaps[j * w..j * w + w]);
-        u64::from_le_bytes(b)
-    }
-
-    /// Checkpoints `1..` of `sums` at gaps of `W` bytes (1 or 2): a checkpoint's `K` gaps `8 / W`'s words, each its
-    /// lanes summed, escaped lanes apart. Two passes: every checkpoint's gaps summed and its escapes counted (no branch,
-    /// no carried value), then the running sum, the escaped values added where a checkpoint has any.
-    #[inline(always)]
-    fn run<const W: usize>(gaps: &[u8], sums: &mut [u64], first: u64, e: &mut Escapes) -> Option<()> {
-        const MAX: usize = crate::view::F16Z_BLOCK as usize / K as usize;
-        let (low, high) = if W == 1 { (0x7f7f_7f7f_7f7f_7f7fu64, 0x8080_8080_8080_8080u64) } else { (0x7fff_7fff_7fff_7fffu64, 0x8000_8000_8000_8000u64) };
-        let words = K as usize * W / 8;
-        // Checkpoint `c`'s gaps (nodes `(c - 1) * K + 1 ..= c * K`) lie at byte `((c - 1) * K + 1) * W`: in range for
-        // every `c` below `sums.len()` (`gaps` holds 16 bytes past the column).
-        if gaps.len() < (sums.len().saturating_sub(1) * K as usize + 1) * W + 8 * words {
-            return None;
+    /// Node `x`'s value in the side part at `base` of a block of `nb` nodes: its sub-block's run of low bytes searched
+    /// for its own.
+    #[cold]
+    #[inline(never)]
+    fn side_value(b: &[u8], base: usize, nb: usize, vw: usize, x: usize) -> u64 {
+        let nsub = nb.div_ceil(256);
+        let sub = x >> 8;
+        let lo = if sub == 0 { 0 } else { u16le(b, base + 2 * (sub - 1)) };
+        let hi = u16le(b, base + 2 * sub);
+        let lows = base + 2 * nsub;
+        let low = (x & 255) as u8;
+        let mut k = lo;
+        while k < hi && b[lows + k] < low {
+            k += 1;
         }
-        let mut escs = [0u8; MAX];
-        let mut any = 0u32;
-        for c in 1..sums.len() {
-            let from = ((c - 1) * K as usize + 1) * W;
-            let (mut sum, mut esc) = (0u64, 0u32);
-            for q in 0..words {
-                // SAFETY: in range, checked above.
-                let x = u64::from_le_bytes(unsafe { *gaps.as_ptr().add(from + 8 * q).cast::<[u8; 8]>() });
-                // The high bit of each lane of `!x` that is zero: an escaped lane of `x`, cleared.
-                let n = !x;
-                let m = !(((n & low).wrapping_add(low)) | n) & high;
-                let x = x & !((m >> (8 * W - 1)).wrapping_mul((1u64 << (8 * W)) - 1));
-                let x = if W == 1 { (x & 0x00ff_00ff_00ff_00ff) + ((x >> 8) & 0x00ff_00ff_00ff_00ff) } else { x };
-                let x = (x & 0x0000_ffff_0000_ffff) + ((x >> 16) & 0x0000_ffff_0000_ffff);
-                sum += (x & 0xffff_ffff) + (x >> 32);
-                esc += m.count_ones();
-            }
-            sums[c] = sum;
-            escs[c] = esc as u8;
-            any |= esc;
-        }
-        let mut run = first;
-        sums[0] = run;
-        if any == 0 {
-            for v in &mut sums[1..] {
-                run = run.wrapping_add(*v);
-                *v = run;
-            }
-            return Some(());
-        }
-        for (v, &esc) in sums[1..].iter_mut().zip(&escs[1..]) {
-            run = run.wrapping_add(*v);
-            if esc != 0 {
-                run = run.wrapping_add(e.take(u32::from(esc))?);
-            }
-            *v = run;
-        }
-        Some(())
-    }
-
-    /// `run`'s, at another width: gap by gap.
-    fn run_gaps(gaps: &[u8], w: usize, sums: &mut [u64], first: u64, e: &mut Escapes) -> Option<()> {
-        let m = mask(w);
-        let mut run = first;
-        sums[0] = run;
-        for c in 1..sums.len() {
-            for j in (c - 1) * K as usize + 1..=c * K as usize {
-                let g = gap(gaps, j, w);
-                run = run.wrapping_add(if g == m { e.take(1)? } else { g });
-            }
-            sums[c] = run;
-        }
-        Some(())
-    }
-
-    /// `sums` as cells of `CW` bytes.
-    #[inline(always)]
-    fn put<const CW: usize>(out: &mut [u8], sums: &[u64]) {
-        for (cell, &v) in out.chunks_exact_mut(CW).zip(sums) {
-            cell.copy_from_slice(&v.to_le_bytes()[..CW]);
-        }
+        let values = lows + u16le(b, base + 2 * (nsub - 1));
+        le(b, values + k * vw, vw)
     }
 }
 

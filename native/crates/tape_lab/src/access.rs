@@ -3,7 +3,7 @@
 //! fold of what it read (the same in every format) and how many units it read (nodes, or calls).
 
 use rerail_tape_format::doc_index::DocIndex;
-use rerail_tape_format::f16::{F16, F16Z, Z};
+use rerail_tape_format::f16::{F16, F16Z, F17, Z};
 use rerail_reads::ids::{Numbering, Run, ITEMS, NONE as NUM_NONE, SAMPLE, WORDS};
 use rerail_tape_format::tape::Tape;
 
@@ -106,11 +106,12 @@ pub struct Accessor {
     pub name: &'static str,
     pub r16: fn(&Ctx<'_, F16<'_>>) -> (u64, u64),
     pub r16z: fn(&Ctx<'_, F16Z<'_>>) -> (u64, u64),
+    pub r17: fn(&Ctx<'_, F17<'_>>) -> (u64, u64),
 }
 
 macro_rules! acc {
     ($($name:ident),* $(,)?) => {
-        pub const ACCESSORS: &[Accessor] = &[$(Accessor { name: stringify!($name), r16: |c| $name(c), r16z: |c| $name(c) }),*];
+        pub const ACCESSORS: &[Accessor] = &[$(Accessor { name: stringify!($name), r16: |c| $name(c), r16z: |c| $name(c), r17: |c| $name(c) }),*];
     };
 }
 

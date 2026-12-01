@@ -1,6 +1,6 @@
 # AD-002: Format 17 is 16z's pieces without checkpoints
 
-Status: decided (2026-11-30), by the user, replacing AD-001's block form (its dictionary and text chunks stand). On the
+Status: superseded by AD-003 (2026-12-01: format 17 is read standalone, raw, with its checkpoints). Was decided (2026-11-30), by the user, replacing AD-001's block form (its dictionary and text chunks stand). On the
 block form's decode: "clearly we should not be filling in holes in nodes on decode, we should store those parts
 contiguously. I want you to get 17 back much closer to 16, even at the expense of compression, and get 17z down too.
 it's okay if readers are affected".

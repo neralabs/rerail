@@ -8,7 +8,7 @@
 //! The views no CLIF reads yet (`tape`, `ast_depth`, `node_order`, `next_sibling`, `rr_report_location`) are read here
 //! from the same entry and tape: their first definition, the host's rows the reference.
 
-use crate::tape::{NONE, f16, f16z::Z};
+use crate::tape::{NONE, f16, f16z::Z, f17};
 use crate::ids::{INDEX_BITS, Nodes, Numbering, SLOT_BITS, SPAN_SLOTS};
 use crate::view::{F16Z_FORMAT, TapeView};
 use crate::views::{NO_ROW, NO_SPAN, PLACED_AT, PLACED_COPIED, PLACED_SEGMENTS, PLACED_TABLE, ViewDoc};
@@ -19,6 +19,8 @@ use crate::views::{NO_ROW, NO_SPAN, PLACED_AT, PLACED_COPIED, PLACED_SEGMENTS, P
 pub enum Tape<'a> {
     F16(&'a [u8], &'a TapeView),
     F16Z(Z<'a>),
+    /// A format 17 tape, read in place with no cache (`f17::S`).
+    F17(f17::S<'a>),
 }
 
 impl<'a> Tape<'a> {
@@ -30,10 +32,15 @@ impl<'a> Tape<'a> {
             _ => Tape::F16(t, v),
         }
     }
+    /// The format 17 tape `t` of view `v` (its own, `Tape16Z::view`), read in place (`f17::S`, AD-003).
+    pub fn standalone(t: &'a [u8], v: &'a TapeView) -> Tape<'a> {
+        Tape::F17(f17::S { t, v })
+    }
     fn view(&self) -> &TapeView {
         match self {
             Tape::F16(_, v) => v,
             Tape::F16Z(z) => z.v,
+            Tape::F17(s) => s.v,
         }
     }
     #[inline]
@@ -41,6 +48,7 @@ impl<'a> Tape<'a> {
         match *self {
             Tape::F16(t, v) => f16::number(t, v, i),
             Tape::F16Z(z) => z.number(i),
+            Tape::F17(s) => s.number(i),
         }
     }
     #[inline]
@@ -48,6 +56,7 @@ impl<'a> Tape<'a> {
         match *self {
             Tape::F16(t, v) => f16::size(t, v, i),
             Tape::F16Z(z) => z.size(i),
+            Tape::F17(s) => s.size(i),
         }
     }
     #[inline]
@@ -55,6 +64,7 @@ impl<'a> Tape<'a> {
         match *self {
             Tape::F16(t, v) => f16::start(t, v, i),
             Tape::F16Z(z) => z.start(i),
+            Tape::F17(s) => s.start(i),
         }
     }
     #[inline]
@@ -62,6 +72,7 @@ impl<'a> Tape<'a> {
         match *self {
             Tape::F16(t, v) => f16::end(t, v, i),
             Tape::F16Z(z) => z.end(i),
+            Tape::F17(s) => s.end(i),
         }
     }
     /// The node's parent, `NONE` at the root (`tape_parent`).
@@ -73,6 +84,7 @@ impl<'a> Tape<'a> {
         match *self {
             Tape::F16(t, v) => f16::parent(t, v, i),
             Tape::F16Z(z) => z.parent(i),
+            Tape::F17(s) => s.parent(i),
         }
     }
     /// One past the node's subtree, no further than the tape's nodes (`tape_end_of`, `hop`).
@@ -105,6 +117,7 @@ impl<'a> Tape<'a> {
         let t = match *self {
             Tape::F16(t, _) => t,
             Tape::F16Z(z) => z.t,
+            Tape::F17(s) => s.t,
         };
         crate::tape::place(t, self.view(), node, past_comments, |x| self.parent(x), |x| self.number(x), |x| self.end_of(x))
     }
