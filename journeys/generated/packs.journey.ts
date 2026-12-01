@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import { expect as expectPage } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
+import { APPROVAL_GUARD_SKIP_REASON, candidateHasApprovalGuard } from "../support/approvals.js";
 import { daemonClient, type DaemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
 import { setUpRerail } from "../support/install.js";
@@ -189,15 +190,75 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
     const { packs, skipped } = await daemonClient(installed()).get<{ packs: Array<{ id: string; version: string; approval?: { approved: boolean } }>; skipped?: unknown[] }>("/api/rule-packs");
     expect(skipped ?? [], "packs left out").toEqual([]);
     expect(packs.find((pack) => pack.id === id)).toMatchObject({ version });
+
+    // `packs list` shows the pack at the candidate version.
+    const list = await installed().rerail(["packs", "list"]);
+    expect(list.status, list.stderr).toBe(0);
+    expect(list.stdout).toContain(`  ${id}@${version}  `);
+
+    // Nothing awaits approval: no pack, no rule, and the count a session's HUD shows is known and exactly 0.
+    if (await candidateHasApprovalGuard(installed())) {
+      console.warn(`pack ${id}: approval assertions skipped: ${APPROVAL_GUARD_SKIP_REASON}`);
+      return;
+    }
     expect(packs.filter((pack) => pack.approval !== undefined && !pack.approval.approved).map((pack) => pack.id)).toEqual([]);
     expect(rules.filter((rule) => rule.on && rule.approval !== undefined && !rule.approval.approved).map((rule) => rule.rule.id)).toEqual([]);
-
-    // A session of the host the sample runs through reads the count its HUD shows: known, and exactly 0.
     const session = scriptedSession(installed(), "claude-code", `pack-${id}-load`);
     await session.start();
-    expect(await awaitingApproval("claude-code", `pack-${id}-load`), "rules awaiting approval").toBe(0);
-    await session.stop();
+    try {
+      expect(await awaitingApproval("claude-code", `pack-${id}-load`), "rules awaiting approval").toBe(0);
+    } finally {
+      await session.stop();
+    }
   });
+
+  /** The examples' files, and the others they read across. */
+  const filesOf = (example: ShippedExample): ExampleFile[] => [example.caught, example.passes, ...(example.caught.with ?? []), ...(example.passes.with ?? [])];
+  /** Removes what an earlier session wrote: an edit that changes nothing is not audited. */
+  const clean = (): void => {
+    for (const example of examples) for (const file of filesOf(example)) rmSync(join(installed().repo, file.path), { force: true });
+  };
+  /** The files an example reads across, in the repository before the edit that the session makes. */
+  const place = (example: ExampleFile): void => {
+    for (const other of example.with ?? []) {
+      mkdirSync(dirname(join(installed().repo, other.path)), { recursive: true });
+      writeFileSync(join(installed().repo, other.path), other.text);
+    }
+  };
+  /** How a steer prints a finding's rule: its id in brackets, so a rule whose id starts another's is not mistaken for it. */
+  const names = (output: string, ruleId: string): boolean => output.includes(`[${ruleId}]`);
+
+  it("steers on a sample of the rule's examples with every rule on, which may report beside them", async (context) => {
+    if (examples.length === 0) context.skip();
+    clean();
+    const api = daemonClient(installed());
+    const sessionId = `pack-${id}-all-on`;
+    const session = scriptedSession(installed(), "claude-code", sessionId);
+    const problems: string[] = [];
+    let started = false;
+    try {
+      await session.start();
+      started = true;
+      for (const example of sampleRules(examples, SAMPLE_SIZE)) {
+        place(example.caught);
+        const caught = await session.write(example.caught.path, example.caught.text);
+        await auditSettled(api, sessionId);
+        place(example.passes);
+        const next = await session.write(example.passes.path, example.passes.text);
+        await auditSettled(api, sessionId);
+        // The steer names the rule in the edit's turn, or a turn later when the audit outlasts the hook's wait.
+        if (!(caught.steered && names(caught.output, example.ruleId)) && !(next.steered && names(next.output, example.ruleId))) {
+          problems.push(`${example.ruleId}: no steer naming it came back for its caught example ${example.caught.path}, in its turn or the next:\n${caught.output}\n${next.output}`);
+        }
+        const found = await ongoing(api, sessionId, example.ruleId);
+        if (found.total < 1) problems.push(`${example.ruleId}: /api/violations lists none of its own for the session`);
+        else if (!found.violations.some((violation) => violation.logged === false)) problems.push(`${example.ruleId}: its violations were logged only, not steered`);
+      }
+    } finally {
+      if (started) await session.stop();
+    }
+    expect(problems, `${id} with every rule on`).toEqual([]);
+  }, EXAMPLES_TIMEOUT_MS);
 
   for (const { host, kind } of HOST_RUNS) {
     it(`steers on ${kind === "all" ? "every" : "a sample of the"} rule's examples through ${host}, and the dashboard shows it`, async (context) => {
@@ -206,26 +267,19 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
       const expected = run.map((example) => example.ruleId).sort();
       const sessionId = `pack-${id}-${host}`;
       const api = daemonClient(installed());
-      // The files an earlier host's run wrote: an edit that changes nothing is not audited.
-      const files = (example: ShippedExample): ExampleFile[] => [example.caught, example.passes, ...(example.caught.with ?? []), ...(example.passes.with ?? [])];
-      for (const example of examples) for (const file of files(example)) rmSync(join(installed().repo, file.path), { force: true });
-      /** The files an example reads across, in the repository before the edit that the session makes. */
-      const place = (example: ExampleFile): void => {
-        for (const other of example.with ?? []) {
-          mkdirSync(dirname(join(installed().repo, other.path)), { recursive: true });
-          writeFileSync(join(installed().repo, other.path), other.text);
-        }
-      };
+      clean();
       // One rule on at a time, so each example is judged by its own rule: the pack's other rules (style rules, other
       // examples' rules) report on the same code, and the conformance gate scores what a rule finds.
       const setRules = (ruleIds: string[], on: boolean): Promise<unknown> =>
         api.put("/api/repository/settings", { repository: repositoryKey, owner: "repository", targets: ruleIds.map((rule) => ({ kind: "rule", id: rule })), on, mode: "steer" });
       await setRules(packRules.map((rule) => rule.id), false);
       const session = scriptedSession(installed(), host, sessionId);
-      await session.start();
       const problems: string[] = [];
       const late: string[] = [];
+      let started = false;
       try {
+        await session.start();
+        started = true;
         for (const example of run) {
           await setRules([example.ruleId], true);
           place(example.caught);
@@ -240,18 +294,18 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
           const fixed = await ongoing(api, sessionId, example.ruleId);
           if (fixed.total !== 1) problems.push(`${example.ruleId}: ${fixed.total} violations after its fix, expected the 1 from the caught example`);
           // The steer names the rule in the turn of the edit; an audit that outlasts the hook's wait is steered a turn later.
-          const inTurn = caught.steered && caught.output.includes(example.ruleId);
+          const inTurn = caught.steered && names(caught.output, example.ruleId);
           if (!inTurn) {
-            if (fix.steered && fix.output.includes(example.ruleId)) late.push(example.ruleId);
+            if (fix.steered && names(fix.output, example.ruleId)) late.push(example.ruleId);
             else problems.push(`${example.ruleId}: no steer naming it came back for its caught example ${example.caught.path}, in its turn or the next:\n${caught.output}`);
           }
           await setRules([example.ruleId], false);
         }
       } finally {
+        if (started) await session.stop();
         await setRules(packRules.map((rule) => rule.id), true);
       }
       if (late.length > 0) console.warn(`${id} through ${host}: ${late.length} of ${run.length} steers came a turn late, after the hook's wait for the audit: ${late.join(", ")}`);
-      await session.stop();
 
       // Only the session's own (ongoing) findings count: exactly the examples' rules, once each.
       const all = await ongoing(api, sessionId);
