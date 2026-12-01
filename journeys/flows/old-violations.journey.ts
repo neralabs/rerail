@@ -8,7 +8,7 @@
  *   file the person had already changed and not staged (#473);
  * - `git checkout`, `git rebase` and `git stash pop`, run by the first session as shell commands, rewrite the file with
  *   more lines that break the rule, and steer neither session (#411). `git stash pop` does steer the session that ran
- *   it, a known bug not filed yet.
+ *   it, known bug #1326.
  *
  * Each "steers no one" is read after a write that does break the rule, in the same session: its finding is recorded,
  * so the audits after the Git command have run when the session's findings are read. Only the session's own (ongoing)
@@ -24,7 +24,7 @@ import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { unfiledBug } from "../support/known-bugs.js";
+import { knownBug } from "../support/known-bugs.js";
 import { scriptedSession, type ScriptedSession, type ShellResult, type TurnResult } from "../support/scripted-agent.js";
 import { commitFiles, currentBranch, gitAsPerson, useGitIdentity } from "../support/situations.js";
 
@@ -198,10 +198,10 @@ describe("old violations in a repository", () => {
     await expectRewriteSteersNoOne(`git rebase -q ${main}`);
   }, STEP_TIMEOUT_MS);
 
-  // TODO: knownBug(<issue>) once filed. `git stash pop` writes the stashed lines back, and Rerail takes them for the
-  // session's own write: PR 420 (#411) leaves out a file Git rewrote only when it then holds its `HEAD` blob, and a popped
-  // file does not. Git rewrites run as shell calls steer no one, `git stash pop` included.
-  unfiledBug("`git stash pop` over the file steers the session that ran it, for lines it did not write", async (bug) => {
+  // `git stash pop` writes the stashed lines back, and Rerail takes them for the session's own write: PR 420 (#411)
+  // leaves out a file Git rewrote only when it then holds its `HEAD` blob, and a popped file does not. Git rewrites run
+  // as shell calls steer no one, `git stash pop` included.
+  knownBug(1326, "`git stash pop` over the file steers the session that ran it, for lines it did not write", async (bug) => {
     const popped = await rewrite("git stash pop -q");
     bug.expectFixed(() => expectSteeredNoOne("git stash pop -q", popped));
   }, STEP_TIMEOUT_MS);

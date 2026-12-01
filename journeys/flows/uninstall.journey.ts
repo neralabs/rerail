@@ -23,7 +23,7 @@ import { installedInvocations } from "../support/command-files.js";
 import { addCreatedRule, breakingFile, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
-import { knownBug, unfiledBug } from "../support/known-bugs.js";
+import { knownBug } from "../support/known-bugs.js";
 import { slashCommands } from "../support/inventories.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
@@ -327,9 +327,9 @@ deletingEverything("uninstall deleting everything, with RERAIL_HOME elsewhere", 
     assertNothingLeft(sandbox(), removed(), homeRerail());
   });
 
-  // TODO: knownBug(<issue>) once filed. --delete-data leaves $HOME/.rerail/harness.sqlite when RERAIL_HOME is elsewhere.
+  // --delete-data leaves $HOME/.rerail/harness.sqlite when RERAIL_HOME is elsewhere.
   // The documented behaviour is that nothing Rerail wrote is left, so this asserts it.
-  unfiledBug("--delete-data leaves the coding agents' recovery records in ~/.rerail when RERAIL_HOME is elsewhere", async (bug) => {
+  knownBug(1324, "--delete-data leaves the coding agents' recovery records in ~/.rerail when RERAIL_HOME is elsewhere", async (bug) => {
     // The bug's precondition: the removal ran and emptied the Rerail home.
     expect(removed().stdout, "the removal's output").not.toBe("");
     expect(existsSync(sandbox().rerailHome) ? readdirSync(sandbox().rerailHome) : [], `the Rerail home ${sandbox().rerailHome}`).toEqual([]);

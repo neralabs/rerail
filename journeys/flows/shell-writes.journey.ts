@@ -7,7 +7,7 @@
  * - a file in the other worktree, by a command that runs there (the hook names that folder), is recorded as the
  *   session's and steers it: the walk of the repository's worktrees finds it after the hook answers, so the steer
  *   comes with the session's next call;
- * - known bug, not filed yet: for Cursor, that write is recorded as no session's, in Log, and Cursor is not steered;
+ * - known bug #1325: for Cursor, that write is recorded as no session's, in Log, and Cursor is not steered;
  * - known bug #1030: a command that runs in the checkout and starts with `cd <other worktree> &&` writes a file there,
  *   and Rerail records it as no session's, in Log, so its writer is not steered.
  *
@@ -21,7 +21,7 @@ import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
-import { knownBug, unfiledBug } from "../support/known-bugs.js";
+import { knownBug } from "../support/known-bugs.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { inFolderCommand, scriptedSession, shellWriteCommand, type Host, type ScriptedSession } from "../support/scripted-agent.js";
@@ -130,10 +130,10 @@ describe("files a coding agent writes with a shell command", () => {
     expect(steered, `${RULE.id} steers claude-code for its write in the other worktree:\n${output}`).toBe(true);
   }, STEP_TIMEOUT_MS);
 
-  // TODO: knownBug(<issue>) once filed. Cursor's hook names the session's folder by each event's `cwd`
-  // (`cursorSession()` in src/hosts/cursor/cursor-hook-adapter.ts), so a call in another worktree moves the session's own
-  // folder there, and the write is recorded as no session's, in Log. Claude Code keeps its folder by `CLAUDE_PROJECT_DIR`.
-  unfiledBug("cursor: a file a shell command writes in another worktree, running there, is recorded as no session's, so Cursor is not steered", async (bug) => {
+  // Cursor's hook names the session's folder by each event's `cwd` (`cursorSession()` in
+  // src/hosts/cursor/cursor-hook-adapter.ts), so a call in another worktree moves the session's own folder there, and
+  // the write is recorded as no session's, in Log. Claude Code keeps its folder by `CLAUDE_PROJECT_DIR`.
+  knownBug(1325, "cursor: a file a shell command writes in another worktree, running there, is recorded as no session's, so Cursor is not steered", async (bug) => {
     const { sessionId, owners, steered, output } = await writeInOtherWorktree("cursor");
     bug.expectFixed(() => {
       expect(owners, "who the finding is recorded for").toEqual([{ sessionId, logged: false }]);

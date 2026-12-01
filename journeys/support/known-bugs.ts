@@ -10,7 +10,7 @@
 import { it } from "vitest";
 
 /** Every issue a `knownBug` names; the coverage check prints the list. `knownBug` refuses an issue missing here. */
-export const KNOWN_BUGS: readonly number[] = [642, 731, 732, 1030];
+export const KNOWN_BUGS: readonly number[] = [642, 731, 732, 1030, 1324, 1325, 1326];
 
 export interface KnownBugCheck {
   /**
