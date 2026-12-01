@@ -8,6 +8,7 @@
  * Each run is of every active `.rerail` rule of the checkout, whichever files changed: the session keeps its work
  * under the program it ran, so a run of other rules would compute again what the last one kept.
  */
+import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { RrFinding } from "../native/native.js";
 import { rrBudgets } from "./rr-budgets.js";
@@ -82,10 +83,25 @@ function ruleSetKey(rules: RrRuleSet): string {
   return JSON.stringify([rules.policies, rules.options]);
 }
 
+/**
+ * What tells the folder at `root` from another made at its path later (a checkout removed and cloned again, or a
+ * worktree added where it was): its device, its file id and its birth. Undefined where nothing is there.
+ */
+function folderIdentity(root: string): string | undefined {
+  try {
+    const found = statSync(root, { bigint: true });
+    return `${found.dev}:${found.ino}:${found.birthtimeNs}`;
+  } catch {
+    return undefined;
+  }
+}
+
 export class CheckoutRrSession {
   readonly #root: string;
   readonly #open: (root: string) => ResidentRrSession;
   #session: ResidentRrSession | undefined;
+  /** The checkout's folder as the session's child started (`folderIdentity`). */
+  #folder: string | undefined;
   /** Why no session runs here: it could not start, or it was lost. */
   #lost: string | undefined;
   #holders = 0;
@@ -179,6 +195,7 @@ export class CheckoutRrSession {
   /** `waiting`'s run, its turn come: no later check joins it. */
   async #start(waiting: Waiting): Promise<RrSessionCheck> {
     if (this.#waiting === waiting) this.#waiting = undefined;
+    this.#leaveReplaced();
     const rules = ruleSetKey(waiting.rules);
     // A run of another rule set is a run of another program: a finding the last run's rules did not have is no change
     // an edit made.
@@ -229,11 +246,28 @@ export class CheckoutRrSession {
     this.#lastWallMs = 0;
   }
 
+  /**
+   * Where the checkout's folder was removed, or replaced at its path, since the session's child started, that child's
+   * session is of a checkout no longer there: it is closed, and this run starts another, which reads the folder there
+   * now cold, with no run before it. A child left running would hold on to what it kept of the files that were there.
+   */
+  #leaveReplaced(): void {
+    const session = this.#session;
+    // A lost session stays lost while sessions hold it (`lost`), its folder replaced or not.
+    if (session === undefined || session.lost !== undefined || folderIdentity(this.#root) === this.#folder) return;
+    this.#session = undefined;
+    this.#last = undefined;
+    this.#lastWallMs = 0;
+    void session.close();
+  }
+
   /** The session, its child started on first use; undefined where it cannot start (the reason in `#lost`). */
   #opened(): ResidentRrSession | undefined {
     if (this.#lost !== undefined) return undefined;
+    if (this.#session !== undefined) return this.#session;
     try {
-      this.#session ??= this.#open(this.#root);
+      this.#folder = folderIdentity(this.#root);
+      this.#session = this.#open(this.#root);
     } catch (error) {
       this.#lost = `the .rerail session could not start: ${error instanceof Error ? error.message : String(error)}`;
     }

@@ -1,8 +1,12 @@
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setImmediate as settle } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import type { RrSessionRun } from "../../../src/engine/rr/rr-session.js";
 import type { RrBudgets, RrFinding, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
+import { removeFolder } from "../../support/platform/remove-folder.js";
 
 const BUDGETS: RrBudgets = { deadlineMs: 30_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
 const RULES = { policies: ["/packs/a.rerail"], options: {} };
@@ -227,6 +231,37 @@ describe("a checkout's resident .rerail session", () => {
     await settle();
     expect(shared.lost).toBe("the .rerail session process was stopped (memory)");
     expect(shared.ready).toBe(false);
+  });
+
+  it("closes its process and starts another, reading cold, where the checkout's folder was replaced at its path", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-replaced-")));
+    const fake = fakeSession();
+    let starts = 0;
+    const shared = new CheckoutRrSession(root, () => {
+      starts += 1;
+      return fake.session;
+    });
+    shared.hold();
+    try {
+      shared.warm(RULES);
+      await settle();
+      fake.runs[0]!.end(completed([finding("a.py")]));
+      const kept = shared.check(RULES);
+      await settle();
+      fake.runs[1]!.end(completed([]));
+      expect((await kept).before).toBeDefined();
+      // Removed and made again, as a clone deleted and cloned again, or a worktree added in its place.
+      await removeFolder(root);
+      mkdirSync(root);
+      const checked = shared.check(RULES);
+      await settle();
+      expect([fake.closed(), starts]).toEqual([true, 2]);
+      expect(fake.runs[2]!.deadlineMs).toBe(10 * 60_000);
+      fake.runs[2]!.end(completed([]));
+      expect((await checked).before).toBeUndefined();
+    } finally {
+      await removeFolder(root);
+    }
   });
 
   it("is lost when its process cannot start", async () => {

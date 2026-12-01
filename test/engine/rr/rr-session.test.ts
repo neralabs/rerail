@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -68,6 +68,15 @@ afterAll(async () => {
 /** The session directories in this file's temporary folder. */
 const sessionDirectories = () => readdirSync(temporary).filter(name => name.startsWith("rerail-rr-session-"));
 
+/** `read` of `path`, a /proc entry, or "" where its process ended or it is not for this user to read. */
+function readable(path: string, read: (path: string) => string = entry => readFileSync(entry, "utf8")): string {
+  try {
+    return read(path);
+  } catch {
+    return "";
+  }
+}
+
 describe("a checkout's resident .rerail session", () => {
   it("runs again and again in one process, each run reading the checkout as it is then", async () => {
     writeFileSync(join(root, "a.py"), "shout(1)\n");
@@ -122,12 +131,40 @@ describe("a checkout's resident .rerail session", () => {
     }
   });
 
-  it("says why when its process cannot start, and leaves no directory", async () => {
+  it("answers a run over a checkout that is not there with why, its process running on, and leaves no directory once closed", async () => {
     const session = new RrSession(join(temporary, "no-such-checkout"), rrBudgets());
-    const outcome = await session.run({ policies: [policy] }, 120_000);
-    expect(outcome.status).toBe("failed");
-    expect(session.lost).toMatch(/^the \.rerail session process (exited|did not start)/);
-    await expect.poll(() => sessionDirectories()).toEqual([]);
+    try {
+      const outcome = await session.run({ policies: [policy] }, 120_000);
+      expect(outcome.status).toBe("failed");
+      expect(session.lost).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+    expect(sessionDirectories()).toEqual([]);
+  });
+
+  // Windows refuses to remove a folder a process runs in, so a session child running in the checkout kept a person
+  // from deleting or replacing it. Where Linux shows a process's working directory and open files (/proc).
+  it.runIf(process.platform === "linux")("runs in its own directory and holds nothing in the checkout, which may be removed and made again at its path", async () => {
+    const checkout = join(temporary, "replaced");
+    mkdirSync(checkout);
+    writeFileSync(join(checkout, "a.py"), "shout(1)\n");
+    const session = new RrSession(checkout, rrBudgets());
+    try {
+      expect(await session.run({ policies: [policy] }, 120_000)).toMatchObject({ status: "completed" });
+      const [directory] = sessionDirectories();
+      const pid = readdirSync("/proc").find(entry => /^\d+$/u.test(entry) && readable(`/proc/${entry}/cmdline`).includes(join(temporary, directory!)));
+      expect(readlinkSync(`/proc/${pid}/cwd`)).toBe(join(temporary, directory!));
+      const held = readdirSync(`/proc/${pid}/fd`).map(fd => readable(`/proc/${pid}/fd/${fd}`, readlinkSync)).filter(target => target.startsWith(checkout));
+      expect(held).toEqual([]);
+      await removeFolder(checkout);
+      mkdirSync(checkout);
+      writeFileSync(join(checkout, "b.py"), "x = 1\nshout(2)\n");
+      const again = await session.run({ policies: [policy] }, 120_000);
+      expect(again.status === "completed" && again.findings.map(finding => [finding.path, finding.line])).toEqual([["b.py", 2]]);
+    } finally {
+      await session.close();
+    }
   });
 
   // Windows does not refuse a removal by a folder's mode bits, and the superuser ignores them.

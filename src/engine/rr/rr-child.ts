@@ -5,8 +5,9 @@
  * parent is gone. It runs in the checkout it reads.
  *
  * `node rr-child.js --session <directory>` is a checkout's resident session child (`rr-session.ts`, decision 0727): it
- * opens an engine session with its store in `directory` and answers each run its parent sends over the IPC channel
- * as a run of that session, until its parent is gone.
+ * runs in `directory`, never in the checkout, opens an engine session with its store there and answers each run its
+ * parent sends over the IPC channel as a run of that session (each run names the checkout it reads), until its parent
+ * is gone.
  */
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";

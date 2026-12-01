@@ -240,18 +240,20 @@ export interface StartedSessionChild {
 }
 
 /**
- * The resident session child of the checkout at `cwd` (`rr-child.ts --session`, decision 0727), started with the
- * thread cap and store setting of `budgets`, its session's store in a temporary directory of its own (each run's
- * outputs too, below `out`, a directory a rule set: `rr-session.ts`). Unlike a run's child it lives on, answering runs
- * over its IPC channel until it is killed; it is killed as this process exits, and its directory removed once it has
- * ended.
+ * A checkout's resident session child (`rr-child.ts --session`, decision 0727), started with the thread cap and store
+ * setting of `budgets`, its session's store in a temporary directory of its own (each run's outputs too, below `out`,
+ * a directory a rule set: `rr-session.ts`), which is also its working directory. Never the checkout's: each run names
+ * the checkout it reads, and a process whose working directory is in a checkout keeps Windows from removing that
+ * folder, so a checkout could not be deleted or replaced while a session works in it. Unlike a run's child it lives
+ * on, answering runs over its IPC channel until it is killed; it is killed as this process exits, and its directory
+ * removed once it has ended.
  */
-export function startSessionChild(cwd: string, budgets: RrBudgets): StartedSessionChild {
+export function startSessionChild(budgets: RrBudgets): StartedSessionChild {
   const directory = mkdtempSync(join(tmpdir(), "rerail-rr-session-"));
   try {
     killLiveOnExit();
     const child = spawn(process.execPath, [...childArguments(), "--session", directory], {
-      cwd,
+      cwd: directory,
       env: childEnvironment(budgets),
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });

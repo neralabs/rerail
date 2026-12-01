@@ -60,7 +60,7 @@ export class RrSession {
   constructor(root: string, budgets: RrBudgets) {
     this.#root = root;
     this.#budgets = budgets;
-    this.#started = startSessionChild(root, budgets);
+    this.#started = startSessionChild(budgets);
     const { child } = this.#started;
     const { promise: exited, resolve: exit } = Promise.withResolvers<void>();
     this.#exited = exited;

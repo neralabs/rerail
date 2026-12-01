@@ -60,7 +60,10 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
 
 1. **Where the session lives: a resident child process per checkout.** `rr-child.ts --session <dir>` loads the addon,
    opens an engine session (`RrSession`, a napi class over `session::Handle`) with its store in a temporary directory
-   of its own, and answers each run its parent sends over the IPC channel as a run of that session
+   of its own, its working directory too (never the checkout, which Windows would then refuse to remove or replace;
+   each run names the checkout it reads, and the child holds no file there between runs; a checkout whose folder was
+   replaced at its path gets a new session at its next run), and answers each run its parent sends over the IPC channel
+   as a run of that session
    (`rr_host::run_kept`: `runRr`'s run, bound to the session, leaving the join searches to the idle job as a
    long-lived caller does, decision 0272). Not the daemon's addon: the run path's thread pool, its caches and its join
    searches are the process's, the session's memory reaches gigabytes (table above), and only a process of its own can
