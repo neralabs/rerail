@@ -312,6 +312,87 @@ fn layers_and_deltas(seed: u64, layers: usize, deltas: usize) {
     }
 }
 
+/// A fold (AD-004 step 2): the newest `count` members of the chain at `head` merged into one layer over `below` (a
+/// layer: a fold takes every delta), as `Trace::roll_up` launches it; its room the members' items (a layer's rows and
+/// kills, a delta's pairs). The new head.
+fn fold(reg: &crate::op::Runner, dir: &mut Directory, t: &Trace, head: BlockId, count: u32, below: Option<BlockId>, tiling: Tiling) -> BlockId {
+    let items: usize = {
+        let l = t.read(dir, &[Some(head)]).unwrap();
+        let table = l.table();
+        let s = t.state(&table, Some(head)).unwrap().state();
+        s.members().take(count as usize).map(|(_, m)| m.n() + m.layer().map_or(0, |l| l.kills().len())).sum()
+    };
+    let out = dir.make_placed(t.shape().placement, kind::FACTS, out_bytes(items), layer_room(t.shape(), items)).unwrap();
+    if let Some(b) = below {
+        dir.refer(out, b, BODY_AT).unwrap();
+    }
+    let scratch = scratch_slot(dir, items);
+    let mut params = [0u8; MergeP::SIZE];
+    MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32 }.write(&mut params);
+    reg.run(dir, &MERGE, &[head, out, scratch], &params, tiling).unwrap_or_else(|e| panic!("a fold of {count}: {e}"));
+    dir.release(scratch);
+    dir.freeze(out).unwrap();
+    out
+}
+
+/// AD-004 step 2: a random chain of layers, then deltas on them, folded at every depth (every delta, and none or
+/// more of the layers below them), at varied tilings: each fold's state is the newest set, its rows one layer over the
+/// layers it kept, and the change from each kept state to it is the sets' (L1).
+#[test]
+fn a_fold_of_deltas_and_layers_reads_as_before_it() {
+    std::thread::scope(|sc| {
+        for seed in [42, 7] {
+            sc.spawn(move || folds(seed, 3, 4));
+        }
+        sc.spawn(move || folds(3, 0, 4));
+    });
+}
+
+fn folds(seed: u64, layers: usize, deltas: usize) {
+    let (reg, mut dir, mut t) = setup();
+    let mut r = rng(seed);
+    let mut sets: Vec<Rows> = vec![Rows::new()];
+    let mut heads: Vec<Option<BlockId>> = vec![None];
+    let mut gone_before = Rows::new();
+    for step in 0..layers + deltas {
+        let set = sets.last().unwrap().clone();
+        let (pairs, next) = random_run_with_history(&mut r, &set, &gone_before);
+        gone_before.extend(set.difference(&next).cloned());
+        let h = if step < layers {
+            let id = runs(&mut dir, &t, &pairs);
+            t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()
+        } else {
+            delta(&reg, &mut dir, &t, *heads.last().unwrap(), &pairs)
+        };
+        sets.push(next);
+        heads.push(Some(h));
+    }
+    let head = heads.last().unwrap().unwrap();
+    let tilings = [Tiling::WHOLE, Tiling { tile: 1, seed: 9 }, Tiling { tile: 5, seed: 0 }];
+    for kept in 0..=layers {
+        let count = (layers + deltas - kept) as u32;
+        let out = fold(&reg, &mut dir, &t, head, count, heads[kept], tilings[kept % tilings.len()]);
+        let l = t.read(&dir, &[Some(out)]).unwrap();
+        let table = l.table();
+        let s = t.state(&table, Some(out)).unwrap();
+        assert_eq!(&rows_of(&s), sets.last().unwrap(), "seed {seed}: a fold over {kept} layers is the newest set");
+        assert_eq!(s.scan().count(), sets.last().unwrap().len(), "seed {seed}: a fold over {kept}: each row once");
+        assert_eq!(s.state().members().count(), kept + 1, "seed {seed}: one layer over the {kept} kept");
+        assert!(s.state().members().all(|(_, m)| m.layer().is_some()), "seed {seed}: a fold leaves layers only");
+        let want = sets.last().unwrap().iter().fold(0u64, |a, x| a.wrapping_add(rerail_blocks::row_digest(x.iter().copied())));
+        assert_eq!(s.state().digest(), want, "seed {seed}: a fold's digest is its set's");
+        let b = t.change(&table, heads[kept], Some(out)).unwrap();
+        check(&b);
+        let gone: Rows = b.gone().map(|id| row(b.before().unwrap(), id)).collect();
+        let added: Rows = b.added().map(|id| row(b.after(), id)).collect();
+        assert!(gone.is_disjoint(&added), "seed {seed}: a fold over {kept} is the least change from it");
+        assert_eq!(gone, sets[kept].difference(sets.last().unwrap()).cloned().collect::<Rows>(), "seed {seed}: {kept}: gone");
+        assert_eq!(added, sets.last().unwrap().difference(&sets[kept]).cloned().collect::<Rows>(), "seed {seed}: {kept}: added");
+        drop(l);
+        dir.release(out);
+    }
+}
+
 /// P§1: compose and invert. Two changes in turn compose to the change across both; a change then its inverse is the
 /// identity; an inverse swaps gone and added.
 #[test]

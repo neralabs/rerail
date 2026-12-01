@@ -106,3 +106,23 @@ its pairs' bounds, and the sketch is the newest layer's, an estimate.
   change and partitions.
 - The UKL cases `drop_parts_deltas_case`, `semi_change_deltas_case` and `change_rows_deltas_case`, against their
   twins, on the CPU and on Metal.
+
+## Step 2: merge folds deltas, 2026-12-01
+
+Merge's source reads a delta as items of its own. A layer gives its own rows at +1 and its kills at −1. A delta
+gives its pairs, each with its own diff, and no kills. Merge's sum of equal items then gives each value's net
+across the folded members:
+- a pair that cancels within or across deltas sums to nothing;
+- a delta's −1 against a folded layer's row cancels that row;
+- a −1 against a row below the fold is found by merge's kill search in the state below, as consolidate finds it.
+
+Written once a side: the UKL's `layer_kills_n`, `src_diff` and the source's shape (a delta head's shape is its runs
+header's), and the twin's `Src::Layers` over chain `Member`s. A fold takes every delta, so the member below it is a
+layer. Ids are renumbered by the fold, and each row keeps its value.
+
+**Checked.**
+- `trace::tests::a_fold_of_deltas_and_layers_reads_as_before_it`: a random chain of layers and deltas (and deltas
+  alone), folded at every depth at varied tilings. Each fold's state is the newest set, one layer over the layers it
+  kept, with its digest; the change from each kept state is L1 and the least one.
+- The UKL cases `merge_delta_case` (a layer and a delta) and `merge_deltas_case` (two deltas), against the twin, on
+  the CPU and on Metal.

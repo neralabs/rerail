@@ -22,14 +22,16 @@
 
 // ---- the source -----------------------------------------------------------------------------------------------------
 
-// The rows a layer is made from: a run's δ runs (`consolidate`), or the merged layers (`merge`, newest first: each one's
-// own rows, then its kills), and the layer below the new one.
+// The rows a layer is made from: a run's δ runs (`consolidate`), or the merged members (`merge`, newest first: a
+// layer's own rows, then its kills; a delta's pairs, each with its diff, AD-004), and the layer below the new one (a
+// fold takes every delta, so it is a layer).
 typedef struct Src {
     CBlk t, runs, shape;
     uint32_t head, count, below, n;
 } Src;
 
-UKL_INLINE uint32_t layer_kills_n(Layer l) { return rel_end(l.gone) - rel_start(l.gone); }
+// A merged member's kills: a layer's; a delta has none (its pairs carry their diffs).
+UKL_INLINE uint32_t layer_kills_n(Layer l) { return l.delta ? 0u : rel_end(l.gone) - rel_start(l.gone); }
 
 UKL_INLINE Src src_of(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const uint8_t* p, bool cons) {
     Src s;
@@ -48,7 +50,7 @@ UKL_INLINE Src src_of(CBlk t, UKL_GLOBAL const uint32_t* slots, UKL_GLOBAL const
     s.head = q.head;
     s.count = q.count;
     s.below = q.below;
-    s.shape = blk(t, q.head) + LAYER_SHAPE_AT;
+    s.shape = blk(t, q.head) + (is_delta(blk(t, q.head)) ? RUNS_SHAPE_AT : LAYER_SHAPE_AT);
     s.n = 0u;
     uint32_t k = q.head;
     for (uint32_t j = 0u; j < q.count; j++) {
@@ -88,8 +90,8 @@ UKL_INLINE int32_t src_diff(Src s, uint32_t i) {
     if (s.runs != 0) return runs_sign(s.runs, i);
     uint32_t id;
     bool kill;
-    src_item(s, i, &id, &kill);
-    return kill ? -1 : 1;
+    Layer l = src_item(s, i, &id, &kill);
+    return kill ? -1 : l.delta ? runs_sign(l.rows, id - l.start) : 1;
 }
 
 // Items `i` and `j` compared in the canonical order: -1, 0 or 1.

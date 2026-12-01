@@ -30,7 +30,7 @@ use rerail_blocks::gens::{BODY_AT, Id, Table, set_word, word, words, words_mut};
 use rerail_blocks::layer::OwnRowsIn;
 use rerail_blocks::layer::{
     ENC_OPEN, IX_BLOOM, IX_FENCES, IX_ORDER, IX_PERM, IX_PRINTS, LAYER_BODY, Layer, LayerHead, MAX_COLS, MAX_IX, MAX_LAYERS, NONE, OwnRows, Runs, ShapeW, State,
-    bloom_key, bloom_words,
+    Member, bloom_key, bloom_words,
 };
 use rerail_blocks::order::{FENCE, print_vals};
 use rerail_blocks::relation::RelationW;
@@ -96,13 +96,18 @@ pub const PAIRS_AT: usize = BODY_AT + 48;
 
 // ---- the source ---------------------------------------------------------------------------------------------------
 
-/// The rows a layer is made from: a run's δ runs, or the layers merged (newest first: each one's own rows, then its
-/// kills): the state they end, each merged layer's header read where it lies, and its first item (`off`, the items'
-/// end past the last). One a phase's call, on its stack.
+/// The rows a layer is made from: a run's δ runs, or the members merged (newest first: a layer's own rows, then its
+/// kills; a delta's pairs, each with its diff, AD-004): the state they end, each merged member's header read where it
+/// lies, and its first item (`off`, the items' end past the last). One a phase's call, on its stack.
 #[allow(clippy::large_enum_variant)]
 enum Src<'a> {
     Runs(Runs<'a>),
-    Layers { chain: State<'a>, layers: [Option<Layer<'a>>; MAX_LAYERS], off: [usize; MAX_LAYERS + 1], k: usize },
+    Layers { chain: State<'a>, layers: [Option<Member<'a>>; MAX_LAYERS], off: [usize; MAX_LAYERS + 1], k: usize },
+}
+
+/// A merged member's kills: a layer's; a delta has none (its pairs carry their diffs).
+fn kills_of<'a>(m: &Member<'a>) -> &'a [u32] {
+    m.layer().map_or(&[], |l| l.kills())
 }
 
 impl<'a> Src<'a> {
@@ -116,15 +121,15 @@ impl<'a> Src<'a> {
     fn shape(&self) -> ShapeW {
         match self {
             Src::Runs(r) => r.head.shape,
-            Src::Layers { layers, .. } => layers[0].expect("a merged layer").head.shape,
+            Src::Layers { layers, .. } => layers[0].expect("a merged member").shape(),
         }
     }
 
-    /// A merged item's layer, and its place in it: an own row's id, or a kill's place in its kills.
-    fn at(&self, i: usize) -> (Layer<'a>, Result<u32, usize>) {
+    /// A merged item's member, and its place in it: an own row's (or pair's) id, or a kill's place in its kills.
+    fn at(&self, i: usize) -> (Member<'a>, Result<u32, usize>) {
         let Src::Layers { layers, off, k, .. } = self else { unreachable!("a merge's source") };
         let j = off[..=*k].partition_point(|&o| o <= i) - 1;
-        let (l, local) = (layers[j].expect("a merged layer"), i - off[j]);
+        let (l, local) = (layers[j].expect("a merged member"), i - off[j]);
         (l, if local < l.n() { Ok(l.start() + local as u32) } else { Err(local - l.n()) })
     }
 
@@ -133,21 +138,20 @@ impl<'a> Src<'a> {
             Src::Runs(r) => r.get(i, c),
             Src::Layers { chain, .. } => match self.at(i) {
                 (l, Ok(id)) => l.get(id, c),
-                (l, Err(k)) => chain.get(l.kills()[k], c),
+                (l, Err(k)) => chain.get(kills_of(&l)[k], c),
             },
         }
     }
 
+    /// An item's diff: a layer's own row +1, its kill -1; a delta's pair, its own.
     fn diff(&self, i: usize) -> i32 {
         match self {
             Src::Runs(r) => r.diff(i),
-            Src::Layers { .. } => {
-                if self.at(i).1.is_ok() {
-                    1
-                } else {
-                    -1
-                }
-            }
+            Src::Layers { .. } => match self.at(i) {
+                (Member::Delta(d), Ok(id)) => d.runs.diff((id - d.start) as usize),
+                (_, Ok(_)) => 1,
+                (_, Err(_)) => -1,
+            },
         }
     }
 
@@ -189,18 +193,18 @@ impl Op for Merge {
         assert!(p.count >= 1 && p.count as usize <= MAX_LAYERS, "a merge of one layer or more, and at most a state's MAX_LAYERS");
         let mut layers = [None; MAX_LAYERS];
         let mut off = [0usize; MAX_LAYERS + 1];
-        let mut l = Layer::new(src).expect("the newest merged layer, committed");
-        let arity = l.head.shape.arity();
-        for k in 0..p.count as usize {
-            layers[k] = Some(l);
-            off[k + 1] = off[k] + l.n() + l.kills().len();
-            if k + 1 < p.count as usize {
-                let (below, _) = l.below().expect("as many layers as merged");
-                l = Layer::new(table.block(below).expect("a merged layer reached by reference")).expect("committed");
-            }
+        // The newest member's arity: a layer's, or a delta's (AD-004).
+        let arity = Runs::of(src).map_or_else(|| Layer::new(src).expect("the newest merged layer, committed").head.shape.arity(), |r| r.head.shape.arity());
+        let chain = State::chain(table, Some(p.head), arity).expect("the merged members and those below, reached");
+        let mut below = None;
+        for (k, (_, m)) in chain.members().take(p.count as usize).enumerate() {
+            layers[k] = Some(m);
+            off[k + 1] = off[k] + m.n() + kills_of(&m).len();
+            below = Some(m.below());
         }
-        assert_eq!(l.below().map_or(NONE, |(b, _)| b), p.below, "the merged layers lie over the layer below them");
-        let chain = State::chain(table, Some(p.head), arity).expect("the merged layers and those below, reached");
+        assert!(layers[p.count as usize - 1].is_some(), "as many members as merged");
+        // A fold takes every delta: the member below is a layer (AD-004, a chain's deltas lie above its layers).
+        assert_eq!(below.flatten().map_or(NONE, |b| b), p.below, "the merged members lie over the layer below them");
         Src::Layers { chain, layers, off, k: p.count as usize }
     }
     fn below(params: &[u8]) -> u32 {

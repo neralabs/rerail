@@ -26,7 +26,7 @@
 
 use crate::bistate::{ColStats, ColumnIndex, Flips, Since, WordIndex};
 // A trace's state and its reads in place: the floor's (`rerail_delta_core::trace`).
-pub use rerail_delta_core::trace::{ChainError, ChainFlips, MAX_BELOW, MAX_LAYERS, ProbeIter, Ranges, Scan, State};
+pub use rerail_delta_core::trace::{ChainError, ChainFlips, Delta, MAX_BELOW, MAX_LAYERS, Member, ProbeIter, Ranges, Scan, State};
 use crate::gens::{BODY_AT, Id, Table, word};
 use crate::relation::{Relation, View};
 

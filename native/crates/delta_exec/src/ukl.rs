@@ -76,7 +76,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
     Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
     Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case], shape: Some(&crate::trace::TRACE_UKL) },
-    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
 ];
@@ -722,6 +722,25 @@ fn merge_case(dir: &mut Directory) -> Case {
     merge_launch(dir, &[first, second, third])
 }
 
+/// `merge_case`'s pairs, the newest a delta (AD-004) holding a value whose pairs cancel: a layer and a delta folded.
+fn merge_delta_case(dir: &mut Directory) -> Case {
+    let first: Vec<(Vec<i64>, i32)> = (0..60).map(|i| (vec![i % 3, i], 1)).collect();
+    let second: Vec<(Vec<i64>, i32)> = (0..10).map(|i| (vec![i % 3, i], -1)).chain((100..130).map(|i| (vec![i % 3, i], 1))).collect();
+    let third: Vec<(Vec<i64>, i32)> =
+        (100..110).map(|i| (vec![i % 3, i], -1)).chain((10..15).map(|i| (vec![i % 3, i], -1))).chain((200..205).map(|i| (vec![i % 3, i], 1))).chain([(vec![2, 20], -1), (vec![2, 20], 1), (vec![0, 300], 1), (vec![0, 300], -1)]).collect();
+    merge_launch_of(dir, &[first, second, third], 1)
+}
+
+/// `merge_delta_case`'s pairs, both newest members deltas: two deltas folded over the first layer, the second
+/// killing rows of the first delta and of the layer, and adding back a row the first delta killed.
+fn merge_deltas_case(dir: &mut Directory) -> Case {
+    let first: Vec<(Vec<i64>, i32)> = (0..60).map(|i| (vec![i % 3, i], 1)).collect();
+    let second: Vec<(Vec<i64>, i32)> = (0..10).map(|i| (vec![i % 3, i], -1)).chain((100..130).map(|i| (vec![i % 3, i], 1))).collect();
+    let third: Vec<(Vec<i64>, i32)> =
+        (100..110).map(|i| (vec![i % 3, i], -1)).chain((10..15).map(|i| (vec![i % 3, i], -1))).chain([(vec![1, 4], 1), (vec![2, 20], -1), (vec![2, 20], 1)]).collect();
+    merge_launch_of(dir, &[first, second, third], 2)
+}
+
 /// The newest two layers of three merged, thousands of rows and kills among them: its sorts take more than one merge
 /// pass.
 fn merge_large_case(dir: &mut Directory) -> Case {
@@ -733,11 +752,23 @@ fn merge_large_case(dir: &mut Directory) -> Case {
 
 /// The newest two of `layers` merged over the first: the merge's room the pairs the host pushed into them.
 fn merge_launch(dir: &mut Directory, layers: &[Vec<(Vec<i64>, i32)>]) -> Case {
+    merge_launch_of(dir, layers, 0)
+}
+
+/// `merge_launch`, its newest `deltas` members deltas (AD-004): a fold of them, and of the layers above the first.
+fn merge_launch_of(dir: &mut Directory, layers: &[Vec<(Vec<i64>, i32)>], deltas: usize) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
     let mut t = Trace::new(&two_cols()).expect("a trace").with_roll_up(RollUp::Never);
     let first = push_layer(&cpu, dir, &mut t, &layers[0]).expect("a layer");
-    push_layer(&cpu, dir, &mut t, &layers[1]).expect("a layer");
-    let head = push_layer(&cpu, dir, &mut t, &layers[2]).expect("a layer");
+    let mut head = first;
+    for (k, pairs) in layers[1..3].iter().enumerate() {
+        head = if k + deltas >= 2 {
+            let shape = *t.shape();
+            given_delta(&cpu, dir, &shape, head, pairs)
+        } else {
+            push_layer(&cpu, dir, &mut t, pairs).expect("a layer")
+        };
+    }
     let rows = layers[1].len() + layers[2].len();
     let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(rows), rerail_blocks::layer::layer_room(t.shape(), rows)).expect("a layer's block");
     dir.refer(out, first, BODY_AT).expect("the layer below referred to");
