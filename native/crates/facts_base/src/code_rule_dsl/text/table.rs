@@ -550,9 +550,10 @@ pub enum Group {
     Index(usize),
 }
 
-/// The program of group `group` of regex `pattern`, made once per pattern and group. Refused (the group is the CPU's):
-/// a regex not anchored at the text's start (the device runs from the start alone), a look other than the text's
-/// start and end, a group it does not have, a program past `GROUP_MAX_STATES`.
+/// The program of group `group` of regex `pattern`, made once per pattern and group. A regex not anchored at the
+/// text's start is searched for (its header's word 5): the device enters its start again at each place until a thread
+/// matched, as regex-automata's Pike VM does. Refused (the group is the CPU's): a look other than the text's start and
+/// end, a group it does not have, a program past `GROUP_MAX_STATES`.
 pub fn group_program(pattern: &str, group: &Group) -> Result<Arc<GroupProgram>, String> {
     let key = match group {
         Group::Name(name) => format!("group:{pattern}\u{0}{name}"),
@@ -566,9 +567,7 @@ fn build_group(pattern: &str, group: &Group) -> Result<(Vec<u8>, u32), String> {
     use regex_automata::util::look::Look as LookKind;
     use regex_automata::util::primitives::PatternID;
     let hir = regex_syntax::ParserBuilder::new().build().parse(pattern).map_err(|e| format!("its regex: {e}"))?;
-    if !hir.properties().look_set_prefix().contains(regex_syntax::hir::Look::Start) {
-        return Err("a regex not anchored at the text's start".into());
-    }
+    let seek = !hir.properties().look_set_prefix().contains(regex_syntax::hir::Look::Start);
     let nfa = thompson::Compiler::new().build_from_hir(&hir).map_err(|e| format!("its automaton: {e}"))?;
     let index = match group {
         Group::Name(name) => nfa.group_info().to_index(PatternID::ZERO, name).ok_or_else(|| format!("a group it does not name ({name})"))?,
@@ -643,7 +642,7 @@ fn build_group(pattern: &str, group: &Group) -> Result<(Vec<u8>, u32), String> {
         words[HEAD + 4 * i..HEAD + 4 * i + 4].copy_from_slice(&w);
     }
     let n = states.len() as u32;
-    words[..HEAD].copy_from_slice(&[n, slot as u32, nfa.start_anchored().as_u32(), stack, HEAD as u32, 0, 0, 0]);
+    words[..HEAD].copy_from_slice(&[n, slot as u32, nfa.start_anchored().as_u32(), stack, HEAD as u32, u32::from(seek), 0, 0]);
     words.extend(lists);
     // Its scratch: two thread lists (each state's place, its slot in the order, the group's two slots) and the stack
     // (two words an entry), in u32s, as rows of 64 bytes.
@@ -818,10 +817,14 @@ fn group_range(w: &[u32], x: &[u8]) -> Option<(usize, usize)> {
         }
     };
     let new = || List { dense: Vec::new(), sparse: vec![0; n], slots: Vec::new() };
+    let seek = w[5] != 0;
     let mut cl = new();
     closure(&mut cl, start, 0, [NONE, NONE]);
     let mut found = None;
     for pos in 0..=x.len() {
+        if cl.dense.is_empty() && !(seek && found.is_none()) {
+            break;
+        }
         let mut nl = new();
         for i in 0..cl.dense.len() {
             let s = st(cl.dense[i]);
@@ -841,6 +844,9 @@ fn group_range(w: &[u32], x: &[u8]) -> Option<(usize, usize)> {
             if next != NONE {
                 closure(&mut nl, next, pos + 1, cl.slots[i]);
             }
+        }
+        if seek && found.is_none() && pos < x.len() {
+            closure(&mut nl, start, pos + 1, [NONE, NONE]);
         }
         cl = nl;
     }
@@ -868,8 +874,9 @@ mod tests {
 
     /// A capture group's program, walked as the device's Pike VM walks it, gives Rust's `regex`'s group: the C
     /// includes' splits, greedy and lazy repeats, alternations of overlapping arms, a group in a repeat (its last
-    /// iteration), a group that takes no part, multi-byte classes. Patterns not anchored at the start, with other
-    /// looks, or naming no such group are refused.
+    /// iteration), a group that takes no part, multi-byte classes; and patterns not anchored at the start, searched
+    /// for (leftmost-first: the earliest start, then the first arm). Patterns with other looks, or naming no such
+    /// group, are refused.
     #[test]
     fn a_groups_program_captures_as_regex_does() {
         let cases: &[(&str, &[&str])] = &[
@@ -882,8 +889,15 @@ mod tests {
             ("^(?:(?<u>x)|(?<v>[^x].*))$", &["u", "v"]),
             ("^(?:(?<g>[αβ]+)é?(?<h>\\w*))$", &["g", "h"]),
             ("^(?<s>\\s*)(?<t>.*?)(?<e>\\s*)$", &["s", "t", "e"]),
+            // Not anchored: searched for.
+            ("(?<d>[a-z]+)/", &["d"]),
+            ("(?<n>[0-9]+|x)(?<m>y?)", &["n", "m"]),
+            ("(?<l>a|ab)(?<r>c|bcd)", &["l", "r"]),
+            ("(?<w>\\w+)\\.(?<e>[a-z]+)$", &["w", "e"]),
+            ("(?<z>a*)", &["z"]),
+            ("(?<g>[αβé]+)", &["g"]),
         ];
-        let texts = ["", "a", "aa", "a/b", "a/b/c", "/x", "x/", "A.framework/b.h", "abcd", "abc", "a.b.c.rest", "x", "xy", "y", "αβé", "αβαx_1", "  pad  ", "a//b", "é/ü/ö"];
+        let texts = ["", "a", "aa", "a/b", "a/b/c", "/x", "x/", "A.framework/b.h", "abcd", "abc", "a.b.c.rest", "x", "xy", "y", "αβé", "αβαx_1", "  pad  ", "a//b", "é/ü/ö", "zz42y7", "--abcd--ab", "b.a1.tar"];
         for &(p, names) in cases {
             let re = regex::Regex::new(p).unwrap();
             for &name in names {
@@ -902,7 +916,7 @@ mod tests {
                 }
             }
         }
-        for (p, name) in [("(?<d>a)/", "d"), ("^(?<d>a)\\b", "d"), ("^(?m)(?<d>a)$", "d"), ("^(?<d>a)$", "e")] {
+        for (p, name) in [("(?<d>a)\\b", "d"), ("^(?<d>a)\\b", "d"), ("^(?m)(?<d>a)$", "d"), ("^(?<d>a)$", "e")] {
             assert!(super::group_program(p, &super::Group::Name(name.to_owned())).is_err(), "{p} {name}");
         }
         assert!(super::group_program("^(a)", &super::Group::Index(2)).is_err(), "a group past its groups");

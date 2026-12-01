@@ -2128,8 +2128,11 @@ UKL_INLINE bool rx_group_range(JSPACE const uint8_t* G, Txt x, JSPACE uint8_t* f
         JSPACE uint32_t* stack = m + 8 * S;
         uint32_t counts[2] = {0, 0};
         uint32_t c = 0;
+        // A regex not anchored at the text's start (w[5]): its start entered again at each place, its threads' last,
+        // until a thread matched (regex-automata's Pike VM's search).
+        bool seek = w[5] != 0u, matched = false;
         rx_group_closure(w, lists[0], lists[0] + S, lists[0] + 2 * S, &counts[0], stack, w[2], 0, n, NONE, NONE);
-        for (uint32_t pos = 0; pos <= n && counts[c] > 0; pos++) {
+        for (uint32_t pos = 0; pos <= n && (counts[c] > 0 || (seek && !matched)); pos++) {
             JSPACE uint32_t* cd = lists[c];
             JSPACE uint32_t* cs = lists[c] + 2 * S;
             JSPACE uint32_t* nd = lists[1 - c];
@@ -2140,6 +2143,7 @@ UKL_INLINE bool rx_group_range(JSPACE const uint8_t* G, Txt x, JSPACE uint8_t* f
                 if (s[0] == 6u) {
                     got0 = cs[2 * i];
                     got1 = cs[2 * i + 1];
+                    matched = true;
                     break;
                 }
                 if (pos == n) continue;
@@ -2156,6 +2160,7 @@ UKL_INLINE bool rx_group_range(JSPACE const uint8_t* G, Txt x, JSPACE uint8_t* f
                 }
                 if (next != NONE) rx_group_closure(w, nd, nd + S, nd + 2 * S, &counts[1 - c], stack, next, pos + 1, n, cs[2 * i], cs[2 * i + 1]);
             }
+            if (seek && !matched && pos < n) rx_group_closure(w, nd, nd + S, nd + 2 * S, &counts[1 - c], stack, w[2], pos + 1, n, NONE, NONE);
             c = 1 - c;
         }
     }

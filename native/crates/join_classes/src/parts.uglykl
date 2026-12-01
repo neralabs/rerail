@@ -1782,7 +1782,9 @@ UKL_INLINE void cp_rx_closure(CPB g, UKL_LOCAL uint32_t* dense, UKL_LOCAL uint32
 
 // Capture group program `g` (`text::table::GroupProgram`, the regex's Thompson NFA) over x by a Pike VM, by one lane
 // in scratch `m` (`CP_RX_WORDS`), as the join program's `rx_group_range`: leftmost-first, its threads in priority
-// order. Whether the group took part, its range in [from, to).
+// order. A regex not anchored at the text's start (the header's word 5) has its start entered again at each place,
+// its threads' last, until a thread matched (regex-automata's Pike VM's search). Whether the group took part, its
+// range in [from, to).
 UKL_INLINE bool cp_rx_group(CPB g, CpTxt x, UKL_LOCAL uint32_t* m, UKL_PRIVATE uint32_t* from, UKL_PRIVATE uint32_t* to) {
     uint32_t S = cp_word(g, 0u), st = cp_word(g, 4u), n = cp_txt_len(x);
     uint32_t got0 = CP_NONE, got1 = CP_NONE;
@@ -1790,8 +1792,9 @@ UKL_INLINE bool cp_rx_group(CPB g, CpTxt x, UKL_LOCAL uint32_t* m, UKL_PRIVATE u
     UKL_LOCAL uint32_t* stack = m + 8u * S;
     uint32_t counts[2] = {0u, 0u};
     uint32_t c = 0u;
+    bool seek = cp_word(g, 5u) != 0u, matched = false;
     cp_rx_closure(g, lists[0], lists[0] + S, lists[0] + 2u * S, &counts[0], stack, cp_word(g, 2u), 0u, n, CP_NONE, CP_NONE);
-    for (uint32_t pos = 0u; pos <= n && counts[c] > 0u; pos++) {
+    for (uint32_t pos = 0u; pos <= n && (counts[c] > 0u || (seek && !matched)); pos++) {
         UKL_LOCAL uint32_t* cd = lists[c];
         UKL_LOCAL uint32_t* cs = lists[c] + 2u * S;
         UKL_LOCAL uint32_t* nd = lists[1u - c];
@@ -1802,6 +1805,7 @@ UKL_INLINE bool cp_rx_group(CPB g, CpTxt x, UKL_LOCAL uint32_t* m, UKL_PRIVATE u
             if (kind == 6u) {
                 got0 = cs[2u * i];
                 got1 = cs[2u * i + 1u];
+                matched = true;
                 break;
             }
             if (pos == n) continue;
@@ -1819,6 +1823,8 @@ UKL_INLINE bool cp_rx_group(CPB g, CpTxt x, UKL_LOCAL uint32_t* m, UKL_PRIVATE u
             }
             if (next != CP_NONE) cp_rx_closure(g, nd, nd + S, nd + 2u * S, &counts[1u - c], stack, next, pos + 1u, n, cs[2u * i], cs[2u * i + 1u]);
         }
+        // Not anchored, no thread matched yet: the start again at the next place, the last thread.
+        if (seek && !matched && pos < n) cp_rx_closure(g, nd, nd + S, nd + 2u * S, &counts[1u - c], stack, cp_word(g, 2u), pos + 1u, n, CP_NONE, CP_NONE);
         c = 1u - c;
     }
     *from = got0;

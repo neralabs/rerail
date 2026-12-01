@@ -2677,6 +2677,10 @@ head v0 v2");
             // `rx_extract`: a group by its number, 0 the whole match; no row where the regex does not match.
             format!("pos {n} v0 v1\nfunc rx_extract v2 v0 {} i:0\nhead v2 v1", sym("^[^.]+")),
             format!("pos {n} v0 v1\nfunc rx_extract v2 v0 {} i:1\nhead v2 v1", sym("^_?\\s*([^\\s(]+)")),
+            // Not anchored: searched for, leftmost-first (the fixes' "regex extract").
+            format!("pos {n} v0 v1\nfunc rx_extract v2 v0 {} i:0\nhead v2 v1", sym("[0-9]+|[αβ]+")),
+            format!("pos {n} v0 v1\nfunc rx_extract v2 v0 {} i:1\nhead v2 v1", sym("([a-z]+)/")),
+            format!("pos {n} v0 v1\nfunc rx_group v2 v0 {} {}\nhead v2 v1", sym("(?<e>[a-z]+)$"), sym("e")),
             // Two texts joined by a separator, an empty one left out (the empty name, a made empty `head`): names and
             // constants, a made part (a dotted name less its last part, a name's head), and a join of a join, as
             // `@join_nonempty(".", prefix, rest, item)` folds.
@@ -2719,7 +2723,7 @@ head v0 v2");
         // The regexes' functions alone, replacements and capture groups: each its join class's (decision 0724), its
         // automata or program walked where the automata block holds them.
         let regexes: Vec<String> = rules.iter().filter(|r| r.contains("replace") || r.contains("rx_")).cloned().collect();
-        assert_eq!(regexes.len(), 13);
+        assert_eq!(regexes.len(), 16);
         for (case, rules, on_device) in [("regexes", &regexes[..], true), ("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("unicode lower", &unicode[..], true), ("made keys", &keyed[..], true)] {
             let mut got = Vec::new();
             for device in [true, false] {
