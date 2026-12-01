@@ -4018,15 +4018,17 @@ fn key_of(rel: &super::Rel, bounds: &[[i64; 2]]) -> Option<mj::SortKey> {
     }).min_by_key(|k| k.bits)
 }
 
-/// Whether a set head's map may be keyed on a key of its own (`key_of`). Off in the product: under Relax the keyed
-/// closures' dedups took 13% more CPU than row ids and fingerprints with 6,400 rows held, and 6.2 s against 3.7 s
-/// with 131,072 (decision 0747); a profiling build's measure decides. A test thread's `set_key_of` turns it on.
+/// Whether a set head's map may be keyed on a key of its own (`key_of`): on, but in a run of `RERAIL_KEY_OF=off` (a
+/// measurement's other side). A profiling build's keyed closures took 2% less CPU by it than by row ids and
+/// fingerprints, at 6,400 rows and at 131,072 (decision 0747; Relax's build, which left the dedup's inlines out, had
+/// it 13% slower). A test thread's `set_key_of` turns it on whatever the run's setting.
 fn key_of_on() -> bool {
     #[cfg(feature = "test-hooks")]
     if KEY_OF.get() {
         return true;
     }
-    false
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !*OFF.get_or_init(|| std::env::var("RERAIL_KEY_OF").is_ok_and(|v| v == "off"))
 }
 
 #[cfg(feature = "test-hooks")]

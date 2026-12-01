@@ -1058,26 +1058,35 @@ head v0 v2");
         Some((rows, chosen, broke, want))
     }
 
-    /// The keyed closure of 16 chains of 400 nodes, its map keyed by its key (`KeyOf<Packed64>`) and by row id and
-    /// fingerprint (`set_codec_forced` idfp), each 3 times, their best wall times printed (`--ignored --nocapture`; a
-    /// measure, `RERAIL_STAGE_PROF` splits its phases). Their rows the same.
+    /// The keyed closure of 16 chains of 400 nodes, and of 128 of 1,024, its map keyed by its key (`KeyOf<Packed64>`)
+    /// and by row id and fingerprint (`set_codec_forced` idfp), each 3 times, their best wall and process CPU times
+    /// printed (`--ignored --nocapture`; a measure, `RERAIL_STAGE_PROF` splits its phases). Their rows the same.
     #[test]
     #[ignore]
     fn a_keyed_set_heads_key_of_against_row_ids() {
         super::set_rows_off(true);
-        let mut rows = Vec::new();
-        for (way, force) in [("KeyOf", None), ("IdFp", Some("idfp"))] {
-            super::set_codec_forced(force);
-            let mut best = f64::MAX;
-            for i in 0..3 {
-                let t = std::time::Instant::now();
-                let Some((r, chosen, broke, want)) = labelled_chains_of(&format!("k{way}{i}"), false, 16, 400) else { return };
-                best = best.min(t.elapsed().as_secs_f64());
-                assert!(chosen.iter().any(|c| c.contains(way)), "chosen: {chosen:?}");
-                assert!(broke.is_empty() && r == want);
-                rows.push(r);
+        // The process's CPU time (every thread's): a measure where the machine's load swings its wall time.
+        let cpu = || {
+            let mut u = std::mem::MaybeUninit::<libc::rusage>::uninit();
+            // SAFETY: getrusage fills the one rusage.
+            let u = unsafe { libc::getrusage(libc::RUSAGE_SELF, u.as_mut_ptr()); u.assume_init() };
+            let s = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 * 1e-6;
+            s(u.ru_utime) + s(u.ru_stime)
+        };
+        for (chains, len) in [(16, 400), (128, 1024)] {
+            for (way, force) in [("KeyOf", None), ("IdFp", Some("idfp"))] {
+                super::set_codec_forced(force);
+                let (mut best, mut best_cpu) = (f64::MAX, f64::MAX);
+                for i in 0..3 {
+                    let (t, c) = (std::time::Instant::now(), cpu());
+                    let Some((r, chosen, broke, want)) = labelled_chains_of(&format!("k{way}{chains}_{i}"), false, chains, len) else { return };
+                    best = best.min(t.elapsed().as_secs_f64());
+                    best_cpu = best_cpu.min(cpu() - c);
+                    assert!(chosen.iter().any(|c| c.contains(way)), "chosen: {chosen:?}");
+                    assert!(broke.is_empty() && r == want);
+                }
+                println!("{way}, {} rows: {:.1} ms wall, {:.1} ms CPU (best of 3)", chains * len, best * 1e3, best_cpu * 1e3);
             }
-            println!("{way}: {:.1} ms (best of 3)", best * 1e3);
         }
         super::set_codec_forced(None);
     }

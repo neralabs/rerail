@@ -84,7 +84,7 @@ engine's facts about a head, only its columns' bounds were read.
   such a row is another key: it is kept and its write reports the break. Where the key holds, the hash is its key's,
   and the code is exact. It is chosen where the whole row packs in no 63 bits and a key packs in 31, its map then
   `Packed64` with no row read, and only where the CPU's program places the rows (`device host`): the GPU's placed
-  rows are not checked. **It is off in the product** (`key_of_on`). Under Relax, a keyed closure's dedups took 13%
+  rows are not checked. **It was off in the product** (`key_of_on`) until a profiling build measured it (below). Under Relax, a keyed closure's dedups took 13%
   more CPU than with row ids and fingerprints with 6,400 rows held, and 6.2 s against 3.7 s with 131,072: its placing
   packs and hashes each kept row, where `IdFp` places from the hashes it kept. Relax's build of the program's item
   loop left the dedup's inlines out, so a profiling build's measure decides.
@@ -204,3 +204,17 @@ three runs each way, alternating; `RERAIL_SORTED_RUN=off` the other side). `flow
 | the stratum's CPU | 0.466–0.468 s | 0.474–0.489 s |
 
 `rf_method`, `rf_super_method` and `reach_edges` are within each other's range either way.
+
+**`KeyOf` is on in the product** (`key_of_on`; `RERAIL_KEY_OF=off` the other side). A profiling build on a DGX Spark
+(`a_keyed_set_heads_key_of_against_row_ids`, best of 3, the process's CPU time) measured `KeyOf<Packed64>` against
+row ids and fingerprints:
+
+| Rows | `KeyOf` | `IdFp` |
+|---|---|---|
+| 6,400 | 501.0 ms | 514.0 ms |
+| 131,072 | 7,678.4 ms | 7,844.6 ms |
+
+Relax's 13% and 6.2 s against 3.7 s were its build's. In the rules over `all`, no head of `flow0`, `rf_method`,
+`rf_super_method`, `rf_target` or `reach_edges` is chosen `KeyOf`: their stages' items are the same on and off.
+`setfix::device`, `the_join_programs_rust` and `metal_join::tests` pass 102/102 with it on, and 102/102 split every
+round, on the Spark.
