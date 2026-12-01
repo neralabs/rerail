@@ -30,10 +30,14 @@ import { removeFolderSync } from "../support/platform/remove-folder.js";
 // Spied on so a test can make Windows hold a run's staging folder for a moment.
 vi.mock("node:fs/promises", { spy: true });
 const { rm: actualRm } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+// Spied on so a test can hold the file clock still (holdFileClockStill); every other test writes through the real one.
+vi.mock("node:fs", { spy: true });
+const { writeFileSync: actualWriteFileSync } = await vi.importActual<typeof import("node:fs")>("node:fs");
 
 const homes: string[] = [];
 afterEach(() => {
   vi.mocked(rm).mockReset();
+  vi.mocked(writeFileSync).mockReset();
   for (const home of homes.splice(0)) removeFolderSync(home);
 });
 
@@ -699,7 +703,24 @@ describe("updatePacks", { timeout: COMPILING_TIMEOUT_MS }, () => {
     };
   }
 
+  /**
+   * Holds the file clock still until the test ends (afterEach puts the real writeFileSync back): each file written
+   * through writeFileSync, by this file or a module it loads, is dated at one time, as when every write falls in one
+   * tick of the clock (4 ms on some Linux kernels). A time a module sets itself with utimesSync stands. An install that
+   * keeps every size, as 1.0.0 to 1.1.0 does, then moves the catalog's stamp of the installed packs only when the
+   * stand-in npm dates the package.json it rewrites after the one before, so the test checks that on every machine and
+   * in every run, not only in the runs whose writes share a tick.
+   */
+  function holdFileClockStill(): void {
+    const at = new Date();
+    vi.mocked(writeFileSync).mockImplementation((file, data, options) => {
+      actualWriteFileSync(file, data, options);
+      if (typeof file === "string") utimesSync(file, at, at);
+    });
+  }
+
   it("moves each pack to the newest version the active core loads, and puts back alone one that does not load", async () => {
+    holdFileClockStill();
     const home = temporaryHome();
     installThirdParty(home, "@acme/rerail-pack-sql", "sql", "1.0.0");
     installThirdParty(home, "@acme/rerail-pack-lint", "lint", "1.0.0");
