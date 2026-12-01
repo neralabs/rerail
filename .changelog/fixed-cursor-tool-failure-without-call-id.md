@@ -1,0 +1,1 @@
+A failed tool call in Cursor is recorded even when Cursor leaves its call id out, as its cloud agents do. Before, the hook failed on it, `rerail status` listed a hook failure, and the call stayed open until the turn ended.

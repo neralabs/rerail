@@ -282,7 +282,8 @@ Prerequisites (set-up checks them before changing anything, and says what to do,
 
 `setup` installs under `~/.rerail/versions/<version>`, points `~/.rerail/current` and the launcher `~/.rerail/bin/rerail` at it, and adds `~/.rerail/bin` to `PATH`.
 
-- `rerail setup [--answer <answer>] [--repo <dir>] [--agents omp,pi,claude-code,codex,cursor] [--port <n>] [--json] [--relay] [--powershell]` takes the answers as arguments. With `--powershell` each answer command is written for PowerShell (`& '<node>' '<rerail home>\current\dist\cli\cli.js' setup ...`), every value PowerShell would read in single quotes (`--packs 'typescript@0.1.1,complexity@0.1.1'`, which it would otherwise split at the comma), and carries `--powershell` on; Codex's and Cursor's `/rerail-start` pass it on Windows, where they run PowerShell. Without it the answers are written for a POSIX shell, Git Bash on Windows, where Claude Code runs them, starting with the sh launcher `rerail`. No answer runs `rerail.cmd`, since cmd.exe would read its arguments again: a `&` in a folder name would end the command there.
+- `rerail setup [--answer <answer>] [--allow-sessions] [--repo <dir>] [--agents omp,pi,claude-code,codex,cursor] [--packs <id@version,…>] [--port <n>] [--json] [--relay] [--powershell]` takes the answers as arguments. With `--powershell` each answer command is written for PowerShell (`& '<node>' '<rerail home>\current\dist\cli\cli.js' setup ...`), every value PowerShell would read in single quotes (`--packs 'typescript@0.1.1,complexity@0.1.1'`, which it would otherwise split at the comma), and carries `--powershell` on; Codex's and Cursor's `/rerail-start` pass it on Windows, where they run PowerShell. Without it the answers are written for a POSIX shell, Git Bash on Windows, where Claude Code runs them, starting with the sh launcher `rerail`. No answer runs `rerail.cmd`, since cmd.exe would read its arguments again: a `&` in a folder name would end the command there.
+- `rerail setup --allow-sessions` agrees to session reading without using up `--answer`, so a script sets a repository up in one run: `npx -y @neralabs/rerail@latest setup --agents cursor --repo "$PWD" --allow-sessions --answer pick-myself --packs react@0.1.12,rerail-pack-team@0.1.0`. A run with it that stops at a question exits 1 and says which flags answer it; it can't go with `--answer allow` or `--answer decline` ([Set-up in one command](how-setup-works.md#set-up-in-one-command)).
 - `rerail install --agents <list> [--dry-run]` only connects coding agents.
 - `rerail install --remove` removes Rerail, keeping `rerail.sqlite` in a dated backup.
 - `rerail install --remove --delete-data` removes Rerail and deletes its data, backups and home.
@@ -938,7 +939,7 @@ OMP and Pi expose these natively, with slash-completion descriptions; Claude Cod
 
 A draft is `{ kind, rule, folder?, cases: { caught: [...], passed: [...] } }`. `rerail rules test --help` prints the format; [Writing rules](writing-rules.md#testing-a-draft) explains each field.
 
-- `rerail rules show <rule id> [--repo <dir>]` prints a rule as a draft: one of yours, or a By Rerail rule as this repository runs it (the option values and mode the repository's settings give it, not a checkout's). A rule written in `.rerail` (yours, a pack's, or this worktree's own in `.rerail/rules/`) is printed as its file's text, which `rules add <file>.rerail` takes back. A note on stderr, so stdout saves as a draft file, says where saving changes it: your rule here and in which other repositories, or that it is not added here; for a By Rerail rule, your copy, the copy this repository already has, or that the rule is not added or is off here (a copy would run on).
+- `rerail rules show <rule id> [--repo <dir>]` prints a rule as a draft: one of yours, one of this worktree's own rules in `.rerail/rules` (pack `worktree`, as `rerail packs list` lists it), or a By Rerail rule as this repository runs it (the option values and mode the repository's settings give it, not a checkout's). A rule written in `.rerail` (yours, a pack's, or this worktree's own) is printed as its file's text, which `rules add <file>.rerail` takes back. A note on stderr, so stdout saves as a draft file, says where saving changes it: your rule here and in which other repositories, or that it is not added here; for a worktree's rule, that it changes in its file and, until approved, runs in Log; for a By Rerail rule, your copy, the copy this repository already has, or that the rule is not added or is off here (a copy would run on).
 - `rerail rules test` validates a draft, runs its cases and a repository pass over the folders `rules add` would add the rule at, and writes nothing. It says where `rules add` would refuse the draft, a draft without a `title` included; a worktree's rule file on its own is checked as it loads, with no title needed. Given a `.rerail` rule file, it runs the tests the file carries (`.test ... .end`) against the `.rerail` rule library the package ships, then the same repository pass through the `.rerail` runner.
 - `rerail rules add` stores the draft in your library and adds it, on, to this repository (or the draft's `folder`). It refuses a rule without a `title`, the rule in your own words that the dashboard lists it by. A draft that keeps a By Rerail rule's id is stored as your copy (`<id>-copy`), added where the original is in this repository; approving the copy turns the original off there ([copy on edit](rule-scoping.md#coding-agents)). `rerail rules add <rule>.rerail` does the same for a rule written in `.rerail`: its `.policy` id is its id, it needs a `.description`, a `.test` block that fails refuses it, and it has the limits a pack's `.rerail` rule has ([writing rules](writing-rules.md#testing-a-draft)).
 - The rule runs in Log until `rerail rules approve [<rule id | package> …] [--repo <dir>]` approves it as it is now ([approval](rule-scoping.md#approval)), or a person approves it on its page in the dashboard. In a coding agent's session, `rules approve` only lists what waits, and `rules add` of a draft that changes one of your approved rules saves it as a copy that waits ([coding agents](rule-scoping.md#coding-agents)).
@@ -976,6 +977,7 @@ Rerail is off in every repository until started. Rules belong to the repository;
 
 - `rerail start --repository` and `rerail stop --repository` (or the dashboard) act on every checkout.
 - Stopping applies immediately in OMP and Pi, and before the next one-shot Claude Code, Codex or Cursor hook. It survives restarts and keeps history, rules and the shared daemon.
+- `rerail start --cursor-cloud` is for a Cursor cloud agent's VM only ([below](#cursor-cloud-agents)).
 
 <details>
 <summary>What stopping does, inheritance and the footer</summary>
@@ -989,6 +991,19 @@ In a repository not set up, `/rerail-start` (or `rerail start`) runs set-up firs
 The Claude Code, OMP and Pi footer is not shown in a stopped checkout, or one Rerail was never started in. With a daemon running, it shows `R E R A I L ○ not set up · rerail start` in a started repository that isn't set up. `/rerail` and `rerail status` report the checkout's state.
 
 </details>
+
+##### Cursor cloud agents
+
+A Cursor cloud agent loads only its repository's own `.cursor/hooks.json`, never `~/.cursor/hooks.json`, and fires no `sessionStart` or `sessionEnd`. `rerail start --cursor-cloud [--repo <dir>] [--database <file>]` prepares its VM: it starts Rerail in the checkout as `rerail start` does, writes Rerail's hooks for all 8 Cursor events into `<checkout>/.cursor/hooks.json` with this VM's node and Rerail install (other entries in the file stay), keeps that file out of Git (listed in the clone's `info/exclude`, or marked `--skip-worktree` where the repository tracks its own), marks the VM as a cloud VM (`cursor-cloud.json` beside the database), and waits until the daemon answers. It opens no session: the agent starts its own, and Rerail records it from the agent's hooks. Run again, it changes nothing. In a repository that is not set up it exits 1 and writes nothing for Cursor. It refuses on Windows, and it is not for a local Cursor, whose hooks set-up already writes.
+
+It is meant for `.cursor/environment.json`, whose `install` runs once per Build and `start` on every agent boot:
+
+```json
+{
+  "install": "npx -y @neralabs/rerail@latest setup --agents cursor --repo \"$PWD\" --allow-sessions --answer pick-myself --packs <pack@version,...> && ~/.rerail/bin/rerail start --cursor-cloud",
+  "start": "~/.rerail/bin/rerail start --cursor-cloud"
+}
+```
 
 #### Scan and settings from the terminal
 

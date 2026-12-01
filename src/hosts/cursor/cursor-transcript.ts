@@ -207,6 +207,16 @@ async function sendsOwnText(input: HookInput, statePath: string, state: CursorTr
   return true;
 }
 
+/**
+ * Records that the session sends its own text, as its `beforeSubmitPrompt` would: a Cursor cloud session's start, whose
+ * opening prompt fired no such hook. The caller holds the session's lock.
+ */
+export async function recordSendsOwnText(storageRoot: string, sessionId: string): Promise<void> {
+  const statePath = transcriptStatePath(storageRoot, sessionId);
+  const state = await readState(statePath);
+  if (!state.nativeTextMode) await writeState(statePath, { ...state, nativeTextMode: true });
+}
+
 /** Whether the file at `path` is there: a transcript Cursor has not written yet carries nothing. */
 async function transcriptThere(path: string): Promise<boolean> {
   try {

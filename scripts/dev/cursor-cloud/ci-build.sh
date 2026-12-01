@@ -1,8 +1,8 @@
 #!/bin/sh
 # The `install` step of .cursor/environment.json, run in every Cursor Build of this repository (Builds come from the
 # default branch only). It writes the checkout's .cursor/hooks.json for the Cursor cloud CI test: a cloud agent reads its
-# hooks once, as its VM boots, so a hooks file the environment's `start` wrote would never be read. Each entry runs
-# ci-hook.sh, which does nothing until that `start` has set up the Rerail under test, so other cloud agents on this
+# hooks once, as its VM boots, so a hooks file written later would never be read. Each entry runs ci-hook.sh, which
+# does nothing until the test's agent has set up the Rerail under test (ci-vm.sh), so other cloud agents on this
 # repository run Cursor as before. The file stays out of Git (.git/info/exclude).
 set -eu
 
