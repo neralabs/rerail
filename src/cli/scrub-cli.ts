@@ -141,21 +141,28 @@ function findingsItems(text: string, missing: MissingText): unknown[] | string {
 
 /**
  * One stored findings list as the audit store now writes it (`list.store`), and, where it does not read, why: such a
- * text is scrubbed as text, as an event's payload is, unless `writable` is false, so a secret in it goes and the audits
- * after it are still read.
+ * list is scrubbed as text by `asText`, as an event's payload is, so a secret in it goes and the audits after it are
+ * still read; with no `asText` it is left as stored. `asText` takes the list's own type: a list read as stored is a
+ * Buffer where the file holds a BLOB, so no function that takes only text can be given for it. A Buffer's bytes are
+ * parsed as UTF-8 text, as `JSON.parse` reads a Buffer.
  */
-function scrubbedList<Item>(text: string, list: FindingsList<Item>, writable: boolean): { text: string; unread: UnreadList | null } {
-  const before = findingsItems(text, list.missing);
-  if (typeof before === "string") return { text: writable ? scrubSecrets(text) : text, unread: { why: before, left: !writable } };
+function scrubbedList<Item, Stored extends string | Buffer>(
+  stored: Stored,
+  list: FindingsList<Item>,
+  asText?: (text: Stored) => Stored,
+): { text: string | Stored; unread: UnreadList | null } {
+  const before = findingsItems(String(stored), list.missing);
+  const left = asText === undefined;
+  if (typeof before === "string") return { text: left ? stored : asText(stored), unread: { why: before, left } };
   // Objects holding each text `list.store` scrubs, as `findingsItems` checked; the audit store wrote them as `Item`s.
   const items = before as Item[];
   const after = list.store(items);
-  return { text: after.some((item, index) => item !== items[index]) ? JSON.stringify(after) : text, unread: null };
+  return { text: after.some((item, index) => item !== items[index]) ? JSON.stringify(after) : stored, unread: null };
 }
 
 /** An audit's two findings lists as the audit store now writes them, each read alone (`scrubbedList`). */
 interface ScrubbedFindings {
-  readonly violations: string;
+  readonly violations: string | Buffer;
   readonly failures: string;
   /** Each list that does not read. */
   readonly unread: readonly (UnreadList & { readonly list: string })[];
@@ -167,9 +174,11 @@ interface ScrubbedFindings {
  * every text written there with `json_each`, which fails on one that is no JSON, as a text scrubbed as text may be. A
  * result page's has no such reader.
  */
-function scrubbedFindings(row: AuditRow): ScrubbedFindings {
-  const violations = scrubbedList(row.violations, VIOLATIONS, row.pageIndex !== undefined);
-  const failures = scrubbedList(row.failures, FAILURES, true);
+function scrubbedFindings(row: FindingsRow): ScrubbedFindings {
+  const violations = row.pageIndex === undefined
+    ? scrubbedList(row.violations, VIOLATIONS)
+    : scrubbedList(row.violations, VIOLATIONS, scrubSecrets);
+  const failures = scrubbedList(row.failures, FAILURES, scrubSecrets);
   const unread = ([["violations", violations.unread], ["failures", failures.unread]] as const)
     .flatMap(([list, read]) => (read === null ? [] : [{ list, ...read }]));
   return { violations: violations.text, failures: failures.text, unread };
@@ -181,11 +190,11 @@ function scrubbedFindings(row: AuditRow): ScrubbedFindings {
  */
 interface UnreadAudit {
   readonly line: string;
-  readonly leftAudit?: string;
+  readonly leftAudit?: string | Buffer;
 }
 
 /** `row`'s findings list that does not read, as `printUnreadAudits` names it. */
-function unreadAudit(row: AuditRow, { list, why, left }: ScrubbedFindings["unread"][number]): UnreadAudit {
+function unreadAudit(row: FindingsRow, { list, why, left }: ScrubbedFindings["unread"][number]): UnreadAudit {
   const line = `the stored ${list} of ${auditPlace(row)} do not read as a findings list (${why}), which only a damaged file or a hand edit leaves`;
   if (!left) return { line: `${line}; scrubbed as text` };
   return {
@@ -271,8 +280,15 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
   return { events, audits, auditPages, unreadAudits, errors, erased, ...(eraseFailure === undefined ? {} : { eraseFailure }) };
 }
 
-/** An `audits` row, or with its `pageIndex` an `audit_result_pages` row, as `scrubAudits` reads it. */
-type AuditRow = { auditId: string; pageIndex?: number; violations: string; failures: string };
+/**
+ * An `audits` row as `scrubAudits` reads it: its failures as text, and its key and its own violations as stored, so a
+ * BLOB a damaged file or a hand edit left there is a Buffer, which the update's key matches.
+ */
+type AuditRow = { auditId: string | Buffer; pageIndex?: undefined; violations: string | Buffer; failures: string };
+/** An `audit_result_pages` row as `scrubAudits` reads it: its key as stored, as an audit's is, and both lists as text. */
+type PageRow = { auditId: string | Buffer; pageIndex: number; violations: string; failures: string };
+/** A row whose findings `scrubAudits` rewrites: a result page has a `pageIndex`, an audit none. */
+type FindingsRow = AuditRow | PageRow;
 
 /**
  * Rewrites the audits' findings and their result pages (`scrubbedFindings`), and names each row whose stored list does
@@ -282,7 +298,7 @@ type AuditRow = { auditId: string; pageIndex?: number; violations: string; failu
  */
 function scrubAudits(database: RerailDatabase): Pick<DatabaseReport, "audits" | "auditPages" | "unreadAudits"> {
   const unreadAudits: UnreadAudit[] = [];
-  const findings = (row: AuditRow): unknown[] | undefined => {
+  const findings = (row: FindingsRow): unknown[] | undefined => {
     const scrubbed = scrubbedFindings(row);
     unreadAudits.push(...scrubbed.unread.map(unread => unreadAudit(row, unread)));
     const changed = scrubbed.violations !== row.violations || scrubbed.failures !== row.failures;
@@ -296,21 +312,26 @@ function scrubAudits(database: RerailDatabase): Pick<DatabaseReport, "audits" | 
   }
 }
 
-/** Rewrites the findings of `audits` and `audit_result_pages` rows through `findings`, as `rewriteRows` does. */
+/**
+ * Rewrites the findings of `audits` and `audit_result_pages` rows through `findings`, as `rewriteRows` does. Each list
+ * `scrubbedList` may scrub as text is read as text, so one stored as a BLOB reaches `scrubSecrets` as a string, never a
+ * Buffer. An audit's own violations are read as stored (`AuditRow`): they are never scrubbed as text, and a BLOB written
+ * back as text would set off the history trigger, whose `json_each` fails on a list that is no JSON.
+ */
 function rewriteFindings(
   database: RerailDatabase,
-  findings: (row: AuditRow) => unknown[] | undefined,
+  findings: (row: FindingsRow) => unknown[] | undefined,
 ): Pick<DatabaseReport, "audits" | "auditPages"> {
   const audits = rewriteRows<AuditRow>(database, {
     columns: ["audits", "audit_id", "violations_json", "failures_json"],
-    select: "SELECT audit_id AS auditId, violations_json AS violations, failures_json AS failures FROM audits "
+    select: "SELECT audit_id AS auditId, violations_json AS violations, CAST(failures_json AS TEXT) AS failures FROM audits "
       + "WHERE audit_id > coalesce(?, '') ORDER BY audit_id LIMIT ?",
     update: "UPDATE audits SET violations_json = ?, failures_json = ? WHERE audit_id = ?",
     start: [null],
   }, row => [row.auditId], findings);
-  const auditPages = rewriteRows<AuditRow & { pageIndex: number }>(database, {
+  const auditPages = rewriteRows<PageRow>(database, {
     columns: ["audit_result_pages", "audit_id", "page_index", "violations_json", "failures_json"],
-    select: "SELECT audit_id AS auditId, page_index AS pageIndex, violations_json AS violations, failures_json AS failures "
+    select: "SELECT audit_id AS auditId, page_index AS pageIndex, CAST(violations_json AS TEXT) AS violations, CAST(failures_json AS TEXT) AS failures "
       + "FROM audit_result_pages WHERE (audit_id, page_index) > (coalesce(?, ''), coalesce(?, -1)) ORDER BY audit_id, page_index LIMIT ?",
     update: "UPDATE audit_result_pages SET violations_json = ?, failures_json = ? WHERE audit_id = ? AND page_index = ?",
     start: [null, null],
@@ -318,8 +339,8 @@ function rewriteFindings(
   return { audits, auditPages };
 }
 
-/** The audit, or the audit's result page, an `AuditRow` is, in the words a line of the report uses. */
-function auditPlace(row: AuditRow): string {
+/** The audit, or the audit's result page, a `FindingsRow` is, in the words a line of the report uses. */
+function auditPlace(row: FindingsRow): string {
   return row.pageIndex === undefined ? `audit ${row.auditId}` : `result page ${row.pageIndex} of audit ${row.auditId}`;
 }
 
@@ -690,11 +711,12 @@ function printUnreadAudits(path: string, unread: readonly UnreadAudit[]): boolea
 /**
  * The delete, with SQLite's own shell, of the audit `auditId` from the database at `path`, and of its result pages with
  * it (they cascade only where foreign keys are on). The history's delete triggers read no findings text, so a damaged
- * one does not refuse it.
+ * one does not refuse it. The key is named as stored: a text literal never equals a BLOB, so a key stored as one is
+ * named by its bytes (`X'<hex>'`).
  */
-function auditDeletion(path: string, auditId: string): string {
-  const id = auditId.replaceAll("'", "''");
-  return `delete it with sqlite3 "${path}" "PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = '${id}'", then run rerail scrub again`;
+function auditDeletion(path: string, auditId: string | Buffer): string {
+  const id = typeof auditId === "string" ? `'${auditId.replaceAll("'", "''")}'` : `X'${auditId.toString("hex")}'`;
+  return `delete it with sqlite3 "${path}" "PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = ${id}", then run rerail scrub again`;
 }
 
 /** Prints what `scrubDatabase` did to the file at `path`; false when some of it is left for another run. */
