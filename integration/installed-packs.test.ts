@@ -142,19 +142,24 @@ async function daemonGet<T>(path: string): Promise<T> {
 }
 
 /**
- * The listed packs this repository has never released and npm does not have: a new pack is listed when it merges and
- * published by hand right after (docs/publishing-a-new-pack.md), and until then set-up names it as one it could not
- * use. Never released is read from the repository alone: the Release pull request's `changeset version` takes a pack
- * off `0.1.0` (`npm run version:packs`) and `scripts/release/release-version.mjs` writes its first `CHANGELOG.md`
- * (`releasedPackChangelog`), so a pack still at `0.1.0` with no `CHANGELOG.md` was never released. Any other pack npm
- * lacks is not tolerated, and a never-released pack npm has must load like the rest.
+ * The listed packs this repository has never released, each with the line set-up names it by among the packs it could
+ * not use: a new pack is listed when it merges and published by hand right after (docs/publishing-a-new-pack.md), and
+ * until then set-up names it as not published; one published by hand for the next core (its range admits no Rerail at
+ * this version) is named as needing a newer Rerail. Never released is read from the repository alone: the Release pull
+ * request's `changeset version` takes a pack off `0.1.0` (`npm run version:packs`) and
+ * `scripts/release/release-version.mjs` writes its first `CHANGELOG.md` (`releasedPackChangelog`), so a pack still at
+ * `0.1.0` with no `CHANGELOG.md` was never released. Any other pack npm lacks is not tolerated, and a never-released
+ * pack npm has for this core must load like the rest.
  */
-function unreleasedPacks(): string[] {
-  return RULE_PACK_LIST.filter(pack => {
+function unreleasedPacks(): RegExp[] {
+  const named = (name: string, reason: string): RegExp => new RegExp(`${name.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\S*: ${reason}`, "u");
+  return RULE_PACK_LIST.flatMap(pack => {
     const directory = join(PACKAGE_ROOT, "packs", pack.id);
     const { version } = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) as { version: string };
-    return version === "0.1.0" && !existsSync(join(directory, "CHANGELOG.md")) && !onNpm(pack.packageName);
-  }).map(pack => pack.packageName);
+    if (version !== "0.1.0" || existsSync(join(directory, "CHANGELOG.md"))) return [];
+    if (!onNpm(pack.packageName)) return [named(`npm cannot read ${pack.packageName}`, "it is not published")];
+    return admittedVersions(pack.packageName).length === 0 ? [named(pack.packageName, "it needs a newer Rerail")] : [];
+  });
 }
 
 /** Whether npm has `name`: false only when npm answers E404 for it. */
@@ -212,9 +217,9 @@ describe.skipIf(!NPM)("rule packs installed from npm", { timeout: NPM_TIMEOUT_MS
     const confirm = await rerail(answerArgs(read.stdout, 1));
     // A TypeScript project: the TypeScript pack fits its dependency, complexity its *.ts source, and JavaScript its
     // source too, holding eslint-eqeqeq, which the pack starts off and the lint config turns on. Every published pack
-    // loads; a listed pack never released yet (unreleasedPacks) is named as not published.
+    // loads; a listed pack never released yet (unreleasedPacks) is named as not published, or as needing a newer Rerail.
     for (const id of ["javascript", "typescript", "complexity"]) expect(confirm.stdout).toMatch(new RegExp(`--packs \\S*\\b${id}@\\d+\\.\\d+\\.\\d+`, "u"));
-    expect(unusable(confirm.stdout)).toEqual(unreleasedPacks().map(name => expect.stringContaining(`npm cannot read ${name}: it is not published`)));
+    expect(unusable(confirm.stdout)).toEqual(unreleasedPacks().map(line => expect.stringMatching(line)));
     expect(confirm.stdout).toContain("eslint-eqeqeq starts on");
     expect(existsSync(join(home, "packs", "package.json"))).toBe(false);
 

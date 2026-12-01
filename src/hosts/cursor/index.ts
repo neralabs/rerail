@@ -5,3 +5,4 @@
  */
 export { runCursorHook } from "./cursor-hook.js";
 export { cursorHookEvent } from "./cursor-hook-adapter.js";
+export { CURSOR_CLOUD_MARKER, markCursorCloud } from "./cursor-cloud.js";

@@ -315,9 +315,15 @@ async function removeAbandoned(path: string, text: string, platform: NodeJS.Plat
 /** How long a hook waits for its session's lock before it gives up on its event. */
 const LOCK_WAIT_MS = 30_000;
 
+/** The session's lock stayed taken past the wait (`SessionLockOptions.waitMs`). */
+export class SessionLockTimeoutError extends Error {
+  override readonly name = "SessionLockTimeoutError";
+}
+
 interface LockTiming {
   platform: NodeJS.Platform;
   heartbeatMs: number;
+  waitMs: number;
 }
 
 /**
@@ -347,11 +353,11 @@ function hold(path: string, owner: string, heartbeatMs: number): () => void {
 
 /** Takes the lock at `path` for `owner` and holds it (`hold`); returns the function that stops holding it. */
 async function acquireLock(path: string, owner: string, label: string, timing: LockTiming): Promise<() => void> {
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const deadline = Date.now() + timing.waitMs;
   const abandoned = abandonmentJudge(timing.heartbeatMs * SILENT_BEATS);
   while (!await created(path, owner, timing.platform)) {
     if (await reclaimAbandoned(path, timing.platform, abandoned)) continue;
-    if (Date.now() >= deadline) throw new Error(`Timed out waiting for session lock: ${label}`);
+    if (Date.now() >= deadline) throw new SessionLockTimeoutError(`Timed out waiting for session lock: ${label}`);
     await delay(10);
   }
   return hold(path, owner, timing.heartbeatMs);
@@ -399,6 +405,8 @@ export interface SessionLockOptions {
   platform?: NodeJS.Platform;
   /** How often the holder touches its lock file (`HEARTBEAT_MS` by default); every hook of a session must use the same. */
   heartbeatMs?: number;
+  /** How long to wait for another hook to let go of the lock ({@link LOCK_WAIT_MS} by default). */
+  waitMs?: number;
 }
 
 export async function withSessionLock<T>(
@@ -408,7 +416,7 @@ export async function withSessionLock<T>(
   operation: (lock: SessionLock) => Promise<T>,
   options: SessionLockOptions = {},
 ): Promise<T> {
-  const timing = { platform: options.platform ?? process.platform, heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS };
+  const timing = { platform: options.platform ?? process.platform, heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS, waitMs: options.waitMs ?? LOCK_WAIT_MS };
   return withLockFile(sessionFile(storageRoot, host, "locks", sessionId, "lock"), sessionId, operation, timing);
 }
 
@@ -425,6 +433,7 @@ export async function withPendingFileLock<T>(pendingFile: string, operation: () 
   return withLockFile(join(dirname(dirname(pendingFile)), `${host}-locks`, `${digest}.lock`), digest, operation, {
     platform: process.platform,
     heartbeatMs: HEARTBEAT_MS,
+    waitMs: LOCK_WAIT_MS,
   });
 }
 

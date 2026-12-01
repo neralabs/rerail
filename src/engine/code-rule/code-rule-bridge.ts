@@ -3368,20 +3368,22 @@ export class CodeRuleBridge {
   /**
    * What a call may write, for the repository's claims (`RepositoryClaims`). A command runs where its hook says, or
    * where a leading `cd` moves it (`commandReach`); one whose hook names no folder and that moves nowhere runs in its
-   * agent's home, so it names no folder.
+   * agent's home, so it names no folder. Paths outside `root` are read through links (`/tmp` is `/private/tmp` on
+   * macOS), as a walk names the changes they are matched with.
    */
   async #claimingCall(root: string, effect: CallEffect, cwd: string | undefined): Promise<ClaimingCall> {
     const folder = cwd === undefined ? undefined : await realpath(cwd).catch(() => resolve(cwd));
     const none = { named: [], targets: [], folders: [] };
     switch (effect.kind) {
       case "edit":
-        return { ...none, kind: "edit", named: effect.files.map(file => resolve(root, file)) };
+        return { ...none, kind: "edit", named: await throughLinks(root, effect.files.map(file => resolve(root, file))) };
       case "command": {
         // A command whose hook names no folder runs where the session does, not at the top of its checkout.
         const start = folder ?? this.#folder ?? root;
         const reach = commandReach(effect.command, effect.shell, start);
         const moved = folder !== undefined || reach.folders.some(at => at !== start);
-        return { ...none, kind: "command", targets: reach.targets, folders: moved ? reach.folders : [] };
+        const [targets, folders] = await Promise.all([throughLinks(root, reach.targets), moved ? throughLinks(root, reach.folders) : []]);
+        return { ...none, kind: "command", targets, folders };
       }
       case "other":
         return { ...none, kind: "other", folders: folder === undefined ? [] : [folder] };

@@ -68,7 +68,7 @@ const ReportedPreimageSchema: z.ZodType<ReportedPreimage> = z.discriminatedUnion
 export const AdapterEventSchema: z.ZodType<AdapterEvent> = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("session-start"), eventId: z.string().min(1), session: SessionSchema }).strict(),
   z.object({ kind: z.literal("session-end"), eventId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional() }).strict(),
-  z.object({ kind: z.literal("user-prompt"), eventId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), text: z.string() }).strict(),
+  z.object({ kind: z.literal("user-prompt"), eventId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), text: z.string(), captured: z.literal(false).optional() }).strict(),
   z.object({ kind: z.literal("assistant-delta"), eventId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), messageId: z.string().min(1), delta: z.string(), final: z.boolean() }).strict(),
   z.object({ kind: z.literal("assistant-message"), eventId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), messageId: z.string().min(1), text: z.string() }).strict(),
   z.object({ kind: z.literal("assistant-abort"), eventId: z.string().min(1), sessionId: z.string().min(1), session: SessionSchema.optional(), messageId: z.string().min(1) }).strict(),
