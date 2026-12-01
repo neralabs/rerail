@@ -138,13 +138,13 @@ describe("overlapContext", () => {
     const rc = "## 0.1.1-next.1 (2026-01-05)\n\n### Fixed\n\n- A release candidate's bullet nobody wrote a file for.\n\n";
     commit(dir, "Start", { "CHANGELOG.md": `# Changelog\n\n## 0.1.1 (unreleased)\n\nThe lead.\n\n- A bullet written by hand.\n\n${rc}## 0.1.0 (2026-01-01)\n\n### Fixed\n\n- Old.\n`, "src/a.ts": "a\n", "src/b.ts": "b\n", "package-lock.json": "{}\n", "packs/php/CHANGELOG.md": "# @neralabs/php\n\n## 0.1.0 (2026-01-01)\n\n- Old pack.\n", "packs/js/CHANGELOG.md": "# @neralabs/js\n\n## 0.1.0 (2026-01-01)\n\n- Old pack.\n" });
     git(dir, "tag", "v0.1.0");
-    commit(dir, "Fix the walk (#2)", { ".changelog/fixed-walk.md": "Walks keep git's answer.\nBelow the top too.\n", "src/a.ts": "a2\n", "package-lock.json": "{ }\n", ".changelog/README.md": "Entries.\n", ".changeset/config.json": "{}\n", "CHANGELOG.md": `${readFileSync(join(dir, "CHANGELOG.md"), "utf8")}\n`, "packs/php/CHANGELOG.md": "# @neralabs/php\n\n## 0.1.0 (2026-01-01)\n\n- Old pack.\n\n" });
+    commit(dir, "Fix the walk (#2)", { ".changelog/fixed-walk.md": "Walks keep git's answer.\nBelow the top too.\n", "src/a.ts": "a2\n", "docs/walk.md": "Walks.\n", ".changelog/README.md": "Entries.\n", ".changeset/config.json": "{}\n", "CHANGELOG.md": `${readFileSync(join(dir, "CHANGELOG.md"), "utf8")}\n`, "packs/php/CHANGELOG.md": "# @neralabs/php\n\n## 0.1.0 (2026-01-01)\n\n- Old pack.\n\n" });
     commit(dir, "Add a rule (#3)", { ".changeset/added-rule.md": changeset(["@neralabs/php", "@neralabs/js"], "`php-rule` flags x."), ".changeset/changed-empty.md": changeset(["@neralabs/php"], ""), "src/b.ts": "b2\n" });
     commit(dir, "Retype the walk entry (#4)", { ".changelog/fixed-walk.md": null, ".changelog/changed-walk.md": "Walks keep git's answer.\nBelow the top too.\n" });
     commit(dir, "Reword the walk entry (#5)", { ".changelog/changed-walk.md": "Walks below a checkout's top keep git's answer. Even in a worktree.\n" });
     commit(dir, "Add c (#6)", { ".changelog/added-c.md": "Rerail adds c.\n", "src/a.ts": "a3\n", "src/c.ts": "c\n" });
     commit(dir, "Add d (#7)", { ".changelog/added-d.md": "Rerail adds d.\n", "src/a.ts": "a4\n", "src/b.ts": "b3\n" });
-    commit(dir, "Bump the lockfile (#8)", { "package-lock.json": "{  }\n", ".changelog/README.md": "Entries, one per file.\n", ".changeset/config.json": "{ }\n", "CHANGELOG.md": `${readFileSync(join(dir, "CHANGELOG.md"), "utf8")}\n`, "packs/php/CHANGELOG.md": "# @neralabs/php\n\n## 0.1.0 (2026-01-01)\n\n- Old pack. \n" });
+    commit(dir, "Document the walk (#8)", { "docs/walk.md": "Walks, documented.\n", ".changelog/README.md": "Entries, one per file.\n", ".changeset/config.json": "{ }\n", "CHANGELOG.md": `${readFileSync(join(dir, "CHANGELOG.md"), "utf8")}\n`, "packs/php/CHANGELOG.md": "# @neralabs/php\n\n## 0.1.0 (2026-01-01)\n\n- Old pack. \n" });
     const watermark = git(dir, "rev-parse", "HEAD").trim();
     const core = readChangelogEntries(dir).map(({ type, entry }) => ({ type, entry }));
     const changesets = readChangesets(join(dir, ".changeset"));
@@ -191,7 +191,7 @@ describe("overlapContext", () => {
       expect(seven).not.toContain("also flags y");
       expect(seven).toContain("## 4. packs/js/CHANGELOG.md, 0.1.1 (2026-02-01), Added: from #3\n");
       expect(seven).not.toContain("Rerail adds d.");
-      // #8 shares only the lockfile, the changelogs and the entry folders' other files with #2: no overlap.
+      // #8 shares only a doc, the changelogs and the entry folders' other files with #2: no overlap.
       expect(eight).toMatch(/\n\nNone\.\n$/u);
       // The skill counts the listed bullets with this Grep.
       expect(seven.match(/^## [0-9]+\./gmu)).toHaveLength(4);
@@ -240,7 +240,7 @@ describe("overlapContext", () => {
   });
 
   it("counts no shared documentation, test, Markdown or context7.json path as overlap: shared code is the signal", () => {
-    const quiet = ["docs/a.md", "docs/rule-syntax/lib/x.js", "test/a.test.ts", "tests/b.py", "packs/php/tests/c.php", "skills/x/SKILL.md", "src/README.md", "context7.json", "package-lock.json"];
+    const quiet = ["docs/a.md", "test/a.test.ts", "e2e/tests/b.ts", "packs/php/tests/c.php", "plugins/p/skills/x/SKILL.md", "packs/php/README.md", "context7.json"];
     const run = (shared) => {
       const commits = [{ sha: "p".repeat(40), subject: "Touch (#9)", files: shared }, { sha: "e".repeat(40), subject: "Entry (#1)", files: [".changelog/fixed-x.md", ...shared] }];
       const changelogs = [{ path: "CHANGELOG.md", pack: null, until: null, text: "## 1.0.1 (unreleased)\n\n### Fixed\n\n- X.\n" }].map(unedited);
@@ -248,6 +248,8 @@ describe("overlapContext", () => {
     };
     expect(run(quiet)).toMatch(/\n\nNone\.\n$/u);
     expect(run([...quiet, "src/a.ts", "package.json"])).toContain("Shared paths: `package.json`, `src/a.ts`\n");
+    // A path that ships with core always counts, under docs/ or Markdown though it is, and so does the lockfile.
+    expect(run([...quiet, "docs/rule-syntax/lib/x.js", "README.md", "skills/x/SKILL.md", "package-lock.json"])).toContain("Shared paths: `README.md`, `docs/rule-syntax/lib/x.js`, `package-lock.json`, `skills/x/SKILL.md`\n");
   });
 
   it("shows a bullet as the work tree reads it when its section has as many bullets as in the Release commit", () => {

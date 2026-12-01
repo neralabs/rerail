@@ -10,11 +10,12 @@
 // (context.mjs): <out-dir>/context/ holds commits.md (every commit on main since the stable release), shipping-prs.md,
 // diffs/<sha>.diff for each of those commits, prs/<n>.json for the pull requests the run checks (every one since stable
 // on a full pass), overlap/<n>.md for each pull request in `prs` (the entries since stable whose pull requests changed
-// a source or configuration file it changed later, which it may have made false) and unmatched.md (the bullets since stable tied to no pull
-// request), checklist.md, npm.json (core's and each pack's dist-tags, keywords, repository and readme) and
-// release-changes.md; and, when RELEASE_PREP_STABLE_TREE names a folder, it checks the stable release's tag out there
-// (a detached worktree). plan.json's `paths` name the work tree, the run's folder, the stable tree and the trusted copy
-// the model runs scripts from (RELEASE_PREP_TRUSTED; the work tree in a local run). The push job never reads this plan:
+// a file it changed later, docs and tests only when they ship with core, which it may have made false) and
+// unmatched.md (the bullets since stable tied to no pull request), checklist.md, npm.json (core's and each pack's
+// dist-tags, keywords, repository and readme) and release-changes.md; and, when RELEASE_PREP_STABLE_TREE names a
+// folder, it checks the stable release's tag out there (a detached worktree). plan.json's `paths` name the work tree,
+// the run's folder, the stable tree and the trusted copy the model runs scripts from (RELEASE_PREP_TRUSTED; the work
+// tree in a local run). The push job never reads this plan:
 // push.mjs reads the Release pull request itself, pushes nothing when its head is not this plan's `head` (it then keeps
 // the edit set for the next run), records this plan's `stable` (RELEASE_PREP_AGENT_STABLE), so a promotion during the
 // run is still seen as one at the next run, and checks this plan's `kind`, `reason` and `watermark`
