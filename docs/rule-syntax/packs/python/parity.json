@@ -108,13 +108,6 @@
           "fixtures translationOnly": 9
         }
       },
-      "ruff-up001-useless-metaclass-type": {
-        "right": "translation",
-        "reason": "Ruff 0.16.9's UP001 is fixable (rules reference https://docs.astral.sh/ruff/rules/useless-metaclass-type/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). Before a `;` (`__metaclass__ = type; x = 1`) the translation offers no fix. At ruff/rerail/probes/UP001-parenthesized-target.py 2:5 and 3:5 the fix removes the statement and the next `__metaclass__ = type` statement moves up to that line and column, so the check sees a finding at the same place; it is the next statement, which Ruff fixes too.",
-        "observed": {
-          "fixtures translationOnly": 8
-        }
-      },
       "ruff-up003-type-of-primitive": {
         "right": "translation",
         "reason": "Ruff 0.16.9's UP003 is fixable (rules reference https://docs.astral.sh/ruff/rules/type-of-primitive/: \"Fix is sometimes available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check).",
@@ -141,13 +134,6 @@
         "reason": "Ruff 0.16.9's UP011 is fixable (rules reference https://docs.astral.sh/ruff/rules/lru-cache-without-parameters/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check).",
         "observed": {
           "fixtures translationOnly": 12
-        }
-      },
-      "ruff-up025-unicode-kind-prefix": {
-        "right": "translation",
-        "reason": "Ruff 0.16.9's UP025 is fixable (rules reference https://docs.astral.sh/ruff/rules/unicode-kind-prefix/: \"Fix is always available\") and the JSON original offers no fix; the translation offers Ruff's fix, and on the fixtures each one parses and removes the finding (the parity run's fix check). Where a string ends right before the u-prefixed one (`\"\"u\"\"`, Ruff issue 18895, fixture UP025.py lines 31-34) the translation offers no fix, since dropping the u would open a triple-quoted string.",
-        "observed": {
-          "fixtures translationOnly": 50
         }
       },
       "ruff-up039-unnecessary-class-parentheses": {
