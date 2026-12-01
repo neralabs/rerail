@@ -33,7 +33,7 @@ first 10 characters>.diff`, which opens with the commit message. Read `.changelo
 For each PR, each check gives at least one finding, its `item` `#<n>: <check>`. Its `evidence` names what you checked:
 the file and line, the context file, the release compared. When your turns run short, finish the PR you are on and
 write one `needs-you` finding, item `#<n>: not reached`, for each PR left, and for each stale edit file you did not
-settle, item `stale <n>`, evidence `not reached`.
+settle, item `stale <n>: not reached`.
 
 1. **`entry`.** Does the change ship in core (`shipsWithCore` in `scripts/release/core-paths.mjs`: everything outside
    `NOT_SHIPPED`, plus `docs/rule-syntax/lib/`) or change what a published pack publishes (`.changeset/README.md`; a
@@ -59,6 +59,13 @@ settle, item `stale <n>`, evidence `not reached`.
    through a pull request to `main`: report it as `needs-you`.
 2. **`earlier-entries`.** Does this PR make an entry since stable false, or say the same as one? Fix that bullet,
    in the first section or a release candidate's dated section: it is what stable users read.
+   - First `context/overlap/<n>.md`: the earlier entries whose pull requests changed a file this PR changed later,
+     numbered, each in full with its file, section, pull request and the shared paths. Give each its own finding,
+     item `#<n>: earlier-entries <k>`, `k` its number there: `ok` with what you compared in the shared paths, `fixed`
+     when your edit fixes the bullet, or `needs-you`. A listed bullet with no finding counts as not checked.
+   - Then scan the rest of the entries since stable, and the bullets `context/unmatched.md` lists (tied to no pull
+     request, so no overlap names them), for one this PR made false or repeats. Give the scan one finding, item
+     exactly `#<n>: earlier-entries`.
 3. **`docs`.** Did it leave `README.md`, `docs/`, `context7.json` or `docs/internal-testing.md` behind? Grep them for
    each command, flag, environment variable, output, file path and behaviour the diff changed. A feature that
    entered, graduated from or left internal testing is in, marked, or out of `docs/internal-testing.md`.
@@ -99,8 +106,10 @@ Read, Grep and Glob, on the work tree, the run's folder and the stable tree: no 
 names the three. What history, GitHub and npm's registry would tell you, the plan step wrote to the run's `context/` folder:
 `commits.md` (each commit on `main` since stable, newest first, with the first release that has it, whether it merged
 since the last run, and its files), `diffs/<sha>.diff` (each one's message and diff against its first parent),
-`prs/<n>.json` (a pull request's title, body, files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json`
-(what npm's registry has for core and each pack) and `release-changes.md`. The stable tree is the repository at `v<stable>`; with
+`prs/<n>.json` (a pull request's title, body, files and merge commit), `overlap/<n>.md` (for each of your PRs, the
+earlier entries it may have made false), `unmatched.md` (the bullets since stable tied to no pull request),
+`shipping-prs.md`, `checklist.md`, `npm.json` (what npm's registry has for core and each pack) and
+`release-changes.md`. The stable tree is the repository at `v<stable>`; with
 none, say the comparison could not be made.
 
 ## Return

@@ -2,8 +2,8 @@
 // step precomputes for it, the notes check it runs on its edits, the path rule apply.mjs keeps, and the guard every
 // tool call of the session passes first.
 
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,10 @@ import { parse } from "yaml";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
 import { exportInputs, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
-import { capped, commitList, firstParentCommits, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
+import { capped, changelogBullets, commitList, entryHistory, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
+import { readChangelogEntries, releaseChangelog } from "../../scripts/release/core.mjs";
+import { releasedPackChangelog } from "../../scripts/release/pack-changelog.mjs";
+import { changesetNotes, readChangesets } from "../../scripts/release/packs.mjs";
 import { LEAD_WORDS, leadWords, notesCheck, notesRefusals } from "../../scripts/release/prep/notes-check.mjs";
 import { toolRefusal, within } from "../../scripts/release/prep/tool-guard.mjs";
 
@@ -60,6 +63,170 @@ describe("capped", () => {
   it("cuts text past the limit and says so", () => {
     expect(capped("abc", 5)).toBe("abc");
     expect(capped("abcdefgh", 3)).toBe("abc\n[cut: 5 more characters]\n");
+  });
+});
+
+describe("noteKey", () => {
+  it("keys a bullet or an entry by its first sentence, whitespace collapsed and case kept", () => {
+    expect(noteKey("- Walks keep  git's\n  answer. Then more.")).toBe("Walks keep git's answer.");
+    expect(noteKey("- `rerail check` reads e.g. `a.b`")).toBe("`rerail check` reads e.g.");
+    expect(noteKey("- No full stop")).toBe("No full stop");
+    expect(noteKey("- Walks.")).not.toBe(noteKey("- walks."));
+  });
+});
+
+describe("changelogBullets", () => {
+  const text = "# Changelog\n\nIntro.\n\n## 0.1.2 (unreleased)\n\nLead.\n\n- Under no heading.\n\n### Fixed\n\n- One.\n  Two.\n\n## 0.1.1\n\n- Older.\n\n## 0.1.0 (2026-01-01)\n\n- Stable.\n";
+  it("reads each bullet of the sections above the `until` version, with its section and type heading", () => {
+    expect(changelogBullets({ path: "CHANGELOG.md", pack: null, text, until: "0.1.1" })).toEqual([
+      { path: "CHANGELOG.md", pack: null, section: "0.1.2 (unreleased)", type: null, text: "- Under no heading." },
+      { path: "CHANGELOG.md", pack: null, section: "0.1.2 (unreleased)", type: "Fixed", text: "- One.\n  Two." },
+    ]);
+    expect(changelogBullets({ path: "CHANGELOG.md", pack: null, text, until: "0.1.0" }).map((bullet) => bullet.text)).toEqual(["- Under no heading.", "- One.\n  Two.", "- Older."]);
+  });
+  it("reads every section when there is no `until` version or the changelog has no section for it", () => {
+    expect(changelogBullets({ path: "p", pack: "x", text, until: null })).toHaveLength(4);
+    expect(changelogBullets({ path: "p", pack: "x", text, until: "9.9.9" })).toHaveLength(4);
+  });
+});
+
+describe("entryHistory", () => {
+  it("follows an entry file through edits and renames to its deletion, and leaves out the READMEs and other files", () => {
+    const log = [
+      "@a\tAdd (#1)", "A\t.changelog/fixed-x.md", "A\t.changelog/README.md", "A\t.changeset/config.json", "",
+      "@b\tRetype (#2)", "R100\t.changelog/fixed-x.md\t.changelog/changed-x.md", "T\t.changeset/added-y.md", "",
+      "@c\tRelease (#3)", "D\t.changelog/changed-x.md", "",
+      "@d\tAgain (#4)", "A\t.changelog/changed-x.md", "R090\tdocs/z.md\t.changelog/added-z.md", "",
+    ].join("\n");
+    expect(entryHistory(log)).toEqual([
+      { sha: "a", pr: 1, versions: [{ sha: "a", path: ".changelog/fixed-x.md" }, { sha: "b", path: ".changelog/changed-x.md" }] },
+      // An edit of a file no commit in the log added counts as adding it.
+      { sha: "b", pr: 2, versions: [{ sha: "b", path: ".changeset/added-y.md" }] },
+      // Added again after a release deleted it: a new entry.
+      { sha: "d", pr: 4, versions: [{ sha: "d", path: ".changelog/changed-x.md" }] },
+      { sha: "d", pr: 4, versions: [{ sha: "d", path: ".changelog/added-z.md" }] },
+    ]);
+  });
+});
+
+describe("overlapContext", () => {
+  /** Runs git in `cwd`, with a fixed identity and no signing. */
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...args], { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@example.com", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@example.com" } });
+  /** Writes `files` (path to text, null: deleted) in `cwd` and commits them as `subject`. */
+  function commit(cwd, subject, files) {
+    for (const [path, content] of Object.entries(files)) {
+      if (content === null) git(cwd, "rm", "--quiet", path);
+      else {
+        mkdirSync(dirname(join(cwd, path)), { recursive: true });
+        writeFileSync(join(cwd, path), content);
+      }
+    }
+    git(cwd, "add", "--all");
+    git(cwd, "commit", "--quiet", "-m", subject);
+  }
+  const changeset = (packs, summary) => `---\n${packs.map((name) => `"${name}": patch`).join("\n")}\n---\n\n${summary}\n`;
+
+  /**
+   * A repository whose history since v0.1.0 adds core entries and a changeset for two packs, renames and rewords an
+   * entry, and touches shared code, and the changelogs its Release commit writes, with the real release formatting.
+   */
+  function history() {
+    const dir = mkdtempSync(join(tmpdir(), "release-prep-overlap-"));
+    git(dir, "init", "--quiet", "--initial-branch=main");
+    const rc = "## 0.1.1-next.1 (2026-01-05)\n\n### Fixed\n\n- A release candidate's bullet nobody wrote a file for.\n\n";
+    commit(dir, "Start", { "CHANGELOG.md": `# Changelog\n\n## 0.1.1 (unreleased)\n\nThe lead.\n\n- A bullet written by hand.\n\n${rc}## 0.1.0 (2026-01-01)\n\n### Fixed\n\n- Old.\n`, "src/a.ts": "a\n", "src/b.ts": "b\n", "package-lock.json": "{}\n", "packs/php/CHANGELOG.md": "# @neralabs/php\n\n## 0.1.0 (2026-01-01)\n\n- Old pack.\n", "packs/js/CHANGELOG.md": "# @neralabs/js\n\n## 0.1.0 (2026-01-01)\n\n- Old pack.\n" });
+    git(dir, "tag", "v0.1.0");
+    commit(dir, "Fix the walk (#2)", { ".changelog/fixed-walk.md": "Walks keep git's answer.\nBelow the top too.\n", "src/a.ts": "a2\n", "package-lock.json": "{ }\n", ".changelog/README.md": "Entries.\n", ".changeset/config.json": "{}\n", "CHANGELOG.md": `${readFileSync(join(dir, "CHANGELOG.md"), "utf8")}\n`, "packs/php/CHANGELOG.md": "# @neralabs/php\n\n## 0.1.0 (2026-01-01)\n\n- Old pack.\n\n" });
+    commit(dir, "Add a rule (#3)", { ".changeset/added-rule.md": changeset(["@neralabs/php", "@neralabs/js"], "`php-rule` flags x."), ".changeset/changed-empty.md": changeset(["@neralabs/php"], ""), "src/b.ts": "b2\n" });
+    commit(dir, "Retype the walk entry (#4)", { ".changelog/fixed-walk.md": null, ".changelog/changed-walk.md": "Walks keep git's answer.\nBelow the top too.\n" });
+    commit(dir, "Reword the walk entry (#5)", { ".changelog/changed-walk.md": "Walks below a checkout's top keep git's answer. Even in a worktree.\n" });
+    commit(dir, "Add c (#6)", { ".changelog/added-c.md": "Rerail adds c.\n", "src/a.ts": "a3\n", "src/c.ts": "c\n" });
+    commit(dir, "Add d (#7)", { ".changelog/added-d.md": "Rerail adds d.\n", "src/a.ts": "a4\n", "src/b.ts": "b3\n" });
+    commit(dir, "Bump the lockfile (#8)", { "package-lock.json": "{  }\n", ".changelog/README.md": "Entries, one per file.\n", ".changeset/config.json": "{ }\n", "CHANGELOG.md": `${readFileSync(join(dir, "CHANGELOG.md"), "utf8")}\n`, "packs/php/CHANGELOG.md": "# @neralabs/php\n\n## 0.1.0 (2026-01-01)\n\n- Old pack. \n" });
+    const watermark = git(dir, "rev-parse", "HEAD").trim();
+    const core = readChangelogEntries(dir).map(({ type, entry }) => ({ type, entry }));
+    const changesets = readChangesets(join(dir, ".changeset"));
+    const generated = { lead: "The pack ships 2 rules.", entries: [{ type: "Changed", entry: "- `php-old` now starts on save (was on commit)." }] };
+    const changelogs = [
+      { path: "CHANGELOG.md", pack: null, until: "0.1.0", text: releaseChangelog(readFileSync(join(dir, "CHANGELOG.md"), "utf8"), "0.1.1", "2026-02-01", core).text },
+      { path: "packs/php/CHANGELOG.md", pack: "@neralabs/php", until: "0.1.0", text: releasedPackChangelog(readFileSync(join(dir, "packs/php/CHANGELOG.md"), "utf8"), "@neralabs/php", "0.1.1", "2026-02-01", generated, changesetNotes(changesets, "@neralabs/php")) },
+      { path: "packs/js/CHANGELOG.md", pack: "@neralabs/js", until: "0.1.0", text: releasedPackChangelog(readFileSync(join(dir, "packs/js/CHANGELOG.md"), "utf8"), "@neralabs/js", "0.1.1", "2026-02-01", { lead: "The pack ships 1 rule.", entries: [] }, changesetNotes(changesets, "@neralabs/js")) },
+    ];
+    const commits = firstParentCommits(git(dir, "log", "--first-parent", "--no-renames", "--name-only", "--format=@%H%x09%s", `v0.1.0..${watermark}`));
+    const entryLog = git(dir, "log", "--first-parent", "--reverse", "--name-status", "--find-renames", "--format=@%H%x09%s", `v0.1.0..${watermark}`, "--", ".changelog", ".changeset");
+    const textAt = (sha, path) => git(dir, "show", `${sha}:${path}`);
+    return { dir, input: { entryLog, textAt, commits, changelogs } };
+  }
+
+  it("lists, for each pull request, the earlier entries whose pull requests changed a file it changed, in full", () => {
+    const { dir, input } = history();
+    try {
+      const { overlap } = overlapContext({ ...input, prs: [6, 7, 8, 99] });
+      const [six, seven, eight, unknown] = overlap.map(({ text }) => text);
+      // #2's entry, renamed by #4 and reworded by #5, is still #2's: #6 changed src/a.ts after it.
+      expect(six).toContain("## 1. CHANGELOG.md, 0.1.1 (2026-02-01), Changed: from #2\n\nShared paths: `src/a.ts`\n\n- Walks below a checkout's top keep git's answer. Even in a worktree.\n");
+      expect(six).toContain("item `#6: earlier-entries <k>`");
+      // Its own entry is left out.
+      expect(six).not.toContain("Rerail adds c.");
+      expect(six).not.toContain("## 2.");
+      // #7's entries are later than #6's: only #7 lists #6's, and the changeset's bullet in both packs' changelogs.
+      expect(seven).toContain("## 1. CHANGELOG.md, 0.1.1 (2026-02-01), Added: from #6\n\nShared paths: `src/a.ts`\n\n- Rerail adds c.\n");
+      expect(seven).toContain("## 2. CHANGELOG.md, 0.1.1 (2026-02-01), Changed: from #2\n");
+      expect(seven).toContain("## 3. packs/php/CHANGELOG.md, 0.1.1 (2026-02-01), Added: from #3\n\nShared paths: `src/b.ts`\n\n- `php-rule` flags x.\n");
+      expect(seven).toContain("## 4. packs/js/CHANGELOG.md, 0.1.1 (2026-02-01), Added: from #3\n");
+      expect(seven).not.toContain("Rerail adds d.");
+      // #8 shares only the lockfile, the changelogs and the entry folders' other files with #2: no overlap.
+      expect(eight).toMatch(/\n\nNone\.\n$/u);
+      // The skill counts the listed bullets with this Grep.
+      expect(seven.match(/^## [0-9]+\./gmu)).toHaveLength(4);
+      expect(eight.match(/^## [0-9]+\./gmu)).toBeNull();
+      expect(unknown).toMatch(/\n\nNone\.\n$/u);
+    } finally {
+      removeFolderSync(dir);
+    }
+  });
+
+  it("lists the bullets since stable that no entry file reads as: written by hand, generated, or reworded", () => {
+    const { dir, input } = history();
+    try {
+      const { unmatched } = overlapContext({ ...input, prs: [] });
+      expect(unmatched).toContain("## CHANGELOG.md, 0.1.1 (2026-02-01), under no type heading\n\n- A bullet written by hand.\n");
+      expect(unmatched).toContain("## CHANGELOG.md, 0.1.1-next.1 (2026-01-05), Fixed\n\n- A release candidate's bullet nobody wrote a file for.\n");
+      expect(unmatched).toContain("## packs/php/CHANGELOG.md, 0.1.1 (2026-02-01), Changed\n\n- `php-old` now starts on save (was on commit).\n");
+      expect(unmatched).not.toContain("Old.");
+      expect(unmatched).not.toContain("Walks");
+      expect(unmatched).not.toContain("php-rule");
+      // A changeset with an empty summary makes no bullet, and matches none.
+      expect(unmatched.match(/^## /gmu)).toHaveLength(3);
+      const none = overlapContext({ ...input, changelogs: [], prs: [] }).unmatched;
+      expect(none).toMatch(/\n\nNone\.\n$/u);
+    } finally {
+      removeFolderSync(dir);
+    }
+  });
+
+  it("matches a core entry only in CHANGELOG.md, and a changeset only in the changelogs of the packs it names", () => {
+    const commits = [{ sha: "p".repeat(40), subject: "Touch (#9)", files: ["src/a.ts"] }, { sha: "e".repeat(40), subject: "Entries (#1)", files: ["src/a.ts", ".changelog/fixed-x.md", ".changeset/fixed-y.md"] }];
+    const entryLog = `@${"e".repeat(40)}\tEntries (#1)\nA\t.changelog/fixed-x.md\nA\t.changeset/fixed-y.md\nA\t.changelog/fixed-empty.md\n`;
+    const texts = { ".changelog/fixed-x.md": "Same words.\n", ".changeset/fixed-y.md": changeset(["@neralabs/php"], "Same words."), ".changelog/fixed-empty.md": " \n" };
+    const changelogs = [
+      { path: "CHANGELOG.md", pack: null, until: null, text: "## 1.0.1 (unreleased)\n\n### Fixed\n\n- Same words.\n" },
+      { path: "packs/php/CHANGELOG.md", pack: "@neralabs/php", until: null, text: "## 0.2.0 (d)\n\n### Fixed\n\n- Same words.\n" },
+      { path: "packs/js/CHANGELOG.md", pack: "@neralabs/js", until: null, text: "## 0.2.0 (d)\n\n### Fixed\n\n- Same words.\n" },
+    ];
+    const { overlap, unmatched } = overlapContext({ entryLog, textAt: (_, path) => texts[path] ?? null, commits, changelogs, prs: [9] });
+    expect(overlap[0].text).toContain("## 1. CHANGELOG.md");
+    expect(overlap[0].text).toContain("## 2. packs/php/CHANGELOG.md");
+    expect(overlap[0].text).not.toContain("## 3.");
+    expect(unmatched).toContain("## packs/js/CHANGELOG.md, 0.2.0 (d), Fixed");
+  });
+
+  it("names the commit of an entry that no pull request merged", () => {
+    const sha = "e".repeat(40);
+    const commits = [{ sha: "p".repeat(40), subject: "Touch (#9)", files: ["src/a.ts"] }, { sha, subject: "Pushed straight to main", files: ["src/a.ts", ".changelog/fixed-x.md"] }];
+    const changelogs = [{ path: "CHANGELOG.md", pack: null, until: null, text: "## 1.0.1 (unreleased)\n\n### Fixed\n\n- X.\n" }];
+    const { overlap } = overlapContext({ entryLog: `@${sha}\tPushed straight to main\nA\t.changelog/fixed-x.md\n`, textAt: () => "X.\n", commits, changelogs, prs: [9] });
+    expect(overlap[0].text).toContain("Fixed: from commit eeeeeeeeee\n");
   });
 });
 
@@ -297,6 +464,24 @@ describe("release-prep subagents", () => {
     const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
     expect(skill).toContain("the entries since stable in batches of up to six consecutive ones");
     expect(readFileSync(join(agents, "release-prep-entry.md"), "utf8")).toContain("your entries: up to six consecutive entries");
+  });
+
+  it("has a pull request agent give a verdict on each earlier entry its overlap file lists, which the skill counts", () => {
+    const pr = readFileSync(join(agents, "release-prep-pr.md"), "utf8");
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
+    for (const text of [pr, skill]) {
+      expect(text).toContain("context/overlap/<n>.md");
+      expect(text).toContain("#<n>: earlier-entries <k>");
+      expect(text).toContain("context/unmatched.md");
+    }
+  });
+
+  it("names a stale edit file left unsettled `stale <n>: not reached`, so the skill's Grep of items sees it", () => {
+    for (const name of ["release-prep-pr", "release-prep-entry"]) {
+      const text = readFileSync(join(agents, `${name}.md`), "utf8");
+      expect(text, name).toContain("item `stale <n>: not reached`");
+      expect(text, name).not.toContain("evidence `not reached`");
+    }
   });
 
   it("lets each subagent write its own findings and edits files, and nothing that runs a command or reaches the network", () => {

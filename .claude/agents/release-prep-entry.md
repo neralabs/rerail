@@ -37,7 +37,7 @@ such PR, check the claim against the work tree and the stable tree directly.
 For each entry, each check gives at least one finding, its `item` `entry <n>: <check>` (`n` the entry's number). Its
 `evidence` names what you checked: the file and line, the context file, the release compared. When your turns run
 short, finish the entry you are on and write one `needs-you` finding, item `entry <n>: not reached`, for each entry
-left, and for a stale edit file you did not settle, item `stale <n>`, evidence `not reached`.
+left, and for a stale edit file you did not settle, item `stale <n>: not reached`.
 
 1. **`true-for-upgrader`.** Every claim holds for someone upgrading from `stable` to the code at `watermark`. Check
    the work tree, and the stable tree for what the entry says used to happen. A later PR that changed the

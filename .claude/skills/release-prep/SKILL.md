@@ -51,6 +51,10 @@ The context the plan step wrote, in `<out>/context/`:
 - `diffs/<sha>.diff`: each of those commits' message and diff against its first parent, cut past 400,000 characters.
 - `prs/<n>.json`: the title, body, files and merge commit of each pull request in `prs`, and on a full pass of every
   pull request merged since the stable release.
+- `overlap/<n>.md`: for each pull request in `prs`, the entries since stable whose pull requests changed a file it
+  changed later, which it may have made false, numbered, each in full; "None." when there are none.
+- `unmatched.md`: the bullets since stable that no entry file added since then reads as (written by hand, generated
+  from a pack's rules, reworded since, or from a changeset older than the stable release), each in full.
 - `shipping-prs.md`: each pull request merged since the stable release and what it ships.
 - `checklist.md`: the items of the Release pull request's "Before merging" checklist.
 - `npm.json`: for core and each pack, what npm's registry has (`dist-tags`, `keywords`, `repository`, `readme`), null when it
@@ -90,7 +94,8 @@ items and what this step names for it, nothing else.
 - **Every run:** split `prs`, in order, over at most eight `release-prep-pr` agents: one PR each while there are eight
   or fewer, else runs of consecutive PRs as even as possible (20 PRs: four of three, four of two). Name each
   `pr-<first>-<last>`, its first and last PR numbers. Their `earlier-entries` check covers the entries since stable a
-  PR made false.
+  PR made false: a verdict on each bullet `context/overlap/<n>.md` lists, then a scan of the rest and of
+  `context/unmatched.md`.
 - **Full pass** (`kind` is `full`): the entries since stable in batches of up to six consecutive ones, one
   `release-prep-entry` each, named `entry-<first>-<last>` by their numbers in the baseline; one `release-prep-docs`,
   `docs`, for the Documentation item; one `release-prep-checklist` per other checklist item, with its text, named
@@ -122,9 +127,12 @@ Each agent writes its two files and answers in one line, `wrote <n> findings, <m
    <why>", to `<out>/findings/<name>-not-checked.json` for each of these, its item what it covers:
    - In an entry or PR batch, each entry (item `entry <n>`) or PR (`#<n>`) with neither a `not reached` finding nor
      one for every check: for an entry `true-for-upgrader`, `shipped-before`, `type`, `duplicate`,
-     `internal-testing`, `wording` and `scrub`; for a PR `entry`, `earlier-entries`, `docs`,
-     `skills-and-slash-commands`, `npm-pages` and `scrub` (`lead-impact` is not required). An `entry-stale-<n>`
-     agent's items are `stale <n>: <check>`, checked the same way (item `stale <n>`).
+     `internal-testing`, `wording` and `scrub`; for a PR `entry`, `earlier-entries` (its scan, item exactly
+     `#<n>: earlier-entries`), `docs`, `skills-and-slash-commands`, `npm-pages` and `scrub` (`lead-impact` is not
+     required). An `entry-stale-<n>` agent's items are `stale <n>: <check>`, checked the same way (item `stale <n>`).
+   - In a PR batch, for each PR with no `not reached` finding, each bullet its `<out>/context/overlap/<n>.md` lists
+     with no finding `#<n>: earlier-entries <k>` (item `#<n>: earlier-entries <k>`). Grep `^## [0-9]+\.` in that file:
+     one heading `## <k>.` per bullet; a file that says "None." lists none.
    - Each stale file named in its prompt with no `stale <n>` finding (item `stale <n>`).
    - A docs or checklist agent cut short: its item (`docs`, or the checklist label with its range), evidence that its
      findings cover only part of it.

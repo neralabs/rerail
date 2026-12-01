@@ -9,7 +9,9 @@
 // ("incremental" or "full") it also writes what the model would otherwise fetch, since the model runs no git, gh or npm
 // (context.mjs): <out-dir>/context/ holds commits.md (every commit on main since the stable release), shipping-prs.md,
 // diffs/<sha>.diff for each of those commits, prs/<n>.json for the pull requests the run checks (every one since stable
-// on a full pass), checklist.md, npm.json (core's and each pack's dist-tags, keywords, repository and readme) and
+// on a full pass), overlap/<n>.md for each pull request in `prs` (the entries since stable whose pull requests changed
+// a file it changed later, which it may have made false) and unmatched.md (the bullets since stable tied to no pull
+// request), checklist.md, npm.json (core's and each pack's dist-tags, keywords, repository and readme) and
 // release-changes.md; and, when RELEASE_PREP_STABLE_TREE names a folder, it checks the stable release's tag out there
 // (a detached worktree). plan.json's `paths` name the work tree, the run's folder, the stable tree and the trusted copy
 // the model runs scripts from (RELEASE_PREP_TRUSTED; the work tree in a local run). The push job never reads this plan:
@@ -44,7 +46,7 @@ import { applyEdits, editPath, runDigest } from "./edits.mjs";
 import { headCommits, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
 import { mergedPullRequests, planKind, prepPathRefusal, readDigest, readStableMark, readWatermark, relevantPullRequests, shown } from "./rules.mjs";
 import { BEFORE_MERGING } from "./before-merging.mjs";
-import { capped, commitList, firstParentCommits, prContext, shippingLines } from "./context.mjs";
+import { capped, commitList, firstParentCommits, overlapContext, prContext, shippingLines } from "./context.mjs";
 
 /**
  * The previous run's `{ edits, status }` from the text of the two files the workflow downloaded (null: none), when the
@@ -240,9 +242,12 @@ function packageNames() {
   return ["@neralabs/rerail", ...packs.map((entry) => JSON.parse(readFileSync(join("packs", entry.name, "package.json"), "utf8")).name)];
 }
 
-/** Writes context/commits.md, shipping-prs.md and diffs/ for the commits on main since the stable release; returns shipping-prs.md's lines. */
+/**
+ * Writes context/commits.md, shipping-prs.md and diffs/ for the commits on main since the stable release; returns those
+ * commits (firstParentCommits, full shas, a rename's two paths listed) and shipping-prs.md's lines.
+ */
 function writeHistory(context, plan) {
-  const commits = firstParentCommits(output("git", ["log", "--first-parent", "--name-only", "--format=@%H%x09%s", `v${plan.stable}..${plan.watermark}`]));
+  const commits = firstParentCommits(output("git", ["log", "--first-parent", "--no-renames", "--name-only", "--format=@%H%x09%s", `v${plan.stable}..${plan.watermark}`]));
   const fresh = new Set(plan.since === "" ? [] : run("git", ["rev-list", "--first-parent", `${plan.since}..${plan.watermark}`]).split("\n"));
   const short = commits.map((commit) => ({ ...commit, sha: commit.sha.slice(0, 10), full: commit.sha }));
   writeFileSync(join(context, "commits.md"), commitList(short.map((commit) => ({ ...commit, tag: firstTag(commit.full), fresh: fresh.has(commit.full) }))));
@@ -252,7 +257,35 @@ function writeHistory(context, plan) {
   }
   const lines = shippingLines(short);
   writeFileSync(join(context, "shipping-prs.md"), `# Pull requests merged since the stable release, and what each ships\n\n${lines.join("\n")}\n`);
-  return lines;
+  return { commits, lines };
+}
+
+/**
+ * The changelogs whose bullets are the entries since the stable release, in the work tree (the Release commit with
+ * the previous edits), as overlapContext reads them: core's down to the stable release, and each pack changelog the
+ * Release commit changed (`releaseChanges`) down to the version npm's `latest` has for that pack (all of it with none).
+ */
+function sinceStable(plan, releaseChanges, npm) {
+  const packs = releaseChanges.flatMap((path) => {
+    const id = /^packs\/([^/]+)\/CHANGELOG\.md$/u.exec(path)?.[1];
+    const manifest = id === undefined ? null : readable(join("packs", id, "package.json"));
+    if (manifest === null) return [];
+    const { name } = JSON.parse(manifest);
+    return [{ path, pack: name, until: npm[name]?.["dist-tags"]?.latest ?? null }];
+  });
+  return [{ path: "CHANGELOG.md", pack: null, until: plan.stable }, ...packs].map((changelog) => ({ ...changelog, text: readable(changelog.path) ?? "" }));
+}
+
+/**
+ * Writes context/overlap/<n>.md for each pull request in `prs` and context/unmatched.md (overlapContext): the entries
+ * since the stable release each may have made false, and the bullets tied to no pull request.
+ */
+function writeOverlap(context, plan, commits, changelogs) {
+  const range = `v${plan.stable}..${plan.watermark}`;
+  const entryLog = output("git", ["log", "--first-parent", "--reverse", "--name-status", "--find-renames", "--format=@%H%x09%s", range, "--", ".changelog", ".changeset"]);
+  const { overlap, unmatched } = overlapContext({ entryLog, textAt: (sha, path) => textIn(sha)(path), commits, changelogs, prs: plan.prs });
+  for (const { number, text } of overlap) writeFileSync(join(context, "overlap", `${number}.md`), text);
+  writeFileSync(join(context, "unmatched.md"), unmatched);
 }
 
 /**
@@ -261,8 +294,8 @@ function writeHistory(context, plan) {
  */
 function writeContext(outDir, plan, stableTree) {
   const context = join(outDir, "context");
-  for (const folder of [join(context, "diffs"), join(context, "prs"), ...["findings", "edits", "undo", "stale"].map((name) => join(outDir, name))]) mkdirSync(folder, { recursive: true });
-  const shipping = writeHistory(context, plan);
+  for (const folder of [join(context, "diffs"), join(context, "prs"), join(context, "overlap"), ...["findings", "edits", "undo", "stale"].map((name) => join(outDir, name))]) mkdirSync(folder, { recursive: true });
+  const { commits, lines: shipping } = writeHistory(context, plan);
   for (const number of plan.kind === "full" ? shippingNumbers(shipping) : plan.prs) {
     const view = gh(["pr", "view", String(number), "--json", "number,title,body,files,mergeCommit"]);
     writeFileSync(join(context, "prs", `${number}.json`), `${JSON.stringify(prContext(view), null, 2)}\n`);
@@ -270,7 +303,9 @@ function writeContext(outDir, plan, stableTree) {
   writeFileSync(join(context, "checklist.md"), `# The Release pull request's "Before merging" checklist\n\n${BEFORE_MERGING.map((item) => `- ${item}`).join("\n")}\n`);
   const npm = Object.fromEntries(packageNames().map((name) => [name, npmView(name)]));
   writeFileSync(join(context, "npm.json"), `${JSON.stringify(npm, null, 2)}\n`);
-  writeFileSync(join(context, "release-changes.md"), `# Files the Release commit changed on main\n\n${run("git", ["diff", "--name-only", "--no-renames", plan.watermark, plan.release, "--"]).split("\n").map((path) => `- ${path}`).join("\n")}\n`);
+  const releaseChanges = run("git", ["diff", "--name-only", "--no-renames", plan.watermark, plan.release, "--"]).split("\n");
+  writeFileSync(join(context, "release-changes.md"), `# Files the Release commit changed on main\n\n${releaseChanges.map((path) => `- ${path}`).join("\n")}\n`);
+  writeOverlap(context, plan, commits, sinceStable(plan, releaseChanges, npm));
   if (stableTree !== "") git(["worktree", "add", "--quiet", "--detach", stableTree, `v${plan.stable}`]);
 }
 
