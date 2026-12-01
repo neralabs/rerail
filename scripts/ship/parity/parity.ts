@@ -808,7 +808,7 @@ function toolCallRules(run: PackRun): Map<string, string> {
   }));
 }
 
-/** Every check --checks names, run on the pack. */
+/** Every check --checks names, run on the pack; `notes` gets why a corpus the pack has none of is not compared. */
 async function runChecks(run: PackRun, notes: string[]): Promise<Partial<Record<Check, CheckReport>>> {
   const checks: Partial<Record<Check, CheckReport>> = {};
   const wants = (...names: Check[]): boolean => names.some(name => run.o.checks.includes(name));
@@ -830,15 +830,16 @@ async function runChecks(run: PackRun, notes: string[]): Promise<Partial<Record<
 async function checkPack(pack: string, o: Options): Promise<ParityReport> {
   const layout = packLayout(ROOT, pack);
   const translations = translationFiles(layout);
-  const notes: string[] = [];
+  const untranslated: string[] = [];
   const ids = originalIds(layout).filter(id => {
-    if (!translations.has(id)) notes.push(`${id}: no translation`);
+    if (!translations.has(id)) untranslated.push(`not compared: ${id}: no translation`);
     return translations.has(id);
   });
   const work = join(o.out, "work", pack);
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });
   const run: PackRun = { pack, layout, ids, work, o, translations };
+  const notes: string[] = [];
   const checks = await runChecks(run, notes);
   let { record, path } = readRecord(pack);
   const ran = new Set(ids);
@@ -847,10 +848,10 @@ async function checkPack(pack: string, o: Options): Promise<ParityReport> {
     if (c === undefined) continue;
     const observed = new Map(Object.entries(c.observed));
     if (o.record) record = recordObservations(record, check, observed, ran);
-    c.problems.push(...gateCheck(check, observed, record, ran), ...c.failures, ...notes.map(n => `not compared: ${n}`));
+    c.problems.push(...gateCheck(check, observed, record, ran), ...c.failures, ...untranslated);
   }
   if (o.record) writeFileSync(path, renderRecord(record));
-  const report: ParityReport = { pack, checks, failed: Object.values(checks).some(c => c.problems.length > 0) };
+  const report: ParityReport = { pack, checks, notes, failed: Object.values(checks).some(c => c.problems.length > 0) };
   writeFileSync(join(o.out, `${pack}.parity.json`), `${JSON.stringify(report, null, 1)}\n`);
   writeFileSync(join(o.out, `${pack}.parity.md`), renderMarkdown(report));
   rmSync(work, { recursive: true, force: true });

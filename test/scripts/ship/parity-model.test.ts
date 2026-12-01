@@ -205,10 +205,17 @@ describe("the parity record", () => {
   });
 
   it("renders a report's checks as Markdown tables", () => {
-    const md = renderMarkdown({ pack: "p", failed: true, checks: { messages: { table: { paired: 2, different: 1 }, observed: { r: { examples: 1 } }, detail: [], failures: [], problems: ["messages r: a difference not listed in parity.json"] } } });
+    const md = renderMarkdown({ pack: "p", failed: true, notes: [], checks: { messages: { table: { paired: 2, different: 1 }, observed: { r: { examples: 1 } }, detail: [], failures: [], problems: ["messages r: a difference not listed in parity.json"] } } });
     expect(md).toContain("# Parity of p: FAILS");
     expect(md).toContain("| paired | different |");
     expect(md).toContain("| 2 | 1 |");
     expect(md).toContain("- problem: messages r: a difference not listed in parity.json");
+  });
+
+  it("renders a corpus the pack has none of as a note, the pack passing", () => {
+    const md = renderMarkdown({ pack: "p", failed: false, notes: ["the pack's examples hold no file"], checks: { messages: { table: { paired: 0 }, observed: {}, detail: [], failures: [], problems: [] } } });
+    expect(md).toContain("# Parity of p: passes");
+    expect(md).toContain("- note: not compared: the pack's examples hold no file");
+    expect(md).not.toContain("- problem:");
   });
 });

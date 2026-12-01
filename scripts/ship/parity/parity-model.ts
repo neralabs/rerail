@@ -530,10 +530,11 @@ export interface CheckReport {
   problems: string[];
 }
 
-/** A pack's parity report: each check that ran. */
+/** A pack's parity report: each check that ran, and why a corpus the pack has none of was not compared (a note, not a problem). */
 export interface ParityReport {
   pack: string;
   checks: Partial<Record<Check, CheckReport>>;
+  notes: string[];
   failed: boolean;
 }
 
@@ -542,9 +543,11 @@ function table(header: readonly string[], rows: readonly (readonly (string | num
   return [`| ${header.join(" | ")} |`, `|${header.map(() => " --- ").join("|")}|`, ...rows.map((row) => `| ${row.join(" | ")} |`)];
 }
 
-/** A pack's report as Markdown: each check's counts, then its problems and failures, then its differences. */
+/** A pack's report as Markdown: its notes, then each check's counts, then its problems and failures, then its differences. */
 export function renderMarkdown(report: ParityReport): string {
   const lines = [`# Parity of ${report.pack}: ${report.failed ? "FAILS" : "passes"}`, ""];
+  for (const note of report.notes) lines.push(`- note: not compared: ${note}`);
+  if (report.notes.length > 0) lines.push("");
   for (const check of CHECKS) {
     const c = report.checks[check];
     if (c === undefined) continue;
