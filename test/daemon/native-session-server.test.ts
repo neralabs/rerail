@@ -753,6 +753,7 @@ describe("a native session against a daemon process", () => {
     const polled = await send({ operation: "poll" });
     expect(await polled.json()).toMatchObject({ waitForDeliveries: true });
     const ended = send({ operation: "await-deliveries" }).then(response => `answered ${response.status}`, () => "connection ended");
+    // Nothing a client can read says its ask is held: one the daemon answered at once would settle within this second.
     expect(await Promise.race([ended, delay(1_000).then(() => "held")])).toBe("held");
 
     await run(process.execPath, [cli, "daemon", "stop"], { cwd: repo, env });

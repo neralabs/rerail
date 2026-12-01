@@ -7,8 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { makePlace, PACKAGE_ROOT, removePlaces, rerail } from "../support/rerail-place.js";
 
 /** The lease a session keeps with no request of it (`NATIVE_SESSION_LEASE_MS`): probes start well before it ends. */
@@ -39,11 +38,14 @@ describe.runIf(process.platform === "linux")("a session's held ask through a dae
     expect((await send({ operation: "initialize", entries: [], input: { cwd: place.repo } })).status).toBe(200);
     expect((await send({ operation: "poll" })).status).toBe(200);
     const asking = send({ operation: "await-deliveries" }).catch(() => undefined);
-    await delay(1_000);
+    // Each connection the daemon accepted shows in `ss` as it is accepted: the probe's timer is read until every one has it.
+    const port = new URL(state.url).port;
 
-    const ends = daemonEnds(new URL(state.url).port);
-    expect(ends.length).toBeGreaterThanOrEqual(1);
-    expect(ends.every(timer => timer !== undefined && timer > 0 && timer < LEASE_MS), `keepalive timers (ms) of the daemon's ends: ${JSON.stringify(ends)}`).toBe(true);
+    await vi.waitFor(() => {
+      const ends = daemonEnds(port);
+      expect(ends.length).toBeGreaterThanOrEqual(1);
+      expect(ends.every(timer => timer !== undefined && timer > 0 && timer < LEASE_MS), `keepalive timers (ms) of the daemon's ends: ${JSON.stringify(ends)}`).toBe(true);
+    }, { timeout: 5_000, interval: 100 });
     await rerail(PACKAGE_ROOT, place, ["daemon", "stop"]);
     await asking;
   }, 60_000);
