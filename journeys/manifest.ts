@@ -83,4 +83,20 @@ export const JOURNEYS: JourneyDeclaration[] = [
       hosts: ["claude-code"],
     },
   },
+  {
+    id: "pack-creation",
+    file: "flows/pack-creation.journey.ts",
+    tier: "scripted",
+    covers: {
+      commands: ["packs add", "packs recommend"],
+      routes: ["GET /api/rule-packs/recommendations", "PUT /api/repository/attachments"],
+      hosts: ["claude-code"],
+    },
+  },
+  {
+    id: "pack-upgrade",
+    file: "flows/pack-upgrade.journey.ts",
+    tier: "scripted",
+    covers: { commands: ["packs", "packs add", "packs update", "packs remove"], routes: ["GET /api/rule-packs", "GET /api/repository/rules"] },
+  },
 ];
