@@ -331,35 +331,38 @@ const PRIVATE_HOME_FILES: readonly string[] = [RERAIL_DATABASE_FILE, CLAUDE_STAT
 
 /**
  * Creates the Rerail home (`0700`) when absent, and keeps it and the private files in it private
- * ({@link makeRerailHomeFolder}, {@link keepRerailHomeFilesPrivate}). On Windows a home it creates gets its ACL, which
+ * ({@link makeRerailFolder}, {@link keepRerailHomeFilesPrivate}). On Windows a home it creates gets its ACL, which
  * everything later written in it inherits; the daemon launch repairs one an earlier release made.
  */
 export function makeRerailHome(home: string, machine: PrivateMachine = {}): void {
-  makeRerailHomeFolder(home, machine);
+  makeRerailFolder(home, { narrowFound: true, machine });
   keepRerailHomeFilesPrivate(home);
 }
 
-/**
- * The folder half of {@link makeRerailHome}: creates the Rerail home (`0700`) when absent and keeps the folder itself
- * private ({@link keepFolderPrivate}), with its ACL on Windows when this call made it. It changes no file in it.
- */
-function makeRerailHomeFolder(home: string, machine: PrivateMachine = {}): void {
-  const created = mkdirSync(home, { recursive: true, mode: 0o700 });
-  keepFolderPrivate(home, { ...machine, made: created !== undefined });
+/** How {@link makeRerailFolder} treats a folder it finds, and the system it runs on. */
+interface RerailFolder {
+  /** Whether a folder already there is kept private too: yes for the Rerail home, no for a folder the person may share. */
+  readonly narrowFound: boolean;
+  readonly machine: PrivateMachine;
 }
 
 /**
- * Makes the folder a writer opens the Rerail database in. The Rerail home is made, or kept private as it is found
- * ({@link makeRerailHomeFolder}). Any other folder, as `--database <file>` names one, may be one the person shares with
- * others (a team folder, a mounted volume): it is made `0700`, with its ACL on Windows, when absent, and keeps its own
- * mode when found. The open keeps Rerail's own files private in either ({@link keepRerailHomeFilesPrivate}).
+ * Makes a folder Rerail writes in. When absent, creates it `0700` and keeps it private ({@link keepFolderPrivate}),
+ * with its ACL on Windows. When found, keeps it private only when `narrowFound` asks. It changes no file in it.
+ */
+function makeRerailFolder(folder: string, { narrowFound, machine }: RerailFolder): void {
+  const made = mkdirSync(folder, { recursive: true, mode: 0o700 }) !== undefined;
+  if (made || narrowFound) keepFolderPrivate(folder, { ...machine, made });
+}
+
+/**
+ * Makes the folder a writer opens the Rerail database in ({@link makeRerailFolder}). The Rerail home is made, or kept
+ * private as it is found. Any other folder, as `--database <file>` names one, may be one the person shares with others
+ * (a team folder, a mounted volume): it is made `0700`, with its ACL on Windows, when absent, and keeps its own mode
+ * when found. The open keeps Rerail's own files private in either ({@link keepRerailHomeFilesPrivate}).
  */
 export function makeDatabaseFolder(folder: string, machine: PrivateMachine = {}): void {
-  if (resolve(folder) === resolve(defaultRerailHome())) {
-    makeRerailHomeFolder(folder, machine);
-    return;
-  }
-  if (mkdirSync(folder, { recursive: true, mode: 0o700 }) !== undefined) keepFolderPrivate(folder, { ...machine, made: true });
+  makeRerailFolder(folder, { narrowFound: resolve(folder) === resolve(defaultRerailHome()), machine });
 }
 
 /** The files half of {@link makeRerailHome}: each file and folder of `home` that is the person's alone, kept private. */
