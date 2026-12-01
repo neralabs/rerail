@@ -1297,7 +1297,8 @@ fn status_patterns(scope: &str) -> Vec<gix::bstr::BString> {
 
 /// The untracked files and repositories in the worktree under `patterns`, as status lists them:
 /// gix's walk with status's own options and [`UntrackedWalk`] as its delegate, folding case as
-/// `case` does.
+/// `case` does. A folder the walk could not read fails it: gix skips it as Git does, and the
+/// listing would miss what it holds.
 fn untracked_entries(
     repository: &gix::Repository,
     index: &gix::index::State,
@@ -1313,9 +1314,16 @@ fn untracked_entries(
         case,
     };
     let interrupt = std::sync::atomic::AtomicBool::new(false);
-    repository
+    let outcome = repository
         .dirwalk(index, patterns, &interrupt, options, &mut walk)
         .map_err(|error| discovery_error("cannot read Git status item", error))?;
+    let unread = outcome.dirwalk.read_dir_errors;
+    if unread > 0 {
+        return Err(discovery_error(
+            "cannot read Git status item",
+            format!("{unread} folder(s) could not be listed"),
+        ));
+    }
     Ok(walk.entries)
 }
 
