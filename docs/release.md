@@ -98,7 +98,8 @@ nothing.
   stored edits, since the merged one's are on `main`, and writes the new section's lead.
 - **Checks cut short.** When a run leaves a merged pull request not fully checked (its agent ran out of turns, or a
   check is missing), it still pushes and keeps its edits, but the status comment keeps the commit the last run
-  checked through. The next run checks those pull requests again.
+  checked through. The next run checks those pull requests again, less any that a stable release promoted since has
+  shipped: a run never checks a pull request already in the stable release.
 - **Concurrency.** One run at a time, never cancelled, and one waiting. The waiting run covers everything merged since
   the last run. A run whose branch was rebuilt under it pushes nothing, but keeps its edit set for the next run, which
   then checks only what merged after. A run whose Release pull request merged or closed under it keeps nothing: the

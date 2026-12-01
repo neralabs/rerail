@@ -15,6 +15,7 @@ import { changelogLead, changelogSection, firstChangelogSection } from "../../sc
 import { applySet } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits, deriveEdits, runDigest } from "../../scripts/release/prep/edits.mjs";
 import { entriesBehind, linkOnTheWay, npmViewResult, planRun, previousRefusals, previousRun, runStart } from "../../scripts/release/prep/plan.mjs";
+import { prsComplete } from "../../scripts/release/prep/export.mjs";
 import { agentInputs, agentRun, askedPasses, behindShown, carriedLines, changedEntries, checkDueReason, entriesChecked, plannedPullRefusal, entriesLine, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, recordedWatermark, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
@@ -503,6 +504,15 @@ describe("planRun", () => {
   it("lists the relevant pull requests merged since the watermark, each with its commit on main's first parent", () => {
     const irrelevant = { number: 1202, sha: r, title: "CI", head: "ggiangi/b", files: [".github/workflows/ci.yml"] };
     expect(planRun({ ...base, merged: [...merged, irrelevant] })).toMatchObject({ kind: "incremental", prs: [1201], prCommits: { 1201: s } });
+  });
+
+  it("leaves out a pull request the stable release already shipped, on every kind of run, a full pass included", () => {
+    const later = { number: 1203, sha: r, title: "Docs", head: "ggiangi/c", files: ["docs/a.md"] };
+    const shipped = (sha) => sha === s;
+    expect(planRun({ ...base, merged: [...merged, later], shipped })).toMatchObject({ kind: "incremental", prs: [1203], prCommits: { 1203: r } });
+    expect(planRun({ ...base, merged: [...merged, later], shipped, entries: true })).toMatchObject({ kind: "entries", prs: [1203] });
+    expect(planRun({ ...base, merged: [...merged, later], shipped, full: true })).toMatchObject({ kind: "full", prs: [1203] });
+    expect(planRun({ ...base, merged, shipped })).toMatchObject({ kind: "reproduce", prs: [] });
   });
 
   it("checks every entry when a dispatch asks, from the previous edit set, as an incremental run would, with nothing merged too", () => {
@@ -1058,6 +1068,36 @@ describe("a run that did not check every pull request", () => {
     expect(pushed).toContain("entriesCheck({ comments, agent }, watermark, stable), entriesAt: watermark === commits.watermark ? watermark : null");
     const moved = source.slice(source.indexOf("function movedKeep("), source.indexOf("function movedRun("));
     expect(moved).toContain("recordedWatermark({ watermark: checked.watermark, previous, prsComplete: agent.prsComplete, isAncestor })");
+  });
+});
+
+describe("a stable release promoted past the watermark a run kept", () => {
+  // main: w0 (the kept watermark) < p1 (#1300) < tag (v0.3.0, promoted) < p2 (#1301) < w1 (the next Release commit's parent).
+  const [h, r, w0, p1, tag, p2, w1] = ["1", "2", "3", "4", "5", "6", "7"].map((digit) => digit.repeat(40));
+  const order = [w0, p1, tag, p2, w1];
+  const isAncestor = (a, b) => order.indexOf(a) !== -1 && order.indexOf(a) <= order.indexOf(b);
+  const status = "## Checklist\n";
+  const edits = [{ path: "docs/a.md", old: "one", new: "two" }];
+  const merged = [
+    { number: 1300, sha: p1, title: "Shipped", head: "ggiangi/a", files: ["src/a.ts"] },
+    { number: 1301, sha: p2, title: "Since stable", head: "ggiangi/b", files: ["src/b.ts"] },
+  ];
+
+  it("leaves the shipped pull requests out of the next run, whose checks then complete, so the watermark advances", () => {
+    // An earlier run left a pull request not fully checked: the comment keeps w0.
+    const kept = recordedWatermark({ watermark: p1, previous: w0, prsComplete: "false", isAncestor });
+    const comment = keptRunBody({ stored: edits, status, lines: [], previous: null, watermark: kept.watermark, stable: "0.2.1", moved: false, notes: kept.notes, entriesAt: null });
+    expect(readWatermark(comment)).toBe(w0);
+    // 0.3.0 is promoted at `tag`, past w0: #1300 shipped in it, and the plan step finds no commit of it since stable.
+    const plan = planRun({ commits: { kind: "release", head: h, release: r, watermark: w1 }, since: readWatermark(comment), lastStable: readStableMark(comment), stable: "0.3.0", full: false, previous: edits, previousDigest: readDigest(comment), merged, stale: [], shipped: (sha) => isAncestor(sha, tag) });
+    expect(plan).toMatchObject({ kind: "incremental", since: w0, prs: [1301], stableMoved: true });
+    // A full pass reads the same `since`, and leaves the shipped one out too.
+    expect(planRun({ commits: { kind: "release", head: h, release: r, watermark: w1 }, since: w0, lastStable: "0.2.1", stable: "0.3.0", full: true, previous: null, previousDigest: "", merged, stale: [], shipped: (sha) => isAncestor(sha, tag) })).toMatchObject({ kind: "full", prs: [1301] });
+    // Its one pull request is fully checked, so the run records w1.
+    const checks = ["entry", "earlier-entries", "docs", "skills-and-slash-commands", "npm-pages", "scrub"].map((check) => ({ item: `#1301: ${check}`, status: "ok", evidence: "checked" }));
+    const complete = prsComplete({ prs: plan.prs, overlaps: () => "# Entries since stable that #1301 may have made false\n\nNone.\n", findings: [{ name: "pr-1301-1301.json", text: JSON.stringify({ findings: checks }) }] });
+    expect(complete).toBe(true);
+    expect(recordedWatermark({ watermark: w1, previous: w0, prsComplete: String(complete), isAncestor })).toEqual({ watermark: w1, notes: [] });
   });
 });
 

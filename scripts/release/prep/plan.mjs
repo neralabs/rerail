@@ -104,16 +104,20 @@ function jsonArray(text) {
  * whether a `full` pass or an `entries` check was asked for, the `previous` edit set (null: none) and its
  * `previousDigest`, the pull requests `merged` on main since the watermark (each with its commit on main's first
  * parent, head branch and changed files), the previous edits `stale` on the Release commit, whether the run starts
- * `fresh` after a Release pull request merged (runStart) and the version a dispatch asks to `promote` ("" for none).
+ * `fresh` after a Release pull request merged (runStart), the version a dispatch asks to `promote` ("" for none) and
+ * `shipped(sha)`, whether a commit on main is in the stable release already. A pull request `shipped` says so of is
+ * left out of `prs` on every kind of run: it shipped, so it is out of what the run checks since stable, and the plan
+ * step finds no commit of it since stable to give its agent context (overlapContext), which would leave it never fully
+ * checked and the watermark kept behind it for good once a promotion moved the stable release past that watermark.
  * A `since` of null (none recorded, or not an ancestor of the watermark) counts as no previous edit set: the merges
  * since the last run are unknown, so a full pass is due. `reason` says why one is due ("needs-full" only):
  * "no-previous" with no previous edit set, else "no-watermark". `prCommits` names the commit on main of each pull
  * request in `prs`, by its number.
  */
-export function planRun({ commits, since, lastStable, stable, full, entries = false, previous, previousDigest, merged, stale, fresh = false, promote = "" }) {
+export function planRun({ commits, since, lastStable, stable, full, entries = false, previous, previousDigest, merged, stale, fresh = false, promote = "", shipped = () => false }) {
   if (commits === null) return { kind: "skip", reason: "" };
   if (commits.kind === "foreign") return { kind: "foreign", head: commits.head, reason: "" };
-  const relevant = relevantPullRequests(merged);
+  const relevant = relevantPullRequests(merged).filter(({ sha }) => !shipped(sha));
   const prs = relevant.map(({ number }) => number);
   const stableMoved = lastStable !== stable;
   const kind = planKind({ full, entries, previous: previous !== null && since !== null, stableMoved, prs, stale, fresh, promote });
@@ -304,7 +308,9 @@ function releasePlan(outDir, pull, commits, promote) {
   const viewed = memoized(gh);
   const merged = since === null ? [] : mergedSince({ git, gh: viewed }, since, commits.watermark);
   const stable = npmStable(run);
-  const planned = planRun({ commits, since, lastStable: readStableMark(body), stable, full, entries, previous, previousDigest, merged, stale, fresh, promote });
+  // In the stable release already: the commit is the stable tag's or an ancestor of it.
+  const shipped = (sha) => gitOk(["merge-base", "--is-ancestor", sha, `refs/tags/v${stable}`]);
+  const planned = planRun({ commits, since, lastStable: readStableMark(body), stable, full, entries, previous, previousDigest, merged, stale, fresh, promote, shipped });
   const checked = carriedEntriesMark(body, { stable, watermark: commits.watermark, isAncestor: (a, b) => gitOk(["merge-base", "--is-ancestor", a, b]) });
   const count = () => relevantPullRequests(mergedSince({ git, gh: viewed }, checked, commits.watermark)).length;
   const warn = (message) => console.log(process.env.GITHUB_ACTIONS === "true" ? `::warning::${message}` : message);
