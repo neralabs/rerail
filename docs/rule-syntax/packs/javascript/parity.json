@@ -132,7 +132,7 @@
         "right": "translation",
         "reason": "The original's message is meant to carry the count (\" ($NS2)\") but its count of $$$S comes out empty, so it prints no count. ESLint prints it: messages.exceed \"{{name}} has too many statements ({{count}}). Maximum allowed is {{max}}.\" (lib/rules/max-statements.js, https://github.com/eslint/eslint/blob/main/lib/rules/max-statements.js), and ESLint's own tests expect it (tests/lib/rules/max-statements.js, data: { name: \"Function 'foo'\", count: \"3\", max: 2 }). The translation renders upstream's text with the count.",
         "observed": {
-          "rerail-typescript": 335
+          "rerail-typescript": 222
         }
       },
       "eslint-no-empty-function": {
