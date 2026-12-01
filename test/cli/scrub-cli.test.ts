@@ -295,6 +295,21 @@ const besideKeyedSecret = (password: string): Damage => list => {
   return `[${keyByte("message")(item)},${item.replace(/"message":"[^"]*"/u, `"message":${JSON.stringify(`DB_PASSWORD="${password}"`)}`)}]`;
 };
 
+/** A second `message` key after the first, a number: `JSON.parse` keeps only the number, so the item has no message text. */
+const DUPLICATED_MESSAGE: Damage = list => list.replace(/("message":"[^"]*")/u, `$1,"message":1`);
+
+/**
+ * The list's one item three times: with a second `message` key (`DUPLICATED_MESSAGE`); with `token` as a key of its
+ * captures and its variables; and with a message that quotes `password` under a key, as `besideKeyedSecret` gives it.
+ */
+const secretsBesideDuplicatedKey = (token: string, password: string): Damage => list => {
+  const item = list.slice(1, -1);
+  const tokenKey = `{${JSON.stringify(token)}:"x"}`;
+  const tokenKeys = item.replace(`"captures":{}`, `"captures":${tokenKey}`).replace(`"variables":{}`, `"variables":${tokenKey}`);
+  const quoting = item.replace(/"message":"[^"]*"/u, `"message":${JSON.stringify(`DB_PASSWORD="${password}"`)}`);
+  return `[${DUPLICATED_MESSAGE(item)},${tokenKeys},${quoting}]`;
+};
+
 /** The file and the statement printed on the two lines after `line`: the delete that finishes the scrub. */
 function deletionAfter(printed: string, line: string): { file: string; statement: string } {
   const lines = printed.split("\n");
@@ -510,6 +525,27 @@ describe("rerail scrub alongside running sessions", () => {
       expect(databaseBytes(path).split(token)).toHaveLength(1);
       const failures = live.$client.prepare("SELECT failures_json FROM audits WHERE audit_id = 'a3'").pluck().get() as string;
       expect((JSON.parse(failures) as unknown[]).map(item => Object.keys(item as object).includes("nessage"))).toEqual([true, false]);
+      expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
+      ]);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs a token under a duplicated key or held as a key, beside a quoted keyed secret, in lists that are JSON but do not read, and exits 0", async () => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      const password = randomUUID().replaceAll("-", "");
+      damageAudits(live, root, token, { a3Failures: DUPLICATED_MESSAGE, pageViolations: secretsBesideDuplicatedKey(token, password) });
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(databaseBytes(path)).not.toContain(password);
+      expect(databaseBytes(path).split(token)).toHaveLength(1);
       expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
         expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
         expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(an item of it has no message text\), .+; scrubbed as they are\.$/u),
