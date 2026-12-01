@@ -80,11 +80,13 @@ async function dashboardAsks(sandbox: Sandbox): Promise<boolean> {
   const dashboard = await openDashboard(sandbox);
   try {
     const { page } = dashboard;
-    await page.locator("#content .rollhead h2").waitFor();
-    // The banners are drawn once the page has read the repository's rules, so read them again and let the page draw them.
-    await Promise.all([page.waitForResponse((response) => response.url().includes("/api/repository/rules")), page.reload()]);
-    await page.locator("#content .rollhead h2").waitFor();
-    await page.waitForTimeout(1_000);
+    // The page draws the approval banners and the body below its tiles (the lists, or the block that says what to do next)
+    // in one pass, once it has read the repository's rules. Before that the body is hidden, and a banner may follow.
+    try {
+      await page.locator("#content .ov .ovlists:not([hidden]), #content .ov .ovempty:not([hidden])").first().waitFor({ timeout: 30_000 });
+    } catch (error) {
+      throw new Error("the dashboard's Overview never drew its body, so what it says about approvals cannot be read", { cause: error });
+    }
     const banner = page.locator("#content .ov .welcome.warn, #content .ov .welcome.yours").filter({ hasText: /approv/iu });
     return (await banner.count()) + (await page.locator('#content [data-act="approve"]').count()) > 0;
   } finally {
