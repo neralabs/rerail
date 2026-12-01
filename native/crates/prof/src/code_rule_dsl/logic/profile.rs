@@ -3520,6 +3520,9 @@ pub struct Report {
     pub classes: u32,
     /// Heads the join classes' launch sorted into their first order on the device, which the store took as they lie.
     pub sorted_heads: u32,
+    /// The indexes its join classes built in their own launch (the fixes' "index builds in the classes"): those its
+    /// probes read and the rows a head holds, none of them built before.
+    pub class_indexes: u32,
     /// Why the join classes did not run the stratum (a rule of no class on the device): the join program ran it.
     pub classes_refused: Option<&'static str>,
     /// Each recursive set head's dedup statistics, as its last round left them (decision 0747).

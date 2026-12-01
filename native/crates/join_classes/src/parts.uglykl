@@ -699,6 +699,160 @@ UKL_DEFINE_KERNEL(classes, class_maps,
 }
 #endif
 
+#ifdef CLASS_INDEX
+#include <ukl/stages.h>
+// A relation's hashed index built on the device in its block, in the classes' own launch before the rules that probe
+// it (the fixes' "index builds in the classes"): the room the host reserved (`Relation::try_reserve_index`), filled as
+// the host's builder fills it (`RelationW::build_index`): each row's bucket by its key's hash (`key_hash`: the seed
+// mixed with its key's values), the buckets' starts, the rows in id order within each bucket (a stable sort of the
+// rows by their buckets, `ukl/stages.h`'s), and each place's mark (decision 0671, `fill_marks`: its key's tag, and
+// `MARK_SAME` where its bucket's previous place of its tag among the `MARK_REACH` before it holds its key). A chain of
+// stages, a stage a phase, its rows and grids the host's (the relation's rows are written before the launch).
+//   keys: each row's bucket (the sort's key) and its place;
+//   digit d, five stages: the bucket bits' passes (`ukl_sort_rows_stage`'s), as many as the buckets need;
+//   place: each sorted place's row (`base` and its place), the buckets' starts (each bucket's from the place its
+//      first row lies at, an empty one's from the next's);
+//   marks: each place's mark.
+// The words (`iw`): the stage, the rows, the first row's id, the relation's offset in its block, the key's columns,
+// the buckets less one, the offsets in the block of the index's starts, rows and marks, the digits, the tiles, then
+// the stages' done counts and grids.
+#define IW_STAGE 0u
+#define IW_N 1u
+#define IW_BASE 2u
+#define IW_REL 3u
+#define IW_NCOLS 4u
+#define IW_MASK 5u
+#define IW_OFFS 6u
+#define IW_ROWS 7u
+#define IW_MARKS 8u
+#define IW_DN 9u
+#define IW_TILES 10u
+#define IW_KEY 12u
+#define IW_DONE 24u
+#define IW_DIGITS 4u
+#define IW_KEYS 0u
+#define IW_DIGIT0 1u
+#define IW_PLACE (IW_DIGIT0 + 5u * IW_DIGITS)
+#define IW_MARK (IW_PLACE + 1u)
+#define IW_STAGES (IW_MARK + 1u)
+#define IW_GRID (IW_DONE + IW_STAGES + 1u)
+#define IW_WORDS (IW_GRID + 4u * IW_STAGES)
+#define CI_MARK_SAME 1u
+#define CI_MARK_REACH 8u
+
+// Row `id`'s key's hash (`key_hash`).
+UKL_INLINE uint64_t ci_hash(CPB b, uint32_t rel, uint32_t id, UKL_GLOBAL const uint32_t* iw)
+{
+    uint64_t h = CP_SEED;
+    for (uint32_t i = 0u; i < iw[IW_NCOLS] && i < 8u; i++) h = clif_rel_key_mix(b, rel, h, clif_rel_get(b, rel, id, iw[IW_KEY + i], (uint64_t)rel));
+    return h;
+}
+
+UKL_INLINE bool ci_same(CPB b, uint32_t rel, uint32_t x, uint32_t y, UKL_GLOBAL const uint32_t* iw)
+{
+    bool same = true;
+    for (uint32_t i = 0u; i < iw[IW_NCOLS] && i < 8u; i++) same = same && clif_rel_get(b, rel, x, iw[IW_KEY + i], (uint64_t)rel) == clif_rel_get(b, rel, y, iw[IW_KEY + i], (uint64_t)rel);
+    return same;
+}
+
+UKL_DEFINE_KERNEL(classes, class_index,
+               RWBUFFER, uint8_t,  blk,     "[the relation's block]",
+               RWBUFFER, uint32_t, iw,      "[IW_WORDS]",
+               RWBUFFER, uint64_t, keys,    "[the rows]",
+               RWBUFFER, uint32_t, values,  "[the rows]",
+               RWBUFFER, uint64_t, keys2,   "[the rows]",
+               RWBUFFER, uint32_t, values2, "[the rows]",
+               RWBUFFER, uint32_t, hist,    "[UKL_SORT_ROWS_HIST(rows)]",
+               RWBUFFER, uint32_t, sums,    "[tiles + 1]",
+               SHARED,   uint32_t, lh,      UKL_RADIX_DIGITS,
+               SHARED,   uint32_t, counts,  UKL_RADIX_GROUPS * UKL_RADIX_DIGITS,
+               SHARED,   uint32_t, before,  UKL_RADIX_DIGITS,
+               SHARED,   uint32_t, base,    UKL_RADIX_DIGITS,
+               SHARED,   uint32_t, digits,  UKL_RADIX_SPILL,
+               SHARED,   uint32_t, scratch, 2u * UKL_TG_SCRATCH,
+               TGID0,    uint32_t, g,       ,
+               LID0,     uint32_t, l,       )
+{
+    uint32_t stage = ukl_atomic_poll(&iw[IW_STAGE]);
+    UklTiles t;
+    t.tiles = iw[IW_TILES]; t.tile = g; t.lid = l; t.lsz = JOIN_TG;
+    CPB b = (CPB)blk;
+    uint32_t n = iw[IW_N], first = iw[IW_BASE], rel = iw[IW_REL], mask = iw[IW_MASK], dn = iw[IW_DN];
+    uint32_t rf = ukl_tiles_first(t, n, g), re = ukl_tiles_first(t, n, g + 1u);
+    UklSortRows s;
+    s.keys = (UKL_COHERENT uint64_t*)keys; s.values = (UKL_COHERENT uint32_t*)values;
+    s.keys2 = (UKL_COHERENT uint64_t*)keys2; s.values2 = (UKL_COHERENT uint32_t*)values2;
+    s.hist = (UKL_COHERENT uint32_t*)hist; s.sums = (UKL_COHERENT uint32_t*)sums;
+    // The rows end in the first buffers where the digits are even.
+    UKL_COHERENT const uint64_t* sk = dn % 2u != 0u ? s.keys2 : s.keys;
+    UKL_COHERENT const uint32_t* sv = dn % 2u != 0u ? s.values2 : s.values;
+    UKL_GLOBAL uint32_t* offs = (UKL_GLOBAL uint32_t*)(blk + iw[IW_OFFS]);
+    UKL_GLOBAL uint32_t* rows = (UKL_GLOBAL uint32_t*)(blk + iw[IW_ROWS]);
+    UKL_GLOBAL uint32_t* marks = (UKL_GLOBAL uint32_t*)(blk + iw[IW_MARKS]);
+    if (stage == IW_KEYS) {
+        for (uint32_t r = rf + l; r < re; r += JOIN_TG) {
+            s.keys[r] = ci_hash(b, rel, first + r, iw) & (uint64_t)mask;
+            s.values[r] = r;
+        }
+    } else if (stage == IW_PLACE) {
+        // Each bucket's start: the place its first row lies at; the buckets between two rows' (empty), the later's.
+        for (uint32_t p = rf + l; p < re; p += JOIN_TG) {
+            rows[p] = first + sv[p];
+            uint32_t bk = (uint32_t)sk[p], from = p == 0u ? 0u : (uint32_t)sk[p - 1u] + 1u;
+            for (uint32_t x = from; x <= bk; x++) offs[x] = p;
+            if (p + 1u == n)
+                for (uint32_t x = bk + 1u; x <= mask + 1u; x++) offs[x] = n;
+        }
+        if (n == 0u && g == 0u)
+            for (uint32_t x = l; x <= mask + 1u; x += JOIN_TG) offs[x] = 0u;
+    } else if (stage == IW_MARK) {
+        for (uint32_t p = rf + l; p < re; p += JOIN_TG) {
+            uint32_t id = first + sv[p];
+            uint32_t tag = (uint32_t)(ci_hash(b, rel, id, iw) >> 32) & ~CI_MARK_SAME;
+            uint32_t bk = (uint32_t)sk[p], same = 0u;
+            for (uint32_t back = 1u; back <= CI_MARK_REACH && back <= p; back++) {
+                uint32_t u = p - back;
+                if ((uint32_t)sk[u] != bk) break;
+                uint32_t uid = first + sv[u];
+                if (((uint32_t)(ci_hash(b, rel, uid, iw) >> 32) & ~CI_MARK_SAME) == tag) {
+                    same = ci_same(b, rel, uid, id, iw) ? CI_MARK_SAME : 0u;
+                    break;
+                }
+            }
+            marks[p] = tag | same;
+        }
+    } else {
+        uint32_t d = (stage - IW_DIGIT0) / 5u, step = (stage - IW_DIGIT0) % 5u;
+        UklSortLocal sl;
+        sl.h = lh; sl.counts = counts; sl.before = before; sl.base = base; sl.digits = digits; sl.tile = (UKL_LOCAL uint32_t*)0;
+        bool even = d % 2u == 0u;
+        UklScanJob job;
+        job.n = UKL_SORT_ROWS_HIST(n) - 1u;
+        job.in = s.hist;
+        job.out = s.hist;
+        job.total = s.hist + job.n;
+        if (step == 0u)
+            ukl_sort_hist(t, n, d, even ? s.keys : s.keys2, s.hist, sl);
+        else if (step == 1u)
+            ukl_scans_sum(t, &job, 1u, s.sums, scratch __UKL_ARGS);
+        else if (step == 2u) {
+            if (g == 0u)
+                ukl_scans_sums(t, t.tiles, 1u, s.sums, scratch __UKL_ARGS);
+        } else if (step == 3u)
+            ukl_scans_out(t, &job, 1u, s.sums, scratch __UKL_ARGS);
+        else
+            ukl_sort_scatter(t, n, d, even ? s.keys : s.keys2, even ? s.values : s.values2, s.hist, even ? s.keys2 : s.keys, even ? s.values2 : s.values, sl __UKL_ARGS);
+    }
+    // The stage's end: its finisher moves the chain to the next stage with groups (the host sized them all).
+    ukl_tg_barrier();
+    if (l == 0u && ukl_chain_finish(&iw[IW_DONE + stage], iw[IW_GRID + 4u * stage])) {
+        uint32_t next = stage + 1u;
+        while (next < IW_STAGES && iw[IW_GRID + 4u * next] == 0u) next++;
+        if (next < IW_STAGES) ukl_atomic_store(&iw[IW_STAGE], next);
+    }
+}
+#endif
+
 #ifdef CLASS_SORT
 #include <ukl/stages.h>
 // A head's rows sorted on the device into its relation's first order, so the store takes them as they lie

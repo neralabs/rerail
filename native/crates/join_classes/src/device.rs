@@ -606,7 +606,7 @@ pub struct Ran {
 /// (`run_stratum`); `Ran::rows` counts its rows.
 #[cfg(feature = "device")]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
-    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None }], &[HeadRun { block: head_block, rel: head, held, rows: 0, sort: None }])?;
+    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] }], &[HeadRun { block: head_block, rel: head, held, rows: 0, sort: None }])?;
     Ok(Ran { rows: s.rows[0], over: s.over, counts: s.counts.into_iter().next().unwrap_or_default(), passed: s.passed.into_iter().next().unwrap_or_default(), launches: s.launches, seconds: s.seconds })
 }
 
@@ -628,6 +628,123 @@ pub struct RuleRun<'a> {
     /// The store's one rolling cache its text tests keep their verdicts in (`Func`, decision 0478 step 2d): its
     /// block and the cache's offset there (`atoms::Kept`); none where it keeps none.
     pub kept: Option<(&'a Block, usize)>,
+    /// The hashed indexes its probes read that the launch builds before its rules (`parts.uglykl`'s `class_index`,
+    /// the fixes' "index builds in the classes"): each in room its caller reserved in one of its blocks.
+    pub indexes: &'a [IndexBuild],
+}
+
+/// A hashed index the classes build in their launch, in room reserved in a block a rule reads
+/// (`Relation::try_reserve_index`): the rule's block it lies in (its place in `RuleRun::blocks`), its relation's offset
+/// there, its rows (ids `first..first + n`), its key's columns, its buckets less one, and the offsets in the block of
+/// its buckets' starts, rows and marks. Its caller marks it built once the launch's work is done, or gives its room
+/// back.
+#[derive(Clone, Debug)]
+pub struct IndexBuild {
+    pub block: usize,
+    pub rel: u32,
+    pub first: u32,
+    pub n: u32,
+    pub key: Vec<u16>,
+    pub mask: u32,
+    pub offs: u32,
+    pub rows: u32,
+    pub marks: u32,
+}
+
+/// `parts.uglykl`'s `IW_*`: an index build's words.
+#[cfg(feature = "device")]
+mod ix {
+    pub const N: usize = 1;
+    pub const BASE: usize = 2;
+    pub const REL: usize = 3;
+    pub const NCOLS: usize = 4;
+    pub const MASK: usize = 5;
+    pub const OFFS: usize = 6;
+    pub const ROWS: usize = 7;
+    pub const MARKS: usize = 8;
+    pub const DN: usize = 9;
+    pub const TILES: usize = 10;
+    pub const KEY: usize = 12;
+    pub const DONE: usize = 24;
+    pub const DIGITS: usize = 4;
+    pub const DIGIT0: usize = 1;
+    pub const PLACE: usize = DIGIT0 + 5 * DIGITS;
+    pub const MARK: usize = PLACE + 1;
+    pub const STAGES: usize = MARK + 1;
+    pub const GRID: usize = DONE + STAGES + 1;
+    pub const WORDS: usize = GRID + 4 * STAGES;
+    /// A tile's rows (`SW_TILE_ROWS`), and the tiles at most.
+    pub const TILE_ROWS: usize = 4096;
+    pub const TILES_MOST: usize = 256;
+
+    /// An index build's words and the buffers its sort works in: every stage's grid the host's (the relation's rows
+    /// are written before the launch), the digits its buckets' bits need.
+    pub fn of(b: &super::IndexBuild) -> Result<(Vec<u32>, [rerail_accel_gpu::gpu::join::Held; 6]), String> {
+        use rerail_accel_gpu::gpu::join::Held;
+        if b.key.len() > 8 {
+            return Err(format!("an index of {} columns (the builder reads 8)", b.key.len()));
+        }
+        let n = b.n as usize;
+        let tiles = n.div_ceil(TILE_ROWS).clamp(1, TILES_MOST);
+        let bits = 32 - b.mask.leading_zeros() as usize;
+        let dn = bits.div_ceil(8);
+        let mut w = vec![0u32; WORDS];
+        (w[N], w[BASE], w[REL], w[NCOLS], w[MASK], w[OFFS], w[ROWS], w[MARKS]) = (b.n, b.first, b.rel, b.key.len() as u32, b.mask, b.offs, b.rows, b.marks);
+        (w[DN], w[TILES]) = (dn as u32, tiles as u32);
+        for (i, &c) in b.key.iter().enumerate() {
+            w[KEY + i] = u32::from(c);
+        }
+        let mut grid = |s: usize, g: usize| w[GRID + 4 * s..GRID + 4 * s + 3].copy_from_slice(&[g as u32, 1, 1]);
+        grid(0, tiles);
+        for d in 0..dn {
+            for step in 0..5 {
+                grid(DIGIT0 + 5 * d + step, if step == 2 { 1 } else { tiles });
+            }
+        }
+        grid(PLACE, tiles);
+        grid(MARK, tiles);
+        let room = n.max(2);
+        Ok((w, [
+            Held::new(8 * room)?,
+            Held::new(4 * room)?,
+            Held::new(8 * room)?,
+            Held::new(4 * room)?,
+            Held::new(4 * (256 * room.div_ceil(super::sw::RADIX_TILE) + 1))?,
+            Held::new(4 * (TILES_MOST + 1))?,
+        ]))
+    }
+
+    /// The offsets of a build's stages' grids in its words, from `at` (its words' first byte).
+    pub fn grids(at: u64) -> Vec<u64> {
+        (0..STAGES).map(|s| at + 4 * (GRID + 4 * s) as u64).collect()
+    }
+}
+
+/// The index builds of `rules` (`RuleRun::indexes`), chained into `pass` before anything else of the launch
+/// (`go`, which starts the chain): each its block bound as the rule binds it. Their words and buffers, held to the
+/// launch's end.
+#[cfg(feature = "device")]
+fn encode_indexes(rules: &[&RuleRun<'_>], bufs: &[Vec<rerail_device::device::Buffer>], go: &mut dyn FnMut(&rerail_accel_gpu::gpu::join::Pipe, &[(&rerail_device::device::Buffer, u64)], &rerail_device::device::Buffer, &[u64])) -> Result<Vec<rerail_accel_gpu::gpu::join::Held>, String> {
+    use rerail_accel_gpu::gpu::join::{Held, pipeline};
+    let mut held = Vec::new();
+    if rules.iter().all(|r| r.indexes.is_empty()) {
+        return Ok(held);
+    }
+    let pipe = pipeline("class_index", "class_index", || round_source("CLASS_INDEX"))?;
+    for (k, r) in rules.iter().enumerate() {
+        for b in r.indexes {
+            let buf = bufs[k].get(b.block).ok_or("an index build in a block its rule does not read")?;
+            let (words, rest) = ix::of(b)?;
+            let bytes: Vec<u8> = words.iter().flat_map(|x| x.to_le_bytes()).collect();
+            let words = Held::of(bytes.iter().copied())?;
+            let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = vec![(buf, 0), (&words.buffer, 0)];
+            bound.extend(rest.iter().map(|b| (&b.buffer, 0)));
+            go(&pipe, &bound, &words.buffer, &ix::grids(0));
+            held.push(words);
+            held.extend(rest);
+        }
+    }
+    Ok(held)
 }
 
 /// An atoms' directory for the device (decision 0478 step 2b): the directory's block's buffer and its root's offset
@@ -892,6 +1009,8 @@ pub struct Launch {
     /// Its heads' sorts (`HeadRun::sort`): the kernel, and each sorted head's buffers of the launch encoded last.
     sort: Option<std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>>,
     sorts: Vec<Option<HeadSort>>,
+    /// Its index builds' words and buffers (`encode_indexes`), of the launch encoded last: no host reads them.
+    built: Vec<rerail_accel_gpu::gpu::join::Held>,
     ran: StratumRan,
 }
 
@@ -1011,7 +1130,7 @@ impl Launch {
         // record holds.
         let sorting = heads.iter().zip(&bases).any(|(h, &b)| h.sort.is_some_and(|o| o.len() <= sw::COLS) && b == 0);
         let sort = if sorting { Some(pipeline("class_sort", "class_sort", || round_source("CLASS_SORT"))?) } else { None };
-        Ok(Launch { preps, caps, bases, arena, held: None, sort, sorts: Vec::new(), ran: StratumRan::default() })
+        Ok(Launch { preps, caps, bases, arena, held: None, sort, sorts: Vec::new(), built: Vec::new(), ran: StratumRan::default() })
     }
 
     /// Its launches to its rows, each in a pass of its own.
@@ -1086,6 +1205,17 @@ impl Launch {
         let atoms = atoms_of(&rules.iter().collect::<Vec<_>>(), &none.buffer, pass);
         let autos = automata_of(&rules.iter().collect::<Vec<_>>())?;
         let kept = kept_of(&rules.iter().collect::<Vec<_>>())?;
+        // The indexes its rules probe that the launch builds, first.
+        let mut started = false;
+        let mut go = |pipe: &rerail_accel_gpu::gpu::join::Pipe, bound: &[(&rerail_device::device::Buffer, u64)], counts: &rerail_device::device::Buffer, offsets: &[u64]| {
+            if started {
+                pass.chain_on(pipe, bound, &[], counts, offsets);
+            } else {
+                pass.chain_at(pipe, bound, &[], counts, offsets);
+                started = true;
+            }
+        };
+        let built = encode_indexes(&rules.iter().collect::<Vec<_>>(), &bufs, &mut go)?;
         for (k, r) in rules.iter().enumerate() {
             let at = (k * CTL_WORDS * 4) as u64;
             let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs[k].iter().map(|b| (b, 0)).collect();
@@ -1093,11 +1223,7 @@ impl Launch {
             bound.extend(atoms[k].iter().copied());
             bound.extend([autos[k].as_ref().map_or((&none.buffer, 0), |b| (b, 0)), kept[k].as_ref().map_or((&none.buffer, 0), |(b, at)| (b, *at))]);
             let offsets: Vec<u64> = (0..preps[k].phases).map(|p| at + 4 * (CTL_GRID + 4 * p) as u64).collect();
-            if k == 0 {
-                pass.chain_at(&preps[k].pipe, &bound, &[], &ctl.buffer, &offsets);
-            } else {
-                pass.chain_on(&preps[k].pipe, &bound, &[], &ctl.buffer, &offsets);
-            }
+            go(&preps[k].pipe, &bound, &ctl.buffer, &offsets);
         }
         // Each sorted head's rows into its first order, a chain after the rules' in the same launch.
         let mut sorts = Vec::with_capacity(heads.len());
@@ -1123,6 +1249,7 @@ impl Launch {
             sorts.push(Some(HeadSort { words, _rest: rest }));
         }
         self.sorts = sorts;
+        self.built = built;
         self.held = Some([queues, table, ctl, none, tx]);
         Ok(())
     }
@@ -1358,6 +1485,9 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
     let mut many = if first > 0 { first } else { 32 };
     // The made texts' room (a round's: the gate empties the arena between rounds).
     let mut tx_room = if makes_text(&all) { ARENA_ROOM } else { 0 };
+    // Whether a launch built the indexes its rules probe (`RuleRun::indexes`): its first, before its rules; its inputs
+    // do not change between launches.
+    let mut indexed = false;
     loop {
         let nh = heads.len();
         for (h, &m) in heads.iter().zip(&n) {
@@ -1563,6 +1693,9 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
                 started = true;
             }
         };
+        // The indexes its rules probe that the launch builds, first: in its first launch.
+        let _built = if indexed { Vec::new() } else { encode_indexes(&all, &bufs, &mut go)? };
+        indexed = true;
         let size = std::mem::size_of::<ClassPart>() as u64;
         for h in 0..nh {
             if n[h] != 0 {
@@ -1833,10 +1966,10 @@ mod tests {
             ClassPart::emit(ta, &[0, 2]).unwrap(),
         ];
         let chain: &[&str] = &["Scan", "Probe"];
-        let seeds = [RuleRun { chain: &["Scan"], parts: &seed, blocks: vec![&eb], head: 0, guess: 0, atoms: None, automata: None, kept: None }];
+        let seeds = [RuleRun { chain: &["Scan"], parts: &seed, blocks: vec![&eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] }];
         let deltas = [
-            RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None, automata: None, kept: None },
-            RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None, automata: None, kept: None },
+            RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] },
+            RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] },
         ];
         let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true).expect("runs");
         eprintln!("closure of {n}: rounds {}, launches {}, rows {:?}, counts {:?}", ran.rounds, ran.launches, ran.rows, ran.counts);
@@ -1905,7 +2038,7 @@ mod tests {
             parts.push(ClassPart::text_test(subject, tab as u64, 2, 2, 0, want, None).unwrap());
             parts.push(ClassPart::emit(offset(&hb, h), &[0]).unwrap());
             let chain: &[&str] = if made { &["Scan", "MadeText", "Func"] } else { &["Scan", "Func"] };
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None, indexes: &[] }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want_rows.len(), ran.counts);
             assert_eq!(device_rows(h, 1), want_rows, "{what}");
             let kept = ran.counts[0][chain.len() - 1];
@@ -2032,7 +2165,7 @@ mod tests {
                 }
             };
             parts.push(ClassPart::emit(offset(&hb, h), &slots).unwrap());
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None, indexes: &[] }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want.len(), ran.counts);
             assert_eq!(device_rows(h, slots.len()), want, "{what}");
             let c = &ran.counts[0];

@@ -2906,6 +2906,10 @@ pub(super) fn capture(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], atoms:
     if c.blocks.iter().any(|b| b.far().is_some()) {
         return refuse("a relation whose rows reach a far block");
     }
+    // A probe of an index not built: the device's launch builds it (`DeviceClass::wants`), a replay of the capture none.
+    if !c.wants.is_empty() {
+        return refuse("a probe of no index built");
+    }
     let mut ins = c.blocks.iter();
     // Each part's block, the chain's in order (its emit, past the chain, none: the replay collects its rows).
     let mut part_block: Vec<Option<&rerail_blocks::block::Block>> = c.chain.iter().map(|name| rerail_join_classes::device::reads_block(name).then(|| ins.next().map(|b| &*b.facts.block)).flatten()).collect();
@@ -3031,6 +3035,33 @@ pub struct DeviceClass {
     /// Each part's steps (`Plan::steps`: its first and how many), and the rule's steps.
     pub steps: Vec<(usize, usize)>,
     pub nsteps: usize,
+    /// The indexes its probes want that their relations have not built (the fixes' "index builds in the classes"):
+    /// each its part, its relation's place in `blocks`, and its key's columns. Its part's index is the caller's to
+    /// set: found built, taken from another's build, or built in the classes' own launch (`ClassPart::index`).
+    pub wants: Vec<(usize, usize, Vec<u16>)>,
+}
+
+/// The index of `b`'s relation on `key` its probe (part `part`, `b` its `at`th block) reads: built, else wanted of
+/// the caller (`DeviceClass::wants`), 0 meanwhile. Not a relation whose base lies in another block, which the classes'
+/// builder reads no rows of.
+fn index_or_wanted(b: &crate::code_rule_dsl::facts::rows::InBlock, key: &[u16], part: usize, at: usize, wants: &mut Vec<(usize, usize, Vec<u16>)>) -> std::result::Result<usize, &'static str> {
+    if let Some(i) = b.relation().find_index_from(key, 0, b.rows) {
+        return Ok(i);
+    }
+    let r = b.relation();
+    if r.far_base() {
+        return Err("a probe of no index built, of a relation whose base is in another block");
+    }
+    // A view's home of no columns: its keys are read elsewhere (`build_index_hashed`), not by the classes' builder.
+    if r.arity == 0 {
+        return Err("a probe of no index built, of a view's relation of no columns");
+    }
+    // A delta's rows (`base_rows..`) are no index of rows `0..` (the program's builds refuse it too).
+    if r.base_rows != 0 && !r.continues() {
+        return Err("a probe of no index built, of a delta's rows");
+    }
+    wants.push((part, at, key.to_vec()));
+    Ok(0)
 }
 
 impl DeviceClass {
@@ -3075,7 +3106,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
         Key::Const(v) => Val::Const(v),
         Key::Slot(s) => preset_of(s).map_or(Val::Slot(s), Val::Const),
     };
-    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false, automata: false, kept: false, made: Vec::new(), steps: plan.steps.clone(), nsteps: j.steps.len() };
+    let mut c = DeviceClass { chain: Vec::new(), parts: Vec::new(), blocks: Vec::new(), slots: Vec::new(), texts: false, automata: false, kept: false, made: Vec::new(), steps: plan.steps.clone(), nsteps: j.steps.len(), wants: Vec::new() };
     // The made texts kept in the store's one rolling cache (decision 0478 step 2e): each slot's source symbol's slot
     // and its chain of functions (`setfix::kept_text`'s naming, the join program's `keep_text`).
     let mut chains: std::collections::HashMap<usize, (usize, String)> = std::collections::HashMap::new();
@@ -3161,7 +3192,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     if over.is_some() {
                         return Err("a first atom keyed by constants over a component's rows");
                     }
-                    let index = b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")?;
+                    let index = index_or_wanted(&b, &key, c.parts.len(), c.blocks.len(), &mut c.wants)?;
                     let kv = keys.iter().enumerate().map(|(q, &(_, k))| match val(k) {
                         Val::Const(v) => Ok((v, owned[q])),
                         Val::Slot(_) => Err("a first atom keyed by a slot"),
@@ -3169,7 +3200,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     ClassPart::scan_by(at, index, &kv, &owned[nk..], &prog)?
                 } else {
                     // No keys: every row, by id (`cp_bucket`), no index; a head's through its map.
-                    let index = if key.is_empty() || over.is_some() { 0 } else { b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")? };
+                    let index = if key.is_empty() || over.is_some() { 0 } else { index_or_wanted(&b, &key, c.parts.len(), c.blocks.len(), &mut c.wants)? };
                     let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
                     headed(ClassPart::probe(at, index, &kv, &owned[nk..], &prog)?)
                 };
@@ -3189,7 +3220,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 let (b, owned, over) = source(j, src, &cols, comp)?;
                 let nk = keys.len();
                 let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
-                let index = if key.is_empty() || over.is_some() { 0 } else { b.relation().find_index_from(&key, 0, b.rows).ok_or("a probe of no index built")? };
+                let index = if key.is_empty() || over.is_some() { 0 } else { index_or_wanted(&b, &key, c.parts.len(), c.blocks.len(), &mut c.wants)? };
                 let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
                 let kind = match kind {
                     ScalarKind::Count => 0,

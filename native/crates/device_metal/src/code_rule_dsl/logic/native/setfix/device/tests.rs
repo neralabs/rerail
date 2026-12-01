@@ -302,6 +302,68 @@ use rerail_blocks::vector::Vector;
         }
     }
 
+    /// The fixes' "index builds in the classes": a stratum whose probe and whose head's held rows have no index built
+    /// runs as its classes (none refused), the indexes built in their own launch, its rows the CPU's.
+    #[test]
+    fn a_stratums_indexes_built_in_the_classes_launch_give_the_cpus_rows() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let mut x = 0x1d3e_u64;
+        let mut next = |m: i64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((x >> 33) as i64).rem_euclid(m)
+        };
+        db.execute_batch("CREATE TEMP TABLE a (c0, c1); CREATE TEMP TABLE b (c0, c1);").unwrap();
+        // Keys of many rows each (a bucket's rows past a mark's reach) and keys of one.
+        for _ in 0..5000 {
+            db.execute("INSERT INTO a VALUES (?1, ?2)", [next(50_000), next(700)]).unwrap();
+        }
+        for i in 0..6000 {
+            let k = if i % 3 == 0 { next(20) } else { next(700) };
+            db.execute("INSERT INTO b VALUES (?1, ?2)", [k, next(1 << 20)]).unwrap();
+        }
+        let src = |t: &str| format!("t:x:{}:{}:ii", hex(&format!("temp.{t}")), hex("c0, c1"));
+        let (a, b) = (src("a"), src("b"));
+        let stratum = [format!("pos {a} v0 v1\npos {b} v1 v2\nhead v0 v2"), format!("pos {b} v0 v1\npos {a} v2 v0\nhead v2 v1")];
+        for held in [false, true] {
+            let mut got = Vec::new();
+            for device in [false, true] {
+                db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+                if held {
+                    db.execute_batch("INSERT INTO temp.h0 SELECT a.c0, b.c1 FROM temp.a a JOIN temp.b b ON a.c1 = b.c0 LIMIT 3000;").unwrap();
+                }
+                let mut spec = vec!["name index_test".to_owned()];
+                if device {
+                    spec.push("device".into());
+                }
+                spec.push(if held { "rel h0 ii".into() } else { "rel h0 ii empty".into() });
+                spec.extend(stratum.iter().map(|rule| format!("seed 0 {}", hex(rule))));
+                super::super::open(&db, &spec.join("\n")).unwrap();
+                super::super::run(&db, "index_test", 0).unwrap();
+                if device {
+                    let rep = super::take_report().expect("a device report");
+                    assert!(rep.refused.is_none() && rep.classes as usize == stratum.len(), "(held: {held}) run as its classes: {rep:?}");
+                    // The held rows' every-column index at least: rows the store just made, never indexed.
+                    if held {
+                        assert!(rep.class_indexes >= 1, "(held: {held}) the held rows' index built in the classes' launch: {rep:?}");
+                    }
+                }
+                super::super::close(&db, "index_test").unwrap();
+                let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                rows.sort_unstable();
+                got.push(rows);
+            }
+            assert!(got[0].len() > 5000, "(held: {held}): {} rows", got[0].len());
+            assert_eq!(got[1], got[0], "(held: {held}): the classes' rows, their indexes built in their launch, are the CPU's");
+        }
+    }
+
     /// The join lab's catalogue (`shape_of`, `shapes.yaml`): two joins of the same steps over relations of other names
     /// are one shape, a join with a negation after them another, and each shape's rows per stage are the program's.
     #[test]
