@@ -507,15 +507,12 @@ impl Ordered<'_> {
     /// by the step.
     #[inline(never)]
     fn groups(&self, rel: &rerail_blocks::relation::Relation, i: usize, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        let mut hs = [rerail_blocks::SEED; CHUNK];
-        for q in 0..nkeys {
-            for (h, &x) in hs[..n].iter_mut().zip(&kv[q * CHUNK..q * CHUNK + n]) {
-                *h = rerail_blocks::mix(*h, x);
-            }
-        }
         // The index's buckets resolved once for the keys (`Buckets`), not its fields loaded again a key.
         let buckets = rel.buckets_marked(i);
-        for (j, &h) in hs[..n].iter().enumerate() {
+        // Each key's hash made as its bucket is read: an array of a chunk's hashes filled first (`[SEED; CHUNK]`) was
+        // annotation_reachable's largest cost by class, chunks of a few keys each.
+        for j in 0..n {
+            let h = (0..nkeys).fold(rerail_blocks::SEED, |h, q| rerail_blocks::mix(h, kv[q * CHUNK + j]));
             buckets.group_of_tag(h, |id| {
                 if !(self.some_dead && self.dead.of(id)) {
                     spans.push((j as u16, id, id + 1));
@@ -528,14 +525,9 @@ impl Ordered<'_> {
     /// membership test, `Form::Tested`): a key held one candidate, its answer.
     #[inline(never)]
     fn group_tests(&self, rel: &rerail_blocks::relation::Relation, i: usize, cols: &[usize], kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        let mut hs = [rerail_blocks::SEED; CHUNK];
-        for q in 0..cols.len() {
-            for (h, &x) in hs[..n].iter_mut().zip(&kv[q * CHUNK..q * CHUNK + n]) {
-                *h = rerail_blocks::mix(*h, x);
-            }
-        }
         let buckets = rel.buckets_marked(i);
-        for (j, &h) in hs[..n].iter().enumerate() {
+        for j in 0..n {
+            let h = (0..cols.len()).fold(rerail_blocks::SEED, |h, q| rerail_blocks::mix(h, kv[q * CHUNK + j]));
             let mut held = false;
             buckets.group_of_tag(h, |r| held = held || cols.iter().enumerate().all(|(q, &c)| self.data.get(r, c) == kv[q * CHUNK + j]));
             if held {

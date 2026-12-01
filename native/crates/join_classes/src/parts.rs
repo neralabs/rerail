@@ -1077,8 +1077,11 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         self.matched(c, false, pairs, true);
         let held = self.held.borrow();
         let w = binds.iter().map(|&(col, _)| col + 1).max().unwrap_or(0);
-        flat.clear();
-        flat.resize(held.len() * w, 0);
+        // Grown, not cleared: only the bound columns are written and read (`Flat`), so a chunk zeroes none of it (a
+        // clear and fill a chunk was annotation_reachable's second largest cost by class).
+        if flat.len() < held.len() * w {
+            flat.resize(held.len() * w, 0);
+        }
         let mut vals = self.gathered.borrow_mut();
         vals.resize(held.len(), 0);
         for &(col, _) in binds {
