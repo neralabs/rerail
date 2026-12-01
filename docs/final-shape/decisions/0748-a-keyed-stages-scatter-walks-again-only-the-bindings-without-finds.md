@@ -69,3 +69,41 @@ A row out costs about 13 ns where it is written (its binding's slots gathered, e
 row found again by its finds, about 2 ns more. So writing in the count saves the second finding only, and the
 scratch adds a copy of every row and memory touched for the first time. It was removed; its diff is kept outside
 the tree. The rows' writes are the stage's cost after its candidates' steps, wherever they are made.
+
+## Only the live slots written: measured, not kept
+
+Every stage writes each output row's full binding: all the rule's slots, live or not, then its own binds. A slot not
+yet bound is copied as garbage, and its bind slot is written twice. The CPU's lanes and the GPU's `write_row` both
+do this. To see what that costs, the run wrote only each stage's live slots. A slot is live after a stage when a
+later stage's record reads it (a key, a parameter or a column), a later step mentions it, or the head reads it.
+Reading the steps alone is not enough: a held `cat`'s operands are read by the stage that compares the cat, not at
+the cat's own step, and with steps alone 262 findings changed. With the stage records too, the outputs were the
+same as the full run's in every relation (sorted CSVs, compared on the same Spark).
+
+`flow0`'s keyed stages, by shape (the rule's slots, the stage's binds), the same counts both ways:
+
+| shape | rows out | columns stored a row, all → live |
+|---|---|---|
+| 6 slots, bind 5 (`flow0(m)`'s third atom) | 541,045 | 7 → 3 |
+| 4 slots, bind 3 (`flowd(b, p)`'s `base_edges`) | 754,232 | 5 → 3 |
+| 3 slots, bind 2 (`flowd(o, p)`'s `base_edges`) | 802,526 | 4 → 3 |
+| 2 slots, bind 1 (`flow0(t) :- flow0(n), reach_edges(n, t)`) | 558,152 | 3 → 2 |
+| 6 slots, binds 2, 3 (`flow0(m)`'s `declarations`) | 488,676 | 8 → 5 |
+| 6 slots, bind 4 (`flow0(m)`'s first `dead_traits`) | 488,676 | 7 → 4 |
+| 4 slots, bind 2 (`flowd(b, p)`'s `class_id`) | 488,676 | 5 → 4 |
+
+That is about 22.5 million column stores down to 14.0 million (the live count still writes each bind's slot
+twice). Two runs each way, a DGX Spark, a profiling build, by ticks:
+
+| | all slots | live slots |
+|---|---|---|
+| the keyed join's scatter | 66.7, 67.7 ms | 60.1, 61.7 ms |
+| the keyed join's count | 103.0, 104.1 ms | 104.3, 106.7 ms |
+| the stratum's CPU | 0.422, 0.435 s | 0.446, 0.452 s |
+
+So 8.5 million fewer stores saved about 6 ms of the scatter, about 0.75 ns a store, and the stratum's CPU shows no
+saving (its spread run to run is larger). No shape's scatter time moved by more than its noise, even the one that
+went from 7 columns to 3. A column store is a small part of a row out: the "13 ns to write a row" above is mostly
+the row's place found again and its relation's columns read, not its stores. Writing fewer columns per row, whether
+by dropping dead slots or by writing (binding, row) pairs that later stages read through, can save at most these
+stores. The change was removed, and its diff is kept outside the tree.
