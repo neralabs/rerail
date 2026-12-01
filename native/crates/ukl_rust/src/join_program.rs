@@ -4046,7 +4046,7 @@ impl Prog {
             it.group = group;
         }
         let prof = crate::stage_prof::on();
-        let since = if prof { crate::stage_prof::counts() } else { [0; 2] };
+        let since = if prof { crate::stage_prof::ticks() } else { 0 };
         let whole = self.item(it);
         if prof {
             let (kind, read, rows) = self.prof_key(it);

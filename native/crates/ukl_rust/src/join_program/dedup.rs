@@ -876,10 +876,9 @@ unsafe fn mark<C: Codec, W: Within<C>, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
     // Its candidates that were their key's first, and of those the ones its relation held (`stage_prof`: kinds past
     // the program's, no time).
     if prof {
-        let now = crate::stage_prof::counts();
         let read = prof_read(cx.d);
-        crate::stage_prof::add(PROF_FIRSTS, read, now, firsts + held);
-        crate::stage_prof::add(PROF_HELD, read, now, held);
+        crate::stage_prof::note(PROF_FIRSTS, read, firsts + held);
+        crate::stage_prof::note(PROF_HELD, read, held);
     }
 }
 
@@ -937,10 +936,9 @@ unsafe fn mark_sorted<C: Codec, H: Held<C>>(cx: &Cx, x0: u32, x1: u32) {
     }
     count_held(cx, held);
     if prof {
-        let now = crate::stage_prof::counts();
         let read = prof_read(cx.d);
-        crate::stage_prof::add(PROF_FIRSTS, read, now, firsts + held);
-        crate::stage_prof::add(PROF_HELD, read, now, held);
+        crate::stage_prof::note(PROF_FIRSTS, read, firsts + held);
+        crate::stage_prof::note(PROF_HELD, read, held);
     }
 }
 
@@ -1192,10 +1190,9 @@ unsafe fn mark_part<const SLOT: u32, W: Within1<RowKeys<SLOT>>, H: Held<RowKeys<
     }
     count_held(cx, held);
     if prof && !rows.is_empty() {
-        let now = crate::stage_prof::counts();
         let read = prof_read(cx.d);
-        crate::stage_prof::add(PROF_FIRSTS, read, now, firsts + held);
-        crate::stage_prof::add(PROF_HELD, read, now, held);
+        crate::stage_prof::note(PROF_FIRSTS, read, firsts + held);
+        crate::stage_prof::note(PROF_HELD, read, held);
     }
 }
 

@@ -178,3 +178,10 @@ is the passes' own, so the mark, the scatter and each job's range are unchanged.
 
 Breaking `sort_counted`'s copies, or `mark_sorted`'s held rows, fails `SortedRun`'s closure test. `setfix::device`,
 `the_join_programs_rust` and `metal_join::tests` pass 102/102, also split every round.
+
+**The stage profiler reads the processor's tick counter, not a system call** (`stage_prof::ticks`, as MLDB's
+`tick_counter.h`: arm64's `CNTVCT_EL0` at `CNTFRQ_EL0`, x86-64's `rdtsc` measured once against the clock). Its table
+gives each kind's nanoseconds, the same within 8 times the item its time's half reaches (`ns_trimmed`), and the items
+past that (`long_items`). A tick is the machine's time, so an item whose core another thread took is long, and is
+counted there. With it on, the timing test's process CPU time a run was 1,073–1,196 ms, as without it. A mark's first
+and held counts are noted with no tick read (`note`).
