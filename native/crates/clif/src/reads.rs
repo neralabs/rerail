@@ -3110,6 +3110,7 @@ mod tests {
 /// cache's here.
 #[cfg(test)]
 mod ukl_header {
+    use rerail_reads::tape::f17 as r17;
     use crate::view::{F16_BLOCK, F16_K, F16_PART, F16_SUB, F16Z_BLOCK, F16Z_FORMAT, F16Z_PIECES, at, cache as c, z};
 
     /// `<ukl/reads/tape_common.h>`'s `CLIF_T_*` constants are the view's field offsets, the formats' numbers, the 16z
@@ -3146,6 +3147,22 @@ mod ukl_header {
             ("CELLS", off(at::CELLS)),
             ("NONE", super::NONE as u64),
             ("F16Z_FORMAT", F16Z_FORMAT.into()),
+            ("F17_FORMAT", crate::view::F17_FORMAT.into()),
+            ("F17_LINE", r17::LINE as u64),
+            ("F17_SIZES", r17::SIZES as u64),
+            ("F17_GAPS", r17::GAPS as u64),
+            ("F17_LENGTHS", r17::LENGTHS as u64),
+            ("F17_STEPS", r17::STEPS as u64),
+            ("F17_PLACES", r17::PLACES as u64),
+            ("F17_ESCAPE", r17::ESCAPE.into()),
+            ("F17_STEP_SAME", r17::STEP_SAME.into()),
+            ("F17_SIDE_CODES", r17::SIDE_CODES as u64),
+            ("F17_SIDE_SIZES", r17::SIDE_SIZES as u64),
+            ("F17_SIDE_GAPS", r17::SIDE_GAPS as u64),
+            ("F17_SIDE_LENGTHS", r17::SIDE_LENGTHS as u64),
+            ("F17_SIDE_STEPS", r17::SIDE_STEPS as u64),
+            ("F17_SIDE_PLACES", r17::SIDE_PLACES as u64),
+            ("F17_SIDE_BLOCK", r17::SIDE_BLOCK.into()),
             ("K", F16_K.into()),
             ("BLOCK", F16_BLOCK.into()),
             ("PART", F16_PART.into()),

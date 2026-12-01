@@ -3688,6 +3688,12 @@ mod tests {
         for (reads, what) in [(plain_reads, "16, tape.h"), (z_reads, "16, tape_z.h")] {
             same_device_reads(reads, what, &t.reader(&lang).unwrap(), t.as_bytes(), &v, 0);
         }
+        // Format 17 (AD-002): the same nodes in groups, through both headers' format 17 reads.
+        let t17 = g17::Tape17::from_bytes(&g17::g17_of(&t.home()[..], &lang).unwrap()).unwrap();
+        let v17 = t17.view(&lang).unwrap();
+        for (reads, what) in [(plain_reads, "17, tape.h"), (z_reads, "17, tape_z.h")] {
+            same_device_reads(reads, what, &t17.reader(&lang).unwrap(), t17.bytes(), &v17, 0);
+        }
         // 16z: the tape, then its cache (each block decoded once into it), passed by its offset.
         let Ok(Written::F16Z(z)) = write_from(&lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, true) else { panic!("16z") };
         let mut view = z.view(&lang).unwrap();

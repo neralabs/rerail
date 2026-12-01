@@ -68,6 +68,7 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/reads/tape_common.h", include_str!("../lib/ukl/reads/tape_common.h")),
     ("ukl/reads/tape_f16.h", include_str!("../lib/ukl/reads/tape_f16.h")),
     ("ukl/reads/tape_f16z.h", include_str!("../lib/ukl/reads/tape_f16z.h")),
+    ("ukl/reads/tape_f17.h", include_str!("../lib/ukl/reads/tape_f17.h")),
     ("ukl/reads/tape.h", include_str!("../lib/ukl/reads/tape.h")),
     ("ukl/reads/tape_z.h", include_str!("../lib/ukl/reads/tape_z.h")),
     // A tape's auxiliary index (decision 0656), written by hand: its reads, and those of the tape and the auxiliary index together.
