@@ -4899,8 +4899,8 @@ agb(d) :- q(d), 0 = count : {docof(_, d)}.
 cmp(a, b) :- q(a), q(b), a < b, a != 3, b >= a, b > 1, a <= 9, c = a + b, c = 5.
 .decl str(s:symbol, t:symbol, n:number)
 str(s, t, n) :- name(s), t = @to_string(s), n = @to_number(s), s = "x" .
-.decl dup(v:node)
-dup(v) :- docof(v, v), p(v), q(3), name("a").
+.decl dup(v:number)
+dup(v) :- val(v, v, _), q(v), q(3), name("a").
 .output seen,wanted,early,rng,rngc,sp,ss,se,sk,sk2,ng,ag,agb,cmp,str,dup
 "#;
 
