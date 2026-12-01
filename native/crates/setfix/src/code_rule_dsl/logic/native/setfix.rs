@@ -12556,21 +12556,35 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let ask = |mut a: rowcode::Ask<'_>| {
             let t = a.test;
             let at = i + 1 + f.tests[t].at;
-            let Some((none, one)) = cands::ask_chunk(j, &j.steps[at], &f.tests[t], &mut a, &mut asked.borrow_mut()[t]) else { return false };
+            let step = &j.steps[at];
+            let Some((none, one)) = cands::ask_chunk(j, step, &f.tests[t], &mut a, &mut asked.borrow_mut()[t]) else {
+                // Asked row by row (`held`): counted by why (`cands::CHUNK_REFUSALS`), as `enter`'s chunk counts it.
+                if profiled && let Some(c) = j.shapes.get(at) {
+                    let live: u32 = a.alive.iter().map(|w| w.count_ones()).sum();
+                    c[27 + cands::chunk_refusal(j, step)].add(u64::from(live));
+                }
+                return false;
+            };
             if profiled { count_asks(j, at, none, one); }
             true
         };
         let held = |t: usize, r: usize, columns: &[rerail_blocks::vector::Vector<i64>], params: &[i64], vals: &mut [i64]| {
             let test = &f.tests[t];
+            let at = i + 1 + test.at;
             let b = from[r] as usize;
+            // copy: not block data (the row's binding's slots, the walk's scratch).
             out.copy_from_slice(&rows[b * w..(b + 1) * w]);
             for &(slot, bd) in &test.slots {
                 out[slot] = match bd { rowcode::Bind::Column(k) => columns[k][r], rowcode::Bind::Param(k) => params[k] };
             }
-            if j.lookups.get(i + 1 + test.at).copied().unwrap_or(false) {
-                return cands::look(j, &j.steps[i + 1 + test.at], store, out, &mut asked.borrow_mut()[t], vals);
-            }
-            cands::holds(j, &j.steps[i + 1 + test.at], store, out, &mut asked.borrow_mut()[t])
+            let found = if j.lookups.get(at).copied().unwrap_or(false) {
+                cands::look(j, &j.steps[at], store, out, &mut asked.borrow_mut()[t], vals)
+            } else {
+                cands::holds(j, &j.steps[at], store, out, &mut asked.borrow_mut()[t])
+            };
+            // Each row's ask a lookup of its own (`LOOKUPS`), as a chunk's asks are counted.
+            if profiled { count_asks(j, at, u64::from(!found), u64::from(found)); }
+            found
         };
         let words: rerail_blocks::frame::InlineVec<u64, { rowcode::CHUNK / 64 }> =
             { let _kind = rerail_prof::work::doing(rerail_prof::work::CHUNK); f.run(s, |m, n| if m + 1 < f.steps { bump(m + 1, n); added.set(added.get() + n) }, ask, held) }.iter().copied().collect();
