@@ -7,13 +7,14 @@
 import { chmodSync, lstatSync, mkdirSync, readdirSync, type Stats } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   CLAUDE_STATUS_DATABASE_FILE,
   CREATED_RULES_FOLDER,
   DAEMON_ACCESS_TOKEN_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
+  defaultRerailHome,
   MACHINE_ID_FILE,
   REMOTE_CONFIG_FILE,
   REMOTE_OUTBOX_FILE,
@@ -342,9 +343,23 @@ export function makeRerailHome(home: string, machine: PrivateMachine = {}): void
  * The folder half of {@link makeRerailHome}: creates the Rerail home (`0700`) when absent and keeps the folder itself
  * private ({@link keepFolderPrivate}), with its ACL on Windows when this call made it. It changes no file in it.
  */
-export function makeRerailHomeFolder(home: string, machine: PrivateMachine = {}): void {
+function makeRerailHomeFolder(home: string, machine: PrivateMachine = {}): void {
   const created = mkdirSync(home, { recursive: true, mode: 0o700 });
   keepFolderPrivate(home, { ...machine, made: created !== undefined });
+}
+
+/**
+ * Makes the folder a writer opens the Rerail database in. The Rerail home is made, or kept private as it is found
+ * ({@link makeRerailHomeFolder}). Any other folder, as `--database <file>` names one, may be one the person shares with
+ * others (a team folder, a mounted volume): it is made `0700`, with its ACL on Windows, when absent, and keeps its own
+ * mode when found. The open keeps Rerail's own files private in either ({@link keepRerailHomeFilesPrivate}).
+ */
+export function makeDatabaseFolder(folder: string, machine: PrivateMachine = {}): void {
+  if (resolve(folder) === resolve(defaultRerailHome())) {
+    makeRerailHomeFolder(folder, machine);
+    return;
+  }
+  if (mkdirSync(folder, { recursive: true, mode: 0o700 }) !== undefined) keepFolderPrivate(folder, { ...machine, made: true });
 }
 
 /** The files half of {@link makeRerailHome}: each file and folder of `home` that is the person's alone, kept private. */

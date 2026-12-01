@@ -224,10 +224,10 @@ describe("rerail scrub", () => {
     skip(!POSIX_MODES, NO_POSIX_MODES);
     const home = join(await temporaryRoot(), "home");
     mkdirSync(home);
+    vi.stubEnv("RERAIL_HOME", home);
     openRerailDatabase(join(home, "rerail.sqlite")).$client.close();
     // After the database is made: making it tightens the home too.
     chmodSync(home, 0o755);
-    vi.stubEnv("RERAIL_HOME", home);
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
 
     expect(await runScrubCommand([], () => "usage")).toBe(0);

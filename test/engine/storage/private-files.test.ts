@@ -17,6 +17,7 @@ const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.mocked(chmodSync).mockReset();
   await Promise.all(temporaryDirectories.splice(0).map(path => removeFolder(path)));
 });
@@ -29,6 +30,20 @@ async function temporaryDirectory(): Promise<string> {
 
 async function mode(path: string): Promise<number> {
   return (await lstat(path)).mode & 0o777;
+}
+
+/** `folder` as a person makes it by hand: it and its `created-rules/` `0755`, with a `daemon.json` `0644`. */
+async function madeWithMkdir(folder: string): Promise<string> {
+  await mkdir(join(folder, "created-rules"), { recursive: true });
+  for (const made of [folder, join(folder, "created-rules")]) await chmod(made, 0o755);
+  await writeFile(join(folder, "daemon.json"), "{}");
+  await chmod(join(folder, "daemon.json"), 0o644);
+  return folder;
+}
+
+/** The modes of `folder`, its `created-rules/`, its `daemon.json` and its `rerail.sqlite`. */
+async function modesIn(folder: string): Promise<number[]> {
+  return await Promise.all([folder, ...["created-rules", "daemon.json", "rerail.sqlite"].map(name => join(folder, name))].map(mode));
 }
 
 describe.skipIf(process.platform === "win32")("what Rerail keeps private", () => {
@@ -158,16 +173,28 @@ describe.skipIf(process.platform === "win32")("what Rerail keeps private", () =>
   });
 
   it("is a Rerail home a person made with mkdir, with the private files in it, once a writer opens its database there", async () => {
-    const home = join(await temporaryDirectory(), "home");
-    const createdRules = join(home, "created-rules");
-    await mkdir(createdRules, { recursive: true });
-    for (const folder of [home, createdRules]) await chmod(folder, 0o755);
-    await writeFile(join(home, "daemon.json"), "{}");
-    await chmod(join(home, "daemon.json"), 0o644);
+    const home = await madeWithMkdir(join(await temporaryDirectory(), "home"));
+    vi.stubEnv("RERAIL_HOME", home);
 
     openRerailDatabase(join(home, "rerail.sqlite")).$client.close();
 
-    expect(await Promise.all([home, createdRules, join(home, "daemon.json")].map(mode))).toEqual([0o700, 0o700, 0o600]);
+    expect(await modesIn(home)).toEqual([0o700, 0o700, 0o600, 0o600]);
+  });
+
+  it("is not a folder --database names that the person made, which others may share, but is Rerail's own files in it", async () => {
+    const shared = await madeWithMkdir(join(await temporaryDirectory(), "team"));
+
+    openRerailDatabase(join(shared, "rerail.sqlite")).$client.close();
+
+    expect(await modesIn(shared)).toEqual([0o755, 0o700, 0o600, 0o600]);
+  });
+
+  it("is a folder --database names that a writer's open makes", async () => {
+    const made = join(await temporaryDirectory(), "volume", "team");
+
+    openRerailDatabase(join(made, "rerail.sqlite")).$client.close();
+
+    expect(await mode(made)).toBe(0o700);
   });
 
   it("keeps the locks a connection in this process holds while it tightens that database", async () => {

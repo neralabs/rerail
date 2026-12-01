@@ -202,11 +202,10 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
 
   it("is written 0600 in folders 0700 by a library read beside a database named outside the Rerail home, in a folder others can list", async ({ skip }) => {
     skip(!POSIX_MODES, NO_POSIX_MODES);
-    // As `--database <file>` names one. The writer's open keeps the folder private as a home; it is opened to others
-    // after that, so the library read writes the rule's files under a folder others can list.
+    // As `--database <file>` names one, in a folder others may share: the writer's open leaves its mode as it found it.
     const outside = await temporaryDirectory();
-    const db = openRerailDatabase(join(outside, "rerail.sqlite"));
     chmodSync(outside, 0o755);
+    const db = openRerailDatabase(join(outside, "rerail.sqlite"));
     try {
       const directory = createdRulesDirectory(db.$client.name);
       const read = readCreatedRerailRule(directory, STORED);
@@ -218,6 +217,7 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
 
       if (document?.kind !== "rerail") throw new Error(`the library read ${String(document?.kind)}, not the .rerail rule`);
       expect(modesBelow(directory, document.rule.path)).toEqual([0o700, 0o700, 0o700, 0o600, 0o600]);
+      expect(modeOf(outside)).toBe(0o755);
     } finally {
       db.$client.close();
     }

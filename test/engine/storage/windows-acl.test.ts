@@ -112,6 +112,7 @@ async function temporaryRoot(): Promise<string> {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.mocked(execFile).mockReset();
   vi.mocked(execFileSync).mockReset();
   vi.mocked(mkdir).mockReset();
@@ -244,12 +245,23 @@ describe("an owner-only ACL on Windows", () => {
 
   it("goes on a Rerail home a command's database open makes first, as `rerail rules add` with no home yet does", async () => {
     const home = join(await temporaryRoot(), "rerail-home");
+    vi.stubEnv("RERAIL_HOME", home);
     const acl = recordingAcl();
     const machine = { acl, platform: "win32" as const, profile: ELSEWHERE };
     openRerailDatabase(join(home, "rerail.sqlite"), { machine }).$client.close();
     expect(acl.restricted).toEqual([[home, true]]);
     openRerailDatabase(join(home, "rerail.sqlite"), { machine }).$client.close();
     expect(acl.restricted).toHaveLength(1);
+  });
+
+  it("goes on a folder --database names that a command's database open makes, and on none it finds", async () => {
+    const found = await temporaryRoot();
+    const made = join(found, "team");
+    const acl = recordingAcl();
+    const machine = { acl, platform: "win32" as const, profile: ELSEWHERE };
+    openRerailDatabase(join(made, "rerail.sqlite"), { machine }).$client.close();
+    openRerailDatabase(join(found, "rerail.sqlite"), { machine }).$client.close();
+    expect(acl.restricted).toEqual([[made, true]]);
   });
 
   it("goes on a checkout's session records folder when it is made, which every record then inherits", async () => {

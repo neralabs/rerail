@@ -183,7 +183,8 @@ account you share the checkout with still records its own sessions there, but li
 else's records. What a session writes in its own folder is private from its first byte. Elsewhere, such a folder loses the group's and others' read then, and
 becomes sticky where they may still add to it (`2775` becomes `3731`, `0777` `1733`, `0755` `0711`): no other account
 lists it, one you share it with still records its own sessions there, and none can rename or remove your entries. A root
-`RERAIL_STORAGE_ROOT` names keeps the access list or mode it has.
+`RERAIL_STORAGE_ROOT` names keeps the access list or mode it has, as does a folder named with `--database` that Rerail
+did not make.
 
 <details>
 <summary>What is covered and repaired</summary>
