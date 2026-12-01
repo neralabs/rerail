@@ -1,7 +1,7 @@
 {
   "format": "rerail.translation-equivalence/v1",
   "pack": "javascript",
-  "equivalent": false,
+  "equivalent": true,
   "untranslated": {},
   "different": {
     "eslint-one-var": {
