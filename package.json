@@ -219,9 +219,6 @@
     "vitest": "5.1.0",
     "yaml": "2.9.1"
   },
-  "overrides": {
-    "cross-spawn": "7.1.2"
-  },
   "engines": {
     "node": ">=24"
   },
@@ -240,5 +237,8 @@
     "better-sqlite3@13.0.3": false,
     "esbuild": true
   },
-  "author": "Nera Software Inc."
+  "author": "Nera Software Inc.",
+  "overrides": {
+    "cross-spawn": "^7.1.2"
+  }
 }

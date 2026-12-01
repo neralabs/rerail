@@ -28,7 +28,7 @@ import {
   type RuleSuppressions,
 } from "../engine/catalog/repository-model.js";
 import { checkoutRealpath } from "../engine/catalog/checkout-control.js";
-import { repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
+import { idRefusedNotice, repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
 import {
   checkoutStatus,
   linkAlias,
@@ -656,6 +656,7 @@ export const repositoryOperations: readonly Operation[] = [
           folder: target.folder,
           // As the runtime reads it: the row at its path decides, even one another repository recorded there.
           state: stateOf(effectiveStatus(stores.database(), target.checkout)),
+          ...(target.checkout.idRefused === undefined ? {} : { idRefused: idRefusedNotice(target.checkout.idRefused, target.checkout.recordedCloneId) }),
         },
       };
     },
