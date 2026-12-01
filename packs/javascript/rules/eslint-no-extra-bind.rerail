@@ -41,10 +41,16 @@ uses_this(f) :- bound(f, _, _), !kind(f, "arrow_function"), kind(t, "this"), !th
 .decl shielded(t: node, f: node)  // a frame of its own `this` stands between `this` t and f
 shielded(t, f) :- bound(f, _, _), kind(t, "this"), within(t, f), this_frame(r), within(t, r), within(r, f).
 
-// The function stays as written, parentheses included: `(() => a).bind(b)()` becomes `(() => a)()`.
-unbind(p) :- bound(_, c, p), call_arg(c, a, 0), pure(a), field(c, "function", m), deparen(m, e),
-    field(e, "object", o), count : { has(c, k, "comment"), !within(k, o) } = 0
-    => replace(c, `$o`).
+// ESLint's fix removes `.bind` (or `?.bind`, `["bind"]`) and the arguments (with a `?.` before them); the function
+// and every parenthesis stay as written: `(() => a).bind(b)()` becomes `(() => a)()`, and
+// `(function () {}.bind)(b)` becomes `(function () {})`.
+unbind(p) :- unbound(c, p, e, o, g), !optional_call(c, _) => replace(e, `$o`), delete(g).
+unbind(p) :- unbound(c, p, e, o, g), optional_call(c, t) => replace(e, `$o`), delete(t), delete(g).
+.decl unbound(c: node, p: node, e: node, o: node, g: node)  // c's fixable parts: member e, its object o, arguments g
+unbound(c, p, e, o, g) :- bound(_, c, p), call_arg(c, a, 0), pure(a), field(c, "function", m), deparen(m, e),
+    field(e, "object", o), field(c, "arguments", g), count : { has(c, k, "comment"), !within(k, o) } = 0.
+.decl optional_call(c: node, t: node)  // the `?.` of `f?.(x)`
+optional_call(c, t) :- unbound(c, _, _, _, _), child(c, t, _), kind(t, "optional_chain").
 .decl pure(a: node)  // ESLint's side-effect-free argument kinds
 pure(a) :- kind(a, k), (k = "string" ; k = "number" ; k = "true" ; k = "false" ; k = "null" ; k = "regex" ;
     k = "identifier" ; k = "undefined" ; k = "this" ; k = "function_expression" ; k = "generator_function").

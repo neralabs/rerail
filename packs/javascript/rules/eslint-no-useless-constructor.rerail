@@ -6,8 +6,6 @@
 
 #include "tsx/eslint-a-functions.rerail"
 //   ctor, fn_block, fn_param, deparen, call_arg
-#include "tsx/eslint-b-control.rerail"
-//   member_runs_on
 
 // ESLint's no-useless-constructor: a constructor that does what the implicit one does. In a base class that is
 // an empty body; in a derived class, a body that is only `super(…)` passing the parameters on unchanged, or
@@ -18,21 +16,15 @@
 //   class B extends A { constructor(a, b) { super(b, a); } }       fine
 //   class B extends A { constructor(a = 1) { super(a); } }         fine: a default
 //   class B extends A { constructor() {} }                         fine: skips super(), so `this` throws
-// The suggestion deletes it, leaving `;` where a following `[key]` member would join the line before.
+// ESLint only suggests deleting it (hasSuggestions, no fixable), so no fix is offered.
 .violation no_useless_constructor(at: node) code "no-useless-constructor" "Useless constructor."
     suppress eslint "no-useless-constructor"
     suppress oxlint "no-useless-constructor"
     suppress biome "lint/complexity/noUselessConstructor"
-    fix remove "Remove the constructor."
 no_useless_constructor(m) :- ctor(m), fn_block(m, b), !derived(m), stmts(b, 0).
 no_useless_constructor(m) :- ctor(m), fn_block(m, b), derived(m), stmts(b, 1), child(b, s, _),
     kind(s, "expression_statement"), child(s, e, 0), deparen(e, c), kind(c, "call_expression"),
     field(c, "function", f), kind(f, "super"), !odd_param(m), passes_on(m, c).
-
-remove(m) :- keep_semi(m) => replace(m, `;`).
-remove(m) :- ctor(m), !keep_semi(m) => delete(m).
-.decl keep_semi(m: node)
-keep_semi(m) :- ctor(m), token_after(m, t), text(t, "["), member_runs_on(m).
 
 .decl derived(m: node)  // m's class has `extends`
 derived(m) :- child(b, m, _), kind(b, "class_body"), field(c, "body", b), child(c, h, _), kind(h, "class_heritage").

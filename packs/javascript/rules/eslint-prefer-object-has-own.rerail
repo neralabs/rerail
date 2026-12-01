@@ -15,7 +15,8 @@
 //   Object.hasOwnProperty.call(obj, "a")               Object["prototype"][`hasOwnProperty`].call(obj, a)  → reported
 //   foo.hasOwnProperty.call(obj, "a")                  with `const Object = f;` around it      fine
 // The fix replaces the callee with `Object.hasOwn`, not where a comment is inside it; a space goes in front when
-// the token before touches it and is a word (`return{}.hasOwnProperty.call(a, b)`). No options.
+// the token before touches it and is a word (`return{}.hasOwnProperty.call(a, b)`). A comment that touches it is
+// that token for ESLint (getTokenBefore with includeComments), so `return/*c*/{}.…` gets no space. No options.
 .violation prefer_object_has_own(at: node) code "prefer-object-has-own"
     "Use 'Object.hasOwn()' instead of 'Object.prototype.hasOwnProperty.call()'."
     suppress eslint "prefer-object-has-own"
@@ -43,6 +44,8 @@ left_object(x) :- static_prop(x, o, "prototype"), deparen(o, i), kind(i, "identi
 
 has_own(c) :- has_own_call(c, m), !has(m, _, "comment"), !callee_glued(m) => replace(m, `Object.hasOwn`).
 has_own(c) :- has_own_call(c, m), !has(m, _, "comment"), callee_glued(m) => replace(m, ` Object.hasOwn`).
-.decl callee_glued(m: node)  // the token before m is a word that ends where m starts
-callee_glued(m) :- has_own_call(_, m), touch_before(m, t), match("(?s).*[A-Za-z0-9_$]", t).
+.decl callee_glued(m: node)  // the token before m, comments included, is a word that ends where m starts
+callee_glued(m) :- has_own_call(_, m), touch_before(m, t), match("(?s).*[A-Za-z0-9_$]", t), !comment_glued(m).
+.decl comment_glued(m: node)  // a comment ends where m starts
+comment_glued(m) :- has_own_call(_, m), node(d, m, _, s, _), comment(k, _), node(d, k, _, _, s).
 layout_at(m) :- has_own_call(_, m).

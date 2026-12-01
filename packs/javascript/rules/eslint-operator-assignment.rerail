@@ -48,11 +48,15 @@ fixable(a) :- (kind(a, "assignment_expression") ; kind(a, "augmented_assignment_
 .decl inside_right(c: node, a: node)
 inside_right(c, a) :- kind(c, "comment"), operand(a, b, _), field(b, "right", s), within(c, s).
 inside_right(c, a) :- kind(c, "comment"), kind(a, "augmented_assignment_expression"), field(a, "right", r), within(c, r).
-.decl fixable_ref(x: node)  // ESLint's canBeFixed
+.decl fixable_ref(x: node)  // ESLint's canBeFixed; `o?.a` is a ChainExpression in ESTree, not a MemberExpression
 fixable_ref(x) :- deparen(x, y), kind(y, "identifier").
-fixable_ref(x) :- deparen(x, y), kind(y, "member_expression"), field(y, "object", o), (kind(o, "identifier") ; kind(o, "this")).
+fixable_ref(x) :- deparen(x, y), kind(y, "member_expression"), field(y, "object", o), (kind(o, "identifier") ; kind(o, "this")),
+    !optional_member(y).
 fixable_ref(x) :- deparen(x, y), kind(y, "subscript_expression"), field(y, "object", o), (kind(o, "identifier") ; kind(o, "this")),
-    field(y, "index", i), (kind(i, "string") ; kind(i, "number") ; kind(i, "true") ; kind(i, "false") ; kind(i, "null") ; kind(i, "regex")).
+    field(y, "index", i), (kind(i, "string") ; kind(i, "number") ; kind(i, "true") ; kind(i, "false") ; kind(i, "null") ; kind(i, "regex")),
+    !optional_member(y).
+.decl optional_member(y: node)
+optional_member(y) :- (kind(y, "member_expression") ; kind(y, "subscript_expression")), child(y, t, _), kind(t, "optional_chain").
 // grouped(r, s): the right side, in parentheses when it binds looser than a unary operator. ESLint adds them
 // only below the operator's own precedence; extra ones change nothing.
 .decl grouped(r: node, s: symbol)

@@ -13,14 +13,12 @@
 //   x === NaN   NaN < x   x != Number.NaN                     → reported (any of < > <= >= == != === !==)
 //   switch (NaN) {…}   case NaN:                              → reported unless enforceForSwitchCase is "false"
 //   a.indexOf(NaN)   a.lastIndexOf(NaN, 1)                    → reported if enforceForIndexOf is "true"
-// Fixes are ESLint's suggestions: `x === NaN` → `Number.isNaN(x)` (`!Number.isNaN(x)` for !=, !==), and
-// `a.indexOf(NaN)` → `a.findIndex(Number.isNaN)`.
+// ESLint only suggests (hasSuggestions, no fixable) `Number.isNaN(x)` and `a.findIndex(Number.isNaN)`, so no fix
+// is offered.
 .violation use_isnan(at: node, msg: symbol) code "use-isnan" "{msg}"
     suppress eslint "use-isnan"
     suppress oxlint "use-isnan"
     suppress biome "lint/correctness/useIsNan"
-    fix is_nan "Replace with Number.isNaN."
-    fix find_index "Replace with Array.prototype.findIndex or findLastIndex."
 use_isnan(n, "Replace this NaN comparison with Number.isNaN(value); NaN never equals anything, itself included.") :-
     binop(n, o, l, r), compare_op(o), (nan(l) ; nan(r)).
 use_isnan(s, "'switch(NaN)' can never match a case clause. Use Number.isNaN instead of the switch.") :-
@@ -43,16 +41,3 @@ nan_last(s, y) :- kind(s, "sequence_expression"), child(s, y, i), i = max j : { 
 .decl nan_index_of(c: node, p: node, m: symbol, a: node)
 nan_index_of(c, p, m, a) :- kind(c, "call_expression"), field(c, "function", g), deparen(g, f), static_prop(f, _, m),
     (m = "indexOf" ; m = "lastIndexOf"), (field(f, "property", p) ; field(f, "index", p)), call_arg(c, a, 0).
-
-// The suggestions, for an equality whose NaN is not a sequence. A sequence compared with NaN keeps its parentheses.
-is_nan(n, _) :- nan_test(n, x, "="), !kind(x, "sequence_expression") => replace(n, `Number.isNaN($x)`).
-is_nan(n, _) :- nan_test(n, x, "!"), !kind(x, "sequence_expression") => replace(n, `!Number.isNaN($x)`).
-is_nan(n, _) :- nan_test(n, x, "="), kind(x, "sequence_expression") => replace(n, `Number.isNaN(($x))`).
-is_nan(n, _) :- nan_test(n, x, "!"), kind(x, "sequence_expression") => replace(n, `!Number.isNaN(($x))`).
-.decl nan_test(n: node, x: node, sense: symbol)  // n compares x with NaN y; sense "!" for != and !==
-nan_test(n, x, g) :- binop(n, o, l, r), equality(o, _), (nan(l), x = r, y = l ; !nan(l), nan(r), x = l, y = r),
-    !kind(y, "sequence_expression"), (o = "==", g = "=" ; o = "===", g = "=" ; o = "!=", g = "!" ; o = "!==", g = "!").
-find_index(c, _) :- nan_index_of(c, p, m, a), deparen(a, x), !kind(x, "sequence_expression"), call_arg_count(c, 1),
-    kind(p, "property_identifier"), nan_find(m, w) => replace(p, `$w`), replace(a, `Number.isNaN`).
-.decl nan_find(m: symbol, w: symbol)
-nan_find("indexOf", "findIndex"). nan_find("lastIndexOf", "findLastIndex").

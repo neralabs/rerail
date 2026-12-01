@@ -1,5 +1,5 @@
 .policy "eslint-valid-typeof" revision 5
-.description "Compare typeof results only with the strings typeof can return, such as 'string', 'number' or 'undefined'."
+.description "Compare typeof results only with valid type names such as 'string' or 'undefined'; a misspelled name makes the check always false."
 .language typescript
 .mode steer
 .scope include "**/*"
@@ -9,7 +9,8 @@
 
 // ESLint's valid-typeof: `typeof x` compared (==, ===, !=, !==) with a literal that typeof never returns.
 //   typeof x === "strnig"   typeof x == 1   typeof x !== `fucntion`        → reported, at the literal
-//   typeof x === undefined   (the global: typeof gives the string "undefined")  → reported; suggestion "undefined"
+//   typeof x === undefined   (the global: typeof gives the string "undefined")  → reported
+// ESLint only suggests `"undefined"` there (hasSuggestions, no fixable), so no fix is offered.
 //   typeof x === "bigint"   typeof x === typeof y   typeof x === t          fine
 // requireStringLiterals "true" also reports a comparison with anything but a literal or another typeof:
 //   typeof x === t  → "Typeof comparisons should be to string literals."
@@ -17,7 +18,6 @@
     suppress eslint "valid-typeof"
     suppress oxlint "valid-typeof"
     suppress biome "lint/correctness/useValidTypeof"
-    fix quote "Use `\"undefined\"` instead of `undefined`."
 valid_typeof(s, "Invalid typeof comparison value.") :- typeof_vs(s), typeof_literal(s), static_string(s, v), !type_name(v).
 valid_typeof(s, m) :- typeof_vs(s), global_undefined(s),
     (option("requireStringLiterals", "true"), m = "Typeof comparisons should be to string literals." ;
@@ -25,7 +25,6 @@ valid_typeof(s, m) :- typeof_vs(s), global_undefined(s),
     m = "Compare with the string 'undefined' instead of the undefined value; typeof always returns a string.").
 valid_typeof(s, "Typeof comparisons should be to string literals.") :- option("requireStringLiterals", "true"),
     typeof_vs(s), !typeof_literal(s), !global_undefined(s), !typeof_expr(s).
-quote(s, _) :- kind(s, "undefined") => replace(s, `"undefined"`).
 
 // typeof_vs(s): s is the other operand of an equality with a `typeof`, parentheses aside.
 .decl typeof_vs(s: node)

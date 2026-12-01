@@ -69,16 +69,21 @@ says("unexpectedSingleBlock", "Unexpected block statement surrounding arrow body
 says("expectedBlock", "Expected block statement surrounding arrow body.").
 
 // Fixes. Unbracing writes the value in the block's place, parenthesised when it starts with `{` or is a
-// sequence. ESLint's fix is skipped when the next token would join the value (`(`, `[`, `/`, `` ` ``, `+`, `-`);
-// this one is also skipped when a comment is inside the block (ESLint keeps such comments by moving tokens),
-// and inside a for loop's head, where an `in` could change meaning.
-unbrace_body(b, _, _) :- lone_return(b, r), returns(r, e), safe_unbrace(b), (brace_first(e) ; kind(e, "sequence_expression"))
-    => replace(b, `($e)`).
-unbrace_body(b, _, _) :- lone_return(b, r), returns(r, e), safe_unbrace(b), !brace_first(e), !kind(e, "sequence_expression")
-    => replace(b, `$e`).
+// sequence, or (not parenthesised already) when the arrow holds an `in` and sits in a for loop's initializer,
+// where the `in` would read as a for-in. ESLint's fix is skipped when the next token would join the value
+// (`(`, `[`, `/`, `` ` ``, `+`, `-`); this one is also skipped when a comment is inside the block (ESLint keeps
+// such comments by moving tokens).
+unbrace_body(b, _, _) :- lone_return(b, r), returns(r, e), safe_unbrace(b), wrap_value(b, e) => replace(b, `($e)`).
+unbrace_body(b, _, _) :- lone_return(b, r), returns(r, e), safe_unbrace(b), !wrap_value(b, e) => replace(b, `$e`).
+.decl wrap_value(b: node, e: node)
+wrap_value(b, e) :- lone_return(b, r), returns(r, e), (brace_first(e) ; kind(e, "sequence_expression")).
+wrap_value(b, e) :- lone_return(b, r), returns(r, e), !kind(e, "parenthesized_expression"), block_body(f, b),
+    for_init_in(f).
+.decl for_init_in(f: node)  // ESLint's hasInOperator and isInsideForLoopInitializer
+for_init_in(f) :- block_body(f, _), kind(x, "binary_expression"), op(x, "in"), within(x, f), kind(s, "for_statement"),
+    field(s, "initializer", i), within(f, i).
 .decl safe_unbrace(b: node)
-safe_unbrace(b) :- block_body(f, b), count : { before_close(b, c), kind(c, "comment") } = 0,
-    !inside(f, _, "for_statement"), !asi_next(b).
+safe_unbrace(b) :- block_body(_, b), count : { before_close(b, c), kind(c, "comment") } = 0, !asi_next(b).
 .decl asi_next(b: node)  // the token after b would continue the value: `() => { return a } (b)` style
 asi_next(b) :- next_code(b, t), match("(?s)\\s*[(\\[/`+-].*", t).
 layout_at(b) :- block_body(_, b).
