@@ -288,7 +288,7 @@ impl PreparedAnchorScan {
             .buffer("groupEnabled", &self.group_enabled)
             .buffer("hits", &self.hits)
             .buffer("hitCount", &self.hit_count)
-            .value("args", &AnchorArgs { count, documents: self.table.views.len() as u32 })
+            .value("args", &AnchorArgs { count, documents: self.table.views().len() as u32 })
             .blocks(&blocks);
         // Every slab its documents lie in, read through their blocks (decision 0749); its 16z cache is in `docs`.
         for slab in self.table.reads() {
@@ -311,8 +311,8 @@ impl PreparedAnchorScan {
         // Atomic append order is undefined. Global node order is file order plus preorder order.
         hits.sort_unstable_by_key(|hit| hit[0]);
         for [node, group] in hits {
-            let file = self.table.views.partition_point(|view| view.node_base <= node) - 1;
-            let ordinal = node - self.table.views[file].node_base;
+            let file = self.table.views().partition_point(|view| view.node_base <= node) - 1;
+            let ordinal = node - self.table.views()[file].node_base;
             let programs = self
                 .group_programs
                 .get(group as usize)

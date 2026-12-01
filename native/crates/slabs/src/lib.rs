@@ -287,7 +287,8 @@ pub fn source_slabs(sources: &[Arc<ResidentSource>]) -> Option<(Vec<Arc<Slab>>, 
 /// A batch's document table (`batch.doctable`): each document's view with its first node in the
 /// batch's numbering, and the one block they are in (decision 0289 §4), `None` for no documents.
 pub struct DocTable {
-    pub views: Vec<DocView>,
+    /// How many documents (views) it has: its views lie at the start of its block (`batch`, `views`).
+    pub count: usize,
     /// Its first document's slab.
     pub block: Option<Arc<Slab>>,
     /// The batch's other slabs. Its kernels make every slab resident (`use_resource`), the block's too, and read
@@ -319,42 +320,62 @@ impl Drop for DocTable {
     }
 }
 
+/// An iterator of a known length (`scan` keeps none).
+#[derive(Clone)]
+struct ExactLen<I>(I, usize);
+
+impl<I: Iterator> Iterator for ExactLen<I> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<I::Item> {
+        self.0.next()
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.1, Some(self.1))
+    }
+}
+
+impl<I: Iterator> ExactSizeIterator for ExactLen<I> {}
+
 /// Where a batch's 16z cache lies in its block: after its `n` views, 64-aligned (`device_tape.h`'s `tape_cache_at`).
 pub fn cache_at(n: usize) -> usize {
     (n * size_of::<DocView>()).next_multiple_of(64)
 }
 
-/// The batch's block for `views` (decision 0749, step 3'd): the views, then their 16z documents' cache, each 16z view
-/// set to read it shared (its entry size, its reads checked). The cache's size (0 where no view is 16z). `None` where
-/// there is no device or the pool has no room. Its shape goes to the profile (`zcache.*`).
-pub fn batch_block(views: &mut [DocView]) -> Option<(rerail_accel::gpu::shared::Pooled, usize)> {
+/// The batch's block for `views` (decision 0749, step 3'd), each view written where it lies: the views, then their
+/// 16z documents' cache, each 16z view set to read it shared (its entry size, its reads checked). The cache's size (0
+/// where no view is 16z). `None` where there is no device or the pool has no room. Its shape goes to the profile
+/// (`zcache.*`). `views` is read twice: for the cache's shape, then as each view is written.
+pub fn batch_block(views: impl ExactSizeIterator<Item = DocView> + Clone) -> Option<(rerail_accel::gpu::shared::Pooled, usize)> {
     use rerail_clif::view::{F16Z_BLOCK, F16Z_FORMAT};
-    let z: Vec<usize> = (0..views.len()).filter(|&i| views[i].format == F16Z_FORMAT).collect();
-    let spec = (!z.is_empty()).then(|| {
-        let blocks = z.iter().map(|&i| (views[i].nodes as usize).div_ceil(F16Z_BLOCK as usize)).sum();
-        let entry = z.iter().map(|&i| views[i].columns[3] as usize).max().unwrap_or(0);
-        (rerail_clif::view::cache::Spec::configured(blocks, entry), blocks)
+    let n = views.len();
+    let z = views.clone().filter(|view| view.format == F16Z_FORMAT);
+    let blocks: usize = z.clone().map(|view| (view.nodes as usize).div_ceil(F16Z_BLOCK as usize)).sum();
+    let spec = z.clone().next().is_some().then(|| {
+        let entry = z.map(|view| view.columns[3] as usize).max().unwrap_or(0);
+        rerail_clif::view::cache::Spec::configured(blocks, entry)
     });
-    if let Some((spec, _)) = &spec {
-        for &i in &z {
-            (views[i].columns[3], views[i].columns[4]) = (spec.entry_bytes() as u32, 1);
-        }
-    }
-    let at = cache_at(views.len().max(1));
-    let cache_bytes = spec.as_ref().map_or(0, |(s, _)| s.bytes());
+    let at = cache_at(n.max(1));
+    let cache_bytes = spec.as_ref().map_or(0, |s| s.bytes());
     crate::device().ok()?;
     // A lease of the pool (0487): its own ledger, so a kernel that binds it holds it. Its bytes are an earlier
-    // lease's: the views are written whole, and `init` writes every word the cache reads first.
+    // lease's: the views' region is zeroed, then each view written, and `init` writes every word the cache reads first.
     let batch = rerail_accel::gpu::shared::lease(at + cache_bytes).ok()?;
-    let bytes = size_of_val(views);
-    // SAFETY: the lease's bytes (at least `at + cache_bytes`), shared with the host, read by no kernel yet.
+    // SAFETY: the lease's bytes (at least `at + cache_bytes`), shared with the host, read by no kernel yet; its start
+    // is aligned for a view (a pool lease is 64-aligned).
     unsafe {
         std::ptr::write_bytes(batch.host(), 0, at);
-        std::ptr::copy_nonoverlapping(views.as_ptr().cast::<u8>(), batch.host(), bytes);
+        let slots = batch.host().cast::<DocView>();
+        for (i, mut view) in views.enumerate() {
+            if let (Some(spec), true) = (&spec, view.format == F16Z_FORMAT) {
+                (view.columns[3], view.columns[4]) = (spec.entry_bytes() as u32, 1);
+            }
+            slots.add(i).write(view);
+        }
     }
-    if let Some((spec, blocks)) = spec {
+    if cache_bytes != 0 {
         // SAFETY: the cache's region of the lease.
-        spec.init(unsafe { std::slice::from_raw_parts_mut(batch.host().add(at), cache_bytes) }).expect("a cache's region of its size");
+        spec.as_ref().expect("a cache for its 16z views").init(unsafe { std::slice::from_raw_parts_mut(batch.host().add(at), cache_bytes) }).expect("a cache's region of its size");
+        let spec = spec.expect("a cache for its 16z views");
         rerail_prof::count("zcache.batches", 1);
         rerail_prof::count("zcache.blocks", blocks);
         rerail_prof::count("zcache.entries", spec.entries as usize);
@@ -384,6 +405,13 @@ impl DocTable {
         }
     }
 
+    /// Its views, where they lie: the start of its block (`batch`), in the batch's numbering.
+    pub fn views(&self) -> &[DocView] {
+        // SAFETY: `batch_block` wrote `count` views at the block's start, which nothing writes again; the lease lives
+        // as long as the table.
+        unsafe { std::slice::from_raw_parts(self.batch.host().cast::<DocView>().cast_const(), self.count) }
+    }
+
     /// Its block (`batch`): what its kernels bind as their documents, read and written (its 16z cache).
     pub fn docs(&self) -> &rerail_device::device::Buffer {
         self.batch.device_buffer()
@@ -394,7 +422,7 @@ impl DocTable {
     pub fn cache_counts(&self) -> Option<rerail_clif::view::cache::Counts> {
         (self.cache_bytes != 0).then(|| {
             // SAFETY: the cache's region of the block, shared with the host; its kernels are done.
-            let cache = unsafe { std::slice::from_raw_parts(self.batch.host().add(cache_at(self.views.len().max(1))), self.cache_bytes) };
+            let cache = unsafe { std::slice::from_raw_parts(self.batch.host().add(cache_at(self.count.max(1))), self.cache_bytes) };
             rerail_clif::view::cache::Counts::checked(cache)
         })
     }
@@ -407,8 +435,8 @@ impl DocTable {
     /// The format every view is in, or `None` for an empty or mixed batch: the label kernels are specialized to it
     /// (the reads' format test made a constant, t41).
     pub fn format(&self) -> Option<u32> {
-        let first = self.views.first()?.format;
-        self.views.iter().all(|view| view.format == first).then_some(first)
+        let first = self.views().first()?.format;
+        self.views().iter().all(|view| view.format == first).then_some(first)
     }
 
     /// The table of `documents`, in order, read where they lie, in as many slabs as they are in (0471): each view names
@@ -424,26 +452,22 @@ impl DocTable {
                 slabs.push(Arc::clone(slab));
             }
         }
-        let mut views = Vec::with_capacity(documents.len());
-        let mut nodes = 0usize;
-        let (mut source, mut lines) = (0usize, 0usize);
-        for document in &documents {
-            let view = DocView {
-                node_base: u32::try_from(nodes).ok()?,
-                source_base: u32::try_from(source).ok()?,
-                line_base: u32::try_from(lines).ok()?,
-                ..document.view
-            };
-            views.push(view);
-            nodes += document.view.nodes as usize;
-            source += document.view.source_len as usize;
-            lines += document.view.line_count as usize;
-        }
+        // Each view in the batch's numbering: its first node, source byte and line, the sums of those before it. The
+        // sums are checked first, so every base fits.
+        let total = |f: fn(&DocView) -> u32| documents.iter().map(|document| f(&document.view) as usize).sum::<usize>();
+        let nodes = total(|view| view.nodes);
         u32::try_from(nodes).ok()?;
-        u32::try_from(source).ok()?;
+        u32::try_from(total(|view| view.source_len)).ok()?;
+        u32::try_from(total(|view| view.line_count)).ok()?;
+        let views = documents.iter().scan((0u32, 0u32, 0u32), |(node, source, line), document| {
+            let view = DocView { node_base: *node, source_base: *source, line_base: *line, ..document.view };
+            (*node, *source, *line) = (*node + view.nodes, *source + view.source_len, *line + view.line_count);
+            Some(view)
+        });
         let blocks = blocks_of(&documents)?;
-        let (batch, cache_bytes) = batch_block(&mut views)?;
-        Some(Self { views, block, slabs, nodes, documents, batch, cache_bytes, blocks })
+        let count = documents.len();
+        let (batch, cache_bytes) = batch_block(ExactLen(views, count))?;
+        Some(Self { count, block, slabs, nodes, documents, batch, cache_bytes, blocks })
     }
 }
 

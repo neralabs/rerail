@@ -70,7 +70,7 @@ fn stored_tapes_are_admitted_into_slabs_and_read_in_place() {
     // One table over them: one slab, the documents numbered one after another.
     let table = DocTable::new(again).unwrap();
     assert!(table.block.is_some());
-    assert_eq!(table.views.iter().map(|view| view.node_base).collect::<Vec<_>>(), {
+    assert_eq!(table.views().iter().map(|view| view.node_base).collect::<Vec<_>>(), {
         let mut base = 0;
         tapes
             .iter()
@@ -177,7 +177,7 @@ fn a_batch_over_several_slabs_reads_each_document_where_it_lies() {
         let block = table.block.as_ref().expect("one block bound");
         assert_eq!(block.id, first[0].slab.id, "{format:?}: the first document's slab is bound");
         assert_eq!(table.slabs.iter().map(|slab| slab.id).collect::<Vec<_>>(), vec![rest[0].slab.id], "{format:?}: the other slab, made resident");
-        for (document, (held, view)) in documents.iter().zip(table.documents.iter().zip(&table.views)) {
+        for (document, (held, view)) in documents.iter().zip(table.documents.iter().zip(table.views())) {
             assert!(Arc::ptr_eq(document, held), "{format:?}: the document itself, not a copy");
             // The view names its tape and source by reference, the document's own; the batch's blocks are each a
             // buffer from its block's first byte in its slab, named by its descriptor in their row.
@@ -328,14 +328,14 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
             Format::F16 => 16,
             Format::F16Z => rerail_clif::view::F16Z_FORMAT,
         };
-        assert!(table.views.iter().all(|view| view.format == expected_format), "{format:?} placed as format {expected_format}");
+        assert!(table.views().iter().all(|view| view.format == expected_format), "{format:?} placed as format {expected_format}");
         // The device reads the presence where the tape's home holds it (decision 0434 §4, step 6), 16 and 16z alike.
-        assert!(table.views.iter().all(|view| view.presence != 0), "{format:?}: the views name the presence");
+        assert!(table.views().iter().all(|view| view.presence != 0), "{format:?}: the views name the presence");
         assert_eq!(table.cache_bytes != 0, format == Format::F16Z, "a cache in the batch's block for 16z tapes alone");
         if !split {
             // One code table a language in the block (decision 0336 §7): documents of a language read the same one.
             let mut tables = std::collections::HashMap::new();
-            for (view, (_, lang)) in table.views.iter().zip(&sources) {
+            for (view, (_, lang)) in table.views().iter().zip(&sources) {
                 let at = view.at.wrapping_add(view.codes);
                 assert_eq!(*tables.entry(*lang).or_insert(at), at, "{format:?}: {lang:?}'s documents share its table");
             }
@@ -343,7 +343,7 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
             let distinct: std::collections::HashSet<_> = tables.values().collect();
             assert_eq!(distinct.len(), tables.len(), "a table a language");
         }
-        let node_doc = table.views.iter().enumerate().flat_map(|(doc, view)| std::iter::repeat_n(doc as u32, view.nodes as usize)).collect::<Vec<_>>();
+        let node_doc = table.views().iter().enumerate().flat_map(|(doc, view)| std::iter::repeat_n(doc as u32, view.nodes as usize)).collect::<Vec<_>>();
         let node_doc = lane::buffer_of(device, &node_doc);
         let out = lane::buffer_of(device, &vec![0_u32; table.nodes * FIELDS]);
         let kernel = lane::kernel(&format!("{tape}{KERNEL}"), "tape_conformance", None);
@@ -353,7 +353,7 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
             .buffer("docs", table.docs())
             .buffer("nodeDoc", &node_doc)
             .buffer("out", &out)
-            .value("args", &Conformance { count: table.nodes as u32, documents: table.views.len() as u32 });
+            .value("args", &Conformance { count: table.nodes as u32, documents: table.views().len() as u32 });
         // The documents' blocks (decision 0749: `UKL_BLOCKS8`), then their row.
         launch = launch.blocks(&table.bind(8, &out).expect("a batch's blocks"));
         for slab in table.reads() {
@@ -364,7 +364,7 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
         assert_eq!(table.cache_failed(), 0, "every 16z block found room");
         // SAFETY: the kernel wrote `nodes * FIELDS` u32s, and the command finished.
         let read = unsafe { std::slice::from_raw_parts(out.contents().cast::<u32>(), table.nodes * FIELDS) };
-        for (doc, (tape, view)) in docs.iter().zip(&table.views).enumerate() {
+        for (doc, (tape, view)) in docs.iter().zip(table.views()).enumerate() {
             let lines = crate::code_rule_dsl::lines::LineTable::new(&sources[doc].0, crate::code_rule_dsl::lines::terminators(sources[doc].1));
             let global = |node: Option<u32>| node.map_or(u32::MAX, |node| node + view.node_base);
             let mut classes = vec![0u32; tape.transducer_len()];

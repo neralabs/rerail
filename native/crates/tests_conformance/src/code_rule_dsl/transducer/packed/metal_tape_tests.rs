@@ -77,7 +77,7 @@ fn the_device_reads_resident_tapes_as_the_packed_batch_records_them() {
     let grammar = |id: i64| Grammar::new(u8::try_from(id).ok().and_then(language::from_tape_tag).ok_or("unknown grammar")?);
     let table = DocTable::new(slabs::admit(&store, &digests, &grammar).unwrap()).unwrap();
     assert_eq!(tapes.iter().map(TapeDoc::transducer_len).sum::<usize>(), table.nodes);
-    let node_doc = table.views.iter().enumerate().flat_map(|(doc, view)| std::iter::repeat_n(doc as u32, view.nodes as usize)).collect::<Vec<_>>();
+    let node_doc = table.views().iter().enumerate().flat_map(|(doc, view)| std::iter::repeat_n(doc as u32, view.nodes as usize)).collect::<Vec<_>>();
     let shared = rerail_gpu::shared::get().expect("the process's device");
     let source = format!("{}{TAPE}{KERNEL}", slabs::ukl());
     // The same source for every backend this machine has: the views are portable UKL.
@@ -103,7 +103,7 @@ fn the_device_reads_resident_tapes_as_the_packed_batch_records_them() {
         .buffer("docs", table.docs())
         .buffer("nodeDoc", &node_doc)
         .buffer("out", &out)
-        .value("args", &Conformance { count: table.nodes as u32, documents: table.views.len() as u32 });
+        .value("args", &Conformance { count: table.nodes as u32, documents: table.views().len() as u32 });
     // The batch's blocks (decision 0749: `UKL_BLOCKS8`), then their row: each view's references resolve against them,
     // the slabs read where they lie, made resident.
     let bound = table.bind(8, &out).expect("a batch's blocks");
