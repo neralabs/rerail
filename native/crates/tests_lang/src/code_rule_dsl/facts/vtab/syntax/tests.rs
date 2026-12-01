@@ -4395,8 +4395,9 @@ fn the_join_programs_view_reads_are_the_jits() {
             for m in 0..dir.ndocs - 1 {
                 // SAFETY: the directory's document `m`, its homes' bytes where they lie.
                 // The homes through the host's table of descriptors (decision 0740), as a host executor reads them.
-                let hb = rerail_blocks::descriptor::host_table().cast::<*mut u8>();
-                rerail_ukl_rust::join_program::set_bases(hb);
+                let host = rerail_ukl_rust::join_program::Blocks::host(|d| rerail_blocks::descriptor::host_base(d) as *mut u8);
+                let hb = &raw const host;
+                rerail_ukl_rust::join_program::set_blocks(hb);
                 let (doc, e, t, mut v, l, c) = unsafe {
                     let w = row(d, m);
                     (doc(d, m), block(d).add(w.entry as usize), home(hb, d, w.homes[0], u64::from(w.tape)), w.view, home(hb, d, w.homes[1], u64::from(w.lines)), home(hb, d, dir.codes, 0))

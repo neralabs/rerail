@@ -15,14 +15,12 @@
 #define JSPACE CLIF_BLOCK_SPACE
 // The lanes of a SIMD group: a text kernel's threadgroup.
 #define SGW ((uint32_t)UKL_SIMD_WIDTH)
-// The buffers a program reaches (decision 0737): their bases, by slot, in the program's one table `JB`, which the host
-// writes when it binds a buffer and again when the buffer is wrapped again (a block grown, an arena mapped further).
-// Every record the program keeps names a place as a reference to it: the slot in its high 32 bits, the offset into the
-// buffer in its low 32; 0 names none. No record holds an address.
-// The views' reads name their homes the same way (decision 0740), through the same table (`<ukl/reads/view.h>`).
-typedef ViewBase Base;
+// The blocks a program reaches (decisions 0737, 0749): bound as its launch's buffers, each with its descriptor
+// (`<ukl/blocks.h>`), never a table of their addresses. Every record the program keeps names a place as a reference to
+// it: the block's descriptor in its high 32 bits, the offset from the block's first byte in its low 32; 0 names none.
+// No record holds an address. The views' reads name their homes the same way (decision 0740, `<ukl/reads/view.h>`).
 typedef ViewBases Bases;
-UKL_INLINE JSPACE uint8_t* ref_p(Bases JB, uint64_t r) { return r == 0ul ? (JSPACE uint8_t*)0 : JB[r >> 32].p + (uint32_t)r; }
+UKL_INLINE JSPACE uint8_t* ref_p(Bases JB, uint64_t r) { return (JSPACE uint8_t*)ukl_ref(JB, r); }
 #define REF(T, r) ((T)ref_p(JB, (r)))
 
 typedef struct Stage {
@@ -3964,7 +3962,7 @@ UKL_DEFINE_KERNEL(join, join_run,
                ROBUFFER, SizeOp,    script,  "[ops]",
                RWBUFFER, uint32_t,  ctl,     "[10 + 2 * phases + 4 * (dispatches + 2)]",
                RWBUFFER, uint32_t,  counts,  "[counts]",
-               ROBUFFER, Base,      bases,   "[bases]",
+               UKL_BLOCKS,
                ARGS,     ProgP,     a,       ,
                SHARED,   uint32_t,  took,    5,
                SHARED,   uint32_t,  scratch, UKL_TG_SCRATCH,
@@ -3976,7 +3974,7 @@ UKL_DEFINE_KERNEL(join, join_run,
                TGID0,    uint32_t,  g,       ,
                LID0,     uint32_t,  l,       )
 {
-    Bases JB = bases;
+    Bases JB = UKL_BLOCKS_BOUND;
     ProgLocal m;
     m.scratch = scratch;
     m.h = h;
@@ -4077,7 +4075,7 @@ UKL_DEFINE_KERNEL(join, join_run,
 // that child's field atom, `clif_view_label`), none where the nearest is the node's parent (`NearestChild`). A climb
 // is bounded by its document's rows.
 typedef struct AxisP {
-    // The views' directory: a reference through the launch's table (`bases`, decision 0740).
+    // The views' directory: a reference resolved against the launch's blocks (`UKL_BLOCKS`, decisions 0740, 0749).
     uint64_t dir;
     // The `node` view's rows; 1 where `bits` holds the set (0: every kind is one); 1 for every ancestor; 1 for the
     // nearest with its child.
@@ -4108,10 +4106,10 @@ UKL_DEFINE_KERNEL(join, axis_count,
                ROBUFFER, uint32_t, bits,  "[8192]",
                RWBUFFER, uint32_t, start, "[p->n + 1]",
                ROBUFFER, AxisP,    p,     "[1]",
-               ROBUFFER, Base,     bases, "[bases]",
+               UKL_BLOCKS,
                GID0,     uint32_t, v,     )
 {
-    Bases JB = bases;
+    Bases JB = UKL_BLOCKS_BOUND;
     uint32_t n = p->n;
     if (v > n) return;
     if (v == n) { start[v] = 0u; return; }
@@ -4146,10 +4144,10 @@ UKL_DEFINE_KERNEL(join, axis_write,
                ROBUFFER, uint32_t, start, "[p->n + 1]",
                RWBUFFER, uint8_t,  out,   "[block]",
                ROBUFFER, AxisP,    p,     "[1]",
-               ROBUFFER, Base,     bases, "[bases]",
+               UKL_BLOCKS,
                GID0,     uint32_t, v,     )
 {
-    Bases JB = bases;
+    Bases JB = UKL_BLOCKS_BOUND;
     if (v >= p->n || (uint64_t)start[p->n] > p->rows) return;
     UKL_GLOBAL const ViewDir* d = REF(UKL_GLOBAL const ViewDir*, p->dir);
     uint32_t end = 0u;

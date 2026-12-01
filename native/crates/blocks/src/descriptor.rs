@@ -1,9 +1,9 @@
 //! A block's descriptor (decision 0740): the stable number by which anything names a block, on every launch and every
 //! executor. A block never stores an address (0260 §4): a reference from one block (or a program's record) to another
-//! is the target's descriptor and an offset from its base (`Ref`). Each executor resolves a descriptor through its own
-//! table of bases: the host's here (`host_table`, written when the ledger is made), a device's in each launch's table,
-//! which holds the wraps that launch makes resident. A GPU binds a few buffers (about 31) per launch; a launch binds
-//! that one table and reaches every block through it.
+//! is the target's descriptor and an offset from its base (`Ref`). The host resolves a descriptor through its own table
+//! (`host_base`, written when the ledger is made), in host memory. A device never reads a table of addresses (decision
+//! 0749): a launch binds the blocks it reaches as its buffers, each with its descriptor, and a kernel resolves a
+//! reference against them (`<ukl/blocks.h>`).
 //!
 //! Every ledger takes one (`Ledger::new`) and gives it back when its memory goes (`Ledger::let_go`'s release, after
 //! the last GPU use, R5): a descriptor is never reused while work that read it is queued.
@@ -40,12 +40,6 @@ static TABLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
 fn table() -> *mut AtomicU64 {
     *TABLE.get_or_init(|| crate::mem::reserve(MAX as usize * 8) as usize) as *mut AtomicU64
-}
-
-/// The host's table of bases: word `d` is descriptor `d`'s block's host address, for every live descriptor. What the
-/// host's readers (the CPU device's join program among them) resolve a reference through.
-pub fn host_table() -> *const u64 {
-    table() as *const u64
 }
 
 /// A descriptor for a block at `base`, its word in the host's table written. Panics past `MAX` live at once.

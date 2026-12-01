@@ -24,10 +24,8 @@ typedef struct ViewRow {
 typedef struct ViewHome {
     uint64_t r;
 } ViewHome;
-typedef struct ViewBase {
-    CLIF_BLOCK_SPACE uint8_t* p;
-} ViewBase;
-typedef UKL_GLOBAL const ViewBase* ViewBases;
+#include <ukl/blocks.h>
+typedef UklBlocks ViewBases;
 typedef struct ViewDir {
     uint32_t at;
     uint32_t ndocs;
@@ -62,7 +60,7 @@ UKL_STATIC_ASSERT(UKL_OFFSETOF(ViewRow, at) == 300, "ViewRow.at");
 UKL_INLINE UKL_GLOBAL const uint8_t* view_block(UKL_GLOBAL const ViewDir* d) { return (UKL_GLOBAL const uint8_t*)d - d->at; }
 UKL_INLINE UKL_GLOBAL const ViewRow* view_rows(UKL_GLOBAL const ViewDir* d) { return (UKL_GLOBAL const ViewRow*)(view_block(d) + d->rows); }
 UKL_INLINE uint32_t view_rows_end(UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e, uint32_t k, uint32_t end) { uint32_t m = e->at + 1u; return m < d->ndocs ? view_rows(d)[((UKL_GLOBAL const uint32_t*)(view_block(d) + d->order))[m]].rows[k] : end; }
-UKL_INLINE UKL_GLOBAL const uint8_t* view_home(ViewBases T, UKL_GLOBAL const ViewDir* d, uint32_t h, uint64_t at) { uint64_t r = ((UKL_GLOBAL const ViewHome*)(view_block(d) + d->homes))[h].r; return (UKL_GLOBAL const uint8_t*)(T[r >> 32].p + (uint32_t)r) + at; }
+UKL_INLINE UKL_GLOBAL const uint8_t* view_home(ViewBases T, UKL_GLOBAL const ViewDir* d, uint32_t h, uint64_t at) { uint64_t r = ((UKL_GLOBAL const ViewHome*)(view_block(d) + d->homes))[h].r; return (UKL_GLOBAL const uint8_t*)ukl_ref(T, r) + at; }
 UKL_INLINE UKL_GLOBAL const uint8_t* view_tape(ViewBases T, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(T, d, e->homes[0], e->tape); }
 UKL_INLINE UKL_GLOBAL const uint8_t* view_source(ViewBases T, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(T, d, e->homes[2], e->source); }
 UKL_INLINE uint32_t view_source_len(UKL_GLOBAL const ViewRow* e) { return e->view[23]; }

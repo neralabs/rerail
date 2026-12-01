@@ -151,10 +151,9 @@ const _: () = assert!(core::mem::offset_of!(Stage, arith) == 2176 && core::mem::
 
 use rerail_reads::views::{KindSeg, KindTable, NO_ROW, ViewDir, ViewRow};
 
-/// A place a record of the program names (decision 0737): its buffer's slot in the program's table of bases (the high
-/// 32 bits) and the offset into the buffer (the low 32); 0 names none. No record holds an address: the table is the
-/// one place the buffers' addresses lie, written by the host when it binds a buffer and when the buffer is wrapped
-/// again.
+/// A place a record of the program names (decisions 0737, 0740): its block's descriptor (the high 32 bits) and the
+/// offset from the block's first byte (the low 32); 0 names none. No record holds an address, and no table of them is
+/// in memory: a launch binds its blocks as its buffers (`Blocks`, decision 0749), and a reference resolves against them.
 #[repr(transparent)]
 struct Ref<T>(u64, core::marker::PhantomData<*mut T>);
 impl<T> Clone for Ref<T> {
@@ -164,19 +163,81 @@ impl<T> Clone for Ref<T> {
 }
 impl<T> core::marker::Copy for Ref<T> {}
 
-std::thread_local! {
-    /// The running program's table of bases (`join_run`'s argument), for its group's thread.
-    static BASES: core::cell::Cell<*const *mut u8> = const { core::cell::Cell::new(core::ptr::null()) };
+/// The blocks a launch binds (`<ukl/blocks.h>`'s `UKL_BLOCK_SLOTS`).
+pub const BLOCK_SLOTS: usize = 20;
+
+/// The blocks a launch binds (decision 0749, `<ukl/blocks.h>`): each slot's block's first byte (its buffer less the
+/// buffer's offset in the block) and descriptor (0: none). A reference resolves by its descriptor's slot. A host
+/// reader of the views' reads (`reads::doc`, a test's) resolves through the host's own place of a block instead
+/// (`host`).
+#[derive(Clone, Copy)]
+pub struct Blocks {
+    at: [*mut u8; BLOCK_SLOTS],
+    d: [u32; BLOCK_SLOTS],
+    host: Option<fn(u32) -> *mut u8>,
 }
 
-/// Sets this thread's table of bases outside a program's run (`join_run_timed` sets it for one): a host reader of the
-/// views' reads (`reads::doc`), which resolves a directory's homes (decision 0740) through the host's table.
-pub fn set_bases(b: *const *mut u8) {
+impl Blocks {
+    /// The blocks `join_run` was passed: its buffers `slots` (each the address of a buffer's address) and their row
+    /// `row` (each slot's descriptor, then its buffer's offset in its block).
+    ///
+    /// # Safety
+    ///
+    /// `slots` holds `BLOCK_SLOTS` arguments, `row` `2 * BLOCK_SLOTS` words.
+    pub unsafe fn bound(slots: *const *const u8, row: *const u32) -> Blocks {
+        let mut b = Blocks { at: [core::ptr::null_mut(); BLOCK_SLOTS], d: [0; BLOCK_SLOTS], host: None };
+        for k in 0..BLOCK_SLOTS {
+            b.d[k] = row.add(2 * k).read_unaligned();
+            let off = row.add(2 * k + 1).read_unaligned() as usize;
+            b.at[k] = (*slots.add(k) as *const *mut u8).read_unaligned().wrapping_sub(off);
+        }
+        b
+    }
+
+    /// A host reader's: each descriptor's block where the host placed it (`f`: `rerail_blocks::descriptor::host_base`).
+    pub fn host(f: fn(u32) -> *mut u8) -> Blocks {
+        Blocks { at: [core::ptr::null_mut(); BLOCK_SLOTS], d: [0; BLOCK_SLOTS], host: Some(f) }
+    }
+
+    /// The first byte of descriptor `d`'s block; null where none is bound.
+    #[inline(always)]
+    pub fn base(&self, d: u32) -> *mut u8 {
+        for k in 0..BLOCK_SLOTS {
+            if self.d[k] == d && d != 0 {
+                return self.at[k];
+            }
+        }
+        match self.host {
+            Some(f) => f(d),
+            None => core::ptr::null_mut(),
+        }
+    }
+
+    /// Where reference `r` refers to; null for none (0).
+    #[inline(always)]
+    pub fn resolve(&self, r: u64) -> *mut u8 {
+        if r == 0 {
+            return core::ptr::null_mut();
+        }
+        let b = self.base((r >> 32) as u32);
+        if b.is_null() { b } else { b.wrapping_add(r as u32 as usize) }
+    }
+}
+
+std::thread_local! {
+    /// The running program's blocks (`join_run`'s), for its group's thread.
+    static BASES: core::cell::Cell<*const Blocks> = const { core::cell::Cell::new(core::ptr::null()) };
+}
+
+/// Sets this thread's blocks outside a program's run (`join_run_timed` sets its own for one): a host reader of the
+/// views' reads (`reads::doc`), which resolves a directory's homes (decision 0740) through them. `b` lives while it
+/// reads.
+pub fn set_blocks(b: *const Blocks) {
     BASES.with(|c| c.set(b));
 }
 
 impl<T> Ref<T> {
-    /// Its place, through the running program's table.
+    /// Its place, against the running program's blocks.
     #[inline(always)]
     fn p(self) -> *mut T {
         if self.0 == 0 {
@@ -185,14 +246,11 @@ impl<T> Ref<T> {
         self.in_table(BASES.with(|b| b.get()))
     }
 
-    /// Its place through table `b`, read once by a caller that resolves several (`JobAt::job`).
+    /// Its place against blocks `b`, taken once by a caller that resolves several (`JobAt::job`).
     #[inline(always)]
-    fn in_table(self, b: *const *mut u8) -> *mut T {
-        if self.0 == 0 {
-            return core::ptr::null_mut();
-        }
-        // SAFETY: a reference the host made, its slot one of the running program's table's.
-        unsafe { (*b.add((self.0 >> 32) as usize)).add(self.0 as u32 as usize) }.cast()
+    fn in_table(self, b: *const Blocks) -> *mut T {
+        // SAFETY: the running program's blocks, live while it runs.
+        unsafe { (*b).resolve(self.0) }.cast()
     }
 
     #[inline(always)]
@@ -5623,9 +5681,10 @@ pub unsafe fn join_run_timed(argv: *const *const u8, l: &Launch, clock: *mut Ite
     let threads = l.block[0] * l.block[1] * l.block[2];
     assert!(threads == TG, "join_run: a group of {TG} threads, not {threads}");
     let buf = |i: usize| (*argv.add(i) as *const *mut u8).read_unaligned();
-    let a = (*argv.add(10) as *const ProgP).read_unaligned();
-    // Its table of bases: every reference its records hold is resolved through it (decision 0737).
-    BASES.with(|b| b.set(buf(9) as *const *mut u8));
+    let a = (*argv.add(10 + BLOCK_SLOTS) as *const ProgP).read_unaligned();
+    // Its blocks: every reference its records hold is resolved against them (decisions 0737, 0749).
+    let blocks = Blocks::bound(argv.add(9), buf(9 + BLOCK_SLOTS) as *const u32);
+    BASES.with(|b| b.set(&raw const blocks));
     let prog = Prog {
         jobs: buf(0) as *mut JobAt,
         items: buf(1) as *const Item,

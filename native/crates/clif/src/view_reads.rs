@@ -59,8 +59,8 @@ pub fn ukl() -> String {
     let mut s = format!(
         "#include <ukl/backend.h>\ntypedef struct ViewRow {{\n    uint32_t entry;\n    uint32_t tape;\n    uint32_t lines;\n    uint32_t source;\n    uint32_t homes[3];\n    uint32_t key;\n    uint32_t rows[{}];\n    uint32_t view[{}];\n    uint32_t bytes;\n    uint32_t at;\n}} ViewRow;\n\
          typedef struct ViewHome {{\n    uint64_t r;\n}} ViewHome;\n\
-         typedef struct ViewBase {{\n    CLIF_BLOCK_SPACE uint8_t* p;\n}} ViewBase;\n\
-         typedef UKL_GLOBAL const ViewBase* ViewBases;\n\
+         #include <ukl/blocks.h>\n\
+         typedef UklBlocks ViewBases;\n\
          typedef struct ViewDir {{
     uint32_t at;
     uint32_t ndocs;
@@ -105,8 +105,8 @@ pub fn ukl() -> String {
     // `end` past the last.
     s += "UKL_INLINE uint32_t view_rows_end(UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e, uint32_t k, uint32_t end) { uint32_t m = e->at + 1u; return m < d->ndocs ? view_rows(d)[((UKL_GLOBAL const uint32_t*)(view_block(d) + d->order))[m]].rows[k] : end; }\n";
     // A home is a reference (decision 0740): its block's descriptor and its offset from the block's base, resolved
-    // through the launch's table of bases (`T`, a word per descriptor: the block's base as this launch reaches it).
-    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_home(ViewBases T, UKL_GLOBAL const ViewDir* d, uint32_t h, uint64_t at) { uint64_t r = ((UKL_GLOBAL const ViewHome*)(view_block(d) + d->homes))[h].r; return (UKL_GLOBAL const uint8_t*)(T[r >> 32].p + (uint32_t)r) + at; }\n";
+    // against the blocks the launch binds (`T`, `<ukl/blocks.h>`, decision 0749): no table of addresses.
+    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_home(ViewBases T, UKL_GLOBAL const ViewDir* d, uint32_t h, uint64_t at) { uint64_t r = ((UKL_GLOBAL const ViewHome*)(view_block(d) + d->homes))[h].r; return (UKL_GLOBAL const uint8_t*)ukl_ref(T, r) + at; }\n";
     s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_tape(ViewBases T, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(T, d, e->homes[0], e->tape); }\n";
     // A row's source where it lies, in its own home (its third: `ViewRow::source`), a node's text its span of it
     // (`@rr_node_text_any`, no text made); and its length, its view's.

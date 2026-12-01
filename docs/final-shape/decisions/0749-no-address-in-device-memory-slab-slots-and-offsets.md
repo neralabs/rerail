@@ -126,6 +126,22 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    The join capture keeps whole blocks too: a lease is captured as its region, a buffer of the program's own as a
    range within it (`within <name> <parent> <offset>`), which the join lab lays out in the region's memory and binds
    on Metal as a range of the region's one wrap. `ledger::placed_outer` finds the block a reference names.
+   3'b. Done: the tables of bases are gone from the join kernels (`join_run`, `axis_count`, `axis_write`). Each binds
+   `UKL_BLOCKS` (`<ukl/blocks.h>`): 20 block slots (`blk0`..`blk19`) and one row `blkd` of two words a slot, the
+   block's descriptor and the bound buffer's offset from the block's first byte. `ukl_ref` matches a reference's
+   descriptor against the slots, in registers; the CLIF view reads take the same `UklBlocks` (`ViewBases`). The host
+   side (`metal_join::Binds`) binds each descriptor's longest buffer once; more than 20 blocks in one launch is a hard
+   failure. A view directory's homes are bound with it: on a device they are the view's resident buffers already
+   (a home no buffer holds is refused by the views layer, `views.refused.source_unplaced`); the CPU device wraps a
+   home's block in place. The CPU device's Rust (`join_program::Blocks`) takes the same argv. `descriptor::host_table`
+   is removed; the setfix and lanes tests that run the Rust by hand resolve through `Blocks::host`.
+   To fit 20, a program's sort rooms are shared across its levels (`Program::sort_rooms`, reused when the bound
+   fits), and a sort room under `SLAB_MIN` is a region lease: a level's four 16 MB sorts were four blocks each,
+   which made launches of 22. Measured over the setfix device and join_rust tests: at most 18 blocks a launch.
+   The join capture writes each slot as a region (`block <slot> <region> <offset>`), the codes directory by its
+   digest (`codes <slot> <digest>`), and a slot it could not write as `unresolved_in <slot> <descriptor> <why>`; the
+   arena on Metal, device-only, is found as the program's `counts` region by its device address. No relocations
+   file: the join lab rebinds the same slots on its own buffers and the references resolve unchanged.
 3. The join program: `Job` and its records of `SlabRef`s; the kernels bind slots and resolve at a job's start; size
    scripts, sort and scan descriptors by slot and offset; `Rebase`/`readdress` removed.
 4. The atoms directory, the `has` sets, the fused joins' job table.

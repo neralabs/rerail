@@ -1014,8 +1014,10 @@ use rerail_blocks::vector::Vector;
                 assert!(wave.lines().any(|l| l.starts_with(&format!("region {role} {role} "))), "its {role}: {wave}");
                 assert!(w.join(format!("{role}.zst")).exists() && w.join(format!("{role}.after.zst")).exists(), "{role} before and after");
             }
-            let relocs = zstd::bulk::decompress(&std::fs::read(w.join("relocs.zst")).unwrap(), 1 << 30).unwrap();
-            assert!(!relocs.is_empty() && relocs.len() % 32 == 0, "its addresses as (region, offset, region, offset)");
+            // Its blocks by slot (decision 0749), and no relocations: no word holds an address.
+            assert!(wave.lines().any(|l| l.starts_with("block ")), "the blocks it binds: {wave}");
+            assert!(wave.lines().any(|l| l.starts_with("region blkd blkd ")), "its blocks' row: {wave}");
+            assert!(!w.join("relocs.zst").exists(), "nothing to bind again");
             for l in wave.lines().filter(|l| l.starts_with("region ")) {
                 let source = l.rsplit(' ').next().unwrap();
                 if let Some(b) = source.strip_prefix("blocks/") {
@@ -1026,12 +1028,12 @@ use rerail_blocks::vector::Vector;
         // The join lab's replay of each: its chain run through the join program's Rust apart from the engine, what it
         // leaves what the engine's launch left.
         for w in rerail_join_lab::Wave::all(&dir).unwrap() {
-            assert_eq!(w.unresolved, 0, "every address its regions hold is in a region it names: {}", w.dir.display());
+            assert_eq!(w.unresolved, 0, "every block it binds is a region it names: {}", w.dir.display());
             let wave = std::fs::read_to_string(w.dir.join("wave.txt")).unwrap_or_default();
             let unbound_in: Vec<&str> = wave.lines().filter(|l| l.starts_with("unbound_in ") || l.starts_with("region ")).collect();
             assert_eq!(w.unbound, 0, "every address its encoding wrote is named: {}\n{}", w.dir.display(), unbound_in.join("\n"));
             let mut l = w.load().unwrap();
-            assert!(l.relocations > 0, "its addresses bound again");
+            assert!(!l.references().is_empty(), "its records' references, to the blocks it binds");
             let ran = l.run();
             assert!(ran.dispatches > 0 && ran.groups > 0, "it ran: {ran:?}");
             // Each region it may write, as the launch left it; one it never touched (a lease no row reached: no page
@@ -2910,7 +2912,8 @@ use rerail_blocks::vector::Vector;
         let view = long.node_texts_in_place().expect("the node view in place, at the host's addresses");
         let d = view.dir as *const ViewDir;
         // The homes through the host's table of descriptors (decision 0740), as a host executor reads them.
-        rerail_ukl_rust::join_program::set_bases(rerail_blocks::descriptor::host_table().cast::<*mut u8>());
+        let host = rerail_ukl_rust::join_program::Blocks::host(|d| rerail_blocks::descriptor::host_base(d) as *mut u8);
+        rerail_ukl_rust::join_program::set_blocks(&raw const host);
         let read = |id: i64| -> Option<String> {
             // SAFETY: the directory is the batch's, at the host's addresses, held by `view`.
             unsafe {
@@ -2979,7 +2982,8 @@ use rerail_blocks::vector::Vector;
         let view = long.node_texts_in_place().expect("the node view over the chunk and its value, in place");
         let d = view.dir as *const ViewDir;
         // The homes through the host's table of descriptors (decision 0740), as a host executor reads them.
-        rerail_ukl_rust::join_program::set_bases(rerail_blocks::descriptor::host_table().cast::<*mut u8>());
+        let host = rerail_ukl_rust::join_program::Blocks::host(|d| rerail_blocks::descriptor::host_base(d) as *mut u8);
+        rerail_ukl_rust::join_program::set_blocks(&raw const host);
         let read = |id: i64| -> Option<String> {
             // SAFETY: the layered directory, at the host's addresses, held by `view`.
             unsafe {

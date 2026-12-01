@@ -1,8 +1,8 @@
 //! The `metal` engine: a captured launch's chain run on the device, as `metal_join`'s `launch` encodes it
 //! (`Pass::chain_at` over the program's kernel, `join_program_pipe`). Each region the lab placed is wrapped where it
 //! lies (decision 0353: no copy), a reservation as a buffer over its pages, a mapped block as its own wrap
-//! (`Block::device_buffer`); its words are bound to the wraps' device addresses (`Wave::load_on`), a view's home's host
-//! word to the host's. A capture is the CPU device's, its words the host's addresses: bound again, it is the device's.
+//! (`Block::device_buffer`), and each block bound to the slot the engine bound it to (decision 0749): no word holds an
+//! address, so none is written again.
 //!
 //! On Metal a wrap released leaves the pages it wrapped unreadable to the host (`Shared::wrap_static`), so the wraps
 //! are released before the memory they wrap, once the replay is compared (`Loaded`'s fields' order).
@@ -57,17 +57,15 @@ impl Wraps {
         let codes = shared.wrap_static(rerail_tape_format::codes_dir::bytes())?;
         Ok(Wraps { bufs, dev, writes, codes })
     }
-
-    /// The codes' directory's device address.
-    pub fn codes_address(&self) -> Result<u64, String> {
-        self.codes.device_address().ok_or_else(|| "the codes' directory's wrap has no device address".into())
-    }
 }
 
-/// The chain of `l` on the device, its binds the wraps of regions `binds`: its dispatches as `launch` encodes them,
-/// every region resident, committed alone and waited for. Its seconds are the device's; its dispatches and groups
-/// read from its control words once it is done (each dispatch's grid, as the phases before it set them).
-pub fn run(l: &crate::Loaded, w: &Wraps, binds: &[usize; 9]) -> Result<Ran, String> {
+/// The chain of `l` on the device, its binds the wraps of its regions (`Loaded::bind_regions`) and its blocks' slots
+/// (`Loaded::slots`, each its region's wrap at the bound buffer's offset, the codes' directory's the lab's own): its
+/// dispatches as `launch` encodes them, every region resident, committed alone and waited for. Its seconds are the
+/// device's; its dispatches and groups read from its control words once it is done (each dispatch's grid, as the
+/// phases before it set them).
+pub fn run(l: &crate::Loaded, w: &Wraps) -> Result<Ran, String> {
+    let binds = l.bind_regions();
     // The replay is an evaluation of its own (decision 0601): its one launch charged to it.
     let _evaluation = rerail_accel_gpu::gpu::launch::LaunchScope::enter();
     let pipe = rerail_device_metal::code_rule_dsl::transducer::packed::metal_join::join_program_pipe(l.wave.format)?;
@@ -76,7 +74,14 @@ pub fn run(l: &crate::Loaded, w: &Wraps, binds: &[usize; 9]) -> Result<Ran, Stri
         pass.use_as(b, if write { Reach::Write } else { Reach::Read });
     }
     pass.use_read_fixed(&[&w.codes]);
-    let bound: Vec<(&Buffer, u64)> = binds.iter().map(|&i| (&w.bufs[i], 0)).collect();
+    // Its nine buffers, its blocks, its blocks' row: `join_run`'s order.
+    let mut bound: Vec<(&Buffer, u64)> = binds[..9].iter().map(|&i| (&w.bufs[i], 0)).collect();
+    bound.extend(l.slots.iter().map(|s| match *s {
+        crate::Slot::None => (&w.bufs[binds[9]], 0),
+        crate::Slot::Region(i, off) => (&w.bufs[i], off as u64),
+        crate::Slot::Codes => (&w.codes, 0),
+    }));
+    bound.push((&w.bufs[binds[9]], 0));
     let args: Vec<u8> = l.wave.args.iter().flat_map(|a| a.to_ne_bytes()).collect();
     let ctl = &w.bufs[binds[7]];
     let start = std::time::Instant::now();
