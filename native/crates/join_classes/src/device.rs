@@ -132,6 +132,8 @@ pub(crate) const CPF_NUM: u32 = 3;
 /// A text function's form on the device (`parts.uglykl`'s `cp_fn_text`, the join program's `TEXTFN_*` numbering).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextFn {
+    /// Unicode's lowercase, as std's `str::to_lowercase` (`text::table::Lower`'s table, `ClassPart::automata_at`).
+    Lower = 0,
     Head = 1,
     Dir = 2,
     Substr = 3,

@@ -661,6 +661,119 @@ impl GroupProgram {
     }
 }
 
+/// Unicode's lowercase as the device makes it (`join_classes`'s `cp_lower`): std's `str::to_lowercase`, its final
+/// sigma too. Its bytes, words: how many characters it maps, how many case-ignorable ranges, how many cased ones;
+/// then each mapped character and its lowercase (sorted, its high bit set where U+0307 follows it: `İ`'s), then the
+/// ranges (first and last, sorted). A capital sigma is final (`ς`) where a cased character comes before it and none
+/// after it, case-ignorable ones skipped both ways (`core`'s `map_uppercase_sigma`).
+#[derive(Clone, Copy, Debug)]
+pub struct Lower {
+    /// Where the automata block holds its bytes.
+    pub automaton: super::automata::Automaton,
+}
+
+/// The lowercase table (`Lower`), made once.
+pub fn lower() -> Result<Lower, String> {
+    let a = super::automata::get_or_make("lower:unicode", || build_lower().map(|b| (b, [0; 4])))?;
+    Ok(Lower { automaton: a })
+}
+
+/// The lowercase table's bytes, all from std: a character's map from `char::to_lowercase`, and its sigma sets from
+/// how `str::to_lowercase` lowers a sigma after it, so the device's Unicode is std's own. After `a` (cased) and a
+/// character c, a sigma is final where c is case-ignorable (skipped) or cased; after c alone, where c is cased and not
+/// case-ignorable. Whether a case-ignorable character is cased is never asked.
+fn build_lower() -> Result<Vec<u8>, String> {
+    let mut map: Vec<(u32, u32)> = Vec::new();
+    let (mut ign, mut cased): (Vec<(u32, u32)>, Vec<(u32, u32)>) = (Vec::new(), Vec::new());
+    let push = |v: &mut Vec<(u32, u32)>, c: u32| match v.last_mut() {
+        Some(r) if r.1 + 1 == c => r.1 = c,
+        _ => v.push((c, c)),
+    };
+    let mut s = String::with_capacity(16);
+    for c in (0..=0x10_ffff_u32).filter_map(char::from_u32) {
+        let mut l = c.to_lowercase();
+        match (l.next(), l.next(), l.next()) {
+            (Some(a), None, None) if a != c => map.push((c as u32, a as u32)),
+            (Some(_), None, None) => {}
+            (Some(a), Some('\u{307}'), None) => map.push((c as u32, a as u32 | 1 << 31)),
+            _ => return Err(format!("a lowercase of {c:?} past the table's forms")),
+        }
+        let final_after = |s: &mut String, pre: &str| {
+            s.clear();
+            s.push_str(pre);
+            s.push(c);
+            s.push('Σ');
+            s.to_lowercase().ends_with('ς')
+        };
+        let (a, b) = (final_after(&mut s, "a"), final_after(&mut s, ""));
+        if a && !b {
+            push(&mut ign, c as u32);
+        } else if b {
+            push(&mut cased, c as u32);
+        }
+    }
+    let mut bytes = Vec::with_capacity(16 + 8 * (map.len() + ign.len() + cased.len()));
+    for w in [map.len() as u32, ign.len() as u32, cased.len() as u32, 0] {
+        bytes.extend(w.to_le_bytes());
+    }
+    for &(x, y) in map.iter().chain(&ign).chain(&cased) {
+        bytes.extend(x.to_le_bytes());
+        bytes.extend(y.to_le_bytes());
+    }
+    Ok(bytes)
+}
+
+impl Lower {
+    /// `text` lowered as the device lowers it, over the table's words (tests only).
+    #[cfg(test)]
+    pub fn lower(&self, text: &str) -> String {
+        lower_words(&self.words(), text)
+    }
+
+    /// Its bytes' words (tests only).
+    #[cfg(test)]
+    pub fn words(&self) -> Vec<u32> {
+        self.automaton.bytes().as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
+    }
+}
+
+/// `text` lowered over the lowercase table's words `w` (`Lower::lower`, tests only).
+#[cfg(test)]
+fn lower_words(w: &[u32], text: &str) -> String {
+    use std::cmp::Ordering;
+    let (nm, ni, nc) = (w[0] as usize, w[1] as usize, w[2] as usize);
+    // Pairs from word `at`: `n` of them, as (first, second) words.
+    let pairs = |at: usize, n: usize| w[at..at + 2 * n].as_chunks::<2>().0;
+    let (map, ign, cased) = (pairs(4, nm), pairs(4 + 2 * nm, ni), pairs(4 + 2 * (nm + ni), nc));
+    let within = |v: &[[u32; 2]], c: u32| v.binary_search_by(|r| if r[1] < c { Ordering::Less } else if r[0] > c { Ordering::Greater } else { Ordering::Equal }).is_ok();
+    let cs: Vec<char> = text.chars().collect();
+    // Whether the first character of `cs` (from its end where `back`) not case-ignorable is cased.
+    let side = |cs: &[char], back: bool| {
+        let first = |d: &&char| !within(ign, **d as u32);
+        let d = if back { cs.iter().rev().find(first) } else { cs.iter().find(first) };
+        d.is_some_and(|&d| within(cased, d as u32))
+    };
+    let mut out = String::new();
+    for (i, &c) in cs.iter().enumerate() {
+        let u = c as u32;
+        if u == 0x3a3 {
+            let fin = side(&cs[..i], true) && !side(&cs[i + 1..], false);
+            out.push(if fin { 'ς' } else { 'σ' });
+            continue;
+        }
+        match map.binary_search_by_key(&u, |m| m[0]) {
+            Ok(k) => {
+                out.push(char::from_u32(map[k][1] & !(1 << 31)).expect("a char"));
+                if map[k][1] >> 31 != 0 {
+                    out.push('\u{307}');
+                }
+            }
+            Err(_) => out.push(c),
+        }
+    }
+    out
+}
+
 /// The device's Pike VM (`rx_group_range`) in Rust, over a program's words (tests only).
 #[cfg(test)]
 fn group_range(w: &[u32], x: &[u8]) -> Option<(usize, usize)> {
@@ -736,6 +849,23 @@ fn group_range(w: &[u32], x: &[u8]) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
+    /// The lowercase table, walked as the device walks it, lowers as std does: every character alone and between
+    /// letters, and a capital sigma after and before each character (its final form decided by both sides, past
+    /// case-ignorable ones).
+    #[test]
+    fn the_lowercase_table_lowers_as_std_does() {
+        let l = super::lower().unwrap();
+        let w = l.words();
+        for c in (0..=0x10_ffff_u32).filter_map(char::from_u32) {
+            for s in [format!("{c}"), format!("A{c}Σ"), format!("{c}Σ"), format!("Σ{c}b")] {
+                assert_eq!(super::lower_words(&w, &s), s.to_lowercase(), "{s:?}");
+            }
+        }
+        for s in ["ΟΔΟΣ", "ΟΔΟΣ.", "Σ", "ΑΣ'Σ", "Α.Σ", "Α\u{301}Σ Β", "İSTANBUL", "ẞ", "ǅungla", "ΣΑΣ ΣΑΣ", "a\u{ad}Σ\u{ad}b"] {
+            assert_eq!(l.lower(s), s.to_lowercase(), "{s:?}");
+        }
+    }
+
     /// A capture group's program, walked as the device's Pike VM walks it, gives Rust's `regex`'s group: the C
     /// includes' splits, greedy and lazy repeats, alternations of overlapping arms, a group in a repeat (its last
     /// iteration), a group that takes no part, multi-byte classes. Patterns not anchored at the start, with other

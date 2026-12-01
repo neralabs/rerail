@@ -3348,6 +3348,11 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                                 }
                                 Some((TextFn::RxGroup, g.automaton.at as u64))
                             }
+                            // Unicode's lowercase: its table (`text::table::lower`), made once into the automata block.
+                            DeviceFn::Text { f: F::Lower, .. } => {
+                                let l = crate::code_rule_dsl::text::table::lower().map_err(|_| "the device's lowercase table not made")?;
+                                Some((TextFn::Lower, l.automaton.at as u64))
+                            }
                             _ => None,
                         };
                         c.automata |= rx.is_some();

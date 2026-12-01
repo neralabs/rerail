@@ -2590,6 +2590,16 @@ head v0 v2");
             db.execute("INSERT INTO m VALUES (?1)", rusqlite::params![name]).unwrap();
             db.execute("INSERT INTO a VALUES (?1, ?2)", rusqlite::params![name.to_ascii_uppercase(), k]).unwrap();
         }
+        // Names past ASCII to lower: capital sigmas at a word's end, within it, alone, past case-ignorable marks and
+        // apostrophes; a dotted capital I (two characters lowered), a capital sharp s, a titlecase letter.
+        let caps = ["ΟΔΟΣ", "ΣΑΣ", "Σ", "Α\u{301}Σ", "'Σ", "Α'Σ'", "İ", "ẞ", "ǅ", "Ö", "x", "_", " ", ".", "Ω\u{ad}"];
+        db.execute_batch("CREATE TEMP TABLE u (c0, c1);").unwrap();
+        for k in 0..600 {
+            let len = 1 + next(5);
+            let name: String = (0..len).map(|_| caps[next(caps.len() as u64) as usize]).collect();
+            db.execute("INSERT INTO u VALUES (?1, ?2)", rusqlite::params![name, k]).unwrap();
+        }
+        let u = format!("t:x:{}:{}:si", hex("temp.u"), hex("c0, c1"));
         let n = format!("t:x:{}:{}:si", hex("temp.n"), hex("c0, c1"));
         let m = format!("t:x:{}:{}:s", hex("temp.m"), hex("c0"));
         let a = format!("t:x:{}:{}:si", hex("temp.a"), hex("c0, c1"));
@@ -2680,7 +2690,10 @@ head v0 v2");
             format!("pos {n} v0 v1\nfunc str_cmp v2 v0 {}\nlt i:0 v2\nhead v0 v1", sym("foo")),
         ];
         // A trim of characters past ASCII is the host's (its characters, not its bytes).
-        let lowered = [format!("pos {n} v0 v1\nfunc lower v2 v0\nhead v2 v1"), format!("pos {n} v0 v1\nfunc nfkc v2 v0\nhead v2 v1"), format!("pos {n} v0 v1\nfunc sql_trim2 v2 v0 {}\nhead v2 v1", sym("é"))];
+        let lowered = [format!("pos {n} v0 v1\nfunc nfkc v2 v0\nhead v2 v1"), format!("pos {n} v0 v1\nfunc sql_trim2 v2 v0 {}\nhead v2 v1", sym("é"))];
+        // Unicode's lower past ASCII (the fixes' "Unicode lower"): each its join class's, its table (`text::table::
+        // Lower`) walked where the automata block holds it; and kept, a lower of a lower.
+        let unicode = [format!("pos {u} v0 v1\nfunc lower v2 v0\nhead v2 v1"), format!("pos {n} v0 v1\nfunc lower v2 v0\nhead v2 v1"), format!("pos {u} v0 v1\nfunc lower v2 v0\nfunc lower v3 v2\nhead v3 v1")];
         // A made text as one of an atom's keys (as `ann_private` looks a name up): the names already lower case, and
         // a range of a name that is a name. Its value is the atom the text is, found by the store's hash in the atoms
         // directory (`ROW_FIND`, decision 0666), and the row is dropped at the function where none is, as the CPU drops
@@ -2707,7 +2720,7 @@ head v0 v2");
         // automata or program walked where the automata block holds them.
         let regexes: Vec<String> = rules.iter().filter(|r| r.contains("replace") || r.contains("rx_")).cloned().collect();
         assert_eq!(regexes.len(), 13);
-        for (case, rules, on_device) in [("regexes", &regexes[..], true), ("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("made keys", &keyed[..], true)] {
+        for (case, rules, on_device) in [("regexes", &regexes[..], true), ("arena", &rules[..], true), ("past ASCII", &lowered[..], false), ("unicode lower", &unicode[..], true), ("made keys", &keyed[..], true)] {
             let mut got = Vec::new();
             for device in [true, false] {
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
@@ -2725,7 +2738,7 @@ head v0 v2");
                     if on_device {
                         assert!(r.refused.is_none(), "{case}: {r:?}");
                     }
-                    if case == "regexes" {
+                    if case == "regexes" || case == "unicode lower" {
                         assert_eq!(r.classes, rules.len() as u32, "{case}: each rule its class: {r:?}");
                     }
                     if case == "arena" {

@@ -1826,7 +1826,112 @@ UKL_INLINE bool cp_rx_group(CPB g, CpTxt x, UKL_LOCAL uint32_t* m, UKL_PRIVATE u
     return got0 != CP_NONE && got1 != CP_NONE;
 }
 
-// A text function of X (`CPF_TEXT`, the join program's `TEXTFN_*`: `head`, `dir`, `rr_substr`, `slice`, `sql_substr`,
+// The character of x at `i` (`n` its length): its code point, its bytes in `k`.
+UKL_INLINE uint32_t cp_char_at(CpTxt x, uint32_t n, uint32_t i, UKL_PRIVATE uint32_t* k) {
+    uint32_t m = cp_char_len(x, n, i);
+    uint32_t c = cp_txt_byte(x, i);
+    c = m == 1u ? c : m == 2u ? c & 0x1fu : m == 3u ? c & 0x0fu : c & 0x07u;
+    for (uint32_t j = 1u; j < m; j++) c = c << 6 | (cp_txt_byte(x, i + j) & 0x3fu);
+    *k = m;
+    return c;
+}
+
+// The first of x's characters before byte `i`: where it starts.
+UKL_INLINE uint32_t cp_char_before(CpTxt x, uint32_t i) {
+    i--;
+    while (i > 0u && (cp_txt_byte(x, i) & 0xc0u) == 0x80u) i--;
+    return i;
+}
+
+// Whether code point c is within one of the `n` ranges (first, last; sorted) from word `at` of table `g`.
+UKL_INLINE bool cp_in_ranges(CPB g, uint32_t at, uint32_t n, uint32_t c) {
+    uint32_t lo = 0u, hi = n;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2u;
+        if (cp_word(g, at + 2u * mid + 1u) < c) lo = mid + 1u;
+        else hi = mid;
+    }
+    return lo < n && cp_word(g, at + 2u * lo) <= c;
+}
+
+// Code point c's UTF-8 bytes, written to `o` where `write`; how many.
+UKL_INLINE uint32_t cp_put_char(uint32_t c, bool write, UKL_GLOBAL uint8_t* o) {
+    if (c < 0x80u) {
+        if (write) o[0] = (uint8_t)c;
+        return 1u;
+    }
+    if (c < 0x800u) {
+        if (write) { o[0] = (uint8_t)(0xc0u | c >> 6); o[1] = (uint8_t)(0x80u | (c & 0x3fu)); }
+        return 2u;
+    }
+    if (c < 0x10000u) {
+        if (write) { o[0] = (uint8_t)(0xe0u | c >> 12); o[1] = (uint8_t)(0x80u | (c >> 6 & 0x3fu)); o[2] = (uint8_t)(0x80u | (c & 0x3fu)); }
+        return 3u;
+    }
+    if (write) {
+        o[0] = (uint8_t)(0xf0u | c >> 18);
+        o[1] = (uint8_t)(0x80u | (c >> 12 & 0x3fu));
+        o[2] = (uint8_t)(0x80u | (c >> 6 & 0x3fu));
+        o[3] = (uint8_t)(0x80u | (c & 0x3fu));
+    }
+    return 4u;
+}
+
+// Unicode's lowercase of x, as std's `str::to_lowercase` (`text::table::Lower`'s table `g`, where the automata block
+// holds it): each character its mapping, `İ` two; a capital sigma final (`ς`) where a cased character comes before it
+// and none after it, case-ignorable ones skipped. Its length; written to `o` where `write`.
+UKL_INLINE uint32_t cp_lower(CPB g, CpTxt x, bool write, UKL_GLOBAL uint8_t* o) {
+    uint32_t nm = cp_word(g, 0u), ni = cp_word(g, 1u), nc = cp_word(g, 2u);
+    uint32_t mat = 4u, iat = 4u + 2u * nm, cat = 4u + 2u * (nm + ni);
+    uint32_t n = cp_txt_len(x), w = 0u;
+    for (uint32_t i = 0u; i < n;) {
+        uint32_t k;
+        uint32_t c = cp_char_at(x, n, i, &k);
+        uint32_t l = c, more = 0u;
+        if (c < 0x80u) {
+            if (c >= 'A' && c <= 'Z') l = c + 32u;
+        } else if (c == 0x3a3u) {
+            // Final where the first character before not case-ignorable is cased, and the first after is not.
+            bool before = false, after = false;
+            for (uint32_t j = i; j > 0u;) {
+                j = cp_char_before(x, j);
+                uint32_t kj;
+                uint32_t d = cp_char_at(x, n, j, &kj);
+                if (cp_in_ranges(g, iat, ni, d)) continue;
+                before = cp_in_ranges(g, cat, nc, d);
+                break;
+            }
+            for (uint32_t j = i + k; j < n;) {
+                uint32_t kj;
+                uint32_t d = cp_char_at(x, n, j, &kj);
+                j += kj;
+                if (cp_in_ranges(g, iat, ni, d)) continue;
+                after = cp_in_ranges(g, cat, nc, d);
+                break;
+            }
+            l = before && !after ? 0x3c2u : 0x3c3u;
+        } else {
+            uint32_t lo = 0u, hi = nm;
+            while (lo < hi) {
+                uint32_t mid = (lo + hi) / 2u;
+                if (cp_word(g, mat + 2u * mid) < c) lo = mid + 1u;
+                else hi = mid;
+            }
+            if (lo < nm && cp_word(g, mat + 2u * lo) == c) {
+                uint32_t m = cp_word(g, mat + 2u * lo + 1u);
+                l = m & 0x7fffffffu;
+                more = m >> 31 != 0u ? 0x307u : 0u;
+            }
+        }
+        w += cp_put_char(l, write, o + (write ? w : 0u));
+        if (more != 0u) w += cp_put_char(more, write, o + (write ? w : 0u));
+        i += k;
+    }
+    return w;
+}
+
+// A text function of X (`CPF_TEXT`, the join program's `TEXTFN_*`: 0, `lower` (its table at `tab` in `autos`,
+// `cp_lower`); `head`, `dir`, `rr_substr`, `slice`, `sql_substr`,
 // the ASCII cases, `pkg_up`, the trims; 14, a regex's capture group, its range `rfrom..rto` (`cp_rx_group`'s); and 22, a
 // regex's `replace_all` by Y, its automata at `tab` in `autos`), its numbers Z's first and second read, a trim's set Y:
 // its text made into the arena (`cp_text_out`). Kept (`ttest`, the chain of functions' id and 1) in the store's one rolling cache `vc` by its
@@ -1901,11 +2006,13 @@ UKL_INLINE bool cp_fn_text(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, 
             }
         }
     }
-    uint32_t len = f == 22u ? cp_rx_replace(autos + p->tab, x, y, false, (UKL_GLOBAL uint8_t*)0) : to - from;
+    uint32_t len = f == 22u ? cp_rx_replace(autos + p->tab, x, y, false, (UKL_GLOBAL uint8_t*)0)
+        : f == 0u ? cp_lower(autos + p->tab, x, false, (UKL_GLOBAL uint8_t*)0) : to - from;
     uint32_t off = ukl_atomic_add(&tx[0], len);
     if ((uint64_t)off + len > (uint64_t)tx[1]) return false;
     UKL_GLOBAL uint8_t* o = cp_arena(tx) + off;
     if (f == 22u) cp_rx_replace(autos + p->tab, x, y, true, o);
+    else if (f == 0u) cp_lower(autos + p->tab, x, true, o);
     else for (uint32_t i = 0u; i < len; i++) {
         uint8_t c = cp_txt_byte(x, from + i);
         if (f == 8u) c = (c >= 'A' && c <= 'Z') ? (uint8_t)(c + 32) : c;
