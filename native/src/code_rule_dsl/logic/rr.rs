@@ -1230,7 +1230,7 @@ pub struct LibraryFile {
 
 impl LibraryFile {
     /// The file as it is now, by phase 0's observer: one `stat`, and a read only when it changed.
-    fn now(path: &Path) -> Self {
+    pub(in crate::code_rule_dsl) fn now(path: &Path) -> Self {
         Self { path: path.to_owned(), sha256: super::plan::corpus::observe(|o| o.digest(path)) }
     }
 

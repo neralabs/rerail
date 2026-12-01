@@ -142,12 +142,29 @@ pub fn declared(prog: &Program) -> Option<Declared> {
     Some(Declared { name, exports: list("export") })
 }
 
-/// The phase program `name`, with its `#include`s read in: the first of `candidates` that exists.
+/// The phase program `name`, with its `#include`s read in: the first of `candidates` that exists (`parsed`'s text).
 fn source(name: &str, dir: Option<&Path>) -> Result<Option<String>> {
+    Ok(parsed(name, dir)?.map(|read| read.0.clone()))
+}
+
+/// The phase program `name`'s text (`source`) and program (`rr::parse`), kept by the thread's session while its file
+/// and every file its text includes read as they did (`session::kept_phase`, decision 0729): each program of a check
+/// read and lowered every phase program it reads again, and so did each check of them (`checked`).
+fn parsed(name: &str, dir: Option<&Path>) -> Result<Option<super::session::PhaseProgram>> {
     let Some(path) = locate(name, dir) else {
         return Ok(None);
     };
-    crate::code_rule_dsl::logic::settings::program_text(&path).map(Some).map_err(Error::Plan)
+    if let Some(kept) = super::session::kept_phase(&path) {
+        return Ok(Some(kept));
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|e| Error::Plan(format!("{}: {e}", path.display())))?;
+    let read = std::iter::once(path.clone()).chain(crate::code_rule_dsl::logic::rr::included_files(&raw)?);
+    let files: Vec<crate::code_rule_dsl::logic::rr::LibraryFile> = read.map(|p| crate::code_rule_dsl::logic::rr::LibraryFile::now(&p)).collect();
+    let src = crate::code_rule_dsl::logic::settings::program_text(&path).map_err(Error::Plan)?;
+    let program = crate::code_rule_dsl::logic::rr::parse(&src)?;
+    let kept = std::sync::Arc::new((src, program));
+    super::session::keep_phase(path, files, std::sync::Arc::clone(&kept));
+    Ok(Some(kept))
 }
 
 /// The engine's own phase programs' directory: where a phase is found when no `phase_dir` is given (`locate`), and
@@ -237,7 +254,7 @@ pub(super) fn wanted(prog: &Program, dir: Option<&Path>) -> Result<BTreeMap<Stri
     let mut out: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     let candidates = read.into_iter().filter(|r| !made.contains(r) && prog.decls.contains_key(*r) && reached.as_ref().is_none_or(|s| s.contains(r)));
     for (rel, (phase, export)) in candidates.filter_map(|rel| Some((rel, other_phases_export(rel, own)?))) {
-        if source(phase, dir)?.is_some() {
+        if parsed(phase, dir)?.is_some() {
             out.entry(phase.to_owned()).or_default().push((rel.to_owned(), export.to_owned()));
         }
     }
@@ -291,6 +308,7 @@ impl Batch {
     pub fn enter() -> Batch {
         *BATCH.lock().expect("the batch's phase runs") = Some(BatchRuns::new());
         *BATCH_PHASES.lock().expect("the batch's phase runs") = Some(Default::default());
+        super::session::batch_begins();
         Batch(super::UnderWay::enter(), Reading::enter())
     }
 
@@ -498,8 +516,8 @@ fn run_phase(prog: &Program, name: &str, reads: &[(String, String)], site: &Site
 /// (tsx/names.rerail, by TypeScript's and Vue's) resolves over the reader's documents (decision 0665). The reader's
 /// dialect is in the options both runs share.
 fn phase_program(prog: &Program, name: &str, reads: &[(String, String)], dir: Option<&Path>) -> Result<(String, Program, Program)> {
-    let src = source(name, dir)?.expect("a phase program");
-    let program = crate::code_rule_dsl::logic::rr::parse(&src)?;
+    let read = parsed(name, dir)?.expect("a phase program");
+    let (src, program) = (read.0.clone(), read.1.clone());
     checked(prog, name, &program, reads, dir)?;
     let mut handed = program.clone();
     if !handed.settings.iter().any(|(k, _)| k == "language")
@@ -795,8 +813,8 @@ fn loads_documents(program: &Program, dir: Option<&Path>, seen: &mut BTreeSet<St
         if !seen.insert(name.clone()) {
             continue;
         }
-        let src = source(&name, dir)?.expect("a phase program");
-        if loads_documents(&crate::code_rule_dsl::logic::rr::parse(&src)?, dir, seen)? {
+        let read = parsed(&name, dir)?.expect("a phase program");
+        if loads_documents(&read.1, dir, seen)? {
             return Ok(true);
         }
     }

@@ -793,3 +793,26 @@ fn a_session_derives_the_reach_index_again_when_cycles_and_connections_change() 
     drop(session);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A session's phase runs make the exports its readers read in this batch and the one before: an export no reader read
+/// since (its rule turned off) is no longer made, and another session keeps its own.
+#[test]
+fn a_phases_exports_are_those_its_readers_read_since_the_last_batch() {
+    let base = crate::code_rule_dsl::fixtures::temp().with_extension("session-phase-exports");
+    let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<std::collections::BTreeSet<String>>();
+    let phase = [7; 32];
+    let session = start(&base.join("session")).unwrap();
+    batch_begins();
+    assert_eq!(phase_exports(phase, &set(&["def"])), set(&["def"]));
+    assert_eq!(phase_exports(phase, &set(&["tagged"])), set(&["def", "tagged"]), "a batch's readers' exports together");
+    batch_begins();
+    assert_eq!(phase_exports(phase, &set(&["def"])), set(&["def", "tagged"]), "the last batch's readers' too");
+    batch_begins();
+    assert_eq!(phase_exports(phase, &set(&["def"])), set(&["def"]), "`tagged`, read by no reader since, is gone");
+    let other = start(&base.join("other")).unwrap();
+    assert_eq!(phase_exports(phase, &set(&["tagged"])), set(&["tagged"]), "another session's are its own");
+    drop(other);
+    drop(session);
+    assert_eq!(phase_exports(phase, &set(&["tagged"])), set(&["tagged"]), "no session: the reader's alone");
+    let _ = std::fs::remove_dir_all(&base);
+}

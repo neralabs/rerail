@@ -345,3 +345,37 @@ anc(s, a) :- anc(s, b), p1__base(b, a).
             assert!(library.contains(language), "{language} is the library's: {library:?}");
         }
     }
+
+    /// A session keeps a phase program read and lowered while its file reads as it did (decision 0729): its runs after
+    /// an edit of the phase program read the edited program, a session's run reads what a run of no session reads.
+    #[test]
+    fn a_sessions_phase_program_is_read_again_once_its_file_changed() {
+        let dir = crate::code_rule_dsl::fixtures::temp().with_extension("phases-kept");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (src, phases) = (dir.join("src"), dir.join("phases"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&phases).unwrap();
+        std::fs::write(src.join("a.py"), "def f():\n    return 1\n").unwrap();
+        let phase = |prefix: &str| format!("#include \"core.rerail\"\n.phase p1\n.export def\n.decl def(s: symbol)\ndef(@cat(\"{prefix}\", x)) :- kind(n, \"function_definition\"), field(n, \"name\", i), text(i, x).\n");
+        std::fs::write(phases.join("p1.rerail"), phase("alpha")).unwrap();
+        let out = dir.join("out");
+        crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+        let options = serde_json::json!({ "phase_dir": phases.to_string_lossy() });
+        let text = crate::code_rule_dsl::logic::rr::print(&crate::code_rule_dsl::logic::rr::parse(".decl p1__def(s: symbol)\n.decl r(s: symbol)\nr(s) :- p1__def(s).\n.output r\n").unwrap()).unwrap();
+        let run = || {
+            crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[&text], &src, None, &out, "program", Binding::Cpu, 1 << 18, &Default::default(), &options).unwrap();
+            crate::code_rule_dsl::logic::plan::output::shown(&out, "r").unwrap()
+        };
+        let session = crate::code_rule_dsl::logic::plan::corpus::session::start(&dir.join("session")).unwrap();
+        let first = run();
+        assert_eq!(run(), first, "the kept phase program, the same rows");
+        std::fs::write(phases.join("p1.rerail"), phase("omega_edited")).unwrap();
+        let edited = run();
+        drop(session);
+        let fresh = run();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(first.len() == 1 && first[0].concat().contains("alpha"), "the first phase program's rows: {first:?}");
+        let edited_text = edited.iter().map(|r| r.concat()).collect::<String>();
+        assert!(edited.len() == 1 && edited_text.contains("omega") && !edited_text.contains("alpha"), "the edited phase program's rows: {edited:?}");
+        assert_eq!(fresh, edited, "a run of no session reads the same");
+    }

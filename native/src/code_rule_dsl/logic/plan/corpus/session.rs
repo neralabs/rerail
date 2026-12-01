@@ -56,17 +56,34 @@ pub struct Handle {
     generation: u64,
     session: Arc<parking_lot::Mutex<Session>>,
     /// The exports each phase's readers in this session's runs read (`phases::run_phase`, decision 0728), by the
-    /// phase's key: a run of a batch makes them all at once, so the next batch's runs of it are one run of one program.
-    /// Outside the lock: a phase runs inside its reader's run, which holds it.
-    phase_exports: Arc<Mutex<std::collections::HashMap<[u8; 32], std::collections::BTreeSet<String>>>>,
+    /// phase's key, each with the last batch that read it: a run of a batch makes them all at once, so the next batch's
+    /// runs of it are one run of one program. Outside the lock: a phase runs inside its reader's run, which holds it.
+    phase_exports: Arc<Mutex<PhaseExports>>,
     /// Each policy text's grouping (`rr::grouping`, decision 0728), by the text's digest, with the library files it
     /// includes as they read: a resident session's every check groups the same policies. The session's, so it goes
     /// with it.
     groupings: Arc<Mutex<std::collections::HashMap<[u8; 32], KeptGrouping>>>,
+    /// Each phase program's text and program (`phases::parsed`, decision 0729), by its file, with the files it reads
+    /// as they read: each of a check's programs read and lowered the phase programs it reads again.
+    phases: Arc<Mutex<std::collections::HashMap<PathBuf, KeptPhase>>>,
 }
 
 /// A policy text's grouping as a session keeps it: the library files it includes, as they read, and the grouping.
 pub(in crate::code_rule_dsl) type KeptGrouping = (Vec<crate::code_rule_dsl::logic::rr::LibraryFile>, crate::code_rule_dsl::logic::rr::Grouping);
+
+/// A phase program's text and program, as `phases::parsed` reads them.
+pub(in crate::code_rule_dsl) type PhaseProgram = Arc<(String, crate::code_rule_dsl::logic::front::Program)>;
+
+/// A phase program as a session keeps it: the files it reads, as they read, and its text and program.
+type KeptPhase = (Vec<crate::code_rule_dsl::logic::rr::LibraryFile>, PhaseProgram);
+
+/// The exports a session's phases' readers read (`phase_exports`): the batches begun so far, and by phase, each export
+/// with the last batch that read it.
+#[derive(Default)]
+struct PhaseExports {
+    batch: u64,
+    by_phase: std::collections::HashMap<[u8; 32], std::collections::BTreeMap<String, u64>>,
+}
 
 impl Handle {
     /// A new session, its store in `dir`.
@@ -85,7 +102,7 @@ impl Handle {
             stats: Mutex::new(Default::default()),
             connections: Arc::new(parking_lot::Mutex::new(super::connections::Connections::kept())),
         };
-        Ok(Handle { generation, session: Arc::new(parking_lot::Mutex::new(session)), phase_exports: Default::default(), groupings: Default::default() })
+        Ok(Handle { generation, session: Arc::new(parking_lot::Mutex::new(session)), phase_exports: Default::default(), groupings: Default::default(), phases: Default::default() })
     }
 
     /// Makes the corpus runs this thread starts, until the guard is dropped, this session's runs.
@@ -152,13 +169,23 @@ pub(super) fn generation() -> Option<u64> {
 }
 
 /// The exports the phase `phase` names (`phases::Shared`) is to run with in this thread's session: `wanted`, and those
-/// its runs' readers read before, `wanted` now among them. `wanted` alone outside a session (or in a full run).
-pub(super) fn phase_exports(phase: [u8; 32], wanted: &std::collections::BTreeSet<String>) -> std::collections::BTreeSet<String> {
+/// its runs' readers read in this batch or the one before (`batch_begins`), `wanted` now among them: an export no
+/// reader read since (its rule turned off) is no longer made. `wanted` alone outside a session (or in a full run).
+pub fn phase_exports(phase: [u8; 32], wanted: &std::collections::BTreeSet<String>) -> std::collections::BTreeSet<String> {
     let Some(handle) = generation().and_then(|_| BOUND.with(|b| b.borrow().clone())) else { return wanted.clone() };
     let mut kept = handle.phase_exports.lock().expect("the session's phase exports");
-    let exports = kept.entry(phase).or_default();
-    exports.extend(wanted.iter().cloned());
-    exports.clone()
+    let batch = kept.batch;
+    let exports = kept.by_phase.entry(phase).or_default();
+    exports.extend(wanted.iter().map(|e| (e.clone(), batch)));
+    exports.retain(|_, read| *read + 1 >= batch);
+    exports.keys().cloned().collect()
+}
+
+/// A batch of this thread's session begins (`phases::Batch`): the exports its phases' readers read are counted from it.
+pub fn batch_begins() {
+    if let Some(handle) = BOUND.with(|b| b.borrow().clone()) {
+        handle.phase_exports.lock().expect("the session's phase exports").batch += 1;
+    }
 }
 
 /// The grouping this thread's session keeps for the policy text of digest `key`, where `fresh` takes it (its library
@@ -177,6 +204,22 @@ pub(in crate::code_rule_dsl) fn keep_grouping(key: [u8; 32], grouping: KeptGroup
             kept.clear();
         }
         kept.insert(key, grouping);
+    }
+}
+
+/// The phase program of file `path` this thread's session keeps, where every file it read reads as it did; `None`
+/// outside a session (or in a full run).
+pub(super) fn kept_phase(path: &Path) -> Option<PhaseProgram> {
+    let handle = generation().and_then(|_| BOUND.with(|b| b.borrow().clone()))?;
+    let kept = handle.phases.lock().expect("the session's phase programs");
+    let (files, program) = kept.get(path)?;
+    files.iter().all(|file| crate::code_rule_dsl::logic::rr::LibraryFile::now(&file.path) == *file).then(|| Arc::clone(program))
+}
+
+/// Keeps the phase program of file `path`, which read `files`, in this thread's session, if any.
+pub(super) fn keep_phase(path: PathBuf, files: Vec<crate::code_rule_dsl::logic::rr::LibraryFile>, program: PhaseProgram) {
+    if let Some(handle) = generation().and_then(|_| BOUND.with(|b| b.borrow().clone())) {
+        handle.phases.lock().expect("the session's phase programs").insert(path, (files, program));
     }
 }
 
