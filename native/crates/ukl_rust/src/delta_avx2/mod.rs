@@ -95,6 +95,8 @@ mod intern_intern_hash_items;
 mod intern_intern_hash;
 mod intern_intern_scan_items;
 mod intern_intern_scan;
+mod intern_names_find_items;
+mod intern_names_find;
 mod trace_delta_batch_in;
 mod trace_delta_batch_out;
 mod trace_consolidate_sort_items;
@@ -196,7 +198,7 @@ pub const PROGRAMS: [u64; 10] = [
     0xf8cf8f005ecde218, // drop
     0x60ad9cc79de7da65, // semi
     0xa833fffd63e57e55, // k0
-    0x6a14e66ee0027a4c, // intern
+    0x242c240d71dff872, // intern
     0x90c7a3ebee31d4a0, // trace
     0x323ead2e64f35039, // house
     0x0fd1d44a628acdbb, // refs
@@ -278,13 +280,15 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("k0_pass_header_items", k0_k0_pass_header_items::k0_pass_header_items_w8 as Kernel),
             ("k0_pass_header", k0_k0_pass_header::k0_pass_header_w8 as Kernel),
         ],
-        0x6a14e66ee0027a4c => vec![
+        0x242c240d71dff872 => vec![
             ("delta_batch_in", intern_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", intern_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("intern_hash_items", intern_intern_hash_items::intern_hash_items_w8 as Kernel),
             ("intern_hash", intern_intern_hash::intern_hash_w8 as Kernel),
             ("intern_scan_items", intern_intern_scan_items::intern_scan_items_w8 as Kernel),
             ("intern_scan", intern_intern_scan::intern_scan_w8 as Kernel),
+            ("names_find_items", intern_names_find_items::names_find_items_w8 as Kernel),
+            ("names_find", intern_names_find::names_find_w8 as Kernel),
         ],
         0x90c7a3ebee31d4a0 => vec![
             ("delta_batch_in", trace_delta_batch_in::delta_batch_in_w8 as Kernel),

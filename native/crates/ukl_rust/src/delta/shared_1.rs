@@ -7,6 +7,45 @@ use core::arch::aarch64::*;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use super::shared::*;
 
+/// `atoms_put`.
+pub(super) unsafe fn i00335f9ae84e1024(l: &Launch, lid0: u32, x0: *const u8, x1: *const u8) -> R<2> {
+	let mut x3 = Z2;
+	let mut x2 = Z4;
+	let mut live = splat(u32::MAX);
+	let mut res = Z2;
+	x2 = i783b7f0ee032e565(l, lid0, splat(u32::MAX), x1);
+	x3 = ie69e4b38b9e0f029(l, lid0, splat(u32::MAX), x0, x1, x2);
+	let t0 = splat(4294967295u32);
+	let t1 = cne_r(x3, t0);
+	let mut t2 = Z2;
+	let t3 = !t1;
+	{
+		t2 = bsl_r(t1, x3, t2);
+	}
+	if any(&t3) {
+		let t4: R<2>;
+		let t5 = bits(&t3);
+		if t5.count_ones() <= 2 {
+			let t6 = words4(x2);
+			let mut t7 = [0u32; 8];
+			let mut t8 = t5;
+			while t8 != 0 {
+				let j = t8.trailing_zeros() as usize;
+				t8 &= t8 - 1;
+				let t9 = ie5a5ba579c26667e(l, lid0, x0, x1, (t6[8 + j] as u64) << 32 | t6[j] as u64);
+				t7[j] = t9;
+			}
+			t4 = regs2(t7);
+		} else {
+			let t10 = ic0f93e5dca216696(l, lid0, t3, x0, x1, x2);
+			t4 = splat(t10);
+		}
+		t2 = bsl_r(t3, t4, t2);
+	}
+	res = t2;
+	return res;
+}
+
 /// `clif_rel_len`.
 pub(super) unsafe fn i00e4ed150a744ef1(l: &Launch, lid0: u32, k: R<2>, x0: R<4>, x1: u32) -> R<2> {
 	let mut x2: u32 = 0;

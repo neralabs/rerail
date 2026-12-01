@@ -26,6 +26,7 @@ mod shared_17;
 mod shared_18;
 mod shared_19;
 mod shared_20;
+mod shared_21;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_cache_open_open_items;
@@ -95,6 +96,8 @@ mod intern_intern_hash_items;
 mod intern_intern_hash;
 mod intern_intern_scan_items;
 mod intern_intern_scan;
+mod intern_names_find_items;
+mod intern_names_find;
 mod trace_delta_batch_in;
 mod trace_delta_batch_out;
 mod trace_consolidate_sort_items;
@@ -196,7 +199,7 @@ pub const PROGRAMS: [u64; 10] = [
     0x5e183e2ec9807eca, // drop
     0x2f50673a09258beb, // semi
     0x5e7d46e917ad6307, // k0
-    0x8e8b2f895060f852, // intern
+    0xc8af893e48553ebc, // intern
     0x9ccdc4f07d1aa92a, // trace
     0x107c09f3047c64c7, // house
     0xd934636f8bbbe1b1, // refs
@@ -278,13 +281,15 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("k0_pass_header_items", k0_k0_pass_header_items::k0_pass_header_items_w16 as Kernel),
             ("k0_pass_header", k0_k0_pass_header::k0_pass_header_w16 as Kernel),
         ],
-        0x8e8b2f895060f852 => vec![
+        0xc8af893e48553ebc => vec![
             ("delta_batch_in", intern_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", intern_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("intern_hash_items", intern_intern_hash_items::intern_hash_items_w16 as Kernel),
             ("intern_hash", intern_intern_hash::intern_hash_w16 as Kernel),
             ("intern_scan_items", intern_intern_scan_items::intern_scan_items_w16 as Kernel),
             ("intern_scan", intern_intern_scan::intern_scan_w16 as Kernel),
+            ("names_find_items", intern_names_find_items::names_find_items_w16 as Kernel),
+            ("names_find", intern_names_find::names_find_w16 as Kernel),
         ],
         0x9ccdc4f07d1aa92a => vec![
             ("delta_batch_in", trace_delta_batch_in::delta_batch_in_w16 as Kernel),
