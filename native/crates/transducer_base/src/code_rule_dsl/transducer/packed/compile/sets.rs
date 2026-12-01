@@ -940,13 +940,14 @@ impl Reader<'_> {
                 let of = self.row(of);
                 let mut bits = rerail_blocks::vector![0_u64; words];
                 // One pass in preorder, each node's parent the subtree open around it: no parent is searched for.
-                for (node, parent) in (0..self.tape.transducer_len() as u32).zip(self.tape.transducer_parents()) {
-                    let Some(parent) = parent else { continue };
-                    if !has(&of, node) || (*named && self.flags()[node as usize] & NAMED == 0) {
-                        continue;
+                let flags = self.flags();
+                self.tape.transducer_each_parent(|node, parent| {
+                    let Some(parent) = parent else { return };
+                    if !has(&of, node) || (*named && flags[node as usize] & NAMED == 0) {
+                        return;
                     }
                     put(&mut bits, parent);
-                }
+                });
                 bits
             }
             Set::Descendant { named, of } => {

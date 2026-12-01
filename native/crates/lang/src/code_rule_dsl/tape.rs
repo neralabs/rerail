@@ -2564,19 +2564,12 @@ impl TapeDoc {
         self.t().parent(node as usize).map(|p| p as u32)
     }
 
-    /// Each node's parent, in preorder, from the subtrees open around it: a pass that reads no parent, where
-    /// `transducer_parent` reads one (a search back over the sizes, decision 0293).
-    pub fn transducer_parents(&self) -> impl Iterator<Item = Option<u32>> + '_ {
-        let t = self.t();
-        let mut open: Vec<(u32, usize)> = Vec::new();
-        (0..t.len()).map(move |i| {
-            while open.last().is_some_and(|&(_, end)| end <= i) {
-                open.pop();
-            }
-            let parent = open.last().map(|&(p, _)| p);
-            open.push((i as u32, t.subtree_end(i)));
-            parent
-        })
+    /// Each node and its parent, in preorder, `f(node, parent)`, by the tape's own pass (`Tape::each_parent`, the
+    /// format dispatched once): format 16's from the subtrees open around it, reading no parent where
+    /// `transducer_parent` reads one (a search back over the sizes, decision 0293); format 17's from its stored steps,
+    /// a group at a time (AD-009).
+    pub fn transducer_each_parent(&self, mut f: impl FnMut(u32, Option<u32>)) {
+        rerail_tape_format::with_tape!(self.t(), |t| t.each_parent(0, t.len(), |i, p| f(i as u32, p.map(|p| p as u32))))
     }
 
     /// The node's children, in order.

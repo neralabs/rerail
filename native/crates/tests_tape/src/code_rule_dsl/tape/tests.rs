@@ -7647,11 +7647,12 @@ fn a_node_reached_without_its_parent_reads_the_kept_parents() {
     );
     const NONE: u32 = u32::MAX;
     let (_, tape, _, _) = fixture(&source, GrammarDialect::Python);
-    // The tree's parents, from the subtrees open around each node: a pass that keeps none.
-    let parents: Vec<u32> = tape
-        .transducer_parents()
-        .map(|parent| parent.unwrap_or(NONE))
-        .collect();
+    // The tree's parents, by the tape's own pass in preorder (`transducer_each_parent`).
+    let mut parents: Vec<u32> = Vec::new();
+    tape.transducer_each_parent(|node, parent| {
+        assert_eq!(node as usize, parents.len(), "in preorder");
+        parents.push(parent.unwrap_or(NONE));
+    });
     let id = |node: TapeNode<'_>| node.node_id() as u32;
     let walked: Vec<TapeNode<'_>> = tape.root_node().dfs().collect();
     assert_eq!(

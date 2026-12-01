@@ -38,7 +38,21 @@ at write time, on the CPU, where every writer of the product runs.
 - **Device (UKL)**: `<ukl/reads/tape_f17.h>`, by hand (decision 0524), the same reads; the public reads and the
   generated view reads send a format 17 view to them. The label passes read a format 17 node's parent in one read.
 
-### 3. GPUs write format 17
+### 3. The engine uses what format 17 holds
+
+- **Lines**: a node's line is its held line where its tape holds line groups (17, 17l): the views' `line` and `Loc`
+  reads (`Tape::held_line`; not for a span placed in a host), the facts' `start_line` and the first syntax error's
+  line. Else the newline index, as before. (The lab, AD-009: a node's line 44.4 → 6.28 ns.)
+- **Places**: the views' `place_by` and the JIT's and device's `tape_place` read the held place first (17p, 17).
+- **Parents in order**: `TapeDoc::transducer_each_parent` replaces the iterator `transducer_parents`: the format
+  dispatched once, then the tape's own `each_parent` (format 17's stored steps, a group at a time). Its callers: the
+  packed syntax columns (rules, d_relational), the workspace's facts, the transducer's child sets and the label
+  passes' nesting bound. (The lab: 4.63 → 1.44 ns a node.)
+- **Kinds**: the engine's kind selection already took `match_groups(_in)` (AD-009).
+- **Formats tested**: every `F16Z_FORMAT` test is "16z sets up its cache, else read in place", right for 17. The
+  Metal backend's `reads_z` no longer builds 16z's reads for a batch of 17 tapes alone.
+
+### 4. GPUs write format 17
 
 The user's requirement for every tape the GPU writes. No GPU tape writer runs on this branch: JSON's tier 2 on the
 device (`<ukl/t2_phases.h>`, decision 0726) was deleted at 2ca1c112ad, and the device's ops writer (`<ukl/writer.h>`)

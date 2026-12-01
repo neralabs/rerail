@@ -171,7 +171,7 @@ fn scan_kfe<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     (h, c.n() as u64)
 }
 
-/// Each node's parent (`transducer_parents`), by `each_parent`: format 16's subtrees open around it, format 17's
+/// Each node's parent (`TapeDoc::transducer_each_parent`), by `each_parent`: format 16's subtrees open around it, format 17's
 /// groups (AD-009).
 fn scan_parents<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     let mut h = 0;

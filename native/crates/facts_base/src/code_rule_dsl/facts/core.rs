@@ -889,7 +889,7 @@ impl std::ops::Deref for FactsIn<'_> {
 impl<'a> FactsIn<'a> {
     #[cfg_attr(feature = "tape-reads", track_caller)]
     pub fn start_line(&self, id: u32) -> u32 {
-        self.lines.line(self.start(id) as usize) as u32 + 1
+        on_tape!(self, |t| t.held_line(id as usize)).map_or_else(|| self.lines.line(self.start(id) as usize) as u32, |k| k) + 1
     }
     /// The tape's codes (its table's numbers, what `kind` and `field` read a node's of): none without a tape.
     pub fn code_count(&self) -> usize {
