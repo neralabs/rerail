@@ -143,6 +143,31 @@ fn a_description_is_kept_while_the_files_it_read_hold() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Decision 0724 §6: the images a describe keeps (its files' graphs, their modules, their descriptions) join one run's
+/// waves, so the image store takes them in a few transactions, not one each: a cold Python pack's 1,077 commits grew
+/// the store's WAL to 25 MB, whose checkpoints the describe then waited for. A read of a key the wave still holds seals
+/// it (decision 0306), so there are a few; the store is the process's, which the tests beside this one write too, so
+/// the bound is a share of the images, not a count.
+#[test]
+fn a_describe_keeps_its_images_in_a_few_transactions() {
+    let files: Vec<(String, String)> = (0..12).map(|k| (format!("r{k}.rerail"), SHOUT.replace("rr-host-shout", &format!("rr-host-shout-{k}")))).collect();
+    let mut written: Vec<(&str, &str)> = files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
+    written.push(("lib/calls.rerail", CALLS));
+    let root = folder("rr-host-describe-waves", &written);
+    // Held through the describe, so its writer lives on: `written` waits for every wave the describe sealed.
+    let store = crate::code_rule_dsl::logic::rr::images::store().expect("the image store");
+    store.written().expect("the writes before");
+    let before = store.written_so_far();
+    let rows = describe::describe(&files.iter().map(|(name, _)| root.join(name)).collect::<Vec<_>>());
+    store.written().expect("the describe's writes");
+    let after = store.written_so_far();
+    let _ = std::fs::remove_dir_all(&root);
+    let (jobs, transactions) = (after.jobs - before.jobs, after.batches - before.batches);
+    assert!(rows.iter().all(|row| row["ok"] == true), "{rows:#?}");
+    assert!(jobs >= 24, "a graph and a description kept for each of the 12 files: {jobs} jobs");
+    assert!(transactions * 2 < jobs, "{transactions} transactions for {jobs} images");
+}
+
 #[test]
 fn a_run_goes_on_past_a_policy_that_fails_and_spans_each_finding() {
     let root = folder("rr-host-run", &[("src/text.py", MULTI_BYTE), ("src/call.py", MULTI_LINE)]);

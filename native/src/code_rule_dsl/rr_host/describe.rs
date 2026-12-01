@@ -16,7 +16,13 @@ use std::sync::Arc;
 
 /// One row per path, in order: the file described, or why it is not. The files are described as jobs on the one pool,
 /// as many at once as it has threads (a pack's 538 files took 15 s one after another, 5 s on 4 threads).
+///
+/// Every image the call keeps (phase 0's graphs, the modules' images, the descriptions) joins one run's waves
+/// (decision 0724 §6): outside a run each was a transaction of its own, and a cold Python pack's 1,077 small commits
+/// grew the image store's WAL to 25 MB, which its last handle checkpointed twice (after the graphs, and at the end):
+/// 6.3 s of a 13.9 s describe on 2 cores, waited for on the calling thread.
 pub fn describe(paths: &[PathBuf]) -> Vec<Value> {
+    let waves = crate::content_store::write_back::run_waves();
     let graphs = graphs(paths);
     let images = Descriptions::open();
     let rows: Vec<std::sync::OnceLock<Value>> = paths.iter().map(|_| std::sync::OnceLock::new()).collect();
@@ -32,7 +38,11 @@ pub fn describe(paths: &[PathBuf]) -> Vec<Value> {
             });
         }
     });
-    rows.into_iter().zip(paths).zip(graphs).map(|((slot, path), graph)| slot.into_inner().unwrap_or_else(|| row(&images, path, graph))).collect()
+    let described = rows.into_iter().zip(paths).zip(graphs).map(|((slot, path), graph)| slot.into_inner().unwrap_or_else(|| row(&images, path, graph))).collect();
+    // The last wave sealed, then the store's last handle let go: its writer takes the wave, and the checkpoint follows.
+    drop(waves);
+    drop(images);
+    described
 }
 
 /// The file `path` names as phase 0 seeds a program file (`rr::read_file`): canonical, and none for a JSON policy (read

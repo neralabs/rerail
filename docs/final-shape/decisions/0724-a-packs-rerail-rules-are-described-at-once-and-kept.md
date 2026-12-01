@@ -38,6 +38,15 @@ on the calling thread, 12 s of CPU. Each file was also read and typed through `c
 5. **A wait on a pool thread measures its stack on Linux too** (`exec::stack_low`, by `pthread_getattr_np`). A wait
    runs another job on its frames only with 4 MB of stack left. Linux had no measure, so every wait helped, and each
    job it ran could wait and help in turn, without bound.
+6. **A describe's images are one run's waves** (`describe` holds `write_back::run_waves` for the call). Outside a run
+   each kept image (a file's graph, a module, a description) was a wave of its own, one transaction each: a cold
+   Python describe committed 1,077 of them, which grew the image store's WAL to 25 MB, and the store's last handle
+   checkpointed it twice, once as phase 0's graphs closed it and once at the end: 2.9 s and 3.4 s of a 13.9 s
+   describe on 2 cores, on the calling thread, with the pool idle. Its writes to the image store were 24,778 calls,
+   52 MB. In one run's waves the same images take a few transactions, 1,871 write calls and 4.9 MB, each checkpoint a
+   few milliseconds, and the describe takes 7.6 s (one core: 14.6 s, from 20.8 s). With each write to the store made
+   0.5 ms slower (an `LD_PRELOAD` delay, standing for a slower file system), the cold describe took 20.0 s before and
+   8.6 s after. The same 1,077 images are kept under the same keys: a second process reads every description (0.13 s).
 
 ## Measured
 
@@ -72,7 +81,10 @@ took 9.0 to 9.7 s on 2 threads in other runs, and 4.8 s on 4. Every description 
 - The catalog's read of a pack after a daemon restart reads images: under 0.2 s for any shipped pack.
 - Python's cold read keeps the 30 s deadline, with less room on a loaded machine than the other packs; it is bound by
   what each file's read and type check is (each lowers the file with the library it reaches), not by how the files are
-  read.
+  read. Before (6), CI's Windows runners (4 cores, other test files' children beside it) went past the deadline in two
+  of three runs: a test file that reads the Python pack's catalog first (bandit-config.test.ts) took 34 to 39 s, against
+  10.5 s on Linux, and a pack read that way loaded 317 of its 538 rules. Each of the 1,077 commits and both 25 MB
+  checkpoints went through the Windows file system; with (6) they are 2 commits and two small checkpoints.
 - The `SIGSEGV` was not reproduced: five cold javascript describes beside each other at load 5 to 7, from the bundled
   child and from source. A pool thread of one cold javascript describe was seen 5 MB deep into its 16 MB stack (most
   runs: under 100 KB), with nothing on Linux to stop a wait's nested helps, which (5) bounds. After (1), the describe
