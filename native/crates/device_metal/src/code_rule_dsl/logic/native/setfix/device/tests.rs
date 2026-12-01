@@ -1629,6 +1629,8 @@ head v0 v2");
             // q(e, v) :- g(e), v = join s by i sep ", " : { p(e, i, s) }.  q(y, v) :- q(x, v), a(x, y).
             let join = format!("pos {g} v0\nstrjoin {pv} v0 _ _ 2:1 {by} x:{} v1\nhead v0 v1", hex(", "));
             let alias = format!("pos d0 v0 v1\npos {a} v0 v2\nhead v2 v1");
+            // The join alone (a stratum: its class, the fixes' "StrJoin"), then in its component.
+            for recursive in [false, true] {
             let mut got = Vec::new();
             for device in [false, true] {
                 let name = format!("strjoin_{}", if device { "dev" } else { "cpu" });
@@ -1637,13 +1639,19 @@ head v0 v2");
                 if device {
                     spec.push("device".into());
                 }
-                spec.extend(["rel q is empty".to_owned(), format!("seed 0 {}", hex(&join)), format!("join 0 0 {}", hex(&alias))]);
+                spec.extend(["rel q is empty".to_owned(), format!("seed 0 {}", hex(&join))]);
+                if recursive {
+                    spec.push(format!("join 0 0 {}", hex(&alias)));
+                }
                 super::super::open(&db, &spec.join("\n")).unwrap();
                 super::super::run(&db, &name, 0).unwrap();
                 if device {
                     let r = super::take_report().expect("a device report");
                     assert!(r.refused.is_none(), "dirty {dirty}, by {by}: a string join has a device form: {r:?}");
-                    if !dirty {
+                    if !recursive {
+                        assert!(r.classes == 1 && r.classes_refused.is_none(), "dirty {dirty}, by {by}: the join its class: {r:?}");
+                    }
+                    if recursive && !dirty {
                         assert!(!r.handed && r.rounds >= 2, "the component on the device: {r:?}");
                     }
                 }
@@ -1655,9 +1663,10 @@ head v0 v2");
                 assert_eq!(sorted.len(), rows.len(), "dirty {dirty}, device {device}: each row once");
                 got.push(sorted);
             }
-            assert!(got[0].len() > 2 * groups as usize, "the CPU's rows: {}", got[0].len());
+            assert!(got[0].len() > if recursive { 2 * groups as usize } else { groups as usize - 1 }, "the CPU's rows: {}", got[0].len());
             assert!(got[0].contains(&(0, String::new())), "a group of no parts has \"\"");
-            assert_eq!(got[1], got[0], "dirty {dirty}, by {by}: the device's joins are the CPU's");
+            assert_eq!(got[1], got[0], "dirty {dirty}, by {by}, recursive {recursive}: the device's joins are the CPU's");
+            }
             }
         }
     }

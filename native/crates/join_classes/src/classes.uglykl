@@ -8120,6 +8120,7 @@ UKL_DEFINE_KERNEL(classes, class_201,
 UKL_DEFINE_KERNEL(classes, class_206,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
@@ -8151,7 +8152,7 @@ UKL_DEFINE_KERNEL(classes, class_206,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -8170,6 +8171,7 @@ UKL_DEFINE_KERNEL(classes, class_206,
 UKL_DEFINE_KERNEL(classes, class_207,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
@@ -8202,7 +8204,7 @@ UKL_DEFINE_KERNEL(classes, class_207,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[3], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -8229,6 +8231,7 @@ UKL_DEFINE_KERNEL(classes, class_207,
 UKL_DEFINE_KERNEL(classes, class_208,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
@@ -8262,7 +8265,7 @@ UKL_DEFINE_KERNEL(classes, class_208,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = live && !cp_exists(&parts[1], (CPB)b1, s CPX_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         cp_probe_out(&parts[3], (CPB)b3, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
@@ -8293,8 +8296,10 @@ UKL_DEFINE_KERNEL(classes, class_209,
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                ROBUFFER, uint8_t,   b6,    "[its relation's block]",
                ROBUFFER, uint8_t,   b7,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b8,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[10]",
@@ -8333,7 +8338,7 @@ UKL_DEFINE_KERNEL(classes, class_209,
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = live && !cp_exists(&parts[3], (CPB)b3, s CPX_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[4], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[4], (CPB)b4, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = live && cp_text_op(&parts[5], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
@@ -8347,7 +8352,7 @@ UKL_DEFINE_KERNEL(classes, class_209,
         live = cp_probe_in(&parts[7], (CPB)b7, q, ctl, 3u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[7], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[8], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[8], (CPB)b8, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 8u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[9], live, s, tx, (CPB)atoms);
         cp_count(ctl, 9u, live, lane __UKL_ARGS);
@@ -8365,6 +8370,7 @@ UKL_DEFINE_KERNEL(classes, class_209,
 // Scan, Func, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_210,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[3]",
@@ -8394,7 +8400,7 @@ UKL_DEFINE_KERNEL(classes, class_210,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[2], live, s, tx, (CPB)atoms);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
@@ -8412,6 +8418,7 @@ UKL_DEFINE_KERNEL(classes, class_210,
 // Scan, Func, Filter, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_211,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
@@ -8441,7 +8448,7 @@ UKL_DEFINE_KERNEL(classes, class_211,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -8462,6 +8469,7 @@ UKL_DEFINE_KERNEL(classes, class_211,
 // Scan, Func, Filter, Probe, Emit: 3 phases.
 UKL_DEFINE_KERNEL(classes, class_212,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
@@ -8492,7 +8500,7 @@ UKL_DEFINE_KERNEL(classes, class_212,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -8518,6 +8526,7 @@ UKL_DEFINE_KERNEL(classes, class_212,
 // Scan, Func, Filter, Probe, Probe, Emit: 4 phases.
 UKL_DEFINE_KERNEL(classes, class_213,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
@@ -8549,7 +8558,7 @@ UKL_DEFINE_KERNEL(classes, class_213,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[2], live, s, &pr);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
@@ -8580,6 +8589,8 @@ UKL_DEFINE_KERNEL(classes, class_213,
 // Scan, Func, Func, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_214,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
@@ -8609,9 +8620,9 @@ UKL_DEFINE_KERNEL(classes, class_214,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -8629,6 +8640,8 @@ UKL_DEFINE_KERNEL(classes, class_214,
 // Scan, Func, Func, Filter, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_215,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
@@ -8658,9 +8671,9 @@ UKL_DEFINE_KERNEL(classes, class_215,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -8681,6 +8694,12 @@ UKL_DEFINE_KERNEL(classes, class_215,
 // Scan, Func, Func, Func, Func, Filter, Func, Func, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_216,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b4,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b6,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b7,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[9]",
@@ -8710,20 +8729,20 @@ UKL_DEFINE_KERNEL(classes, class_216,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[3], (CPB)b3, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[4], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[4], (CPB)b4, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[5], live, s, &pr);
         cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[6], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[6], (CPB)b6, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[7], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[7], (CPB)b7, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[8], live, s, tx, (CPB)atoms);
         cp_count(ctl, 8u, live, lane __UKL_ARGS);
@@ -8741,6 +8760,9 @@ UKL_DEFINE_KERNEL(classes, class_216,
 // Scan, Func, Func, Func, Probe, Probe, Probe, Emit: 5 phases.
 UKL_DEFINE_KERNEL(classes, class_217,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                ROBUFFER, uint8_t,   b5,    "[its relation's block]",
                ROBUFFER, uint8_t,   b6,    "[its relation's block]",
@@ -8773,11 +8795,11 @@ UKL_DEFINE_KERNEL(classes, class_217,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[3], (CPB)b3, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         cp_probe_out(&parts[4], (CPB)b4, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
@@ -8810,6 +8832,7 @@ UKL_DEFINE_KERNEL(classes, class_217,
 // Scan, Func, MadeText, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_218,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
@@ -8839,7 +8862,7 @@ UKL_DEFINE_KERNEL(classes, class_218,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[2], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
@@ -8859,6 +8882,7 @@ UKL_DEFINE_KERNEL(classes, class_218,
 // Scan, Func, MadeText, MadeText, MadeText, MadeText, MadeText, MadeText, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_219,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[9]",
@@ -8888,7 +8912,7 @@ UKL_DEFINE_KERNEL(classes, class_219,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[2], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
@@ -8918,6 +8942,7 @@ UKL_DEFINE_KERNEL(classes, class_219,
 // Scan, Func, TextIs, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_220,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
@@ -8947,7 +8972,7 @@ UKL_DEFINE_KERNEL(classes, class_220,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = live && cp_text_op(&parts[2], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
@@ -8967,6 +8992,7 @@ UKL_DEFINE_KERNEL(classes, class_220,
 // Scan, Pass, MadeText, MadeText, Func, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_222,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
@@ -9001,7 +9027,7 @@ UKL_DEFINE_KERNEL(classes, class_222,
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[3], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[4], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[4], (CPB)b4, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[5], live, s, tx, (CPB)atoms);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
@@ -9020,6 +9046,7 @@ UKL_DEFINE_KERNEL(classes, class_222,
 UKL_DEFINE_KERNEL(classes, class_223,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
@@ -9054,7 +9081,7 @@ UKL_DEFINE_KERNEL(classes, class_223,
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -9076,69 +9103,7 @@ UKL_DEFINE_KERNEL(classes, class_223,
 UKL_DEFINE_KERNEL(classes, class_224,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
-               RWBUFFER, uint8_t,   h,     "[the head's block]",
-               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
-               ROBUFFER, ClassPart, parts, "[8]",
-               RWBUFFER, int64_t,   q,     "[queues]",
-               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
-               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
-               RWBUFFER, uint32_t,  maps,  "[the heads' maps]",
-               RWBUFFER, uint32_t,  rnd,   "[the component's words]",
-               RWBUFFER, uint32_t,  tx,    "[the texts made]",
-               ROBUFFER, uint8_t,   atoms, "[the atoms' directory]",
-               UKL_BLOCKS8,
-               ROBUFFER, uint8_t,   autos, "[the automata]",
-               RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
-               SHARED,   uint32_t,  part,  JOIN_SGS,
-               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
-               SHARED,   uint32_t,  base,  1,
-               TGID0,    uint32_t,  g,     ,
-               LID0,     uint32_t,  l,     )
-{
-    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
-    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
-    int64_t s[CP_SLOTS];
-    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
-    bool live = false;
-    CPPass pr;
-    if (phase == 0u) {
-        live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
-        cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
-        cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
-    } else if (phase == 1u) {
-        live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
-        cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
-        cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
-        cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = cp_filter(&parts[3], live, s, &pr);
-        cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
-        cp_count(ctl, 3u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[4], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
-        cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        live = cp_filter(&parts[5], live, s, &pr);
-        cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
-        cp_count(ctl, 5u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[6], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
-        cp_count(ctl, 6u, live, lane __UKL_ARGS);
-        live = cp_head_texts(&parts[7], live, s, tx, (CPB)atoms);
-        cp_count(ctl, 7u, live, lane __UKL_ARGS);
-        cp_rows_out(&parts[7], live, s, q, ctl, 2u, l, lane, part, base);
-    } else if (phase == 2u) {
-        live = cp_distinct(&parts[7], (CPB)held, q, ctl, 2u, t, tab, s, lane CPX_ARGS __UKL_ARGS);
-        cp_count(ctl, 8u, live, lane __UKL_ARGS);
-        cp_emit(&parts[7], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
-    }
-    cp_finish(ctl, q, phase, 3u, l);
-}
-#endif
-
-#ifdef CLASS_225
-// Scan, Probe, Func, Filter, Probe, Filter, Probe, Emit: 5 phases.
-UKL_DEFINE_KERNEL(classes, class_225,
-               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
-               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                ROBUFFER, uint8_t,   b6,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
@@ -9175,7 +9140,73 @@ UKL_DEFINE_KERNEL(classes, class_225,
         live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
+        cp_count(ctl, 2u, live, lane __UKL_ARGS);
+        live = cp_filter(&parts[3], live, s, &pr);
+        cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
+        cp_count(ctl, 3u, live, lane __UKL_ARGS);
+        live = cp_func(&parts[4], (CPB)b4, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
+        cp_count(ctl, 4u, live, lane __UKL_ARGS);
+        live = cp_filter(&parts[5], live, s, &pr);
+        cp_passed(&parts[5], ctl, &pr, lane __UKL_ARGS);
+        cp_count(ctl, 5u, live, lane __UKL_ARGS);
+        live = cp_func(&parts[6], (CPB)b6, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
+        cp_count(ctl, 6u, live, lane __UKL_ARGS);
+        live = cp_head_texts(&parts[7], live, s, tx, (CPB)atoms);
+        cp_count(ctl, 7u, live, lane __UKL_ARGS);
+        cp_rows_out(&parts[7], live, s, q, ctl, 2u, l, lane, part, base);
+    } else if (phase == 2u) {
+        live = cp_distinct(&parts[7], (CPB)held, q, ctl, 2u, t, tab, s, lane CPX_ARGS __UKL_ARGS);
+        cp_count(ctl, 8u, live, lane __UKL_ARGS);
+        cp_emit(&parts[7], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
+    }
+    cp_finish(ctl, q, phase, 3u, l);
+}
+#endif
+
+#ifdef CLASS_225
+// Scan, Probe, Func, Filter, Probe, Filter, Probe, Emit: 5 phases.
+UKL_DEFINE_KERNEL(classes, class_225,
+               ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b4,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b6,    "[its relation's block]",
+               RWBUFFER, uint8_t,   h,     "[the head's block]",
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, parts, "[8]",
+               RWBUFFER, int64_t,   q,     "[queues]",
+               RWBUFFER, uint32_t,  tab,   "[the distinct rows' table]",
+               RWBUFFER, uint32_t,  ctl,   "[CTL_WORDS]",
+               RWBUFFER, uint32_t,  maps,  "[the heads' maps]",
+               RWBUFFER, uint32_t,  rnd,   "[the component's words]",
+               RWBUFFER, uint32_t,  tx,    "[the texts made]",
+               ROBUFFER, uint8_t,   atoms, "[the atoms' directory]",
+               UKL_BLOCKS8,
+               ROBUFFER, uint8_t,   autos, "[the automata]",
+               RWBUFFER, uint8_t,   vc,    "[the store's one rolling cache]",
+               SHARED,   uint32_t,  part,  JOIN_SGS,
+               SHARED,   uint32_t,  rxs,   JOIN_SGS * CP_RX_WORDS,
+               SHARED,   uint32_t,  base,  1,
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t t = g * JOIN_TG + l, lane = l % UKL_SIMD_WIDTH;
+    uint32_t phase = ukl_atomic_poll(&ctl[CTL_PHASE]);
+    int64_t s[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = 0;
+    bool live = false;
+    CPPass pr;
+    if (phase == 0u) {
+        live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
+        cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
+        cp_count(ctl, 0u, live, lane __UKL_ARGS);
+        cp_probe_out(&parts[1], (CPB)b1, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
+    } else if (phase == 1u) {
+        live = cp_probe_in(&parts[1], (CPB)b1, q, ctl, 1u, t, s, &pr CPX_ARGS);
+        cp_passed(&parts[1], ctl, &pr, lane __UKL_ARGS);
+        cp_count(ctl, 1u, live, lane __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);
@@ -9210,6 +9241,7 @@ UKL_DEFINE_KERNEL(classes, class_225,
 UKL_DEFINE_KERNEL(classes, class_226,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b5,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[7]",
@@ -9249,7 +9281,7 @@ UKL_DEFINE_KERNEL(classes, class_226,
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[4], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[5], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[5], (CPB)b5, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[6], live, s, tx, (CPB)atoms);
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
@@ -9268,6 +9300,7 @@ UKL_DEFINE_KERNEL(classes, class_226,
 UKL_DEFINE_KERNEL(classes, class_227,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b8,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[10]",
@@ -9313,7 +9346,7 @@ UKL_DEFINE_KERNEL(classes, class_227,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[7], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[8], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[8], (CPB)b8, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 8u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[9], live, s, tx, (CPB)atoms);
         cp_count(ctl, 9u, live, lane __UKL_ARGS);
@@ -9333,6 +9366,7 @@ UKL_DEFINE_KERNEL(classes, class_228,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                ROBUFFER, uint8_t,   b5,    "[its relation's block]",
                ROBUFFER, uint8_t,   b7,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
@@ -9371,7 +9405,7 @@ UKL_DEFINE_KERNEL(classes, class_228,
         live = cp_probe_in(&parts[2], (CPB)b2, q, ctl, 1u, t, s, &pr CPX_ARGS);
         cp_passed(&parts[2], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[3], (CPB)b3, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[4], live, s, &pr);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -9461,6 +9495,9 @@ UKL_DEFINE_KERNEL(classes, class_234,
 // Scan, Func, Func, Func, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_235,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
@@ -9490,11 +9527,11 @@ UKL_DEFINE_KERNEL(classes, class_235,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[3], (CPB)b3, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[4], live, s, tx, (CPB)atoms);
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
@@ -9512,6 +9549,8 @@ UKL_DEFINE_KERNEL(classes, class_235,
 // Scan, Func, Func, Pass, MadeText, MadeText, MadeText, TextIs, MadeText, MadeText, TextIs, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_236,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[12]",
@@ -9541,9 +9580,9 @@ UKL_DEFINE_KERNEL(classes, class_236,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[4], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
@@ -9576,6 +9615,8 @@ UKL_DEFINE_KERNEL(classes, class_236,
 // Scan, Func, Func, TextOp, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_237,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
@@ -9605,9 +9646,9 @@ UKL_DEFINE_KERNEL(classes, class_237,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = live && cp_text_op(&parts[3], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -9627,6 +9668,7 @@ UKL_DEFINE_KERNEL(classes, class_237,
 // Scan, Func, Probe, Emit: 3 phases.
 UKL_DEFINE_KERNEL(classes, class_238,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
@@ -9657,7 +9699,7 @@ UKL_DEFINE_KERNEL(classes, class_238,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
@@ -9680,6 +9722,7 @@ UKL_DEFINE_KERNEL(classes, class_238,
 // Scan, Func, Probe, Filter, Probe, Emit: 4 phases.
 UKL_DEFINE_KERNEL(classes, class_239,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b4,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
@@ -9711,7 +9754,7 @@ UKL_DEFINE_KERNEL(classes, class_239,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
@@ -9742,6 +9785,7 @@ UKL_DEFINE_KERNEL(classes, class_239,
 // Scan, Func, Probe, Probe, Emit: 4 phases.
 UKL_DEFINE_KERNEL(classes, class_240,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
@@ -9773,7 +9817,7 @@ UKL_DEFINE_KERNEL(classes, class_240,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
@@ -9801,6 +9845,7 @@ UKL_DEFINE_KERNEL(classes, class_240,
 // Scan, Func, Probe, Probe, Filter, Emit: 4 phases.
 UKL_DEFINE_KERNEL(classes, class_241,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b1,    "[its relation's block]",
                ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
@@ -9832,7 +9877,7 @@ UKL_DEFINE_KERNEL(classes, class_241,
         live = cp_scan(&parts[0], (CPB)b0, t, s, &pr CPX_ARGS);
         cp_passed(&parts[0], ctl, &pr, lane __UKL_ARGS);
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[1], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[1], (CPB)b1, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         cp_probe_out(&parts[2], (CPB)b2, live, s, q, ctl, 1u, l, lane, part, base CPX_ARGS);
     } else if (phase == 1u) {
@@ -10018,6 +10063,7 @@ UKL_DEFINE_KERNEL(classes, class_252,
 // Scan, MadeText, Func, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_253,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
@@ -10049,7 +10095,7 @@ UKL_DEFINE_KERNEL(classes, class_253,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[1], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -10178,6 +10224,7 @@ UKL_DEFINE_KERNEL(classes, class_284,
 // Scan, Map, Func, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_285,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[4]",
@@ -10209,7 +10256,7 @@ UKL_DEFINE_KERNEL(classes, class_285,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         if (live) cp_map(&parts[1], s);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_head_texts(&parts[3], live, s, tx, (CPB)atoms);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
@@ -10280,6 +10327,7 @@ UKL_DEFINE_KERNEL(classes, class_286,
 UKL_DEFINE_KERNEL(classes, class_287,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
                ROBUFFER, uint8_t,   b1,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b3,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[6]",
@@ -10316,7 +10364,7 @@ UKL_DEFINE_KERNEL(classes, class_287,
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[2], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[3], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[3], (CPB)b3, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[4], live, s, &pr);
         cp_passed(&parts[4], ctl, &pr, lane __UKL_ARGS);
@@ -10337,6 +10385,7 @@ UKL_DEFINE_KERNEL(classes, class_287,
 // Scan, MadeText, Func, Filter, Emit: 2 phases.
 UKL_DEFINE_KERNEL(classes, class_288,
                ROBUFFER, uint8_t,   b0,    "[its relation's block]",
+               ROBUFFER, uint8_t,   b2,    "[its relation's block]",
                RWBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
                ROBUFFER, ClassPart, parts, "[5]",
@@ -10368,7 +10417,7 @@ UKL_DEFINE_KERNEL(classes, class_288,
         cp_count(ctl, 0u, live, lane __UKL_ARGS);
         live = live && cp_made_text(&parts[1], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);
         cp_count(ctl, 1u, live, lane __UKL_ARGS);
-        live = cp_func(&parts[2], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);
+        live = cp_func(&parts[2], (CPB)b2, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         live = cp_filter(&parts[3], live, s, &pr);
         cp_passed(&parts[3], ctl, &pr, lane __UKL_ARGS);

@@ -1588,6 +1588,7 @@ UKL_INLINE bool cp_head_texts(CPP p, bool live, UKL_PRIVATE int64_t* s CPT_PARAM
 #define CPF_TEST 1u
 #define CPF_TEXT 2u
 #define CPF_NUM 3u
+#define CPF_JOIN 4u
 #define CPN_CMP 0u
 #define CPN_LEN 1u
 #define CPN_INSTR 2u
@@ -2064,13 +2065,140 @@ UKL_INLINE bool cp_fn_num(CPP p, UKL_PRIVATE int64_t* s CPT_PARAMS) {
     return true;
 }
 
+// A string join's key column `c` (0 its x, then its `by` columns): its place in the part's columns.
+UKL_INLINE uint32_t cp_sj_col(CPP p, uint32_t c) {
+    return c == 0u ? p->agg_col : p->bind_src[c - 1u];
+}
+
+// Number v's decimal text (Rust's `i64::to_string`), written to `o` where `write`; its length.
+UKL_INLINE uint32_t cp_put_dec(int64_t v, bool write, UKL_GLOBAL uint8_t* o) {
+    uint64_t m = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+    uint32_t digits = 1u;
+    for (uint64_t x = m; x >= 10ul; x /= 10ul) digits++;
+    uint32_t len = digits + (v < 0 ? 1u : 0u);
+    if (write) {
+        if (v < 0) o[0] = (uint8_t)'-';
+        for (uint32_t i = len; i > len - digits; i--) {
+            o[i - 1u] = (uint8_t)('0' + m % 10ul);
+            m /= 10ul;
+        }
+    }
+    return len;
+}
+
+// A string join's order of its relation's rows a and b (`CP_NONE` past every row): by its `by` columns, then x, each a
+// number by its value or (its bit in `twant`) a symbol by its text's bytes, as setfix's `strjoin_call` sorts them; 0
+// where every column is equal.
+UKL_INLINE int cp_sj_cmp(CPP p, CPB b, uint32_t ra, uint32_t rb CPT_PARAMS) {
+    if (ra == rb) return 0;
+    if (ra == CP_NONE) return 1;
+    if (rb == CP_NONE) return -1;
+    uint32_t nb = p->tstates;
+    for (uint32_t i = 1u; i <= nb + 1u; i++) {
+        uint32_t c = i <= nb ? i : 0u;
+        int64_t va = cp_col(p, b, ra, cp_sj_col(p, c)), vb = cp_col(p, b, rb, cp_sj_col(p, c));
+        if (va == vb) continue;
+        if (((p->twant >> c) & 1u) == 0u) return va < vb ? -1 : 1;
+        bool h = true;
+        uint32_t la = 0u, lb = 0u;
+        CPB ta = cp_sym(atoms, AB, va, &la, &h);
+        CPB tb = cp_sym(atoms, AB, vb, &lb, &h);
+        uint32_t m = la < lb ? la : lb;
+        for (uint32_t j = 0u; j < m; j++) {
+            if (ta[j] != tb[j]) return ta[j] < tb[j] ? -1 : 1;
+        }
+        if (la != lb) return la < lb ? -1 : 1;
+    }
+    return 0;
+}
+
+// A string join's x text of row r: its length, written to `o` where `write` (a symbol's text, or a number's decimal).
+UKL_INLINE uint32_t cp_sj_text(CPP p, CPB b, uint32_t r, bool write, UKL_GLOBAL uint8_t* o CPT_PARAMS) {
+    int64_t v = cp_col(p, b, r, cp_sj_col(p, 0u));
+    if ((p->twant & 1u) == 0u) return cp_put_dec(v, write, o);
+    bool h = true;
+    uint32_t l = 0u;
+    CPB x = cp_sym(atoms, AB, v, &l, &h);
+    if (write) for (uint32_t i = 0u; i < l; i++) o[i] = x[i];
+    return l;
+}
+
+// A string join (`CPF_JOIN`, setfix's `TextPart::StrJoin`): its relation's rows holding the binding's keys and its
+// tests, distinct by (by..., x) and in that order (`cp_sj_cmp`), their x texts joined by separator Y (`topnd[1]`) into
+// the arena; "" for none. The SIMD group takes each live lane's binding in turn: each step its lanes read the matches
+// a lane apart and take the least past the step before's (a reduction over the group), so a binding takes any number of
+// matches and none twice; once to measure the text, its arena place claimed, then again to write it. Its value into
+// slot `tto` (`cp_text_out`), or (`tkeep`) the row kept where it is slot `tto`'s text. Every lane of the group calls it.
+UKL_INLINE bool cp_strjoin(CPP p, CPB b, bool live, UKL_PRIVATE int64_t* s CPT_PARAMS, uint32_t lane CPX_PARAMS __UKL_PARAMS) {
+    bool took = false;
+    bool sheld = true;
+    CpTxt sep = cp_txt(p, 1u, s, &sheld CPT_ARGS);
+    uint32_t lsep = cp_txt_len(sep);
+    uint32_t todo = ukl_sg_ballot(live __UKL_ARGS);
+    while (todo != 0u) {
+        uint32_t first = ukl_ctz32(todo);
+        todo &= todo - 1u;
+        // Its binding, every lane's.
+        int64_t f[CP_SLOTS];
+        for (uint32_t c = 0u; c < CP_SLOTS; c++) {
+            uint64_t v = (uint64_t)s[c];
+            uint32_t lo = ukl_sg_shuffle((uint32_t)v, first __UKL_ARGS), hi = ukl_sg_shuffle((uint32_t)(v >> 32), first __UKL_ARGS);
+            f[c] = (int64_t)((uint64_t)hi << 32 | (uint64_t)lo);
+        }
+        uint64_t g = cp_bucket(p, b, f CPX_ARGS);
+        uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
+        uint32_t off = 0u, total = 0u;
+        for (uint32_t pass = 0u; pass < 2u; pass++) {
+            UKL_GLOBAL uint8_t* o = pass == 1u ? cp_arena(tx) + off : (UKL_GLOBAL uint8_t*)0;
+            uint32_t prev = CP_NONE, w = 0u;
+            bool any = false;
+            for (;;) {
+                // The least match past `prev` (none yet: any), of the lane's matches, then of the group's.
+                uint32_t mine = CP_NONE;
+                for (uint32_t k = lane; k < n; k += UKL_SIMD_WIDTH) {
+                    uint32_t r = cp_holds(p, b, at + k, f CPX_ARGS);
+                    if (r == CP_NONE || !cp_tested(p, b, r)) continue;
+                    if (any && cp_sj_cmp(p, b, r, prev CPT_ARGS) <= 0) continue;
+                    if (cp_sj_cmp(p, b, r, mine CPT_ARGS) < 0) mine = r;
+                }
+                for (uint32_t d = UKL_SIMD_WIDTH / 2u; d > 0u; d >>= 1) {
+                    uint32_t theirs = ukl_sg_shuffle_xor(mine, d __UKL_ARGS);
+                    if (cp_sj_cmp(p, b, theirs, mine CPT_ARGS) < 0) mine = theirs;
+                }
+                // The group's least, the same in every lane: none left ends the walk.
+                mine = ukl_sg_shuffle(mine, 0u __UKL_ARGS);
+                if (mine == CP_NONE) break;
+                if (any) {
+                    if (pass == 1u && lane == first) for (uint32_t i = 0u; i < lsep; i++) o[w + i] = cp_txt_byte(sep, i);
+                    w += lsep;
+                }
+                w += cp_sj_text(p, b, mine, pass == 1u && lane == first, o + (pass == 1u ? w : 0u) CPT_ARGS);
+                prev = mine;
+                any = true;
+            }
+            if (pass == 0u) {
+                total = w;
+                uint32_t claimed = lane == first ? ukl_atomic_add(&tx[0], total) : 0u;
+                off = ukl_sg_shuffle(claimed, first __UKL_ARGS);
+                // The arena full: no row (the launch runs again with more room).
+                if ((uint64_t)off + total > (uint64_t)tx[1]) break;
+            }
+        }
+        if (lane == first) took = (uint64_t)off + total <= (uint64_t)tx[1] && cp_text_out(p, s, off, total CPT_ARGS);
+        ukl_sg_barrier();
+    }
+    return live && took;
+}
+
 // `Func` (`text.rs`'s, setfix's `TextPart::Test`): a text test of X (a symbol, read where the atoms blocks hold it,
 // none where no atom is; or a made text) by its table (`text::table::Table`: 256 bytes' classes, then S states of C
 // classes, each state's at the end of the text, the verdicts), where the automata block `autos` holds it, walked a
 // byte at a time by the lane: the binding kept where the verdict is `twant`. A symbol's verdict is read from and kept
 // in the store's one rolling cache `vc` (decision 0478 step 2d), the CPU's too, where the test has an id there
 // (`ttest`): only a symbol an atom is keeps one. Every lane of the group calls it (`live` its row's).
-UKL_INLINE bool cp_func(CPP p, bool live, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, CPB vc, uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* rxs __UKL_PARAMS) {
+UKL_INLINE bool cp_func(CPP p, CPB b, bool live, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, CPB vc, uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* rxs CPX_PARAMS __UKL_PARAMS) {
+    // A string join reads its relation in block `b` (a function of none is bound its chain's first block, unread).
+    if (p->tfn == CPF_JOIN) return cp_strjoin(p, b, live, s CPT_ARGS, lane CPX_ARGS __UKL_ARGS);
     if (p->tfn == CPF_TEXT && p->top == 14u) {
         // A capture group: the SIMD group's scratch its lanes' in turn, each walking its own text's program.
         UKL_LOCAL uint32_t* m = rxs + (l / UKL_SIMD_WIDTH) * CP_RX_WORDS;

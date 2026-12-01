@@ -3262,6 +3262,32 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     TextPart::Node { .. } | TextPart::Func { .. } | TextPart::Test { .. } | TextPart::StrJoin { .. } => return Err("a text part the device has no form of"),
                 }
             }
+            // A string join (`TextPart::StrJoin`, the walk's `Step::StrJoin`): its relation probed by the binding's keys
+            // as an aggregate's is, its matches' (by..., x) distinct and in order, x's texts joined (`cp_strjoin`).
+            Kind::Func if let Some(TextPart::StrJoin { to, test }) = plan.texts[q] => {
+                use rerail_join_classes::text::Opnd;
+                let Step::StrJoin { src, keys, tests, x, by, sep, .. } = step else { return Err("a string join's part of no string join") };
+                let (mut cols, prog) = prog_of(keys, &[], tests);
+                let mut place = |c: usize| cols.iter().position(|&y| y == c).unwrap_or_else(|| {
+                    cols.push(c);
+                    cols.len() - 1
+                });
+                let xp = (place(x.0), x.1);
+                let byp: Vec<(usize, bool)> = by.iter().map(|&(col, sym)| (place(col), sym)).collect();
+                let (b, owned, over) = source(j, src, &cols, comp)?;
+                let nk = keys.len();
+                let key: Vec<u16> = owned[..nk].iter().map(|&x| x as u16).collect();
+                let index = if key.is_empty() || over.is_some() { 0 } else { index_or_wanted(&b, &key, c.parts.len(), c.blocks.len(), &mut c.wants)? };
+                let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(k), owned[q])).collect();
+                c.texts = true;
+                let mut part = ClassPart::strjoin(b.at as u64, index, &kv, &owned[nk..], &prog, xp, &byp, Opnd::Sym(Val::Const(*sep)), to, test)?;
+                if let Some((h, d)) = over {
+                    part = part.over_head(h, d, (!key.is_empty()).then(|| comp.map(h, &key.iter().map(|&x| u32::from(x)).collect::<Vec<_>>(), d)));
+                }
+                let part = part.killed(b.dead as u64);
+                c.blocks.push(b);
+                part
+            }
             // A text test of constant patterns (`TextPart::Test`): their table (`text::table`, made once into the
             // automata block, where the device reads it), walked over its subject, a symbol or a made text.
             Kind::Func if let Some(TextPart::Test { made }) = plan.texts[q] => {
@@ -3412,6 +3438,11 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
             }
             _ => return Err("a part the device has no form of"),
         };
+        // A function binds a block (its string join's relation's, `cp_strjoin`): one of no relation its chain's first,
+        // unread.
+        if kind == Kind::Func && !matches!(plan.texts[q], Some(TextPart::StrJoin { .. })) {
+            c.blocks.push(c.blocks.first().ok_or("a function before its chain's first block")?.clone());
+        }
         c.parts.push(part);
     }
     let mut head = Vec::with_capacity(j.out.len());

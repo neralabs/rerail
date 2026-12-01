@@ -177,9 +177,10 @@ pub fn built(file: &str) -> Vec<Vec<String>> {
 /// scan, has a kernel (`kernels`).
 pub const DEVICE_PARTS: &[&str] = &["Scan", "Filter", "Map", "Pass", "Probe", "Semi", "Anti", "Agg", "MadeText", "TextIs", "TextOp", "Func"];
 
-/// The parts that read a relation in its block: a kernel binds each one's block, in the chain's order.
+/// The parts that read a relation in its block: a kernel binds each one's block, in the chain's order. A function's is
+/// its string join's relation's (`cp_strjoin`); a function of no relation is bound its chain's first block, unread.
 fn reads_block(n: &str) -> bool {
-    matches!(n, "Scan" | "Probe" | "Semi" | "Anti" | "Agg")
+    matches!(n, "Scan" | "Probe" | "Semi" | "Anti" | "Agg" | "Func")
 }
 
 /// The device's kernels of `chains` (each `class_<i>`, `i` its place among them: `BUILT`'s), those of the device's
@@ -248,7 +249,7 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
                 "Agg" => f.push_str(&format!("        live = live && cp_agg(&parts[{j}], {b}, s, ctl CPX_ARGS);\n")),
                 "MadeText" => f.push_str(&format!("        live = live && cp_made_text(&parts[{j}], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);\n")),
                 "TextIs" | "TextOp" => f.push_str(&format!("        live = live && cp_text_op(&parts[{j}], s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND);\n")),
-                "Func" => f.push_str(&format!("        live = cp_func(&parts[{j}], live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs __UKL_ARGS);\n")),
+                "Func" => f.push_str(&format!("        live = cp_func(&parts[{j}], {b}, live, s, tx, (CPB)atoms, UKL_BLOCKS8_BOUND, (CPB)autos, (CPB)vc, l, lane, rxs CPX_ARGS __UKL_ARGS);\n")),
                 "Probe" => {
                     phase += 1;
                     f.push_str(&format!("        cp_probe_out(&parts[{j}], {b}, live, s, q, ctl, {phase}u, l, lane, part, base CPX_ARGS);\n"));

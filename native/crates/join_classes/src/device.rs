@@ -128,6 +128,7 @@ pub const RX_WORDS: u32 = 768;
 pub(crate) const CPF_TEST: u32 = 1;
 pub(crate) const CPF_TEXT: u32 = 2;
 pub(crate) const CPF_NUM: u32 = 3;
+pub(crate) const CPF_JOIN: u32 = 4;
 
 /// A text function's form on the device (`parts.uglykl`'s `cp_fn_text`, the join program's `TEXTFN_*` numbering).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -514,8 +515,12 @@ impl ClassPart {
     /// relation's column it matches), its columns after them `cols`, its row program `prog` over them
     /// (`ProbeSetup::new`'s).
     pub fn probe(rel: u64, index: usize, keys: &[(Val, usize)], cols: &[usize], prog: &RowProg) -> Result<ClassPart, &'static str> {
+        ClassPart::probe_n(rel, index, keys, cols, prog, &mut 0)
+    }
+
+    /// `probe`'s, its constants' count into `n`.
+    fn probe_n(rel: u64, index: usize, keys: &[(Val, usize)], cols: &[usize], prog: &RowProg, n: &mut usize) -> Result<ClassPart, &'static str> {
         let mut p = ClassPart::empty();
-        let mut n = 0;
         if keys.len() > 8 {
             return Err("more keys than a part's record holds");
         }
@@ -524,13 +529,13 @@ impl ClassPart {
         for (i, &(v, _)) in keys.iter().enumerate() {
             p.key[i] = match v {
                 Val::Slot(k) => SLOT << 30 | k as u32,
-                Val::Const(c) => CONST << 30 | p.konst(&mut n, c)?,
+                Val::Const(c) => CONST << 30 | p.konst(n, c)?,
             };
         }
         p.nkeys = keys.len() as u32;
         let all: Vec<usize> = keys.iter().map(|k| k.1).chain(cols.iter().copied()).collect();
         p.columns(&all)?;
-        p.prog(&mut n, prog)?;
+        p.prog(n, prog)?;
         Ok(p)
     }
 
@@ -543,6 +548,35 @@ impl ClassPart {
         }
         let mut p = ClassPart::probe(rel, index, keys, cols, prog)?;
         (p.agg_kind, p.agg_col, p.agg_bind, p.agg_slot) = (kind, col.unwrap_or(0) as u32, u32::from(bind), slot as u32);
+        Ok(p)
+    }
+
+    /// A string join's (`Func`, setfix's `TextPart::StrJoin`, `cp_strjoin`): a probe's (`probe`) matches, distinct by
+    /// their `by` columns then `x` and in that order, each a place in its columns and whether it holds symbols (else
+    /// numbers, joined as their decimals), `x`'s texts joined by `sep` into slot `to`, or (`test`) the row kept where
+    /// slot `to` is that text. Its order's columns are its `bind_src` (it binds none), `agg_col` its x, `tstates` how
+    /// many `by`, `twant` which are symbols (bit 0 x's, then each `by`'s).
+    #[allow(clippy::too_many_arguments)]
+    pub fn strjoin(rel: u64, index: usize, keys: &[(Val, usize)], cols: &[usize], prog: &RowProg, x: (usize, bool), by: &[(usize, bool)], sep: Opnd, to: usize, test: bool) -> Result<ClassPart, &'static str> {
+        if by.len() > 16 {
+            return Err("a string join ordered by more columns than a part's record holds");
+        }
+        if to >= crate::class::SLOTS {
+            return Err("a function into a slot past a class's");
+        }
+        let mut n = 0;
+        let mut p = ClassPart::probe_n(rel, index, keys, cols, prog, &mut n)?;
+        p.opnd(&mut n, 0, None)?;
+        p.opnd(&mut n, 1, Some(sep))?;
+        p.opnd(&mut n, 2, None)?;
+        p.agg_col = x.0 as u32;
+        p.twant = u32::from(x.1);
+        for (i, &(c, sym)) in by.iter().enumerate() {
+            p.bind_src[i] = c as u32;
+            p.twant |= u32::from(sym) << (i + 1);
+        }
+        p.tstates = by.len() as u32;
+        (p.tfn, p.tto, p.tkeep) = (CPF_JOIN, to as u32, u32::from(test));
         Ok(p)
     }
 
@@ -654,9 +688,10 @@ impl ClassPart {
     }
 }
 
-/// Whether part `name` reads a relation in its block (its kernel binds the block, in the chain's order).
+/// Whether part `name` reads a relation in its block (its kernel binds the block, in the chain's order). A function's
+/// is its string join's relation's (`ClassPart::strjoin`); one of no relation is bound its chain's first block, unread.
 pub fn reads_block(name: &str) -> bool {
-    matches!(name, "Scan" | "Probe" | "Semi" | "Anti" | "Agg")
+    matches!(name, "Scan" | "Probe" | "Semi" | "Anti" | "Agg" | "Func")
 }
 
 /// The device's kernel of chain `i` (`BUILT[i]`) alone: the joins' common part, the relation's reads written once,
