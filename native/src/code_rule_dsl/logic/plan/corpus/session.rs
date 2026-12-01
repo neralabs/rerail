@@ -59,7 +59,14 @@ pub struct Handle {
     /// phase's key: a run of a batch makes them all at once, so the next batch's runs of it are one run of one program.
     /// Outside the lock: a phase runs inside its reader's run, which holds it.
     phase_exports: Arc<Mutex<std::collections::HashMap<[u8; 32], std::collections::BTreeSet<String>>>>,
+    /// Each policy text's grouping (`rr::grouping`, decision 0728), by the text's digest, with the library files it
+    /// includes as they read: a resident session's every check groups the same policies. The session's, so it goes
+    /// with it.
+    groupings: Arc<Mutex<std::collections::HashMap<[u8; 32], KeptGrouping>>>,
 }
+
+/// A policy text's grouping as a session keeps it: the library files it includes, as they read, and the grouping.
+pub(in crate::code_rule_dsl) type KeptGrouping = (Vec<crate::code_rule_dsl::logic::rr::LibraryFile>, crate::code_rule_dsl::logic::rr::Grouping);
 
 impl Handle {
     /// A new session, its store in `dir`.
@@ -78,7 +85,7 @@ impl Handle {
             stats: Mutex::new(Default::default()),
             connections: Arc::new(parking_lot::Mutex::new(super::connections::Connections::kept())),
         };
-        Ok(Handle { generation, session: Arc::new(parking_lot::Mutex::new(session)), phase_exports: Default::default() })
+        Ok(Handle { generation, session: Arc::new(parking_lot::Mutex::new(session)), phase_exports: Default::default(), groupings: Default::default() })
     }
 
     /// Makes the corpus runs this thread starts, until the guard is dropped, this session's runs.
@@ -152,6 +159,25 @@ pub(super) fn phase_exports(phase: [u8; 32], wanted: &std::collections::BTreeSet
     let exports = kept.entry(phase).or_default();
     exports.extend(wanted.iter().cloned());
     exports.clone()
+}
+
+/// The grouping this thread's session keeps for the policy text of digest `key`, where `fresh` takes it (its library
+/// files read as they did); `None` outside a session.
+pub(in crate::code_rule_dsl) fn kept_grouping(key: &[u8; 32], fresh: impl Fn(&KeptGrouping) -> bool) -> Option<crate::code_rule_dsl::logic::rr::Grouping> {
+    let handle = BOUND.with(|b| b.borrow().clone())?;
+    let kept = handle.groupings.lock().expect("the session's groupings");
+    kept.get(key).filter(|k| fresh(k)).map(|(_, grouping)| grouping.clone())
+}
+
+/// Keeps `grouping` for the policy text of digest `key` in this thread's session, if any; cleared whole at 4,096 texts.
+pub(in crate::code_rule_dsl) fn keep_grouping(key: [u8; 32], grouping: KeptGrouping) {
+    if let Some(handle) = BOUND.with(|b| b.borrow().clone()) {
+        let mut kept = handle.groupings.lock().expect("the session's groupings");
+        if kept.len() >= 4096 {
+            kept.clear();
+        }
+        kept.insert(key, grouping);
+    }
 }
 
 /// Runs `run` as a full run: as a process without a session would, compiling the program and evaluating every file,

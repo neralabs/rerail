@@ -79,8 +79,9 @@ each miss had a cause of its own that the session did not see:
    each key a relation reads carries the settings it stands for (`Reach`), and an entry is keyed by the file's own rows
    and every row of those settings (`SettingsDigests::of_these`). A relation still keyed by a column reads all, as
    before.
-8. **A policy's grouping facts and a findings' file's parse are kept for the process** (`rr::grouping`,
-   `rr_host::spans::parse`), by the text, while every library file it includes reads the same, and by the file's text.
+8. **A policy's grouping facts are kept by the session, a findings' file's parse for the process** (`rr::grouping`,
+   on the session's `Handle` as its phase exports are, so they go with it; `rr_host::spans::parse`), by the text, while
+   every library file it includes reads the same, and by the file's text.
 
 ## Measured
 

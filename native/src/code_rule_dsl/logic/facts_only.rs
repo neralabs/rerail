@@ -445,8 +445,6 @@ const NOT_YET_MAPS: &[(&str, &str, &str)] = &[
     ("code_rule_dsl/logic/rr.rs", "LIBRARIES", "2"),
     ("code_rule_dsl/logic/rr.rs", "PARSED", "2"),
     ("code_rule_dsl/logic/rr.rs", "PROGRAMS", "2"),
-    // Each policy text's grouping (decision 0728), while the library files it includes read as they did.
-    ("code_rule_dsl/logic/rr.rs", "KEPT", "2"),
     ("code_rule_dsl/logic/plan/corpus/phase0.rs", "KEPT", "2"),
     ("code_rule_dsl/logic/plan/corpus.rs", "COMBINED", "2"),
     ("code_rule_dsl/logic/plan/corpus.rs", "PREPARED", "2"),
@@ -470,10 +468,8 @@ const NOT_YET_MAPS: &[(&str, &str, &str)] = &[
     ("code_rule_dsl/text.rs", "LOWERED", "7"),
     ("code_rule_dsl/text.rs", "NAMES", "7"),
 ];
-/// The pinned size of `NOT_YET_MAPS`: lowered by each move, never raised. Raised once, 23 to 24, by the resident
-/// session's grouping cache (`rr.rs` `KEPT`, decision 0728, 2026-12-01), which the step-2 move takes with `rr.rs`'s other
-/// caches.
-const NOT_YET_MAPS_PIN: usize = 24;
+/// The pinned size of `NOT_YET_MAPS`: lowered by each move, never raised.
+const NOT_YET_MAPS_PIN: usize = 23;
 
 fn src() -> PathBuf {
     std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../..").join("src")
