@@ -91,6 +91,7 @@ impl ColDir {
             return sealed.get(place);
         }
         let p = self.at(min_log, i);
+        crate::col::reads::note_at(self as *const _ as usize, if self.width != 4 { crate::col::reads::RAW8 } else if self.runs == 0 { crate::col::reads::RAW4 } else { crate::col::reads::RAW4_RUNS }, crate::col::reads::SINGLE, 1, || None);
         // SAFETY: the row's value in its chunk, aligned to the column's width (the caller's); its run in the table
         // the column was given (`Rows::set_runs`).
         unsafe {
@@ -156,7 +157,11 @@ impl ColDir {
     pub fn sealed(&self, k: usize) -> Option<&crate::col::IntCol> {
         let off = self.chunk[k].load(Relaxed);
         // SAFETY: a sealed chunk's offset (less its tag) is its `IntCol`'s from this directory, in the same block.
-        (off & SEALED != 0).then(|| unsafe { &*std::ptr::from_ref(self).cast::<u8>().offset((off & !SEALED) as isize).cast::<crate::col::IntCol>() })
+        let got = (off & SEALED != 0).then(|| unsafe { &*std::ptr::from_ref(self).cast::<u8>().offset((off & !SEALED) as isize).cast::<crate::col::IntCol>() });
+        if got.is_some() {
+            crate::col::reads::via(self as *const _ as usize);
+        }
+        got
     }
 
     /// Whether the column holds low bits under key runs.
@@ -189,8 +194,6 @@ pub unsafe fn put_run(t: *mut u32, k: usize, first: u32, high: u32) {
     }
 }
 
-/// Rows chunk `s` holds.
-#[inline]
 /// The leading ids of `ids` (at most `out.len()`) in `first..first + len`, each one's place (`id - first + add`)
 /// into `out`; how many. Eight at a time (one compare of all eight and one subtract, NEON's or AVX's), then one at a
 /// time where the eight do not all lie in it: a reader of ids (a probe's candidates, mostly ascending in one chunk
@@ -224,6 +227,8 @@ pub fn places_in(ids: &[u32], first: u32, len: u32, add: u32, out: &mut [u32]) -
     n
 }
 
+/// Rows chunk `s` holds.
+#[inline]
 pub fn chunk_rows(s: usize, min_log: u32) -> u64 {
     1u64 << (min_log as usize + s / 4 - 2)
 }
@@ -315,6 +320,7 @@ impl ColRead {
                 continue;
             }
             let p = d.at(self.min_log, i);
+            crate::col::reads::note_at(d as *const _ as usize, if self.width == 4 { crate::col::reads::RAW4 } else { crate::col::reads::RAW8 }, crate::col::reads::RANGE, n, || None);
             unsafe {
                 if self.width == 4 {
                     std::slice::from_raw_parts(p.cast::<u32>(), n).iter().for_each(|&v| f(i64::from(v)));
@@ -623,6 +629,7 @@ impl Rows {
                 let p = unsafe { (d as *const ColDir as *const u8).offset(old as isize) };
                 let rel = block.ptr::<u8>(at) as isize as i64 - d as *const ColDir as isize as i64;
                 d.chunk[k].store(rel | SEALED, Release);
+                crate::col::reads::sealed_in(block.ptr::<u8>(at) as usize, d as *const ColDir as usize);
                 block.free_chunk(block.offset_of(p), held);
                 raw += held;
                 sealed += bytes;
@@ -700,9 +707,10 @@ impl Rows {
             let len = (chunk_rows(k, self.min_log).min(end - first) as usize) - place;
             let o = &mut out[done..done + len];
             if let Some(sealed) = d.sealed(k) {
-                sealed.dec().fill(place, o);
+                sealed.read_range(place, o);
             } else {
                 let (_, _, p) = self.chunk_raw(c, k, end).expect("a reserved row's chunk");
+                crate::col::reads::note_at(d as *const _ as usize, if d.width != 4 { crate::col::reads::RAW8 } else if d.has_runs() { crate::col::reads::RAW4_RUNS } else { crate::col::reads::RAW4 }, crate::col::reads::RANGE, len, || None);
                 if d.width == 4 {
                     // SAFETY: the chunk holds its rows' 4-byte values from `p`, `place + len` of them reserved.
                     let s = unsafe { std::slice::from_raw_parts((p as *const u32).add(place), len) };
@@ -1117,6 +1125,49 @@ mod tests {
         let mut back = vec![0i64; vals.len()];
         rows.read_col(1, n, &mut back);
         assert_eq!(back, vals);
+    }
+
+    /// Measurement (`--ignored`, the profiling profile): a chunk not sealed read a value at a time at random, through
+    /// the column's reader (`ColRead::get`: its chunk found, its sealing checked, its value read) and through
+    /// `Rows::get`, beside a plain array of the same values; 4- and 8-byte columns, 1 M rows.
+    #[test]
+    #[ignore]
+    fn raw_read_costs() {
+        let block = Block::anon(kind::FACTS, 256 << 20).with_free_list();
+        let lock = Mutex::new(());
+        let rows: &Rows = unsafe { &*block.alloc_t::<Rows>(1) };
+        unsafe { Rows::init(rows as *const Rows as *mut Rows, &block, &[4, 8], MIN_LOG) };
+        let n = 1u32 << 20;
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let vals: Vec<i64> = (0..n).map(|_| (rnd() % (1 << 30)) as i64).collect();
+        let s = rows.claim(&block, &lock, n);
+        for (i, &v) in vals.iter().enumerate() {
+            unsafe { rows.put(s + i as u32, 0, v) };
+            unsafe { rows.put(s + i as u32, 1, v) };
+        }
+        let at: Vec<u32> = (0..n).map(|_| (rnd() % u64::from(n)) as u32).collect();
+        let time = |f: &dyn Fn() -> i64| -> f64 {
+            let mut best = f64::MAX;
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                std::hint::black_box(f());
+                best = best.min(t.elapsed().as_nanos() as f64 / at.len() as f64);
+            }
+            best
+        };
+        for c in 0..2 {
+            let r = rows.reader(c);
+            let read = time(&|| at.iter().map(|&i| r.get(i)).fold(0, i64::wrapping_add));
+            let get = time(&|| at.iter().map(|&i| rows.get(i, c)).fold(0, i64::wrapping_add));
+            let plain = time(&|| at.iter().map(|&i| vals[i as usize]).fold(0, i64::wrapping_add));
+            println!("raw {} bytes: ColRead::get {read:.2} ns, Rows::get {get:.2} ns, a plain array {plain:.2} ns a value", [4, 8][c]);
+        }
     }
 
     /// A column under key runs (an axis's node ids: each document's key over its nodes' low bits) reads as its

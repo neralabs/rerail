@@ -198,6 +198,49 @@ pub fn take_settle_orders() -> Vec<(Vec<usize>, Vec<usize>, u64)> {
 /// The order rows `lo..hi` of `d` lie in, as they came: the column they are most in order on (the first order's
 /// first, on a tie), then each next column that keeps the rows equal on those before it in order; and the stretches
 /// of at least `IN_ORDER` rows between the rows out of that order, each in it. `first`: the relation's first order.
+/// `f` on each row `i` of `lo + 1..hi` that orders before the row before it on `cols` (as `runs::cmp_ids`
+/// compares them), until `f` returns `true`: the columns read a window of 256 rows at a time where they lie
+/// (`RowData::values`), each row compared with the one before it in the window, not two value searches a compare.
+/// `false` (nothing done) where `cols` are none or past 8.
+fn each_break<D: runs::RowData + ?Sized>(d: &D, k: usize, cols: &[usize], lo: u32, hi: u32, mut f: impl FnMut(u32) -> bool) -> bool {
+    const W: usize = 256;
+    let m = cols.len();
+    if m == 0 || m > 8 {
+        return false;
+    }
+    let mut buf = [[0i64; W]; 8];
+    let mut prev = [0i64; 8];
+    let mut at = lo;
+    while at < hi {
+        let n = ((hi - at) as usize).min(W);
+        for (j, &c) in cols.iter().enumerate() {
+            d.values(at, k, c, &mut buf[j][..n]);
+        }
+        // Row `x` of the window across its columns' buffers.
+        #[allow(clippy::needless_range_loop)]
+        for x in 0..n {
+            let i = at + x as u32;
+            if i > lo {
+                let mut ord = std::cmp::Ordering::Equal;
+                for j in 0..m {
+                    ord = prev[j].cmp(&buf[j][x]);
+                    if ord.is_ne() {
+                        break;
+                    }
+                }
+                if ord.is_gt() && f(i) {
+                    return true;
+                }
+            }
+            for j in 0..m {
+                prev[j] = buf[j][x];
+            }
+        }
+        at += n as u32;
+    }
+    true
+}
+
 fn lying_order<D: runs::RowData + ?Sized>(d: &D, k: usize, lo: u32, hi: u32, first: &[usize]) -> Vec<(u32, u32, Vector<usize>)> {
     if hi <= lo || k == 0 {
         return Vec::new();
@@ -205,6 +248,12 @@ fn lying_order<D: runs::RowData + ?Sized>(d: &D, k: usize, lo: u32, hi: u32, fir
     // The rows out of order on `cols`, counted to `stop` at most.
     let breaks = |cols: &[usize], stop: usize| {
         let mut n = 0;
+        if each_break(d, k, cols, lo, hi, |_| {
+            n += 1;
+            n > stop
+        }) {
+            return n;
+        }
         for i in lo + 1..hi {
             if runs::cmp_ids(d, k, cols, i - 1, i).is_gt() {
                 n += 1;
@@ -235,12 +284,23 @@ fn lying_order<D: runs::RowData + ?Sized>(d: &D, k: usize, lo: u32, hi: u32, fir
     }
     let mut out = Vec::new();
     let mut start = lo;
-    for i in lo + 1..=hi {
-        if i == hi || runs::cmp_ids(d, k, &cols, i - 1, i).is_gt() {
-            if (i - start) as usize >= IN_ORDER.min((hi - lo) as usize) {
-                out.push((start, i, cols.iter().copied().collect()));
+    let mut cut = |i: u32| {
+        if (i - start) as usize >= IN_ORDER.min((hi - lo) as usize) {
+            out.push((start, i, cols.iter().copied().collect()));
+        }
+        start = i;
+    };
+    let mut at: Vec<u32> = Vec::new();
+    if each_break(d, k, &cols, lo, hi, |i| {
+        at.push(i);
+        false
+    }) {
+        at.into_iter().chain([hi]).for_each(&mut cut);
+    } else {
+        for i in lo + 1..=hi {
+            if i == hi || runs::cmp_ids(d, k, &cols, i - 1, i).is_gt() {
+                cut(i);
             }
-            start = i;
         }
     }
     out
@@ -1203,9 +1263,6 @@ impl Rel {
         self.members.insert_tagged(&self.data, self.k, from as u32, tags);
         self.members_n = from + tags.len();
     }
-    /// Whether a live row equal to `row` (of hash `h`, `rerail_blocks::key_hash`'s) is held, by `members`, when it
-    /// holds every row (`None`: it does not).
-    #[inline]
     /// The slot `holds` reads first for a row of hash `h`, asked of memory.
     #[inline(always)]
     fn prefetch_holds(&self, h: u64) {
@@ -1213,6 +1270,8 @@ impl Rel {
             self.members.prefetch(h);
         }
     }
+    /// Whether a live row equal to `row` (of hash `h`, `rerail_blocks::key_hash`'s) is held, by `members`, when it
+    /// holds every row (`None`: it does not).
     #[inline(always)]
     fn holds(&self, row: &[i64], h: u64) -> Option<bool> {
         (self.lat.is_none() && self.members_n == self.n).then(|| self.members.find_hashed(&self.data, self.k, row, h, |id| self.dead(id)).is_some())
@@ -1245,6 +1304,7 @@ impl Rel {
     /// order whose key sets are a chain with it is reordered to answer it too (re-sorted, as rarely as a probe is
     /// planned); otherwise a new order is made, 4 bytes a row.
     fn want(&mut self, keys: &[usize]) {
+        let _reads_for = rerail_blocks::col::reads::tag(2);
         let mut set: Vector<usize> = keys.iter().copied().collect();
         set.sort_unstable();
         set.dedup();
@@ -1604,6 +1664,7 @@ impl Rel {
     }
     /// Rows `indexed..n` counted in the sketches; `pending` emptied (they are in the orders now).
     fn indexed_to_n(&mut self) {
+        let _reads_for = rerail_blocks::col::reads::tag(2);
         let _s = (self.n - self.indexed >= SPANNED_ROWS).then(|| crate::code_rule_dsl::logic::profile::span(|| "rows sketched and counted (indexed_to_n)".into()));
         let (data, k, lo, hi) = (&self.data, self.k, self.indexed, self.n);
         // Each column's sketch and its bounds, over the rows the sketches take, in one read of each value.
@@ -1674,6 +1735,7 @@ impl Rel {
     /// The first order built, where it was left unbuilt (`defer_first`): its runs as the waves' would be, rows before
     /// the delta's of no wave and the delta's of this one, each taken in place where its rows are known to lie in it.
     fn build_first(&mut self) {
+        let _reads_for = rerail_blocks::col::reads::tag(2);
         if !self.idx[0].deferred {
             return;
         }
@@ -2583,6 +2645,7 @@ impl Fresh {
     /// are checked against it as one sorted batch, each run searched once in order, not row by row), laid out in
     /// place at slots `0..n`.
     fn settle(&mut self, rel: &Rel) {
+        let _reads_for = rerail_blocks::col::reads::tag(3);
         let _kind = rerail_prof::work::doing(rerail_prof::work::HEAD);
         if self.settle_as_came(rel) {
             return;
@@ -2711,6 +2774,7 @@ impl Fresh {
     /// and the relation's orders take them as they lie (`Sorted`). False where the relation's set cannot answer
     /// whether it holds a row (a lattice's, or one `members` does not cover), or `RERAIL_SETTLE=sorted`.
     fn settle_as_came(&mut self, rel: &Rel) -> bool {
+        let _reads_for = rerail_blocks::col::reads::tag(3);
         let checked = !self.unchecked && self.checked.is_none_or(|c| c == rel.liveness());
         if settle_sorted() || rel.lat.is_some() || (!checked && rel.members_n != rel.n) {
             return false;
@@ -5477,6 +5541,36 @@ fn back_at_extreme(j: &JoinRule, i: usize) -> bool {
     same && k2.iter().any(|(kc, k)| kc == c && matches!(k, Key::Slot(o) if o == out))
         && keys.iter().all(|(kc, k)| k2.iter().any(|(c2, k2)| c2 == kc && key_eq(k, k2)))
         && tests.iter().all(|t| t2.iter().any(|u| u == t))
+}
+
+/// Names every column the component `name` and its connection's input relations hold for the read census
+/// (`rerail_blocks::col::reads`, `RERAIL_COUNT_READS`): the relation's table (an input's, its SQL's last word) and the
+/// column. Called at a run's end, before `close`.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn name_reads(conn: impl Scoped, name: &str) -> Result<()> {
+    let on = on(conn);
+    let name_rows = |rows: &Rows, what: &str| {
+        rows.each_part_rows(|r| {
+            for c in 0..r.ncols as usize {
+                rerail_blocks::col::reads::name_col(r.col(c) as *const _ as usize, what, c);
+            }
+        });
+    };
+    if let Ok(comp) = component_in(&on, name) {
+        let comp = comp.lock().unwrap();
+        let store = comp.store.read().unwrap();
+        for rel in &store.rels {
+            name_rows(&rel.data, &rel.table);
+        }
+    }
+    for (key, rel) in on.inputs.lock().iter() {
+        let table = key.sql.split(|c: char| c.is_whitespace() || c == '"' || c == '`').filter(|w| !w.is_empty()).last().unwrap_or("?");
+        name_rows(&rel.rows, &format!("input {table}"));
+    }
+    for (table, rel) in on.derived.lock().iter() {
+        name_rows(&rel.rows, &format!("derived {table}"));
+    }
+    Ok(())
 }
 
 pub fn step_counts(conn: impl Scoped, name: &str) -> Result<Vec<Vec<(i64, i64)>>> {

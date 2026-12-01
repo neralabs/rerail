@@ -174,20 +174,37 @@ use rerail_blocks::vector::Vector;
                 super::super::set_class_mode(mode);
                 let _ = super::super::runs::take_built();
                 let _ = super::super::take_probed_whole();
+                // Every column read counted by kind and how (`rerail_blocks::col::reads`), this side's alone.
+                let count_reads = std::env::var_os("RERAIL_COUNT_READS").is_some();
+                rerail_blocks::col::reads::ON.store(count_reads, std::sync::atomic::Ordering::Relaxed);
+                let _ = rerail_blocks::col::reads::take();
                 let (mut best, mut counts, mut right) = (f64::INFINITY, Vec::new(), true);
+                let mut close_best = f64::INFINITY;
                 // Timed without the write-back (the rows into SQLite's tables, no part of the join), then once untimed
                 // with it, its tables' rows checked against the run's.
                 for check in std::iter::repeat_n(false, repeat.max(1)).chain([true]) {
                     super::super::set_write_back(if check { 1 } else { 2 });
+                    // The census counts the timed runs alone (the check's write-back reads are no part of them).
+                    rerail_blocks::col::reads::ON.store(count_reads && !check, std::sync::atomic::Ordering::Relaxed);
                     load(&db, true);
                     super::super::open(&db, &spec).unwrap();
                     let c0 = thread_cpu();
                     { let _run = crate::code_rule_dsl::logic::profile::test_run(); super::super::run(&db, &name, 0).unwrap(); }
+                    if count_reads && !check {
+                        super::super::name_reads(&db, &name).unwrap();
+                    }
                     if !check {
                         best = best.min((thread_cpu() - c0) * 1e3);
                     }
                     counts = super::super::step_counts(&db, &name).unwrap();
+                    // Close timed apart (its freeze of the run's relations: their orders and seals), its reads not
+                    // counted.
+                    rerail_blocks::col::reads::ON.store(false, std::sync::atomic::Ordering::Relaxed);
+                    let c1 = thread_cpu();
                     super::super::close(&db, &name).unwrap();
+                    if !check {
+                        close_best = close_best.min((thread_cpu() - c1) * 1e3);
+                    }
                     if check {
                         right &= outs.iter().all(|out| rows(&db, "temp", &format!("r{}", &out[3..])) == rows(&db, "cap", out));
                     }
@@ -208,6 +225,13 @@ use rerail_blocks::vector::Vector;
                 }
                 // The rows the orders' runs were built of (`runs::take_built`), every repeat of this side.
                 let [in_place, led, sorted] = super::super::runs::take_built();
+                if count_reads {
+                    rerail_blocks::col::reads::ON.store(false, std::sync::atomic::Ordering::Relaxed);
+                    println!("    mode {mode}: column reads (every repeat):\n{}", rerail_blocks::col::reads::report());
+                    println!("    mode {mode}: column reads by relation:\n{}", rerail_blocks::col::reads::report_census());
+                    println!("    mode {mode}: untagged raw reads, sampled:\n{}", rerail_blocks::col::reads::report_traces());
+                }
+                println!("    mode {mode}: close {close_best:.1} ms");
                 println!("    mode {mode}: order rows taken in place {in_place}, sorted within ties only {led}, sorted {sorted}; probes of whole rows by the set {}", super::super::take_probed_whole());
                 sides.push((best, counts, right, repeats));
             }

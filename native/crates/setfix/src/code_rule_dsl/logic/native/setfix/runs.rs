@@ -43,6 +43,13 @@ pub(super) trait RowData {
             *o = self.value(lo + j as u32, k, c);
         }
     }
+    /// Rows `ids`' values in column `c`, in turn: a reader of many ids reads each where it lies, a chunk found once
+    /// for a run of them (`Rows::gather`), not a value's search each.
+    fn gathered(&self, ids: &[u32], k: usize, c: usize, out: &mut [i64]) {
+        for (o, &id) in out.iter_mut().zip(ids) {
+            *o = self.value(id, k, c);
+        }
+    }
     /// Where its indexes' arrays go (decision 0384 step 4): its relation's block; `None`, a run's open block.
     fn home(&self) -> Option<Home> {
         None
@@ -1437,6 +1444,12 @@ impl Index {
         if at < hi {
             self.gap(data, k, at, hi, led, &mut pieces);
         }
+        // The pieces' keys read once, by range or by gather, and merged on them (`merged_keyed`), not a row
+        // comparison's reads at each step of each pairwise merge: a relation's close (its orders built whole at its
+        // freeze) took 82.5 ms of flow0's, 32.7 ms so.
+        if pieces.len() > 1 {
+            return Self::merged_keyed(data, k, &self.cols, pieces);
+        }
         Self::merged(data, k, &self.cols, pieces)
     }
 
@@ -1594,8 +1607,10 @@ impl Index {
         // Each element (a run's place): its id, print and key, in the runs' order, each run a stretch.
         let mut id = Vec::with_capacity(n);
         let mut prints = Vec::with_capacity(if printed { n } else { 0 });
-        let mut keys = Vec::with_capacity(n * w);
+        let mut keys = vec![0i64; n * w];
         let mut stretches = Vec::with_capacity(joined.len());
+        // A run's keys a column at a time: rows in place read as a range, an id list gathered.
+        let mut col = Vec::new();
         for r in &joined {
             let at = id.len();
             for (p, x) in r.ids.iter().enumerate() {
@@ -1603,7 +1618,17 @@ impl Index {
                 if printed {
                     prints.push(r.prints[p]);
                 }
-                keys.extend(cols.iter().map(|&c| data.value(x, k, c)));
+            }
+            let m = id.len() - at;
+            col.resize(m, 0i64);
+            for (j, &c) in cols.iter().enumerate() {
+                match &r.ids {
+                    Ids::Rows(lo, _) => data.values(*lo, k, c, &mut col),
+                    Ids::List(v) => data.gathered(v, k, c, &mut col),
+                }
+                for (p, &x) in col.iter().enumerate() {
+                    keys[(at + p) * w + j] = x;
+                }
             }
             stretches.push(at as u32..id.len() as u32);
         }

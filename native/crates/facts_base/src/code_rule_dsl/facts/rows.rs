@@ -2287,6 +2287,22 @@ impl Part {
     }
 }
 
+impl Rows {
+    /// Each block relation its rows lie in (its frozen segments, then its tail): a measurement's names for their
+    /// columns (`rerail_blocks::col::reads::name_col`).
+    pub fn each_part_rows(&self, mut f: impl FnMut(&rerail_blocks::rows::Rows)) {
+        for (_, p) in &self.segs {
+            f(&p.rel().rows);
+        }
+        if let Some(t) = &self.tail {
+            f(&t.rel().rows);
+        }
+        if let Some(Some(l)) = self.linked.get() {
+            f(&l.rel().rows);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Rows {
     /// Frozen segments, oldest first: each its first row's id and its relation.
