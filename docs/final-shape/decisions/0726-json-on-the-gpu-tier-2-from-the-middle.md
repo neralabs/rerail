@@ -1016,6 +1016,34 @@ kernel spills 464 bytes a thread (Metal System Trace's spill events). Neither GB
 most of the round (another session's). A turn still walks back once a level it reaches and once more for the next
 turn's frames, 5 rounds of a 5-word shuffle each, over two records a lane.
 
+### 30. Part 2b v2's time by part: a lane's records found and read, not the scan (2026-12-01)
+
+ncu could not be had (both GB10s refused it, "a driver resource was unavailable", for hours, with no profiler
+process to be seen; the V100 guest's run never reached Part 2b; the L4's needs a cloud sign-in). The kernel counts
+its own: each warp sums the SM's cycles (`clock64`) between marks over its turns, and adds them into 16 words past
+the file's row (`UKL_P2S_CLK`, off by default; `RERAIL_P2S_CLK` prints them). GB10, 20 MB, two records a lane, a
+turn (a warp, 64 records):
+
+| part | short strings | ordinary |
+|---|---|---|
+| a lane's first record found (forward over the masks from its run's first) | 8,223 cycles (24%) | 7,387 (17%) |
+| the rest of the lane's start (the record before, its token) | 4,245 (12%) | 4,128 (9%) |
+| map, its records' places, starts, bytes and steps | 6,472 (19%) | 7,898 (18%) |
+| map, its records' tokens | 2,061 (6%) | 2,686 (6%) |
+| the scans | 1,618 (4%) | 1,574 (3%) |
+| the walks back and the frames | 5,148 (15%) | 6,074 (14%) |
+| write | 5,234 (15%) | 13,275 (30%) |
+
+A turn takes about 34,000 cycles a warp for 64 records. The kernel ran 2.3 ms on 5.6 M records: about 11 warps
+in flight a SM, each mostly waiting. 61% of a short-strings turn is each lane finding and reading its own records
+in Part 1's layout (record bits in lane blocks, tokens by rank, places by record), a chain of dependent loads a lane;
+the prefix sums the design is built on are 4%. The clock marks the issue of each part's instructions, so a load's
+wait counts in the part that first uses it (the walks back show under the frames).
+
+What Part 2b's data asks of memory at 200 MB of short strings: about 0.5 to 0.7 GB (places, masks, tokens, the
+source bytes at records, a 300 MB tape), 2 to 2.5 ms on the GB10 and about 1 ms on the M5 Max. The new kernel takes
+16.8 ms and 29.3 ms, the old 15.3 and 8.0.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

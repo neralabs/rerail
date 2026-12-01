@@ -674,6 +674,16 @@ fn json_tier1_pathological() {
                 q.flush().await_().unwrap_or_else(|e| panic!("{name}: phase {k} of the rest of tier 2 and 16z ({nodes} nodes): {e}"));
                 *b = crate::device::gpu_seconds_awaited() - g;
             }
+            if std::env::var_os("RERAIL_P2S_CLK").is_some() {
+                // MEASURE(p2s): the parts' cycles the kernel added into the pool's last 4 entries (UKL_P2S_CLK).
+                let f = kept.get("Part 2's file", 24 + 64);
+                let w = &crate::lex::words_of(&f, 22)[6..17];
+                let sum: u64 = (w[..6].iter().map(|&v| v as u64).sum::<u64>() + w[9] as u64 + w[10] as u64).max(1);
+                let tu = (w[6] as u64).max(1);
+                let names = ["start", "map", "scan", "bases", "frames", "write"];
+                let parts: Vec<String> = (0..6).map(|i| format!("{} {} ({}%)", names[i], 64 * w[i] as u64 / tu, 100 * w[i] as u64 / sum)).collect();
+                eprintln!("  p2s cycles a turn ({} turns, {} records, {} backward): {}; start's locate {} ({}%), map's tokens {} ({}%)", w[6], w[7], w[8], parts.join(", "), 64 * w[9] as u64 / tu, 100 * w[9] as u64 / sum, 64 * w[10] as u64 / tu, 100 * w[10] as u64 / sum);
+            }
             // SAFETY: the launches are done.
             let count = unsafe { rerail_tape_format::writer16::kept_count(aux.contents().cast::<u8>()) } as usize;
             if count > room {

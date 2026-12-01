@@ -151,8 +151,12 @@ impl Lexer {
     pub fn part2_phase(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, aux: &crate::device::Buffer, rows: &crate::device::Buffer, nodes: usize, room: usize, phase: u32) {
         let sw = crate::device::simd_width() as usize;
         // `lex`'s tier 1 row alone, as a batch of one.
-        let file = kept.get("Part 2's file", 24);
+        let file = kept.get("Part 2's file", 24 + 64);
         words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
+        if phase == 0 {
+            // MEASURE(p2s): the kernel's parts' cycles, past the row (`UKL_P2S_CLK`), zeroed a round.
+            words_of(&file, 22)[6..].fill(0);
+        }
         // Part 2b a SIMD group a chunk (`<ukl/part2_scan_run.h>`: map, prefix sum, write), then its rare tokens a thread
         // an entry kept (`UKL_P2_PH_RARE`); Part 2c a thread a block, then a thread an entry.
         let launch = |q: &mut crate::device::ComputeQueue, kernel: &str, groups: usize, phase: u32| {
