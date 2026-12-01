@@ -23,10 +23,11 @@ answers in files, not in memory: a full pass does not fit in your context.
    of the repository, run `node scripts/release/prep/plan.mjs <out-dir>` there (it checks out the Release commit and
    writes the context), with `<out-dir>` an absolute path outside the clone, then run `/release-prep <out-dir>` in
    that clone."
-2. Read `plan.json`: `kind`, `since`, `watermark`, `release`, `prs`, `stable`, `stale`, and `paths`: `workspace` (the
-   work tree, where you are), `out` (the run's folder), `stable` (the repository at the stable release's tag; empty
-   when the plan step made none) and `trusted` (where the three scripts run from). Unless `kind` is `incremental` or
-   `full`, write nothing and stop, naming the kind: a `reproduce`, `skip` or `foreign` run has no model step.
+2. Read `plan.json`: `kind`, `since`, `watermark`, `release`, `prs`, `stable`, `stableMoved` (the stable release moved
+   since the last run), `stale`, and `paths`: `workspace` (the work tree, where you are), `out` (the run's folder),
+   `stable` (the repository at the stable release's tag; empty when the plan step made none) and `trusted` (where the
+   three scripts run from). Unless `kind` is `incremental` or `full`, write nothing and stop, naming the kind: a
+   `reproduce`, `needs-full`, `skip` or `foreign` run has no model step.
 3. `out` must not be inside `workspace`: files the run leaves inside the work tree would count as its edits. When it
    is, write nothing and stop.
 
@@ -135,8 +136,8 @@ fix under "Needs you", and rewrite every `fixed` finding of that agent's finding
 ## 5. Lead
 
 Start one `release-prep-lead` (mode `release`, for the version released) when there is no current lead, when a
-findings file holds a `lead-impact` finding whose evidence starts `upgrader:`, when `stale` holds a `{ lead }`, or on a
-full pass. Give it the baseline path, the current lead verbatim, and every `upgrader:` line (Grep `upgrader:` in
+findings file holds a `lead-impact` finding whose evidence starts `upgrader:`, when `stale` holds a `{ lead }`, when
+`stableMoved` is true, or on a full pass. Give it the baseline path, the current lead verbatim, and every `upgrader:` line (Grep `upgrader:` in
 `<out>/findings/`).
 
 - `unchanged`: change nothing.

@@ -228,6 +228,9 @@ describe("exportInputs", () => {
     expect(() => exportInputs({ RELEASE_PREP_KIND: "full" })).toThrow(/not a full commit sha/u);
     expect(() => exportInputs({ RELEASE_PREP_KIND: "foreign", RELEASE_PREP_RELEASE: release })).toThrow(/no edit set/u);
   });
+  it("exports for no run that needs a full pass", () => {
+    expect(() => exportInputs({ RELEASE_PREP_KIND: "needs-full", RELEASE_PREP_RELEASE: release })).toThrow(/no edit set/u);
+  });
 });
 
 describe("tool-guard-hook.mjs", () => {

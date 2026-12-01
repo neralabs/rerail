@@ -291,9 +291,11 @@ describe("release-prep.yml", () => {
   const OUT = "${{ runner.temp }}/release-prep";
   const TRUSTED = "${{ runner.temp }}/trusted";
 
-  it("runs after each successful rebuild of the Release pull request from main, on a published or edited Release, and by hand", () => {
+  it("runs after each successful rebuild of the Release pull request from main, and by hand, never on a Release", () => {
+    expect(Object.keys(on).sort()).toEqual(["workflow_dispatch", "workflow_run"]);
     expect(on.workflow_run).toEqual({ workflows: ["Release pull request"], types: ["completed"] });
-    expect(on.release).toEqual({ types: ["released", "edited"] });
+    expect(readFileSync(join(WORKFLOWS, "release-prep.yml"), "utf8")).not.toMatch(/github\.event_name == 'release'|^ {2}release:/mu);
+    expect(Object.keys(on.workflow_dispatch.inputs).sort()).toEqual(["full", "promote"]);
     expect(on.workflow_dispatch.inputs.full).toMatchObject({ type: "boolean", default: false });
     expect(on.workflow_dispatch.inputs.promote).toMatchObject({ type: "string", default: "" });
     expect(push.needs).toBe("agent");
@@ -332,9 +334,9 @@ describe("release-prep.yml", () => {
     expect(push.steps.indexOf(token)).toBeGreaterThan(push.steps.findIndex((candidate) => candidate.uses === "./.github/actions/node-deps"));
   });
 
-  it("checks out main (never a Release's tag), names that commit before the plan moves the work tree, and pushes from the same commit", () => {
+  it("checks out the rebuild's commit or main's, names that commit before the plan moves the work tree, and pushes from the same commit", () => {
     const [checkout] = agent.steps;
-    expect(checkout.with).toEqual({ ref: "${{ github.event_name == 'release' && 'main' || github.event.workflow_run.head_sha || github.sha }}", "fetch-depth": 0, "persist-credentials": false });
+    expect(checkout.with).toEqual({ ref: "${{ github.event.workflow_run.head_sha || github.sha }}", "fetch-depth": 0, "persist-credentials": false });
     const source = step(agent, "source");
     expect(agent.steps.indexOf(source)).toBe(1);
     expect(source.run).toBe('echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"');
@@ -370,7 +372,7 @@ describe("release-prep.yml", () => {
       RELEASE_PREP_TRUSTED: TRUSTED,
     });
     for (const later of agent.steps.slice(agent.steps.indexOf(plan) + 1)) expect(JSON.stringify(later.env ?? {})).not.toContain("steps.previous");
-    for (const output of ["kind", "head", "release", "stable"]) expect(agent.outputs[output]).toBe(`\${{ steps.plan.outputs.${output} }}`);
+    for (const output of ["kind", "head", "release", "stable", "watermark", "reason"]) expect(agent.outputs[output]).toBe(`\${{ steps.plan.outputs.${output} }}`);
   });
 
   it("keeps a trusted copy of this commit for the model's scripts before the plan step checks the Release commit out", () => {
@@ -439,9 +441,9 @@ describe("release-prep.yml", () => {
     for (const path of [".claude/settings.json", ".mcp.json"]) expect(existsSync(join(root, path)), path).toBe(false);
   });
 
-  it("exports the edit set on every run with a Release commit, from the plan's outputs, and keeps it with the status for the push job", () => {
+  it("exports the edit set on every run that pushes one, never when a full pass is due, from the plan's outputs, and keeps it with the status for the push job", () => {
     const exported = agent.steps[runs(agent.steps, "scripts/release/prep/export.mjs")];
-    expect(exported.if).toBe("steps.plan.outputs.kind != 'skip' && steps.plan.outputs.kind != 'foreign'");
+    expect(exported.if).toBe(["reproduce", "incremental", "full"].map((kind) => `steps.plan.outputs.kind == '${kind}'`).join(" || "));
     expect(exported.run).toBe('node "$RUNNER_TEMP/trusted/scripts/release/prep/export.mjs" "$RUNNER_TEMP/release-prep"');
     expect(exported.env).toEqual({ RELEASE_PREP_KIND: "${{ steps.plan.outputs.kind }}", RELEASE_PREP_RELEASE: "${{ steps.plan.outputs.release }}" });
     expect(agent.steps.indexOf(exported)).toBeGreaterThan(agent.steps.indexOf(model));
@@ -451,16 +453,20 @@ describe("release-prep.yml", () => {
     expect(upload.with.path.trim().split("\n")).toEqual([`${OUT}/edits.json`, `${OUT}/status.md`]);
   });
 
-  it("pushes from a fresh checkout with the agent job's head and stable, and the token only in the shell's remote", () => {
+  it("pushes from a fresh checkout with the agent job's plan outputs, and the token only in the shell's remote", () => {
     expect(push.if).toMatch(/^needs\.agent\.outputs\.kind != 'skip' && /u);
     const [download] = downloads(push);
-    expect(download.if).toBe("needs.agent.outputs.kind != 'foreign'");
+    expect(download.if).toBe(["reproduce", "incremental", "full"].map((kind) => `needs.agent.outputs.kind == '${kind}'`).join(" || "));
     expect(download.with).toEqual({ name: "release-prep-agent", path: "${{ runner.temp }}/agent" });
     const pushed = push.steps[runs(push.steps, "scripts/release/prep/push.mjs")];
-    expect(pushed.env).toMatchObject({
+    expect(pushed.env).toEqual({
       GH_TOKEN: "${{ steps.app-token.outputs.token }}",
+      GH_REPO: "${{ github.repository }}",
       RELEASE_PREP_AGENT_HEAD: "${{ needs.agent.outputs.head }}",
       RELEASE_PREP_AGENT_STABLE: "${{ needs.agent.outputs.stable }}",
+      RELEASE_PREP_AGENT_KIND: "${{ needs.agent.outputs.kind }}",
+      RELEASE_PREP_AGENT_REASON: "${{ needs.agent.outputs.reason }}",
+      RELEASE_PREP_AGENT_WATERMARK: "${{ needs.agent.outputs.watermark }}",
     });
     expect(pushed.env.RELEASE_PREP_REMOTE).toBeUndefined();
     expect(pushed.run).toContain('RELEASE_PREP_REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"');

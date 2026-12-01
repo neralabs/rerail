@@ -10,6 +10,9 @@ export const RELEASE_BRANCH = "changeset-release/main";
 /** The git author name and GitHub login of the neralabs-ci app's bot, which writes the Release commit, the agent's commit and the status comment. */
 export const RELEASE_BOT = "neralabs-ci[bot]";
 
+/** The status comment's first line (docs/release.md, "Release pull request"). */
+export const HAND_EDIT_NOTE = "Edits made by hand on this pull request are replaced at the next rebuild; make lasting changes through a pull request to `main`.";
+
 /** The subject of the Release commit release-pr.yml writes. */
 const RELEASE_SUBJECT = "Release";
 
@@ -55,13 +58,17 @@ export const readPushLinesMark = PUSH_LINES.read;
 /** `body` with its push-lines marker set to `encoded`. */
 export const withPushLinesMark = PUSH_LINES.write;
 
+/** Whether `body` is a status comment's: it holds a watermark marker, or opens with the hand-edit note (a run that pushed nothing, with no markers to carry). */
+const isStatus = (body) => readWatermark(body) !== null || body.startsWith(HAND_EDIT_NOTE);
+
 /**
  * The status comment among a pull request's `comments` (`{ id, author, body, createdAt }`, as the REST API's issue
- * comments give them): the newest one `bot` wrote that holds a watermark marker, or null. A comment anyone else wrote
- * is never one, whatever it holds.
+ * comments give them): the newest one `bot` wrote that holds a watermark marker or opens with the hand-edit note, or
+ * null. The note alone counts, so a run that pushed nothing before any marker existed (a full pass is due) edits its
+ * comment rather than adding one at every rebuild. A comment anyone else wrote is never one, whatever it holds.
  */
 export function statusComment(comments, bot) {
-  const held = comments.filter((comment) => comment.author === bot && readWatermark(comment.body ?? "") !== null);
+  const held = comments.filter((comment) => comment.author === bot && isStatus(comment.body ?? ""));
   return held.reduce((newest, comment) => (newest === null || comment.createdAt >= newest.createdAt ? comment : newest), null);
 }
 
@@ -122,13 +129,15 @@ export const relevantPath = (path) => shipsWithCore(path) || RELEVANT.some((patt
 export const relevantPullRequests = (merged) => merged.filter(({ head, files }) => head !== RELEASE_BRANCH && files.some(relevantPath));
 
 /**
- * What a run with an open Release pull request does: "full" when asked (`full`), with no previous edit set to start from
- * (`previous` false), or when the stable release moved (`stableMoved`); "reproduce", without a model call, when no
- * relevant pull request merged (`prs` empty) and no previous edit was `stale`; else "incremental".
+ * What a run with an open Release pull request does: "full" when a dispatch asks (`full`); "needs-full", pushing
+ * nothing, when a full pass is due but was not asked for: there is no previous edit set to start from (`previous`
+ * false); "incremental" when a relevant pull request merged (`prs`), a previous edit is `stale`, or the stable release
+ * moved (`stableMoved`: the model checks the lead again); else "reproduce", without a model call.
  */
 export function planKind({ full, previous, stableMoved, prs, stale }) {
-  if (full || !previous || stableMoved) return "full";
-  return prs.length === 0 && stale.length === 0 ? "reproduce" : "incremental";
+  if (full) return "full";
+  if (!previous) return "needs-full";
+  return prs.length > 0 || stale.length > 0 || stableMoved ? "incremental" : "reproduce";
 }
 
 /**

@@ -15,11 +15,12 @@ import { changelogLead, changelogSection, firstChangelogSection } from "../../sc
 import { applySet } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits, deriveEdits, runDigest } from "../../scripts/release/prep/edits.mjs";
 import { planRun, previousRun } from "../../scripts/release/prep/plan.mjs";
-import { agentInputs, carriedLines, changedEntries, foreignBody, HAND_EDIT_NOTE, leaseFlag, leaseRejected, movedSinceAgent, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
+import { agentInputs, agentRun, carriedLines, changedEntries, foreignBody, keptRunBody, leaseFlag, leaseRejected, movedEditSet, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
 import {
   agentCommitSubject,
+  HAND_EDIT_NOTE,
   mergedPullRequests,
   packageJsonRefusal,
   planKind,
@@ -101,6 +102,12 @@ describe("statusComment", () => {
       comment(3, RELEASE_BOT, "a bot comment without markers", "2026-11-30T12:00:00Z"),
     ];
     expect(statusComment(comments, RELEASE_BOT)?.id).toBe(2);
+  });
+
+  it("is the bot's comment that opens with the hand-edit note though it holds no markers, so a run that pushed nothing edits it rather than adding another", () => {
+    const unmarked = `${HAND_EDIT_NOTE}\n\n## Needs you (push step)\n\n- A full pass is due`;
+    expect(statusComment([comment(1, RELEASE_BOT, unmarked, "2026-11-30T10:00:00Z"), comment(2, RELEASE_BOT, "other", "2026-11-30T11:00:00Z")], RELEASE_BOT)?.id).toBe(1);
+    expect(statusComment([comment(1, "someone", unmarked, "2026-11-30T10:00:00Z")], RELEASE_BOT)).toBeNull();
   });
 
   it("ignores a comment anyone else wrote, whatever it holds", () => {
@@ -251,15 +258,20 @@ describe("relevantPullRequests", () => {
 
 describe("planKind", () => {
   const base = { full: false, previous: true, stableMoved: false, prs: [], stale: [] };
+  const work = [{ prs: [1201] }, { stale: [{ lead: "L" }] }, { stableMoved: true }, { prs: [1201], stale: [{ lead: "L" }], stableMoved: true }];
+
   it("reproduces with a previous edit set, nothing relevant merged, nothing stale and stable unchanged", () => expect(planKind(base)).toBe("reproduce"));
-  it("is incremental when a relevant pull request merged or a previous edit is stale", () => {
-    expect(planKind({ ...base, prs: [1201] })).toBe("incremental");
-    expect(planKind({ ...base, stale: [{ lead: "L" }] })).toBe("incremental");
+
+  it("is incremental when a relevant pull request merged, a previous edit is stale, or the stable release moved", () => {
+    for (const rest of work) expect(planKind({ ...base, ...rest })).toBe("incremental");
   });
-  it("is full when asked, with no previous edit set, or when stable moved", () => {
-    expect(planKind({ ...base, full: true })).toBe("full");
-    expect(planKind({ ...base, previous: false })).toBe("full");
-    expect(planKind({ ...base, stableMoved: true, prs: [1] })).toBe("full");
+
+  it("needs a full pass, not asked for, with no previous edit set, whatever else holds", () => {
+    for (const rest of [{}, ...work]) expect(planKind({ ...base, ...rest, previous: false })).toBe("needs-full");
+  });
+
+  it("is full only when asked for, whatever else holds", () => {
+    for (const rest of [{}, { previous: false }, ...work]) expect(planKind({ ...base, ...rest, full: true })).toBe("full");
   });
 });
 
@@ -316,14 +328,14 @@ describe("planRun", () => {
   const merged = [{ number: 1201, sha: s, title: "A fix", head: "ggiangi/a", files: ["src/a.ts"] }];
   const base = { commits, since: s, lastStable: "0.2.1", stable: "0.2.1", full: false, previous: [{ lead: "L" }], previousDigest: "d".repeat(64), merged: [], stale: [] };
 
-  it("skips with no open Release pull request", () => expect(planRun({ ...base, commits: null })).toEqual({ kind: "skip" }));
+  it("skips with no open Release pull request", () => expect(planRun({ ...base, commits: null })).toEqual({ kind: "skip", reason: "" }));
 
   it("waits for the next rebuild with someone else's commit on top", () => {
-    expect(planRun({ ...base, commits: { kind: "foreign", head: h } })).toEqual({ kind: "foreign", head: h });
+    expect(planRun({ ...base, commits: { kind: "foreign", head: h } })).toEqual({ kind: "foreign", head: h, reason: "" });
   });
 
   it("reproduces the previous edit set when nothing relevant merged since the watermark", () => {
-    expect(planRun(base)).toEqual({ kind: "reproduce", since: s, watermark: m, head: h, release: r, prs: [], stable: "0.2.1", stale: [], previousDigest: "d".repeat(64) });
+    expect(planRun(base)).toEqual({ kind: "reproduce", reason: "", since: s, watermark: m, head: h, release: r, prs: [], stable: "0.2.1", stableMoved: false, stale: [], previousDigest: "d".repeat(64) });
   });
 
   it("lists the relevant pull requests merged since the watermark", () => {
@@ -335,19 +347,21 @@ describe("planRun", () => {
     expect(planRun({ ...base, stale: [{ path: "docs/a.md", old: "x", new: "y" }] })).toMatchObject({ kind: "incremental", stale: [{ path: "docs/a.md", old: "x", new: "y" }] });
   });
 
-  it("is full with no previous edit set, when stable moved or is unknown, and when asked", () => {
-    expect(planRun({ ...base, previous: null, previousDigest: null })).toMatchObject({ kind: "full", previousDigest: "" });
-    expect(planRun({ ...base, stable: "0.2.2" }).kind).toBe("full");
-    expect(planRun({ ...base, lastStable: null }).kind).toBe("full");
-    expect(planRun({ ...base, full: true }).kind).toBe("full");
+  it("is incremental when stable moved or is unknown, saying so, so the model checks the lead again", () => {
+    expect(planRun({ ...base, stable: "0.2.2" })).toMatchObject({ kind: "incremental", stableMoved: true, stable: "0.2.2", prs: [], stale: [] });
+    expect(planRun({ ...base, lastStable: null })).toMatchObject({ kind: "incremental", stableMoved: true });
   });
 
-  it("is full when the status comment's watermark is not on the way to this one, so the merges since it are unknown", () => {
-    expect(planRun({ ...base, since: null })).toMatchObject({ kind: "full", since: "", prs: [] });
+  it("needs a full pass with no previous edit set, or with no watermark to start from, saying why", () => {
+    expect(planRun({ ...base, previous: null, previousDigest: null })).toMatchObject({ kind: "needs-full", reason: "no-previous", previousDigest: "" });
+    // The status comment's watermark is not on the way to this one, so the merges since it are unknown.
+    expect(planRun({ ...base, since: null })).toMatchObject({ kind: "needs-full", reason: "no-previous", since: "", prs: [] });
+    expect(planRun({ ...base, since: null, previous: null, previousDigest: null, stable: "0.2.2" })).toMatchObject({ kind: "needs-full", reason: "no-previous" });
   });
 
-  it("has no since with no status comment to read it from", () => {
-    expect(planRun({ ...base, since: null, previous: null, previousDigest: null })).toMatchObject({ kind: "full", since: "", prs: [] });
+  it("is full when a dispatch asks, with or without a previous edit set or watermark", () => {
+    expect(planRun({ ...base, full: true })).toMatchObject({ kind: "full", reason: "" });
+    expect(planRun({ ...base, full: true, since: null, previous: null, previousDigest: null })).toMatchObject({ kind: "full", reason: "", since: "", prs: [], previousDigest: "" });
   });
 });
 
@@ -587,6 +601,13 @@ describe("statusBody", () => {
     expect(readPushLines(text)).toEqual([dropped]);
   });
 
+  it("shows notes after the lines without keeping them for the next run", () => {
+    const text = statusBody({ status: "x", lines: [dropped], notes: ["- a note"], watermark, stable, digest });
+    expect(pushSection(text)).toBe(`\n## Needs you (push step)\n\n${dropped}\n- a note\n`);
+    expect(readPushLines(text)).toEqual([dropped]);
+    expect(readPushLines(statusBody({ status: "x", lines: [], notes: ["- a note"], watermark, stable, digest }))).toEqual([]);
+  });
+
   it("lists Needs you lines within a share of the limit, counting the rest", () => {
     const lines = Array.from({ length: 1000 }, (_, index) => `- The agent's edit to \`src/${index}.ts\` was dropped: ${"r".repeat(100)}`);
     const text = body("x", lines);
@@ -648,6 +669,50 @@ describe("foreignBody", () => {
   });
 });
 
+describe("a run whose branch moved under it", () => {
+  const [h, r, m, n] = ["1", "2", "3", "6"].map((digit) => digit.repeat(40));
+  const status = "## Checklist\n\n- [x] lead\n";
+  const edits = [{ path: "docs/a.md", old: "two", new: "2" }, { lead: "L" }];
+  const moved = "- A newer rebuild replaced the branch during this run, so these edits are not on it yet; the next run puts them back.";
+  const older = statusBody({ status: "old", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64) });
+  const body = (stored, previous = older) => keptRunBody({ stored, status, lines: [], previous, watermark: m, stable: "0.2.1", moved: true });
+
+  it("keeps the agent's edit set as it came, less every edit of a path release prep does not edit, and none when it was malformed", () => {
+    expect(movedEditSet(JSON.stringify(edits))).toEqual(edits);
+    expect(movedEditSet(JSON.stringify([...edits, { path: "src/a.ts", old: "x", new: "y" }, { path: ".github/x.yml", delete: true }]))).toEqual(edits);
+    expect(movedEditSet(JSON.stringify([...edits, { path: "docs/b.md", old: "x" }]))).toBeNull();
+    expect(movedEditSet("{")).toBeNull();
+  });
+
+  it("advances the markers to the set it kept and the watermark it checked, and says the edits are not on the branch yet", () => {
+    const text = body(edits);
+    expect([readWatermark(text), readStableMark(text), readDigest(text)]).toEqual([m, "0.2.1", runDigest({ edits, status })]);
+    expect(text).toContain(`## Needs you (push step)\n\n${moved}\n`);
+    // The note holds for this run only: the next run does not carry it.
+    expect(readPushLines(text)).toEqual([]);
+  });
+
+  it("is what the next run starts from: its plan reads the kept set by the digest and checks only what merged after", () => {
+    const text = body(edits);
+    const previous = previousRun({ edits: JSON.stringify(edits), status, digest: readDigest(text) });
+    expect(previous).toEqual({ edits, status });
+    const merged = [{ number: 1300, sha: n, title: "Docs", head: "ggiangi/c", files: ["docs/c.md"] }];
+    const next = { commits: { kind: "release", head: h, release: r, watermark: n }, since: readWatermark(text), lastStable: readStableMark(text), stable: "0.2.1", full: false, previous: previous.edits, previousDigest: readDigest(text), stale: [] };
+    expect(planRun({ ...next, merged })).toMatchObject({ kind: "incremental", since: m, prs: [1300] });
+    expect(planRun({ ...next, merged: [] })).toMatchObject({ kind: "reproduce", since: m });
+  });
+
+  it("says nothing of a moved branch when the run pushed, and carries the lines the last push kept", () => {
+    const refused = "- The agent's edit to `src/x.ts` was dropped: why";
+    const digest = runDigest({ edits, status });
+    const last = statusBody({ status, lines: [refused], watermark: m, stable: "0.2.1", digest });
+    const text = keptRunBody({ stored: edits, status, lines: [], previous: last, watermark: m, stable: "0.2.1", moved: false });
+    expect(text).not.toContain(moved);
+    expect(readPushLines(text)).toEqual([refused]);
+    expect(body(edits, last)).toContain(`${refused}\n${moved}\n`);
+  });
+});
+
 describe("pushStable", () => {
   it("takes the stable version the agent job's plan read, when it is a version", () => {
     const npm = () => {
@@ -661,12 +726,72 @@ describe("pushStable", () => {
 });
 
 describe("agentInputs", () => {
-  it("requires the agent job's head and stable on GitHub Actions", () => {
-    expect(() => agentInputs({ GITHUB_ACTIONS: "true", RELEASE_PREP_AGENT_HEAD: "a" })).toThrow(/RELEASE_PREP_AGENT_STABLE/u);
-    expect(() => agentInputs({ GITHUB_ACTIONS: "true", RELEASE_PREP_AGENT_STABLE: "0.2.1" })).toThrow(/RELEASE_PREP_AGENT_HEAD/u);
-    expect(agentInputs({ GITHUB_ACTIONS: "true", RELEASE_PREP_AGENT_HEAD: "", RELEASE_PREP_AGENT_STABLE: "" })).toEqual({ head: "", stable: "" });
+  const names = ["RELEASE_PREP_AGENT_HEAD", "RELEASE_PREP_AGENT_STABLE", "RELEASE_PREP_AGENT_KIND", "RELEASE_PREP_AGENT_REASON", "RELEASE_PREP_AGENT_WATERMARK"];
+  const all = Object.fromEntries(names.map((name) => [name, ""]));
+
+  it("requires every one of the agent job's plan outputs on GitHub Actions", () => {
+    for (const name of names) {
+      const { [name]: _, ...rest } = all;
+      expect(() => agentInputs({ GITHUB_ACTIONS: "true", ...rest })).toThrow(new RegExp(name, "u"));
+    }
+    expect(agentInputs({ GITHUB_ACTIONS: "true", ...all })).toEqual({ head: "", stable: "", kind: "", reason: "", watermark: "" });
   });
-  it("leaves both unset in a local run", () => expect(agentInputs({})).toEqual({ head: undefined, stable: undefined }));
+  it("leaves them unset in a local run", () => expect(agentInputs({})).toEqual({ head: undefined, stable: undefined, kind: undefined, reason: undefined, watermark: undefined }));
+});
+
+describe("agentRun", () => {
+  const [m, x] = ["3", "5"].map((digit) => digit.repeat(40));
+  /** Whether `sha` is the watermark `m`; it is only ever asked about a full sha. */
+  const fits = (sha) => {
+    if (!/^[0-9a-f]{40}$/u.test(sha)) throw new Error(`asked about ${sha}`);
+    return sha === m;
+  };
+  const checked = (kind, reason = "", watermark = m) => agentRun({ kind, reason, watermark }, fits);
+
+  it("takes each kind of run on a Release commit, the reason only for a full pass due", () => {
+    for (const kind of ["reproduce", "incremental", "full"]) expect(checked(kind)).toEqual({ kind, reason: "", watermark: m });
+    expect(checked("needs-full", "no-previous")).toEqual({ kind: "needs-full", reason: "no-previous", watermark: m });
+  });
+
+  it("refuses a kind that is not one of a run on a Release commit", () => {
+    for (const kind of ["foreign", "skip", "", "Full", "full ", "deferred"]) expect(() => checked(kind)).toThrow(/RELEASE_PREP_AGENT_KIND/u);
+  });
+
+  it("refuses a reason other than no-previous for a full pass due, and any reason on a run that pushes", () => {
+    for (const reason of ["", "stable-moved", "no-previous "]) expect(() => checked("needs-full", reason)).toThrow(/RELEASE_PREP_AGENT_REASON/u);
+    expect(() => checked("incremental", "no-previous")).toThrow(/RELEASE_PREP_AGENT_REASON/u);
+  });
+
+  it("refuses a watermark that is not a full sha that fits, asking about none that is not", () => {
+    for (const watermark of [x, "", "main", m.slice(0, 10), `${m} `, `--output=${m}`, "a".repeat(40).toUpperCase()]) {
+      expect(() => checked("incremental", "", watermark)).toThrow(/RELEASE_PREP_AGENT_WATERMARK/u);
+    }
+    expect(() => agentRun({ kind: "incremental", reason: "", watermark: undefined }, fits)).toThrow(/RELEASE_PREP_AGENT_WATERMARK/u);
+  });
+
+  it("pushes as a model run does in a local run that sets no kind", () => {
+    expect(agentRun({ kind: undefined, reason: undefined, watermark: undefined }, fits)).toEqual({ kind: undefined, reason: "", watermark: undefined });
+  });
+});
+
+describe("needsFullBody", () => {
+  const due = "- A full pass is due (no stored edit set matches this comment), so release prep pushed nothing. Run `gh workflow run release-prep.yml -f full=true`.";
+  const marked = statusBody({ status: "## Checklist\n\n- [x] lead\n", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64) });
+
+  it("adds why and the command to the push step's section of the open status comment, its markers as they were", () => {
+    const text = needsFullBody(marked, null);
+    expect(text).toContain(`\n\n## Needs you (push step)\n\n${due}\n\n<!-- release-prep-through`);
+    expect([readWatermark(text), readStableMark(text), readDigest(text)]).toEqual(["a".repeat(40), "0.2.1", "d".repeat(64)]);
+    expect(needsFullBody(text, null)).toBe(text);
+  });
+
+  it("with none open, writes a new one with the last merged Release pull request's markers, or none, that the next run finds and edits", () => {
+    expect(readWatermark(needsFullBody(null, marked))).toBe("a".repeat(40));
+    const text = needsFullBody(null, null);
+    expect(text).toBe(`${HAND_EDIT_NOTE}\n\n## Needs you (push step)\n\n${due}`);
+    expect(statusComment([{ id: 7, author: RELEASE_BOT, body: text, createdAt: "2026-12-01T00:00:00Z" }], RELEASE_BOT)?.id).toBe(7);
+    expect(needsFullBody(text, null)).toBe(text);
+  });
 });
 
 describe("unchangedPush", () => {
