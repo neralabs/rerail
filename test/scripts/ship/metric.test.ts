@@ -2,8 +2,12 @@
 // median less its own start-up; evaluate per rule·node divides by the rules times the nodes of the languages they
 // read; a rule's multiple is its time alone, less the empty set's, over the median rule's.
 
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { type CostRun, cellCost, lexicalCounts, ruleFamilies, ruleMultiples, ruleNodes, type Workload } from "../../../scripts/ship/metric.js";
+import { type CostRun, cellCost, lexicalCounts, rerailFamilies, ruleFamilies, ruleMultiples, ruleNodes, ruleSet, type Workload } from "../../../scripts/ship/metric.js";
+import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const run = (mode: "cold" | "warm", wallMs: number, cpuMs: number, evaluateMs = 0, compileMs = 0): CostRun => ({ mode, completed: true, wallMs, cpuMs, phases: { load_ms: 400, compile_ms: compileMs, evaluate_ms: evaluateMs } });
 
@@ -67,6 +71,23 @@ describe("the nodes a rule set reads", () => {
   it("charges a rule without a language every parsed node, and gives no count without node counts", () => {
     expect(ruleNodes({ rules: 2, by_language: { "*": 1, python: 1 } }, workload)).toBe(1500 + 500);
     expect(ruleNodes({ rules: 1, by_language: { python: 1 } }, { ...workload, nodes: null })).toBeNull();
+  });
+
+  it("reads a `.rerail` rule's families from the `.language` lines of its document and parts, its lib/ tables no rule", () => {
+    expect(rerailFamilies('.policy "r" revision 1\n.language javascript\n.language css\n')).toEqual(["typescript"]);
+    const dir = mkdtempSync(join(tmpdir(), "metric-rules-"));
+    try {
+      writeFileSync(join(dir, "split.rerail"), '.policy "split" revision 1\n.language python\n');
+      writeFileSync(join(dir, "split.php.rerail"), '.policy "split" revision 1\n.language php\n');
+      writeFileSync(join(dir, "text.rerail"), '.policy "text" revision 1\n.language text\n');
+      writeFileSync(join(dir, "old.json"), '{"clauses":[{"language":"rust"}]}');
+      mkdirSync(join(dir, "lib"));
+      writeFileSync(join(dir, "lib", "table.facts.rerail"), ".language python\n");
+      expect(ruleSet(dir)).toEqual({ rules: 3, by_language: { python: 0.5, php: 0.5, "*": 1, rust: 1 } });
+      expect(ruleSet(dir, new Set(["split"]))).toEqual({ rules: 1, by_language: { python: 0.5, php: 0.5 } });
+    } finally {
+      removeFolderSync(dir);
+    }
   });
 
   it("counts a last line without a newline, and every token of a generic lexer", () => {

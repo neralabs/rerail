@@ -6,7 +6,7 @@
  * that stamp rows with `Date.now()` (audits, steer receipts) are given the seed clock there.
  */
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,8 @@ import {
   type RuleCatalog,
   type RuleMode,
   recordCheckout,
+  type RerailRule,
+  ruleKindOf,
   rulePackPackageName,
   setRuleSetting,
   setUpRepository,
@@ -118,10 +120,10 @@ function createCheckout(reposRoot: string, spec: CheckoutSpec, gitEnvironment: N
 /**
  * Installs this repository's `packs/<id>` into the scenario home as `rerail packs add <id>` does from the registry: the
  * package in the prefix's `node_modules` (here a link to the folder) and its version in the prefix's `package.json`, so
- * each loads as Rerail's own pack rather than one installed from a folder. The pack of an `olderTokenRule` is a copy
- * instead, as it was published for an earlier Rerail ({@link writeOlderTokenPack}).
+ * each loads as Rerail's own pack rather than one installed from a folder. The pack of a `packCopy` is a copy instead,
+ * with one rule as the JSON rule it was ({@link writePackCopy}).
  */
-function installPacks(home: string, packIds: readonly string[], olderTokenRule?: OlderTokenRule): void {
+function installPacks(home: string, packIds: readonly string[], packCopy?: PackCopy): void {
   const prefix = installedPacksPrefix(home);
   const scope = join(prefix, "node_modules", "@neralabs");
   mkdirSync(scope, { recursive: true });
@@ -129,31 +131,54 @@ function installPacks(home: string, packIds: readonly string[], olderTokenRule?:
   for (const id of packIds) {
     const folder = join(REPOSITORY_ROOT, "packs", id);
     const installed = join(scope, `rerail-pack-${id}`);
-    if (olderTokenRule?.packId === id) writeOlderTokenPack(folder, installed, olderTokenRule.ruleId);
+    if (packCopy?.packId === id) writePackCopy(folder, installed, packCopy);
     else symlinkSync(folder, installed, process.platform === "win32" ? "junction" : "dir");
     dependencies[rulePackPackageName(id)] = (JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as { version: string }).version;
   }
   writeFileSync(join(prefix, "package.json"), `${JSON.stringify({ dependencies }, null, 2)}\n`);
 }
 
-/** A pack rule a scenario installs as a version published for an earlier Rerail wrote it. */
-interface OlderTokenRule {
+/**
+ * A pack rule a scenario installs as the JSON code rule its pack shipped before it was written in `.rerail` (its
+ * original, pinned at docs/rule-syntax/packs/<pack>/originals/), and, with `olderToken`, as a version published for an
+ * earlier Rerail wrote it.
+ */
+interface PackCopy {
   readonly packId: string;
   readonly ruleId: string;
+  readonly olderToken: boolean;
 }
 
-const OLDER_TOKEN_RULES: Partial<Record<ScenarioName, OlderTokenRule>> = {
-  "pack-rule-not-running": { packId: "complexity", ruleId: "complexity-cyclomatic-python" },
+const PACK_COPIES: Partial<Record<ScenarioName, PackCopy>> = {
+  "pack-rule-not-running": { packId: "complexity", ruleId: "complexity-cyclomatic-python", olderToken: true },
 };
 
 /**
- * Writes to `copy` the pack in `source` with rule `ruleId` asking for the `print` token of Python 2's `print >>f, x`,
- * which a print statement implies and parsed files now leave out: Rerail loads the pack and keeps that rule, switched
- * on, without running it (as `withOlderTokenRule` in test/support/installed-packs.ts).
+ * Writes to `copy` the pack in `source` with rule `ruleId` as its JSON original in place of its `.rerail` document.
+ * Returns the JSON document's path.
  */
-function writeOlderTokenPack(source: string, copy: string, ruleId: string): void {
+function writeJsonRulePack(source: string, copy: string, { packId, ruleId }: PackCopy): string {
   for (const entry of ["pack.json", "package.json", "rules"]) cpSync(join(source, entry), join(copy, entry), { recursive: true });
-  const path = join(copy, "rules", `${ruleId}.json`);
+  const manifest = join(copy, "pack.json");
+  const pack = JSON.parse(readFileSync(manifest, "utf8")) as { rules: { id: string; document: string }[] };
+  const rule = pack.rules.find(entry => entry.id === ruleId);
+  if (rule === undefined) throw new Error(`pack ${packId} has no rule ${ruleId}`);
+  rmSync(join(copy, rule.document));
+  rule.document = `rules/${ruleId}.json`;
+  copyFileSync(join(REPOSITORY_ROOT, "docs", "rule-syntax", "packs", packId, "originals", `${ruleId}.json`), join(copy, rule.document));
+  writeFileSync(manifest, JSON.stringify(pack));
+  return join(copy, rule.document);
+}
+
+/**
+ * Writes to `copy` the pack in `source` with the rule of `packCopy` as its JSON original. An `olderToken` rule asks for
+ * the `print` token of Python 2's `print >>f, x`, which a print statement implies and parsed files now leave out:
+ * Rerail loads the pack and keeps that rule, switched on, without running it (as `withOlderTokenRule` in
+ * test/support/installed-packs.ts).
+ */
+function writePackCopy(source: string, copy: string, packCopy: PackCopy): void {
+  const path = writeJsonRulePack(source, copy, packCopy);
+  if (!packCopy.olderToken) return;
   const document = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
   writeFileSync(path, JSON.stringify({
     ...document,
@@ -311,8 +336,17 @@ function sessionPlans(dayAt: DayAt, prefix: string, days: readonly number[], tod
   });
 }
 
-/** The reporting clause of a code rule: the first clause with a `violation`, for the id, code and message it reports. */
+/** What a `.rerail` rule's finding reports: its first `.violation` (a finding's clause), its first code, its description. */
+function rerailReportingClause(rule: RerailRule): { clauseId: string; code: string; message: string } {
+  return { clauseId: rule.violations[0]?.name ?? "violation", code: rule.codes[0] ?? rule.id, message: rule.description ?? rule.id };
+}
+
+/**
+ * The reporting clause of a code rule: the first clause with a `violation`, for the id, code and message it reports (a
+ * `.rerail` rule's, {@link rerailReportingClause}).
+ */
 function reportingClause(rule: EffectiveRule): { clauseId: string; code: string; message: string } {
+  if (rule.document.kind === "rerail") return rerailReportingClause(rule.document.rule);
   const document = rule.document.rule as unknown as {
     description?: unknown;
     clauses?: readonly { id?: unknown; violation?: { code?: unknown; message?: unknown } }[];
@@ -350,7 +384,7 @@ function recordSession(
   const { sessions, audits, repositoryKey, checkoutPath } = context;
   const session = { host: plan.host, sessionId: plan.sessionId, cwd: checkoutPath };
   const rules = listRepositoryRules(context.db, context.catalog, repositoryKey, { checkoutPath }).rules
-    .filter(rule => rule.document.kind === "code" && rule.on);
+    .filter(rule => ruleKindOf(rule.document) === "code" && rule.on);
   const path = TOUCHED_FILES[plan.index % TOUCHED_FILES.length]!;
   const at = (offset: number): number => plan.startedAt + offset;
 
@@ -620,7 +654,7 @@ function plansFor(scenario: ScenarioName, catalog: () => RuleCatalog, now: numbe
     case "packs-no-session":
       return [{ checkout: STOREFRONT, recordedAt: now - HOUR, changes: [{ at: now - HOUR, apply: setUpAndStart(["typescript", "javascript"]) }], ...noSessions }];
     case "pack-rule-not-running":
-      // The installed complexity pack is one published for an earlier Rerail (OLDER_TOKEN_RULES).
+      // The installed complexity pack is one published for an earlier Rerail (PACK_COPIES).
       return [{ checkout: STOREFRONT, recordedAt: now - HOUR, changes: [{ at: now - HOUR, apply: setUpAndStart(["complexity"]) }], ...noSessions }];
     case "not-set-up":
       // `rerail start` before set-up: started, but nothing runs until the repository is set up.
@@ -738,7 +772,7 @@ export async function seedScenario(scenario: ScenarioName, folder: string, now: 
   const reposRoot = join(root, "repos");
   for (const directory of [rerailHome, userHome, reposRoot]) mkdirSync(directory, { recursive: true });
   if (resolve(process.env.RERAIL_HOME ?? "") !== rerailHome) throw new Error(`seedScenario needs RERAIL_HOME=${rerailHome} in its environment`);
-  installPacks(rerailHome, INSTALLED_PACKS, OLDER_TOKEN_RULES[scenario]);
+  installPacks(rerailHome, INSTALLED_PACKS, PACK_COPIES[scenario]);
   const catalog = (): RuleCatalog => loadRuleCatalog(rerailHome);
   const databasePath = join(rerailHome, "rerail.sqlite");
   const gitEnvironment = { ...process.env, HOME: userHome, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(userHome, ".gitconfig") };

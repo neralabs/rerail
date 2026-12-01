@@ -99,7 +99,8 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
     const elsewhere = join(directory, "elsewhere.rerail");
     const describe = (paths: readonly string[]): RrDescription[] => paths.map(path => ({
       path, ok: true, id: "mine-no-print", revision: 1, description: "d", mode: "steer", language: "python",
-      scope: { include: [], exclude: [], text: [], toolCalls: false }, codes: [], tests: 0, suppresses: false, fixes: false,
+      scope: { include: [], exclude: [], text: [], toolCalls: false, calls: null }, codes: [], tests: 0,
+      violations: [], options: [], listOptions: [], anyOption: false, runSettings: [], optionTakes: [],
       files: [{ path, sha256: "0" }, { path: join(dirname(path), "lib", "calls.rerail"), sha256: "1" }, { path: elsewhere, sha256: "2" }],
     }));
 
@@ -108,17 +109,21 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
     });
   });
 
-  it("has the limits a pack's .rerail rule has, with the same words", () => {
+  it("has the limits a pack's .rerail rule has, and outside a pack reads no tool calls and offers no fix", () => {
     const described: RerailDescription = {
       path: "/x/r.rerail", ok: true, id: "r", revision: 1, description: "d", mode: "steer", language: "python",
-      scope: { include: [], exclude: [], text: [], toolCalls: false }, codes: [], tests: 0, suppresses: false, fixes: false,
+      scope: { include: [], exclude: [], text: [], toolCalls: false, calls: null }, codes: [], tests: 0,
+      violations: [], options: [], listOptions: [], anyOption: false, runSettings: [], optionTakes: [],
       files: [{ path: "/x/r.rerail", sha256: "0" }],
     };
     expect(createdRerailRuleOf({ ...described, mode: "block" }, "")).toEqual({ ok: false, reason: "block mode is not supported yet for a .rerail rule; use steer or log" });
     expect(createdRerailRuleOf({ ...described, scope: { ...described.scope, toolCalls: true } }, "")).toEqual({
-      ok: false, reason: "a .rerail rule that reads tool calls (.scope tool_calls) is not supported yet in a pack",
+      ok: false, reason: "a .rerail rule that reads tool calls (.scope tool_calls) is supported only in a rule pack yet",
     });
-    expect(createdRerailRuleOf({ ...described, fixes: true }, "")).toEqual({ ok: false, reason: "a .rerail rule whose findings carry a fix is not supported yet" });
+    expect(createdRerailRuleOf({ ...described, violations: [{ name: "V", suppress: [], fixes: ["v_fix"] }] }, "")).toEqual({
+      ok: false, reason: "a .rerail rule whose findings carry a fix is supported only in a rule pack yet",
+    });
+    expect(createdRerailRuleOf({ ...described, violations: [{ name: "V", suppress: [{ tool: "ruff", rules: ["T201"] }], fixes: [] }] }, "")).toMatchObject({ ok: true });
     expect(createdRerailRuleOf({ path: "/x/r.rerail", ok: false, error: "line 1: no" }, "")).toEqual({ ok: false, reason: "line 1: no" });
   });
 

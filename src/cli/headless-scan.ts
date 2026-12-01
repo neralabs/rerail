@@ -546,6 +546,8 @@ async function runScanAudits(
     steerDelivery: { requestSteer: async () => undefined },
     audits: recorder,
     followGitignore: catalogs.followsGitignore(root),
+    // No `editCheckWaitMs`: a scan makes no edits, so its checkouts' `.rerail` rules open no resident session; its
+    // audits run them as a scan's runs do (`CheckoutRerailRuns.beginAudit`).
   });
   try {
     await router.openWorkspace(sessionId);

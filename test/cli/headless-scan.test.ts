@@ -183,6 +183,30 @@ describe("headless rerail scan", () => {
     expect(report.status).toBe("completed");
   });
 
+  it("runs a checkout's .rerail rules with no resident session: a scan makes no edits for one to check", { timeout: 120_000 }, async () => {
+    const root = checkout();
+    writeFileSync(join(root, ".rerail", "rules", "no-print.rerail"), [
+      '.policy "scan-no-print" revision 1', '.description "Use logging, not print."', ".language python", ".mode steer",
+      '.scope include "**/*.py"', '.violation P(at: node) code "P1" "no print"',
+      'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").', "",
+    ].join("\n"));
+    writeFileSync(join(root, "b.py"), "print(1)\n");
+    git(root, "add", ".");
+    git(root, "commit", "--quiet", "-m", "a .rerail rule");
+    // The checkout's resident session, which the scan's own module imports: no other test seam names it.
+    const { CheckoutRrSession } = await vi.importActual<typeof import("../../src/engine/rr/rr-checkout-session.js")>("../../src/engine/rr/rr-checkout-session.js");
+    const warm = vi.spyOn(CheckoutRrSession.prototype, "warm");
+    const check = vi.spyOn(CheckoutRrSession.prototype, "check");
+    try {
+      const report = await scan(root, { rulesRef: "HEAD" });
+      expect(report.violations).toEqual(expect.arrayContaining([expect.objectContaining({ ruleId: "scan-no-print", code: "P1", path: "b.py" })]));
+      expect([...warm.mock.calls, ...check.mock.calls]).toEqual([]);
+    } finally {
+      warm.mockRestore();
+      check.mockRestore();
+    }
+  });
+
   it("runs a .rerail rule at --rules-ref with the files it includes from beside it, as a checkout's own", { timeout: 120_000 }, async () => {
     const root = checkout();
     mkdirSync(join(root, ".rerail", "rules", "lib"), { recursive: true });

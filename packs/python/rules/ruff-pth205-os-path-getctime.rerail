@@ -1,0 +1,40 @@
+.policy "ruff-pth205-os-path-getctime" revision 3
+.description "Use Path.stat().st_ctime instead of os.path.getctime(); path objects read better than string-based os.path calls."
+.language python
+.mode steer
+.scope include "**/*"
+
+// Ruff PTH205 (flake8-use-pathlib): a call of `os.path.getctime`, however it is imported, with exactly one argument:
+// the `filename` parameter, by position or by keyword. pathlib's form is `Path(p).stat().st_ctime`.
+// Reported at the callee.
+//   os.path.getctime(p)             ← PTH205
+//   from os.path import getctime
+//   getctime(filename=p)            ← PTH205
+//   os.path.getctime(*ps)           not reported: Ruff does not look past `*`
+#include "python/pathlib.rerail"
+#include "python/python-22.rerail"
+//   single_arg(c, q, x, f, a)   c calls q with one argument a, for parameter x; f the callee (python/pathlib)
+//   tdef_single_arg(c, q, x, f, a)  the same call in a parsed string type definition (python/python-22)
+// A call in a string type definition is both: it is reported once, with the original's message for one there.
+
+.violation PTH205(at: node, msg: symbol) code "PTH205" "{msg}"
+    suppress ruff "PTH205"
+PTH205(f, cat("Use `Path(", s, ").stat().st_ctime` instead of `os.path.getctime(", s, ")` (without the `Path(...)` wrapper if `", s,
+        "` is already a path); leave it where the argument is a bytes path or a file descriptor.")) :-
+    single_arg(_, "os.path.getctime", "filename", f, a), text(a, s), !tdef_single_arg(_, "os.path.getctime", "filename", f, _).
+PTH205(f, "Use `Path(...).stat().st_ctime` instead of `os.path.getctime(...)`; leave it where the argument is a bytes path or a file descriptor.") :-
+    tdef_single_arg(_, "os.path.getctime", "filename", f, _).
+
+.test nested_string_annotation
+    .fixture "a.py" `import os
+from typing import List
+
+a: "List['os.path.getctime(1)']"
+d: "((os.path.getctime))('f')"
+e: "List['List[\"os.path.getctime(filename=1)\"]']"
+`
+    .expect PTH205 at "a.py":4
+    .expect PTH205 at "a.py":5
+    .expect PTH205 at "a.py":6
+    .expect count PTH205 = 3
+.end

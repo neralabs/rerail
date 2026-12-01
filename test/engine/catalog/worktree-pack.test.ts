@@ -156,7 +156,8 @@ describe("a worktree's own rules", () => {
     const elsewhere = join(root, "elsewhere.rerail");
     const describe = (paths: readonly string[]): RrDescription[] => paths.map(path => ({
       path, ok: true, id: "worktree-no-print", revision: 1, description: "d", mode: "steer", language: "python",
-      scope: { include: [], exclude: [], text: [], toolCalls: false }, codes: [], tests: 0, suppresses: false, fixes: false,
+      scope: { include: [], exclude: [], text: [], toolCalls: false, calls: null }, codes: [], tests: 0,
+      violations: [], options: [], listOptions: [], anyOption: false, runSettings: [], optionTakes: [],
       files: [{ path, sha256: "0" }, { path: elsewhere, sha256: "1" }],
     }));
 
@@ -261,7 +262,7 @@ describe("a worktree's own rules", () => {
     const catalogs = new CheckoutCatalogs(databasePath);
     cleanups.push(() => catalogs.close());
 
-    const placed = (checkoutRoot: string) => catalogs.catalog(checkoutRoot).snapshot().rerailRules.map(({ id, path, placement }) => ({ id, path, placement }));
+    const placed = (checkoutRoot: string) => catalogs.catalog(checkoutRoot).snapshot().rerailRules.map(({ id, documents, placement }) => ({ id, path: documents[0]!.path, placement }));
     expect(placed(feature)).toEqual([{ id: "worktree-no-print", path: join(feature, ".rerail", "rules", "no-print.rerail"), placement: [{ folder: "", mode: "steer" }] }]);
     expect(placed(await realpath(main))).toEqual([]);
 
@@ -271,7 +272,7 @@ describe("a worktree's own rules", () => {
     expect(catalog.snapshot().rerailRules).toEqual([]);
     expect(catalog.quarantined()).toEqual([expect.objectContaining({
       ruleId: "worktree-no-print",
-      reason: "The repository's config for this rule does not apply: config: worktree-no-print is written in .rerail, and options for a rule written in .rerail are not supported yet",
+      reason: "The repository's config for this rule does not apply: config.ceiling: `ceiling` is not an option this rule reads",
     })]);
   });
 

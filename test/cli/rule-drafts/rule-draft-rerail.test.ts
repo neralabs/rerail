@@ -86,7 +86,7 @@ function placedRerailRules(repo: string): Array<{ id: string; placement: unknown
 function placedRerailEntries(repo: string): Array<{ id: string; path: string; placement: unknown }> {
   const catalogs = new CheckoutCatalogs(defaultRerailDatabasePath());
   try {
-    return catalogs.catalog(repo).snapshot().rerailRules.map(({ id, path, placement }) => ({ id, path, placement }));
+    return catalogs.catalog(repo).snapshot().rerailRules.map(({ id, documents, placement }) => ({ id, path: documents[0]!.path, placement }));
   } finally {
     catalogs.close();
   }

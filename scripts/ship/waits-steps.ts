@@ -76,8 +76,16 @@ export function editSource(step: Step, source: string, path: string): string {
   }
 }
 
-/** The rule step's edit of a rule document: its description changed, so its revision does, and its findings do not. */
+/**
+ * The rule step's edit of a rule document, JSON or `.rerail`: its description changed, so its revision does, and its
+ * findings do not.
+ */
 export function editRuleDocument(document: string): string {
+  if (!document.trimStart().startsWith("{")) {
+    const description = /^\.description "((?:[^"\\]|\\.)*)"/m;
+    if (!description.test(document)) throw new Error("the rule document has no description to edit");
+    return document.replace(description, (_line, text: string) => `.description "${text} (edited)"`);
+  }
   const parsed = JSON.parse(document) as { description?: string };
   if (typeof parsed.description !== "string") throw new Error("the rule document has no description to edit");
   parsed.description = `${parsed.description} (edited)`;

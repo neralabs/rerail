@@ -1115,6 +1115,18 @@ def ruff_snapshots(src, code, rule_id):
     return root, sorted(files), found
 
 
+def rule_path(args):
+    """The rule a score runs: RULE.rerail when given, else the pack's shipped packs/<pack>/rules/<rule-id>.rerail, else
+    the one rule file there whose name holds the id."""
+    rules = os.path.join(REPO, "packs", args.pack, "rules")
+    rule = args.rule or os.path.join(rules, args.rule_id + ".rerail")
+    if not os.path.exists(rule):
+        cands = [f for f in os.listdir(rules) if f.endswith(".rerail") and args.rule_id in f]
+        if len(cands) == 1:
+            rule = os.path.join(rules, cands[0])
+    return rule
+
+
 def score(args):
     if getattr(args, "snapshots", None):
         return score_snapshots(args)
@@ -1122,11 +1134,7 @@ def score(args):
     pack = os.path.join(data, "packs", args.pack)
     conf = json.load(open(os.path.join(pack, "conformance.json")))
     entry = next((r for r in conf["rules"] if r["id"] == args.rule_id), None)
-    rule = args.rule or os.path.join(RR, "packs", args.pack, args.rule_id + ".rerail")
-    if not os.path.exists(rule):
-        cands = [f for f in os.listdir(os.path.join(RR, "packs", args.pack)) if f.endswith(".rerail") and args.rule_id in f]
-        if len(cands) == 1:
-            rule = os.path.join(RR, "packs", args.pack, cands[0])
+    rule = rule_path(args)
     if entry is None:
         # a rule the pack's conformance.json does not list (yet): take the tool and rule from the .rerail's code
         prog = L.Program(rule)
@@ -1162,11 +1170,7 @@ def score(args):
 
 def score_snapshots(args):
     """score --snapshots RUFF_SRC: the rule against Ruff's snapshot tests in a Ruff checkout."""
-    rule = args.rule or os.path.join(RR, "packs", args.pack, args.rule_id + ".rerail")
-    if not os.path.exists(rule):
-        cands = [f for f in os.listdir(os.path.join(RR, "packs", args.pack)) if f.endswith(".rerail") and args.rule_id in f]
-        if len(cands) == 1:
-            rule = os.path.join(RR, "packs", args.pack, cands[0])
+    rule = rule_path(args)
     prog = L.Program(rule)
     code = next((v["code"] for v in prog.violations.values() if v["code"]), None)
     if not code:

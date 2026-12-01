@@ -2,10 +2,10 @@
 use super::*;
 use crate::code_rule_dsl::typing::file_local::Binding;
 
-/// The Python rule packs: `docs/rule-syntax/packs/python` above the crate that compiles these tests (the engine hosts
+/// The Python rule pack's rules: `packs/python/rules` above the crate that compiles these tests (the engine hosts
 /// them, `tools/cratify/test-hosts.tsv`; the logic crate's manifest sits two levels lower).
 fn packs() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).ancestors().map(|d| d.join("docs/rule-syntax/packs/python")).find(|d| d.is_dir()).expect("the rule packs")
+    std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).ancestors().map(|d| d.join("packs/python/rules")).find(|d| d.is_dir()).expect("the rule packs")
 }
 
 
@@ -791,5 +791,43 @@ fn a_session_derives_the_reach_index_again_when_cycles_and_connections_change() 
         assert_eq!(findings(), got, "an unchanged run after editing {path} ({what})");
     }
     drop(session);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A session's phase runs make the exports its readers read in this check and the one before: an export no reader read
+/// since (its rule turned off) is no longer made, and another session keeps its own. A batch is a check of its own
+/// (a command's `run-policies`), but a check's batches (a `runRr` request's option groups, `check`) are one check:
+/// its first group's exports are still made for its third.
+#[test]
+fn a_phases_exports_are_those_its_readers_read_since_the_last_check() {
+    let base = crate::code_rule_dsl::fixtures::temp().with_extension("session-phase-exports");
+    let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<std::collections::BTreeSet<String>>();
+    let phase = [7; 32];
+    let session = start(&base.join("session")).unwrap();
+    batch_begins();
+    assert_eq!(phase_exports(phase, &set(&["def"])), set(&["def"]));
+    assert_eq!(phase_exports(phase, &set(&["tagged"])), set(&["def", "tagged"]), "a batch's readers' exports together");
+    batch_begins();
+    assert_eq!(phase_exports(phase, &set(&["def"])), set(&["def", "tagged"]), "the last batch's readers' too");
+    batch_begins();
+    assert_eq!(phase_exports(phase, &set(&["def"])), set(&["def"]), "`tagged`, read by no reader since, is gone");
+    // Two checks of three option groups each: the groups read `a`, `b` and `c`, and the second check's every group runs
+    // the phase with all three, as the first check's last group did (`def`, read by neither, is gone).
+    for round in 0..2 {
+        let _check = check();
+        let mut made = Vec::new();
+        for export in ["a", "b", "c"] {
+            batch_begins();
+            made.push(phase_exports(phase, &set(&[export])));
+        }
+        if round == 1 {
+            assert!(made.iter().all(|m| *m == set(&["a", "b", "c"])), "a check's groups, one export set: {made:?}");
+        }
+    }
+    let other = start(&base.join("other")).unwrap();
+    assert_eq!(phase_exports(phase, &set(&["tagged"])), set(&["tagged"]), "another session's are its own");
+    drop(other);
+    drop(session);
+    assert_eq!(phase_exports(phase, &set(&["tagged"])), set(&["tagged"]), "no session: the reader's alone");
     let _ = std::fs::remove_dir_all(&base);
 }

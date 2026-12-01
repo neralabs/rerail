@@ -1,0 +1,48 @@
+.policy "ruff-n811-constant-imported-as-non-constant" revision 3
+.description "Keep the alias of an imported constant in UPPER_CASE; a lowercase or CamelCase alias makes readers mistake the constant for a variable or class."
+.language python
+.mode steer
+.scope include "**/*"
+
+// Ruff N811 (pep8-naming): an UPPER_CASE name imported under an alias that is not UPPER_CASE. A one-character
+// name may take a CamelCase alias (`from django.db.models import Q as Query`). Names are read NFKC-normalised and
+// cased by Unicode: `Ǆ` is "DŽ", two characters. Exempt when the name or the alias matches
+// `pep8-naming.ignore-names`. Ruff reads `import a.CONST as c` by its last segment.
+//   from mod import CONSTANT as constant     ← N811
+//   from mod import Q as Query               not reported
+//   from mod import Ⅱ as Two                 ← N811: `II` is two characters
+#include "python/python-19.rerail"
+
+.violation N811(at: node, x: node, a: node) code "N811"
+    "Drop `as {a}` or use an UPPER_CASE alias for the constant `{x}`, and update its uses; keep the alias if `{x}` is really a class."
+    suppress ruff "N811"
+N811(i, xn, an) :- alias_import(i, x0, a0), x = @nfkc(x0), a = @nfkc(a0), pep8_cased_upper(i, x), !pep8_cased_upper(i, a),
+    (!match(".", x) ; !pep8_camel(i, a)), !pep8_ignored(i, x), !pep8_ignored(i, a), !statement_noqa(i),
+    written(i, xn, an).
+// written(i, x, a): the imported name's last identifier and the alias, the nodes the message shows as written.
+.decl written(i: node, x: node, a: node)
+written(i, x, a) :- field(i, "name", d), child(d, x, k), kind(x, "identifier"), !ident_after(d, k), field(i, "alias", a).
+.decl ident_after(d: node, k: number)
+ident_after(d, k) :- kind(d, "dotted_name"), child(d, y, j), kind(y, "identifier"), child(d, _, k), k < j.
+// Ruff sets the import statement as the finding's parent, so a `# noqa: N811` on the statement's first line also
+// silences an alias on a later line (the JSON rule's suppress.noqa.parent "statement"):
+//   from mod import (  # noqa: N811
+//       CONSTANT as constant,                not reported
+//   )
+.decl statement_noqa(i: node)
+statement_noqa(i) :- alias_statement(i, st), noqa(st, "N811").
+noqa_ask(st, "N811") :- alias_statement(_, st).
+.decl alias_statement(i: node, st: node)
+alias_statement(i, st) :- alias_import(i, _, _), (inside(i, st, "import_statement") ; inside(i, st, "import_from_statement")).
+
+.test a_noqa_on_the_import_statements_first_line_silences_its_aliases exactly
+    .fixture "a.py" ```
+        from mod import (  # noqa: N811
+            CONSTANT as constant,
+        )
+        from mod import (
+            OTHER as other,
+        )
+        ```
+    .expect "N811" at "a.py":5
+.end

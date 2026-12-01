@@ -1,0 +1,86 @@
+.policy "eslint-no-redeclare" revision 6
+.description "Don't declare a variable twice in the same JavaScript scope or redeclare a built-in global, including in global comments; the duplicate hides a mistake."
+.language typescript
+.mode steer
+.scope include "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
+
+#include "tsx/eslint-b-scope.rerail"
+//   var_site, global_scope, global_item, es_builtin; pattern_name (tsx/names)
+
+// ESLint's no-redeclare: a variable is declared once. Its declarations, in ESLint's order: being a built-in
+// global (with builtinGlobals, the default), each identifier that declares it, each `/* global */` comment
+// item that names it. Every one after the first is reported, with a message saying what came first.
+//   var a = 1; var a = 2;        → the second a: "'a' is already defined."
+//   function f(a) { var a; }     → the var: a parameter and a var are one variable
+//   var Object;   let JSON;      → in a script: "'Object' is already defined as a built-in global variable."
+//   /* global Array */           → the comment's Array is a built-in already; `/* global a */ var a;` in a script
+//                                  reports the comment's a, and a name listed twice is reported the second time
+//   var a; class C { static { var a; } }   fine: two scopes
+// In a module or CommonJS file the top level is not the global scope, so `var Object` there is fine.
+// Option builtinGlobals (default true). Items with the setting `off` declare nothing.
+.violation no_redeclare(at: loc, msg: symbol) code "no-redeclare" "{msg}"
+    suppress eslint "no-redeclare"
+    suppress oxlint "no-redeclare"
+    suppress biome "lint/suspicious/noRedeclare"
+no_redeclare(id, cat("'", x, "' is already defined.")) :- site(s, x, id), !builtin_in(s, x),
+    site(s, x, o), node(_, o, _, a, _), node(_, id, _, b, _), a < b.
+// site(s, x, id): id declares x in scope s: var_site's, and a let, const or class declaration's (in its block's
+// eslint-scope scope). Those last never repeat in a file that parses; one that does not (`function a() {}` then
+// `const a = 1`, two `class C`) still has each later declaration reported, as the rule's JSON original does.
+.decl site(s: node, x: symbol, id: node)
+site(s, x, id) :- var_site(s, x, id).
+site(s, x, n) :- kind(l, "lexical_declaration"), child(l, v, _), kind(v, "variable_declarator"), field(v, "name", n),
+    kind(n, "identifier"), text(n, x), nearest(l, b, block_scope), escope_of(b, s).
+site(s, x, p) :- kind(l, "lexical_declaration"), child(l, v, _), pattern_name(p, x, v), nearest(l, b, block_scope),
+    escope_of(b, s).
+site(s, x, n) :- kind(c, "class_declaration"), field(c, "name", n), text(n, x), nearest(c, b, block_scope),
+    escope_of(b, s).
+no_redeclare(id, cat("'", x, "' is already defined as a built-in global variable.")) :-
+    (var_site(s, x, id) ; lexical_site(s, x, id)), builtin_in(s, x).
+// A comment's item is reported at its name in the comment, where ESLint's getNameLocationInGlobalDirectiveComment
+// finds it: the first occurrence of the name in the list (item_name). The built-in comes first in every document,
+// script or module: `/* global Array */` alone is reported, at Array.
+no_redeclare(g, msg) :- comment_redeclares(c, x, msg), item_name(c, x, g).
+.decl comment_redeclares(c: node, x: symbol, msg: symbol)
+comment_redeclares(c, x, cat("Remove '", x, "' from this global comment; it is already a built-in global.")) :-
+    listed(c, x, _), docof(c, d), builtin_doc(d, x).
+comment_redeclares(c, x, cat("Remove '", x, "' from this global comment; a variable declaration already defines it.")) :-
+    listed(c, x, _), docof(c, d), !builtin_doc(d, x), program(d, p), script_declared(p, x).
+// A comment is no node of the AST's visit order (earlier), so comments are ordered by where they start.
+comment_redeclares(c, x, cat("Remove this duplicate '", x, "' from the global comments; it is already listed.")) :-
+    listed(c, x, _), docof(c, d), program(d, p), !builtin_doc(d, x), !script_declared(p, x), listed(o, x, _),
+    node(d, o, _, a, _), node(d, c, _, b, _), a < b.
+// item_name(c, x, g): g is the first name x in comment c's list. A name is what follows white space or a comma up to
+// the next white space, comma, colon or the comment's end (`/*globals a,b: off*/`: a, b, off), as ESLint's
+// `[\s,]name(?:$|[\s,:])` finds it.
+.decl item_name(c: node, x: symbol, g: span)
+item_name(c, x, g) :- comment_redeclares(c, x, _), item_token(c, g), text(g, x), line(g, l), col(g, k),
+    l * 1000000 + k = min lo * 1000000 + ko : { item_token(c, o), text(o, x), line(o, lo), col(o, ko) }.
+.decl item_token(c: node, g: span)
+item_token(c, N) :- kind(c, "comment"), global_item(c, _, _, _), match_all("[\\s,](?<N>[^\\s,:*/]+)", c).
+
+// builtin_doc(d, x): with builtinGlobals, x is a built-in global of document d. A `/* global x */` comment
+// does not change that: the built-in is still the variable's first declaration, and the comment a later one.
+.decl builtin_doc(d: number, x: symbol)
+builtin_doc(d, x) :- program(d, _), !option("builtinGlobals", "false"), global_var(d, x), (es_builtin(x) ; es_global(x)).
+// builtin_in(s, x): x is a built-in global and s the global scope's block, so a declaration there redeclares it.
+//   var Object;  let JSON;  class Reflect {}      in a script: all three
+.decl builtin_in(s: node, x: symbol)
+builtin_in(p, x) :- global_scope(p), program(d, p), builtin_doc(d, x).
+// lexical_site(p, x, id): a script's top-level let, const or class declares x in the global scope too (eslint-scope
+// puts them there, not in a scope of their own). They cannot repeat each other, so only the built-in counts.
+.decl lexical_site(p: node, x: symbol, id: node)
+lexical_site(p, x, n) :- global_scope(p), kind(l, "lexical_declaration"), child(l, v, _), nearest(l, p, block_scope),
+    (field(v, "name", n), kind(n, "identifier"), text(n, x) ; pattern_name(n, x, v)).
+lexical_site(p, x, n) :- global_scope(p), kind(c, "class_declaration"), nearest(c, p, block_scope),
+    field(c, "name", n), text(n, x).
+.decl script_declared(p: node, x: symbol)
+script_declared(p, x) :- global_scope(p), (var_site(p, x, _) ; lexical_site(p, x, _)).
+// listed(c, x, l): comment c's item x, on line l, declares the global x. As in ESLint's linter, the comments that
+// list x all declare it, `x:off` ones too, unless the last of them says `off`; then none does:
+//   /* global a:off */ /* global a */   the second is a duplicate      /* global a */ /* global a:off */   neither
+.decl listed(c: node, x: symbol, l: number)
+listed(c, x, l) :- global_item(c, x, _, l), docof(c, d), !turned_off(d, x).
+.decl turned_off(d: number, x: symbol)
+turned_off(d, x) :- global_item(c, x, "off", _), docof(c, d), node(d, c, _, a, _),
+    count : { global_item(o, x, v, _), v != "off", docof(o, d), node(d, o, _, b, _), b > a } = 0.

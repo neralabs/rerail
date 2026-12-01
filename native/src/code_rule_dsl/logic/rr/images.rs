@@ -206,3 +206,60 @@ pub fn pack(dir: &Path, out: &Path) -> std::io::Result<usize> {
     std::fs::rename(&tmp, out)?;
     Ok(images.len())
 }
+
+/// Rule files' descriptions (`describeRr`) as images (decision 0724), in the engine build's image store
+/// (`rr::image_store`), which a describe child keeps without a project's store: the catalog's reads of a pack after a
+/// restart read them, not the files' programs. A description is a function of the engine's build, its switches
+/// (`reuse::switches`), the path it was asked by, and the files its program reads: its include graph
+/// (`phase0::Graph::digest`: each module's path and digest, the file's own among them, and the includes between them)
+/// and the phase programs its graph reaches. Its key (`key`) holds all of these, so an edit to the file or to anything
+/// it includes is another key. Never exported to a bundle: it names the file's absolute path.
+pub struct Descriptions {
+    store: Option<Arc<ContentStore>>,
+    switches: Vec<u8>,
+}
+
+/// What the store's writer calls a description it keeps.
+const DESCRIPTION: &str = "a rule file's description";
+
+impl Descriptions {
+    /// The engine build's descriptions, under the switches this process runs with.
+    pub fn open() -> Descriptions {
+        Descriptions { store: super::image_store(), switches: crate::code_rule_dsl::logic::plan::corpus::reuse::switches() }
+    }
+
+    /// The key of the description of the file asked for by `path`, whose include graph is `graph`.
+    pub fn key(&self, path: &Path, graph: &crate::code_rule_dsl::logic::plan::corpus::phase0::Graph) -> HashKey {
+        let mut bytes = b"rerail describe image 1\0".to_vec();
+        bytes.extend_from_slice(crate::code_rule_dsl::build_ids::engine().as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&self.switches);
+        bytes.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&graph.digest());
+        for (rule, digest) in &graph.rules {
+            bytes.extend_from_slice(rule.as_os_str().as_encoded_bytes());
+            bytes.push(0);
+            bytes.extend_from_slice(digest);
+        }
+        HashKey::sha256(&bytes)
+    }
+
+    /// The description kept under `key`, its lease renewed.
+    pub fn read(&self, key: HashKey) -> Option<Vec<u8>> {
+        super::read_image(self.store.as_deref(), key)
+    }
+
+    /// `bytes`, the description of `key`, kept: written behind the caller by the store's writer.
+    pub fn keep(&self, key: HashKey, bytes: Vec<u8>) {
+        super::keep_image_here(self.store.as_deref(), DESCRIPTION, key, bytes);
+    }
+
+    /// Waits for the write of `key`'s description, while it is queued: for a test that reads it back.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn settle(&self, key: HashKey) {
+        if let Some(store) = &self.store {
+            store.settle(&super::image_write(DESCRIPTION, key));
+        }
+    }
+}

@@ -11,7 +11,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import semver from "semver";
 import { CodeRuleCompileError, EngineUnavailableError, readsLeftOutToken, relationalRulesOff, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import type { CodeRule } from "../code-rule/code-rule-schema.js";
-import { describeRerailRules } from "./rerail-rules/rerail-rule.js";
+import { describeRerailRules, rerailRuleFiles } from "./rerail-rules/rerail-rule.js";
 import { sha256Of } from "./rerail-rules/kept-rerail-descriptions.js";
 import { PACKAGE_ROOT, RERAIL_PACKAGE_NAME } from "../package-root.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../stable-json.js";
@@ -178,7 +178,10 @@ export interface RuleCatalogOptions {
    * nothing is compiled here; the checkout catalog quarantines such rules.
    */
   readonly compile?: boolean;
-  /** With `compile`, verdicts kept from earlier reads: a pack with one is not compiled again, and one compiled adds its own. */
+  /**
+   * With `compile`, verdicts kept from earlier reads: a pack with one is not compiled again, and one compiled adds its
+   * own. With or without it, the engine's kept readings of the packs' `.rerail` rules answer for those unchanged.
+   */
   readonly compileChecks?: PackCompileChecks;
   /** The folder or tarball a pack directory was installed from, where it was (`localSources`). */
   readonly localSources?: ReadonlyMap<string, RulePackLocalSource>;
@@ -488,14 +491,13 @@ function installedStamp(home: string, directories: readonly string[], coreVersio
  * digest, as an edit of a JSON rule does.
  */
 function rerailFilesStamp(catalog: RuleCatalog): string {
-  const paths = new Set([...catalog.documents.values()].flatMap(document => (document.kind === "rerail" ? [document.rule.path, ...document.rule.includes.map(file => file.path)] : [])));
+  const paths = new Set([...catalog.documents.values()].flatMap(document => (document.kind === "rerail" ? rerailRuleFiles(document.rule).map(file => file.path) : [])));
   return [...paths].map(path => `${path}\0${fileStamp(path)}`).join("\0");
 }
 
 /** Whether every `.rerail` rule file of `catalog`, and every file it includes, still has the bytes the engine read. */
 function rerailFilesAsRead(catalog: RuleCatalog): boolean {
-  return [...catalog.documents.values()].every(document => document.kind !== "rerail"
-    || [{ path: document.rule.path, sha256: document.rule.sha256 }, ...document.rule.includes].every(file => sha256Of(file.path) === file.sha256));
+  return [...catalog.documents.values()].every(document => document.kind !== "rerail" || rerailRuleFiles(document.rule).every(file => sha256Of(file.path) === file.sha256));
 }
 
 /**

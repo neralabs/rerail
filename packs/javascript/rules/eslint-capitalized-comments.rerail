@@ -1,0 +1,386 @@
+.policy "eslint-capitalized-comments" revision 6
+.description "Start every comment with a capital letter; directive comments and comments starting with a URL are skipped."
+.language typescript
+.mode steer
+.scope include "**/*"
+#include "tsx/eslint-a-text.rerail"
+//   js_comment(c, t, v), tool_comment(c), token_neighbours(c), follows_comment(c)
+
+// ESLint's capitalized-comments: the first letter of a comment, after spaces and asterisks, is a capital.
+//   // fix this               → Comments should not begin with a lowercase character.  (fix: // Fix this)
+//   // 2 apples  // http://x  // eslint-disable-line     skipped: not a letter, a URL, a tool's comment
+// option: "always" (the default) or "never" (no capital: // Fix this is reported instead).
+// ignorePattern: a regex; a comment whose text (asterisks removed) starts with it is skipped. "line.ignorePattern"
+//   and "block.ignorePattern" set it for one comment type.
+// ignoreInlineComments: skip comments with code (or other comments) on both sides, on their lines: f(/* a */ b).
+// ignoreConsecutiveComments: skip a comment right after another comment, so a sentence may run on.
+.violation capitalized_comments(at: node, msg: symbol) code "capitalized-comments" "{msg}"
+    suppress eslint "capitalized-comments"
+    suppress oxlint "capitalized-comments"
+    fix recase "Change the first letter's case"
+capitalized_comments(c, "Comments should not begin with a lowercase character.") :- first_char(c, x),
+    !option("option", "never"), match("[\\p{Ll}\\p{Lt}]", x).
+capitalized_comments(c, "Comments should not begin with an uppercase character.") :- first_char(c, x),
+    option("option", "never"), x != @lower(x).
+
+// first_char(c, x): the first character of c that is not whitespace or `*`, for a comment the rule checks.
+.decl first_char(c: node, x: symbol)
+first_char(c, @slice(w, 0, 1)) :- js_comment(c, t, _), !tool_comment(c), bare(c, b), !url(c), !ignored(c, t, b),
+    w = @replace_all(b, "\\s", ""), w != "".
+// A lower-case letter is one toLocaleUpperCase changes: Unicode's lower-case and title-case letters (Ll, Lt).
+// upper(c, u): ESLint's toLocaleUpperCase of comment c's first character, for the fix. Core has @lower and no Unicode
+// @upper (@upper is SQL's, ASCII only), so upper_char (the end of the file) is JavaScript's toLocaleUpperCase of every
+// Ll and Lt letter it changes: `// über` → `// Über`, `// ß` → `// SS`. bare, url and upper are keyed by the comment,
+// in its own file: keyed by its text, they were tables of every file's comments, joined by text in the cross-file
+// part (decision 0677).
+.decl upper(c: node, u: symbol)
+upper(c, u) :- first_char(c, x), upper_char(x, u).
+.decl bare(c: node, b: symbol)  // the comment's value with its asterisks removed
+bare(c, @replace_all(v, "\\*", "")) :- js_comment(c, _, v).
+.decl url(c: node)  // starts with something like a URL:  // https://example.com/a
+url(c) :- bare(c, b), match("\\s*[^:/?#\\s]+://[^?#][\\s\\S]*", b).
+.decl ignored(c: node, t: symbol, b: symbol)
+ignored(c, t, b) :- js_comment(c, t, _), bare(c, b), pattern(t, p), match(cat("\\s*(?:", p, ")[\\s\\S]*"), b).
+ignored(c, t, b) :- js_comment(c, t, _), bare(c, b), option("ignoreInlineComments", "true"), token_neighbours(c).
+ignored(c, t, b) :- js_comment(c, t, _), bare(c, b), option("ignoreConsecutiveComments", "true"),
+    follows_comment(c).
+.decl pattern(t: symbol, p: symbol)  // the ignore pattern for comments of type t
+pattern("Line", p) :- option("line.ignorePattern", p).
+pattern("Block", p) :- option("block.ignorePattern", p).
+pattern(t, p) :- option("ignorePattern", p), (t = "Line", !option("line.ignorePattern", _) ;
+    t = "Block", !option("block.ignorePattern", _)).
+
+// The fix rewrites that one letter: `// fix` becomes `// Fix` ("always"), `// Fix` becomes `// fix` ("never"). It
+// replaces the comment from that letter to the end of its line (T), so the new letter is not padded apart from the
+// rest of its word nor later lines re-indented. A letter whose case does not change (`// ĸ`) gets no fix.
+recase(c, _) :- match("(?://|/\\*)[\\s*]*(?<T>[^\\s*][^\\r\\n]*)[\\s\\S]*", c), !option("option", "never"),
+    text(T, t), upper(c, u), w = cat(u, @slice(t, 1, strlen(t))) => replace(T, w).
+recase(c, _) :- match("(?://|/\\*)[\\s*]*(?<T>[^\\s*][^\\r\\n]*)[\\s\\S]*", c), option("option", "never"),
+    text(T, t), x = @slice(t, 0, 1), u = @lower(x), u != x, w = cat(u, @slice(t, 1, strlen(t))) => replace(T, w).
+
+// upper_char(x, u): u is JavaScript's x.toLocaleUpperCase() for each lower-case or title-case letter x (Ll, Lt) it
+// changes, generated from Node's ICU data.
+.decl upper_char(x: symbol, u: symbol)
+upper_char("a", "A"). upper_char("b", "B"). upper_char("c", "C"). upper_char("d", "D"). upper_char("e", "E").
+upper_char("f", "F"). upper_char("g", "G"). upper_char("h", "H"). upper_char("i", "I"). upper_char("j", "J").
+upper_char("k", "K"). upper_char("l", "L"). upper_char("m", "M"). upper_char("n", "N"). upper_char("o", "O").
+upper_char("p", "P"). upper_char("q", "Q"). upper_char("r", "R"). upper_char("s", "S"). upper_char("t", "T").
+upper_char("u", "U"). upper_char("v", "V"). upper_char("w", "W"). upper_char("x", "X"). upper_char("y", "Y").
+upper_char("z", "Z"). upper_char("µ", "Μ"). upper_char("ß", "SS"). upper_char("à", "À"). upper_char("á", "Á").
+upper_char("â", "Â"). upper_char("ã", "Ã"). upper_char("ä", "Ä"). upper_char("å", "Å"). upper_char("æ", "Æ").
+upper_char("ç", "Ç"). upper_char("è", "È"). upper_char("é", "É"). upper_char("ê", "Ê"). upper_char("ë", "Ë").
+upper_char("ì", "Ì"). upper_char("í", "Í"). upper_char("î", "Î"). upper_char("ï", "Ï"). upper_char("ð", "Ð").
+upper_char("ñ", "Ñ"). upper_char("ò", "Ò"). upper_char("ó", "Ó"). upper_char("ô", "Ô"). upper_char("õ", "Õ").
+upper_char("ö", "Ö"). upper_char("ø", "Ø"). upper_char("ù", "Ù"). upper_char("ú", "Ú"). upper_char("û", "Û").
+upper_char("ü", "Ü"). upper_char("ý", "Ý"). upper_char("þ", "Þ"). upper_char("ÿ", "Ÿ"). upper_char("ā", "Ā").
+upper_char("ă", "Ă"). upper_char("ą", "Ą"). upper_char("ć", "Ć"). upper_char("ĉ", "Ĉ"). upper_char("ċ", "Ċ").
+upper_char("č", "Č"). upper_char("ď", "Ď"). upper_char("đ", "Đ"). upper_char("ē", "Ē"). upper_char("ĕ", "Ĕ").
+upper_char("ė", "Ė"). upper_char("ę", "Ę"). upper_char("ě", "Ě"). upper_char("ĝ", "Ĝ"). upper_char("ğ", "Ğ").
+upper_char("ġ", "Ġ"). upper_char("ģ", "Ģ"). upper_char("ĥ", "Ĥ"). upper_char("ħ", "Ħ"). upper_char("ĩ", "Ĩ").
+upper_char("ī", "Ī"). upper_char("ĭ", "Ĭ"). upper_char("į", "Į"). upper_char("ı", "I"). upper_char("ĳ", "Ĳ").
+upper_char("ĵ", "Ĵ"). upper_char("ķ", "Ķ"). upper_char("ĺ", "Ĺ"). upper_char("ļ", "Ļ"). upper_char("ľ", "Ľ").
+upper_char("ŀ", "Ŀ"). upper_char("ł", "Ł"). upper_char("ń", "Ń"). upper_char("ņ", "Ņ"). upper_char("ň", "Ň").
+upper_char("ŉ", "ʼN"). upper_char("ŋ", "Ŋ"). upper_char("ō", "Ō"). upper_char("ŏ", "Ŏ"). upper_char("ő", "Ő").
+upper_char("œ", "Œ"). upper_char("ŕ", "Ŕ"). upper_char("ŗ", "Ŗ"). upper_char("ř", "Ř"). upper_char("ś", "Ś").
+upper_char("ŝ", "Ŝ"). upper_char("ş", "Ş"). upper_char("š", "Š"). upper_char("ţ", "Ţ"). upper_char("ť", "Ť").
+upper_char("ŧ", "Ŧ"). upper_char("ũ", "Ũ"). upper_char("ū", "Ū"). upper_char("ŭ", "Ŭ"). upper_char("ů", "Ů").
+upper_char("ű", "Ű"). upper_char("ų", "Ų"). upper_char("ŵ", "Ŵ"). upper_char("ŷ", "Ŷ"). upper_char("ź", "Ź").
+upper_char("ż", "Ż"). upper_char("ž", "Ž"). upper_char("ſ", "S"). upper_char("ƀ", "Ƀ"). upper_char("ƃ", "Ƃ").
+upper_char("ƅ", "Ƅ"). upper_char("ƈ", "Ƈ"). upper_char("ƌ", "Ƌ"). upper_char("ƒ", "Ƒ"). upper_char("ƕ", "Ƕ").
+upper_char("ƙ", "Ƙ"). upper_char("ƚ", "Ƚ"). upper_char("ƛ", "Ƛ"). upper_char("ƞ", "Ƞ"). upper_char("ơ", "Ơ").
+upper_char("ƣ", "Ƣ"). upper_char("ƥ", "Ƥ"). upper_char("ƨ", "Ƨ"). upper_char("ƭ", "Ƭ"). upper_char("ư", "Ư").
+upper_char("ƴ", "Ƴ"). upper_char("ƶ", "Ƶ"). upper_char("ƹ", "Ƹ"). upper_char("ƽ", "Ƽ"). upper_char("ƿ", "Ƿ").
+upper_char("ǅ", "Ǆ"). upper_char("ǆ", "Ǆ"). upper_char("ǈ", "Ǉ"). upper_char("ǉ", "Ǉ"). upper_char("ǋ", "Ǌ").
+upper_char("ǌ", "Ǌ"). upper_char("ǎ", "Ǎ"). upper_char("ǐ", "Ǐ"). upper_char("ǒ", "Ǒ"). upper_char("ǔ", "Ǔ").
+upper_char("ǖ", "Ǖ"). upper_char("ǘ", "Ǘ"). upper_char("ǚ", "Ǚ"). upper_char("ǜ", "Ǜ"). upper_char("ǝ", "Ǝ").
+upper_char("ǟ", "Ǟ"). upper_char("ǡ", "Ǡ"). upper_char("ǣ", "Ǣ"). upper_char("ǥ", "Ǥ"). upper_char("ǧ", "Ǧ").
+upper_char("ǩ", "Ǩ"). upper_char("ǫ", "Ǫ"). upper_char("ǭ", "Ǭ"). upper_char("ǯ", "Ǯ"). upper_char("ǰ", "J̌").
+upper_char("ǲ", "Ǳ"). upper_char("ǳ", "Ǳ"). upper_char("ǵ", "Ǵ"). upper_char("ǹ", "Ǹ"). upper_char("ǻ", "Ǻ").
+upper_char("ǽ", "Ǽ"). upper_char("ǿ", "Ǿ"). upper_char("ȁ", "Ȁ"). upper_char("ȃ", "Ȃ"). upper_char("ȅ", "Ȅ").
+upper_char("ȇ", "Ȇ"). upper_char("ȉ", "Ȉ"). upper_char("ȋ", "Ȋ"). upper_char("ȍ", "Ȍ"). upper_char("ȏ", "Ȏ").
+upper_char("ȑ", "Ȑ"). upper_char("ȓ", "Ȓ"). upper_char("ȕ", "Ȕ"). upper_char("ȗ", "Ȗ"). upper_char("ș", "Ș").
+upper_char("ț", "Ț"). upper_char("ȝ", "Ȝ"). upper_char("ȟ", "Ȟ"). upper_char("ȣ", "Ȣ"). upper_char("ȥ", "Ȥ").
+upper_char("ȧ", "Ȧ"). upper_char("ȩ", "Ȩ"). upper_char("ȫ", "Ȫ"). upper_char("ȭ", "Ȭ"). upper_char("ȯ", "Ȯ").
+upper_char("ȱ", "Ȱ"). upper_char("ȳ", "Ȳ"). upper_char("ȼ", "Ȼ"). upper_char("ȿ", "Ȿ"). upper_char("ɀ", "Ɀ").
+upper_char("ɂ", "Ɂ"). upper_char("ɇ", "Ɇ"). upper_char("ɉ", "Ɉ"). upper_char("ɋ", "Ɋ"). upper_char("ɍ", "Ɍ").
+upper_char("ɏ", "Ɏ"). upper_char("ɐ", "Ɐ"). upper_char("ɑ", "Ɑ"). upper_char("ɒ", "Ɒ"). upper_char("ɓ", "Ɓ").
+upper_char("ɔ", "Ɔ"). upper_char("ɖ", "Ɖ"). upper_char("ɗ", "Ɗ"). upper_char("ə", "Ə"). upper_char("ɛ", "Ɛ").
+upper_char("ɜ", "Ɜ"). upper_char("ɠ", "Ɠ"). upper_char("ɡ", "Ɡ"). upper_char("ɣ", "Ɣ"). upper_char("ɤ", "Ɤ").
+upper_char("ɥ", "Ɥ"). upper_char("ɦ", "Ɦ"). upper_char("ɨ", "Ɨ"). upper_char("ɩ", "Ɩ"). upper_char("ɪ", "Ɪ").
+upper_char("ɫ", "Ɫ"). upper_char("ɬ", "Ɬ"). upper_char("ɯ", "Ɯ"). upper_char("ɱ", "Ɱ"). upper_char("ɲ", "Ɲ").
+upper_char("ɵ", "Ɵ"). upper_char("ɽ", "Ɽ"). upper_char("ʀ", "Ʀ"). upper_char("ʂ", "Ʂ"). upper_char("ʃ", "Ʃ").
+upper_char("ʇ", "Ʇ"). upper_char("ʈ", "Ʈ"). upper_char("ʉ", "Ʉ"). upper_char("ʊ", "Ʊ"). upper_char("ʋ", "Ʋ").
+upper_char("ʌ", "Ʌ"). upper_char("ʒ", "Ʒ"). upper_char("ʝ", "Ʝ"). upper_char("ʞ", "Ʞ"). upper_char("ͱ", "Ͱ").
+upper_char("ͳ", "Ͳ"). upper_char("ͷ", "Ͷ"). upper_char("ͻ", "Ͻ"). upper_char("ͼ", "Ͼ"). upper_char("ͽ", "Ͽ").
+upper_char("ΐ", "Ϊ́"). upper_char("ά", "Ά"). upper_char("έ", "Έ"). upper_char("ή", "Ή"). upper_char("ί", "Ί").
+upper_char("ΰ", "Ϋ́"). upper_char("α", "Α"). upper_char("β", "Β"). upper_char("γ", "Γ"). upper_char("δ", "Δ").
+upper_char("ε", "Ε"). upper_char("ζ", "Ζ"). upper_char("η", "Η"). upper_char("θ", "Θ"). upper_char("ι", "Ι").
+upper_char("κ", "Κ"). upper_char("λ", "Λ"). upper_char("μ", "Μ"). upper_char("ν", "Ν"). upper_char("ξ", "Ξ").
+upper_char("ο", "Ο"). upper_char("π", "Π"). upper_char("ρ", "Ρ"). upper_char("ς", "Σ"). upper_char("σ", "Σ").
+upper_char("τ", "Τ"). upper_char("υ", "Υ"). upper_char("φ", "Φ"). upper_char("χ", "Χ"). upper_char("ψ", "Ψ").
+upper_char("ω", "Ω"). upper_char("ϊ", "Ϊ"). upper_char("ϋ", "Ϋ"). upper_char("ό", "Ό"). upper_char("ύ", "Ύ").
+upper_char("ώ", "Ώ"). upper_char("ϐ", "Β"). upper_char("ϑ", "Θ"). upper_char("ϕ", "Φ"). upper_char("ϖ", "Π").
+upper_char("ϗ", "Ϗ"). upper_char("ϙ", "Ϙ"). upper_char("ϛ", "Ϛ"). upper_char("ϝ", "Ϝ"). upper_char("ϟ", "Ϟ").
+upper_char("ϡ", "Ϡ"). upper_char("ϣ", "Ϣ"). upper_char("ϥ", "Ϥ"). upper_char("ϧ", "Ϧ"). upper_char("ϩ", "Ϩ").
+upper_char("ϫ", "Ϫ"). upper_char("ϭ", "Ϭ"). upper_char("ϯ", "Ϯ"). upper_char("ϰ", "Κ"). upper_char("ϱ", "Ρ").
+upper_char("ϲ", "Ϲ"). upper_char("ϳ", "Ϳ"). upper_char("ϵ", "Ε"). upper_char("ϸ", "Ϸ"). upper_char("ϻ", "Ϻ").
+upper_char("а", "А"). upper_char("б", "Б"). upper_char("в", "В"). upper_char("г", "Г"). upper_char("д", "Д").
+upper_char("е", "Е"). upper_char("ж", "Ж"). upper_char("з", "З"). upper_char("и", "И"). upper_char("й", "Й").
+upper_char("к", "К"). upper_char("л", "Л"). upper_char("м", "М"). upper_char("н", "Н"). upper_char("о", "О").
+upper_char("п", "П"). upper_char("р", "Р"). upper_char("с", "С"). upper_char("т", "Т"). upper_char("у", "У").
+upper_char("ф", "Ф"). upper_char("х", "Х"). upper_char("ц", "Ц"). upper_char("ч", "Ч"). upper_char("ш", "Ш").
+upper_char("щ", "Щ"). upper_char("ъ", "Ъ"). upper_char("ы", "Ы"). upper_char("ь", "Ь"). upper_char("э", "Э").
+upper_char("ю", "Ю"). upper_char("я", "Я"). upper_char("ѐ", "Ѐ"). upper_char("ё", "Ё"). upper_char("ђ", "Ђ").
+upper_char("ѓ", "Ѓ"). upper_char("є", "Є"). upper_char("ѕ", "Ѕ"). upper_char("і", "І"). upper_char("ї", "Ї").
+upper_char("ј", "Ј"). upper_char("љ", "Љ"). upper_char("њ", "Њ"). upper_char("ћ", "Ћ"). upper_char("ќ", "Ќ").
+upper_char("ѝ", "Ѝ"). upper_char("ў", "Ў"). upper_char("џ", "Џ"). upper_char("ѡ", "Ѡ"). upper_char("ѣ", "Ѣ").
+upper_char("ѥ", "Ѥ"). upper_char("ѧ", "Ѧ"). upper_char("ѩ", "Ѩ"). upper_char("ѫ", "Ѫ"). upper_char("ѭ", "Ѭ").
+upper_char("ѯ", "Ѯ"). upper_char("ѱ", "Ѱ"). upper_char("ѳ", "Ѳ"). upper_char("ѵ", "Ѵ"). upper_char("ѷ", "Ѷ").
+upper_char("ѹ", "Ѹ"). upper_char("ѻ", "Ѻ"). upper_char("ѽ", "Ѽ"). upper_char("ѿ", "Ѿ"). upper_char("ҁ", "Ҁ").
+upper_char("ҋ", "Ҋ"). upper_char("ҍ", "Ҍ"). upper_char("ҏ", "Ҏ"). upper_char("ґ", "Ґ"). upper_char("ғ", "Ғ").
+upper_char("ҕ", "Ҕ"). upper_char("җ", "Җ"). upper_char("ҙ", "Ҙ"). upper_char("қ", "Қ"). upper_char("ҝ", "Ҝ").
+upper_char("ҟ", "Ҟ"). upper_char("ҡ", "Ҡ"). upper_char("ң", "Ң"). upper_char("ҥ", "Ҥ"). upper_char("ҧ", "Ҧ").
+upper_char("ҩ", "Ҩ"). upper_char("ҫ", "Ҫ"). upper_char("ҭ", "Ҭ"). upper_char("ү", "Ү"). upper_char("ұ", "Ұ").
+upper_char("ҳ", "Ҳ"). upper_char("ҵ", "Ҵ"). upper_char("ҷ", "Ҷ"). upper_char("ҹ", "Ҹ"). upper_char("һ", "Һ").
+upper_char("ҽ", "Ҽ"). upper_char("ҿ", "Ҿ"). upper_char("ӂ", "Ӂ"). upper_char("ӄ", "Ӄ"). upper_char("ӆ", "Ӆ").
+upper_char("ӈ", "Ӈ"). upper_char("ӊ", "Ӊ"). upper_char("ӌ", "Ӌ"). upper_char("ӎ", "Ӎ"). upper_char("ӏ", "Ӏ").
+upper_char("ӑ", "Ӑ"). upper_char("ӓ", "Ӓ"). upper_char("ӕ", "Ӕ"). upper_char("ӗ", "Ӗ"). upper_char("ә", "Ә").
+upper_char("ӛ", "Ӛ"). upper_char("ӝ", "Ӝ"). upper_char("ӟ", "Ӟ"). upper_char("ӡ", "Ӡ"). upper_char("ӣ", "Ӣ").
+upper_char("ӥ", "Ӥ"). upper_char("ӧ", "Ӧ"). upper_char("ө", "Ө"). upper_char("ӫ", "Ӫ"). upper_char("ӭ", "Ӭ").
+upper_char("ӯ", "Ӯ"). upper_char("ӱ", "Ӱ"). upper_char("ӳ", "Ӳ"). upper_char("ӵ", "Ӵ"). upper_char("ӷ", "Ӷ").
+upper_char("ӹ", "Ӹ"). upper_char("ӻ", "Ӻ"). upper_char("ӽ", "Ӽ"). upper_char("ӿ", "Ӿ"). upper_char("ԁ", "Ԁ").
+upper_char("ԃ", "Ԃ"). upper_char("ԅ", "Ԅ"). upper_char("ԇ", "Ԇ"). upper_char("ԉ", "Ԉ"). upper_char("ԋ", "Ԋ").
+upper_char("ԍ", "Ԍ"). upper_char("ԏ", "Ԏ"). upper_char("ԑ", "Ԑ"). upper_char("ԓ", "Ԓ"). upper_char("ԕ", "Ԕ").
+upper_char("ԗ", "Ԗ"). upper_char("ԙ", "Ԙ"). upper_char("ԛ", "Ԛ"). upper_char("ԝ", "Ԝ"). upper_char("ԟ", "Ԟ").
+upper_char("ԡ", "Ԡ"). upper_char("ԣ", "Ԣ"). upper_char("ԥ", "Ԥ"). upper_char("ԧ", "Ԧ"). upper_char("ԩ", "Ԩ").
+upper_char("ԫ", "Ԫ"). upper_char("ԭ", "Ԭ"). upper_char("ԯ", "Ԯ"). upper_char("ա", "Ա"). upper_char("բ", "Բ").
+upper_char("գ", "Գ"). upper_char("դ", "Դ"). upper_char("ե", "Ե"). upper_char("զ", "Զ"). upper_char("է", "Է").
+upper_char("ը", "Ը"). upper_char("թ", "Թ"). upper_char("ժ", "Ժ"). upper_char("ի", "Ի"). upper_char("լ", "Լ").
+upper_char("խ", "Խ"). upper_char("ծ", "Ծ"). upper_char("կ", "Կ"). upper_char("հ", "Հ"). upper_char("ձ", "Ձ").
+upper_char("ղ", "Ղ"). upper_char("ճ", "Ճ"). upper_char("մ", "Մ"). upper_char("յ", "Յ"). upper_char("ն", "Ն").
+upper_char("շ", "Շ"). upper_char("ո", "Ո"). upper_char("չ", "Չ"). upper_char("պ", "Պ"). upper_char("ջ", "Ջ").
+upper_char("ռ", "Ռ"). upper_char("ս", "Ս"). upper_char("վ", "Վ"). upper_char("տ", "Տ"). upper_char("ր", "Ր").
+upper_char("ց", "Ց"). upper_char("ւ", "Ւ"). upper_char("փ", "Փ"). upper_char("ք", "Ք"). upper_char("օ", "Օ").
+upper_char("ֆ", "Ֆ"). upper_char("և", "ԵՒ"). upper_char("ა", "Ა"). upper_char("ბ", "Ბ"). upper_char("გ", "Გ").
+upper_char("დ", "Დ"). upper_char("ე", "Ე"). upper_char("ვ", "Ვ"). upper_char("ზ", "Ზ"). upper_char("თ", "Თ").
+upper_char("ი", "Ი"). upper_char("კ", "Კ"). upper_char("ლ", "Ლ"). upper_char("მ", "Მ"). upper_char("ნ", "Ნ").
+upper_char("ო", "Ო"). upper_char("პ", "Პ"). upper_char("ჟ", "Ჟ"). upper_char("რ", "Რ"). upper_char("ს", "Ს").
+upper_char("ტ", "Ტ"). upper_char("უ", "Უ"). upper_char("ფ", "Ფ"). upper_char("ქ", "Ქ"). upper_char("ღ", "Ღ").
+upper_char("ყ", "Ყ"). upper_char("შ", "Შ"). upper_char("ჩ", "Ჩ"). upper_char("ც", "Ც"). upper_char("ძ", "Ძ").
+upper_char("წ", "Წ"). upper_char("ჭ", "Ჭ"). upper_char("ხ", "Ხ"). upper_char("ჯ", "Ჯ"). upper_char("ჰ", "Ჰ").
+upper_char("ჱ", "Ჱ"). upper_char("ჲ", "Ჲ"). upper_char("ჳ", "Ჳ"). upper_char("ჴ", "Ჴ"). upper_char("ჵ", "Ჵ").
+upper_char("ჶ", "Ჶ"). upper_char("ჷ", "Ჷ"). upper_char("ჸ", "Ჸ"). upper_char("ჹ", "Ჹ"). upper_char("ჺ", "Ჺ").
+upper_char("ჽ", "Ჽ"). upper_char("ჾ", "Ჾ"). upper_char("ჿ", "Ჿ"). upper_char("ᏸ", "Ᏸ"). upper_char("ᏹ", "Ᏹ").
+upper_char("ᏺ", "Ᏺ"). upper_char("ᏻ", "Ᏻ"). upper_char("ᏼ", "Ᏼ"). upper_char("ᏽ", "Ᏽ"). upper_char("ᲀ", "В").
+upper_char("ᲁ", "Д"). upper_char("ᲂ", "О"). upper_char("ᲃ", "С"). upper_char("ᲄ", "Т"). upper_char("ᲅ", "Т").
+upper_char("ᲆ", "Ъ"). upper_char("ᲇ", "Ѣ"). upper_char("ᲈ", "Ꙋ"). upper_char("ᲊ", "Ᲊ"). upper_char("ᵹ", "Ᵹ").
+upper_char("ᵽ", "Ᵽ"). upper_char("ᶎ", "Ᶎ"). upper_char("ḁ", "Ḁ"). upper_char("ḃ", "Ḃ"). upper_char("ḅ", "Ḅ").
+upper_char("ḇ", "Ḇ"). upper_char("ḉ", "Ḉ"). upper_char("ḋ", "Ḋ"). upper_char("ḍ", "Ḍ"). upper_char("ḏ", "Ḏ").
+upper_char("ḑ", "Ḑ"). upper_char("ḓ", "Ḓ"). upper_char("ḕ", "Ḕ"). upper_char("ḗ", "Ḗ"). upper_char("ḙ", "Ḙ").
+upper_char("ḛ", "Ḛ"). upper_char("ḝ", "Ḝ"). upper_char("ḟ", "Ḟ"). upper_char("ḡ", "Ḡ"). upper_char("ḣ", "Ḣ").
+upper_char("ḥ", "Ḥ"). upper_char("ḧ", "Ḧ"). upper_char("ḩ", "Ḩ"). upper_char("ḫ", "Ḫ"). upper_char("ḭ", "Ḭ").
+upper_char("ḯ", "Ḯ"). upper_char("ḱ", "Ḱ"). upper_char("ḳ", "Ḳ"). upper_char("ḵ", "Ḵ"). upper_char("ḷ", "Ḷ").
+upper_char("ḹ", "Ḹ"). upper_char("ḻ", "Ḻ"). upper_char("ḽ", "Ḽ"). upper_char("ḿ", "Ḿ"). upper_char("ṁ", "Ṁ").
+upper_char("ṃ", "Ṃ"). upper_char("ṅ", "Ṅ"). upper_char("ṇ", "Ṇ"). upper_char("ṉ", "Ṉ"). upper_char("ṋ", "Ṋ").
+upper_char("ṍ", "Ṍ"). upper_char("ṏ", "Ṏ"). upper_char("ṑ", "Ṑ"). upper_char("ṓ", "Ṓ"). upper_char("ṕ", "Ṕ").
+upper_char("ṗ", "Ṗ"). upper_char("ṙ", "Ṙ"). upper_char("ṛ", "Ṛ"). upper_char("ṝ", "Ṝ"). upper_char("ṟ", "Ṟ").
+upper_char("ṡ", "Ṡ"). upper_char("ṣ", "Ṣ"). upper_char("ṥ", "Ṥ"). upper_char("ṧ", "Ṧ"). upper_char("ṩ", "Ṩ").
+upper_char("ṫ", "Ṫ"). upper_char("ṭ", "Ṭ"). upper_char("ṯ", "Ṯ"). upper_char("ṱ", "Ṱ"). upper_char("ṳ", "Ṳ").
+upper_char("ṵ", "Ṵ"). upper_char("ṷ", "Ṷ"). upper_char("ṹ", "Ṹ"). upper_char("ṻ", "Ṻ"). upper_char("ṽ", "Ṽ").
+upper_char("ṿ", "Ṿ"). upper_char("ẁ", "Ẁ"). upper_char("ẃ", "Ẃ"). upper_char("ẅ", "Ẅ"). upper_char("ẇ", "Ẇ").
+upper_char("ẉ", "Ẉ"). upper_char("ẋ", "Ẋ"). upper_char("ẍ", "Ẍ"). upper_char("ẏ", "Ẏ"). upper_char("ẑ", "Ẑ").
+upper_char("ẓ", "Ẓ"). upper_char("ẕ", "Ẕ"). upper_char("ẖ", "H̱"). upper_char("ẗ", "T̈"). upper_char("ẘ", "W̊").
+upper_char("ẙ", "Y̊"). upper_char("ẚ", "Aʾ"). upper_char("ẛ", "Ṡ"). upper_char("ạ", "Ạ"). upper_char("ả", "Ả").
+upper_char("ấ", "Ấ"). upper_char("ầ", "Ầ"). upper_char("ẩ", "Ẩ"). upper_char("ẫ", "Ẫ"). upper_char("ậ", "Ậ").
+upper_char("ắ", "Ắ"). upper_char("ằ", "Ằ"). upper_char("ẳ", "Ẳ"). upper_char("ẵ", "Ẵ"). upper_char("ặ", "Ặ").
+upper_char("ẹ", "Ẹ"). upper_char("ẻ", "Ẻ"). upper_char("ẽ", "Ẽ"). upper_char("ế", "Ế"). upper_char("ề", "Ề").
+upper_char("ể", "Ể"). upper_char("ễ", "Ễ"). upper_char("ệ", "Ệ"). upper_char("ỉ", "Ỉ"). upper_char("ị", "Ị").
+upper_char("ọ", "Ọ"). upper_char("ỏ", "Ỏ"). upper_char("ố", "Ố"). upper_char("ồ", "Ồ"). upper_char("ổ", "Ổ").
+upper_char("ỗ", "Ỗ"). upper_char("ộ", "Ộ"). upper_char("ớ", "Ớ"). upper_char("ờ", "Ờ"). upper_char("ở", "Ở").
+upper_char("ỡ", "Ỡ"). upper_char("ợ", "Ợ"). upper_char("ụ", "Ụ"). upper_char("ủ", "Ủ"). upper_char("ứ", "Ứ").
+upper_char("ừ", "Ừ"). upper_char("ử", "Ử"). upper_char("ữ", "Ữ"). upper_char("ự", "Ự"). upper_char("ỳ", "Ỳ").
+upper_char("ỵ", "Ỵ"). upper_char("ỷ", "Ỷ"). upper_char("ỹ", "Ỹ"). upper_char("ỻ", "Ỻ"). upper_char("ỽ", "Ỽ").
+upper_char("ỿ", "Ỿ"). upper_char("ἀ", "Ἀ"). upper_char("ἁ", "Ἁ"). upper_char("ἂ", "Ἂ"). upper_char("ἃ", "Ἃ").
+upper_char("ἄ", "Ἄ"). upper_char("ἅ", "Ἅ"). upper_char("ἆ", "Ἆ"). upper_char("ἇ", "Ἇ"). upper_char("ἐ", "Ἐ").
+upper_char("ἑ", "Ἑ"). upper_char("ἒ", "Ἒ"). upper_char("ἓ", "Ἓ"). upper_char("ἔ", "Ἔ"). upper_char("ἕ", "Ἕ").
+upper_char("ἠ", "Ἠ"). upper_char("ἡ", "Ἡ"). upper_char("ἢ", "Ἢ"). upper_char("ἣ", "Ἣ"). upper_char("ἤ", "Ἤ").
+upper_char("ἥ", "Ἥ"). upper_char("ἦ", "Ἦ"). upper_char("ἧ", "Ἧ"). upper_char("ἰ", "Ἰ"). upper_char("ἱ", "Ἱ").
+upper_char("ἲ", "Ἲ"). upper_char("ἳ", "Ἳ"). upper_char("ἴ", "Ἴ"). upper_char("ἵ", "Ἵ"). upper_char("ἶ", "Ἶ").
+upper_char("ἷ", "Ἷ"). upper_char("ὀ", "Ὀ"). upper_char("ὁ", "Ὁ"). upper_char("ὂ", "Ὂ"). upper_char("ὃ", "Ὃ").
+upper_char("ὄ", "Ὄ"). upper_char("ὅ", "Ὅ"). upper_char("ὐ", "Υ̓"). upper_char("ὑ", "Ὑ"). upper_char("ὒ", "Υ̓̀").
+upper_char("ὓ", "Ὓ"). upper_char("ὔ", "Υ̓́"). upper_char("ὕ", "Ὕ"). upper_char("ὖ", "Υ̓͂"). upper_char("ὗ", "Ὗ").
+upper_char("ὠ", "Ὠ"). upper_char("ὡ", "Ὡ"). upper_char("ὢ", "Ὢ"). upper_char("ὣ", "Ὣ"). upper_char("ὤ", "Ὤ").
+upper_char("ὥ", "Ὥ"). upper_char("ὦ", "Ὦ"). upper_char("ὧ", "Ὧ"). upper_char("ὰ", "Ὰ"). upper_char("ά", "Ά").
+upper_char("ὲ", "Ὲ"). upper_char("έ", "Έ"). upper_char("ὴ", "Ὴ"). upper_char("ή", "Ή"). upper_char("ὶ", "Ὶ").
+upper_char("ί", "Ί"). upper_char("ὸ", "Ὸ"). upper_char("ό", "Ό"). upper_char("ὺ", "Ὺ"). upper_char("ύ", "Ύ").
+upper_char("ὼ", "Ὼ"). upper_char("ώ", "Ώ"). upper_char("ᾀ", "ἈΙ"). upper_char("ᾁ", "ἉΙ"). upper_char("ᾂ", "ἊΙ").
+upper_char("ᾃ", "ἋΙ"). upper_char("ᾄ", "ἌΙ"). upper_char("ᾅ", "ἍΙ"). upper_char("ᾆ", "ἎΙ"). upper_char("ᾇ", "ἏΙ").
+upper_char("ᾈ", "ἈΙ"). upper_char("ᾉ", "ἉΙ"). upper_char("ᾊ", "ἊΙ"). upper_char("ᾋ", "ἋΙ"). upper_char("ᾌ", "ἌΙ").
+upper_char("ᾍ", "ἍΙ"). upper_char("ᾎ", "ἎΙ"). upper_char("ᾏ", "ἏΙ"). upper_char("ᾐ", "ἨΙ"). upper_char("ᾑ", "ἩΙ").
+upper_char("ᾒ", "ἪΙ"). upper_char("ᾓ", "ἫΙ"). upper_char("ᾔ", "ἬΙ"). upper_char("ᾕ", "ἭΙ"). upper_char("ᾖ", "ἮΙ").
+upper_char("ᾗ", "ἯΙ"). upper_char("ᾘ", "ἨΙ"). upper_char("ᾙ", "ἩΙ"). upper_char("ᾚ", "ἪΙ"). upper_char("ᾛ", "ἫΙ").
+upper_char("ᾜ", "ἬΙ"). upper_char("ᾝ", "ἭΙ"). upper_char("ᾞ", "ἮΙ"). upper_char("ᾟ", "ἯΙ"). upper_char("ᾠ", "ὨΙ").
+upper_char("ᾡ", "ὩΙ"). upper_char("ᾢ", "ὪΙ"). upper_char("ᾣ", "ὫΙ"). upper_char("ᾤ", "ὬΙ"). upper_char("ᾥ", "ὭΙ").
+upper_char("ᾦ", "ὮΙ"). upper_char("ᾧ", "ὯΙ"). upper_char("ᾨ", "ὨΙ"). upper_char("ᾩ", "ὩΙ"). upper_char("ᾪ", "ὪΙ").
+upper_char("ᾫ", "ὫΙ"). upper_char("ᾬ", "ὬΙ"). upper_char("ᾭ", "ὭΙ"). upper_char("ᾮ", "ὮΙ"). upper_char("ᾯ", "ὯΙ").
+upper_char("ᾰ", "Ᾰ"). upper_char("ᾱ", "Ᾱ"). upper_char("ᾲ", "ᾺΙ"). upper_char("ᾳ", "ΑΙ"). upper_char("ᾴ", "ΆΙ").
+upper_char("ᾶ", "Α͂"). upper_char("ᾷ", "Α͂Ι"). upper_char("ᾼ", "ΑΙ"). upper_char("ι", "Ι"). upper_char("ῂ", "ῊΙ").
+upper_char("ῃ", "ΗΙ"). upper_char("ῄ", "ΉΙ"). upper_char("ῆ", "Η͂"). upper_char("ῇ", "Η͂Ι"). upper_char("ῌ", "ΗΙ").
+upper_char("ῐ", "Ῐ"). upper_char("ῑ", "Ῑ"). upper_char("ῒ", "Ϊ̀"). upper_char("ΐ", "Ϊ́"). upper_char("ῖ", "Ι͂").
+upper_char("ῗ", "Ϊ͂"). upper_char("ῠ", "Ῠ"). upper_char("ῡ", "Ῡ"). upper_char("ῢ", "Ϋ̀"). upper_char("ΰ", "Ϋ́").
+upper_char("ῤ", "Ρ̓"). upper_char("ῥ", "Ῥ"). upper_char("ῦ", "Υ͂"). upper_char("ῧ", "Ϋ͂"). upper_char("ῲ", "ῺΙ").
+upper_char("ῳ", "ΩΙ"). upper_char("ῴ", "ΏΙ"). upper_char("ῶ", "Ω͂"). upper_char("ῷ", "Ω͂Ι"). upper_char("ῼ", "ΩΙ").
+upper_char("ⅎ", "Ⅎ"). upper_char("ↄ", "Ↄ"). upper_char("ⰰ", "Ⰰ"). upper_char("ⰱ", "Ⰱ"). upper_char("ⰲ", "Ⰲ").
+upper_char("ⰳ", "Ⰳ"). upper_char("ⰴ", "Ⰴ"). upper_char("ⰵ", "Ⰵ"). upper_char("ⰶ", "Ⰶ"). upper_char("ⰷ", "Ⰷ").
+upper_char("ⰸ", "Ⰸ"). upper_char("ⰹ", "Ⰹ"). upper_char("ⰺ", "Ⰺ"). upper_char("ⰻ", "Ⰻ"). upper_char("ⰼ", "Ⰼ").
+upper_char("ⰽ", "Ⰽ"). upper_char("ⰾ", "Ⰾ"). upper_char("ⰿ", "Ⰿ"). upper_char("ⱀ", "Ⱀ"). upper_char("ⱁ", "Ⱁ").
+upper_char("ⱂ", "Ⱂ"). upper_char("ⱃ", "Ⱃ"). upper_char("ⱄ", "Ⱄ"). upper_char("ⱅ", "Ⱅ"). upper_char("ⱆ", "Ⱆ").
+upper_char("ⱇ", "Ⱇ"). upper_char("ⱈ", "Ⱈ"). upper_char("ⱉ", "Ⱉ"). upper_char("ⱊ", "Ⱊ"). upper_char("ⱋ", "Ⱋ").
+upper_char("ⱌ", "Ⱌ"). upper_char("ⱍ", "Ⱍ"). upper_char("ⱎ", "Ⱎ"). upper_char("ⱏ", "Ⱏ"). upper_char("ⱐ", "Ⱐ").
+upper_char("ⱑ", "Ⱑ"). upper_char("ⱒ", "Ⱒ"). upper_char("ⱓ", "Ⱓ"). upper_char("ⱔ", "Ⱔ"). upper_char("ⱕ", "Ⱕ").
+upper_char("ⱖ", "Ⱖ"). upper_char("ⱗ", "Ⱗ"). upper_char("ⱘ", "Ⱘ"). upper_char("ⱙ", "Ⱙ"). upper_char("ⱚ", "Ⱚ").
+upper_char("ⱛ", "Ⱛ"). upper_char("ⱜ", "Ⱜ"). upper_char("ⱝ", "Ⱝ"). upper_char("ⱞ", "Ⱞ"). upper_char("ⱟ", "Ⱟ").
+upper_char("ⱡ", "Ⱡ"). upper_char("ⱥ", "Ⱥ"). upper_char("ⱦ", "Ⱦ"). upper_char("ⱨ", "Ⱨ"). upper_char("ⱪ", "Ⱪ").
+upper_char("ⱬ", "Ⱬ"). upper_char("ⱳ", "Ⱳ"). upper_char("ⱶ", "Ⱶ"). upper_char("ⲁ", "Ⲁ"). upper_char("ⲃ", "Ⲃ").
+upper_char("ⲅ", "Ⲅ"). upper_char("ⲇ", "Ⲇ"). upper_char("ⲉ", "Ⲉ"). upper_char("ⲋ", "Ⲋ"). upper_char("ⲍ", "Ⲍ").
+upper_char("ⲏ", "Ⲏ"). upper_char("ⲑ", "Ⲑ"). upper_char("ⲓ", "Ⲓ"). upper_char("ⲕ", "Ⲕ"). upper_char("ⲗ", "Ⲗ").
+upper_char("ⲙ", "Ⲙ"). upper_char("ⲛ", "Ⲛ"). upper_char("ⲝ", "Ⲝ"). upper_char("ⲟ", "Ⲟ"). upper_char("ⲡ", "Ⲡ").
+upper_char("ⲣ", "Ⲣ"). upper_char("ⲥ", "Ⲥ"). upper_char("ⲧ", "Ⲧ"). upper_char("ⲩ", "Ⲩ"). upper_char("ⲫ", "Ⲫ").
+upper_char("ⲭ", "Ⲭ"). upper_char("ⲯ", "Ⲯ"). upper_char("ⲱ", "Ⲱ"). upper_char("ⲳ", "Ⲳ"). upper_char("ⲵ", "Ⲵ").
+upper_char("ⲷ", "Ⲷ"). upper_char("ⲹ", "Ⲹ"). upper_char("ⲻ", "Ⲻ"). upper_char("ⲽ", "Ⲽ"). upper_char("ⲿ", "Ⲿ").
+upper_char("ⳁ", "Ⳁ"). upper_char("ⳃ", "Ⳃ"). upper_char("ⳅ", "Ⳅ"). upper_char("ⳇ", "Ⳇ"). upper_char("ⳉ", "Ⳉ").
+upper_char("ⳋ", "Ⳋ"). upper_char("ⳍ", "Ⳍ"). upper_char("ⳏ", "Ⳏ"). upper_char("ⳑ", "Ⳑ"). upper_char("ⳓ", "Ⳓ").
+upper_char("ⳕ", "Ⳕ"). upper_char("ⳗ", "Ⳗ"). upper_char("ⳙ", "Ⳙ"). upper_char("ⳛ", "Ⳛ"). upper_char("ⳝ", "Ⳝ").
+upper_char("ⳟ", "Ⳟ"). upper_char("ⳡ", "Ⳡ"). upper_char("ⳣ", "Ⳣ"). upper_char("ⳬ", "Ⳬ"). upper_char("ⳮ", "Ⳮ").
+upper_char("ⳳ", "Ⳳ"). upper_char("ⴀ", "Ⴀ"). upper_char("ⴁ", "Ⴁ"). upper_char("ⴂ", "Ⴂ"). upper_char("ⴃ", "Ⴃ").
+upper_char("ⴄ", "Ⴄ"). upper_char("ⴅ", "Ⴅ"). upper_char("ⴆ", "Ⴆ"). upper_char("ⴇ", "Ⴇ"). upper_char("ⴈ", "Ⴈ").
+upper_char("ⴉ", "Ⴉ"). upper_char("ⴊ", "Ⴊ"). upper_char("ⴋ", "Ⴋ"). upper_char("ⴌ", "Ⴌ"). upper_char("ⴍ", "Ⴍ").
+upper_char("ⴎ", "Ⴎ"). upper_char("ⴏ", "Ⴏ"). upper_char("ⴐ", "Ⴐ"). upper_char("ⴑ", "Ⴑ"). upper_char("ⴒ", "Ⴒ").
+upper_char("ⴓ", "Ⴓ"). upper_char("ⴔ", "Ⴔ"). upper_char("ⴕ", "Ⴕ"). upper_char("ⴖ", "Ⴖ"). upper_char("ⴗ", "Ⴗ").
+upper_char("ⴘ", "Ⴘ"). upper_char("ⴙ", "Ⴙ"). upper_char("ⴚ", "Ⴚ"). upper_char("ⴛ", "Ⴛ"). upper_char("ⴜ", "Ⴜ").
+upper_char("ⴝ", "Ⴝ"). upper_char("ⴞ", "Ⴞ"). upper_char("ⴟ", "Ⴟ"). upper_char("ⴠ", "Ⴠ"). upper_char("ⴡ", "Ⴡ").
+upper_char("ⴢ", "Ⴢ"). upper_char("ⴣ", "Ⴣ"). upper_char("ⴤ", "Ⴤ"). upper_char("ⴥ", "Ⴥ"). upper_char("ⴧ", "Ⴧ").
+upper_char("ⴭ", "Ⴭ"). upper_char("ꙁ", "Ꙁ"). upper_char("ꙃ", "Ꙃ"). upper_char("ꙅ", "Ꙅ"). upper_char("ꙇ", "Ꙇ").
+upper_char("ꙉ", "Ꙉ"). upper_char("ꙋ", "Ꙋ"). upper_char("ꙍ", "Ꙍ"). upper_char("ꙏ", "Ꙏ"). upper_char("ꙑ", "Ꙑ").
+upper_char("ꙓ", "Ꙓ"). upper_char("ꙕ", "Ꙕ"). upper_char("ꙗ", "Ꙗ"). upper_char("ꙙ", "Ꙙ"). upper_char("ꙛ", "Ꙛ").
+upper_char("ꙝ", "Ꙝ"). upper_char("ꙟ", "Ꙟ"). upper_char("ꙡ", "Ꙡ"). upper_char("ꙣ", "Ꙣ"). upper_char("ꙥ", "Ꙥ").
+upper_char("ꙧ", "Ꙧ"). upper_char("ꙩ", "Ꙩ"). upper_char("ꙫ", "Ꙫ"). upper_char("ꙭ", "Ꙭ"). upper_char("ꚁ", "Ꚁ").
+upper_char("ꚃ", "Ꚃ"). upper_char("ꚅ", "Ꚅ"). upper_char("ꚇ", "Ꚇ"). upper_char("ꚉ", "Ꚉ"). upper_char("ꚋ", "Ꚋ").
+upper_char("ꚍ", "Ꚍ"). upper_char("ꚏ", "Ꚏ"). upper_char("ꚑ", "Ꚑ"). upper_char("ꚓ", "Ꚓ"). upper_char("ꚕ", "Ꚕ").
+upper_char("ꚗ", "Ꚗ"). upper_char("ꚙ", "Ꚙ"). upper_char("ꚛ", "Ꚛ"). upper_char("ꜣ", "Ꜣ"). upper_char("ꜥ", "Ꜥ").
+upper_char("ꜧ", "Ꜧ"). upper_char("ꜩ", "Ꜩ"). upper_char("ꜫ", "Ꜫ"). upper_char("ꜭ", "Ꜭ"). upper_char("ꜯ", "Ꜯ").
+upper_char("ꜳ", "Ꜳ"). upper_char("ꜵ", "Ꜵ"). upper_char("ꜷ", "Ꜷ"). upper_char("ꜹ", "Ꜹ"). upper_char("ꜻ", "Ꜻ").
+upper_char("ꜽ", "Ꜽ"). upper_char("ꜿ", "Ꜿ"). upper_char("ꝁ", "Ꝁ"). upper_char("ꝃ", "Ꝃ"). upper_char("ꝅ", "Ꝅ").
+upper_char("ꝇ", "Ꝇ"). upper_char("ꝉ", "Ꝉ"). upper_char("ꝋ", "Ꝋ"). upper_char("ꝍ", "Ꝍ"). upper_char("ꝏ", "Ꝏ").
+upper_char("ꝑ", "Ꝑ"). upper_char("ꝓ", "Ꝓ"). upper_char("ꝕ", "Ꝕ"). upper_char("ꝗ", "Ꝗ"). upper_char("ꝙ", "Ꝙ").
+upper_char("ꝛ", "Ꝛ"). upper_char("ꝝ", "Ꝝ"). upper_char("ꝟ", "Ꝟ"). upper_char("ꝡ", "Ꝡ"). upper_char("ꝣ", "Ꝣ").
+upper_char("ꝥ", "Ꝥ"). upper_char("ꝧ", "Ꝧ"). upper_char("ꝩ", "Ꝩ"). upper_char("ꝫ", "Ꝫ"). upper_char("ꝭ", "Ꝭ").
+upper_char("ꝯ", "Ꝯ"). upper_char("ꝺ", "Ꝺ"). upper_char("ꝼ", "Ꝼ"). upper_char("ꝿ", "Ꝿ"). upper_char("ꞁ", "Ꞁ").
+upper_char("ꞃ", "Ꞃ"). upper_char("ꞅ", "Ꞅ"). upper_char("ꞇ", "Ꞇ"). upper_char("ꞌ", "Ꞌ"). upper_char("ꞑ", "Ꞑ").
+upper_char("ꞓ", "Ꞓ"). upper_char("ꞔ", "Ꞔ"). upper_char("ꞗ", "Ꞗ"). upper_char("ꞙ", "Ꞙ"). upper_char("ꞛ", "Ꞛ").
+upper_char("ꞝ", "Ꞝ"). upper_char("ꞟ", "Ꞟ"). upper_char("ꞡ", "Ꞡ"). upper_char("ꞣ", "Ꞣ"). upper_char("ꞥ", "Ꞥ").
+upper_char("ꞧ", "Ꞧ"). upper_char("ꞩ", "Ꞩ"). upper_char("ꞵ", "Ꞵ"). upper_char("ꞷ", "Ꞷ"). upper_char("ꞹ", "Ꞹ").
+upper_char("ꞻ", "Ꞻ"). upper_char("ꞽ", "Ꞽ"). upper_char("ꞿ", "Ꞿ"). upper_char("ꟁ", "Ꟁ"). upper_char("ꟃ", "Ꟃ").
+upper_char("ꟈ", "Ꟈ"). upper_char("ꟊ", "Ꟊ"). upper_char("ꟍ", "Ꟍ"). upper_char("꟏", "꟎"). upper_char("ꟑ", "Ꟑ").
+upper_char("ꟓ", "꟒"). upper_char("ꟕ", "꟔"). upper_char("ꟗ", "Ꟗ"). upper_char("ꟙ", "Ꟙ"). upper_char("ꟛ", "Ꟛ").
+upper_char("ꟶ", "Ꟶ"). upper_char("ꭓ", "Ꭓ"). upper_char("ꭰ", "Ꭰ"). upper_char("ꭱ", "Ꭱ"). upper_char("ꭲ", "Ꭲ").
+upper_char("ꭳ", "Ꭳ"). upper_char("ꭴ", "Ꭴ"). upper_char("ꭵ", "Ꭵ"). upper_char("ꭶ", "Ꭶ"). upper_char("ꭷ", "Ꭷ").
+upper_char("ꭸ", "Ꭸ"). upper_char("ꭹ", "Ꭹ"). upper_char("ꭺ", "Ꭺ"). upper_char("ꭻ", "Ꭻ"). upper_char("ꭼ", "Ꭼ").
+upper_char("ꭽ", "Ꭽ"). upper_char("ꭾ", "Ꭾ"). upper_char("ꭿ", "Ꭿ"). upper_char("ꮀ", "Ꮀ"). upper_char("ꮁ", "Ꮁ").
+upper_char("ꮂ", "Ꮂ"). upper_char("ꮃ", "Ꮃ"). upper_char("ꮄ", "Ꮄ"). upper_char("ꮅ", "Ꮅ"). upper_char("ꮆ", "Ꮆ").
+upper_char("ꮇ", "Ꮇ"). upper_char("ꮈ", "Ꮈ"). upper_char("ꮉ", "Ꮉ"). upper_char("ꮊ", "Ꮊ"). upper_char("ꮋ", "Ꮋ").
+upper_char("ꮌ", "Ꮌ"). upper_char("ꮍ", "Ꮍ"). upper_char("ꮎ", "Ꮎ"). upper_char("ꮏ", "Ꮏ"). upper_char("ꮐ", "Ꮐ").
+upper_char("ꮑ", "Ꮑ"). upper_char("ꮒ", "Ꮒ"). upper_char("ꮓ", "Ꮓ"). upper_char("ꮔ", "Ꮔ"). upper_char("ꮕ", "Ꮕ").
+upper_char("ꮖ", "Ꮖ"). upper_char("ꮗ", "Ꮗ"). upper_char("ꮘ", "Ꮘ"). upper_char("ꮙ", "Ꮙ"). upper_char("ꮚ", "Ꮚ").
+upper_char("ꮛ", "Ꮛ"). upper_char("ꮜ", "Ꮜ"). upper_char("ꮝ", "Ꮝ"). upper_char("ꮞ", "Ꮞ"). upper_char("ꮟ", "Ꮟ").
+upper_char("ꮠ", "Ꮠ"). upper_char("ꮡ", "Ꮡ"). upper_char("ꮢ", "Ꮢ"). upper_char("ꮣ", "Ꮣ"). upper_char("ꮤ", "Ꮤ").
+upper_char("ꮥ", "Ꮥ"). upper_char("ꮦ", "Ꮦ"). upper_char("ꮧ", "Ꮧ"). upper_char("ꮨ", "Ꮨ"). upper_char("ꮩ", "Ꮩ").
+upper_char("ꮪ", "Ꮪ"). upper_char("ꮫ", "Ꮫ"). upper_char("ꮬ", "Ꮬ"). upper_char("ꮭ", "Ꮭ"). upper_char("ꮮ", "Ꮮ").
+upper_char("ꮯ", "Ꮯ"). upper_char("ꮰ", "Ꮰ"). upper_char("ꮱ", "Ꮱ"). upper_char("ꮲ", "Ꮲ"). upper_char("ꮳ", "Ꮳ").
+upper_char("ꮴ", "Ꮴ"). upper_char("ꮵ", "Ꮵ"). upper_char("ꮶ", "Ꮶ"). upper_char("ꮷ", "Ꮷ"). upper_char("ꮸ", "Ꮸ").
+upper_char("ꮹ", "Ꮹ"). upper_char("ꮺ", "Ꮺ"). upper_char("ꮻ", "Ꮻ"). upper_char("ꮼ", "Ꮼ"). upper_char("ꮽ", "Ꮽ").
+upper_char("ꮾ", "Ꮾ"). upper_char("ꮿ", "Ꮿ"). upper_char("ﬀ", "FF"). upper_char("ﬁ", "FI"). upper_char("ﬂ", "FL").
+upper_char("ﬃ", "FFI"). upper_char("ﬄ", "FFL"). upper_char("ﬅ", "ST"). upper_char("ﬆ", "ST"). upper_char("ﬓ", "ՄՆ").
+upper_char("ﬔ", "ՄԵ"). upper_char("ﬕ", "ՄԻ"). upper_char("ﬖ", "ՎՆ"). upper_char("ﬗ", "ՄԽ"). upper_char("ａ", "Ａ").
+upper_char("ｂ", "Ｂ"). upper_char("ｃ", "Ｃ"). upper_char("ｄ", "Ｄ"). upper_char("ｅ", "Ｅ"). upper_char("ｆ", "Ｆ").
+upper_char("ｇ", "Ｇ"). upper_char("ｈ", "Ｈ"). upper_char("ｉ", "Ｉ"). upper_char("ｊ", "Ｊ"). upper_char("ｋ", "Ｋ").
+upper_char("ｌ", "Ｌ"). upper_char("ｍ", "Ｍ"). upper_char("ｎ", "Ｎ"). upper_char("ｏ", "Ｏ"). upper_char("ｐ", "Ｐ").
+upper_char("ｑ", "Ｑ"). upper_char("ｒ", "Ｒ"). upper_char("ｓ", "Ｓ"). upper_char("ｔ", "Ｔ"). upper_char("ｕ", "Ｕ").
+upper_char("ｖ", "Ｖ"). upper_char("ｗ", "Ｗ"). upper_char("ｘ", "Ｘ"). upper_char("ｙ", "Ｙ"). upper_char("ｚ", "Ｚ").
+upper_char("𐐨", "𐐀"). upper_char("𐐩", "𐐁"). upper_char("𐐪", "𐐂"). upper_char("𐐫", "𐐃").
+upper_char("𐐬", "𐐄"). upper_char("𐐭", "𐐅"). upper_char("𐐮", "𐐆"). upper_char("𐐯", "𐐇").
+upper_char("𐐰", "𐐈"). upper_char("𐐱", "𐐉"). upper_char("𐐲", "𐐊"). upper_char("𐐳", "𐐋").
+upper_char("𐐴", "𐐌"). upper_char("𐐵", "𐐍"). upper_char("𐐶", "𐐎"). upper_char("𐐷", "𐐏").
+upper_char("𐐸", "𐐐"). upper_char("𐐹", "𐐑"). upper_char("𐐺", "𐐒"). upper_char("𐐻", "𐐓").
+upper_char("𐐼", "𐐔"). upper_char("𐐽", "𐐕"). upper_char("𐐾", "𐐖"). upper_char("𐐿", "𐐗").
+upper_char("𐑀", "𐐘"). upper_char("𐑁", "𐐙"). upper_char("𐑂", "𐐚"). upper_char("𐑃", "𐐛").
+upper_char("𐑄", "𐐜"). upper_char("𐑅", "𐐝"). upper_char("𐑆", "𐐞"). upper_char("𐑇", "𐐟").
+upper_char("𐑈", "𐐠"). upper_char("𐑉", "𐐡"). upper_char("𐑊", "𐐢"). upper_char("𐑋", "𐐣").
+upper_char("𐑌", "𐐤"). upper_char("𐑍", "𐐥"). upper_char("𐑎", "𐐦"). upper_char("𐑏", "𐐧").
+upper_char("𐓘", "𐒰"). upper_char("𐓙", "𐒱"). upper_char("𐓚", "𐒲"). upper_char("𐓛", "𐒳").
+upper_char("𐓜", "𐒴"). upper_char("𐓝", "𐒵"). upper_char("𐓞", "𐒶"). upper_char("𐓟", "𐒷").
+upper_char("𐓠", "𐒸"). upper_char("𐓡", "𐒹"). upper_char("𐓢", "𐒺"). upper_char("𐓣", "𐒻").
+upper_char("𐓤", "𐒼"). upper_char("𐓥", "𐒽"). upper_char("𐓦", "𐒾"). upper_char("𐓧", "𐒿").
+upper_char("𐓨", "𐓀"). upper_char("𐓩", "𐓁"). upper_char("𐓪", "𐓂"). upper_char("𐓫", "𐓃").
+upper_char("𐓬", "𐓄"). upper_char("𐓭", "𐓅"). upper_char("𐓮", "𐓆"). upper_char("𐓯", "𐓇").
+upper_char("𐓰", "𐓈"). upper_char("𐓱", "𐓉"). upper_char("𐓲", "𐓊"). upper_char("𐓳", "𐓋").
+upper_char("𐓴", "𐓌"). upper_char("𐓵", "𐓍"). upper_char("𐓶", "𐓎"). upper_char("𐓷", "𐓏").
+upper_char("𐓸", "𐓐"). upper_char("𐓹", "𐓑"). upper_char("𐓺", "𐓒"). upper_char("𐓻", "𐓓").
+upper_char("𐖗", "𐕰"). upper_char("𐖘", "𐕱"). upper_char("𐖙", "𐕲"). upper_char("𐖚", "𐕳").
+upper_char("𐖛", "𐕴"). upper_char("𐖜", "𐕵"). upper_char("𐖝", "𐕶"). upper_char("𐖞", "𐕷").
+upper_char("𐖟", "𐕸"). upper_char("𐖠", "𐕹"). upper_char("𐖡", "𐕺"). upper_char("𐖣", "𐕼").
+upper_char("𐖤", "𐕽"). upper_char("𐖥", "𐕾"). upper_char("𐖦", "𐕿"). upper_char("𐖧", "𐖀").
+upper_char("𐖨", "𐖁"). upper_char("𐖩", "𐖂"). upper_char("𐖪", "𐖃"). upper_char("𐖫", "𐖄").
+upper_char("𐖬", "𐖅"). upper_char("𐖭", "𐖆"). upper_char("𐖮", "𐖇"). upper_char("𐖯", "𐖈").
+upper_char("𐖰", "𐖉"). upper_char("𐖱", "𐖊"). upper_char("𐖳", "𐖌"). upper_char("𐖴", "𐖍").
+upper_char("𐖵", "𐖎"). upper_char("𐖶", "𐖏"). upper_char("𐖷", "𐖐"). upper_char("𐖸", "𐖑").
+upper_char("𐖹", "𐖒"). upper_char("𐖻", "𐖔"). upper_char("𐖼", "𐖕"). upper_char("𐳀", "𐲀").
+upper_char("𐳁", "𐲁"). upper_char("𐳂", "𐲂"). upper_char("𐳃", "𐲃"). upper_char("𐳄", "𐲄").
+upper_char("𐳅", "𐲅"). upper_char("𐳆", "𐲆"). upper_char("𐳇", "𐲇"). upper_char("𐳈", "𐲈").
+upper_char("𐳉", "𐲉"). upper_char("𐳊", "𐲊"). upper_char("𐳋", "𐲋"). upper_char("𐳌", "𐲌").
+upper_char("𐳍", "𐲍"). upper_char("𐳎", "𐲎"). upper_char("𐳏", "𐲏"). upper_char("𐳐", "𐲐").
+upper_char("𐳑", "𐲑"). upper_char("𐳒", "𐲒"). upper_char("𐳓", "𐲓"). upper_char("𐳔", "𐲔").
+upper_char("𐳕", "𐲕"). upper_char("𐳖", "𐲖"). upper_char("𐳗", "𐲗"). upper_char("𐳘", "𐲘").
+upper_char("𐳙", "𐲙"). upper_char("𐳚", "𐲚"). upper_char("𐳛", "𐲛"). upper_char("𐳜", "𐲜").
+upper_char("𐳝", "𐲝"). upper_char("𐳞", "𐲞"). upper_char("𐳟", "𐲟"). upper_char("𐳠", "𐲠").
+upper_char("𐳡", "𐲡"). upper_char("𐳢", "𐲢"). upper_char("𐳣", "𐲣"). upper_char("𐳤", "𐲤").
+upper_char("𐳥", "𐲥"). upper_char("𐳦", "𐲦"). upper_char("𐳧", "𐲧"). upper_char("𐳨", "𐲨").
+upper_char("𐳩", "𐲩"). upper_char("𐳪", "𐲪"). upper_char("𐳫", "𐲫"). upper_char("𐳬", "𐲬").
+upper_char("𐳭", "𐲭"). upper_char("𐳮", "𐲮"). upper_char("𐳯", "𐲯"). upper_char("𐳰", "𐲰").
+upper_char("𐳱", "𐲱"). upper_char("𐳲", "𐲲"). upper_char("𐵰", "𐵐"). upper_char("𐵱", "𐵑").
+upper_char("𐵲", "𐵒"). upper_char("𐵳", "𐵓"). upper_char("𐵴", "𐵔"). upper_char("𐵵", "𐵕").
+upper_char("𐵶", "𐵖"). upper_char("𐵷", "𐵗"). upper_char("𐵸", "𐵘"). upper_char("𐵹", "𐵙").
+upper_char("𐵺", "𐵚"). upper_char("𐵻", "𐵛"). upper_char("𐵼", "𐵜"). upper_char("𐵽", "𐵝").
+upper_char("𐵾", "𐵞"). upper_char("𐵿", "𐵟"). upper_char("𐶀", "𐵠"). upper_char("𐶁", "𐵡").
+upper_char("𐶂", "𐵢"). upper_char("𐶃", "𐵣"). upper_char("𐶄", "𐵤"). upper_char("𐶅", "𐵥").
+upper_char("𑣀", "𑢠"). upper_char("𑣁", "𑢡"). upper_char("𑣂", "𑢢"). upper_char("𑣃", "𑢣").
+upper_char("𑣄", "𑢤"). upper_char("𑣅", "𑢥"). upper_char("𑣆", "𑢦"). upper_char("𑣇", "𑢧").
+upper_char("𑣈", "𑢨"). upper_char("𑣉", "𑢩"). upper_char("𑣊", "𑢪"). upper_char("𑣋", "𑢫").
+upper_char("𑣌", "𑢬"). upper_char("𑣍", "𑢭"). upper_char("𑣎", "𑢮"). upper_char("𑣏", "𑢯").
+upper_char("𑣐", "𑢰"). upper_char("𑣑", "𑢱"). upper_char("𑣒", "𑢲"). upper_char("𑣓", "𑢳").
+upper_char("𑣔", "𑢴"). upper_char("𑣕", "𑢵"). upper_char("𑣖", "𑢶"). upper_char("𑣗", "𑢷").
+upper_char("𑣘", "𑢸"). upper_char("𑣙", "𑢹"). upper_char("𑣚", "𑢺"). upper_char("𑣛", "𑢻").
+upper_char("𑣜", "𑢼"). upper_char("𑣝", "𑢽"). upper_char("𑣞", "𑢾"). upper_char("𑣟", "𑢿").
+upper_char("𖹠", "𖹀"). upper_char("𖹡", "𖹁"). upper_char("𖹢", "𖹂"). upper_char("𖹣", "𖹃").
+upper_char("𖹤", "𖹄"). upper_char("𖹥", "𖹅"). upper_char("𖹦", "𖹆"). upper_char("𖹧", "𖹇").
+upper_char("𖹨", "𖹈"). upper_char("𖹩", "𖹉"). upper_char("𖹪", "𖹊"). upper_char("𖹫", "𖹋").
+upper_char("𖹬", "𖹌"). upper_char("𖹭", "𖹍"). upper_char("𖹮", "𖹎"). upper_char("𖹯", "𖹏").
+upper_char("𖹰", "𖹐"). upper_char("𖹱", "𖹑"). upper_char("𖹲", "𖹒"). upper_char("𖹳", "𖹓").
+upper_char("𖹴", "𖹔"). upper_char("𖹵", "𖹕"). upper_char("𖹶", "𖹖"). upper_char("𖹷", "𖹗").
+upper_char("𖹸", "𖹘"). upper_char("𖹹", "𖹙"). upper_char("𖹺", "𖹚"). upper_char("𖹻", "𖹛").
+upper_char("𖹼", "𖹜"). upper_char("𖹽", "𖹝"). upper_char("𖹾", "𖹞"). upper_char("𖹿", "𖹟").
+upper_char("𖺻", "𖺠"). upper_char("𖺼", "𖺡"). upper_char("𖺽", "𖺢"). upper_char("𖺾", "𖺣").
+upper_char("𖺿", "𖺤"). upper_char("𖻀", "𖺥"). upper_char("𖻁", "𖺦"). upper_char("𖻂", "𖺧").
+upper_char("𖻃", "𖺨"). upper_char("𖻄", "𖺩"). upper_char("𖻅", "𖺪"). upper_char("𖻆", "𖺫").
+upper_char("𖻇", "𖺬"). upper_char("𖻈", "𖺭"). upper_char("𖻉", "𖺮"). upper_char("𖻊", "𖺯").
+upper_char("𖻋", "𖺰"). upper_char("𖻌", "𖺱"). upper_char("𖻍", "𖺲"). upper_char("𖻎", "𖺳").
+upper_char("𖻏", "𖺴"). upper_char("𖻐", "𖺵"). upper_char("𖻑", "𖺶"). upper_char("𖻒", "𖺷").
+upper_char("𖻓", "𖺸"). upper_char("𞤢", "𞤀"). upper_char("𞤣", "𞤁"). upper_char("𞤤", "𞤂").
+upper_char("𞤥", "𞤃"). upper_char("𞤦", "𞤄"). upper_char("𞤧", "𞤅"). upper_char("𞤨", "𞤆").
+upper_char("𞤩", "𞤇"). upper_char("𞤪", "𞤈"). upper_char("𞤫", "𞤉"). upper_char("𞤬", "𞤊").
+upper_char("𞤭", "𞤋"). upper_char("𞤮", "𞤌"). upper_char("𞤯", "𞤍"). upper_char("𞤰", "𞤎").
+upper_char("𞤱", "𞤏"). upper_char("𞤲", "𞤐"). upper_char("𞤳", "𞤑"). upper_char("𞤴", "𞤒").
+upper_char("𞤵", "𞤓"). upper_char("𞤶", "𞤔"). upper_char("𞤷", "𞤕"). upper_char("𞤸", "𞤖").
+upper_char("𞤹", "𞤗"). upper_char("𞤺", "𞤘"). upper_char("𞤻", "𞤙"). upper_char("𞤼", "𞤚").
+upper_char("𞤽", "𞤛"). upper_char("𞤾", "𞤜"). upper_char("𞤿", "𞤝"). upper_char("𞥀", "𞤞").
+upper_char("𞥁", "𞤟"). upper_char("𞥂", "𞤠"). upper_char("𞥃", "𞤡").

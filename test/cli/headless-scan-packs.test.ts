@@ -342,6 +342,12 @@ function flagged(report: ScanReport): { ccns: Record<string, number[]>; ceilings
 
 const everyLanguage = (ccns: number[]): Record<string, number[]> => Object.fromEntries(Object.keys(COMPLEXITY_FILES).map(language => [language, ccns]));
 
+/**
+ * A scan that runs the complexity pack: its rules are written in `.rerail`, so each scan runs them in a child process of
+ * its own (src/engine/rr/rr-runner.ts), whose start is most of the time a scan of this small checkout takes.
+ */
+const COMPLEXITY_SCANS_TIMEOUT = 60_000;
+
 describe("the complexity pack's ceiling, set in .rerail/packs.json", () => {
   it("flags functions over 6 without config, and over the ceiling the file sets with it, in every language, naming the ceiling", async () => {
     const root = complexityCheckout([complexityPack()]);
@@ -352,9 +358,11 @@ describe("the complexity pack's ceiling, set in .rerail/packs.json", () => {
     const configured = await scanIn(home, root);
     expect(flagged(configured)).toEqual({ ccns: everyLanguage([11]), ceilings: ["10"] });
     expect(configured.packs).toEqual([{ id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: COMPLEXITY_VERSION, from: "npm", config: { ceiling: 10 } }]);
-  });
+  }, COMPLEXITY_SCANS_TIMEOUT);
 
-  it.each([0, 1.5, "10"])("fails the scan for a ceiling of %j, naming the file, the pack and the option", async ceiling => {
+  // 0, 1.5 and "10" are no ceiling (a whole number of at least 1); an object, or a list holding one, is no value an
+  // `option` fact holds at all.
+  it.each([[0], [1.5], ["10"], [{ min: 1 }], [[10, { min: 1 }]]])("fails the scan for a ceiling of %j, naming the file, the pack and the option", async ceiling => {
     const root = complexityCheckout([complexityPack({ ceiling })]);
     await expect(scanIn(freshHome(), root)).rejects.toThrow(
       `.rerail/packs.json sets config.ceiling for @neralabs/rerail-pack-complexity@${COMPLEXITY_VERSION} to ${JSON.stringify(ceiling)}, which complexity-cyclomatic-`,
@@ -378,7 +386,7 @@ describe("the complexity pack's ceiling, set in .rerail/packs.json", () => {
     const atBase = await scanIn(home, root, { rulesRef: "main~1" });
     expect(flagged(atBase)).toEqual({ ccns: everyLanguage([11]), ceilings: ["10"] });
     expect(atBase.packs.map(pack => pack.config)).toEqual([{ ceiling: 10 }]);
-  });
+  }, COMPLEXITY_SCANS_TIMEOUT);
 
   it("runs a --pack that replaces the file's packs at its defaults, not at the file's ceiling", async () => {
     const root = complexityCheckout([complexityPack({ ceiling: 10 })]);
@@ -388,5 +396,5 @@ describe("the complexity pack's ceiling, set in .rerail/packs.json", () => {
     const report = await scanIn(home, root, { packs: ["complexity"] });
     expect(report.packs).toEqual([{ id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: COMPLEXITY_VERSION, from: "home" }]);
     expect(flagged(report)).toEqual({ ccns: everyLanguage([7, 10, 11]), ceilings: ["6"] });
-  });
+  }, COMPLEXITY_SCANS_TIMEOUT);
 });

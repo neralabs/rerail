@@ -24,7 +24,7 @@ checked by `npx vitest run test/engine/catalog/packs.test.ts`.
 | Path | What |
 |---|---|
 | `pack.json` | The pack (`rerail.rule-pack/v1`): each rule's document, title, group and whether it is on; two rules carry examples |
-| `rules/` | The code-rule documents (`rerail.policy/v1`) |
+| `rules/` | The rules, written in `.rerail`, one `<id>.rerail` per rule, and in `lib/` the generated tables some of them include; the JSON rules they replaced are kept, for the translation suite, in `docs/rule-syntax/packs/python/originals/` |
 | `conformance.json` | Each ported rule's upstream tool and rule, how findings compare, and the capabilities it exercises; the pinned tools |
 | `divergences.json` | Declared disagreements with the tools |
 | `upstream/<tool>/` | The tool's copied tests (`fixtures/`), the cases Rerail wrote for it (`fixtures/rerail/`, listed in `UPSTREAM.md`: every shipped rule on lines carrying `# noqa` or `# nosec`, as a stub for rules Ruff reports only in stubs, and D104 exempt, since it reports once per package; and probes of inputs the ports once misread or their reviews pinned), its expected findings (`fixtures.expected.json`), the generator (`generate.py`, sharing `upstream/common.py`), and the lock naming its real-code samples (`samples.lock`, fetched by `npm run fixtures:pull`) with their sources and licences (`SAMPLES.md`) |

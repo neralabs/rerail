@@ -451,9 +451,15 @@ describe("Rerail tool results waiting for their edit's check", () => {
   /**
    * A session whose edit checks finish only once the test opens `check`, each steering its file's finding when the
    * edit wrote `bad`: Claude Code's unless `host` says otherwise. With `steeringWaitsForLog`, a wait for the edits that
-   * may steer waits for a walk's `log` edits too, as in repository scope.
+   * may steer waits for a walk's `log` edits too, as in repository scope. With `unwaited`, no wait for the edit checks
+   * waits for an edit's check, as for a `.rerail` check that cannot end within the host's wait: only a wait for the
+   * checks no boundary waited for (`settleUnwaitedChecks`, which `unwaitedAsked` says was asked) does. With
+   * `rulesWarming`, each wait for the run of rules a reload started (`settleRulesWarming`) waits for what it returns.
    */
-  async function hookSession(host: "claude-code" | "codex" | "omp" = "claude-code", { steeringWaitsForLog = false } = {}) {
+  async function hookSession(
+    host: "claude-code" | "codex" | "omp" = "claude-code",
+    { steeringWaitsForLog = false, unwaited = false, rulesWarming }: { steeringWaitsForLog?: boolean; unwaited?: boolean; rulesWarming?: () => Promise<void> } = {},
+  ) {
     // The real path: macOS's temporary folder is reached through a symlink, which would name the file twice.
     const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-hook-check-")));
     directories.push(root);
@@ -462,11 +468,13 @@ describe("Rerail tool results waiting for their edit's check", () => {
     const checking = Promise.withResolvers<void>();
     const steered = Promise.withResolvers<void>();
     const checks: Promise<void>[] = [];
+    const unwaitedChecks: Promise<void>[] = [];
     // A walk of the other worktrees queues `log` batches, which steer no one: their checks end once the test opens `walk`.
     const walk = Promise.withResolvers<void>();
     const walkChecks: Promise<void>[] = [];
     /** What each wait for the session's edit checks asked for: `steering`, or every edit. */
     const settles: Array<"steering" | undefined> = [];
+    const unwaitedAsked = Promise.withResolvers<void>();
     let auditor: CodeRuleAuditor | undefined;
     const runtime = new RerailRuntime({
       autostart: false,
@@ -487,7 +495,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
             return { revision: batch.revision, disposition: "continue", violations: [], failures: [] };
           }
           const violations = batch.edits.filter(edit => edit.generatedText?.includes("bad")).map(edit => finding(edit.path));
-          checks.push((async () => {
+          (unwaited ? unwaitedChecks : checks).push((async () => {
             await check.promise;
             if (violations.length === 0) return;
             const steer = renderSteer(violations);
@@ -507,6 +515,11 @@ describe("Rerail tool results waiting for their edit's check", () => {
           await Promise.all(only === "steering" && !steeringWaitsForLog ? checks : [...checks, ...walkChecks]);
         },
         steeringWaitsForLog: () => steeringWaitsForLog,
+        settleUnwaitedChecks: async () => {
+          unwaitedAsked.resolve();
+          await Promise.all(unwaitedChecks);
+        },
+        ...(rulesWarming === undefined ? {} : { settleRulesWarming: rulesWarming }),
         close: async () => undefined,
       }),
     });
@@ -536,7 +549,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
         revision: 0, checkpoints: ["edit"], mode: "log", edits: [{ path: "b.ts", language: "typescript", generatedText: "export const b = 1;\n" }],
       });
     };
-    return { runtime, root, session, check, checking, steered, edit, lateEdit, turnEnd, walk, walkQueued, settles };
+    return { runtime, root, session, check, checking, steered, edit, lateEdit, turnEnd, walk, walkQueued, settles, unwaitedAsked, unwaitedChecks };
   }
 
   /** `a.ts`'s finding as a steer renders it, and the digest that lists it at the end of the agent's run. */
@@ -553,6 +566,141 @@ describe("Rerail tool results waiting for their edit's check", () => {
       await runtime.dispose();
     }
   });
+
+  // The rules read again at a prompt changed: the run of them that started is waited for there, so the next edit finds
+  // them warm and its check is waited for at its own answer, within its one second.
+  it("waits at a user prompt for the run of the rules its reload started, at most 5 s", async () => {
+    const first = Promise.withResolvers<void>();
+    const runs = [first.promise, new Promise<void>(() => undefined)];
+    let asked = 0;
+    const rulesWarming = (): Promise<void> => {
+      asked += 1;
+      return runs.shift() ?? Promise.resolve();
+    };
+    const { runtime, session } = await hookSession("claude-code", { rulesWarming });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const prompt = (eventId: string) => runtime.ingest({ kind: "user-prompt", eventId, sessionId: session.sessionId, session, text: "Go on." });
+      let answered = false;
+      const waiting = prompt("prompt-1").then(() => { answered = true; });
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect([asked, answered]).toEqual([1, false]);
+      first.resolve();
+      await waiting;
+      // A run that outlasts the wait: the prompt answers once it is spent.
+      const capped = prompt("prompt-2");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await capped).toEqual([]);
+      expect(asked).toBe(2);
+    } finally {
+      vi.useRealTimers();
+      await runtime.dispose();
+    }
+  }, 30_000);
+
+  // The stop's wait for the turn's edit checks and its wait for the checks no boundary waited for share one budget: an
+  // edit check that takes 10 s leaves 5 s, not another 15, so the stop answers well inside the hook's 30 s.
+  it("answers a hook's stop within one 15 s budget for its edit checks and the checks no boundary waited for together", async () => {
+    const { runtime, check, checking, edit, turnEnd, settles, unwaitedAsked, unwaitedChecks } = await hookSession();
+    unwaitedChecks.push(new Promise<void>(() => undefined));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { answering } = await edit("t1", BAD);
+      await checking.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await answering).toEqual([]);
+      const ending = turnEnd("stop");
+      await vi.waitFor(() => expect(settles).toContain(undefined), { timeout: 10_000 });
+      await vi.advanceTimersByTimeAsync(10_000);
+      check.resolve();
+      await unwaitedAsked.promise;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await ending).map(delivery => delivery.content)).toContain(STEER);
+    } finally {
+      vi.useRealTimers();
+      check.resolve();
+      await runtime.dispose();
+    }
+  }, 30_000);
+
+  // A check no boundary waited for that outlasts the stop's wait for it (behind a cold first run, or the Python pack's)
+  // must not hold the stop until the hook gives up, which would lose the steers of the checks it did wait for.
+  it("answers a hook's stop within its wait for the checks no boundary waited for, with the steers of those it waited for", async () => {
+    const { runtime, check, checking, edit, turnEnd, unwaitedAsked, unwaitedChecks } = await hookSession();
+    unwaitedChecks.push(new Promise<void>(() => undefined));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { answering } = await edit("t1", BAD);
+      await checking.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await answering).toEqual([]);
+      const ending = turnEnd("stop");
+      check.resolve();
+      await unwaitedAsked.promise;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect((await ending).map(delivery => delivery.content)).toContain(STEER);
+    } finally {
+      vi.useRealTimers();
+      check.resolve();
+      await runtime.dispose();
+    }
+  }, 30_000);
+
+  it("answers a hook's stop with the steer of an edit's check no tool result waited for, once it ends", async () => {
+    const { runtime, check, edit, turnEnd, unwaitedAsked } = await hookSession("claude-code", { unwaited: true });
+    try {
+      const { answering } = await edit("t1", BAD);
+      expect(await answering).toEqual([]);
+      const ending = turnEnd("stop");
+      await Promise.race([unwaitedAsked.promise, ending]);
+      check.resolve();
+      expect((await ending).map(delivery => delivery.content)).toContain(STEER);
+    } finally {
+      check.resolve();
+      await runtime.dispose();
+    }
+  });
+
+  it("answers the end of an OMP agent's run with the steer of an edit's check no tool result waited for, once it ends", async () => {
+    const { runtime, session, check, edit, unwaitedAsked } = await hookSession("omp", { unwaited: true });
+    try {
+      const { answering } = await edit("t1", BAD);
+      expect(await answering).toEqual([]);
+      const yielding = runtime.yieldDeliveries(session.sessionId);
+      await Promise.race([unwaitedAsked.promise, yielding]);
+      check.resolve();
+      expect((await yielding).map(delivery => delivery.content)).toContain(STEER);
+    } finally {
+      check.resolve();
+      await runtime.dispose();
+    }
+  });
+
+  // Past the wait, the check's steer goes out as before: at the session's next event.
+  it("steers at the next tool call an edit's check no boundary waited for that outlasts the end of an OMP agent's run", async () => {
+    const { runtime, root, session, check, steered, edit, unwaitedAsked } = await hookSession("omp", { unwaited: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { answering } = await edit("t1", BAD);
+      expect(await answering).toEqual([]);
+      const yielding = runtime.yieldDeliveries(session.sessionId);
+      await unwaitedAsked.promise;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await yielding).map(delivery => delivery.content)).not.toContain(STEER);
+      vi.useRealTimers();
+
+      check.resolve();
+      await steered.promise;
+      const next = await runtime.ingest({
+        kind: "call", eventId: "call-t2", sessionId: session.sessionId, session, toolCallId: "t2", toolName: "Read", input: { file_path: join(root, "a.ts") },
+      });
+      expect(next.map(delivery => delivery.content)).toEqual([STEER]);
+    } finally {
+      vi.useRealTimers();
+      check.resolve();
+      await runtime.dispose();
+    }
+  }, 30_000);
 
   it("answers a tool call's result with its edit's steer while a walk's log edits queued ahead of it are still being checked", async () => {
     const { runtime, check, edit, walk, walkQueued, settles } = await hookSession();

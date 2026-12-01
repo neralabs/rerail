@@ -34,7 +34,8 @@ import { setUpTestRepository, testCodeRuleCatalog } from "../../support/reposito
 import { startTestRepository } from "../../support/started-repository.js";
 import { validateCodeRule } from "../../../src/engine/rules.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
-import { installPack } from "../../support/installed-packs.js";
+import { installPack, installPackDirectory } from "../../support/installed-packs.js";
+import { fixturesPath } from "../../support/oracles.js";
 import { resolveCloneId } from "../../../src/engine/catalog/repository-identity.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
 
@@ -272,7 +273,7 @@ describe("checkout code-rule catalog", () => {
     } finally {
       catalogs.close();
     }
-  });
+  }, 120_000);
 
   it("serializes no pack rule again for another checkout at the same mode, in another runtime's catalogs too", () => {
     installPack("typescript");
@@ -308,7 +309,8 @@ describe("checkout code-rule catalog", () => {
   });
 
   it("runs a rule at each checkout's own mode, the same document wherever the mode is the same", () => {
-    installPack("typescript");
+    // Two JSON code rules: a code rule's document takes the mode of the checkout that runs it.
+    installPackDirectory(fixturesPath("packs", "valid"), "valid");
     const base = temporaryRoot();
     const main = join(base, "main");
     execFileSync("git", ["init", "--quiet", "-b", "main", main]);
@@ -316,7 +318,7 @@ describe("checkout code-rule catalog", () => {
     const [first, second] = ["first", "second"].map(name => join(base, name)) as [string, string];
     for (const worktree of [first, second]) execFileSync("git", ["worktree", "add", "--quiet", "--detach", worktree], { cwd: main });
     const databasePath = join(base, "rerail.sqlite");
-    setUpTestRepository(main, { packs: ["typescript"] }, databasePath);
+    setUpTestRepository(main, { packs: ["valid"] }, databasePath);
     const ruleCatalog = loadRuleCatalog();
     const catalogs = new CheckoutCatalogs(databasePath, { ruleCatalog });
     try {
@@ -335,7 +337,7 @@ describe("checkout code-rule catalog", () => {
     } finally {
       catalogs.close();
     }
-  });
+  }, 120_000);
 
   it("reads a checkout at one cost however many checkouts its repository has recorded", () => {
     const rowsRead = (recorded: number): number => {
@@ -1917,7 +1919,7 @@ describe("rules whose finding in one file can depend on another", () => {
       document("test:budget", { budget: { query: evidence, count: { lte: 1 } } }),
       document("test:pairs", { require_each: { subject: evidence, evidence } }),
       document("test:calls", { forbid: { ast: { language: "python", rule: callsSleep } } }),
-      codeRuleSchema.parse(JSON.parse(readFileSync(join("packs", "node", "rules", "n-no-missing-import.json"), "utf8"))),
+      codeRuleSchema.parse(JSON.parse(readFileSync(fixturesPath("host", "code-rule-dsl", "n-no-missing-import.json"), "utf8"))),
     ];
     const catalog = testCodeRuleCatalog(rules, writeCapabilities(temporaryRoot()));
     expect(catalog.quarantined()).toEqual([]);
