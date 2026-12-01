@@ -130,15 +130,15 @@
 // do in a file of no language.
 // source(d, sp): the whole file as one span. match_all over it gives spans with lines.
 .decl source(d: number, sp: span)
-// src_line(d, 12, sp): physical line 12, without its terminator. Python and text-only documents split as
-// str.splitlines() does (\r, \v, \f, \x1c-\x1e, \x85 and the Unicode separators also end a line), as the linter's
-// `lines` regexes do; others split at \n only.
+// src_line(d, 12, sp): physical line 12, without its terminator, as line(n, l) numbers lines: a Python document's
+// end at \r\n, \r and \n (Ruff's), an ECMAScript document's at those, U+2028 and U+2029 too (ESLint's), others at
+// \n only.
 // A Datalog version over match_all would be exact for \n only, so it is native.
 .decl src_line(d: number, l: number, sp: span)
 // src_line_lf(d, 12, sp): line 12 split at \n only, a \r kept (a regex rule's `terminators: "lf"`).
 .decl src_line_lf(d: number, l: number, sp: span)
-// tape_line(d, 12, sp): line 12 as line(n, l) numbers lines (\r\n, \r and \n for Python, the linter's), the empty
-// line after a final terminator included: the lines a `layout` rule reads.
+// tape_line(d, 12, sp): line 12 as line(n, l) numbers lines (\r\n, \r and \n for Python, those, U+2028 and U+2029
+// for ECMAScript: the linter's), the empty line after a final terminator included: the lines a `layout` rule reads.
 .decl tape_line(d: number, l: number, sp: span)
 // split_line follows Python str.splitlines(), for text scanners: CRLF is one boundary;
 // LF, CR, VT, FF, FS, GS, RS, NEL, U+2028 and U+2029 also split. Empty input has no rows.

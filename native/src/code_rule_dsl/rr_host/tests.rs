@@ -1006,10 +1006,10 @@ fn a_run_given_its_files_keeps_to_the_policys_scope() {
     assert_eq!((paths, &result["files"]), (vec!["a.py"], &json!(1)), "{result:#}");
 }
 
-/// A finding at a node is placed at the node whether the run numbered its line at `\n` (here: line 1) or by the
-/// file's own terminators; the span counts the latter: in a `.js` file, a node after a U+2028 is on the next line.
+/// A run numbers an ECMAScript file's lines as ESLint does: U+2028 ends a line, so a node after one is on the next
+/// line, in the finding's `line` (from 1) and its span (from 0) alike.
 #[test]
-fn a_node_after_a_line_separator_keeps_its_span() {
+fn a_node_after_a_line_separator_is_on_the_next_line() {
     let text = "var a = 1,\u{2028}c = 2;\n";
     let root = folder("rr-host-separator", &[("a.js", text)]);
     let policy = ".policy \"rr-host-separator\" revision 1\n.language typescript\n.mode steer\n.scope include \"**/*.js\"\n.violation C(at: node) code \"c\" \"c\"\nC(n) :- kind(n, \"identifier\"), text(n, \"c\").\n";
@@ -1018,22 +1018,30 @@ fn a_node_after_a_line_separator_keeps_its_span() {
     let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
     let at = byte_offset(text, "c =");
     let span = json!({"startByte": at, "endByte": at + 1, "startLine": 1, "startColumn": 0, "endLine": 1, "endColumn": 1});
-    assert_eq!(result["findings"][0]["span"], span, "{result:#}");
+    assert_eq!((&result["findings"][0]["line"], &result["findings"][0]["span"]), (&json!(2), &span), "{result:#}");
 }
 
-/// A finding at a match span (no node) starts at the column the run gave it on its line, and where that line holds a
-/// U+2028 before it, on the file's next line, as ESLint counts lines (decision 0726): `x<LS><NBSP>y;` puts the
-/// no-break space at line 2, column 1.
+/// A finding at a match span (no node) is on the line and at the column ESLint gives it: an ECMAScript file's lines
+/// end at `\r\n`, a lone `\r`, `\n`, U+2028 and U+2029, in the run (its `line`, from 1) as in the span (from 0).
+/// no-irregular-whitespace's cases: `foo<LS><LS>` has a finding on line 1 and one at line 2, column 1.
 #[test]
-fn a_match_span_after_a_line_separator_starts_on_the_next_line() {
-    let text = "x\u{2028}\u{a0}y;\n";
-    let root = folder("rr-host-match-separator", &[("a.js", text)]);
-    let policy = ".policy \"rr-host-match-separator\" revision 1\n.language typescript\n.mode steer\n.scope include \"**/*.js\"\n.violation P(at: span) code \"p\" \"p\"\nP(W) :- src_line(_, _, sp), match_all(\"(?<W>\\\\x{A0})\", sp).\n";
+fn a_match_span_is_on_eslints_line_and_column() {
+    let files = [
+        ("a.js", "var a = 'b',\u{2028}c = 'd',\ne = 'f'\u{2028}"),
+        ("b.js", "foo\u{2028}\u{2028}"),
+        ("c.js", "foo\u{2028}\n\u{2028}"),
+        ("d.js", "foo\u{b}\u{2028}\u{b}"),
+        ("e.js", "a\rb\u{a0};\n"),
+    ];
+    let root = folder("rr-host-match-separator", &files);
+    let policy = ".policy \"rr-host-match-separator\" revision 1\n.language typescript\n.mode steer\n.scope include \"**/*.js\"\n.violation P(at: span) code \"p\" \"p\"\nP(W) :- source(_, sp), match_all(\"(?<W>[\\\\x{0B}\\\\x{A0}]+|[\\\\x{2028}\\\\x{2029}])\", sp).\n";
     let rules = folder("rr-host-match-separator-rules", &[("p.rerail", policy)]);
     let result = run_over(&root, &[rules.join("p.rerail")]);
     let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
-    let at = byte_offset(text, "\u{a0}");
-    let end = byte_offset(text, "\n");
-    let span = json!({"startByte": at, "endByte": end, "startLine": 1, "startColumn": 0, "endLine": 1, "endColumn": end - "x\u{2028}".len()});
-    assert_eq!(result["findings"][0]["span"], span, "{result:#}");
+    let mut found: Vec<(String, i64, i64, i64)> = result["findings"].as_array().unwrap().iter()
+        .map(|f| (f["path"].as_str().unwrap().to_owned(), f["line"].as_i64().unwrap(), f["span"]["startLine"].as_i64().unwrap(), f["span"]["startColumn"].as_i64().unwrap()))
+        .collect();
+    found.sort();
+    let want = [("a.js", 1, 0, 12), ("a.js", 3, 2, 7), ("b.js", 1, 0, 3), ("b.js", 2, 1, 0), ("c.js", 1, 0, 3), ("c.js", 3, 2, 0), ("d.js", 1, 0, 3), ("d.js", 1, 0, 4), ("d.js", 2, 1, 0), ("e.js", 2, 1, 1)];
+    assert_eq!(found, want.map(|(p, l, s, c)| (p.to_owned(), l, s, c)), "{result:#}");
 }

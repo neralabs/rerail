@@ -17,7 +17,7 @@
 //! (`shared`): a file is parsed once for both.
 
 use crate::code_rule_dsl::facts::core::{self, Built, Facts, Source};
-use crate::code_rule_dsl::facts::vtab::syntax::core_rr::Lines;
+use crate::code_rule_dsl::facts::vtab::syntax::core_rr::{Breaks, Lines};
 use crate::code_rule_dsl::facts::vtab::syntax::{Dialect, Document, Placement, Projected, Shape};
 use crate::code_rule_dsl::logic::plan::corpus::{guests::{self, GuestDoc}, texts};
 use crate::code_rule_dsl::lines::Span;
@@ -229,14 +229,11 @@ impl FileSpans {
         self.facts.lines.span(start, end)
     }
 
-    /// Node or position `value`'s span, where it starts on line `line`. A run numbers a finding's line as the tape
-    /// does (at `\n`) or, for the ECMAScript names a rule reads through its line tables, by the file's own terminators
-    /// (U+2028 and U+2029 end a line too), as the span counts them: a node starting on either is the finding's.
+    /// Node or position `value`'s span, where it starts on line `line` as the run numbers it (the projection's lines:
+    /// an ECMAScript file's end at U+2028 and U+2029 too, as its span counts them).
     fn at(&self, value: i64, line: i64) -> Option<Span> {
         let [start, end] = self.range(value)?;
-        let span = self.bytes(start as usize, end as usize);
-        let tape = i64::from(self.lines()?.line(start));
-        (tape == line || i64::try_from(span.start_line).ok()? + 1 == line).then_some(span)
+        (i64::from(self.lines()?.line(start)) == line).then(|| self.bytes(start as usize, end as usize))
     }
 
     /// Line `line`'s text, before its terminator; the file's start for line 0.
@@ -287,7 +284,7 @@ impl GuestSpans {
     fn of(doc: Document) -> Option<GuestSpans> {
         let guest = doc.guest.as_deref()?;
         let dialect = Dialect::new(doc.facts.tag).ok()?;
-        let lines = Arc::new(Lines::new("", false));
+        let lines = Arc::new(Lines::new("", Breaks::Newline));
         let mut projected = Projected::new(doc.key, Arc::clone(&doc.facts), Some(&dialect), Shape::Core, false, Some((guest, lines)));
         if let Some(extra) = projected.extra.as_mut() {
             extra.ends = projected.core.len() as u32;

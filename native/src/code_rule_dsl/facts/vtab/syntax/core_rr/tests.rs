@@ -2,19 +2,26 @@
 
     #[test]
     fn lines_follow_each_languages_terminators() {
-        let py = Lines::new("a\r\nb\rc\n\nd", true);
+        let py = Lines::new("a\r\nb\rc\n\nd", Breaks::Python);
         assert_eq!(py.count(), 5);
         assert_eq!((1..=5).map(|l| py.span(l)).collect::<Vec<_>>(), [[0, 1], [3, 4], [5, 6], [7, 7], [8, 9]]);
         assert_eq!(py.line(5), 3);
-        let js = Lines::new("a\r\nb\rc\n", false);
+        let js = Lines::new("a\r\nb\rc\n", Breaks::Newline);
         assert_eq!(js.count(), 2);
         assert_eq!(js.span(1), [0, 1]);
         assert_eq!(js.span(2), [3, 6]);
-        assert_eq!(Lines::new("", false).count(), 1);
-        assert_eq!(Lines::new("", true).count(), 0);
+        assert_eq!(Lines::new("", Breaks::Newline).count(), 1);
+        assert_eq!(Lines::new("", Breaks::Python).count(), 0);
+        assert_eq!(Lines::new("", Breaks::Eslint).count(), 1);
         // A node ending at a line's start ends on the line before.
         assert_eq!(js.place([0, 3]), (1, 1, 0));
         assert_eq!(js.place([4, 5]), (2, 2, 1));
+        // ESLint's: a lone `\r`, U+2028 and U+2029 end a line too (3 bytes each); a terminator that ends the file
+        // starts no line.
+        let es = Lines::new("a\r\nb\rc\u{2028}d\u{2029}\ne\u{2028}", Breaks::Eslint);
+        assert_eq!((1..=es.count()).map(|l| es.span(l)).collect::<Vec<_>>(), [[0, 1], [3, 4], [5, 6], [9, 10], [13, 13], [14, 15]]);
+        assert_eq!(es.place([9, 10]), (4, 4, 0));
+        assert_eq!(es.line(15), 6);
     }
 
     #[test]

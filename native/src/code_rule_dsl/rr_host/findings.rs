@@ -6,8 +6,8 @@
 
 use super::fixes::{self, Edits};
 use super::spans::{self, FileSpans, Placed, shared};
-use crate::code_rule_dsl::language::{CodeRuleLanguage, dialect_by_label, label, label_named, label_of_path};
-use crate::code_rule_dsl::lines::{LineTable, Span, Terminators};
+use crate::code_rule_dsl::language::{CodeRuleLanguage, label, label_named, label_of_path};
+use crate::code_rule_dsl::lines::Span;
 use crate::code_rule_dsl::logic::plan::corpus::guests::Recording;
 use crate::code_rule_dsl::logic::plan::output::{self, Node, Outputs};
 use crate::code_rule_dsl::logic::rr;
@@ -23,7 +23,7 @@ pub fn of(root: &Path, out: &Path, report: &Value, made: &Recording) -> Result<V
     let mut located = Located { root, nodes, guests, made, edits: Edits::read(&dirs, made)?, languages: languages(report), files: HashMap::new() };
     let diagnostics: Vec<&Value> = report["diagnostics"].as_array().into_iter().flatten().collect();
     let mut placed: Vec<Option<Placed>> = diagnostics.iter().map(|diagnostic| located.span(diagnostic)).collect();
-    at_columns(&diagnostics, &mut placed, &columns(&dirs)?, &located);
+    at_columns(&diagnostics, &mut placed, &columns(&dirs)?);
     Ok(diagnostics.into_iter().zip(placed).map(|(diagnostic, placed)| located.finding(diagnostic, placed.map(|(span, _)| span))).collect())
 }
 
@@ -58,7 +58,7 @@ fn key_of(d: &Value) -> FindingKey {
 /// at the column the run gave its `at`. Of a key's columns, those no finding of the key placed at its node starts at
 /// go to its findings placed at their line, both in order (a group's spans are numbered along the text); where they
 /// do not pair one to one, the line's text stays.
-fn at_columns(diagnostics: &[&Value], placed: &mut [Option<Placed>], columns: &Columns, located: &Located) {
+fn at_columns(diagnostics: &[&Value], placed: &mut [Option<Placed>], columns: &Columns) {
     // By key: the findings placed at their line, and the columns of those placed at their node.
     let mut by_key: HashMap<FindingKey, (Vec<usize>, BTreeSet<i64>)> = HashMap::new();
     for (k, (d, found)) in diagnostics.iter().zip(placed.iter()).enumerate() {
@@ -77,7 +77,7 @@ fn at_columns(diagnostics: &[&Value], placed: &mut [Option<Placed>], columns: &C
         }
         lines.sort_by_key(|&k| diagnostics[k]["at"].as_i64());
         for (k, col) in lines.into_iter().zip(left) {
-            let moved = placed[k].and_then(|(span, _)| located.at_column(diagnostics[k], span, usize::try_from(col).ok()?));
+            let moved = placed[k].and_then(|(span, _)| spans::at_column(span, usize::try_from(col).ok()?));
             placed[k] = moved.map(|span| (span, false)).or(placed[k]);
         }
     }
@@ -174,22 +174,6 @@ impl Located<'_> {
         }
         let Some(file) = self.files.get(&key).and_then(Option::as_ref) else { return Value::Null };
         self.edits.of(d).iter().find_map(|edits| fixes::compose(file, &key.0, edits)).unwrap_or(Value::Null)
-    }
-
-    /// Line span `line` of finding `d` (its line's text, `placed`) from byte column `col` of that line on
-    /// (`spans::at_column`). A line the run counts at `\n` alone may hold terminators the file's lines end at too (an
-    /// ECMAScript file's U+2028 or U+2029, a lone `\r`): the span then starts at that byte's line and column in the
-    /// file's lines, as ESLint counts them.
-    fn at_column(&self, d: &Value, line: Span, col: usize) -> Option<Span> {
-        if line.start_line == line.end_line {
-            return spans::at_column(line, col);
-        }
-        let start = line.start_byte.checked_add(col).filter(|&start| start <= line.end_byte)?;
-        let path = d["path"].as_str()?;
-        let language = d["policy"].as_str().and_then(|policy| self.languages.get(policy)).cloned().flatten();
-        let dialect = parsed_as(language.as_deref(), path).and_then(dialect_by_label)?;
-        let source = std::fs::read_to_string(self.root.join(path)).ok()?;
-        Some(LineTable::new(&source, Terminators::of(dialect)).span(start, line.end_byte))
     }
 }
 
