@@ -1428,6 +1428,12 @@ describe("rerail rules add", () => {
       workIn(dirname(other));
       expect(await run("add", [file, "--repo", other])).toMatchObject({ exit: 1, stderr: expect.stringMatching(refusal) });
       expect(rulesOf(other).library).not.toContain(id);
+      // A folder outside Git is a checkout of its own: the agent working there adds to it.
+      const plain = await mkdtemp(join(tmpdir(), "rerail-rule-draft-plain-"));
+      directories.push(plain);
+      cwd?.mockRestore();
+      workIn(plain);
+      expect((await run("add", [writeDraft(plain, { kind: "code", rule: policy(`${id}-plain`) }), "--repo", plain])).exit).toBe(0);
       // A checkout inside the agent's own is its work, as the API allows.
       cwd?.mockRestore();
       workIn(own);

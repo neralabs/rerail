@@ -1075,13 +1075,15 @@ function addTarget(database: RerailDatabase, repo: string, session: AgentSession
 /**
  * Refuse a coding agent's (`session`) `rules add` to `repo` unless `repo` is in the repository the agent works in
  * (`cwd`'s) or a checkout inside the agent's own, as the API allows a coding agent (`guardAgentRepository`): a rule
- * added elsewhere would steer at once in a repository the agent does not work in. A folder outside Git bounds no
- * checkout, so an agent working in one (a home folder) has no checkout to nest in. Read without recording anything.
+ * added elsewhere would steer at once in a repository the agent does not work in. A folder outside Git is a checkout
+ * of its own and bounds no other, so an agent working in one (a home folder) adds to that folder alone. Read without
+ * recording anything.
  */
 function refuseOtherRepository(database: RerailDatabase, repo: string, session: AgentSession, cwd: string): void {
   const own = repositoryIdentityLocation(cwd);
   const target = repositoryIdentityLocation(repo);
-  if (own.git && withinCheckout(physicalPath(own.workspaceRoot), physicalPath(target.workspaceRoot))) return;
+  const ownRoot = physicalPath(own.workspaceRoot), targetRoot = physicalPath(target.workspaceRoot);
+  if (own.git ? withinCheckout(ownRoot, targetRoot) : ownRoot === targetRoot) return;
   const ownKey = own.git ? lookupCheckout(database, own.workspaceRoot)?.repositoryKey : undefined;
   if (ownKey !== undefined && ownKey === lookupCheckout(database, target.workspaceRoot)?.repositoryKey) return;
   throw new RuleDraftError(`${agentRunsText(`rules add to ${repositoryName(target.workspaceRoot)}, another repository,`, session)}: `
