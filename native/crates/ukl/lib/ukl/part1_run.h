@@ -260,13 +260,6 @@ UKL_INLINE uint32_t ukl_p1_byte(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t 
 #error "Part 1's walk keeps its places' candidates in a 32-bit mask"
 #endif
 
-// The kind of level `l` at run `j`'s start (B's: its opener's), out of line.
-UKL_ONCE uint32_t ukl_p1_below(UKL_PRIVATE const UklB* b, uint32_t j, int32_t dc, int32_t l)
-{
-    uint32_t at = ukl_b_open(b, j, dc, l);
-    return at == UKL_B_NONE ? UKL_P1_ROOT : (uint32_t)ukl_b_kinds(b)[at];
-}
-
 // The kinds of the levels below run `j`'s start `start` (lane `sg` of its SIMD group, every lane here) into `lv`, a
 // byte each, the start's level first: those it can close (its anti-opens `ao`, B's) and its start's. The level `l` a
 // run before it opened is the latest one's whose low point (its start depth less its anti-opens, B's) is below `l`
