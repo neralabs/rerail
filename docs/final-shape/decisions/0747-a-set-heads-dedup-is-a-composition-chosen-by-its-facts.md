@@ -185,3 +185,10 @@ gives each kind's nanoseconds, the same within 8 times the item its time's half 
 past that (`long_items`). A tick is the machine's time, so an item whose core another thread took is long, and is
 counted there. With it on, the timing test's process CPU time a run was 1,073–1,196 ms, as without it. A mark's first
 and held counts are noted with no tick read (`note`).
+
+`RERAIL_STAGE_PROF_CLOCK` picks the clocks: `ticks` (the default), `thread` (the thread's cycles and instructions,
+`thread_counts`, a system call at each end of an item), or `both`. The table's columns are the same with any
+setting (`ns ns_trimmed long_items thread_cycles thread_instructions`); a clock not read leaves its columns 0. With
+`both`, at loads of 75–82 on the M5, the long kinds' ticks were 1.5–3 times their thread cycles (the 549 items of
+kind 9: 1,071 ms by ticks, 968 trimmed, 415 by the thread's cycles at 4.5 GHz). Other processes had the cores, and
+the trimming takes out only items far past their kind's.
