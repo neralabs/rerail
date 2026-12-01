@@ -3813,6 +3813,8 @@ impl<'a> Run<'a, '_> {
             // that runs one way only (`docof` from its node) reads its bound side. Where no native join is made, the
             // rule's own order: correct with the head bound too, its binds then tests (0364 R7 counts it).
             let bound = b.with_head_bound();
+            // Its candidates, about: the rows its stratum's changed reads lost (`Stats::recheck_rows`).
+            self.model.stats.recheck_rows = ins.values().map(|(v, _)| v[1].len()).sum::<usize>().max(1) as f64;
             self.model.late(pf, &bound, None, false)?;
             plan_site("the maintain mode's recheck");
             let mut recheck_shown = String::new();
@@ -3841,6 +3843,7 @@ impl<'a> Run<'a, '_> {
                     (spec, self.model.reused_key(b, None))
                 }
             };
+            self.model.stats.recheck_rows = 1.0;
             lines.push(SpecLine::Recheck { head: head_i, join: spec });
             mode_keys.push((ModeLine::Recheck, key));
             if trace {
@@ -8550,6 +8553,15 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                         // Not kept: derived from its reads, as they were, so its rows are as they were.
                         need.extend(reads.iter().filter(|r| !scc.contains(r)).cloned());
                         base_strata.push(j);
+                        // A view of an input's columns (Q37) keeps nothing in any run: held again in place over its
+                        // unchanged input, which is no work, as where an edit reaches it (below). Not derived again (a
+                        // file part's relation a stage names by its `doc` column, read through its union, RR326).
+                        if run.view_shaped(scc, &rules).is_some() {
+                            if std::env::var_os("RERAIL_MODE_TRACE").is_some() {
+                                eprintln!("RERAIL_MODE_TRACE {}: a view of its unchanged input, held again in place", stratum_key(scc));
+                            }
+                            continue;
+                        }
                         if std::env::var_os("RERAIL_MODE_TRACE").is_some() {
                             eprintln!("RERAIL_MODE_TRACE {}: {} (its reads unchanged)", stratum_key(scc), crate::code_rule_dsl::logic::plan::again::NOT_KEPT);
                         }

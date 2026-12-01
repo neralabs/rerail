@@ -39,10 +39,10 @@ xb_key(d, k) :- doc(d, p, _), !match("(?:.*/)?(?:tmp|target)/.*", p), !match("(?
 xb_lib(k) :- xb_key(_, k), match("program (?:.*/)?lib/.*", k).
 
 // xb_sees(k, o): program k includes library file o, or a file it includes does.
-.decl xb_sees(k: symbol, o: symbol) staged
-xb_sees(k, o) :- kind(i, "include"), field(i, "path", ps), text(ps, t), match("\"(?<s>[^\"]*)\"", t), docof(i, d),
+.decl xb_sees(d: doc, k: symbol, o: symbol) staged
+xb_sees(d, k, o) :- kind(i, "include"), field(i, "path", ps), text(ps, t), match("\"(?<s>[^\"]*)\"", t), docof(i, d),
     xb_key(d, k), xb_key(_, o), match("program (?:.*/)?lib/(?<s2>.*)", o), s2 = s.
-xb_sees(k, o) :- xb_sees(k, l), xb_sees(l, o).
+xb_sees(d, k, o) :- xb_sees(d, k, l), xb_sees(_, l, o).
 
 // ---- what each program declares -------------------------------------------------------------------------------
 
@@ -52,19 +52,19 @@ xb_sees(k, o) :- xb_sees(k, l), xb_sees(l, o).
 xb_tested(x) :- kind(t, "test_block"), within(x, t), (kind(x, "declaration") ; kind(x, "clause")).
 
 // xb_declared(k, r): program k declares r (a `.decl`).
-.decl xb_declared(k: symbol, r: symbol) staged
-xb_declared(k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), docof(x, d), xb_key(d, k), !xb_tested(x).
+.decl xb_declared(d: doc, k: symbol, r: symbol) staged
+xb_declared(d, k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), docof(x, d), xb_key(d, k), !xb_tested(x).
 
 // xb_decl_cross(k, r): program k declares r `cross_file`, and not `staged`: its rules are the cross part's. A staged
 // relation's rules are the cross part's only when they read a cross-file relation (`xb_stage_cross`); its others
 // run per document, in a stage, and read that document's base relations.
-.decl xb_decl_cross(k: symbol, r: symbol) staged
-xb_decl_cross(k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), field(x, "modifier", w),
-    text(w, "cross_file"), docof(x, d), xb_key(d, k), !xb_decl_staged(k, r), !xb_tested(x).
+.decl xb_decl_cross(d: doc, k: symbol, r: symbol) staged
+xb_decl_cross(d, k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), field(x, "modifier", w),
+    text(w, "cross_file"), docof(x, d), xb_key(d, k), !xb_decl_staged(_, k, r), !xb_tested(x).
 
 // xb_decl_staged(k, r): program k declares r `staged`.
-.decl xb_decl_staged(k: symbol, r: symbol) staged
-xb_decl_staged(k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), field(x, "modifier", w),
+.decl xb_decl_staged(d: doc, k: symbol, r: symbol) staged
+xb_decl_staged(d, k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r), field(x, "modifier", w),
     text(w, "staged"), docof(x, d), xb_key(d, k), !xb_tested(x).
 
 // ---- the base relations ----------------------------------------------------------------------------------------
@@ -72,8 +72,8 @@ xb_decl_staged(k, r) :- kind(x, "declaration"), field(x, "name", n), text(n, r),
 // xb_base(r): a document's own facts: what core.rerail lists as `.input`, but the repository's facts, the functions
 // of strings (`parse_of`, `split_dot`) and the searches of the graphs they are given (`dfs_first`), which are no
 // document's.
-.decl xb_base(r: symbol) staged
-xb_base(r) :- kind(io, "io_directive"), text(io, s), match("\\.input.*", s), field(io, "relation", ir),
+.decl xb_base(d: doc, r: symbol) staged
+xb_base(d, r) :- kind(io, "io_directive"), text(io, s), match("\\.input.*", s), field(io, "relation", ir),
     field(ir, "name", n), text(n, r), docof(io, d), doc(d, p, _), match("(?:.*/)?lib/core\\.rerail", p),
     !xb_repository(r).
 
@@ -109,28 +109,28 @@ xb_repository("dfs_first_memo").
 // ---- what is cross-file ----------------------------------------------------------------------------------------
 
 // xb_cross(k, r): r as program k reads it is declared cross-file: by its own declaration, else the library's.
-.decl xb_cross(k: symbol, r: symbol) staged
-xb_cross(k, r) :- xb_decl_cross(k, r).
-xb_cross(k, r) :- xb_head(k, r), !xb_declared(k, r), xb_sees(k, o), xb_decl_cross(o, r).
-xb_cross(k, r) :- xb_head(k, r), !xb_declared(k, r), !xb_seen(k, r), xb_lib(o), xb_decl_cross(o, r).
+.decl xb_cross(d: doc, k: symbol, r: symbol) staged
+xb_cross(d, k, r) :- xb_decl_cross(d, k, r).
+xb_cross(d, k, r) :- xb_head(d, k, r), !xb_declared(_, k, r), xb_sees(_, k, o), xb_decl_cross(_, o, r).
+xb_cross(d, k, r) :- xb_head(d, k, r), !xb_declared(_, k, r), !xb_seen(k, r), xb_lib(o), xb_decl_cross(_, o, r).
 
 // xb_staged(k, r): r as program k reads it is declared `staged`: by its own declaration, else the library's.
-.decl xb_staged(k: symbol, r: symbol) staged
-xb_staged(k, r) :- xb_decl_staged(k, r).
-xb_staged(k, r) :- xb_head(k, r), !xb_declared(k, r), xb_sees(k, o), xb_decl_staged(o, r).
-xb_staged(k, r) :- xb_head(k, r), !xb_declared(k, r), !xb_seen(k, r), xb_lib(o), xb_decl_staged(o, r).
+.decl xb_staged(d: doc, k: symbol, r: symbol) staged
+xb_staged(d, k, r) :- xb_decl_staged(d, k, r).
+xb_staged(d, k, r) :- xb_head(d, k, r), !xb_declared(_, k, r), xb_sees(_, k, o), xb_decl_staged(_, o, r).
+xb_staged(d, k, r) :- xb_head(d, k, r), !xb_declared(_, k, r), !xb_seen(k, r), xb_lib(o), xb_decl_staged(_, o, r).
 // xb_stage_cross(c, k): clause c of program k derives a staged relation from a cross-file one: the stage's cross part.
 .decl xb_stage_cross(c: node, k: symbol)
 xb_stage_cross(c, k) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, h), docof(c, d),
-    xb_key(d, k), xb_staged(k, h), field(c, "body", b), kind(a, "atom"), within(a, b), field(a, "relation", an),
-    text(an, r), xb_cross(k, r), !xb_tested(c).
+    xb_key(d, k), xb_staged(_, k, h), field(c, "body", b), kind(a, "atom"), within(a, b), field(a, "relation", an),
+    text(an, r), xb_cross(_, k, r), !xb_tested(c).
 // xb_head(k, r): a clause of program k derives r.
-.decl xb_head(k: symbol, r: symbol) staged
-xb_head(k, r) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, r), docof(c, d), xb_key(d, k), !xb_tested(c).
+.decl xb_head(d: doc, k: symbol, r: symbol) staged
+xb_head(d, k, r) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, r), docof(c, d), xb_key(d, k), !xb_tested(c).
 
 // xb_seen(k, r): a library file program k includes declares r.
 .decl xb_seen(k: symbol, r: symbol) staged
-xb_seen(k, r) :- xb_head(k, r), xb_sees(k, o), xb_declared(o, r).
+xb_seen(k, r) :- xb_head(_, k, r), xb_sees(_, k, o), xb_declared(_, o, r).
 
 // ---- the finding -----------------------------------------------------------------------------------------------
 
@@ -140,9 +140,9 @@ xb_seen(k, r) :- xb_head(k, r), xb_sees(k, o), xb_declared(o, r).
 .decl xb_base_read(c: node, a: node, k: symbol, h: symbol, r: symbol)
 xb_base_read(c, a, k, h, r) :- kind(c, "clause"), field(c, "head", hd), field(hd, "relation", hn), text(hn, h),
     field(c, "body", b), kind(a, "atom"), within(a, b), field(a, "relation", an), text(an, r), docof(c, d),
-    xb_key(d, k), xb_base(r), !xb_head(k, r), !xb_tested(c).
+    xb_key(d, k), xb_base(_, r), !xb_head(_, k, r), !xb_tested(c).
 
 .violation cross_base_read(at: node, h: symbol, r: symbol) code "RR301"
     "A cross-file relation's rule reads this base relation: the cross part reads none (decision 0727). Read the document's facts in its file's own rules and join what they derive (a relation of names or of document keys)"
-cross_base_read(a, h, r) :- xb_base_read(_, a, k, h, r), xb_cross(k, h).
+cross_base_read(a, h, r) :- xb_base_read(_, a, k, h, r), xb_cross(_, k, h).
 cross_base_read(a, h, r) :- xb_base_read(c, a, k, h, r), xb_stage_cross(c, k).

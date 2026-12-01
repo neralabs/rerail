@@ -1036,12 +1036,12 @@ fn_with_call(f) :- fname(a, f), has(a, n, stop), node(_, n, "block", _, _).
 .decl own(c: symbol, f: symbol)
 own(c, f) :- callee(n, c), fname(a, f), within_stop(n, a, stop).
 // The names called and defined, each file's (decision 0729: the cross part reads no file's nodes).
-.decl called(s: symbol) staged
-called(s) :- callee(_, s).
-.decl defined_fn(s: symbol) staged
-defined_fn(s) :- fname(_, s).
+.decl called(d: doc, s: symbol) staged
+called(d, s) :- callee(n, s), docof(n, d).
+.decl defined_fn(d: doc, s: symbol) staged
+defined_fn(d, s) :- fname(a, s), docof(a, d).
 .decl lonely(c: symbol) cross_file   // a name called in one file, defined in none (decision 0652)
-lonely(c) :- called(c), !(called(c), defined_fn(c)), !(c = "h", called("f")).
+lonely(c) :- called(_, c), !(called(_, c), defined_fn(_, c)), !(c = "h", called(_, "f")).
 .output near, out_of_loop, fn_with_call, own, lonely
 "#;
     let out = dir.join("out");
@@ -1147,18 +1147,24 @@ fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
         (".decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl rr303_key(m: symbol)\nrr303_key(m) :- imp(_, m), defn(_, m).\n.output rr303_key\n", "RR303: `rr303_key`"),
         // RR324: a per-file rule binds no document and negates a document's relation.
         (".decl want(m: symbol)\nwant(\"os\").\n.decl rr324_gone(m: symbol)\nrr324_gone(m) :- want(m), !imp(_, m).\n.output rr324_gone\n", "RR324: `rr324_gone`"),
+        // RR326: a staged relation its stage makes per document names no document.
+        (".decl rr326_named(m: symbol) cross_file staged\nrr326_named(m) :- imp(_, m).\n.output rr326_named\n", "RR326: `rr326_named`"),
     ];
     for (rules, code) in refused {
         let err = parse(&format!("{FACTS}{rules}")).map(|_| ()).unwrap_err().to_string();
         assert!(err.contains(code) && err.contains("decision 0729"), "{code}: {err}");
     }
     // The rewrites: a relation that names its document, and a relation of names a stage makes.
-    let good = format!("{FACTS}.decl dep(d: doc, m: symbol) cross_file\ndep(d, m) :- imp(d, m).\n.decl named(m: symbol) cross_file staged\nnamed(m) :- imp(_, m).\n\
-        .decl seen(n: node)\nseen(n) :- node(_, n, \"import\", _, _), text(n, m), named(m).\n\
+    let good = format!("{FACTS}.decl dep(d: doc, m: symbol) cross_file\ndep(d, m) :- imp(d, m).\n.decl named(d: doc, m: symbol) cross_file staged\nnamed(d, m) :- imp(d, m).\n\
+        .decl seen(n: node)\nseen(n) :- node(_, n, \"import\", _, _), text(n, m), named(_, m).\n\
         .decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl tied(m: symbol)\ntied(m) :- imp(d, m), defn(d, m).\n\
         .decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n.decl ls(m: symbol) cross_file\nls(m) :- dir_entry(\"src\", m, 0), imp(_, m).\n\
-        .decl want(m: symbol)\nwant(\"os\").\n.decl gone(m: symbol)\ngone(m) :- want(m), !named(m).\n.output dep, seen, tied, ls, gone\n\
-        .violation listed(at: place) cross_file \"listed\"\nlisted(@place(m, 1)) :- dir_entry(\"src\", m, 0).\n");
+        .decl want(m: symbol)\nwant(\"os\").\n.decl gone(m: symbol)\ngone(m) :- want(m), !named(_, m).\n.output dep, seen, tied, ls, gone\n\
+        .violation listed(at: place) cross_file \"listed\"\nlisted(@place(m, 1)) :- dir_entry(\"src\", m, 0).\n\
+        .decl own(d: doc, m: symbol) staged\nown(d, m) :- imp(d, m).\n.decl step(m: symbol, b: symbol)\nstep(m, b) :- node(_, n, \"base\", _, _), text(n, m), text(n, b).\n\
+        .decl up(m: symbol) cross_file staged\nup(m) :- own(_, m).\nup(b) :- up(m), step(m, b).\n.output up\n");
+    // A walk of every file's rows (`pc_mans` through a class's bases), `cross_file staged` with no `doc` column: its rule
+    // reading itself is the stage's cross part, no rule made per document (RR326).
     let v = parse(&good).unwrap();
     let printed = print_version(&v).unwrap();
     assert!(printed.contains(".decl dep(d: doc, m: symbol) cross_file") && printed.contains(".decl imp(d: doc, m: symbol)"), "the `doc` columns print as `doc`: {printed}");
@@ -5346,15 +5352,15 @@ fn c_units_are_preprocessed_under_their_configurations() {
     let rule = r#"
 .language c
 #include "c/preprocess.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl c_file(d: doc, p: symbol) staged  // each file's own, named by its document: `c_tu` is staged (RR326)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
 c_lang("on", "c", "gnu17").
 c_lang("off", "c", "gnu17").
 c_predefine("on", 0, "FAST", "1").
 c_predefine("on", 1, "LEVEL", "2").
 c_predefine("off", 1, "LEVEL", "1").
 c_include_dir(c, 0, "sys", "angle") :- c_lang(c, _, _).
-c_tu(p, c) :- c_file(p), c_lang(c, _, _).
+c_tu(p, c) :- c_file(_, p), c_lang(c, _, _).
 .decl taken(c: symbol, p: symbol, at: number, t: number)
 taken(c, p, at, t) :- c_pp_cond_taken(_, s, p, at, t), c_cfg_spec(c, s).
 .decl entered(c: symbol, p: symbol, d: number)
@@ -5381,12 +5387,12 @@ fn c_includes_resolve_by_the_search_order() {
     let rule = r#"
 .language c
 #include "c/includes.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl c_file(d: doc, p: symbol) staged  // each file's own, named by its document: `c_tu` is staged (RR326)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
 c_lang("c", "c", "gnu17").
 c_include_dir("c", 0, "sys1", "angle").
 c_include_dir("c", 0, "sys2", "system").
-c_tu(p, "c") :- c_file(p).
+c_tu(p, "c") :- c_file(_, p).
 .decl res(f: symbol, p: symbol)
 res(f, p) :- c_resolved(_, f, _, _, p).
 .decl unres(f: symbol, n: symbol)
@@ -5413,8 +5419,8 @@ fn c_includes_resolve_over_a_configuration_of_stated_tables() {
     let rule = r#"
 .language c
 #include "c/includes.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl c_file(d: doc, p: symbol) staged  // each file's own, named by its document: `c_tu` is staged (RR326)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
 c_lang("c", "c", "gnu17").
 c_include_dir("c", 0, "sys1", "angle").
 c_include_dir("c", 0, "sys2", "system").
@@ -5422,7 +5428,7 @@ c_predefine("c", 0, "X", "1").
 c_config_undef("c", 1, "Y").
 c_feature("c", "__has_builtin", "__builtin_expect", 1).
 c_fixed("c", "__DATE__", "Jan  1 1970").
-c_tu(p, "c") :- c_file(p).
+c_tu(p, "c") :- c_file(_, p).
 .decl res(f: symbol, p: symbol)
 res(f, p) :- c_resolved(_, f, _, _, p).
 .output res

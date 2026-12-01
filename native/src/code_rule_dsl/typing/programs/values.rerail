@@ -28,7 +28,7 @@
 #include "python/lengths.rerail"
 
 .decl struct__binds(m: symbol, x: symbol, how: symbol, t: symbol)
-.decl struct__member(c: symbol, x: symbol, t: symbol)
+.decl struct__member(c: symbol, x: symbol, t: symbol, d: doc)
 .decl struct__base(c: symbol, i: number, b: symbol)
 .decl struct__def(s: symbol, k: symbol)
 
@@ -62,7 +62,7 @@ v_name(e, t) :- v_idn(e, mq, x), struct__binds(mq, x, how, t), how != "assign".
 v_name(e, @dot(mq, x)) :- v_idn(e, mq, x), struct__binds(mq, x, "assign", _).
 // An attribute: a symbol struct knows (a definition, or a name its module or class binds).
 v_name(e, q) :- v_nq(e), attr_of(e, o, a), v_name(o, q0), v_res(q0, r0), q = @dot(r0, a),
-    (struct__def(q, _) ; struct__binds(r0, a, _, _) ; struct__member(r0, a, _)).
+    (struct__def(q, _) ; struct__binds(r0, a, _, _) ; struct__member(r0, a, _, _)).
 // v_res(q, r): q, then each name an import chain makes it (`from m import x` in module p: p.x is m.x).
 .decl v_ref(q: symbol)
 v_ref(q) :- v_name(_, q).
@@ -75,7 +75,7 @@ v_res(q, t) :- v_res(q, q1), split_dot(q1, m, x), struct__binds(m, x, "import", 
 // An Enum-like class: a base written `Enum`, `StrEnum`, `IntEnum`, `Flag` or `IntFlag` (bare or dotted); its members.
 .decl v_enum(q: symbol, n: number)
 v_enum(q, n) :- struct__base(q, _, b), match("([A-Za-z_][A-Za-z_0-9]*\\.)*(Str|Int)?(Enum|Flag)", b),
-    n = count : { struct__member(q, x, ""), !match("_.*", x) }, n > 0.
+    n = count : { struct__member(q, x, "", _), !match("_.*", x) }, n > 0.
 .decl v_len(q: symbol, k: number)
 v_len(q, k) :- v_asg(q, v), len_of(v, k).
 v_len(q, n) :- v_enum(q, n).

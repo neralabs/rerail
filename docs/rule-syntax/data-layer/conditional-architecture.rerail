@@ -275,23 +275,25 @@ ca_role_found(d, r) :- ca_owner(r, q, _, _, _), ca_row(k, q), docof(k, d).
 ca_role_found(d, r) :- ca_owner(r, q, _, _, _), ca_function(f, q), docof(f, d).
 // ca_valid(role): the owner keeps its typed contract. Each owner's tests are found in its file (ca_kept); the
 // physical class's are keyed by its name, joined with the bases of every file (ca_conditional) by name (0677). Roles
-// over every file, staged before the program and read by each file's CONDA005 in that file (decision 0729 rule 4).
-.decl ca_valid(role: symbol) cross_file staged
-ca_valid(r) :- ca_kept(r).
-ca_valid("physical") :- ca_physical_ok(q), ca_conditional(q).
-.decl ca_kept(role: symbol)
+// over every file, staged before the program and read by each file's CONDA005 in that file (decision 0729 rule 4), each
+// by the document that keeps it (RR326), read at `_`.
+.decl ca_valid(d: doc, role: symbol) cross_file staged
+ca_valid(d, r) :- ca_kept(d, r).
+ca_valid(d, "physical") :- ca_physical_ok(d, q), ca_conditional(q).
+.decl ca_kept(d: doc, role: symbol)
 // The semantic class's require_sql_physical_conditional raises TypeError on every path.
-ca_kept("semantic") :- ca_owner_at("semantic", k), ca_method(k, "require_sql_physical_conditional", f), ca_always_raises(f).
+ca_kept(d, "semantic") :- ca_owner_at("semantic", k), ca_method(k, "require_sql_physical_conditional", f), ca_always_raises(f),
+    docof(k, d).
 // The physical class is conditional, and its override neither raises on every path nor selects a backend.
-.decl ca_physical_ok(q: symbol)
-ca_physical_ok(q) :- ca_owner_at("physical", k), ca_row(k, q),
-    ca_method(k, "require_sql_physical_conditional", f), !ca_always_raises(f), !ca_backend_selection(f).
+.decl ca_physical_ok(d: doc, q: symbol)
+ca_physical_ok(d, q) :- ca_owner_at("physical", k), ca_row(k, q),
+    ca_method(k, "require_sql_physical_conditional", f), !ca_always_raises(f), !ca_backend_selection(f), docof(k, d).
 // The compiler takes `step: SqlConditionalStep`, validates it before the first strategy call, selects no backend.
-ca_kept("compiler") :- ca_owner_at("compiler", f), ca_owner("physical", q, _, _, _), ca_param(f, "step", a), child(a, e, 0),
+ca_kept(d, "compiler") :- ca_owner_at("compiler", f), docof(f, d), ca_owner("physical", q, _, _, _), ca_param(f, "step", a), child(a, e, 0),
     ca_resolved(e, f, q), !ca_backend_selection(f), ca_first_check(f, v),
     !ca_strategy_first(f, v).
 // The executor's _lower_conditional_step calls ….SqlConditionalStep.from_semantic.
-ca_kept("executor") :- ca_owner_at("executor", k), ca_method(k, "_lower_conditional_step", f), ca_belongs(c, f),
+ca_kept(d, "executor") :- ca_owner_at("executor", k), docof(k, d), ca_method(k, "_lower_conditional_step", f), ca_belongs(c, f),
     kind(c, "call"), field(c, "function", fn), ca_fw(fn, s), suffix("SqlConditionalStep.from_semantic", s).
 // ca_first_check(f, l): the first line where f calls step.require_sql_physical_conditional; ca_strategy_first: a
 // *_conditional_strategy call on that line or before it.
@@ -304,7 +306,7 @@ ca_first_check(f, l) :- ca_call_in(f, _, "step.require_sql_physical_conditional"
 ca_strategy_first(f, l) :- ca_first_check(f, l), ca_call_in(f, c, s), suffix("_conditional_strategy", s), node_line_number(c, k), k <= l.
 
 .violation CONDA005(at: node, why: symbol) code "CONDA-005" "{why}"
-CONDA005(k, m) :- ca_present(_), ca_owner(r, _, _, _, m), ca_owner_at(r, k), !ca_valid(r).
+CONDA005(k, m) :- ca_present(_), ca_owner(r, _, _, _, m), ca_owner_at(r, k), !ca_valid(_, r).
 CONDA005(@place(p, 1), m) :- ca_present(_), ca_owner(r, _, p, _, m), !ca_owner_found(r).
 // ca_owner_found(r): role r's owner is in some file, of its own kind: names over every file, as ca_present's, read
 // through ca_owner_in(d, r), file d's owner of role r (decision 0729 rule 3: no node, a document named).

@@ -231,3 +231,42 @@ repository's were, and the check has no exemption.
   - The rule files kept to it: `pos_any` and `pos_allow_broken` (`cross_file staged`, by name), `ca_valid`
     (`cross_file staged`), `MA033`, `EAGER_ALLOWLIST` and `FACT_EXTRACTION_FAILED` (`cross_file`), `plp_found` per
     file. RR301's lint reads a relation of core's name the program states itself as its own, as the engine does.
+- RR326, a staged relation's document explicit (2026-11-30). The user: "We should require a document column, and it
+  should be explicit." A `staged` relation's rule its stage runs per document (it reads a document's rows by a
+  binding atom, and no cross-file relation of every file's rows nor the run's) declares a `doc` column and fills it
+  from `docof` or `doc`; its readers read it at `_` where every file's rows are asked. Refused at load
+  (`rr::document_rules`) and found by the lint (`staged_rows_name_no_document` in `rr-document-columns`). Not asked of
+  a lifted relation, nor of a `.callable` one (answered per call from its file's own relations, it reads no `docof`).
+  - A read of a `cross_file` relation with no `doc` column (every file's rows, named by no document: `pc_mans`
+    through a class's bases, read by its own recursive rule) makes the clause the stage's cross part, as a read of the
+    run's relations does.
+  - The rewrite, over every rule file (332 rules in 49 files, `packs/data-layer/upstream` too): the column put on the
+    leaf facts, staged (`tk_*`, `pt_*_l_N`, `rf_*`, `py_names`' 44 relations), and taken by the joins above them from
+    the read that names the document; a relation whose clauses are some per document and some over staged or
+    cross-file relations is split (`located_col_at`, `plp_shared_at`, `pos_signed_at`, `mixed_function`, `pc_mans_own`
+    under `pc_mans`); a disjunction whose branches bind different documents is two rules (`touch_pair` in `eslint-yoda`).
+    A phase export keeps its granule first, its `doc` column last (`struct__member(c, x, t, d)`). An input keyed by a
+    path takes its document from `doc(d, p, _)` (`data_layer_module`, upstream's `text_contract_*`). `class_extends`
+    is gone: its one reader reads `subclass(d, q, b)`, the same rows by document.
+  - What the rewrite exposed in the stage: a rule the stage alone needs, reading a staged relation, was kept in the
+    program as well, renamed and read by nothing (`pub_member`'s count helper `rr_h_agg_…`, refused as RR323);
+    `phases::stage`'s loop re-adding readers of staged relations now skips the stage's own.
+  - A clause that joins two documents' rows (`used(q) :- imp_at(_, q), def_at(_, q)`: two documents it ties by no
+    variable), or aggregates a document's relation at `_`, is the stage's cross part as written: it names no one
+    document to fill a column from. The load check, the lint (`dc_staged_two_documents`) and the stage's
+    `one_document` count it alike (a read with every placing column `_` is a document of its own).
+  - The engine past the stage: `existence_reads` no longer turns a read at `_` of a staged or `cross_file` relation
+    into its `rr_any_` relation (keyed by document, it put `doc` in the cross part); an export of no rows reads as
+    empty at any width (a per-document export of none has none); and a view its level's change does not reach is
+    held in place, as one it reaches is, not derived again.
+  - The test programs that made a staged relation per document with no column (24 found by
+    `no_test_program_breaks_the_document_rules`, 5 built at run time) name it.
+  - Planning a recheck (`a_moved_definition_costs_about_itself`): `pt_modname_t`, now the file part's, made held,
+    was charged an order to probe by `m`, and the recheck, priced as one candidate, scanned it instead (26 rows
+    against 4 and the order's 23). The move ran it for each of 27 candidates: 702 rows of work, the move 3.03 times
+    the edit. A recheck is now priced over its candidates (`Stats::recheck_rows`, the rows its changed reads lost),
+    which are in its sizes, and its kept plan is keyed at their scale (`scale`, as a part's plans are at its nodes').
+    Joins' work: cold 120,717, edit 5,302, move 14,568 (HEAD: 121,830, 11,695, 19,671).
+  - The tree test (`no_rule_file_breaks_the_document_rules`) finds nothing; the data layer over 50 files under
+    `RERAIL_SQL_STRICT=1` exits 0 with its 48 violation rows, its output identical to HEAD's, 547.09 G instructions
+    (HEAD 546.82 G).

@@ -36,25 +36,25 @@ SettingsModuleImport(a, m, "its values as `settings.NAME`") :- import_alias(i, a
 
 // smi_settings(q): the document module name q names is a project settings module, by any of its names.
 .decl smi_settings(q: symbol) staged
-smi_settings(q) :- smi_doc_mod(q0), smi_names(q, q0).
+smi_settings(q) :- smi_doc_mod(q0), smi_names(_, q, q0).
 // smi_doc_mod(q): a document named q is a settings module, by the name q.
 .decl smi_doc_mod(q: symbol) staged
-smi_doc_mod(q) :- smi_apps_mod(q).
-smi_doc_mod(q) :- smi_dsm_at(mc, v), smi_resolves(mc, v, q).
-smi_doc_mod(mi) :- smi_star_at(mi, m), smi_named(mi, m).
-smi_doc_mod(q) :- smi_star_at(mi, m), smi_settings(mi), smi_resolves(mi, m, q).
+smi_doc_mod(q) :- smi_apps_mod(_, q).
+smi_doc_mod(q) :- smi_dsm_at(_, mc, v), smi_resolves(mc, v, q).
+smi_doc_mod(mi) :- smi_star_at(_, mi, m), smi_named(mi, m).
+smi_doc_mod(q) :- smi_star_at(_, mi, m), smi_settings(mi), smi_resolves(mi, m, q).
 // smi_doc_here(d): this file's document d is a settings module.
 .decl smi_doc_here(d: doc)
 smi_doc_here(d) :- smi_mod(d, q), smi_settings(q).
 // smi_apps_mod(q): a document named q assigns INSTALLED_APPS at module level.
-.decl smi_apps_mod(q: symbol) staged
-smi_apps_mod(q) :- smi_apps_doc(d), smi_mod(d, q).
+.decl smi_apps_mod(d: doc, q: symbol) staged
+smi_apps_mod(d, q) :- smi_apps_doc(d), smi_mod(d, q).
 .decl smi_apps_doc(d: doc)
 smi_apps_doc(d) :- kind(a, k), (k = "assignment" ; k = "augmented_assignment"), field(a, "left", l),
     text(l, "INSTALLED_APPS"), nearest(a, s, scope), kind(s, "module"), docof(a, d).
 // smi_dsm_at(mc, v): a file named mc sets DJANGO_SETTINGS_MODULE to v.
-.decl smi_dsm_at(mc: symbol, v: symbol) staged
-smi_dsm_at(mc, v) :- smi_dsm(c, v), docof(c, dc), smi_mod(dc, mc).
+.decl smi_dsm_at(d: doc, mc: symbol, v: symbol) staged
+smi_dsm_at(dc, mc, v) :- smi_dsm(c, v), docof(c, dc), smi_mod(dc, mc).
 // smi_dsm(c, v): c sets DJANGO_SETTINGS_MODULE to v: `os.environ.setdefault("DJANGO_SETTINGS_MODULE", "x.settings")`.
 .decl smi_dsm(c: node, v: symbol)
 smi_dsm(c, v) :- str(k, "DJANGO_SETTINGS_MODULE"), posarg(c, 0, k), posarg(c, 1, s), str(s, v).
@@ -63,16 +63,16 @@ smi_dsm(a, v) :- str(k, "DJANGO_SETTINGS_MODULE"), kind(t, "subscript"), field(t
 // smi_star(i, m): i is `from m import *`. smi_star_at(mi, m): a document named mi has one.
 .decl smi_star(i: node, m: symbol)
 smi_star(i, m) :- kind(i, "import_from_statement"), child(i, w, _), kind(w, "wildcard_import"), module_text(i, m).
-.decl smi_star_at(mi: symbol, m: symbol) staged
-smi_star_at(mi, m) :- smi_star(i, m), docof(i, d), smi_mod(d, mi).
+.decl smi_star_at(d: doc, mi: symbol, m: symbol) staged
+smi_star_at(d, mi, m) :- smi_star(i, m), docof(i, d), smi_mod(d, mi).
 // smi_named(mi, n): to a file named mi, module name n is a settings module.
 .decl smi_named(mi: symbol, n: symbol) staged
 smi_named(mi, n) :- smi_resolves(mi, n, q), smi_settings(q).
 // smi_known(q): q names a document of the run. smi_names(q, q0): q and q0 name one document.
-.decl smi_known(q: symbol) staged
-smi_known(q) :- smi_mod(_, q).
-.decl smi_names(q: symbol, q0: symbol) staged
-smi_names(q, q0) :- smi_mod(d, q), smi_mod(d, q0).
+.decl smi_known(d: doc, q: symbol) staged
+smi_known(d, q) :- smi_mod(d, q).
+.decl smi_names(d: doc, q: symbol, q0: symbol) staged
+smi_names(d, q, q0) :- smi_mod(d, q), smi_mod(d, q0).
 .decl smi_imported(i: node, n: symbol)
 smi_imported(i, m) :- import_alias(i, _, m, _, _).
 smi_imported(i, @dot(m, x)) :- import_alias(i, _, m, x, _), x != "".
@@ -87,15 +87,15 @@ smi_mod(d, m) :- doc(d, p, _), m = @replace_all(@replace_all(p, "(/__init__)?\\.
 // smi_resolves(mi, n, q): to a file named mi, the absolute module name n is the run's module q: n itself, or n under a
 // source root that mi sits under (to `netbox/utilities/x.py`, named "netbox.utilities.x" by its path, `netbox.settings`
 // is "netbox.netbox.settings").
-.decl smi_query(mi: symbol, n: symbol) staged
-smi_query(mi, n) :- smi_imported(i, n), docof(i, d), smi_mod(d, mi).
-smi_query(mc, v) :- smi_dsm(c, v), docof(c, d), smi_mod(d, mc).
+.decl smi_query(d: doc, mi: symbol, n: symbol) staged
+smi_query(d, mi, n) :- smi_imported(i, n), docof(i, d), smi_mod(d, mi).
+smi_query(d, mc, v) :- smi_dsm(c, v), docof(c, d), smi_mod(d, mc).
 .decl smi_root(mi: symbol, r: symbol)
-smi_root(mi, r) :- smi_query(mi, _), r = @pkg_up(mi, 1), r != "".
+smi_root(mi, r) :- smi_query(_, mi, _), r = @pkg_up(mi, 1), r != "".
 smi_root(mi, r) :- smi_root(mi, r0), r = @pkg_up(r0, 1), r != "".
 .decl smi_resolves(mi: symbol, n: symbol, q: symbol) staged
-smi_resolves(mi, n, n) :- smi_query(mi, n), smi_known(n).
-smi_resolves(mi, n, q) :- smi_query(mi, n), smi_root(mi, r), q = @dot(r, n), smi_known(q).
+smi_resolves(mi, n, n) :- smi_query(_, mi, n), smi_known(_, n).
+smi_resolves(mi, n, q) :- smi_query(_, mi, n), smi_root(mi, r), q = @dot(r, n), smi_known(_, q).
 // smi_reported(i, d, mi): import i is in document d, named mi, a file the rule reads: not a settings file, not
 // manage.py/wsgi.py/asgi.py, not test code. That d is no settings module is the finding's test (smi_doc_here).
 .decl smi_reported(i: node, d: doc, mi: symbol)

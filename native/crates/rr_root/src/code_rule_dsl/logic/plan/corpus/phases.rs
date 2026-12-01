@@ -961,14 +961,24 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         // places are joined into one (`name_in(f, d) :- named_in(f, _), docof(f, d)`), and two where they are not
         // (`pair(d, e, t) :- name_in(d, t), name_in(e, t)`). Not by column type: types are normalized (a `doc` column
         // reads as `int`), and every number would be a document.
+        // A derived read with `_` at a placing column (`used(q) :- imp_at(_, q), def_at(_, q)`) is a document of its
+        // own, as `rr::document_rules` reads it (RR303, RR326): skipped, two such reads were one document, and the
+        // stage ran a join of two files' rows per document.
         let one_document = |rel: &str| {
             v.rules().filter(|r| v.rel_name(r.head().rel()) == rel).all(|r| {
                 let mut class: Vec<Vec<_>> = Vec::new();
+                let mut alone = 0usize;
                 for a in r.reads().filter(|a| !a.neg()) {
                     let name = v.rel_name(a.rel());
-                    let args: Vec<_> = a.args().map(|t| t.var()).collect();
+                    let terms: Vec<_> = a.args().collect();
+                    let args: Vec<_> = terms.iter().map(|t| t.var()).collect();
                     let mut placed: Vec<_> = if derived(name) {
-                        staging.split.placing(name).iter().filter_map(|&c| args.get(c).copied().flatten()).collect()
+                        let at = staging.split.placing(name);
+                        if !at.is_empty() && at.iter().all(|&c| matches!(terms.get(c), Some(crate::code_rule_dsl::logic::program_image::TermRef::Wild))) {
+                            alone += 1;
+                            continue;
+                        }
+                        at.iter().filter_map(|&c| args.get(c).copied().flatten()).collect()
                     } else {
                         let nodes = v.columns_of(name).into_iter().flatten().zip(&args).filter(|((_, t), _)| t == "node").filter_map(|(_, x)| *x);
                         crate::code_rule_dsl::logic::front::document_column(name).and_then(|c| args.get(c).copied().flatten()).into_iter().chain(nodes).collect()
@@ -982,7 +992,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
                     placed.extend(meet.into_iter().flatten());
                     class.push(placed);
                 }
-                class.len() <= 1
+                class.len() + alone <= 1
             })
         };
         let words: Vec<(String, String)> = v.qualifier_map().map_err(Error::Plan)?.into_iter()
@@ -1069,7 +1079,9 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
             b.fields().add_input(&read);
         }
         let mut rw = Renamed { v, staged: &staging.staged, name: &name };
-        for r in v.rules().filter(|r| !staging.staged.contains(v.rel_name(r.head().rel())) && reads_staged(*r)) {
+        // A rule the stage alone needs goes with it, a reader of a staged relation too: `pub_member`'s count helper
+        // (`rr_h_agg_…`, reading `tk_method`) was kept here, renamed, read by no rule, and made in every file.
+        for r in v.rules().filter(|r| !staging.staged.contains(v.rel_name(r.head().rel())) && !stage_alone(v.rel_name(r.head().rel())) && reads_staged(*r)) {
             b.rewrite(v, r, &mut rw).finish().map_err(Error::Plan)?;
         }
         // The probes: for each rule's read of an export, the rule's body without it (its positive atoms,
@@ -1232,7 +1244,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
                     })
                     .collect();
                 // A rule binding no location still fixes the read where the values come from the file's own rows: a
-                // relation of values its rules derive per file (decision 0680, `pt_wsown`'s `pt_wsmod(m)`, the file's
+                // relation of values its rules derive per file (decision 0680, `pt_wsown`'s `pt_wsmod(_, m)`, the file's
                 // own module). Its probe is those values alone, and the split places it: per file, it keys the entry
                 // by the export's rows at them; elsewhere it keys nothing, and the export is read whole
                 // (`memo::StageDigests`), as it was for every such read.
@@ -1377,6 +1389,15 @@ fn existence_reads(v: &std::sync::Arc<Version>) -> Result<Option<std::sync::Arc<
     // declared callable, once too: the program's settings were read for each atom.
     let derived: BTreeSet<_> = v.rules().map(|q| q.head().rel()).collect();
     let callables: BTreeSet<String> = rerail_corpus_prep::code_rule_dsl::logic::plan::corpus::preparation::callable::names(v).into_iter().collect();
+    // A relation never per file (`cross_file`, `staged`) holds every file's rows already: its read at `_` by a `doc`
+    // column (`!pt_isasync_t(_, f)`, decision 0729 RR326) is its own, as it was before the column. Read through a
+    // relation of names that is neither, its reader was keyed by its document, and read `doc` in the cross part.
+    let never_per_file: BTreeSet<String> = {
+        use crate::code_rule_dsl::typing::file_local::{CROSS_FILE, STAGED};
+        let d = crate::code_rule_dsl::logic::program_image::manager::analysis::<crate::code_rule_dsl::logic::plan::fields::FieldsData>(v).map_err(Error::Plan)?;
+        let f = crate::code_rule_dsl::logic::plan::fields::Fields::over(v, &d);
+        f.decls_by_name().into_iter().map(|(r, _)| r).filter(|r| f.qualified(r, CROSS_FILE) || f.qualified(r, STAGED)).map(str::to_owned).collect()
+    };
     // The read's relation and the columns it keeps, where it is one.
     let open = |a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>| -> Option<(String, Vec<usize>)> {
         let rel = v.rel_name(a.rel());
@@ -1388,7 +1409,7 @@ fn existence_reads(v: &std::sync::Arc<Version>) -> Result<Option<std::sync::Arc<
         // A callable (decision 0725) is read by name: each read is its readers' ask, of the columns its declaration
         // writes (`qtouched3(qf, v, _)`), and the split refused a read moved to a relation of the names it fixes.
         let callable = callables.contains(rel);
-        if placing.is_empty() || place || callable || !derived.contains(&a.rel()) {
+        if placing.is_empty() || place || callable || never_per_file.contains(rel) || !derived.contains(&a.rel()) {
             return None;
         }
         let types = v.columns_of(rel)?;
@@ -2325,6 +2346,13 @@ fn read_exports(name: &str, program: &(impl ProgramFields + ?Sized), declared: &
         let rel = outputs.get(relation).ok_or_else(|| Error::Plan(format!("phase {name}: {export}: {relation} is not in its outputs ({:?})", outputs.names())))?;
         let declared_types = program.columns_of(relation).ok_or_else(|| Error::Plan(format!("phase {name}: {export}: {relation} is not declared")))?;
         let types: Vec<&str> = declared_types.iter().map(|(_, t)| t.as_str()).collect();
+        // A relation no row reached has no width (`output::Outputs::put` of parts none of which fixed one): a staged
+        // relation made per document (decision 0729, RR326) is handed on by its files' parts, and where no file has a
+        // row, by none. Its rows are none, of any width.
+        if rel.width() == 0 && rel.is_empty() && !types.is_empty() {
+            rows.insert(export.clone(), Vec::new());
+            continue;
+        }
         if rel.width() != types.len() {
             return Err(Error::Plan(format!("phase {name}: {export}: {} columns, not {}", rel.width(), types.len())));
         }
