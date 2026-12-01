@@ -334,7 +334,7 @@ use rerail_blocks::vector::Vector;
             // past them fewer).
             let agree = walk.2 && class.2 && (walk.1 == class.1 || class.3 > 0);
             classes_same += usize::from(agree);
-            println!("    walk {:.1} ms, class {:.1} ms: {}", walk.0, class.0, if agree { "same rows and counts".to_string() } else { format!("DIFF: the walk's rows {}, the class's rows {}, counts {}", if walk.2 { "right" } else { "wrong" }, if class.2 { "right" } else { "wrong" }, if walk.1 == class.1 { "same" } else { "differ" }) });
+            println!("    walk {:.1} ms, class {:.1} ms: {}", walk.0, class.0, if agree && class.3 > 0 { format!("same rows; {} candidates passed over as repeats, so the counts past them are fewer", class.3) } else if agree { "same rows and counts".to_string() } else { format!("DIFF: the walk's rows {}, the class's rows {}, counts {}", if walk.2 { "right" } else { "wrong" }, if class.2 { "right" } else { "wrong" }, if walk.1 == class.1 { "same" } else { "differ" }) });
             for (p, (w, c)) in walk.1.iter().zip(&class.1).enumerate().filter(|(_, (w, c))| w != c) {
                 println!("      probe {p}: walked {w:?}, by class {c:?}");
             }
