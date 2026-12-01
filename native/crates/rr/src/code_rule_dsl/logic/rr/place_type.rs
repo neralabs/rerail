@@ -203,9 +203,11 @@ impl<F: Reads> Seen<'_, F> {
             }
             // `match(re, s)` and `match_all(re, s, …)` over a symbol: checked once the subject's types are known.
             ("match" | "match_all", None) => {}
-            // `ast(d, n, {…})`: a pattern's match, its document and its node (`Lit::Ast`); no declaration types it.
+            // `ast(d, n, {…})`: a pattern's match, its document and its node (`Lit::Ast`); no declaration types it. The
+            // translator's `ast(n, {…})` names the node alone.
             ("ast", None) if !self.own.contains(written) => {
-                for (a, ty) in args.iter().zip(["doc", "node"]) {
+                let types: &[&str] = if args.len() >= 3 { &["doc", "node"] } else { &["node"] };
+                for (a, ty) in args.iter().zip(types.iter().copied()) {
                     if let Some(x) = self.var(a) {
                         self.add(&x, ty);
                     }

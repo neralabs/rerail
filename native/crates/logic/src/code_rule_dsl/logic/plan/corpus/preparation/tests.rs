@@ -45,7 +45,7 @@
         assert_eq!(out.asked()["q"], [by(&["a"]), by(&["b"])]);
         // Two equal readers merged: the record names the class (`MergeIdentical`'s rename).
         let p = crate::code_rule_dsl::logic::rr::parse_version(
-            ".decl k(x: number)\n.input k\n.decl q(x: number)\n.decl a(x: number)\n.decl a2(x: number)\n.decl o(x: number)\n\
+            ".decl k(x: number)\n.input k\n.decl q(x: number)\n.decl a(x: number)\n.decl a2(x: number)\n.decl o(x: number) cross_file\n\
              q(x) :- k(x), x < 3.\nq(x) :- k(x), x > 5.\na(x) :- q(x).\na2(x) :- q(x).\no(x) :- a(x), a2(x).\n.output o\n",
         )
         .unwrap();

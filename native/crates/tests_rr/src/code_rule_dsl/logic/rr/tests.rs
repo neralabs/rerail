@@ -1183,6 +1183,12 @@ fn a_patterns_document_fills_a_doc_column() {
     let bad = format!("{FACTS}.decl at(d: doc, s: number)\nat(d, s) :- node(_, _, \"identifier\", s, _), d = s.\n.output at\n");
     let err = parse(&bad).map(|_| ()).unwrap_err().to_string();
     assert!(err.contains("no `doc` column of the body binds it"), "{err}");
+    // The translator's `ast(n, {…})` names the node alone: `n` is no document (ruff-f823's `F823(n, N) :- …, N = n`).
+    let node_alone = format!("{FACTS}.decl seen(n: node, m: node)
+seen(n, m) :- ast(n, {{\"rule\": {{\"kind\": \"identifier\"}}}}), node(_, n, _, _, _), m = n.
+.output seen
+");
+    parse(&node_alone).unwrap();
 }
 
 /// The `.rdl` programs whose `.rerail` beside them was rewritten after it was translated: keyed by symbols and terms, so
