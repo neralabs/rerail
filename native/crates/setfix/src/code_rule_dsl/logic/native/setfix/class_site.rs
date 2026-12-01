@@ -134,7 +134,9 @@ impl<'a> Data<'a> {
     /// source's values.
     fn of_view(v: &'a View) -> Data<'a> {
         let n = v.src.len();
-        if let Some(b) = v.src.in_block().filter(|b| b.rows as usize == n) {
+        // A source made on lookup is read whole only where a whole read made it (`in_block_made`): its solve for a
+        // probe by a few nodes made every node's rows (dead code's `nearest` axes, decision 0724's CPU classes).
+        if let Some(b) = v.src.in_block_made().filter(|b| b.rows as usize == n) {
             counted(super::CLASS_BLOCK);
             return Data::Block(v, Rc::new(b));
         }
@@ -167,7 +169,7 @@ impl<'a> Data<'a> {
         counted(super::CLASS_VALUE);
         // Which sources (the source's own type's, where it names it: `as_any`) are still read a value a call (`RERAIL_PROF`): by their columns, and why.
         crate::code_rule_dsl::prof::count_named_args(
-            format_args!("setfix class: view read by values ({}, any {}, {} rows, block {}, host view {}): {}", if v.whole() { "whole" } else { "filtered" }, v.src.as_any().is_some(), n, v.src.in_block().map_or("none".to_owned(), |b| b.rows.to_string()), v.src.host_view().map_or("none".to_owned(), |h| h.rows.to_string()), v.src.columns().join(",")),
+            format_args!("setfix class: view read by values ({}, any {}, {} rows, block {}, host view {}): {}", if v.whole() { "whole" } else { "filtered" }, v.src.as_any().is_some(), n, v.src.in_block_made().map_or("none".to_owned(), |b| b.rows.to_string()), v.src.host_view().map_or("none".to_owned(), |h| h.rows.to_string()), v.src.columns().join(",")),
             1,
         );
         Data::View(v)

@@ -506,14 +506,26 @@ impl Within {
         if len > 0 {
             keys.put(0, 0, 0);
         }
+        // Each node row's id, read once a document in order (`global_near`, its tape read from the last node's), not
+        // its document searched and its tape position selected for each pair's two ends (`Batch::id`): 5.8 G of dead
+        // code's 8 G solves of `nearest` on `all`.
+        let mut ids: Vector<i64> = Vector::with_capacity(n);
+        let nodes = self.batch.nodes();
+        for (doc, p) in self.batch.docs.iter().enumerate() {
+            let mut hint = 0u32;
+            for l in 0..(nodes.at(doc + 1) - nodes.at(doc)) as u32 {
+                ids.push(p.global_near(l, &mut hint));
+            }
+        }
+        debug_assert!(ids.len() == n && (0..n).step_by(n / 64 + 1).all(|v| ids[v] == self.batch.id(v, &mut memo)), "a node row's id read in order is its id");
         let mut at = 0u32;
         for v in 0..n {
-            let id = self.batch.id(v, &mut memo);
+            let id = ids[v];
             chain(v, &mut |a| {
                 // SAFETY: row `at` is below the `len` rows reserved, and nothing reads it before `written`.
                 unsafe {
                     rows.put(at, 0, id);
-                    rows.put(at, 1, self.batch.id(a as usize, &mut memo));
+                    rows.put(at, 1, ids[a as usize]);
                 }
                 at += 1;
             });
@@ -1136,6 +1148,11 @@ impl Source for Within {
     /// looked-up node.
     fn in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
         self.solvable().then(|| self.solved_rows().in_block(self.solved_rows().len()))
+    }
+    /// The batch's solve where something made it; else `None`: a probe by a few nodes reads the rows its lookups make
+    /// (`value`), as the program's walk did, not every node's solved.
+    fn in_block_made(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        self.solved.get().and_then(|_| self.in_block())
     }
     /// A solvable axis's solve is a relation in a block (`in_block`), not made by the asking.
     fn whole_in_block(&self) -> bool {

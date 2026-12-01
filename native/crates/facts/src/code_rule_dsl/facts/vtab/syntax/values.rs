@@ -1677,6 +1677,14 @@ impl Source for Layered {
         }
         self.values.whole(&self.name).filter(|w| w.len() == self.len()).and_then(|w| w.in_block())
     }
+    /// The base's (`Source::in_block_made`) where only it holds rows; else `in_block`.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn in_block_made(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        if !self.has_parts() {
+            return self.base.in_block_made();
+        }
+        self.in_block()
+    }
     /// `has` and containment off the tape (`Within::has_walk`): the chunk's, or with values admitted one walk over the
     /// layered directory of the batch and its values (`views_over`), each value's axis the base's (its mode and set). A
     /// pair is one document's (none crosses documents), so a node's walk is its own document's tape, whichever batch.
