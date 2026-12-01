@@ -5,12 +5,11 @@
  * home. Elsewhere Claude Code starts `claude-hook.js` through a shell; the launcher, handed the node it runs on,
  * imports the hook into its own process, so the hook runs there as `node claude-hook.js` runs it.
  *
- * The repository runs this checkout's complexity pack, approved, with its Python rule as a JSON code rule
- * (`jsonComplexityPack`: checked at the edit's own result), so a Python function above the cyclomatic ceiling breaks
- * `complexity-cyclomatic-python` and the hook's answer to the edit steers on it. Each session edits such a function in
- * the session's checkout, through a subagent (whose tool calls Claude Code sends under the parent's session id) and in
- * a linked worktree outside the checkout, and the test reads back what a person reads: the steer in the hook's answer,
- * the session's rule count from `rerail session`, and the logged violation from `rerail support-bundle`.
+ * The repository runs the complexity pack from this checkout, approved, so a Python function above the cyclomatic
+ * ceiling breaks `complexity-cyclomatic-python`. Each session edits such a function in the session's checkout, through
+ * a subagent (whose tool calls Claude Code sends under the parent's session id) and in a linked worktree outside the
+ * checkout, and the test reads back what a person reads: the steer in the hook's answer, the session's rule count from
+ * `rerail session`, and the logged violation from `rerail support-bundle`.
  *
  * Two cases go red on causes that left a person's sessions with "rules unavailable" or edits unchecked: a session opened
  * from VS Code, which spells the drive letter `c:` (Windows), and subagents whose hooks run at once while the daemon is
@@ -35,7 +34,6 @@ import { DAEMON_STATE_FILE } from "../src/runtime/index.js";
 import { removeFolder } from "../test/support/platform/remove-folder.js";
 import { setUpTestRepository } from "../test/support/repository-rules.js";
 import { awaitCodeRulesOpenThrough } from "./support/code-rules-open.js";
-import { jsonComplexityPack } from "./support/json-complexity-pack.js";
 
 const PACKAGE_ROOT = resolve(".");
 const CLI = join(PACKAGE_ROOT, "dist", "cli", "cli.js");
@@ -350,7 +348,7 @@ beforeAll(async () => {
   await git(["add", "."], repo);
   await git(["commit", "-q", "-m", "base"], repo);
   await git(["worktree", "add", "-q", "-b", "lane", worktree], repo);
-  await rerail(["packs", "add", jsonComplexityPack(join(root, "complexity-pack"))], root);
+  await rerail(["packs", "add", join(PACKAGE_ROOT, "packs", "complexity")], root);
   await rerail(["rules", "approve", PACK], root);
   setUpTestRepository(repo, { packs: ["complexity"] });
   await startDaemon();
