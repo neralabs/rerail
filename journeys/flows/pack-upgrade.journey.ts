@@ -136,11 +136,12 @@ describe("a published pack, added at an earlier version, updated and removed", (
     const wanted = version === null ? [] : (JSON.parse(readFileSync(join(packFolder(), "pack.json"), "utf8")) as { rules: Array<{ id: string }> }).rules.map((rule) => rule.id).sort();
     await expect.poll(async () => (await ownRules()).map((rule) => rule.rule.id).sort(), { message: `the pack's rules in /api/repository/rules at ${version ?? "none"}` }).toEqual(wanted);
 
-    const dashboard = await openDashboard(rerail, `/?repository=${encodeURIComponent(repositoryKey)}&checkout=${encodeURIComponent(checkout())}#packs`);
+    const dashboard = await openDashboard(rerail, `/?repository=${encodeURIComponent(repositoryKey)}&checkout=${encodeURIComponent(checkout())}#packs`, { reads: ["/api/rule-packs", "/api/repository/rules"] });
     try {
       const row = dashboard.page.locator(`[data-act="viewpack"][data-i="${pack.id}"]`).first();
       await expectPage(dashboard.page.locator("#content .ghead h2").first()).toContainText("Rule packs");
       if (version === null) {
+        // The page has read the packs and the repository's rules (`reads`), so what follows is its loaded data.
         // Gone from this computer: the page's own count of the packs it lists reads "0 of 0 added", which also shows it drew
         // its data, and no installed row of the pack is left. (The sandbox's page does not list published packs.)
         await expectPage(dashboard.page.locator("#content .ghead h2 .n2").first()).toHaveText("0 of 0 added");
