@@ -2518,8 +2518,8 @@ fn a_staged_relation_no_output_reads_runs_no_stage() {
     std::fs::write(&rule, r#"
 .decl fname(n: node, x: symbol)
 fname(n, x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
-.decl unread(x: symbol) cross_file staged
-unread(x) :- fname(_, x).
+.decl unread(d: doc, x: symbol) cross_file staged
+unread(d, x) :- fname(n, x), docof(n, d).
 .violation FIRST(at: node, x: symbol) "the first file's function {x}"
 FIRST(n, x) :- fname(n, x), x = "f0".
 "#).unwrap();
@@ -2551,12 +2551,12 @@ fn outputs_do_not_depend_on_the_chunk_size() {
     // `defined` is every file's names (decision 0729 rule 3): a call in one file of a function another defines is
     // called, at every chunking. Per file, it would be the call's own file's alone.
     std::fs::write(&rule, r#"
-.decl defined(x: symbol) cross_file staged
-defined(x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
+.decl defined(d: doc, x: symbol) cross_file staged
+defined(d, x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x), docof(n, d).
 .decl called(x: symbol, p: symbol)
-called(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), defined(x), docof(c, d), doc(d, p, _).
+called(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), defined(_, x), docof(c, d), doc(d, p, _).
 .violation UNKNOWN(at: node, x: symbol) "call of {x}"
-UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(x).
+UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(_, x).
 .output called
 "#).unwrap();
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
