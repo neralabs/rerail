@@ -31,6 +31,8 @@ mod bitlex_tests;
 mod matrix_tests;
 #[cfg(test)]
 mod match_tests;
+#[cfg(test)]
+mod part2_scan_tests;
 
 /// A device's preprocessing of UKL (`rerail_ukl`), which the device layer, below the preprocessor, does not do.
 pub trait Preprocessing {
