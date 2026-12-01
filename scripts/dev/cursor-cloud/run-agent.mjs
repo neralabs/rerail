@@ -10,7 +10,7 @@
 //
 // Cursor refuses a commit as the agent's starting point (`400 [invalid_argument]`, though its docs say it takes one),
 // so the agent starts on the branch; `--ref` is the commit expected there, and the diagnostics print the one the VM
-// booted at. Exits 1 when a run does not finish. The checks of what Rerail did are read from the output, not here.
+// booted at. Exits 1 when a run does not finish. What Rerail did is checked from the output by check-run.mjs.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";

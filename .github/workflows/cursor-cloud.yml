@@ -3,12 +3,15 @@ name: Cursor cloud agent
 # Runs Rerail in a real Cursor cloud agent (docs/cursor-cloud-agents-prd.md, "Pre-merge test plan"): through Cursor's
 # Cloud Agents API, an agent starts on this commit of this repository, its VM builds and sets up Rerail from the
 # checkout (.cursor/environment.json, scripts/dev/cursor-cloud/ci-vm.sh), and two turns break a rule on purpose. The
-# VM's hook log, build times and Rerail's state come back as the run's artifact. Every run spends agent tokens, so it
-# runs on demand and on pushes that change the cloud path, not on every pull request.
+# VM's hook log, build times and Rerail's state come back as the run's artifact, and check-run.mjs fails the job on
+# what they show. Every run spends agent tokens, so it runs only when asked or on the cloud path, never on every pull
+# request, and it is no required check: on demand (`gh workflow run cursor-cloud.yml --ref <branch>`, any branch), and
+# on pushes that change the cloud path to main or to a branch named for this test (`<owner>/cursor-cloud-…`), the
+# branch of a pull request included.
 on:
   workflow_dispatch:
   push:
-    branches: [jeffreysnell/cursor-cloud-agents]
+    branches: [main, "*/cursor-cloud-*"]
     paths:
       - .cursor/environment.json
       - .github/workflows/cursor-cloud.yml
@@ -57,6 +60,7 @@ jobs:
 
       # Every value reaches the command through the environment, none spliced into its text.
       - name: Run the agent
+        id: agent
         env:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
           BUILD_AFTER: ${{ steps.build.outputs.after }}
@@ -67,6 +71,15 @@ jobs:
           --branch "$GITHUB_REF_NAME"
           --build-after "$BUILD_AFTER"
           --out "$RUNNER_TEMP/cursor-cloud"
+
+      # One PASS or FAIL line per check, also in the job's summary and the artifact's check.txt; the PRD's "Pre-merge
+      # test plan" says how to read a failure. The steer check is reported only until CC-8 is fixed: then set
+      # RERAIL_CLOUD_ENFORCE_STEER to "1" here, and it fails the job too.
+      - name: Check what the agent's VM recorded
+        if: ${{ !cancelled() && steps.agent.outcome != 'skipped' }}
+        env:
+          RERAIL_CLOUD_ENFORCE_STEER: "0"
+        run: node --disable-warning=ExperimentalWarning scripts/dev/cursor-cloud/check-run.mjs "$RUNNER_TEMP/cursor-cloud"
 
       - name: Upload what the agent's VM recorded
         if: always()
