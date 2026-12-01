@@ -123,8 +123,12 @@ UKL_INLINE void ukl_p1_unit(UKL_PRIVATE uint32_t* x, uint32_t l)
 // file's): from its first record to the next span's, its parser depth B's less the level of an empty pair it starts
 // inside (its first record the closer, the record before the opener: every bracket level has an empty form); a level
 // below its start read from B (its kind's return place), the walk then going on. Its byte refused at in `x[7]`.
-UKL_INLINE void ukl_p1_lane(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t* tokens, uint32_t j, uint32_t l, UKL_PRIVATE uint32_t* x)
+UKL_INLINE void ukl_p1_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_t* tokens, uint32_t j, uint32_t l, UKL_PRIVATE uint32_t* x)
 {
+    // The view's own descriptor (its pointers and counts): the out-of-line step takes its address (in `d`), which
+    // would keep the kernel's in memory, and every read of it a load, on the hot path too.
+    UklB bv = *fb;
+    UKL_PRIVATE const UklB* b = &bv;
     uint32_t count = b->count, a = ukl_b_first(b, j);
     uint32_t stop = a + UKL_B_RUN < count ? a + UKL_B_RUN : count;
     int32_t dc = (int32_t)ukl_b_span(b, j)[0];
