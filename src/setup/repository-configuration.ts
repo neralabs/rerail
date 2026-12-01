@@ -6,7 +6,6 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { experimentEnabled } from "../engine/experimental-features.js";
 import {
   folderPackId,
   PACKS_FILE,
@@ -54,19 +53,17 @@ function repositoryPackSummary(root: string, pack: RepositoryPack): ConfiguredPa
 
 /**
  * The configuration in `.rerail` at the top level `root`; undefined when it has neither a rule document in
- * `.rerail/rules/` nor (with the experiment on) a `.rerail/packs.json`.
+ * `.rerail/rules/` nor a `.rerail/packs.json`.
  */
-export function repositoryConfiguration(root: string, env: NodeJS.ProcessEnv = process.env): RepositoryConfiguration | undefined {
+export function repositoryConfiguration(root: string): RepositoryConfiguration | undefined {
   const ownRules = ruleFilesIn(worktreeRulesDirectory(root))?.length ?? 0;
   let declared: DeclaredPack[] | undefined;
   let problem: string | undefined;
-  if (experimentEnabled("HEADLESS_SCAN", env)) {
-    try {
-      declared = readPacksFile(root);
-    } catch (error) {
-      if (!(error instanceof PacksFileError)) throw error;
-      problem = error.message;
-    }
+  try {
+    declared = readPacksFile(root);
+  } catch (error) {
+    if (!(error instanceof PacksFileError)) throw error;
+    problem = error.message;
   }
   if (ownRules === 0 && declared === undefined && problem === undefined) return undefined;
   const packs = (declared ?? []).map((pack): ConfiguredPack => pack.kind === "published" ? { kind: "published", pack } : repositoryPackSummary(root, pack));

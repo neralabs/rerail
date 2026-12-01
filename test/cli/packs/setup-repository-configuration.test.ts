@@ -9,7 +9,7 @@ vi.mock("../../../src/engine/catalog/rule-pack-matcher.js", async (importOrigina
   const actual = await importOriginal<{ scanRepository: (root: string) => unknown }>();
   return { ...actual, scanRepository: (root: string) => (readsRepository(root), actual.scanRepository(root)) };
 });
-import { experimentVariable, openRerailDatabase, ruleAttachments } from "../../../src/engine/index.js";
+import { openRerailDatabase, ruleAttachments } from "../../../src/engine/index.js";
 import { runSetup } from "../../../src/cli/repository-setup.js";
 import { workspaceStartState } from "../../../src/runtime/index.js";
 import { fakeSetupEnvironment } from "../../support/fake-setup-environment.js";
@@ -97,7 +97,6 @@ describe("set-up where the repository keeps its own Rerail configuration in .rer
   });
 
   it("lists the packs .rerail/packs.json names, installs the published ones at their versions and folders, and suggests no others", async () => {
-    vi.stubEnv(experimentVariable("HEADLESS_SCAN"), "1");
     const setup = await fixture();
     mkdirSync(join(setup.repo, "src"));
     writeRule(join(setup.repo, "design", ".rerail", "rules"), "design-rule", "DESIGN");
@@ -120,7 +119,6 @@ describe("set-up where the repository keeps its own Rerail configuration in .rer
   });
 
   it("offers only to scan, saying why, when .rerail/packs.json cannot be read", async () => {
-    vi.stubEnv(experimentVariable("HEADLESS_SCAN"), "1");
     const setup = await fixture();
     writePacksFile(setup.repo, "{ \"schema\": ");
     const asked = agentIo();

@@ -260,11 +260,11 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
 
 ## Packs a repository lists
 
-In [internal testing](internal-testing.md): a repository can list the packs it runs in `.rerail/packs.json`, by
+A repository can list the packs it runs in `.rerail/packs.json`, by
 published pack and exact version or by a folder in the repository, each for the whole repository or only the
-`folders` it names, so every machine scanning a commit runs the same rules. Today only the headless `rerail scan`
-reads it ([headless scan](headless-scan.md#packs-the-repository-lists));
-a session still runs the packs its machine attaches ([design](repository-packs.md)).
+`folders` it names, so every machine scanning a commit runs the same rules. The headless `rerail scan` (in [internal testing](internal-testing.md)) reads it
+([headless scan](headless-scan.md#packs-the-repository-lists)); sessions run the folders of rules it lists, set-up
+offers it, and `rerail rules approve` lists its folder packs ([design](repository-packs.md)).
 
 ## Where a pack's rules live
 

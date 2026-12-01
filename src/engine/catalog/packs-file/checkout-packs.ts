@@ -11,7 +11,6 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { experimentEnabled } from "../../experimental-features.js";
 import { compareDeterministicStrings } from "../../stable-json.js";
 import type { RuleCatalog, SkippedRulePack } from "../repository-model.js";
 import { activeCoreVersion } from "../rule-catalog.js";
@@ -125,13 +124,12 @@ function withListedPacks(installed: RuleCatalog, declared: RuleCatalog, director
 
 /**
  * `installed` plus the packs the checkout at `checkoutRoot` keeps in the repository and lists in its
- * `.rerail/packs.json`, while the headless scan's experiment is on (`HEADLESS_SCAN`): what its sessions run, beside
+ * `.rerail/packs.json`: what its sessions run, beside
  * its own rules (`worktreeRuleCatalog`). A file that cannot be read, a listed folder that is not one, or a pack that
  * fails a check is in `skipped`, with why, and the others load. The same object is returned until `installed`, the
  * file or a listed pack's files change.
  */
-export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, env: NodeJS.ProcessEnv = process.env): RuleCatalog {
-  if (!experimentEnabled("HEADLESS_SCAN", env)) return installed;
+export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string): RuleCatalog {
   const fileStampNow = pathStamp(join(checkoutRoot, PACKS_FILE));
   if (fileStampNow === "-") {
     checkoutCatalogs.delete(checkoutRoot);

@@ -13,7 +13,6 @@ import { activeCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catal
 import { declaredPackCatalog, FOLDER_PACK_PUBLISHER, PacksFileError, readPacksFile, repositoryPackDirectory } from "../engine/catalog/packs-file/packs-file.js";
 import { RERAIL_PUBLISHER } from "../engine/catalog/rule-packs.js";
 import { isWorktreePack, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
-import { experimentEnabled } from "../engine/experimental-features.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { libraryRules } from "../engine/storage/schema.js";
 import { storedLibraryRows } from "../engine/catalog/rule-library.js";
@@ -178,13 +177,12 @@ function approveShown(db: RerailDatabase, subjects: readonly { subject: RuleAppr
 }
 
 /**
- * Internal testing: the packs the checkout at `root` keeps in the repository and lists in `.rerail/packs.json`, read
- * from its working tree as a scan of it reads them, so they can be approved without installing them. Undefined while
- * headless scan is off, or when the checkout lists none; a file or pack folder that cannot be read is reported with
+ * The packs the checkout at `root` keeps in the repository and lists in `.rerail/packs.json`, read
+ * from its working tree as a scan of it reads them, so they can be approved without installing them. Undefined when the
+ * checkout lists none; a file or pack folder that cannot be read is reported with
  * `write` and left out, so the rest can still be listed and approved.
  */
 function declaredRepositoryPacks(root: string, write: (text: string) => void): RuleCatalog | undefined {
-  if (!experimentEnabled("HEADLESS_SCAN")) return undefined;
   try {
     const repositoryPacks = (readPacksFile(root) ?? []).flatMap(pack => pack.kind === "repository" ? [pack] : []);
     if (repositoryPacks.length === 0) return undefined;

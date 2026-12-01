@@ -9,13 +9,12 @@ import { loadRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js"
 import { loadCheckoutRuleSet } from "../../../../src/engine/catalog/rule-configuration.js";
 import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { experimentVariable } from "../../../../src/engine/experimental-features.js";
-import { withExperiments } from "../../../support/environment/experiments.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
 
-withExperiments("HEADLESS_SCAN");
 const roots: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) removeFolderSync(root);
 });
 
@@ -91,10 +90,9 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
     expect(broken.skipped.at(-1)!.reason).toMatch(/^\.rerail\/packs\.json is not valid JSON/u);
   });
 
-  it("reads nothing while the headless scan's experiment is off", () => {
+  it("reads the listed folders whether or not the headless scan's experiment is on", () => {
     vi.stubEnv(experimentVariable("HEADLESS_SCAN"), "0");
-    const installed = loadRuleCatalog();
-    expect(listedPackCatalog(installed, checkout())).toBe(installed);
+    expect(listedPackCatalog(loadRuleCatalog(), checkout()).packs.has("design-rerail")).toBe(true);
   });
 
   it("runs a listed folder's rules in its folders only, in Log until a person approves the pack", () => {

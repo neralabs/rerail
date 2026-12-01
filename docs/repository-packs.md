@@ -1,8 +1,8 @@
 # Rule packs declared in the repository
 
-Status: the design the Rerail owners settled in review. In internal testing, `rerail scan` reads the file as described
-here (`src/engine/catalog/packs-file/`, `src/cli/scan-packs.ts`), `config` included. Sessions run the packs it keeps in
-the repository (`checkout-packs.ts`), and set-up offers the whole configuration ([Set-up](#set-up-and-a-repositorys-own-configuration));
+Status: the design the Rerail owners settled in review. In internal testing, the headless `rerail scan` reads the file
+as described here (`src/engine/catalog/packs-file/`, `src/cli/scan-packs.ts`), `config` included. For everyone, sessions
+run the packs it keeps in the repository (`checkout-packs.ts`), and set-up offers the whole configuration ([Set-up](#set-up-and-a-repositorys-own-configuration));
 the rest of the session design below is a later change.
 
 ## Problem
@@ -156,8 +156,8 @@ A session in a started, set-up checkout whose tree has `.rerail/packs.json` runs
   (`declaredPackRuleConfigs`, `src/engine/catalog/packs-file/pack-config.ts`), so a session and a scan of one commit
   run every rule at the same options.
 - **`path` packs** are read from the checkout's working tree, as `.rerail/rules/` is, and seen at the next event after
-  an edit. Each is attached at its `folders`, or the whole repository, without an attachment row (done, in internal
-  testing: `listedPackCatalog`). A `path` pack's `config` is not applied in a session yet.
+  an edit. Each is attached at its `folders`, or the whole repository, without an attachment row (done:
+  `listedPackCatalog`). A `path` pack's `config` is not applied in a session yet.
 - **Published packs** come from a store of exact versions in the Rerail home (`$RERAIL_HOME/pack-versions/`, one
   folder per package and version), so two repositories that list different versions of one pack each run theirs.
 - **Who fetches them** (settled in review). The daemon fetches a listed version of Rerail's own packs
@@ -192,7 +192,7 @@ Content no one approved on this machine runs in Log, exactly as today, and nothi
 ## Set-up and a repository's own configuration
 
 When set-up reaches a repository whose top level has a `.rerail` configuration (a rule document in `.rerail/rules/`,
-or, in internal testing, a `.rerail/packs.json`), it says what that configuration holds and asks, before it asks to
+or a `.rerail/packs.json`), it says what that configuration holds and asks, before it asks to
 scan the repository:
 
 - **Yes, use this configuration** (`--answer use-config`): Rerail starts with that configuration and only it. The
@@ -222,7 +222,8 @@ one, so that a repository's tuning reaches every machine as its packs do.
 
 ## The change
 
-Behind `RERAIL_EXPERIMENTAL_HEADLESS_SCAN`, the switch `rerail scan` already needs.
+The headless `rerail scan` stays behind `RERAIL_EXPERIMENTAL_HEADLESS_SCAN`. What reads the file outside it (sessions,
+set-up, `rerail rules approve`) is on for everyone.
 
 1. This note.
 2. `rerail scan` reads the file as above, `folders` included, with tests: two fresh Rerail homes scanning the same
