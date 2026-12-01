@@ -50,9 +50,20 @@ The options don't interact: places change no line read, and line groups change n
 is no slower than 16 on any accessor but `block_decode` (a block's first read: 1.23×, a group's line and the code
 column's).
 
-A run of every accessor over four or more formats in one process, or the full accessor list, made format 16's own
-reads 2 to 4 times slower on the M3 (scan_columns 17 to 47 ns, point_span 11 to 46), whatever the formats. The
-variants' numbers were the same either way. Format 16's column above is from a run of format 16 alone.
+Format 16's column above is from a run of format 16 alone. Some runs had format 16 2 to 4 times slower (scan_columns
+17 to 47 ns, point_span 11 to 46). The cause was a load crossing a 16 KiB page, not the formats:
+
+- `f16::start_stated` opens with `ldp w12, w24, [x2, #0x24]`, one 8-byte load of the view's bytes 36 to 43
+  (`columns[4]` and `stride`).
+- The lab's reader (`F16`: the view at its byte 24) lives on `over()`'s stack. Where the reader starts 64 bytes before a
+  16 KiB page, that load crosses the page, in every span read.
+- On the M3 an `ldp` across a 16 KiB page takes 7.8 ns, at any other offset 0.25 (a C loop of dependent loads).
+- The stack's place moves with the environment's length and the binary's frame layout. With the same binary and
+  formats, padding the environment in 16-byte steps made it slow at exactly one place in every 16,384 bytes (1 of
+  1,025). Which formats ran, and how many, changed the environment's length (`TAPE_LAB_FORMATS`), not the reads.
+
+The product has the same hazard wherever a `TapeView` (136 bytes, 4-aligned: the device's `DocView`) lies across a page
+boundary at an offset a hot pair load spans. In an array of views, one in about 120 crosses a page.
 
 ## Also here
 
