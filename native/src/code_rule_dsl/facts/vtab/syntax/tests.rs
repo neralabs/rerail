@@ -837,7 +837,7 @@ fn projection_axes_and_token_spans_are_demanded_without_renumbering() {
     }
     let tokens = expected.len();
     expected.push([0,f.source.len() as u32]);
-    let lines = core_rr::Lines::new(&f.source,true);
+    let lines = core_rr::Lines::new(&f.source,core_rr::Breaks::Python);
     expected.extend((1..=lines.count()).map(|l|lines.span(l)));
     assert_eq!(p.extra.as_ref().unwrap().tokens as usize,tokens);
     assert_eq!(p.locs(),p.len()+expected.len() as u32);

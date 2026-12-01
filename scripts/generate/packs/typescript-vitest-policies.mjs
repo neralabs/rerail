@@ -1,7 +1,10 @@
-// Writes the TypeScript pack's @vitest/eslint-plugin 1.6.27 ports: packs/typescript/rules/vitest-*.json
-// (listed in scripts/generate/README.md; edit this script, not the JSON). It spells once the checks the three ports
-// share (which calls are Vitest's, upstream's valid chains, where findings sit) and writes each document the utilities
-// it needs. It reads no tools; run offline by a maintainer, never in CI; the output is deterministic.
+// Writes the TypeScript pack's @vitest/eslint-plugin 1.6.27 ports as JSON documents:
+// docs/rule-syntax/packs/typescript/originals/vitest-*.json, the JSON originals of the shipped rules, which the pack ships
+// as their hand-written translations, packs/typescript/rules/vitest-*.rerail (listed in scripts/generate/README.md; edit
+// this script, not the JSON; a change to an original is carried into its translation by hand). It spells once the
+// checks the three ports share (which calls are Vitest's, upstream's valid chains, where findings sit) and writes each
+// document the utilities it needs. It reads no tools; run offline by a maintainer, never in CI; the output is
+// deterministic.
 //
 // Usage (from the repository root): node scripts/generate/packs/typescript-vitest-policies.mjs
 //
@@ -20,13 +23,13 @@
 // Each violation names its rule under suppress.eslint and, as oxlint 1.88.0's `vitest` plugin implements all three
 // (OXLINT_VITEST_RULES), under suppress.oxlint. suppress.biome belongs to scripts/generate/packs/biome-suppression.mjs:
 // this script carries each violation's suppress.biome over from the committed document, and biome-suppression.mjs, run
-// after it, updates it. The documents ship, so one whose content changes gets the next revision, as
-// biome-suppression.mjs bumps a shipped document's; a document with no committed version starts at revision 1.
+// after it, updates it. The originals stand for shipped rules, so one whose content changes gets the next revision, as
+// biome-suppression.mjs bumps an original's; a document with no committed version starts at revision 1.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const RULES = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packs", "typescript", "rules");
+const ORIGINALS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "docs", "rule-syntax", "packs", "typescript", "originals");
 
 /**
  * TypeScript test files, as the pack's TypeScript rules cover; and every `.js`, `.mjs` and `.cjs` file, the files the
@@ -687,7 +690,7 @@ const DOCUMENTS = {
 
 // A rule's id is its document's file name (docs/pack-format.md, the pack contract's check 1).
 for (const [id, { mode, description, clauses }] of Object.entries(DOCUMENTS)) {
-  const path = join(RULES, `${id}.json`);
+  const path = join(ORIGINALS, `${id}.json`);
   const committed = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
   const biome = new Map((committed?.clauses ?? []).filter(clause => clause.violation?.suppress?.biome !== undefined).map(clause => [clause.id, clause.violation.suppress.biome]));
   for (const clause of clauses) if (clause.violation?.suppress !== undefined && biome.has(clause.id)) clause.violation.suppress.biome = biome.get(clause.id);

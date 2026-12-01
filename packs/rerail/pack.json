@@ -18,7 +18,10 @@
   "rules": [
     {
       "id": "rerail-conformance-boundary",
-      "document": "rules/rerail-conformance-boundary.json",
+      "document": "rules/rerail-conformance-boundary.rerail",
+      "parts": [
+        "rules/rerail-conformance-boundary.text.rerail"
+      ],
       "title": "Run programs in conformance through its runner, and keep authoring code out of it",
       "group": "Layering",
       "dimensions": {
@@ -39,7 +42,7 @@
     },
     {
       "id": "rerail-conformance-pinned-data",
-      "document": "rules/rerail-conformance-pinned-data.json",
+      "document": "rules/rerail-conformance-pinned-data.rerail",
       "title": "Read only pinned data in conformance, with no network calls or downloads",
       "group": "Layering",
       "dimensions": {
@@ -60,7 +63,7 @@
     },
     {
       "id": "rerail-host-sdk-imports",
-      "document": "rules/rerail-host-sdk-imports.json",
+      "document": "rules/rerail-host-sdk-imports.rerail",
       "title": "Import a coding agent's SDK only in src/hosts",
       "group": "Layering",
       "dimensions": {
@@ -81,7 +84,10 @@
     },
     {
       "id": "rerail-language-branching",
-      "document": "rules/rerail-language-branching.json",
+      "document": "rules/rerail-language-branching.rerail",
+      "parts": [
+        "rules/rerail-language-branching.typescript.rerail"
+      ],
       "title": "Branch on a language or family only in an Engine Adapter",
       "group": "Layering",
       "dimensions": {
@@ -102,7 +108,7 @@
     },
     {
       "id": "rerail-command-sigil",
-      "document": "rules/rerail-command-sigil.json",
+      "document": "rules/rerail-command-sigil.rerail",
       "title": "Take the command sigil from the adapter capabilities",
       "group": "Ownership",
       "dimensions": {
@@ -123,7 +129,7 @@
     },
     {
       "id": "rerail-fixed-value-lists",
-      "document": "rules/rerail-fixed-value-lists.json",
+      "document": "rules/rerail-fixed-value-lists.rerail",
       "title": "Take fixed value lists from their constants",
       "group": "Ownership",
       "dimensions": {
@@ -144,7 +150,7 @@
     },
     {
       "id": "rerail-git-no-lazy-fetch",
-      "document": "rules/rerail-git-no-lazy-fetch.json",
+      "document": "rules/rerail-git-no-lazy-fetch.rerail",
       "title": "Start Git only through the engine's Git module, with lazy fetch off",
       "group": "Ownership",
       "dimensions": {
@@ -165,7 +171,7 @@
     },
     {
       "id": "rerail-home-file-names",
-      "document": "rules/rerail-home-file-names.json",
+      "document": "rules/rerail-home-file-names.rerail",
       "title": "Build lists of the Rerail home's files from their writers' constants",
       "group": "Ownership",
       "dimensions": {
@@ -186,7 +192,7 @@
     },
     {
       "id": "rerail-home-file-paths",
-      "document": "rules/rerail-home-file-paths.json",
+      "document": "rules/rerail-home-file-paths.rerail",
       "title": "Take the Rerail home's install paths from the updater",
       "group": "Ownership",
       "dimensions": {
@@ -207,7 +213,7 @@
     },
     {
       "id": "rerail-no-code-execution",
-      "document": "rules/rerail-no-code-execution.json",
+      "document": "rules/rerail-no-code-execution.rerail",
       "title": "Read pack matches and repository config as data, and install packs without scripts",
       "group": "Ownership",
       "dimensions": {
@@ -228,7 +234,10 @@
     },
     {
       "id": "rerail-no-message-classification",
-      "document": "rules/rerail-no-message-classification.json",
+      "document": "rules/rerail-no-message-classification.rerail",
+      "parts": [
+        "rules/rerail-no-message-classification.rust.rerail"
+      ],
       "title": "Classify failures by code, never by their message text",
       "group": "Ownership",
       "dimensions": {
@@ -249,7 +258,7 @@
     },
     {
       "id": "rerail-pack-package-names",
-      "document": "rules/rerail-pack-package-names.json",
+      "document": "rules/rerail-pack-package-names.rerail",
       "title": "Build pack npm names with the catalog's naming helpers",
       "group": "Ownership",
       "dimensions": {
@@ -270,7 +279,7 @@
     },
     {
       "id": "rerail-session-paths",
-      "document": "rules/rerail-session-paths.json",
+      "document": "rules/rerail-session-paths.rerail",
       "title": "Resolve a session's storage root and model path with the session-paths helpers",
       "group": "Ownership",
       "dimensions": {
@@ -291,7 +300,7 @@
     },
     {
       "id": "rerail-start-state",
-      "document": "rules/rerail-start-state.json",
+      "document": "rules/rerail-start-state.rerail",
       "title": "Turn a checkout's status into a start state only in the repository start module",
       "group": "Ownership",
       "dimensions": {
@@ -312,7 +321,7 @@
     },
     {
       "id": "rerail-table-probes-in-storage",
-      "document": "rules/rerail-table-probes-in-storage.json",
+      "document": "rules/rerail-table-probes-in-storage.rerail",
       "title": "Keep table and column probes of Rerail's database in storage",
       "group": "Ownership",
       "dimensions": {
@@ -333,7 +342,7 @@
     },
     {
       "id": "rerail-walk-limits",
-      "document": "rules/rerail-walk-limits.json",
+      "document": "rules/rerail-walk-limits.rerail",
       "title": "Take repository walk folders and limits from the enforcer",
       "group": "Ownership",
       "dimensions": {
@@ -354,7 +363,7 @@
     },
     {
       "id": "rerail-fixtures-root",
-      "document": "rules/rerail-fixtures-root.json",
+      "document": "rules/rerail-fixtures-root.rerail",
       "title": "Reach the fixtures directory from Rust through fixtures_dir!() and oracle!()",
       "group": "Repository layout",
       "dimensions": {
@@ -375,7 +384,12 @@
     },
     {
       "id": "rerail-generator-placement",
-      "document": "rules/rerail-generator-placement.json",
+      "document": "rules/rerail-generator-placement.rerail",
+      "parts": [
+        "rules/rerail-generator-placement.php.rerail",
+        "rules/rerail-generator-placement.python.rerail",
+        "rules/rerail-generator-placement.shell.rerail"
+      ],
       "title": "Keep generators of committed files in scripts/generate",
       "group": "Repository layout",
       "dimensions": {
@@ -396,7 +410,7 @@
     },
     {
       "id": "rerail-pack-rule-test-placement",
-      "document": "rules/rerail-pack-rule-test-placement.json",
+      "document": "rules/rerail-pack-rule-test-placement.rerail",
       "title": "Keep tests of single pack rules in the pack-rules test folder",
       "group": "Repository layout",
       "dimensions": {
@@ -417,7 +431,7 @@
     },
     {
       "id": "rerail-rule-documents-in-packs",
-      "document": "rules/rerail-rule-documents-in-packs.json",
+      "document": "rules/rerail-rule-documents-in-packs.rerail",
       "title": "Add rule documents only inside a pack",
       "group": "Repository layout",
       "dimensions": {
@@ -438,7 +452,7 @@
     },
     {
       "id": "rerail-pack-data-helper-copies",
-      "document": "rules/rerail-pack-data-helper-copies.json",
+      "document": "rules/rerail-pack-data-helper-copies.rerail",
       "title": "Import the shared pack-data helpers in upstream generators",
       "group": "Release and pack data",
       "dimensions": {
@@ -459,7 +473,7 @@
     },
     {
       "id": "rerail-pack-data-runtime-names",
-      "document": "rules/rerail-pack-data-runtime-names.json",
+      "document": "rules/rerail-pack-data-runtime-names.rerail",
       "title": "Take pack-data runtime names from gates.yaml",
       "group": "Release and pack data",
       "dimensions": {
@@ -480,7 +494,7 @@
     },
     {
       "id": "rerail-pack-data-through-publish",
-      "document": "rules/rerail-pack-data-through-publish.json",
+      "document": "rules/rerail-pack-data-through-publish.rerail",
       "title": "Publish pack data through the publish workflow",
       "group": "Release and pack data",
       "dimensions": {
@@ -499,7 +513,10 @@
     },
     {
       "id": "rerail-provenance-writers",
-      "document": "rules/rerail-provenance-writers.json",
+      "document": "rules/rerail-provenance-writers.rerail",
+      "parts": [
+        "rules/rerail-provenance-writers.typescript.rerail"
+      ],
       "title": "Write licence and provenance records only through their shared writers",
       "group": "Release and pack data",
       "dimensions": {
@@ -520,7 +537,7 @@
     },
     {
       "id": "rerail-workflow-script-facts",
-      "document": "rules/rerail-workflow-script-facts.json",
+      "document": "rules/rerail-workflow-script-facts.rerail",
       "title": "Take workflow entry paths, shipped paths and tool-pack lists from their owners",
       "group": "Release and pack data",
       "dimensions": {
@@ -541,7 +558,7 @@
     },
     {
       "id": "rerail-workflow-shared-conditions",
-      "document": "rules/rerail-workflow-shared-conditions.json",
+      "document": "rules/rerail-workflow-shared-conditions.rerail",
       "title": "Decide a workflow's release pull request skip once",
       "group": "Release and pack data",
       "dimensions": {
@@ -562,7 +579,7 @@
     },
     {
       "id": "rerail-ui-api-precedence",
-      "document": "rules/rerail-ui-api-precedence.json",
+      "document": "rules/rerail-ui-api-precedence.rerail",
       "title": "Show the API's setting deciders instead of ranking them in the dashboard",
       "group": "Dashboard",
       "dimensions": {
@@ -583,7 +600,11 @@
     },
     {
       "id": "rerail-ui-color-tokens",
-      "document": "rules/rerail-ui-color-tokens.json",
+      "document": "rules/rerail-ui-color-tokens.rerail",
+      "parts": [
+        "rules/rerail-ui-color-tokens.html.rerail",
+        "rules/rerail-ui-color-tokens.javascript.rerail"
+      ],
       "title": "Take dashboard colours from Nera's design tokens",
       "group": "Dashboard",
       "dimensions": {
@@ -604,7 +625,7 @@
     },
     {
       "id": "rerail-ui-pure-modules",
-      "document": "rules/rerail-ui-pure-modules.json",
+      "document": "rules/rerail-ui-pure-modules.rerail",
       "title": "Keep the dashboard's pure modules free of network, storage and DOM work",
       "group": "Dashboard",
       "dimensions": {
@@ -625,7 +646,7 @@
     },
     {
       "id": "rerail-grammar-node-kinds",
-      "document": "rules/rerail-grammar-node-kinds.json",
+      "document": "rules/rerail-grammar-node-kinds.rerail",
       "title": "Name grammar node kinds on the family's adapter, not in shared engine code",
       "group": "Native engine",
       "dimensions": {
@@ -646,7 +667,10 @@
     },
     {
       "id": "rerail-language-facts-from-registry",
-      "document": "rules/rerail-language-facts-from-registry.json",
+      "document": "rules/rerail-language-facts-from-registry.rerail",
+      "parts": [
+        "rules/rerail-language-facts-from-registry.typescript.rerail"
+      ],
       "title": "Take language facts from the language registry",
       "group": "Native engine",
       "dimensions": {
@@ -667,7 +691,7 @@
     },
     {
       "id": "rerail-origin-ranges",
-      "document": "rules/rerail-origin-ranges.json",
+      "document": "rules/rerail-origin-ranges.rerail",
       "title": "Map byte ranges across documents only through Origin",
       "group": "Native engine",
       "dimensions": {
@@ -688,7 +712,7 @@
     },
     {
       "id": "rerail-store-reads-in-documents",
-      "document": "rules/rerail-store-reads-in-documents.json",
+      "document": "rules/rerail-store-reads-in-documents.rerail",
       "title": "Read stored source and tape only through workspace/documents.rs",
       "group": "Native engine",
       "dimensions": {
@@ -709,7 +733,7 @@
     },
     {
       "id": "rerail-walk-limits-native",
-      "document": "rules/rerail-walk-limits-native.json",
+      "document": "rules/rerail-walk-limits-native.rerail",
       "title": "Pass Rust repository walks the host's folders and limits",
       "group": "Native engine",
       "dimensions": {

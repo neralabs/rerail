@@ -12,6 +12,8 @@
 //                                      lines (no row: the section has nothing but blank lines)
 //   doc_dashes(s, j, n)                line j is a run of n dashes, with spaces around it only
 //   doc_sphinx(s, j)                   line j starts (after spaces) with `.. `, an RST directive
+//   doc_text_at(s, j, sp)              sp is line j's text past its indentation, the span Ruff reports a section's
+//                                      header or underline at
 //
 // The convention is the `pydocstyle.convention` option: "google", "numpy", or unset / "pep257", in which case
 // each docstring decides, as Ruff does: NumPy if it has a `Parameters` section, Google if it has an `Args`-like
@@ -142,3 +144,5 @@ doc_after(s, i, f, k) :- doc_section_end(s, i, e), f = min j : { doc_line(s, j, 
     k = f - i - 1.
 .decl doc_dashes(s: node, j: number, n: number)
 doc_dashes(s, j, n) :- doc_line(s, j, t), match("\\s*(?<d>-+)\\s*", t), n = strlen(d).
+.decl doc_text_at(s: node, j: number, sp: span)
+doc_text_at(s, j, T) :- doc_line(s, j, _), doc_at(s, j, l), match("\\s*(?<T>\\S[\\s\\S]*?)\\s*", l).

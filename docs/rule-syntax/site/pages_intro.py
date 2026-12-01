@@ -22,10 +22,10 @@ w('''<div class="col">
 
 row("The JSON is hard to read and write", [
     "A rule is a nested matcher tree. Every <em>and</em>, <em>or</em> and helper is another level of objects, and the logic is spread across them.",
-    "This is Bandit B102, \"no exec()\", as it ships today, next to the same check in .rerail.",
+    "This is Bandit B102, \"no exec()\", as it shipped in JSON, next to the same check in .rerail.",
 ], [
- ("json", open(os.path.join(HERE, "..", "..", "..", "packs", "python", "rules", "bandit-b102-exec-used.json")).read(),
-  "Today: packs/python/rules/bandit-b102-exec-used.json"),
+ ("json", open(os.path.join(HERE, "..", "packs", "python", "originals", "bandit-b102-exec-used.json")).read(),
+  "JSON: docs/rule-syntax/packs/python/originals/bandit-b102-exec-used.json"),
  ("rr", '''
 #include "python/names.rerail"   // sym_of: what an expression refers to
 B102(c) :- kind(c, "call"), field(c, "function", f), sym_of(f, "builtins.exec").

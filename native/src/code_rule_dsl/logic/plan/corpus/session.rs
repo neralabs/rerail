@@ -55,6 +55,45 @@ pub struct Handle {
     /// name its session before it holds it.
     generation: u64,
     session: Arc<parking_lot::Mutex<Session>>,
+    /// The exports each phase's readers in this session's runs read (`phases::run_phase`, decision 0728), by the
+    /// phase's key, each with the last check that read it: a run of a batch makes them all at once, so the next check's
+    /// runs of it are one run of one program. Outside the lock: a phase runs inside its reader's run, which holds it.
+    phase_exports: Arc<Mutex<PhaseExports>>,
+    /// Each policy text's grouping (`rr::grouping`, decision 0728), by the text's digest, with the library files it
+    /// includes as they read: a resident session's every check groups the same policies. The session's, so it goes
+    /// with it.
+    groupings: Arc<Mutex<std::collections::HashMap<[u8; 32], KeptGrouping>>>,
+    /// Each phase program's text and program (`phases::parsed`, decision 0729), by its file, with the files it reads
+    /// as they read: each of a check's programs read and lowered the phase programs it reads again.
+    phases: Arc<Mutex<std::collections::HashMap<PathBuf, KeptPhase>>>,
+}
+
+/// A policy text's grouping as a session keeps it: the library files it includes, as they read, and the grouping.
+pub(in crate::code_rule_dsl) type KeptGrouping = (Vec<crate::code_rule_dsl::logic::rr::LibraryFile>, crate::code_rule_dsl::logic::rr::Grouping);
+
+/// A phase program's text and program, as `phases::parsed` reads them.
+pub(in crate::code_rule_dsl) type PhaseProgram = Arc<(String, crate::code_rule_dsl::logic::front::Program)>;
+
+/// A phase program as a session keeps it: the files it reads, as they read, and its text and program.
+type KeptPhase = (Vec<crate::code_rule_dsl::logic::rr::LibraryFile>, PhaseProgram);
+
+/// The exports a session's phases' readers read (`phase_exports`): the checks begun so far (`check`, `batch_begins`),
+/// the checks under way, and by phase, each export with the last check that read it.
+#[derive(Default)]
+struct PhaseExports {
+    checks: u64,
+    checking: usize,
+    by_phase: std::collections::HashMap<[u8; 32], std::collections::BTreeMap<String, u64>>,
+}
+
+impl PhaseExports {
+    /// A check begins, unless one is under way: the batches a check runs (a `runRr` request's, one an option group)
+    /// are its own, not checks.
+    fn begin(&mut self) {
+        if self.checking == 0 {
+            self.checks += 1;
+        }
+    }
 }
 
 impl Handle {
@@ -74,7 +113,7 @@ impl Handle {
             stats: Mutex::new(Default::default()),
             connections: Arc::new(parking_lot::Mutex::new(super::connections::Connections::kept())),
         };
-        Ok(Handle { generation, session: Arc::new(parking_lot::Mutex::new(session)) })
+        Ok(Handle { generation, session: Arc::new(parking_lot::Mutex::new(session)), phase_exports: Default::default(), groupings: Default::default(), phases: Default::default() })
     }
 
     /// Makes the corpus runs this thread starts, until the guard is dropped, this session's runs.
@@ -138,6 +177,86 @@ pub(super) fn generation() -> Option<u64> {
         return None;
     }
     BOUND.with(|b| b.borrow().as_ref().map(|h| h.generation))
+}
+
+/// The exports the phase `phase` names (`phases::Shared`) is to run with in this thread's session: `wanted`, and those
+/// its runs' readers read in this check or the one before (`check`), `wanted` now among them: an export no reader read
+/// since (its rule turned off) is no longer made. `wanted` alone outside a session (or in a full run).
+pub fn phase_exports(phase: [u8; 32], wanted: &std::collections::BTreeSet<String>) -> std::collections::BTreeSet<String> {
+    let Some(handle) = generation().and_then(|_| BOUND.with(|b| b.borrow().clone())) else { return wanted.clone() };
+    let mut kept = handle.phase_exports.lock().expect("the session's phase exports");
+    let check = kept.checks;
+    let exports = kept.by_phase.entry(phase).or_default();
+    exports.extend(wanted.iter().map(|e| (e.clone(), check)));
+    exports.retain(|_, read| *read + 1 >= check);
+    exports.keys().cloned().collect()
+}
+
+/// A batch of this thread's session begins (`phases::Batch`): a check of its own, outside a check under way (a
+/// command's `run-policies`).
+pub fn batch_begins() {
+    if let Some(handle) = BOUND.with(|b| b.borrow().clone()) {
+        handle.phase_exports.lock().expect("the session's phase exports").begin();
+    }
+}
+
+/// A check of this thread's session, until dropped (`check`): its batches count as one.
+pub struct Check(Option<Handle>);
+
+impl Drop for Check {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.phase_exports.lock().expect("the session's phase exports").checking -= 1;
+        }
+    }
+}
+
+/// A check of this thread's session begins (a `runRr` request, `rr_host::run`): the batches it runs, one an option
+/// group, are one check, so a phase's exports its first group's readers read are not forgotten by its third (decision
+/// 0729 §4). Nothing outside a session.
+pub fn check() -> Check {
+    let handle = BOUND.with(|b| b.borrow().clone());
+    if let Some(handle) = &handle {
+        let mut kept = handle.phase_exports.lock().expect("the session's phase exports");
+        kept.begin();
+        kept.checking += 1;
+    }
+    Check(handle)
+}
+
+/// The grouping this thread's session keeps for the policy text of digest `key`, where `fresh` takes it (its library
+/// files read as they did); `None` outside a session.
+pub(in crate::code_rule_dsl) fn kept_grouping(key: &[u8; 32], fresh: impl Fn(&KeptGrouping) -> bool) -> Option<crate::code_rule_dsl::logic::rr::Grouping> {
+    let handle = BOUND.with(|b| b.borrow().clone())?;
+    let kept = handle.groupings.lock().expect("the session's groupings");
+    kept.get(key).filter(|k| fresh(k)).map(|(_, grouping)| grouping.clone())
+}
+
+/// Keeps `grouping` for the policy text of digest `key` in this thread's session, if any; cleared whole at 4,096 texts.
+pub(in crate::code_rule_dsl) fn keep_grouping(key: [u8; 32], grouping: KeptGrouping) {
+    if let Some(handle) = BOUND.with(|b| b.borrow().clone()) {
+        let mut kept = handle.groupings.lock().expect("the session's groupings");
+        if kept.len() >= 4096 {
+            kept.clear();
+        }
+        kept.insert(key, grouping);
+    }
+}
+
+/// The phase program of file `path` this thread's session keeps, where every file it read reads as it did; `None`
+/// outside a session (or in a full run).
+pub(super) fn kept_phase(path: &Path) -> Option<PhaseProgram> {
+    let handle = generation().and_then(|_| BOUND.with(|b| b.borrow().clone()))?;
+    let kept = handle.phases.lock().expect("the session's phase programs");
+    let (files, program) = kept.get(path)?;
+    files.iter().all(|file| crate::code_rule_dsl::logic::rr::LibraryFile::now(&file.path) == *file).then(|| Arc::clone(program))
+}
+
+/// Keeps the phase program of file `path`, which read `files`, in this thread's session, if any.
+pub(super) fn keep_phase(path: PathBuf, files: Vec<crate::code_rule_dsl::logic::rr::LibraryFile>, program: PhaseProgram) {
+    if let Some(handle) = generation().and_then(|_| BOUND.with(|b| b.borrow().clone())) {
+        handle.phases.lock().expect("the session's phase programs").insert(path, (files, program));
+    }
 }
 
 /// Runs `run` as a full run: as a process without a session would, compiling the program and evaluating every file,
