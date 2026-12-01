@@ -137,7 +137,7 @@ impl<'a> RowsRef<'a> {
 
     /// Its rows as a `Rows` of their own, to be edited and stated again.
     pub fn to_rows(self) -> Rows {
-        // copy: derived: the rows an edit is made from, stated again by the builder (`set_about_rows`).
+        // The rows an edit is made from, stated again by the builder (`set_about_rows`).
         Rows { ends: Vector::from(self.ends), cells: Vector::from(self.cells) }
     }
 }
@@ -240,7 +240,7 @@ impl Rows {
 
     /// Orders the rows by the key `key` gives each, computed once a row, stably.
     pub fn sort_by_cached_key<K: Ord>(&mut self, key: impl FnMut(&[Cell]) -> K) {
-        // copy: derived: each row's key, computed once for the sort, dropped after it.
+        // Each row's key, computed once for the sort, dropped after it.
         let keys: Vec<K> = self.iter().map(key).collect();
         let mut order: Vector<u32> = (0..self.ends.len() as u32).collect();
         order.sort_by(|&a, &b| keys[a as usize].cmp(&keys[b as usize]));

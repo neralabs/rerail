@@ -52,7 +52,7 @@ pub struct BlobRows {
     /// found. A blob's row never changes while its block lives (a blob is never versioned), so an entry holds while
     /// no block has died: a slab retired or dropped (`known_at`, the residency's counts it was made at) lets the
     /// record go, since a dead block's id may name a new block, which `dir.alive` cannot tell from the old one.
-    known: std::collections::HashMap<[i64; 4], Placed>, // copy: not block data (the host's record of its answers)
+    known: std::collections::HashMap<[i64; 4], Placed>,
     known_at: Option<(u64, u64)>,
     /// The residency's counts (slabs retired, dropped) when the dead blobs were last forgotten (`forget_dead`): a
     /// blob's block goes only when the residency retires or drops its slab, so while they stay none died.
@@ -118,7 +118,7 @@ impl BlobRows {
         // Its rows whose block nothing holds: the anti step of the rows against the directory's live blocks (AD-003
         // B4), which enter through the plan block, into runs as large as the rows can be.
         if let Some(head) = self.rows.head() {
-            let live: Vec<(Vec<i64>, i32)> = dir.alive_ids().map(|b| (vec![i64::from(b.0)], 1)).collect(); // copy: not block data (the directory's own record)
+            let live: Vec<(Vec<i64>, i32)> = dir.alive_ids().map(|b| (vec![i64::from(b.0)], 1)).collect();
             let shape = Shape::run(vec![ColType::I64], vec![0], None).encode()?;
             let plan = Plan::write(ops, dir, &[Section { tag: Tag::Live, shape, rows: &live }])?;
             let at = plan.at(Tag::Live).expect("its section");
@@ -139,7 +139,7 @@ impl BlobRows {
     /// once.
     pub fn named_beyond(&self, ops: &Runner, dir: &mut Directory, kept: &[BlockId]) -> Result<Vec<BlockId>, String> {
         let Some(head) = self.rows.head() else { return Ok(Vec::new()) };
-        let keys: Vec<(Vec<i64>, i32)> = dir.alive_ids().filter(|b| kept.contains(b)).map(|b| (vec![i64::from(b.0)], 1)).collect(); // copy: not block data (the directory's own record)
+        let keys: Vec<(Vec<i64>, i32)> = dir.alive_ids().filter(|b| kept.contains(b)).map(|b| (vec![i64::from(b.0)], 1)).collect();
         let shape = Shape::run(vec![ColType::I64], vec![0], None).encode()?;
         let plan = Plan::write(ops, dir, &[Section { tag: Tag::Live, shape, rows: &keys }])?;
         let at = plan.at(Tag::Live).expect("its section");
@@ -147,7 +147,7 @@ impl BlobRows {
         let ran = crate::semi::anti_given(ops, dir, Some(head), self.rows.shape().arity(), 4, at, runs).and_then(|()| {
             let l = dir.read("the blobs' rows' blocks", &[runs])?;
             let r = rerail_blocks::layer::Runs::new(l.block(0));
-            Ok((0..r.len()).map(|i| BlockId(r.get(i, 4) as u32)).collect()) // copy: not block data (the blocks to keep)
+            Ok((0..r.len()).map(|i| BlockId(r.get(i, 4) as u32)).collect())
         });
         plan.release(dir);
         dir.release(runs);
@@ -209,11 +209,11 @@ impl BlobRows {
         }
         // A row whose block went names bytes no longer there: gone before a blob of the same bytes comes.
         self.forget_dead(ops, dir)?;
-        let mut names = Vec::with_capacity(places.len()); // copy: not block data (the run's answer of the names)
+        let mut names = Vec::with_capacity(places.len());
         let mut rest = places;
         while !rest.is_empty() {
             // As many places as lie in `MAX_BLOCKS` blocks.
-            let mut blocks: Vec<BlockId> = Vec::new(); // copy: not block data (the blocks seen)
+            let mut blocks: Vec<BlockId> = Vec::new();
             let mut k = 0;
             while k < rest.len() && (blocks.contains(&rest[k].block) || blocks.len() < rerail_delta_twins::house::MAX_BLOCKS) {
                 if !blocks.contains(&rest[k].block) {
@@ -642,12 +642,12 @@ impl World {
         let doc = |a: &Load1, after| Some(Doc { path: a.path.clone(), module: a.module.clone(), before: a.before, after });
         let mut out: Vec<Option<Result<Option<Doc>, String>>> = vec![None; asks.len()];
         // (ask, its flags), and the room the next pass's slab needs.
-        let mut pending: Vec<(usize, i64)> = (0..asks.len()).map(|k| (k, 0)).collect(); // copy: derived (the asks left)
+        let mut pending: Vec<(usize, i64)> = (0..asks.len()).map(|k| (k, 0)).collect();
         let mut need = room(0);
         let observer = self.store.observer();
         while !pending.is_empty() {
             let (slab, _) = dir.slab_room(kind::TAPE, need)?;
-            let plan: Vec<Ask> = pending.iter().map(|&(k, flags)| Ask { d: asks[k].d, path: asks[k].path.clone(), before: asks[k].before.map(|b| b.source.0), flags }).collect(); // copy: derived (the load δ)
+            let plan: Vec<Ask> = pending.iter().map(|&(k, flags)| Ask { d: asks[k].d, path: asks[k].path.clone(), before: asks[k].before.map(|b| b.source.0), flags }).collect();
             let (facts, reads) = answer_load(ops, dir, slab, &self.root, &observer, &plan)?;
             dir.seal(slab)?;
             self.asked.reads += reads;
@@ -687,7 +687,7 @@ impl World {
                 };
             }
             if !parse.is_empty() {
-                let sources: Vec<(usize, usize)> = parse.iter().map(|p| (p.2, p.3)).collect(); // copy: derived (the sources to parse)
+                let sources: Vec<(usize, usize)> = parse.iter().map(|p| (p.2, p.3)).collect();
                 let tapes = parse_sources(ops, dir, slab, &sources)?;
                 dir.seal(slab)?;
                 for (&(k, g, at, len), t) in parse.iter().zip(tapes) {
@@ -743,7 +743,7 @@ impl World {
         let (block, b) = dir.slab_room(kind::TAPE, src.len() + tape.len() + 64)?;
         let put = |bytes: &[u8]| {
             let mut m = Mutable::<u8>::alloc_aligned(&b, bytes.len().max(1) + 16, 64, "a document loaded from the store").ok_or("a slab's room")?;
-            m.write()[..bytes.len()].copy_from_slice(bytes); // copy: load (the store's object to its exact bytes in the residency's slab)
+            m.write()[..bytes.len()].copy_from_slice(bytes);
             let at = m.region().at();
             drop(m.freeze());
             Ok::<_, String>(Placed { block, at, len: bytes.len() })
@@ -861,7 +861,7 @@ pub struct Load1 {
 pub fn doc_of(ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, src: &str) -> Result<DocIds, String> {
     let (block, b) = dir.slab_room(kind::TAPE, room(src.len()))?;
     let home = place_in(&b, src.len(), &mut |out| {
-        out.copy_from_slice(src.as_bytes()); // copy: load (a source in hand, written into its room)
+        out.copy_from_slice(src.as_bytes());
         Ok(())
     })
     .map_err(|e| e.to_string())?;

@@ -2,8 +2,8 @@
 """The delta executor's shape checks (decision 0736, the rebuild plan's §5).
 
 Each milestone of the rebuild adds the mechanical checks it can make here: names the final shape has no place for,
-and forms the agreed design rules out. A milestone's commit runs this beside check_no_block_copies.py, and its
-checklist names the result. Run from the repository root:
+and forms the agreed design rules out. A milestone's commit runs this, and its checklist names
+the result. Run from the repository root:
 
     python3 scripts/check/check_delta_exec_shape.py
 

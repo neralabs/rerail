@@ -535,7 +535,7 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
         if words.len() > BIT_WORDS {
             return Err(format!("an axis's set of {} words, past the kernels' {BIT_WORDS}", words.len()));
         }
-        // copy: not block data: the set's membership bits, made here for the kernel.
+        // The set's membership bits, made here for the kernel.
         for (i, &w) in words.iter().enumerate() {
             set.set(i, w);
         }
@@ -1633,7 +1633,7 @@ impl Arena {
             return Ok(false);
         }
         let old = c.places();
-        // copy: not block data: the table's offsets, placed again at once.
+        // The table's offsets, placed again at once.
         let texts: Vec<usize> = (0..old).map(|i| unsafe { *c.place(i) } as usize).filter(|&e| e != 0).collect();
         // SAFETY: the places mapped now; no command buffer is using the table.
         unsafe { std::ptr::write_bytes(c.place(0), 0, places) };
@@ -3527,7 +3527,7 @@ impl Batch {
         let mut params: Vec<u8> = Vec::new();
         let mut put = |b: &[u8]| -> u64 {
             let at = params.len() as u64;
-            // copy: not block data: the jobs' parameter blocks, laid end to end.
+            // The jobs' parameter blocks, laid end to end.
             params.extend_from_slice(b);
             params.resize(params.len().next_multiple_of(16), 0);
             at
@@ -5930,7 +5930,7 @@ impl Job {
     fn writes_placed(&mut self, t: &Table, caps: &[(usize, WordAt)]) {
         if let Some(p) = t.place.as_ref().filter(|_| t.placed()) {
             self.d_place = Some(p.clone());
-            // copy: not block data: the words of its parameter blocks its size script writes.
+            // The words of its parameter blocks its size script writes.
             self.d_caps.extend_from_slice(caps);
         }
     }
@@ -5959,7 +5959,7 @@ impl Job {
 
     /// The tables it reads and writes (their addresses).
     fn order(&mut self, reads: &[u64], writes: &[u64]) {
-        // copy: not block data: the tables' addresses.
+        // The tables' addresses.
         self.reads.extend_from_slice(reads);
         self.writes.extend_from_slice(writes);
     }
@@ -6248,7 +6248,6 @@ pub mod tests {
             let t0 = Table::one(slots, &[]).unwrap();
             let t1 = Table::new(slots, na).unwrap();
             let mut scan = Stage { mode: JOIN, nbinds: 2, ..Stage::default() };
-            // copy: not block data (a test's literal stage)
             scan.bind_slot[..2].copy_from_slice(&[0, 1]);
             scan.bind_kind[..2].copy_from_slice(&[BIND_RIGHT, BIND_RIGHT]);
             scan.bind_idx[..2].copy_from_slice(&[0, 1]);
@@ -6507,29 +6506,29 @@ pub mod tests {
         let (c0, c1) = (rows(n, 31, 97), rows(n, 32, 13));
         let vals = |lo: usize, hi: usize| -> Vector<i64> { (lo..hi).flat_map(|i| [c0[i], c1[i]]).collect() };
         let mut start = FactRows::new(2);
-        // copy: not block data: a test's rows
+        // A test's rows
         start.extend_from_slice(&vals(0, 3_000));
         let kept = start.freeze(3_000);
         let mut first = kept.shared(3_000);
         let mut fork = kept.shared(3_000);
-        // copy: not block data: a test's rows
+        // A test's rows
         first.extend_from_slice(&vals(3_000, 3_100));
-        // copy: not block data: a test's rows
+        // A test's rows
         fork.extend_from_slice(&vals(3_000, 4_000));
         // A fork of the fork (step 8): frozen, its writer taken, forked again.
         let kept = fork.freeze(4_000);
         let mut again = kept.shared(4_000);
         let mut fork = kept.shared(4_000);
-        // copy: not block data: a test's rows
+        // A test's rows
         again.extend_from_slice(&vals(0, 10));
-        // copy: not block data: a test's rows
+        // A test's rows
         fork.extend_from_slice(&vals(4_000, n));
         let b = fork.in_block().expect("bound");
         assert!(b.relation().continues() && b.relation().base().is_some_and(|r| r.continues()), "a continuation of a continuation");
         assert!(b.rows == n as u32, "a continuation bound whole");
         let dev = DevRel::in_block(&b, 2).unwrap();
         let mut host = FactRows::new(2);
-        // copy: not block data: a test's rows
+        // A test's rows
         host.extend_from_slice(&vals(0, n));
         let host = DevRel::in_block(&host.in_block().unwrap(), 2).unwrap();
         for cols in [vec![0usize], vec![1, 0]] {
@@ -6573,18 +6572,18 @@ pub mod tests {
         let (c0, c1) = (rows(n, 41, 97), rows(n, 42, 13));
         let vals = |lo: usize, hi: usize| -> Vec<i64> { (lo..hi).flat_map(|i| [c0[i], c1[i]]).collect() };
         let mut kept = FactRows::living(2, Life::Kept);
-        // copy: not block data: a test's rows
+        // A test's rows
         kept.extend_from_slice(&vals(0, 3_000));
         let mut chain = kept.freeze(3_000);
         let mut run = FactRows::living(2, Life::Run);
-        // copy: not block data: a test's rows
+        // A test's rows
         run.extend_from_slice(&vals(3_000, n));
         chain.append_part(run.last_in_block().unwrap().part.unwrap());
         let b = chain.in_block().expect("bound");
         assert!(b.far().is_some() && b.rows == n as u32, "a chain bound whole, its base in another block");
         let dev = DevRel::in_block(&b, 2).unwrap();
         let mut host = FactRows::new(2);
-        // copy: not block data: a test's rows
+        // A test's rows
         host.extend_from_slice(&vals(0, n));
         let host = DevRel::in_block(&host.in_block().unwrap(), 2).unwrap();
         for cols in [vec![0usize], vec![1, 0]] {
@@ -6632,7 +6631,7 @@ pub mod tests {
         let cs: Vec<Vector<i64>> = (0..4).map(|c| rows(n, 51 + c as u64, 37 + 11 * c as i64)).collect();
         let vals: Vec<i64> = (0..n).flat_map(|i| cs.iter().map(move |c| c[i])).collect();
         let mut held = FactRows::new(4);
-        // copy: not block data: a test's rows
+        // A test's rows
         held.extend_from_slice(&vals);
         let dev = DevRel::in_block(&held.in_block().unwrap(), 4).unwrap();
         let mut keys: Vec<Vec<usize>> = (0..4).map(|c| vec![c]).collect();
@@ -6640,7 +6639,7 @@ pub mod tests {
         keys.push(vec![0, 1, 2]);
         assert_eq!(keys.len(), rerail_blocks::relation::ADDED_INDEXES + 1);
         let mut host = FactRows::new(4);
-        // copy: not block data: a test's rows
+        // A test's rows
         host.extend_from_slice(&vals);
         let host = DevRel::in_block(&host.in_block().unwrap(), 4).unwrap();
         for (i, cols) in keys.iter().enumerate() {

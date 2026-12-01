@@ -681,7 +681,7 @@ impl Directory {
     /// The bytes block `id` and every block it holds, by reference, reach: the directory's own record of what it
     /// made (a bound on the rows of a state at `id`, B2), nothing read from the blocks.
     pub fn held_bytes(&self, id: BlockId) -> usize {
-        let (mut seen, mut todo, mut n) = (std::collections::HashSet::new(), vec![id], 0usize); // copy: not block data (the blocks reached)
+        let (mut seen, mut todo, mut n) = (std::collections::HashSet::new(), vec![id], 0usize);
         while let Some(b) = todo.pop() {
             if !seen.insert(b) {
                 continue;
@@ -902,7 +902,7 @@ impl Directory {
             }
             // The copy reached longest ago goes first: each turn takes the oldest not tried (no sort: the host never
             // sorts), a copy still in use after its launches are done passed over.
-            let mut tried: Vec<BlockId> = Vec::new(); // copy: not block data (the copies passed over)
+            let mut tried: Vec<BlockId> = Vec::new();
             let mut freed = false;
             loop {
                 let oldest = self.resident.borrow().iter().filter(|r| !keep.contains(&r.0) && !tried.contains(&r.0)).min_by_key(|r| r.2).map(|r| r.0);
@@ -978,7 +978,7 @@ impl Directory {
     /// freeze's length word, an eviction), each its moves and bytes, in the order each first moved: the host reads the
     /// B steps of AD-003 remove, one by one.
     pub fn moves_by_use(&self) -> Vec<(&'static str, u64, u64)> {
-        self.moves_by.borrow().clone() // copy: not block data (counters)
+        self.moves_by.borrow().clone()
     }
 
     /// The blocks made in a device's memory (`with_memory`) so far.
@@ -1168,7 +1168,7 @@ impl Directory {
         }
         if std::env::var_os("RERAIL_KERNEL_TIMES").is_some() {
             let b = self.batch.borrow();
-            let names: Vec<&str> = b.as_ref().map_or(Vec::new(), |b| b.queued.iter().map(|q| q.name()).collect()); // copy: not block data (a log line's names)
+            let names: Vec<&str> = b.as_ref().map_or(Vec::new(), |b| b.queued.iter().map(|q| q.name()).collect());
             eprintln!("delta-flush by {why}: {}", names.join(", "));
         }
         crate::op::flush(self)
@@ -1213,7 +1213,7 @@ impl Directory {
             let b = self.block(id).ok_or_else(|| format!("{op} could not start: slot {i}: {id} is held by nothing"))?;
             pins.push(pin_one(&b, write).map_err(|e| format!("{op} could not start: slot {i} ({id}): {e}"))?);
         }
-        let ids = all.clone(); // copy: not block data (the blocks the launch pins, ids)
+        let ids = all.clone();
         let mut reach = Vec::with_capacity(all.len());
         let mut rows = Vec::with_capacity(all.len());
         let mut written = Vec::new();

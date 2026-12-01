@@ -108,7 +108,6 @@ fn stream_probe<'a>(v: &'a View, cols: &'a [usize], lead: usize, key: &[i64], la
     match &mut last.memo {
         Some((mk, q)) => {
             mk.clear();
-            // copy: not block data (a probe key's values, kept to compare the next probe with)
             mk.extend_from_slice(key);
             Probed::put(q, Probed::Pending, &mut last.spare_ids);
         }
@@ -382,7 +381,6 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
                         match &mut last.memo {
                             Some((k, q)) => {
                                 k.clear();
-                                // copy: not block data (a probe key's values, kept to compare the next probe with)
                                 k.extend_from_slice(key);
                                 Probed::put(q, p.clone(), &mut last.spare_ids);
                             }

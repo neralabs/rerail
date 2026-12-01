@@ -455,7 +455,7 @@ impl DeltaOp for Heads {
     fn run(&self, cx: &mut Cx<'_>, ins: &At<'_, HeadsPorts>, out: &mut Out<HeadsPorts>) -> Result<(), String> {
         let x = ins.port(PortIn::new(0));
         let w = out.writer(cx.dir, PortOut::new(0))?;
-        let mut seen = BTreeSet::new(); // copy: derived (the heads given, the plain function's)
+        let mut seen = BTreeSet::new();
         for id in live_ids(x) {
             let (m, h) = (cell(x, id, 0), cell(x, id, 2));
             if seen.insert((m, h)) {

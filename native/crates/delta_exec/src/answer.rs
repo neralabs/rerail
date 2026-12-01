@@ -93,7 +93,7 @@ fn plan_block(ops: &Runner, dir: &mut Directory, root: &std::path::Path, observe
     ops.input(dir, kind::CONTROL, len, |bytes| {
         let mut at = base;
         let mut put = |bytes: &mut [u8], s: &str| {
-            bytes[BODY_AT + at..BODY_AT + at + s.len()].copy_from_slice(s.as_bytes()); // copy: derived (a path, written once into the plan)
+            bytes[BODY_AT + at..BODY_AT + at + s.len()].copy_from_slice(s.as_bytes());
             at += s.len();
             ((at - s.len()) as i64, s.len() as i64)
         };
@@ -118,7 +118,7 @@ fn word(b: &[u8], i: usize) -> i64 {
 }
 
 fn put_word(b: &mut [u8], i: usize, v: i64) {
-    b[BODY_AT + 8 * i..BODY_AT + 8 * i + 8].copy_from_slice(&v.to_le_bytes()); // copy: derived (a fact's word)
+    b[BODY_AT + 8 * i..BODY_AT + 8 * i + 8].copy_from_slice(&v.to_le_bytes());
 }
 
 fn text(b: &[u8], at: i64, len: i64) -> &str {

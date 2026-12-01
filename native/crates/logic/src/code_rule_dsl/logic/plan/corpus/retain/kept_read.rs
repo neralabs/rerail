@@ -153,7 +153,7 @@ impl Entry {
         let Some(levels) = rows.levels() else {
             return Some(InRel::over_source(Arc::new(KeptSource::new(Arc::clone(&self.bound), vec![self.rows()])), types));
         };
-        // copy: load: the rows and their levels into the run's relation, which maintains a recursive stratum by them.
+        // The rows and their levels into the run's relation, which maintains a recursive stratum by them.
         let n = rows.len();
         let mut flat = Vector::with_capacity(n * k);
         for i in 0..n {
@@ -168,7 +168,7 @@ impl Entry {
     pub(in crate::code_rule_dsl) fn each_rows(&self, each: &mut dyn FnMut(&[i64])) {
         let rows = self.packed();
         let (k, n) = (rows.arity as usize, rows.len());
-        // copy: not block data: a batch of decoded values handed to the reader, never kept.
+        // A batch of decoded values handed to the reader, never kept.
         let mut buf: Vector<i64> = rerail_blocks::vector::Vector::with_capacity(4096.min(n) * k);
         for i in 0..n {
             buf.extend((0..k).map(|c| rows.get(i, c)));

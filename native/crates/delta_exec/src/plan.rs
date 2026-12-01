@@ -54,7 +54,7 @@ impl Plan {
     /// The plan block of `sections`, written once at binding: each section begun as a runs region of its shape and its
     /// rows pushed, in order.
     pub fn write(ops: &Runner, dir: &mut Directory, sections: &[Section<'_>]) -> Result<Plan, String> {
-        let mut at = Vec::with_capacity(sections.len()); // copy: not block data (the sections' offsets)
+        let mut at = Vec::with_capacity(sections.len());
         let mut end = BODY_AT;
         for s in sections {
             // Each section's header past the last one's rows, 64-aligned.

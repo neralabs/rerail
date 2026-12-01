@@ -375,7 +375,6 @@ impl AtomsW {
     }
 
     fn append_raw(r: &AtomsRoot, raw: &Raw, s: &str, h: u64) -> Option<u32> {
-        // copy: derived (an interned string, written once into the atoms)
         Self::append_raw_by(r, raw, s.len(), h, |to| to.copy_from_slice(s.as_bytes()))
     }
 

@@ -146,7 +146,7 @@ impl Src<'_> {
     fn read(&self, c: usize, at: At<'_>, out: &mut [i64]) {
         match (self, at) {
             (Src::Cols { raw, n }, At::From(r)) => {
-                // copy: memory hierarchy: a pass's chunk of values into its registers' buffer.
+                // A pass's chunk of values into its registers' buffer.
                 out.copy_from_slice(&raw[c * n + r..c * n + r + out.len()])
             }
             (Src::Cols { raw, n }, At::Rows(rows)) => {
@@ -256,7 +256,7 @@ impl crate::col::Vals for JobVals<'_> {
         match self {
             JobVals::Part(p) => crate::col::Vals::read(p, from, out),
             JobVals::Made(v) => {
-                // copy: memory hierarchy: a pass's chunk of values into its registers' buffer.
+                // A pass's chunk of values into its registers' buffer.
                 out.copy_from_slice(&v[from..from + out.len()])
             }
         }
@@ -1057,7 +1057,6 @@ mod tests {
         let spec = Spec { widths: vec![8; 2], sort: Some(0), indexes: vec![vec![0]], min_log: 0 };
         let p = crate::scratch::with(|s| {
             let c = s.take::<i64>(6000);
-            // copy: not block data (the test's rows, as the input a writer hands)
             c.copy_from_slice(&columns(&rows));
             let p = prepare(s, c, 3000, 2, &spec, None, Order::Column);
             assert!(p.in_order, "nothing sorted");
@@ -1104,7 +1103,6 @@ mod tests {
         let block = Block::anon(kind::KEPT, 64 << 20);
         crate::scratch::with(|s| {
             let c = s.take::<i64>(2 * n);
-            // copy: load (the test's rows into the scratch the pack reads)
             c.copy_from_slice(&columns(&rows));
             let p = prepare(s, c, n, 2, &spec(2), None, Order::Column);
             assert!(p.in_order);
@@ -1134,7 +1132,6 @@ mod tests {
             // In an order on both columns, the second relative and searched within its first column's range.
             let both = Spec { sort: Some(0), ..spec(2) };
             let c = s.take::<i64>(2 * n);
-            // copy: load (the test's rows into the scratch the pack reads)
             c.copy_from_slice(&columns(&rows));
             let held = Block::anon(kind::KEPT, 64 << 20);
             let (pb, _) = prepare(s, c, n, 2, &both, None, Order::Column).place_in(&held);

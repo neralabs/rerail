@@ -60,8 +60,8 @@ impl Pieces for Par {
             each(0..n, 0);
             return;
         }
-        let counts = over_pieces(true, n, count); // copy: not block data (the host's sums of its pieces' counts)
-        let first: Vec<usize> = counts.iter().scan(0, |at, &k| Some(std::mem::replace(at, *at + k))).collect(); // copy: not block data (as `counts`)
+        let counts = over_pieces(true, n, count);
+        let first: Vec<usize> = counts.iter().scan(0, |at, &k| Some(std::mem::replace(at, *at + k))).collect();
         over_pieces(true, n, |r| each(r.clone(), first[r.start / PIECE]));
     }
 }
@@ -157,13 +157,13 @@ pub trait IntColW {
             (*this).rmin = e.rmin;
             if e.tag != CONST {
                 let d: *mut u64 = block.alloc_t(e.data.len());
-                // copy: derived: the column's encoding, as `encode` made it, written once into its block.
+                // The column's encoding, as `encode` made it, written once into its block.
                 std::ptr::copy_nonoverlapping(e.data.as_ptr(), d, e.data.len());
                 block.span(&raw const (*this).data, d, e.data.len());
             }
             if !e.runs.is_empty() {
                 let r: *mut u64 = block.alloc_t(e.runs.len());
-                // copy: derived: its runs, the same.
+                // Its runs, the same.
                 std::ptr::copy_nonoverlapping(e.runs.as_ptr(), r, e.runs.len());
                 block.span(&raw const (*this).runs, r, e.runs.len());
             }

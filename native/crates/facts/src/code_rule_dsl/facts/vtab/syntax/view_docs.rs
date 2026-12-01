@@ -59,7 +59,6 @@ impl ViewEntry {
             let named: Vec<&str> = (0..n).map(|c| dialect.atom_name(f.code_entry(c as u32).0)).collect();
             let interned = atoms.intern_all(&named).expect("the store's atoms intern the kinds' names");
             Cells::build(block, n.max(1), |out| {
-                // copy: derived (the names' atoms, interned here: the tape holds the codes, not their names' atoms)
                 out[..n].copy_from_slice(&interned[..n]);
                 n
             })
@@ -69,7 +68,6 @@ impl ViewEntry {
         // (`Locs::place`), the table the `Loc` views read.
         let placed = Self::locs(p).and_then(|x| x.host.as_ref()).filter(|(_, place)| matches!(place, Placement::Mapped { .. })).map(|(_, place)| {
             let n = p.locs() as usize;
-            // copy: derived (each position's host span, computed once from the guest's placement; no block holds it)
             Cells::build(block, n.max(1), |out| {
                 for (l, o) in out.iter_mut().enumerate().take(n) {
                     let [s, e] = place.host(p.span(l as u32));
@@ -79,8 +77,6 @@ impl ViewEntry {
             })
             .expect("a batch's block holds its entries")
         });
-        // copy: derived (an embedder's program's segments, as the reads find them: `SegmentMap::words`, written once
-        // in the batch's block beside the entry)
         let segments = Self::locs(p).and_then(|x| match &x.host {
             Some((_, Placement::Segments(map))) => Some(
                 Cells::build(block, (map.words().count() * 5).max(1), |out| {
@@ -96,7 +92,6 @@ impl ViewEntry {
         // SPIKE (shared strata work, A): each numbered node's tape node and id's low bits, by local id, one walk.
         let node_table = (std::env::var("RERAIL_SPIKE_NODE_TABLE").as_deref() != Ok("off") && p.len() > 0).then(|| {
             let n = p.len() as usize;
-            // copy: derived (each node's tape node and id low, computed once from the numbering)
             Cells::build(block, n, |out: &mut [[u32; 2]]| {
                 for (l, x, low) in super::granules::ids(p.table(), p.ranks(), super::ranks::Item::Node, p.len()) {
                     out[l as usize] = [x, if p.defs.is_none() { l } else { low }];
@@ -110,7 +105,6 @@ impl ViewEntry {
             let num = p.ranks().numbering();
             // SAFETY: the projection's numbering, read as every read of it.
             let places = unsafe { num.own_places() };
-            // copy: derived (each node's number by its id's place, computed once from the numbering)
             Cells::build(block, places.max(1), |out: &mut [u32]| unsafe { num.own_numbers(out) })
                 .expect("a batch's block holds its entries")
         });

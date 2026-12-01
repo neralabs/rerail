@@ -64,12 +64,12 @@ impl HouseP {
             return None;
         }
         let mut b = [0u8; <HouseP as crate::Params>::SIZE];
-        b[..8].copy_from_slice(&places_at.to_ne_bytes()); // copy: not block data (a launch's params)
-        b[8..12].copy_from_slice(&head.to_ne_bytes()); // copy: not block data (a launch's params)
+        b[..8].copy_from_slice(&places_at.to_ne_bytes());
+        b[8..12].copy_from_slice(&head.to_ne_bytes());
         for k in 0..MAX_BLOCKS {
             let (id, at) = blocks.get(k).copied().unwrap_or((NONE, 0));
-            b[16 + 8 * k..20 + 8 * k].copy_from_slice(&id.to_ne_bytes()); // copy: not block data (a launch's params)
-            b[20 + 8 * k..24 + 8 * k].copy_from_slice(&at.to_ne_bytes()); // copy: not block data (a launch's params)
+            b[16 + 8 * k..20 + 8 * k].copy_from_slice(&id.to_ne_bytes());
+            b[20 + 8 * k..24 + 8 * k].copy_from_slice(&at.to_ne_bytes());
         }
         Some(b)
     }
@@ -93,7 +93,7 @@ pub fn names_bytes(n: usize) -> usize {
 /// Item `i`'s name, in the names block.
 pub fn name(names: &[u8], i: usize) -> [u8; 32] {
     let mut out = [0u8; 32];
-    out.copy_from_slice(&names[BODY_AT + STRIDE * i..BODY_AT + STRIDE * i + 32]); // copy: memory hierarchy (a name's 32 bytes into registers)
+    out.copy_from_slice(&names[BODY_AT + STRIDE * i..BODY_AT + STRIDE * i + 32]);
     out
 }
 
@@ -137,24 +137,24 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     let full = bytes.len() / 64;
     for k in 0..full {
         let mut b = [0u8; 64];
-        b.copy_from_slice(&bytes[64 * k..64 * k + 64]); // copy: memory hierarchy (a SHA-256 block's bytes into registers)
+        b.copy_from_slice(&bytes[64 * k..64 * k + 64]);
         compress(&mut h, &b);
     }
     // The tail, its 0x80, zeros, and the length in bits: one block or two.
     let rest = &bytes[64 * full..];
     let mut tail = [0u8; 128];
-    tail[..rest.len()].copy_from_slice(rest); // copy: derived (the message's padding block)
+    tail[..rest.len()].copy_from_slice(rest);
     tail[rest.len()] = 0x80;
     let blocks = if rest.len() + 9 <= 64 { 1 } else { 2 };
-    tail[64 * blocks - 8..64 * blocks].copy_from_slice(&((bytes.len() as u64) * 8).to_be_bytes()); // copy: derived (the message's padding: its length in bits)
+    tail[64 * blocks - 8..64 * blocks].copy_from_slice(&((bytes.len() as u64) * 8).to_be_bytes());
     for k in 0..blocks {
         let mut b = [0u8; 64];
-        b.copy_from_slice(&tail[64 * k..64 * k + 64]); // copy: memory hierarchy (a SHA-256 block's bytes into registers)
+        b.copy_from_slice(&tail[64 * k..64 * k + 64]);
         compress(&mut h, &b);
     }
     let mut out = [0u8; 32];
     for (c, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
-        c.copy_from_slice(&v.to_be_bytes()); // copy: derived (the digest's bytes)
+        c.copy_from_slice(&v.to_be_bytes());
     }
     out
 }
@@ -193,7 +193,7 @@ fn hash(c: &mut Ctx<'_, '_, '_>, t: Tile) {
         };
         let name = sha256(&table.block(block).expect("a blob's block, reached through the table")[at..at + len]);
         let ([], [names]) = c.views([], [NAMES]);
-        names[BODY_AT + STRIDE * i..BODY_AT + STRIDE * i + 32].copy_from_slice(&name); // copy: derived (a blob's name, written where it is computed)
+        names[BODY_AT + STRIDE * i..BODY_AT + STRIDE * i + 32].copy_from_slice(&name);
     }
 }
 

@@ -335,7 +335,7 @@ pub struct LayerSpec {
 impl LayerSpec {
     fn of(widths: &[u32], sort: Option<u16>, n: usize) -> LayerSpec {
         let mut w = [0; MAX_COLS];
-        // copy: not block data: the layer's column widths, its spec.
+        // The layer's column widths, its spec.
         w[..widths.len()].copy_from_slice(widths);
         LayerSpec { widths: w, arity: widths.len(), sort, keys: [[0; MAX_KEY]; MAX_IX + 1], key_len: [0; MAX_IX + 1], nkeys: 0, min_log: one_chunk(n) }
     }

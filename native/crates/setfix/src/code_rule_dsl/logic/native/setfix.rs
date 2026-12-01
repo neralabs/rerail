@@ -1257,7 +1257,7 @@ impl Rel {
         let (dead, cap, level, data) = (&self.dead, self.cap, &self.level, &self.data);
         let gone = |id: u32| is_dead(dead, id) || (cap != u32::MAX && level.get(id as usize).is_some_and(|&l| l >= cap));
         let check = &mut self.keyed[i];
-        // copy: not block data: one key's values at a time, what the map's hash reads.
+        // One key's values at a time, what the map's hash reads.
         let mut key = [0i64; MAX_KEY];
         let mut broken = false;
         for id in from..to {
@@ -7599,7 +7599,7 @@ impl InRel {
     /// a version. Only a frame's delta is made from it (`plan::Delta::rows`): the rows are that frame's bytes, written
     /// to the store, not a change kept in memory, so they are not counted as copied (0364 R2).
     pub fn version_delta(&self) -> Option<(Vector<i64>, Vector<i64>)> {
-        // copy: derived: a frame's delta rows, written to the store, not kept (0364 R2)
+        // A frame's delta rows, written to the store, not kept (0364 R2)
         let rows_of = |ids: Vector<u32>| ids.into_iter().fold(Vector::new(), |mut v, id| { v.extend_from_slice(&self.row(id as usize)); v });
         Some((rows_of(self.version_ids(Ver::Plus)?), rows_of(self.version_ids(Ver::Minus)?)))
     }
@@ -7715,12 +7715,12 @@ impl InRel {
     fn delta_from(&self, at: usize, n: usize) -> Option<(Vector<i64>, Vector<i64>)> {
         match &self.from {
             Some(Origin::Based { at: a, n: n0, .. }) if *a == at && *n0 == n => {
-                // copy: derived: a test's delta rows (0364)
+                // A test's delta rows (0364)
                 let rows_of = |ids: Vector<u32>| { crate::code_rule_dsl::logic::run::shape::rows_copied(ids.len()); ids.into_iter().fold(rerail_blocks::vector::Vector::new(), |mut v, id| { v.extend_from_slice(&self.row(id as usize)); v }) };
                 Some((rows_of(self.version_ids(Ver::Plus)?), rows_of(self.version_ids(Ver::Minus)?)))
             }
             Some(Origin::Compacted { at: a, old_n, kept, removed, .. }) if *a == at && *old_n == n => {
-                // copy: derived: a test's delta, the rows added since (0364)
+                // A test's delta, the rows added since (0364)
                 let added = (*kept..self.n).filter(|&id| !is_dead(&self.dead, id as u32)).fold(rerail_blocks::vector::Vector::new(), |mut v, id| { v.extend_from_slice(&self.row(id)); v });
                 crate::code_rule_dsl::logic::run::shape::rows_copied(added.len() / self.k.max(1) + removed.len() / self.k.max(1));
                 Some((added, removed.clone()))
@@ -7764,7 +7764,7 @@ impl InRel {
         // A view's rows read through it where they lie (a kept relation bound in place, decision 0456 step 6).
         if self.view.is_some() {
             let hi = hi.min(self.len());
-            // copy: not block data: a batch of a view's values handed to the reader, never kept.
+            // A batch of a view's values handed to the reader, never kept.
             let mut buf: Vector<i64> = rerail_blocks::vector::Vector::with_capacity(LIVE_BATCH.min(hi.saturating_sub(lo)) * k);
             let mut id = lo;
             while id < hi {
@@ -7802,7 +7802,7 @@ impl InRel {
     pub fn live_rows(&self) -> Option<Vector<i64>> {
         if self.view.is_some() {
             let mut out = rerail_blocks::vector::Vector::with_capacity(self.len() * self.k);
-            // copy: load: a view's rows for a caller that takes them flat.
+            // A view's rows for a caller that takes them flat.
             self.each_live_batch(0, self.len(), |b| out.extend_from_slice(b))?;
             return Some(out);
         }
@@ -8768,7 +8768,7 @@ fn held_inverses(steps: &[Step], is_empty: impl Fn(i64) -> bool) -> Vec<Edit> {
 pub struct JoinRule {
     pub plan: Section<steps::Plan>,
     pub counts: Vector<[Count; 2]>,
-    // copy: not block data: per step, its count table's run state (flags, the table once built), no plan data.
+    // Per step, its count table's run state (flags, the table once built), no plan data.
     forms: Vec<table::StepForm>,
     /// Rows passed over by a factored step (`factored`): counted in `counts` as joined, not walked.
     pub passed_over: Count,
@@ -12152,11 +12152,10 @@ pub mod posted_tests {
     fn a_views_mark_finds_it_unchanged_over_its_source() {
         let source = |rows: i64| {
             let mut input = Rel::new("kind", b"ii");
-            for i in 0..rows { input.push(&[i, i % 5]); } // copy: not block data (a test's input rows)
+            for i in 0..rows { input.push(&[i, i % 5]); }
             Derived::source(Arc::new(InRel::moved(input)), None)
         };
         let viewing = |src: &Arc<dyn crate::code_rule_dsl::facts::vtab::Source>| {
-            // copy: not block data (the test's relation under the view, its source's rows).
             let flat: Vector<i64> = (0..src.len()).flat_map(|r| [0, 1].map(|c| src.value(r, c))).collect();
             let n = flat.len() / 2;
             let mut v = Arc::into_inner(InRel::from_flat(flat, n, vec![b'i'; 2])).expect("a new relation");
@@ -12539,7 +12538,7 @@ pub mod posted_tests {
         let change = new.delta_ids_since_mark(&mark).expect("started from the view");
         assert_eq!(change.counts(), (0, 1), "since its mark: one row added, none gone");
         let mut added = Vec::new();
-        change.each(1, &mut |r| added.extend_from_slice(r)); // copy: not block data (the test's expected rows)
+        change.each(1, &mut |r| added.extend_from_slice(r));
         assert_eq!(added, vec![4, 40]);
     }
 
@@ -12719,7 +12718,7 @@ pub mod posted_tests {
     fn a_derived_inputs_key_of_one_row_is_measured() {
         let made = |rows: &[[i64; 3]]| {
             let mut r = Rel::new("r", b"iii");
-            for row in rows { r.push(row); } // copy: not block data (a test's input rows)
+            for row in rows { r.push(row); }
             Arc::new(InRel::moved(r))
         };
         let unique = made(&[[1, 10, 100], [2, 20, 200], [3, 30, 300]]);

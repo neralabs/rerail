@@ -214,7 +214,7 @@ impl DocSet {
     /// to name (`read_all`). `None` where the journal cannot say: every document is then the caller's to read.
     pub fn read_changed(&mut self, bench: &mut Bench, leaves: &mut LeavesW, atoms: Atoms, module: &dyn Fn(&str) -> String) -> Result<Option<Vec<Doc>>, String> {
         let Some(named) = self.world.changed() else { return Ok(None) };
-        let mut held = Vec::new(); // copy: derived (the changed documents' paths and modules)
+        let mut held = Vec::new();
         for p in named {
             let Some(path) = p.to_str() else { continue };
             if self.row_at(bench, atoms, path)?.is_some() {
@@ -233,7 +233,7 @@ impl DocSet {
     /// its new row added (one `replace_rows`). An unchanged document is the identity; the read's writes are committed
     /// once. So a read of the set costs its launches in what changed, not in how many documents it holds (P1).
     pub fn read_all(&mut self, bench: &mut Bench, leaves: &mut LeavesW, atoms: Atoms, docs: &[(&str, &str)]) -> Result<Vec<Doc>, String> {
-        let mut named = Vec::with_capacity(docs.len()); // copy: derived (the load δ's asks)
+        let mut named = Vec::with_capacity(docs.len());
         for &(path, module) in docs {
             let kept = self.row_at(bench, atoms, path)?;
             let d = match &kept {
@@ -246,8 +246,8 @@ impl DocSet {
             let Bench { ops, dir, blobs, .. } = &mut *bench;
             (Load { at: Reach { world: &mut self.world, ops, dir, blobs }, named: &named }).answer_all(leaves)?
         };
-        let mut out = Vec::with_capacity(docs.len()); // copy: not block data (the documents read)
-        let mut rows = Vec::new(); // copy: derived (the set's new rows, the answers)
+        let mut out = Vec::with_capacity(docs.len());
+        let mut rows = Vec::new();
         for (a, answer) in named.iter().zip(answers) {
             let source = match answer {
                 Answer::Blob(s) => s,
@@ -295,7 +295,7 @@ impl DocSet {
     fn commit_read(&mut self, bench: &mut Bench, leaves: &mut LeavesW, tape: Option<BlockId>) -> Result<(), String> {
         let Bench { ops, dir, blobs, .. } = &mut *bench;
         let w = &mut self.world;
-        let mut items: Vec<(&mut Trace, BlockId)> = Vec::new(); // copy: not block data (the traces to commit)
+        let mut items: Vec<(&mut Trace, BlockId)> = Vec::new();
         let _ = leaves;
         // Each trace's rows: those the host gave (their change `replace_rows`', B6: one wide launch of every trace's)
         // or those a producer wrote; a runs block nothing began commits nothing (`commit_wide`).
@@ -385,7 +385,7 @@ fn answered(dir: &Directory, parts: &Parts) -> Result<Vec<i64>, String> {
         return Ok(Vec::new());
     }
     let l = dir.read("a parts block's answer", &[parts.id()])?;
-    Ok(rerail_delta_twins::drop::parts(l.block(0)).collect()) // copy: derived (the run's answer)
+    Ok(rerail_delta_twins::drop::parts(l.block(0)).collect())
 }
 
 /// Where a run left each trace it read or wrote (B§8's `Pins`): the document set's head, L1's outputs' heads, its
@@ -432,7 +432,7 @@ impl Pins {
             }
         })?;
         // Its references, each head's body: written by `refs` (AD-003 A4).
-        let heads: Vec<(BlockId, usize)> = self.heads().flatten().map(|h| (h, BODY_AT)).collect(); // copy: not block data (the host's list of the run's heads)
+        let heads: Vec<(BlockId, usize)> = self.heads().flatten().map(|h| (h, BODY_AT)).collect();
         ops.refer(dir, id, &heads)?;
         dir.freeze(id)?;
         Ok(id)
@@ -497,13 +497,13 @@ impl Asked {
             return Ok(a.clone());
         }
         let found = Asked::launch(bench, asks, named)?;
-        docs.asked_at = Some((head, named.to_vec(), found.clone())); // copy: not block data (the host's own record)
+        docs.asked_at = Some((head, named.to_vec(), found.clone()));
         Ok(found)
     }
 
     fn launch(bench: &mut Bench, asks: Option<&Trace>, named: &[i64]) -> Result<Asked, String> {
         let shape = crate::contract::asks_shape().encode()?;
-        let rows: Vec<(Vec<i64>, i32)> = named.iter().map(|&k| (vec![k], 1)).collect(); // copy: not block data (the host's own names, entering the plan)
+        let rows: Vec<(Vec<i64>, i32)> = named.iter().map(|&k| (vec![k], 1)).collect();
         let plan = crate::plan::Plan::write(&bench.ops, &mut bench.dir, &[crate::plan::Section { tag: crate::plan::Tag::Asked, shape, rows: &rows }])?;
         let head = asks.and_then(Trace::head);
         let held = match (asks, head) {
@@ -689,7 +689,7 @@ pub fn boot_chain_touched(bench: &mut Bench, base: &std::path::Path, versions: &
     let mut inst = Instance::new(&L1, &mut bench.dir)?;
     let mut docs = DocSet::new(world, &bench.dir, None, None)?;
     let (mut last, mut text): (Option<Pins>, Option<&str>) = (None, None);
-    let mut out = Vec::with_capacity(versions.len()); // copy: not block data (the chain's runs)
+    let mut out = Vec::with_capacity(versions.len());
     for (k, &v) in versions.iter().enumerate() {
         if text != Some(v) || touched.contains(&k) {
             std::fs::write(root.join(PATH), v).map_err(|e| e.to_string())?;
@@ -798,7 +798,7 @@ pub fn l0_edit_chain(bench: &mut Bench, base: &std::path::Path, wants: bool) -> 
         vec![Some(&l0), None, Some(&added), Some(&changed), None, Some(&removed), Some(&l0)]
     };
     let count = |dir: &Directory| Global { block: atoms.0, count: u64::from(atoms.count(dir)) };
-    let (mut heads, mut globals) = (vec![vec![None]], vec![vec![count(&bench.dir)]]); // copy: not block data (the chain's states)
+    let (mut heads, mut globals) = (vec![vec![None]], vec![vec![count(&bench.dir)]]);
     for (k, e) in chain.into_iter().enumerate() {
         if let Some(text) = e {
             std::fs::write(root.join(L0_PATH), text).map_err(|e| e.to_string())?;

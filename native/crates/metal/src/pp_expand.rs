@@ -317,7 +317,6 @@ impl Layout {
             assert!(l.groups.is_empty(), "a batch joined of rounds from the roots");
             lay.nodes.extend(l.nodes.iter().map(|n| PpNode { file: n.file + files, parent: if n.parent == NO_PARENT { NO_PARENT } else { n.parent + i0 }, pdir: n.pdir, depth: n.depth, unit: u }));
             lay.table.extend(l.table.iter().map(|&(_, k, f)| (u, k, if f == NOT_FOUND { f } else { f + files })));
-            // copy: not block data (the files' search entries, configuration input, joined on the host)
             lay.found_by.extend_from_slice(&l.found_by[..n_files]);
             lay.file_literals.extend(l.file_literals[..n_files].iter().cloned());
             lay.name_literals.extend(l.name_literals[..n_files].iter().cloned());
@@ -989,7 +988,6 @@ impl Vis {
         let words = |b: &Buf, n: usize| unsafe { std::slice::from_raw_parts(b.host().cast::<u32>(), n).to_vec() };
         // SAFETY: as above.
         let nodes = unsafe { std::slice::from_raw_parts(self.nodes.host().cast::<PpNode>(), ni).to_vec() };
-        // copy: not block data (P1's settled state, the next round's input: decision 0613 §3)
         Tree { nodes, entered: words(&self.live, ni), groups: words(&self.p1_ga, nq) }
     }
 
@@ -1024,7 +1022,6 @@ impl Vis {
         let mut out: Vec<Request> = raw
             .iter()
             .map(|q| {
-                // copy: not block data (a request's name, the host's search key: decision 0467 §1)
                 // SAFETY: the device finished; a request's name lies within the names' room.
                 let (at, n) = ((q[3] as usize).min(self.rn_cap as usize), q[4] as usize);
                 let name = unsafe { std::slice::from_raw_parts(self.rnames.host().add(at), n.min(self.rn_cap as usize - at)).to_vec() };

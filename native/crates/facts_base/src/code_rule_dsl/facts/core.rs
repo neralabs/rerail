@@ -1058,7 +1058,7 @@ impl<'a> FactsIn<'a> {
             let set: CodeSet<'_> = match codes {
                 Codes::Kind(code) if code == ERROR_SYMBOL => {
                     for s in [table.of_kind(code), table.errors(), table.of_kind(0)] {
-                        // copy: derived: the union of three of the table's sets, written once as ERROR's.
+                        // The union of three of the table's sets, written once as ERROR's.
                         made.extend_from_slice(s.numbers().unwrap_or_default());
                     }
                     made.sort_unstable();

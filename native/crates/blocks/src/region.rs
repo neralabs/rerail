@@ -164,14 +164,12 @@ impl DeviceCopy {
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl Mirror for DeviceCopy {
     /// Transferred by the device's queue, and waited for: the work after it on `fence` reads it whole.
-    // copy: load (the block's bytes into its device's own memory: the memory hierarchy, 0353)
     fn upload(&self, host: &[u8], _fence: &Fence) {
         assert!(host.len() <= self.len, "a block's copy holds its bytes");
         let mut q = rerail_device::device::ComputeQueue::new(&self.shared.queue);
         q.enqueue_copy_from_host(&self.buffer, 0, host);
         q.flush().await_().unwrap_or_else(|e| panic!("a block's upload to its device copy: {e}"));
     }
-    // copy: load (the device's bytes back into the block's own, the range asked: 0440 §7.2)
     fn download(&self, at: usize, host: &mut [u8]) {
         assert!(at + host.len() <= self.len, "a block's copy holds its bytes");
         rerail_device::device::copy_to_host_sync(&self.shared.device, &self.shared.queue, &self.buffer, at as u64, host).unwrap_or_else(|e| panic!("a block's download from its device copy: {e}"));
@@ -185,7 +183,6 @@ impl Mirror for DeviceCopy {
     fn capacity(&self) -> usize {
         self.len
     }
-    // copy: load (a block's copy moved to a larger buffer on its device, as its capacity grew: one copy still)
     fn grown(&self, len: usize) -> Option<Box<dyn Mirror>> {
         let bigger = DeviceCopy::new(self.shared, len);
         let mut q = rerail_device::device::ComputeQueue::new(&self.shared.queue);
@@ -737,7 +734,7 @@ impl Region {
                 // The domain's copy is behind: the transfer runs first on the same command buffer, of all the copy
                 // holds (a kernel reads its block's bytes within its capacity, past its used bytes too).
                 // SAFETY: no CPU write is live (checked above); the bytes are the region's.
-                // copy: memory hierarchy: the domain's image of the region, made current before its command.
+                // The domain's image of the region, made current before its command.
                 m.upload(unsafe { std::slice::from_raw_parts(top.bytes(), self.copy_len(&**m)) }, fence);
                 a.set_in(domain, latest);
             }

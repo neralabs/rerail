@@ -504,7 +504,7 @@ fn r5_a_ring_that_loses_its_entry_loses_every_row_it_held() {
 /// R2 past θ: with θ 0 the ring's stratum is derived again; its kept rows have levels and the derive's rows none
 /// (O125's `cls_q`). It is still made a version of its kept rows in place, its levels dropped as a derive resets them:
 /// no row is copied to state its change. A session's runs are its store's (t33 step 3), and a kept entry that keeps
-/// its rows' levels is read in with them (`kept_read::Entry::rel_as`, 0353's `copy: load`) until its levels are read
+/// its rows' levels is read in with them (`kept_read::Entry::rel_as`, a load) until its levels are read
 /// where they lie.
 #[test]
 #[ignore = "R2: a kept entry's levels are read in with its rows (kept_read::Entry::rel_as, 0353 copy) until they are read in place (0401 step 7)"]

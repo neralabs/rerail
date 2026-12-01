@@ -301,7 +301,7 @@ pub struct Memo {
     /// nothing the planner reads writes nothing.
     written: Overlay<[u64; 2], u64>,
     /// Proposals a one-shot process holds until its run ends (`propose`, `drain`): its line, orders, walked work.
-    // copy: not block data: the sections' handles, in the order they came.
+    // The sections' handles, in the order they came.
     held: Vec<(PlanKey, Arc<Section<Vec<Proposal>>>, Option<f64>)>,
     /// A device stage's rows out per row of its input's space, by rule (its spec's hash) and stage, as last filed:
     /// its next run's space is guessed from it (decision 0478 step 7, was the device's thread-local `GROWTH`).
@@ -323,7 +323,7 @@ impl Memo {
     /// Line `key`'s note, `f` applied: decoded, changed and encoded again; made where it has none.
     fn edit<R>(&mut self, key: PlanKey, f: impl FnOnce(&mut Note) -> R) -> R {
         let k = pk(key);
-        // copy: derived: a note decoded to be written again, as a plan rewritten is (decision 0628 §4).
+        // A note decoded to be written again, as a plan rewritten is (decision 0628 §4).
         let mut n = self.notes.get(&k).map_or_else(Note::default, |s| Note::decode(s.get(), &Names::NONE));
         let r = f(&mut n);
         if self.notes.insert(k, Arc::new(Section::of(&n))).is_none() {
@@ -664,7 +664,7 @@ pub fn note(key: &PlanKey) -> Option<Note> {
     if !joins().noted.load(Relaxed) {
         return None;
     }
-    // copy: derived: a test's decoded note.
+    // A test's decoded note.
     read(|m| m.note(key).map(|n| Note::decode(n, &Names::NONE)))
 }
 
@@ -1398,7 +1398,7 @@ impl Drop for TakeHeld {
         let held = joins();
     let mut m = held.memo.write();
         for (key, orders, walked) in std::mem::take(&mut m.held) {
-            // copy: derived: the held orders decoded into the note that takes them.
+            // The held orders decoded into the note that takes them.
             take_proposals(&mut m, key, Vec::<Proposal>::decode(orders.get(), &Names::NONE), walked);
         }
     }
@@ -1543,7 +1543,7 @@ pub fn of_exact_row(ints: &[i64], rel: &str, cols: &str, c: [i64; 2]) -> Option<
 }
 
 /// The memo's notes for the store: each line's key and its note, as the memo holds it.
-// copy: not block data: the notes' handles.
+// The notes' handles.
 pub type Stored = Vec<(PlanKey, Arc<Section<Note>>)>;
 
 /// The store's notes, read: each note, its exact statistics, and the columns they raised.
@@ -1551,7 +1551,7 @@ pub type Loaded = (Vec<(PlanKey, Note)>, Vec<(PlanKey, u64, Sig, [i64; 2])>, Vec
 
 /// A stored note's exact statistics: `(key, rule, statistic, counts)`.
 pub fn exact_of(key: PlanKey, n: &ArchivedNote) -> Vec<(PlanKey, u64, Sig, [i64; 2])> {
-    // copy: derived: the statistics decoded for the store's rows.
+    // The statistics decoded for the store's rows.
     Vec::<(Sig, [i64; 2])>::decode(&n.exact, &Names::NONE).into_iter().map(|(s, c)| (key, n.rule, s, c)).collect()
 }
 

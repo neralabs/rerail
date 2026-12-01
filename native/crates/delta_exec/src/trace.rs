@@ -332,8 +332,8 @@ impl Trace {
         }
         // A runs block nothing began holds no pair (AD-003 A4: its first writer begins it; the directory's record, no
         // read): its trace's commit is the identity, and nothing is launched for it.
-        let mut live: Vec<(&mut Trace, BlockId)> = Vec::with_capacity(items.len()); // copy: not block data (the traces committed)
-        let mut index: Vec<usize> = Vec::with_capacity(items.len()); // copy: not block data (each live item's place)
+        let mut live: Vec<(&mut Trace, BlockId)> = Vec::with_capacity(items.len());
+        let mut index: Vec<usize> = Vec::with_capacity(items.len());
         for (i, (t, r)) in items.iter_mut().enumerate() {
             if dir.begun(*r) {
                 live.push((&mut **t, *r));
@@ -348,10 +348,10 @@ impl Trace {
         let items = &mut live[..];
         // Each runs block's room, its pairs' bound, as its maker noted it (`open_runs`): the new layer is made from it,
         // and nothing is read (AD-002). A runs block that outgrew its room is `consolidate`'s to refuse.
-        let sizes: Vec<usize> = items.iter().map(|(_, r)| dir.noted(*r)).collect(); // copy: not block data (each runs block's room)
+        let sizes: Vec<usize> = items.iter().map(|(_, r)| dir.noted(*r)).collect();
         // Each trace's launch: its runs, the new layer's block over its head, control, and the scratch slot.
-        let mut slots: Vec<[BlockId; 4]> = Vec::with_capacity(items.len()); // copy: not block data (the launches' slots)
-        let mut params: Vec<[u8; ConsolidateP::SIZE]> = Vec::with_capacity(items.len()); // copy: not block data (the launches' params)
+        let mut slots: Vec<[BlockId; 4]> = Vec::with_capacity(items.len());
+        let mut params: Vec<[u8; ConsolidateP::SIZE]> = Vec::with_capacity(items.len());
         let made = (|| {
             for ((t, runs), &n) in items.iter().zip(&sizes) {
                 let out = dir.make_placed(t.shape.placement, kind::FACTS, out_bytes(n), layer_room(&t.shape, n))?;
@@ -366,7 +366,7 @@ impl Trace {
             Ok::<_, String>(())
         })();
         let run = made.and_then(|()| {
-            let wide: Vec<(&[BlockId], &[u8])> = slots.iter().zip(&params).map(|(s, p)| (&s[..], &p[..])).collect(); // copy: not block data (the launch's instances)
+            let wide: Vec<(&[BlockId], &[u8])> = slots.iter().zip(&params).map(|(s, p)| (&s[..], &p[..])).collect();
             ops.run_wide(dir, &CONSOLIDATE, &wide, tiling)
         });
         // The validation mode (each launch run alone): the δ pairs the commit took in, the change its merges are
@@ -380,12 +380,12 @@ impl Trace {
         }
         // Each geometric trace's merge, queued after its commit and gated on its control's due words: its room the
         // most the merged rows can be, the new layer's and every layer's below it (the host's own record).
-        let mut merges: Vec<Option<[BlockId; 4]>> = vec![None; slots.len()]; // copy: not block data (the merges' slots)
+        let mut merges: Vec<Option<[BlockId; 4]>> = vec![None; slots.len()];
         let merged = run.and_then(|()| {
             for s in &slots {
                 dir.freeze(s[1])?;
             }
-            let mut mparams: Vec<[u8; MergeP::SIZE]> = Vec::new(); // copy: not block data (the merges' params)
+            let mut mparams: Vec<[u8; MergeP::SIZE]> = Vec::new();
             for (i, ((t, _), s)) in items.iter().zip(&slots).enumerate() {
                 if t.roll != RollUp::Geometric || t.head.is_none() {
                     continue;
@@ -397,7 +397,7 @@ impl Trace {
                 MergeP { head: s[1].0, count: 0, below: NONE, below_at: BODY_AT as u32, gate: 1 }.write(&mut p);
                 mparams.push(p);
             }
-            let wide: Vec<(&[BlockId], &[u8])> = merges.iter().flatten().zip(&mparams).map(|(s, p)| (&s[..], &p[..])).collect(); // copy: not block data (the launch's instances)
+            let wide: Vec<(&[BlockId], &[u8])> = merges.iter().flatten().zip(&mparams).map(|(s, p)| (&s[..], &p[..])).collect();
             if wide.is_empty() {
                 return Ok(());
             }
@@ -405,7 +405,7 @@ impl Trace {
         });
         // Outgrown: each runs block whose commit refused it for its room, and the room its writers needed (the
         // refusal's answer: its control's code, its runs' claims).
-        let mut rooms: Vec<(usize, usize)> = Vec::new(); // copy: not block data (the reruns' rooms)
+        let mut rooms: Vec<(usize, usize)> = Vec::new();
         if merged.is_err() {
             for (j, s) in slots.iter().enumerate() {
                 let Ok(l) = dir.read("a refused commit's answer", &[s[2], s[0]]) else { continue };
@@ -625,7 +625,7 @@ impl Trace {
         assert!(self.given.first().is_none_or(|(k, _)| k.len() == key.len()), "a trace's given rows share one key length");
         match self.given.iter_mut().find(|(k, _)| k == key) {
             Some(g) => g.1 = row,
-            None => self.given.push((key.to_vec(), row)), // copy: not block data (the host's own rows, entering the plan)
+            None => self.given.push((key.to_vec(), row)),
         }
     }
 
@@ -646,7 +646,7 @@ impl Trace {
             return Err("a trace both written and given rows in one run".into());
         }
         let given = std::mem::take(&mut self.given);
-        self.from_given = Some(given.clone()); // copy: not block data (the host's own rows, its record of them)
+        self.from_given = Some(given.clone());
         let key = given[0].0.len();
         let arity = self.shape.arity();
         // A row taken out enters as its key, -1: its key's rows go and none comes.
@@ -656,7 +656,7 @@ impl Trace {
                 Some(r) => (r.to_vec(), 1),
                 None => (k.iter().copied().chain(std::iter::repeat(0)).take(arity).collect(), -1),
             })
-            .collect(); // copy: not block data (the host's own rows, entering the plan)
+            .collect();
         let plan = crate::plan::Plan::write(ops, dir, &[crate::plan::Section { tag: crate::plan::Tag::Given, shape: self.shape, rows: &rows }])?;
         let runs = self.open(dir, 2 * rows.len());
         let at = plan.at(crate::plan::Tag::Given).expect("the section just written");
@@ -674,14 +674,14 @@ impl Trace {
     /// (`None`: none given).
     pub fn given_runs_wide(ops: &Runner, dir: &mut Directory, traces: &mut [&mut Trace]) -> Result<Vec<Option<BlockId>>, String> {
         let mut out = vec![None; traces.len()];
-        let at: Vec<usize> = (0..traces.len()).filter(|&i| !traces[i].given.is_empty()).collect(); // copy: not block data (which traces were given rows)
+        let at: Vec<usize> = (0..traces.len()).filter(|&i| !traces[i].given.is_empty()).collect();
         if at.is_empty() {
             return Ok(out);
         }
         if let Some(&i) = at.iter().find(|&&i| traces[i].written.is_some()) {
             return Err(format!("trace {i} both written and given rows in one run"));
         }
-        let mut rows: Vec<Vec<(Vec<i64>, i32)>> = Vec::with_capacity(at.len()); // copy: not block data (the host's own rows, entering the plan)
+        let mut rows: Vec<Vec<(Vec<i64>, i32)>> = Vec::with_capacity(at.len());
         for &i in &at {
             let t = &mut *traces[i];
             let given = std::mem::take(&mut t.given);
@@ -697,11 +697,11 @@ impl Trace {
             );
             t.from_given = Some(given);
         }
-        let sections: Vec<crate::plan::Section<'_>> = at.iter().zip(&rows).map(|(&i, r)| crate::plan::Section { tag: crate::plan::Tag::Given, shape: traces[i].shape, rows: r }).collect(); // copy: not block data (the plan's sections)
+        let sections: Vec<crate::plan::Section<'_>> = at.iter().zip(&rows).map(|(&i, r)| crate::plan::Section { tag: crate::plan::Tag::Given, shape: traces[i].shape, rows: r }).collect();
         let plan = crate::plan::Plan::write(ops, dir, &sections)?;
-        let mut slots: Vec<[BlockId; 3]> = Vec::with_capacity(at.len()); // copy: not block data (the launch's slots)
-        let mut params: Vec<[u8; rerail_delta_twins::semi::ReplaceP::SIZE]> = Vec::with_capacity(at.len()); // copy: not block data (the launch's params)
-        let mut empties = Vec::new(); // copy: not block data (the empty states' stand-ins)
+        let mut slots: Vec<[BlockId; 3]> = Vec::with_capacity(at.len());
+        let mut params: Vec<[u8; rerail_delta_twins::semi::ReplaceP::SIZE]> = Vec::with_capacity(at.len());
+        let mut empties = Vec::new();
         for (k, &i) in at.iter().enumerate() {
             let t = &*traces[i];
             let runs = t.open(dir, 2 * rows[k].len());
@@ -718,7 +718,7 @@ impl Trace {
             slots.push([head, plan.block, runs]);
             params.push(p);
         }
-        let wide: Vec<(&[BlockId], &[u8])> = slots.iter().zip(&params).map(|(s, p)| (&s[..], &p[..])).collect(); // copy: not block data (the launch's instances)
+        let wide: Vec<(&[BlockId], &[u8])> = slots.iter().zip(&params).map(|(s, p)| (&s[..], &p[..])).collect();
         let ran = ops.run_wide(dir, &crate::semi::REPLACE_ROWS, &wide, Tiling::WHOLE);
         empties.into_iter().for_each(|e| dir.release(e));
         plan.release(dir);
@@ -777,7 +777,7 @@ impl Trace {
     /// Each trace's open runs committed, in one launch (`commit_wide`): runs nothing began let go, and an empty change
     /// a commit of nothing (AD-003 B1: nothing counted on the host).
     pub fn commit_open(ops: &Runner, dir: &mut Directory, traces: &mut [&mut Trace], tiling: Tiling) -> Result<(), String> {
-        let mut items = Vec::with_capacity(traces.len()); // copy: not block data (the traces to commit)
+        let mut items = Vec::with_capacity(traces.len());
         for t in traces.iter_mut() {
             if let Some(r) = t.given_runs(ops, dir)? {
                 items.push((&mut **t, r));
@@ -803,7 +803,7 @@ impl Trace {
             return Err("a lookup in a trace with open runs, not committed".into());
         }
         let mut out: Vec<Option<Row>> = vec![None; keys.len()];
-        let mut miss: Vec<usize> = Vec::new(); // copy: not block data (which keys the record lacks)
+        let mut miss: Vec<usize> = Vec::new();
         for (i, k) in keys.iter().enumerate() {
             if let Some((_, r)) = self.given.iter().find(|(g, _)| g[..] == k[..]) {
                 out[i] = *r;
@@ -818,7 +818,7 @@ impl Trace {
         }
         let arity = self.shape.arity();
         let key = keys[miss[0]].len();
-        let rows: Vec<(Vec<i64>, i32)> = miss.iter().map(|&i| (keys[i].iter().copied().chain(std::iter::repeat(0)).take(arity).collect(), -1)).collect(); // copy: not block data (the host's own keys, entering the plan)
+        let rows: Vec<(Vec<i64>, i32)> = miss.iter().map(|&i| (keys[i].iter().copied().chain(std::iter::repeat(0)).take(arity).collect(), -1)).collect();
         let plan = crate::plan::Plan::write(ops, dir, &[crate::plan::Section { tag: crate::plan::Tag::Given, shape: self.shape, rows: &rows }])?;
         let runs = self.open(dir, self.bound(dir).max(1));
         let at = plan.at(crate::plan::Tag::Given).expect("the section just written");
@@ -840,7 +840,7 @@ impl Trace {
         dir.release(runs);
         found?;
         for &i in &miss {
-            self.gave.insert(keys[i].to_vec(), out[i]); // copy: not block data (the host's record of what it found)
+            self.gave.insert(keys[i].to_vec(), out[i]);
         }
         Ok(out)
     }

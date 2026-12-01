@@ -69,7 +69,7 @@ pub static LANGUAGE: Signature = Signature::of(&crate::op::interfaces::LANGUAGE,
 
 /// The language table's facts: its words, a row each.
 pub fn table_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
-    (BODY_AT..bytes.len() / 4 * 4).step_by(4).map(|at| vec![i64::from(rerail_blocks::gens::word::<u32>(bytes, at))]).collect() // copy: derived (a check's reading of facts)
+    (BODY_AT..bytes.len() / 4 * 4).step_by(4).map(|at| vec![i64::from(rerail_blocks::gens::word::<u32>(bytes, at))]).collect()
 }
 
 static NAMES_PHASE: [Phase; 1] = [Phase { name: "find", found: Found::Fixed, unit: Unit::Lane, inside: Inside::Nothing, across: Across::Nothing, output: Output::ByIndex, bounds: &[] }];
@@ -81,9 +81,9 @@ pub static NAMES: Signature = Signature::of(&crate::op::interfaces::NAMES, Param
 /// The names' facts: the atoms' count, then each symbol, a row each.
 pub fn names_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     if slot != twin::N_ANSWER {
-        return vec![vec![i64::from(count_in(bytes))]]; // copy: derived (a check's reading of facts)
+        return vec![vec![i64::from(count_in(bytes))]];
     }
-    (BODY_AT..bytes.len() / 4 * 4).step_by(4).map(|at| vec![i64::from(rerail_blocks::gens::word::<u32>(bytes, at))]).collect() // copy: derived (a check's reading of facts)
+    (BODY_AT..bytes.len() / 4 * 4).step_by(4).map(|at| vec![i64::from(rerail_blocks::gens::word::<u32>(bytes, at))]).collect()
 }
 
 /// A one-column section's shape (`(len)` or `(word)` rows).
@@ -94,11 +94,11 @@ fn word_shape() -> Shape {
 /// The plan block of `names` (AD-003 B9: a name the host has enters through the plan block): their lengths, and their
 /// bytes in words; with `names`' params over it.
 pub(crate) fn names_plan(ops: &Runner, dir: &mut Directory, names: &[&str], make: bool) -> Result<(Plan, [u8; twin::NamesP::SIZE]), String> {
-    let lens: Vec<(Vec<i64>, i32)> = names.iter().map(|s| (vec![s.len() as i64], 1)).collect(); // copy: not block data (the host's own names)
-    let all: Vec<u8> = names.iter().flat_map(|s| s.bytes()).collect(); // copy: not block data (the host's own names)
+    let lens: Vec<(Vec<i64>, i32)> = names.iter().map(|s| (vec![s.len() as i64], 1)).collect();
+    let all: Vec<u8> = names.iter().flat_map(|s| s.bytes()).collect();
     let words: Vec<(Vec<i64>, i32)> = all.chunks(8).map(|c| {
         let mut w = [0u8; 8];
-        w[..c.len()].copy_from_slice(c); // copy: not block data (the host's own names)
+        w[..c.len()].copy_from_slice(c);
         (vec![i64::from_le_bytes(w)], 1)
     }).collect();
     let shape = word_shape().encode()?;
@@ -210,8 +210,8 @@ pub(crate) fn launch(ops: &Runner, dir: &mut Directory, atoms: Atoms, src: Place
     let names = ops.input(dir, kind::CONTROL, twin::given_bytes(path.len(), module.len()), |b| {
         set_word::<u32>(b, twin::GIVEN_PATH_LEN_AT, path.len() as u32);
         set_word::<u32>(b, twin::GIVEN_MODULE_LEN_AT, module.len() as u32);
-        b[twin::GIVEN_AT..twin::GIVEN_AT + path.len()].copy_from_slice(path.as_bytes()); // copy: derived (the answer's path, the host's input)
-        b[twin::GIVEN_AT + path.len()..twin::GIVEN_AT + path.len() + module.len()].copy_from_slice(module.as_bytes()); // copy: derived (its module)
+        b[twin::GIVEN_AT..twin::GIVEN_AT + path.len()].copy_from_slice(path.as_bytes());
+        b[twin::GIVEN_AT + path.len()..twin::GIVEN_AT + path.len() + module.len()].copy_from_slice(module.as_bytes());
     })?;
     let id = match dir.make_placed(dir.lasting(), kind::FACTS, body, 0) {
         Ok(id) => id,

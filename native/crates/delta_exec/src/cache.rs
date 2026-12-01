@@ -149,7 +149,7 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheKey {
     pub state: u64,
-    pub heads: Vec<Option<BlockId>>, // copy: not block data (the heads' ids)
+    pub heads: Vec<Option<BlockId>>,
 }
 
 impl CacheKey {
@@ -162,7 +162,7 @@ impl CacheKey {
         if self.heads.len() > twin::KEY_HEADS {
             return Err(format!("a cache's key of {} heads: it reads at most {}", self.heads.len(), twin::KEY_HEADS));
         }
-        let ids: Vec<u32> = self.heads.iter().map(|h| h.map_or(rerail_blocks::layer::NONE, |b| b.0)).collect(); // copy: not block data (the heads' ids)
+        let ids: Vec<u32> = self.heads.iter().map(|h| h.map_or(rerail_blocks::layer::NONE, |b| b.0)).collect();
         Ok(CacheP::of(self.state, &ids))
     }
 
@@ -172,7 +172,7 @@ impl CacheKey {
         let mut p = [0u8; CacheP::SIZE];
         self.params()?.write(&mut p);
         let key = dir.make(kind::CONTROL, 8);
-        let refs: Vec<(BlockId, usize)> = self.heads.iter().flatten().map(|&h| (h, rerail_blocks::gens::BODY_AT)).collect(); // copy: not block data (the heads' ids)
+        let refs: Vec<(BlockId, usize)> = self.heads.iter().flatten().map(|&h| (h, rerail_blocks::gens::BODY_AT)).collect();
         let ran = (|| {
             if !refs.is_empty() {
                 ops.refer(dir, key, &refs)?;
@@ -188,7 +188,7 @@ impl CacheKey {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn digest(&self, dir: &Directory) -> Result<u64, String> {
         let p = self.params()?;
-        let ids: Vec<BlockId> = self.heads.iter().flatten().copied().collect(); // copy: not block data (the heads' ids)
+        let ids: Vec<BlockId> = self.heads.iter().flatten().copied().collect();
         let l = dir.read("a cache's key", &ids)?;
         let table = l.table();
         Ok(twin::key(&p, |h| table.block(h)))

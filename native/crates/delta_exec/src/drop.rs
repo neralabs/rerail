@@ -28,7 +28,7 @@ pub static DROP_PARTS: Signature = Signature::of(
 pub fn drop_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     let r = Runs::new(bytes);
     let arity = r.head.shape.arity();
-    (0..r.len()).map(|i| (0..arity).map(|c| r.get(i, c)).chain([i64::from(r.diff(i))]).collect()).collect() // copy: derived (a check's reading of facts)
+    (0..r.len()).map(|i| (0..arity).map(|c| r.get(i, c)).chain([i64::from(r.diff(i))]).collect()).collect()
 }
 
 /// The module's operations declared, each from its UKL interface, and their twins registered as references: the
@@ -136,7 +136,7 @@ pub fn drop_parts_wide(ops: &Runner, dir: &mut Directory, each: &[(BlockId, Bloc
     if parts.is_empty() || each.is_empty() {
         return Ok(());
     }
-    let slots: Vec<[BlockId; 3]> = each.iter().map(|&(h, r)| [h, parts.id(), r]).collect(); // copy: not block data (the launch's slots)
+    let slots: Vec<[BlockId; 3]> = each.iter().map(|&(h, r)| [h, parts.id(), r]).collect();
     let params: Vec<[u8; DropP::SIZE]> = each
         .iter()
         .map(|&(h, _)| {
@@ -144,8 +144,8 @@ pub fn drop_parts_wide(ops: &Runner, dir: &mut Directory, each: &[(BlockId, Bloc
             DropP { head: u64::from(h.0), diff: i64::from(diff) }.write(&mut p);
             p
         })
-        .collect(); // copy: not block data (the launch's params)
-    let wide: Vec<(&[BlockId], &[u8])> = slots.iter().zip(&params).map(|(s, p)| (&s[..], &p[..])).collect(); // copy: not block data (the launch's instances)
+        .collect();
+    let wide: Vec<(&[BlockId], &[u8])> = slots.iter().zip(&params).map(|(s, p)| (&s[..], &p[..])).collect();
     ops.run_wide(dir, &DROP_PARTS, &wide, Tiling::WHOLE)
 }
 

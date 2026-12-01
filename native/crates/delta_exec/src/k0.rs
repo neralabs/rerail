@@ -71,9 +71,9 @@ pub static DOCS_OF: Signature = Signature::of(
 /// the blocks' list.
 pub fn docs_of_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     if slot == twin::D_BLOCKS {
-        return rerail_delta_twins::drop::parts(bytes).map(|p| vec![p]).collect(); // copy: derived (a check's reading of facts)
+        return rerail_delta_twins::drop::parts(bytes).map(|p| vec![p]).collect();
     }
-    let mut rows: Vec<Vec<i64>> = (0..twin::docs_n(bytes)).map(|i| vec![twin::docs_module(bytes, i)]).collect(); // copy: derived (a check's reading of facts)
+    let mut rows: Vec<Vec<i64>> = (0..twin::docs_n(bytes)).map(|i| vec![twin::docs_module(bytes, i)]).collect();
     rows.push(vec![twin::docs_missing(bytes).unwrap_or(i64::MIN)]);
     rows
 }
@@ -91,7 +91,7 @@ pub static ROOM_OF: Signature = Signature::of(
 );
 
 pub fn room_of_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
-    vec![twin::room(bytes).iter().map(|&n| n as i64).collect()] // copy: derived (a check's reading of facts)
+    vec![twin::room(bytes).iter().map(|&n| n as i64).collect()]
 }
 
 /// The room each K-form relation's runs need for a run that retracts `gone` and reads `docs`, from L1's cache
@@ -134,7 +134,7 @@ pub static NAMED_BLOCKS: Signature = Signature::of(
 );
 
 pub fn named_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
-    rerail_delta_twins::drop::parts(bytes).map(|p| vec![p]).collect() // copy: derived (a check's reading of facts)
+    rerail_delta_twins::drop::parts(bytes).map(|p| vec![p]).collect()
 }
 
 /// The blocks the document set at `set` (`arity` columns, its documents' blobs at `cols`) names, by the blobs' rows
@@ -173,7 +173,7 @@ pub fn k0_facts(table: &Table<'_>, slot: usize, bytes: &[u8], sealed: Option<usi
     }
     let r = Runs::new(bytes);
     let arity = RELATIONS[slot - twin::RUNS].1;
-    (0..r.len()).map(|i| (0..arity).map(|c| r.get(i, c)).chain([i64::from(r.diff(i))]).collect()).collect() // copy: derived (a check's reading of facts)
+    (0..r.len()).map(|i| (0..arity).map(|c| r.get(i, c)).chain([i64::from(r.diff(i))]).collect()).collect()
 }
 
 /// The module's operations declared, each from its UKL interface, and their twins registered as references: the
@@ -274,7 +274,7 @@ fn bind(ops: &Runner, dir: &mut Directory, docs: BlockId, list: BlockId) -> Resu
         let v = rerail_delta_twins::drop::parts(l.block(0)).nth(i).expect("a listed block");
         Ok(((v >> 32) as u32, (v & 0xffff_ffff) as usize))
     };
-    let (mut holders, mut i): (Vec<BlockId>, usize) = (Vec::new(), 0); // copy: not block data (the host's list of the holders it made)
+    let (mut holders, mut i): (Vec<BlockId>, usize) = (Vec::new(), 0);
     while i < n {
         let prev = holders.last().copied();
         let h = dir.make(kind::CONTROL, 8);
@@ -450,7 +450,7 @@ pub fn k0_pass(ops: &Runner, dir: &mut Directory, atoms: BlockId, docs: &DocsIn,
         let lang = crate::intern::language(ops, dir).map_err(fail)?;
         let mut slots = [control; twin::LANG + 1];
         (slots[twin::DOCS], slots[twin::ATOMS], slots[twin::GONE]) = (docs.first, atoms, gone.id());
-        // copy: not block data: block ids, into the launch's slots.
+        // Block ids, into the launch's slots.
         slots[twin::RUNS..twin::CACHE].copy_from_slice(runs);
         slots[twin::CACHE] = cache.or(own_cache).expect("a cache");
         slots[twin::LANG] = lang;

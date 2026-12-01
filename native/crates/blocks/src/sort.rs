@@ -65,7 +65,7 @@ pub fn radix_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64],
     }
     if swapped {
         // The sorted run is in the room: copy it home.
-        dk.copy_from_slice(sk); // copy: not block data (the sort's own room, its run moved back home)
+        dk.copy_from_slice(sk);
         di.copy_from_slice(si);
     }
 }
@@ -142,7 +142,7 @@ fn split_par(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti: &
     rerail_context::on_cores(|| {
         parts.into_par_iter().for_each(|(home_k, home_i, sk, si)| {
             radix_pairs(sk, si, low, home_k, home_i);
-            home_k.copy_from_slice(sk); // copy: not block data (the sort's own room, its run moved back home)
+            home_k.copy_from_slice(sk);
             home_i.copy_from_slice(si);
         })
     });

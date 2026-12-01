@@ -921,7 +921,6 @@ impl Sketch {
         let form = if self.counts.few_len().is_some() { 0 } else if self.dense.is_some() { 1 } else if self.sparse.is_some() { 2 } else { 3 };
         out.push(form);
         varint(&mut out, self.rows);
-        // copy: derived (the sketch's kept form, written once as the store keeps it; `decode` reads it back)
         out.extend_from_slice(&self.registers);
         for c in self.counts.counters() {
             varint(&mut out, zigzag(i64::from(c)));

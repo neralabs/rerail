@@ -370,8 +370,8 @@ pub fn stages() -> parking_lot::ArcMutexGuard<parking_lot::RawMutex, BTreeMap<St
 }
 
 /// The copies decision 0353 still lists, counted where each is made: the measure its steps drive to 0. Each site is
-/// one `static` (`copies::Site`), named by its row of 0353's table ("The copies today") and the step that removes it,
-/// and marked `copy (0353 step N)` beside it. Bytes and calls are always counted (two relaxed adds); the CPU a copy
+/// one `static` (`copies::Site`), named by its row of 0353's table ("The copies today") and the step that removes it.
+/// Bytes and calls are always counted (two relaxed adds); the CPU a copy
 /// takes is timed only when stages are (`on`). A site joins the list at its first copy, so the profile's heading
 /// `copies (decision 0353)` names every site that copied in the run, and a site absent from it copied nothing.
 pub mod copies {

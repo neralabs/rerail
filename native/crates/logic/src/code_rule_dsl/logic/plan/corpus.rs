@@ -2477,7 +2477,6 @@ fn run_observed_within(
     // The last run's, found through the root's newest manifest, which named them.
     // Under the root the manifests are recorded under (`manifest_root`): a Git view's are its fact root's.
     let last_named: Vector<[u8; 32]> = if durable.is_some() {
-        // copy: not block data (the plans' digests a manifest names)
         store.corpus_run_also(&manifest_root(root)).map_err(|e| Error::Plan(e.to_string()))?.into_iter().collect()
     } else {
         rerail_blocks::vector::Vector::new()

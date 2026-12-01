@@ -80,14 +80,14 @@ impl RefsP {
     pub fn of(refs: impl IntoIterator<Item = (u32, u32)>) -> Option<[u8; <RefsP as Params>::SIZE]> {
         let mut b = [0u8; <RefsP as Params>::SIZE];
         for k in 0..MAX_REFS {
-            b[8 * k..8 * k + 4].copy_from_slice(&NONE.to_ne_bytes()); // copy: not block data (a launch's params)
+            b[8 * k..8 * k + 4].copy_from_slice(&NONE.to_ne_bytes());
         }
         for (k, (id, at)) in refs.into_iter().enumerate() {
             if k >= MAX_REFS {
                 return None;
             }
-            b[8 * k..8 * k + 4].copy_from_slice(&id.to_ne_bytes()); // copy: not block data (a launch's params)
-            b[8 * k + 4..8 * k + 8].copy_from_slice(&at.to_ne_bytes()); // copy: not block data (a launch's params)
+            b[8 * k..8 * k + 4].copy_from_slice(&id.to_ne_bytes());
+            b[8 * k + 4..8 * k + 8].copy_from_slice(&at.to_ne_bytes());
         }
         Some(b)
     }

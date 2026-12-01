@@ -26,7 +26,7 @@ const BYTES_CAP: u64 = 64 << 20;
 pub struct Answered {
     atoms: Option<Atoms>,
     count: Option<u32>,
-    syms: std::collections::HashMap<String, Option<i64>>, // copy: derived (the names answers read)
+    syms: std::collections::HashMap<String, Option<i64>>,
 }
 
 impl Answered {
@@ -136,7 +136,6 @@ impl Atoms {
     /// The string of `id`, for messages and tests.
     pub fn name(self, dir: &Directory, id: i64) -> String {
         let Ok(l) = dir.read("atoms", &[self.0]) else { return format!("#{id}") };
-        // copy: not block data (a message's text)
         u32::try_from(id).ok().and_then(|i| name_in(l.block(0), i)).map_or_else(|| format!("#{id}"), str::to_owned)
     }
 

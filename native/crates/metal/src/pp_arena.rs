@@ -87,7 +87,6 @@ impl Arena {
         let b = self.zeroed::<T>(values.len())?;
         // SAFETY: `T` is plain data; its bytes are read once, here.
         let bytes = unsafe { std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), size_of_val(values)) };
-        // copy: not block data (a pass's control words or the layout's test input, written into its store)
         self.0.init.borrow_mut().push((b.at, bytes.to_vec()));
         Ok(b)
     }
@@ -114,7 +113,6 @@ impl Arena {
         let host = block.base_ptr();
         for (at, words) in self.0.init.borrow_mut().drain(..) {
             // SAFETY: the store's range lies inside the block's allocation `base..base + bytes`.
-            // copy: not block data (a store's initial words)
             unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), host.add(base + at), words.len()) };
         }
         let _ = self.0.leased.set(Leased { _block: block, buffer, base, host });
@@ -471,7 +469,7 @@ impl Lay {
     pub fn write(&self, into: &Buf) {
         assert!(into.byte_length() >= 4 * self.0.len());
         // SAFETY: the store holds `SLOTS.len()` words, and no command reads it yet.
-        unsafe { std::slice::from_raw_parts_mut(into.host().cast::<u32>(), self.0.len()) }.copy_from_slice(&self.0); // copy: not block data (a run's layout words)
+        unsafe { std::slice::from_raw_parts_mut(into.host().cast::<u32>(), self.0.len()) }.copy_from_slice(&self.0);
     }
 }
 

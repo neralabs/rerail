@@ -90,7 +90,8 @@ today" is the inventory, and "The plan" removes it step by step.
    does the engine's code now keep the data in a second structure of its own that readers read instead? If not,
    it is not a copy.
 4. **Named exceptions, each removed by a step below:** the copies listed in "The copies today". Every one carries a
-   comment naming this record and its step (`copy (0353 step N)`). The list only shrinks.
+   comment naming this record and its step (`copy (0353 step N)`). The list only shrinks. (Amended 2026-12-01: the
+   marks are removed; see Checks.)
 5. **A block that outgrows its space** moves once to a larger one (`facts::rows`'s tail, as a vector grows). It is
    named and counted in the profile. Blocks reserve address space, not memory, so that this does not happen (as the
    chunk block does). It is not a way to change a layout. A chain of kept files that outgrows the blocks a launch
@@ -1421,10 +1422,15 @@ Bench 463 (each rule's count as before), row 7 13.3 MB, `text` alone; hogql 1,62
 
 ## Checks
 
-- `scripts/check/check-no-block-copies.py` (pre-commit) refuses a commit that adds a copy. It flags any added line
-  in the engine's data paths that writes values read from a block or tape somewhere else (`copy_nonoverlapping`,
-  `copy_from_slice`, `extend_from_slice`, an upload, an expansion, a row read into a `Vec`), unless the line or the
-  one above says which allowed kind it is:
+- Amended 2026-12-01. The user: "any // copy: mark must become an error"; no mark excuses code from a rule. The
+  guard below and every `copy: …` and `copy (0353 step N)` mark are removed. A copy is named by what the code builds:
+  `engine-block-copies-kept` (`docs/rule-syntax/packs/rerail-engine`, a Log rule) names each structure with an entry
+  per row of a block or node of a tape, where it is built, and a mark is a finding of its own
+  (`engine-no-opt-out-marks`).
+- Until 2026-12-01: `scripts/check/check-no-block-copies.py` (pre-commit) refused a commit that added a copy. It
+  flagged any added line in the engine's data paths that writes values read from a block or tape somewhere else
+  (`copy_nonoverlapping`, `copy_from_slice`, `extend_from_slice`, an upload, an expansion, a row read into a `Vec`),
+  unless the line or the one above said which allowed kind it was:
   - `copy: load`, `copy: growth`, `copy: derived` (a fact written once where it is computed);
   - `copy: not block data`;
   - `copy (0353 step N)`, an existing copy being edited.

@@ -1280,8 +1280,8 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
         return Err(format!("{}: a launch of {} instances, past {MAX_WIDE}", sig.name, wide.len()));
     }
     // Its runs slots' begins, in each instance's params' tail (AD-003 A4): the header phase writes their headers.
-    let tailed: Vec<Vec<u8>> = if sig.runs.is_empty() { Vec::new() } else { wide.iter().map(|&(s, p)| with_begins(sig, dir, s, p)).collect() }; // copy: not block data (the launch's arguments)
-    let begun: Vec<(&[BlockId], &[u8])> = wide.iter().zip(tailed.iter().map(|p| &p[..]).chain(std::iter::repeat(&[][..]))).map(|(&(s, p), t)| (s, if sig.runs.is_empty() { p } else { t })).collect(); // copy: not block data (the launch's arguments)
+    let tailed: Vec<Vec<u8>> = if sig.runs.is_empty() { Vec::new() } else { wide.iter().map(|&(s, p)| with_begins(sig, dir, s, p)).collect() };
+    let begun: Vec<(&[BlockId], &[u8])> = wide.iter().zip(tailed.iter().map(|p| &p[..]).chain(std::iter::repeat(&[][..]))).map(|(&(s, p), t)| (s, if sig.runs.is_empty() { p } else { t })).collect();
     let wide = &begun[..];
     // Items that are not independent run whole and in order, whatever tiling is asked: only an operation that says
     // the axis its items are independent along is cut into tiles and run in any order.
@@ -1293,17 +1293,17 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
     if let (Impl::Ukl { source, entry }, Some(_)) = (v.imp, device)
         && let Some(d) = dir.batching()
     {
-        let owned: Vec<(Vec<BlockId>, Vec<u8>)> = wide.iter().map(|&(s, p)| (s.to_vec(), p.to_vec())).collect(); // copy: not block data (the launch's arguments)
+        let owned: Vec<(Vec<BlockId>, Vec<u8>)> = wide.iter().map(|&(s, p)| (s.to_vec(), p.to_vec())).collect();
         return queue(dir, Queue { sig, v: *v, wide: owned, source, entry, reran: 0 }, d);
     }
     // Its launches count in the open evaluation, or in one of its own (0601).
     let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
     // The instances still to run: each runs again, alone among those that ran, while it needs room.
-    let mut pending: Vec<usize> = (0..wide.len()).collect(); // copy: not block data (the instances left)
+    let mut pending: Vec<usize> = (0..wide.len()).collect();
     let mut reran = 0;
     loop {
-        let run: Vec<(&[BlockId], &[u8])> = pending.iter().map(|&j| wide[j]).collect(); // copy: not block data (the instances left)
-        let mut modes: Vec<(BlockId, bool)> = run.iter().flat_map(|(slots, _)| slots.iter().zip(sig.slots).map(|(&id, s)| (id, s.mode.writes()))).collect(); // copy: not block data (the slots' modes)
+        let run: Vec<(&[BlockId], &[u8])> = pending.iter().map(|&j| wide[j]).collect();
+        let mut modes: Vec<(BlockId, bool)> = run.iter().flat_map(|(slots, _)| slots.iter().zip(sig.slots).map(|(&id, s)| (id, s.mode.writes()))).collect();
         // The validation mode, on a device: a word its kernels count their state reads into (`kind::WORK`, the
         // table's last row there), pinned past the slots.
         let work = if matches!(v.imp, Impl::Ukl { .. }) { dir.work_word()? } else { None };
@@ -1395,8 +1395,8 @@ fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, dev
         return Err(format!("{}: {} runs on {:?}, not on the device's {:?}", sig.name, v.name, v.devices, d.devices()));
     }
     place(dir, d, &launch)?;
-    let ids: Vec<Vec<u32>> = wide.iter().map(|(slots, _)| slots.iter().map(|s| s.0).collect()).collect(); // copy: not block data (the slots' ids, an argument)
-    let insts: Vec<Instance<'_>> = ids.iter().zip(wide).map(|(ids, &(_, params))| Instance { slots: ids, params }).collect(); // copy: not block data (the launch's arguments)
+    let ids: Vec<Vec<u32>> = wide.iter().map(|(slots, _)| slots.iter().map(|s| s.0).collect()).collect();
+    let insts: Vec<Instance<'_>> = ids.iter().zip(wide).map(|(ids, &(_, params))| Instance { slots: ids, params }).collect();
     let fence = Fence::new();
     // Every use the launch hands the fence ends with it, whatever the work did.
     let done = |r: Result<Vec<Drove>, String>| {
@@ -1414,7 +1414,7 @@ fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, dev
             }
             room
         })
-        .collect(); // copy: not block data (the instances' meters)
+        .collect();
     let bound = match d.bind(&launch, &fence, &insts, &rooms) {
         Ok(b) => b,
         Err(e) => return done(Err(e)),
@@ -1510,7 +1510,7 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
     if !d.batch_room(q.wide.len(), ns) {
         flush(dir)?;
     }
-    let modes: Vec<(BlockId, bool)> = q.wide.iter().flat_map(|(slots, _)| slots.iter().zip(sig.slots).map(|(&id, s)| (id, s.mode.writes()))).collect(); // copy: not block data (the slots' modes)
+    let modes: Vec<(BlockId, bool)> = q.wide.iter().flat_map(|(slots, _)| slots.iter().zip(sig.slots).map(|(&id, s)| (id, s.mode.writes()))).collect();
     let launch = dir.launch_queued(sig.name, &modes)?;
     place(dir, &*d, &launch)?;
     let held: Vec<Arc<rerail_blocks::block::Block>> = q.wide.iter().flat_map(|(slots, _)| slots.iter().filter_map(|&id| dir.block(id))).collect();
@@ -1524,12 +1524,12 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
             }
             room
         })
-        .collect(); // copy: not block data (the instances' meters)
-    let ids: Vec<Vec<u32>> = q.wide.iter().map(|(slots, _)| slots.iter().map(|s| s.0).collect()).collect(); // copy: not block data (the slots' ids, an argument)
-    let insts: Vec<Instance<'_>> = ids.iter().zip(&q.wide).map(|(ids, (_, params))| Instance { slots: ids, params }).collect(); // copy: not block data (the launch's arguments)
+        .collect();
+    let ids: Vec<Vec<u32>> = q.wide.iter().map(|(slots, _)| slots.iter().map(|s| s.0).collect()).collect();
+    let insts: Vec<Instance<'_>> = ids.iter().zip(&q.wide).map(|(ids, (_, params))| Instance { slots: ids, params }).collect();
     // The blocks it reaches, the batch's once it is queued: `place` may have flushed the batch (room in a device
     // domain), which forgets the blocks its launches touched, this one's among them.
-    let reached: Vec<BlockId> = launch.ids().to_vec(); // copy: not block data (the blocks the launch reaches, ids)
+    let reached: Vec<BlockId> = launch.ids().to_vec();
     let fence = Fence::new();
     let fail = |e: String| {
         fence.mark_committed();
@@ -1545,7 +1545,7 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
         return fail(b.1);
     }
     let phases = device_phases(sig, &q.v);
-    let written: Vec<bool> = sig.slots.iter().map(|s| s.mode.writes()).collect(); // copy: not block data (the slots' modes)
+    let written: Vec<bool> = sig.slots.iter().map(|s| s.mode.writes()).collect();
     if let Err(e) = bound.encode(q.source, q.entry, &phases, &rooms, &written) {
         drop(bound);
         return fail(e);
@@ -1659,7 +1659,7 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
                                     err = err.or(Some(format!("{}: slot {} ({}): {e}", sig.name, s, sig.slots[s].name)));
                                 }
                             }
-                            rerun.push(inst.clone()); // copy: not block data (an instance's arguments, run again)
+                            rerun.push(inst.clone());
                         }
                     }
                     if !rerun.is_empty() {
@@ -1724,7 +1724,7 @@ fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], i
             drove.push(Drove::Done);
             continue;
         }
-        let needs: Vec<(usize, usize)> = room.take_needs().iter().enumerate().filter(|n| *n.1 > 0).map(|(s, &n)| (s, n)).collect(); // copy: not block data (the host's list of the slots to grow)
+        let needs: Vec<(usize, usize)> = room.take_needs().iter().enumerate().filter(|n| *n.1 > 0).map(|(s, &n)| (s, n)).collect();
         if !regrow {
             let (s, need) = needs[0];
             return Err(format!("{}: slot {s} ({}) needs a capacity of {need} bytes, and has {}: refused", sig.name, sig.slots[s].name, room.capacity[s]));
@@ -1747,7 +1747,7 @@ fn program(sig: &Signature, v: &Version, dir: &Directory, bound: &mut dyn OnDevi
 /// references (AD-003 A4: `<name>_header`, one item), then its own.
 fn device_phases(sig: &Signature, v: &Version) -> Vec<DevicePhase> {
     let header = sig.has_header().then_some(DevicePhase { name: HEADER, group: false, turns: 1, rounds: false });
-    header.into_iter().chain(v.shape.iter().map(DevicePhase::of)).collect() // copy: not block data (the phases' launch settings)
+    header.into_iter().chain(v.shape.iter().map(DevicePhase::of)).collect()
 }
 
 /// The header phase's name: its kernels are `<name>_header` and `<name>_header_items` (`ukl::header_kernels`).
@@ -1816,7 +1816,7 @@ fn block_id_in(sig: &Signature, params: &[u8], field: &str) -> Option<u32> {
 /// directory has not seen begun, and whose shape the launch has (a layer its `RUNS` row names, or a fixed one), is
 /// begun by this launch, its first writer; the directory notes it begun.
 fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8]) -> Vec<u8> {
-    let mut p = params.to_vec(); // copy: not block data (a launch's arguments)
+    let mut p = params.to_vec();
     p.resize(begins_at(sig) + 8, 0);
     let mut begins = 0u32;
     for (k, r) in sig.runs.iter().enumerate() {
@@ -1901,7 +1901,7 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
                 && !m.no_needs()
             {
                 let taken = m.take_needs();
-                let needs: Vec<(usize, usize)> = taken.iter().enumerate().filter(|n| *n.1 > 0).map(|(s, &n)| (s, n)).collect(); // copy: not block data (the host's list of the slots to grow)
+                let needs: Vec<(usize, usize)> = taken.iter().enumerate().filter(|n| *n.1 > 0).map(|(s, &n)| (s, n)).collect();
                 let (s, need) = needs[0];
                 match phase.capacity() {
                     Some(Over::Grow) => {

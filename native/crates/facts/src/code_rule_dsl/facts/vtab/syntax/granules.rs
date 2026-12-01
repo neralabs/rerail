@@ -963,7 +963,6 @@ impl Table {
         }
         let cells = Cells::build(r.block(), cols[COLS] as usize, |out| {
             for (c, col) in columns.iter().enumerate() {
-                // copy: derived (the table's columns, computed in the numbering's frame and written once here)
                 out[cols[c] as usize..cols[c + 1] as usize].copy_from_slice(col);
             }
             cols[COLS] as usize

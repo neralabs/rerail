@@ -4076,7 +4076,7 @@ fn fixpoint_here(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRul
 /// Columns `cols` of `part`'s first `n` rows, arena texts of `a`, stored as their symbols where they lie: the
 /// distinct texts interned at once. A value that is no arena text (a symbol, a lattice's top) stays as it is.
 fn intern_texts(a: &mj::Arena, part: &Part, n: usize, cols: &[usize], names: &Interner) -> Result<(), String> {
-    // copy: not block data: the columns' distinct texts, interned at once.
+    // The columns' distinct texts, interned at once.
     let mut values: Vector<i64> = cols.iter().flat_map(|&c| (0..n as u32).map(move |x| part.get(x, c))).filter(|&v| v & mj::ARENA_TEXT != 0 && v != -1).collect();
     values.sort_unstable();
     values.dedup();

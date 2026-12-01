@@ -541,7 +541,6 @@ pub(super) fn strings(batch: &Batch, wants: &dyn Fn(&str) -> bool, each: &mut dy
 /// Atoms made into a projection's block: `texts` interned, in order.
 fn interned(at: &At, texts: &[&str], what: &str) -> Cells<u32> {
     let syms = at.batch.atoms.intern_all(texts).unwrap_or_else(|e| panic!("{what} interned: {e}"));
-    // copy: derived (the texts' atoms: the tape holds the texts, not their atoms)
     Cells::build(at.p().block(), syms.len().max(1), |out: &mut [u32]| {
         out[..syms.len()].copy_from_slice(&syms);
         syms.len().max(1)
@@ -695,7 +694,6 @@ impl NamedChild {
         p.derived.named.get_or_init(|| {
             let ranks = p.ranks();
             let n = ranks.count(Item::Child) as usize;
-            // copy: derived (each row's parent and place among its tape siblings, computed once here)
             Cells::build(p.block(), n.max(1), |out: &mut [[u32; 2]]| {
                 for (lq, q) in p.nodes() {
                     let mut i = 0;
@@ -802,7 +800,6 @@ impl TapeRows for DocRow {
     fn doc(&self, at: &At) -> [i64; 2] {
         let docs = &at.batch.docs;
         let module = super::doc_module(docs.path(at.doc), docs.module(at.doc), at.batch.shape == Shape::Core);
-        // copy: derived (a document's path and module, interned: the atoms `make_rows` gave them)
         let atoms = at.batch.atoms.intern_all(&[docs.path(at.doc), module.as_str()]).expect("a document's path and module interned");
         [i64::from(atoms[0]), i64::from(atoms[1])]
     }
@@ -846,7 +843,7 @@ impl TapeRows for DocRow {
 /// `visit_index(n, i)`: node `n`'s key in the language's visit order, by granule run (`tree::keys_by_run`), in
 /// `tree::visit_order`'s order (CPython's `ast` order in a Python document, the tape's elsewhere), of every document
 /// with a grammar, a guest's too (decision 0597). A row a node (`Item::Node`); the order is a walk of the tape that the tape holds no index of: each
-/// node's place is kept, 4 bytes a node of the projection, made on the document's first read (`// copy: derived`).
+/// node's place is kept, 4 bytes a node of the projection, made on the document's first read (`//`).
 /// Made as rows it was 13.7 MB of each chunk's block of sources at the M3's 300-file peak (ab200), `n` and `i` a row
 /// each.
 pub(super) struct VisitIndex;
@@ -858,7 +855,6 @@ impl VisitIndex {
             let dialect = at.batch.dialects.get(p.tag()).expect("a document with rows has a grammar");
             let python = crate::code_rule_dsl::language::tape_tag(crate::code_rule_dsl::language::GrammarDialect::Python) == Some(p.tag());
             let n = p.len() as usize;
-            // copy: derived (each node's key in the visit order, a walk the tape holds no index of)
             Cells::build(p.block(), n.max(1), |out: &mut [u32]| {
                 out.fill(NONE);
                 let mut order = Vec::with_capacity(n);
@@ -904,7 +900,7 @@ impl TapeRows for VisitIndex {
 /// `tree_digest(n, h)` (`@tree_digest(n)`): a structural hash of each node's subtree (`core_rr::digests`), of the
 /// nodes of a document with a grammar that parsed (a withheld one numbers none). A row a node (`Item::Node`); a hash
 /// is of the whole subtree, which the tape holds no digest of: each node's is kept as its atom, 4 bytes a node,
-/// interned on the document's first read (`// copy: derived`). Made as rows it was 6.8 MB of each chunk's block of
+/// interned on the document's first read (`//`). Made as rows it was 6.8 MB of each chunk's block of
 /// sources at the M3's 300-file peak (ab200).
 pub(super) struct TreeDigest;
 

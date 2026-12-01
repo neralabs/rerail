@@ -2086,7 +2086,7 @@ impl F16Z<'_> {
     fn uncached<R>(&self, b: usize, mut f: impl FnMut(&[u8], &TapeView) -> R) -> R {
         use rerail_clif::view::z;
         let size = self.t.entry;
-        // copy: not block data: one read's decode where its batch's cache is full, dropped when the read returns.
+        // One read's decode where its batch's cache is full, dropped when the read returns.
         let mut entry = vec![0u128; size.div_ceil(16)];
         let e = entry.as_mut_ptr().cast::<u8>();
         assert!(self.fill(b, e, size), "a 16z block fits its tape's entry");

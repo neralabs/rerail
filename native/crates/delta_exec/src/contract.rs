@@ -338,7 +338,7 @@ pub trait WantRows {
 
 /// A plan block of `rows` as the run's want (AD-003 A5): `(port, key)` rows, each +1.
 pub fn want_plan(ops: &Runner, dir: &mut Directory, rows: &dyn WantRows) -> Result<crate::plan::Plan, String> {
-    let mut given = Vec::new(); // copy: not block data (the host's own want, entering the plan)
+    let mut given = Vec::new();
     rows.each(&mut |p, k| given.push((vec![p as i64, k], 1)));
     crate::plan::Plan::write(ops, dir, &[crate::plan::Section { tag: crate::plan::Tag::Want, shape: want_shape().encode()?, rows: &given }])
 }
@@ -653,7 +653,7 @@ impl Instance {
     /// The rows the same as it last gave, at the head it left: the identity, nothing launched (the host's own record of
     /// its own input).
     pub fn set_want(&mut self, cx: &mut Cx<'_>, rows: &dyn WantRows) -> Result<(Option<BlockId>, Option<BlockId>), String> {
-        let mut given = Vec::new(); // copy: not block data (the host's own want)
+        let mut given = Vec::new();
         rows.each(&mut |p, k| given.push((p, k)));
         if let Some((h, last)) = &self.want_last
             && *h == self.want.head()
@@ -716,8 +716,8 @@ impl Instance {
     /// cache committed with the state the run made when the run wrote it. A run whose runs outgrew their room runs
     /// again at the size they needed, from a cache read as ∅ (its first attempt's writes may be half done).
     pub fn step<O: DeltaOp>(&mut self, op: &O, cx: &mut Cx<'_>, ins: &[InPort<'_>], globals: &[GlobalIn], want: WantIn) -> Result<Work, String> {
-        let befores: Vec<Option<BlockId>> = ins.iter().map(|p| p.1).collect(); // copy: not block data (the heads' ids)
-        let afters: Vec<Option<BlockId>> = ins.iter().map(|p| p.2).collect(); // copy: not block data (the heads' ids)
+        let befores: Vec<Option<BlockId>> = ins.iter().map(|p| p.1).collect();
+        let afters: Vec<Option<BlockId>> = ins.iter().map(|p| p.2).collect();
         let (gb, ga): (Vec<Global>, Vec<Global>) = (globals.iter().map(|g| g.side(false)).collect(), globals.iter().map(|g| g.side(true)).collect());
         let from = inputs_key(&befores, &gb, want.map(|w| w.0));
         let to = inputs_key(&afters, &ga, want.map(|w| w.1));
@@ -728,7 +728,7 @@ impl Instance {
         // holds a generation (the commit may roll them up), to read each output's change against its inputs' after.
         let l9 = cx.dir.validating() && <O::Ports as PortSet>::PER_PARTITION;
         let outs_before = self.heads();
-        let _held: Vec<_> = if l9 { outs_before.iter().flatten().filter_map(|&h| cx.dir.block(h)).collect() } else { Vec::new() }; // copy: not block data (handles held)
+        let _held: Vec<_> = if l9 { outs_before.iter().flatten().filter_map(|&h| cx.dir.block(h)).collect() } else { Vec::new() };
         loop {
             let runs: Vec<BlockId> = self.outs.iter().zip(&cap).map(|(t, &c)| t.open(cx.dir, c)).collect();
             let mut out = Out::<O::Ports> { runs, shapes: self.outs.iter().map(|t| *t.shape()).collect(), kept: self.heads(), kept_rows: self.outs.iter().map(|t| t.bound(cx.dir)).collect(), of: PhantomData };
@@ -783,8 +783,8 @@ impl Instance {
                 Out(usize),
                 Ask(usize),
             }
-            let mut ports: Vec<Port> = Vec::new(); // copy: not block data (which port each commit is)
-            let mut items = Vec::new(); // copy: not block data (the traces to commit)
+            let mut ports: Vec<Port> = Vec::new();
+            let mut items = Vec::new();
             for (k, (t, &r)) in self.outs.iter_mut().zip(&out.runs).enumerate() {
                 items.push((t, r));
                 ports.push(Port::Out(k));
@@ -845,7 +845,7 @@ impl Instance {
             let col = col.or(t.shape().partition()).ok_or("L9: a port with no partition column")?;
             Ok(crate::semi::Side { before, after, arity: t.shape().arity(), col })
         };
-        let mut others = Vec::with_capacity(ins.len() + 1); // copy: not block data (the sides' heads)
+        let mut others = Vec::with_capacity(ins.len() + 1);
         for (t, b, a) in ins {
             others.push(side(t, *b, *a, None)?);
         }
@@ -853,7 +853,7 @@ impl Instance {
             others.push(side(&self.want, b, a, Some(1))?);
         }
         for (k, (t, before)) in self.outs.iter().zip(outs_before).enumerate() {
-            let mut sides = vec![side(t, *before, t.head(), None)?]; // copy: not block data (the sides' heads)
+            let mut sides = vec![side(t, *before, t.head(), None)?];
             sides.extend(others.iter().copied());
             if let Some(p) = crate::semi::l9_check(cx.ops, cx.dir, &sides)? {
                 return Err(format!("L9: output {k} changed in partitions [{p}], which neither its inputs' change nor its demand's names"));
@@ -867,7 +867,6 @@ impl Instance {
 /// compare with the plain function's. Tests and the law harness only: no product build has it.
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn oracle_rows(dir: &Directory, t: &Trace, head: Option<BlockId>) -> Result<BTreeSet<Vec<i64>>, String> {
-    // copy: derived (the oracle's rows)
     t.reading(dir, head, |s| s.live_ids().map(|id| ColumnIndex::all(Read::arity(s)).map(|c| Read::get(s, id, c)).collect()).collect())
 }
 
@@ -1101,7 +1100,7 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
     for k in 0..heads.len() {
         let mut cx = bench.cx();
         // The composed reference: each stage's plain function on its sources' composed outputs, in traces of its own.
-        let mut composed: Vec<Vec<BTreeSet<Vec<i64>>>> = Vec::new(); // copy: derived (the reference's rows)
+        let mut composed: Vec<Vec<BTreeSet<Vec<i64>>>> = Vec::new();
         let mut built: Vec<(Vec<Trace>, Vec<Option<BlockId>>)> = Vec::new();
         for (s, st) in stages.iter().enumerate() {
             let rows = {
@@ -1129,7 +1128,7 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
         // The threaded pipeline: each stage stepped over its sources' change, its sources' befores held (a stage's
         // commit may roll them up).
         let befores: Vec<Vec<Option<BlockId>>> = stages.iter().map(|s| s.instance().heads()).collect();
-        let _held: Vec<_> = befores.iter().flatten().flatten().filter_map(|&h| cx.dir.block(h)).collect(); // copy: not block data (handles held)
+        let _held: Vec<_> = befores.iter().flatten().flatten().filter_map(|&h| cx.dir.block(h)).collect();
         for s in 0..stages.len() {
             let (done, rest) = stages.split_at_mut(s);
             let st = &mut rest[0];
@@ -1389,7 +1388,7 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
                 return Err(fail("D1", k, "over-demand (every output) changed what the want asks".into()));
             }
             // The asks suffice: each asked port restricted to the keys asked of it.
-            let mut asked: Vec<Option<BTreeSet<i64>>> = Vec::new(); // copy: derived (the keys asked of each port)
+            let mut asked: Vec<Option<BTreeSet<i64>>> = Vec::new();
             for a in &threaded.asks {
                 asked.push(match a {
                     None => None,
@@ -1449,7 +1448,6 @@ fn inputs_where(cx: &mut Cx<'_>, ports: &Ports, ins: &[Trace], heads: &[Option<B
     let mut traces = Vec::with_capacity(ins.len());
     let mut at = Vec::with_capacity(ins.len());
     for (p, t) in ins.iter().enumerate() {
-        // copy: derived (the harness's restricted input, a test's)
         let rows: Vec<(Vec<i64>, i32)> = oracle_rows(cx.dir, t, heads[p])?.into_iter().filter(|r| keep(p, r)).map(|r| (r, 1)).collect();
         let mut n = Trace::new(&ports.ins[p].shape)?.with_roll_up(RollUp::Never);
         at.push(if rows.is_empty() { None } else { Some(push_layer(cx.ops, cx.dir, &mut n, &rows)?) });
@@ -1465,7 +1463,7 @@ fn inputs_where(cx: &mut Cx<'_>, ports: &Ports, ins: &[Trace], heads: &[Option<B
 /// no input holds. Where it breaks, the operator reads across partitions, whatever its ports' types say.
 fn by_partition<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ports: &Ports, ins: &[Trace], heads: &[Option<BlockId>], globals: &[Global], full: &[BTreeSet<Vec<i64>>]) -> Result<(), String> {
     let col = |s: &Shape| s.partition.map(|c| c as usize).ok_or("a per-partition operator's port with no partition");
-    let mut parts = BTreeSet::new(); // copy: derived (the inputs' partitions)
+    let mut parts = BTreeSet::new();
     for (p, t) in ins.iter().enumerate() {
         let c = col(&ports.ins[p].shape)?;
         parts.extend(oracle_rows(cx.dir, t, heads[p])?.into_iter().map(|r| r[c]));

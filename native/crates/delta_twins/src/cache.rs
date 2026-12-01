@@ -163,7 +163,7 @@ impl Cols {
     pub fn new(cols: &[u16]) -> Cols {
         assert!(cols.len() <= 4, "an order of at most four columns");
         let mut c = [0; 4];
-        // copy: not block data: an order's columns.
+        // An order's columns.
         c[..cols.len()].copy_from_slice(cols);
         Cols { n: cols.len() as u8, c }
     }
@@ -413,7 +413,7 @@ pub fn put_sizes(b: &mut [u8], at: usize, d: u32, counts: &[u32], append: bool) 
     }
     set_word::<u32>(b, at + 24, counts.len() as u32);
     set_word::<u32>(b, at + 28, 0);
-    // copy: derived: the document's sizes, counted by the caller, written once into its entry.
+    // The document's sizes, counted by the caller, written once into its entry.
     words_mut::<u32>(b, at + ENTRY_BYTES, counts.len()).copy_from_slice(counts);
     // The document named last, and an appended entry counted last: a reader never finds one half written.
     set_word::<u32>(b, at, d);

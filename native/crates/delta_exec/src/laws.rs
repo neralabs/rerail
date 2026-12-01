@@ -57,14 +57,14 @@ pub struct Composed {
 /// the last version touched (its bytes unchanged, a new modification time) is loaded, found the same content and not
 /// parsed, and L1, given the identity, does checks alone.
 pub fn composition_and_cutoff(bench: &mut Bench, base: &Path, versions: &[&str]) -> Result<Composed, String> {
-    let mut all: Vec<&str> = versions.to_vec(); // copy: not block data (the chain's versions)
+    let mut all: Vec<&str> = versions.to_vec();
     let last = versions.last().ok_or("a version")?;
     all.extend([last, last]);
     let mut runs = crate::boot::boot_chain_touched(bench, &base.join("chain"), &all, &[versions.len() + 1])?;
     let touched = runs.pop().expect("the touched run");
     let unchanged = runs.pop().expect("the unchanged run");
     let atoms = Atoms(runs[0].after.atoms.block);
-    let mut same_as_cold = Vec::with_capacity(runs.len()); // copy: not block data (the test's verdicts)
+    let mut same_as_cold = Vec::with_capacity(runs.len());
     for (k, (r, v)) in runs.iter().zip(versions).enumerate() {
         same_as_cold.push(r.kform == cold_on(bench, atoms, &base.join(format!("cold-{k}")), v)?);
     }
@@ -246,7 +246,7 @@ fn edit_among_in(bench: &mut Bench, base: &Path, others: usize, edit: Edit) -> R
         let l = t.read(&bench.dir, &[*before, t.head()])?;
         let table = l.table();
         let b = t.change(&table, *before, t.head())?;
-        let mut parts = Vec::new(); // copy: derived (the changed partitions, the answer)
+        let mut parts = Vec::new();
         b.changed_parts(&mut |p| parts.push(p));
         if parts.iter().any(|&p| p != e) {
             return Err(format!("L7: {}'s changed partitions {parts:?}, not the edited module's ({e}) alone", RELATIONS[k].0));
@@ -295,7 +295,7 @@ pub fn coalescing(bench: &mut Bench, base: &Path) -> Result<Coalesced, String> {
     let world = World::new(root.clone(), Store::open(&base.join("store"))?, &bench.dir, [None; 3])?;
     let mut docs = DocSet::new(world, &bench.dir, None, None)?;
     let [added, changed, _] = crate::boot::chain_edits();
-    let mut heads = vec![(None, None)]; // copy: not block data (the set's states)
+    let mut heads = vec![(None, None)];
     for (k, text) in [crate::L0, added.as_str(), changed.as_str(), crate::L0].into_iter().enumerate() {
         write(&root.join(PATH), text, 600 - 10 * k as u64)?;
         let mut leaves = docs.world.leaves_w(&mut bench.dir);

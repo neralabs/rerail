@@ -326,7 +326,7 @@ impl L1 {
         // The pairs its launches push are their own count (AD-003 B1): nothing counted on the host; an outgrown runs
         // block is the commit's to answer.
         // One launch over every kept output (each its own instance).
-        let each: Vec<(BlockId, BlockId)> = outs::<L1Ports>().filter_map(|k| out.kept(k).map(|kept| (kept, out.block(k)))).collect(); // copy: not block data (the launch's slots)
+        let each: Vec<(BlockId, BlockId)> = outs::<L1Ports>().filter_map(|k| out.kept(k).map(|kept| (kept, out.block(k)))).collect();
         drop_parts_wide(cx.ops, cx.dir, &each, parts, -1)?;
         self.pass(cx, atoms, docs, parts, out, Some(cache), work)?;
         Ok(())

@@ -97,7 +97,7 @@ impl Vals for [i64] {
     }
     #[inline]
     fn read(&self, from: usize, out: &mut [i64]) {
-        // copy: memory hierarchy: a pass's chunk of values into its registers' buffer.
+        // A pass's chunk of values into its registers' buffer.
         out.copy_from_slice(&self[from..from + out.len()]);
     }
 }
@@ -114,7 +114,7 @@ impl<T: core::ops::Deref<Target = [i64]> + Sync> Vals for T {
     }
     #[inline]
     fn read(&self, from: usize, out: &mut [i64]) {
-        // copy: memory hierarchy: a pass's chunk of values into its registers' buffer.
+        // A pass's chunk of values into its registers' buffer.
         out.copy_from_slice(&(**self)[from..from + out.len()]);
     }
 }

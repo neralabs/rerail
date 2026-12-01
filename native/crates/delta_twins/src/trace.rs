@@ -1063,8 +1063,8 @@ fn seal<O: Op>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         let below = O::below(O::over(c));
         if gated && below != NONE {
             let mut pair = [0u8; 8];
-            pair[..4].copy_from_slice(&below.to_le_bytes()); // copy: not block data (a reference's words)
-            pair[4..].copy_from_slice(&(BODY_AT as u32).to_le_bytes()); // copy: not block data (a reference's words)
+            pair[..4].copy_from_slice(&below.to_le_bytes());
+            pair[4..].copy_from_slice(&(BODY_AT as u32).to_le_bytes());
             rerail_blocks::gens::write_refs(c.pin_mut(OUT).bytes_mut().expect("a write pin"), &pair);
         }
         let (block, mut head) = out_block(c);
@@ -1247,7 +1247,7 @@ fn facts_at(ctl: usize, _: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usiz
     // A gated merge with none due writes no layer: no fact (a side that wrote one differs from it).
     let Ok(l) = Layer::new(bytes) else { return alloc::vec![alloc::vec![-1]] };
     let a = l.head.shape.arity();
-    let mut out = alloc::vec::Vec::new(); // copy: derived (a check's reading of facts)
+    let mut out = alloc::vec::Vec::new();
     for id in l.own.ids() {
         let mut r = alloc::vec![0, i64::from(id)];
         r.extend((0..a).map(|c| l.get(id, c)));

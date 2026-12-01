@@ -57,12 +57,12 @@ pub fn l9_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<
 /// whose partition no other side's change (its inputs', its demand's) has, each side's change read where its layers
 /// lie: the least partition beyond, if any. Its answer is the run's (read once).
 pub fn l9_check(ops: &Runner, dir: &mut Directory, sides: &[Side]) -> Result<Option<i64>, String> {
-    let ids: Vec<[u32; 4]> = sides.iter().map(|s| [s.before.map_or(u32::MAX, |b| b.0), s.after.map_or(u32::MAX, |b| b.0), s.col as u32, s.arity as u32]).collect(); // copy: not block data (the sides' heads)
+    let ids: Vec<[u32; 4]> = sides.iter().map(|s| [s.before.map_or(u32::MAX, |b| b.0), s.after.map_or(u32::MAX, |b| b.0), s.col as u32, s.arity as u32]).collect();
     let mut p = [0u8; L9P::SIZE];
     L9P::of(&ids).write(&mut p);
     // Each head once, as the sides name them; the output's before its own slot (its commit may have let it go: no
     // block may refer to it, the launch pins it as the old read did).
-    let mut heads: Vec<BlockId> = Vec::new(); // copy: not block data (the heads' ids)
+    let mut heads: Vec<BlockId> = Vec::new();
     let out_before = sides.first().and_then(|s| s.before);
     for h in sides.iter().flat_map(|s| [s.before, s.after]).flatten().filter(|&h| Some(h) != out_before) {
         if !heads.contains(&h) {
@@ -72,7 +72,7 @@ pub fn l9_check(ops: &Runner, dir: &mut Directory, sides: &[Side]) -> Result<Opt
     let key = dir.make(rerail_blocks::block::kind::CONTROL, 8);
     let control = dir.make(rerail_blocks::block::kind::CONTROL, twin::L9_BYTES);
     let ran = (|| {
-        let refs: Vec<(BlockId, usize)> = heads.iter().map(|&h| (h, rerail_blocks::gens::BODY_AT)).collect(); // copy: not block data (the heads' ids)
+        let refs: Vec<(BlockId, usize)> = heads.iter().map(|&h| (h, rerail_blocks::gens::BODY_AT)).collect();
         if !refs.is_empty() {
             ops.refer(dir, key, &refs)?;
         }
@@ -104,12 +104,12 @@ pub fn replace_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) ->
 fn runs_facts(bytes: &[u8]) -> Vec<Vec<i64>> {
     let r = Runs::new(bytes);
     let arity = r.head.shape.arity();
-    (0..r.len()).map(|i| (0..arity).map(|c| r.get(i, c)).chain([i64::from(r.diff(i))]).collect()).collect() // copy: derived (a check's reading of facts)
+    (0..r.len()).map(|i| (0..arity).map(|c| r.get(i, c)).chain([i64::from(r.diff(i))]).collect()).collect()
 }
 
 /// A parts slot's facts: its partitions, in order.
 fn parts_facts(bytes: &[u8]) -> Vec<Vec<i64>> {
-    parts(bytes).map(|p| vec![p]).collect() // copy: derived (a check's reading of facts)
+    parts(bytes).map(|p| vec![p]).collect()
 }
 
 pub fn semi_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {

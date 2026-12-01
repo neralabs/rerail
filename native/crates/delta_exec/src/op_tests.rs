@@ -893,7 +893,7 @@ fn every_launch_counts_in_the_evaluation_and_one_past_its_budget_fails() {
 /// A twin that takes the heap in a phase: the run fails, naming it (`heap_watch`: a device has no heap, so a twin's
 /// phase holds what it holds in its slots or fixed working memory). A host version's phases are not watched.
 fn heaped(c: &mut Ctx<'_, '_, '_>, t: Tile) {
-    let held: Vec<i64> = samples::vals(c.read(0)).iter().map(|x| x + 1).collect(); // copy: not block data (the test's heap use)
+    let held: Vec<i64> = samples::vals(c.read(0)).iter().map(|x| x + 1).collect();
     let ([_], [out]) = c.views([0], [1]);
     let dst = samples::vals_mut(out, held.len());
     for i in t.items() {

@@ -164,7 +164,7 @@ pub(crate) fn register_on(reg: &mut Registry, device: &dyn Kernels) -> Result<()
 
 /// A block that refers to three others, at their bodies and past them, between two that refer to nothing (`NONE`).
 fn refs_case(dir: &mut Directory) -> Case {
-    let to: Vec<u32> = (0..3).map(|_| dir.make(kind::FACTS, 8).0).collect(); // copy: not block data (a case's ids)
+    let to: Vec<u32> = (0..3).map(|_| dir.make(kind::FACTS, 8).0).collect();
     let b = dir.make(kind::CONTROL, 8);
     let p = rerail_delta_twins::refs::RefsP::of([(NONE, 0), (to[0], BODY_AT as u32), (to[1], 0), (NONE, 7), (to[2], 4096)]).expect("five pairs");
     Case { slots: vec![b], params: p.to_vec() }
@@ -786,7 +786,7 @@ fn house_launch(dir: &mut Directory, texts: &[Vec<u8>], known: &[u8], open: &[u8
     let b = ops
         .input(dir, kind::TAPE, end.max(8), |bytes| {
             for (t, &(at, len)) in all.iter().zip(&places) {
-                bytes[at..at + len].copy_from_slice(t); // copy: not block data (a case's input bytes, the host's own)
+                bytes[at..at + len].copy_from_slice(t);
             }
         })
         .expect("the blobs' bytes");

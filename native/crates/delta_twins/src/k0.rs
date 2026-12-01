@@ -369,7 +369,7 @@ fn count(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             let e = (k, node, why, d.module);
             first = Some(first.map_or(e, |f| if (e.0, e.1) < (f.0, f.1) { e } else { f }));
         }
-        // copy: derived: the statement's counts, written once to its places' words.
+        // The statement's counts, written once to its places' words.
         words_mut::<u32>(control, at + 4 * R * i, R).copy_from_slice(&n);
     });
     if let Some((k, node, why, module)) = first {
@@ -416,7 +416,7 @@ fn scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         }
     }
     let ends: [u32; R] = core::array::from_fn(|r| if base[r] == UNCLAIMED { UNCLAIMED } else { base[r] + total[r] });
-    // copy: derived: the relations' ends, written once.
+    // The relations' ends, written once.
     words_mut::<u32>(control, ENDS, R).copy_from_slice(&ends);
     let placed: u32 = (0..R).filter(|&r| base[r] != UNCLAIMED).map(|r| total[r]).sum();
     set_word::<u64>(control, PLACED, u64::from(placed));

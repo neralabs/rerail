@@ -520,7 +520,7 @@ impl<S: States> Bistate<S> {
         }
         let c = self.hi.partition().expect("a partitioned relation's changed partitions");
         let mut last = None;
-        let mut keys: Vec<i64> = self.rise().map(|id| self.hi.get(id, c)).chain(self.fall().map(|id| self.lo.as_ref().expect("a gone row's state").get(id, c))).collect(); // copy: derived (the changed keys, the answer)
+        let mut keys: Vec<i64> = self.rise().map(|id| self.hi.get(id, c)).chain(self.fall().map(|id| self.lo.as_ref().expect("a gone row's state").get(id, c))).collect();
         keys.sort_unstable();
         for k in keys {
             if last != Some(k) {

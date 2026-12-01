@@ -56,7 +56,7 @@ pub fn table_bytes(rows: &[Desc]) -> usize {
 /// Writes a descriptor table at the start of `bytes` (a table block's body): rows sorted by id.
 pub fn write_table(bytes: &mut [u8], rows: &[Desc]) {
     set_word::<u64>(bytes, 0, rows.len() as u64);
-    words_mut::<Desc>(bytes, 8, rows.len()).copy_from_slice(rows); // copy: derived (the launch's descriptors, written once into its table block)
+    words_mut::<Desc>(bytes, 8, rows.len()).copy_from_slice(rows);
     words_mut::<Desc>(bytes, 8, rows.len()).sort_by_key(|d| d.id);
 }
 

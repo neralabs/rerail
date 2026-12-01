@@ -296,7 +296,7 @@ pub fn hash_bytes(b: &[u8]) -> u64 {
     }
     if !rest.is_empty() {
         let mut w = [0u8; 8];
-        // copy: not block data: a hash's last, partial word
+        // A hash's last, partial word
         w[..rest.len()].copy_from_slice(rest);
         h = crate::mix(h, i64::from_le_bytes(w));
     }
@@ -345,7 +345,7 @@ impl HashBytes {
         let mut h = self.h;
         if self.n > 0 {
             let mut w = [0u8; 8];
-            // copy: not block data: the hash's last partial word.
+            // The hash's last partial word.
             w[..self.n].copy_from_slice(&self.word[..self.n]);
             h = crate::mix(h, i64::from_le_bytes(w));
         }
@@ -1020,9 +1020,9 @@ impl BlockStrings {
             let d = mem.at::<StringsDesc>(0);
             // SAFETY: the new arrays hold the old ones' and more.
             unsafe {
-                // copy: growth: a table that outgrew its region, moved once, as a vector's growth moves it
+                // A table that outgrew its region, moved once, as a vector's growth moves it
                 std::ptr::copy_nonoverlapping(self.ends().as_ptr(), (*d).ends.as_ptr().cast_mut(), n);
-                // copy: growth: as above
+                // As above
                 std::ptr::copy_nonoverlapping(self.bytes().as_ptr(), (*d).bytes.as_ptr().cast_mut(), used);
                 (*d).len = n as u32;
                 (*d).ends.set_len(n);
@@ -1033,7 +1033,7 @@ impl BlockStrings {
         let d = self.mem.at::<StringsDesc>(0);
         // SAFETY: within the arrays' room (above).
         unsafe {
-            // copy: derived: a string kept, written once where it is kept
+            // A string kept, written once where it is kept
             std::ptr::copy_nonoverlapping(s.as_ptr(), (*d).bytes.as_ptr().cast_mut().add(used), s.len());
             *(*d).ends.as_ptr().cast_mut().add(n) = (used + s.len()) as u64;
             (*d).len = n as u32 + 1;
@@ -1144,7 +1144,7 @@ impl<T: Pod + Copy> BlockLog<T> {
             let cap = 2 * self.cap;
             let mem = Mem::new(&*self.room, cap * size_of::<T>(), align_of::<T>(), "a log");
             // SAFETY: the new region holds the `len` written and more.
-            // copy: growth: a log that outgrew its region, moved once, as a vector's growth moves it
+            // A log that outgrew its region, moved once, as a vector's growth moves it
             unsafe { std::ptr::copy_nonoverlapping(self.mem.at::<T>(0), mem.at::<T>(0), self.len) };
             (self.mem, self.cap) = (Arc::new(mem), cap);
         }

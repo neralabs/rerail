@@ -154,7 +154,7 @@ pub fn sig_key_of<'k>(rel: &str, cols: impl Iterator<Item = (usize, Option<&'k C
 #[derive(Clone, Default, Debug)]
 pub struct Obs {
     at: rerail_blocks::maps::BlockHash<u64, u32>,
-    // copy: not block data: the handles of the rules' tables, each in its blocks.
+    // The handles of the rules' tables, each in its blocks.
     of: Vec<rerail_blocks::maps::BlockHash<u64, [i64; 2]>>,
 }
 

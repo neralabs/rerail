@@ -274,10 +274,10 @@ impl Kernels for Gpu {
         // The kernels' arguments, written by the program's command (not block data): each instance's slots' ids and
         // params, end to end, the params at 8-byte strides.
         let ps = wide[0].params.len().next_multiple_of(8);
-        let slots: Vec<u32> = wide.iter().flat_map(|w| w.slots.iter().copied()).collect(); // copy: not block data (a launch's arguments)
-        let mut params = vec![0u8; ps * wide.len()]; // copy: not block data (a launch's arguments)
+        let slots: Vec<u32> = wide.iter().flat_map(|w| w.slots.iter().copied()).collect();
+        let mut params = vec![0u8; ps * wide.len()];
         for (k, w) in wide.iter().enumerate() {
-            params[ps * k..ps * k + w.params.len()].copy_from_slice(w.params); // copy: not block data (a launch's arguments)
+            params[ps * k..ps * k + w.params.len()].copy_from_slice(w.params);
         }
         let words = |n: usize| alloc_uninitialized_array_sync::<u64>(&self.shared.device, n.max(1));
         let slots_b = words(slots.len().div_ceil(2));
@@ -333,7 +333,7 @@ impl GpuBound {
     /// The launch's state words to start from: each instance's meter (capacities, a block past 4 GiB held to 4 GiB;
     /// no need yet; the fronts; no refusal) and every phase set to run.
     fn start_state(&self, entry: &str, rooms: &[Meter]) -> Result<Vec<u32>, String> {
-        let mut state = vec![0u32; state_words(self.wide.0)]; // copy: not block data (the launch's state words)
+        let mut state = vec![0u32; state_words(self.wide.0)];
         for (j, room) in rooms.iter().enumerate() {
             let st = &mut state[j * STATE_WORDS..(j + 1) * STATE_WORDS];
             for (r, &c) in st.iter_mut().zip(&room.capacity) {
@@ -443,7 +443,7 @@ impl OnDevice for GpuBound {
         }
         // Each instance's written slots' places in the fronts table: a block's first, its top now (no launch of the
         // batch wrote it before), staged in the command in order.
-        let mut map = vec![u32::MAX; w * ns]; // copy: not block data (the launch's map of fronts, an argument)
+        let mut map = vec![u32::MAX; w * ns];
         for (j, room) in rooms.iter().enumerate() {
             for k in (0..ns).filter(|&k| written[k]) {
                 let id = self.args.0[j * ns + k];
@@ -473,9 +473,9 @@ impl OnDevice for GpuBound {
         let word = |k: usize| (words[k / 2] >> (32 * (k % 2)) & 0xFFFF_FFFF) as u32;
         // Each phase's turns run, the most of any instance's (its count kernel's); a round phase still going after its
         // bound ran past it.
-        let mut turns = vec![0u32; phases.len()]; // copy: not block data (the turns each phase ran)
+        let mut turns = vec![0u32; phases.len()];
         // Each phase's items, every instance's (its count word, its last turn's): the validation mode's ledger.
-        let mut items = vec![0u64; phases.len()]; // copy: not block data (the items each phase ran)
+        let mut items = vec![0u64; phases.len()];
         for (j, meter) in rooms.iter_mut().enumerate() {
             let at = j * STATE_WORDS;
             for (k, n) in meter.needs.iter_mut().enumerate() {

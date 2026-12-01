@@ -39,7 +39,7 @@ fn word(prints: &[u8], at: usize, to: usize, pad: u8) -> u64 {
         return u64::from_le_bytes(prints[at..at + 8].try_into().expect("eight prints"));
     }
     let mut b = [pad; 8];
-    // copy: memory hierarchy: eight prints into a register.
+    // Eight prints into a register.
     b[..to - at].copy_from_slice(&prints[at..to]);
     u64::from_le_bytes(b)
 }

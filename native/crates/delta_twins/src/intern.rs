@@ -128,7 +128,7 @@ pub fn write_language(bytes: &mut [u8]) {
     let (ends, first) = (LANG_CODES_AT + 4 * nc, LANG_CODES_AT + 4 * (nc + nn));
     let mut at = first;
     for (k, n) in language_names().enumerate() {
-        bytes[at..at + n.len()].copy_from_slice(n.as_bytes()); // copy: derived (the language's names, written once)
+        bytes[at..at + n.len()].copy_from_slice(n.as_bytes());
         at += n.len();
         set_word::<u32>(bytes, ends + 4 * k, (at - first) as u32);
     }

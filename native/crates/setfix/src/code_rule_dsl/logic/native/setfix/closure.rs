@@ -830,7 +830,7 @@ fn partition(adj: &Lists) -> (Vector<At>, Lists, Vec<Kernel>) {
             packed.end();
             cur = 0;
         }
-        // copy: derived: a component's nodes (the closure's own answer), packed into its piece.
+        // A component's nodes (the closure's own answer), packed into its piece.
         packed.ids.extend_from_slice(c);
         cur += c.len();
     }
@@ -857,7 +857,7 @@ fn partition(adj: &Lists) -> (Vector<At>, Lists, Vec<Kernel>) {
     }
     let mut pieces = Lists::new();
     for i in (0..packed.len()).filter(|&i| gone[i] == 0) {
-        // copy: derived: the pieces kept for the device, of the components above.
+        // The pieces kept for the device, of the components above.
         pieces.ids.extend_from_slice(packed.get(i));
         pieces.end();
     }
@@ -953,7 +953,7 @@ pub(super) fn finish(cl: &Closure, p: Prepared, outs: Vec<Output>, store: &mut S
                 }
                 [from as u32, (found.len() - from) as u32]
             });
-            // copy: derived: a node's reach, found just above, written to its row of the answer.
+            // A node's reach, found just above, written to its row of the answer.
             into.extend_from_slice(&found[from as usize..(from + len) as usize]);
         }
     };
@@ -1042,7 +1042,7 @@ fn by_distance(cl: &Closure, rel: &mut super::Rel, index: &BlockHash<i64, u32>, 
             match set.find(&made, k, &row, |_| false) {
                 Some(i) => levels[i as usize] = levels[i as usize].min(level),
                 None => {
-                    // copy: derived: a head row the closure makes, written once into its relation.
+                    // A head row the closure makes, written once into its relation.
                     made.extend_from_slice(&row);
                     levels.push(level);
                     set.insert(&made, k, (levels.len() - 1) as u32);

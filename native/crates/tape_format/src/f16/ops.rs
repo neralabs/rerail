@@ -445,12 +445,10 @@ impl Writer {
             let cap = (need + 8).max(2 * had);
             let mut grown = self.rooms.as_ref().and_then(|rooms| rooms.region(cap));
             match grown.as_mut() {
-                // copy: growth
                 Some(new) => new.free()[..had].copy_from_slice(&old.free()[..had]),
                 None => {
                     let mut own = std::mem::take(&mut self.parts[k as usize]);
                     own.clear();
-                    // copy: growth
                     own.extend_from_slice(old.free());
                     own.resize(cap, FRESH);
                     self.parts[k as usize] = own;
@@ -722,7 +720,6 @@ impl Writer {
                         Some(region) => {
                             let free = region.free();
                             free[len..at].fill(0);
-                            // copy: derived (the index built from the tape, written once into its home, as `lay_aux` does)
                             free[at..at + bytes.len()].copy_from_slice(&bytes);
                             home = at + bytes.len();
                         }
@@ -833,10 +830,8 @@ fn lay_presence(out: &mut [u8], end: usize, presence: &[u8], (kind_words, field_
     }
     let n = 8 * (kind_words + field_words) * count;
     let words = at + super::presence::HEAD;
-    // copy: derived (the presence the writer accumulated, written once into the tape's home, as `lay_words` does)
     out[words..words + n].copy_from_slice(&presence[..n]);
     let f = faults.len() / 4 * 4;
-    // copy: derived (the faults the writer listed, written once into the tape's home, as `lay_words` does)
     out[words + n..words + n + f].copy_from_slice(&faults[..f]);
     words + n + f
 }
@@ -1099,7 +1094,7 @@ pub(super) mod device {
                     let (at, len) = (state.out.at as usize, state.out.len as usize);
                     let count = (state.n as usize).div_ceil(Z);
                     let presence = &bytes[state.presence.at as usize..][..w.host.parts[part::PRESENCE as usize].len()];
-                    // copy: not block data: a test's faults read back from the device's region, sorted where they lie.
+                    // A test's faults read back from the device's region, sorted where they lie.
                     let mut faults = bytes[state.errors.at as usize..][..state.errors.len as usize].to_vec();
                     finished(crate::Vector::from(&bytes[at..at + len]), presence, &mut faults, w.made.presence_words, w.made.keep_blocks.then_some(count), w.made.z)
                 })
