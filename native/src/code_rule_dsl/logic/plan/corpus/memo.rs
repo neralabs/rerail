@@ -205,12 +205,16 @@ impl Strata {
 }
 
 /// What a memoised relation's rows can read of the project's settings (decisions 0665, 0710, `file_local::Setting`):
-/// the settings of its own file alone, or any file's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// the settings of its own file alone, those and every file's rows of some settings, or every file's of all.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsScope {
     /// The file's own: its `package_for` and `tsconfig_for` rows, and the rows of the folders they name.
     OwnFile,
-    /// Every file's.
+    /// The file's own, and every file's rows of these settings: read through another key (a constant, any file's row,
+    /// a variable the head drops). Only these: a phase's export a rule reads of every module (`py_names__class`) is no
+    /// read of the phase's others, which an edit of a function changes (decision 0728).
+    Of(BTreeSet<String>),
+    /// Every file's of every setting: a memoised relation still keyed by one.
     All,
 }
 
@@ -219,27 +223,37 @@ pub enum SettingsScope {
 /// document's path (`doc(d, p, _)`), and a read of one keyed by a folder (`package_field(dir, …)`) is where `dir` is
 /// a folder its own path's row names. A derived relation is keyed so too through a column its rules carry the key in
 /// (`package_dep(dir, k, m) :- package_field(dir, k, m)`). A read through any other key (a constant, another file's
-/// path, a variable its head drops) is of every file's rows, and so is a memoised relation still keyed by one.
+/// path, a variable its head drops) is of every file's rows of the settings that key stands for, and a memoised
+/// relation still keyed by one reads every file's of all.
 pub fn settings_scopes(local: &crate::code_rule_dsl::logic::plan::body::Placed, rels: &BTreeSet<String>) -> BTreeMap<String, SettingsScope> {
     let scopes = Scopes { v: &local.v, fields: crate::code_rule_dsl::logic::plan::fields::Fields::of(local) };
     let named = scopes.named();
     let reach = scopes.reach(&named);
-    rels.iter()
-        .filter_map(|rel| {
-            let r = reach.get(rel.as_str())?;
-            let all = r.all || !r.folder.is_empty() || !r.path.is_empty();
-            Some((rel.clone(), if all { SettingsScope::All } else { SettingsScope::OwnFile }))
-        })
-        .collect()
+    rels.iter().filter_map(|rel| Some((rel.clone(), reach.get(rel.as_str())?.scope()))).collect()
 }
 
-/// A relation's reads of the settings: of any file's, of its own file's, and keyed by its columns' paths or folders.
+/// A relation's reads of the settings: every file's rows of some (`read`), its own file's, and keyed by its columns'
+/// paths or folders, each column with the settings its key stands for.
 #[derive(Clone, Default, PartialEq)]
 struct Reach {
-    all: bool,
+    read: BTreeSet<String>,
     own: bool,
-    folder: BTreeSet<usize>,
-    path: BTreeSet<usize>,
+    folder: BTreeMap<usize, BTreeSet<String>>,
+    path: BTreeMap<usize, BTreeSet<String>>,
+}
+
+impl Reach {
+    /// The relation's scope: every file's of all where it is still keyed by a column, else every file's of those it
+    /// reads so, else its own file's.
+    fn scope(&self) -> SettingsScope {
+        if !self.folder.is_empty() || !self.path.is_empty() {
+            SettingsScope::All
+        } else if self.read.is_empty() {
+            SettingsScope::OwnFile
+        } else {
+            SettingsScope::Of(self.read.clone())
+        }
+    }
 }
 
 /// A rule's own paths (its document's, `doc(d, p, _)`), and the folders or targets its own file's rows name.
@@ -261,15 +275,16 @@ impl Scopes<'_> {
         self.fields.as_ref().and_then(|f| crate::code_rule_dsl::typing::file_local::Setting::of(f.qualifiers_of(rel)))
     }
 
-    /// A setting's own reach.
+    /// A setting's own reach: its key column stands for it.
     fn base(&self, rel: &str) -> Option<Reach> {
         use crate::code_rule_dsl::typing::file_local::Setting;
+        let itself = || BTreeMap::from([(0, BTreeSet::from([rel.to_owned()]))]);
         match self.setting(rel)? {
-            Setting::Keyed => Some(Reach { folder: [0].into(), ..Reach::default() }),
-            Setting::ByPath(_) => Some(Reach { path: [0].into(), ..Reach::default() }),
+            Setting::Keyed => Some(Reach { folder: itself(), ..Reach::default() }),
+            Setting::ByPath(_) => Some(Reach { path: itself(), ..Reach::default() }),
             // One value for the run (`file`, `env`): its rows are every file's (review B70: a file added beside an
             // unedited one changes what that one finds).
-            Setting::Whole => Some(Reach { all: true, ..Reach::default() }),
+            Setting::Whole => Some(Reach { read: BTreeSet::from([rel.to_owned()]), ..Reach::default() }),
         }
     }
 
@@ -351,13 +366,13 @@ impl Scopes<'_> {
         for a in rule.body().filter_map(|l| l.atom()) {
             let rel = self.v.rel_name(a.rel());
             let Some(r) = self.base(rel).or_else(|| reach.get(rel).cloned()) else { continue };
-            got.all |= r.all;
             got.own |= r.own;
+            got.read.extend(r.read.iter().cloned());
             for (keys, by_folder) in [(&r.folder, true), (&r.path, false)] {
-                for t in keys.iter().map(|&c| a.args().nth(c)) {
+                for (t, names) in keys.iter().map(|(&c, names)| (a.args().nth(c), names)) {
                     let anchor = if by_folder { &anchors.folders } else { &anchors.own };
                     let anchored = t.and_then(|t| t.var()).is_some_and(|x| anchor.contains(&x));
-                    got.key(anchored, t.and_then(head_at), by_folder);
+                    got.key(anchored, t.and_then(head_at), by_folder, names);
                 }
             }
         }
@@ -366,27 +381,30 @@ impl Scopes<'_> {
 }
 
 impl Reach {
-    /// A read of a key: its own file's where `anchored`, else through the head's column `head` if it carries it, else
-    /// any file's.
-    fn key(&mut self, anchored: bool, head: Option<usize>, by_folder: bool) {
-        match (anchored, head) {
-            (true, _) => self.own = true,
-            (false, Some(j)) if by_folder => {
-                self.folder.insert(j);
+    /// A read of a key standing for settings `names`: its own file's where `anchored`, else through the head's column
+    /// `head` if it carries it, else every file's rows of them.
+    fn key(&mut self, anchored: bool, head: Option<usize>, by_folder: bool, names: &BTreeSet<String>) {
+        let carried = match (anchored, head) {
+            (true, _) => {
+                self.own = true;
+                return;
             }
-            (false, Some(j)) => {
-                self.path.insert(j);
-            }
-            (false, None) => self.all = true,
-        }
+            (false, Some(j)) if by_folder => self.folder.entry(j).or_default(),
+            (false, Some(j)) => self.path.entry(j).or_default(),
+            (false, None) => &mut self.read,
+        };
+        carried.extend(names.iter().cloned());
     }
 }
 
-/// The digests of the project's settings rows (decision 0665): all of them, and each file's own (`SettingsScope`), by
-/// its path's atom. Made from the repository's relations as the run binds them, read where they are.
+/// The digests of the project's settings rows (decision 0665): all of them, each setting's, and each file's own
+/// (`SettingsScope`), by its path's atom. Made from the repository's relations as the run binds them, read where
+/// they are.
 #[derive(Default)]
 pub struct SettingsDigests {
     all: [u8; 32],
+    /// Each setting's rows, by its name (`SettingsScope::Of`).
+    each: HashMap<String, [u8; 32]>,
     /// Each setting keyed by a path, its rows by that path; keyed by a folder, by that folder: (relation, row).
     by_path: HashMap<i64, Vec<(usize, Vec<i64>)>>,
     /// The folder or target column of each relation keyed by a path (its `.decl`'s `by_path c`, decision 0710), by its index.
@@ -407,11 +425,13 @@ impl SettingsDigests {
             let width = source.columns().len();
             let mut rows: Vec<Vec<i64>> = (0..source.len()).map(|i| (0..width).map(|c| source.value(i, c)).collect()).collect();
             rows.sort_unstable();
-            hash.update(name.as_bytes());
-            hash.update([0]);
-            for row in &rows {
-                row.iter().for_each(|x| hash.update(x.to_le_bytes()));
+            let mut each = Sha256::new();
+            for h in [&mut hash, &mut each] {
+                h.update(name.as_bytes());
+                h.update([0]);
+                rows.iter().for_each(|row| row.iter().for_each(|x| h.update(x.to_le_bytes())));
             }
+            out.each.insert((*name).to_owned(), each.finalize().into());
             let keyed = match *setting {
                 Setting::ByPath(hop) => {
                     if let Some(c) = hop {
@@ -439,9 +459,15 @@ impl SettingsDigests {
 
     /// The digest `scope` reads for the file whose path is atom `path`.
     pub fn digest(&self, scope: SettingsScope, path: i64) -> [u8; 32] {
-        if scope == SettingsScope::All {
-            return self.all;
+        match scope {
+            SettingsScope::All => self.all,
+            SettingsScope::OwnFile => self.own(path),
+            SettingsScope::Of(names) => self.of_these(&names, self.own(path)),
         }
+    }
+
+    /// The digest of the file's own rows, the file whose path is atom `path`.
+    fn own(&self, path: i64) -> [u8; 32] {
         let mut hash = Sha256::new();
         hash.update(b"rerail.settings-of-a-file/v1\0");
         let own = self.by_path.get(&path).map(Vec::as_slice).unwrap_or_default();
@@ -454,23 +480,35 @@ impl SettingsDigests {
         hash.finalize().into()
     }
 
+    /// The digest of a file's own rows (`own`) and every file's rows of the settings `names`.
+    fn of_these(&self, names: &BTreeSet<String>, own: [u8; 32]) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(b"rerail.settings-of-a-file-and-these/v1\0");
+        hash.update(own);
+        for name in names {
+            hash.update(name.as_bytes());
+            hash.update(self.each.get(name).copied().unwrap_or_default());
+        }
+        hash.finalize().into()
+    }
+
     /// `ids` for the file whose path is atom `path`: each relation that reads the settings (`scopes`) under the rows
     /// it can read of them.
     pub fn identities(&self, ids: &BTreeMap<String, [u8; 32]>, scopes: &BTreeMap<String, SettingsScope>, path: i64) -> BTreeMap<String, [u8; 32]> {
-        let (own, all) = (self.digest(SettingsScope::OwnFile, path), self.all);
+        let own = self.own(path);
         ids.iter()
             .map(|(rel, id)| {
-                let id = match scopes.get(rel) {
-                    None => *id,
-                    Some(scope) => {
-                        let mut hash = Sha256::new();
-                        hash.update(b"rerail.corpus-local-identity-settings/v1\0");
-                        hash.update(id);
-                        hash.update(if *scope == SettingsScope::All { all } else { own });
-                        hash.finalize().into()
-                    }
+                let read = match scopes.get(rel) {
+                    None => return (rel.clone(), *id),
+                    Some(SettingsScope::All) => self.all,
+                    Some(SettingsScope::OwnFile) => own,
+                    Some(SettingsScope::Of(names)) => self.of_these(names, own),
                 };
-                (rel.clone(), id)
+                let mut hash = Sha256::new();
+                hash.update(b"rerail.corpus-local-identity-settings/v1\0");
+                hash.update(id);
+                hash.update(read);
+                (rel.clone(), hash.finalize().into())
             })
             .collect()
     }

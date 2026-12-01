@@ -306,9 +306,28 @@ impl GuestSpans {
 }
 
 /// `source` parsed as `label`'s dialect, the dialect, and with `keep` the tree the matchers read; `None` where it does
-/// not parse within the parser's limits.
+/// not parse within the parser's limits. Kept for the process by the text, the dialect and `keep`: a resident session's
+/// every check reads again each file its findings are in (the suppressions stage, then the findings' spans), most of
+/// them unchanged, and parsed them at every check (0.1 s of the three TypeScript-tree packs' check, decision 0728).
 fn parse(label: &str, source: &Arc<String>, keep: bool) -> Option<(Arc<Facts>, Dialect, Option<TapeDoc>)> {
-    let Ok((Built::Facts(facts), tree)) = core::build_with_tape(&Source { language: label.to_owned(), source: Arc::clone(source) }, keep) else { return None };
+    use sha2::Digest as _;
+    type Kept = HashMap<(String, bool, [u8; 32]), (Arc<Facts>, Option<TapeDoc>)>;
+    static KEPT: std::sync::LazyLock<std::sync::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
+    let key = (label.to_owned(), keep, sha2::Sha256::digest(source.as_bytes()).into());
+    let found = KEPT.lock().expect("the findings' files").get(&key).cloned();
+    let (facts, tree) = match found {
+        Some(found) => found,
+        None => {
+            let Ok((Built::Facts(facts), tree)) = core::build_with_tape(&Source { language: label.to_owned(), source: Arc::clone(source) }, keep) else { return None };
+            let made = (Arc::new(facts), tree);
+            let mut kept = KEPT.lock().expect("the findings' files");
+            if kept.len() >= 1024 {
+                kept.clear();
+            }
+            kept.insert(key, made.clone());
+            made
+        }
+    };
     let dialect = Dialect::new(facts.tag).ok()?;
-    Some((Arc::new(facts), dialect, tree))
+    Some((facts, dialect, tree))
 }

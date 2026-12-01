@@ -32,7 +32,7 @@
         assert_eq!(from, "store", "the program is read from the store");
         assert_eq!(second, first);
         let (from, third) = run();
-        // From memory, unless a test running beside this one filled the process's cache past `PREPARED_KEPT` and it
+        // From memory, unless a test running beside this one filled the process's cache past `PROGRAMS_KEPT` and it
         // was cleared: then from the store again.
         assert!(from == "memory" || from == "store", "{from}");
         assert_eq!(third, first);

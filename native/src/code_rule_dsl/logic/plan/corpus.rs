@@ -712,6 +712,12 @@ impl<'a> Texts<'a> {
     }
 }
 
+/// How many programs the process keeps combined, prepared and planned (`combine_keyed`, `keep_prepared`,
+/// `choices::keep`): every program a resident session's check runs (decision 0727), its phases' and its constants' runs
+/// among them, so that a check after an edit combines, prepares and plans none again. A cache past its bound is cleared
+/// whole: at 32 and 16 the Python pack's check, about 60 programs, cleared them at every check (decision 0728).
+pub(in crate::code_rule_dsl) const PROGRAMS_KEPT: usize = 128;
+
 /// `combine`, the texts' include graphs' digests given (`Texts::graphs`), each program given the rows `extra` adds
 /// (`added::Added`), with the digest of its texts, messages masked (`masked`, decision 0225 §3), and those rows
 /// (`texts_digest`) it is kept by: a run keys what it prepares by the same digest. `read` is the program the one text
@@ -719,9 +725,8 @@ impl<'a> Texts<'a> {
 fn combine_keyed(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32]>], extra: &added::Added, read: Option<&front::Program>, lists: &front::Lists) -> Result<(front::Program, [u8; 32])> {
     use std::sync::{Mutex, OnceLock};
     // A function of the texts alone (`rr::parse` reads no file), so kept for the process by their digest: a session or
-    // a test that runs one program over many roots parses and hides it once. A few programs at a time are kept.
+    // a test that runs one program over many roots parses and hides it once.
     static COMBINED: OnceLock<Mutex<HashMap<[u8; 32], front::Program>>> = OnceLock::new();
-    const KEPT: usize = 32;
     let key = texts_digest(masked, graphs, extra);
     let cache = COMBINED.get_or_init(Default::default);
     if let Some(program) = cache.lock().expect("the combined programs").get(&key) {
@@ -734,7 +739,7 @@ fn combine_keyed(programs: &[&str], masked: &[&str], graphs: &[Option<[u8; 32]>]
     let one = read.filter(|_| programs.len() == 1);
     let program = combine_stored(programs, extra, &key, lists, one)?;
     let mut kept = cache.lock().expect("the combined programs");
-    if kept.len() >= KEPT {
+    if kept.len() >= PROGRAMS_KEPT {
         kept.clear();
     }
     kept.insert(key, program.clone());
@@ -1203,7 +1208,7 @@ fn dump_split(path: &std::path::Path, split: &crate::code_rule_dsl::typing::file
 /// The prepared programs kept in the process, by program key, given to `f`: a few of each, one per store whose atoms
 /// it holds (`interned`), so a process serving two stores (a session's and another run's) does not prepare again on
 /// each switch. A test's are its own thread's: tests run side by side, and one filling the cache clears it
-/// (`PREPARED_KEPT`) under another that expects its program kept (`prepared::tests`).
+/// (`PROGRAMS_KEPT`) under another that expects its program kept (`prepared::tests`).
 pub fn with_prepared<R>(f: impl FnOnce(&mut HashMap<[u8; 32], Vec<Arc<Prepared>>>) -> R) -> R {
     #[cfg(not(any(test, feature = "test-hooks")))]
     {
@@ -1219,15 +1224,13 @@ pub fn with_prepared<R>(f: impl FnOnce(&mut HashMap<[u8; 32], Vec<Arc<Prepared>>
     }
 }
 
-/// A few prepared programs at a time are kept.
-const PREPARED_KEPT: usize = 16;
-/// And a few stores' of each.
+/// A few stores' of each prepared program kept (`PROGRAMS_KEPT` programs).
 const PREPARED_STORES: usize = 4;
 
 /// Keeps `p`, prepared under `key`, first among that key's.
 fn keep_prepared(key: [u8; 32], p: Arc<Prepared>) {
     with_prepared(|kept| {
-        if !kept.contains_key(&key) && kept.len() >= PREPARED_KEPT {
+        if !kept.contains_key(&key) && kept.len() >= PROGRAMS_KEPT {
             kept.clear();
         }
         let all = kept.entry(key).or_default();
@@ -2938,6 +2941,17 @@ fn compose_messages(part: &output::Rows, holes: usize, templates: &HashMap<(Stri
     composed
 }
 
+/// Whether a run keeps its statistics by file (decision 0096 §3, `keptstats::Keeper`): a memoised run that holds base
+/// relations for its cross-file part (`stored_none`: it holds none), or a session's that exports rows to it
+/// (`exports_none`: it exports none). A session's keeper counts the exports by file too (0096 step 3), so an unchanged
+/// file's memo hit holds no export row again: with no base relation held, a session's run replayed every hit's export
+/// rows at every run (64 MB of values, 0.8 s, in the JavaScript pack's run over a 600-file tree), edit or none
+/// (decision 0728). `RERAIL_STATS_KEEP=off` measures them as before.
+fn keeps_statistics(memoised: bool, stored_none: bool, session: bool, exports_none: bool) -> bool {
+    let held = !stored_none || (session && !exports_none);
+    memoised && held && std::env::var("RERAIL_STATS_KEEP").map_or(true, |v| v != "off")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_observed(
     given: &Texts<'_>,
@@ -4533,7 +4547,7 @@ fn run_observed(
     // A session's base relations' statistics, kept by file across its runs (decision 0096 §3): each with every column
     // `input_columns` names. `RERAIL_STATS_KEEP=off` measures them as before.
     // Without a session, the tape cache's memo keeps them: read from the blob the last run of this plan wrote.
-    let keeping = memoised && !stored.is_empty() && std::env::var("RERAIL_STATS_KEEP").map_or(true, |v| v != "off");
+    let keeping = keeps_statistics(memoised, stored.is_empty(), session.is_some(), split.exports.is_empty());
     // The space's last program (`memo::last_program`) is this run's already: "none" is marked only before the run's
     // first entry is written, and the program again at its end only then. A run that writes no entry writes neither
     // (decision 0250; the run after a cold one wrote both).

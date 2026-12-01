@@ -2510,7 +2510,7 @@ fn an_option_the_run_does_not_set_is_decided_before_the_run() {
 /// Decision 0665: which settings a memoised relation's rows can read. A read keyed by the file's own path, or by a
 /// folder or target its own path's row names (directly, through a relation keyed by it, or carried by a relation
 /// derived from its own rows), is the file's own; one through another key (a constant folder, any file's row) is
-/// every file's.
+/// every file's rows of the settings that key stands for, and of those alone (decision 0728).
 #[test]
 fn a_relation_reads_its_own_files_settings_only_through_its_own_path() {
     use crate::code_rule_dsl::logic::plan::corpus::memo::{SettingsScope, settings_scopes};
@@ -2553,16 +2553,17 @@ mixed(n, q) :- kind(n, "identifier"), text(n, x), docof(n, d), mixed_tgt(d, s, t
     let placed = crate::code_rule_dsl::logic::plan::body::Placed::whole(v);
     let rels = ["own", "any", "root", "none", "resolved", "other", "mixed"].map(str::to_owned).into_iter().collect();
     let scopes = settings_scopes(&placed, &rels);
+    let of = |names: &[&str]| Some(SettingsScope::Of(names.iter().map(|n| (*n).to_owned()).collect()));
     assert_eq!(scopes.get("own"), Some(&SettingsScope::OwnFile), "{scopes:?}");
-    assert_eq!(scopes.get("any"), Some(&SettingsScope::All), "{scopes:?}");
-    assert_eq!(scopes.get("root"), Some(&SettingsScope::All), "{scopes:?}");
+    assert_eq!(scopes.get("any"), of(&["package_field", "package_for"]).as_ref(), "{scopes:?}");
+    assert_eq!(scopes.get("root"), of(&["package_field"]).as_ref(), "{scopes:?}");
     assert_eq!(scopes.get("none"), None, "{scopes:?}");
     // A target its own path's row names, carried by a derived relation (`tgt`), keys its exports' read as its own.
     assert_eq!(scopes.get("resolved"), Some(&SettingsScope::OwnFile), "{scopes:?}");
-    assert_eq!(scopes.get("other"), Some(&SettingsScope::All), "{scopes:?}");
+    assert_eq!(scopes.get("other"), of(&["tsx_names__exports"]).as_ref(), "{scopes:?}");
     // A column one rule fills from the file's own row and another from its text (any string, another file's target
     // too) is not the file's own key: its readers read every file's exports (review F3).
-    assert_eq!(scopes.get("mixed"), Some(&SettingsScope::All), "{scopes:?}");
+    assert_eq!(scopes.get("mixed"), of(&["tsx_names__exports"]).as_ref(), "{scopes:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
