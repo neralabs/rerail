@@ -483,6 +483,12 @@ impl<'a> Grows<'a> {
         if let Some(b) = self.ix.grouped.get() {
             return b.as_ref();
         }
+        // A source made on lookup (an axis, containment) is probed through its lookups whatever their number: an index
+        // of every row would make every one (`Source::made_on_lookup`; containment's batch solve, made by the class's
+        // probe, where the device walks the tree).
+        if self.rel.view.as_ref().is_some_and(|v| v.src.made_on_lookup()) {
+            return None;
+        }
         let asked = self.asked.get() + n as u64;
         self.asked.set(asked);
         if asked * GROW_AT < self.rel.len() as u64 {

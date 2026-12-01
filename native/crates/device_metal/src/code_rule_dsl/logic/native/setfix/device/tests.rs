@@ -2454,14 +2454,47 @@ head v0 v2");
                 super::super::open(&db, &format!("name {name}\ndevice\nrel {h} si empty\nseed 0 {}", hex(rule))).unwrap();
             }
             if waves {
-                let (w0, _) = wave::flushed();
-                {
-                    let _w = wave::suspendable();
-                    for (name, _, _) in &strata {
-                        let status = super::super::run(&db, name, 0).unwrap();
-                        assert!(status.ends_with(" 3"), "{name} waits for its wave: {status}");
+                // The device's budget is the process's (decision 0095): other tests' leases in this process can spend
+                // it, and a stratum then runs apart from its wave, as it should (`ran_apart`). Its strata finished and
+                // opened again, the pass runs again once the budget has room for it.
+                let mut tries = 0;
+                let w0 = loop {
+                    let (w0, _) = wave::flushed();
+                    let apart = super::ran_apart();
+                    let mut waiting = Vec::new();
+                    {
+                        let _w = wave::suspendable();
+                        for (name, _, _) in &strata {
+                            let status = super::super::run(&db, name, 0).unwrap();
+                            if status.ends_with(" 3") {
+                                waiting.push(*name);
+                            }
+                        }
                     }
-                }
+                    if super::ran_apart() == apart {
+                        assert_eq!(waiting.len(), strata.len(), "each stratum waits for its wave: {waiting:?}");
+                        break w0;
+                    }
+                    tries += 1;
+                    assert!(tries < 20, "the device's budget spent by other tests' leases for {tries} passes");
+                    if !waiting.is_empty() {
+                        wave::flush(waiting.len()).unwrap();
+                        for name in &waiting {
+                            super::super::run(&db, name, 0).unwrap();
+                        }
+                    }
+                    drop(super::take_report());
+                    for (name, h, rule) in &strata {
+                        super::super::close(&db, name).unwrap();
+                        db.execute_batch(&format!("DROP TABLE IF EXISTS temp.{h}; CREATE TEMP TABLE {h} (c0, c1);")).unwrap();
+                        super::super::open(&db, &format!("name {name}\ndevice\nrel {h} si empty\nseed 0 {}", hex(rule))).unwrap();
+                    }
+                    super::mj::give_back();
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    while super::mj::device_bytes_left() < 2 * super::headroom() && std::time::Instant::now() < until {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                };
                 assert_eq!(wave::flush(strata.len()).unwrap(), 1, "one commit for the level's strata");
                 assert_eq!(wave::flushed().0, w0 + 1);
                 for (name, _, _) in &strata {
@@ -3435,7 +3468,7 @@ head v0 v2");
         // A relation's columns read by a stage where it lies, against the host's values.
         let read_in_place = |name: &str, src: &Within, cols: &[usize]| {
             let n = src.len();
-            let ib = src.in_block().unwrap_or_else(|| panic!("{name}: its answer in a block"));
+            let ib = src.in_block_whole().unwrap_or_else(|| panic!("{name}: its answer in a block"));
             assert_eq!(ib.rows as usize, n, "{name}");
             let rel = mj::DevRel::in_block(&ib, 2).unwrap();
             let out = mj::DevRel::empty(cols.len(), n).unwrap();
@@ -3458,7 +3491,7 @@ head v0 v2");
             let n = src.len();
             assert!(n > 0, "{name}: rows");
             assert!(src.device_view().is_none(), "{name}: no view makes it");
-            let held = src.in_block().unwrap_or_else(|| panic!("{name}: a relation in its block"));
+            let held = src.in_block_whole().unwrap_or_else(|| panic!("{name}: a relation in its block, read whole"));
             assert_eq!(held.rows as usize, n, "{name}");
             let dev = mj::DevRel::in_block(&held, 2).unwrap();
             assert_eq!(dev.rows, n, "{name}: bound where it lies");
@@ -3528,7 +3561,7 @@ head v0 v2");
             let shared = std::sync::Arc::new(crate::code_rule_dsl::facts::vtab::syntax::within::Solves::default());
             let near = Within::axis(Arc::clone(&batch), Axis::Nearest, set, binding).sharing(Arc::clone(&shared));
             let ins = Within::axis(Arc::clone(&batch), Axis::Inside, set, binding).sharing(Arc::clone(&shared));
-            let (a, b) = if inside_first { (ins.in_block().unwrap(), near.in_block().unwrap()) } else { (near.in_block().unwrap(), ins.in_block().unwrap()) };
+            let (a, b) = if inside_first { (ins.in_block_whole().unwrap(), near.in_block_whole().unwrap()) } else { (near.in_block_whole().unwrap(), ins.in_block_whole().unwrap()) };
             let alone = Within::axis(Arc::clone(&batch), Axis::Inside, set, Binding::Cpu);
             let n = alone.len();
             assert_eq!(ins.len(), n, "{binding:?}: inside's rows, shared or not");
@@ -3680,9 +3713,10 @@ head v0 v2");
                     }
                 }
                 // Walked, containment needs no solve of the batch (`resident`, before its rows in a block).
-                // The device's (run first): the CPU's classes solve it (no CPU join program walks it since 0724).
-                if within && col.is_some() && device && !solved_before {
-                    assert!(!axis.is_solved(), "by column {col:?}: containment walked on the tape, not solved");
+                // Neither run solves it: the device walks it on the tape, the CPU's classes look its nodes up (the
+                // axis's `in_block` is the solve only once a read made it).
+                if within && col.is_some() && !solved_before {
+                    assert!(!axis.is_solved(), "by column {col:?}: containment walked, not solved (after the device's run: {device})");
                 }
                 let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
                 rows.sort_unstable();

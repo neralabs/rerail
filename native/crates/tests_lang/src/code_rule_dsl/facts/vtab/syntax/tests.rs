@@ -2793,7 +2793,7 @@ fn a_solved_axis_is_one_relation_of_ids_in_a_block() {
         ("nearest", within::Within::axis(Arc::clone(&batch), within::Axis::Nearest, &set, Binding::Cpu)),
         ("inside", within::Within::axis(Arc::clone(&batch), within::Axis::Inside, &set, Binding::Cpu)),
     ] {
-        let ib = source.in_block().unwrap_or_else(|| panic!("{name}: its answer in a block"));
+        let ib = source.in_block_whole().unwrap_or_else(|| panic!("{name}: its answer in a block"));
         assert_eq!(ib.rows as usize, source.len(), "{name}: every row");
         assert!(ib.rows > 0, "{name}");
         let rel = ib.relation();
@@ -4352,7 +4352,7 @@ fn a_chunks_axis_and_places_with_a_value_admitted_are_read_where_they_lie_on_the
     value.guest = Some(Arc::new(Guest { host: 1, file: 1, at: 1 << 32, grammar: "python".to_owned(), role: "annotation".to_owned(), root: 0, place: whole.clone(), in_file: whole, made: Made::Tape { places: Vec::new() } }));
     values.add(&[3], &[1], grower.admit(&store, vec![value], &[], &tests, binding, &projection).unwrap());
     assert!(within.len() > before.0 && docof.len() > before.1, "the value's rows are the chunk's too: {before:?}");
-    let solved = within.in_block().expect("within: the axis solved on the host into one relation in its block");
+    let solved = within.in_block_whole().expect("within: the axis solved on the host into one relation in its block");
     assert!(solved.rows as usize >= within.len(), "within: every pair, the value's too ({} of {})", solved.rows, within.len());
 }
 
