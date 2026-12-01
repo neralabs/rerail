@@ -592,3 +592,89 @@ fn line_text<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     });
     (h, c.random.len() as u64)
 }
+
+// ---- F. the views' reads, as joins take them (the JIT's steps, `rerail_reads::view_reads::Tape`) ---------------------
+
+/// A document as the views read it: its tape by its view (16z's through its batch's cache), and the same random ids.
+pub struct VCtx<'a> {
+    pub t: rerail_reads::view_reads::Tape<'a>,
+    pub n: u32,
+    pub random: &'a [u32],
+}
+
+pub struct ViewAccessor {
+    pub name: &'static str,
+    pub run: fn(&VCtx<'_>) -> (u64, u64),
+}
+
+pub const VIEW_ACCESSORS: &[ViewAccessor] = &[
+    ViewAccessor { name: "view_number_scan", run: view_number_scan },
+    ViewAccessor { name: "view_size_scan", run: view_size_scan },
+    ViewAccessor { name: "view_span_scan", run: view_span_scan },
+    ViewAccessor { name: "view_number_point", run: view_number_point },
+    ViewAccessor { name: "view_span_point", run: view_span_point },
+    ViewAccessor { name: "view_parent_point", run: view_parent_point },
+    ViewAccessor { name: "view_depth", run: view_depth },
+    ViewAccessor { name: "view_children", run: view_children },
+    ViewAccessor { name: "view_place", run: view_place },
+];
+
+fn view_number_scan(c: &VCtx<'_>) -> (u64, u64) {
+    ((0..c.n).fold(0, |h, i| mix(h, u64::from(c.t.number(i)))), u64::from(c.n))
+}
+
+fn view_size_scan(c: &VCtx<'_>) -> (u64, u64) {
+    ((0..c.n).fold(0, |h, i| mix(h, u64::from(c.t.size(i)))), u64::from(c.n))
+}
+
+fn view_span_scan(c: &VCtx<'_>) -> (u64, u64) {
+    ((0..c.n).fold(0, |h, i| mix(h, u64::from(c.t.start(i)) << 32 | u64::from(c.t.end(i)))), u64::from(c.n))
+}
+
+fn view_number_point(c: &VCtx<'_>) -> (u64, u64) {
+    (c.random.iter().fold(0, |h, &i| mix(h, u64::from(c.t.number(i)))), c.random.len() as u64)
+}
+
+fn view_span_point(c: &VCtx<'_>) -> (u64, u64) {
+    (c.random.iter().fold(0, |h, &i| mix(h, u64::from(c.t.start(i)) << 32 | u64::from(c.t.end(i)))), c.random.len() as u64)
+}
+
+fn view_parent_point(c: &VCtx<'_>) -> (u64, u64) {
+    (c.random.iter().fold(0, |h, &i| mix(h, u64::from(c.t.parent(i)))), c.random.len() as u64)
+}
+
+/// A node's depth by its parents (`view_depth`): units are the steps.
+fn view_depth(c: &VCtx<'_>) -> (u64, u64) {
+    let (mut h, mut steps) = (0, 0u64);
+    for &i in c.random.iter().take(c.random.len() / 4 + 1) {
+        let mut x = i;
+        let mut d = 0u64;
+        while x != 0 {
+            x = c.t.parent(x);
+            d += 1;
+        }
+        h = mix(h, d);
+        steps += d.max(1);
+    }
+    (h, steps.max(1))
+}
+
+/// Each node's children by `first_child` and `next_in` (`view_child`): units are the children.
+fn view_children(c: &VCtx<'_>) -> (u64, u64) {
+    let (mut h, mut units) = (0, 0u64);
+    for &i in c.random {
+        let end = c.t.end_of(i);
+        let mut x = c.t.first_child(i);
+        while x != rerail_reads::tape::NONE {
+            h = mix(h, u64::from(x));
+            units += 1;
+            x = c.t.next_in(x, end);
+        }
+    }
+    (h, units.max(1))
+}
+
+/// A node's place among its named siblings (`tape_place`).
+fn view_place(c: &VCtx<'_>) -> (u64, u64) {
+    (c.random.iter().fold(0, |h, &i| mix(h, u64::from(c.t.place(i)))), c.random.len() as u64)
+}
