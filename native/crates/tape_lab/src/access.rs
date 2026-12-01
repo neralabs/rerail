@@ -25,6 +25,9 @@ pub struct Ctx<'a, T: Tape> {
     /// A rank index of the named nodes (item 0), in the numbering's layout (`rerail_reads::ids::Numbering`), built
     /// before the clock starts as a projection's is: the id → node reads' (`num_*`).
     pub num: Num,
+    /// The codes of the field children hold most often (`field(p, f, c)`'s set: `nav_field_child`), made before the
+    /// clock starts.
+    pub field: rerail_tape_format::tape::CodeSetBuf,
 }
 
 /// A numbering of the document's named nodes: its descriptor (boxed, its runs relative to their own address) and the
@@ -96,7 +99,14 @@ impl<'a, T: Tape> Ctx<'a, T> {
             let last = *nl.last().unwrap();
             nl.push(last + chunk.iter().filter(|&&b| b == b'\n').count() as u32);
         }
-        let mut c = Ctx { t, ix, lines, src, random, probes: Vec::new(), num, nl };
+        let field = {
+            let table = t.table();
+            let mut count = std::collections::HashMap::<u16, usize>::new();
+            (0..n as usize).map(|i| table.kind_field(t.code(i)).1).filter(|&f| f != 0).for_each(|f| *count.entry(f).or_default() += 1);
+            let f = count.into_iter().max_by_key(|&(f, k)| (k, f)).map_or(u16::MAX, |(f, _)| f);
+            table.set(|e| e.field == f)
+        };
+        let mut c = Ctx { t, ix, lines, src, random, probes: Vec::new(), num, nl, field };
         c.probes = probes(&c);
         c
     }
@@ -127,10 +137,10 @@ acc!(
     scan_kinds, scan_kfe, scan_parents, scan_spans, scan_columns, scan_index_image, scan_leaf_texts, scan_closure,
     kinds_by_presence, kinds_by_scan, kinds_by_rare, counts_by_index, counts_by_scan,
     point_kind, point_span, point_size, point_text, point_line, point_line_only, point_end_line, point_line_text,
-    nav_parent, nav_ancestors, nav_children, nav_next_sibling, nav_place, nav_place_walk, nav_nth_child,
+    nav_parent, nav_ancestors, nav_children, nav_field_child, nav_next_sibling, nav_place, nav_place_walk, nav_nth_child,
     nav_nth_child_walk, nav_implied_after, nav_structural_key,
     term_atoms, term_atoms_hash, may_have_text_index, may_have_text_source, line_of, line_of_text, line_text,
-    kind_by_entry, kind_by_kind_field, kinds_by_postings, text_eq_scan, text_eq_by_start,
+    kind_by_entry, kind_by_kind_field, kinds_by_postings, text_eq_scan, text_eq_by_term, text_eq_by_start,
     gaps_per_child, gaps_per_parent, scope_walk_up, scope_one_pass, depth_climb, depth_carried,
     parent_cache, parent_cache_build, line_point_in_order, line_cursor, place_cache, children_parent_hop,
     num_build, num_is, num_rank, num_select, num_select_near, num_walk_select, num_walk_nodes, id_span_rank,
@@ -525,6 +535,13 @@ fn nav_children<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     (h, units.max(1))
 }
 
+/// A node's first child with the most common field (`field(p, f, c)`): units are the queries.
+fn nav_field_child<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let set = c.field.view();
+    let h = c.random.iter().fold(0, |h, &p| mix(h, c.t.child_in(p as usize, &set).map_or(u64::MAX, |x| x as u64)));
+    (h, c.random.len() as u64)
+}
+
 /// The next named sibling (`transducer_next_sibling`).
 fn nav_next_sibling<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     let h = c.random.iter().fold(0, |h, &i| {
@@ -785,9 +802,20 @@ fn text_eq_scan<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
         for i in 0..c.n() {
             let s = c.t.start_next(i, prev);
             prev = s;
-            if c.t.subtree_end(i) == i + 1 && c.t.end_with_start(i, s) - s == p.len() as u64 && &c.src[s as usize..s as usize + p.len()] == &p[..] {
+            if c.t.subtree_end(i) == i + 1 && c.t.end_with_start(i, s) - s == p.len() as u64 && c.src[s as usize..s as usize + p.len()] == p[..] {
                 h = mix(h, i as u64);
             }
+        }
+    }
+    (h, c.probes.len() as u64)
+}
+
+/// The same by the probe's term (the index's vocabulary) and the leaves of that term (NAMES): no node's text read.
+fn text_eq_by_term<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let mut h = 0;
+    for p in &c.probes {
+        for i in c.ix.leaves_with_text(p, c.src) {
+            h = mix(h, u64::from(i));
         }
     }
     (h, c.probes.len() as u64)
@@ -1143,6 +1171,7 @@ pub struct ViewAccessor {
 }
 
 pub const VIEW_ACCESSORS: &[ViewAccessor] = &[
+    ViewAccessor { name: "view_node_row", run: view_node_row },
     ViewAccessor { name: "view_number_scan", run: view_number_scan },
     ViewAccessor { name: "view_size_scan", run: view_size_scan },
     ViewAccessor { name: "view_span_scan", run: view_span_scan },
@@ -1210,6 +1239,16 @@ fn view_children(c: &VCtx<'_>) -> (u64, u64) {
         }
     }
     (h, units.max(1))
+}
+
+/// A node row as a join reads it by its cell (0724 §9: the document's base and the tape position, so the position is
+/// the cell less the base): its kind's number, start, end, parent and place, the row's own reads.
+fn view_node_row(c: &VCtx<'_>) -> (u64, u64) {
+    let h = c.random.iter().fold(0, |h, &x| {
+        let row = u64::from(c.t.number(x)) ^ (u64::from(c.t.start(x)) << 16) ^ (u64::from(c.t.end(x)) << 40) ^ u64::from(c.t.parent(x)).rotate_left(23) ^ u64::from(c.t.place(x)).rotate_left(47);
+        mix(h, row)
+    });
+    (h, c.random.len() as u64)
 }
 
 /// A node's place among its named siblings (`tape_place`).

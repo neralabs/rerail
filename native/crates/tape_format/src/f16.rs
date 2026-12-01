@@ -3090,46 +3090,50 @@ mod tests {
             let Written::F16(t) = w else { panic!("16") };
             let r16 = t.reader(lang).unwrap();
             let index = crate::aux_index::AuxIndex::read(t.aux_bytes().unwrap()).unwrap();
-            let bytes = g17::g17_of(&t.home()[..], lang).unwrap();
-            let z = g17::Tape17::from_bytes(&bytes).unwrap();
-            assert_eq!(z.groups_addr() % 64, 0, "{tag}: its groups at cache lines");
-            let sa = z.reader(lang).unwrap();
-            let n = r16.len();
-            assert_eq!(sa.len(), n, "{tag}: its nodes");
-            let view = z.view(lang).unwrap();
-            let views = crate::view_reads::Tape::standalone(z.bytes(), &view);
-            for i in (0..n).chain((0..n).map(|i| (i * 977) % n)) {
-                assert_eq!(sa.code(i), r16.code(i), "{tag}: code of {i}");
-                assert_eq!(sa.subtree_end(i), r16.subtree_end(i), "{tag}: end of {i}'s subtree");
-                assert_eq!((sa.start(i), sa.end(i)), r16.span(i), "{tag}: start and end of {i}");
-                assert_eq!(sa.span(i), r16.span(i), "{tag}: span of {i}");
-                assert_eq!(sa.parent(i), r16.parent(i), "{tag}: parent of {i}");
-                let x = i as u32;
-                assert_eq!(views.number(x), r16.code(i), "{tag}: the views' code of {i}");
-                assert_eq!(views.size(x) as usize, r16.subtree_end(i) - i, "{tag}: the views' size of {i}");
-                assert_eq!((u64::from(views.start(x)), u64::from(views.end(x))), r16.span(i), "{tag}: the views' span of {i}");
-                assert_eq!(views.parent(x), r16.parent(i).map_or(crate::reads::NONE, |p| p as u32), "{tag}: the views' parent of {i}");
-                let line = r16.line(r16.start(i) as u32);
-                assert_eq!(sa.held_line(i), Some(line), "{tag}: line of {i}");
-                let end_line = r16.line(r16.end(i) as u32);
-                assert_eq!(sa.held_end_line(i), Some(end_line), "{tag}: end line of {i}");
-                let place = crate::aux_index::place(&r16, &index, x);
-                assert_eq!(sa.held_place(i), Some(place), "{tag}: place of {i}");
-                assert_eq!(views.place(x), place, "{tag}: the views' place of {i}");
-            }
-            let mut prev = 0;
-            for i in 0..n {
-                let start = sa.start_next(i, prev);
-                assert_eq!(start, r16.start(i), "{tag}: start of {i} after {}'s", i.wrapping_sub(1));
-                assert_eq!(sa.end_with_start(i, start), r16.end(i), "{tag}: end of {i} by its start");
-                prev = start;
-            }
-            for set in [table.set(|e| e.kind % 97 == 3 || e.kind > 590), table.set(|e| e.kind % 5 == 1), table.set(|e| e.kind < 40)] {
-                let set = set.view();
-                let (mut a, mut b) = (Vec::new(), Vec::new());
-                r16.match_groups(&set, |base, m| a.push((base, m)));
-                sa.match_groups(&set, |base, m| b.push((base, m)));
-                assert_eq!(a, b, "{tag}: the code groups of a set");
+            for (places, lines) in [(true, true), (true, false), (false, true), (false, false)] {
+                let holds = g17::Holds { places, lines };
+                let tag = format!("{tag} {holds:?}");
+                let bytes = g17::g17_with(&t.home()[..], lang, holds).unwrap();
+                let z = g17::Tape17::from_bytes(&bytes).unwrap();
+                assert_eq!(z.groups_addr() % 64, 0, "{tag}: its groups at cache lines");
+                let sa = z.reader(lang).unwrap();
+                let n = r16.len();
+                assert_eq!(sa.len(), n, "{tag}: its nodes");
+                let view = z.view(lang).unwrap();
+                let views = crate::view_reads::Tape::standalone(z.bytes(), &view);
+                for i in (0..n).chain((0..n).map(|i| (i * 977) % n)) {
+                    assert_eq!(sa.code(i), r16.code(i), "{tag}: code of {i}");
+                    assert_eq!(sa.subtree_end(i), r16.subtree_end(i), "{tag}: end of {i}'s subtree");
+                    assert_eq!((sa.start(i), sa.end(i)), r16.span(i), "{tag}: start and end of {i}");
+                    assert_eq!(sa.span(i), r16.span(i), "{tag}: span of {i}");
+                    assert_eq!(sa.parent(i), r16.parent(i), "{tag}: parent of {i}");
+                    let x = i as u32;
+                    assert_eq!(views.number(x), r16.code(i), "{tag}: the views' code of {i}");
+                    assert_eq!(views.size(x) as usize, r16.subtree_end(i) - i, "{tag}: the views' size of {i}");
+                    assert_eq!((u64::from(views.start(x)), u64::from(views.end(x))), r16.span(i), "{tag}: the views' span of {i}");
+                    assert_eq!(views.parent(x), r16.parent(i).map_or(crate::reads::NONE, |p| p as u32), "{tag}: the views' parent of {i}");
+                    let line = r16.line(r16.start(i) as u32);
+                    assert_eq!(sa.held_line(i), holds.lines.then_some(line), "{tag}: line of {i}");
+                    let end_line = r16.line(r16.end(i) as u32);
+                    assert_eq!(sa.held_end_line(i), holds.lines.then_some(end_line), "{tag}: end line of {i}");
+                    let place = crate::aux_index::place(&r16, &index, x);
+                    assert_eq!(sa.held_place(i), holds.places.then_some(place), "{tag}: place of {i}");
+                    assert_eq!(views.place(x), place, "{tag}: the views' place of {i}");
+                }
+                let mut prev = 0;
+                for i in 0..n {
+                    let start = sa.start_next(i, prev);
+                    assert_eq!(start, r16.start(i), "{tag}: start of {i} after {}'s", i.wrapping_sub(1));
+                    assert_eq!(sa.end_with_start(i, start), r16.end(i), "{tag}: end of {i} by its start");
+                    prev = start;
+                }
+                for set in [table.set(|e| e.kind % 97 == 3 || e.kind > 590), table.set(|e| e.kind % 5 == 1), table.set(|e| e.kind < 40)] {
+                    let set = set.view();
+                    let (mut a, mut b) = (Vec::new(), Vec::new());
+                    r16.match_groups(&set, |base, m| a.push((base, m)));
+                    sa.match_groups(&set, |base, m| b.push((base, m)));
+                    assert_eq!(a, b, "{tag}: the code groups of a set");
+                }
             }
         }
     }

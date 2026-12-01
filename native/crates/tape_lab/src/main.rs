@@ -22,7 +22,27 @@ struct File {
 
 /// Format 17 (AD-004: 12 nodes to a 64-byte group) is made here from each file's format 16 home (`g17_of`), before the
 /// clock starts, and read in place.
-const FORMATS: [&str; 3] = ["16", "16z", "17"];
+/// The formats a row reads, the first the one its ratios are to: `TAPE_LAB_FORMATS` (comma-separated), else 16, 16z
+/// and 17. Format 17's variants (AD-008): `17` holds places and lines, `17p` places, `17l` lines, `17b` neither.
+fn formats() -> &'static [&'static str] {
+    static F: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    F.get_or_init(|| match std::env::var("TAPE_LAB_FORMATS") {
+        Ok(v) => v.split(',').map(|f| &*Box::leak(f.to_owned().into_boxed_str())).collect(),
+        Err(_) => vec!["16", "16z", "17"],
+    })
+}
+
+/// A format 17 variant's holds.
+fn holds(format: &str) -> Option<f16::g17::Holds> {
+    let (places, lines) = match format {
+        "17" => (true, true),
+        "17p" => (true, false),
+        "17l" => (false, true),
+        "17b" => (false, false),
+        _ => return None,
+    };
+    Some(f16::g17::Holds { places, lines })
+}
 
 fn load(dir: &Path, lang: &str) -> Vec<File> {
     let mut names: Vec<PathBuf> = std::fs::read_dir(dir.join(lang)).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "src")).collect()).unwrap_or_default();
@@ -31,10 +51,12 @@ fn load(dir: &Path, lang: &str) -> Vec<File> {
         .iter()
         .map(|p| {
             let stem = p.file_stem().unwrap().to_string_lossy().to_string();
-            let mut homes: Vec<(&'static str, Vec<u8>)> = FORMATS[..2].iter().filter_map(|f| std::fs::read(dir.join(lang).join(f).join(format!("{stem}.home"))).ok().map(|h| (*f, h))).collect();
+            let mut homes: Vec<(&'static str, Vec<u8>)> = ["16", "16z"].iter().filter_map(|f| std::fs::read(dir.join(lang).join(f).join(format!("{stem}.home"))).ok().map(|h| (*f, h))).collect();
             if let Some(h16) = homes.iter().find(|h| h.0 == "16").map(|h| h.1.clone()) {
                 let l = f16::lang(h16[f16::head::LANGUAGE]).expect("a language's table");
-                homes.push(("17", f16::g17::g17_of(&h16, l).expect("format 17 of a format 16 home")));
+                for f in formats().iter().filter(|f| holds(f).is_some()) {
+                    homes.push((*f, f16::g17::g17_with(&h16, l, holds(f).unwrap()).expect("format 17 of a format 16 home")));
+                }
             }
             File { src: std::fs::read(p).unwrap(), homes }
         })
@@ -61,7 +83,7 @@ fn over(files: &[File], format: &str, accessor: &access::Accessor) -> (u64, u64,
                 let out = (accessor.r16)(&ctx);
                 add(out, t0.elapsed());
             }
-            "17" => {
+            f if holds(f).is_some() => {
                 let t = Tape17::from_bytes(home).unwrap();
                 let r = t.reader(lang).unwrap();
                 let ctx = Ctx::new(&r, t.aux_bytes().expect("an index"), &home[t.lines_at()..], &file.src);
@@ -107,7 +129,7 @@ fn over_view(files: &[File], format: &str, accessor: &access::ViewAccessor) -> (
                 let out = (accessor.run)(&c);
                 (out, t0.elapsed())
             }
-            "17" => {
+            f if holds(f).is_some() => {
                 let t = Tape17::from_bytes(home).unwrap();
                 let v = t.view(lang).unwrap();
                 let tb: &[u8] = t.bytes();
@@ -173,9 +195,9 @@ fn decode_row(files: &[File]) {
     // `TAPE_LAB_LAYOUTS=1`: the in-place layouts' sizes (raw, LZ4) against the homes', no rows.
     if std::env::var("TAPE_LAB_LAYOUTS").is_ok() {
         let mut sums: Vec<(&str, usize, usize)> = Vec::new();
-        let mut homes = [0usize; 3];
+        let mut homes = vec![0usize; formats().len()];
         for file in files {
-            for (k, f) in FORMATS.iter().enumerate() {
+            for (k, f) in formats().iter().enumerate() {
                 homes[k] += file.homes.iter().find(|h| h.0 == *f).map_or(0, |h| h.1.len());
             }
             let Some((_, h16)) = file.homes.iter().find(|h| h.0 == "16") else { continue };
@@ -188,7 +210,7 @@ fn decode_row(files: &[File]) {
                 sums[k].2 += z;
             }
         }
-        println!("homes: 16 {} 16z {} 17 {}", homes[0], homes[1], homes[2]);
+        println!("homes:{}", formats().iter().zip(&homes).map(|(f, h)| format!(" {f} {h}")).collect::<String>());
         for (name, r, z) in sums {
             println!("blocks {name:6} raw {r:>10} lz4 {z:>10}");
         }
@@ -286,7 +308,7 @@ fn decode_row(files: &[File]) {
         println!("decode {f}: {:.0} ns a block ({blocks} decodes)", took.as_nanos() as f64 / blocks.max(1) as f64);
         return;
     }
-    for format in FORMATS {
+    for &format in formats() {
         let (mut sum, mut units, mut took) = (0u64, 0u64, Duration::ZERO);
         for file in files {
             let Some((_, home)) = file.homes.iter().find(|h| h.0 == format) else { continue };
@@ -302,7 +324,7 @@ fn decode_row(files: &[File]) {
                     units += 1;
                 }
                 took += t0.elapsed();
-            } else if format == "17" {
+            } else if holds(format).is_some() {
                 // Read in place: a block's first read, no decode.
                 let t = Tape17::from_bytes(home).unwrap();
                 let r = t.reader(lang).unwrap();
@@ -337,7 +359,9 @@ fn print_row(name: &str, row: &[(u64, u64, Duration)]) {
         println!("{name} sum {:016x}", row[0].0);
     }
     let ns: Vec<f64> = row.iter().map(|r| r.2.as_nanos() as f64 / r.1.max(1) as f64).collect();
-    println!("{:<22} {:>9.2} {:>9.2} {:>9.2}  {:>6.2}x {:>6.2}x  {}{}", name, ns[0], ns[1], ns[2], ns[1] / ns[0], ns[2] / ns[0], row[0].1, if same { "" } else { "  ANSWERS DIFFER" });
+    let times: String = ns.iter().map(|t| format!(" {t:>9.2}")).collect();
+    let ratios: String = ns[1..].iter().map(|t| format!(" {:>6.2}x", t / ns[0])).collect();
+    println!("{name:<22}{times} {ratios}  {}{}", row[0].1, if same { "" } else { "  ANSWERS DIFFER" });
 }
 
 /// `TAPE_LAB_SPIN=FORMAT:N`: the passes to make of `format` before its timed one.
@@ -360,14 +384,16 @@ fn main() {
         let nodes: usize = files.iter().filter_map(|f| f.homes.iter().find(|h| h.0 == "16")).map(|h| Tape16::from_bytes(rerail_tape_format::Vector::from(&h.1[..])).unwrap().len()).sum();
         println!("== {lang}: {} files, {nodes} nodes", files.len());
         let size = |f: &str| files.iter().filter_map(|x| x.homes.iter().find(|h| h.0 == f)).map(|h| h.1.len()).sum::<usize>();
-        println!("home bytes: 16 {}, 16z {}, 17 {}", size("16"), size("16z"), size("17"));
-        println!("{:<22} {:>9} {:>9} {:>9}  {:>7} {:>7}  {}", "accessor", "16", "16z", "17", "16z/16", "17/16", "units");
+        println!("home bytes:{}", formats().iter().map(|f| format!(" {f} {}", size(f))).collect::<String>());
+        let names: String = formats().iter().map(|f| format!(" {f:>9}")).collect();
+        let ratios: String = formats()[1..].iter().map(|f| format!(" {:>7}", format!("{f}/{}", formats()[0]))).collect();
+        println!("{:<22}{names} {ratios}  units", "accessor");
         if only.as_deref().is_none_or(|o| "block_decode".contains(o)) {
             decode_row(&files);
         }
         for a in ACCESSORS.iter().filter(|a| only.as_deref().is_none_or(|o| a.name.contains(o))) {
             let mut row = Vec::new();
-            for format in FORMATS {
+            for &format in formats() {
                 over(&files, format, a);
                 // `TAPE_LAB_SPIN=FORMAT:N`: N more passes of that format first, for a sampler to see.
                 if let Some(n) = spin(format) {
@@ -379,7 +405,7 @@ fn main() {
         }
         for a in VIEW_ACCESSORS.iter().filter(|a| only.as_deref().is_none_or(|o| a.name.contains(o))) {
             let mut row = Vec::new();
-            for format in FORMATS {
+            for &format in formats() {
                 over_view(&files, format, a);
                 row.push(over_view(&files, format, a));
             }

@@ -627,16 +627,29 @@ pub mod f16z {
 pub mod f17 {
     use super::{NONE, TapeView};
 
-    /// Nodes a group holds, and a group's bytes.
+    /// Nodes a group holds: 12 where the tape holds places (five fields), 15 where not (four); the view's `stride`
+    /// (AD-008). A group's bytes.
     pub const GROUP: u32 = 12;
+    pub const GROUP_NO_PLACES: u32 = 15;
     pub const LINE: usize = 64;
-    /// A group's fields' offsets.
+    /// A group's first start, then its fields, a byte a node each: field `f` at `4 + f G` (`field_at`).
     pub const START: usize = 0;
-    pub const SIZES: usize = 4;
-    pub const GAPS: usize = 16;
-    pub const LENGTHS: usize = 28;
-    pub const STEPS: usize = 40;
-    pub const PLACES: usize = 52;
+    pub const SIZES: usize = 0;
+    pub const GAPS: usize = 1;
+    pub const LENGTHS: usize = 2;
+    pub const STEPS: usize = 3;
+    pub const PLACES: usize = 4;
+    /// Field `f`'s offset in a group of `g` nodes.
+    #[inline(always)]
+    pub const fn field_at(f: usize, g: u32) -> usize {
+        4 + f * g as usize
+    }
+    /// `i / g` for `i` below 2^30 and `g` from 8 to 16, by `magic(g)` (the view's `side[0]`): `(i m) >> 35`. Exact:
+    /// `m` is over `2^35 / g` by less than 1, so `i m / 2^35` is over `i / g` by less than `2^30 / 2^35 = 1/32`, less
+    /// than the room `1/g` a quotient's fraction leaves.
+    pub const fn magic(g: u32) -> u32 {
+        ((1u64 << 35).div_ceil(g as u64)) as u32
+    }
     /// An escaped byte.
     pub const ESCAPE: u8 = 255;
     /// The side lists, by field, and the nodes a side list's start covers.
@@ -679,9 +692,14 @@ pub mod f17 {
         /// Node `i`'s group's bytes and its place in it.
         #[inline(always)]
         pub fn group(&self, i: u32) -> (&'a [u8; LINE], usize) {
-            let g = i / GROUP;
+            let g = ((u64::from(i) * u64::from(self.v.side[0])) >> 35) as u32;
             let at = self.v.columns[0] as usize + g as usize * LINE;
-            (self.t[at..at + LINE].try_into().unwrap(), (i - g * GROUP) as usize)
+            (self.t[at..at + LINE].try_into().unwrap(), (i - g * self.v.stride) as usize)
+        }
+        /// Field `f`'s offset in this tape's groups.
+        #[inline(always)]
+        fn at(&self, f: usize) -> usize {
+            field_at(f, self.v.stride)
         }
 
         /// Node `i`'s value in side list `f`: its block's entries searched.
@@ -739,13 +757,13 @@ pub mod f17 {
                 (w & 0xffff_ffff) + (w >> 32)
             };
             let (mut sum, mut escaped) = (0u64, 0u64);
-            let mut words = steps.chunks_exact(8);
-            for w in &mut words {
-                let w = u64::from_le_bytes(w.try_into().unwrap());
+            let (words, rest) = steps.as_chunks::<8>();
+            for &w in words {
+                let w = u64::from_le_bytes(w);
                 escaped |= ones(w);
                 sum += fold(w);
             }
-            for &b in words.remainder() {
+            for &b in rest {
                 escaped |= u64::from(b == ESCAPE);
                 sum += u64::from(b);
             }
@@ -776,9 +794,9 @@ pub mod f17 {
 
         /// Node `i`'s byte at field `at`, its escape's value from side list `f`.
         #[inline(always)]
-        fn cell(&self, at: usize, f: usize, i: u32) -> u32 {
+        fn cell(&self, field: usize, f: usize, i: u32) -> u32 {
             let (g, r) = self.group(i);
-            let b = g[at + r];
+            let b = g[self.at(field) + r];
             if b != ESCAPE { u32::from(b) } else { self.side(f, i) }
         }
 
@@ -815,7 +833,8 @@ pub mod f17 {
                 return from;
             }
             // Gaps 1..=r: bytes GAPS+1 ..= GAPS+r, in the 16 bytes from GAPS.
-            let x = u128::from_le_bytes(g[GAPS..GAPS + 16].try_into().unwrap());
+            let gaps = self.at(GAPS);
+            let x = u128::from_le_bytes(g[gaps..gaps + 16].try_into().unwrap());
             let m = (u128::MAX >> (8 * (15 - r))) & !0xff;
             let x = x & m;
             let (lo, hi) = (x as u64, (x >> 64) as u64);
@@ -861,7 +880,7 @@ pub mod f17 {
             if r == 0 {
                 return u32::from_le_bytes(g[START..START + 4].try_into().unwrap());
             }
-            let b = g[GAPS + r];
+            let b = g[self.at(GAPS) + r];
             prev.wrapping_add(if b != ESCAPE { u32::from(b) } else { self.side(SIDE_GAPS, i) })
         }
 
@@ -873,7 +892,7 @@ pub mod f17 {
                 return None;
             }
             let (g, r) = self.group(i);
-            let p = g[PLACES + r];
+            let p = g[self.at(PLACES) + r];
             if p < STEP_SAME {
                 return Some(u32::from(p));
             }
@@ -884,11 +903,11 @@ pub mod f17 {
         #[cold]
         #[inline(never)]
         fn place_far(&self, i: u32, g: &[u8; LINE], r: usize) -> u32 {
-            let p = g[PLACES + r];
+            let p = g[self.at(PLACES) + r];
             if p == ESCAPE {
                 return self.side(SIDE_PLACES, i);
             }
-            let back = u32::from(g[STEPS + r] - (STEP_SAME - 1));
+            let back = u32::from(g[self.at(STEPS) + r] - (STEP_SAME - 1));
             self.cell(PLACES, SIDE_PLACES, i - back) + u32::from(p - STEP_SAME)
         }
 
@@ -897,7 +916,7 @@ pub mod f17 {
         #[inline]
         pub fn parent(&self, i: u32) -> u32 {
             let (g, r) = self.group(i);
-            let b = g[STEPS + r];
+            let b = g[self.at(STEPS) + r];
             let (j, step) = if b < STEP_SAME { (i, u32::from(b)) } else { self.step_far(i, g, r) };
             if step == 0 || step > j { NONE } else { j - step }
         }
@@ -906,10 +925,10 @@ pub mod f17 {
         #[cold]
         #[inline(never)]
         fn step_far(&self, i: u32, g: &[u8; LINE], r: usize) -> (u32, u32) {
-            let b = g[STEPS + r];
+            let b = g[self.at(STEPS) + r];
             let (j, b) = if b != ESCAPE {
                 let back = b - (STEP_SAME - 1);
-                (i - u32::from(back), g[STEPS + r - usize::from(back)])
+                (i - u32::from(back), g[self.at(STEPS) + r - usize::from(back)])
             } else {
                 (i, b)
             };

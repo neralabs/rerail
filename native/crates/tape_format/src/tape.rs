@@ -529,6 +529,19 @@ pub trait Tape {
     fn held_place(&self, _i: usize) -> Option<u32> {
         None
     }
+    /// `p`'s first child whose code is in `set`, or `None` (`field(p, f, c)`: the set the codes with field `f`):
+    /// the children in order, a hop a child. (A search of format 17's code column was slower: AD-008.)
+    fn child_in(&self, p: usize, set: &CodeSet) -> Option<usize> {
+        let end = self.subtree_end(p);
+        let mut c = p + 1;
+        while c < end {
+            if set.contains(self.code(c)) {
+                return Some(c);
+            }
+            c = self.subtree_end(c);
+        }
+        None
+    }
     /// The line (from 0) of `i`'s start, and of its end, where the tape holds lines (format 17, AD-006), else `None`:
     /// a line is then read in the newline index.
     #[inline(always)]

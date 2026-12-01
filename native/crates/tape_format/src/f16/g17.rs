@@ -11,7 +11,7 @@
 
 use super::{Lang, MAGIC17, Tape16, byte_table, head, presence, u32_at, u64_at};
 use crate::reads::f16 as r16;
-use crate::reads::f17::{self as r, ESCAPE, GAPS, GROUP, LENGTHS, LINE, LINE_ENDS, LINE_GROUP, LINE_STEPS, PLACES, SIDES, SIDE_BLOCK, SIZES, START, STEPS, STEP_SAME};
+use crate::reads::f17::{self as r, field_at, magic, ESCAPE, GAPS, GROUP, GROUP_NO_PLACES, LENGTHS, LINE, LINE_ENDS, LINE_GROUP, LINE_STEPS, PLACES, SIDES, SIDE_BLOCK, SIZES, START, STEPS, STEP_SAME};
 use crate::tape::{CodeSet, CodeTable, Tape};
 use rerail_clif::view::TapeView;
 
@@ -52,6 +52,19 @@ fn put(out: &mut [u8], side: &mut [Vec<(u32, u32)>; SIDES], at: usize, x: u32, f
 /// Format 16 home `home` (its tape, and its presence and auxiliary index where it has them) as a format 17 home, read
 /// with `lang`'s choices. A converter (the tests' and the lab's): a writer's own comes with the writer ops.
 pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
+    g17_with(home, lang, Holds { places: true, lines: true })
+}
+
+/// What a format 17 tape holds past its groups' four fields (AD-008): each node's place (its groups then 12 nodes, not
+/// 15), and its line groups.
+#[derive(Clone, Copy, Debug)]
+pub struct Holds {
+    pub places: bool,
+    pub lines: bool,
+}
+
+/// `g17_of`, holding what `holds` names (places only where the home has an index).
+pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, String> {
     let t = Tape16::from_bytes(crate::Vector::from(home))?;
     let p = t.placement();
     let v = p.view(lang, 0)?;
@@ -62,27 +75,31 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
     let mut out = vec![0u8; HEAD];
     out[..8].copy_from_slice(MAGIC17);
     out[8..HEAD.min(head::NODES + 8)].copy_from_slice(&home[8..head::NODES + 8]);
-    let groups = n.div_ceil(GROUP as usize);
+    // Places from the home's index, where it has one and they are held (`aux_index::place`).
+    let aux = if holds.places { t.aux_bytes().map(crate::aux_index::AuxIndex::read).transpose()? } else { None };
+    let gn = if aux.is_some() { GROUP } else { GROUP_NO_PLACES } as usize;
+    let [sizes, gaps, lengths, steps, places] = [SIZES, GAPS, LENGTHS, STEPS, PLACES].map(|f| field_at(f, gn as u32));
+    let groups = n.div_ceil(gn);
     // The code bytes after the groups, at a line: 64 a line, as format 16's code column.
     let codes_at = HEAD + groups * LINE;
     out.resize((codes_at + n).next_multiple_of(LINE), 0);
     // The line groups after them (AD-006): a line a group's first node's start's, and a byte a node after it.
-    let line_groups_at = out.len();
-    out.resize(line_groups_at + n.div_ceil(LINE_GROUP as usize) * LINE, 0);
+    let line_groups_at = if holds.lines { out.len() } else { 0 };
+    if holds.lines {
+        out.resize(line_groups_at + n.div_ceil(LINE_GROUP as usize) * LINE, 0);
+    }
     let mut prev_line = 0u32;
-    // Places from the home's index, where it has one (`aux_index::place`).
-    let aux = t.aux_bytes().map(crate::aux_index::AuxIndex::read).transpose()?;
     // Each field's escapes: (node, value), in node order.
     let mut side: [Vec<(u32, u32)>; SIDES] = Default::default();
     let mut prev = 0u32;
     // The group's nodes so far: (parent, place, its step a step), for a node of a wide family to name an earlier one.
-    let mut family: Vec<(Option<usize>, u32, bool)> = Vec::with_capacity(GROUP as usize);
+    let mut family: Vec<(Option<usize>, u32, bool)> = Vec::with_capacity(gn);
     for i in 0..n {
-        if i % GROUP as usize == 0 {
+        if i % gn == 0 {
             family.clear();
         }
         let x = i as u32;
-        let (g, k) = (HEAD + (i / GROUP as usize) * LINE, i % GROUP as usize);
+        let (g, k) = (HEAD + (i / gn) * LINE, i % gn);
         let number = rd.code(i);
         let byte = if number < cut {
             number
@@ -93,8 +110,8 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
         };
         let byte = u8::try_from(byte).map_err(|_| format!("node {i}'s code {number} past a code byte"))?;
         let start = r16::start_stated(b, &v, x);
-        put(&mut out, &mut side, g + SIZES + k, x, r::SIDE_SIZES, (rd.subtree_end(i) - i) as u32);
-        put(&mut out, &mut side, g + LENGTHS + k, x, r::SIDE_LENGTHS, r16::length(b, &v, x));
+        put(&mut out, &mut side, g + sizes + k, x, r::SIDE_SIZES, (rd.subtree_end(i) - i) as u32);
+        put(&mut out, &mut side, g + lengths + k, x, r::SIDE_LENGTHS, r16::length(b, &v, x));
         let parent = rd.parent(i);
         let step = parent.map_or(0, |q| (i - q) as u32);
         let place = aux.as_ref().map_or(0, |aux| crate::aux_index::place(&rd, aux, x));
@@ -105,13 +122,13 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
             .filter(|&j| place - family[j].1 < u32::from(ESCAPE - STEP_SAME));
         match same {
             Some(j) => {
-                out[g + STEPS + k] = STEP_SAME - 1 + (k - j) as u8;
+                out[g + steps + k] = STEP_SAME - 1 + (k - j) as u8;
                 if aux.is_some() {
-                    out[g + PLACES + k] = STEP_SAME + (place - family[j].1) as u8;
+                    out[g + places + k] = STEP_SAME + (place - family[j].1) as u8;
                 }
             }
             None => {
-                out[g + STEPS + k] = if step < u32::from(STEP_SAME) {
+                out[g + steps + k] = if step < u32::from(STEP_SAME) {
                     step as u8
                 } else {
                     side[r::SIDE_STEPS].push((x, step));
@@ -119,7 +136,7 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
                 };
                 if aux.is_some() {
                     // A place's byte below 240 (above it, a family's mark).
-                    out[g + PLACES + k] = if place < u32::from(STEP_SAME) {
+                    out[g + places + k] = if place < u32::from(STEP_SAME) {
                         place as u8
                     } else {
                         side[r::SIDE_PLACES].push((x, place));
@@ -132,9 +149,13 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
         if k == 0 {
             out[g + START..g + START + 4].copy_from_slice(&start.to_le_bytes());
         } else {
-            put(&mut out, &mut side, g + GAPS + k, x, r::SIDE_GAPS, start.wrapping_sub(prev));
+            put(&mut out, &mut side, g + gaps + k, x, r::SIDE_GAPS, start.wrapping_sub(prev));
         }
         out[codes_at + i] = byte;
+        prev = start;
+        if !holds.lines {
+            continue;
+        }
         let line = r16::line(b, &v, start);
         let (lg, lk) = (line_groups_at + (i / LINE_GROUP as usize) * LINE, i % LINE_GROUP as usize);
         if lk == 0 {
@@ -156,7 +177,6 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
         if ends >= 3 {
             side[r::SIDE_ENDS].push((x, ends));
         }
-        prev = start;
     }
     // The side lists: a table of (starts, entries) a field, then each field's starts (a u32 a block of `SIDE_BLOCK`
     // nodes, and one more) and entries.
@@ -202,7 +222,7 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
 /// A format 17 home, held in 64-byte lines (`Line`): its groups at cache lines.
 pub struct Tape17 {
     lines: crate::Vector<Line>,
-    len: usize,
+    size: usize,
     n: usize,
     mark: u8,
     source_len: u64,
@@ -222,9 +242,11 @@ impl Tape17 {
         let n = usize::try_from(u64_at(bytes, head::NODES)?).ok().filter(|&n| n < 1 << 30).ok_or("a tape of too many nodes")?;
         let at: [usize; 9] = std::array::from_fn(|k| u32_at(bytes, GROUPS_AT + 4 * k) as usize);
         let [groups_at, side_at, lines_at, lines_len, end, blocks, codes_at, held, line_groups_at] = at;
-        let groups = n.div_ceil(GROUP as usize);
         let bad = || "a format 17 tape's regions do not fit it".to_owned();
-        if groups_at != HEAD || codes_at != groups_at + groups * LINE || line_groups_at != (codes_at + n).next_multiple_of(LINE) || side_at != line_groups_at + n.div_ceil(LINE_GROUP as usize) * LINE || held > 1 || side_at + 8 * SIDES > lines_at || lines_at + lines_len + 8 != end || end > bytes.len() || blocks != n.div_ceil(super::PART) {
+        let groups = n.div_ceil(if held == 1 { GROUP } else { GROUP_NO_PLACES } as usize);
+        let codes_end = (codes_at + n).next_multiple_of(LINE);
+        let lines_fit = if line_groups_at == 0 { side_at == codes_end } else { line_groups_at == codes_end && side_at == line_groups_at + n.div_ceil(LINE_GROUP as usize) * LINE };
+        if groups_at != HEAD || codes_at != groups_at + groups * LINE || !lines_fit || held > 1 || side_at + 8 * SIDES > lines_at || lines_at + lines_len + 8 != end || end > bytes.len() || blocks != n.div_ceil(super::PART) {
             return Err(bad());
         }
         let side_blocks = n.div_ceil(SIDE_BLOCK as usize);
@@ -243,14 +265,14 @@ impl Tape17 {
         lines.resize(bytes.len().div_ceil(LINE), Line([0; LINE]));
         // SAFETY: the lines' bytes, at least `bytes.len()` of them.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), lines.as_mut_ptr().cast::<u8>(), bytes.len()) };
-        Ok(Tape17 { lines, len: bytes.len(), n, mark: bytes[head::MARK], source_len: u64_at(bytes, head::SOURCE_LEN)?, newlines: u32_at(bytes, head::NEWLINES), at, presence, aux })
+        Ok(Tape17 { lines, size: bytes.len(), n, mark: bytes[head::MARK], source_len: u64_at(bytes, head::SOURCE_LEN)?, newlines: u32_at(bytes, head::NEWLINES), at, presence, aux })
     }
 
     /// Its home's bytes.
     #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
         // SAFETY: the lines' first `len` bytes, written by the load.
-        unsafe { std::slice::from_raw_parts(self.lines.as_ptr().cast::<u8>(), self.len) }
+        unsafe { std::slice::from_raw_parts(self.lines.as_ptr().cast::<u8>(), self.size) }
     }
     pub fn len(&self) -> usize {
         self.n
@@ -268,7 +290,7 @@ impl Tape17 {
     }
     /// Its presence's bytes in its home, if it has one.
     pub fn presence_bytes(&self) -> Option<&[u8]> {
-        (self.presence != 0).then(|| &self.bytes()[self.presence..if self.aux == 0 { self.len } else { self.aux }])
+        (self.presence != 0).then(|| &self.bytes()[self.presence..if self.aux == 0 { self.size } else { self.aux }])
     }
     /// Its groups' first byte's address (a multiple of 64).
     pub fn groups_addr(&self) -> usize {
@@ -287,6 +309,9 @@ impl Tape17 {
             nodes: at(self.n),
             format: FORMAT,
             columns: [at(self.at[0]), at(self.at[1]), at(self.at[6]), at(self.at[7]), at(self.at[8])],
+            // Its groups' nodes, and the magic that divides by it (`reads::f17::S::group`).
+            stride: self.group_nodes(),
+            side: [magic(self.group_nodes()), 0, 0, 0],
             cut,
             per,
             source_len: u32::try_from(self.source_len).map_err(|_| "a source past 4 GiB")?,
@@ -295,6 +320,11 @@ impl Tape17 {
             presence: at(self.presence),
             ..Default::default()
         })
+    }
+
+    /// The nodes a group holds: 12 with places, 15 without (AD-008).
+    pub fn group_nodes(&self) -> u32 {
+        if self.at[7] == 1 { GROUP } else { GROUP_NO_PLACES }
     }
 
     /// Read with `lang`'s choices, in place.
@@ -426,3 +456,4 @@ impl Tape for F17<'_> {
         }
     }
 }
+
