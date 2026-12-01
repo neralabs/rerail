@@ -932,6 +932,12 @@ impl RangePin {
     }
 }
 
+impl AsRef<[u8]> for RangePin {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes()
+    }
+}
+
 impl Drop for RangePin {
     fn drop(&mut self) {
         self.r.end_read(self.id);

@@ -1021,6 +1021,14 @@ impl Directory {
         rerail_blocks::region::pin_range(&b, op, at, len).map_err(|e| format!("{op}: {e}"))
     }
 
+    /// The `N` words at `at` of block `id`, read on the host by one range read (`read_range`): a control's or a
+    /// header's words, and nothing else of the block.
+    pub fn words<const N: usize>(&self, op: &'static str, id: BlockId, at: usize) -> Result<[u64; N], String> {
+        let r = self.read_range(op, id, at, 8 * N)?;
+        let b = r.bytes();
+        Ok(std::array::from_fn(|i| u64::from_le_bytes(b[8 * i..8 * i + 8].try_into().expect("a word"))))
+    }
+
     /// Lets the directory's own handle of `id` go: it lives on while a block refers to it, or a launch reads it.
     pub fn release(&mut self, id: BlockId) {
         if self.later.iter().any(|l| l.names(id)) {

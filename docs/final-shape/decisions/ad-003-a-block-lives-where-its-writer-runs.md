@@ -422,6 +422,22 @@ engine worse for it. They are removed. The design page stays as agreed.
 - B7's holders are names (`Directory::name`): no holder blocks, no `bind`, no 31-reference limit. Each parse pass
   makes one `house`.
 
+## A host read moves the bytes it reads, 2026-12-01
+
+A lookup, an answer, a count or a control word is a range read (`Directory::read_range`, `Directory::words`), not a
+pin of the whole block:
+
+- `Atoms::find`, `name` and `count` read the atoms by ranges (`atoms::Ranged`): the root, each slot probed, the ends
+  and the string compared.
+- The commit's answer: four words of each control (added, gone, due, pairs).
+- `k0_pass`'s refusal and rows placed (four words), its docs block's count, missing document and nodes (three), the
+  cache's `held` word, and a parts block's count and partitions.
+
+On the M5's Metal, the replicas boot run moves 9.6 MB of 273 MB placed (44 moves), against 112 MB before: the atoms'
+lookups 183 bytes (101 MB before), the commit's answers 512 bytes (512 KB). What still moves a whole copy: the test's
+own `read` of the K-form (7.3 MB), an operator's inputs (2 MB, step 3), and three lookups over runs blocks (the blobs'
+names, the asks against their names, a trace's open runs: 180 KB). The replicas test bounds the ranged uses' bytes.
+
 ## Tests
 
 - `rerail_gpu::device::memory_kind_tests`: a CUDA or HIP device's kind by its attributes (the GB10, the V100 on
@@ -464,7 +480,8 @@ A4's (Relax, the twins; `delta_device`'s on the M5's Metal, and the CPU device's
 - The three ways on a discrete card (the V100: pinned, managed, replicas) are measured on the M5 only, where the
   device's memory is the host's: the managed path's and the replicas' code ran there, CUDA's and HIP's attributes and
   budget query did not run on a card.
-- A host read moves the whole copy until the cache's kernels claim the bytes they write (above).
+- A pin of a whole block (an operator's inputs, a lookup over a runs block) moves the whole copy until the cache's
+  kernels claim the bytes they write (above). Lookups, answers and control words read ranges.
 - Under Relax the CPU device's kernels wrote other facts than their twins at R1's tree (`order`, `semi_change`; a bus
   error once): the generated CPU Rust was behind its kernels. Regenerated at A4, the CPU device's version check and boot
   run pass under cargo.

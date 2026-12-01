@@ -200,7 +200,8 @@ impl OpCache {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn open(self, ops: &Runner, dir: &mut Directory, from: &CacheKey) -> Result<bool, String> {
         self.begin(ops, dir, from)?;
-        Ok(twin::held(dir.read("cache", &[self.0])?.block(0)))
+        let [held] = dir.words("cache", self.0, twin::HELD_AT)?;
+        Ok(held != 0)
     }
 
     /// `open`'s launch alone: whether it held `from` is not read (AD-002: a run's writer opens it, and reads nothing).

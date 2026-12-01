@@ -293,8 +293,9 @@ fn the_boot_run_on_replicas_moves_only_what_the_host_reads() {
     let (n, bytes) = by.iter().fold((0, 0), |(n, b), m| (n + m.1, b + m.2));
     assert_eq!((n, bytes), (moves, moved), "every move is a host use's, named");
     assert!(by.iter().all(|m| m.0 != "eviction"), "no budget, no eviction: {by:?}");
-    // What may move (measured 2026-12-01 after AD-003's unwind, on the M5's Metal: 36 moves, 112 MB of 273 MB
-    // placed, 101 MB of it the atoms, a host read moving the whole copy): the answers, counts and control words the
+    // What may move (measured 2026-12-01 on the M5's Metal: 44 moves, 9.6 MB of 273 MB placed, 7.3 MB of it the
+    // test's own `read` and 2 MB an operator's inputs; the atoms' lookups 183 bytes, the commit's answers 512, each a
+    // range read of the bytes it reads, where the whole copy moved before, 112 MB): the answers, counts and control words the
     // host reads as they leave a run, its lookups where the relations lie (the names in the atoms, a probe of a
     // trace's open runs), the test's own reading of the K-form (`Trace::read`), and the inputs of an operator run on
     // the host, which goes when AD-003 moves the contract's operators into operations. Any other use bringing a block
@@ -315,6 +316,10 @@ fn the_boot_run_on_replicas_moves_only_what_the_host_reads() {
     ];
     let other: Vec<_> = by.iter().filter(|m| !MAY_MOVE.contains(&m.0)).collect();
     assert!(other.is_empty(), "a host use brought a device's block back: {other:?}");
+    // A lookup, an answer, a count or a control word moves the bytes it reads (a range read), not the block's copy.
+    const RANGED: [&str; 7] = ["the commit's answer", "atoms", "a parts block's answer", "k0_pass's docs", "k0_pass", "cache", "a cache's key"];
+    let ranged: u64 = by.iter().filter(|m| RANGED.contains(&m.0)).map(|m| m.2).sum();
+    assert!(ranged < 4096, "a host lookup or answer moved {ranged} bytes, more than the bytes it reads: {by:?}");
     // Launches placed on the CPU or the device by a seed: each CPU launch brings what it reads or writes of what the
     // device wrote (a read the bytes its block uses, a write all the copy holds), and the device's next launch sends
     // what the CPU wrote.

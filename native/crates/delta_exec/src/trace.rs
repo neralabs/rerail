@@ -305,7 +305,7 @@ impl Trace {
     /// for a rerun, and the commit takes the runs as they lie): `Ok(Err(rooms))`, each outgrown item's index and the
     /// room its writers needed, from its refused commit's answer; nothing committed then, and every runs block let go.
     pub fn commit_wide_rooms(ops: &Runner, dir: &mut Directory, items: &mut [(&mut Trace, BlockId)], tiling: Tiling) -> Result<Result<(), Vec<(usize, usize)>>, String> {
-        // A runs block nothing began        // A runs block nothing began holds no pair (AD-003 A4: its first writer begins it; the directory's record, no
+        // A runs block nothing began holds no pair (AD-003 A4: its first writer begins it; the directory's record, no
         // read): its trace's commit is the identity, and nothing is launched for it.
         let mut live: Vec<(&mut Trace, BlockId)> = Vec::with_capacity(items.len());
         let mut index: Vec<usize> = Vec::with_capacity(items.len());
@@ -394,10 +394,9 @@ impl Trace {
         // Each commit's answer, its launches run first if they are queued still (the run's answer: the host compares
         // heads within the run, so an empty change leaves the head where it was, on any device, as on the CPU).
         let controls: Vec<BlockId> = slots.iter().map(|s| s[2]).collect();
-        let answers = dir.flush_for("the run's answer: a commit's", &controls).and_then(|()| {
-            let l = dir.read("the commit's answer", &controls)?;
-            Ok((0..controls.len()).map(|i| commit_answer(l.block(i))).collect::<Vec<_>>())
-        });
+        let answers = dir
+            .flush_for("the run's answer: a commit's", &controls)
+            .and_then(|()| controls.iter().map(|&c| commit_answer(dir, c)).collect::<Result<Vec<_>, String>>());
         controls.iter().for_each(|&c| dir.release(c));
         let answers = match answers {
             Ok(a) => a,
@@ -946,9 +945,11 @@ struct CommitAnswer {
     pairs: u64,
 }
 
-fn commit_answer(control: &[u8]) -> CommitAnswer {
-    let w = |at: usize| rerail_blocks::gens::word::<u64>(control, BODY_AT + at);
-    CommitAnswer { rows: (w(24) + w(32)) as usize, pairs: rerail_delta_twins::trace::pairs_taken(control) }
+fn commit_answer(dir: &Directory, control: BlockId) -> Result<CommitAnswer, String> {
+    // Its rows added and gone, its due (unread), and its pairs taken: four words of the control, read alone.
+    const { assert!(rerail_delta_twins::trace::PAIRS_AT == BODY_AT + 48) };
+    let [added, gone, _due, pairs] = dir.words("the commit's answer", control, BODY_AT + 24)?;
+    Ok(CommitAnswer { rows: (added + gone) as usize, pairs })
 }
 
 #[cfg(test)]

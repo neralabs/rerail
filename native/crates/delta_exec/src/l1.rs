@@ -337,7 +337,8 @@ impl L1 {
 
 /// Whether L1's cache held the run's before when `cache_open` opened it (its `held` word), read where it lies.
 fn cache_held(dir: &Directory, cache: BlockId) -> Result<bool, String> {
-    Ok(rerail_delta_twins::cache::held(dir.read("cache", &[cache])?.block(0)))
+    let [held] = dir.words("cache", cache, rerail_delta_twins::cache::HELD_AT)?;
+    Ok(held != 0)
 }
 
 #[cfg(test)]

@@ -227,11 +227,12 @@ impl DocsOf {
         let DocsOf { docs, opened } = self;
         let read = if opened {
             (|| {
-                let l = dir.read("k0_pass's docs", &[docs])?;
-                let (n, missing, nodes) = (twin::docs_n(l.block(0)), twin::docs_missing(l.block(0)), twin::docs_nodes(l.block(0)));
-                match missing {
-                    Some(d) => Err(format!("document {d}: a blob the tape port names, which nothing holds")),
-                    None => Ok((n, nodes)),
+                // Its count, missing document and nodes: three words, read alone.
+                let [n, missing, nodes] = dir.words("k0_pass's docs", docs, twin::DOCS_N_AT)?;
+                const { assert!(twin::DOCS_MISSING_AT == twin::DOCS_N_AT + 8 && twin::DOCS_NODES_AT == twin::DOCS_N_AT + 16) };
+                match missing as i64 {
+                    twin::NO_DOC => Ok((n as usize, nodes)),
+                    d => Err(format!("document {d}: a blob the tape port names, which nothing holds")),
                 }
             })()
         } else {
@@ -386,10 +387,12 @@ pub fn k0_pass(ops: &Runner, dir: &mut Directory, atoms: BlockId, docs: &DocsIn,
         slots[twin::LANG] = lang;
         let run = ops.run(dir, &K0_PASS, &slots, &p, Tiling::WHOLE);
         let read = move |dir: &Directory| -> Result<u64, Refused> {
-            let l = dir.read("k0_pass", &[control]).map_err(fail)?;
-            match twin::refused(l.block(0)) {
-                Some((module, n, why)) => Err(Refused { module, rule: n as i64, why: why.to_string() }),
-                None => Ok(twin::placed(l.block(0))),
+            // Its refusal and the rows it placed: four words, read alone.
+            const { assert!(twin::REFUSED_WHY == twin::REFUSED_NODE + 8 && twin::PLACED == twin::REFUSED_NODE + 16 && twin::REFUSED_MODULE == twin::REFUSED_NODE + 24) };
+            let [node, why, placed, module] = dir.words("k0_pass", control, twin::REFUSED_NODE).map_err(fail)?;
+            match node {
+                u64::MAX => Ok(placed),
+                n => Err(Refused { module: module as i64, rule: n as i64, why: twin::WHY[why as u32 as usize].to_string() }),
             }
         };
         match run {

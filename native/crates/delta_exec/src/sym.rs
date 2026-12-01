@@ -7,7 +7,8 @@
 //! through a document's symbols block, never interning.
 
 use crate::dir::{BlockId, Directory};
-use rerail_blocks::atoms::{atoms_bytes, count_in, find_in, lay_out_in, name_in};
+use rerail_blocks::atoms::{Ranged, atoms_bytes, find_in, lay_out_in};
+use rerail_blocks::region::RangePin;
 use rerail_blocks::block::kind;
 use rerail_blocks::maps::hash_bytes;
 use rerail_rr_syntax::tape::{FIELD_NAMES, KIND_NAMES};
@@ -42,21 +43,25 @@ impl Atoms {
     }
 
 
+    /// The atoms read by ranges where they lie: a lookup brings the bytes it reads, and no more of the block.
+    fn ranged(self, dir: &Directory) -> Result<Ranged<impl FnMut(usize, usize) -> Result<RangePin, String> + '_>, String> {
+        Ranged::of(move |at, len| dir.read_range("atoms", self.0, at, len))
+    }
+
     /// The id of `s`, when it has one, read where the atoms lie.
     pub fn find(self, dir: &Directory, s: &str) -> Option<i64> {
-        let l = dir.read("atoms", &[self.0]).ok()?;
-        find(l.block(0), s)
+        self.ranged(dir).ok()?.find(s, hash_bytes(s.as_bytes())).ok()?.map(i64::from)
     }
 
     /// The string of `id`, for messages and tests.
     pub fn name(self, dir: &Directory, id: i64) -> String {
-        let Ok(l) = dir.read("atoms", &[self.0]) else { return format!("#{id}") };
-        u32::try_from(id).ok().and_then(|i| name_in(l.block(0), i)).map_or_else(|| format!("#{id}"), str::to_owned)
+        let name = u32::try_from(id).ok().and_then(|i| self.ranged(dir).ok()?.name(i).ok()?);
+        name.unwrap_or_else(|| format!("#{id}"))
     }
 
     /// How many atoms it holds: its count word.
     pub fn count(self, dir: &Directory) -> u32 {
-        dir.read("atoms", &[self.0]).map_or(0, |l| count_in(l.block(0)))
+        self.ranged(dir).map_or(0, |r| r.count())
     }
 }
 
