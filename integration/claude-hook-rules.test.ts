@@ -297,7 +297,7 @@ function expectSteered(answer: HookAnswer, file: string): void {
   expect(contextOf(answer)).toContain(basename(file));
 }
 
-/** The steer reached the coding agent in one of a command's hook answers, and each hook answered without an error. */
+/** The steer reached the coding agent in one of the hook answers given, and each hook answered without an error. */
 function expectSteeredInOne(answers: readonly HookAnswer[], file: string): void {
   for (const answer of answers) expect(answer.stderr).toBe("");
   expect(answers.map(contextOf).filter(context => context.includes(`[${RULE}]`)).join("\n")).toContain(basename(file));
@@ -408,9 +408,13 @@ describe("the Claude Code hook against a daemon of this build", () => {
     const session: Session = { id: "parallel-subagents-session", projectDir: repo, env: { RERAIL_ENGINE_SOCKET: slowEnginePath } };
     const files = Array.from({ length: 8 }, (_, agent) => join(repo, "src", "app", `parallel_edit_${agent}.py`));
     await startSession(session);
-    const answers = await Promise.all(files.map((file, agent) => writeTooComplex(session, file, `agent-${agent}`)));
-    answers.forEach((answer, index) => expectSteered(answer, files[index]!));
-    await endTurn(session);
+    const edits = await Promise.all(files.map((file, agent) => writeTooComplex(session, file, `agent-${agent}`)));
+    // An edit's result waits at most a second for its check, and while one check runs past that, the results behind it
+    // answer at once: a check's steer may come at a later answer of the session. The Stop waits for the turn's checks
+    // (within `HOOK_TURN_END_WAIT_MS`), so each file's steer reaches the agent at its edit's answer, a later one or the
+    // Stop's.
+    const answers = [...edits, await endTurn(session)];
+    for (const file of files) expectSteeredInOne(answers, file);
     await expectRulesFired(session, files);
   }, 180_000);
 
