@@ -16,9 +16,9 @@
 
 #include "sql/syntax.rerail"
 
-.violation RF01(at: node, q: node) code "RF01" "Reference '{q}' refers to table/view not found in the FROM clause or found in ancestor statement."
+.violation RF01(at: node) code "RF01" "Qualify this column with a table or alias named in the FROM clause of this query or an enclosing one."
     suppress sqlfluff "RF01", "L026", "all", "core", "references", "references.from"
-RF01(q, q) :- qualified_ref(c, s, q), block_of(c, _), !row_field(c), !select_into(c), !trigger_row(q),
+RF01(q) :- qualified_ref(c, s, q), block_of(c, _), !row_field(c), !select_into(c), !trigger_row(q),
     ident_name(q, x), count : { visible(c, s, x) } = 0.
 
 // qualified_ref(c, s, q): c is q.col, or s.q.col with schema s (else s is unset()).

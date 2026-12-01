@@ -11,7 +11,7 @@
 
 #include "sql/syntax.rerail"
 
-.violation PG02(at: node) code "PG02" "Add the foreign key with NOT VALID, then VALIDATE CONSTRAINT in a separate statement, so the table is not locked."
+.violation PG02(at: node) code "PG02" "Add this foreign key with NOT VALID and run VALIDATE CONSTRAINT as a separate step, so the table isn't locked."
     suppress sqlfluff "PG02", "all", "postgres", "postgres.not_valid_foreign_key"
 PG02(s) :- kind(s, "alter_table"), child(s, a, _), kind(a, "add_constraint"), child(a, c, _), kind(c, "constraint"),
     child(c, f, _), kind(f, "keyword_foreign"), count : { child(a, v, _), kind(v, "keyword_valid") } = 0,

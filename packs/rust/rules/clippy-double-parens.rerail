@@ -19,14 +19,16 @@
 // which the JSON leaves out.
 .violation double_parens(at: node, msg: symbol) code "double_parens" "{msg}"
     suppress clippy "clippy::double_parens", "clippy::all", "clippy::complexity", "warnings"
-double_parens(p, "Remove the redundant outer parentheses around this expression.") :- outer_parens(p).
+double_parens(p, cat("Remove the redundant outer parentheses around this ", what, ".")) :- outer_parens(p, what).
 // A call's only argument that is itself double parentheses (`g(((2)))`) is reported once, as the expression.
 double_parens(a, "Remove the extra parentheses around this call's argument.") :-
     kind(c, "call_expression"), field(c, "arguments", args), child(args, a, 0), !child(args, _, 1),
-    kind(a, "parenthesized_expression"), !has_comment(a), !outer_parens(a).
-.decl outer_parens(p: node)  // (e) around a parenthesis, a tuple or the unit, no comment in them
-outer_parens(p) :- paren_inner(p, e), (kind(e, "parenthesized_expression") ; kind(e, "tuple_expression") ;
-    kind(e, "unit_expression")), !has_comment(p).
+    kind(a, "parenthesized_expression"), !has_comment(a), !outer_parens(a, _).
+.decl outer_parens(p: node, what: symbol)  // (e) around a parenthesis, a tuple or the unit, no comment in them
+outer_parens(p, what) :- paren_inner(p, e), inner_shown(k, what), kind(e, k), !has_comment(p).
+.decl inner_shown(k: symbol, what: symbol)  // the JSON's message of each inner kind
+inner_shown("parenthesized_expression", "expression"). inner_shown("tuple_expression", "tuple").
+inner_shown("unit_expression", "()").
 
 // In token trees: `((…))` where an expression starts (after `=`, `=>`, `return`, an opening bracket, `;`
 // or `,`), and `f((…))`: a sole group as the only argument of a name or metavariable, not `()` or `$(…)`.
@@ -37,7 +39,8 @@ double_parens(p, "Remove the redundant outer parentheses around this expression.
 .stored tt_before "a token tree's contents are a repeat of choices, so the tape keeps every token in it"
 .decl tt_before(p: node, s: symbol)
 tt_before(p, s) :- sole_group(p, _), child(q, p, _), kind(q, "token_tree"), token_before(p, b), text(b, s).
-double_parens(t, "Remove the extra parentheses around this call's argument.") :-
+// The JSON's transcribed-parenthesized-call-argument clause says "expression" here, not "call's argument".
+double_parens(t, "Remove the redundant outer parentheses around this expression.") :-
     sole_group(p, t), expr_tokens(p), prefix("(", p), prefix("(", t), !has_comment(p),
     next_sibling(f, p), (kind(f, "identifier") ; kind(f, "metavariable")), node(_, f, _, _, fe), node(_, p, _, ps, _),
     structural_after(f, g), match("\\s*", g), strlen(g) = ps - fe,

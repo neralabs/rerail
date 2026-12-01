@@ -14,10 +14,10 @@
 #include "sql/syntax.rerail"
 #include "sql/sql-01.rerail"
 
-.violation AL04(at: node, x: symbol) code "AL04" "Duplicate table alias '{x}'. Table aliases should be unique."
+.violation AL04(at: node, alias: node) code "AL04" "Give this table a different alias; '{alias}' already names another table in this query."
     suppress sqlfluff "AL04", "L020", "aliasing", "aliasing.unique", "aliasing.unique.table", "all", "core"
-AL04(a, x) :- named(f, r, a, x), named(f, s, _, x), src_before(s, r).
-AL04(a, x) :- named(f, r, a, x), child(b, f, _), within_stop(q, b, "subquery"), kind(q, "subquery"),
+AL04(a, a) :- named(f, r, a, x), named(f, s, _, x), src_before(s, r).
+AL04(a, a) :- named(f, r, a, x), child(b, f, _), within_stop(q, b, "subquery"), kind(q, "subquery"),
     !child(r, q, _), child(q, g, _), named(g, _, _, x).
 
 // named(f, r, a, x): table r of FROM clause f goes by name a, which reads x without its quotes.

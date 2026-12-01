@@ -10,6 +10,6 @@
 
 #include "sql/syntax.rerail"
 
-.violation AM05(at: node) code "AM05" "Join clauses should be fully qualified."
+.violation AM05(at: node) code "AM05" "Write this join as INNER JOIN so its type is explicit."
     suppress sqlfluff "AM05", "L051", "all", "ambiguous", "ambiguous.join"
 AM05(j) :- (kind(j, "join") ; kind(j, "lateral_join")), child(j, k, 0), kind(k, "keyword_join").

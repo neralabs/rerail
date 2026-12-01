@@ -15,8 +15,8 @@
 
 .violation ST10(at: loc, why: symbol) code "ST10" "{why}"
     suppress sqlfluff "ST10", "all", "structure", "structure.constant_expression"
-ST10(o, "Remove or correct this comparison of an expression with itself; it is always true or always false.") :-
-    equality(e, o, l, r), !fixed(l), !fixed(r), same_expr(l, r).
+ST10(o, cat("Remove or correct this comparison of ", lt, " with itself; it is always true or always false.")) :-
+    equality(e, o, l, r), !fixed(l), !fixed(r), same_expr(l, r), text(l, lt).
 ST10(o, "Remove this comparison of two literals; it always has the same result (1 = 1 and 1 = 0 are allowed).") :-
     equality(e, o, l, r), fixed(l), constant(r), !idiom(e, l, r).
 // same_expr(l, r): the same text; for unquoted column references, in any case (a = A). Function calls and

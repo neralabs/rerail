@@ -13,7 +13,7 @@
 //   sizeof($a);   \sizeof($a);   sizeof /* c */ ($a);       reported, at the name
 //   \my\ns\sizeof($a);   $o->sizeof($a);   A::delete($f);   not reported: not the global function
 //   function delete() {}   new SizeOf();                    not reported: not a call
-.violation forbidden(at: node, x: symbol) code "Generic.PHP.ForbiddenFunctions"
-    "The use of function {x}() is forbidden: replace sizeof() with count(), or delete() with unset() or unlink(), whichever was meant."
+.violation forbidden(at: node) code "Generic.PHP.ForbiddenFunctions"
+    "Replace sizeof() with count(), or replace delete() with unset() or unlink(), whichever was meant."
     suppress phpcs "Generic.PHP.ForbiddenFunctions.Found"
-forbidden(c, x) :- php_call_written(c, x), (x = "sizeof" ; x = "delete").
+forbidden(c) :- php_call_written(c, x), (x = "sizeof" ; x = "delete").

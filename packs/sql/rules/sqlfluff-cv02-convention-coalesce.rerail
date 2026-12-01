@@ -9,7 +9,7 @@
 
 #include "sql/syntax.rerail"
 
-.violation CV02(at: node, f: node) code "CV02" "Use 'COALESCE' instead of '{f}'."
+.violation CV02(at: node, f: node) code "CV02" "Use COALESCE instead of IFNULL or NVL."
     suppress sqlfluff "CV02", "L060", "all", "convention", "convention.coalesce"
     fix use_coalesce "Write COALESCE"
 CV02(c, n) :- kind(c, "invocation"), child(c, o, 0), kind(o, "object_reference"), field(o, "name", n),

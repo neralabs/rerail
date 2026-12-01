@@ -14,12 +14,14 @@
 
 #include "sql/syntax.rerail"
 
-.violation PG01(at: node, what: symbol) code "PG01" "{what} should use CONCURRENTLY to avoid locking the table."
+.violation PG01(at: node, msg: symbol) code "PG01" "{msg}"
     suppress sqlfluff "PG01", "all", "postgres", "postgres.excessive_locks"
-PG01(s, w) :- locking(k, w), kind(s, k), !has_kw(s, "keyword_concurrently"), !routine_body(s),
+PG01(s, m) :- locking(k, m), kind(s, k), !has_kw(s, "keyword_concurrently"), !routine_body(s),
     (k != "create_index" ; !has_kw(s, "keyword_unique")).
-.decl locking(k: symbol, what: symbol)
-locking("create_index", "CREATE INDEX"). locking("drop_index", "DROP INDEX").
-locking("reindex_statement", "REINDEX"). locking("refresh_statement", "REFRESH MATERIALIZED VIEW").
+.decl locking(k: symbol, msg: symbol)  // each statement kind with the JSON's message for it
+locking("create_index", "CREATE INDEX should use CONCURRENTLY to avoid locking the table during the build.").
+locking("drop_index", "DROP statement should use CONCURRENTLY to avoid locking the table.").
+locking("reindex_statement", "REINDEX statement should use CONCURRENTLY to avoid locking the table.").
+locking("refresh_statement", "REFRESH statement should use CONCURRENTLY to avoid locking the table.").
 .decl has_kw(s: node, k: symbol)
 has_kw(s, k) :- child(s, c, _), kind(c, k).

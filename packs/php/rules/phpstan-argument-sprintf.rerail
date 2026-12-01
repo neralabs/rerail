@@ -20,10 +20,10 @@
 //   sprintf($msg, 'a');  sprintf('%s %s', ...$xs);     not reported: format or count unknown
 .violation argument_sprintf(at: node, msg: symbol) code "argument.sprintf" "{msg}"
     suppress phpstan "argument.sprintf"
-argument_sprintf(c, cat("Call to sprintf contains more placeholders (", to_string(k), ") than values given (",
-    to_string(n), ").")) :- sprintf_format(c, f, n), sprintf_needs(f, k), k > n.
-argument_sprintf(c, cat("Call to sprintf contains fewer placeholders (", to_string(k), ") than values given (",
-    to_string(n), ").")) :- sprintf_format(c, f, n), sprintf_needs(f, k), k < n.
+argument_sprintf(c, "Call to sprintf contains more placeholders than values given.") :-
+    sprintf_format(c, f, n), sprintf_needs(f, k), k > n.
+argument_sprintf(c, "Call to sprintf contains fewer placeholders than values given.") :-
+    sprintf_format(c, f, n), sprintf_needs(f, k), k < n.
 argument_sprintf(c, "Fix the invalid placeholder in this sprintf() format, or write a literal percent sign as %%.") :-
     php_call(c, "sprintf"), php_arg(c, 0, f), printf_invalid(f).
 // sprintf_format(c, f, n): sprintf call c has format argument f, of a known string, and n values.

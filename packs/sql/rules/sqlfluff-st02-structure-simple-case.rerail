@@ -14,17 +14,20 @@
 
 #include "sql/syntax.rerail"
 
-.violation ST02(at: node, x: node) code "ST02" "Unnecessary CASE statement. Use {x} instead."
+.violation ST02(at: node, msg: symbol) code "ST02" "{msg}"
     suppress sqlfluff "ST02", "L043", "all", "structure", "structure.simple_case"
 // then TRUE else FALSE, or the reverse.
-ST02(c, c) :- one_when(k, c), branch(k, "keyword_then", t), branch(k, "keyword_else", e), bool_lit(t, v),
-    bool_lit(e, w), v != w.
+ST02(c, cat("Replace this CASE with COALESCE(", ct, ", FALSE), prefixed with NOT if its THEN value is FALSE.")) :-
+    one_when(k, c), branch(k, "keyword_then", t), branch(k, "keyword_else", e), bool_lit(t, v), bool_lit(e, w),
+    v != w, text(c, ct).
 // when x IS NULL then … else x.
-ST02(c, x) :- one_when(k, c), kind(c, "binary_expression"), field(c, "operator", o), kind(o, "keyword_is"),
-    null_check(c, x), branch(k, "keyword_else", e), same_ref(x, e).
+ST02(c, cat("Replace this CASE with COALESCE(", xt, ", <its THEN value>), or just ", xt, " if the THEN value is NULL.")) :-
+    one_when(k, c), kind(c, "binary_expression"), field(c, "operator", o), kind(o, "keyword_is"),
+    null_check(c, x), branch(k, "keyword_else", e), same_ref(x, e), text(x, xt).
 // when x IS NOT NULL then x ….
-ST02(c, x) :- one_when(k, c), kind(c, "binary_expression"), field(c, "operator", o), kind(o, "is_not"),
-    null_check(c, x), branch(k, "keyword_then", t), same_ref(x, t).
+ST02(c, cat("Replace this CASE with COALESCE(", xt, ", <its ELSE value>), or just ", xt, " if it has no ELSE.")) :-
+    one_when(k, c), kind(c, "binary_expression"), field(c, "operator", o), kind(o, "is_not"),
+    null_check(c, x), branch(k, "keyword_then", t), same_ref(x, t), text(x, xt).
 
 // one_when(k, c): CASE k has no operand and exactly one WHEN, whose condition is c.
 .decl one_when(k: node, c: node)

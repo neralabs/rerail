@@ -12,7 +12,7 @@
 //   {{ $a }}   {!! $html !!}                              not reported
 //   @{{ $a }}   an echo over several lines                 not reported: escaped (Vue's syntax), or multi-line
 .violation render_spaces(at: node) code "SpacesAroundBladeRenderContent"
-    "Spaces around blade rendered content: `{{1 + 1}}` -> `{{ 1 + 1 }}`"
+    "Spaces around blade rendered content: `{{{{1 + 1}}}}` -> `{{{{ 1 + 1 }}}}`"
 render_spaces(e) :- blade_echo(e), text(e, t), match("\\{\\{[^\\n]*\\}\\}|\\{!![^\\n]*!!\\}", t),
     !match("\\{\\{ [^ \\n]([^\\n]*[^ \\n])? \\}\\}", t), !match("\\{!! [^ \\n]([^\\n]*[^ \\n])? !!\\}", t),
     !after_at(e).

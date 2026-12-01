@@ -19,12 +19,9 @@
 //   $k = 'key'; ['key' => 1, $k => 2]        at 'key' (a variable with one write)
 // PHPStan also knows keys from PHPDoc types (`@param 'foo'|'bar' $key`) and `$i++`; those stay unknown here. Not in a
 // file with a syntax error, which PHPStan reports as such and analyses no further.
-.violation duplicate_key(at: node, v: symbol) code "array.duplicateKey" "Array has duplicate keys with value {v}."
+.violation duplicate_key(at: node) code "array.duplicateKey" "Array has duplicate keys with this value."
     suppress phpstan "array.duplicateKey"
-duplicate_key(e, v) :- php_key(a, e, k), php_key(a, f, k), e != f, php_at(e, o), php_at(f, of), o < of,
-    !earlier_same(a, e, k), shown(k, v), docof(e, d), !php_parse_error(d).
-.decl shown(k: symbol, v: symbol)  // as PHPStan prints the key: 1, 'a'
-shown(k, v) :- php_key(_, _, k), match("i:(?<v>[\\s\\S]*)", k).
-shown(k, cat("'", w, "'")) :- php_key(_, _, k), match("s:(?<w>[\\s\\S]*)", k).
+duplicate_key(e) :- php_key(a, e, k), php_key(a, f, k), e != f, php_at(e, o), php_at(f, of), o < of,
+    !earlier_same(a, e, k), docof(e, d), !php_parse_error(d).
 .decl earlier_same(a: node, e: node, k: symbol)
 earlier_same(a, e, k) :- php_key(a, e, k), php_at(e, o), php_key(a, f, k), php_at(f, of), of < o.

@@ -10,7 +10,7 @@
 
 #include "sql/syntax.rerail"
 
-.violation CV04(at: node) code "CV04" "Use COUNT(*) instead of COUNT(0) or COUNT(1) to express 'count number of rows'."
+.violation CV04(at: node) code "CV04" "Use COUNT(*) to count rows."
     suppress sqlfluff "CV04", "L047", "all", "convention", "convention.count_rows", "core"
     fix star "Write COUNT(*)"
 CV04(c) :- kind(c, "invocation"), child(c, o, 0), field(o, "name", n), iglob("count", n), !contains(".", o),

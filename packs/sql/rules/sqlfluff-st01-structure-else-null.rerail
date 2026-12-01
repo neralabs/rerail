@@ -10,6 +10,6 @@
 
 #include "sql/syntax.rerail"
 
-.violation ST01(at: node) code "ST01" "Redundant ELSE NULL in a case when statement."
+.violation ST01(at: node) code "ST01" "Do not specify ELSE NULL in a CASE WHEN statement."
     suppress sqlfluff "ST01", "L035", "all", "structure", "structure.else_null"
 ST01(c) :- kind(c, "case"), child(c, e, _), kind(e, "keyword_else"), next_code(e, v), null_lit(v).

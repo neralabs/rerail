@@ -9,6 +9,6 @@
 
 #include "sql/syntax.rerail"
 
-.violation AM01(at: node) code "AM01" "Ambiguous use of 'DISTINCT' in a 'SELECT' statement with 'GROUP BY'."
+.violation AM01(at: node) code "AM01" "Remove DISTINCT from this SELECT; its GROUP BY already makes the rows unique."
     suppress sqlfluff "AM01", "L021", "all", "ambiguous", "ambiguous.distinct", "core"
 AM01(k) :- block(_, s, f), child(s, k, _), kind(k, "keyword_distinct"), child(f, g, _), kind(g, "group_by").

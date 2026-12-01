@@ -14,7 +14,7 @@
 //   libxml_disable_entity_loader();     reported, deprecated in PHP 8.0
 //   create_function();                  not reported: removed in PHP 8.0, so no longer a function to reflect on
 // The sniff reads tokens, as ForbiddenFunctions does: `x(…)` and `\x(…)`, not methods or qualified names.
-.violation deprecated(at: node, x: symbol) code "Generic.PHP.DeprecatedFunctions"
-    "Function {x}() has been deprecated: replace it with its current equivalent, or delete the call if it is now a no-op like curl_close()."
+.violation deprecated(at: node) code "Generic.PHP.DeprecatedFunctions"
+    "Replace this deprecated function with its current equivalent, or delete the call if it is now a no-op like curl_close()."
     suppress phpcs "Generic.PHP.DeprecatedFunctions.Deprecated"
-deprecated(c, x) :- php_call_written(c, x), deprecated_fn(x).
+deprecated(c) :- php_call_written(c, x), deprecated_fn(x).

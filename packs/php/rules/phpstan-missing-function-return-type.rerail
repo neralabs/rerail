@@ -17,9 +17,9 @@
 //   function f(): int {}               /** @return int */ function f() {}       not reported
 //   /** @return */ function f() {}     reported: a tag with no type is no @return to PHPStan
 // Not in a file with a syntax error, which PHPStan reports as such and analyses no further.
-.violation missing_return(at: node, x: symbol) code "missingType.return" "Function {x}() has no return type specified."
+.violation missing_return(at: node) code "missingType.return" "Function has no return type specified."
     suppress phpstan "missingType.return"
-missing_return(f, x) :- kind(f, "function_definition"), !field(f, "return_type", _), field(f, "name", n), text(n, x),
-    !returns_doc(f), docof(f, d), !php_parse_error(d).
+missing_return(f) :- kind(f, "function_definition"), !field(f, "return_type", _), !returns_doc(f), docof(f, d),
+    !php_parse_error(d).
 .decl returns_doc(f: node)
 returns_doc(f) :- doc_comment(f, c), doc_type(c, "return", _).
