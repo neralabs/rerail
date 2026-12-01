@@ -154,6 +154,15 @@ function editCheckWaitMs(host: RerailHost): number {
 }
 
 /**
+ * The longest a hook host's stop waits for the `.rerail` checks no boundary waited for (`settleUnwaitedChecks`): 15 s.
+ * Its answer is waited for 30 s (`ENGINE_ANSWER_WAIT_MS`), and a stop still waiting then answers nothing, the steers
+ * of the checks it did wait for included; a check that outlasts this (one behind a checkout's cold first run, or the
+ * Python pack's, about 15 s a check) steers at the session's next event. Half the answer's wait leaves the source walk
+ * and the session's own edit checks before it the rest.
+ */
+const HOOK_TURN_END_UNWAITED_MS = 15_000;
+
+/**
  * How long a code-rule boundary of a reopened session waits for its rules to open. A session opens again on its next
  * event after an idle close (`IDLE_SESSION_MS`), a daemon restart or a resume, and its rules may compile again (about
  * 12 s of CPU for a TypeScript repository's five packs on a Windows laptop). Its first edit went unchecked at its own
@@ -1872,15 +1881,16 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * A hook host's stop waits for every edit check of the session, so the turn's steers ride its answer, for as long as
    * its answer is waited for (`signal`): once the hook gives up, the stop stops waiting and the session's next event runs
    * at once. The checks carry on, overdue as past a cap (`#awaitEditChecks`), and their steers wait for that next event.
-   * Then, while its answer is still waited for, it waits for the `.rerail` checks no boundary waited for
-   * (`settleUnwaitedChecks`); past that they steer at the next event, never overdue, so no later boundary stops waiting
-   * for any check behind them.
+   * Then, while its answer is still waited for and for at most `HOOK_TURN_END_UNWAITED_MS`, it waits for the `.rerail`
+   * checks no boundary waited for (`settleUnwaitedChecks`); past that they steer at the next event, never overdue, so
+   * no later boundary stops waiting for any check behind them.
    */
   async #settleWhileAnswerWaited(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, signal: AbortSignal | undefined): Promise<void> {
     if (bridge === undefined) return;
     const settled = bridge.settleGeneratedEdits();
     if (await settledBefore(settled, signal)) {
-      await settledBefore(bridge.settleUnwaitedChecks(), signal);
+      const unwaited = settledWithin(bridge.settleUnwaitedChecks(), HOOK_TURN_END_UNWAITED_MS);
+      await settledBefore(unwaited.then(() => undefined), signal);
       return;
     }
     this.#leaveOverdue(state, settled, overdueKinds(undefined, bridge.steeringWaitsForLog()));

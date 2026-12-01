@@ -851,10 +851,10 @@ own that each checkout keeps while a session works in it.
   write caused in a file it did not write, which the run before it, of the same rules, did not have. Where the last
   check took longer than the agent's wait (the Django pack's check on a medium application takes about 5 seconds, so
   a hook does not wait for it), the edit's answer goes on without it, so a slow check never keeps the session's
-  answers from waiting for the JSON checks. The turn's end waits for such a check instead: a hook's stop for as long
-  as the hook waits for its answer, the end of an OMP or Pi agent's run within its 10 seconds. A check that ends
-  later steers at the session's next boundary, as a late steer does. Findings of a rule in `log` mode are recorded
-  only.
+  answers from waiting for the JSON checks. The turn's end waits for such a check instead, once the checkout's first
+  run has ended: a hook's stop up to 15 seconds, the end of an OMP or Pi agent's run within its 10 seconds. A check
+  that ends later steers at the session's next boundary, as a late steer does. Findings of a rule in `log` mode are
+  recorded only.
 - **The first run.** A checkout's rules wait to open for the session's first run for at most 5 seconds; on a larger
   checkout it goes on after they open, and edits made meanwhile are checked once it ends, their steers late. After a
   change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated) the session runs the new rules

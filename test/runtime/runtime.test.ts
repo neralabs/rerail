@@ -544,7 +544,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
         revision: 0, checkpoints: ["edit"], mode: "log", edits: [{ path: "b.ts", language: "typescript", generatedText: "export const b = 1;\n" }],
       });
     };
-    return { runtime, root, session, check, checking, steered, edit, lateEdit, turnEnd, walk, walkQueued, settles, unwaitedAsked };
+    return { runtime, root, session, check, checking, steered, edit, lateEdit, turnEnd, walk, walkQueued, settles, unwaitedAsked, unwaitedChecks };
   }
 
   /** `a.ts`'s finding as a steer renders it, and the digest that lists it at the end of the agent's run. */
@@ -561,6 +561,29 @@ describe("Rerail tool results waiting for their edit's check", () => {
       await runtime.dispose();
     }
   });
+
+  // A check no boundary waited for that outlasts the stop's wait for it (behind a cold first run, or the Python pack's)
+  // must not hold the stop until the hook gives up, which would lose the steers of the checks it did wait for.
+  it("answers a hook's stop within its wait for the checks no boundary waited for, with the steers of those it waited for", async () => {
+    const { runtime, check, checking, edit, turnEnd, unwaitedAsked, unwaitedChecks } = await hookSession();
+    unwaitedChecks.push(new Promise<void>(() => undefined));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { answering } = await edit("t1", BAD);
+      await checking.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await answering).toEqual([]);
+      const ending = turnEnd("stop");
+      check.resolve();
+      await unwaitedAsked.promise;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect((await ending).map(delivery => delivery.content)).toContain(STEER);
+    } finally {
+      vi.useRealTimers();
+      check.resolve();
+      await runtime.dispose();
+    }
+  }, 30_000);
 
   it("answers a hook's stop with the steer of an edit's check no tool result waited for, once it ends", async () => {
     const { runtime, check, edit, turnEnd, unwaitedAsked } = await hookSession("claude-code", { unwaited: true });

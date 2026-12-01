@@ -105,9 +105,10 @@ export class CheckoutRerailRuns {
   /**
    * Checks the edits of a revision some rule takes in the checkout's session; the check, to wait for, where the session
    * ends one within the host's wait (`CheckoutRrSession.quickWithin`). Undefined where none is taken; where the session
-   * is not that quick, the check goes on unwaited, and a turn's end waits for it where it may steer
-   * (`settleUnwaited`); where it is lost, a session's edits wait for the next run after edits, and a change no session
-   * made (`owner` `repository`) runs none.
+   * is not that quick, the check goes on unwaited, and a turn's end waits for it where it may steer and the session is
+   * ready (`settleUnwaited`: before its first run ends, the check waits behind a cold run of the whole checkout, which
+   * no turn's end waits out); where it is lost, a session's edits wait for the next run after edits, and a change no
+   * session made (`owner` `repository`) runs none.
    */
   gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Promise<void> | undefined {
     const taken = edits.filter(edit => this.#edits.takes(edit.path));
@@ -118,18 +119,19 @@ export class CheckoutRerailRuns {
     }
     const waitMs = this.#host.editCheckWaitMs;
     const waited = waitMs !== undefined && this.#session.quickWithin(waitMs);
+    const settled = this.#session.ready && owner === "session" && mode !== "log";
     const check = this.#checks.check(taken, revision, scope, mode, owner);
     if (waited) return check;
-    this.#leaveUnwaited(check, owner === "session" && mode !== "log");
+    this.#leaveUnwaited(check, settled);
     return undefined;
   }
 
-  /** `check`, which no boundary waits for, left to end; one that may `steer` is kept for the turn's end until it does. */
-  #leaveUnwaited(check: Promise<void>, steers: boolean): void {
+  /** `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does. */
+  #leaveUnwaited(check: Promise<void>, settled: boolean): void {
     const ended = check.catch((error: unknown) => {
       process.stderr.write(`rerail: a .rerail check failed: ${error instanceof Error ? error.message : String(error)}\n`);
     });
-    if (!steers) return;
+    if (!settled) return;
     this.#unwaited.add(ended);
     void ended.then(() => this.#unwaited.delete(ended));
   }
