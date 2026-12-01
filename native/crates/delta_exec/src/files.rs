@@ -136,7 +136,7 @@ impl BlobRows {
 
     /// The blocks the blobs' rows name beyond `kept` (kept state entering a process, AD-003 A6): the anti step of the
     /// rows against `kept` (B4's `anti_rows`, the keys in id order through the plan block), its rows' blocks read
-    /// once (host point: enters the engine).
+    /// once.
     pub fn named_beyond(&self, ops: &Runner, dir: &mut Directory, kept: &[BlockId]) -> Result<Vec<BlockId>, String> {
         let Some(head) = self.rows.head() else { return Ok(Vec::new()) };
         let keys: Vec<(Vec<i64>, i32)> = dir.alive_ids().filter(|b| kept.contains(b)).map(|b| (vec![i64::from(b.0)], 1)).collect(); // copy: not block data (the directory's own record)
@@ -145,8 +145,8 @@ impl BlobRows {
         let at = plan.at(Tag::Live).expect("its section");
         let runs = self.rows.open(dir, self.rows.bound(dir).max(1));
         let ran = crate::semi::anti_given(ops, dir, Some(head), self.rows.shape().arity(), 4, at, runs).and_then(|()| {
-            let l = dir.read("the blobs' rows' blocks", &[runs])?; // host point: enters the engine (the kept state's one read)
-            let r = rerail_blocks::layer::Runs::new(l.block(0)); // host point: enters the engine
+            let l = dir.read("the blobs' rows' blocks", &[runs])?;
+            let r = rerail_blocks::layer::Runs::new(l.block(0));
             Ok((0..r.len()).map(|i| BlockId(r.get(i, 4) as u32)).collect()) // copy: not block data (the blocks to keep)
         });
         plan.release(dir);
@@ -761,7 +761,6 @@ impl World {
     fn put_object(&mut self, ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, ids: DocIds) -> Result<(), String> {
         let (s, t) = (blobs.get(ops, dir, &ids.source)?.ok_or("a source just housed")?, blobs.get(ops, dir, &ids.tape)?.ok_or("a tape just housed")?);
         {
-            // host point: leaves the engine (the store's disk)
             let l = dir.read("a document put in the store", &[s.block, t.block])?;
             let (src, tape) = (&l.block(0)[s.at..s.at + s.len], &l.block(1)[t.at..t.at + t.len]);
             let [g, v, f] = self.grammar;
@@ -885,8 +884,8 @@ fn parsed_tape(dir: &Directory, slab: BlockId, src: Placed, tape: crate::answer:
     let t = Placed { block: slab, at: p.at, len: p.len };
     // Its first ERROR node, the parser's word (B8): the tape is read only to name the refused statement.
     if let Some(i) = p.error {
-        let l = dir.read("a refused statement's text", &[slab])?; // host point: a message (a refusal's text)
-        let r = reads(l.block(0), src, l.block(0), t); // host point: a message (a refusal's text)
+        let l = dir.read("a refused statement's text", &[slab])?;
+        let r = reads(l.block(0), src, l.block(0), t);
         return Err(format!("a statement that does not parse: {:?}", r.text(i)));
     }
     Ok(t)

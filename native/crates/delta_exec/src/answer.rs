@@ -363,10 +363,10 @@ pub fn answer_load(ops: &Runner, dir: &mut Directory, slab: BlockId, root: &std:
     let control = dir.make(kind::CONTROL, 16);
     let facts = dir.make(kind::FACTS, 8 * FACT_WORDS * asks.len().max(1));
     let ran = ops.run(dir, &ANSWER_LOAD, &[plan, slab, control, facts], &[], Tiling::WHOLE).and_then(|()| {
-        let l = dir.read("answer_load's facts", &[facts, control])?; // host point: the run's answer (the facts loaded)
+        let l = dir.read("answer_load's facts", &[facts, control])?;
         let (f, c) = (l.block(0), l.block(1));
-        let rows = (0..asks.len()).map(|k| std::array::from_fn(|i| word(f, FACT_WORDS * k + i))).collect(); // host point: the run's answer (the facts loaded)
-        Ok((rows, word(c, 0) as u64)) // host point: the run's answer (the facts loaded)
+        let rows = (0..asks.len()).map(|k| std::array::from_fn(|i| word(f, FACT_WORDS * k + i))).collect();
+        Ok((rows, word(c, 0) as u64))
     });
     for b in [plan, control, facts] {
         dir.release(b);
@@ -390,11 +390,11 @@ pub type Parsed = Result<ParsedTape, i64>;
 pub fn parse_sources(ops: &Runner, dir: &mut Directory, slab: BlockId, sources: &[(usize, usize)]) -> Result<Vec<Parsed>, String> {
     let control = parse_control(ops, dir, sources)?;
     let ran = ops.run(dir, &PARSE, &[slab, control], &[], Tiling::WHOLE).and_then(|()| {
-        let l = dir.read("parse's places", &[control])?; // host point: the run's answer (the tapes' places)
+        let l = dir.read("parse's places", &[control])?;
         let c = l.block(0);
         Ok((0..sources.len())
             .map(|k| {
-                let w = |i: usize| word(c, 1 + PARSE_WORDS * k + i); // host point: the run's answer (the tapes' places)
+                let w = |i: usize| word(c, 1 + PARSE_WORDS * k + i);
                 let (at, len, code, nodes, error) = (w(2), w(3), w(4), w(5), w(6));
                 if code == 0 { Ok(ParsedTape { at: at as usize, len: len as usize, nodes: nodes as usize, error: (error > 0).then(|| error as usize - 1) }) } else { Err(code) }
             })

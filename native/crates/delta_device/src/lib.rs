@@ -240,7 +240,6 @@ impl Kernels for Gpu {
         }
         let words = transfer_to_host_sync::<u64>(&b.words, (BATCH_SKIPPED_AT + BATCH_LAUNCHES).div_ceil(2));
         let word = |k: usize| (words[k / 2] >> (32 * (k % 2)) & 0xFFFF_FFFF) as u32;
-        // host point: the run's answer (AD-003 A3), read once at the batch's end.
         let refused = (word(ANSWER_REFUSAL_AT) != 0).then(|| (word(ANSWER_REASON_AT) >> 2, word(ANSWER_REASON_AT) & 3));
         Ok(rerail_delta_exec::op::BatchAnswer {
             skipped: (0..b.launches as usize).map(|i| word(BATCH_SKIPPED_AT + i) != 0).collect(),

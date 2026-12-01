@@ -78,7 +78,7 @@ impl Parts {
     /// `change_rows`, `named_blocks`, `docs_of`: its writer's words, AD-003 B5, nothing written by the host); read back
     /// as written with `sealed` once a launch wrote it, and never read when none did (`bounded` at 0).
     pub fn open(dir: &mut Directory, cap: usize) -> Result<BlockId, String> {
-        Ok(dir.make(kind::CONTROL, twin::parts_bytes(cap))) // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
+        Ok(dir.make(kind::CONTROL, twin::parts_bytes(cap)))
     }
 
     /// The parts block `id` an operation sealed, as it lies (a test's reading).

@@ -926,10 +926,10 @@ impl Runner {
 
     fn fill_input(&self, dir: &mut Directory, id: BlockId, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
         let b = dir.block(id).expect("just made");
-        let pinned = rerail_blocks::region::pin_block(&b, "a launch's input", true); // host point: launch (the host's own inputs, AD-003 rule 4)
+        let pinned = rerail_blocks::region::pin_block(&b, "a launch's input", true);
         match pinned {
             Ok(mut w) => {
-                fill(w.bytes_mut().expect("a write pin")); // host point: launch (the host's own inputs, AD-003 rule 4)
+                fill(w.bytes_mut().expect("a write pin"));
                 Ok(id)
             }
             Err(e) => {
@@ -1829,7 +1829,7 @@ fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8
             begins |= 1 << k;
         }
     }
-    rerail_blocks::gens::set_word::<u32>(&mut p, begins_at(sig), begins); // host point: launch (its params)
+    rerail_blocks::gens::set_word::<u32>(&mut p, begins_at(sig), begins);
     p
 }
 

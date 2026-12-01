@@ -135,7 +135,6 @@ impl Atoms {
 
     /// The string of `id`, for messages and tests.
     pub fn name(self, dir: &Directory, id: i64) -> String {
-        // host point: a message
         let Ok(l) = dir.read("atoms", &[self.0]) else { return format!("#{id}") };
         // copy: not block data (a message's text)
         u32::try_from(id).ok().and_then(|i| name_in(l.block(0), i)).map_or_else(|| format!("#{id}"), str::to_owned)

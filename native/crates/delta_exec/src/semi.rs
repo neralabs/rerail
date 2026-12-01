@@ -78,8 +78,8 @@ pub fn l9_check(ops: &Runner, dir: &mut Directory, sides: &[Side]) -> Result<Opt
         }
         dir.freeze(key)?;
         ops.run(dir, &L9_CHECK, &[control, key, out_before.unwrap_or(key)], &p, Tiling::WHOLE)?;
-        let l = dir.read("L9's answer", &[control])?; // host point: the run's answer (L9's refusal, the validation mode's)
-        Ok(twin::l9_beyond(l.block(0))) // host point: the run's answer (L9's refusal)
+        let l = dir.read("L9's answer", &[control])?;
+        Ok(twin::l9_beyond(l.block(0)))
     })();
     dir.release(key);
     dir.release(control);

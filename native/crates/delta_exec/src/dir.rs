@@ -471,7 +471,7 @@ impl Directory {
         }
         for (id, _) in &found {
             let Own::Frozen(f) = &dir.entries[*id as usize].own else { unreachable!("opened") };
-            // Its references, A4's reference table as its writer wrote it (AD-003 A6). host point: enters the engine
+            // Its references, A4's reference table as its writer wrote it (AD-003 A6).
             let to: Vec<BlockId> = gens::refs(f.bytes(0, f.used())).unwrap_or_default().iter().map(|r| BlockId(r.id)).collect(); // a block its writer gave no table refers to nothing
             for t in to {
                 let Some(Own::Frozen(g)) = dir.entries.get(t.0 as usize).map(|e| &e.own) else {
@@ -542,9 +542,9 @@ impl Directory {
     /// pinned to write: begun in that write when nothing has begun it, the host its first writer.
     pub fn runs_pin(&self, id: BlockId, shape: &rerail_blocks::layer::ShapeW, what: &'static str) -> Result<BlockPin, String> {
         let b = self.block(id).ok_or_else(|| format!("{what}: a runs block, held by nothing"))?;
-        let mut w = pin_block(&b, what, true)?; // host point: launch (the host's own inputs, AD-003 rule 4)
+        let mut w = pin_block(&b, what, true)?;
         if !self.begun(id) {
-            rerail_blocks::layer::begin_runs(w.bytes_mut().expect("a write pin"), shape); // host point: launch (the host's own inputs, AD-003 rule 4)
+            rerail_blocks::layer::begin_runs(w.bytes_mut().expect("a write pin"), shape);
             self.set_begun(id);
         }
         Ok(w)
@@ -914,7 +914,6 @@ impl Directory {
                 if w.region().drop_copy_ready().is_err() {
                     self.flush_for("room in a device domain", &[id])?;
                 }
-                // host point: a move (an evicted copy that alone holds its block's latest version: 0440 §7.3)
                 let Ok(moved) = w.region().drop_copy(domain) else { continue };
                 self.count_move("eviction", moved);
                 if w.region().copy_domains().is_empty() {
@@ -950,7 +949,6 @@ impl Directory {
         if w.region().owner() == 0 {
             return;
         }
-        // host point: a move (the runner placed a use on the host; AD-003's residency)
         let n = w.region().sync_host();
         self.count_move(op, n);
     }
@@ -995,7 +993,6 @@ impl Directory {
         self.flush_for(op, &[id])?;
         let b = self.block(id).ok_or_else(|| format!("{op}: {id} is held by nothing"))?;
         if b.is_host_stale() {
-            // host point: a move (the range a host read names, alone)
             let n = rerail_blocks::region::whole(&b).region().sync_host_range(at, len);
             self.count_move(op, n);
         }
@@ -1236,12 +1233,10 @@ impl Directory {
         let table = Arc::new(Block::anon(kind::DESC, BODY_AT + gens::table_bytes(&rows) + rerail_blocks::block::PAGE));
         let at = table.alloc(gens::table_bytes(&rows), 64);
         {
-            // host point: launch (the table the launch binds its blocks by)
             let mut w = pin_block(&table, "descriptor table", true).expect("a new block is unused");
-            // host point: launch
             gens::write_table(&mut w.bytes_mut().expect("a write pin")[at..], &rows);
         }
-        let table_pin = pin_block(&table, op, false).expect("the table is the launch's"); // host point: launch
+        let table_pin = pin_block(&table, op, false).expect("the table is the launch's");
         Ok(Launch { slots: pins, reach, written, table: table_pin, at, read: read.to_vec(), ids })
     }
 }

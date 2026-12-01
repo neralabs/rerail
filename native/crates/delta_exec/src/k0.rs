@@ -327,7 +327,7 @@ impl DocsIn {
     /// the launches that read the docs block where it lies queue behind it with no host point between (AD-002).
     pub fn launch(ops: &Runner, dir: &mut Directory, rows: BlockId, cap: usize, cols: RowCols, blobs: Option<BlockId>) -> Result<DocsOf, String> {
         // Its words are `docs_of`'s (AD-003 A4). With no rows there are no documents, and nothing writes or reads it.
-        let docs = dir.make(kind::CONTROL, twin::docs_bytes(cap.max(1))); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
+        let docs = dir.make(kind::CONTROL, twin::docs_bytes(cap.max(1)));
         let list = match Parts::open(dir, 3 * cap) {
             Ok(l) => l,
             Err(e) => {
@@ -437,7 +437,7 @@ pub fn k0_pass(ops: &Runner, dir: &mut Directory, atoms: BlockId, docs: &DocsIn,
     }
     assert_eq!(runs.len(), RELATIONS.len(), "a δ runs block a K-form relation");
     // Control's room for a first guess of statements; `count` grows it to what they need (its capacity bound).
-    let control = dir.make_capped(kind::CONTROL, twin::control_bytes(64), 0, CONTROL_RESERVE); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
+    let control = dir.make_capped(kind::CONTROL, twin::control_bytes(64), 0, CONTROL_RESERVE);
     let own_cache = cache.is_none().then(|| crate::cache::OpCache::new(dir).0);
     let ran = (|| {
         {

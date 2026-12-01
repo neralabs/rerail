@@ -744,7 +744,7 @@ impl Instance {
             let work = {
                 let wanted = want.map_or(Vec::new(), |(b, a)| [b, a].into_iter().flatten().collect());
                 let heads: Vec<BlockId> = ins.iter().flat_map(|p| [p.1, p.2]).flatten().chain(wanted).collect();
-                let l = cx.dir.read("an operator's inputs", &heads)?; // host point: launch (the operator's inputs pinned, its descriptor table)
+                let l = cx.dir.read("an operator's inputs", &heads)?;
                 let table = if validating { l.table().counting(&host_reads) } else { l.table() };
                 let mut ports = Vec::with_capacity(ins.len());
                 for (t, b, a) in ins {

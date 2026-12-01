@@ -231,7 +231,7 @@ fn order_case(dir: &mut Directory) -> Case {
     let c = OpCache(dir.make_capped(kind::CACHE, cache_twin::CACHE_BYTES, cache_twin::ENTRIES_AT + 512, 1 << 20));
     c.open(&cpu, dir, &CacheKey::state(0)).expect("an open cache");
     c.order(&cpu, dir, layer, &[0]).expect("another order");
-    Case { slots: vec![layer, c.0], params: params(cache_twin::order_params(layer.0, &[1, 0])) } // host point: launch (its params)
+    Case { slots: vec![layer, c.0], params: params(cache_twin::order_params(layer.0, &[1, 0])) }
 }
 
 /// `order` at scale: a layer of 5000 rows (more than a chunk's merges: two passes), sorted by two columns with ties.
@@ -242,7 +242,7 @@ fn order_large_case(dir: &mut Directory) -> Case {
     let layer = push_layer(&cpu, dir, &mut t, &rows).expect("a layer");
     let c = OpCache(dir.make_capped(kind::CACHE, cache_twin::CACHE_BYTES, cache_twin::ENTRIES_AT + 512, 1 << 20));
     c.open(&cpu, dir, &CacheKey::state(0)).expect("an open cache");
-    Case { slots: vec![layer, c.0], params: params(cache_twin::order_params(layer.0, &[1, 0])) } // host point: launch (its params)
+    Case { slots: vec![layer, c.0], params: params(cache_twin::order_params(layer.0, &[1, 0])) }
 }
 
 /// A trace of two layers partitioned on its first column, the second killing a row of the first, its rows in
@@ -479,7 +479,7 @@ fn docs_of_large_case(dir: &mut Directory) -> Case {
     let sel: Vec<(Vec<i64>, i32)> = (1..=200).map(|d| (doc_row(d), if d % 11 == 0 { -1 } else { 1 })).collect();
     let rows = given_runs(&cpu, dir, doc_trace().shape(), &sel);
     // Its words are `docs_of`'s (AD-003 A4).
-    let (docs, list) = (dir.make(kind::CONTROL, k0_twin::docs_bytes(200)), Parts::open(dir, 600).expect("a parts block")); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
+    let (docs, list) = (dir.make(kind::CONTROL, k0_twin::docs_bytes(200)), Parts::open(dir, 600).expect("a parts block"));
     let c = DOC_ROW;
     let p = DocsOfP { blobs: u64::from(blobs.0), module: c.module as u32, source: c.source as u32, tape: c.tape as u32, syms: c.syms as u32 };
     Case { slots: vec![rows, blobs, docs, list], params: params(p) }
@@ -505,7 +505,7 @@ fn docs_of_case(dir: &mut Directory) -> Case {
     let blobs = blob_rows(&cpu, dir);
     let rows = given_runs(&cpu, dir, doc_trace().shape(), &[(doc_row(1), 1), (doc_row(2), 1), (doc_row(3), 1), (doc_row(4), -1)]);
     // Its words are `docs_of`'s (AD-003 A4).
-    let (docs, list) = (dir.make(kind::CONTROL, k0_twin::docs_bytes(4)), Parts::open(dir, 12).expect("a parts block")); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
+    let (docs, list) = (dir.make(kind::CONTROL, k0_twin::docs_bytes(4)), Parts::open(dir, 12).expect("a parts block"));
     let c = DOC_ROW;
     let p = DocsOfP { blobs: u64::from(blobs.0), module: c.module as u32, source: c.source as u32, tape: c.tape as u32, syms: c.syms as u32 };
     Case { slots: vec![rows, blobs, docs, list], params: params(p) }
@@ -577,7 +577,7 @@ fn k0_launch(dir: &mut Directory, srcs: &[&str]) -> Case {
         let runs: Vec<crate::dir::BlockId> = (0..k0_twin::R).map(|k| Trace::new(&crate::kform::shape(k)).expect("a trace").open(dir, 4096)).collect();
         let _ = crate::k0::k0_pass(&cpu, dir, atoms.0, &d, &none, 1, &runs, Some(cache.0));
     }
-    let control = dir.make_capped(kind::CONTROL, k0_twin::control_bytes(2), 0, 1 << 20); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
+    let control = dir.make_capped(kind::CONTROL, k0_twin::control_bytes(2), 0, 1 << 20);
     {
         let b = dir.block(control).expect("just made");
         k0_twin::init_control(pin_block(&b, "control", true).expect("a write pin").bytes_mut().expect("a write pin"));
@@ -628,7 +628,7 @@ fn consolidate_launch(dir: &mut Directory, t: &Trace, pairs: &[(Vec<i64>, i32)])
     let cpu = Runner::new().expect("the CPU's runner");
     let runs = given_runs(&cpu, dir, t.shape(), pairs);
     let n = pairs.len();
-    let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(n), rerail_blocks::layer::layer_room(t.shape(), n)).expect("a layer's block"); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
+    let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(n), rerail_blocks::layer::layer_room(t.shape(), n)).expect("a layer's block");
     if let Some(h) = t.head() {
         dir.refer(out, h, BODY_AT).expect("the layer below referred to");
     }
@@ -736,7 +736,7 @@ fn merge_launch(dir: &mut Directory, layers: &[Vec<(Vec<i64>, i32)>]) -> Case {
     push_layer(&cpu, dir, &mut t, &layers[1]).expect("a layer");
     let head = push_layer(&cpu, dir, &mut t, &layers[2]).expect("a layer");
     let rows = layers[1].len() + layers[2].len();
-    let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(rows), rerail_blocks::layer::layer_room(t.shape(), rows)).expect("a layer's block"); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
+    let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(rows), rerail_blocks::layer::layer_room(t.shape(), rows)).expect("a layer's block");
     dir.refer(out, first, BODY_AT).expect("the layer below referred to");
     let scratch = crate::trace::scratch_slot(dir, rows);
     let control = dir.make(kind::CONTROL, rerail_delta_twins::trace::CONTROL_BYTES);
@@ -755,7 +755,7 @@ fn gated_launch(dir: &mut Directory, due: bool) -> Case {
     let ops = crate::op::Runner::new().expect("the engine's operations");
     let below = t.head().expect("a head");
     let runs = given_runs(&ops, dir, t.shape(), &third);
-    let made = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(third.len()), rerail_blocks::layer::layer_room(t.shape(), third.len())).expect("a layer's block"); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
+    let made = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(third.len()), rerail_blocks::layer::layer_room(t.shape(), third.len())).expect("a layer's block");
     dir.refer(made, below, BODY_AT).expect("the head referred to");
     let control = dir.make(kind::CONTROL, rerail_delta_twins::trace::CONTROL_BYTES);
     let scratch = crate::trace::scratch_slot(dir, third.len());
@@ -763,7 +763,7 @@ fn gated_launch(dir: &mut Directory, due: bool) -> Case {
     ops.run(dir, &CONSOLIDATE, &[runs, made, control, scratch], &p, crate::op::Tiling::WHOLE).expect("the commit");
     dir.freeze(made).expect("frozen");
     let rows = 30 + third.len();
-    let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(rows), rerail_blocks::layer::layer_room(t.shape(), rows)).expect("a layer's block"); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
+    let out = dir.make_placed(t.shape().placement, kind::FACTS, rerail_delta_twins::trace::out_bytes(rows), rerail_blocks::layer::layer_room(t.shape(), rows)).expect("a layer's block");
     let scratch = crate::trace::scratch_slot(dir, rows);
     t.clear(dir);
     Case { slots: vec![made, out, scratch, control], params: params(rerail_delta_twins::trace::MergeP { head: made.0, count: 0, below: NONE, below_at: BODY_AT as u32, gate: 1 }) }
@@ -786,7 +786,7 @@ fn house_launch(dir: &mut Directory, texts: &[Vec<u8>], known: &[u8], open: &[u8
     let b = ops
         .input(dir, kind::TAPE, end.max(8), |bytes| {
             for (t, &(at, len)) in all.iter().zip(&places) {
-                bytes[at..at + len].copy_from_slice(t); // copy: not block data (a case's input bytes, the host's own) host point: launch (the case's inputs)
+                bytes[at..at + len].copy_from_slice(t); // copy: not block data (a case's input bytes, the host's own)
             }
         })
         .expect("the blobs' bytes");
@@ -805,7 +805,7 @@ fn house_launch(dir: &mut Directory, texts: &[Vec<u8>], known: &[u8], open: &[u8
     let rows: Vec<(Vec<i64>, i32)> = (0..n).map(|k| (vec![i64::from(b.0), places[k].0 as i64, places[k].1 as i64], 1)).collect();
     let plan = crate::plan::Plan::write(&ops, dir, &[crate::plan::Section { tag: crate::plan::Tag::Places, shape: crate::house::places_shape().encode().expect("a shape"), rows: &rows }]).expect("a plan");
     let (pb, at) = plan.at(crate::plan::Tag::Places).expect("its section");
-    let names = dir.make(kind::CONTROL, twin::names_bytes(n)); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
+    let names = dir.make(kind::CONTROL, twin::names_bytes(n));
     let far = places[..n].iter().map(|p| p.0).max().unwrap_or(BODY_AT);
     dir.refer(names, b, far).expect("the blobs' block");
     let p = crate::house::HouseP::of(at as u64, head.0, &[(b.0, far as u32)]).expect("one block");
@@ -819,7 +819,7 @@ fn names_launch(dir: &mut Directory, make: bool) -> Case {
     crate::intern::symbols(&cpu, dir, atoms, &["a.rerail", "module", "\u{e9}t\u{e9}", "x"], true).expect("names made");
     let names = ["x", "b.rerail", "a.rerail", "", "\u{e9}t\u{e9}", "b.rerail", "a name past eight bytes", "z"];
     let (plan, p) = crate::intern::names_plan(&cpu, dir, &names, make).expect("the names' plan");
-    let answer = dir.make(kind::CONTROL, rerail_delta_twins::intern::names_answer_bytes(names.len())); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
+    let answer = dir.make(kind::CONTROL, rerail_delta_twins::intern::names_answer_bytes(names.len()));
     Case { slots: vec![plan.block, atoms.0, answer], params: p.to_vec() }
 }
 

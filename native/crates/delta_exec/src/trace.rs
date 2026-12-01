@@ -374,7 +374,7 @@ impl Trace {
         if dir.validating() && run.is_ok() {
             let mut n = 0;
             for s in &slots {
-                n += Runs::new(dir.read("commit", &[s[0]])?.block(0)).len(); // host point: the run's answer (the validation mode's counters, A3)
+                n += Runs::new(dir.read("commit", &[s[0]])?.block(0)).len();
             }
             dir.account("consolidate", "rows in", false, n as u64, 0);
         }
@@ -408,9 +408,9 @@ impl Trace {
         let mut rooms: Vec<(usize, usize)> = Vec::new(); // copy: not block data (the reruns' rooms)
         if merged.is_err() {
             for (j, s) in slots.iter().enumerate() {
-                let Ok(l) = dir.read("a refused commit's answer", &[s[2], s[0]]) else { continue }; // host point: the run's answer (a refusal)
-                if refused(l.block(0)) == rerail_delta_twins::trace::REFUSED_OUTGREW { // host point: the run's answer (a refusal)
-                    let r = Runs::new(l.block(1)); // host point: the run's answer (the room its writers needed)
+                let Ok(l) = dir.read("a refused commit's answer", &[s[2], s[0]]) else { continue };
+                if refused(l.block(0)) == rerail_delta_twins::trace::REFUSED_OUTGREW {
+                    let r = Runs::new(l.block(1));
                     rooms.push((index[j], r.len() + r.needed()));
                 }
             }
@@ -418,10 +418,10 @@ impl Trace {
         // Refused: its control's reason, where the launch wrote one (the error's own read: its runs' overflow).
         let why = merged.as_ref().err().and_then(|_| {
             slots.iter().find_map(|s| {
-                let code = refused(dir.read("a refused commit's control", &[s[2]]).ok()?.block(0)); // host point: a message (a refusal's reason)
+                let code = refused(dir.read("a refused commit's control", &[s[2]]).ok()?.block(0));
                 if code == rerail_delta_twins::trace::REFUSED_OUTGREW {
-                    let l = dir.read("a refused commit's runs", &[s[0]]).ok()?; // host point: a message (a refusal's reason)
-                    let r = Runs::new(l.block(0)); // host point: a message (a refusal's reason)
+                    let l = dir.read("a refused commit's runs", &[s[0]]).ok()?;
+                    let r = Runs::new(l.block(0));
                     return Some(format!("the run's δ outgrew its runs block by {} pairs: rerun at {}", r.needed(), r.len() + r.needed()));
                 }
                 (code != 0).then(|| format!("consolidate refused the run's change: {}", refusal_of(code)))
@@ -466,7 +466,7 @@ impl Trace {
             t.head = Some(s[1]);
             t.chain.push(s[1]);
             t.rows.push(n);
-            // Its answer taken now, its launches run first if they are queued still (host point: the run's answer): the
+            // Its answer taken now, its launches run first if they are queued still: the
             // host compares heads within the run (a set's coverage, its asks' answer, a round's end), so an empty
             // change leaves the head where it was, on any device, as on the CPU.
             dir.flush_for("the run's answer: a commit's", &[s[2]])?;
@@ -512,11 +512,11 @@ impl Trace {
         Ok(())
     }
 
-    /// The commit's answer in its control (host point: the run's answer, AD-003 B2): its head word, the layers its
+    /// The commit's answer in its control: its head word, the layers its
     /// merge was due over and the layer below them; the pairs its writers pushed counted (B1).
     fn read_answer(&mut self, dir: &mut Directory, control: BlockId) -> Result<(u64, usize, u32), String> {
-        let l = dir.read("the commit's answer", &[control])?; // host point: the run's answer (AD-003 B2)
-        self.answered += rerail_delta_twins::trace::pairs_taken(l.block(0)); // host point: the run's answer (AD-003 B1: the pairs its writers pushed)
+        let l = dir.read("the commit's answer", &[control])?;
+        self.answered += rerail_delta_twins::trace::pairs_taken(l.block(0));
         Ok((head_word(l.block(0)), due(l.block(0)) as usize, due_below(l.block(0))))
     }
 
@@ -531,8 +531,8 @@ impl Trace {
 
     /// Takes the last commit's answer (AD-003 B2): its control's head word, which layer the trace's state is at: the
     /// one below it (an empty change: the trace stays where it was, B1), the commit's own, or the merge's, which then
-    /// refers to the layer below the range it merged and is the head. Read once its launches are done (host point:
-    /// the run's answer), at the commit, before the head is handed out; while they are queued the commit's layer is
+    /// refers to the layer below the range it merged and is the head. Read once its launches are done,
+    /// at the commit, before the head is handed out; while they are queued the commit's layer is
     /// kept (the same state) and the merge's let go.
     fn take_answer(&mut self, dir: &mut Directory) -> Result<(), String> {
         let Some(p) = self.pending.take() else { return Ok(()) };
@@ -826,10 +826,10 @@ impl Trace {
             if !dir.begun(runs) {
                 return Ok(());
             }
-            let l = dir.read("a lookup's rows", &[runs])?; // host point: the run's answer (a lookup's rows, AD-003 B6)
-            let r = Runs::new(l.block(0)); // host point: the run's answer (a lookup's rows)
+            let l = dir.read("a lookup's rows", &[runs])?;
+            let r = Runs::new(l.block(0));
             for j in 0..r.len() {
-                let row: Row = (0..arity).map(|c| r.get(j, c)).collect(); // host point: the run's answer (a lookup's rows)
+                let row: Row = (0..arity).map(|c| r.get(j, c)).collect();
                 if let Some(&i) = miss.iter().find(|&&i| out[i].is_none() && keys[i].iter().enumerate().all(|(c, &v)| row[c] == v)) {
                     out[i] = Some(row);
                 }
@@ -929,7 +929,7 @@ impl Trace {
     /// geometric policy over the layers below as a commit's `consolidate` does, and a gated merge queued after it
     /// (AD-003 B2: decided on the device, the head the answer's). The head.
     pub fn roll_up_run(&mut self, ops: &Runner, dir: &mut Directory, since: Option<BlockId>, tiling: Tiling) -> Result<Option<BlockId>, String> {
-        // The run's end: the last commit's answer read (host point: the run's answer, AD-003 B2), its launches run
+        // The run's end: the last commit's answer read, its launches run
         // first if they are queued still, so the layers rolled up are the state's (an empty change's layer is none).
         if let Some(c) = self.pending.as_ref().map(|p| p.control) {
             dir.flush_for("the run's answer: a commit's", &[c])?;
@@ -1020,7 +1020,7 @@ impl Trace {
 
     /// The state at `head`, read through a launch's table.
     pub fn state<'t>(&self, table: &'t Table<'t>, head: Option<BlockId>) -> Result<View<'t>, String> {
-        View::chain(table, head.map(|h| h.0), self.shape.arity()) // host point: launch (an operator's view of its pinned inputs, over the launch's table)
+        View::chain(table, head.map(|h| h.0), self.shape.arity())
     }
 
     /// The change from the state at `before` to the state at `after` (`before` below `after` in the chain).

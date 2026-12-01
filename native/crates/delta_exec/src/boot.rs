@@ -384,8 +384,8 @@ fn answered(dir: &Directory, parts: &Parts) -> Result<Vec<i64>, String> {
     if parts.is_empty() {
         return Ok(Vec::new());
     }
-    let l = dir.read("a parts block's answer", &[parts.id()])?; // host point: the run's answer (what the host acts on outside the engine)
-    Ok(rerail_delta_twins::drop::parts(l.block(0)).collect()) // copy: derived (the run's answer) host point: the run's answer
+    let l = dir.read("a parts block's answer", &[parts.id()])?;
+    Ok(rerail_delta_twins::drop::parts(l.block(0)).collect()) // copy: derived (the run's answer)
 }
 
 /// Where a run left each trace it read or wrote (B§8's `Pins`): the document set's head, L1's outputs' heads, its
@@ -428,7 +428,7 @@ impl Pins {
         // The run's answer kept (AD-003 A6): the host's own record of its heads, entering as a launch's input does.
         let id = ops.input_placed(dir, dir.lasting(), kind::FACTS, 8 * (HEAD + self.asks.len() + self.outs.len()), |bytes| {
             for (i, x) in words.enumerate() {
-                rerail_blocks::gens::set_word::<i64>(bytes, BODY_AT + 8 * i, x); // host point: launch (the run's heads, the host's own)
+                rerail_blocks::gens::set_word::<i64>(bytes, BODY_AT + 8 * i, x);
             }
         })?;
         // Its references, each head's body: written by `refs` (AD-003 A4).
@@ -442,26 +442,26 @@ impl Pins {
     /// between keeping one and letting the last go): `None` when none was kept. The atoms' block is the store's own,
     /// opened by its path: its count is the pins'.
     pub fn open(dir: &Directory) -> Result<Option<(BlockId, Pins)>, String> {
-        let word = |b: &[u8], i: usize| b.get(BODY_AT + 8 * i..BODY_AT + 8 * i + 8).map(|_| rerail_blocks::gens::word::<i64>(b, BODY_AT + 8 * i)); // host point: enters the engine
+        let word = |b: &[u8], i: usize| b.get(BODY_AT + 8 * i..BODY_AT + 8 * i + 8).map(|_| rerail_blocks::gens::word::<i64>(b, BODY_AT + 8 * i));
         let mut best = None;
         // Kept state enters the engine as a load of its exact bytes (AD-003 A6): the run's answer a kept run left.
         for id in dir.unreferred() {
-            let l = dir.read("the run's pins", &[id])?; // host point: enters the engine
+            let l = dir.read("the run's pins", &[id])?;
             let b = l.block(0);
-            if word(b, 0) != Some(PINS_MAGIC) { // host point: enters the engine
+            if word(b, 0) != Some(PINS_MAGIC) {
                 continue;
             }
-            let n = word(b, 2).unwrap_or(0) as usize + word(b, 3).unwrap_or(0) as usize; // host point: enters the engine
-            if word(b, HEAD + n - 1).is_none() { // host point: enters the engine
+            let n = word(b, 2).unwrap_or(0) as usize + word(b, 3).unwrap_or(0) as usize;
+            if word(b, HEAD + n - 1).is_none() {
                 return Err("a kept pins block, short".to_string());
             }
             best = Some(id);
         }
         let Some(id) = best else { return Ok(None) };
         // Its words read where the block holds them.
-        let l = dir.read("the run's pins", &[id])?; // host point: enters the engine
+        let l = dir.read("the run's pins", &[id])?;
         let b = l.block(0);
-        let w = |i: usize| word(b, i).expect("a kept pins block's word"); // host point: enters the engine
+        let w = |i: usize| word(b, i).expect("a kept pins block's word");
         let head = |x: i64| (x >= 0).then_some(BlockId(x as u32));
         let (outs, asks) = (w(2) as usize, w(3) as usize);
         Ok(Some((id, Pins {
@@ -487,7 +487,7 @@ struct Asked {
 impl Asked {
     /// One `replace_rows` of the asks' state (`asks`: none, nothing asked) by `named` (a plan block, AD-003 A5), the
     /// whole set given: its rows gone are the requests not named, and a named key asked is one not come. Read at the
-    /// run's answer (`host point: the run's answer`).
+    /// run's answer.
     fn of(bench: &mut Bench, docs: &mut DocSet, asks: Option<&Trace>, named: &[i64]) -> Result<Asked, String> {
         let head = asks.and_then(Trace::head);
         if let Some((h, n, a)) = &docs.asked_at
@@ -520,7 +520,7 @@ impl Asked {
         }
         let mut out = Asked { unnamed: Vec::new(), asked: true };
         if bench.dir.begun(runs) {
-            let l = bench.dir.read("the run's answer: its asks against its names", &[runs])?; // host point: the run's answer
+            let l = bench.dir.read("the run's answer: its asks against its names", &[runs])?;
             let r = rerail_blocks::layer::Runs::new(l.block(0));
             for i in 0..r.len() {
                 match r.diff(i) {

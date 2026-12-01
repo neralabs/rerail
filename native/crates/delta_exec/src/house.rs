@@ -45,8 +45,7 @@ pub fn places_shape() -> Shape {
 }
 
 /// One launch of `house` over `places` (at most `MAX_BLOCKS` blocks among them): the rows' open runs `runs`, the blobs'
-/// rows at `head`. The names, in the places' order, each with whether it added its row, read once the launch is done
-/// (host point: the run's answer).
+/// rows at `head`. The names, in the places' order, each with whether it added its row, read once the launch is done.
 pub fn launch(ops: &Runner, dir: &mut Directory, places: &[Placed], head: Option<BlockId>, runs: BlockId) -> Result<Vec<(BlobId, bool)>, String> {
     let mut blocks: Vec<(u32, u32)> = Vec::new(); // copy: not block data (the blocks the blobs lie in)
     for p in places {
@@ -60,7 +59,7 @@ pub fn launch(ops: &Runner, dir: &mut Directory, places: &[Placed], head: Option
     let rows: Vec<(Vec<i64>, i32)> = places.iter().map(|p| (vec![i64::from(p.block.0), p.at as i64, p.len as i64], 1)).collect(); // copy: not block data (the host's own places)
     let plan = Plan::write(ops, dir, &[Section { tag: Tag::Places, shape: places_shape().encode()?, rows: &rows }])?;
     let (pb, at) = plan.at(Tag::Places).expect("the places' section");
-    let names = dir.make(kind::CONTROL, twin::names_bytes(places.len())); // host point: launch (a slot's reservation: the host reserves, the operation writes, AD-003 A4)
+    let names = dir.make(kind::CONTROL, twin::names_bytes(places.len()));
     let placeholder = head.is_none().then(|| dir.make(kind::FACTS, 8));
     let ran = (|| {
         for &(b, end) in &blocks {
@@ -68,8 +67,8 @@ pub fn launch(ops: &Runner, dir: &mut Directory, places: &[Placed], head: Option
         }
         let p = HouseP::of(at as u64, head.map_or(rerail_blocks::layer::NONE, |h| h.0), &blocks).ok_or_else(|| format!("a house of blobs in {} blocks, past {}", blocks.len(), twin::MAX_BLOCKS))?;
         ops.run(dir, &HOUSE, &[pb, head.or(placeholder).expect("a head"), runs, names], &p, Tiling::WHOLE)?;
-        let l = dir.read("the blobs' names", &[names])?; // host point: the run's answer (AD-003 B4)
-        Ok::<_, String>((0..places.len()).map(|i| (BlobId(twin::name(l.block(0), i)), twin::added(l.block(0), i))).collect()) // host point: the run's answer (AD-003 B4)
+        let l = dir.read("the blobs' names", &[names])?;
+        Ok::<_, String>((0..places.len()).map(|i| (BlobId(twin::name(l.block(0), i)), twin::added(l.block(0), i))).collect())
     })();
     plan.release(dir);
     dir.release(names);

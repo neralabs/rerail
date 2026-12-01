@@ -1,4 +1,4 @@
-//! A run's plan block (AD-003 A5): what the host originates, entered once, at binding (`host point: launch`). The
+//! A run's plan block (AD-003 A5): what the host originates, entered once, at binding. The
 //! paths and stats asked, the asks and the want, the tiling: values the host did not read from a block. Each is a
 //! relation, a section of the block laid out as a runs region (its block start at the section's offset, its header
 //! at `BODY_AT` past it), read by the operations that take it as an input port like any other relation
@@ -65,10 +65,10 @@ impl Plan {
         let block = ops.input(dir, kind::SCRATCH, end - BODY_AT, |b| {
             for (s, &o) in sections.iter().zip(&at) {
                 let region = &mut b[o..o + section_bytes(&s.shape, s.rows.len())];
-                begin_runs(region, &s.shape); // host point: launch (the host's own inputs, AD-003 A5)
-                let first = rerail_blocks::layer::runs_claim_in(region, s.rows.len() as u32).expect("a section's room: its rows"); // host point: launch (the host's own inputs, AD-003 A5)
+                begin_runs(region, &s.shape);
+                let first = rerail_blocks::layer::runs_claim_in(region, s.rows.len() as u32).expect("a section's room: its rows");
                 for (i, (row, diff)) in s.rows.iter().enumerate() {
-                    rerail_blocks::layer::runs_set_in(region, first + i as u32, row, *diff); // host point: launch (the host's own inputs, AD-003 A5)
+                    rerail_blocks::layer::runs_set_in(region, first + i as u32, row, *diff);
                 }
             }
         })?;
