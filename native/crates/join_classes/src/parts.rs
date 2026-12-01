@@ -732,7 +732,26 @@ impl Distinct {
     /// The distinct keys of `n` rows (`kv`'s, `width` values a row, `CHUNK` apart), moved to the front of `kv` in the
     /// order first seen; each row's key's place among them into `of`. How many.
     #[inline(never)]
+    ///
+    /// Taking each row's key as its own (`skip`) is the same answer: every reader of `of` reads a row's answer at its
+    /// key's place, so a key two rows share is looked up twice, not once, and nothing else changes.
     pub(crate) fn of(&mut self, kv: &mut [i64], width: usize, n: usize, of: &mut [u16; CHUNK]) -> usize {
+        #[cfg(debug_assertions)]
+        let rows: Vec<i64> = (0..width).flat_map(|q| kv[q * CHUNK..q * CHUNK + n].to_vec()).collect();
+        let nd = self.places(kv, width, n, of);
+        // Each row's place holds its key, and each place is one of the `nd`.
+        #[cfg(debug_assertions)]
+        for j in 0..n {
+            let d = of[j] as usize;
+            debug_assert!(d < nd, "row {j}'s key's place {d} of {nd}");
+            debug_assert!((0..width).all(|q| kv[q * CHUNK + d] == rows[q * n + j]), "row {j}'s key at its place {d}");
+        }
+        nd
+    }
+
+    /// `of`'s work: the table's, or each row's own place while skipping.
+    #[inline(always)]
+    fn places(&mut self, kv: &mut [i64], width: usize, n: usize, of: &mut [u16; CHUNK]) -> usize {
         if self.skip > 0 {
             self.skip -= 1;
             for (j, o) in of[..n].iter_mut().enumerate() {
@@ -1549,6 +1568,40 @@ mod tests {
     use rerail_blocks::block::{Block, kind};
     use rerail_blocks::relation::{RelW, Spec};
     use std::sync::Mutex;
+
+    /// `Distinct::of` over chunks of keys all distinct, then of few keys each shared by many rows: every row's place
+    /// holds its key, while it looks for shared keys and while it skips; after the skip it finds the shared ones again.
+    #[test]
+    fn distinct_places_hold_each_rows_key_whether_it_looks_or_skips() {
+        let mut d = Distinct::default();
+        let width = 2;
+        let (distinct_chunks, shared) = (10usize, 7i64);
+        let mut skipped = 0;
+        for chunk in 0..(distinct_chunks + 3 * SKIP as usize) {
+            let mut kv = vec![0i64; width * CHUNK];
+            for j in 0..CHUNK {
+                let k = if chunk < distinct_chunks { (chunk * CHUNK + j) as i64 } else { j as i64 % shared };
+                kv[j] = k;
+                kv[CHUNK + j] = -k - 1;
+            }
+            let rows = kv.clone();
+            let mut of = [0u16; CHUNK];
+            let nd = d.of(&mut kv, width, CHUNK, &mut of);
+            for j in 0..CHUNK {
+                let p = of[j] as usize;
+                assert!(p < nd, "chunk {chunk} row {j}: place {p} of {nd}");
+                assert_eq!((kv[p], kv[CHUNK + p]), (rows[j], rows[CHUNK + j]), "chunk {chunk} row {j}'s key at its place");
+            }
+            if chunk >= distinct_chunks && nd == CHUNK {
+                skipped += 1;
+            }
+            // Past the longest a skip that began among the distinct chunks lasts, the shared keys are found.
+            if chunk > distinct_chunks + SKIP as usize {
+                assert_eq!(nd, shared as usize, "chunk {chunk}: the shared keys, looked for again");
+            }
+        }
+        assert!(skipped <= SKIP as usize, "at most one skip's chunks taken as they come: {skipped}");
+    }
 
     /// A class's rows, row by row.
     fn rows(out: &Out) -> Vec<i64> {
