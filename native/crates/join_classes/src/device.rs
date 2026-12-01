@@ -116,8 +116,13 @@ pub struct ClassPart {
     pub dkcol: [u32; 8],
     pub dkshift: [u32; 8],
     pub dklo: [i64; 8],
+    /// An emit's into a lattice head (decision 0124, `lattice`): its fold's code plus one (`parts.uglykl`'s `CPL_*`;
+    /// 0 a set head), the changes past which a value widens (`NONE`: never), and its top.
+    pub lat: u32,
+    pub lafter: u32,
+    pub ltop: i64,
 }
-const _: () = assert!(std::mem::size_of::<ClassPart>() == 2528);
+const _: () = assert!(std::mem::size_of::<ClassPart>() == 2544);
 
 /// A capture group's scratch a SIMD group has, in words (`parts.uglykl`'s `CP_RX_WORDS`): a program needing more is
 /// not the device's.
@@ -618,6 +623,12 @@ impl ClassPart {
         self
     }
 
+    /// An emit's into a lattice head (`run_rounds`' `HeadRun::lat`): its rows folded by key, not made distinct.
+    pub fn lattice(mut self, lat: Lattice) -> ClassPart {
+        (self.lat, self.lafter, self.ltop) = (lat.code + 1, lat.after.unwrap_or(NONE), lat.top);
+        self
+    }
+
     /// An emit's head's dedup as chosen from its facts (`dedup::choose`): `BitmapSort` a bitmap of its key's values
     /// (`keyed`), claimed by an atomic or.
     pub fn deduped(mut self, method: crate::dedup::DedupMethod) -> ClassPart {
@@ -728,7 +739,7 @@ pub struct Ran {
 /// (`run_stratum`); `Ran::rows` counts its rows.
 #[cfg(feature = "device")]
 pub fn run(chain: &[&str], parts: &[ClassPart], blocks: &[&Block], head_block: &Block, head: &Relation, held: Option<&Block>) -> Result<Ran, String> {
-    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] }], &[HeadRun { block: head_block, rel: head, held, rows: 0, sort: None }])?;
+    let s = run_stratum(&[RuleRun { chain, parts, blocks: blocks.to_vec(), head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] }], &[HeadRun { block: head_block, rel: head, held, rows: 0, sort: None, lat: None }])?;
     Ok(Ran { rows: s.rows[0], over: s.over, counts: s.counts.into_iter().next().unwrap_or_default(), passed: s.passed.into_iter().next().unwrap_or_default(), launches: s.launches, seconds: s.seconds })
 }
 
@@ -1081,6 +1092,22 @@ pub struct HeadRun<'a> {
     /// into it (`parts.uglykl`'s `class_sort`): a stratum's head's (`StratumRan::sorted`), a recursive head's a round at
     /// a time (`RoundsRan::sorted`); none to leave them as made.
     pub sort: Option<&'a [u32]>,
+    /// A recursive head that folds its rows into a lattice (decision 0124): one live row a key (its columns before the
+    /// last), its value (the last) joined by `Lattice::code` (`run_rounds`; `parts.uglykl`'s `cp_lat_*`).
+    pub lat: Option<Lattice>,
+}
+
+/// The most probes a chain into a lattice head has: its phases one a probe, its distinct one and the merge
+/// (`cp_lat_merge`), within the control words' 8 (`CTL_DONE`'s).
+pub const LATTICE_PROBES: usize = 5;
+
+/// A lattice head's fold (the program's `LatCode`): its code (0 min, 1 max, 2 flat, 3 shortlex_min, its values
+/// texts), its top, and the changes past which min's or max's value widens to its top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lattice {
+    pub code: u32,
+    pub top: i64,
+    pub after: Option<u32>,
 }
 
 /// What a stratum's run did: each head's rows written, each rule's parts' rows out (as `Ran::counts`), whether a sum
@@ -1558,11 +1585,14 @@ mod rnd {
     pub const NHEADS: usize = 3;
     pub const KEEP: usize = 4;
     pub const HEADS: usize = 8;
-    pub const HW: usize = 4;
+    pub const HW: usize = 8;
     pub const N: usize = 0;
     pub const LO: usize = 1;
     pub const LEN: usize = 2;
     pub const CAP: usize = 3;
+    pub const LIST: usize = 4;
+    pub const LROOM: usize = 5;
+    pub const MARK: usize = 6;
 }
 
 /// The rows a component's rule's queues and a head's room first hold (`run_rounds`).
@@ -1600,7 +1630,9 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         return Err("a recursive head's dedup by a bitmap".into());
     }
     struct Prep {
+        /// Its phases to the distinct one, and whether one more merges its keys into a lattice head (`cp_lat_merge`).
         phases: usize,
+        merge: bool,
         /// Its first scan: its rows where an input's, else its head and whether its delta.
         rows: usize,
         over: Option<(usize, bool)>,
@@ -1639,11 +1671,18 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         }
         let rows = if over.is_some() { 0 } else { scanned(blocks[0], fp) };
         let pipe = pipeline(&format!("class{i}"), &format!("class_{i}"), || source(i))?;
-        preps.push(Prep { phases: 2 + chain.iter().filter(|n| **n == "Probe").count(), rows, over, pipe });
+        let probes = chain.iter().filter(|n| **n == "Probe").count();
+        if heads[r.head].lat.is_some() && probes > LATTICE_PROBES {
+            return Err(format!("a chain of {probes} probes into a lattice head (its merge past the control words' phases)"));
+        }
+        preps.push(Prep { phases: 2 + probes, merge: heads[r.head].lat.is_some(), rows, over, pipe });
     }
     for h in heads {
         if h.held.is_some() || h.rel.rows.len.load(Acquire) != 0 {
             return Err("a recursive head holding rows before its rounds".into());
+        }
+        if h.lat.is_some() && (h.sort.is_some() || !(2..=8).contains(&h.rel.arity) || h.lat.is_some_and(|l| l.code > 3)) {
+            return Err("a lattice head sorted, of fewer than 2 columns or more than 8, or of no fold the device has".into());
         }
     }
     let mut per_head: Vec<Vec<usize>> = vec![Vec::new(); heads.len()];
@@ -1697,6 +1736,10 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
     // words, maps and the component's words. Nothing zeroed on the host but its words; its tables and maps zeroed on
     // the device, first.
     let mut kept_bufs: [Option<Held>; 5] = [None, None, None, None, None];
+    // Each lattice head's rows held that the next round reads as changed in place (its delta beside the rows it made):
+    // the launch before's last round's changed list, carried into the next launch's half 0 (`RND_LIST`); a round a
+    // launch stopped at, the rows it read so and those it changed (its changes kept where they lie).
+    let mut carried: Vec<Vec<u32>> = vec![Vec::new(); heads.len()];
     loop {
         let nh = heads.len();
         for (h, &m) in heads.iter().zip(&n) {
@@ -1710,6 +1753,8 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         let mut first = vec![0usize; maps.len()];
         let mut every = vec![0usize; nh];
         let mut words = 0usize;
+        // A lattice head's marks (`RND_MARK`): two words a row of its room.
+        let mut marks = vec![0usize; nh];
         for h in 0..nh {
             every[h] = words;
             words += slots[h];
@@ -1717,13 +1762,18 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
                 first[m] = words;
                 words += if maps[m].delta { 2 } else { 1 } * slots[h];
             }
+            if heads[h].lat.is_some() {
+                marks[h] = words;
+                words += 2 * room[h] as usize;
+            }
         }
         if words >= u32::MAX as usize {
             return Err(format!("a component's maps of {words} words"));
         }
-        // An emit's maps of head `h` (`cp_insert`): its every-column map, then its others.
+        // An emit's maps of head `h` (`cp_insert`): its every-column map (a lattice head's of its key's columns: its
+        // key map), then its others.
         let inserting = |p: &mut ClassPart, h: usize| {
-            let arity = heads[h].rel.arity as usize;
+            let arity = heads[h].rel.arity as usize - usize::from(heads[h].lat.is_some());
             let mut put = |i: usize, at: usize, cols: &[u32], delta: bool| {
                 p.ins[i] = at as u32;
                 p.ins_mask[i] = (slots[h] - 1) as u32;
@@ -1756,6 +1806,9 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             }
             inserting(emit, r.head);
             (emit.hmap, emit.hmask) = (every[r.head] as u32, (slots[r.head] - 1) as u32);
+            if let Some(lat) = heads[r.head].lat {
+                *emit = emit.lattice(lat);
+            }
             emit.held = emit.rel;
             // SAFETY: `ClassPart` is plain integers, `repr(C)`.
             let bytes = unsafe { std::slice::from_raw_parts(parts.as_ptr().cast::<u8>(), std::mem::size_of_val(parts.as_slice())) };
@@ -1798,9 +1851,20 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             let slots = (2 * of(set(0)).max(of(set(1))).max(1)).next_power_of_two();
             tbase.push(twords);
             tslots.push(slots);
-            twords += slots;
+            // A lattice head's four words a slot (`cp_lat_group`).
+            twords += if heads[h].lat.is_some() { 4 } else { 1 } * slots;
         }
-        let rwords = rnd::HEADS + rnd::HW * nh + many * nh;
+        // Each lattice head's changed lists after the rounds' first rows: two halves, each a count and room for twice
+        // its rows' room (a stopped round's carried rows are two rounds').
+        let mut rwords = rnd::HEADS + rnd::HW * nh + many * nh;
+        let mut lists = vec![(0usize, 0usize); nh];
+        for h in 0..nh {
+            if heads[h].lat.is_some() {
+                let lroom = (2 * room[h] as usize).max(carried[h].len());
+                lists[h] = (rwords, lroom);
+                rwords += 2 * (lroom + 1);
+            }
+        }
         let mut take = |i: usize, bytes: usize| -> Result<Held, String> {
             match kept_bufs[i].take() {
                 Some(h) if h.asked().is_some_and(|a| a >= bytes) => Ok(h),
@@ -1817,7 +1881,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         let ggroups = dels.iter().map(|d| d.1 as usize).fold(twords, usize::max).div_ceil(TG).clamp(1, 256);
         // The fixed grids: the gates', then each head's maps' making's.
         let grids: Vec<u32> = (0..1 + nh).flat_map(|g| {
-            let x = if g == 0 { ggroups } else { (n[g - 1] as usize).div_ceil(TG) };
+            let x = if g == 0 { ggroups } else { (n[g - 1] as usize + carried[g - 1].len()).div_ceil(TG) };
             [x as u32, 1, 1, 0]
         }).collect();
         let grids = Held::of(grids.into_iter())?;
@@ -1883,6 +1947,13 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             for h in 0..nh {
                 let x = &mut r[rnd::HEADS + rnd::HW * h..rnd::HEADS + rnd::HW * (h + 1)];
                 (x[rnd::N], x[rnd::LO], x[rnd::LEN], x[rnd::CAP]) = (n[h], lo[h], n[h], room[h]);
+                if heads[h].lat.is_some() {
+                    (x[rnd::LIST], x[rnd::LROOM], x[rnd::MARK]) = (lists[h].0 as u32, lists[h].1 as u32, marks[h] as u32);
+                    // Half 0, which round 0 reads: the rows carried.
+                    let at = lists[h].0;
+                    r[at] = carried[h].len() as u32;
+                    r[at + 1..at + 1 + carried[h].len()].copy_from_slice(&carried[h]);
+                }
             }
         }
         let bufs: Vec<Vec<rerail_device::device::Buffer>> = all.iter().map(|r| {
@@ -1912,7 +1983,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         indexed = true;
         let size = std::mem::size_of::<ClassPart>() as u64;
         for h in 0..nh {
-            if n[h] != 0 {
+            if n[h] as usize + carried[h].len() != 0 {
                 go(&mapper, &[(&hbufs[h], 0), (&makers_held.buffer, h as u64 * size), (&mapsb.buffer, 0), (&rndb.buffer, 0)], &grids.buffer, &[16 * (1 + h) as u64]);
             }
         }
@@ -1923,7 +1994,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
                 bound.extend([(&records[k].buffer, 0), (&queues.buffer, 0), (&table.buffer, (tbase[all[k].head] * 4) as u64), (&ctl.buffer, at), (&mapsb.buffer, 0), (&rndb.buffer, 0), (&tx.buffer, 0)]);
                 bound.extend(atoms[k].iter().copied());
                 bound.extend([autos[k].as_ref().map_or((&none.buffer, 0), |b| (b, 0)), kept[k].as_ref().map_or((&none.buffer, 0), |(b, at)| (b, *at))]);
-                let offsets: Vec<u64> = (0..preps[k].phases).map(|p| at + 4 * (CTL_GRID + 4 * p) as u64).collect();
+                let offsets: Vec<u64> = (0..preps[k].phases + usize::from(preps[k].merge)).map(|p| at + 4 * (CTL_GRID + 4 * p) as u64).collect();
                 go(&preps[k].pipe, &bound, &ctl.buffer, &offsets);
             }
             // The round's rows of each sorted head into its first order, its maps' entries of them moved with them:
@@ -1982,6 +2053,27 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             n[h] = r[rnd::HEADS + rnd::HW * h + rnd::N];
             lo[h] = r[rnd::HEADS + rnd::HW * h + rnd::LO];
             heads[h].rel.rows.len.store(n[h], Release);
+        }
+        // Each lattice head's rows the next round reads as changed in place: the half it reads, and where the launch
+        // stopped at a round, the half that round wrote too (it changed them where they lie).
+        let stopped = r[rnd::STOP] != 0;
+        for h in 0..nh {
+            if heads[h].lat.is_none() {
+                continue;
+            }
+            let (at, lroom) = lists[h];
+            let half = |x: usize| {
+                let w = &r[at + x * (lroom + 1)..at + (x + 1) * (lroom + 1)];
+                &w[1..1 + (w[0] as usize).min(lroom)]
+            };
+            // A round's list holds each row once (`cp_lat_merge`'s marks), at most the head's rows: never past its room.
+            if r[at + ((done_rounds + 1) & 1) * (lroom + 1)] as usize > lroom {
+                return Err("a lattice head's changed list past its room".into());
+            }
+            carried[h] = half(done_rounds & 1).to_vec();
+            if stopped {
+                carried[h].extend_from_slice(half((done_rounds + 1) & 1));
+            }
         }
         // The heads' made texts in their rows so far named, the launch done: the next starts from symbols.
         let tx_wanted = arena_wanted(&tx);
@@ -2207,7 +2299,7 @@ mod tests {
             RuleRun { chain, parts: &right, blocks: vec![&tb, &eb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] },
             RuleRun { chain, parts: &left, blocks: vec![&eb, &tb], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &[] },
         ];
-        let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true, None).expect("runs");
+        let ran = run_rounds(&seeds, &deltas, &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None, lat: None }], &[MapOf { head: 0, cols: vec![0], delta: true }], 0, &mut |_| true, None).expect("runs");
         eprintln!("closure of {n}: rounds {}, launches {}, rows {:?}, counts {:?}", ran.rounds, ran.launches, ran.rows, ran.counts);
         assert_eq!(device_rows(t, 2), want, "the closure, each row once");
         assert_eq!(ran.rows, vec![want.len() as u32]);
@@ -2274,7 +2366,7 @@ mod tests {
             parts.push(ClassPart::text_test(subject, tab as u64, 2, 2, 0, want, None).unwrap());
             parts.push(ClassPart::emit(offset(&hb, h), &[0]).unwrap());
             let chain: &[&str] = if made { &["Scan", "MadeText", "Func"] } else { &["Scan", "Func"] };
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None, indexes: &[] }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: Some(&tb), kept: None, indexes: &[] }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want_rows.len(), ran.counts);
             assert_eq!(device_rows(h, 1), want_rows, "{what}");
             let kept = ran.counts[0][chain.len() - 1];
@@ -2401,7 +2493,7 @@ mod tests {
                 }
             };
             parts.push(ClassPart::emit(offset(&hb, h), &slots).unwrap());
-            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None, indexes: &[] }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None }]).expect("runs");
+            let ran = run_stratum(&[RuleRun { chain, parts: &parts, blocks: vec![&ab], head: 0, guess: 0, atoms: Some(&dev), automata: None, kept: None, indexes: &[] }], &[HeadRun { block: &hb, rel: h, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
             eprintln!("{what}: {} rows, {:?}", want.len(), ran.counts);
             assert_eq!(device_rows(h, slots.len()), want, "{what}");
             let c = &ran.counts[0];

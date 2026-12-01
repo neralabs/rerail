@@ -79,11 +79,18 @@
 // heads' rows name read where they lie (`cp_val_text`), and named by the host once the launch is done.
 #define RND_KEEP 4u
 #define RND_HEADS 8u
-#define RND_HW 4u
+#define RND_HW 8u
 #define RND_N 0u
 #define RND_LO 1u
 #define RND_LEN 2u
 #define RND_CAP 3u
+// A lattice head's (decision 0124, `HeadRun::lat`; 0: a set head): its changed lists' first word in `rnd` (two halves
+// of `RND_LROOM` rows each, a count first: a round reads the half of its parity, the rows held before the round before
+// that changed in place there, and writes the other), and its marks' first word in the maps (two words a row of its
+// room: the round it last joined the changed list in, plus one, and its value's changes this launch).
+#define RND_LIST 4u
+#define RND_LROOM 5u
+#define RND_MARK 6u
 
 // The heads' maps and their words, every part that may read a head takes them.
 #define CPX_PARAMS , UKL_GLOBAL uint32_t* maps, UKL_GLOBAL uint32_t* rnd
@@ -145,8 +152,19 @@ typedef struct ClassPart {
     uint32_t dedup, dcodec, dknk, dkwords;
     uint32_t dkcol[8], dkshift[8];
     int64_t dklo[8];
+    // An emit's into a lattice head (decision 0124, `ClassPart::lattice`): its fold's code plus one (`CPL_*`; 0: a set
+    // head), the changes past which a value widens (`CP_NONE`: never), and its top.
+    uint32_t lat, lafter;
+    int64_t ltop;
 } ClassPart;
-UKL_STATIC_ASSERT(sizeof(ClassPart) == 2528, "ClassPart: size");
+UKL_STATIC_ASSERT(sizeof(ClassPart) == 2544, "ClassPart: size");
+
+// A lattice head's fold (`ClassPart::lat`, the program's `LatCode` plus one): min, max, flat, shortlex_min (its values
+// texts, decision 0307).
+#define CPL_MIN 1u
+#define CPL_MAX 2u
+#define CPL_FLAT 3u
+#define CPL_SHORTLEX 4u
 
 // A head's dedup (`ClassPart::dedup`, decision 0747): one table every row claims; none, each row made once (one rule,
 // `makes_distinct_rows`) and probed against the held rows alone; the first row alone (every rule the same row of
@@ -340,6 +358,25 @@ UKL_INLINE void cp_range(CPP p, CPB b, UKL_GLOBAL uint32_t* rnd, UKL_PRIVATE uin
     *to = w[RND_N];
 }
 
+// A lattice head `h`'s changed list, half `half` (`RND_LIST`): its count, then its rows.
+UKL_INLINE UKL_GLOBAL uint32_t* cp_lat_list(UKL_GLOBAL uint32_t* rnd, uint32_t h, uint32_t half) {
+    UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * h;
+    return rnd + w[RND_LIST] + half * (w[RND_LROOM] + 1u);
+}
+
+// The rows a part over a lattice head's delta reads past `cp_range`'s: those it holds from before the round before
+// that changed in place there (the round's half of its changed lists); none for another part.
+UKL_INLINE uint32_t cp_hextra(CPP p, UKL_GLOBAL uint32_t* rnd) {
+    if (p->hof == CP_NONE || p->hdelta == 0u || rnd[RND_HEADS + RND_HW * p->hof + RND_LIST] == 0u) return 0u;
+    return cp_lat_list(rnd, p->hof, ukl_atomic_poll(&rnd[RND_ROUND]) & 1u)[0];
+}
+
+// The row of place `i` of the rows a part reads (`cp_range`'s, to `to`, then `cp_hextra`'s).
+UKL_INLINE uint32_t cp_hrow(CPP p, UKL_GLOBAL uint32_t* rnd, uint32_t to, uint32_t i) {
+    if (i < to) return i;
+    return cp_lat_list(rnd, p->hof, ukl_atomic_poll(&rnd[RND_ROUND]) & 1u)[1u + i - to];
+}
+
 // A part's map's first word: a delta's map is two, its rows of this round's delta in the half the round's parity
 // names (the round before's emits put them there, `cp_insert`), the other taking this round's.
 UKL_INLINE uint32_t cp_map_at(CPP p, UKL_GLOBAL uint32_t* rnd) {
@@ -354,7 +391,7 @@ UKL_INLINE uint64_t cp_bucket(CPP p, CPB b, UKL_PRIVATE const int64_t* s CPX_PAR
     if (p->nkeys == 0u) {
         uint32_t from = 0u, to = 0u;
         cp_range(p, b, rnd, &from, &to);
-        return (uint64_t)from << 32 | (uint64_t)(to > from ? to - from : 0u);
+        return (uint64_t)from << 32 | (uint64_t)((to > from ? to - from : 0u) + cp_hextra(p, rnd));
     }
     if (p->map != CP_NONE) {
         // A head's map: the run of its places from the keys' slot to the first empty one (each a row of the head, or
@@ -380,7 +417,13 @@ UKL_INLINE uint32_t cp_holds(CPP p, CPB b, uint32_t at, UKL_PRIVATE const int64_
         row = e - 1u;
         uint32_t from = 0u, to = 0u;
         cp_range(p, b, rnd, &from, &to);
-        if (row < from || row >= to) return CP_NONE;
+        // A lattice head's delta map holds its delta's rows alone: those it made, and those it changed in place.
+        bool lat_delta = p->hdelta != 0u && rnd[RND_HEADS + RND_HW * p->hof + RND_LIST] != 0u;
+        if (!lat_delta && (row < from || row >= to)) return CP_NONE;
+    } else if (p->nkeys == 0u && p->hof != CP_NONE) {
+        uint32_t from = 0u, to = 0u;
+        cp_range(p, b, rnd, &from, &to);
+        row = cp_hrow(p, rnd, to, at);
     } else {
         row = p->nkeys == 0u ? at : clif_rel_group_row(b, p->rel, p->index, at);
         // An input's dead rows (its kills' bits, `InRel::in_block`) none of its rows.
@@ -407,7 +450,8 @@ UKL_INLINE bool cp_scan(CPP p, CPB b, uint32_t row, UKL_PRIVATE int64_t* s, UKL_
         uint32_t from = 0u, to = 0u;
         cp_range(p, b, rnd, &from, &to);
         row += from;
-        if (row >= to) return false;
+        if (row >= to + cp_hextra(p, rnd)) return false;
+        row = cp_hrow(p, rnd, to, row);
     }
     if (row >= clif_rel_len(b, p->rel)) return false;
     if (cp_dead(p, b, p->rel, row)) return false;
@@ -644,13 +688,15 @@ UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GL
 // Row `row` of a head (its columns `v`) put into each map its emit's record names (`ins`): its place by its columns'
 // hash, the first empty one from there taken by a compare and swap (each place a row plus one). A delta's map (the
 // top bit of its `ins_n`) takes the row into the half the next round reads (`cp_map_at`); made at a launch's start
-// (`build`, round 0 its first), only the heads' delta's rows, into the half round 0 reads.
-UKL_INLINE void cp_insert(CPP p, uint32_t row, UKL_PRIVATE const int64_t* v, UKL_GLOBAL uint32_t* maps, UKL_GLOBAL uint32_t* rnd, bool build) {
+// (`build`, round 0 its first), only the heads' delta's rows, into the half round 0 reads. A lattice head's row
+// changed in place (`changed`) goes into its delta maps alone (its others hold it already), whatever its place.
+UKL_INLINE void cp_insert(CPP p, uint32_t row, UKL_PRIVATE const int64_t* v, UKL_GLOBAL uint32_t* maps, UKL_GLOBAL uint32_t* rnd, bool build, bool changed) {
     for (uint32_t m = 0u; m < p->nins && m < 4u; m++) {
         uint32_t mask = p->ins_mask[m], at = p->ins[m], n = p->ins_n[m] & 0xFFu;
+        if (changed && (p->ins_n[m] >> 31) == 0u) continue;
         if ((p->ins_n[m] >> 31) != 0u) {
             if (build) {
-                if (row < rnd[RND_HEADS + RND_HW * p->hhead + RND_LO]) continue;
+                if (!changed && row < rnd[RND_HEADS + RND_HW * p->hhead + RND_LO]) continue;
             } else {
                 at += ((ukl_atomic_poll(&rnd[RND_ROUND]) + 1u) & 1u) * (mask + 1u);
             }
@@ -679,7 +725,7 @@ UKL_INLINE void cp_emit(CPP p, CPB h, bool live, UKL_PRIVATE const int64_t* v, u
     ukl_tg_barrier();
     if (live) {
         for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) clif_rows_put(h, p->rel + 40ul, *base + off, c, (uint64_t)v[c]);
-        cp_insert(p, *base + off, v, maps, rnd, false);
+        cp_insert(p, *base + off, v, maps, rnd, false, false);
     }
     ukl_tg_barrier();
 }
@@ -728,6 +774,8 @@ UKL_DEFINE_KERNEL(classes, class_gate,
         for (uint32_t x = 0u; x < nheads; x++) {
             UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * x;
             stop = stop || w[RND_LEN] > w[RND_CAP];
+            // A lattice head's changed list past its room (the host grows the head, and the list with it).
+            stop = stop || (w[RND_LIST] != 0u && cp_lat_list(rnd, x, (round + 1u) & 1u)[0] > w[RND_LROOM]);
         }
         // The round's made texts past the arena's room (its count says how much it wanted); else the next round's
         // made from its start, no text made outliving its round's bindings, where no head holds made texts
@@ -743,6 +791,12 @@ UKL_DEFINE_KERNEL(classes, class_gate,
                 any = any || w[RND_LEN] > w[RND_N];
                 w[RND_LO] = w[RND_N];
                 w[RND_N] = w[RND_LEN];
+                if (w[RND_LIST] != 0u) {
+                    // A lattice head's rows changed in place this round, the next round's delta too; the half this
+                    // round read the round after's to write.
+                    any = any || cp_lat_list(rnd, x, (round + 1u) & 1u)[0] != 0u;
+                    cp_lat_list(rnd, x, round & 1u)[0] = 0u;
+                }
             }
             rnd[RND_ROUND] = round + 1u;
             if (rnd[RND_KEEP] == 0u) tx[0] = 0u;
@@ -761,6 +815,8 @@ UKL_DEFINE_KERNEL(classes, class_gate,
             } else {
                 UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * r[1];
                 rows = w[RND_N] - (r[2] != 0u ? w[RND_LO] : 0u);
+                // A lattice head's delta: its rows changed in place too (`cp_hextra`).
+                if (r[2] != 0u && w[RND_LIST] != 0u) rows += cp_lat_list(rnd, r[1], (round + 1u) & 1u)[0];
             }
         }
         ukl_chain_set(&ctl[r[0] + CTL_GRID], (rows + JOIN_TG - 1u) / JOIN_TG);
@@ -770,7 +826,9 @@ UKL_DEFINE_KERNEL(classes, class_gate,
 
 #ifdef CLASS_MAPS
 // A recursive head's maps made of its rows so far (`device::run_rounds`, a launch's first work): each row a thread,
-// put into each map its emit's record names (`cp_insert`). The maps were zero.
+// put into each map its emit's record names (`cp_insert`). The maps were zero. A lattice head's rows round 0 reads as
+// changed in place (its changed list's half 0, which the host carried from the launch before) a thread each past its
+// rows, into its delta maps.
 UKL_DEFINE_KERNEL(classes, class_maps,
                ROBUFFER, uint8_t,   h,     "[the head's block]",
                ROBUFFER, ClassPart, parts, "[its emit's record]",
@@ -781,10 +839,18 @@ UKL_DEFINE_KERNEL(classes, class_maps,
 {
     uint32_t t = g * JOIN_TG + l;
     CPP p = &parts[0];
-    if (t >= rnd[RND_HEADS + RND_HW * p->hhead + RND_N]) return;
+    UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * p->hhead;
+    uint32_t n = w[RND_N], row = t;
+    bool changed = t >= n;
+    if (changed) {
+        if (w[RND_LIST] == 0u) return;
+        UKL_GLOBAL uint32_t* list = cp_lat_list(rnd, p->hhead, 0u);
+        if (t - n >= list[0]) return;
+        row = list[1u + t - n];
+    }
     int64_t v[CP_SLOTS];
-    for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) v[c] = (int64_t)clif_rel_get((CPB)h, p->rel, t, c, p->rel);
-    cp_insert(p, t, v, maps, rnd, true);
+    for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) v[c] = (int64_t)clif_rel_get((CPB)h, p->rel, row, c, p->rel);
+    cp_insert(p, row, v, maps, rnd, true, changed);
 }
 #endif
 
@@ -2289,6 +2355,183 @@ UKL_INLINE bool cp_text_op(CPP p, UKL_PRIVATE const int64_t* s CPT_PARAMS) {
         start = i + 1u;
     }
     return is == keep;
+}
+
+// A lattice head's rounds (decision 0124, as the program's `lat_*_one`): its rows one live row a key (its columns
+// before the last; the last its value), each round's rows into it folded by key in two phases. The distinct phase
+// groups the round's rows by key in the head's table (`cp_lat_group`: four words a slot, its key's first row's place
+// plus one, its best row's, a flat key's conflict, the last chain to queue it), and queues each key a rule's chain met
+// once; the next phase (`cp_lat_merge`) joins the key's best value into its row, found through the head's map of its
+// key's columns (its every-column map's place, `hmap`): a held key's row changed where it lies, a new key's row written
+// past the rows. A row held before the round that changed joins the round's changed list, which the next round reads
+// as its delta beside the rows the round made (`cp_hextra`), and its delta maps.
+
+// Code `CPL_SHORTLEX`: whether text `a` is before `b`, by their characters, then their bytes (`ShortlexMin`'s
+// `(chars, bytes)`); a value no text reads as empty.
+UKL_INLINE bool cp_lat_text_less(int64_t a, int64_t b CPT_PARAMS) {
+    uint32_t la = 0u, lb = 0u;
+    bool ha = true, hb = true;
+    CPB x = cp_val_text(tx, atoms, AB, a, &la, &ha);
+    CPB y = cp_val_text(tx, atoms, AB, b, &lb, &hb);
+    uint32_t ca = 0u, cb = 0u;
+    for (uint32_t i = 0u; i < la; i++) ca += (x[i] & 0xC0u) != 0x80u ? 1u : 0u;
+    for (uint32_t i = 0u; i < lb; i++) cb += (y[i] & 0xC0u) != 0x80u ? 1u : 0u;
+    if (ca != cb) return ca < cb;
+    uint32_t m = la < lb ? la : lb;
+    for (uint32_t i = 0u; i < m; i++) {
+        if (x[i] != y[i]) return x[i] < y[i];
+    }
+    return la < lb;
+}
+
+// Whether value `a` (of row `ra`) is chosen over `b` (of `rb`): the top absorbs; min the least, max the greatest,
+// shortlex the least text; a tie to the first row (`lat_better`).
+UKL_INLINE bool cp_lat_better(CPP p, int64_t a, uint32_t ra, int64_t b, uint32_t rb CPT_PARAMS) {
+    if (b == p->ltop) return false;
+    if (a == p->ltop) return true;
+    if (a == b) return ra < rb;
+    if (p->lat == CPL_SHORTLEX) {
+        if (cp_lat_text_less(a, b CPT_ARGS)) return true;
+        return !cp_lat_text_less(b, a CPT_ARGS) && ra < rb;
+    }
+    return p->lat == CPL_MIN ? a < b : a > b;
+}
+
+// The join of two values, the top absorbing (`lat_lub`); a tie to `a`.
+UKL_INLINE int64_t cp_lat_lub(CPP p, int64_t a, int64_t b CPT_PARAMS) {
+    if (a == p->ltop || b == p->ltop) return p->ltop;
+    if (p->lat == CPL_SHORTLEX) return cp_lat_text_less(b, a CPT_ARGS) ? b : a;
+    if (p->lat == CPL_MIN) return a < b ? a : b;
+    if (p->lat == CPL_MAX) return a > b ? a : b;
+    return a == b ? a : p->ltop;
+}
+
+// A key changed past `lafter` times: min's or max's value moving on is its top (`lat_widen`).
+UKL_INLINE int64_t cp_lat_widen(CPP p, int64_t old, int64_t now) {
+    if (p->lat == CPL_MIN && now < old) return p->ltop;
+    if (p->lat == CPL_MAX && now > old) return p->ltop;
+    return now;
+}
+
+// The distinct phase of a lattice head: item `t` of queue `k` (a head row) grouped by its key in the head's table
+// `tab`, its value chosen there where better (a flat key's conflict flagged); its key's slot where this rule's chain
+// is the first to meet it this round (it queues the key for the merge), else `CP_NONE`.
+UKL_INLINE uint32_t cp_lat_group(CPP p, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_GLOBAL uint32_t* tab CPT_PARAMS) {
+    uint32_t qn = cp_qn(ctl, k);
+    if (t >= qn) return CP_NONE;
+    uint32_t first = (uint32_t)cp_qat(ctl, k), at_q = first + t, nk = p->nslots - 1u;
+    UKL_GLOBAL const int64_t* v = q + (uint64_t)at_q * CP_ITEM;
+    uint64_t h = CP_SEED;
+    for (uint32_t c = 0u; c < nk && c < 8u; c++) h = clif_rel_key_mix((CPB)0, 0ul, h, (uint64_t)v[c]);
+    uint32_t mask = ctl[CTL_TMASK], m = mask + 1u, slot = (uint32_t)h & mask, rep = CP_NONE;
+    for (uint32_t tries = 0u; tries <= mask; tries++) {
+        uint32_t got = ukl_atomic_cas(&tab[slot], 0u, at_q + 1u);
+        if (got == 0u) {
+            rep = at_q;
+            break;
+        }
+        UKL_GLOBAL const int64_t* o = q + (uint64_t)(got - 1u) * CP_ITEM;
+        bool same = true;
+        for (uint32_t c = 0u; c < nk && c < 8u; c++) same = same && o[c] == v[c];
+        if (same) {
+            rep = got - 1u;
+            break;
+        }
+        slot = (slot + 1u) & mask;
+    }
+    if (rep == CP_NONE) {
+        // No slot left: its table too small for its keys (the host doubles it, and launches again).
+        ukl_atomic_store(&ctl[CTL_TFULL], 1u);
+        return CP_NONE;
+    }
+    int64_t x = v[nk];
+    if (p->lat == CPL_FLAT) {
+        if (x != q[(uint64_t)rep * CP_ITEM + nk]) ukl_atomic_or(&tab[2u * m + slot], 1u);
+    } else {
+        // Its key's best row: taken where better than the one there, each failed swap another row's progress.
+        uint32_t cur = ukl_atomic_poll(&tab[m + slot]);
+        for (uint32_t i = 0u; i < qn + 8u; i++) {
+            if (cur != 0u && !cp_lat_better(p, x, at_q, q[(uint64_t)(cur - 1u) * CP_ITEM + nk], cur - 1u CPT_ARGS)) break;
+            uint32_t seen = ukl_atomic_cas(&tab[m + slot], cur, at_q + 1u);
+            if (seen == cur) break;
+            cur = seen;
+        }
+    }
+    // Queued once by this rule's chain this round: its queue's first place marks it (an earlier rule's chain into the
+    // same head may have merged the key, and this one's row may be better).
+    return ukl_atomic_exchange(&tab[3u * m + slot], first + 1u) != first + 1u ? slot : CP_NONE;
+}
+
+// A lattice head's keys queued for its merge (`cp_lat_group`'s slots), ending the distinct phase: each in queue `k`,
+// claimed as a probe's candidates are. Every thread of the group calls it.
+UKL_INLINE void cp_lat_out(uint32_t slot, UKL_GLOBAL int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* part, UKL_LOCAL uint32_t* base __UKL_PARAMS) {
+    bool live = slot != CP_NONE;
+    uint32_t total = 0u;
+    uint32_t off = join_tg_prefix(live ? 1u : 0u, l, lane, part, &total __UKL_ARGS);
+    if (l == 0u) *base = total != 0u ? ukl_atomic_add(&ctl[CTL_QLEN + k], total) : 0u;
+    ukl_tg_barrier();
+    uint32_t at = *base + off;
+    UKL_GLOBAL uint32_t* qp = cp_pool(q);
+    uint32_t head = ukl_atomic_poll(&qp[QP_HEAD]), cap = ukl_atomic_poll(&qp[QP_ROOM]) - head;
+    if (live && at < cap) q[((uint64_t)head + at) * CP_ITEM] = (int64_t)slot;
+    ukl_tg_barrier();
+}
+
+// A lattice head's merge: item `t` of queue `k` (a key's slot in the table `tab`) its best value (a flat key's
+// conflict its top) joined into its key's row in the head's relation (`h`). Each key one thread.
+UKL_INLINE void cp_lat_merge(CPP p, CPB h, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_GLOBAL uint32_t* tab CPT_PARAMS CPX_PARAMS) {
+    if (t >= cp_qn(ctl, k)) return;
+    uint32_t slot = (uint32_t)q[(cp_qat(ctl, k) + t) * CP_ITEM];
+    uint32_t m = ctl[CTL_TMASK] + 1u, nk = p->nslots - 1u;
+    uint32_t rep = ukl_atomic_poll(&tab[slot]) - 1u, best = ukl_atomic_poll(&tab[m + slot]);
+    uint32_t r = (p->lat == CPL_FLAT || best == 0u) ? rep : best - 1u;
+    int64_t v[CP_SLOTS];
+    for (uint32_t c = 0u; c < CP_SLOTS; c++) v[c] = c < p->nslots ? q[(uint64_t)r * CP_ITEM + c] : 0;
+    if (p->lat == CPL_FLAT && ukl_atomic_poll(&tab[2u * m + slot]) != 0u) v[nk] = p->ltop;
+    UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * p->hhead;
+    uint32_t n = w[RND_N], cap = w[RND_CAP], round = ukl_atomic_poll(&rnd[RND_ROUND]);
+    UKL_GLOBAL uint32_t* marks = maps + w[RND_MARK];
+    // Its key's row: the head's map of its key's columns, from the key's place to an empty one.
+    uint64_t hh = CP_SEED;
+    for (uint32_t c = 0u; c < nk && c < 8u; c++) hh = clif_rel_key_mix((CPB)0, 0ul, hh, (uint64_t)v[c]);
+    uint32_t at = (uint32_t)hh & p->hmask, held = CP_NONE;
+    for (uint32_t j = 0u; j <= p->hmask; j++) {
+        uint32_t e = ukl_atomic_poll(&maps[p->hmap + ((at + j) & p->hmask)]);
+        if (e == 0u) break;
+        bool same = true;
+        for (uint32_t c = 0u; c < nk && c < 8u; c++) same = same && (int64_t)clif_rel_get(h, p->rel, e - 1u, c, p->rel) == v[c];
+        if (same) {
+            held = e - 1u;
+            break;
+        }
+    }
+    if (held != CP_NONE) {
+        int64_t o = (int64_t)clif_rel_get(h, p->rel, held, nk, p->rel);
+        int64_t x = cp_lat_lub(p, o, v[nk] CPT_ARGS);
+        if (x == o) return;
+        uint32_t changes = held < cap ? marks[2u * held + 1u] : 0u;
+        if (p->lafter != CP_NONE && changes >= p->lafter) {
+            x = cp_lat_widen(p, o, x);
+            if (x == o) return;
+        }
+        clif_rows_put(h, p->rel + 40ul, held, nk, (uint64_t)x);
+        if (held < cap) marks[2u * held + 1u] = changes + 1u;
+        // A row held before the round: the next round's delta (its changed list and delta maps), once a round. A row
+        // this round made is in it already.
+        if (held < n && held < cap && ukl_atomic_exchange(&marks[2u * held], round + 1u) != round + 1u) {
+            UKL_GLOBAL uint32_t* list = cp_lat_list(rnd, p->hhead, (round + 1u) & 1u);
+            uint32_t i = ukl_atomic_add(&list[0], 1u);
+            if (i < w[RND_LROOM]) list[1u + i] = held;
+            v[nk] = x;
+            cp_insert(p, held, v, maps, rnd, false, true);
+        }
+        return;
+    }
+    uint32_t row = ukl_atomic_add_at(h, p->rel + 40ul, 1u);
+    ukl_atomic_add(&w[RND_LEN], 1u);
+    for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) clif_rows_put(h, p->rel + 40ul, row, c, (uint64_t)v[c]);
+    if (row < cap) marks[2u * row + 1u] = 1u;
+    cp_insert(p, row, v, maps, rnd, false, false);
 }
 
 // The phase's end, each group's: the last group of its dispatch to finish (`ukl_chain_finish`) sizes the next

@@ -3458,7 +3458,7 @@ impl ClassStratum {
     fn runs(&self) -> (Vec<rerail_join_classes::device::RuleRun<'_>>, Vec<rerail_join_classes::device::HeadRun<'_>>) {
         use rerail_join_classes::device::{HeadRun, RuleRun};
         let runs = self.cs.iter().zip(&self.of).zip(&self.most).zip(&self.builds).map(|((((_, c, _), &at), &most), builds)| RuleRun { chain: &c.chain, parts: &c.parts, blocks: c.blocks.iter().map(|b| &*b.facts.block).collect(), head: at, guess: most, atoms: self.atoms.as_ref().filter(|_| c.texts), automata: self.automata.as_ref().filter(|_| c.automata).map(|a| a.0.block()), kept: self.automata.as_ref().filter(|_| c.automata || c.kept).map(|a| (a.1.kept().block(), a.1.kept().at())), indexes: builds }).collect();
-        let hruns = self.heads.iter().zip(&self.sorts).map(|((_, _, hb, held), sort)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block), rows: 0, sort: sort.as_deref() }).collect();
+        let hruns = self.heads.iter().zip(&self.sorts).map(|((_, _, hb, held), sort)| HeadRun { block: &hb.facts.block, rel: hb.relation(), held: held.as_ref().map(|(b, _)| &*b.facts.block), rows: 0, sort: sort.as_deref(), lat: None }).collect();
         (runs, hruns)
     }
 
@@ -5418,15 +5418,18 @@ fn fixpoint_(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRule, u
 }
 
 /// Whether a recursive component's rounds may run as join classes (`fixpoint_classes`, which refuses it where a
-/// rule has no class on the device): its heads sets, empty.
+/// rule has no class on the device): its heads empty, each a set or a lattice the device folds (`run_rounds`'
+/// `HeadRun::lat`), which keeps no levels (a row's round is its key's last change, which its marks hold only a launch).
 fn fixable(heads: &[usize], store: &Store) -> Result<(), &'static str> {
     let refuse = |why: &'static str| {
         crate::code_rule_dsl::logic::lanes::prof::count("join classes (decision 0724)", why, 1);
         Err(why)
     };
     for &h in heads {
-        if store.rels[h].device_lattice().is_some() {
-            return refuse("a recursive component's lattice head");
+        match store.rels[h].device_lattice() {
+            Some(Err(_)) => return refuse("a recursive component's lattice head of a fold the device has not"),
+            Some(Ok(_)) if store.rels[h].keeps_levels() => return refuse("a recursive component's lattice head keeping levels"),
+            _ => {}
         }
         if store.rels[h].n != 0 {
             return refuse("a recursive component's head holding rows");
@@ -5496,6 +5499,15 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
     // across rounds. Its heads' rows neither sorted on the device nor keyed packed: values named after are neither's.
     let texts = cs.iter().any(|c| !c.2.made.is_empty());
     let text_cols: Vec<Vec<usize>> = heads.iter().map(|&h| if texts { store.rels[h].symbol_cols() } else { Vec::new() }).collect();
+    // Each head's fold where it is a lattice (decision 0124): min's and max's values compared as numbers, so none a
+    // made text (its arena value is no symbol's order); shortlex_min's compared as texts, flat's as values (a made
+    // text's one value a content).
+    let lats: Vec<Option<rerail_join_classes::device::Lattice>> = heads.iter().map(|&h| store.rels[h].device_lattice().and_then(Result::ok).map(|(code, top, after)| rerail_join_classes::device::Lattice { code, top, after })).collect();
+    if texts && heads.iter().zip(&lats).zip(&text_cols).any(|((&h, l), cols)| l.is_some_and(|l| l.code < 2) && cols.contains(&(store.rels[h].k - 1))) {
+        let why = "a recursive min or max lattice of made texts";
+        count(why, 1);
+        return Ok(Err(why));
+    }
     // Each head's dedup chosen from its rules' facts (decision 0747, `rerail_join_classes::dedup`), its key packed where
     // its codec holds it: no bitmap (its bits would outlive a round a launch stops, `run_rounds`).
     let all: Vec<(&Plan, &JoinRule, usize)> = seeds.iter().chain(deltas).copied().collect();
@@ -5541,7 +5553,7 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         let whole = order.len() == rel.k && (0..rel.k).all(|c| order.contains(&c));
         (whole && !rel.folds() && !texts && head_sorted()).then(|| order.iter().map(|&c| c as u32).collect())
     }).collect();
-    let hruns: Vec<HeadRun<'_>> = blocks.iter().zip(heads).zip(&orders).map(|((b, &h), o)| HeadRun { block: &b.facts.block, rel: b.relation(), held: None, rows: set_rows_before(&store.rels[h]), sort: o.as_deref() }).collect();
+    let hruns: Vec<HeadRun<'_>> = blocks.iter().zip(heads).zip(&orders).zip(&lats).map(|(((b, &h), o), &lat)| HeadRun { block: &b.facts.block, rel: b.relation(), held: None, rows: set_rows_before(&store.rels[h]), sort: o.as_deref(), lat }).collect();
     let maps = comp.maps.borrow().clone();
     // A narrow seed round hands the component back to the CPU (decision 0657), where its heads keep no levels: its
     // first launch the seed round alone, its work the rows its parts made; the CPU's waves go on from its rows.

@@ -1847,6 +1847,69 @@ head v0 v2");
         }
     }
 
+    /// A recursive lattice head on join classes (the fixes' "lattice heads", decision 0124): each round's rows grouped by
+    /// key in the distinct phase, each key's best joined into its one row in place (`cp_lat_merge`), a held row that
+    /// changed read by the next round as its delta beside the rows the round made (its changed list). Chains with
+    /// shortcuts reach a node by routes of several lengths, in several rounds: `min`'s value improves in place, `max`'s
+    /// grows, `flat`'s conflicts reach its top. Its rows are the CPU's.
+    #[test]
+    fn a_lattice_recursion_runs_as_its_classes() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let mut x = 9u64;
+        let mut next = |m: i64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((x >> 33) as i64).rem_euclid(m)
+        };
+        db.execute_batch("CREATE TEMP TABLE e (c0, c1);").unwrap();
+        for v in 0..300 {
+            db.execute("INSERT INTO e VALUES (?1, ?2)", [v, v + 1]).unwrap();
+            if next(3) == 0 {
+                db.execute("INSERT INTO e VALUES (?1, ?2)", [v, v + 2 + next(9)]).unwrap();
+            }
+        }
+        let e = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        // dist(y, 1) :- e(0, y).  dist(z, d + 1) :- dist(y, d), e(y, z).  (by y)
+        let seed = format!("pos {e} i:0 v0\nhead v0 i:1");
+        let join = format!("pos d0 v0 v1\npos {e} v0 v2\nfunc rr_add v3 v1 i:1\nhead v2 v3");
+        for fold in ["min", "max", "flat"] {
+            let mut got: Vec<Vec<(i64, i64)>> = Vec::new();
+            for device in [false, true] {
+                db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+                let mut spec = vec!["name dev_lat".to_owned()];
+                if device {
+                    spec.push("device".into());
+                }
+                spec.push("rel h0 ii empty".into());
+                spec.push(format!("lattice 0 1 {} -", hex(fold)));
+                spec.push(format!("seed 0 {}", hex(&seed)));
+                spec.push(format!("join 0 0 {}", hex(&join)));
+                super::super::open(&db, &spec.join("\n")).unwrap();
+                super::super::run(&db, "dev_lat", 0).unwrap();
+                if device {
+                    let r = super::take_report().expect("a device report");
+                    assert!(r.refused.is_none() && !r.handed && r.rounds > 3, "{fold}: on the device, in rounds: {r:?}");
+                    assert!(r.classes == 2 && r.classes_refused.is_none(), "{fold}: the component as its classes: {r:?}");
+                }
+                super::super::close(&db, "dev_lat").unwrap();
+                let held = super::super::held(&db, "h0").expect("the relation held");
+                let rows = held.live_rows().expect("its rows");
+                let mut rows: Vec<(i64, i64)> = rows.chunks(2).map(|r| (r[0], r[1])).collect();
+                rows.sort_unstable();
+                got.push(rows);
+            }
+            assert!(got[0].len() > 250, "{fold}: {} keys", got[0].len());
+            assert!(got[0].windows(2).all(|w| w[0].0 != w[1].0), "{fold}: one row a key");
+            assert_eq!(got[0], got[1], "{fold}: the device's rows are the CPU's");
+        }
+    }
+
     /// A scan from one binding (`PK_SCAN_PREP`) of a relation whose index its own level builds: the round's delta
     /// probed by a constant (`h0(3, z) :- d0(3, y), e(y, z)`), its index of the delta made each round in the level
     /// that scans it. Its candidates are found after that index (the prep's late phase, `Batch::queue`), not before
