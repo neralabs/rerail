@@ -138,8 +138,7 @@ pub unsafe trait Offset: Pod {
 #[repr(transparent)]
 pub struct Off<W, U>(W, PhantomData<fn() -> U>);
 
-// SAFETY: transparent over a `Pod` word; the marker holds nothing.
-unsafe impl<W: AtomicWord, U: Unit> Pod for Off<W, U> {}
+crate::pod_struct!(Off<W, U> where [W: AtomicWord, U: Unit] (0, 1));
 
 // SAFETY: transparent over its word.
 unsafe impl<W: AtomicWord, U: Unit> Offset for Off<W, U> {

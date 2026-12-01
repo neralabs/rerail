@@ -258,8 +258,7 @@ pub struct Sorted<K, V> {
     vals: RelSpan<V>,
 }
 
-// SAFETY: two spans, no padding.
-unsafe impl<K: 'static, V: 'static> Pod for Sorted<K, V> {}
+crate::pod_struct!(Sorted<K, V> where [K: 'static, V: 'static] { keys, vals });
 
 impl<K: Pod + Ord + Copy, V: Pod + Copy> Sorted<K, V> {
     pub fn len(&self) -> usize {
@@ -355,8 +354,7 @@ pub struct Csr<T> {
     items: RelSpan<T>,
 }
 
-// SAFETY: two spans, no padding.
-unsafe impl<T: 'static> Pod for Csr<T> {}
+crate::pod_struct!(Csr<T> where [T: 'static] { starts, items });
 
 impl<T: Pod> Csr<T> {
     /// Its lists.

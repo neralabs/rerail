@@ -5,7 +5,7 @@
 //! device it runs on (`Reach`), so the same block is found at another address on another device.
 
 use crate::block::Id;
-use crate::pod::{Pod, word, words};
+use crate::pod::{word, words};
 
 /// One row of a descriptor table: a block a launch can reach, where it lies in the device's domain.
 #[repr(C)]
@@ -18,8 +18,7 @@ pub struct Desc {
     pub len: u64,
 }
 
-// SAFETY: plain integers, every byte a field's.
-unsafe impl Pod for Desc {}
+crate::pod_struct!(Desc { id, kind, version, addr, len });
 
 /// A descriptor table's rows written at `at` of a block's bytes: its row count, then its rows, by id ascending.
 pub fn rows_at(bytes: &[u8], at: usize) -> &[Desc] {

@@ -21,8 +21,7 @@ use core::sync::atomic::AtomicU32;
 #[repr(transparent)]
 pub struct Rel<T, O: Offset = R32>(O, PhantomData<fn() -> T>);
 
-// SAFETY: transparent over its offset, which is `Pod`.
-unsafe impl<T: 'static, O: Offset> Pod for Rel<T, O> {}
+crate::pod_struct!(Rel<T, O> where [T: 'static, O: Offset] (0, 1));
 
 impl<T, O: Offset> Rel<T, O> {
     pub fn none() -> Self {
@@ -144,8 +143,8 @@ pub struct RelSpan<T, O: Offset = R32, L: AtomicWord = AtomicU32> {
     len: L,
 }
 
-// SAFETY: two `Pod` fields; `NO_PADDING` refuses a pair the compiler pads, at every use.
-unsafe impl<T: 'static, O: Offset, L: AtomicWord> Pod for RelSpan<T, O, L> {}
+// `NO_PADDING` refuses a pair the compiler pads, at every use.
+crate::pod_struct!(RelSpan<T, O, L> where [T: 'static, O: Offset, L: AtomicWord] { at, len });
 
 impl<T, O: Offset, L: AtomicWord> RelSpan<T, O, L> {
     /// A pair the compiler pads (a 16-bit offset beside a 32-bit length) is not a layout: refused at compile time.
@@ -294,8 +293,7 @@ pub struct BitSpan<O: Offset = super::Bit32, L: AtomicWord = AtomicU32> {
     bits: L,
 }
 
-// SAFETY: as `RelSpan`'s.
-unsafe impl<O: Offset, L: AtomicWord> Pod for BitSpan<O, L> {}
+crate::pod_struct!(BitSpan<O, L> where [O: Offset, L: AtomicWord] { at, bits });
 
 impl<O: Offset, L: AtomicWord> BitSpan<O, L> {
     const NO_PADDING: () = assert!(

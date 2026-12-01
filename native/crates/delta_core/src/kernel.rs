@@ -79,6 +79,13 @@ macro_rules! structure {
             let sum = 0 $(+ core::mem::size_of::<$t>())*;
             assert!(sum == core::mem::size_of::<$name>(), concat!(stringify!($name), ": implicit padding; name it as a field"));
         };
+        // Each field `Pod` (decision 0749, as `pod_struct!` checks): no pointer, reference or address in it.
+        const _: () = {
+            #[allow(dead_code, clippy::all)]
+            fn fields(v: &$name) {
+                $($crate::pod_field(&v.$f);)*
+            }
+        };
         unsafe impl $crate::Pod for $name {}
         impl $crate::kernel::KernelField for $name {
             fn ty(out: &mut dyn core::fmt::Write) -> core::fmt::Result { out.write_str(stringify!($name)) }

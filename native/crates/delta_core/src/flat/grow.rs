@@ -56,8 +56,7 @@ pub struct Grow<T> {
     _t: PhantomData<fn() -> T>,
 }
 
-// SAFETY: transparent over its header, which is `Pod`.
-unsafe impl<T: 'static> Pod for Grow<T> {}
+crate::pod_struct!(Grow<T> where [T: 'static] { head, _t });
 
 impl<T: Pod + Copy> Grow<T> {
     /// A vector of room for `cap` items, in `a`.

@@ -5,7 +5,7 @@
 //! through a write pin, is `rerail_blocks::layer::RunsW`, over this layout.
 
 use crate::block::BODY_AT;
-use crate::pod::{Pod, set_word, word};
+use crate::pod::{set_word, word};
 
 /// The most columns a trace's relation has.
 pub const MAX_COLS: usize = 16;
@@ -46,8 +46,8 @@ pub struct ShapeW {
     pub indexes: [IndexW; MAX_IX],
 }
 
-// SAFETY: u32s and byte arrays, laid out with no padding.
-unsafe impl Pod for ShapeW {}
+crate::pod_struct!(IndexW { kind, ncols, cols });
+crate::pod_struct!(ShapeW { arity, partition, levels, encoding, placement, retention, nidx, pad, types, order, indexes });
 
 impl ShapeW {
     pub fn arity(&self) -> usize {
@@ -115,8 +115,7 @@ pub struct RunsHead {
     pub diff_at: u64,
 }
 
-// SAFETY: integers and `ShapeW`, laid out with no padding.
-unsafe impl Pod for RunsHead {}
+crate::pod_struct!(RunsHead { len, magic, cap, claimed, needed, shape, col_at, diff_at });
 
 /// Where the header's claim count and its count past the capacity lie: the words many writers add to at once.
 pub const CLAIMED_AT: usize = BODY_AT + 16;

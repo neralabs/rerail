@@ -31,7 +31,7 @@ unsafe impl<T: ?Sized + 'static> Pod for core::marker::PhantomData<T> {}
 /// struct is `Pod` only through this macro (`rerail-no-address-as-integer` refuses a hand-written `unsafe impl Pod`).
 ///
 /// `pod_struct!(Name { a, b })`, `pod_struct!(Name(0, 1))` for a tuple struct, and
-/// `pod_struct!(Name<T> where [T: Bound] { a, b })` for a generic one, and `pod_struct!(enum Name { A(x), B(y, z) })`
+/// `pod_struct!(Name<T> where [T: Bound] { a, b })` (or `(0, 1)`) for a generic one, and `pod_struct!(enum Name { A(x), B(y, z) })`
 /// for an enum (`pod_struct!(enum Name { A, B })` for a fieldless one), every variant matched.
 #[macro_export]
 macro_rules! pod_struct {
@@ -61,6 +61,16 @@ macro_rules! pod_struct {
             fn fields<$($g),*>(v: &$t<$($g),*>) where $($w)* {
                 let $t { $($f: _),* } = v;
                 $($crate::pod_field(&v.$f);)*
+            }
+        };
+        unsafe impl<$($g),*> $crate::Pod for $t<$($g),*> where $($w)* {}
+    };
+    ($t:ident < $($g:ident),* > where [$($w:tt)*] ( $($i:tt),* $(,)? )) => {
+        const _: () = {
+            #[allow(dead_code, clippy::all)]
+            fn fields<$($g),*>(v: &$t<$($g),*>) where $($w)* {
+                let $t($($crate::pod_underscore!($i)),*) = v;
+                $($crate::pod_field(&v.$i);)*
             }
         };
         unsafe impl<$($g),*> $crate::Pod for $t<$($g),*> where $($w)* {}

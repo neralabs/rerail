@@ -18,7 +18,6 @@
 use super::arena::{Arena, Full};
 use super::grow::{addr, point};
 use super::{B32, Rel};
-use crate::Pod;
 use crate::hash::{SEED, mix};
 use core::marker::PhantomData;
 use core::sync::atomic::AtomicU32;
@@ -94,8 +93,7 @@ pub struct Map<K, V> {
     _kv: PhantomData<fn() -> (K, V)>,
 }
 
-// SAFETY: transparent over its header.
-unsafe impl<K: 'static, V: 'static> Pod for Map<K, V> {}
+crate::pod_struct!(Map<K, V> where [K: 'static, V: 'static] { head, _kv });
 
 /// A claim's slot, and whether this claim put its key there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -339,8 +337,7 @@ pub struct Stamped<K, V> {
     _kv: PhantomData<fn() -> (K, V)>,
 }
 
-// SAFETY: transparent over its header.
-unsafe impl<K: 'static, V: 'static> Pod for Stamped<K, V> {}
+crate::pod_struct!(Stamped<K, V> where [K: 'static, V: 'static] { head, _kv });
 
 impl<K: Word, V: Word> Stamped<K, V> {
     /// A table with room for `n` keys per round, in `a`, kept across rounds: made below the mark a round keeps.

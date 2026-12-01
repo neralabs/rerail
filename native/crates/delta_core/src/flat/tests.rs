@@ -149,7 +149,7 @@ struct Holder {
     small: Rel<u16, R16>,
     pad: u16,
 }
-unsafe impl crate::Pod for Holder {}
+crate::pod_struct!(Holder { one, span, bytes, bits, small, pad });
 
 fn fill(r: &Region<'_>, base: usize) {
     let h: &Holder = at(r, base);

@@ -36,8 +36,7 @@ pub struct Pool<T> {
     _t: PhantomData<fn() -> T>,
 }
 
-// SAFETY: transparent over its header.
-unsafe impl<T: 'static> Pod for Pool<T> {}
+crate::pod_struct!(Pool<T> where [T: 'static] { head, _t });
 
 impl<T: Pod> Pool<T> {
     /// A pool of `cap` items, in `a`.
@@ -182,8 +181,8 @@ pub struct Chain<T> {
     next: Rel<u8, B32>,
 }
 
-// SAFETY: two `Pod` fields, no padding (`ChainHead`'s layout).
-unsafe impl<T: 'static> Pod for Chain<T> {}
+// No padding: `ChainHead`'s layout.
+crate::pod_struct!(Chain<T> where [T: 'static] { pool, next });
 
 /// A list: its first link, or none.
 pub type Link = u32;

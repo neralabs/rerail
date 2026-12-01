@@ -3,7 +3,7 @@
 //! The table lies right after the engine's 64-byte header: its mark, its count, then up to `MAX_REFS` references. The
 //! body starts at `BODY_AT`; its first word is the bytes of the body its writer used.
 
-use crate::pod::{Pod, word, words};
+use crate::pod::{word, words};
 
 /// Where a block's reference table lies: right after the engine's 64-byte header.
 pub const REFS_AT: usize = 64;
@@ -28,8 +28,7 @@ pub struct Ref {
     pub at: u32,
 }
 
-// SAFETY: two u32s, no padding.
-unsafe impl Pod for Ref {}
+crate::pod_struct!(Ref { id, at });
 
 /// The reference table of a block, read in place: what it refers to, each a block id and an offset in it. A block
 /// without one refers to nothing.

@@ -86,8 +86,7 @@ pub struct LayerHead {
     pub shape: ShapeW,
 }
 
-// SAFETY: its fields are plain words, `#[repr(C)]`.
-unsafe impl crate::Pod for LayerHead {}
+crate::pod_struct!(LayerHead { len, magic, state, rows, parts, gone, added, ngone, nparts, pad, digest, enc, blooms, shape });
 
 impl LayerHead {
     /// A layer's header as its writer lays it out at `BODY_AT`, before its rows: open, its three relations' offsets.
