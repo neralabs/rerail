@@ -1,0 +1,1 @@
+Rules written in `.rerail` now steer your coding agent in the answer to its edit, as JSON rules do, including a finding the edit causes in another file: Rerail keeps each checkout's `.rerail` rules running, so a check reads again only what the edit changed. Edits made before a checkout's first run ends steer a step later.

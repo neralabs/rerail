@@ -336,7 +336,8 @@ translations:check`), shipped by no pack and loaded by no catalog. A candidate i
   needs one and checks the pack with the engine again.
 - **A pack the engine refuses.** A file the engine cannot read or check leaves the whole pack out, with the engine's
   words, as a JSON rule that does not compile does.
-- **When it runs.** After a session's writes, once the checkout is quiet or the turn ends, and in every scan: see
+- **When it runs.** At each of a session's writes, in the checkout's engine session, which reads again only what the
+  write changed, so its steer reaches the agent in the write's answer; and in every scan: see
   [Rules written in .rerail](reference.md#rules-written-in-rerail) in the reference.
 - **Options.** A rule takes the options its rules read: `option("max", v)`, and for a list `option_item("allow", i,
   v)`. It declares nothing, and says itself what an option left unset means (`!option("max", _)`). A name read

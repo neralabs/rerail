@@ -294,6 +294,8 @@ Core reads each installed pack's `pack.json` and listed documents into memory, r
 
 A pack is `packs/<id>/pack.json`, in the `rerail.rule-pack/v1` format, beside the rule documents it lists in `packs/<id>/rules/`. A rule document is a JSON document or a `.rerail` file ([Rules written in .rerail](pack-format.md#rules-written-in-rerail)), which runs through the `.rerail` runner: it takes the options its rules read, which settings give values as they do a JSON rule's, offers fixes with `fix` lines, and, as a port, names its tool's suppression comments with `suppress` lines.
 
+A `.rerail` rule steers as a JSON rule does: at the coding agent's edit, in the edit's own answer. Each checkout where a session works keeps its `.rerail` rules running in an engine session of its own, which made its first run over the whole checkout as the rules opened; a check after an edit reads again only the files that changed and reruns only the cross-file work their changes reach. So a rule that reads other files (a Django model's fields, a function another module marks deprecated) steers at the edit too, and so does a finding the edit causes in a file it did not write. A check that takes longer than the edit's answer waits steers at the next step, and where the checkout's session is lost, edits wait for a run over the whole checkout ([Rules written in .rerail](reference.md#rules-written-in-rerail) in the reference has the timings and budgets).
+
 Every `pack.json` field, with an example, is in [pack-format.md, "pack.json"](pack-format.md#packjson); what every pack must prove is its [validation contract](pack-format.md#the-validation-contract).
 
 ## Matching
