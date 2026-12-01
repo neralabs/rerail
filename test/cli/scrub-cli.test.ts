@@ -46,6 +46,19 @@ vi.mock("../../src/engine/no-follow.js", async () => {
   };
 });
 
+/** A folder whose listing fails as a failing disk fails it (`EIO`): neither of the refusals the scrub reads past. */
+const failingListing = vi.hoisted(() => ({ folder: undefined as string | undefined }));
+vi.mock("node:fs/promises", async () => {
+  const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  return {
+    ...actual,
+    opendir: async (...args: Parameters<typeof actual.opendir>) => {
+      if (args[0] !== failingListing.folder) return await actual.opendir(...args);
+      throw Object.assign(new Error(`EIO: i/o error, opendir '${failingListing.folder}'`), { code: "EIO" });
+    },
+  };
+});
+
 /**
  * How long a write waits for the appender: far past its pace (an append every 1 ms, about every 16 ms on Windows) and
  * well inside the test's own limit, so an appender that stopped is named rather than left to the test's timeout.
@@ -84,6 +97,7 @@ function writingAfterAnAppend(path: string, handle: FileHandle): FileHandle {
 const directories: string[] = [];
 afterEach(async () => {
   erase.failure = undefined;
+  failingListing.folder = undefined;
   appendsBetween.waited.clear();
   appendsBetween.stalled = undefined;
   vi.restoreAllMocks();
@@ -241,7 +255,7 @@ async function scrubFixture() {
   const ledger = join(sessions, createHash("sha256").update("s1").digest("hex"), "events.jsonl");
   mkdirSync(join(ledger, ".."), { recursive: true });
   const printed = () => output.mock.calls.map(([chunk]) => String(chunk)).join("");
-  return { root, home, sessions, ledger, token, live, printed };
+  return { root, home, checkout: recordedCheckout, sessions, ledger, token, live, printed };
 }
 
 const systemTool = (name: string): string => join(process.env.SystemRoot ?? "C:\\Windows", "System32", name);
@@ -459,6 +473,127 @@ describe("rerail scrub alongside running sessions", () => {
 
       const held = JSON.parse(readFileSync(file, "utf8")) as Array<{ content: string }>;
       expect(held.map(delivery => delivery.content)).toEqual([expect.stringMatching(/^use \[redacted:github-token:[0-9a-f]{6}\]$/u), "a later steer"]);
+    } finally {
+      live.$client.close();
+    }
+  });
+});
+
+// SQLite keeps a type with each value: one changed byte in a damaged file, or the SQL edit each case runs, stores a text
+// as a BLOB of the same bytes (or a BLOB as a text), which better-sqlite3 reads back as a Buffer (or a string).
+describe("rerail scrub over a value stored as another type than its column's", () => {
+  const storedValues = (live: Awaited<ReturnType<typeof scrubFixture>>["live"], sql: string) => live.$client.prepare(sql).pluck().all();
+
+  it("reads a checkout path stored as a BLOB as its text, and scrubs that checkout's ledgers and daemon.log", async () => {
+    const { home, ledger, token, live, printed } = await scrubFixture();
+    try {
+      writeFileSync(ledger, sampleLine(`GITHUB_TOKEN=${token}`));
+      writeFileSync(join(home, "daemon.log"), `token ${token} rejected\n`);
+      live.$client.exec("UPDATE checkouts SET checkout_path = CAST(checkout_path AS BLOB)");
+      expect(storedValues(live, "SELECT typeof(checkout_path) FROM checkouts")).toEqual(["blob"]);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(readFileSync(ledger, "utf8")).not.toContain(token);
+      expect(readFileSync(join(home, "daemon.log"), "utf8")).not.toContain(token);
+      expect(printed()).toContain("Scrubbed 1 line in 1 session ledger and 0 held steer files across 1 checkout; 1 line of daemon.log.\n");
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("reads an audit's error text stored as a BLOB as its text, and redacts it", async () => {
+    const { root, token, live, printed } = await scrubFixture();
+    try {
+      const error = `Rule audit failed: git fetch said: could not read from https://ci:${token}@git.example.invalid/alpha.git`;
+      live.$client.prepare("INSERT INTO repository_audits (workspace_root, session_id, status, started_at, error) VALUES (?, 's1', 'failed', 1, ?)").run(root, error);
+      live.$client.prepare(
+        "INSERT INTO audit_requests (id, session_id, workspace_root, scope, mode, paths_json, status, created_at, audit_ids_json, error) "
+          + "VALUES ('r1', 's1', ?, 'repository', 'log', '[]', 'failed', 1, '[]', ?)",
+      ).run(root, error);
+      live.$client.exec("UPDATE repository_audits SET error = CAST(error AS BLOB) WHERE error IS NOT NULL");
+      live.$client.exec("UPDATE audit_requests SET error = CAST(error AS BLOB) WHERE error IS NOT NULL");
+      const errors = "SELECT typeof(error) FROM repository_audits UNION ALL SELECT typeof(error) FROM audit_requests";
+      expect(storedValues(live, errors)).toEqual(["blob", "blob"]);
+
+      const code = await runScrubCommand([], () => "usage");
+
+      expect(printed()).not.toContain("Could not scrub");
+      expect(code).toBe(0);
+      expect(storedValues(live, errors)).toEqual(["text", "text"]);
+      for (const stored of storedValues(live, "SELECT error FROM repository_audits UNION ALL SELECT error FROM audit_requests")) {
+        expect(stored).toMatch(/^Rule audit failed: git fetch said: could not read from https:\/\/ci:\[redacted:/u);
+        expect(stored).not.toContain(token);
+      }
+      expect(printed()).toContain(", 2 error messages.\n");
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs an event text stored as a BLOB that is no JSON as text", async () => {
+    const { token, live, printed } = await scrubFixture();
+    try {
+      live.$client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json) VALUES ('s1', 'e2', 'user-prompt', 1, ?)")
+        .run(`{"text":"use ${token}"`);
+      live.$client.exec("UPDATE events SET payload_json = CAST(payload_json AS BLOB) WHERE event_id = 'e2'");
+
+      const code = await runScrubCommand([], () => "usage");
+
+      expect(printed()).not.toContain("Could not scrub");
+      expect(code).toBe(0);
+      const stored = live.$client.prepare("SELECT typeof(payload_json) AS type, payload_json AS json FROM events WHERE event_id = 'e2'").get() as { type: string; json: string };
+      expect(stored.type).toBe("text");
+      expect(stored.json).not.toContain(token);
+      expect(stored.json.startsWith(`{"text":"use `)).toBe(true);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("reads an event's node:v8 copy stored as a text as its bytes, and scrubs it", async () => {
+    const { token, live, printed } = await scrubFixture();
+    try {
+      const output = { kind: "result", toolName: "Bash", output: `GITHUB_TOKEN=${token}\n` };
+      live.$client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json, payload_v8) VALUES ('s1', 'e2', 'result', 1, ?, ?)")
+        .run(JSON.stringify(output), serialize(output));
+      live.$client.exec("UPDATE events SET payload_v8 = CAST(payload_v8 AS TEXT) WHERE event_id = 'e2'");
+      expect(storedValues(live, "SELECT typeof(payload_v8) FROM events WHERE event_id = 'e2'")).toEqual(["text"]);
+
+      const code = await runScrubCommand([], () => "usage");
+
+      expect(printed()).not.toContain("Could not scrub");
+      expect(code).toBe(0);
+      const stored = live.$client.prepare("SELECT payload_json AS json, payload_v8 AS v8 FROM events WHERE event_id = 'e2'").get() as { json: string; v8: Buffer };
+      expect(JSON.parse(stored.json)).toMatchObject({ output: expect.stringMatching(/^GITHUB_TOKEN=\[redacted:github-token:[0-9a-f]{6}\]\n$/u) });
+      expect(deserialize(stored.v8)).toEqual(JSON.parse(stored.json));
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("names a checkout whose session files fail to be read as left, and still scrubs the next checkout and daemon.log", async () => {
+    const { root, home, checkout, sessions, ledger, token, live, printed } = await scrubFixture();
+    try {
+      writeFileSync(ledger, sampleLine(`GITHUB_TOKEN=${token}`));
+      writeFileSync(join(home, "daemon.log"), `token ${token} rejected\n`);
+      // A second checkout, read after the first (`ORDER BY checkout_path`), with a ledger of its own.
+      const next = join(root, "repo2");
+      mkdirSync(next);
+      recordCheckout(live, next);
+      const nextSessions = join(live.$client.prepare("SELECT checkout_path FROM checkouts WHERE checkout_path <> ?").pluck().get(checkout) as string, ".rerail", "sessions");
+      const nextLedger = join(nextSessions, createHash("sha256").update("s1").digest("hex"), "events.jsonl");
+      mkdirSync(join(nextLedger, ".."), { recursive: true });
+      writeFileSync(nextLedger, sampleLine(`GITHUB_TOKEN=${token}`));
+      failingListing.folder = sessions;
+
+      expect(await runScrubCommand([], () => "usage")).toBe(1);
+
+      expect(readFileSync(ledger, "utf8")).toContain(token);
+      expect(readFileSync(nextLedger, "utf8")).not.toContain(token);
+      expect(readFileSync(join(home, "daemon.log"), "utf8")).not.toContain(token);
+      expect(printed()).toContain("Scrubbed 1 line in 1 session ledger and 0 held steer files across 2 checkouts; 1 line of daemon.log.\n");
+      expect(printed()).toContain(`Left the session files of ${checkout} (EIO: i/o error, opendir '${sessions}'); run rerail scrub again.\n`);
     } finally {
       live.$client.close();
     }

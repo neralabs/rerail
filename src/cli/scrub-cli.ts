@@ -147,12 +147,17 @@ function rewriteRows<Row extends Record<string, unknown>>(
  * Rewrites the Rerail database's stored text through the scrubber the writers now use: event payloads, audit findings
  * and pages, and audit error text. Then `eraseFreedPages` on the same connection rewrites the file, so the replaced
  * text cannot be read back from free pages or the WAL; its failure is reported, not thrown, since the rows are done.
+ *
+ * Each value is selected as its column's type (`CAST(... AS TEXT)`, the copy `CAST(... AS BLOB)`): SQLite keeps a type
+ * with each value, and one changed byte in a damaged file or an SQL edit stores a text as a BLOB of the same bytes,
+ * which better-sqlite3 gives as a `Buffer` that no string function takes. Keys are read as stored, so each write
+ * finds its row.
  */
 function scrubDatabase(database: RerailDatabase): DatabaseReport {
   type EventRow = { sequence: number; payloadJson: string; payloadV8: Buffer | null };
   const events = rewriteRows<EventRow>(database, {
     columns: ["events", "sequence", "payload_json", "payload_v8"],
-    select: "SELECT sequence, payload_json AS payloadJson, payload_v8 AS payloadV8 FROM events "
+    select: "SELECT sequence, CAST(payload_json AS TEXT) AS payloadJson, CAST(payload_v8 AS BLOB) AS payloadV8 FROM events "
       + "WHERE sequence > coalesce(?, -1) ORDER BY sequence LIMIT ?",
     update: "UPDATE events SET payload_json = ?, payload_v8 = ? WHERE sequence = ?",
     start: [null],
@@ -167,14 +172,14 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
   };
   const audits = rewriteRows<AuditRow>(database, {
     columns: ["audits", "audit_id", "violations_json", "failures_json"],
-    select: "SELECT audit_id AS auditId, violations_json AS violations, failures_json AS failures FROM audits "
+    select: "SELECT audit_id AS auditId, CAST(violations_json AS TEXT) AS violations, CAST(failures_json AS TEXT) AS failures FROM audits "
       + "WHERE audit_id > coalesce(?, '') ORDER BY audit_id LIMIT ?",
     update: "UPDATE audits SET violations_json = ?, failures_json = ? WHERE audit_id = ?",
     start: [null],
   }, row => [row.auditId], findings);
   const auditPages = rewriteRows<AuditRow & { pageIndex: number }>(database, {
     columns: ["audit_result_pages", "audit_id", "page_index", "violations_json", "failures_json"],
-    select: "SELECT audit_id AS auditId, page_index AS pageIndex, violations_json AS violations, failures_json AS failures "
+    select: "SELECT audit_id AS auditId, page_index AS pageIndex, CAST(violations_json AS TEXT) AS violations, CAST(failures_json AS TEXT) AS failures "
       + "FROM audit_result_pages WHERE (audit_id, page_index) > (coalesce(?, ''), coalesce(?, -1)) ORDER BY audit_id, page_index LIMIT ?",
     update: "UPDATE audit_result_pages SET violations_json = ?, failures_json = ? WHERE audit_id = ? AND page_index = ?",
     start: [null, null],
@@ -183,7 +188,7 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
   for (const [table, key] of [["repository_audits", "workspace_root"], ["audit_requests", "id"]] as const) {
     errors += rewriteRows<{ id: string; error: string }>(database, {
       columns: [table, key, "error"],
-      select: `SELECT ${key} AS id, error FROM ${table} WHERE error IS NOT NULL AND ${key} > coalesce(?, '') ORDER BY ${key} LIMIT ?`,
+      select: `SELECT ${key} AS id, CAST(error AS TEXT) AS error FROM ${table} WHERE error IS NOT NULL AND ${key} > coalesce(?, '') ORDER BY ${key} LIMIT ?`,
       update: `UPDATE ${table} SET error = ? WHERE ${key} = ?`,
       start: [null],
     }, row => [row.id], row => {
@@ -481,18 +486,28 @@ async function sessionFolders(sessions: string, sessionIds: readonly string[], r
 /**
  * Scrubs the session ledgers (`<checkout>/.rerail/sessions/<session>/events.jsonl`, `rewriteAppendedFile`) and held
  * steers (`scrubPending`) of every checkout the database records. A checkout, `.rerail`, `sessions` or session folder
- * that is a link, or not a folder, is skipped, never followed; so is a ledger that is a link.
+ * that is a link, or not a folder, is skipped, never followed; so is a ledger that is a link. A checkout whose files
+ * fail to be read (a folder the system fails to list) is named in `report` as left, and the next checkout is still read.
  */
 async function scrubSessionFiles(recorded: RecordedSessions): Promise<SessionFilesReport> {
   const report: SessionFilesReport = { lines: 0, files: 0, pendingFiles: 0, checkouts: 0, skipped: [], unlisted: [] };
   for (const checkout of recorded.checkouts) {
-    const sessions = recordsFolder(checkout);
-    if (sessions === undefined) continue;
-    report.checkouts += 1;
-    for (const folder of await sessionFolders(sessions, recorded.sessionIds, report)) await scrubLedger(join(folder, "events.jsonl"), report);
-    await scrubPending(sessions, recorded.sessionIds, report);
+    try {
+      await scrubCheckoutFiles(checkout, recorded.sessionIds, report);
+    } catch (error) {
+      report.skipped.push(`the session files of ${checkout} (${message(error)})`);
+    }
   }
   return report;
+}
+
+/** Scrubs one checkout's session ledgers and held steers, as `scrubSessionFiles` does, counting it in `report`. */
+async function scrubCheckoutFiles(checkout: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<void> {
+  const sessions = recordsFolder(checkout);
+  if (sessions === undefined) return;
+  report.checkouts += 1;
+  for (const folder of await sessionFolders(sessions, sessionIds, report)) await scrubLedger(join(folder, "events.jsonl"), report);
+  await scrubPending(sessions, sessionIds, report);
 }
 
 /** `<checkout>/.rerail/sessions` when the checkout path is absolute and it, `.rerail` and `sessions` are each a real folder. */
@@ -605,9 +620,10 @@ function scrubRecordingDatabase(path: string): { complete: boolean; recorded: Re
     return { complete: true, recorded };
   }
   const complete = scrubDatabaseFile(path, () => openRerailDatabase(path), db => {
+    // As text, as `scrubDatabase` reads each text column: a path or id stored as a BLOB comes back as its text.
     recorded = {
-      checkouts: db.$client.prepare("SELECT checkout_path FROM checkouts ORDER BY checkout_path").pluck().all() as string[],
-      sessionIds: db.$client.prepare("SELECT session_id FROM sessions ORDER BY session_id").pluck().all() as string[],
+      checkouts: db.$client.prepare("SELECT CAST(checkout_path AS TEXT) FROM checkouts ORDER BY checkout_path").pluck().all() as string[],
+      sessionIds: db.$client.prepare("SELECT CAST(session_id AS TEXT) FROM sessions ORDER BY session_id").pluck().all() as string[],
     };
   });
   return { complete, recorded };
