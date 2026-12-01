@@ -12,7 +12,7 @@ import { openDashboard } from "./dashboard.js";
 import type { Sandbox } from "./sandbox.js";
 import { lastSteerPath } from "./scripted-agent.js";
 
-// TODO(PR 1298): set to the first core release that includes PR 1298 (the approval guard's removal) once it merges and ships.
+// TODO(PR 1298): set to the first core release that contains c7a6039437 (PR 1298, the approval guard's removal) once one is tagged.
 export const FIRST_CORE_WITHOUT_APPROVAL_GUARD = "0.2.3";
 
 export const APPROVAL_GUARD_SKIP_REASON = "the candidate predates the approval guard's removal";

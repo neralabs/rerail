@@ -7,6 +7,7 @@
  * - a file in the other worktree, by a command that runs there (the hook names that folder), is recorded as the
  *   session's and steers it: the walk of the repository's worktrees finds it after the hook answers, so the steer
  *   comes with the session's next call;
+ * - known bug, not filed yet: for Cursor, that write is recorded as no session's, in Log, and Cursor is not steered;
  * - known bug #1030: a command that runs in the checkout and starts with `cd <other worktree> &&` writes a file there,
  *   and Rerail records it as no session's, in Log, so its writer is not steered.
  *
@@ -20,7 +21,7 @@ import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
-import { knownBug } from "../support/known-bugs.js";
+import { knownBug, unfiledBug } from "../support/known-bugs.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { inFolderCommand, scriptedSession, shellWriteCommand, type Host, type ScriptedSession } from "../support/scripted-agent.js";
@@ -103,19 +104,42 @@ describe("files a coding agent writes with a shell command", () => {
       const own = await violations({ sessionId });
       expect(own.map((each) => ({ path: each.path, logged: each.logged })), "the session's own findings of the rule").toEqual([{ path: expect.stringMatching(new RegExp(`shell-${host}\\.ts$`, "u")), logged: false }]);
     }, STEP_TIMEOUT_MS);
-
-    it(`${host}: a file a shell command writes in another worktree, running there, is the session's and steers it`, async () => {
-      const sessionId = `shell-writes-other-${host}`;
-      const since = Date.now();
-      await inSession(host, sessionId, async (session) => {
-        const written = await session.write(`src/other-${host}.ts`, BREAKS, { via: "shell", cwd: other() });
-        const found = await awaitFindings(api(), { ruleId: RULE.id, since }, `other-${host}.ts`);
-        expect(found.map(owner), "who the finding is recorded for").toEqual([{ sessionId, logged: false }]);
-        const next = await session.shell("git status --short", { cwd: other() });
-        expect(written.steered || next.steered, `${RULE.id} steers ${host} for its write in the other worktree:\n${written.output}\n${next.output}`).toBe(true);
-      });
-    }, STEP_TIMEOUT_MS);
   }
+
+  /**
+   * The session writes a file that breaks the rule in the other worktree, by a shell call that runs there, and makes one
+   * more call there. Answers who the finding is recorded for and whether either call steered.
+   */
+  const writeInOtherWorktree = async (host: Host): Promise<{ sessionId: string; owners: Array<ReturnType<typeof owner>>; steered: boolean; output: string }> => {
+    const sessionId = `shell-writes-other-${host}`;
+    const since = Date.now();
+    let result = { sessionId, owners: [] as Array<ReturnType<typeof owner>>, steered: false, output: "" };
+    await inSession(host, sessionId, async (session) => {
+      const written = await session.write(`src/other-${host}.ts`, BREAKS, { via: "shell", cwd: other() });
+      // The write is checked and recorded, for whoever Rerail takes it to be, before the next call.
+      const owners = (await awaitFindings(api(), { ruleId: RULE.id, since }, `other-${host}.ts`)).map(owner);
+      const next = await session.shell("git status --short", { cwd: other() });
+      result = { sessionId, owners, steered: written.steered || next.steered, output: `${written.output}\n${next.output}` };
+    });
+    return result;
+  };
+
+  it("claude-code: a file a shell command writes in another worktree, running there, is the session's and steers it", async () => {
+    const { sessionId, owners, steered, output } = await writeInOtherWorktree("claude-code");
+    expect(owners, "who the finding is recorded for").toEqual([{ sessionId, logged: false }]);
+    expect(steered, `${RULE.id} steers claude-code for its write in the other worktree:\n${output}`).toBe(true);
+  }, STEP_TIMEOUT_MS);
+
+  // TODO: knownBug(<issue>) once filed. Cursor's hook names the session's folder by each event's `cwd`
+  // (`cursorSession()` in src/hosts/cursor/cursor-hook-adapter.ts), so a call in another worktree moves the session's own
+  // folder there, and the write is recorded as no session's, in Log. Claude Code keeps its folder by `CLAUDE_PROJECT_DIR`.
+  unfiledBug("cursor: a file a shell command writes in another worktree, running there, is recorded as no session's, so Cursor is not steered", async (bug) => {
+    const { sessionId, owners, steered, output } = await writeInOtherWorktree("cursor");
+    bug.expectFixed(() => {
+      expect(owners, "who the finding is recorded for").toEqual([{ sessionId, logged: false }]);
+      expect(steered, `${RULE.id} steers cursor for its write in the other worktree:\n${output}`).toBe(true);
+    });
+  }, STEP_TIMEOUT_MS);
 
   knownBug(1030, "a `cd <other worktree> && …` shell write is recorded as no session's, so its writer is not steered", async (bug) => {
     const sessionId = "shell-writes-cd";
