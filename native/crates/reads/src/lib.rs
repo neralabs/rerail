@@ -18,6 +18,7 @@
 //!   they lie: the host executor's reads and the CPU's join program's.
 pub mod aux;
 pub mod ids;
+pub mod lanes;
 pub mod packed;
 pub mod lines;
 pub mod tape;

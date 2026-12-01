@@ -171,29 +171,19 @@ fn scan_kfe<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     (h, c.n() as u64)
 }
 
-/// Each node's parent from the subtrees open around it (`transducer_parents`).
+/// Each node's parent (`transducer_parents`), by `each_parent`: format 16's subtrees open around it, format 17's
+/// groups (AD-009).
 fn scan_parents<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
-    let mut open: Vec<(u32, usize)> = Vec::new();
     let mut h = 0;
-    for i in 0..c.n() {
-        while open.last().is_some_and(|&(_, end)| end <= i) {
-            open.pop();
-        }
-        h = mix(h, open.last().map_or(u64::MAX, |&(p, _)| u64::from(p)));
-        open.push((i as u32, c.t.subtree_end(i)));
-    }
+    c.t.each_parent(0, c.n(), |_, p| h = mix(h, p.map_or(u64::MAX, |p| p as u64)));
     (h, c.n() as u64)
 }
 
-/// Every node's start and end, by the cursor's steps (`start_next`, `end_with_start`).
+/// Every node's start and end, by `each_span`: format 16's cursor (`start_next`, `end_with_start`), format 17's groups
+/// (AD-009).
 fn scan_spans<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
-    let (mut h, mut prev) = (0, 0);
-    for i in 0..c.n() {
-        let s = c.t.start_next(i, prev);
-        let e = c.t.end_with_start(i, s);
-        prev = s;
-        h = mix(h, s << 32 | e);
-    }
+    let mut h = 0;
+    c.t.each_span(0, c.n(), |_, s, e| h = mix(h, s << 32 | e));
     (h, c.n() as u64)
 }
 
@@ -202,18 +192,17 @@ fn scan_columns<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     let table = c.t.table();
     let mut open: Vec<(u32, usize)> = Vec::new();
     let mut h = 0;
-    for i in 0..c.n() {
+    c.t.each_span(0, c.n(), |i, s, e| {
         while open.last().is_some_and(|&(_, end)| end <= i) {
             open.pop();
         }
         let parent = open.last().map_or(u64::MAX, |&(p, _)| u64::from(p));
         let (code, end) = c.t.code_and_end(i);
-        let (s, e) = c.t.span(i);
         let (k, f, fl) = table.kind_field(code);
         h = mix(mix(mix(h, parent), end as u64), u64::from(k) | u64::from(f) << 16 | u64::from(fl) << 32);
         h = mix(h, s << 32 | e);
         open.push((i as u32, end));
-    }
+    });
     (h, c.n() as u64)
 }
 
@@ -223,7 +212,7 @@ fn scan_index_image<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     let table = c.t.table();
     let mut open: Vec<(usize, u64)> = Vec::new();
     let mut h = 0;
-    for i in 0..c.n() {
+    c.t.each_span(0, c.n(), |i, s, e| {
         while open.last().is_some_and(|&(end, _)| end <= i) {
             open.pop();
         }
@@ -237,10 +226,9 @@ fn scan_index_image<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
             }
             _ => true,
         };
-        let (s, e) = c.t.span(i);
         h = mix(mix(h, u64::from(code) | (end as u64) << 32), s << 33 | e << 1 | u64::from(first));
         open.push((end, 0));
-    }
+    });
     (h, c.n() as u64)
 }
 
@@ -255,15 +243,11 @@ fn scan_leaf_texts<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
                 h = mix(h, u64::from(b));
             }
         } else {
-            let mut child = i + 1;
             let mut interior = false;
-            while child < end {
-                if c.ix.named(c.t.code(child)) {
-                    interior = true;
-                    break;
-                }
-                child = c.t.subtree_end(child);
-            }
+            c.t.each_child(i, |x| {
+                interior = c.ix.named(c.t.code(x));
+                !interior
+            });
             h = mix(h, u64::from(interior));
         }
     }
@@ -308,29 +292,28 @@ fn kinds_by_presence<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     let codes = rare_codes(c);
     let table = c.t.table();
     let kinds: Vec<u16> = codes.iter().map(|&code| table.kind_field(code).0).collect();
+    // The admitted blocks' codes 64 at a time (`match_groups_in`: a vector classify of a line of codes, AD-009).
+    let set = rerail_tape_format::tape::CodeSetBuf::of_numbers(codes.iter().copied());
     let mut h = 0;
-    for b in 0..c.n().div_ceil(Z) {
-        if !kinds.iter().any(|&k| c.t.has_kind(b as u32, k)) {
-            continue;
+    c.t.match_groups_in(&set.view(), &|b| kinds.iter().any(|&k| c.t.has_kind(b, k)), |base, mut m| {
+        while m != 0 {
+            h = mix(h, (base + m.trailing_zeros() as usize) as u64);
+            m &= m - 1;
         }
-        for i in b * Z..((b + 1) * Z).min(c.n()) {
-            if codes.contains(&c.t.code(i)) {
-                h = mix(h, i as u64);
-            }
-        }
-    }
+    });
     (h, c.n() as u64)
 }
 
-/// The same nodes by a scan of every node's code.
+/// The same nodes by a scan of every node's code, 64 at a time (`match_groups`, AD-009).
 fn kinds_by_scan<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
-    let codes = rare_codes(c);
+    let set = rerail_tape_format::tape::CodeSetBuf::of_numbers(rare_codes(c));
     let mut h = 0;
-    for i in 0..c.n() {
-        if codes.contains(&c.t.code(i)) {
-            h = mix(h, i as u64);
+    c.t.match_groups(&set.view(), |base, mut m| {
+        while m != 0 {
+            h = mix(h, (base + m.trailing_zeros() as usize) as u64);
+            m &= m - 1;
         }
-    }
+    });
     (h, c.n() as u64)
 }
 
@@ -519,18 +502,15 @@ fn nav_ancestors<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     (h, steps.max(1))
 }
 
-/// Every inner node's children, in order: units are the children.
+/// Every inner node's children, in order (`each_child`: format 17's a group at a time, AD-009): units are the children.
 fn nav_children<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     let (mut h, mut units) = (0, 0);
     for &i in &c.random {
-        let i = i as usize;
-        let end = c.t.subtree_end(i);
-        let mut child = c.t.first_child(i);
-        while let Some(x) = child {
+        c.t.each_child(i as usize, |x| {
             h = mix(h, x as u64);
             units += 1;
-            child = c.t.next_sibling(x, end);
-        }
+            true
+        });
     }
     (h, units.max(1))
 }
@@ -583,15 +563,14 @@ fn nav_place_walk<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
         let place = match c.t.parent(i as usize) {
             None => 0,
             Some(p) => {
-                let end = c.t.subtree_end(p);
-                let (mut child, mut k) = (c.t.first_child(p), 0);
-                while let Some(x) = child {
+                let mut k = 0;
+                c.t.each_child(p, |x| {
                     if x == i as usize {
-                        break;
+                        return false;
                     }
                     k += u32::from(c.ix.named(c.t.code(x)));
-                    child = c.t.next_sibling(x, end);
-                }
+                    true
+                });
                 k
             }
         };
@@ -621,22 +600,21 @@ fn nav_nth_child_walk<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     let (mut h, mut units) = (0, 0);
     for &p in &c.random {
         let p = p as usize;
-        let end = c.t.subtree_end(p);
-        if end == p + 1 {
+        if c.t.subtree_end(p) == p + 1 {
             continue;
         }
         for k in [0u32, 3, 9] {
-            let (mut child, mut seen, mut found) = (c.t.first_child(p), 0, None);
-            while let Some(x) = child {
+            let (mut seen, mut found) = (0, None);
+            c.t.each_child(p, |x| {
                 if c.ix.named(c.t.code(x)) {
                     if seen == k {
                         found = Some(x as u32);
-                        break;
+                        return false;
                     }
                     seen += 1;
                 }
-                child = c.t.next_sibling(x, end);
-            }
+                true
+            });
             h = mix(h, found.map_or(u64::MAX, u64::from));
             units += 1;
         }
@@ -649,15 +627,21 @@ fn nav_implied_after<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     let (mut h, mut units) = (0, 0);
     for &p in c.random.iter().take(c.random.len() / 4 + 1) {
         let p = p as usize;
-        let end = c.t.subtree_end(p);
-        let mut child = c.t.first_child(p);
-        while let Some(x) = child {
-            let next = c.t.next_sibling(x, end);
-            let from = c.t.end(x) as usize;
-            let to = next.map_or(c.t.end(p), |y| c.t.start(y)) as usize;
+        // Each child's end, then the bytes to the next one's start (`each_child`, AD-009).
+        let mut from = None;
+        let mut gap = |from: usize, to: usize| {
             h = c.src[from..to.max(from)].iter().take(8).fold(h, |h, &b| mix(h, u64::from(b)));
             units += 1;
-            child = next;
+        };
+        c.t.each_child(p, |y| {
+            if let Some(from) = from {
+                gap(from, c.t.start(y) as usize);
+            }
+            from = Some(c.t.end(y) as usize);
+            true
+        });
+        if let Some(from) = from {
+            gap(from, c.t.end(p) as usize);
         }
     }
     (h, units.max(1))
@@ -706,17 +690,14 @@ fn term_atoms<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
 /// The same with no NAMES: each leaf's text hashed and looked up.
 fn term_atoms_hash<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     let mut atoms: rustc_hash::FxHashMap<&[u8], u32> = Default::default();
-    let (mut h, mut prev) = (0, 0);
-    for i in 0..c.n() {
-        let s = c.t.start_next(i, prev);
-        prev = s;
+    let mut h = 0;
+    c.t.each_span(0, c.n(), |i, s, e| {
         if c.t.subtree_end(i) == i + 1 {
-            let e = c.t.end_with_start(i, s);
             let next = atoms.len() as u32;
             let a = *atoms.entry(&c.src[s as usize..e as usize]).or_insert(next);
             h = mix(h, u64::from(a));
         }
-    }
+    });
     (h, c.n() as u64)
 }
 
@@ -798,14 +779,11 @@ fn kinds_by_postings<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
 fn text_eq_scan<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     let mut h = 0;
     for p in &c.probes {
-        let mut prev = 0;
-        for i in 0..c.n() {
-            let s = c.t.start_next(i, prev);
-            prev = s;
-            if c.t.subtree_end(i) == i + 1 && c.t.end_with_start(i, s) - s == p.len() as u64 && c.src[s as usize..s as usize + p.len()] == p[..] {
+        c.t.each_span(0, c.n(), |i, s, e| {
+            if e - s == p.len() as u64 && c.t.subtree_end(i) == i + 1 && c.src[s as usize..e as usize] == p[..] {
                 h = mix(h, i as u64);
             }
-        }
+        });
     }
     (h, c.probes.len() as u64)
 }
@@ -874,16 +852,21 @@ fn gaps_per_parent<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     parents.dedup();
     let (mut h, mut units) = (0, 0);
     for p in parents {
-        let end = c.t.subtree_end(p);
-        let pend = c.t.end(p);
-        let mut child = c.t.first_child(p);
-        while let Some(x) = child {
-            let next = c.t.next_sibling(x, end);
-            let from = c.t.end(x) as usize;
-            let to = next.map_or(pend, |y| c.t.start(y)) as usize;
+        // Each child's end, then the bytes to the next one's start (`each_child`, AD-009).
+        let mut from = None;
+        let mut gap = |from: usize, to: usize| {
             h = c.src[from..to.max(from)].iter().take(8).fold(h, |h, &b| mix(h, u64::from(b)));
             units += 1;
-            child = next;
+        };
+        c.t.each_child(p, |y| {
+            if let Some(from) = from {
+                gap(from, c.t.start(y) as usize);
+            }
+            from = Some(c.t.end(y) as usize);
+            true
+        });
+        if let Some(from) = from {
+            gap(from, c.t.end(p) as usize);
         }
     }
     (h, units.max(1))
@@ -1226,17 +1209,15 @@ fn view_depth(c: &VCtx<'_>) -> (u64, u64) {
     (h, steps.max(1))
 }
 
-/// Each node's children by `first_child` and `next_in` (`view_child`): units are the children.
+/// Each node's children (`view_child`; `children`: format 17's a group at a time, AD-009): units are the children.
 fn view_children(c: &VCtx<'_>) -> (u64, u64) {
     let (mut h, mut units) = (0, 0u64);
     for &i in c.random {
-        let end = c.t.end_of(i);
-        let mut x = c.t.first_child(i);
-        while x != rerail_reads::tape::NONE {
+        c.t.children(i, |x| {
             h = mix(h, u64::from(x));
             units += 1;
-            x = c.t.next_in(x, end);
-        }
+            true
+        });
     }
     (h, units.max(1))
 }

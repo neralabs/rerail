@@ -626,6 +626,7 @@ pub mod f16z {
 /// its starts (u32 a block of 1,024 nodes, and one more) and its entries (node, value: two u32s) in node order.
 pub mod f17 {
     use super::{NONE, TapeView};
+    use crate::lanes::B16;
 
     /// Nodes a group holds: 12 where the tape holds places (five fields), 15 where not (four); the view's `stride`
     /// (AD-008). A group's bytes.
@@ -675,6 +676,12 @@ pub mod f17 {
     pub const LINE_STEPS: usize = 4;
     pub const LINE_ENDS: usize = 52;
     pub const SIDE_BLOCK: u32 = 1024;
+
+    /// Bits `lo..hi` (none where `hi <= lo`), of sixteen.
+    #[inline(always)]
+    fn span(lo: u32, hi: u32) -> u32 {
+        if hi <= lo { 0 } else { (u32::MAX >> (32 - hi)) & !((1u32 << lo) - 1) }
+    }
 
     /// A format 17 tape as its reads take it: its bytes and its view (`Tape17::view`).
     #[derive(Clone, Copy)]
@@ -746,29 +753,15 @@ pub mod f17 {
             let at = base + g as usize * LINE;
             let line: &[u8; LINE] = self.t[at..at + LINE].try_into().unwrap();
             let from = u32::from_le_bytes(line[..4].try_into().unwrap());
-            // Steps 1..=k.
-            let steps = &line[LINE_STEPS + 1..LINE_STEPS + 1 + k];
-            const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
-            const HIGH: u64 = 0x8080_8080_8080_8080;
-            let ones = |w: u64| !(((!w & LOW7).wrapping_add(LOW7)) | !w) & HIGH;
-            let fold = |w: u64| {
-                let w = (w & 0x00ff_00ff_00ff_00ff) + ((w >> 8) & 0x00ff_00ff_00ff_00ff);
-                let w = (w & 0x0000_ffff_0000_ffff) + ((w >> 16) & 0x0000_ffff_0000_ffff);
-                (w & 0xffff_ffff) + (w >> 32)
-            };
-            let (mut sum, mut escaped) = (0u64, 0u64);
-            let (words, rest) = steps.as_chunks::<8>();
-            for &w in words {
-                let w = u64::from_le_bytes(w);
-                escaped |= ones(w);
-                sum += fold(w);
+            // Steps 1..=k: node j's at byte 4 + j, 16 nodes a vector, each summed and checked for an escape (AD-009).
+            let (mut sum, mut escaped) = (0u32, false);
+            for v in 0..(k + 16) / 16 {
+                let steps = B16::load(line, LINE_STEPS + 16 * v).keep(16 * v as u8, 1, k as u8);
+                escaped |= steps.has(ESCAPE);
+                sum += steps.sum();
             }
-            for &b in rest {
-                escaped |= u64::from(b == ESCAPE);
-                sum += u64::from(b);
-            }
-            if escaped == 0 {
-                return Some(from.wrapping_add(sum as u32));
+            if !escaped {
+                return Some(from.wrapping_add(sum));
             }
             let first = i - k as u32;
             Some((1..=k).fold(from, |l, j| {
@@ -832,22 +825,11 @@ pub mod f17 {
             if r == 0 {
                 return from;
             }
-            // Gaps 1..=r: bytes GAPS+1 ..= GAPS+r, in the 16 bytes from GAPS.
-            let gaps = self.at(GAPS);
-            let x = u128::from_le_bytes(g[gaps..gaps + 16].try_into().unwrap());
-            let m = (u128::MAX >> (8 * (15 - r))) & !0xff;
-            let x = x & m;
-            let (lo, hi) = (x as u64, (x >> 64) as u64);
-            const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
-            const HIGH: u64 = 0x8080_8080_8080_8080;
-            let ones = |w: u64| !(((!w & LOW7).wrapping_add(LOW7)) | !w) & HIGH;
-            if ones(lo) | ones(hi) == 0 {
-                let fold = |w: u64| {
-                    let w = (w & 0x00ff_00ff_00ff_00ff) + ((w >> 8) & 0x00ff_00ff_00ff_00ff);
-                    let w = (w & 0x0000_ffff_0000_ffff) + ((w >> 16) & 0x0000_ffff_0000_ffff);
-                    (w & 0xffff_ffff) + (w >> 32)
-                };
-                return from.wrapping_add((fold(lo) + fold(hi)) as u32);
+            // Gaps 1..=r: lanes 1..=r of the 16 bytes from GAPS, summed and checked for an escape in one vector each
+            // (AD-009).
+            let gaps = B16::load(g, self.at(GAPS)).keep(0, 1, r as u8);
+            if !gaps.has(ESCAPE) {
+                return from.wrapping_add(gaps.sum());
             }
             let first = i - r as u32;
             (first + 1..=i).fold(from, |sum, j| sum.wrapping_add(self.cell(GAPS, SIDE_GAPS, j)))
@@ -919,6 +901,42 @@ pub mod f17 {
             let b = g[self.at(STEPS) + r];
             let (j, step) = if b < STEP_SAME { (i, u32::from(b)) } else { self.step_far(i, g, r) };
             if step == 0 || step > j { NONE } else { j - step }
+        }
+
+        /// Field `f`'s bytes of group line `g` as lanes, and the lane its first node's byte is in (a field that ends
+        /// the line is loaded from the line's last 16 bytes).
+        #[inline(always)]
+        fn lanes(&self, g: &[u8; LINE], f: usize) -> (B16, u32) {
+            let at = self.at(f);
+            let from = at.min(LINE - 16);
+            (B16::load(g, from), (at - from) as u32)
+        }
+
+        /// Nodes `from..to`'s parents in order, `f(node, parent)` (`NONE` at the root; AD-009): a group at a time,
+        /// its steps checked for escapes in one vector compare, then each node less its step.
+        #[inline]
+        pub fn parents(&self, from: u32, to: u32, mut f: impl FnMut(u32, u32)) {
+            let gs = self.v.stride;
+            let mut i = from;
+            while i < to {
+                let (g, r) = self.group(i);
+                let r = r as u32;
+                let gb = i - r;
+                let hi = (to - gb).min(gs);
+                let (v, sh) = self.lanes(g, STEPS);
+                if (v.ge(STEP_SAME) >> sh) & span(r, hi) == 0 {
+                    let steps = &g[self.at(STEPS)..];
+                    for k in r..hi {
+                        let (x, step) = (gb + k, u32::from(steps[k as usize]));
+                        f(x, if step == 0 || step > x { NONE } else { x - step });
+                    }
+                } else {
+                    for k in r..hi {
+                        f(gb + k, self.parent(gb + k));
+                    }
+                }
+                i = gb + hi;
+            }
         }
 
         /// An escaped step's node and value, or a wide family's member's: the earlier node it names, and its step.

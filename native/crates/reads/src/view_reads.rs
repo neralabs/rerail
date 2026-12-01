@@ -101,6 +101,16 @@ impl<'a> Tape<'a> {
             Tape::F16Z(z) => (from..to).for_each(|i| f(i, z.start(i), z.end(i))),
         }
     }
+    /// Node `i`'s children in order, `f(child)` until it answers false: `first_child` and `next_in`'s hops. (A
+    /// format 17 group's children in one vector compare was slower: AD-009.)
+    #[inline]
+    pub fn children(&self, i: u32, mut f: impl FnMut(u32) -> bool) {
+        let end = self.end_of(i);
+        let mut c = self.first_child(i);
+        while c != NONE && f(c) {
+            c = self.next_in(c, end);
+        }
+    }
     /// The node's parent, `NONE` at the root (`tape_parent`).
     #[inline]
     pub fn parent(&self, i: u32) -> u32 {

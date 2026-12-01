@@ -532,15 +532,54 @@ pub trait Tape {
     /// `p`'s first child whose code is in `set`, or `None` (`field(p, f, c)`: the set the codes with field `f`):
     /// the children in order, a hop a child. (A search of format 17's code column was slower: AD-008.)
     fn child_in(&self, p: usize, set: &CodeSet) -> Option<usize> {
+        let mut found = None;
+        self.each_child(p, |c| {
+            let hit = set.contains(self.code(c));
+            if hit {
+                found = Some(c);
+            }
+            !hit
+        });
+        found
+    }
+    /// `p`'s children in order, `f(child)` until it answers false: a hop a child. (Format 17's group's children in one
+    /// vector compare was slower: a family's first child is most reads' answer, AD-009.)
+    #[inline]
+    fn each_child(&self, p: usize, mut f: impl FnMut(usize) -> bool) {
         let end = self.subtree_end(p);
         let mut c = p + 1;
-        while c < end {
-            if set.contains(self.code(c)) {
-                return Some(c);
-            }
+        while c < end && f(c) {
             c = self.subtree_end(c);
         }
-        None
+    }
+    /// Nodes `from..to`'s spans in order, `f(node, start, end)`: the cursor's steps (`start_next`, `end_with_start`),
+    /// a gap's add a node. (Format 17's group's starts by a vector prefix sum was no faster: AD-009.)
+    #[inline]
+    fn each_span(&self, from: usize, to: usize, mut f: impl FnMut(usize, u64, u64)) {
+        let mut s = if from < to { self.start(from) } else { 0 };
+        for i in from..to {
+            if i != from {
+                s = self.start_next(i, s);
+            }
+            f(i, s, self.end_with_start(i, s));
+        }
+    }
+    /// Nodes `from..to`'s parents in order, `f(node, parent)`: here the subtrees open around them (`from`'s found by
+    /// its path), so no parent is read; format 17 reads them a group at a time (AD-009).
+    fn each_parent(&self, from: usize, to: usize, mut f: impl FnMut(usize, Option<usize>)) {
+        if from >= to {
+            return;
+        }
+        let mut path = Vec::new();
+        self.path(from, &mut path);
+        let mut open: Vec<(usize, usize)> = path.iter().map(|&a| (a, self.subtree_end(a))).collect();
+        for i in from..to {
+            while open.last().is_some_and(|&(_, end)| end <= i) {
+                open.pop();
+            }
+            f(i, open.last().map(|&(p, _)| p));
+            open.push((i, self.subtree_end(i)));
+        }
     }
     /// The line (from 0) of `i`'s start, and of its end, where the tape holds lines (format 17, AD-006), else `None`:
     /// a line is then read in the newline index.
@@ -626,11 +665,7 @@ pub trait Tape {
     fn spans(&self, out: &mut Vec<(u64, u64)>) {
         out.clear();
         out.reserve(self.len());
-        let mut s = 0;
-        for i in 0..self.len() {
-            s = self.start_next(i, s);
-            out.push((s, self.end_with_start(i, s)));
-        }
+        self.each_span(0, self.len(), |_, s, e| out.push((s, e)));
     }
 }
 
@@ -831,6 +866,15 @@ impl Tape for AnyTape<'_> {
     }
     fn spans(&self, out: &mut Vec<(u64, u64)>) {
         with_tape!(self, |t| t.spans(out))
+    }
+    fn each_child(&self, p: usize, f: impl FnMut(usize) -> bool) {
+        with_tape!(self, |t| t.each_child(p, f))
+    }
+    fn each_span(&self, from: usize, to: usize, f: impl FnMut(usize, u64, u64)) {
+        with_tape!(self, |t| t.each_span(from, to, f))
+    }
+    fn each_parent(&self, from: usize, to: usize, f: impl FnMut(usize, Option<usize>)) {
+        with_tape!(self, |t| t.each_parent(from, to, f))
     }
 }
 

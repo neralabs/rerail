@@ -3127,6 +3127,45 @@ mod tests {
                     assert_eq!(sa.end_with_start(i, start), r16.end(i), "{tag}: end of {i} by its start");
                     prev = start;
                 }
+                // The group reads (AD-009) against format 16's hops, cursor and open subtrees.
+                for p in 0..n {
+                    let (mut a, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
+                    r16.each_child(p, |x| {
+                        a.push(x);
+                        true
+                    });
+                    sa.each_child(p, |x| {
+                        b.push(x);
+                        true
+                    });
+                    views.children(p as u32, |x| {
+                        c.push(x as usize);
+                        true
+                    });
+                    assert_eq!(a, b, "{tag}: children of {p}");
+                    assert_eq!(a, c, "{tag}: the views' children of {p}");
+                    if let Some(&third) = a.get(2) {
+                        let mut seen = Vec::new();
+                        sa.each_child(p, |x| {
+                            seen.push(x);
+                            x != third
+                        });
+                        assert_eq!(seen, a[..3], "{tag}: children of {p} to the third");
+                    }
+                }
+                for (from, to) in [(0, n), (1, n), (5, n.min(40)), (n / 3, n / 2), (n.saturating_sub(7), n)] {
+                    let (mut a, mut b, mut c, mut d, mut e) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                    r16.each_span(from, to, |i, s, e| a.push((i, s, e)));
+                    sa.each_span(from, to, |i, s, e| b.push((i, s, e)));
+                    views.spans(from as u32, to as u32, |i, s, x| e.push((i as usize, u64::from(s), u64::from(x))));
+                    r16.each_parent(from, to, |i, p| c.push((i, p)));
+                    sa.each_parent(from, to, |i, p| d.push((i, p)));
+                    assert_eq!(a, (from..to).map(|i| (i, r16.span(i).0, r16.span(i).1)).collect::<Vec<_>>(), "{tag}: 16's spans {from}..{to}");
+                    assert_eq!(a, b, "{tag}: spans {from}..{to}");
+                    assert_eq!(a, e, "{tag}: the views' spans {from}..{to}");
+                    assert_eq!(c, (from..to).map(|i| (i, r16.parent(i))).collect::<Vec<_>>(), "{tag}: 16's parents {from}..{to}");
+                    assert_eq!(c, d, "{tag}: parents {from}..{to}");
+                }
                 for set in [table.set(|e| e.kind % 97 == 3 || e.kind > 590), table.set(|e| e.kind % 5 == 1), table.set(|e| e.kind < 40)] {
                     let set = set.view();
                     let (mut a, mut b) = (Vec::new(), Vec::new());

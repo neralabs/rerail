@@ -388,7 +388,8 @@ fn main() {
         let names: String = formats().iter().map(|f| format!(" {f:>9}")).collect();
         let ratios: String = formats()[1..].iter().map(|f| format!(" {:>7}", format!("{f}/{}", formats()[0]))).collect();
         println!("{:<22}{names} {ratios}  units", "accessor");
-        if only.as_deref().is_none_or(|o| "block_decode".contains(o)) {
+        // A 16z block's decode: formats 16 and 17 decode nothing (a block's first read is a point read).
+        if formats().contains(&"16z") && only.as_deref().is_none_or(|o| "block_decode".contains(o)) {
             decode_row(&files);
         }
         for a in ACCESSORS.iter().filter(|a| only.as_deref().is_none_or(|o| a.name.contains(o))) {

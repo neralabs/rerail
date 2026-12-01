@@ -422,6 +422,11 @@ impl Tape for F17<'_> {
     fn end_with_start(&self, i: usize, start: u64) -> u64 {
         start + u64::from(self.s().length(i as u32))
     }
+    /// A group's parents, its steps checked in one vector compare (`f17::S::parents`, AD-009).
+    #[inline]
+    fn each_parent(&self, from: usize, to: usize, mut f: impl FnMut(usize, Option<usize>)) {
+        self.s().parents(from as u32, to.min(self.t.n) as u32, |i, p| f(i as usize, (p != crate::reads::NONE).then_some(p as usize)));
+    }
     fn match_groups(&self, set: &CodeSet, f: impl FnMut(usize, u64)) {
         self.match_groups_in(set, &|_| true, f);
     }
