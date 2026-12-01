@@ -225,6 +225,37 @@ impl ColRead {
         unsafe { (*self.dir).get(self.min_log, i) }
     }
 
+    /// Rows `ids`' values into `out`, as `get` reads each: a run of them in one sealed chunk read by its kind matched
+    /// once (`IntCol::gather`), the chunk found once for the run.
+    #[inline]
+    pub fn gather(&self, ids: &[u32], out: &mut [i64]) {
+        debug_assert_eq!(ids.len(), out.len());
+        // SAFETY: as `get`'s: every row was claimed and reserved.
+        let d = unsafe { &*self.dir };
+        let mut places = [0u32; 256];
+        let mut i = 0;
+        while i < ids.len() {
+            let (chunk, place) = chunk_of(ids[i], self.min_log);
+            let Some(sealed) = d.sealed(chunk) else {
+                out[i] = self.get(ids[i]);
+                i += 1;
+                continue;
+            };
+            places[0] = place as u32;
+            let mut n = 1;
+            while i + n < ids.len() && n < places.len() {
+                let (c, p) = chunk_of(ids[i + n], self.min_log);
+                if c != chunk {
+                    break;
+                }
+                places[n] = p as u32;
+                n += 1;
+            }
+            sealed.gather(&places[..n], &mut out[i..i + n]);
+            i += n;
+        }
+    }
+
     /// Rows `lo..hi`' values in turn, as `get` reads each: a chunk's place found once, then its values where they
     /// lie, one after another (a column with runs reads each row's high bits, as `get` does).
     #[inline(always)]
@@ -1001,6 +1032,16 @@ mod tests {
                 let mut each = Vec::with_capacity(len as usize);
                 r.each(from, from + len, |v| each.push(v));
                 assert_eq!(each, got, "column {c}'s rows from {from}, a chunk at a time");
+            }
+            // Rows read a batch at a time (`ColRead::gather`): scattered, in order with repeats, across chunks' ends.
+            let scattered: Vec<u32> = (0..700u32).map(|i| i.wrapping_mul(2_654_435_761) % n).collect();
+            let ordered: Vec<u32> = (0..700u32).map(|i| (i / 2) * 71 % n).collect();
+            for ids in [scattered, ordered, vec![n - 1, 0, n - 1]] {
+                let mut got = vec![0i64; ids.len()];
+                r.gather(&ids, &mut got);
+                for (&id, &g) in ids.iter().zip(&got) {
+                    assert_eq!(g, col(c, i64::from(id)), "row {id} of column {c}, gathered");
+                }
             }
         }
         let vals: Vec<i64> = (0..n).map(|i| col(0, i64::from(i))).collect();

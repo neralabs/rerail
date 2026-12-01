@@ -435,6 +435,9 @@ impl TextPlan {
                     let (o, a, b, bind, form) = joined(st).expect("a joined text");
                     let made = [a, b].iter().any(|k| matches!(k, Key::Slot(s) if self.is_text(*s)));
                     let finds = bind && probe & PROBE_OUT != 0;
+                    // A later atom keyed by it: its slot holds its atom as the walk's (`value_of`: made, or found where
+                    // only probed, the row none without one), a symbol every later reader reads; not the arena's text.
+                    let keyed = later(o).any(|s| matches!(s, Step::Atom { neg: false, keys, .. } if keys.iter().any(|(_, k)| matches!(k, Key::Slot(x) if *x == o))));
                     let dot = form == Held::Dot;
                     let cat = |me: &Self, to: usize| -> std::result::Result<TextPart, String> {
                         // `row_stage` of the two: X's kind, Y's (each a symbol, a held cat's or a made text).
@@ -456,12 +459,14 @@ impl TextPlan {
                         if let Some(s) = later(o).find(|s| !arena_reader(s, o) && !matches!(s, Step::Atom { neg: false, .. })) {
                             return Err(format!("a cat's text read by {}", shape_token(s)));
                         }
-                        if finds {
+                        if finds && !keyed {
                             return Err("a cat's atom found".to_owned());
                         }
                         out.push(cat(self, o)?);
                         self.bind(o);
-                        self.arena.push(o);
+                        if !keyed {
+                            self.arena.push(o);
+                        }
                     } else if bind && !in_head(o) && !in_head_cat(o) && later(o).all(|s| held_reader(s, o)) {
                         self.deferred.insert(o, (a, b, form));
                         out.push(TextPart::Pass);
@@ -469,12 +474,14 @@ impl TextPlan {
                         if let Some(s) = later(o).find(|s| !arena_reader(s, o) && !matches!(s, Step::Atom { neg: false, .. })) {
                             return Err(format!("a cat's text read by {}", shape_token(s)));
                         }
-                        if finds {
+                        if finds && !keyed {
                             return Err("a cat's atom found".to_owned());
                         }
                         out.push(TextPart::Made { x: Opnd::Cat(self.val(a, "cat")?, self.val(b, "cat")?, dot), make: Make::Copy, to: o });
                         self.bind(o);
-                        self.arena.push(o);
+                        if !keyed {
+                            self.arena.push(o);
+                        }
                     } else {
                         let x = Opnd::Cat(self.val(a, "a text test")?, self.val(b, "a text test")?, dot);
                         let y = self.opnd(Key::Slot(o), "a text test")?;

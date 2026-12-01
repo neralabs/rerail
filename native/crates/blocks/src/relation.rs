@@ -783,6 +783,21 @@ impl Relation {
         &ix.rows.as_slice()[offs[b] as usize..offs[b + 1] as usize]
     }
 
+    /// `group`, with each place's mark (decision 0671): its key's tag (`mark_tag`) and `MARK_SAME`. The marks are
+    /// empty where the index keeps none for its rows.
+    pub fn group_marked(&self, i: usize, h: u64) -> (&[u32], &[u32]) {
+        let ix = self.index_at(i);
+        let offs = ix.offs.as_slice();
+        if offs.is_empty() {
+            return (&[], &[]);
+        }
+        let b = (h & ix.mask) as usize;
+        let (lo, hi) = (offs[b] as usize, offs[b + 1] as usize);
+        let marks = ix.marks.as_slice();
+        let marks = if marks.len() == ix.rows.len() { &marks[lo..hi] } else { &[] };
+        (&ix.rows.as_slice()[lo..hi], marks)
+    }
+
     /// Index `i`'s buckets, each its rows before liveness and key equality (`group`'s, every one): none for an index
     /// of no buckets.
     pub fn buckets(&self, i: usize) -> impl Iterator<Item = &[u32]> + '_ {

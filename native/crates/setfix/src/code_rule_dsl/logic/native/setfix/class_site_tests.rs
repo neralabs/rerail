@@ -146,7 +146,8 @@ fn each_rule_of_the_component_has_a_class() {
     let planned = class_site::PLANNED.lock().unwrap().clone();
     let want: std::collections::BTreeSet<String> =
         ["Scan,Probe", "Scan,Semi,Anti", "Scan,Probe,Probe", "Scan,Probe,Semi", "Scan,Probe,Anti", "Scan,Map,Semi,Probe", "Scan,Agg"].iter().map(|s| s.to_string()).collect();
-    assert_eq!(planned, want);
+    // Each of ours planned: the process's other tests plan theirs into the same set meanwhile.
+    assert!(want.is_subset(&planned), "rules without a class: {:?}", want.difference(&planned).collect::<Vec<_>>());
 }
 
 /// Under a budget (decision 0206), cut a chunk of first-step rows at a time and gone on from the rows left, the
@@ -163,3 +164,40 @@ fn a_class_cut_at_its_budget_makes_the_walks_rows() {
     assert_eq!(checked.0, walked.0, "the relations, checked");
 }
 
+
+/// A closure over edges that repeat under labels no rule reads (`e3(a, b, label)`, each edge under three labels):
+/// `lp(x, z) :- lp(x, y), e3(y, z, _), x != z`. The class passes over a candidate equal on the columns the rule reads to the one
+/// before it (`Order::repeat`): it makes the walk's rows from fewer bindings.
+#[test]
+fn a_candidate_repeating_the_columns_its_rule_reads_is_passed_over() {
+    let e3 = format!("t:b:{}:{}:iii", hex("e3"), hex("c0, c1, c2"));
+    let spec = [
+        "name rep".to_owned(),
+        format!("rel lp ii from {}", hex("SELECT c0, c1 FROM e3 WHERE c0 < 20")),
+        // `x != z`, as flow0's step past a node: a join, not the closure's own algorithm (`closure`).
+        format!("join 0 0 {}", hex(&format!("pos d0 v0 v1\npos {e3} v1 v2 _\nne v0 v2\nhead v0 v2"))),
+    ]
+    .join("\n");
+    let run_mode = |mode: u8| -> (Vec<(i64, i64)>, u64) {
+        class_site::set_mode(mode);
+        let db = connection();
+        let rows: Vec<String> = (0..200).flat_map(|i| [format!("({i}, {}, 0)", i + 1), format!("({i}, {}, 1)", i + 1), format!("({i}, {}, 2)", i + 1), format!("({i}, {}, 0)", (i * 7) % 200)]).collect();
+        db.execute_batch(&format!("CREATE TABLE lp(c0, c1); CREATE TABLE e3(c0, c1, c2); INSERT INTO e3 VALUES {};", rows.join(", "))).unwrap();
+        open(&db, &spec).unwrap();
+        class_site::take_repeats();
+        run(&db, "rep", 0).unwrap();
+        let repeats = class_site::take_repeats();
+        close(&db, "rep").unwrap();
+        class_site::set_mode(0);
+        let got = db.prepare("SELECT DISTINCT c0, c1 FROM lp ORDER BY 1, 2").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        (got, repeats)
+    };
+    let (walked, _) = run_mode(1);
+    assert!(walked.len() > 1000, "the closure's rows: {}", walked.len());
+    let (by_class, class_repeats) = run_mode(2);
+    assert_eq!(by_class, walked, "the class's rows, the walk's");
+    assert!(class_repeats > 0, "the class passed over the edges' repeats under other labels");
+    // Each call held to the walk: its rows (not its counts: fewer bindings past the repeats).
+    let (checked, _) = run_mode(3);
+    assert_eq!(checked, walked);
+}

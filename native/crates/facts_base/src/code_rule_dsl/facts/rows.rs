@@ -3229,6 +3229,26 @@ impl Rows {
         p.get(i, c)
     }
 
+    /// Column `c` of rows `ids` into `out`, as `get` reads each: a run of them in one part found once, then read by
+    /// its column (`ColRead::gather`).
+    pub fn gather(&self, c: usize, ids: &[u32], out: &mut [i64]) {
+        debug_assert_eq!(ids.len(), out.len());
+        let mut places = [0u32; 256];
+        let mut i = 0;
+        while i < ids.len() {
+            let (p, at) = self.part_of(ids[i]);
+            let first = ids[i] - at;
+            let end = if ids[i] >= self.from { u32::MAX } else { first.saturating_add(p.len()) };
+            let mut n = 0;
+            while i + n < ids.len() && n < places.len() && (first..end).contains(&ids[i + n]) {
+                places[n] = p.skip + (ids[i + n] - first);
+                n += 1;
+            }
+            p.cols[c].gather(&places[..n], &mut out[i..i + n]);
+            i += n;
+        }
+    }
+
     /// Column `c` of rows `from..to`, resolved once where they lie in one part (a made group's rows, decision 0494):
     /// a reader of many of them pays one load a row, not the part's search and the column's resolution each time.
     /// `None` when the rows span parts, or are none.
@@ -3636,6 +3656,13 @@ mod tests {
         assert_eq!(*rows.row(12, k), [1000, 2000]);
         assert_eq!(*rows.row(31, k), [1019, 2019]);
         assert_eq!(rows.len(), n * k);
+        // Rows read a batch at a time across its parts (`gather`), as `get` reads each.
+        let ids = [31u32, 0, 5, 6, 12, 11, 30, 12, 9, 10];
+        for c in 0..k {
+            let mut got = [0i64; 10];
+            rows.gather(c, &ids, &mut got);
+            assert_eq!(got.to_vec(), ids.iter().map(|&id| rows.get(id, c)).collect::<Vec<_>>(), "column {c}, gathered");
+        }
     }
 
     /// A copy of rows still being written shares their tail, not a copy of it: it reads the rows the tail held when
