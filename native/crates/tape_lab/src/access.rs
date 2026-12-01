@@ -3,7 +3,7 @@
 //! fold of what it read (the same in every format) and how many units it read (nodes, or calls).
 
 use rerail_tape_format::doc_index::DocIndex;
-use rerail_tape_format::f16::{F16, F16Z, F17, Z};
+use rerail_tape_format::f16::{F16, F16Z, Z, g17::F17};
 use rerail_reads::ids::{Numbering, Run, ITEMS, NONE as NUM_NONE, SAMPLE, WORDS};
 use rerail_tape_format::tape::Tape;
 
@@ -19,6 +19,9 @@ pub struct Ctx<'a, T: Tape> {
     /// The strings a text prefilter asks for: a few of the document's own leaf texts, and two it lacks (made before the
     /// clock starts).
     pub probes: Vec<Vec<u8>>,
+    /// The newlines before each `NL_SAMPLE`-th byte of the source: the text-based line reads' only index (made before
+    /// the clock starts).
+    pub nl: Vec<u32>,
     /// A rank index of the named nodes (item 0), in the numbering's layout (`rerail_reads::ids::Numbering`), built
     /// before the clock starts as a projection's is: the id → node reads' (`num_*`).
     pub num: Num,
@@ -88,7 +91,12 @@ impl<'a, T: Tape> Ctx<'a, T> {
             })
             .collect();
         let num = Num::of(t, &ix, &random);
-        let mut c = Ctx { t, ix, lines, src, random, probes: Vec::new(), num };
+        let mut nl = vec![0u32];
+        for chunk in src.chunks(NL_SAMPLE) {
+            let last = *nl.last().unwrap();
+            nl.push(last + chunk.iter().filter(|&&b| b == b'\n').count() as u32);
+        }
+        let mut c = Ctx { t, ix, lines, src, random, probes: Vec::new(), num, nl };
         c.probes = probes(&c);
         c
     }
@@ -118,10 +126,10 @@ macro_rules! acc {
 acc!(
     scan_kinds, scan_kfe, scan_parents, scan_spans, scan_columns, scan_index_image, scan_leaf_texts, scan_closure,
     kinds_by_presence, kinds_by_scan, kinds_by_rare, counts_by_index, counts_by_scan,
-    point_kind, point_span, point_size, point_text, point_line,
+    point_kind, point_span, point_size, point_text, point_line, point_line_text,
     nav_parent, nav_ancestors, nav_children, nav_next_sibling, nav_place, nav_place_walk, nav_nth_child,
     nav_nth_child_walk, nav_implied_after, nav_structural_key,
-    term_atoms, term_atoms_hash, may_have_text_index, may_have_text_source, line_of, line_text,
+    term_atoms, term_atoms_hash, may_have_text_index, may_have_text_source, line_of, line_of_text, line_text,
     kind_by_entry, kind_by_kind_field, kinds_by_postings, text_eq_scan, text_eq_by_start,
     gaps_per_child, gaps_per_parent, scope_walk_up, scope_one_pass, depth_climb, depth_carried,
     parent_cache, parent_cache_build, line_point_in_order, line_cursor, place_cache, children_parent_hop,
@@ -394,6 +402,70 @@ fn point_line<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
         let line = rerail_reads::lines::line(c.lines, s);
         let col = s - rerail_reads::lines::start(c.lines, line);
         mix(h, u64::from(line) << 32 | u64::from(col))
+    });
+    (h, c.random.len() as u64)
+}
+
+/// Bytes a newline sample covers.
+const NL_SAMPLE: usize = 512;
+
+/// The newlines in `b`: 16 bytes a step (NEON), the rest one at a time.
+#[inline(always)]
+fn newlines(b: &[u8]) -> u32 {
+    let mut n = 0u32;
+    let mut chunks = b.chunks_exact(16);
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: NEON is the target's baseline; each load is a chunk's 16 bytes. At most 32 steps a sample: no lane
+    // carries.
+    unsafe {
+        use core::arch::aarch64::*;
+        let nlv = vdupq_n_u8(b'\n');
+        let mut acc = vdupq_n_u8(0);
+        let mut k = 0;
+        for c in chunks.by_ref() {
+            acc = vsubq_u8(acc, vceqq_u8(vld1q_u8(c.as_ptr()), nlv));
+            k += 1;
+            if k == 255 {
+                n += u32::from(vaddlvq_u8(acc));
+                acc = vdupq_n_u8(0);
+                k = 0;
+            }
+        }
+        n += u32::from(vaddlvq_u8(acc));
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for c in chunks.by_ref() {
+        n += c.iter().filter(|&&x| x == b'\n').count() as u32;
+    }
+    n + chunks.remainder().iter().filter(|&&x| x == b'\n').count() as u32
+}
+
+/// Byte `x`'s line and column by the source's text: its sample's newline count and the newlines after it to `x`;
+/// its line's start the last newline before it (`memrchr`).
+#[inline(always)]
+fn line_col_text<T: Tape>(c: &Ctx<'_, T>, x: usize) -> (u32, u32) {
+    let k = x / NL_SAMPLE;
+    let line = c.nl[k] + newlines(&c.src[k * NL_SAMPLE..x]);
+    let from = memchr::memrchr(b'\n', &c.src[..x]).map_or(0, |p| p + 1);
+    (line, (x - from) as u32)
+}
+
+/// `point_line` by the source's text (`line_col_text`), no newline index.
+fn point_line_text<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let h = c.random.iter().fold(0, |h, &i| {
+        let (line, col) = line_col_text(c, c.t.start(i as usize) as usize);
+        mix(h, u64::from(line) << 32 | u64::from(col))
+    });
+    (h, c.random.len() as u64)
+}
+
+/// `line_of` by the source's text: the sample and a count, no column.
+fn line_of_text<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let len = c.src.len().max(1) as u32;
+    let h = c.random.iter().fold(0, |h, &i| {
+        let x = (i.wrapping_mul(2_654_435_761) % len) as usize;
+        let k = x / NL_SAMPLE;
+        mix(h, u64::from(c.nl[k] + newlines(&c.src[k * NL_SAMPLE..x])))
     });
     (h, c.random.len() as u64)
 }

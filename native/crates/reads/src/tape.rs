@@ -612,17 +612,41 @@ pub mod f16z {
     }
 }
 
-/// Format 17's reads (AD-003): a format 17 tape read standalone, in place, with no cache and no decode. Its blocks are
-/// 16z's pieces, every one raw: a block's column of each array (codes, slots, gaps, lengths) at the language's
-/// widths, then its side part; and its checkpoints, every `K`-th node's start, as format 16's. A read finds its node's
-/// piece in the piece index and reads it where it lies, as format 16 reads its block.
+/// Format 17's reads (AD-004): a node's values in its group, 12 nodes to a 64-byte line, so a point read takes one
+/// line (and a second only for an escaped value). Group `g` (nodes `12 g ..`) at `columns[0] + 64 g`:
+///
+/// - bytes 0..4: the start of its first node (u32, absolute);
+/// - 12 bytes each, a byte a node: the codes (format 16's code byte), the subtree sizes, the gaps from the node
+///   before's start (the first node's unused), the lengths, and the steps back to the parent (0 at the root).
+///
+/// A value of 255 is escaped (a code byte past the cutoff has its low part): its value is in its field's side list.
+/// The side lists' table at `columns[1]`: a list a field (codes' low parts, sizes, gaps, lengths, steps), each its
+/// starts (u32 a block of 1,024 nodes, and one more) and its entries (node, value: two u32s) in node order.
 pub mod f17 {
-    use super::{NONE, TapeView, width};
-    use crate::view::{F16_K as K, F16Z_BLOCK as Z, F16Z_PIECES as PIECES};
+    use super::{NONE, TapeView};
 
-    /// A format 17 tape as its reads take it: its bytes and its own view (`Tape16Z::view`: the piece index at
-    /// `columns[0]`, the side lists' part starts at `columns[1]`, the checkpoints at `columns[2]`, the payload at
-    /// `stride`).
+    /// Nodes a group holds, and a group's bytes.
+    pub const GROUP: u32 = 12;
+    pub const LINE: usize = 64;
+    /// A group's fields' offsets.
+    pub const START: usize = 0;
+    pub const CODES: usize = 4;
+    pub const SIZES: usize = 16;
+    pub const GAPS: usize = 28;
+    pub const LENGTHS: usize = 40;
+    pub const STEPS: usize = 52;
+    /// An escaped byte.
+    pub const ESCAPE: u8 = 255;
+    /// The side lists, by field, and the nodes a side list's start covers.
+    pub const SIDE_CODES: usize = 0;
+    pub const SIDE_SIZES: usize = 1;
+    pub const SIDE_GAPS: usize = 2;
+    pub const SIDE_LENGTHS: usize = 3;
+    pub const SIDE_STEPS: usize = 4;
+    pub const SIDES: usize = 5;
+    pub const SIDE_BLOCK: u32 = 1024;
+
+    /// A format 17 tape as its reads take it: its bytes and its view (`Tape17::view`).
     #[derive(Clone, Copy)]
     pub struct S<'a> {
         pub t: &'a [u8],
@@ -630,146 +654,109 @@ pub mod f17 {
     }
 
     #[inline(always)]
-    fn mask(w: usize) -> u64 {
-        if w >= 8 { u64::MAX } else { (1u64 << (8 * w)) - 1 }
-    }
-
-    #[inline(always)]
-    fn le(b: &[u8], at: usize, w: usize) -> u64 {
-        let mut x = [0u8; 8];
-        x[..w].copy_from_slice(&b[at..at + w]);
-        u64::from_le_bytes(x)
-    }
-
-    #[inline(always)]
-    fn word(b: &[u8], at: usize) -> u64 {
-        u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
-    }
-
-    #[inline(always)]
-    fn u16le(b: &[u8], at: usize) -> usize {
-        usize::from(u16::from_le_bytes([b[at], b[at + 1]]))
-    }
-
-    /// Side list `q`'s value width.
-    #[inline(always)]
-    fn vw(v: &TapeView, q: usize) -> usize {
-        ((v.widths >> (16 + 4 * q)) & 15) as usize
+    fn u32le(t: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(t[at..at + 4].try_into().unwrap())
     }
 
     impl<'a> S<'a> {
-        /// Where piece `q` (0 codes, 1 slots, 2 gaps, 3 lengths) of block `block` starts in the tape: its column's
-        /// cells, then its side part.
+        /// Node `i`'s group's bytes and its place in it.
         #[inline(always)]
-        pub fn piece(&self, block: usize, q: usize) -> usize {
-            let j = block * PIECES as usize + q;
-            let at = self.v.columns[0] as usize + 4 * j;
-            self.v.stride as usize + u32::from_le_bytes(self.t[at..at + 4].try_into().unwrap()) as usize
+        pub fn group(&self, i: u32) -> (&'a [u8; LINE], usize) {
+            let g = i / GROUP;
+            let at = self.v.columns[0] as usize + g as usize * LINE;
+            (self.t[at..at + LINE].try_into().unwrap(), (i - g * GROUP) as usize)
         }
 
-        /// Block `block`'s nodes.
-        #[inline(always)]
-        pub fn nodes_of(&self, block: usize) -> usize {
-            (self.v.nodes as usize - block * Z as usize).min(Z as usize)
-        }
-
-        /// Piece `q`'s cell width.
-        #[inline(always)]
-        fn w(&self, q: usize) -> usize {
-            if q == 0 { 1 } else { width(self.v, q as u32 - 1) as usize }
-        }
-
-        /// Node `i`'s cell in piece `q` (1 slots, 2 gaps, 3 lengths), an escape's value from the side part.
-        #[inline(always)]
-        fn cell(&self, q: usize, i: u32) -> u64 {
-            let (block, x) = ((i / Z) as usize, (i % Z) as usize);
-            let (at, w) = (self.piece(block, q), self.w(q));
-            let value = le(self.t, at + x * w, w);
-            if value != mask(w) {
-                return value;
+        /// Node `i`'s value in side list `f`: its block's entries searched.
+        #[cold]
+        #[inline(never)]
+        pub fn side(&self, f: usize, i: u32) -> u32 {
+            let t = self.t;
+            let table = self.v.columns[1] as usize + 8 * f;
+            let (starts, entries) = (u32le(t, table) as usize, u32le(t, table + 4) as usize);
+            let b = (i / SIDE_BLOCK) as usize;
+            let (mut lo, mut hi) = (u32le(t, starts + 4 * b) as usize, u32le(t, starts + 4 * b + 4) as usize);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if u32le(t, entries + 8 * mid) < i { lo = mid + 1 } else { hi = mid }
             }
-            side_value(self.t, at + self.nodes_of(block) * w, self.nodes_of(block), vw(self.v, q), x)
+            u32le(t, entries + 8 * lo + 4)
+        }
+
+        /// Node `i`'s byte at field `at`, its escape's value from side list `f`.
+        #[inline(always)]
+        fn cell(&self, at: usize, f: usize, i: u32) -> u32 {
+            let (g, r) = self.group(i);
+            let b = g[at + r];
+            if b != ESCAPE { u32::from(b) } else { self.side(f, i) }
         }
 
         /// The node's code's number (`f16::number`).
         #[inline]
         pub fn number(&self, i: u32) -> u32 {
-            let (block, x) = ((i / Z) as usize, (i % Z) as usize);
-            let at = self.piece(block, 0);
-            let byte = u32::from(self.t[at + x]);
+            let (g, r) = self.group(i);
+            let byte = u32::from(g[CODES + r]);
             let v = self.v;
             if byte < v.cut {
                 return byte;
             }
-            let nb = self.nodes_of(block);
-            let low = side_value(self.t, at + nb, nb, vw(v, 0), x) as u32;
-            v.cut.wrapping_add((byte - v.cut).wrapping_mul(v.per)).wrapping_add(low)
+            v.cut.wrapping_add((byte - v.cut).wrapping_mul(v.per)).wrapping_add(self.side(SIDE_CODES, i))
         }
 
-        /// The node's slot (`f16::slot`).
-        #[inline]
-        pub fn slot(&self, i: u32) -> u64 {
-            self.cell(1, i)
-        }
-
-        /// The node's subtree's size, at least 1 (`f16::size`).
+        /// The node's subtree's size, at least 1.
         #[inline]
         pub fn size(&self, i: u32) -> u32 {
-            let s = self.slot(i);
-            if s & 1 != 0 { 1 } else { ((s >> 1) as u32).max(1) }
+            self.cell(SIZES, SIDE_SIZES, i).max(1)
         }
 
-        /// The node's length in bytes (`f16::length`).
+        /// The node's length in bytes.
         #[inline]
         pub fn length(&self, i: u32) -> u32 {
-            self.cell(3, i) as u32
+            self.cell(LENGTHS, SIDE_LENGTHS, i)
         }
 
-        /// Checkpoint `c`: node `c * K`'s start.
-        #[inline(always)]
-        fn checkpoint(&self, c: u32) -> u64 {
-            let cw = width(self.v, 3) as usize;
-            le(self.t, self.v.columns[2] as usize + c as usize * cw, cw)
-        }
-
-        /// The node's start as the tape states it: its checkpoint, then the gaps of the nodes after it to its own
-        /// (`f16::start_stated`): at a byte's width one word, folded, unless a gap is escaped.
+        /// The node's start as the tape states it: its group's first start and the gaps after it to its own, in the
+        /// same line (two words folded), unless one is escaped.
+        #[inline]
         pub fn start_stated(&self, i: u32) -> u32 {
-            let c = i / K;
-            let from = self.checkpoint(c);
-            let first = c * K;
-            let r = i - first;
+            let (g, r) = self.group(i);
+            let from = u32::from_le_bytes(g[START..START + 4].try_into().unwrap());
             if r == 0 {
-                return from as u32;
+                return from;
             }
-            if width(self.v, 1) == 1 {
-                let (block, x) = ((first / Z) as usize, (first % Z) as usize);
-                let m = (u64::MAX >> ((K - 1 - r) * 8)) & !0xff;
-                let g = word(self.t, self.piece(block, 2) + x) & m;
-                let n = !g;
-                let escaped = !(((n & 0x7f7f_7f7f_7f7f_7f7f).wrapping_add(0x7f7f_7f7f_7f7f_7f7f)) | n) & 0x8080_8080_8080_8080 & m;
-                if escaped == 0 {
-                    let g = (g & 0x00ff_00ff_00ff_00ff) + ((g >> 8) & 0x00ff_00ff_00ff_00ff);
-                    let g = (g & 0x0000_ffff_0000_ffff) + ((g >> 16) & 0x0000_ffff_0000_ffff);
-                    return from.wrapping_add((g & 0xffff_ffff) + (g >> 32)) as u32;
-                }
+            // Gaps 1..=r: bytes GAPS+1 ..= GAPS+r, in the 16 bytes from GAPS.
+            let x = u128::from_le_bytes(g[GAPS..GAPS + 16].try_into().unwrap());
+            let m = (u128::MAX >> (8 * (15 - r))) & !0xff;
+            let x = x & m;
+            let (lo, hi) = (x as u64, (x >> 64) as u64);
+            const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+            const HIGH: u64 = 0x8080_8080_8080_8080;
+            let ones = |w: u64| !(((!w & LOW7).wrapping_add(LOW7)) | !w) & HIGH;
+            if ones(lo) | ones(hi) == 0 {
+                let fold = |w: u64| {
+                    let w = (w & 0x00ff_00ff_00ff_00ff) + ((w >> 8) & 0x00ff_00ff_00ff_00ff);
+                    let w = (w & 0x0000_ffff_0000_ffff) + ((w >> 16) & 0x0000_ffff_0000_ffff);
+                    (w & 0xffff_ffff) + (w >> 32)
+                };
+                return from.wrapping_add((fold(lo) + fold(hi)) as u32);
             }
-            (first + 1..=i).fold(from, |sum, j| sum.wrapping_add(self.cell(2, j))) as u32
+            let first = i - r as u32;
+            (first + 1..=i).fold(from, |sum, j| sum.wrapping_add(self.cell(GAPS, SIDE_GAPS, j)))
         }
 
-        /// The node's start, held to the source (`f16::start`).
+        /// The node's start, held to the source.
         #[inline]
         pub fn start(&self, i: u32) -> u32 {
             self.start_stated(i).min(self.v.source_len)
         }
 
-        /// The node's end, held between its start and the source's end (`f16::end`).
+        /// The node's end, held between its start and the source's end.
         #[inline]
         pub fn end(&self, i: u32) -> u32 {
             self.span(i).1
         }
 
-        /// The node's start and end together: its start read once.
+        /// The node's start and end together.
         #[inline]
         pub fn span(&self, i: u32) -> (u32, u32) {
             let stated = self.start_stated(i);
@@ -777,52 +764,24 @@ pub mod f17 {
             (start, stated.wrapping_add(self.length(i)).max(start).min(self.v.source_len))
         }
 
-        /// The node's start given the node before's (`f16::start_next`): its gap added, or its checkpoint.
+        /// The node's start given the node before's: its gap added, or its group's first start.
         #[inline]
         pub fn start_next(&self, i: u32, prev: u32) -> u32 {
-            if i % K == 0 { self.checkpoint(i / K) as u32 } else { prev.wrapping_add(self.cell(2, i) as u32) }
-        }
-
-        /// The node's parent, or `NONE` at the root (`f16::parent`): the walk's steps back over slots, a step past a
-        /// block's start read in the block before.
-        pub fn parent(&self, i: u32) -> u32 {
-            let mut j = i;
-            while j != 0 {
-                let s = self.slot(j - 1);
-                if s & 1 == 0 {
-                    return j - 1;
-                }
-                let step = (s >> 2) as u32;
-                if step.wrapping_sub(1) >= j {
-                    return NONE;
-                }
-                let back = j - step;
-                if s & 2 != 0 {
-                    return back;
-                }
-                j = back;
+            let (g, r) = self.group(i);
+            if r == 0 {
+                return u32::from_le_bytes(g[START..START + 4].try_into().unwrap());
             }
-            NONE
+            let b = g[GAPS + r];
+            prev.wrapping_add(if b != ESCAPE { u32::from(b) } else { self.side(SIDE_GAPS, i) })
         }
-    }
 
-    /// Node `x`'s value in the side part at `base` of a block of `nb` nodes: its sub-block's run of low bytes searched
-    /// for its own.
-    #[cold]
-    #[inline(never)]
-    fn side_value(b: &[u8], base: usize, nb: usize, vw: usize, x: usize) -> u64 {
-        let nsub = nb.div_ceil(256);
-        let sub = x >> 8;
-        let lo = if sub == 0 { 0 } else { u16le(b, base + 2 * (sub - 1)) };
-        let hi = u16le(b, base + 2 * sub);
-        let lows = base + 2 * nsub;
-        let low = (x & 255) as u8;
-        let mut k = lo;
-        while k < hi && b[lows + k] < low {
-            k += 1;
+        /// The node's parent, or `NONE` at the root: its step back, in its own group. A step that would not move back
+        /// (none, or past the first node) is the root's (decision 0463).
+        #[inline]
+        pub fn parent(&self, i: u32) -> u32 {
+            let step = self.cell(STEPS, SIDE_STEPS, i);
+            if step == 0 || step > i { NONE } else { i - step }
         }
-        let values = lows + u16le(b, base + 2 * (nsub - 1));
-        le(b, values + k * vw, vw)
     }
 }
 

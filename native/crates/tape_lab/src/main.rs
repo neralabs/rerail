@@ -10,7 +10,7 @@
 mod access;
 
 use access::{Ctx, VCtx, ACCESSORS, VIEW_ACCESSORS};
-use rerail_tape_format::f16::{self, Tape16, Tape16Z, ZCache};
+use rerail_tape_format::f16::{self, Tape16, Tape16Z, ZCache, g17::Tape17};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -20,8 +20,8 @@ struct File {
     homes: Vec<(&'static str, Vec<u8>)>,
 }
 
-/// Format 17 (AD-003) is made here from each file's format 16 home (`z17_of`), before the clock starts, and read in
-/// place: no cache and no decode.
+/// Format 17 (AD-004: 12 nodes to a 64-byte group) is made here from each file's format 16 home (`g17_of`), before the
+/// clock starts, and read in place.
 const FORMATS: [&str; 3] = ["16", "16z", "17"];
 
 fn load(dir: &Path, lang: &str) -> Vec<File> {
@@ -34,7 +34,7 @@ fn load(dir: &Path, lang: &str) -> Vec<File> {
             let mut homes: Vec<(&'static str, Vec<u8>)> = FORMATS[..2].iter().filter_map(|f| std::fs::read(dir.join(lang).join(f).join(format!("{stem}.home"))).ok().map(|h| (*f, h))).collect();
             if let Some(h16) = homes.iter().find(|h| h.0 == "16").map(|h| h.1.clone()) {
                 let l = f16::lang(h16[f16::head::LANGUAGE]).expect("a language's table");
-                homes.push(("17", f16::z17_of(&h16, l).expect("format 17 of a format 16 home")));
+                homes.push(("17", f16::g17::g17_of(&h16, l).expect("format 17 of a format 16 home")));
             }
             File { src: std::fs::read(p).unwrap(), homes }
         })
@@ -61,10 +61,9 @@ fn over(files: &[File], format: &str, accessor: &access::Accessor) -> (u64, u64,
                 let out = (accessor.r16)(&ctx);
                 add(out, t0.elapsed());
             }
-            // Format 17 read standalone (AD-003): no cache; each read decodes what it reads.
             "17" => {
-                let t = Tape16Z::from_bytes(rerail_tape_format::Vector::from(&home[..])).unwrap();
-                let r = t.standalone(lang).unwrap();
+                let t = Tape17::from_bytes(home).unwrap();
+                let r = t.reader(lang).unwrap();
                 let ctx = Ctx::new(&r, t.aux_bytes().expect("an index"), &home[t.lines_at()..], &file.src);
                 let t0 = Instant::now();
                 let out = (accessor.r17)(&ctx);
@@ -109,9 +108,9 @@ fn over_view(files: &[File], format: &str, accessor: &access::ViewAccessor) -> (
                 (out, t0.elapsed())
             }
             "17" => {
-                let t = Tape16Z::from_bytes(bytes).unwrap();
+                let t = Tape17::from_bytes(home).unwrap();
                 let v = t.view(lang).unwrap();
-                let tb: &[u8] = t.home();
+                let tb: &[u8] = t.bytes();
                 let n = t.len() as u32;
                 let random: Vec<u32> = (0..n).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % u64::from(n.max(1))) as u32 }).collect();
                 let c = VCtx { t: rerail_reads::view_reads::Tape::standalone(tb, &v), n, random: &random };
@@ -195,6 +194,73 @@ fn decode_row(files: &[File]) {
         }
         return;
     }
+    // `TAPE_LAB_GROUPS=1`: the values a grouped node layout stores, by how many bytes each takes (the design survey
+    // after AD-003), no rows.
+    if std::env::var("TAPE_LAB_GROUPS").is_ok() {
+        use rerail_reads::tape::f16 as r;
+        // Per field (code, slot, gap, length, parent step, depth, newlines in the gap): values under 255, under 65535.
+        const F: [&str; 8] = ["code", "slot", "gap", "length", "pstep", "depth", "gap_nl", "place"];
+        // Newlines between consecutive starts: 0, 1, 2, 3 or more; a named node's place: under 16, 64, 255; the named
+        // siblings a walk from the first passes (its place), summed.
+        let (mut nl, mut place, mut hops, mut named_n) = ([0usize; 4], [0usize; 4], 0usize, 0usize);
+        let (mut n, mut tape, mut home) = (0usize, 0usize, 0usize);
+        let mut fit = [[0usize; 3]; F.len()];
+        let mut widths = String::new();
+        for file in files {
+            let Some((_, h)) = file.homes.iter().find(|h| h.0 == "16") else { continue };
+            let lang = f16::lang(h[f16::head::LANGUAGE]).expect("a language's table");
+            let t = Tape16::from_bytes(rerail_tape_format::Vector::from(&h[..])).unwrap();
+            let p = t.placement();
+            widths = format!("widths {:?} cw {} vw {:?}", p.widths, p.cw, p.vw);
+            let v = p.view(lang, 0).unwrap();
+            let b: &[u8] = t.home();
+            let rd = t.reader(lang).unwrap();
+            use rerail_tape_format::tape::Tape;
+            let m = t.len();
+            n += m;
+            tape += p.lines;
+            home += h.len();
+            let mut prev = 0u32;
+            let mut depth = vec![0u32; m];
+            let ix = rerail_tape_format::doc_index::DocIndex::read(t.aux_bytes().expect("an index")).expect("an index");
+            // Each node's count of named children so far.
+            let mut kids = vec![0u32; m];
+            for i in 0..m {
+                let x = i as u32;
+                let s = r::start_next(b, &v, x, prev);
+                let gap = s.wrapping_sub(prev) as u64;
+                let nl_k = if i == 0 { 0 } else { file.src[prev as usize..s as usize].iter().filter(|&&c| c == b'\n').count() as u64 };
+                prev = s;
+                let par = rd.parent(i);
+                if let Some(q) = par {
+                    depth[i] = depth[q] + 1;
+                }
+                let code = r::number(b, &v, x);
+                let mut pl = 0u64;
+                if let Some(q) = par.filter(|_| ix.named(code)) {
+                    pl = u64::from(kids[q]);
+                    kids[q] += 1;
+                    place[if pl < 16 { 0 } else if pl < 64 { 1 } else if pl < 255 { 2 } else { 3 }] += 1;
+                    hops += pl as usize;
+                    named_n += 1;
+                }
+                nl[(nl_k as usize).min(3)] += 1;
+                let vals = [u64::from(code), r::slot(b, &v, x), gap, u64::from(r::length(b, &v, x)), par.map_or(0, |q| (i - q) as u64), u64::from(depth[i]), nl_k, pl];
+                for (k, &val) in vals.iter().enumerate() {
+                    fit[k][if val < 255 { 0 } else if val < 65535 { 1 } else { 2 }] += 1;
+                }
+            }
+        }
+        println!("{widths}; {n} nodes; format 16 tape {:.2} B/node (to its lines), home {:.2} B/node", tape as f64 / n as f64, home as f64 / n as f64);
+        for (k, name) in F.iter().enumerate() {
+            let f = fit[k];
+            println!("  {name:7} 1B {:7.3}%  2B {:7.3}%  wider {:7.4}%", 100.0 * f[0] as f64 / n as f64, 100.0 * f[1] as f64 / n as f64, 100.0 * f[2] as f64 / n as f64);
+        }
+        let pc = |a: usize, of: usize| 100.0 * a as f64 / of.max(1) as f64;
+        println!("  newlines before a start: 0 {:.2}%  1 {:.2}%  2 {:.2}%  3+ {:.3}%", pc(nl[0], n), pc(nl[1], n), pc(nl[2], n), pc(nl[3], n));
+        println!("  named nodes {:.1}%; place <16 {:.2}%  <64 {:.2}%  <255 {:.3}%  more {:.3}%; mean place {:.1}", pc(named_n, n), pc(place[0], named_n), pc(place[1], named_n), pc(place[2], named_n), pc(place[3], named_n), hops as f64 / named_n.max(1) as f64);
+        return;
+    }
     // `TAPE_LAB_DECODE=FORMAT:N`: that format's decodes N times over (a profile's run), no row.
     if let Some((f, times)) = std::env::var("TAPE_LAB_DECODE").ok().and_then(|v| v.split_once(':').map(|(f, n)| (f.to_owned(), n.parse::<usize>().unwrap()))) {
         // Each file's cache made once and emptied in place before each round (its pages already touched): the
@@ -238,10 +304,10 @@ fn decode_row(files: &[File]) {
                 took += t0.elapsed();
             } else if format == "17" {
                 // Read in place: a block's first read, no decode.
-                let t = Tape16Z::from_bytes(bytes).unwrap();
-                let r = t.standalone(lang).unwrap();
+                let t = Tape17::from_bytes(home).unwrap();
+                let r = t.reader(lang).unwrap();
                 let t0 = Instant::now();
-                for b in 0..t.block_count() {
+                for b in 0..t.len().div_ceil(f16::Z) {
                     sum = sum.wrapping_mul(31).wrapping_add(r.code_and_end(b * f16::Z).1 as u64);
                     units += 1;
                 }
@@ -267,6 +333,9 @@ fn decode_row(files: &[File]) {
 /// format's answers agree.
 fn print_row(name: &str, row: &[(u64, u64, Duration)]) {
     let same = row.iter().all(|r| r.0 == row[0].0);
+    if std::env::var_os("TAPE_LAB_SUMS").is_some() {
+        println!("{name} sum {:016x}", row[0].0);
+    }
     let ns: Vec<f64> = row.iter().map(|r| r.2.as_nanos() as f64 / r.1.max(1) as f64).collect();
     println!("{:<22} {:>9.2} {:>9.2} {:>9.2}  {:>6.2}x {:>6.2}x  {}{}", name, ns[0], ns[1], ns[2], ns[1] / ns[0], ns[2] / ns[0], row[0].1, if same { "" } else { "  ANSWERS DIFFER" });
 }

@@ -1,6 +1,6 @@
 # AD-003: Format 17 is read standalone, raw, with its checkpoints
 
-Status: decided (2026-12-01), by the user, replacing AD-002's reading of format 17 through the block cache and its
+Status: superseded by AD-004 (2026-12-01: 12 nodes to a 64-byte group). Was decided (2026-12-01), by the user, replacing AD-002's reading of format 17 through the block cache and its
 17z. On AD-002's measurements through the cache: "no, the block cache is testing the wrong thing. 17 needs to be
 standalone without the cost of a block cache. I want those operations tested including the decompression. They can
 require scratch space but each read needs to be independent." On the standalone reads' measurements (below): "sounds
