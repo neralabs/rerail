@@ -18,7 +18,7 @@ use rerail_blocks::bistate::{Bistate, ColumnIndex, Read, RowId};
 use rerail_blocks::layer::MAX_COLS;
 use rerail_blocks::block::kind;
 use rerail_blocks::gens::{BODY_AT, Table};
-use rerail_blocks::layer::{Layer, NONE, Runs, Shape, ShapeW, layer_room, runs_bytes};
+use rerail_blocks::layer::{NONE, Runs, Shape, ShapeW, layer_room, runs_bytes};
 use rerail_blocks::relation::View;
 use rerail_delta_twins::Params;
 use rerail_delta_twins::trace::{CONTROL_BYTES, ConsolidateP, MergeP, out_bytes, refused, scratch_bytes};
@@ -157,7 +157,7 @@ pub fn holds_rows(dir: &Directory, runs: BlockId) -> Result<bool, String> {
 /// A δ runs block of rows of `shape`, with room for `cap` of them at least: reserved, and its room noted, the rows the
 /// block's length holds (`runs_cap`, what its first writer begins it with). AD-003 A4: the host writes none of it; its
 /// first writer begins it, an operation's header phase (a `RUNS` slot) or the host filling it with its own rows
-/// (`Directory::runs_pin`). A block nothing begins is not read: its commit commits nothing (`Trace::commit_wide`).
+/// (`Directory::runs_pin`). A block nothing begins is not read: its push pushes nothing (`Trace::push_wide`).
 pub fn open_runs(dir: &mut Directory, shape: &ShapeW, cap: usize) -> BlockId {
     // A facts block: a run's pairs, its trace's next member (AD-004).
     let id = dir.make(kind::FACTS, runs_bytes(shape, cap));
@@ -186,9 +186,9 @@ pub enum RollUp {
     Never,
 }
 
-/// A trace on the host: its shape, its newest layer's block id, its roll-up policy, and the rows a run has written
-/// and not yet committed (`write`): its open runs, read after the head by `now`, committed with the run's other traces
-/// in one launch (`commit_wide`).
+/// A trace on the host: its shape, its head's block id (a layer, or a delta on its chain: AD-004), its roll-up policy,
+/// and the rows a run has written and not yet pushed (`write`): its open runs, read after the head by `now`, pushed
+/// with the run's other traces (`push_wide`).
 pub struct Trace {
     shape: ShapeW,
     head: Option<BlockId>,
@@ -207,11 +207,19 @@ pub struct Trace {
     /// record, no read.
     claimed: usize,
     cap: usize,
-    /// Each chain layer's rows and kills, as its commit's answer said (a merge's, the merged ones' sum).
+    /// Each chain member's rows and kills, as its commit's answer said (a merge's, the merged ones' sum; a delta's,
+    /// its values changed, its counters'); the newest `deltas` members are deltas (AD-004).
     rows: Vec<usize>,
+    deltas: usize,
+    /// Each of its deltas' pairs, oldest first (`deltas` of them): a fold's room, and what a probe of them scans.
+    delta_pairs: Vec<usize>,
     /// The rows its commits changed, as their answers said (`changed`), summed: the work a run's writes did.
     answered: u64,
 }
+
+/// The pairs a trace's deltas hold at most before they fold (AD-004, `Trace::due`): a probe scans a delta's pairs, so
+/// a scan of them costs what a probe of a layer's index does. A step that writes more is folded at once.
+pub const DELTA_FOLD: usize = 64;
 
 /// The room a trace's open runs first have (`Trace::write`); past it, what is open is committed and the next runs
 /// have twice the room.
@@ -220,7 +228,7 @@ const FIRST_WRITTEN: usize = 64;
 impl Trace {
     /// An empty trace of `shape`; refused when the shape cannot be stored (P§11.2's grouping, what is not built).
     pub fn new(shape: &Shape) -> Result<Trace, String> {
-        Ok(Trace { shape: shape.encode()?, head: None, chain: Vec::new(), from_empty: true, roll: RollUp::Geometric, written: None, claimed: 0, cap: 0, given: Vec::new(), rows: Vec::new(), answered: 0 })
+        Ok(Trace { shape: shape.encode()?, head: None, chain: Vec::new(), from_empty: true, roll: RollUp::Geometric, written: None, claimed: 0, cap: 0, given: Vec::new(), rows: Vec::new(), deltas: 0, delta_pairs: Vec::new(), answered: 0 })
     }
 
     /// A kept trace (`Placement::KeptFile`) opened from its blocks' folder (`Directory::open_kept`): its head the
@@ -257,15 +265,6 @@ impl Trace {
         self.chain.contains(&at)
     }
 
-    /// How many layers its chain has above the state `since` (`None`: ∅): the host's own record (B2, B6).
-    fn layers_since(&self, since: Option<BlockId>) -> Result<u32, String> {
-        let n = match since {
-            Some(s) => self.chain.iter().rposition(|&b| b == s).map(|i| self.chain.len() - 1 - i),
-            None => self.from_empty.then_some(self.chain.len()),
-        };
-        n.map(|n| n as u32).ok_or_else(|| format!("a state {since:?} not in the trace's chain as the host made it"))
-    }
-
     /// Its roll-up policy set to `roll`.
     pub fn set_roll_up(&mut self, roll: RollUp) {
         self.roll = roll;
@@ -284,28 +283,116 @@ impl Trace {
         open_runs(dir, &self.shape, cap)
     }
 
-    /// Commits the run's δ runs as the trace's new layer: `consolidate` writes it into a new block over the head,
-    /// which is then frozen and becomes the head; then, by the trace's roll-up policy, the newest layers due to merge
-    /// are merged (`roll_up`), and the merged layer is the head. The runs block is let go. Refused, with the head as it was, when
-    /// the runs overflowed (rerun at the size it names) or `consolidate` refused the change.
-    /// Its head after: none for a trace still empty (a runs block nothing began commits nothing).
-    pub fn commit(&mut self, ops: &Runner, dir: &mut Directory, runs: BlockId, tiling: Tiling) -> Result<Option<BlockId>, String> {
-        Trace::commit_wide(ops, dir, &mut [(self, runs)], tiling)?;
+    /// Pushes the run's δ runs as the trace's new head, a delta (AD-004: no commit; `push_wide`). Refused, the head as
+    /// it was, when the runs outgrew their room. Its head after: none for a trace still empty (a runs block nothing
+    /// began holds nothing).
+    pub fn push(&mut self, ops: &Runner, dir: &mut Directory, runs: BlockId, tiling: Tiling) -> Result<Option<BlockId>, String> {
+        Trace::push_wide(ops, dir, &mut [(self, runs)], tiling)?.map_err(outgrown)?;
         Ok(self.head)
     }
 
-    /// Commits each trace's runs as its new layer (`commit`), every one's `consolidate` in one launch (`run_wide`), the
-    /// traces' layers independent; then each one's answer read (its control: the rows it changed and the newest layers
-    /// due to merge) and its roll-up made where one is due. Refused, every head as it was, when a runs block overflowed
-    /// or `consolidate` refused a change; every runs block is let go.
-    pub fn commit_wide(ops: &Runner, dir: &mut Directory, items: &mut [(&mut Trace, BlockId)], tiling: Tiling) -> Result<(), String> {
-        Trace::commit_wide_rooms(ops, dir, items, tiling)?.map_err(|rooms| rooms.iter().map(|(i, r)| format!("the run's δ (item {i}) outgrew its runs block: rerun at {r}")).collect::<Vec<_>>().join("; "))
+    /// Each trace's runs pushed as its new head, a delta on its chain (AD-004: a writer's runs are read in place; no
+    /// commit). The host's one read is each runs block's counters (`claimed`, `needed`), its writers done. A block
+    /// that outgrew its room: `Ok(Err(rooms))`, each outgrown item's index and the room its writers needed, nothing
+    /// pushed and every runs block let go (the step runs again at that room). A block that holds no pair is let go,
+    /// its trace where it was. Each pushed delta refers to the head below it (its references written by `refs`, one
+    /// wide launch); then the folds due by size (`due`) are made, one wide `merge`.
+    pub fn push_wide(ops: &Runner, dir: &mut Directory, items: &mut [(&mut Trace, BlockId)], tiling: Tiling) -> Result<Result<(), Vec<(usize, usize)>>, String> {
+        let mut live: Vec<(&mut Trace, BlockId, usize)> = Vec::with_capacity(items.len());
+        for (i, (t, r)) in items.iter_mut().enumerate() {
+            // A runs block nothing began holds no pair (AD-003 A4: the directory's record, no read).
+            if dir.begun(*r) {
+                live.push((&mut **t, *r, i));
+            } else {
+                dir.release(*r);
+            }
+        }
+        if live.is_empty() {
+            return Ok(Ok(()));
+        }
+        let runs: Vec<BlockId> = live.iter().map(|(_, r, _)| *r).collect();
+        // The step's answer: each runs block's counters (its pairs claimed and past its room, its values changed),
+        // its writers done.
+        let counted = dir.flush_for("the step's answer: its runs' counters", &runs).and_then(|()| {
+            runs.iter()
+                .map(|&r| {
+                    let [w] = dir.words::<1>("a runs block's counters", r, rerail_blocks::layer::CLAIMED_AT)?;
+                    let [c] = dir.words::<1>("a runs block's counters", r, rerail_blocks::layer::CHANGED_AT)?;
+                    Ok((w as u32 as usize, (w >> 32) as usize, c as u32 as usize))
+                })
+                .collect::<Result<Vec<_>, String>>()
+        });
+        let counts = match counted {
+            Ok(c) => c,
+            Err(e) => {
+                runs.iter().for_each(|&r| dir.release(r));
+                return Err(e);
+            }
+        };
+        // Outgrown: its claims are the room its writers needed (a claim past the room counts in `needed` too).
+        let rooms: Vec<(usize, usize)> = live.iter().zip(&counts).filter(|(_, (_, needed, _))| *needed > 0).map(|((_, _, i), (claimed, _, _))| (*i, *claimed)).collect();
+        if !rooms.is_empty() {
+            runs.iter().for_each(|&r| dir.release(r));
+            return Ok(Err(rooms));
+        }
+        // Each delta's reference to the head below it, written where it lies: one wide `refs`. A block whose pairs
+        // change no row (each value's net 0) is no change: its trace stays where it was.
+        let mut refers: Vec<(BlockId, BlockId)> = Vec::new();
+        for ((t, r, _), &(_, _, changed)) in live.iter().zip(&counts) {
+            if changed > 0
+                && let Some(h) = t.head
+            {
+                refers.push((*r, h));
+            }
+        }
+        if let Err(e) = ops.refer_wide(dir, &refers) {
+            runs.iter().for_each(|&r| dir.release(r));
+            return Err(e);
+        }
+        let mut folds: Vec<(&mut Trace, u32)> = Vec::new();
+        for ((t, r, _), (claimed, _, changed)) in live.into_iter().zip(counts) {
+            t.answered += claimed as u64;
+            if changed == 0 {
+                dir.release(r);
+                continue;
+            }
+            dir.freeze(r)?;
+            if let Some(h) = t.head {
+                dir.release(h);
+            }
+            t.head = Some(r);
+            t.chain.push(r);
+            t.rows.push(changed);
+            t.deltas += 1;
+            t.delta_pairs.push(claimed);
+            if t.roll == RollUp::Geometric {
+                let due = t.due();
+                if due > 0 {
+                    folds.push((t, due));
+                }
+            }
+        }
+        Trace::fold_wide(ops, dir, &mut folds, tiling)?;
+        Ok(Ok(()))
     }
 
-    /// `commit_wide`, a runs block that outgrew its room answered apart (AD-003 B1: a launch that ran out of room asks
-    /// for a rerun, and the commit takes the runs as they lie): `Ok(Err(rooms))`, each outgrown item's index and the
-    /// room its writers needed, from its refused commit's answer; nothing committed then, and every runs block let go.
-    pub fn commit_wide_rooms(ops: &Runner, dir: &mut Directory, items: &mut [(&mut Trace, BlockId)], tiling: Tiling) -> Result<Result<(), Vec<(usize, usize)>>, String> {
+    /// Consolidates the run's δ runs into a layer over the head (`consolidate`: sorted, indexed, its kills by id), which
+    /// becomes the head; then, by the trace's roll-up policy, the newest members due are folded. A layer made of given
+    /// pairs (a test's or a reference's chain of layers): a step's runs are pushed (`push`). Refused, the head as it
+    /// was, when the runs outgrew their room, `consolidate` refused the change, or the head is a delta (a layer lies
+    /// below every delta). Its head after: none for a trace still empty.
+    pub fn consolidate(&mut self, ops: &Runner, dir: &mut Directory, runs: BlockId, tiling: Tiling) -> Result<Option<BlockId>, String> {
+        if self.deltas > 0 {
+            dir.release(runs);
+            return Err("a layer consolidated over a delta: a layer lies below every delta (AD-004)".into());
+        }
+        Trace::consolidate_wide(ops, dir, &mut [(self, runs)], tiling)?.map_err(outgrown)?;
+        Ok(self.head)
+    }
+
+    /// `consolidate` of each trace's runs, every one's in one launch (`run_wide`); an outgrown block answered apart,
+    /// as `push_wide`'s.
+    fn consolidate_wide(ops: &Runner, dir: &mut Directory, items: &mut [(&mut Trace, BlockId)], tiling: Tiling) -> Result<Result<(), Vec<(usize, usize)>>, String> {
         // A runs block nothing began holds no pair (AD-003 A4: its first writer begins it; the directory's record, no
         // read): its trace's commit is the identity, and nothing is launched for it.
         let mut live: Vec<(&mut Trace, BlockId)> = Vec::with_capacity(items.len());
@@ -422,7 +509,7 @@ impl Trace {
             t.rows.push(a.rows);
             if t.roll == RollUp::Geometric {
                 let due = t.due();
-                if due >= 2 {
+                if due > 0 {
                     t.roll_up(ops, dir, due, tiling)?;
                 }
             }
@@ -484,7 +571,7 @@ impl Trace {
                     r
                 } else {
                     self.written = None;
-                    self.commit(ops, dir, r, Tiling::WHOLE)?;
+                    self.push(ops, dir, r, Tiling::WHOLE)?;
                     let cap = (2 * cap).max(pairs.len());
                     let r = self.open(dir, cap);
                     (self.written, self.claimed, self.cap) = (Some(r), pairs.len(), cap);
@@ -623,7 +710,7 @@ impl Trace {
     }
 
     /// Its open runs, taken (`None`: nothing written since the last commit): the caller commits them
-    /// (`commit_wide`) or lets them go.
+    /// (`push_wide`) or lets them go.
     pub fn take_written(&mut self) -> Option<BlockId> {
         self.claimed = 0;
         self.written.take()
@@ -641,7 +728,7 @@ impl Trace {
             }
             self.written = None;
             self.claimed = 0;
-            self.commit(ops, dir, r, Tiling::WHOLE)?;
+            self.push(ops, dir, r, Tiling::WHOLE)?;
             let cap = (2 * room).max(n);
             let r = self.open(dir, cap);
             (self.written, self.claimed, self.cap) = (Some(r), n, cap);
@@ -667,9 +754,9 @@ impl Trace {
         self.written.is_some()
     }
 
-    /// Each trace's open runs committed, in one launch (`commit_wide`): runs nothing began let go, and an empty change
-    /// a commit of nothing (AD-003 B1: nothing counted on the host).
-    pub fn commit_open(ops: &Runner, dir: &mut Directory, traces: &mut [&mut Trace], tiling: Tiling) -> Result<(), String> {
+    /// Each trace's open runs (or given rows' runs) pushed (`push_wide`): runs nothing began let go, and runs holding
+    /// no pair leave the trace where it was.
+    pub fn push_open(ops: &Runner, dir: &mut Directory, traces: &mut [&mut Trace], tiling: Tiling) -> Result<(), String> {
         let mut items = Vec::with_capacity(traces.len());
         for t in traces.iter_mut() {
             if let Some(r) = t.given_runs(ops, dir)? {
@@ -683,7 +770,7 @@ impl Trace {
         if items.is_empty() {
             return Ok(());
         }
-        Trace::commit_wide(ops, dir, &mut items, tiling)
+        Trace::push_wide(ops, dir, &mut items, tiling)?.map_err(outgrown)
     }
 
     /// The first row whose leading columns are `key` in the trace as the run has it now: a row the host gave this
@@ -710,79 +797,144 @@ impl Trace {
         Ok(row)
     }
 
-    /// Rolls the newest `count` layers up into one (`merge`), over the layer below them; the merged generations are let
-    /// go, and live on only while a reader holds them. Its room is the host's record of the merged layers' rows, and
-    /// the layer below them its record of its chain (a resumed head's layers below it are not listed: refused).
+    /// Folds the newest `count` members into one layer (`merge`), over the layer below them (a fold takes every delta:
+    /// AD-004); the folded generations are let go, and live on only while a reader holds them. Its room is the host's
+    /// record of the folded members' rows (a delta's: its pairs), and the layer below them its record of its chain (a
+    /// resumed head's layers below it are not listed: refused).
     pub fn roll_up(&mut self, ops: &Runner, dir: &mut Directory, count: u32, tiling: Tiling) -> Result<BlockId, String> {
-        let head = self.head.ok_or("a roll-up of an empty trace")?;
+        Trace::fold_wide(ops, dir, &mut [(self, count)], tiling)?;
+        Ok(self.head.expect("a folded head"))
+    }
+
+    /// What a fold of the newest `count` members takes: the members it keeps, the layer below it, and its room.
+    fn fold_plan(&self, count: u32) -> Result<(usize, Option<BlockId>, usize), String> {
         let k = count as usize;
-        let keep = self.chain.len().checked_sub(k).ok_or_else(|| format!("a roll-up of {count} layers, of a chain of {} as the host made it", self.chain.len()))?;
+        let keep = self.chain.len().checked_sub(k).ok_or_else(|| format!("a fold of {count} members, of a chain of {} as the host made it", self.chain.len()))?;
+        if k < self.deltas {
+            return Err(format!("a fold of {count} members, below {} deltas: a fold takes every delta (AD-004)", self.deltas));
+        }
         let below = if keep > 0 {
             Some(self.chain[keep - 1])
         } else if self.from_empty {
             None
         } else {
-            return Err("a roll-up past a resumed head: its layers below are not the host's record".into());
+            return Err("a fold past a resumed head: its layers below are not the host's record".into());
         };
-        let rows: usize = self.rows[keep..].iter().sum();
-        let out = dir.make_placed(self.shape.placement, kind::FACTS, out_bytes(rows), layer_room(&self.shape, rows))?;
-        if let Some(b) = below {
-            dir.refer(out, b, BODY_AT)?;
-        }
-        let scratch = scratch_slot(dir, rows);
-        let mut params = [0u8; MergeP::SIZE];
-        MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32 }.write(&mut params);
-        let run = ops.run(dir, &MERGE, &[head, out, scratch], &params, tiling);
-        // The validation mode: the rows and kills the merge took in (its phases' items count segments, not rows).
-        if dir.validating() {
-            dir.account("merge", "rows in", false, rows as u64, 0);
-            dir.account("merge", "rolled up", true, 1, 0);
-        }
-        dir.release(scratch);
-        if let Err(e) = run {
-            dir.release(out);
-            return Err(e);
-        }
-        dir.freeze(out)?;
-        dir.release(head);
-        self.head = Some(out);
-        self.chain.truncate(keep);
-        self.rows.truncate(keep);
-        self.chain.push(out);
-        self.rows.push(rows);
-        Ok(out)
+        // Its room: the folded layers' rows and kills, and the deltas' pairs (each an item of the fold).
+        let layers = self.chain.len() - self.deltas;
+        Ok((keep, below, self.rows[keep..layers].iter().sum::<usize>() + self.delta_pairs.iter().sum::<usize>()))
     }
 
-    /// The newest layers due to merge by the geometric policy (`rerail_delta_twins::trace::due_to_merge`'s, over the
-    /// host's record of its layers' rows): from the newest down, a layer joins while what is merged so far is more
-    /// than half its rows. A resumed head's layer is never merged into (its layers below are not the host's record).
+    /// Each trace's fold (`roll_up`), every one's `merge` in one wide launch.
+    fn fold_wide(ops: &Runner, dir: &mut Directory, folds: &mut [(&mut Trace, u32)], tiling: Tiling) -> Result<(), String> {
+        if folds.is_empty() {
+            return Ok(());
+        }
+        let mut plans: Vec<(usize, usize)> = Vec::with_capacity(folds.len());
+        let mut slots: Vec<[BlockId; 3]> = Vec::with_capacity(folds.len());
+        let mut params: Vec<[u8; MergeP::SIZE]> = Vec::with_capacity(folds.len());
+        let made = (|| {
+            for (t, count) in folds.iter() {
+                let head = t.head.ok_or("a fold of an empty trace")?;
+                let (keep, below, rows) = t.fold_plan(*count)?;
+                let out = dir.make_placed(t.shape.placement, kind::FACTS, out_bytes(rows), layer_room(&t.shape, rows))?;
+                slots.push([head, out, scratch_slot(dir, rows)]);
+                plans.push((keep, rows));
+                if let Some(b) = below {
+                    dir.refer(out, b, BODY_AT)?;
+                }
+                let mut p = [0u8; MergeP::SIZE];
+                MergeP { head: head.0, count: *count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32 }.write(&mut p);
+                params.push(p);
+            }
+            Ok::<_, String>(())
+        })();
+        let run = made.and_then(|()| {
+            let wide: Vec<(&[BlockId], &[u8])> = slots.iter().zip(&params).map(|(s, p)| (&s[..], &p[..])).collect();
+            ops.run_wide(dir, &MERGE, &wide, tiling)
+        });
+        // The validation mode: the rows and kills the merges took in (their phases' items count segments, not rows).
+        if dir.validating() {
+            for &(_, rows) in &plans {
+                dir.account("merge", "rows in", false, rows as u64, 0);
+                dir.account("merge", "rolled up", true, 1, 0);
+            }
+        }
+        slots.iter().for_each(|s| dir.release(s[2]));
+        if let Err(e) = run {
+            slots.iter().for_each(|s| dir.release(s[1]));
+            return Err(e);
+        }
+        for ((t, _), (s, &(keep, rows))) in folds.iter_mut().zip(slots.iter().zip(&plans)) {
+            dir.freeze(s[1])?;
+            dir.release(s[0]);
+            t.head = Some(s[1]);
+            t.chain.truncate(keep);
+            t.rows.truncate(keep);
+            t.chain.push(s[1]);
+            t.rows.push(rows);
+            t.deltas = 0;
+            t.delta_pairs.clear();
+        }
+        Ok(())
+    }
+
+    /// The newest members due to fold (0: none), by size (AD-004): the geometric policy over the host's record of its
+    /// members' rows (`rerail_delta_twins::trace::due_to_merge`'s; a delta counted by its pairs), from the newest down,
+    /// a member joining while what is folded so far is more than half its rows (∅ below the chain's first: a member
+    /// of none), and every delta with them; or every delta, when their pairs pass `DELTA_FOLD` (a probe scans a delta)
+    /// or the chain nears the members a read takes. A resumed head's layer is never folded into (its layers below are
+    /// not the host's record).
     fn due(&self) -> u32 {
         let Some((&newest, older)) = self.rows.split_last() else { return 0 };
         let floor = usize::from(!self.from_empty);
-        let (mut acc, mut k) = (newest, 1u32);
+        let (mut acc, mut k, mut bottom) = (newest, 1u32, self.from_empty);
         for (i, &n) in older.iter().enumerate().rev() {
             if i < floor || 2 * acc <= n {
+                bottom = false;
                 break;
             }
             acc += n;
             k += 1;
         }
-        k
+        let d = self.deltas as u32;
+        let pairs: usize = self.delta_pairs.iter().sum();
+        // Every member down to ∅ due, a delta among them: one layer of them all.
+        if bottom && d > 0 && acc > 0 {
+            return k.max(d);
+        }
+        if k >= 2 {
+            k.max(d)
+        } else if d > 0 && (pairs > DELTA_FOLD || self.chain.len() + 1 >= rerail_blocks::layer::MAX_LAYERS) {
+            d
+        } else {
+            0
+        }
     }
 
-    /// A run's end, for a trace a run reads as a chain (`RollUp::Never` while it runs: the run's before, `since`, a
-    /// layer of it until its delta is read): the layers committed since `since` rolled up into one, then the geometric
-    /// policy over the layers below (`due`). The head.
-    pub fn roll_up_run(&mut self, ops: &Runner, dir: &mut Directory, since: Option<BlockId>, tiling: Tiling) -> Result<Option<BlockId>, String> {
+    /// Each kept trace's deltas folded (AD-004: kept at the run's end, its pins naming layers in kept files; a delta
+    /// lies where a run's blocks lie), with the folds due by size: one wide `merge`.
+    pub fn fold_kept(ops: &Runner, dir: &mut Directory, traces: &mut [&mut Trace], tiling: Tiling) -> Result<(), String> {
+        let mut folds: Vec<(&mut Trace, u32)> = Vec::new();
+        for t in traces.iter_mut() {
+            if t.shape.placement == crate::dir::PLACE_KEPT && t.deltas > 0 {
+                let due = t.due().max(t.deltas as u32);
+                folds.push((&mut **t, due));
+            }
+        }
+        Trace::fold_wide(ops, dir, &mut folds, tiling)
+    }
+
+    /// A run's end, for a trace a run reads as a chain (`RollUp::Never` while it runs: a reader's before a member of
+    /// its chain until its change is read): the folds due by size (`due`), and a kept trace's every delta (its head
+    /// lies in kept files; a delta lies where a run's blocks lie). The head.
+    pub fn roll_up_run(&mut self, ops: &Runner, dir: &mut Directory, tiling: Tiling) -> Result<Option<BlockId>, String> {
         if self.head.is_none() {
             return Ok(None);
         }
-        let count = self.layers_since(since)?;
-        if count >= 2 {
-            self.roll_up(ops, dir, count, tiling)?;
-        }
         let due = self.due();
-        if due >= 2 {
+        let due = if self.shape.placement == crate::dir::PLACE_KEPT { due.max(self.deltas as u32) } else { due };
+        if due > 0 {
             self.roll_up(ops, dir, due, tiling)?;
         }
         Ok(self.head)
@@ -796,6 +948,8 @@ impl Trace {
         }
         self.chain.clear();
         self.rows.clear();
+        self.deltas = 0;
+        self.delta_pairs.clear();
         self.from_empty = true;
     }
 
@@ -804,10 +958,7 @@ impl Trace {
     /// operations read the word where the head lies (AD-003 B3).
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn digest(&self, dir: &Directory, head: Option<BlockId>) -> Result<u64, String> {
-        let Some(h) = head else { return Ok(0) };
-        // The head's state digest, its writer's (B3): one word, no walk of the layers.
-        let l = dir.read("digest", &[h])?;
-        Ok(Layer::new(l.block(0))?.head.state_digest)
+        crate::cache::state_digest(dir, head)
     }
 
     /// A launch reading the trace's layers from `heads` down: each pinned to read, with the descriptor table of them.
@@ -940,7 +1091,7 @@ pub fn merge_case<'r>(shape: &'r Shape, runs: &'r [Vec<(Vec<i64>, i32)>], count:
                     w.push(r, *d).expect("room");
                 }
             }
-            heads.push(t.commit(&ops, dir, id, Tiling::WHOLE).expect("a set change").expect("a head"));
+            heads.push(t.consolidate(&ops, dir, id, Tiling::WHOLE).expect("a set change").expect("a head"));
         }
         let head = *heads.last().expect("a layer");
         let below = heads.len().checked_sub(count as usize + 1).map(|i| heads[i]);
@@ -972,3 +1123,8 @@ fn commit_answer(dir: &Directory, control: BlockId) -> Result<CommitAnswer, Stri
 #[cfg(test)]
 #[path = "trace_tests.rs"]
 pub(crate) mod tests;
+
+/// An outgrown push's or consolidate's rooms, as a refusal: rerun at the room each names.
+fn outgrown(rooms: Vec<(usize, usize)>) -> String {
+    rooms.iter().map(|(i, r)| format!("the run's δ (item {i}) outgrew its runs block: rerun at {r}")).collect::<Vec<_>>().join("; ")
+}

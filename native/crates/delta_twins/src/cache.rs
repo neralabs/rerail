@@ -32,8 +32,8 @@
 //! length take it.
 
 use crate::{Ctx, Tile, TwinPhase};
-use rerail_blocks::gens::{BODY_AT, set_word, word, words, words_mut};
-use rerail_blocks::layer::Layer;
+use rerail_blocks::gens::{BODY_AT, Table, set_word, word, words, words_mut};
+use rerail_blocks::layer::{Layer, Member, Runs, State};
 
 crate::params! {
     /// The state a cache names: `cache_open`'s, the run's before; `cache_commit`'s, the state it made. The host's key
@@ -435,7 +435,8 @@ fn add_order(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     if held {
         return;
     }
-    let n = Layer::new(c.read(LAYER)).expect("a committed layer").n();
+    let table = c.table;
+    let n = member_of(table, c.read(LAYER), layer_id).n();
     let nf = n.div_ceil(FENCE);
     let len = entry_len(n, nf);
     let (cursor, room) = (ENTRIES_AT + used(c.read(ORDER_CACHE)), index_room(c.read(ORDER_CACHE)));
@@ -443,7 +444,7 @@ fn add_order(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         return;
     }
     let ([lb], [b]) = c.views([LAYER], [ORDER_CACHE]);
-    let l = Layer::new(lb).expect("a committed layer");
+    let l = member_of(table, lb, layer_id);
     // The index's room first: the entry lies past it.
     reindex(b);
     let at = ENTRIES_AT + used(b);
@@ -457,7 +458,7 @@ fn add_order(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     // The layer's own ids, written into the entry where they lie and sorted there by the columns, ties by id (a total
     // order: an unstable sort gives the one answer); then its fences, every `FENCE`th id's first column.
     let ids = words_mut::<u32>(b, at + ENTRY_BYTES, n);
-    for (x, id) in ids.iter_mut().zip(l.own.ids()) {
+    for (x, id) in ids.iter_mut().zip(l.start()..l.end()) {
         *x = id;
     }
     let vals = |id: u32| cols.iter().map(move |&k| l.get(id, k as usize));
@@ -470,6 +471,12 @@ fn add_order(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     // The entry counted last, then indexed: a reader never finds one half written.
     set_word::<u64>(b, USED_AT, (at + len - ENTRIES_AT) as u64);
     index_one(b, at);
+}
+
+/// Chain member `id`, whose block is `b`: a layer, or a delta (AD-004: its pairs, its start read from its chain).
+fn member_of<'a>(table: &'a Table<'a>, b: &'a [u8], id: u32) -> Member<'a> {
+    let arity = Runs::of(b).map_or_else(|| Layer::new(b).expect("a committed layer").head.shape.arity(), |r| r.head.shape.arity());
+    State::chain(table, Some(id), arity).expect("its chain, reached").member(id)
 }
 
 /// `cache_open`: one item, the header marked open, the cache reset to ∅ when it holds another state.

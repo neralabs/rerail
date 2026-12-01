@@ -489,6 +489,11 @@ impl Directory {
         (0..self.entries.len() as u32).map(BlockId).filter(|id| !matches!(self.entries[id.0 as usize].own, Own::Released)).collect()
     }
 
+    /// The first block `id` refers to (a delta's member below, AD-004): the directory's record, no read.
+    pub fn below(&self, id: BlockId) -> Option<BlockId> {
+        self.entries.get(id.0 as usize).and_then(|e| e.held.first()).map(|(b, _)| *b)
+    }
+
     /// The frozen blocks no other block refers to: a kept trace's head among them.
     pub fn unreferred(&self) -> Vec<BlockId> {
         let referred: Vec<BlockId> = self.entries.iter().flat_map(|e| e.held.iter().map(|(r, _)| *r)).collect();

@@ -35,6 +35,7 @@
 #define RUNS_MASK_AT 632u
 #define RUNS_DIGEST_LO_AT 636u
 #define RUNS_DIGEST_HI_AT 640u
+#define RUNS_CHANGED_AT 644u
 #define LAYER_ROWS_AT 336u
 #define LAYER_PARTS_AT 344u
 #define LAYER_GONE_AT 352u

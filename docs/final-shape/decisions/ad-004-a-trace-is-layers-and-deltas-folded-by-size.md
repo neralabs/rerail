@@ -126,3 +126,59 @@ layer. Ids are renumbered by the fold, and each row keeps its value.
   kept, with its digest; the change from each kept state is L1 and the least one.
 - The UKL cases `merge_delta_case` (a layer and a delta) and `merge_deltas_case` (two deltas), against the twin, on
   the CPU and on Metal.
+
+## Step 3: the host pushes deltas and folds by size, 2026-12-01
+
+**Push.** `Trace::push_wide` replaces `commit_wide_rooms`, and `push_open` replaces `commit_open`. A step's runs
+block becomes its trace's new head where the step hands its runs back, not when it is opened. That is the same point
+for every reader the engine has: an operator reads its outputs' kept state, never its open runs. The host's one read
+is each block's counters, read once its writers are done:
+- `claimed`;
+- `needed`: past the room, the step reruns at `claimed`, nothing is pushed, and every block is let go;
+- `changed`: a new header word, the values whose net is not 0.
+
+A writer keeps `changed` as it keeps `claimed`. The diff that moves a net away from 0 adds one, and the diff that
+brings it back takes one away (`changed_by`, written once in Rust and once in `runs.h`). A block with `changed` 0 is
+no change: the trace stays where it was, as the commit's answer had it. Without it, a step whose pairs cancel moved
+its trace's head, and the identity runs' cut-offs (L4, L6) failed. Each pushed delta's reference to the head below it
+is written by `refs`, one wide launch over the step's deltas; it takes the launch `consolidate` was.
+
+**Fold.** One wide `merge` (`fold_wide`). `Trace::due` reads the host's record:
+- a layer's rows and kills, and a delta's `changed`;
+- each delta's pairs (`delta_pairs`), which give a fold's room and the `DELTA_FOLD` bound.
+
+The geometric policy runs over the members, and a fold always takes every delta. The ∅ below the chain's first member
+counts as a member of no rows, so a delta over ∅ folds: a cold load is a layer, not a delta of the whole set that
+every probe scans. Every delta also folds once their pairs pass `DELTA_FOLD` = 64, or the chain nears `MAX_LAYERS`.
+64 holds because a probe of a delta is a scan: the growth laws (`the_work_of_one_edit_does_not_grow_with_the_rest`,
+`letting_one_document_go_…`) failed at 4096.
+
+A `Geometric` trace folds at its push. A `Never` trace (one a run reads as a chain: the tape, the want, the asks, the
+outputs read as chains) folds at its run's end, in `roll_up_run`, by the same policy. Its `since` is gone: a run's
+end folds what is due, not what the run made. The laws' harness ends its runs as `boot::run` does.
+
+**Kept.** A kept trace's deltas lie where a run's blocks lie. Its deltas are folded just before the run's pins are
+kept (`fold_kept`), and in its `roll_up_run`.
+
+**What follows a fold.** A fold is the same state at a new head. So a host record keyed by a head follows it:
+- the want's last given rows (`roll_up_want`);
+- the document set's `covered`, each of its two heads on its own.
+
+A cache key is the sum of the member digest words: a layer's state digest word, plus each delta's own digest word
+above it (`cache::state_digest`, a delta's member below by `Directory::below`). A fold leaves the key as it was.
+
+**Readers that took a member as a layer.** These now take any member:
+- the cache twin's `order` (a chain `Member`);
+- the toy's walk of members, by `Directory::below`.
+
+**`consolidate` stays**, as `Trace::consolidate`: a layer made from given pairs, for the tests' chains of layers and
+the harness's `push_with`. No step of the engine calls it.
+
+**Checked.**
+- delta_exec's library, 118 tests. They include the boot chain (`the_boot_runs_as_a_delta`: an identity run's one
+  launch), the laws' launch counts and growth laws, L6 and L9 on pipelines, the replicas, kept restarts, and
+  `a_fold_of_deltas_and_layers_reads_as_before_it`.
+- `every_ukl_version_checks_against_its_twin` on the CPU. delta_device's library on Metal, whose replica test
+  (`the_boot_run_on_replicas_moves_only_what_the_host_reads`) now names the step's answer, "a runs block's counters"
+  (32 range reads of 8 bytes), where "the commit's answer" was.
+- delta_core, the twins, and blocks' layer, bistate and relation tests.

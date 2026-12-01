@@ -85,7 +85,10 @@ UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
         s = (s + 1u) & mask;
     }
     U32(r, U64(r, RUNS_SLOT_AT) + 4u * k) = s;
-    ukl_atomic_add(runs_nets(r) + s, (uint32_t)d);
+    int32_t was = (int32_t)ukl_atomic_add(runs_nets(r) + s, (uint32_t)d);
+    // The count of values changed: one more when the net leaves 0, one less when it comes back (`changed_by`).
+    int32_t moved = (was == 0 && d != 0 ? 1 : 0) - (was != 0 && was + d == 0 ? 1 : 0);
+    if (moved != 0) ukl_atomic_add((UKL_GLOBAL uint32_t*)(r + RUNS_CHANGED_AT), (uint32_t)moved);
     uint64_t g = h * (uint64_t)(int64_t)d;
     uint32_t lo = ukl_atomic_add((UKL_GLOBAL uint32_t*)(r + RUNS_DIGEST_LO_AT), (uint32_t)g);
     uint32_t carry = lo + (uint32_t)g < lo ? 1u : 0u;

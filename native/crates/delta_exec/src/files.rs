@@ -114,14 +114,14 @@ impl BlobRows {
         self.rows.head()
     }
 
-    /// Their rows' trace, to commit what was housed with a run's other traces (`Trace::commit_wide`).
+    /// Their rows' trace, to push what was housed with a run's other traces (`Trace::push_wide`).
     pub fn rows_mut(&mut self) -> &mut Trace {
         &mut self.rows
     }
 
     /// The blobs housed since the last commit, committed (one launch; none when nothing was housed).
     pub fn commit(&mut self, ops: &Runner, dir: &mut Directory) -> Result<(), String> {
-        Trace::commit_open(ops, dir, &mut [&mut self.rows], crate::op::Tiling::WHOLE)
+        Trace::push_open(ops, dir, &mut [&mut self.rows], crate::op::Tiling::WHOLE)
     }
 
     /// Forgets the blobs whose block nothing holds: a slab the residency retired or dropped, or a new process's (a slab
@@ -614,7 +614,7 @@ impl World {
     /// The run's leaves committed as a layer of the leaves trace (none when it read nothing new).
     pub fn commit_leaves(&mut self, ops: &Runner, dir: &mut Directory, leaves: LeavesW) -> Result<(), String> {
         let _ = leaves;
-        Trace::commit_open(ops, dir, &mut [&mut self.leaves], crate::op::Tiling::WHOLE)
+        Trace::push_open(ops, dir, &mut [&mut self.leaves], crate::op::Tiling::WHOLE)
     }
 
     /// Document `d` at `path` through Δanswer, `before` the blobs it was last answered with (`answer`, for one), its

@@ -45,7 +45,7 @@ pub unsafe fn k0_pass_header_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i10ab66a289f60aa1(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
+			ie18d8a91f0bf7425(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
 		}
 	}
 }

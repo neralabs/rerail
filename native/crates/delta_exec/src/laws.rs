@@ -216,6 +216,8 @@ fn edit_among_in(bench: &mut Bench, base: &Path, others: usize, edit: Edit) -> R
     };
     read_all(bench, &mut docs, first, &[]).map_err(|e| format!("the cold read: {e}"))?;
     step(bench, &docs, &mut inst, (None, None)).map_err(|e| format!("the cold step: {e}"))?;
+    // The cold run's end (`boot::run`'s): the set's folds due by size (AD-004).
+    docs.tape.roll_up_run(&bench.ops, &mut bench.dir, crate::op::Tiling::WHOLE)?;
     let (h1, c1, o1) = (docs.tape.head(), u64::from(atoms.count(&bench.dir)), inst.heads());
     // The outputs' befores, held as a reader holds a generation: the step may roll them up.
     let _held: Vec<_> = o1.iter().flatten().filter_map(|&h| bench.dir.block(h)).collect();
@@ -419,6 +421,8 @@ pub fn let_go_among(bench: &mut Bench, base: &Path, others: usize) -> Result<Vec
     docs.read_all(bench, &mut leaves, atoms, &named)?;
     docs.world.commit_leaves(&bench.ops, &mut bench.dir, leaves)?;
     docs.world.end();
+    // The run's end (`boot::run`'s): the set's folds due by size (AD-004).
+    docs.tape.roll_up_run(&bench.ops, &mut bench.dir, crate::op::Tiling::WHOLE)?;
     let keys: Vec<i64> = paths.iter().map(|(p, _)| docs.key(bench, atoms, p)).collect::<Result<_, _>>()?;
     // The asks: every document, then every one but `e`.
     let mut asks = Trace::new(&asks_shape())?.with_roll_up(RollUp::Never);

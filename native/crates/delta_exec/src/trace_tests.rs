@@ -143,7 +143,7 @@ fn random_trace(s: &Shape, seed: u64, rounds: usize) {
         let (pairs, next) = random_run_with_history(&mut r, &set, &gone_before);
         gone_before.extend(set.difference(&next).cloned());
         let id = runs(&mut dir, &t, &pairs);
-        let h = t.commit(&reg, &mut dir, id, tilings[step % tilings.len()]).map(|h| h.expect("a head")).unwrap_or_else(|e| panic!("seed {seed}, step {step}: {e}"));
+        let h = t.consolidate(&reg, &mut dir, id, tilings[step % tilings.len()]).map(|h| h.expect("a head")).unwrap_or_else(|e| panic!("seed {seed}, step {step}: {e}"));
         sets.push(next);
         heads.push(Some(h));
     }
@@ -251,7 +251,7 @@ fn layers_and_deltas(seed: u64, layers: usize, deltas: usize) {
         gone_before.extend(set.difference(&next).cloned());
         let h = if step < layers {
             let id = runs(&mut dir, &t, &pairs);
-            t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap_or_else(|e| panic!("seed {seed}, step {step}: {e}"))
+            t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap_or_else(|e| panic!("seed {seed}, step {step}: {e}"))
         } else {
             delta(&reg, &mut dir, &t, *heads.last().unwrap(), &pairs)
         };
@@ -360,7 +360,7 @@ fn folds(seed: u64, layers: usize, deltas: usize) {
         gone_before.extend(set.difference(&next).cloned());
         let h = if step < layers {
             let id = runs(&mut dir, &t, &pairs);
-            t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()
+            t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()
         } else {
             delta(&reg, &mut dir, &t, *heads.last().unwrap(), &pairs)
         };
@@ -404,7 +404,7 @@ fn changes_compose_and_invert() {
     for _ in 0..3 {
         let (pairs, next) = random_run(&mut r, &set);
         let id = runs(&mut dir, &t, &pairs);
-        heads.push(Some(t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()));
+        heads.push(Some(t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()));
         set = next;
     }
     let l = t.read(&dir, &[t.head()]).unwrap();
@@ -435,11 +435,11 @@ fn the_committed_state_is_readable_while_the_next_is_written() {
     let mut r = rng(11);
     let (pairs, set) = random_run(&mut r, &Rows::new());
     let id = runs(&mut dir, &t, &pairs);
-    let h1 = t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
+    let h1 = t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
     let reader = t.read(&dir, &[Some(h1)]).unwrap();
     let (pairs, next) = random_run(&mut r, &set);
     let id = runs(&mut dir, &t, &pairs);
-    let h2 = t.commit(&reg, &mut dir, id, Tiling { tile: 3, seed: 1 }).map(|h| h.expect("a head")).expect("a commit beside a reader of the state below");
+    let h2 = t.consolidate(&reg, &mut dir, id, Tiling { tile: 3, seed: 1 }).map(|h| h.expect("a head")).expect("a commit beside a reader of the state below");
     let table = reader.table();
     assert_eq!(rows_of(&t.state(&table, Some(h1)).unwrap()), set, "the reader's state is as it was");
     drop(reader);
@@ -453,14 +453,14 @@ fn the_committed_state_is_readable_while_the_next_is_written() {
 fn consolidate_refuses_what_is_not_a_set_change() {
     let (reg, mut dir, mut t) = setup();
     let id = runs(&mut dir, &t, &[(vec![1, 2, 3], 1), (vec![1, 2, 4], 1)]);
-    let h = t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
+    let h = t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
     for (pairs, why) in [
         (vec![(vec![1, 2, 5], -1)], "a row gone is not live"),
         (vec![(vec![1, 2, 3], 1)], "a row added is already live"),
         (vec![(vec![1, 2, 6], 1), (vec![1, 2, 6], 1)], "diffs sum past ±1"),
     ] {
         let id = runs(&mut dir, &t, &pairs);
-        let e = t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap_err();
+        let e = t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap_err();
         assert!(e.contains(why), "{e}");
         assert_eq!(t.head(), Some(h), "the head stays");
     }
@@ -476,7 +476,7 @@ fn consolidate_refuses_what_is_not_a_set_change() {
         assert!(w.push(&[1, 1, 2], 1).is_none(), "past its room a push is counted, not written");
         assert!(w.push(&[1, 1, 3], 1).is_none());
     }
-    let e = t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap_err();
+    let e = t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap_err();
     assert!(e.contains(&format!("rerun at {}", room + 2)), "{e}");
     let l = t.read(&dir, &[t.head()]).unwrap();
     assert_eq!(rows_of(&t.state(&l.table(), t.head()).unwrap()), [vec![1, 2, 3], vec![1, 2, 4]].into_iter().collect());
@@ -494,7 +494,7 @@ fn a_roll_up_merges_layers_and_lets_the_merged_generations_go() {
     for _ in 0..4 {
         let (pairs, next) = random_run(&mut r, &set);
         let id = runs(&mut dir, &t, &pairs);
-        heads.push(t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap());
+        heads.push(t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap());
         set = next;
     }
     assert!(heads.iter().all(|&h| dir.alive(h)), "each generation lives: the head refers to the one below, and so on");
@@ -601,7 +601,7 @@ fn every_index_kind_answers_its_probes() {
         }
         let next: Rows = if step == 0 { next.into_iter().chain((0..200).map(|k| vec![1, 7, k])).collect() } else { next };
         let id = runs(&mut dir, &t, &pairs);
-        t.commit(&reg, &mut dir, id, tilings[step % 3]).map(|h| h.expect("a head")).unwrap();
+        t.consolidate(&reg, &mut dir, id, tilings[step % 3]).map(|h| h.expect("a head")).unwrap();
         set = next;
     }
     let check_probes = |dir: &Directory, t: &Trace, set: &Rows| {
@@ -654,7 +654,7 @@ fn a_deep_chain_reads_as_its_set() {
     for _ in 0..14 {
         let (pairs, next) = random_run(&mut r, sets.last().unwrap());
         let id = runs(&mut dir, &t, &pairs);
-        heads.push(Some(t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()));
+        heads.push(Some(t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()));
         sets.push(next);
     }
     {
@@ -685,7 +685,7 @@ fn a_kill_search_past_64_layers_fails_its_bound() {
         let mut last = Ok(None);
         for k in 0..66 {
             let id = runs(&mut dir, &t, &[(vec![1, k, 0], 1)]);
-            last = t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).map(Some);
+            last = t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).map(Some);
             if last.is_err() {
                 assert_eq!((roll, k), (RollUp::Never, 65), "the 66th commit searches 65 layers");
                 break;
@@ -730,7 +730,7 @@ fn committed(runs_of: &[Vec<(Vec<i64>, i32)>]) -> (crate::op::Runner, Directory,
     let mut heads = vec![None];
     for (k, pairs) in runs_of.iter().enumerate() {
         let id = runs(&mut dir, &t, pairs);
-        heads.push(Some(t.commit(&reg, &mut dir, id, Tiling { tile: 3, seed: k as u64 }).map(|h| h.expect("a head")).unwrap_or_else(|e| panic!("run {k}: {e}"))));
+        heads.push(Some(t.consolidate(&reg, &mut dir, id, Tiling { tile: 3, seed: k as u64 }).map(|h| h.expect("a head")).unwrap_or_else(|e| panic!("run {k}: {e}"))));
     }
     (reg, dir, t, heads)
 }
@@ -942,7 +942,7 @@ fn a_geometric_trace_keeps_log_layers() {
         let (pairs, next) = if step == 0 { big_run(&mut r, 3000) } else { small_run(&mut r, &set, 60) };
         size += pairs.len() as u64;
         let id = runs(&mut dir, &t, &pairs);
-        t.commit(&reg, &mut dir, id, Tiling { tile: 3, seed: step }).map(|h| h.expect("a head")).unwrap_or_else(|e| panic!("step {step}: {e}"));
+        t.consolidate(&reg, &mut dir, id, Tiling { tile: 3, seed: step }).map(|h| h.expect("a head")).unwrap_or_else(|e| panic!("step {step}: {e}"));
         set = next;
         let l = t.read(&dir, &[t.head()]).unwrap();
         let table = l.table();
@@ -1001,7 +1001,7 @@ fn levels_are_a_column_one_live_a_key() {
     assert_eq!(t.shape().level_col(), Some(2));
     let commit = |t: &mut Trace, dir: &mut Directory, pairs: &[(Vec<i64>, i32)], tile: u32| {
         let id = runs(dir, t, pairs);
-        t.commit(&reg, dir, id, Tiling { tile, seed: 3 }).map(|h| h.expect("a head"))
+        t.consolidate(&reg, dir, id, Tiling { tile, seed: 3 }).map(|h| h.expect("a head"))
     };
     let first: Vec<(Vec<i64>, i32)> = (0..300).map(|k| (vec![k % 5, k, 0], 1)).collect();
     commit(&mut t, &mut dir, &first, 7).unwrap();
@@ -1046,12 +1046,12 @@ fn a_kept_trace_lies_in_its_files_and_opens_again() {
         let mut dir = Directory::default();
         let mut t = Trace::new(&s).unwrap();
         let id = runs(&mut dir, &t, &[(vec![1, 2, 3], 1)]);
-        assert!(t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).err().unwrap().contains("kept folder"));
+        assert!(t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).err().unwrap().contains("kept folder"));
         let mut dir = Directory::default().with_kept(&folder);
         for step in 0..12u64 {
             let (pairs, next) = if step == 0 { big_run(&mut r, 2000) } else { small_run(&mut r, &set, 40) };
             let id = runs(&mut dir, &t, &pairs);
-            t.commit(&reg, &mut dir, id, Tiling { tile: 3, seed: step }).map(|h| h.expect("a head")).unwrap();
+            t.consolidate(&reg, &mut dir, id, Tiling { tile: 3, seed: step }).map(|h| h.expect("a head")).unwrap();
             set = next;
         }
         let l = t.read(&dir, &[t.head()]).unwrap();
@@ -1073,7 +1073,7 @@ fn a_kept_trace_lies_in_its_files_and_opens_again() {
     }
     let (pairs, next) = small_run(&mut r, &set, 40);
     let id = runs(&mut dir, &t, &pairs);
-    t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
+    t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
     {
         let l = t.read(&dir, &[t.head()]).unwrap();
         let table = l.table();
@@ -1143,7 +1143,7 @@ fn a_slab_trace_lies_in_its_slabs() {
     for step in 0..10u64 {
         let (pairs, next) = if step == 0 { big_run(&mut r, 1500) } else { small_run(&mut r, &set, 40) };
         let id = runs(&mut dir, &t, &pairs);
-        t.commit(&reg, &mut dir, id, Tiling { tile: 2, seed: step }).map(|h| h.expect("a head")).unwrap();
+        t.consolidate(&reg, &mut dir, id, Tiling { tile: 2, seed: step }).map(|h| h.expect("a head")).unwrap();
         set = next;
         let l = t.read(&dir, &[t.head()]).unwrap();
         let table = l.table();
@@ -1184,7 +1184,7 @@ fn every_encoding_reads_as_its_set() {
         for step in 0..4u64 {
             let (pairs, next) = random_run(&mut r, &set);
             let id = runs(&mut dir, &t, &pairs);
-            t.commit(&reg, &mut dir, id, Tiling { tile: 2, seed: step }).map(|h| h.expect("a head")).unwrap();
+            t.consolidate(&reg, &mut dir, id, Tiling { tile: 2, seed: step }).map(|h| h.expect("a head")).unwrap();
             set = next;
         }
         t.roll_up(&reg, &mut dir, 3, Tiling { tile: 3, seed: 1 }).unwrap();

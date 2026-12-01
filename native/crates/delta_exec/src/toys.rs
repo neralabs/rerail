@@ -3,7 +3,7 @@
 
 use crate::cache::OpCache;
 use crate::contract::*;
-use crate::dir::{BlockId, Directory};
+use crate::dir::Directory;
 use rerail_blocks::bistate::{Bistate, ColumnIndex, Read, RowId};
 use rerail_blocks::layer::{ColType, Shape};
 use rerail_blocks::relation::View;
@@ -103,13 +103,11 @@ impl DeltaOp for Toy {
         let mut layers = Vec::new();
         {
             let (before, after) = ins.heads(IN);
-            let heads: Vec<BlockId> = after.into_iter().collect();
-            let l = cx.dir.read("the toy's layers", &heads)?;
-            let table = l.table();
-            let mut at = after.map(|h| h.0);
-            while let Some(id) = at.filter(|&id| Some(BlockId(id)) != before) {
-                layers.push(BlockId(id));
-                at = rerail_blocks::layer::Layer::new(table.block(id).ok_or("a layer below")?)?.below().map(|(b, _)| b);
+            // Each member between them (a layer or a delta: AD-004), by the directory's record of its member below.
+            let mut at = after;
+            while let Some(id) = at.filter(|&id| Some(id) != before) {
+                layers.push(id);
+                at = cx.dir.below(id);
             }
         }
         if layers.is_empty() {
@@ -477,11 +475,11 @@ pub fn l9_as_it_runs(bench: &mut Bench, flawed: bool) -> Result<(), String> {
     let op = PerPart(if flawed { Part::Other } else { Part::None });
     let mut inst = Instance::new(&op, &mut bench.dir)?;
     t.write(&bench.ops, &mut bench.dir, &[(vec![1, 10], 1), (vec![2, 20], 1), (vec![3, 30], 1)])?;
-    Trace::commit_open(&bench.ops, &mut bench.dir, &mut [&mut t], Tiling::WHOLE)?;
+    Trace::push_open(&bench.ops, &mut bench.dir, &mut [&mut t], Tiling::WHOLE)?;
     let h1 = t.head();
     inst.step(&op, &mut bench.cx(), &[(&t, None, h1)], &[], None)?;
     t.write(&bench.ops, &mut bench.dir, &[(vec![2, 20], -1), (vec![2, 21], 1)])?;
-    Trace::commit_open(&bench.ops, &mut bench.dir, &mut [&mut t], Tiling::WHOLE)?;
+    Trace::push_open(&bench.ops, &mut bench.dir, &mut [&mut t], Tiling::WHOLE)?;
     let ran = inst.step(&op, &mut bench.cx(), &[(&t, h1, t.head())], &[], None);
     bench.dir.validate(false);
     ran.map(drop)

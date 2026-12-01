@@ -612,17 +612,21 @@ impl Instance {
         Ok(Trace::new(&want_shape())?.with_roll_up(RollUp::Never))
     }
 
-    /// Its want's layers since `since` rolled up (a run's end: its before is no longer read).
-    pub fn roll_up_want(&mut self, cx: &mut Cx<'_>, since: Option<BlockId>) -> Result<(), String> {
-        self.want.roll_up_run(cx.ops, cx.dir, since, Tiling::WHOLE).map(drop)
+    /// Its want's folds due (a run's end: its before is no longer read; `Trace::roll_up_run`). A fold is the same
+    /// state at a new head: the record of the rows it last gave follows it, so an unchanged want still cuts off.
+    pub fn roll_up_want(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
+        let was = self.want.head();
+        self.want.roll_up_run(cx.ops, cx.dir, Tiling::WHOLE)?;
+        if let Some(w) = self.want_last.as_mut().filter(|w| w.0 == was) {
+            w.0 = self.want.head();
+        }
+        Ok(())
     }
 
-    /// Its requests traces' layers since `since` (a port each, its head at the run's start) rolled up: a run's end.
-    pub fn roll_up_asks(&mut self, cx: &mut Cx<'_>, since: &[Option<BlockId>]) -> Result<(), String> {
-        for (t, s) in self.asks.iter_mut().zip(since) {
-            if let Some(t) = t {
-                t.roll_up_run(cx.ops, cx.dir, *s, Tiling::WHOLE)?;
-            }
+    /// Its requests traces' folds due: a run's end.
+    pub fn roll_up_asks(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
+        for t in self.asks.iter_mut().flatten() {
+            t.roll_up_run(cx.ops, cx.dir, Tiling::WHOLE)?;
         }
         Ok(())
     }
@@ -647,11 +651,16 @@ impl Instance {
 
     /// A run's end, for the outputs read as chains: each one's layers since `since` (its head at the run's start)
     /// rolled up, then the geometric policy below (`Trace::roll_up_run`).
-    pub fn roll_up_outs(&mut self, cx: &mut Cx<'_>, chained: &[usize], since: &[Option<BlockId>]) -> Result<(), String> {
+    pub fn roll_up_outs(&mut self, cx: &mut Cx<'_>, chained: &[usize]) -> Result<(), String> {
         for &o in chained {
-            self.outs[o].roll_up_run(cx.ops, cx.dir, since[o], Tiling::WHOLE)?;
+            self.outs[o].roll_up_run(cx.ops, cx.dir, Tiling::WHOLE)?;
         }
         Ok(())
+    }
+
+    /// Every trace it holds: its outputs, its want and its requests.
+    pub fn traces_mut(&mut self) -> impl Iterator<Item = &mut Trace> {
+        self.outs.iter_mut().chain([&mut self.want]).chain(self.asks.iter_mut().flatten())
     }
 
     /// Its outputs' heads.
@@ -711,7 +720,7 @@ impl Instance {
             cx.dir.release(runs);
             return Err(e);
         }
-        self.want.commit(cx.ops, cx.dir, runs, Tiling::WHOLE)?;
+        self.want.push(cx.ops, cx.dir, runs, Tiling::WHOLE)?;
         self.want_rows = Some(plan.rows(Tag::Want));
         Ok((before, self.want.head()))
     }
@@ -734,8 +743,8 @@ impl Instance {
 
     /// One run of `op` over `ins`, each input port's trace between two heads, under `want` (its want trace between two
     /// heads; `None`: every output wanted): its outputs' change pushed into a runs block a port and its asks' change a
-    /// runs block an asked port, each then committed (an empty one is not: the trace stays where it was), and the
-    /// cache committed with the state the run made when the run wrote it. A run whose runs outgrew their room runs
+    /// runs block an asked port, each then pushed as its trace's delta (one holding no pair is not: the trace stays
+    /// where it was; AD-004), and the cache committed with the state the run made when the run wrote it. A run whose runs outgrew their room runs
     /// again at the size they needed, from a cache read as ∅ (its first attempt's writes may be half done).
     pub fn step<O: DeltaOp>(&mut self, op: &O, cx: &mut Cx<'_>, ins: &[InPort<'_>], globals: &[GlobalIn], want: WantIn) -> Result<Work, String> {
         let befores: Vec<Option<BlockId>> = ins.iter().map(|p| p.1).collect();
@@ -803,8 +812,8 @@ impl Instance {
             // The rows its launches' checks counted once they were done (AD-002). An attempt run again counts none of
             // its own.
             let (late_read, late_written) = cx.dir.take_late();
-            // Every output and ask committed as its runs lie, in one launch (AD-003 B1: no room check on the host); a
-            // runs block that outgrew its room comes back from the commit's answer with the room its writers needed,
+            // Every output and ask pushed as its runs lie (AD-004: no commit; no room check on the host); a runs block
+            // that outgrew its room comes back from its counters with the room its writers needed,
             // and the step runs again at that room.
             let answered: u64 = self.outs.iter().map(Trace::answered).sum();
             enum Port {
@@ -823,7 +832,7 @@ impl Instance {
                     ports.push(Port::Ask(p));
                 }
             }
-            if let Err(rooms) = Trace::commit_wide_rooms(cx.ops, cx.dir, &mut items, Tiling::WHOLE)? {
+            if let Err(rooms) = Trace::push_wide(cx.ops, cx.dir, &mut items, Tiling::WHOLE)? {
                 for (i, room) in rooms {
                     match ports[i] {
                         Port::Out(k) => cap[k] = room,
@@ -842,8 +851,7 @@ impl Instance {
             let mut work = work;
             work.rows_read += late_read;
             work.rows_written += late_written;
-            // The rows its outputs' commits changed, their answers' (AD-003 B1: the producing operation's count, not
-            // the host's); a commit whose answer waits for an open batch is counted by the run it is taken in.
+            // The pairs its outputs' pushes took, their counters' (the producing operation's count, not the host's).
             work.rows_written += self.outs.iter().map(Trace::answered).sum::<u64>() - answered;
             if again > 0 {
                 work.excess.push((OUTGROWN, again));
@@ -923,7 +931,7 @@ pub struct Change {
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-/// The plain function's output on the inputs' states `heads`: `run` into fresh output traces, committed, read.
+/// The plain function's output on the inputs' states `heads`: `run` into fresh output traces, pushed, read.
 pub fn apply<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global]) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
     let ports = ports_of::<O>()?;
     let mut outs: Vec<Trace> = ports.outs.iter().map(|p| Trace::new(&p.shape).map(|t| t.with_roll_up(RollUp::Never))).collect::<Result<_, _>>()?;
@@ -954,7 +962,7 @@ pub fn apply<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId
         }
         let mut rows = Vec::with_capacity(outs.len());
         for (t, &r) in outs.iter_mut().zip(&out.runs) {
-            let head = t.commit(cx.ops, cx.dir, r, Tiling::WHOLE)?;
+            let head = t.push(cx.ops, cx.dir, r, Tiling::WHOLE)?;
             rows.push(oracle_rows(cx.dir, t, head)?);
         }
         return Ok(rows);
@@ -1203,7 +1211,7 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
         }
         // The run's end: the outputs read as chains rolled up, their readers done.
         for (s, st) in stages.iter_mut().enumerate() {
-            st.instance_mut().roll_up_outs(&mut cx, &chained[s], &befores[s]).map_err(|e| fail("L6", k, format!("stage {s}'s roll-up: {e}")))?;
+            st.instance_mut().roll_up_outs(&mut cx, &chained[s]).map_err(|e| fail("L6", k, format!("stage {s}'s roll-up: {e}")))?;
         }
         seen.steps += 1;
     }
@@ -1338,7 +1346,7 @@ pub fn push_with(ops: &Runner, dir: &mut Directory, t: &mut Trace, n: usize, fil
         dir.release(id);
         return Err(e);
     }
-    t.commit(ops, dir, id, Tiling::WHOLE)?.ok_or_else(|| "a layer's pairs, begun by their write: a head".to_string())
+    t.consolidate(ops, dir, id, Tiling::WHOLE)?.ok_or_else(|| "a layer's pairs, begun by their write: a head".to_string())
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

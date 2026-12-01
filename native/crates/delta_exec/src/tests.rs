@@ -212,7 +212,7 @@ fn k_form_rows_are_stored_in_32_bits() {
                 w.push(r, 1).unwrap();
             }
         }
-        let h = tr.commit(reg, dir, runs, Tiling::WHOLE).unwrap();
+        let h = tr.consolidate(reg, dir, runs, Tiling::WHOLE).unwrap();
         let l = tr.read(dir, &[h]).unwrap();
         let table = l.table();
         let st = tr.state(&table, h).unwrap();

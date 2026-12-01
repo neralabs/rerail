@@ -36,4 +36,20 @@ impl Runner {
         }
         self.run(dir, &REFS, &[from], &p, Tiling::WHOLE)
     }
+
+    /// Each `(from, to)`: block `from` refers to `to`'s body, its one reference (`refer`'s), every table written in one
+    /// wide launch of `refs` (a step's pushed deltas, each over the head below it: AD-004).
+    pub fn refer_wide(&self, dir: &mut Directory, items: &[(BlockId, BlockId)]) -> Result<(), String> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let mut params = Vec::with_capacity(items.len());
+        for &(from, to) in items {
+            dir.refer(from, to, rerail_blocks::gens::BODY_AT)?;
+            params.push(RefsP::of([(to.0, rerail_blocks::gens::BODY_AT as u32)]).expect("one reference"));
+        }
+        let slots: Vec<[BlockId; 1]> = items.iter().map(|&(f, _)| [f]).collect();
+        let wide: Vec<(&[BlockId], &[u8])> = slots.iter().zip(&params).map(|(s, p)| (&s[..], &p[..])).collect();
+        self.run_wide(dir, &REFS, &wide, Tiling::WHOLE)
+    }
 }

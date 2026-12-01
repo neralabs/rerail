@@ -46,7 +46,7 @@ pub unsafe fn anti_rows_header_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i37b718a1f64be454(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
+			i6d7551235cad9012(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, l.group[0], lid0);
 		}
 	}
 }

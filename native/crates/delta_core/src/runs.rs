@@ -133,7 +133,9 @@ pub struct RunsHead {
     /// 32-bit atomic add each, the low one's carry added into the high one.
     pub digest_lo: u32,
     pub digest_hi: u32,
-    pub pad: u32,
+    /// Its values whose net is not 0: the rows its pairs change (AD-004, the step's answer). A writer whose diff moves
+    /// a net from 0 adds one, to 0 takes one away, by the old net its own add returned.
+    pub changed: u32,
 }
 
 // SAFETY: integers and `ShapeW`, laid out with no padding.
@@ -151,6 +153,14 @@ const _: () = assert!(NEEDED_AT == BODY_AT + core::mem::offset_of!(RunsHead, nee
 /// Where the digest's two words lie: the words many writers add to at once.
 pub const DIGEST_LO_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, digest_lo);
 pub const DIGEST_HI_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, digest_hi);
+/// Where its count of values changed lies: the word many writers add to at once.
+pub const CHANGED_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, changed);
+
+/// The change a writer's diff `diff` makes to a runs block's count of values changed, its value's net `was` before
+/// it: one more when the net leaves 0, one less when it comes back.
+pub fn changed_by(was: i32, diff: i32) -> i32 {
+    i32::from(was == 0 && diff != 0) - i32::from(was != 0 && was + diff == 0)
+}
 
 /// The slots of a runs block of `cap` places' value index: at least twice its places, a power of two.
 pub fn runs_slots(cap: usize) -> usize {
@@ -232,7 +242,7 @@ pub fn init_runs(bytes: &mut [u8], shape: &ShapeW, cap: usize) {
         mask: l.mask,
         digest_lo: 0,
         digest_hi: 0,
-        pad: 0,
+        changed: 0,
     };
     set_word(bytes, BODY_AT, h);
 }
@@ -297,7 +307,9 @@ pub fn runs_set_in(bytes: &mut [u8], i: u32, row: &[i64], diff: i32) {
     }
     set_word::<u32>(bytes, h.slot_at as usize + 4 * i as usize, s as u32);
     let net = h.nets_at as usize + 4 * s;
-    set_word::<i32>(bytes, net, word::<i32>(bytes, net) + diff);
+    let was = word::<i32>(bytes, net);
+    set_word::<i32>(bytes, net, was + diff);
+    set_word::<u32>(bytes, CHANGED_AT, word::<u32>(bytes, CHANGED_AT).wrapping_add(changed_by(was, diff) as u32));
     let g = (u64::from(word::<u32>(bytes, DIGEST_HI_AT)) << 32 | u64::from(word::<u32>(bytes, DIGEST_LO_AT))).wrapping_add(pair_digest(d, diff));
     set_word::<u32>(bytes, DIGEST_LO_AT, g as u32);
     set_word::<u32>(bytes, DIGEST_HI_AT, (g >> 32) as u32);

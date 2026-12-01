@@ -293,14 +293,15 @@ fn the_boot_run_on_replicas_moves_only_what_the_host_reads() {
     let (n, bytes) = by.iter().fold((0, 0), |(n, b), m| (n + m.1, b + m.2));
     assert_eq!((n, bytes), (moves, moved), "every move is a host use's, named");
     assert!(by.iter().all(|m| m.0 != "eviction"), "no budget, no eviction: {by:?}");
-    // What may move (measured 2026-12-01 on the M5's Metal, 44 moves, 7.5 MB of 273 MB
+    // What may move (measured 2026-12-01 on the M5's Metal, 62 moves, 7.5 MB of 250 MB
     // placed, 7.3 MB of it the test's own `read`, 112 MB before AD-003's range reads): the answers, counts and control
-    // words the host reads as they leave a run, each a range read of the bytes it reads; its lookups where the
+    // words the host reads as they leave a run, each a range read of the bytes it reads (a step's answer: its runs
+    // blocks' counters, AD-004); its lookups where the
     // relations lie (the names in the atoms by ranges, a probe of a trace's open runs); and the test's own reading of
     // the K-form (`Trace::read`). L1 reads none of its inputs on the host (`DeltaOp::READS_STATES`). Any other use
     // bringing a block back fails here, by its name.
     const MAY_MOVE: [&str; 11] = [
-        "the commit's answer",
+        "a runs block's counters",
         "the run's answer: its asks against its names",
         "the blobs' names",
         "a parts block's answer",
@@ -315,7 +316,7 @@ fn the_boot_run_on_replicas_moves_only_what_the_host_reads() {
     let other: Vec<_> = by.iter().filter(|m| !MAY_MOVE.contains(&m.0)).collect();
     assert!(other.is_empty(), "a host use brought a device's block back: {other:?}");
     // A lookup, an answer, a count or a control word moves the bytes it reads (a range read), not the block's copy.
-    const RANGED: [&str; 7] = ["the commit's answer", "atoms", "a parts block's answer", "k0_pass's docs", "k0_pass", "cache", "a cache's key"];
+    const RANGED: [&str; 7] = ["a runs block's counters", "atoms", "a parts block's answer", "k0_pass's docs", "k0_pass", "cache", "a cache's key"];
     let ranged: u64 = by.iter().filter(|m| RANGED.contains(&m.0)).map(|m| m.2).sum();
     assert!(ranged < 4096, "a host lookup or answer moved {ranged} bytes, more than the bytes it reads: {by:?}");
     // Launches placed on the CPU or the device by a seed: each CPU launch brings what it reads or writes of what the

@@ -377,6 +377,7 @@ UKL_INLINE void delta_begin_runs(Blk r, uint64_t len) {
     U32(r, RUNS_MASK_AT) = (uint32_t)(slots - 1u);
     U32(r, RUNS_DIGEST_LO_AT) = 0u;
     U32(r, RUNS_DIGEST_HI_AT) = 0u;
+    U32(r, RUNS_CHANGED_AT) = 0u;
     U64(r, BODY_AT) = at - BODY_AT;
 }
 

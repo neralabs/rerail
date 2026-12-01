@@ -32,14 +32,14 @@ use crate::relation::{Relation, View};
 
 // The shape's words, its bounds and the δ runs block: the floor's one definition (`rerail_delta_core::runs`).
 pub use rerail_delta_core::runs::{
-    IndexW, MAX_COLS, MAX_IX, MAX_KEY, NONE, RUNS_MAGIC, Runs, RunsHead, ShapeW, begin_runs, init_runs, runs_bytes, runs_cap, runs_claim_in, runs_set_in,
+    CHANGED_AT, CLAIMED_AT, DIGEST_LO_AT, IndexW, MAX_COLS, MAX_IX, MAX_KEY, NONE, RUNS_MAGIC, RUNS_MAGIC_AT, Runs, RunsHead, ShapeW, begin_runs, init_runs, runs_bytes, runs_cap, runs_claim_in, runs_set_in,
 };
 // A layer's format and its reads: the floor's one definition (`rerail_delta_core::layer`).
 pub use rerail_delta_core::layer::{
     COMMITTED, ENC_DICT, ENC_OPEN, ENC_PACKED, ENC_RANGED, IX_BLOOM, IX_FENCES, IX_HASH, IX_ORDER, IX_PERM, IX_PRINTS, LAYER_BODY, LAYER_MAGIC, Layer,
     LayerHead, OPEN, OwnRows, RETAIN_RUN, bloom_key, partition_point,
 };
-use rerail_delta_core::runs::{CLAIMED_AT, NEEDED_AT};
+use rerail_delta_core::runs::NEEDED_AT;
 /// A column's type: its width in the block.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ColType {
@@ -339,7 +339,8 @@ impl<'a> RunsW<'a> {
             s = (s + 1) & mask;
         }
         word(h.slot_at as usize + 4 * i as usize).store(s as u32, Relaxed);
-        word(h.nets_at as usize + 4 * s).fetch_add(diff as u32, Relaxed);
+        let was = word(h.nets_at as usize + 4 * s).fetch_add(diff as u32, Relaxed) as i32;
+        word(rerail_delta_core::runs::CHANGED_AT).fetch_add(rerail_delta_core::runs::changed_by(was, diff) as u32, Relaxed);
         let g = rerail_delta_core::runs::pair_digest(d, diff);
         let lo = word(rerail_delta_core::runs::DIGEST_LO_AT).fetch_add(g as u32, Relaxed);
         let carry = u32::from(lo.checked_add(g as u32).is_none());

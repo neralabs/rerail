@@ -908,6 +908,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("RUNS_MASK_AT", BODY_AT + offset_of!(RunsHead, mask)),
         ("RUNS_DIGEST_LO_AT", BODY_AT + offset_of!(RunsHead, digest_lo)),
         ("RUNS_DIGEST_HI_AT", BODY_AT + offset_of!(RunsHead, digest_hi)),
+        ("RUNS_CHANGED_AT", BODY_AT + offset_of!(RunsHead, changed)),
         ("LAYER_ROWS_AT", BODY_AT + offset_of!(LayerHead, rows)),
         ("LAYER_PARTS_AT", BODY_AT + offset_of!(LayerHead, parts)),
         ("LAYER_GONE_AT", BODY_AT + offset_of!(LayerHead, gone)),

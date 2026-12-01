@@ -165,20 +165,34 @@ impl CacheKey {
         ops.run(dir, op, &[cache], &p, Tiling::WHOLE)
     }
 
-    /// Its key: the host's part mixed with each head's state digest word (none for ∅), in order, each read as its own
-    /// 8 bytes where the head lies.
+    /// Its key: the host's part mixed with each head's state digest (`state_digest`; 0 for ∅), in order.
     pub fn digest(&self, dir: &Directory) -> Result<u64, String> {
-        let at = rerail_blocks::gens::BODY_AT + core::mem::offset_of!(rerail_blocks::layer::LayerHead, state_digest);
         let mut d = self.state;
         for (i, h) in self.heads.iter().enumerate() {
-            let g = match h {
-                Some(h) => u64::from_le_bytes(dir.read_range("a cache's key", *h, at, 8)?.bytes().try_into().expect("a word")),
-                None => 0,
-            };
-            d = rerail_blocks::layer::mix(d ^ g.wrapping_add(i as u64));
+            d = rerail_blocks::layer::mix(d ^ state_digest(dir, *h)?.wrapping_add(i as u64));
         }
         Ok(d)
     }
+}
+
+/// The digest of the state at `head` (`None`: ∅, 0), one set's whatever its members: its newest layer's state digest
+/// word, plus each delta's above it (AD-004: its pairs' digests), each read as its own word where it lies, a delta's
+/// member below by the directory's record of its reference. The sum of a few words, as counters are read: no rows.
+pub fn state_digest(dir: &Directory, head: Option<BlockId>) -> Result<u64, String> {
+    use rerail_blocks::layer::{DIGEST_LO_AT, RUNS_MAGIC, RUNS_MAGIC_AT};
+    const STATE_AT: usize = rerail_blocks::gens::BODY_AT + core::mem::offset_of!(rerail_blocks::layer::LayerHead, state_digest);
+    let (mut d, mut at) = (0u64, head);
+    while let Some(h) = at {
+        let [magic] = dir.words::<1>("a cache's key", h, RUNS_MAGIC_AT)?;
+        if magic as u32 != RUNS_MAGIC {
+            let [g] = dir.words::<1>("a cache's key", h, STATE_AT)?;
+            return Ok(d.wrapping_add(g));
+        }
+        let [g] = dir.words::<1>("a cache's key", h, DIGEST_LO_AT)?;
+        d = d.wrapping_add(g);
+        at = dir.below(h);
+    }
+    Ok(d)
 }
 
 /// A cache block's first capacity, and its reservation (address space only: nothing is resident until written).

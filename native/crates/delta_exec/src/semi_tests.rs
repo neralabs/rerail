@@ -171,7 +171,7 @@ fn replace_rows_changes_each_key_whose_row_differs() {
     let opened = t.open(&mut dir, 4);
     assert_eq!(replace(&reg, &mut dir, None, 3, 1, g, opened).unwrap(), g);
     dir.release(opened);
-    t.commit(&reg, &mut dir, g, crate::op::Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
+    t.consolidate(&reg, &mut dir, g, crate::op::Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
     let g = given(&mut dir, &t, &[[1, 10, 100], [2, 21, 200], [3, 30, 300]]);
     let runs = t.open(&mut dir, 8);
     assert_eq!(replace(&reg, &mut dir, t.head(), 3, 1, g, runs).unwrap(), runs);

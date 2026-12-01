@@ -29,7 +29,7 @@ fn layer(reg: &crate::op::Runner, dir: &mut Directory, n: i64) -> BlockId {
             w.push(&[k % 7, (k * 7919) % 1000, k], 1).unwrap();
         }
     }
-    t.commit(reg, dir, id, Tiling::WHOLE).unwrap().expect("a head")
+    t.consolidate(reg, dir, id, Tiling::WHOLE).unwrap().expect("a head")
 }
 
 fn bytes(dir: &Directory, c: OpCache) -> (usize, usize, u64) {

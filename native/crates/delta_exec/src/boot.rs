@@ -172,13 +172,20 @@ impl DocSet {
         dropped
     }
 
-    /// The set's tape and L1's tape port's asks rolled up at a run's end (`Trace::roll_up_run`, each since its head at
-    /// the run's start), the tape from `tape_was` and the asks from `asks_was` to `asks_now`: where the set was last
-    /// read against the asks at both heads, it is so still at the rolled-up ones (a roll-up changes no state); and the
-    /// asks' answer against the names the run named, at the asks' head.
+    /// The set's tape and L1's tape port's asks folded at a run's end (`Trace::roll_up_run`), the tape from `tape_was`
+    /// and the asks from `asks_was` to `asks_now`: where the set was last read against the asks, each of the two heads
+    /// that was folded is so still at its new head (a fold changes no state); and the asks' answer against the names
+    /// the run named, at the asks' head.
     pub fn rolled_up(&mut self, tape_was: Option<BlockId>, asks_was: Option<BlockId>, asks_now: Option<BlockId>) {
-        if self.covered == Some((asks_was, tape_was)) {
-            self.covered = Some((asks_now, self.tape.head()));
+        // Each head follows its own fold (the same state at a new head): the asks the set was last read against
+        // still cut off, whatever the tape did since.
+        if let Some(c) = self.covered.as_mut() {
+            if c.0 == asks_was {
+                c.0 = asks_now;
+            }
+            if c.1 == tape_was {
+                c.1 = self.tape.head();
+            }
         }
         if let Some(a) = self.asked_at.as_mut().filter(|a| a.0 == asks_was) {
             a.0 = asks_now;
@@ -197,7 +204,7 @@ impl DocSet {
                 bench.dir.release(runs);
                 return Err(e);
             }
-            t.commit(&bench.ops, &mut bench.dir, runs, Tiling::WHOLE)?;
+            t.push(&bench.ops, &mut bench.dir, runs, Tiling::WHOLE)?;
         }
         Ok(())
     }
@@ -289,7 +296,7 @@ impl DocSet {
         Ok(out)
     }
 
-    /// A read's writes committed in one launch (`Trace::commit_wide`): the blobs it housed, the answers and places it
+    /// A read's writes pushed (`Trace::push_wide`, AD-004: no commit): the blobs it housed, the answers and places it
     /// kept, the leaves it read so far (the run's next in runs of their own) and the document set's change `tape`.
     fn commit_read(&mut self, bench: &mut Bench, leaves: &mut LeavesW, tape: Option<BlockId>) -> Result<(), String> {
         let Bench { ops, dir, blobs, .. } = &mut *bench;
@@ -297,7 +304,7 @@ impl DocSet {
         let mut items: Vec<(&mut Trace, BlockId)> = Vec::new();
         let _ = leaves;
         // Each trace's rows: those the host gave (their change `replace_rows`', B6: one wide launch of every trace's)
-        // or those a producer wrote; a runs block nothing began commits nothing (`commit_wide`).
+        // or those a producer wrote; a runs block nothing began holds nothing (`push_wide`).
         let mut traces = [blobs.rows_mut(), &mut w.answers, &mut w.places, &mut w.leaves, &mut self.tape];
         let given = Trace::given_runs_wide(ops, dir, &mut traces)?;
         for (t, g) in traces.into_iter().zip(given) {
@@ -309,7 +316,7 @@ impl DocSet {
         if items.is_empty() {
             return Ok(());
         }
-        Trace::commit_wide(ops, dir, &mut items, Tiling::WHOLE)
+        Trace::push_wide(ops, dir, &mut items, Tiling::WHOLE)?.map_err(|rooms| format!("a read's runs outgrew their room: {rooms:?}"))
     }
 
     /// Every document of the set resident (B§8's `world.tape`: a tape read where the residency holds it), its slabs
@@ -602,16 +609,12 @@ pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms,
                 break;
             }
         }
-        // Its delta read, the run's before is no longer a layer the set needs: its layers rolled up (P§11.4's roll-up,
-        // the document set's), so the next run's before is one head.
+        // Its delta read, the run's before is no longer a member the set needs: the folds due by size (P§11.4's
+        // roll-up, the document set's; AD-004), the kept tape's every delta.
         let (tape_was, asks_was) = (docs.tape.head(), inst.ask_heads());
-        docs.tape.roll_up_run(&bench.ops, &mut bench.dir, last.and_then(|p| p.tape), Tiling::WHOLE)?;
-        inst.roll_up_want(&mut bench.cx(), last.and_then(|p| p.want))?;
-        let since: Vec<Option<BlockId>> = match last {
-            Some(p) => p.asks.clone(),
-            None => vec![None; asks_was.len()],
-        };
-        inst.roll_up_asks(&mut bench.cx(), &since)?;
+        docs.tape.roll_up_run(&bench.ops, &mut bench.dir, Tiling::WHOLE)?;
+        inst.roll_up_want(&mut bench.cx())?;
+        inst.roll_up_asks(&mut bench.cx())?;
         let t = L1Ports::TAPE.index();
         docs.rolled_up(tape_was, asks_was[t], inst.ask_heads()[t]);
         let doc = doc.ok_or("l0 was not asked")?;
@@ -625,6 +628,13 @@ pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms,
     // An execution ended: the residency drops everything `DROP_AFTER` from now, unless another run comes first.
     bench.dir.executed();
     let (doc, work, count) = ran?;
+    // Kept: every kept trace's deltas folded, so its pins name layers in kept files (AD-004).
+    if bench.dir.lasting() == crate::dir::PLACE_KEPT {
+        let w = &mut docs.world;
+        let mut kept: Vec<&mut Trace> = vec![&mut docs.tape, &mut w.leaves, &mut w.answers, &mut w.places, bench.blobs.rows_mut()];
+        kept.extend(inst.traces_mut());
+        Trace::fold_kept(&bench.ops, &mut bench.dir, &mut kept, Tiling::WHOLE)?;
+    }
     let pins = Pins { tape: docs.tape.head(), outs: inst.heads(), atoms: Global { block: globals.0, count }, world: docs.world.heads(), blobs: bench.blobs.head(), want: inst.want.head(), asks: inst.ask_heads() };
     if bench.dir.lasting() == crate::dir::PLACE_KEPT {
         let id = pins.keep(&bench.ops, &mut bench.dir)?;

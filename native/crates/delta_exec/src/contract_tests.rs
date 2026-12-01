@@ -66,7 +66,7 @@ fn the_reference_is_both_sides_run_and_diffed() {
         let pin = dir.runs_pin(id, t.shape(), "test").unwrap();
         pairs.iter().for_each(|(r, d)| assert!(RunsW::new(&pin).push(r, *d).is_some()));
         drop(pin);
-        t.commit(&reg, dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()
+        t.consolidate(&reg, dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()
     };
     let h1 = commit(&mut dir, &mut t, &[(vec![1, 10], 1), (vec![2, 20], 1), (vec![3, 30], 1)]);
     let h2 = commit(&mut dir, &mut t, &[(vec![1, 10], -1), (vec![4, 40], 1), (vec![6, 60], 1)]);
@@ -87,7 +87,7 @@ fn an_identity_run_is_its_checks_alone() {
         let pin = dir.runs_pin(id, t.shape(), "test").unwrap();
         assert!(RunsW::new(&pin).push(&[1, 10], 1).is_some());
     }
-    let h = t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
+    let h = t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
     let mut cx = Cx { ops: &reg, dir: &mut dir, blobs: &crate::files::BlobRows::new() };
     let mut inst = Instance::new(&Toy(Flaw::None), cx.dir).unwrap();
     inst.step(&Toy(Flaw::None), &mut cx, &[(&t, None, Some(h))], &[], None).unwrap();
