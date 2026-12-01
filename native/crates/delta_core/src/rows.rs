@@ -10,6 +10,7 @@
 //! Appending: a writer claims rows with one atomic add on `len`. Chunks are made by `reserve` (under the
 //! relation's lock on the host; between passes for a GPU), never while a kernel writes.
 
+use crate::col::census;
 use crate::flat::RelSpan;
 use crate::structure;
 use core::sync::atomic::{AtomicI64, AtomicU32, Ordering::*};
@@ -100,6 +101,7 @@ impl ColDir {
             return sealed.get(place);
         }
         let p = self.at(min_log, i);
+        census::note(census::Read::Raw(self as *const _ as usize, self.raw_kind(), census::SINGLE, 1));
         // SAFETY: the row's value in its chunk, aligned to the column's width (the caller's); its run in the table
         // the column was given (`Rows::set_runs`).
         unsafe {
@@ -172,7 +174,23 @@ impl ColDir {
     pub fn sealed(&self, k: usize) -> Option<&crate::col::IntCol> {
         let off = self.chunk[k].load(Relaxed);
         // SAFETY: a sealed chunk's offset (less its tag) is its `IntCol`'s from this directory, in the same block.
-        (off & SEALED != 0).then(|| unsafe { &*core::ptr::from_ref(self).cast::<u8>().offset((off & !SEALED) as isize).cast::<crate::col::IntCol>() })
+        let got = (off & SEALED != 0).then(|| unsafe { &*core::ptr::from_ref(self).cast::<u8>().offset((off & !SEALED) as isize).cast::<crate::col::IntCol>() });
+        if got.is_some() {
+            census::note(census::Read::Via(self as *const _ as usize));
+        }
+        got
+    }
+
+    /// Its chunks not sealed as the read census counts them (`census::RAW4` ...).
+    #[inline(always)]
+    fn raw_kind(&self) -> usize {
+        if self.width != 4 {
+            census::RAW8
+        } else if self.has_runs() {
+            census::RAW4_RUNS
+        } else {
+            census::RAW4
+        }
     }
 
     /// Whether the column holds low bits under key runs.
@@ -200,6 +218,39 @@ pub unsafe fn put_run(t: *mut u32, k: usize, first: u32, high: u32) {
         *t.add(2 + 2 * k) = first;
         *t.add(3 + 2 * k) = high;
     }
+}
+
+/// The leading ids of `ids` (at most `out.len()`) in `first..first + len`, each one's place (`id - first + add`)
+/// into `out`; how many. Eight at a time (one compare of all eight and one subtract, NEON's or AVX's), then one at a
+/// time where the eight do not all lie in it: a reader of ids (a probe's candidates, mostly ascending in one chunk
+/// or part) pays a compare and a subtract a row, not a chunk's search each.
+#[inline(always)]
+pub fn places_in(ids: &[u32], first: u32, len: u32, add: u32, out: &mut [u32]) -> usize {
+    let max = ids.len().min(out.len());
+    let mut n = 0;
+    while n + 8 <= max {
+        let b: &[u32; 8] = ids[n..n + 8].try_into().expect("eight ids");
+        let o: &mut [u32; 8] = (&mut out[n..n + 8]).try_into().expect("eight places");
+        let mut all = true;
+        for j in 0..8 {
+            let d = b[j].wrapping_sub(first);
+            all &= d < len;
+            o[j] = d.wrapping_add(add);
+        }
+        if !all {
+            break;
+        }
+        n += 8;
+    }
+    while n < max {
+        let d = ids[n].wrapping_sub(first);
+        if d >= len {
+            break;
+        }
+        out[n] = d.wrapping_add(add);
+        n += 1;
+    }
+    n
 }
 
 /// Rows chunk `s` holds.
@@ -254,16 +305,10 @@ impl ColRead {
                 i += 1;
                 continue;
             };
-            places[0] = place as u32;
-            let mut n = 1;
-            while i + n < ids.len() && n < places.len() {
-                let (c, p) = chunk_of(ids[i + n], self.min_log);
-                if c != chunk {
-                    break;
-                }
-                places[n] = p as u32;
-                n += 1;
-            }
+            // The chunk's rows, `first..first + len`: the ids after in it found by a compare each, not its search.
+            let first = ids[i] - place as u32;
+            let len = chunk_rows(chunk, self.min_log).min(u64::from(u32::MAX)) as u32;
+            let n = places_in(&ids[i..], first, len, 0, &mut places);
             sealed.gather(&places[..n], &mut out[i..i + n]);
             i += n;
         }
@@ -305,13 +350,22 @@ impl ColRead {
         while i < hi {
             let (chunk, place) = chunk_of(i, self.min_log);
             let n = ((chunk_rows(chunk, self.min_log) - place as u64).min(u64::from(hi - i))) as usize;
-            // A sealed chunk's values by its encoding, as `get` reads them (decision 0622).
+            // A sealed chunk's values by its encoding (decision 0622), decoded a window at a time
+            // (`IntCol::read_range`): its kind resolved once a window, not a call a value.
             if let Some(sealed) = d.sealed(chunk) {
-                (place..place + n).for_each(|k| f(sealed.get(k)));
+                let mut buf = [0i64; 256];
+                let mut q = place;
+                while q < place + n {
+                    let m = (place + n - q).min(buf.len());
+                    sealed.read_range(q, &mut buf[..m]);
+                    buf[..m].iter().for_each(|&v| f(v));
+                    q += m;
+                }
                 i += n as u32;
                 continue;
             }
             let p = d.at(self.min_log, i);
+            census::note(census::Read::Raw(d as *const _ as usize, d.raw_kind(), census::RANGE, n));
             // SAFETY: as above: `n` rows of the chunk from row `i`, at the column's width.
             unsafe {
                 if self.width == 4 && signed {
@@ -476,9 +530,10 @@ impl Rows {
             let len = (chunk_rows(k, self.min_log).min(end - first) as usize) - place;
             let o = &mut out[done..done + len];
             if let Some(sealed) = d.sealed(k) {
-                sealed.dec().fill(place, o);
+                sealed.read_range(place, o);
             } else {
                 let (_, _, p) = self.chunk_raw(c, k, end).expect("a reserved row's chunk");
+                census::note(census::Read::Raw(d as *const _ as usize, d.raw_kind(), census::RANGE, len));
                 if d.width == 4 {
                     // SAFETY: the chunk holds its rows' 4-byte values from `p`, `place + len` of them reserved.
                     let s = unsafe { core::slice::from_raw_parts((p as *const u32).add(place), len) };

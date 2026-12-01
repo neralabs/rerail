@@ -17,6 +17,16 @@ impl RowData for Rows {
     fn value(&self, id: u32, _k: usize, c: usize) -> i64 {
         Rows::get(self, id, c)
     }
+    /// A column's range where it lies (`Rows::read_range`), a chunk at a time.
+    #[inline]
+    fn values(&self, lo: u32, _k: usize, c: usize, out: &mut [i64]) {
+        Rows::read_range(self, c, lo, out)
+    }
+    /// Ids' values in a column where they lie (`Rows::gather`), a part found once for a run of them.
+    #[inline]
+    fn gathered(&self, ids: &[u32], _k: usize, c: usize, out: &mut [i64]) {
+        Rows::gather(self, c, ids, out)
+    }
     fn home(&self) -> Option<Home> {
         Rows::home(self)
     }

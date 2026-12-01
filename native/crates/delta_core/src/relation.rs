@@ -362,6 +362,45 @@ pub struct IndexRoom {
     pub from: u32,
 }
 
+/// An index's buckets as `group_marked` reads them, its fields read once (`Relation::buckets_marked`).
+#[derive(Clone, Copy)]
+pub struct Buckets<'a> {
+    offs: &'a [u32],
+    rows: &'a [u32],
+    marks: &'a [u32],
+    mask: u64,
+}
+
+impl<'a> Buckets<'a> {
+    /// `group_marked`: the rows of hash `h`'s bucket and their marks (empty where the index keeps none).
+    #[inline(always)]
+    pub fn group(&self, h: u64) -> (&'a [u32], &'a [u32]) {
+        if self.offs.is_empty() {
+            return (&[], &[]);
+        }
+        let b = (h & self.mask) as usize;
+        let (lo, hi) = (self.offs[b] as usize, self.offs[b + 1] as usize);
+        (&self.rows[lo..hi], if self.marks.is_empty() { &[] } else { &self.marks[lo..hi] })
+    }
+
+    /// `Relation::group_of_tag`: hash `h`'s bucket's rows whose place's tag is the key's, each given to `f` (every
+    /// row where the index keeps no marks).
+    #[inline(always)]
+    pub fn group_of_tag(&self, h: u64, mut f: impl FnMut(u32)) {
+        let (rows, marks) = self.group(h);
+        if marks.is_empty() {
+            rows.iter().for_each(|&r| f(r));
+            return;
+        }
+        let tag = mark_tag(h);
+        for (&r, &m) in rows.iter().zip(marks) {
+            if m & !MARK_SAME == tag {
+                f(r);
+            }
+        }
+    }
+}
+
 impl Relation {
     /// Whether its base lies in another block (`try_link`).
     #[inline]
@@ -563,6 +602,15 @@ impl Relation {
         let marks = ix.marks.as_slice();
         let marks = if marks.len() == ix.rows.len() { &marks[lo..hi] } else { &[] };
         (&ix.rows.as_slice()[lo..hi], marks)
+    }
+
+    /// Index `i`'s buckets resolved once (`Buckets`): a probe of many keys reads each key's bucket with the index's
+    /// fields in registers, not loaded again from the index a key (`group_marked`'s, the joins' 1.6%).
+    #[inline]
+    pub fn buckets_marked(&self, i: usize) -> Buckets<'_> {
+        let ix = self.index_at(i);
+        let (offs, rows, marks) = (ix.offs.as_slice(), ix.rows.as_slice(), ix.marks.as_slice());
+        Buckets { offs, rows, marks: if marks.len() == rows.len() { marks } else { &[] }, mask: ix.mask }
     }
 
     /// `group`'s rows whose place's tag is the key's (`Index::marks`, decision 0671: `mark_tag` of `h`), each given

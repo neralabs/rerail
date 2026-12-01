@@ -190,6 +190,15 @@ impl<'a> Data<'a> {
             Data::View(v) => v.src.value(p as usize, v.cols[c]),
         }
     }
+    /// Column `c` of the rows at places `ps` into `out`: a relation's rows (`Data::Rows`) gathered where they lie
+    /// (`Rows::gather`: a part, a chunk and a column's kind resolved once a run of them), the rest as `get` reads each.
+    #[inline]
+    fn gather(&self, ps: &[u32], c: usize, out: &mut [i64]) {
+        match self {
+            Data::Rows(r) => r.gather(c, ps, out),
+            _ => out.iter_mut().zip(ps).for_each(|(o, &p)| *o = self.get(p, c)),
+        }
+    }
 }
 
 /// Which rows of a relation are dead, as its walk reads them (`cands::Rows::dead`).
@@ -316,17 +325,20 @@ impl RelRows for Scanned<'_> {
         }
         if let Some(p) = &self.pairs {
             let (data, ids, c) = if c >= RIGHT { (&p.right, &p.rids, c - RIGHT) } else { (&self.data, &p.lids, c) };
-            for (o, &id) in out.iter_mut().zip(&ids[at as usize..]) {
-                *o = data.get(id, c);
-            }
+            // The matches' rows: a component relation's gathered where they lie (each was a `get`).
+            let ids = &ids[at as usize..];
+            let m = out.len().min(ids.len());
+            data.gather(&ids[..m], c, &mut out[..m]);
             return;
         }
         match (&self.data, &self.ids) {
             (Data::Rows(r), None) => r.read_range(c, self.lo + at, out),
+            // A list of ids (a scan's rows in an order, `Held::ids`): gathered where they lie (`Rows::gather`, a part
+            // found once for a run of them), not a `get` each.
             (Data::Rows(r), Some(ids)) => {
-                for (o, &id) in out.iter_mut().zip(&ids[at as usize..]) {
-                    *o = r.get(id, c);
-                }
+                let ids = &ids[at as usize..];
+                let m = out.len().min(ids.len());
+                r.gather(c, &ids[..m], &mut out[..m]);
             }
             // A whole view's source's relation in a block: its column's rows read where they lie, a chunk at a time.
             (Data::Block(v, b), None) if v.whole() && !b.relation().continues() => b.relation().rows.read_range(v.cols[c], self.lo + at, out),
@@ -496,8 +508,10 @@ impl Ordered<'_> {
                 *h = rerail_blocks::mix(*h, x);
             }
         }
+        // The index's buckets resolved once for the keys (`Buckets`), not its fields loaded again a key.
+        let buckets = rel.buckets_marked(i);
         for (j, &h) in hs[..n].iter().enumerate() {
-            rel.group_of_tag(i, h, |id| {
+            buckets.group_of_tag(h, |id| {
                 if !(self.some_dead && self.dead.of(id)) {
                     spans.push((j as u16, id, id + 1));
                 }
@@ -515,9 +529,10 @@ impl Ordered<'_> {
                 *h = rerail_blocks::mix(*h, x);
             }
         }
+        let buckets = rel.buckets_marked(i);
         for (j, &h) in hs[..n].iter().enumerate() {
             let mut held = false;
-            rel.group_of_tag(i, h, |r| held = held || cols.iter().enumerate().all(|(q, &c)| self.data.get(r, c) == kv[q * CHUNK + j]));
+            buckets.group_of_tag(h, |r| held = held || cols.iter().enumerate().all(|(q, &c)| self.data.get(r, c) == kv[q * CHUNK + j]));
             if held {
                 spans.push((j as u16, 0, 1));
             }

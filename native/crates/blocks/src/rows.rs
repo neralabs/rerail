@@ -11,7 +11,7 @@ use crate::block::{Block, PAGE};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering::*;
 // The format and its reads: the floor's one definition (`rerail_delta_core::rows`).
-pub use rerail_delta_core::rows::{ColDir, ColRead, DIRS, I32, MIN_LOG, Rows, SEALED, SIGNED, capacity, chunk_first, chunk_of, chunk_rows, put_run};
+pub use rerail_delta_core::rows::{ColDir, ColRead, DIRS, I32, MIN_LOG, Rows, SEALED, SIGNED, capacity, chunk_first, chunk_of, chunk_rows, places_in, put_run};
 use rerail_delta_core::rows::sealed_bytes;
 
 
@@ -223,6 +223,7 @@ impl RowsW for Rows {
                 let p = unsafe { (d as *const ColDir as *const u8).offset(old as isize) };
                 let rel = block.ptr::<u8>(at) as isize as i64 - d as *const ColDir as isize as i64;
                 d.chunk[k].store(rel | SEALED, Release);
+                crate::col::reads::sealed_in(block.ptr::<u8>(at) as usize, d as *const ColDir as usize);
                 block.free_chunk(block.offset_of(p), held);
                 raw += held;
                 sealed += bytes;
@@ -367,7 +368,11 @@ mod tests {
             // Rows read a batch at a time (`ColRead::gather`): scattered, in order with repeats, across chunks' ends.
             let scattered: Vec<u32> = (0..700u32).map(|i| i.wrapping_mul(2_654_435_761) % n).collect();
             let ordered: Vec<u32> = (0..700u32).map(|i| (i / 2) * 71 % n).collect();
-            for ids in [scattered, ordered, vec![n - 1, 0, n - 1]] {
+            // Rows in turn across chunks' ends (`places_in`, eight at a time), and in turn but for one.
+            let across: Vec<u32> = (60..60 + 3_000u32.min(n - 60)).collect();
+            let mut but_one = across.clone();
+            but_one[17] = n - 1;
+            for ids in [scattered, ordered, vec![n - 1, 0, n - 1], across, but_one] {
                 let mut got = vec![0i64; ids.len()];
                 r.gather(&ids, &mut got);
                 for (&id, &g) in ids.iter().zip(&got) {
@@ -470,6 +475,49 @@ mod tests {
         }
         let past = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { rows.put(s, 0, i64::from(i32::MAX) + 1) }));
         assert!(past.is_err(), "a value past 32 signed bits is refused");
+    }
+
+    /// Measurement (`--ignored`, the profiling profile): a chunk not sealed read a value at a time at random, through
+    /// the column's reader (`ColRead::get`: its chunk found, its sealing checked, its value read) and through
+    /// `Rows::get`, beside a plain array of the same values; 4- and 8-byte columns, 1 M rows.
+    #[test]
+    #[ignore]
+    fn raw_read_costs() {
+        let block = Block::anon(kind::FACTS, 256 << 20).with_free_list();
+        let lock = Mutex::new(());
+        let rows: &Rows = unsafe { &*block.alloc_t::<Rows>(1) };
+        unsafe { Rows::init(rows as *const Rows as *mut Rows, &block, &[4, 8], MIN_LOG) };
+        let n = 1u32 << 20;
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let vals: Vec<i64> = (0..n).map(|_| (rnd() % (1 << 30)) as i64).collect();
+        let s = rows.claim(&block, &lock, n);
+        for (i, &v) in vals.iter().enumerate() {
+            unsafe { rows.put(s + i as u32, 0, v) };
+            unsafe { rows.put(s + i as u32, 1, v) };
+        }
+        let at: Vec<u32> = (0..n).map(|_| (rnd() % u64::from(n)) as u32).collect();
+        let time = |f: &dyn Fn() -> i64| -> f64 {
+            let mut best = f64::MAX;
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                std::hint::black_box(f());
+                best = best.min(t.elapsed().as_nanos() as f64 / at.len() as f64);
+            }
+            best
+        };
+        for c in 0..2 {
+            let r = rows.reader(c);
+            let read = time(&|| at.iter().map(|&i| r.get(i)).fold(0, i64::wrapping_add));
+            let get = time(&|| at.iter().map(|&i| rows.get(i, c)).fold(0, i64::wrapping_add));
+            let plain = time(&|| at.iter().map(|&i| vals[i as usize]).fold(0, i64::wrapping_add));
+            println!("raw {} bytes: ColRead::get {read:.2} ns, Rows::get {get:.2} ns, a plain array {plain:.2} ns a value", [4, 8][c]);
+        }
     }
 
     /// A column under key runs (an axis's node ids: each document's key over its nodes' low bits) reads as its

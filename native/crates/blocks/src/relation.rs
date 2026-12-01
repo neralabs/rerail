@@ -28,7 +28,7 @@ use crate::key_hash;
 pub use rerail_delta_core::hash::row_digest;
 pub use rerail_delta_core::relation::leading;
 pub use rerail_delta_core::relation::{
-    ADDED, ADDED_INDEXES, ALIASED, CONTINUES, ColStats, DEAD, DELTA, FAR_BASE, FILTER, FILTER_BITS, FROZEN, HASHED, Index, IndexRoom, Known, MARK_REACH,
+    ADDED, ADDED_INDEXES, ALIASED, Buckets, CONTINUES, ColStats, DEAD, DELTA, FAR_BASE, FILTER, FILTER_BITS, FROZEN, HASHED, Index, IndexRoom, Known, MARK_REACH,
     MARK_SAME, MAX_KEY, NO_BLOCK, NODE_BITS, NODE_ROWS, NodeGroup, NodeHead, NodeIndex, ORDER, ORDER_ROWS, REWRITTEN, Relation, fill_marks,
     index_rows_bytes, mark_tag, node_low, node_place,
 };

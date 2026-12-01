@@ -7,7 +7,7 @@ description = "Spike for decision 0266: blocks holding nested, self-relative str
 
 [features]
 # The tests' shared object for reads outside a run (decision 0442).
-test-hooks = ["rerail-context/test-hooks"]
+test-hooks = ["rerail-context/test-hooks", "rerail-delta-core/census"]
 
 [dependencies]
 rerail-context = { path = "../context" }

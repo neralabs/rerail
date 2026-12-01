@@ -460,6 +460,9 @@ impl Scan {
         let ngroups = n.div_ceil(GROUP);
         let (gb, eb) = (bits_for((self.ghi as i128 - self.lo as i128) as u64), WIDTH_BITS + bits_for(self.gbits as u64));
         let groups = (self.gbits / 64 + 2, words(ngroups, gb) + words(ngroups, eb));
+        // A column sealed for reads (`RUNS_FOR_READS`) takes `GROUPS` (three loads a value, two dependent: about three
+        // times `PACK`'s read) only where it takes under half `PACK`'s words: its reads weighed against its size.
+        let groups = if max_runs == RUNS_FOR_READS && (groups.0 + groups.1) * 2 > pack { (usize::MAX / 4, usize::MAX / 4) } else { groups };
         let best = pack.min(runs.0 + runs.1).min(self.line.0).min(groups.0 + groups.1);
         Sizes { s: *self, done: None, bits, pack, rbits, runs, gb, eb, groups, best }
     }

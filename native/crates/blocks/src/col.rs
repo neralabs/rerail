@@ -28,6 +28,390 @@ pub use rerail_delta_core::col::{CONST, DICT, Dec, GROUPS, IntCol, LINE, PACK, R
 // The encoder: the floor's (*Flat Views and Lifecycles* step 4).
 pub use rerail_delta_core::flat::encode::{CHUNK, Choice, Line, RUNS_FOR_READS, Stats, Vals, each_in};
 use rerail_delta_core::flat::encode::{self as enc, Pieces, Serial};
+use rerail_delta_core::col::{GROUP, WIDTH_BITS, rd_bit};
+
+/// Measurement aid: every read of a column's values, counted by the kind it reads (a sealed chunk's `IntCol` tag, or
+/// a chunk not sealed: 4 bytes, 4 bytes under key runs, 8 bytes) and by how (a value alone, a gather's values, a
+/// range's values, a search), with each gather's size. Counted only in builds with `test-hooks` and only while `ON`
+/// (the lab's `RERAIL_COUNT_READS`): one relaxed load a read otherwise.
+pub mod reads {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    pub static ON: AtomicBool = AtomicBool::new(false);
+    /// The census switched on or off: `ON`, and the floor's hook (`rerail_delta_core::col::census`) that tells it the
+    /// columns' reads, which are the floor's (`IntCol`'s and `ColDir`'s).
+    pub fn count(on: bool) {
+        ON.store(on, Relaxed);
+        rerail_delta_core::col::census::set(on.then_some(sealed as rerail_delta_core::col::census::Hook));
+    }
+    /// A read, as the floor's hook tells it.
+    fn sealed(r: rerail_delta_core::col::census::Read<'_>) {
+        use rerail_delta_core::col::census::Read;
+        match r {
+            Read::Sealed(c, how, n) => {
+                let (at, kind) = (c as *const super::IntCol as usize, c.tag as usize);
+                if how == GATHER {
+                    gathered_at(at, kind, n, || Some(super::chunk_stats(c)));
+                } else {
+                    note_at(at, kind, how, n, || Some(super::chunk_stats(c)));
+                }
+            }
+            Read::Raw(at, kind, how, n) => note_at(at, kind, how, n, || None),
+            Read::Via(dir) => via(dir),
+        }
+    }
+    /// The kinds: the six tags, then a chunk not sealed.
+    pub const KINDS: [&str; 9] = ["const", "pack", "runs", "line", "groups", "dict", "raw 4 bytes", "raw 4 bytes + runs", "raw 8 bytes"];
+    pub use rerail_delta_core::col::census::{RAW4, RAW4_RUNS, RAW8};
+    /// How: [values read alone, gathers, values gathered, ranges, values in ranges, searches].
+    pub const HOW: [&str; 6] = ["single values", "gathers", "values gathered", "ranges", "values in ranges", "searches"];
+    pub use rerail_delta_core::col::census::{GATHER, RANGE, SEARCH, SINGLE};
+    /// A gather's places: 1, 2, 3–8, 9–64, 65 or more.
+    pub const SIZES: [&str; 5] = ["1", "2", "3-8", "9-64", "65+"];
+    static COUNTS: [[AtomicU64; 6]; 9] = [const { [const { AtomicU64::new(0) }; 6] }; 9];
+    static GATHERS: [[AtomicU64; 5]; 9] = [const { [const { AtomicU64::new(0) }; 5] }; 9];
+
+    /// `n` values of kind `kind` read `how` (`SINGLE`, `RANGE`, `SEARCH`: a search counts once).
+    #[inline(always)]
+    pub fn note(kind: usize, how: usize, n: usize) {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            if how == RANGE {
+                COUNTS[kind][RANGE].fetch_add(1, Relaxed);
+                COUNTS[kind][RANGE + 1].fetch_add(n as u64, Relaxed);
+            } else {
+                COUNTS[kind][how].fetch_add(n as u64, Relaxed);
+            }
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = (kind, how, n);
+    }
+    /// A gather of `n` places of kind `kind`.
+    #[inline(always)]
+    pub fn gathered(kind: usize, n: usize) {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            COUNTS[kind][GATHER].fetch_add(1, Relaxed);
+            COUNTS[kind][GATHER + 1].fetch_add(n as u64, Relaxed);
+            let b = match n { 0..=1 => 0, 2 => 1, 3..=8 => 2, 9..=64 => 3, _ => 4 };
+            GATHERS[kind][b].fetch_add(1, Relaxed);
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = (kind, n);
+    }
+    /// The counts since the last take (zeroed): [kind][how], and [kind][gather size].
+    pub fn take() -> ([[u64; 6]; 9], [[u64; 5]; 9]) {
+        let mut c = [[0; 6]; 9];
+        let mut g = [[0; 5]; 9];
+        for k in 0..9 {
+            for h in 0..6 {
+                c[k][h] = COUNTS[k][h].swap(0, Relaxed);
+            }
+            for b in 0..5 {
+                g[k][b] = GATHERS[k][b].swap(0, Relaxed);
+            }
+        }
+        (c, g)
+    }
+    /// A chunk's reads and what its values are, by the chunk's address (its `IntCol`, or its column's `ColDir` for
+    /// a column's chunks not sealed): `RERAIL_COUNT_READS`' census, a lock a read (a measurement, never timed).
+    #[derive(Clone, Default, Debug)]
+    pub struct Per {
+        pub kind: usize,
+        pub how: [u64; 6],
+        /// The `ColDir` of a sealed chunk (`sealed_in`); its own address for a raw column.
+        pub coldir: usize,
+        pub stats: Option<super::ChunkStats>,
+        /// What the reads were for (`within`).
+        pub what: usize,
+    }
+    #[cfg(feature = "test-hooks")]
+    pub(crate) static PER: std::sync::Mutex<Option<std::collections::HashMap<usize, Per>>> = std::sync::Mutex::new(None);
+    /// Census entries whose address was used again (a chunk freed, another sealed there): kept apart.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) static RETIRED: std::sync::Mutex<Vec<Per>> = std::sync::Mutex::new(Vec::new());
+    /// Each column's name (`ColDir` address → relation and column), given before the report (`name_col`).
+    #[cfg(feature = "test-hooks")]
+    static NAMES: std::sync::Mutex<Option<std::collections::HashMap<usize, (String, usize)>>> = std::sync::Mutex::new(None);
+    /// Each sealed chunk's column, given as it is sealed.
+    #[cfg(feature = "test-hooks")]
+    static SEALED: std::sync::Mutex<Option<std::collections::HashMap<usize, usize>>> = std::sync::Mutex::new(None);
+
+    /// A chunk sealed at `col` (its `IntCol`) in column `dir`: a census entry at that address is another chunk's.
+    pub fn sealed_in(col: usize, dir: usize) {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            SEALED.lock().unwrap().get_or_insert_with(Default::default).insert(col, dir);
+            let mut per = PER.lock().unwrap();
+            let per = per.get_or_insert_with(Default::default);
+            for what in 0..4 {
+                if let Some(old) = per.remove(&(col ^ (what << 60))) {
+                    RETIRED.lock().unwrap().push(old);
+                }
+            }
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = (col, dir);
+    }
+    #[cfg(feature = "test-hooks")]
+    thread_local! {
+        /// The column whose sealed chunk was last found (`ColDir::sealed`): the chunk's column, for its census.
+        static VIA: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// What the reads are for (`within`): 0 the joins' own, 1 a dedup check of a held row.
+        static FOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    /// Reads until the guard drops counted as for `what` (2: an order built, 3: a wave settled), as `within`.
+    pub fn tag(what: usize) -> Tag {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            return Tag(Some(FOR.replace(what)));
+        }
+        let _ = what;
+        Tag(None)
+    }
+    /// `tag`'s guard: the reads' purpose before it, put back as it drops.
+    pub struct Tag(Option<usize>);
+    impl Drop for Tag {
+        fn drop(&mut self) {
+            #[cfg(feature = "test-hooks")]
+            if let Some(old) = self.0 {
+                FOR.set(old);
+            }
+        }
+    }
+    /// Reads inside `f` are counted as for `what` (1: a dedup check), apart from the others of their chunk.
+    #[inline(always)]
+    pub fn within<T>(what: usize, f: impl FnOnce() -> T) -> T {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            let old = FOR.replace(what);
+            let r = f();
+            FOR.set(old);
+            return r;
+        }
+        let _ = what;
+        f()
+    }
+    /// A sealed chunk of column `dir` found, to be read.
+    #[inline(always)]
+    pub fn via(dir: usize) {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            VIA.set(dir);
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = dir;
+    }
+    /// Column `dir` is column `c` of `rel`.
+    pub fn name_col(dir: usize, rel: &str, c: usize) {
+        #[cfg(feature = "test-hooks")]
+        NAMES.lock().unwrap().get_or_insert_with(Default::default).insert(dir, (rel.to_string(), c));
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = (dir, rel, c);
+    }
+    /// `n` values of the chunk at `at` (kind `kind`) read `how`; `stats` makes its stats at its first read.
+    #[inline(always)]
+    pub fn note_at(at: usize, kind: usize, how: usize, n: usize, stats: impl FnOnce() -> Option<super::ChunkStats>) {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            note(kind, how, n);
+            note_per(at, kind, how, n, stats);
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = (at, kind, how, n, stats);
+    }
+    /// A gather of `n` places of the chunk at `at`.
+    #[inline(always)]
+    pub fn gathered_at(at: usize, kind: usize, n: usize, stats: impl FnOnce() -> Option<super::ChunkStats>) {
+        #[cfg(feature = "test-hooks")]
+        if ON.load(Relaxed) {
+            gathered(kind, n);
+            note_per(at, kind, GATHER, n, stats);
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = (at, kind, n, stats);
+    }
+    #[cfg(feature = "test-hooks")]
+    #[inline(never)]
+    fn note_per(at: usize, kind: usize, how: usize, n: usize, stats: impl FnOnce() -> Option<super::ChunkStats>) {
+        let what = FOR.get();
+        let kind_traced = if kind >= RAW4 { true } else { std::env::var("RERAIL_COUNT_READS_TRACE_KINDS").is_ok_and(|v| v.split(',').any(|x| x.trim() == kind.to_string())) };
+        if kind_traced && std::env::var("RERAIL_COUNT_READS_TRACE").is_ok_and(|v| v.split(',').any(|x| x.trim() == what.to_string())) {
+            trace_sample(what * 16 + kind, n);
+        }
+        let mut per = PER.lock().unwrap();
+        let e = per.get_or_insert_with(Default::default).entry(at ^ (what << 60)).or_insert_with(|| {
+            // A sealed chunk's column: the one it was just found through, else the one it was sealed in.
+            let coldir = if stats_is_sealed(kind) { VIA.get() } else { 0 };
+            let coldir = if coldir != 0 { coldir } else { SEALED.lock().unwrap().as_ref().and_then(|m| m.get(&at).copied()).unwrap_or(at) };
+            Per { kind, how: [0; 6], coldir, stats: stats(), what }
+        });
+        match how {
+            GATHER => {
+                e.how[GATHER] += 1;
+                e.how[GATHER + 1] += n as u64;
+            }
+            RANGE => {
+                e.how[RANGE] += 1;
+                e.how[RANGE + 1] += n as u64;
+            }
+            _ => e.how[how] += n as u64,
+        }
+    }
+    #[cfg(feature = "test-hooks")]
+    fn stats_is_sealed(kind: usize) -> bool {
+        kind < RAW4
+    }
+    /// One in 2,000 untagged raw reads: its call chain's setfix frames, counted (`report_traces`).
+    #[cfg(feature = "test-hooks")]
+    static TRACES: std::sync::Mutex<Option<(u64, std::collections::HashMap<String, u64>)>> = std::sync::Mutex::new(None);
+    #[cfg(feature = "test-hooks")]
+    fn trace_sample(what: usize, n: usize) {
+        let mut t = TRACES.lock().unwrap();
+        let t = t.get_or_insert_with(Default::default);
+        t.0 += n as u64;
+        if t.0 < 2000 {
+            return;
+        }
+        t.0 = 0;
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        let frames: Vec<String> = bt.lines().map(str::trim).filter(|l| l.contains(": ") && !l.starts_with("at ")).filter_map(|l| l.split_once(": ").map(|(_, f)| f.to_string()))
+            .filter(|f| f.contains("setfix") || f.contains("facts::rows"))
+            .map(|f| { let mut d = 0; f.chars().filter(|&c| { if c == '<' { d += 1 } let keep = d == 0; if c == '>' { d -= 1 } keep && c != '>' }).collect::<String>() })
+            .map(|f| f.replace("rerail_setfix::code_rule_dsl::logic::native::setfix::", "").replace("rerail_facts_base::code_rule_dsl::facts::", ""))
+            .filter(|f| !f.starts_with("{{closure}}") || true)
+            .take(6).collect();
+        *t.1.entry(format!("[{} {}] {}", what / 16, KINDS[what % 16], frames.join(" <- "))).or_insert(0) += 2000;
+    }
+    /// The sampled call chains of untagged raw reads, most first (cleared).
+    pub fn report_traces() -> String {
+        #[cfg(feature = "test-hooks")]
+        {
+            let (_, m) = TRACES.lock().unwrap().take().unwrap_or_default();
+            let mut v: Vec<_> = m.into_iter().collect();
+            v.sort_by_key(|x| std::cmp::Reverse(x.1));
+            v.iter().take(30).map(|(f, n)| format!("      trace ~{n}: {f}\n")).collect()
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        {
+            String::new()
+        }
+    }
+    /// The census since the last take, a line a relation's column and kind: its chunks, values, bytes, reads, and
+    /// its values' shape (each chunk's, weighted by its reads). Cleared.
+    pub fn report_census() -> String {
+        #[cfg(feature = "test-hooks")]
+        {
+            let mut all: Vec<Per> = PER.lock().unwrap().take().unwrap_or_default().into_values().collect();
+            all.extend(std::mem::take(&mut *RETIRED.lock().unwrap()));
+            let names = NAMES.lock().unwrap().take().unwrap_or_default();
+            SEALED.lock().unwrap().take();
+            #[derive(Default)]
+            struct Agg { chunks: u64, values: u64, bytes: u64, raw_bytes: u64, how: [u64; 6], w: [f64; 9], wsum: f64 }
+            let mut by: std::collections::BTreeMap<(String, usize, usize, usize), Agg> = Default::default();
+            for p in &all {
+                let (rel, c) = names.get(&p.coldir).cloned().unwrap_or_else(|| ("(unnamed: freed before the run's end)".to_string(), 99));
+                let a = by.entry((rel, c, p.kind, p.what)).or_default();
+                a.chunks += 1;
+                for h in 0..6 {
+                    a.how[h] += p.how[h];
+                }
+                if let Some(st) = &p.stats {
+                    a.values += st.n as u64;
+                    a.bytes += st.bytes as u64;
+                    a.raw_bytes += st.raw_bytes as u64;
+                    let reads = (p.how[SINGLE] + p.how[GATHER + 1] + p.how[RANGE + 1]).max(1) as f64;
+                    let f = [st.bits as f64, st.group_width, st.distinct as f64, st.range_bits as f64, st.sorted as u8 as f64, st.mean_step, st.pack_bits as f64, st.dict_bits as f64, st.n as f64];
+                    for (x, y) in a.w.iter_mut().zip(f) {
+                        *x += y * reads;
+                    }
+                    a.wsum += reads;
+                }
+            }
+            let mut rows: Vec<_> = by.into_iter().collect();
+            let total = |a: &Agg| a.how[SINGLE] + a.how[GATHER + 1] + a.how[RANGE + 1];
+            rows.sort_by_key(|(_, a)| std::cmp::Reverse(total(a)));
+            let mut out = String::from("      census: relation col kind | chunks values bytes(raw) | singles gathers gathered ranges ranged searches | per chunk (by reads): n bits group_width distinct range_bits sorted mean_step pack_bits dict_bits\n");
+            for ((rel, c, k, what), a) in rows {
+                let rel = match what { 1 => format!("{rel} [dedup]"), 2 => format!("{rel} [order built]"), 3 => format!("{rel} [settle]"), _ => rel };
+                let w = |i: usize| if a.wsum > 0.0 { a.w[i] / a.wsum } else { f64::NAN };
+                out.push_str(&format!("      census: {rel} {c} {} | {} {} {}({}) | {} {} {} {} {} {} | {:.0} {:.1} {:.1} {:.0} {:.1} {:.2} {:.1} {:.1} {:.1}\n",
+                    KINDS[k], a.chunks, a.values, a.bytes, a.raw_bytes, a.how[SINGLE], a.how[GATHER], a.how[GATHER + 1], a.how[RANGE], a.how[RANGE + 1], a.how[SEARCH],
+                    w(8), w(0), w(1), w(2), w(3), w(4), w(5), w(6), w(7)));
+            }
+            out
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        String::new()
+    }
+
+    /// The counts as a table, a kind a line (kinds read at all).
+    pub fn report() -> String {
+        let (c, g) = take();
+        let mut out = String::new();
+        for k in 0..9 {
+            if c[k].iter().all(|&x| x == 0) {
+                continue;
+            }
+            out.push_str(&format!("      {:<20}", KINDS[k]));
+            for h in 0..6 {
+                out.push_str(&format!(" {} {:>11}", HOW[h], c[k][h]));
+            }
+            out.push_str(" | gathers of");
+            for b in 0..5 {
+                out.push_str(&format!(" {}: {}", SIZES[b], g[k][b]));
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// What a sealed chunk's values are (`reads`' census): its size and encoding, and the shape of its values.
+#[derive(Clone, Debug, Default)]
+pub struct ChunkStats {
+    pub n: usize,
+    pub bytes: usize,
+    /// The bytes its values held raw, 8 a value (a 4-byte column's half that).
+    pub raw_bytes: usize,
+    pub bits: u32,
+    /// `GROUPS`: its groups' mean width.
+    pub group_width: f64,
+    pub distinct: usize,
+    /// Bits its values' range takes (`max - min`).
+    pub range_bits: u32,
+    /// Its values non-decreasing.
+    pub sorted: bool,
+    /// The mean of |v[i+1] - v[i]|.
+    pub mean_step: f64,
+    /// Bits a value packed (`PACK`) and as a dictionary's code (`DICT`) would take.
+    pub pack_bits: u32,
+    pub dict_bits: u32,
+}
+
+/// Chunk `c`'s `ChunkStats` (its values decoded once).
+pub fn chunk_stats(c: &IntCol) -> ChunkStats {
+    let mut v = Vec::with_capacity(c.len());
+    c.for_each(|x| v.push(x));
+    let n = v.len();
+    let (lo, hi) = (v.iter().copied().min().unwrap_or(0), v.iter().copied().max().unwrap_or(0));
+    let range_bits = 64 - (hi.wrapping_sub(lo) as u64).leading_zeros();
+    let sorted = v.windows(2).all(|w| w[0] <= w[1]);
+    let mean_step = if n > 1 { v.windows(2).map(|w| (w[1] as f64 - w[0] as f64).abs()).sum::<f64>() / (n - 1) as f64 } else { 0.0 };
+    let mut d = v.clone();
+    d.sort_unstable();
+    d.dedup();
+    let distinct = d.len();
+    let dict_bits = 64 - ((distinct.max(1) - 1) as u64).leading_zeros();
+    let group_width = if c.tag == GROUPS {
+        let dec = c.dec();
+        let groups = n.div_ceil(GROUP);
+        (0..groups).map(|k| (rd_bit(dec.runs, dec.entries + k * dec.rbits as usize, dec.rmask) & ((1 << WIDTH_BITS) - 1)) as f64).sum::<f64>() / groups.max(1) as f64
+    } else {
+        f64::NAN
+    };
+    ChunkStats { n, bytes: std::mem::size_of::<IntCol>() + 8 * (c.data.len() + c.runs.len()), raw_bytes: 8 * n, bits: c.bits, group_width, distinct, range_bits, sorted, mean_step, pack_bits: range_bits.max(1), dict_bits }
+}
+
 
 /// Values a piece of a parallel pass holds. A multiple of 64, so a piece's values pack into whole words of its own.
 pub(crate) const PIECE: usize = enc::PIECE;
@@ -238,9 +622,172 @@ impl IntColW for IntCol {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rerail_delta_core::col::{GROUP, WIDTH_BITS, bits_for, words};
+    use rerail_delta_core::col::{GROUP, GROUP_LOG, WIDTH_BITS, bits_for, words};
     use rerail_delta_core::flat::encode::range_of;
-    use rerail_delta_core::col::read;
+    use rerail_delta_core::col::{mask_of, rd, read};
+
+    /// Measurement (`--ignored`, the profiling profile): what a read of each kind costs, in ns a value, over 256
+    /// sealed chunks of 4,096 values (1 M values, past the caches) read at random: a value alone (`get`), gathers of
+    /// 1, 2 and 8 places of a chunk (`gather`), and ranges of 256 (`read_range`); the plain 4- and 8-byte arrays a
+    /// chunk not sealed is, read the same ways, beside them.
+    #[test]
+    #[ignore]
+    fn read_costs() {
+        const CHUNKS: usize = 256;
+        const N: usize = 4096;
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let spread = [-(1i64 << 40), 7, 1 << 50, 3, i64::MAX - 5];
+        // A data shape: its name, and its value `i` of chunk `c`.
+        type Make<'a> = (&'a str, Box<dyn FnMut(usize, usize) -> i64>);
+        let mut make: Vec<Make<'_>> = Vec::new();
+        make.push(("const", Box::new(|_, _| 7)));
+        make.push(("small values", Box::new({ let mut r = rnd; move |_, _| (r() % (1 << 20)) as i64 })));
+        make.push(("long runs", Box::new(|c, i| (c * 1000 + i / 64) as i64)));
+        make.push(("a line", Box::new({ let mut r = rnd; move |c, i| (c * 50_000 + i * 3) as i64 + (r() % 16) as i64 })));
+        make.push(("groups", Box::new({ let mut r = rnd; let mut g = 0i64; move |_, i| { if i % 64 == 0 { g = (r() % (1 << 40)) as i64 } g + (r() % 256) as i64 } })));
+        make.push(("few spread", Box::new({ let mut r = rnd; move |_, _| spread[(r() % 5) as usize] })));
+        make.push(("ids, sorted", Box::new(|c, i| (c * N + i) as i64 * 2)));
+        let probes: Vec<(usize, usize)> = (0..1 << 20).map(|_| ((rnd() % CHUNKS as u64) as usize, (rnd() % N as u64) as usize)).collect();
+        let time = |f: &mut dyn FnMut() -> i64, values: usize| -> f64 {
+            let mut best = f64::MAX;
+            let mut sink = 0i64;
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                sink = sink.wrapping_add(f());
+                best = best.min(t.elapsed().as_nanos() as f64 / values as f64);
+            }
+            std::hint::black_box(sink);
+            best
+        };
+        println!("{:<14} {:<7} {:>8} {:>9} {:>9} {:>9} {:>10}   (ns a value)", "data", "kind", "get", "gather 1", "gather 2", "gather 8", "range 256");
+        for (name, make_val) in make.iter_mut() {
+            let block = crate::block::Block::anon(crate::block::kind::FACTS, 256 << 20);
+            let mut cols: Vec<&IntCol> = Vec::new();
+            let mut raw8: Vec<Vec<i64>> = Vec::new();
+            let mut tags = std::collections::BTreeMap::new();
+            for c in 0..CHUNKS {
+                let v: Vec<i64> = (0..N).map(|i| make_val(c, i)).collect();
+                let p: *mut IntCol = block.alloc_t(1);
+                for_reads(&v[..], |ch, _, dict| {
+                    let words: *mut u64 = block.alloc_t(ch.data_words + ch.runs_words);
+                    let (data, runs) = unsafe { IntCol::lay_out_at(p, &block, words, ch) };
+                    write(ch, &v, data, runs, dict);
+                });
+                let col = unsafe { &*p };
+                *tags.entry(col.tag_name()).or_insert(0) += 1;
+                cols.push(col);
+                raw8.push(v);
+            }
+            let kind = tags.iter().map(|(t, n)| if *n == CHUNKS { t.to_string() } else { format!("{t}:{n}") }).collect::<Vec<_>>().join(",");
+            let get = time(&mut || probes.iter().map(|&(c, i)| cols[c].get(i)).fold(0, i64::wrapping_add), probes.len());
+            let mut g = [0f64; 3];
+            for (gi, m) in [1usize, 2, 8].into_iter().enumerate() {
+                g[gi] = time(&mut || {
+                    let mut s = 0i64;
+                    let mut out = [0i64; 8];
+                    for (q, &(c, i)) in probes.iter().step_by(m).enumerate() {
+                        let at: [u32; 8] = std::array::from_fn(|j| ((i + j * 37 + q) % N) as u32);
+                        cols[c].gather(&at[..m], &mut out[..m]);
+                        s = s.wrapping_add(out[0]);
+                    }
+                    s
+                }, probes.len());
+            }
+            let range = time(&mut || {
+                let mut s = 0i64;
+                let mut out = [0i64; 256];
+                for &(c, i) in probes.iter().step_by(256) {
+                    cols[c].read_range(i.min(N - 256), &mut out);
+                    s = s.wrapping_add(out[255]);
+                }
+                s
+            }, probes.len());
+            println!("{name:<14} {kind:<7} {get:>8.2} {:>9.2} {:>9.2} {:>9.2} {range:>10.2}", g[0], g[1], g[2]);
+            // A key test on a `DICT` column (`== x`) in codes: `x`'s code found in the chunk's dictionary
+            // once (a binary search; none there, no row matches), then each row's code compared, not decoded.
+            if kind == "dict" {
+                let decs: Vec<Dec<'_>> = cols.iter().map(|c| c.dec()).collect();
+                let xs: Vec<i64> = probes.iter().take(4096).map(|&(c, i)| cols[c].get(i)).collect();
+                let code_of = |c: usize, x: i64| -> Option<u64> {
+                    let d = &decs[c];
+                    let (mut lo, mut hi) = (0usize, d.nruns);
+                    let want = x.wrapping_sub(d.base) as u64;
+                    while lo < hi {
+                        let mid = (lo + hi) / 2;
+                        if rd(d.runs, mid, d.bits, d.mask) < want { lo = mid + 1 } else { hi = mid }
+                    }
+                    (lo < d.nruns && rd(d.runs, lo, d.bits, d.mask) == want).then_some(lo as u64)
+                };
+                // Each probe tests 8 rows of its chunk against one value (a probe's candidates): by value, by code.
+                let by_val = time(&mut || {
+                    let mut s = 0i64;
+                    for (q, &(c, i)) in probes.iter().step_by(8).enumerate() {
+                        let x = xs[q & 4095];
+                        for j in 0..8 { s += i64::from(cols[c].get((i + j * 37 + q) % N) == x); }
+                    }
+                    s
+                }, probes.len());
+                let by_code = time(&mut || {
+                    let mut s = 0i64;
+                    for (q, &(c, i)) in probes.iter().step_by(8).enumerate() {
+                        let Some(code) = code_of(c, xs[q & 4095]) else { continue };
+                        let d = &decs[c];
+                        for j in 0..8 { s += i64::from(rd(d.data, (i + j * 37 + q) % N, d.rbits, d.rmask) == code); }
+                    }
+                    s
+                }, probes.len());
+                println!("{:<14} {:<7} {by_val:>8.2} {:>9} {:>9} {by_code:>9.2}   (8 rows tested a value: by value, by code)", "same, == x", "tests", "", "");
+            }
+            // `GROUPS` read through one 64-bit entry a group (width, offset, minimum in one word), the
+            // residuals where they lie: a get's two loads, the second dependent, against three.
+            if kind == "groups" {
+                let decs: Vec<Dec<'_>> = cols.iter().map(|c| c.dec()).collect();
+                let ob = bits_for((N * 64) as u64);
+                let entries: Vec<Vec<[u64; 2]>> = decs.iter().map(|d| (0..N.div_ceil(GROUP)).map(|k| {
+                    let min = rd_bit(d.runs, k * d.bits as usize, d.mask);
+                    let e = rd_bit(d.runs, d.entries + k * d.rbits as usize, d.rmask);
+                    let (w, off) = (e & ((1 << WIDTH_BITS) - 1), e >> WIDTH_BITS);
+                    // Minima wider than a word's room (this data's span 40 bits) in a pair: one 16-byte entry.
+                    [min, w | off << WIDTH_BITS]
+                }).collect()).collect();
+                let _ = ob;
+                let get64 = |c: usize, i: usize| {
+                    let [min, e] = entries[c][i >> GROUP_LOG];
+                    let w = (e & ((1 << WIDTH_BITS) - 1)) as u32;
+                    let off = (e >> WIDTH_BITS) as usize;
+                    let r = rd_bit(decs[c].data, off + (i & (GROUP - 1)) * w as usize, mask_of(w));
+                    decs[c].base.wrapping_add(min as i64).wrapping_add(r as i64)
+                };
+                for &(c, i) in probes.iter().take(4096) {
+                    assert_eq!(get64(c, i), cols[c].get(i));
+                }
+                let g64 = time(&mut || probes.iter().map(|&(c, i)| get64(c, i)).fold(0, i64::wrapping_add), probes.len());
+                let g8 = time(&mut || {
+                    let mut s = 0i64;
+                    for (q, &(c, i)) in probes.iter().step_by(8).enumerate() {
+                        for j in 0..8 {
+                            s = s.wrapping_add(get64(c, (i + j * 37 + q) % N));
+                        }
+                    }
+                    s
+                }, probes.len());
+                println!("{:<14} {:<7} {g64:>8.2} {:>9} {:>9} {g8:>9.2}", "same, 64-bit", "entries", "", "");
+            }
+            if *name == "small values" {
+                let raw4: Vec<Vec<u32>> = raw8.iter().map(|v| v.iter().map(|&x| x as u32).collect()).collect();
+                let r8 = time(&mut || probes.iter().map(|&(c, i)| raw8[c][i]).fold(0, i64::wrapping_add), probes.len());
+                let r4 = time(&mut || probes.iter().map(|&(c, i)| i64::from(raw4[c][i])).fold(0, i64::wrapping_add), probes.len());
+                println!("{:<14} {:<7} {r8:>8.2}", "same, raw", "8 bytes");
+                println!("{:<14} {:<7} {r4:>8.2}", "same, raw", "4 bytes");
+            }
+        }
+    }
 
     /// `Stats`, one pass a piece over a column, takes `choose`'s encoding for every kind of column (constant, runs,
     /// a line, groups, packed, values near the ends of `i64`), across pieces (decision 0353 step 8).
@@ -330,6 +877,9 @@ mod tests {
                 let mut out = vec![0i64; m];
                 d.fill(lo, &mut out);
                 assert_eq!(&out[..], &v[lo..lo + m], "{} from {lo}", c.tag_name());
+                out.fill(0);
+                c.read_range(lo, &mut out);
+                assert_eq!(&out[..], &v[lo..lo + m], "{} read as a range from {lo}", c.tag_name());
             }
             gathers_back(c, v);
         }
@@ -342,7 +892,15 @@ mod tests {
         let scattered: Vec<u32> = (0..700u32).map(|i| i.wrapping_mul(2_654_435_761) % n).collect();
         let ascending: Vec<u32> = (0..700u32).map(|i| (i / 3) * 7 % n).collect();
         let descending: Vec<u32> = (0..n).rev().step_by(3).collect();
-        for at in [scattered, ascending, descending, vec![n - 1, 0, n - 1], Vec::new()] {
+        // Consecutive places (`contiguous`, read by `unpack`), from the start and from inside; and consecutive but one,
+        // past the eighth and in the tail, which reads each place.
+        let run = |lo: u32, m: u32| -> Vec<u32> { (lo..(lo + m).min(n)).collect() };
+        let mut broken = run(n / 5, 40);
+        if broken.len() > 37 {
+            broken[13] = broken[13].wrapping_add(1) % n;
+            broken[37] = 0;
+        }
+        for at in [scattered, ascending, descending, vec![n - 1, 0, n - 1], Vec::new(), run(0, n), run(1, 4), run(n / 3, 19), broken] {
             let mut out = vec![0i64; at.len()];
             c.gather(&at, &mut out);
             for (&i, &g) in at.iter().zip(&out) {

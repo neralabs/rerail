@@ -2437,6 +2437,22 @@ impl Part {
     }
 }
 
+impl Rows {
+    /// Each block relation its rows lie in (its frozen segments, then its tail): a measurement's names for their
+    /// columns (`rerail_blocks::col::reads::name_col`).
+    pub fn each_part_rows(&self, mut f: impl FnMut(&rerail_blocks::rows::Rows)) {
+        for (_, p) in &self.segs {
+            f(&p.rel().rows);
+        }
+        if let Some(t) = &self.tail {
+            f(&t.rel().rows);
+        }
+        if let Some(Some(l)) = self.linked.get() {
+            f(&l.rel().rows);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Rows {
     /// Frozen segments, oldest first: each its first row's id and its relation.
@@ -3313,12 +3329,9 @@ impl Rows {
         while i < ids.len() {
             let (p, at) = self.part_of(ids[i]);
             let first = ids[i] - at;
-            let end = if ids[i] >= self.from { u32::MAX } else { first.saturating_add(p.len()) };
-            let mut n = 0;
-            while i + n < ids.len() && n < places.len() && (first..end).contains(&ids[i + n]) {
-                places[n] = p.skip + (ids[i + n] - first);
-                n += 1;
-            }
+            let len = if ids[i] >= self.from { u32::MAX - first } else { p.len().min(u32::MAX - first) };
+            // The part's rows found by a compare each, eight at a time (`places_in`), their places by a subtract.
+            let n = rerail_blocks::rows::places_in(&ids[i..], first, len, p.skip, &mut places);
             p.cols[c].gather(&places[..n], &mut out[i..i + n]);
             i += n;
         }

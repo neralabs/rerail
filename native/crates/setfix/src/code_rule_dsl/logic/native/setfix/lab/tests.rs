@@ -253,20 +253,39 @@ use rerail_blocks::vector::Vector;
             let modes: Vec<u8> = std::env::var("RERAIL_RELATIONAL_LAB_MODES").map_or_else(|_| vec![1, 2], |m| m.split(',').filter_map(|x| x.trim().parse().ok()).collect());
             for &mode in &modes {
                 let class = mode == 2;
+                let _ = super::super::runs::take_built();
+                let _ = super::super::take_probed_whole();
+                // Every column read counted by kind and how (`rerail_blocks::col::reads`), this side's alone.
+                let count_reads = std::env::var_os("RERAIL_COUNT_READS").is_some();
+                rerail_blocks::col::reads::count(count_reads);
+                let _ = rerail_blocks::col::reads::take();
                 let (mut best, mut counts, mut right) = (f64::INFINITY, Vec::new(), true);
+                let mut close_best = f64::INFINITY;
                 // Timed without the write-back (the rows into SQLite's tables, no part of the join), then once untimed
                 // with it, its tables' rows checked against the run's.
                 for check in std::iter::repeat_n(false, repeat.max(1)).chain([true]) {
                     super::super::set_write_back(if check { 1 } else { 2 });
+                    // The census counts the timed runs alone (the check's write-back reads are no part of them).
+                    rerail_blocks::col::reads::count(count_reads && !check);
                     load(&db, true);
                     super::super::open(&db, &spec).unwrap();
                     let c0 = thread_cpu();
                     { let _run = crate::code_rule_dsl::logic::profile::test_run(); super::super::with_join_classes(class, || super::super::run(&db, &name, 0)).unwrap(); }
+                    if count_reads && !check {
+                        super::super::name_reads(&db, &name).unwrap();
+                    }
                     if !check {
                         best = best.min((thread_cpu() - c0) * 1e3);
                     }
                     counts = super::super::step_counts(&db, &name).unwrap();
+                    // Close timed apart (its freeze of the run's relations: their orders and seals), its reads not
+                    // counted.
+                    rerail_blocks::col::reads::count(false);
+                    let c1 = thread_cpu();
                     super::super::close(&db, &name).unwrap();
+                    if !check {
+                        close_best = close_best.min((thread_cpu() - c1) * 1e3);
+                    }
                     if check {
                         right &= outs.iter().all(|out| rows(&db, "temp", &format!("r{}", &out[3..])) == rows(&db, "cap", out));
                     }
@@ -284,6 +303,16 @@ use rerail_blocks::vector::Vector;
                     println!("    mode {mode}: rows settled as they came {all}: in the first order {:.0}%, another {:.0}%, in none {:.0}%; most: {}", pct(first), pct(all - first - none), pct(none),
                         top.iter().take(4).map(|(f, c, n)| format!("{c:?} (first {f:?}) {:.0}%", pct(*n))).collect::<Vec<_>>().join(", "));
                 }
+                // The rows the orders' runs were built of (`runs::take_built`), every repeat of this side.
+                let [in_place, led, sorted] = super::super::runs::take_built();
+                if count_reads {
+                    rerail_blocks::col::reads::count(false);
+                    println!("    mode {mode}: column reads (every repeat):\n{}", rerail_blocks::col::reads::report());
+                    println!("    mode {mode}: column reads by relation:\n{}", rerail_blocks::col::reads::report_census());
+                    println!("    mode {mode}: untagged raw reads, sampled:\n{}", rerail_blocks::col::reads::report_traces());
+                }
+                println!("    mode {mode}: close {close_best:.1} ms");
+                println!("    mode {mode}: order rows taken in place {in_place}, sorted within ties only {led}, sorted {sorted}; probes of whole rows by the set {}", super::super::take_probed_whole());
                 sides.push((best, counts, right));
             }
             if sides.len() < 2 {

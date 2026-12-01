@@ -105,17 +105,22 @@ impl IntCol {
     #[inline]
     pub fn gather(&self, at: &[u32], out: &mut [i64]) {
         debug_assert_eq!(at.len(), out.len());
+        census::note(census::Read::Sealed(self, census::GATHER, at.len()));
         match self.tag {
             CONST => out.fill(self.base),
             PACK => {
                 let (d, bits, mask) = (self.data.as_slice(), self.bits, u64::MAX >> (64 - self.bits));
+                if let Some(lo) = contiguous(at) {
+                    unpack(d, lo as usize, bits, mask, self.base, out);
+                    return;
+                }
                 for (o, &i) in out.iter_mut().zip(at) {
                     *o = self.base.wrapping_add(rd(d, i as usize, bits, mask) as i64);
                 }
             }
             // A few places (a probe's candidates scattered over a relation's chunks come one or two to a chunk): each
             // read from the descriptor's fields (`get`), no `Dec` made for them.
-            _ if at.len() <= 2 => out.iter_mut().zip(at).for_each(|(o, &i)| *o = self.get(i as usize)),
+            _ if at.len() <= 2 => out.iter_mut().zip(at).for_each(|(o, &i)| *o = self.get_any(i as usize)),
             _ => self.dec().gather(at, out),
         }
     }
@@ -124,8 +129,9 @@ impl IntCol {
     /// these per row read at random). A constant or packed column's read is inline at the caller; the others' are
     /// one call (`get_coded`). As one function of every encoding, each read set up the frame of the largest (six
     /// register pairs) and ran a `Dec` of the column for `RUNS`: in idc's trace, 3.7 s of samples (2026-11-27).
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, i: usize) -> i64 {
+        census::note(census::Read::Sealed(self, census::SINGLE, 1));
         match self.tag {
             CONST => self.base,
             // PACK takes at least one bit.
@@ -134,10 +140,32 @@ impl IntCol {
         }
     }
 
-    /// `get` of a column of runs, a line, groups or a dictionary.
+    /// `get` of a column of runs, a line, groups or a dictionary, out of line: a reader's loop over a packed column
+    /// keeps its one load and shift inlined, not a call a value.
     #[inline(never)]
     fn get_coded(&self, i: usize) -> i64 {
+        self.get_any(i)
+    }
+
+    /// Values `lo..lo + out.len()` into `out`, in order, its kind resolved once for them all: a plain packing
+    /// unpacked (`unpack`), the others decoded as a window (`Dec::fill`), not a `get` (and its call and its
+    /// descriptor's fields) a value.
+    #[inline]
+    pub fn read_range(&self, lo: usize, out: &mut [i64]) {
+        census::note(census::Read::Sealed(self, census::RANGE, out.len()));
         match self.tag {
+            CONST => out.fill(self.base),
+            PACK => unpack(self.data.as_slice(), lo, self.bits, u64::MAX >> (64 - self.bits), self.base, out),
+            _ => self.dec().fill(lo, out),
+        }
+    }
+
+    /// `get` of any kind, inlined where it is called (a gather's few places, `gather`; `get_coded`).
+    #[inline(always)]
+    fn get_any(&self, i: usize) -> i64 {
+        match self.tag {
+            CONST => self.base,
+            PACK => self.base.wrapping_add(rd(self.data.as_slice(), i, self.bits, u64::MAX >> (64 - self.bits)) as i64),
             // The last run starting at or before `i` (run 0 starts at 0), read from the descriptor: a search of a
             // fixed number of halvings, each step's choice a select, not a branch (as a branch, each step's side was
             // the data's: half mispredicted). A column read at random has few runs (`RUNS_FOR_READS`).
@@ -199,11 +227,13 @@ impl IntCol {
 
     /// The first position in `lo..hi` whose value is not less than `key`, the column sorted over that range.
     pub fn lower_bound(&self, lo: usize, hi: usize, key: i64) -> usize {
+        census::note(census::Read::Sealed(self, census::SEARCH, 1));
         self.dec().lower_bound(lo, hi, key)
     }
 
     /// `lo..hi`'s positions whose value is `key`, the column sorted over that range.
     pub fn equal_range(&self, lo: usize, hi: usize, key: i64) -> (usize, usize) {
+        census::note(census::Read::Sealed(self, census::SEARCH, 1));
         self.dec().equal_range(lo, hi, key)
     }
 
@@ -216,9 +246,103 @@ impl IntCol {
     }
 }
 
+/// The first of `at` when `at` is consecutive places (`at[j] == at[0] + j`): checked eight at a time, one compare of
+/// all eight (a probe's candidates and a scan's rows mostly are).
+#[inline(always)]
+fn contiguous(at: &[u32]) -> Option<u32> {
+    let (&lo, n) = (at.first()?, at.len());
+    if n < 4 || at[n - 1].wrapping_sub(lo) as usize != n - 1 {
+        return None;
+    }
+    let mut j = 0;
+    while j + 8 <= n {
+        let b: &[u32; 8] = at[j..j + 8].try_into().expect("eight places");
+        let mut ok = true;
+        for (x, &v) in b.iter().enumerate() {
+            ok &= v.wrapping_sub(lo) as usize == j + x;
+        }
+        if !ok {
+            return None;
+        }
+        j += 8;
+    }
+    at[j..].iter().enumerate().all(|(x, &v)| v.wrapping_sub(lo) as usize == j + x).then_some(lo)
+}
+
+/// Packed values `lo..lo + out.len()` (each `bits` wide, plus `base`) into `out`, in order: the bit position stepped,
+/// not multiplied a value, two words read a value as `rd` reads them.
+#[inline(always)]
+fn unpack(words: &[u64], lo: usize, bits: u32, mask: u64, base: i64, out: &mut [i64]) {
+    let mut bit = lo * bits as usize;
+    for o in out.iter_mut() {
+        let (w, sh) = (bit >> 6, (bit & 63) as u32);
+        debug_assert!(w + 1 < words.len());
+        // SAFETY: as `rd`'s: a column's words end with a spare one.
+        let (a, b) = unsafe { (*words.get_unchecked(w), *words.get_unchecked(w + 1)) };
+        *o = base.wrapping_add((((a >> sh) | ((b << 1) << (63 - sh))) & mask) as i64);
+        bit += bits as usize;
+    }
+}
+
+/// Measurement aid: the columns' reads (a sealed chunk's, `IntCol`'s, and a chunk not sealed, `rows::ColDir`'s),
+/// told to a hook its census sets (`rerail_blocks::col::reads`, which keeps them by chunk, relation and column). Only
+/// with the `census` feature (the engine's test builds), and only while a hook is set: one relaxed load a read then;
+/// nothing without the feature.
+pub mod census {
+    use super::IntCol;
+    /// How the values were read (`rerail_blocks::col::reads::HOW`'s places).
+    pub const SINGLE: usize = 0;
+    pub const GATHER: usize = 1;
+    pub const RANGE: usize = 3;
+    pub const SEARCH: usize = 5;
+    /// The kinds past the six tags: a chunk not sealed, 4 bytes, 4 bytes under key runs, 8 bytes.
+    pub const RAW4: usize = 6;
+    pub const RAW4_RUNS: usize = 7;
+    pub const RAW8: usize = 8;
+
+    /// A read, as the hook is told it.
+    pub enum Read<'a> {
+        /// A sealed chunk's values read: how (`SINGLE` ...), and how many.
+        Sealed(&'a IntCol, usize, usize),
+        /// A chunk not sealed of the column at this address (its `ColDir`), of a kind (`RAW4` ...): how, how many.
+        Raw(usize, usize, usize, usize),
+        /// A sealed chunk of the column at this address found, to be read.
+        Via(usize),
+    }
+    /// The hook.
+    pub type Hook = fn(Read<'_>);
+    #[cfg(feature = "census")]
+    // state: measurement (the census's hook while it counts; test builds only)
+    static HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+    /// The hook every read tells from now on (`None`: none).
+    pub fn set(hook: Option<Hook>) {
+        #[cfg(feature = "census")]
+        HOOK.store(hook.map_or(0, |h| h as usize), core::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(feature = "census"))]
+        let _ = hook;
+    }
+
+    /// Read `r` told to the hook where one is set.
+    #[inline(always)]
+    pub fn note(r: Read<'_>) {
+        #[cfg(feature = "census")]
+        {
+            let h = HOOK.load(core::sync::atomic::Ordering::Relaxed);
+            if h != 0 {
+                // SAFETY: a nonzero word is a `Hook` `set` stored.
+                let f: Hook = unsafe { core::mem::transmute::<usize, Hook>(h) };
+                f(r);
+            }
+        }
+        #[cfg(not(feature = "census"))]
+        let _ = r;
+    }
+}
+
 /// Value `i` of `bits` bits (`mask` its mask, `bits > 0`) from packed words: two loads and two shifts, no branch.
 #[inline(always)]
-fn rd(words: &[u64], i: usize, bits: u32, mask: u64) -> u64 {
+pub fn rd(words: &[u64], i: usize, bits: u32, mask: u64) -> u64 {
     let bit = i * bits as usize;
     let (w, sh) = (bit >> 6, (bit & 63) as u32);
     debug_assert!(w + 1 < words.len());
@@ -230,7 +354,7 @@ fn rd(words: &[u64], i: usize, bits: u32, mask: u64) -> u64 {
 
 /// The value of `mask`'s bits at bit `bit` of packed words: `rd` from a bit position.
 #[inline(always)]
-fn rd_bit(words: &[u64], bit: usize, mask: u64) -> u64 {
+pub fn rd_bit(words: &[u64], bit: usize, mask: u64) -> u64 {
     let (w, sh) = (bit >> 6, (bit & 63) as u32);
     debug_assert!(w + 1 < words.len());
     // SAFETY: `GROUPS`' words end with two spare ones, so a read at its last bit (a group of width 0 there) is in
@@ -241,7 +365,7 @@ fn rd_bit(words: &[u64], bit: usize, mask: u64) -> u64 {
 
 /// The mask of `w` bits, `w` up to 64: no branch.
 #[inline(always)]
-fn mask_of(w: u32) -> u64 {
+pub fn mask_of(w: u32) -> u64 {
     ((1u128 << w) - 1) as u64
 }
 
@@ -322,20 +446,20 @@ fn upper_from(a: usize, hi: usize, key: i64, f: impl Fn(usize) -> i64) -> usize 
 /// are arithmetic on registers (a descriptor's spans are atomics, which a compiler does not merge).
 #[derive(Clone, Copy)]
 pub struct Dec<'a> {
-    tag: u32,
-    bits: u32,
-    mask: u64,
-    rbits: u32,
-    rmask: u64,
-    n: usize,
-    nruns: usize,
+    pub tag: u32,
+    pub bits: u32,
+    pub mask: u64,
+    pub rbits: u32,
+    pub rmask: u64,
+    pub n: usize,
+    pub nruns: usize,
     /// `GROUPS`: the bit where the groups' entries start in `runs`, past their minima.
-    entries: usize,
-    base: i64,
-    slope: i64,
-    rmin: i64,
-    data: &'a [u64],
-    runs: &'a [u64],
+    pub entries: usize,
+    pub base: i64,
+    pub slope: i64,
+    pub rmin: i64,
+    pub data: &'a [u64],
+    pub runs: &'a [u64],
 }
 
 /// An encoding's fields, wherever its descriptor keeps them (an `IntCol`'s, or a flat `IntTable`'s body).
@@ -459,7 +583,10 @@ impl Dec<'_> {
     pub fn gather(&self, at: &[u32], out: &mut [i64]) {
         match self.tag {
             CONST => out.fill(self.base),
-            PACK => out.iter_mut().zip(at).for_each(|(o, &i)| *o = self.val(i as usize)),
+            PACK => match contiguous(at) {
+                Some(lo) => unpack(self.data, lo as usize, self.bits, self.mask, self.base, out),
+                None => out.iter_mut().zip(at).for_each(|(o, &i)| *o = self.val(i as usize)),
+            },
             RUNS => {
                 let (mut lo, mut hi, mut v) = (1usize, 0usize, 0i64);
                 for (o, &i) in out.iter_mut().zip(at) {
@@ -494,7 +621,7 @@ impl Dec<'_> {
     pub fn fill(&self, lo: usize, out: &mut [i64]) {
         match self.tag {
             CONST => out.fill(self.base),
-            PACK => out.iter_mut().enumerate().for_each(|(j, o)| *o = self.val(lo + j)),
+            PACK => unpack(self.data, lo, self.bits, self.mask, self.base, out),
             RUNS => {
                 let (mut k, mut i) = (if lo == 0 { 0 } else { self.run_of(lo) }, 0);
                 while i < out.len() {

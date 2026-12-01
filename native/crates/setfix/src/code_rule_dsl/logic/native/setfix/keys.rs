@@ -264,7 +264,7 @@ impl RowSet {
             if id == EMPTY {
                 return None;
             }
-            if self.slots[s * ROW_SLOT + 1] == tag && !skip(id) && *data.row(id, k) == *row {
+            if self.slots[s * ROW_SLOT + 1] == tag && !skip(id) && rerail_blocks::col::reads::within(1, || *data.row(id, k) == *row) {
                 return Some(id);
             }
             s = (s + 1) & mask;
