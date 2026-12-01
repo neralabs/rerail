@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { commandReach, reaches } from "../../../../src/engine/code-rule/attribution/command-reach.js";
+import { commandReach, reaches, stashesApplied } from "../../../../src/engine/code-rule/attribution/command-reach.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 
 // A call's folders are absolute in the platform's form: on Windows they have a drive.
@@ -89,5 +89,16 @@ describe("a command's reach", () => {
   it("says a file under a target folder is reached", () => {
     expect(reaches(join(MAIN, "src"), join(MAIN, "src", "a.py"))).toBe(true);
     expect(reaches(join(MAIN, "src"), join(MAIN, "srcs", "a.py"))).toBe(false);
+  });
+
+  it.each([
+    ["a plain pop", "git stash pop", [{ ref: "stash@{0}", folder: MAIN }]],
+    ["an apply of an entry by number, after a cd", "cd ../w1 && git stash apply --index 2", [{ ref: "stash@{2}", folder: W1 }]],
+    ["a pop through git -C and its own options", "git -c core.pager=cat -C ../w1 stash pop -q stash@{1}", [{ ref: "stash@{1}", folder: W1 }]],
+    ["a stash push, which applies nothing", "git stash push -m wip", []],
+    ["a stash named by an object id, left to the walk", "git stash apply 1a2b3c4d", []],
+    ["a pop after a cd Rerail cannot follow", "cd $WT && git stash pop", []],
+  ] as const)("names the stash %s applies", (_name, command, applied) => {
+    expect(stashesApplied(command, "posix", MAIN)).toEqual(applied);
   });
 });

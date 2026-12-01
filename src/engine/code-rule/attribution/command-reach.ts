@@ -30,9 +30,56 @@ interface Place {
 
 /** The reach of `command`, run in `shell` from `folder` (absolute). */
 export function commandReach(command: string, shell: Shell, folder: string): CommandReach {
-  const parts = shell === "powershell" ? powershellParts(command) : posixParts(command);
   const folders: string[] = [];
   const targets: string[] = [];
+  for (const { name, words, redirects, runsIn } of placedParts(command, shell, folder)) {
+    if (runsIn !== undefined && (words.length > 0 || redirects.length > 0)) folders.push(runsIn);
+    for (const target of [...redirects, ...writeTargets(name, words, runsIn)]) {
+      if (target === "" || target.includes("$") || target.startsWith("/dev/")) continue;
+      // In the platform's form, as its folders are: a Windows path a POSIX shell names with forward slashes too.
+      if (isAbsolute(target)) targets.push(resolve(target));
+      else if (runsIn !== undefined) targets.push(resolve(runsIn, target));
+    }
+  }
+  return { folders: [...new Set(folders.length === 0 ? [folder] : folders)], targets: [...new Set(targets)] };
+}
+
+/**
+ * The stash entries `command`, run in `shell` from `folder`, applies (`git stash pop`, `git stash apply`), each with the
+ * folder its Git runs in: `stash@{0}` where it names none, `stash@{N}` for `N`. A Git run where Rerail cannot tell
+ * the folder, or a stash named any other way, is left out.
+ */
+export function stashesApplied(command: string, shell: Shell, folder: string): Array<{ readonly ref: string; readonly folder: string }> {
+  const applied: Array<{ ref: string; folder: string }> = [];
+  for (const { name, words, runsIn } of placedParts(command, shell, folder)) {
+    if (name !== "git" || runsIn === undefined) continue;
+    const [subcommand, action, ...rest] = gitArguments(words).filter(word => !word.startsWith("-"));
+    if (subcommand !== "stash" || (action !== "pop" && action !== "apply")) continue;
+    const named = rest[0];
+    const ref = named === undefined ? "stash@{0}" : /^\d+$/u.test(named) ? `stash@{${named}}` : named;
+    if (/^stash@\{\d+\}$/u.test(ref)) applied.push({ ref, folder: runsIn });
+  }
+  return applied;
+}
+
+/** `git`'s words after its own options (`-C <folder>`, `-c <key=value>`, `--no-pager`): the subcommand and its words. */
+function gitArguments(words: readonly string[]): readonly string[] {
+  let index = 1;
+  while (index < words.length && words[index]!.startsWith("-")) index += words[index] === "-C" || words[index] === "-c" ? 2 : 1;
+  return words.slice(index);
+}
+
+/** A simple command of a command line: its name, words and redirects, and the folder it runs in where Rerail can tell. */
+interface PlacedPart {
+  readonly name: string;
+  readonly words: readonly string[];
+  readonly redirects: readonly string[];
+  readonly runsIn: string | undefined;
+}
+
+/** Each simple command of `command`, run in `shell` from `folder`, with where it runs as a leading `cd` moves it. */
+function* placedParts(command: string, shell: Shell, folder: string): Generator<PlacedPart> {
+  const parts = shell === "powershell" ? powershellParts(command) : posixParts(command);
   let place: Place = { at: folder, lost: false };
   // A subshell's `cd` moves only the subshell: what follows it runs where it began.
   const outside: Place[] = [];
@@ -55,15 +102,8 @@ export function commandReach(command: string, shell: Shell, folder: string): Com
       continue;
     }
     const runsIn = name === "git" ? gitFolder(words, place) : place.lost ? undefined : place.at;
-    if (runsIn !== undefined && (words.length > 0 || part.redirects.length > 0)) folders.push(runsIn);
-    for (const target of [...part.redirects, ...writeTargets(name, words, runsIn)]) {
-      if (target === "" || target.includes("$") || target.startsWith("/dev/")) continue;
-      // In the platform's form, as its folders are: a Windows path a POSIX shell names with forward slashes too.
-      if (isAbsolute(target)) targets.push(resolve(target));
-      else if (runsIn !== undefined) targets.push(resolve(runsIn, target));
-    }
+    yield { name, words, redirects: part.redirects, runsIn };
   }
-  return { folders: [...new Set(folders.length === 0 ? [folder] : folders)], targets: [...new Set(targets)] };
 }
 
 /** Whether `path` (absolute) is `target`, or under it. */

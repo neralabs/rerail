@@ -1443,6 +1443,25 @@ describe("CodeRuleBridge", () => {
     ]);
   });
 
+  // #1326: a stash the session's command pops was stashed before; what it restores is the repository's, not the agent's.
+  it.each(["git stash pop", "git stash apply --index", "cd src && git -C .. stash pop stash@{0}"])("audits nothing `%s` restores, and measures the next shell edit from it", async command => {
+    const root = await workspace();
+    const dirty = join(root, "src", "dirty.py");
+    await writeFile(dirty, "committed\n");
+    commitAll(root);
+    await writeFile(dirty, "stashed\n");
+    git(root, "stash", "--quiet");
+    const { bridge, auditGeneratedEdits } = await opened(root);
+    await bridge.begin("pop-1", effectOf("Bash", { command }), { command });
+    git(root, "stash", command.includes("apply") ? "apply" : "pop", "--quiet");
+    await bridge.finish("pop-1");
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    await shell(bridge, () => writeFile(dirty, "stashed\nmine\n"));
+    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
+      [{ path: "src/dirty.py", language: "python", previousText: "stashed\n", generatedText: "stashed\nmine\n" }],
+    ]);
+  });
+
   it("closes and reopens without waiting for an abandoned baseline read", async () => {
     const root = await workspace();
     const path = join(root, "src", "a.py");

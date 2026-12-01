@@ -23,6 +23,7 @@ import type { AuditAttributed, AuditMode } from "../audit/audit.js";
 import { fileStamp, stampTime } from "../file-stamp.js";
 import {
   gitBranchTips,
+  gitStashCommits,
   gitCommitsBetween,
   gitHead,
   gitModifiedOrUntrackedListing,
@@ -54,7 +55,7 @@ import { WorktreeLooks } from "./worktree-look.js";
 import { CheckoutReaders, type CheckoutReader } from "./attribution/checkout-reader.js";
 import { FolderPaths, folderAuditor } from "./attribution/folder-auditor.js";
 import { type CallOutcome, type ClaimingCall, RepositoryClaims } from "./attribution/claims.js";
-import { commandReach } from "./attribution/command-reach.js";
+import { commandReach, stashesApplied } from "./attribution/command-reach.js";
 import { ownCheckouts, type SessionCheckouts } from "./attribution/registrations.js";
 import { ToolCallWindows } from "./tool-call-windows.js";
 import { capturedOtherThanMade, placesBeforeWrite, type ReportedPreimage, reportedText, textBeforeWrite, unprovenCaptureBefore } from "./tool-result/reported-preimage.js";
@@ -484,6 +485,8 @@ interface VerdictReading {
  * moves through all of them belongs to a command still committing, or a rebase at work, which no reading holds for.
  */
 const GIT_VERDICT_READS = 3;
+/** How many applied stashes' commits a session keeps (`CodeRuleBridge.#appliedStashes`): a call applies one or two. */
+const MAX_APPLIED_STASHES = 16;
 /** Whether a reading takes a change for Git's: one with no text Git's move proves it was changed from. */
 function findsGitWrite(verdicts: ReadonlyMap<string, GitVerdict>): boolean {
   return [...verdicts.values()].some(verdict => verdict.previousText === undefined);
@@ -2557,6 +2560,12 @@ export class CodeRuleBridge {
   /** The commands the session left running in the background (`CallEffect` `background`), until `backgroundEnded`. */
   readonly #background = new Set<string>();
   /**
+   * The commits of the stashes the session's calls applied (`git stash pop`, `git stash apply`), read as each call began,
+   * before it dropped the entry: what a file then holds from one is the stash's, not the agent's (`#restoredFromBranches`).
+   * The newest `MAX_APPLIED_STASHES`.
+   */
+  readonly #appliedStashes: string[] = [];
+  /**
    * The text each source this session changed was last seen with: the preimage of its next change made without one
    * captured, once its digest proves it (`#recoverPreimages`). The baseline is not kept, but for a source a walk first
    * sees with text Git may not hold (`#keepFirstSeenTexts`), which no other preimage could give; that text is no change
@@ -2931,6 +2940,7 @@ export class CodeRuleBridge {
     this.#pending.clear();
     this.#rewindable.clear();
     this.#commands.clear();
+    this.#appliedStashes.length = 0;
     this.#callAgents.clear();
     this.#elsewhereCalls.clear();
     this.#agentsOfPath.clear();
@@ -3119,6 +3129,7 @@ export class CodeRuleBridge {
     const check = checkAtResult(effect);
     if (check === "command") this.#commands.add(toolCallId);
     if (effect.kind === "command" && effect.background) this.#background.add(toolCallId);
+    if (effect.kind === "command") await this.#noteAppliedStashes(discovery, effect, cwd ?? this.#folder ?? discovery.root);
     if (check !== "edit") return {};
     return await this.#enqueue(async () => {
       this.#assertDiscovery(discovery);
@@ -3363,6 +3374,19 @@ export class CodeRuleBridge {
     const discovery = this.#requireDiscovery();
     await this.#awaitDiscovery(discovery, "turn", "turn");
     await this.settleWorktreeWalk();
+  }
+
+  /**
+   * Reads the commits of each stash the command `effect` applies (`stashesApplied`), run from `folder`, before the
+   * command drops the entry: `#restoredFromBranches` takes what a file then holds from one for the stash's. A stash Git
+   * cannot name is left out, and its files stay the session's.
+   */
+  async #noteAppliedStashes(discovery: SourceDiscovery, effect: Extract<CallEffect, { kind: "command" }>, folder: string): Promise<void> {
+    for (const { ref, folder: at } of stashesApplied(effect.command, effect.shell, folder)) {
+      const commits = await discovery.git.run(signal => gitStashCommits(at, ref, { signal })).catch(() => []);
+      for (const commit of commits) if (!this.#appliedStashes.includes(commit)) this.#appliedStashes.push(commit);
+    }
+    this.#appliedStashes.splice(0, Math.max(0, this.#appliedStashes.length - MAX_APPLIED_STASHES));
   }
 
   /**
@@ -5727,7 +5751,8 @@ export class CodeRuleBridge {
    * (`git show origin/main:f > f`, `git checkout main -- f`, `git restore --source main f`), not written. A branch whose
    * tip is one of the commits made since the last walk (`commitsMade`) is left out, so a file written, committed and pushed
    * in one command stays an edit; when Git cannot list them, nothing is restored. Text that is not valid UTF-8 never matches, and
-   * stays the session's.
+   * stays the session's. A stash a call of the session applied (`git stash pop`, `git stash apply`, `#appliedStashes`)
+   * counts as such a branch: what it restores was stashed before, not written by the agent.
    *
    * Each file's blob id is computed here, and only text the repository already holds as an object is looked for in the
    * branches: new text, which most edits write, costs one `cat-file --batch-check` and no branch is read. Text with CRLF
@@ -5748,7 +5773,8 @@ export class CodeRuleBridge {
     if (candidates.length === 0) return [];
     const excluded = await commitsMade(git, checkout, view);
     if (excluded === undefined) return [];
-    const tips = (await git.run(signal => gitBranchTips(checkout, { signal }))).filter(tip => !excluded.includes(tip));
+    const branches = (await git.run(signal => gitBranchTips(checkout, { signal }))).filter(tip => !excluded.includes(tip));
+    const tips = [...branches, ...this.#appliedStashes];
     if (tips.length === 0) return [];
     const branchRevisions = candidates.flatMap(({ path }) => tips.map(tip => `${tip}:./${path}`));
     const held = await git.run(signal => readGitBlobIds(checkout, branchRevisions, { signal }));
