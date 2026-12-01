@@ -1400,7 +1400,17 @@ fn step_of(split: &str) -> Result<String, String> {
     // The step as a table (`table`): its places' entries by their records' classes, read off `run_step` itself.
     let cont_line = konst("CONT")?;
     let cont: Vec<u8> = cont_line.rsplit("&[").next().and_then(|r| r.split(']').next()).ok_or_else(|| why("STEP_CONT"))?.split(", ").map(|v| v.parse().map_err(|_| why("STEP_CONT"))).collect::<Result<_, _>>()?;
-    let tab = table::text(&table::table(&body, places, &cont)?);
+    let mut table = table::table(&body, places, &cont)?;
+    // A token's content's number: the one `leaf_in` the token walks give a node of one child (its content).
+    let mut child = None;
+    for (at, pat) in split.match_indices("leaf_in(d, n[0], ") {
+        let c: u32 = split[at + pat.len()..].split(',').next().and_then(|c| c.trim().parse().ok()).ok_or_else(|| why("a token's content's number"))?;
+        if child.replace(c).is_some_and(|x| x != c) {
+            return Err(why("token contents of two numbers"));
+        }
+    }
+    table.child = child.unwrap_or(0);
+    let tab = table::text(&table);
     Ok(format!(
         "\n// Tier 2 a record at a time (decision 0726's tier 2 by record): the same loop with every record read ending a\n// place, so the walk from a place to the first place past record `i` is record `i`'s step.\n\n/// The places of `run_step`'s loop.\npub const STEP_PLACES: usize = {places};\n\n/// The levels the walk opens at most (`run_step`'s levels' places).\npub const STEP_DEPTH: usize = DEPTH;\n\n/// `run_step`'s places a level returns to.\n{}\n\n/// `run_step`'s lists' cycle places.\n{}\n\n/// `run_step`'s return place of each level kind (the root's last).\n{}\n\n/// `run_step`'s cycle place of each level kind.\n{}\n\n{body}\n{tab}\n{write}",
         konst("RETS")?,

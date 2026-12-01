@@ -34,20 +34,44 @@ pub const CHECK_END: u32 = 4;
 pub const CHECK_LAST: u32 = 8;
 
 /// The table: each byte's class (the bytes the step tests, each its own; the rest one class, the last) and the
-/// entries, a word each, `places` rows of `classes * classes` (the record's class, then the next one's).
+/// entries, a word each, `places` rows of `classes * classes` (the record's class, then the next one's); each entry's
+/// ops' arguments (`args`, two words: 16 bits an op, the first lowest) and what it leaves the last token's end (`e`);
+/// each place's step at the file's end, past its last record (`end`, `end_args`); the token ops' node numbers (`tok`)
+/// and a token's content's (`child`).
+///
+/// An op's argument: a node's number (`OP_CHILD`, `OP_CHILD_PREV`, `OP_OPEN`); a close's end (`END_*`); a token's
+/// numbers' place in `tok` (`OP_TOKEN`: its node's number `tok[arg + kind]`, `kind` the token pass's).
 pub struct Table {
     pub class: [u8; 256],
     pub classes: usize,
     pub places: usize,
     pub words: Vec<u32>,
+    pub args: Vec<u32>,
+    pub e: Vec<u8>,
+    pub end: Vec<u32>,
+    pub end_args: Vec<u32>,
+    pub tok: Vec<u32>,
+    pub child: u32,
 }
+
+/// A close's end: the last token's end at the step's entry, the record's token's end, the record's byte past it (a
+/// closer's), the file's end.
+pub const END_E: u32 = 0;
+pub const END_TOKEN: u32 = 1;
+pub const END_RECORD: u32 = 2;
+pub const END_FILE: u32 = 3;
+/// What a step leaves the last token's end: as it was, the record's token's end, the record's byte past it.
+pub const E_KEEP: u8 = 0;
+pub const E_TOKEN: u8 = 1;
+pub const E_RECORD: u8 = 2;
 
 #[derive(Debug)]
 enum S {
     Loop(String, Vec<S>),
     If(E, Vec<S>, Vec<S>),
     Match(E, Vec<(Vec<Option<i64>>, Vec<S>)>),
-    Token,
+    /// A token's walk, with its node numbers (the caller's, as each place gives them).
+    Token(Vec<u32>),
     Line(String),
 }
 
@@ -99,12 +123,15 @@ impl P<'_> {
                 };
                 out.push(S::If(parse(c)?, then, els));
             } else if t.starts_with("e = match unsafe {") {
-                // A token's walk: its record taken whole (the token pass's answer), its refusal the step's.
+                // A token's walk: its record taken whole (the token pass's answer), its refusal the step's; its node
+                // numbers the call's last argument.
+                let codes = t.rsplit_once(", [").and_then(|(_, r)| r.split_once(']')).map(|(c, _)| c).ok_or_else(|| format!("tier 2's table: a token's numbers, at `{t}`"))?;
+                let codes: Vec<u32> = codes.split(", ").map(|c| c.trim().parse::<u32>().map_err(|_| format!("tier 2's table: a token's number `{c}`"))).collect::<Result<_, _>>()?;
                 while self.k < self.l.len() && self.l[self.k].trim() != "};" {
                     self.k += 1;
                 }
                 self.k += 1;
-                out.push(S::Token);
+                out.push(S::Token(codes));
             } else if let Some(x) = t.strip_prefix("match ").and_then(|c| c.strip_suffix(" {")) {
                 let x = parse(x)?;
                 let mut arms = Vec::new();
@@ -157,6 +184,11 @@ enum V {
     Last,
     /// Record `k`'s start (`k` relative to the step's record).
     Start(i64),
+    /// The last token's end at the step's entry, the record's token's end, the record's byte past it, the file's end.
+    EIn,
+    TokEnd,
+    End0,
+    Len,
     Any,
 }
 
@@ -178,10 +210,19 @@ struct St {
     ret: HashMap<i64, i64>,
     vars: HashMap<String, V>,
     ops: Vec<u32>,
+    /// Each op's argument (its node's number, its close's end, its token's numbers).
+    args: Vec<Arg>,
     checks: u32,
     last_class: u32,
     push: Option<u32>,
     steps: u32,
+}
+
+#[derive(Clone, Debug)]
+enum Arg {
+    Code(u32),
+    End(u32),
+    Token(Vec<u32>),
 }
 
 struct Run<'a> {
@@ -189,6 +230,8 @@ struct Run<'a> {
     bytes: [u8; 3],
     cont: &'a [u8],
     class: &'a [u8; 256],
+    /// The step at the file's end: its record past the last (the records' count), never read.
+    at_end: bool,
 }
 
 impl Run<'_> {
@@ -202,7 +245,9 @@ impl Run<'_> {
                 "low" => V::Depth(0),
                 "stop" => V::N(2),
                 "DEPTH" => V::Max,
+                "count" if self.at_end => V::N(1),
                 "count" => V::Count,
+                "len" => V::Len,
                 _ => s.vars.get(n).copied().unwrap_or(V::Any),
             },
             E::Cast(x, _) => self.val(s, x)?,
@@ -212,6 +257,7 @@ impl Run<'_> {
                     (&"+", V::N(x), V::N(y)) => V::N(x + y),
                     (&"-", V::N(x), V::N(y)) => V::N(x - y),
                     (&"-", V::Count, V::N(1)) => V::Count,
+                    (&"+", V::Start(0), V::N(1)) => V::End0,
                     _ => V::Any,
                 }
             }
@@ -224,6 +270,7 @@ impl Run<'_> {
             },
             E::Call(f, args) => match (&**f, args.as_slice()) {
                 (E::Id(n), [_, _, k]) if n == "peek" => match self.val(s, k)? {
+                    V::N(k) if self.at_end && k >= 1 => return Err("tier 2's table: a record past the file's end read".into()),
                     V::N(k) => V::N(self.bytes.get(k as usize).copied().unwrap_or(0) as i64),
                     _ => return Err("tier 2's table: a record read by no number".into()),
                 },
@@ -338,11 +385,13 @@ impl Run<'_> {
                 }
                 Err(format!("tier 2's table: no arm takes {v}"))
             }
-            S::Token => {
-                if s.i != 1 {
+            S::Token(codes) => {
+                if s.i != 1 || self.at_end {
                     return Err("tier 2's table: a token past the step's record".into());
                 }
                 s.ops.push(OP_TOKEN);
+                s.args.push(Arg::Token(codes.clone()));
+                s.vars.insert("e".into(), V::TokEnd);
                 s.i += 1;
                 Ok(Flow::Next)
             }
@@ -412,16 +461,38 @@ impl Run<'_> {
                 v => Err(format!("tier 2's table: a node's start the table does not take ({v:?}), `{l}`")),
             }
         };
-        let op = match f.as_str() {
+        let code = |k: usize| -> Result<Arg, String> {
+            match self.val(s, &args[k])? {
+                V::N(c) if (0..0xffff).contains(&c) => Ok(Arg::Code(c as u32)),
+                v => Err(format!("tier 2's table: a node's number it does not take ({v:?}), `{l}`")),
+            }
+        };
+        let (op, arg) = match f.as_str() {
             "open" => match start(2)? {
-                OP_CHILD => OP_OPEN,
+                OP_CHILD => (OP_OPEN, code(1)?),
                 _ => return Err(format!("tier 2's table: a level opened before its record, `{l}`")),
             },
-            "leaf" => start(2)?,
-            "close" => OP_CLOSE,
+            "leaf" => {
+                // An empty pair's leaf: from its opener (the record before) to past its closer (the step's record).
+                if self.val(s, &args[3])? != V::End0 {
+                    return Err(format!("tier 2's table: a leaf's end the table does not take, `{l}`"));
+                }
+                (start(2)?, code(1)?)
+            }
+            "close" => (
+                OP_CLOSE,
+                Arg::End(match self.val(s, &args[1])? {
+                    V::EIn => END_E,
+                    V::TokEnd => END_TOKEN,
+                    V::End0 => END_RECORD,
+                    V::Len => END_FILE,
+                    v => return Err(format!("tier 2's table: a close's end it does not take ({v:?}), `{l}`")),
+                }),
+            ),
             _ => return Err(format!("tier 2's table: a call it does not take, `{l}`")),
         };
         s.ops.push(op);
+        s.args.push(arg);
         Ok(Flow::Next)
     }
 }
@@ -454,11 +525,39 @@ pub fn table(step: &str, places: usize, cont: &[u8]) -> Result<Table, String> {
     }
     let (dead, end) = (places as u32, places as u32 + 1);
     let mut words = Vec::with_capacity(places * classes * classes);
+    let (mut args, mut es, mut tok) = (Vec::new(), Vec::new(), Vec::<u32>::new());
+    // An entry's ops' arguments, two words (a token's numbers placed in `tok`, each list once).
+    let pack = |a: &[Arg], tok: &mut Vec<u32>| -> [u32; 2] {
+        let mut w = [0u32; 2];
+        for (k, a) in a.iter().enumerate() {
+            let v = match a {
+                Arg::Code(c) | Arg::End(c) => *c,
+                Arg::Token(codes) => match tok.windows(codes.len()).position(|x| x == codes.as_slice()) {
+                    Some(at) => at as u32,
+                    None => {
+                        tok.extend_from_slice(codes);
+                        (tok.len() - codes.len()) as u32
+                    }
+                },
+            };
+            w[k / 2] |= v << (16 * (k % 2));
+        }
+        w
+    };
+    let fresh = |place: usize| St { i: 1, st: place as i64, depth: 0, ret: HashMap::new(), vars: HashMap::from([("e".to_string(), V::EIn)]), ops: Vec::new(), args: Vec::new(), checks: 0, last_class: 0, push: None, steps: 0 };
+    let e_of = |s: &St| -> Result<u8, String> {
+        match s.vars.get("e") {
+            Some(V::EIn) => Ok(E_KEEP),
+            Some(V::TokEnd) => Ok(E_TOKEN),
+            Some(V::End0) => Ok(E_RECORD),
+            v => Err(format!("tier 2's table: a step leaves the last token's end {v:?}")),
+        }
+    };
     for place in 0..places {
         for a in 0..classes {
             for b in 0..classes {
-                let run = Run { bytes: [rep[classes - 1], rep[a], rep[b]], cont, class: &class };
-                let mut s = St { i: 1, st: place as i64, depth: 0, ret: HashMap::new(), vars: HashMap::new(), ops: Vec::new(), checks: 0, last_class: 0, push: None, steps: 0 };
+                let run = Run { bytes: [rep[classes - 1], rep[a], rep[b]], cont, class: &class, at_end: false };
+                let mut s = fresh(place);
                 let f = run.block(&mut s, &body)?;
                 let next = match f {
                     Flow::At if s.i == 2 => s.st as u32,
@@ -471,6 +570,8 @@ pub fn table(step: &str, places: usize, cont: &[u8]) -> Result<Table, String> {
                 };
                 if next == dead {
                     words.push(dead);
+                    args.extend_from_slice(&[0, 0]);
+                    es.push(E_KEEP);
                     continue;
                 }
                 if s.ops.len() > 4 {
@@ -478,10 +579,32 @@ pub fn table(step: &str, places: usize, cont: &[u8]) -> Result<Table, String> {
                 }
                 let ops = s.ops.iter().enumerate().fold(0u32, |w, (k, &o)| w | o << (16 + 4 * k));
                 words.push(next | s.checks << 6 | s.last_class << 10 | ops);
+                args.extend_from_slice(&pack(&s.args, &mut tok));
+                es.push(e_of(&s)?);
             }
         }
     }
-    Ok(Table { class, classes, places, words })
+    // Each place's step at the file's end (its record the count, never read): the file's end where it closes the
+    // walk, else refused.
+    let (mut ends, mut end_args) = (Vec::with_capacity(places), Vec::with_capacity(2 * places));
+    for place in 0..places {
+        let run = Run { bytes: [rep[classes - 1], rep[classes - 1], rep[classes - 1]], cont, class: &class, at_end: true };
+        let mut s = fresh(place);
+        match run.block(&mut s, &body) {
+            Ok(Flow::Ok) if s.ops.len() <= 4 && !s.ops.contains(&OP_TOKEN) => {
+                ends.push(end | s.ops.iter().enumerate().fold(0u32, |w, (k, &o)| w | o << (16 + 4 * k)));
+                end_args.extend_from_slice(&pack(&s.args, &mut tok));
+            }
+            _ => {
+                ends.push(dead);
+                end_args.extend_from_slice(&[0, 0]);
+            }
+        }
+    }
+    if tok.len() > 0xffff {
+        return Err("tier 2's table: too many token numbers".into());
+    }
+    Ok(Table { class, classes, places, words, args, e: es, end: ends, end_args, tok, child: 0 })
 }
 
 /// The table as tier 2's Rust: `STEP_CLASS`, `STEP_CLASSES`, `STEP_TABLE` and its encoding's constants.
@@ -538,6 +661,23 @@ pub fn text(t: &Table) -> String {
         reach.join(", "),
         opens(t),
         closes(t)
+    ));
+    let hex = |v: &[u32]| v.iter().map(|w| format!("{w:#x}")).collect::<Vec<_>>().join(", ");
+    let e: Vec<String> = t.e.iter().map(|v| v.to_string()).collect();
+    let tok: Vec<String> = t.tok.iter().map(|v| v.to_string()).collect();
+    out.push_str(&format!(
+        "\n/// Each entry's ops' arguments (`compiler::bitlex_rust::one_loop::table`), two words an entry, 16 bits an op: a node's\n/// number (`STEP_OP_CHILD`, `STEP_OP_CHILD_PREV`, `STEP_OP_OPEN`), a close's end (`STEP_END_*`), a token's numbers' place in\n/// `STEP_TOKEN_CODES` (`STEP_OP_TOKEN`: its node's number there plus the token pass's kind).\npub static STEP_ARGS: [u32; {}] = [{}];\n\n/// What each entry leaves the last token's end (`STEP_E_*`).\npub static STEP_E: [u8; {}] = [{}];\n\n/// Each place's step at the file's end (past its last record): the file's end (its ops) or refused; its ops' arguments.\npub static STEP_END: [u32; {}] = [{}];\npub static STEP_END_ARGS: [u32; {}] = [{}];\n\n/// The token ops' node numbers, a list a call (its kinds' in order).\npub static STEP_TOKEN_CODES: [u32; {}] = [{}];\n\n/// A token's content's number (a node of one child, `leaf_in`'s).\npub const STEP_TOKEN_CHILD: u32 = {};\n\n/// A close's end: the last token's end at the step's entry, the record's token's end, its byte past it, the file's end.\npub const STEP_END_E: u32 = {END_E};\npub const STEP_END_TOKEN: u32 = {END_TOKEN};\npub const STEP_END_RECORD: u32 = {END_RECORD};\npub const STEP_END_FILE: u32 = {END_FILE};\n/// What a step leaves the last token's end: as it was, the record's token's end, the record's byte past it.\npub const STEP_E_KEEP: u8 = {E_KEEP};\npub const STEP_E_TOKEN: u8 = {E_TOKEN};\npub const STEP_E_RECORD: u8 = {E_RECORD};\n",
+        t.args.len(),
+        hex(&t.args),
+        t.e.len(),
+        e.join(", "),
+        t.end.len(),
+        hex(&t.end),
+        t.end_args.len(),
+        hex(&t.end_args),
+        t.tok.len().max(1),
+        if tok.is_empty() { "0".to_string() } else { tok.join(", ") },
+        t.child
     ));
     out
 }
