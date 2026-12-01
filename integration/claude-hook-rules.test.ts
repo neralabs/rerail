@@ -408,8 +408,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
     }
     // Checked after the holder let go, so a failure above is the one reported.
     expect(ended).toEqual({ code: 0, said: expect.stringContaining("released\n") });
-    expectSteeredInOne(await runCommand(session, "toolu_after_held_write", async () => undefined), file);
-    await endTurn(session);
+    expectSteeredInOne([...await runCommand(session, "toolu_after_held_write", async () => undefined), await endTurn(session)], file);
     await expectRulesFired(session, [file]);
   }, 120_000);
 
