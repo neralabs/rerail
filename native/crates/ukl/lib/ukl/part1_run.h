@@ -268,9 +268,8 @@ UKL_INLINE uint32_t ukl_p1_byte(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t 
             fl[p] = nodes[p];                                                                                          \
         }                                                                                                              \
         else if (fr && p == 0u && fd[p] > fm[p]) {                                                                     \
-            UKL_PRIVATE uint32_t* f_ = fs + UKL_P1_FW * (uint32_t)(fd[p] - fm[p] - 1);                               \
-            f_[1]++;                                                                                                   \
-            f_[2] = nodes[p];                                                                                          \
+            tkids++;                                                                                                   \
+            tlast = nodes[p];                                                                                          \
         }                                                                                                              \
         nodes[p]++;                                                                                                    \
         ls[p] = (start);                                                                                               \
@@ -346,6 +345,8 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
     UklBWords m = UKL_B_M(b);
     uint32_t count = b->count, a = ukl_b_first(b, j);
     uint32_t stop = a + UKL_B_RUN < count ? a + UKL_B_RUN : count;
+    // Part 2a's top frame (the rest in `fs`): its node, children, last child, start.
+    uint32_t tnode = 0u, tkids = 0u, tlast = UKL_P1_NONE, tstart = 0u;
     // A slot's place (`PLACES`: none), its place now and its counts.
     uint32_t pl[UKL_P1_SLOTS], cur[UKL_P1_SLOTS], nodes[UKL_P1_SLOTS], ls[UKL_P1_SLOTS], fn_[UKL_P1_SLOTS], fl[UKL_P1_SLOTS];
     int32_t fd[UKL_P1_SLOTS], fm[UKL_P1_SLOTS];
@@ -467,14 +468,33 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
                     else if (op == UKL_P1_T_OP_OPEN) {
                         UKL_P1_CHILD(p, pos)
                         fd[p]++;
-                        if (fr && p == 0u && (uint32_t)(fd[p] - fm[p]) <= UKL_P1_FRAMES_MAX) {
-                            UKL_PRIVATE uint32_t* f_ = fs + UKL_P1_FW * (uint32_t)(fd[p] - fm[p] - 1);
-                            f_[0] = nodes[p] - 1u;
-                            f_[1] = 0u;
-                            f_[2] = UKL_P1_NONE;
-                            f_[3] = pos;
+                        if (fr && p == 0u) {
+                            // The frame open below it to the stack, this one the top.
+                            uint32_t h = (uint32_t)(fd[p] - fm[p]);
+                            if (h >= 2u && h - 2u < UKL_P1_FRAMES_MAX) {
+                                UKL_PRIVATE uint32_t* f_ = fs + UKL_P1_FW * (h - 2u);
+                                f_[0] = tnode;
+                                f_[1] = tkids;
+                                f_[2] = tlast;
+                                f_[3] = tstart;
+                            }
+                            tnode = nodes[p] - 1u;
+                            tkids = 0u;
+                            tlast = UKL_P1_NONE;
+                            tstart = pos;
                         }
                     } else if (op == UKL_P1_T_OP_CLOSE) {
+                        if (fr && p == 0u) {
+                            // The frame below it the top again.
+                            uint32_t h = (uint32_t)(fd[p] - fm[p]);
+                            if (fd[p] > fm[p] && h >= 2u && h - 2u < UKL_P1_FRAMES_MAX) {
+                                UKL_PRIVATE uint32_t* f_ = fs + UKL_P1_FW * (h - 2u);
+                                tnode = f_[0];
+                                tkids = f_[1];
+                                tlast = f_[2];
+                                tstart = f_[3];
+                            }
+                        }
                         fd[p]--;
                         if (fd[p] < fm[p]) {
                             fm[p] = fd[p];
@@ -508,6 +528,14 @@ UKL_INLINE void ukl_p1_run(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t*
         }
     }
     if (fr) {
+        uint32_t h = (uint32_t)(fd[0] - fm[0]);
+        if (h >= 1u && h - 1u < UKL_P1_FRAMES_MAX) {
+            UKL_PRIVATE uint32_t* f_ = fs + UKL_P1_FW * (h - 1u);
+            f_[0] = tnode;
+            f_[1] = tkids;
+            f_[2] = tlast;
+            f_[3] = tstart;
+        }
         one[0] = live ? cur[0] : from;
         one[1] = nodes[0];
         one[2] = (uint32_t)fd[0];
