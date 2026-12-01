@@ -221,8 +221,18 @@ typedef struct CPPass {
     uint64_t v;
 } CPPass;
 
+// The 64-bit bounds: Metal's language has no `INT64_MAX` or `INT64_MIN`.
+#define CP_I64_MAX ((int64_t)0x7fffffffffffffff)
+#define CP_I64_MIN (-CP_I64_MAX - 1)
+
 typedef UKL_GLOBAL const ClassPart* CPP;
 typedef CLIF_BLOCK_SPACE const uint8_t* CPB;
+
+// Block `d` of the launch's bound blocks (`UKL_BLOCKS`, decision 0749): its first byte; 0 for none bound. Declared
+// before their first use: Metal's compiler, unlike the CPU's C, takes no function before its declaration.
+UKL_INLINE CPB cp_blk(UKL_PRIVATE const UklBlocks* B, uint32_t d) { return (CPB)ukl_block_in(B, d); }
+// Where reference `r` refers to among the launch's bound blocks; 0 for none.
+UKL_INLINE CPB cp_at(UklBlocks B, uint64_t r) { return (CPB)ukl_ref(B, r); }
 
 // Whether row `row` of relation `rel` (the part's) is dead: by its kills' bits where it has them, else its own.
 UKL_INLINE bool cp_dead(CPP p, CPB b, uint64_t rel, uint32_t row) {
@@ -1385,7 +1395,7 @@ UKL_DEFINE_KERNEL(classes, class_sort,
         }
     } else if (stage == SW_BOUNDS) {
         for (uint32_t c = 0u; c < k; c++) {
-            int64_t lo = INT64_MAX, hi = INT64_MIN;
+            int64_t lo = CP_I64_MAX, hi = CP_I64_MIN;
             for (uint32_t r = rf + l; r < re; r += JOIN_TG) {
                 int64_t v = (int64_t)clif_rows_get((CPB)h, rows, from + r, c);
                 lo = v < lo ? v : lo;
@@ -1405,7 +1415,7 @@ UKL_DEFINE_KERNEL(classes, class_sort,
             uint32_t total = 0u;
             for (uint32_t i = 0u; i < k; i++) {
                 uint32_t c = sw[SW_ORDER + i];
-                int64_t lo = INT64_MAX, hi = INT64_MIN;
+                int64_t lo = CP_I64_MAX, hi = CP_I64_MIN;
                 for (uint32_t x = 0u; x < t.tiles; x++) {
                     int64_t a = bounds[2u * (x * CP_SLOTS + c)], z = bounds[2u * (x * CP_SLOTS + c) + 1u];
                     lo = a < lo ? a : lo;
@@ -1570,10 +1580,6 @@ UKL_INLINE CPB cp_sym(CPB atoms, UklBlocks AB, int64_t v, UKL_PRIVATE uint32_t* 
     return run + clif_atoms_at(run, 0ul, (uint32_t)v);
 }
 
-// Block `d` of the launch's bound blocks (`UKL_BLOCKS`, decision 0749): its first byte; 0 for none bound.
-UKL_INLINE CPB cp_blk(UKL_PRIVATE const UklBlocks* B, uint32_t d) { return (CPB)ukl_block_in(B, d); }
-// Where reference `r` refers to among the launch's bound blocks; 0 for none.
-UKL_INLINE CPB cp_at(UklBlocks B, uint64_t r) { return (CPB)ukl_ref(B, r); }
 
 // Whether a probe's screen (decision 0488, `ClassPart::screen`) lets the binding's key by: its column's kept filter,
 // in a block the launch bound (`AB`), may hold it. False is certain: the key is in none of the relation's rows, and its
