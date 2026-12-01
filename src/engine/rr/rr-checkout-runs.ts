@@ -55,12 +55,13 @@ function editQueue(root: string): RrRunQueue {
 }
 
 /**
- * How long the checkout's rules wait to open for the session's first run (`open`): 5 seconds. The first run reads the
- * whole checkout cold; on a small checkout it ends well inside this (the complexity pack over a 600-file checkout:
- * 1.2 s on 2 threads), so an edit made once the rules are open is checked warm and steered at its own answer. On a
- * larger one (a TypeScript pack over the same checkout: about 40 s) the opening waits no longer than this, and the
- * edits made before the run ends are checked once it has, their steers late. A reopened session's boundary already
- * waits up to 20 s for its rules to open, inside the hook's 30 s (`REOPENED_RULES_WAIT_MS`).
+ * How long the checkout's rules wait to open for the session's first run (`open`), and the check with nothing changed
+ * that measures it: 5 seconds. The first run reads the whole checkout cold; on a small checkout both end well inside
+ * this (the complexity pack over a 600-file checkout: 1.2 s on 2 threads, then 0.2 s), so an edit made once the rules
+ * are open is checked warm and steered at its own answer. On a larger one (a TypeScript pack over the same checkout:
+ * about 40 s) the opening waits no longer than this, and the edits made before the run ends are checked once it has,
+ * their steers late. A reopened session's boundary already waits up to 20 s for its rules to open, inside the hook's
+ * 30 s (`REOPENED_RULES_WAIT_MS`).
  */
 const OPEN_WAIT_MS = 5_000;
 
@@ -92,9 +93,11 @@ export class CheckoutRerailRuns {
   }
 
   /**
-   * The checkout's rules have loaded: the checkout's session makes its first run of them now, in the background, so
-   * the first edit's check finds it warm. Resolves once that run has ended, or after `OPEN_WAIT_MS`, whichever comes
-   * first: the run goes on either way. A session whose edits no boundary waits for opens none.
+   * The checkout's rules have loaded: the checkout's session makes its first run of them now, in the background, and
+   * then a check with nothing changed that measures what a check costs, so the first edit's check finds it warm and is
+   * waited for where it is quick (`CheckoutRrSession.quickWithin`). Resolves once both have ended, or after
+   * `OPEN_WAIT_MS`, whichever comes first: the runs go on either way. A session whose edits no boundary waits for opens
+   * none.
    */
   async open(): Promise<void> {
     const { promise: waited, resolve } = Promise.withResolvers<void>();
@@ -161,9 +164,10 @@ export class CheckoutRerailRuns {
 
   /**
    * The run of the checkout's rules that their last change, or the session's start again, started (`rulesChanged`),
-   * once: the boundary that read them waits for it within its own wait, as opening waits for the first run
-   * (`OPEN_WAIT_MS`), so the edit after it finds them warm, and is waited for at its own answer where that run ended
-   * within the host's wait (`CheckoutRrSession.quickWithin`). Undefined where nothing started one since the last taken.
+   * with the check that measures it, once: the boundary that read them waits for them within its own wait, as opening
+   * waits for the first run (`OPEN_WAIT_MS`), so the edit after it finds them warm, and is waited for at its own
+   * answer where that check ended within the host's wait (`CheckoutRrSession.quickWithin`). Undefined where nothing
+   * started one since the last taken.
    */
   takeRulesWarming(): Promise<void> | undefined {
     const warming = this.#rulesWarming;

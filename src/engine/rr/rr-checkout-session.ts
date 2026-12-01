@@ -194,8 +194,9 @@ export class CheckoutRrSession implements ResidentMember {
   /** The last completed run. */
   #last: LastRun | undefined;
   /**
-   * How long the last completed run took. A cold run's time bounds what the check after it costs: in every pack
-   * decision 0727 measured, a check after an edit took less than the session's first run.
+   * How long the last run after an earlier one of the same rules took: what a check costs. Unknown (infinite) after a
+   * cold run, which reads every file and starts the engine and so says little of a check, until the run after it ends:
+   * the check with nothing changed that the cold run starts (`#measure`), or an edit's.
    */
   #lastWallMs = Infinity;
   /** Whether a run goes on in the session now. */
@@ -252,11 +253,11 @@ export class CheckoutRrSession implements ResidentMember {
 
   /**
    * Whether a boundary that waits `waitMs` for an edit's checks (the host's cap) may wait for a check here: the session
-   * is ready, and its last run ended within that wait, `QUICK_MARGIN_MS` to spare. After a cold run (the first, or the
-   * first of rules just changed) that is the cold run itself, which costs more than the check after it; after that, the
-   * last check. A check that cannot end within it would cost the boundary its whole wait for nothing, and one left
-   * going past a boundary's wait makes the session's later boundaries answer without waiting for any edit's check, JSON
-   * ones included, until it ends.
+   * is ready, and its last run after an earlier one of the same rules ended within that wait, `QUICK_MARGIN_MS` to
+   * spare. After a cold run (the first, or the first of rules just changed) that is unknown, and unknown is not quick,
+   * until the check with nothing changed it starts (`#measure`) has ended. A check that cannot end within it would cost
+   * the boundary its whole wait for nothing, and one left going past a boundary's wait makes the session's later
+   * boundaries answer without waiting for any edit's check, JSON ones included, until it ends.
    */
   quickWithin(waitMs: number): boolean {
     return this.ready && this.#lastWallMs + QUICK_MARGIN_MS <= waitMs;
@@ -300,16 +301,18 @@ export class CheckoutRrSession implements ResidentMember {
 
   /**
    * The checkout's rules are `rules` now: where the session's runs carry another set (or none yet), a run of them
-   * starts in the background, so the next check finds them warm. Its findings go to no one. A session lost to a run
-   * that failed, or ended by the memory budget, starts again here (`startsAgain`). Resolves once the newest run asked
-   * for has ended, however it ended.
+   * starts in the background, so the next check finds them warm, and once it ends a check with nothing changed, which
+   * measures what a check costs (`#measure`). Their findings go to no one. A session lost to a run that failed, or
+   * ended by the memory budget, starts again here (`startsAgain`). Resolves once the newest run asked for, and the
+   * check it started, have ended, however they ended.
    */
   warm(rules: RrRuleSet): Promise<void> {
     if (rules.policies.length === 0) return Promise.resolve();
     const key = ruleSetKey(rules);
     if (this.#startsAgainFor(key)) this.#startAgain(key);
     if (this.#asked !== key) void this.check(rules).catch(() => undefined);
-    return this.#tail.then(() => undefined);
+    // A cold run that ends asks for its measuring check before it settles: the tail then is that check's.
+    return this.#tail.then(() => this.#tail).then(() => undefined);
   }
 
   /**
@@ -341,9 +344,20 @@ export class CheckoutRrSession implements ResidentMember {
     if (outcome.status === "failed") this.#runFailed(outcome.message, rules);
     if (outcome.status !== "completed") return { outcome, before };
     this.#last = { findings: outcome.findings, failures: outcome.failures, paths: new Set(outcome.paths ?? []), startedAt, rules };
-    this.#lastWallMs = outcome.wallMs;
+    this.#lastWallMs = before === undefined ? Infinity : outcome.wallMs;
     this.#startedAgainFor = undefined;
+    if (before === undefined) this.#measure(waiting.rules);
     return { outcome, before };
+  }
+
+  /**
+   * The cold run of `rules` completed: a check with nothing changed starts after it, the cheapest warm check there is
+   * (decision 0729: the Python pack's 2.84 s, the three TypeScript-tree packs' 0.79 s, milliseconds on a small
+   * checkout), and its time is what the next edit's check is judged by (`quickWithin`). Where a check was asked for
+   * meanwhile, its run measures instead.
+   */
+  #measure(rules: RrRuleSet): void {
+    if (this.#waiting === undefined) void this.check(rules).catch(() => undefined);
   }
 
   /**

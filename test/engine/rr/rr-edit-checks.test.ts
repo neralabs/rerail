@@ -111,11 +111,22 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files") {
   return { runs, started, finished, steers, handedOver, edits, check, lose };
 }
 
-/** The session warmed, its first run ended with `findings`: the run each check's changes are measured against. */
-async function warmed(fake: { edits: RerailEditChecks; runs: ((outcome: RrRunOutcome) => void)[] }, findings: RrFinding[] = []): Promise<void> {
-  fake.edits.warm();
+/**
+ * The session warmed: its first run, and the check with nothing changed that measures it, ended with `findings` and
+ * the policies they could not run (`failures`), the run each check's changes are measured against. The two count as
+ * the one run `runs[0]` stands for.
+ */
+async function warmed(
+  fake: { edits: RerailEditChecks; runs: ((outcome: RrRunOutcome) => void)[] },
+  findings: RrFinding[] = [],
+  failures: { policy: string | null; message: string }[] = [],
+): Promise<void> {
+  const outcome: RrRunOutcome = { status: "completed", findings, failures, files: READ.length, wallMs: 1, peakRssBytes: 1, paths: READ };
+  void fake.edits.warm();
   await vi.waitFor(() => expect(fake.runs).toHaveLength(1));
-  fake.runs[0]!(completed(findings));
+  fake.runs[0]!(outcome);
+  await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+  fake.runs.splice(1, 1)[0]!(outcome);
 }
 
 describe("a session's edits checked by its .rerail rules in the checkout's session", () => {
@@ -205,10 +216,8 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
   ])("leaves a finding elsewhere of a rule that failed in the run before, where the failure names $names", async ({ policy, reported }) => {
     const fake = checks([rule("models"), rule("views")]);
     onDisk("app/views.py", "c.hits += 1\nc.save()\n", new Date(Date.now() - 60_000));
-    fake.edits.warm();
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(1));
     // The run before could not run `models` (past the engine's work budget, say), so it left no finding of it.
-    fake.runs[0]!({ status: "completed", findings: [], failures: [{ policy, message: "work budget exceeded" }], files: READ.length, wallMs: 1, peakRssBytes: 1, paths: READ });
+    await warmed(fake, [], [{ policy, message: "work budget exceeded" }]);
     onDisk("app/models.py", "class C:\n    hits = 1\n");
     const checked = fake.check(1, written("app/models.py", "class C:\n    hits = 1\n"));
     await vi.waitFor(() => expect(fake.runs).toHaveLength(2));

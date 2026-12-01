@@ -80,10 +80,11 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
    let them hold half of it each. Threads are not shared out: a resident child's threads work only while its checkout's
    check runs, and cores shared past their count cost time, not memory.
 2. **The first run when the checkout's rules load.** The enforcer's `openWorkspace` starts it (`CheckoutRerailRuns.open`)
-   and waits for it at most 5 s (`OPEN_WAIT_MS`): on a small checkout the rules open warm, so the first edit after they
-   open is checked warm; on a larger one opening goes on, the first run in the background. A reopened session's
-   boundary already waits up to 20 s for its rules to open (`REOPENED_RULES_WAIT_MS`), inside a hook's 30 s. A session
-   whose edits no boundary waits for (a headless `rerail scan`, which makes none: no `editCheckWaitMs`) opens none.
+   and waits for it at most 5 s (`OPEN_WAIT_MS`), with the check with nothing changed that it starts as it ends (5): on
+   a small checkout the rules open warm and measured, so the first edit after they open is checked warm, in its own
+   answer; on a larger one opening goes on, the first run in the background. A reopened session's boundary already
+   waits up to 20 s for its rules to open (`REOPENED_RULES_WAIT_MS`), inside a hook's 30 s. A session whose edits no
+   boundary waits for (a headless `rerail scan`, which makes none: no `editCheckWaitMs`) opens none.
 3. **An edit reaches the session inside its hook.** `auditGeneratedEdits` hands the batch's files that some `.rerail`
    rule takes to `RerailEditChecks.check`, whose promise the enforcer tracks as a generated edit's audit: the
    boundary's wait for the edit's checks (`settleGeneratedEdits`) waits for it, as for a JSON check. The check asks the
@@ -110,21 +111,24 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
 5. **Past the budget, the late steer.** A check whose run ends after the boundary's wait still steers, at the next
    boundary, as any late steer does. A boundary waits for a check only where the session ends one within the host's
    own wait (`CheckoutRrSession.quickWithin`, given the host's `editCheckWaitMs`: 1 s for a hook, 10 s for OMP and Pi):
-   it has completed a run of the rules asked for now, and its last run ended within that wait. After a cold run (the
-   first, or the first of rules just changed) that is the cold run itself: a check after an edit cost less than the
-   session's first run in every row of the table above, so a check is waited for at the first edit only where the
-   whole cold run fit the wait (a small checkout), and after that by the last check measured. Otherwise (the first run
-   still going, the first run of rules just changed still going, a cold run longer than the wait, or a pack whose
-   checks take longer, Django's in a hook) the check goes on unwaited: a boundary would stop waiting for it anyway, and
-   a check left going past a boundary's wait makes the session's later boundaries answer without waiting for any
-   edit's check, JSON ones included, until it ends (`waitsBehind`). The turn's end waits for such a check of the
-   session's edits, made once the session was ready (`settleUnwaitedChecks`, never overdue): a hook's stop within one
-   budget of 15 s for the edit checks and these together (`HOOK_TURN_END_WAIT_MS`, half the 30 s its answer is waited
-   for), the end of an OMP or Pi agent's run within its 10 s; its findings ride that answer, as a JSON check's do, or,
-   past it, steer at the next boundary; that check's run is measured, so the next edit is waited for where it was
-   quick. A check made during a cold run (the first, or the first after the rules changed) waits behind it, and no
-   boundary, turn ends included, waits for it. A check is waited for at an edit only where the last run ended 150 ms
-   inside the host's wait (`QUICK_MARGIN_MS`); after the rules change, how long checks took is forgotten.
+   it has completed a run of the rules asked for now, and its last run after one of the same rules ended within that
+   wait. A cold run (the first, or the first of rules just changed) reads every file and starts the engine, so it says
+   little of what a check costs: as it ends, the session runs one check with nothing changed, in the background
+   (`#measure`), the cheapest warm check there is (decision 0729: the Python pack's 2.84 s, the three TypeScript-tree
+   packs' 0.79 s, milliseconds on a small checkout), and that check's time decides the next edit; a check an edit asked
+   for during the cold run measures instead. Until it has ended, what a check costs is unknown, and unknown is not
+   quick. The waits that cover a cold run cover it too: opening's (2) and the prompt's after the rules change
+   (`takeRulesWarming`). Otherwise (the first run still going, the first run of rules just changed or its measuring
+   check still going, or a pack whose checks take longer, Django's in a hook) the check goes on unwaited: a boundary
+   would stop waiting for it anyway, and a check left going past a boundary's wait makes the session's later
+   boundaries answer without waiting for any edit's check, JSON ones included, until it ends (`waitsBehind`). The
+   turn's end waits for such a check of the session's edits, made once the session was ready (`settleUnwaitedChecks`,
+   never overdue): a hook's stop within one budget of 15 s for the edit checks and these together
+   (`HOOK_TURN_END_WAIT_MS`, half the 30 s its answer is waited for), the end of an OMP or Pi agent's run within its
+   10 s; its findings ride that answer, as a JSON check's do, or, past it, steer at the next boundary. A check made
+   during a cold run waits behind it, and no boundary, turn ends included, waits for it. A check is waited for at an
+   edit only where the last one ended 150 ms inside the host's wait (`QUICK_MARGIN_MS`); after the rules change, how
+   long checks took is forgotten until the new rules' cold run is measured.
 6. **The whole-checkout runs after edits are the fallback only** (`rr-edit-runs.ts`): for a session's files whose text
    on disk is not what the edit wrote (another writer changed it, before or after the run), and for every file of a
    session's edits once the checkout's session is lost (killed at a budget, its process ended, a run of it failed,
@@ -185,7 +189,7 @@ the Django pack 4.7–5.1 s, the Python pack 13–17 s in 2.4 GB.
 ## Checked
 
 - Unit tests: `test/engine/rr/rr-checkout-session.test.ts` (the session's lifecycle: first run at warm, rule changes,
-  shared runs, deadlines, which sessions are waited for, after a cold run and after a check, loss, a session started
+  shared runs, deadlines, which sessions are waited for, the check that measures a cold run, loss, a session started
   again after a failed run and only once for the same rules, the resident sessions' memory budget, release),
   `test/engine/rr/rr-checkout-runs.test.ts` (a lost session started again at a rules load that changed nothing),
   `test/engine/rr/rr-edit-checks.test.ts` (steers at the edit, a finding caused elsewhere and the ones that are not,

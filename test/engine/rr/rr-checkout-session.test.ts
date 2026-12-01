@@ -83,19 +83,17 @@ describe("a checkout's resident .rerail session", () => {
   });
 
   // A hook waits 1 s for an edit's checks, OMP and Pi 10 s.
-  it("is waited for by a host whose wait its last run ended within: after a cold run that took longer, not until a check is measured", async () => {
+  it("is waited for by a host whose wait its last check ended within, first the check with nothing changed after its cold run", async () => {
     const fake = fakeSession();
     const { shared } = checkout(fake);
     shared.warm(RULES);
     await settle();
     expect(shared.quickWithin(10_000)).toBe(false);
-    // The Python pack's first run: what the check after it costs is not known, but less.
+    // The Python pack's first run; then the check that measures what a check costs: 2.84 s with nothing changed.
     fake.runs[0]!.end(completed([], 40_000));
     await settle();
-    expect([shared.ready, shared.quickWithin(1_000), shared.quickWithin(10_000)]).toEqual([true, false, false]);
-    void shared.check(RULES);
-    await settle();
-    fake.runs[1]!.end(completed([], 2_500));
+    expect(fake.runs.map(entry => entry.run.policies)).toEqual([RULES.policies, RULES.policies]);
+    fake.runs[1]!.end(completed([], 2_840));
     await settle();
     expect([shared.quickWithin(1_000), shared.quickWithin(10_000)]).toEqual([false, true]);
     void shared.check(RULES);
@@ -116,14 +114,35 @@ describe("a checkout's resident .rerail session", () => {
     expect(shared.quickWithin(1_000)).toBe(false);
   });
 
-  it("is waited for at the first check after a cold run that itself ended within the host's wait", async () => {
+  it("is not waited for after a cold run, however quick, until the check that measures it has ended, which its warming waits for", async () => {
+    const fake = fakeSession();
+    const { shared } = checkout(fake);
+    let warmed = false;
+    void shared.warm(RULES).then(() => {
+      warmed = true;
+    });
+    await settle();
+    fake.runs[0]!.end(completed([], 600));
+    await settle();
+    // An edit now steers at the turn's end: the session is ready, so the turn's end waits for its check.
+    expect([shared.ready, shared.quickWithin(1_000), warmed]).toEqual([true, false, false]);
+    fake.runs[1]!.end(completed([], 40));
+    await settle();
+    expect([shared.quickWithin(1_000), warmed]).toEqual([true, true]);
+  });
+
+  it("lets an edit's check asked during the cold run measure it, with no check of its own", async () => {
     const fake = fakeSession();
     const { shared } = checkout(fake);
     shared.warm(RULES);
     await settle();
-    fake.runs[0]!.end(completed([], 600));
+    const checked = shared.check(RULES);
+    fake.runs[0]!.end(completed([], 40_000));
     await settle();
-    expect([shared.quickWithin(1_000), shared.quickWithin(700)]).toEqual([true, false]);
+    fake.runs[1]!.end(completed([], 300));
+    await checked;
+    await settle();
+    expect([fake.runs.length, shared.quickWithin(1_000)]).toEqual([2, true]);
   });
 
   it("is neither ready nor waited for while the first run of rules just changed goes on, whatever the last ones took", async () => {
@@ -132,10 +151,9 @@ describe("a checkout's resident .rerail session", () => {
     shared.warm(RULES);
     await settle();
     fake.runs[0]!.end(completed([]));
-    const kept = shared.check(RULES);
     await settle();
     fake.runs[1]!.end(completed([], 300));
-    await kept;
+    await settle();
     expect(shared.quickWithin(1_000)).toBe(true);
     // An edit made now waits behind the cold run of the new rules: no boundary waits for it, a turn's end included.
     shared.warm(OTHER_RULES);
@@ -144,20 +162,18 @@ describe("a checkout's resident .rerail session", () => {
     fake.runs[2]!.end(completed([], 40_000));
     await settle();
     expect([shared.ready, shared.quickWithin(1_000), shared.quickWithin(10_000)]).toEqual([true, false, false]);
-    const measured = shared.check(OTHER_RULES);
-    await settle();
+    expect(fake.runs[3]!.run.policies).toEqual(OTHER_RULES.policies);
     fake.runs[3]!.end(completed([], 300));
-    await measured;
+    await settle();
     expect(shared.quickWithin(1_000)).toBe(true);
   });
 
-  it("forgets how long its checks took once the rules change: the new rules' cold run is what the next check is judged by", async () => {
+  it("forgets how long its checks took once the rules change, until the new rules' cold run is measured", async () => {
     const fake = fakeSession();
     const { shared } = checkout(fake);
     shared.warm(RULES);
     await settle();
     fake.runs[0]!.end(completed([]));
-    void shared.check(RULES);
     await settle();
     fake.runs[1]!.end(completed([], 25_000));
     await settle();
@@ -165,6 +181,9 @@ describe("a checkout's resident .rerail session", () => {
     shared.warm(OTHER_RULES);
     await settle();
     fake.runs[2]!.end(completed([], 400));
+    await settle();
+    expect(shared.quickWithin(1_000)).toBe(false);
+    fake.runs[3]!.end(completed([], 100));
     await settle();
     expect(shared.quickWithin(1_000)).toBe(true);
   });
@@ -176,12 +195,14 @@ describe("a checkout's resident .rerail session", () => {
     await settle();
     fake.runs[0]!.end(completed([]));
     await settle();
+    fake.runs[1]!.end(completed([]));
+    await settle();
     shared.warm(RULES);
     await settle();
-    expect(fake.runs).toHaveLength(1);
+    expect(fake.runs).toHaveLength(2);
     shared.warm(OTHER_RULES);
     await settle();
-    expect(fake.runs.map(entry => entry.run.policies)).toEqual([RULES.policies, OTHER_RULES.policies]);
+    expect(fake.runs.map(entry => entry.run.policies)).toEqual([RULES.policies, RULES.policies, OTHER_RULES.policies]);
   });
 
   it("starts nothing for a checkout with no .rerail rule", async () => {
@@ -348,6 +369,8 @@ describe("a checkout's resident .rerail session", () => {
     await settle();
     for (const fake of fakes) fake.runs[0]!.end(completed([]));
     await settle();
+    for (const fake of fakes) fake.runs[1]!.end(completed([]));
+    await settle();
     // `a` checks an edit: `b` is now the least recently used.
     const checked = a!.shared.check(RULES);
     await settle();
@@ -360,7 +383,7 @@ describe("a checkout's resident .rerail session", () => {
     a!.report(20);
     expect(fakes.map(fake => fake.closed())).toEqual([false, true, true]);
     expect(a!.shared.lost).toBeUndefined();
-    fakes[0]!.runs[1]!.end(completed([]));
+    fakes[0]!.runs[2]!.end(completed([]));
     expect((await checked).outcome.status).toBe("completed");
     // The checkout ended goes to the runs after edits, its checks failing at once.
     expect((await b!.shared.check(RULES)).outcome).toMatchObject({ status: "failed", message: b!.shared.lost });
@@ -375,6 +398,8 @@ describe("a checkout's resident .rerail session", () => {
     await settle();
     for (const fake of fakes) fake.runs[0]!.end(completed([]));
     await settle();
+    for (const fake of fakes) fake.runs[1]!.end(completed([]));
+    await settle();
     a!.report(6);
     b!.report(6);
     expect(fakes.map(fake => fake.closed())).toEqual([true, false]);
@@ -387,7 +412,7 @@ describe("a checkout's resident .rerail session", () => {
     expect(a!.shared.startsAgain).toBe(true);
     a!.shared.warm(RULES);
     await settle();
-    expect([a!.starts(), a!.shared.lost, fakes[0]!.runs.length]).toEqual([2, undefined, 2]);
+    expect([a!.starts(), a!.shared.lost, fakes[0]!.runs.length]).toEqual([2, undefined, 3]);
   });
 
   it("closes its process when the last session working in the checkout lets it go", async () => {

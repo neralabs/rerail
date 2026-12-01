@@ -846,23 +846,23 @@ own that each checkout keeps while a session works in it.
 | A session's tool call, where conversation rules run | The session's `.rerail` rules that read tool calls (`.scope tool_calls`), over that call alone, before the call's answer. | A delivery at the call, as a JSON tool-call rule's match is; no audit. |
 
 - **Steering.** An edit's answer waits for its `.rerail` check as it waits for its JSON check (a hook up to 1 second,
-  OMP and Pi up to 10) where the checkout's last run ended within that wait, and the check's findings steer in it:
+  OMP and Pi up to 10) where the checkout's last check ended within that wait, and the check's findings steer in it:
   those in the lines the session wrote (`ai-output`) or in the whole written file (`touched-files`), and a finding the
   write caused in a file it did not write, which the run before it, of the same rules, did not have and could have
-  had (its rule ran there). After a cold run (the checkout's first, or the first of rules just changed) that last run
-  is the cold run, which costs more than a check: the first edit's answer waits only on a checkout small enough for
-  that run to end within the wait. Where the last run took longer than the agent's wait (the Django pack's check on a
-  medium application takes about 4 seconds, so a hook does not wait for it), the edit's answer goes on without it, so
-  a slow check never keeps the session's answers from waiting for the JSON checks. The turn's end waits for such a
-  check instead, unless it waits behind a cold run: a hook's stop up to 15 seconds for all the turn's checks together,
-  the end of an OMP or Pi agent's run within its 10 seconds. A check that ends later steers at the session's next
-  boundary, as a late steer does. Findings of a rule in `log` mode are recorded only.
-- **The first run.** A checkout's rules wait to open for the session's first run for at most 5 seconds; on a larger
-  checkout it goes on after they open, and edits made meanwhile are checked once it ends, their steers late. After a
-  change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated) the session runs the new rules
-  in the background, and the user prompt that read them waits for that run for at most 5 seconds, so the next edit is
-  checked warm; the first check of them reports no finding in another file as the edit's. One run at a time per
-  checkout: writes made while one goes on share the next.
+  had (its rule ran there). After a cold run (the checkout's first, or the first of rules just changed) the session
+  runs one check with nothing changed to measure what a check costs; until it ends, an edit's answer does not wait.
+  Where the last check took longer than the agent's wait (the Django pack's check on a medium application takes about
+  4 seconds, so a hook does not wait for it), the edit's answer goes on without it, so a slow check never keeps the
+  session's answers from waiting for the JSON checks. The turn's end waits for such a check instead, unless it waits
+  behind a cold run: a hook's stop up to 15 seconds for all the turn's checks together, the end of an OMP or Pi
+  agent's run within its 10 seconds. A check that ends later steers at the session's next boundary, as a late steer
+  does. Findings of a rule in `log` mode are recorded only.
+- **The first run.** A checkout's rules wait to open for the session's first run, and the check that measures it, for
+  at most 5 seconds; on a larger checkout it goes on after they open, and edits made meanwhile are checked once it
+  ends, their steers late. After a change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated)
+  the session runs the new rules in the background, and the user prompt that read them waits for that run and its
+  measuring check for at most 5 seconds, so the next edit is checked warm; the first check of them reports no finding
+  in another file as the edit's. One run at a time per checkout: writes made while one goes on share the next.
 - **Where a check is not made.** A file whose text on disk is not what the session wrote (another writer changed
   it) waits for a run over the whole checkout, once it has had no write for 10 seconds or the agent's turn ends; so
   do every write's files when the checkout's session is lost (stopped at a budget, its process ended, a run of it

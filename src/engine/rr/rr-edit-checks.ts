@@ -123,7 +123,7 @@ export class RerailEditChecks {
 
   /**
    * Runs the rules a check carries now in the session, in the background, so the next check finds them warm; resolves
-   * once that run has ended.
+   * once that run, and the check that measures it (`CheckoutRrSession.warm`), have ended.
    */
   warm(): Promise<void> {
     const { rules } = unchangedRules(this.#host.rules().filter(isOn));
