@@ -116,6 +116,18 @@ function expressionsOver(text: string): RegExp[] {
 }
 
 /**
+ * Each string each of `expressions` searches while scrubSecrets scrubs `text`. A redaction gives the rules after it the
+ * redacted text, so a rule may search a string other than `text`.
+ */
+function subjectsOver(expressions: readonly RegExp[], text: string): Array<{ expression: RegExp; subject: string }> {
+  const subjects = new Map(expressions.map(expression => [expression, new Set<string>()]));
+  scrubWatchingSearches(text, search => {
+    if (search.kind === "exec") subjects.get(search.expression)?.add(search.subject);
+  });
+  return [...subjects].flatMap(([expression, seen]) => [...seen].map(subject => ({ expression, subject })));
+}
+
+/**
  * The first repetition of `source` with no upper bound (`*`, `+` or `{n,}`), or undefined when each has one. V8 does
  * not count every step of such a repetition: a look-ahead of one class with no bound kept about one backtrack a
  * character while its search scanned to the end of the text from every start, so it could fit any budget.
@@ -139,8 +151,11 @@ function budgetedSearch(expression: RegExp, text: string): BudgetedSearch {
   const twins = new Map<number, RegExp>();
   return (from, characters) => {
     const limit = BACKTRACKS_PER_CHARACTER * characters + BACKTRACKS_PER_SEARCH;
-    const twin = twins.get(limit) ?? withBacktrackLimit(source, flags, limit);
-    twins.set(limit, twin);
+    let twin = twins.get(limit);
+    if (twin === undefined) {
+      twin = withBacktrackLimit(source, flags, limit);
+      twins.set(limit, twin);
+    }
     twin.lastIndex = from;
     return twin.exec(text);
   };
@@ -347,8 +362,9 @@ describe("scrubSecrets", () => {
 
   // Each run starts a candidate match every few characters; none may make the scrubber's work grow faster than the
   // text. The work is counted, not timed, so a busy runner cannot fail the case. Each expression scrubSecrets runs over
-  // the text searches a megabyte of the run again, from each match to the next as the scrubber does, and each search
-  // may make BACKTRACKS_PER_CHARACTER backtracks for each character it moves past, where the rules make a few. A JWT
+  // the text searches again each string it searched while the scrubber scrubbed a megabyte of the run (the run as the
+  // rules before it redacted it), from each match to the next as the scrubber does, and each search may make
+  // BACKTRACKS_PER_CHARACTER backtracks for each character it moves past, where the rules make a few. A JWT
   // rule that started after `\b` would scan up to 4096 characters again from each `eyJ` of `eyJ-eyJ-...` and make
   // hundreds, and its search stops at the limit. A repetition with no bound fails the case before any search, since V8
   // does not count all of its work. The scrubber's own loop over private key headers is held to
@@ -357,6 +373,9 @@ describe("scrubSecrets", () => {
     "eyJ-", ".eyJ", `eyJ${"a".repeat(10)}.`, ` eyJ${"a".repeat(5000)}`, "sk-", ` sk-${"a".repeat(300)}`, "AIza-",
     `-sk_live_${"a".repeat(300)}_`, "glpat-", "xoxb-", "pypi-", "a.a.a.a.a.a.a.a.a.a://u:", `a://${"a".repeat(255)}:${"a".repeat(255)} `,
     "Bearer ", "token=", "aws_secret_access_key=", "-----END PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----!",
+    // Key headers before an END line 32 KiB on, past the 20,000 characters a block may span: the loop finds that line
+    // once, and each header too far from it for one block reuses it.
+    `-----END RSA PRIVATE KEY-----${"-----BEGIN RSA PRIVATE KEY-----!".repeat(1024)}`,
   ].map(unit => ({ unit, shown: JSON.stringify(unit.length > 24 ? `${unit.slice(0, 24)}...` : unit) })))("scrubs a megabyte of $shown repeated in linear time", ({ unit }) => {
     const text = (size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
     const whole = text(1024 * 1024);
@@ -368,10 +387,17 @@ describe("scrubSecrets", () => {
     expect(searches.length).toBeGreaterThan(10);
     const unbounded = searches.map(expression => ({ expression: String(expression), repetition: unboundedRepetition(expression.source) }));
     expect(unbounded.filter(({ repetition }) => repetition !== undefined)).toEqual([]);
-    const overBudget = searches.map(expression => ({ expression: String(expression), from: searchOverBudget(expression, whole) }));
+    const overBudget = subjectsOver(searches, whole)
+      .map(({ expression, subject }) => ({ expression: String(expression), from: searchOverBudget(expression, subject) }));
     expect(overBudget.filter(({ from }) => from !== undefined)).toEqual([]);
-    // Counted after the searches, so a rule over its budget fails the case before the scrubber runs it to its end.
     expect(loopReads(whole)).toBeLessThanOrEqual(LOOP_READS_PER_CHARACTER * whole.length);
+  });
+
+  it("finds a search over its backtrack budget, and a repetition with no bound", () => {
+    // The JWT rule started after `\b`: it scans up to 4096 characters again from each `eyJ`.
+    const rescanning = /\beyJ[A-Za-z0-9_-]{8,4096}\.eyJ[A-Za-z0-9_-]{8,8192}\.[A-Za-z0-9_-]{10,4096}/g;
+    expect(searchOverBudget(rescanning, "eyJ-".repeat(16 * 1024))).toBe(0);
+    expect(unboundedRepetition("a{2,}")).toBe("{2,}");
   });
 
   it("tells whether text holds a secret", () => {
