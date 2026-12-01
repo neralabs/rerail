@@ -203,10 +203,26 @@ impl Ahead {
         got
     }
 
+    /// A run of its own inside a phase's run or its preparation ahead (the run's constants, `constants::derive`): run
+    /// whole, its outputs written, and taking no program prepared for the phase. Inside a preparation ahead, the
+    /// constants' run ended once its program was prepared and wrote no outputs: every constant was folded empty, and
+    /// kept so for the phase's run (`lscope`, so `scope_up` and the Python names' class ancestry, held nothing).
+    pub fn apart() -> Apart {
+        let only = crate::code_rule_dsl::logic::profile::bind(PreparingAhead(false));
+        Apart { _ahead: crate::code_rule_dsl::logic::profile::bind(Ahead(None)), _only: only }
+    }
+
     /// Whether `name`'s run took its program prepared ahead.
     fn taken(name: &str) -> bool {
         crate::code_rule_dsl::logic::profile::bound::<Ahead>().0.is_some_and(|s| matches!(s.slots.lock().get(name), Some(AheadSlot::Taken(true))))
     }
+}
+
+/// A run of its own inside a phase's (`Ahead::apart`) until dropped: its bindings, the last made first (fields drop in
+/// order, and a binding drops in the reverse of its making).
+pub struct Apart {
+    _ahead: crate::code_rule_dsl::logic::profile::Bound,
+    _only: crate::code_rule_dsl::logic::profile::Bound,
 }
 
 /// Waits, as it is dropped, until no preparation ahead is under way: each holds the run's context, and ends inside it.

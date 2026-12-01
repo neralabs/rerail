@@ -399,6 +399,8 @@ fn derive(
     own[OWN] = serde_json::Value::Array(wanted.iter().map(|r| serde_json::Value::String(r.clone())).collect());
     own["inputFiles"] = serde_json::json!([]);
     let mut captured = Vec::new();
+    // A run of its own, whole, though it is asked inside a phase's preparation ahead (`phases::Ahead::apart`).
+    let _apart = super::phases::Ahead::apart();
     let report: Report = super::run_handed(programs, read, None, root, None, Path::new(""), modes, binding,
         chunk_nodes, typing, &own, Some(&mut captured), Default::default())?;
     let copies: Vec<String> = wanted.iter().map(|rel| copy(rel)).collect();
