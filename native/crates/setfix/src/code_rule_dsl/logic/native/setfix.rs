@@ -10570,11 +10570,16 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                         cx.tally[0] += 1;
                         let within: Within = j.ranges[i].map(|r| (r.col, r.lo.map(|(k, eq)| (val(&slots, k), eq)), r.hi.map(|(k, eq)| (val(&slots, k), eq))));
                         let (held, cands) = candidates(j, src, store, &cx.key, keys, &mut cx.hints[i], &mut last, need, within, true);
+                        // Profiled, each row's lookup counted as the walk's other paths count theirs.
+                        let shape = cx.clock.is_some().then(|| cands_kind(&cands));
+                        let (mut walked, mut matched) = (0u64, 0u64);
                         held.each(cands, need, &mut last, |id, row| {
                             cx.tally[1] += 1;
+                            walked += 1;
                             if cx.stop || cx.error.is_some() { return true; }
                             if held.dead(id) { return false; }
                             if !keys.iter().all(|&(c, k)| exact >> c & 1 != 0 || row.at(c) == val(&slots, k)) || !tests.iter().all(|&(c, c0)| row.at(c) == row.at(c0)) { return false; }
+                            matched += 1;
                             for &(k, c) in &f.gather { s.columns[k].push(row.at(c)); }
                             for &(k, slot, doc) in &f.bound { let v = slots[slot]; s.columns[k].push(if doc { v >> 32 } else { v }); }
                             s.from.push(r as u32);
@@ -10582,6 +10587,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                             if s.rows == rowcode::CHUNK { span_flush(cx, i, f, &mut s, &rows, w, &mut out); }
                             false
                         });
+                        if let Some(k) = shape { count_shape(j, i, SITE_GATHER, k, walked); count_match(j, i, matched, false); }
                     }
                     if s.rows > 0 && !cx.stop && cx.error.is_none() { span_flush(cx, i, f, &mut s, &rows, w, &mut out); }
                     (s.rows, s.from) = (0, rerail_blocks::vector::Vector::new());
@@ -10605,17 +10611,22 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                         cx.key.extend(keys.iter().map(|&(_, k)| val(&slots, k)));
                         cx.tally[0] += 1;
                         let (held, cands) = candidates(j, src, store, &cx.key, keys, &mut cx.hints[i], &mut last, need, None, true);
+                        let shape = cx.clock.is_some().then(|| cands_kind(&cands));
+                        let (mut walked, mut matched) = (0u64, 0u64);
                         held.each(cands, need, &mut last, |id, row| {
                             cx.tally[1] += 1;
+                            walked += 1;
                             if cx.stop { return true; }
                             if held.dead(id) { return false; }
                             if !keys.iter().all(|&(c, k)| exact >> c & 1 != 0 || row.at(c) == val(&slots, k)) || !tests.iter().all(|&(c, c0)| row.at(c) == row.at(c0)) { return false; }
+                            matched += 1;
                             for &(c, s) in binds { slots[s] = row.at(c); }
                             let made = cx.n;
                             cx.tally[2] += 1;
                             go(cx, i + 1, &mut slots);
                             i >= cx.cut_from && cx.n > made
                         });
+                        if let Some(k) = shape { count_shape(j, i, SITE_WALK, k, walked); count_match(j, i, matched, false); }
                     }
                     cx.last[i] = Some(last);
                 } else {

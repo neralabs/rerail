@@ -71,10 +71,18 @@ fn main() {
                 }
                 println!("{:>10.1} {:>10.1} {:>10.1} {:>10.1} {:>8} {:>7.2} {:>9}  {:<5} {} | {chain}", c.walk_ns as f64 / 1e3, c.class_ns as f64 / 1e3, best as f64 / 1e3, mean / 1e3, runs, best as f64 / c.walk_ns.max(1) as f64, l.len(), if ok { "same" } else { "DIFF" }, c.name);
                 if args.iter().any(|a| a == "--steps") {
+                    let counted = replay::run_counting(&c, atoms, &|parts, counts, emit| rerail_join_classes::class::run_site(parts, counts, &(), emit), true).ok();
                     for (k, name) in c.chain.iter().enumerate() {
                         let [cands, keys] = r.cands.get(k).copied().unwrap_or_default();
-                        let per = if keys > 0 { format!(", {cands} candidates for {keys} keys ({:.1} a key)", cands as f64 / keys as f64) } else { String::new() };
+                        let distinct = counted.as_ref().and_then(|d| d.distinct.get(k).copied().flatten()).map_or(String::new(), |d| format!(", {d} distinct"));
+                        let per = if keys > 0 { format!(", {cands} candidates for {keys} keys ({:.1} a key){distinct}", cands as f64 / keys as f64) } else { String::new() };
                         println!("      {k:>2} {name:<10} rows in {:>9}{per}", r.counts.get(k).copied().unwrap_or(0));
+                    }
+                }
+                if args.iter().any(|a| a == "--cols") {
+                    for (k, rows, cols) in replay::probe_cols(&c) {
+                        let cs: Vec<String> = cols.iter().map(|(col, t)| format!("c{col} [const {} pack {} runs {} line {} groups {} dict {} plain {}]", t[0], t[1], t[2], t[3], t[4], t[5], t[6])).collect();
+                        println!("      part {k} ({}): {rows} rows; {}", c.chain.get(k).map_or("", |s| s.as_str()), cs.join("; "));
                     }
                 }
                 if !ok {

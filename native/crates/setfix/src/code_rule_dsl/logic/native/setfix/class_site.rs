@@ -485,7 +485,8 @@ impl<'a> Grows<'a> {
 
 impl Ordered<'_> {
     /// Each of `n` keys' bucket of index `i` of `rel`: the keys' hashes made a column at a time over the chunk, then
-    /// each bucket read (`Relation::group`), its rows checked against the keys by the step.
+    /// each bucket's rows of the key's tag (`Relation::group_of_tag`, decision 0671's marks), checked against the keys
+    /// by the step.
     #[inline(never)]
     fn groups(&self, rel: &rerail_blocks::relation::Relation, i: usize, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         let mut hs = [rerail_blocks::SEED; CHUNK];
@@ -495,7 +496,11 @@ impl Ordered<'_> {
             }
         }
         for (j, &h) in hs[..n].iter().enumerate() {
-            self.push_ids(j as u16, rel.group(i, h), spans);
+            rel.group_of_tag(i, h, |id| {
+                if !(self.some_dead && self.dead.of(id)) {
+                    spans.push((j as u16, id, id + 1));
+                }
+            });
         }
         counted(super::CLASS_BUCKETS);
     }
@@ -510,7 +515,9 @@ impl Ordered<'_> {
             }
         }
         for (j, &h) in hs[..n].iter().enumerate() {
-            if rel.group(i, h).iter().any(|&r| cols.iter().enumerate().all(|(q, &c)| self.data.get(r, c) == kv[q * CHUNK + j])) {
+            let mut held = false;
+            rel.group_of_tag(i, h, |r| held = held || cols.iter().enumerate().all(|(q, &c)| self.data.get(r, c) == kv[q * CHUNK + j]));
+            if held {
                 spans.push((j as u16, 0, 1));
             }
         }

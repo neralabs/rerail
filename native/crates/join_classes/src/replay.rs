@@ -105,11 +105,11 @@ impl Probed for BlockProbe<'_> {
             }
         }
         for (j, &h) in hs[..n].iter().enumerate() {
-            for &id in self.rel.group(index, h) {
+            self.rel.group_of_tag(index, h, |id| {
                 if !(any_dead && self.dead(id)) {
                     spans.push((j as u16, id, id + 1));
                 }
-            }
+            });
         }
     }
 }
@@ -252,6 +252,31 @@ fn probe<'b>(b: &'b Block, p: &ClassPart, seen: &'b core::cell::Cell<[u64; 2]>) 
     ProbeSetup::over(probed, keys, prog(p))
 }
 
+/// Each probing part's relation as it lies (the lab's `--cols`): part `k`, its rows, and each column it reads (its
+/// keys' first): the column, then its chunks' count by encoding (`col::CONST..=DICT`, then plain, unsealed).
+pub fn probe_cols(c: &Capture) -> Vec<(usize, u64, Vec<(u32, [u32; 7])>)> {
+    let mut out = Vec::new();
+    for (k, p) in c.parts.iter().enumerate() {
+        let (Some(b), true) = (c.part_block[k].map(|b| &c.blocks[b]), p.ncols > 0 && p.rel != 0) else { continue };
+        let rel = rel_at(b, p.rel);
+        let rows = &rel.rows;
+        let n = rows.nchunks.load(core::sync::atomic::Ordering::Acquire) as usize;
+        let cols = p.cols[..p.ncols as usize]
+            .iter()
+            .map(|&col| {
+                let d = rows.col(col as usize);
+                let mut tags = [0u32; 7];
+                for ch in 0..n {
+                    tags[d.sealed(ch).map_or(6, |s| (s.tag as usize).min(5))] += 1;
+                }
+                (col, tags)
+            })
+            .collect();
+        out.push((k, rel.rows.len.load(core::sync::atomic::Ordering::Acquire) as u64, cols));
+    }
+    out
+}
+
 /// What a replay of a capture gives: its rows (the head's slots' values, `emit` wide) and the book its made texts are
 /// places in.
 pub struct Ran {
@@ -261,6 +286,8 @@ pub struct Ran {
     /// Each step's rows in (the class's counts), and each part's candidates and keys looked up.
     pub counts: Vec<u64>,
     pub cands: Vec<[u64; 2]>,
+    /// Each part's distinct keys looked up, where the run counted them (`run_counting`).
+    pub distinct: Vec<Option<usize>>,
 }
 
 /// A class run over the blocks' site: its parts, each step's rows in, its emit; false where none of its chain is built.
@@ -271,6 +298,11 @@ pub type Runner<'r> = &'r dyn Fn(&[Part<'_, Blocked>], &[core::cell::Cell<u64>; 
 /// `c` run once by its class (`class`, the caller's) over its blocks, `atoms` its atoms' directory
 /// (`AtomsDir::root`). Why not: a part the replay has no form of, or no class built of its chain.
 pub fn run(c: &Capture, atoms: *const u8, class: Runner<'_>) -> Result<Ran, String> {
+    run_counting(c, atoms, class, false)
+}
+
+/// `run`, each probing part's distinct keys counted where `counting` (`Ran::distinct`; a counted run is not timed).
+pub fn run_counting(c: &Capture, atoms: *const u8, class: Runner<'_>, counting: bool) -> Result<Ran, String> {
     let book = Book::of_ids();
     let block = |k: usize| -> Result<&Block, String> { c.part_block[k].map(|b| &c.blocks[b]).ok_or_else(|| format!("part {k} ({}) reads no block", c.chain[k])) };
     let n = c.parts.len().checked_sub(1).ok_or("no parts")?;
@@ -336,6 +368,13 @@ pub fn run(c: &Capture, atoms: *const u8, class: Runner<'_>) -> Result<Ran, Stri
             other => return Err(format!("{other}: a part the replay has no form of")),
         });
     }
+    if counting {
+        for p in &parts {
+            if let Part::Probe(s) | Part::Semi(s) | Part::Anti(s) = p {
+                s.lookups.counting();
+            }
+        }
+    }
     let e = &c.parts[n];
     let emit: Vec<usize> = (0..e.nslots as usize)
         .map(|i| match val(e, e.slots[i]) {
@@ -349,8 +388,15 @@ pub fn run(c: &Capture, atoms: *const u8, class: Runner<'_>) -> Result<Ran, Stri
     if !class(&parts, &counts, &setup) {
         return Err(format!("no class built of {}", c.chain.join(",")));
     }
+    let distinct = parts
+        .iter()
+        .map(|p| match p {
+            Part::Probe(s) | Part::Semi(s) | Part::Anti(s) => s.lookups.keys.borrow().as_ref().map(std::collections::HashSet::len),
+            _ => None,
+        })
+        .collect();
     drop(parts);
-    Ok(Ran { rows: sink.rows.into_inner(), emit, book, counts: counts.iter().map(core::cell::Cell::get).collect(), cands: seen.iter().map(core::cell::Cell::get).collect() })
+    Ok(Ran { rows: sink.rows.into_inner(), emit, book, counts: counts.iter().map(core::cell::Cell::get).collect(), cands: seen.iter().map(core::cell::Cell::get).collect(), distinct })
 }
 
 /// A head's row as compared: each column a number, or a made text's bytes.

@@ -294,15 +294,18 @@ use rerail_blocks::vector::Vector;
                 let look = |s: &super::super::JoinSteps| -> [u64; super::super::LOOKUPS] { std::array::from_fn(|x| s.lookups.get(i..(i + span).min(n)).map_or(0, |l| l.iter().map(|a| a[x]).sum())) };
                 let rows = if i < n { [c.rows[i][0], c.rows[(i + span).min(n) - 1][1]] } else { [c.rows.last().map_or(0, |r| r[1]); 2] };
                 let p = PartProfile { capture: capture.to_owned(), join: join.clone(), part: if span > 1 { format!("{part} {i}..{}", i + span) } else { format!("{part} {i}") }, rows, ns: [sum(&w.ns), sum(&c.ns)], lookups: [look(w), look(c)], distinct: look(k)[4] };
-                // A class part's lookups are at most its walk's: a key a chunk's rows share is looked up once.
-                if matches!(part.as_str(), "Probe" | "Semi" | "Anti" | "Agg") {
-                    assert!(p.lookups[1][0] <= p.lookups[0][0], "{capture}: {join}: {} looks up {} keys, its walk {}", p.part, p.lookups[1][0], p.lookups[0][0]);
-                }
                 let per = |l: u64, d: u64| if d == 0 { "-".to_owned() } else { format!("{:.1}", l as f64 / d as f64) };
                 println!("      {:<10} {:>5} {:>17} | {:>9.1} {:>9} {:>8} {:>8} {:>9} {:>8} {:>7} | {:>9.1} {:>9} {:>8} {:>9} {:>8} | {:>8}",
                     part, if span > 1 { format!("{i}..{}", i + span) } else { i.to_string() }, format!("{}:{}", rows[0], rows[1]),
                     p.ns[0] as f64 / 1e3, p.lookups[0][0], p.lookups[0][5], p.lookups[0][1], p.lookups[0][2], p.lookups[0][3], per(p.lookups[0][0], p.distinct),
                     p.ns[1] as f64 / 1e3, p.lookups[1][0], p.lookups[1][1], p.lookups[1][2], per(p.lookups[1][0], p.distinct), p.distinct);
+                // A class part's lookups are at most its walk's, the walk's memo's answers counted (a probe by a
+                // constant: the walk looks its key up once and answers it from its memo after): a key a chunk's rows
+                // share is looked up once.
+                if matches!(part.as_str(), "Probe" | "Semi" | "Anti" | "Agg") {
+                    let walk = p.lookups[0][0] + p.lookups[0][5];
+                    assert!(p.lookups[1][0] <= walk, "{capture}: {join}: {} looks up {} keys, its walk {} and {} from its memo; the walk's steps' lookups {:?}, the class's {:?}", p.part, p.lookups[1][0], p.lookups[0][0], p.lookups[0][5], w.lookups, c.lookups);
+                }
                 out.push(p);
             }
         }

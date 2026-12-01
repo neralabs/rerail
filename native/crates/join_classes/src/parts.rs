@@ -577,6 +577,13 @@ pub enum Val {
 /// then its binds'). A view's chunk of matches (`Flat`), or a relation's index read where it lies (`Probed`).
 pub trait At {
     fn at(&self, p: u32, c: usize) -> i64;
+    /// Column `c` at places `ps`, into `out` (as long).
+    #[inline(always)]
+    fn gather(&self, c: usize, ps: &[u32], out: &mut [i64]) {
+        for (o, &p) in out.iter_mut().zip(ps) {
+            *o = self.at(p, c);
+        }
+    }
 }
 
 /// A chunk's matches gathered row-major, `w` values a match (a view's scratch, `view::ViewSetup`).
@@ -701,15 +708,23 @@ impl Probed for InPlace<'_> {
 }
 
 /// A chunk's distinct keys (`of`): a table of the keys seen in the chunk, each slot the chunk it was written in
-/// (`stamp`) and the key's place, so a chunk starts with none seen and nothing is cleared.
+/// (`stamp`) and the key's place, so a chunk starts with none seen and nothing is cleared. Where chunk after chunk
+/// shares no key (`unshared` of them running), the next `SKIP` take each row's key as its own (`skip` left): the
+/// table costs a hash and a probe a row, and saves nothing there.
 pub(crate) struct Distinct {
     stamp: u32,
     slots: Vec<(u32, u16)>,
+    unshared: u32,
+    skip: u32,
 }
+
+/// The chunks of none shared in a row after which `Distinct` stops looking, and how many it then takes as they come.
+const UNSHARED: u32 = 2;
+const SKIP: u32 = 32;
 
 impl Default for Distinct {
     fn default() -> Self {
-        Distinct { stamp: 0, slots: vec![(0, 0); 2 * CHUNK] }
+        Distinct { stamp: 0, slots: vec![(0, 0); 2 * CHUNK], unshared: 0, skip: 0 }
     }
 }
 
@@ -718,6 +733,27 @@ impl Distinct {
     /// order first seen; each row's key's place among them into `of`. How many.
     #[inline(never)]
     pub(crate) fn of(&mut self, kv: &mut [i64], width: usize, n: usize, of: &mut [u16; CHUNK]) -> usize {
+        if self.skip > 0 {
+            self.skip -= 1;
+            for (j, o) in of[..n].iter_mut().enumerate() {
+                *o = j as u16;
+            }
+            return n;
+        }
+        let nd = self.table(kv, width, n, of);
+        if nd == n {
+            self.unshared += 1;
+            if self.unshared >= UNSHARED {
+                (self.unshared, self.skip) = (0, SKIP);
+            }
+        } else {
+            self.unshared = 0;
+        }
+        nd
+    }
+
+    /// `of` by the table.
+    fn table(&mut self, kv: &mut [i64], width: usize, n: usize, of: &mut [u16; CHUNK]) -> usize {
         self.stamp = self.stamp.wrapping_add(1);
         if self.stamp == 0 {
             self.slots.iter_mut().for_each(|s| s.0 = 0);
@@ -828,6 +864,9 @@ pub struct ProbeSetup<'a, const S: usize, D: Site = Program> {
     pub passed: core::cell::RefCell<Vec<u64>>,
     /// Its lookups (a profile's).
     pub lookups: Lookups,
+    /// A plain probe's held matches' bound columns (`held_binds`), and a column's values at them.
+    flat: core::cell::RefCell<Vec<i64>>,
+    gathered: core::cell::RefCell<Vec<i64>>,
 }
 
 /// A batch of a probe's matches, as its row program reads them.
@@ -875,7 +914,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
             _ => unreachable!("a plain program's binds are columns"),
         }).collect());
         let passed = vec![0; 1 + prog.passed.len()];
-        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), distinct: Default::default(), held: Default::default(), passed: core::cell::RefCell::new(passed), lookups: Lookups::default() }
+        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), distinct: Default::default(), held: Default::default(), passed: core::cell::RefCell::new(passed), lookups: Lookups::default(), flat: Default::default(), gathered: Default::default() }
     }
 
     /// It, its probed handed the values `ends` after the keys' (`Probed::spans`'s `kv`, past `nkeys`): a range's ends.
@@ -981,6 +1020,13 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     /// candidates' spans, then their places, so no row's loads wait on another's.
     #[inline(never)]
     fn find(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>) {
+        self.matched(c, first, pairs, false);
+    }
+
+    /// `find`, or where `by_held`, each pair's second its match's place in `held` (its key's, read once however many
+    /// rows share the key), not the match's place.
+    #[inline(always)]
+    fn matched(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>, by_held: bool) {
         let (mut at, mut of) = ([0u16; CHUNK], [0u16; CHUNK]);
         let mut kv = self.kv.borrow_mut();
         let mut spans = self.spans.borrow_mut();
@@ -993,11 +1039,35 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         let tried = self.holding(&spans, &kv, nd, first, &mut held, &mut from);
         let base = pairs.len();
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
-            let d = d as usize;
-            pairs.extend(held[from[d] as usize..from[d + 1] as usize].iter().map(|&p| (r, p)));
+            let (lo, hi) = (from[d as usize], from[d as usize + 1]);
+            if by_held {
+                pairs.extend((lo..hi).map(|t| (r, t)));
+            } else {
+                pairs.extend(held[lo as usize..hi as usize].iter().map(|&p| (r, p)));
+            }
         }
         self.lookups.add(nd as u64, tried, (pairs.len() - base) as u64);
         self.lookups.keys_of(&kv, self.keys.len() + self.ends.len(), nd);
+    }
+
+    /// A join's plain binds (`plain`, each `(probe column, slot)`) of the chunk's matches: the pairs (`matched`'s by
+    /// `held`), and each held match's bound columns read once into `flat` (`w` wide, row-major), a column at a time.
+    #[inline(never)]
+    fn held_binds(&self, c: &Chunk<S>, binds: &[(usize, usize)], pairs: &mut Vec<(u16, u32)>, flat: &mut Vec<i64>) -> usize {
+        self.matched(c, false, pairs, true);
+        let held = self.held.borrow();
+        let w = binds.iter().map(|&(col, _)| col + 1).max().unwrap_or(0);
+        flat.clear();
+        flat.resize(held.len() * w, 0);
+        let mut vals = self.gathered.borrow_mut();
+        vals.resize(held.len(), 0);
+        for &(col, _) in binds {
+            self.probed.gather(col, &held, &mut vals);
+            for (t, &v) in vals.iter().enumerate() {
+                flat[t * w + col] = v;
+            }
+        }
+        w
     }
 
     /// Of `pairs`, those its row program keeps (`kept`).
@@ -1156,14 +1226,22 @@ impl<const S: usize, D: Site> Step<S> for Probe<D> {
         // then the rows out a column at a time, a chunk of them full at a time.
         let mut pairs = s.pairs.borrow_mut();
         pairs.clear();
-        s.find(c, false, &mut pairs);
-        if s.plain.is_none() {
-            s.kept(c, &mut pairs, false);
-        } else {
-            s.passed.borrow_mut()[0] += pairs.len() as u64;
+        let mut out = s.out.borrow_mut();
+        match s.plain.as_deref() {
+            // Plain binds: each held match's columns read once, its rows given from them (`Flat`) however many
+            // rows share its key (a probe by a constant: every row's).
+            Some(binds) => {
+                let mut flat = s.flat.borrow_mut();
+                let w = s.held_binds(c, binds, &mut pairs, &mut flat);
+                s.passed.borrow_mut()[0] += pairs.len() as u64;
+                give(&s.carry, Some(binds), &s.prog, &Flat { t: &flat, w }, c, &pairs, &mut out, next);
+            }
+            None => {
+                s.find(c, false, &mut pairs);
+                s.kept(c, &mut pairs, false);
+                give(&s.carry, None, &s.prog, &s.probed, c, &pairs, &mut out, next);
+            }
         }
-        let mut held = s.out.borrow_mut();
-        give(&s.carry, s.plain.as_deref(), &s.prog, &s.probed, c, &pairs, &mut held, next);
     }
 
     fn end(s: &ProbeSetup<'_, S, D>, next: &mut Next<'_, S>) {
