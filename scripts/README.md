@@ -49,6 +49,17 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   it every Monday; `--print` prints the digest instead.
 - `generate/`: generators of committed engine and host data and the DSL reference page (manifest: `generate/README.md`).
 - `host/`: real-host runs: OMP install, host smoke, lifecycle and auth checks, the Windows install smoke.
+- `hotspots/`: the bug-fix heatmap (`hotspots.mjs`, `npm run report:hotspots`): where main's bug fixes landed in the
+  last 21 days, as Markdown. A fix is a squashed pull request that adds a `.changelog/fixed-*` entry. It prints the
+  code files and folders by the number of fixes that changed them (tests, generated and vendored files are not
+  counted), then every fix with its commit and the listed files it changed. `--until <yyyy-mm-dd>` prints it as of a
+  past day. It is the input of an architecture review: give it to a coding agent in a checkout of main and ask what in
+  the architecture keeps producing these fixes, and for the proper architecture. `--branch` says whether a branch
+  changes a refactor candidate, a file that at least 10 fixes changed when they were at least half of its pull
+  requests, and names each with its latest fixes. It is the last step of a ticket (the pull request template and
+  CONTRIBUTING.md, "Before you open a pull request", ask for it): a coding agent that gets a candidate tells the person
+  it works for. `.github/workflows/hotspots.yml` runs it on each pull request (`--json`) and posts the result as the
+  neutral **Refactor candidates** check, with a notice on each such file; it never blocks a merge.
 - `pack-data/`: the derivation of the packs' derived test data from their pins (`derive.ts`, `npm run fixtures:derive`),
   with one recipe per pack in `recipes/`, the runtimes it installs (`runtimes/`, `runtimes.ts`), the ESLint
   expected-findings helper the ESLint-based generators share (`eslint-expected.mjs`) and the renamer that writes the
