@@ -1,0 +1,99 @@
+.policy "n-no-deprecated-api" revision 5
+.description "Avoid deprecated Node.js APIs, such as new Buffer() or the domain module; they may be removed and usually have safer replacements."
+.language typescript
+.mode steer
+.scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
+// eslint-plugin-n's n/no-deprecated-api: uses of Node.js APIs that are deprecated (or removed), whatever release
+// the package runs on. The APIs are a generated table (n-no-deprecated-api.facts.rerail); this file is the check.
+//   new Buffer(8)    require("domain")    fs.exists(p, cb)    import { exists } from "node:fs"    process.binding
+//                                                                    each reported, with what to use instead
+//   Buffer.alloc(8)    const Buffer = f(); new Buffer(8)                                   not
+// Module APIs follow require(), process.getBuiltinModule(), imports and aliases (tsx/node-trace); globals follow
+// the global (unshadowed) or globalThis. ignoreModuleItems and ignoreGlobalItems name what to skip as the plugin's
+// message names it, without quotes: "fs.exists", "new buffer.Buffer()", "domain", "process.binding".
+
+#include "tsx/node-trace.rerail"                               // module_use; values.rerail's api_use
+#include "lib/n-no-deprecated-api.facts.rerail"      // dep
+
+// base(at, api, how, list, b, msg): at uses deprecated api as how; b is its name, unprefixed ("fs.exists"), list
+// the option that can ignore it, and msg the message: the module's (dep_says), the global's (global_says), or, for
+// `export * from "m"`, one naming the re-exported member.
+.decl base(at: node, api: symbol, how: symbol, list: symbol, b: symbol, msg: symbol)
+base(at, m, "load", "ignoreModuleItems", b, msg) :- module_use(at, m, "", f),
+    (f = "require" ; f = "esm"), dep(m, "load", _, _), b = @replace_all(m, "^node:", ""), dep_says(b, msg).
+base(at, a, how, "ignoreModuleItems", b, msg) :- module_use(at, m, mx, f),
+    mx != "", form_how(f, how), a = @qname(m, mx), dep(a, how, _, _), r = @replace_all(m, "^node:", ""),
+    b = cat(cat(r, "."), mx), (f != "export_all", dep_says(r, msg) ; f = "export_all",
+    msg = cat(cat(cat("Re-export only the names you use from ", r), ": this export * also re-exports "),
+    cat(b, ", which is deprecated."))).
+base(at, g, how, "ignoreGlobalItems", g, msg) :- api_use(at, g, how), how != "load", !contains("#", g),
+    dep(g, how, _, _), global_says(g, msg).
+// GLOBAL, root and COUNTER_*: no environment declares them, so ReferenceTracker sees them only where a
+// `/* global GLOBAL */` comment does. (values.rerail's env_global asks node_global for those too.)
+base(r, g, "read", "ignoreGlobalItems", g, msg) :- dep(g, "read", _, _), !contains("#", g), !node_global(g),
+    ref(r, g, "value"), !ref_site(r, _), docof(r, d), global_comment(d, g), global_says(g, msg).
+// global_comment(d, x): names' directive_global, read from the directive's text: the engine gives the
+// eslintDirective tree's nodes no value, so directive_global holds for no comment (NOTES-node-01). An item's text
+// is its name and its setting:  /*globals GLOBAL*/  /* global root: readonly */;  `GLOBAL: off` declares nothing.
+.decl global_comment(d: number, x: symbol)
+global_comment(d, x) :- kind(c, "comment"), text(c, t), match("(?s)/\\*\\s*globals?\\s.*", t),
+    parsed(c, "eslintDirective", r), child(r, i, _), kind(i, "item"), text(i, s),
+    match("(?s)(?<x>[^\\s:]+).*", s), !item_off(i), docof(c, d).
+.decl item_off(i: node)
+item_off(i) :- child(i, s, _), kind(s, "setting"), text(s, "off").
+.decl form_how(f: symbol, how: symbol)
+form_how("call", "call"). form_how("new", "new"). form_how("member", "read"). form_how("destructured", "read").
+form_how("specifier", "read"). form_how("export_all", "read").
+// use(at, api, msg): the uses the options keep; the options name an API as the plugin's message does: "fs.exists",
+// "fs.exists()", "new buffer.Buffer()", "domain".
+.decl use(at: node, api: symbol, msg: symbol)
+use(at, a, msg) :- base(at, a, how, l, b, msg), (how = "read" ; how = "load"), !option_item(l, _, b).
+use(at, a, msg) :- base(at, a, "call", l, b, msg), !option_item(l, _, cat(b, "()")).
+use(at, a, msg) :- base(at, a, "new", l, b, msg), !option_item(l, _, cat(cat("new ", b), "()")).
+
+// dep_says(m, msg): the message for a use of deprecated module m or of one of its members.
+.decl dep_says(m: symbol, msg: symbol)
+dep_says("_linklist", "Replace the removed internal _linklist module with your own linked list or an npm package.").
+dep_says("_stream_wrap", "Replace the internal _stream_wrap module with the public stream or net APIs.").
+dep_says("async_hooks", "Replace async_hooks currentId or triggerId with executionAsyncId() or triggerAsyncId().").
+dep_says("buffer", "Replace this Buffer constructor or SlowBuffer with Buffer.from(), Buffer.alloc() or Buffer.allocUnsafeSlow().").
+dep_says("constants", "Replace the constants module with the module's own constants, such as os.constants or fs.constants.").
+dep_says("crypto", "Replace this deprecated crypto API with a supported one, such as createCipheriv() or randomBytes().").
+dep_says("domain", "Replace the domain module with try/catch, promise rejection handling or AsyncLocalStorage.").
+dep_says("events", "Call emitter.listenerCount(name) instead of the static listenerCount(emitter, name).").
+dep_says("freelist", "Replace the removed freelist module with your own object pool or an npm package.").
+dep_says("fs", "Replace this deprecated fs API with a supported one, such as fs.access() or fs.stat() for fs.exists().").
+dep_says("http", "Replace http.createClient() with http.request() or http.get().").
+dep_says("module", "Replace this deprecated module API with a supported one, such as createRequire() for createRequireFromPath().").
+dep_says("net", "Remove this call to the internal net._setSimultaneousAccepts(); Node.js no longer supports it.").
+dep_says("os", "Replace os.getNetworkInterfaces() or os.tmpDir() with os.networkInterfaces() or os.tmpdir().").
+dep_says("path", "Replace path._makeLong() with path.toNamespacedPath().").
+dep_says("process", "Replace this deprecated process API with a supported one, such as the assert module for process.assert().").
+dep_says("punycode", "Replace the built-in punycode module with the punycode npm package or url.domainToASCII().").
+dep_says("readline", "Replace this internal readline helper with a public API, such as util.stripVTControlCharacters().").
+dep_says("repl", "Replace this deprecated repl API with a supported one, such as module.builtinModules for repl.builtinModules.").
+dep_says("safe-buffer", "Replace this safe-buffer constructor or SlowBuffer with the built-in Buffer.from() or Buffer.alloc().").
+dep_says("sys", "Require util instead of sys, a deprecated alias for it.").
+dep_says("timers", "Replace timers.enroll() or timers.unenroll() with setTimeout() or clearTimeout().").
+dep_says("tls", "Replace this deprecated tls API with a supported one, such as tls.TLSSocket for createSecurePair().").
+dep_says("tty", "Replace tty.setRawMode() with setRawMode() on the TTY stream, such as process.stdin.setRawMode().").
+dep_says("url", "Replace url.parse() or url.resolve() with the WHATWG URL API, such as new URL(input, base).").
+dep_says("util", "Replace this deprecated util function with its modern equivalent, such as Array.isArray() for util.isArray().").
+dep_says("vm", "Replace vm.runInDebugContext() with the inspector module.").
+dep_says("zlib", "Construct this zlib class with new, or use its factory such as zlib.createGzip(), instead of calling it bare.").
+// global_says(g, msg): the message for a use of deprecated global g.
+.decl global_says(g: symbol, msg: symbol)
+global_says("Buffer", "Replace this Buffer constructor call with Buffer.from(), Buffer.alloc() or Buffer.allocUnsafe().").
+global_says("GLOBAL", "Replace GLOBAL with globalThis.").
+global_says("Intl.v8BreakIterator", "Replace Intl.v8BreakIterator with Intl.Segmenter.").
+global_says("require.extensions",
+    "Remove this use of require.extensions; precompile the files or use a module loader hook instead.").
+global_says("root", "Replace root with globalThis.").
+global_says(g, msg) :- dep(g, _, _, _), match("process\\..*", g), dep_says("process", msg).
+global_says(g, cat(cat("Remove ", g), ", a global Node.js no longer provides; use diagnostics_channel for these metrics.")) :-
+    dep(g, _, _, _), match("COUNTER_.*", g).
+
+// api is not in every message, but keeps one finding per API.
+.violation deprecated(at: node, api: symbol, msg: symbol) code "n/no-deprecated-api" "{msg}"
+    suppress eslint "n/no-deprecated-api"
+deprecated(at, a, msg) :- use(at, a, msg).

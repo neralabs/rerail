@@ -1,5 +1,6 @@
-"""Checks ruff-ruf013-implicit-optional.stdlib.rerail: it round-trips against Ruff's known_stdlib.rs, and its modules at
-Python 3.10 are the JSON's `known-name` list.
+"""Checks packs/python/rules/lib/ruff-ruf013-implicit-optional.stdlib.rerail: it round-trips against Ruff's
+known_stdlib.rs, and its modules at Python 3.10 are the `known-name` list of the JSON, the original
+originals/ruff-ruf013-implicit-optional.json.
     RUFF_SRC=<Ruff checkout at 0be08a2> python3 docs/rule-syntax/packs/python/check-ruff-ruf013-implicit-optional.py
 """
 import importlib.util, json, os, re

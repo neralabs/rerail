@@ -1,0 +1,32 @@
+.policy "ruff-air302-airflow3-moved-to-provider" revision 3
+.description "Import Airflow hooks, operators and other names that moved into provider packages in Airflow 3.0 from their provider modules; the old core import paths are gone."
+.language python
+.mode steer
+.scope include "**/*"
+
+// Ruff AIR302 (Airflow): a read of an Airflow 2 name that Airflow 3 moved into a provider package. Each read is
+// reported, by its qualified name through the import Ruff sees there, at the name or at the attribute's last part;
+// the import statement itself is not, and a string annotation's names are read too. A fallback import in an
+// `except ImportError` handler, whose try imports the new name, is fine.
+//   from airflow.hooks.S3_hook import S3Hook
+//   S3Hook()                       ← AIR302: "Install `apache-airflow-providers-amazon>=1.0.0` and import `S3Hook`
+//                                    from `airflow.providers.amazon.aws.hooks.s3` instead."
+//   def f(h: "S3Hook"): ...        ← AIR302
+//   try:
+//       from airflow.providers.http.operators.http import HttpOperator
+//   except ModuleNotFoundError:
+//       from airflow.operators.http_operator import SimpleHttpOperator as HttpOperator
+//   HttpOperator()                 not reported: the fallback is guarded
+#include "python/airflow-bindings.rerail"   // air_at, air_safe: by the binding Ruff sees
+#include "lib/ruff-air302-airflow3-moved-to-provider.moved.rerail"   // air302_moved(old, m, x, msg)
+
+.violation AIR302(at: node, msg: symbol) code "AIR302" "{msg}"
+    suppress ruff "AIR302"
+AIR302(at, @replace_all(msg, "\\$ORIG", o)) :- air_at(e, at, q), air302_moved(q, m, x, msg), !air_safe(e, m, x),
+    air302_orig(at, x, o).
+air_needs_guard(e, m, x) :- air_at(e, _, q), air302_moved(q, m, x, _).
+// air302_orig(at, x, o): the message's `$ORIG` is o: in code, the imported name's last part x (an alias's original
+// name); in a string annotation, the name as written (an alias too).
+.decl air302_orig(at: node, x: symbol, o: symbol)
+air302_orig(at, x, x) :- air_at(_, at, q), air302_moved(q, _, x, _), !parsed_in(at, _).
+air302_orig(at, x, o) :- air_at(_, at, q), air302_moved(q, _, x, _), parsed_in(at, _), text(at, o).

@@ -11,6 +11,7 @@ import {
   loadPackRuleDocuments,
   loadNativeBinding,
   parseJsonWithoutDuplicateKeys,
+  type RrDescription,
   stableJsonText,
 } from "../../../src/engine/index.js";
 
@@ -35,6 +36,8 @@ export interface CompiledPolicy {
 export interface Engine {
   rerail: RerailModules;
   compile(text: string): CompiledPolicy;
+  /** Each `.rerail` file of `paths` read with its includes and checked, nothing run (`describeRr`): a row per path. */
+  describe(paths: readonly string[]): RrDescription[];
 }
 
 /**
@@ -66,5 +69,6 @@ export function loadEngine(): Engine {
       const compiled = runtime.compile(text, "json", capabilities);
       return { canonicalJson: compiled.canonicalJson(), inScope: (path) => compiled.inScope(path) };
     },
+    describe: (paths) => JSON.parse(runtime.describeRr(JSON.stringify(paths))) as RrDescription[],
   };
 }

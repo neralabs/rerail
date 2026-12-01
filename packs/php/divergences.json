@@ -442,46 +442,6 @@
   {
     "rule": "phpstan-array-duplicate-key",
     "source": "fixtures",
-    "path": "Rules/Arrays/data/bug-15244.php",
-    "line": 49,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Array has 2 duplicate keys with value 0 (0, 0).\". The duplicate is an implicit key (PHP gives an element without a key the largest integer key so far plus one) or comes from a spread (`...`): the port compares only the text of explicit keys (`compare` with `text: key`), so it does not decide it."
-  },
-  {
-    "rule": "phpstan-array-duplicate-key",
-    "source": "fixtures",
-    "path": "Rules/Arrays/data/bug-15247-php81.php",
-    "line": 14,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Array has 2 duplicate keys with value 'a' ('a', 'a').\". The duplicate is an implicit key (PHP gives an element without a key the largest integer key so far plus one) or comes from a spread (`...`): the port compares only the text of explicit keys (`compare` with `text: key`), so it does not decide it."
-  },
-  {
-    "rule": "phpstan-array-duplicate-key",
-    "source": "fixtures",
-    "path": "Rules/Arrays/data/bug-15247-php81.php",
-    "line": 19,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Array has 2 duplicate keys with value 1 (1, 1).\". The duplicate is an implicit key (PHP gives an element without a key the largest integer key so far plus one) or comes from a spread (`...`): the port compares only the text of explicit keys (`compare` with `text: key`), so it does not decide it."
-  },
-  {
-    "rule": "phpstan-array-duplicate-key",
-    "source": "fixtures",
-    "path": "Rules/Arrays/data/bug-15247.php",
-    "line": 19,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Array has 2 duplicate keys with value 0 (0, 0).\". The duplicate is an implicit key (PHP gives an element without a key the largest integer key so far plus one) or comes from a spread (`...`): the port compares only the text of explicit keys (`compare` with `text: key`), so it does not decide it."
-  },
-  {
-    "rule": "phpstan-array-duplicate-key",
-    "source": "fixtures",
-    "path": "Rules/Arrays/data/bug-15247.php",
-    "line": 34,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Array has 2 duplicate keys with value 1 (1, 1).\". The duplicate is an implicit key (PHP gives an element without a key the largest integer key so far plus one) or comes from a spread (`...`): the port compares only the text of explicit keys (`compare` with `text: key`), so it does not decide it."
-  },
-  {
-    "rule": "phpstan-array-duplicate-key",
-    "source": "fixtures",
     "path": "Rules/Arrays/data/bug-15247.php",
     "line": 66,
     "kind": "rerail-unknown",
@@ -491,49 +451,9 @@
     "rule": "phpstan-array-duplicate-key",
     "source": "fixtures",
     "path": "Rules/Arrays/data/duplicate-keys.php",
-    "line": 32,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Array has 2 duplicate keys with value '=' (self::EQ, self::IS).\". The keys are class constants (`self::EQ`, `self::IS`); Rerail's value capability does not follow class constants, so `compare` leaves the keys unknown."
-  },
-  {
-    "rule": "phpstan-array-duplicate-key",
-    "source": "fixtures",
-    "path": "Rules/Arrays/data/duplicate-keys.php",
     "line": 55,
     "kind": "rerail-unknown",
     "evidence": "PHPStan: \"Array has 2 duplicate keys with value 2 ($idx, $idx).\". A key is a variable whose value PHPStan knows from its PHPDoc type (`'foo'|'bar'`), a post-increment, or a variable bound elsewhere; Rerail's value capability reads constants and a variable through its one reaching binding only, so `compare` leaves that key unknown."
-  },
-  {
-    "rule": "phpstan-array-duplicate-key",
-    "source": "fixtures",
-    "path": "Rules/Arrays/data/duplicate-keys.php",
-    "line": 63,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Array has 2 duplicate keys with value 0 (0, 0).\". The duplicate is an implicit key (PHP gives an element without a key the largest integer key so far plus one) or comes from a spread (`...`): the port compares only the text of explicit keys (`compare` with `text: key`), so it does not decide it."
-  },
-  {
-    "rule": "phpstan-array-duplicate-key",
-    "source": "fixtures",
-    "path": "Rules/Arrays/data/duplicate-keys.php",
-    "line": 67,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Array has 2 duplicate keys with value 101 (101, 101).\". The duplicate is an implicit key (PHP gives an element without a key the largest integer key so far plus one) or comes from a spread (`...`): the port compares only the text of explicit keys (`compare` with `text: key`), so it does not decide it."
-  },
-  {
-    "rule": "phpstan-array-duplicate-key",
-    "source": "fixtures",
-    "path": "Rules/Arrays/data/duplicate-keys.php",
-    "line": 69,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Array has 2 duplicate keys with value 102 (102, 102).\". The duplicate is an implicit key (PHP gives an element without a key the largest integer key so far plus one) or comes from a spread (`...`): the port compares only the text of explicit keys (`compare` with `text: key`), so it does not decide it."
-  },
-  {
-    "rule": "phpstan-array-duplicate-key",
-    "source": "fixtures",
-    "path": "Rules/Arrays/data/duplicate-keys.php",
-    "line": 76,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Array has 2 duplicate keys with value -41 (-41, -41).\". The duplicate is an implicit key (PHP gives an element without a key the largest integer key so far plus one) or comes from a spread (`...`): the port compares only the text of explicit keys (`compare` with `text: key`), so it does not decide it."
   },
   {
     "rule": "phpstan-array-duplicate-key",
@@ -550,14 +470,6 @@
     "line": 103,
     "kind": "rerail-unknown",
     "evidence": "PHPStan: \"Array has 2 duplicate keys with value 'bar' ('bar', $key).\". A key is a variable whose value PHPStan knows from its PHPDoc type (`'foo'|'bar'`), a post-increment, or a variable bound elsewhere; Rerail's value capability reads constants and a variable through its one reaching binding only, so `compare` leaves that key unknown."
-  },
-  {
-    "rule": "phpstan-array-duplicate-key",
-    "source": "fixtures",
-    "path": "Rules/Arrays/data/duplicate-keys.php",
-    "line": 105,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Array has 2 duplicate keys with value 'key' ('key', $key2).\". A key is a variable whose value PHPStan knows from its PHPDoc type (`'foo'|'bar'`), a post-increment, or a variable bound elsewhere; Rerail's value capability reads constants and a variable through its one reaching binding only, so `compare` leaves that key unknown."
   },
   {
     "rule": "phpstan-array-duplicate-key",
@@ -606,62 +518,6 @@
     "line": 57,
     "kind": "rerail-unknown",
     "evidence": "PHPStan: \"Parameter #1 $min (int<5, max>) of function random_int expects lower number than parameter #2 $max (int<min, 3>).\". An argument is an integer range PHPStan infers from types (`random_int()`'s own return type, `int<5, max>` PHPDoc); the port compares constant values only (`compare` with `text: value`), so the bound is unknown."
-  },
-  {
-    "rule": "phpstan-random-int-parameters",
-    "source": "fixtures",
-    "path": "Rules/Functions/data/random-int.php",
-    "line": 11,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Parameter #1 $min (0) of function random_int expects lower number than parameter #2 $max (int<-10, -1>).\". An argument is an integer range PHPStan infers from types (`random_int()`'s own return type, `int<5, max>` PHPDoc); the port compares constant values only (`compare` with `text: value`), so the bound is unknown."
-  },
-  {
-    "rule": "phpstan-random-int-parameters",
-    "source": "fixtures",
-    "path": "Rules/Functions/data/random-int.php",
-    "line": 12,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Parameter #1 $min (0) of function random_int expects lower number than parameter #2 $max (int<-10, 10>).\". An argument is an integer range PHPStan infers from types (`random_int()`'s own return type, `int<5, max>` PHPDoc); the port compares constant values only (`compare` with `text: value`), so the bound is unknown."
-  },
-  {
-    "rule": "phpstan-random-int-parameters",
-    "source": "fixtures",
-    "path": "Rules/Functions/data/random-int.php",
-    "line": 15,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Parameter #1 $min (int<1, 10>) of function random_int expects lower number than parameter #2 $max (0).\". An argument is an integer range PHPStan infers from types (`random_int()`'s own return type, `int<5, max>` PHPDoc); the port compares constant values only (`compare` with `text: value`), so the bound is unknown."
-  },
-  {
-    "rule": "phpstan-random-int-parameters",
-    "source": "fixtures",
-    "path": "Rules/Functions/data/random-int.php",
-    "line": 16,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Parameter #1 $min (int<-10, 10>) of function random_int expects lower number than parameter #2 $max (0).\". An argument is an integer range PHPStan infers from types (`random_int()`'s own return type, `int<5, max>` PHPDoc); the port compares constant values only (`compare` with `text: value`), so the bound is unknown."
-  },
-  {
-    "rule": "phpstan-random-int-parameters",
-    "source": "fixtures",
-    "path": "Rules/Functions/data/random-int.php",
-    "line": 19,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Parameter #1 $min (int<-5, 1>) of function random_int expects lower number than parameter #2 $max (int<0, 5>).\". An argument is an integer range PHPStan infers from types (`random_int()`'s own return type, `int<5, max>` PHPDoc); the port compares constant values only (`compare` with `text: value`), so the bound is unknown."
-  },
-  {
-    "rule": "phpstan-random-int-parameters",
-    "source": "fixtures",
-    "path": "Rules/Functions/data/random-int.php",
-    "line": 20,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Parameter #1 $min (int<-5, 0>) of function random_int expects lower number than parameter #2 $max (int<-1, 5>).\". An argument is an integer range PHPStan infers from types (`random_int()`'s own return type, `int<5, max>` PHPDoc); the port compares constant values only (`compare` with `text: value`), so the bound is unknown."
-  },
-  {
-    "rule": "phpstan-random-int-parameters",
-    "source": "fixtures",
-    "path": "Rules/Functions/data/random-int.php",
-    "line": 31,
-    "kind": "rerail-unknown",
-    "evidence": "PHPStan: \"Parameter #1 $min (int<0, 10>) of function random_int expects lower number than parameter #2 $max (int<0, 10>).\". An argument is an integer range PHPStan infers from types (`random_int()`'s own return type, `int<5, max>` PHPDoc); the port compares constant values only (`compare` with `text: value`), so the bound is unknown."
   },
   {
     "rule": "phpstan-if-always-true",

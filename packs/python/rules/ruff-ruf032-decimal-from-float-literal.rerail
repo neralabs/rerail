@@ -1,0 +1,25 @@
+.policy "ruff-ruf032-decimal-from-float-literal" revision 2
+.description "Pass Decimal a string instead of a float literal; a float is already rounded, so the decimal value is not the one written."
+.language python
+.mode steer
+.scope include "**/*"
+
+// Ruff RUF032: `decimal.Decimal(1.1)`, a float literal (signed with `+` and `-` any number of times), which is
+// rounded to binary before Decimal sees it: Decimal(0.1) is 0.1000000000000000055511151231257827….
+//   Decimal(10.0)         ← RUF032  `Decimal("10.0")`
+//   Decimal(-+4.0)        ← RUF032
+//   Decimal("10.0")       not reported
+//   Decimal(~4.0)         not reported: not a signed literal
+//   x: "Decimal(1.5)" = 1 ← RUF032: Ruff checks the expressions of string type definitions too
+#include "python/python-03.rerail"
+
+.violation RUF032(at: node) code "RUF032"
+    "Pass the number as a string, such as `Decimal(\"1.2345\")`, so it keeps the exact decimal value; keep the float only if its exact binary value is intended."
+    suppress ruff "RUF032"
+// Reported at the argument without its parentheses, as Ruff's tree has it: `Decimal((1.5))` at `1.5`.
+RUF032(m) :- call_q(c, "decimal.Decimal"), ruff_arg(c, 0, a), signed_float(a), unparen(a, m).
+RUF032(m) :- type_str_node(c), call_q(c, "decimal.Decimal"), tree_call_arg(c, 0, a), signed_float(a), unparen(a, m).
+.decl signed_float(e: node)
+signed_float(e) :- unparen(e, m), kind(m, "float"), text(m, t), !match("[\\s\\S]*[jJ]", t).
+signed_float(e) :- unparen(e, m), kind(m, "unary_operator"), (op(m, "-") ; op(m, "+")), field(m, "argument", a),
+    signed_float(a).

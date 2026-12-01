@@ -1,0 +1,19 @@
+.policy "ruff-d200-unnecessary-multiline-docstring" revision 3
+.description "Write a docstring with a single line of text on one line, with the quotes beside the text, not on lines of their own."
+.language python
+.mode steer
+.scope include "**/*"
+
+// Ruff D200 (pydocstyle): a docstring that spans several lines but has only one line of text.
+//   def f():
+//       """
+//       Return the total.
+//       """                  ← D200 (at the opening quotes)
+#include "python/docstrings.rerail"
+
+.violation D200(at: node) code "D200"
+    "Put this docstring's only line of text on one line with its quotes: `\"\"\"Text.\"\"\"`; escape a quote or backslash that would then touch the closing quotes."
+    suppress ruff "D200"
+// More than one universal-newline body line, exactly one of them non-blank.
+D200(s) :- doc_checked(s), doc_nlines(s, n), n > 1,
+    count : { doc_line(s, _, t), !match("\\s*", t) } = 1.

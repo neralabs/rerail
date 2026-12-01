@@ -1,0 +1,15 @@
+{
+  "format": "rerail.translation-parity/v1",
+  "pack": "node",
+  "differences": {
+    "fixes": {
+      "n-prefer-node-protocol": {
+        "right": "translation",
+        "reason": "The translation's fix is eslint-plugin-n's autofix: prefer-node-protocol sets meta.fixable: \"code\" and reports with fix(fixer), not a suggestion, inserting node: after the opening quote (fixer.replaceTextRange([firstCharacterIndex, firstCharacterIndex], \"node:\"), https://github.com/eslint-community/eslint-plugin-n/blob/master/lib/rules/prefer-node-protocol.js); the original has no fix. The run checks each of the 461: it parses and removes its finding.",
+        "observed": {
+          "fixtures translationOnly": 461
+        }
+      }
+    }
+  }
+}

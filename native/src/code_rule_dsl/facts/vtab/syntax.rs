@@ -1132,7 +1132,7 @@ pub fn numbering(doc: &Document, shape: Shape) -> StoreResult<Numbering> {
     let tag = crate::code_rule_dsl::facts::core::facts_tag(&doc.facts);
     let dialect = Dialect::kept(tag)?;
     // In `core.rerail`'s shape a guest's nodes are its root's subtree; in T's, its whole tree (`Batch::build`).
-    let guest = doc.guest.as_deref().filter(|_| shape == Shape::Core).map(|g| (g, Arc::new(core_rr::Lines::new("", false))));
+    let guest = doc.guest.as_deref().filter(|_| shape == Shape::Core).map(|g| (g, Arc::new(core_rr::Lines::new("", core_rr::Breaks::Newline))));
     let p = Projected::new(doc.key, Arc::clone(&doc.facts), Some(&*dialect), shape, false, guest);
     let nodes = p.core.iter().map(|&id| (id, dialect.name(&doc.facts, id))).collect();
     // The ids the projection gives (`Projected::id`): per definition where it numbered the document so. A unit's own
@@ -1263,6 +1263,9 @@ pub struct Dialect {
     /// Whether W reads values of the dialect's nodes (its family's `ValueRules::SUPPORTED`): `Extra`'s `value` and
     /// `value_type` are W's for its documents, `core_rr`'s literal values for the others (an `.rerail` file's).
     values: bool,
+    /// The line terminators of the linter the dialect's ports follow (its adapter's `TERMINATORS`): where the run's
+    /// lines of its documents end (`core_rr::Breaks`).
+    terminators: crate::code_rule_dsl::lines::Terminators,
     /// The grammar's token automata: the tokens a named-only tape leaves out, in the gaps between a
     /// parent's stored children (`tree::Tree`'s `token`, `prev_token`; t31).
     grammar: Option<Arc<crate::code_rule_dsl::tape::tokens::TokenGrammar>>,
@@ -1286,7 +1289,8 @@ impl Dialect {
         
         let dialect = from_tape_tag(tag).ok_or_else(|| StoreError::Invalid(format!("no dialect has tape tag {tag}")))?;
         let catalog = dialect.kinds();
-        let values = crate::code_rule_dsl::language::base(crate::code_rule_dsl::language::Family::of(dialect)).reads_values();
+        let base = crate::code_rule_dsl::language::base(crate::code_rule_dsl::language::Family::of(dialect));
+        let (values, terminators) = (base.reads_values(), base.terminators());
         let classes = (0..catalog.kind_count()).map(|k| catalog.kind_name(k as u16).map_or(Class::Other, Class::of)).collect();
         let granule_kinds = (0..catalog.kind_count()).map(|k| catalog.kind_name(k as u16).map_or(0, granules::kind_flags)).collect();
         let canonical: Vec<u16> = (0..catalog.kind_count() as u16)
@@ -1301,7 +1305,7 @@ impl Dialect {
         }
         let family = Family::of(from_tape_tag(tag).and_then(crate::code_rule_dsl::language::label));
         let grammar = crate::code_rule_dsl::tape::tokens::TokenGrammar::of_dialect(dialect);
-        Ok(Self { tag, family, catalog, classes, granule_kinds, operator: catalog.field_id("operator"), operators: catalog.field_id("operators"), canonical, codes, values, grammar })
+        Ok(Self { tag, family, catalog, classes, granule_kinds, operator: catalog.field_id("operator"), operators: catalog.field_id("operators"), canonical, codes, values, terminators, grammar })
     }
     /// What kind code `code` is to the granules (`granules::kind_flags`); ERROR and an unknown code are nothing.
     pub fn granule_kind(&self, code: u16) -> u8 {
@@ -1621,7 +1625,7 @@ impl Projected {
         drop(identity_span);
         if shape == Shape::Core {
             let lines_span = crate::code_rule_dsl::logic::profile::span(|| "line index".into());
-            let lines = Arc::new(core_rr::Lines::shared(Arc::clone(&f.source), dialect.is_some_and(|d| d.family == Family::Python)));
+            let lines = Arc::new(core_rr::Lines::shared(Arc::clone(&f.source), dialect));
             drop(lines_span);
             let _ids_span = crate::code_rule_dsl::logic::profile::span(|| "definition ids".into());
             if definition_ids() && let Some(dialect) = dialect {
@@ -2140,6 +2144,15 @@ struct Found {
 /// A span made for a document: its id, its bytes, and its line where it is one line (else the source).
 type MadeSpan = (i64, std::ops::Range<usize>, Option<usize>);
 
+/// The containers of `rx_span` pattern `pat` not yet scanned in this document, recorded in `seen` as scanned now. A
+/// pattern can be listed under two `SpanIn`s whose containers overlap: two programs of a pack bind one column, one by
+/// `kind(p, "string_content")` and one by `child(s, p, _)` of a string. Scanned under both, a container's matches would
+/// be two spans each, and every rule reading the pattern over that container would find each match twice.
+fn first_scans<R, L>(seen: &mut std::collections::HashSet<(i64, i64)>, pat: i64, mut containers: Vec<(i64, R, L)>) -> Vec<(i64, R, L)> {
+    containers.retain(|(c, _, _)| seen.insert((pat, *c)));
+    containers
+}
+
 impl Extra {
     fn new(reads: &BTreeSet<String>, matches: &[Arc<regex::Regex>], shape: Shape, [source_text, line_text]: [bool; 2]) -> Self {
         let read = |rel: &str| reads.contains(rel);
@@ -2539,6 +2552,8 @@ impl Extra {
         let mut force = false;
         // Bytes scanned, reported as profile work.
         let mut scanned = 0u64;
+        // The (pattern, container) pairs scanned so far (`first_scans`).
+        let mut scanned_once: std::collections::HashSet<(i64, i64)> = std::collections::HashSet::new();
         while !done.iter().all(|d| *d) {
             let mut progressed = false;
             for (i, (within, pattern, re, prefilter)) in rx.iter().enumerate() {
@@ -2557,7 +2572,7 @@ impl Extra {
                 let line_of = |(sp, r, line): &MadeSpan| -> Container { (*sp, r.clone(), line.map(|l| (l, r.start))) };
                 // The source is scanned once per pattern (decision 0042 §3); a line's, node's or capture's text once
                 // per distinct text in the batch (0042 §2, `rx_memo`), its matches placed at each span holding it.
-                let (containers, memo): (Vec<Container>, bool) = match within {
+                let (all_in, memo): (Vec<Container>, bool) = match within {
                     SpanIn::Source => (source_at.map(|i| line_of(&made[i])).into_iter().collect(), false),
                     SpanIn::Line => (made[lines_at.clone()].iter().map(line_of).collect(), true),
                     SpanIn::Comment => (nodes_of(&core_rr::is_comment), true),
@@ -2566,6 +2581,7 @@ impl Extra {
                     SpanIn::Capture(from, g) => (captured.get(&(from.as_str(), g.as_str())).cloned().unwrap_or_default(), true),
                 };
                 let pat = string(pattern) as i64;
+                let containers = first_scans(&mut scanned_once, pat, all_in);
                 let names: Vec<Option<&str>> = re.capture_names().enumerate().map(|(g, n)| if g == 0 { Some("") } else { n }).collect();
                 // The bytes a match can end after (decision 0081 §3), from the batch's run of the block programs: a
                 // source or line where none can is not scanned.
@@ -2943,8 +2959,7 @@ impl Batch {
                 _ => None,
             };
             let withheld = core && error.is_some() && !guest.is_some_and(|g| projection.keeps_partial(&g.grammar));
-            let python_lines = dialect.is_some_and(|d| d.family == Family::Python);
-            let placed = guest.map(|g| (g, lines_of.get(&file_of(g.host)).cloned().unwrap_or_else(|| Arc::new(core_rr::Lines::shared(Arc::clone(&d.facts.source), python_lines)))));
+            let placed = guest.map(|g| (g, lines_of.get(&file_of(g.host)).cloned().unwrap_or_else(|| Arc::new(core_rr::Lines::shared(Arc::clone(&d.facts.source), dialect)))));
             let new_span = crate::code_rule_dsl::logic::profile::span(|| "projected".into());
             let mut p = Projected::narrowed(d.key, Arc::clone(&d.facts), dialect, shape, withheld, placed, projection.node_anchors.as_ref().filter(|_| core), &block);
             drop(new_span);
