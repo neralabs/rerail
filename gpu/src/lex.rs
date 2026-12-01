@@ -128,6 +128,30 @@ pub struct Lexer {
 }
 
 impl Lexer {
+    /// Part 2b and 2c (`<ukl/part2_run.h>`) of `lex`, its Part 1 run: its rows written into the writer's region `wt`
+    /// (its state at the row's byte, its blocks made: `f16::Writer::make_blocks`), its side entries kept in `aux` from
+    /// the row's word, then placed; `rows` its row (`UKL_P2_ROW` words: the state's byte, the kept entries' word, its
+    /// nodes). Two launches, a thread a span, then a thread a block.
+    pub fn part2(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, aux: &crate::device::Buffer, rows: &crate::device::Buffer, nodes: usize) {
+        let sw = crate::device::simd_width() as usize;
+        // `lex`'s tier 1 row alone, as a batch of one.
+        let file = kept.get("Part 2's file", 24);
+        words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
+        for (phase, groups) in [(0u32, lex.rchunks), (1, nodes.div_ceil(1024).div_ceil(sw).max(1))] {
+            crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_p2", self.grammar.name)).unwrap())
+                .value("args", &BArgs { n: groups as u32, phase })
+                .buffer("blk", &lex.src)
+                .buffer("files", &file)
+                .buffer("wt", wt)
+                .buffer("aux", aux)
+                .buffer("rows", rows)
+                .run(&[groups as u64, 1], &[sw as u64, 1])
+                .unwrap();
+            // Part 2c reads every run's marks and kept entries: the queue may run launches at once.
+            q.barrier();
+        }
+    }
+
     pub fn new(grammar: Grammar, opts: Options) -> Result<Lexer, String> {
         // A lane block's bytes are its masks' bits (`UKL_LANE_BITS`).
         let (shape, bits) = (opts.shape.to_string(), opts.lane_bytes.to_string());
@@ -655,7 +679,7 @@ impl Lex {
     }
 
     /// Span `s`'s own record (Part 2a's): its start depth, its low point, the children it starts there, the last of
-    /// them, its frames' place.
+    /// them, its frames' place, its first node, the start of the node before it.
     pub fn p1_run(&self, s: usize, places: usize) -> [u32; P1_RUNW] {
         let spans = self.rchunks * crate::device::simd_width() as usize;
         let at = self.p1_span_places(places) + 4 * (spans + places.div_ceil(4) * spans + P1_RUNW * s) as u64;
@@ -777,7 +801,7 @@ fn p1_words(chunks: usize, sw: usize, places: usize, frames: usize) -> usize {
 }
 
 /// A span's own record's words in Part 2a (`<ukl/part1_run.h>`'s `UKL_P1_RUNW`).
-pub const P1_RUNW: usize = 5;
+pub const P1_RUNW: usize = 7;
 
 /// A frame's words in Part 2a (`<ukl/part1_run.h>`'s `UKL_P1_FW`).
 pub const P1_FW: usize = 4;

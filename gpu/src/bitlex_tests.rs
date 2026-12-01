@@ -1188,7 +1188,8 @@ fn json_tier2_part1() {
     all.push(format!("[{}]", vec!["[]"; 2000].join(", ")).into_bytes());
     all.push(format!("[{}]", vec!["{}"; 2000].join(",")).into_bytes());
     all.push(json_of(300_000, 3));
-    let (mut runs, mut spans_seen, mut refused, mut frames, mut reruns, mut walked) = (0, 0usize, 0, 0usize, 0usize, 0usize);
+    let (mut runs, mut spans_seen, mut refused, mut frames, mut reruns, mut walked, mut tapes) = (0, 0usize, 0, 0usize, 0usize, 0usize, 0usize);
+    let lang = json_lang();
     for (blocks, run) in [(2usize, 32usize), (1, 3), (16, 7)] {
         let lx = lexer(Options { span: blocks, run, ..Options::from_env() });
         // The frame walk's queries' kernel, laid out as the lexer's.
@@ -1261,6 +1262,37 @@ fn json_tier2_part1() {
                     }
                     walked += wanted.len();
                 }
+                // Part 2b and 2c: each span's rows written once from its place, its side entries placed; the tape the
+                // serial tape byte for byte (the CPU's `end_middle` and finish after).
+                let mut sw_ = json_writer(&lang, f);
+                let want = rerail_json_aot::parse_lexed(&buf, &rerail_json_aot::lex(&buf, n), &mut sw_).ok().map(|()| sw_.finish().expect("the serial tape").tape.as_bytes().to_vec());
+                let want = want.expect("the serial walk refused where Part 1 did not");
+                let (nodes, last) = (total.0[1] as usize, total.0[6]);
+                let mut mw = json_writer(&lang, f);
+                mw.reserve_run(nodes.max(1), (1024 + 1) * 3 + 1);
+                mw.final_as_written();
+                mw.make_blocks(nodes).unwrap_or_else(|e| panic!("{}", at(&e)));
+                let len = mw.device_region_len();
+                let wt = kept.get("Part 2's region", len);
+                // SAFETY: the buffer holds `len` bytes; no launch runs while the host writes it.
+                mw.device_region_into(unsafe { std::slice::from_raw_parts_mut(wt.contents().cast::<u8>(), len) });
+                let aux = kept.get("Part 2's kept entries", 4 * 2 * 4 * 1024 * nodes.div_ceil(1024).max(1));
+                let rows = kept.get("Part 2's row", 12);
+                crate::lex::words_of(&rows, 3).copy_from_slice(&[0, 0, nodes as u32]);
+                lx.part2(&mut q, &mut kept, &lex, &wt, &aux, &rows, nodes);
+                q.flush().await_().unwrap();
+                // SAFETY: as above; the launches are done.
+                mw.from_device_region(unsafe { std::slice::from_raw_parts(wt.contents().cast::<u8>(), len) });
+                mw.end_middle(nodes, u64::from(last));
+                let got = mw.finish().unwrap_or_else(|e| panic!("{}", at(&format!("the tape's finish: {e:?}")))).tape.as_bytes().to_vec();
+                if got != want {
+                    let d = got.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
+                    let diffs: Vec<(usize, u8, u8)> = got.iter().zip(&want).enumerate().filter(|(_, (a, b))| a != b).map(|(k, (a, b))| (k, *a, *b)).take(40).collect();
+                    eprintln!("Part 2's differences (byte, got, want): {diffs:?}");
+                    let words = |t: &[u8]| t[..120.min(t.len())].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8]))).collect::<Vec<_>>();
+                    panic!("{}", at(&format!("Part 2's tape ({} bytes) differs from the serial one ({} bytes) first at byte {d}: {:?} against {:?}; heads {:?} against {:?}", got.len(), want.len(), &got[d.saturating_sub(8)..(d + 40).min(got.len())], &want[d.saturating_sub(8)..(d + 40).min(want.len())], words(&got), words(&want))));
+                }
+                tapes += 1;
             }
             refused += usize::from(total.0[0] == places);
             runs += 1;
@@ -1268,7 +1300,7 @@ fn json_tier2_part1() {
         }
         reruns += kept.bails.iter().filter(|(what, _)| *what == "Part 2a's frames").count();
     }
-    eprintln!("{}: Part 1 on {runs} runs: {spans_seen} spans' places, each chunk's sum and the file's the serial walk's; {refused} refused, at its byte; Part 2a's {frames} frames pushed, the serial walk's ({reruns} runs again past their room); {walked} frames at spans' starts by the frame walk, the serial walk's", crate::device::backend());
+    eprintln!("{}: Part 1 on {runs} runs: {spans_seen} spans' places, each chunk's sum and the file's the serial walk's; {refused} refused, at its byte; Part 2a's {frames} frames pushed, the serial walk's ({reruns} runs again past their room); {walked} frames at spans' starts by the frame walk, the serial walk's; {tapes} tapes by Part 2, the serial tape byte for byte", crate::device::backend());
 }
 
 /// A JSON file of at least `bytes` bytes: a list of objects (numbers, strings, lists, a nest every 50), its numbers

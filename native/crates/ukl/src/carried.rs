@@ -43,6 +43,8 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/step.h", include_str!("../lib/ukl/step.h")),
     ("ukl/part1.h", include_str!("../lib/ukl/part1.h")),
     ("ukl/part1_run.h", include_str!("../lib/ukl/part1_run.h")),
+    ("ukl/part2.h", include_str!("../lib/ukl/part2.h")),
+    ("ukl/part2_run.h", include_str!("../lib/ukl/part2_run.h")),
     ("ukl/token.h", include_str!("../lib/ukl/token.h")),
     ("ukl/lex_run.h", include_str!("../lib/ukl/lex_run.h")),
     ("ukl/lane.h", include_str!("../lib/ukl/lane.h")),

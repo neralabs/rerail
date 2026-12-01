@@ -1388,6 +1388,9 @@ pub const STEP_REACH_MAX: usize = 6;
 /// The most frames one step opens (`compiler::bitlex_rust::one_loop::table::opens`).
 pub const STEP_OPENS_MAX: usize = 2;
 
+/// The most frames one step closes (`compiler::bitlex_rust::one_loop::table::closes`).
+pub const STEP_CLOSES_MAX: usize = 2;
+
 /// `write_range` a record at a time: the nodes of the records from `at` to `stop`, through `run_step`'s places.
 pub unsafe fn write_step(src: &[u8], lx: &crate::tier1::Lexed, state: *mut u8, at: &At, stop: usize, kept: *mut u64) -> Stop {
     let mut ret = std::boxed::Box::new([0u8; DEPTH]);

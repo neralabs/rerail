@@ -9,12 +9,16 @@
 // 0726's Part 2b: `writer16::kept_at`'s, two words a value); once every chunk is written, Part 2c places each kept
 // entry at its rank among its mask's rows (`ukl_wmid_place`).
 //
-// The frames are the cursor's own, `UKL_WMID_FRAME` words each in `f` (the node, its children so far, its last child
+// The frames are the cursor's own, `UKL_WMID_FRAME` words each in `f` (in `UKL_WMID_F` memory) (the node, its children so far, its last child
 // or `CLIF_W_NONE`, its start's low and high words), as `Cursor`'s are its `OPEN` bytes each.
 #pragma once
 #include <ukl/writer.h>
 
 #define UKL_WMID_FRAME 5u
+// The frames' address space: a caller's choice (Part 2b's are its thread's own), else the device's memory.
+#ifndef UKL_WMID_F
+#define UKL_WMID_F UKL_GLOBAL
+#endif
 // A side area's masks: after its counts and its four lists (`writer16::SIDE_MASKS`).
 #define UKL_WMID_SIDE_MASKS (16u + 4u * CLIF_W_SIDE_LIST)
 
@@ -26,7 +30,7 @@ typedef struct UklWMid {
     uint32_t hb;
     uint32_t n;
     uint64_t prev_start;
-    UKL_GLOBAL uint32_t* f;
+    UKL_WMID_F uint32_t* f;
     uint32_t open_len;
     UKL_GLOBAL uint32_t* kept;
 } UklWMid;
@@ -99,7 +103,7 @@ UKL_INLINE void ukl_wmid_checkpoint(UKL_PRIVATE UklWMid* d, uint32_t j, uint64_t
 // A frame pushed: node `i`, no children, none last, its start.
 UKL_INLINE void ukl_wmid_push(UKL_PRIVATE UklWMid* d, uint32_t i, uint64_t start)
 {
-    UKL_GLOBAL uint32_t* f = d->f + d->open_len * UKL_WMID_FRAME;
+    UKL_WMID_F uint32_t* f = d->f + d->open_len * UKL_WMID_FRAME;
     f[0] = i;
     f[1] = 0u;
     f[2] = CLIF_W_NONE;
@@ -111,7 +115,7 @@ UKL_INLINE void ukl_wmid_push(UKL_PRIVATE UklWMid* d, uint32_t i, uint64_t start
 // A cursor from the middle on the state at `s` of region `t` (`Cursor::resume`): its next node `n`, the start of
 // node `n - 1`, the frames of the nodes open there already in `f` (`open_len` of them, outermost first), the kept
 // entries' room `kept` (every block's rows).
-UKL_INLINE UklWMid ukl_wmid_resume(UKL_W_T, uint64_t s, uint32_t n, uint64_t prev_start, UKL_GLOBAL uint32_t* f, uint32_t open_len, UKL_GLOBAL uint32_t* kept)
+UKL_INLINE UklWMid ukl_wmid_resume(UKL_W_T, uint64_t s, uint32_t n, uint64_t prev_start, UKL_WMID_F uint32_t* f, uint32_t open_len, UKL_GLOBAL uint32_t* kept)
 {
     UklWMid d;
     d.t = t;
@@ -144,7 +148,7 @@ UKL_INLINE uint32_t ukl_wmid_node(UKL_PRIVATE UklWMid* d, bool first, uint32_t n
     uint32_t i = d->n;
     uint32_t j = i % CLIF_W_Z;
     if (d->open_len != 0u) {
-        UKL_GLOBAL uint32_t* f = d->f + (d->open_len - 1u) * UKL_WMID_FRAME;
+        UKL_WMID_F uint32_t* f = d->f + (d->open_len - 1u) * UKL_WMID_FRAME;
         uint32_t p = f[0], idx = f[1], last = f[2];
         f[1] = idx + 1u;
         f[2] = i;
@@ -224,7 +228,7 @@ UKL_INLINE void UklWMid_leaf_in(UKL_PRIVATE UklWMid* d, uint32_t number, uint32_
 // The innermost open node closed at `end` (`Cursor::close`): its length, and an inner node's size.
 UKL_INLINE void UklWMid_close(UKL_PRIVATE UklWMid* d, uint64_t end)
 {
-    UKL_GLOBAL uint32_t* f = d->f + (d->open_len - 1u) * UKL_WMID_FRAME;
+    UKL_WMID_F uint32_t* f = d->f + (d->open_len - 1u) * UKL_WMID_FRAME;
     uint32_t i = f[0];
     uint64_t start = (uint64_t)f[3] | ((uint64_t)f[4] << 32);
     d->open_len -= 1u;

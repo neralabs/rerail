@@ -2522,7 +2522,7 @@ DEFINE_KERNEL2(tier2, {p}b,
         let bits = (cont.len() as u32).next_power_of_two().trailing_zeros().max(1).next_power_of_two();
         let of_kind = (0..root).map(|k| format!("k == {k}u ? {}u : ", cont[k])).collect::<String>();
         let of_place = (0..root).map(|k| format!("v == {}u ? {k}u : ", cont[k])).collect::<String>();
-        let mut table = format!("#define UKL_P1_CLASS(b) {p}STEP_CLASS[b]\n#define UKL_P1_CLASSES {}u\n#define UKL_P1_TABLE(k) {p}STEP_TABLE[k]\n#define UKL_P1_REACH(k) {p}STEP_REACH[k]\n#define UKL_P1_REACH_MAX {}u\n#define UKL_P1_OPENS_MAX {}u\n", konst("STEP_CLASSES")?, konst("STEP_REACH_MAX")?, konst("STEP_OPENS_MAX")?);
+        let mut table = format!("#define UKL_P1_CLASS(b) {p}STEP_CLASS[b]\n#define UKL_P1_CLASSES {}u\n#define UKL_P1_TABLE(k) {p}STEP_TABLE[k]\n#define UKL_P1_REACH(k) {p}STEP_REACH[k]\n#define UKL_P1_REACH_MAX {}u\n#define UKL_P1_OPENS_MAX {}u\n#define UKL_P1_CLOSES_MAX {}u\n", konst("STEP_CLASSES")?, konst("STEP_REACH_MAX")?, konst("STEP_OPENS_MAX")?, konst("STEP_CLOSES_MAX")?);
         for c in ["POP", "OP_CHILD", "OP_CHILD_PREV", "OP_OPEN", "OP_CLOSE", "OP_TOKEN", "CHECK_DEPTH_MAX", "CHECK_DEPTH_POS", "CHECK_END", "CHECK_LAST"] {
             let _ = writeln!(table, "#define UKL_P1_T_{c} {}u", konst(&format!("STEP_{c}"))?);
         }
@@ -2569,6 +2569,45 @@ DEFINE_KERNEL2(tier2, {p}p1,
 {{
 #if UKL_T1_SHAPE == 2
     ukl_p1_thread(blk, meet, files + 6u * file, args.phase, c, lid, lane, sh __UKL_ARGS);
+#endif
+}}
+
+// Part 2b and 2c (`<ukl/part2.h>`, `<ukl/part2_run.h>`): the walk a record at a time printed for the writer from the
+// middle (`UklP2`), each run's rows written once from its place; its side entries placed.
+#include <ukl/part2.h>
+"#
+        );
+        let mut fns = String::new();
+        let mut names2 = names.clone();
+        for f in reads.iter().chain(&walk) {
+            names2.insert(f.to_string(), format!("{p}{f}_P2"));
+        }
+        for f in reads {
+            print_fn_via(&lines, f, &format!("{p}{f}_P2"), "", via, p, &names2, &returns, &mut fns)?;
+        }
+        for f in walk {
+            print_fn_via(&lines, f, &format!("{p}{f}_P2"), "UklP2", via, p, &names2, &returns, &mut fns)?;
+        }
+        out.push_str(&fns);
+        let _ = write!(
+            out,
+            r#"
+#define UKL_P2_STEP(src, lx, d, en, ret, low, stop) {p}run_step_P2(src, lx, d, en, ret, low, stop)
+#include <ukl/part2_run.h>
+
+DEFINE_KERNEL2(tier2, {p}p2,
+               ARGS,     {p}BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               RWBUFFER, uint8_t,  wt,     "[n]",
+               RWBUFFER, uint32_t, aux,    "[n]",
+               ROBUFFER, uint32_t, rows,   "[3 * nf]",
+               TGID0,    uint32_t, c,      ,
+               TGID1,    uint32_t, file,   ,
+               LID0,     uint32_t, lid,    )
+{{
+#if UKL_T1_SHAPE == 2
+    ukl_p2_thread(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, args.phase, c * UKL_SIMD_WIDTH + lid);
 #endif
 }}
 "#

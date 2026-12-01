@@ -696,6 +696,7 @@ DEFINE_KERNEL2(tier2, json_t2_b,
 #define UKL_P1_REACH(k) json_t2_STEP_REACH[k]
 #define UKL_P1_REACH_MAX 6u
 #define UKL_P1_OPENS_MAX 2u
+#define UKL_P1_CLOSES_MAX 2u
 #define UKL_P1_T_POP 63u
 #define UKL_P1_T_OP_CHILD 1u
 #define UKL_P1_T_OP_CHILD_PREV 2u
@@ -1333,5 +1334,626 @@ DEFINE_KERNEL2(tier2, json_t2_p1,
 {
 #if UKL_T1_SHAPE == 2
     ukl_p1_thread(blk, meet, files + 6u * file, args.phase, c, lid, lane, sh __UKL_ARGS);
+#endif
+}
+
+// Part 2b and 2c (`<ukl/part2.h>`, `<ukl/part2_run.h>`): the walk a record at a time printed for the writer from the
+// middle (`UklP2`), each run's rows written once from its place; its side entries placed.
+#include <ukl/part2.h>
+UKL_INLINE uint32_t json_t2_at_P2(UKL_GLOBAL const uint8_t* src, UKL_PRIVATE UklP1Recs* starts, uint32_t i)
+{
+// SAFETY: as `peek`'s.
+return UklP1Recs_get(starts, i);
+}
+
+UKL_INLINE uint32_t json_t2_peek_P2(UKL_GLOBAL const uint8_t* src, UKL_PRIVATE UklP1Recs* starts, uint32_t i)
+{
+// SAFETY: `i` is at most the count: a record past the last is the first of the index's three last entries,
+// `len`, whose byte is the padding's, which no arm takes, so nothing reads past it; `len` is within the padded
+// source.
+return (*(&src[((uint32_t)(UklP1Recs_get(starts, i)))]));
+}
+
+UKL_INLINE void json_t2_open_P2(UKL_PRIVATE UklP2* d, uint32_t number, uint64_t start)
+{
+// SAFETY: the cursor's state's room is reserved for the run (`parse`).
+UklP2_open(d, number, start);
+}
+
+UKL_INLINE void json_t2_leaf_P2(UKL_PRIVATE UklP2* d, uint32_t number, uint64_t start, uint64_t end)
+{
+// SAFETY: as `open`'s.
+UklP2_leaf(d, number, start, end);
+}
+
+UKL_INLINE void json_t2_leaf_in_P2(UKL_PRIVATE UklP2* d, uint32_t number, uint32_t child, uint64_t start, uint64_t cs, uint64_t ce, uint64_t end)
+{
+// SAFETY: as `open`'s.
+UklP2_leaf_in(d, number, child, start, cs, ce, end);
+}
+
+UKL_INLINE void json_t2_close_P2(UKL_PRIVATE UklP2* d, uint64_t end)
+{
+// SAFETY: as `open`'s; a node is open (each close is its open's).
+UklP2_close(d, end);
+}
+
+UKL_INLINE uint32_t json_t2_token_P2(UKL_PRIVATE UklP2* d, UKL_PRIVATE uint32_t* i, uint32_t number, uint32_t s, uint32_t end)
+{
+(*i) += 1u;
+json_t2_leaf_P2(d, number, ((uint64_t)(s)), ((uint64_t)(end)));
+return end;
+}
+
+UKL_KNOWN_WALK json_t2_R json_t2_string_P2_walk(UKL_GLOBAL const uint8_t* src, UKL_PRIVATE UklP1Recs* starts, UKL_PRIVATE UklP2* d, UKL_PRIVATE uint32_t* ip, UKL_PRIVATE const uint32_t* n)
+{
+uint32_t i = (*ip);
+uint32_t e = 0u;
+uint32_t s = ((uint32_t)(UklP1Recs_get(starts, i)));
+i += 1u;
+uint32_t lead;
+uint32_t quote;
+ukl_b32_marks(src + (s + 1u), 0x5cu, 0x22u, &lead, &quote);
+// A closer before every piece in the first block (simdjson's likely case): the node and its content at once,
+// or the node a leaf where it is empty.
+if ((((lead - 1u) & quote) != 0u)) {
+uint32_t c = ((s + 1u) + ((uint32_t)(ukl_ctz32(quote))));
+e = (c + 1u);
+if ((c == (s + 1u))) {
+json_t2_leaf_P2(d, n[0u], ((uint64_t)(s)), ((uint64_t)(e)));
+} else {
+json_t2_leaf_in_P2(d, n[0u], 1u, ((uint64_t)(s)), ((uint64_t)((s + 1u))), ((uint64_t)(c)), ((uint64_t)(e)));
+}
+(*ip) = i;
+return json_t2_ok(e);
+}
+json_t2_open_P2(d, n[0u], ((uint64_t)(s)));
+// The content from `p`, read from `x` 32 bytes at a time (`backslash_quote`): its pieces' first bytes and its closers.
+uint32_t p = (s + 1u);
+uint32_t x = (s + 1u);
+lead = lead;
+quote = quote;
+// The second byte 6 after the string's last `high` piece: the only one a piece reads it at (0: none).
+uint32_t after2 = 0u;
+while (true) {
+// A closer before every piece: the end (simdjson's `(bs - 1) & quote`).
+if ((((lead - 1u) & quote) != 0u)) {
+uint32_t c = (x + ((uint32_t)(ukl_ctz32(quote))));
+if ((c > p)) {
+json_t2_leaf_P2(d, 1u, ((uint64_t)(p)), ((uint64_t)(c)));
+}
+e = (c + 1u);
+break;
+}
+if ((lead == 0u)) {
+x += 32u;
+ukl_b32_marks(src + x, 0x5cu, 0x22u, &lead, &quote);
+continue;
+}
+uint32_t q = (x + ((uint32_t)(ukl_ctz32(lead))));
+if ((q > p)) {
+json_t2_leaf_P2(d, 1u, ((uint64_t)(p)), ((uint64_t)(q)));
+}
+p = q;
+// The grammar's errors at an escape, from its bytes: its second byte `y`.
+uint32_t y = (p + 1u);
+// Its second byte decided once: the words', the checks at the gate's.
+{
+uint32_t m0_ = src[y];
+if ((m0_ == 0x75u)) {
+// Not the low half of the pair the escape 6 before checked (`escaped_string`'s `low_checked`): there no error
+// holds.
+if ((after2 != y)) {
+// The 4 digits as a number (simdjson's `hex_to_u32_nocheck`): a byte not hex puts bits past them.
+uint32_t cp = ((((json_t2_HEX_VALUE[((uint32_t)(src[(y + 1u)]))] << 12u) | (json_t2_HEX_VALUE[((uint32_t)(src[(y + 2u)]))] << 8u)) | (json_t2_HEX_VALUE[((uint32_t)(src[(y + 3u)]))] << 4u)) | json_t2_HEX_VALUE[((uint32_t)(src[(y + 4u)]))]);
+uint32_t n7 = ((((json_t2_HEX_VALUE[((uint32_t)(src[(y + 7u)]))] << 12u) | (json_t2_HEX_VALUE[((uint32_t)(src[(y + 8u)]))] << 8u)) | (json_t2_HEX_VALUE[((uint32_t)(src[(y + 9u)]))] << 4u)) | json_t2_HEX_VALUE[((uint32_t)(src[(y + 10u)]))]);
+// mask high
+bool m2 = (cp >= 0xd800u && cp <= 0xdbffu);
+// mask low
+bool m3 = (cp >= 0xdc00u && cp <= 0xdfffu);
+// \u without four hex digits
+if ((cp > 0xffffu)) {
+return json_t2_err(((uint32_t)(y)));
+}
+// a lone high surrogate
+if ((m2 && (!(((src[(y + 5u)] == 0x5cu) && (src[(y + 6u)] == 0x75u)) && (n7 >= 0xdc00u && n7 <= 0xdfffu))))) {
+return json_t2_err(((uint32_t)(y)));
+}
+// a lone low surrogate
+if (m3) {
+return json_t2_err(((uint32_t)(y)));
+}
+if (m2) {
+after2 = (y + 6u);
+}
+}
+}
+else if ((m0_ == 0x22u || m0_ == 0x5cu || m0_ == 0x2fu || m0_ == 0x62u || m0_ == 0x66u || m0_ == 0x6eu || m0_ == 0x72u || m0_ == 0x74u)) {}
+else {
+return json_t2_err(((uint32_t)(p)));
+}
+}
+json_t2_leaf_P2(d, 2u, ((uint64_t)(p)), ((uint64_t)((p + 2u))));
+p += 2u;
+x = p;
+ukl_b32_marks(src + x, 0x5cu, 0x22u, &lead, &quote);
+}
+json_t2_close_P2(d, ((uint64_t)(e)));
+(*ip) = i;
+return json_t2_ok(e);
+}
+
+UKL_INLINE json_t2_R json_t2_string_P2(UKL_GLOBAL const uint8_t* src, UKL_PRIVATE UklP1Recs* starts, UKL_PRIVATE UklP2* d, UKL_PRIVATE uint32_t* ip, UKL_PRIVATE const uint32_t* n)
+{
+{
+uint32_t kv_ = 0u, kk_ = UklP2_known(d, starts, ip, &kv_);
+if (kk_ == 1u)
+return json_t2_ok(kv_);
+if (kk_ == 2u)
+return json_t2_err(kv_);
+}
+return json_t2_string_P2_walk(src, starts, d, ip, n);
+}
+
+UKL_KNOWN_WALK json_t2_R json_t2_value_primitive_P2_walk(UKL_GLOBAL const uint8_t* src, UKL_PRIVATE UklP1Recs* starts, UKL_PRIVATE UklP2* d, UKL_PRIVATE uint32_t* ip, UKL_PRIVATE const uint32_t* n)
+{
+uint32_t i = (*ip);
+uint32_t e = 0u;
+uint32_t s = ((uint32_t)(UklP1Recs_get(starts, i)));
+{
+uint32_t m0_ = src[s];
+if ((m0_ == 0x22u)) {
+uint32_t t1_[1] = {n[0u]};
+json_t2_R t0_ = json_t2_string_P2(src, starts, d, (&i), t1_);
+if (!t0_.ok)
+return t0_;
+e = t0_.v;
+}
+// `number`: its words by their bytes, then its own.
+else if (((m0_ == 0x74u) && ((src[s + 0u] == 0x74u && src[s + 1u] == 0x72u && src[s + 2u] == 0x75u && src[s + 3u] == 0x65u) && json_t2_ends(src[(s + 4u)])))) {
+uint32_t end = (s + 4u);
+e = json_t2_token_P2(d, (&i), n[1u], s, end);
+}
+else if (((m0_ == 0x66u) && ((src[s + 0u] == 0x66u && src[s + 1u] == 0x61u && src[s + 2u] == 0x6cu && src[s + 3u] == 0x73u && src[s + 4u] == 0x65u) && json_t2_ends(src[(s + 5u)])))) {
+uint32_t end = (s + 5u);
+e = json_t2_token_P2(d, (&i), n[2u], s, end);
+}
+else if (((m0_ == 0x6eu) && ((src[s + 0u] == 0x6eu && src[s + 1u] == 0x75u && src[s + 2u] == 0x6cu && src[s + 3u] == 0x6cu) && json_t2_ends(src[(s + 4u)])))) {
+uint32_t end = (s + 4u);
+e = json_t2_token_P2(d, (&i), n[3u], s, end);
+}
+else if ((m0_ == 0x2du || (m0_ >= 0x30u && m0_ <= 0x39u))) {
+json_t2_R t2_ = json_t2_number_end(src, s);
+if (!t2_.ok)
+return t2_;
+uint32_t end = t2_.v;
+e = json_t2_token_P2(d, (&i), n[4u], s, end);
+}
+else {
+return json_t2_err(json_t2_at_P2(src, starts, i));
+}
+}
+(*ip) = i;
+return json_t2_ok(e);
+}
+
+UKL_INLINE json_t2_R json_t2_value_primitive_P2(UKL_GLOBAL const uint8_t* src, UKL_PRIVATE UklP1Recs* starts, UKL_PRIVATE UklP2* d, UKL_PRIVATE uint32_t* ip, UKL_PRIVATE const uint32_t* n)
+{
+{
+uint32_t kv_ = 0u, kk_ = UklP2_known(d, starts, ip, &kv_);
+if (kk_ == 1u)
+return json_t2_ok(kv_);
+if (kk_ == 2u)
+return json_t2_err(kv_);
+}
+return json_t2_value_primitive_P2_walk(src, starts, d, ip, n);
+}
+
+UKL_STEP_FN UklStepStop json_t2_run_step_P2(UKL_GLOBAL const uint8_t* src, UklP1Lx lx, UKL_PRIVATE UklP2* d, UklStepEntry en, UKL_PRIVATE UklP1Ret* ret, uint32_t low, uint32_t stop)
+{
+UKL_PRIVATE UklP1Recs* starts = lx.starts;
+uint32_t count = lx.count;
+uint32_t len = lx.len;
+uint32_t i = en.i;
+uint32_t e = en.e;
+uint32_t depth = en.depth;
+uint32_t st = en.st;
+uint32_t jmp_ = 0u;
+while (true) {
+if ((i >= stop)) {
+return ukl_step_at(i, e, depth, st);
+}
+{
+uint32_t m0_ = st;
+if ((m0_ == 0u)) {
+json_t2_open_P2(d, 0u, ((uint64_t)(json_t2_at_P2(src, starts, i))));
+{
+uint32_t m1_ = json_t2_peek_P2(src, starts, i);
+if ((m1_ == 0x7bu)) {
+if ((src[((uint32_t)(UklP1Recs_get(starts, (count - 1u))))] != 0x7du)) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+if ((depth == json_t2_DEPTH)) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+if ((json_t2_peek_P2(src, starts, (i + 1u)) == 0x7du)) {
+// `object`, empty: its opener.
+i += 1u;
+st = 15u;
+continue;
+} else {
+json_t2_open_P2(d, 15u, ((uint64_t)(json_t2_at_P2(src, starts, i))));
+UklP1Ret_set(ret, depth, 14u);
+depth += 1u;
+st = 1u;
+continue;
+}
+}
+else if ((m1_ == 0x5bu)) {
+if ((src[((uint32_t)(UklP1Recs_get(starts, (count - 1u))))] != 0x5du)) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+if ((depth == json_t2_DEPTH)) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+if ((json_t2_peek_P2(src, starts, (i + 1u)) == 0x5du)) {
+// `array`, empty: its opener.
+i += 1u;
+st = 16u;
+continue;
+} else {
+json_t2_open_P2(d, 16u, ((uint64_t)(json_t2_at_P2(src, starts, i))));
+UklP1Ret_set(ret, depth, 14u);
+depth += 1u;
+st = 6u;
+continue;
+}
+}
+else {
+uint32_t t1_[5] = {3u, 4u, 5u, 6u, 7u};
+json_t2_R t0_ = json_t2_value_primitive_P2(src, starts, d, (&i), t1_);
+if (!t0_.ok) {
+uint32_t x = t0_.v;
+return ukl_step_err(x);
+}
+e = t0_.v;
+}
+}
+json_t2_close_P2(d, ((uint64_t)(len)));
+if ((i != count)) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+return ukl_step_ok();
+}
+else if ((m0_ == 1u)) {
+i += 1u;
+st = 2u;
+continue;
+}
+else if ((m0_ == 2u)) {
+// The list 'l2: its element; its separator, a place of its own, goes back to it.
+json_t2_open_P2(d, 8u, ((uint64_t)(json_t2_at_P2(src, starts, i))));
+{
+uint32_t m2_ = json_t2_peek_P2(src, starts, i);
+if ((m2_ == 0x22u)) {}
+else {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+}
+uint32_t t3_[1] = {18u};
+json_t2_R t2_ = json_t2_string_P2(src, starts, d, (&i), t3_);
+if (!t2_.ok) {
+uint32_t x = t2_.v;
+return ukl_step_err(x);
+}
+e = t2_.v;
+st = 13u;
+continue;
+}
+else if ((m0_ == 3u)) {
+{
+uint32_t m3_ = json_t2_peek_P2(src, starts, i);
+if ((m3_ == 0x2cu)) {
+i += 1u;
+st = 2u;
+continue;
+}
+else if ((m3_ == 0x7du)) {
+uint32_t s = ((uint32_t)(UklP1Recs_get(starts, i)));
+i += 1u;
+e = (s + 1u);
+json_t2_close_P2(d, ((uint64_t)(e)));
+// The place the level's call returns to, by its depth (a level ends only inside its call).
+if ((depth == 0u)) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+depth -= 1u;
+if ((depth < low)) {
+return ukl_step_read(i, e, depth, st);
+}
+st = UklP1Ret_get(ret, depth);
+continue;
+}
+else {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+}
+}
+else if ((m0_ == 4u || m0_ == 8u || m0_ == 14u)) {
+while (true) {
+if ((i >= stop)) {
+return ukl_step_at(i, e, depth, st);
+}
+// Where a level returns: its caller's rest, by the place it pushed.
+{
+uint32_t m4_ = st;
+if ((m4_ == 4u)) {
+json_t2_close_P2(d, ((uint64_t)(e)));
+st = 3u;
+jmp_ = 1u;
+break;
+}
+else if ((m4_ == 8u)) {
+{
+uint32_t m5_ = json_t2_peek_P2(src, starts, i);
+if ((m5_ == 0x2cu)) {
+i += 1u;
+st = 7u;
+jmp_ = 1u;
+break;
+}
+else if ((m5_ == 0x5du)) {
+uint32_t s = ((uint32_t)(UklP1Recs_get(starts, i)));
+i += 1u;
+e = (s + 1u);
+json_t2_close_P2(d, ((uint64_t)(e)));
+// The place the level's call returns to, by its depth (a level ends only inside its call).
+if ((depth == 0u)) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+depth -= 1u;
+if ((depth < low)) {
+return ukl_step_read(i, e, depth, st);
+}
+st = UklP1Ret_get(ret, depth);
+continue;
+}
+else {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+}
+}
+else if ((m4_ == 14u)) {
+json_t2_close_P2(d, ((uint64_t)(len)));
+if ((i != count)) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+return ukl_step_ok();
+}
+else {}
+}
+}
+if (jmp_ != 0u) {
+if (jmp_ == 1u) {
+jmp_ = 0u;
+continue;
+}
+break;
+}
+}
+else if ((m0_ == 5u)) {
+// `object`, empty: its closer (tested again: a step is taken from every place).
+if (((i == 0u) || (json_t2_peek_P2(src, starts, i) != 0x7du))) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+uint32_t s = ((uint32_t)(UklP1Recs_get(starts, (i - 1u))));
+e = (((uint32_t)(UklP1Recs_get(starts, i))) + 1u);
+i += 1u;
+json_t2_leaf_P2(d, 14u, ((uint64_t)(s)), ((uint64_t)(e)));
+st = 4u;
+continue;
+}
+else if ((m0_ == 6u)) {
+i += 1u;
+st = 7u;
+continue;
+}
+else if ((m0_ == 7u)) {
+// The list 'l7: its element; its separator, a place of its own, goes back to it.
+{
+uint32_t m6_ = json_t2_peek_P2(src, starts, i);
+if ((m6_ == 0x7bu)) {
+if ((depth == json_t2_DEPTH)) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+if ((json_t2_peek_P2(src, starts, (i + 1u)) == 0x7du)) {
+// `object`, empty: its opener.
+i += 1u;
+st = 9u;
+continue;
+} else {
+json_t2_open_P2(d, 15u, ((uint64_t)(json_t2_at_P2(src, starts, i))));
+UklP1Ret_set(ret, depth, 8u);
+depth += 1u;
+st = 1u;
+continue;
+}
+}
+else if ((m6_ == 0x5bu)) {
+if ((depth == json_t2_DEPTH)) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+if ((json_t2_peek_P2(src, starts, (i + 1u)) == 0x5du)) {
+// `array`, empty: its opener.
+i += 1u;
+st = 10u;
+continue;
+} else {
+json_t2_open_P2(d, 16u, ((uint64_t)(json_t2_at_P2(src, starts, i))));
+UklP1Ret_set(ret, depth, 8u);
+depth += 1u;
+st = 6u;
+continue;
+}
+}
+else {
+uint32_t t5_[5] = {3u, 4u, 5u, 6u, 7u};
+json_t2_R t4_ = json_t2_value_primitive_P2(src, starts, d, (&i), t5_);
+if (!t4_.ok) {
+uint32_t x = t4_.v;
+return ukl_step_err(x);
+}
+e = t4_.v;
+}
+}
+st = 8u;
+continue;
+}
+else if ((m0_ == 9u)) {
+// `object`, empty: its closer (tested again: a step is taken from every place).
+if (((i == 0u) || (json_t2_peek_P2(src, starts, i) != 0x7du))) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+uint32_t s = ((uint32_t)(UklP1Recs_get(starts, (i - 1u))));
+e = (((uint32_t)(UklP1Recs_get(starts, i))) + 1u);
+i += 1u;
+json_t2_leaf_P2(d, 15u, ((uint64_t)(s)), ((uint64_t)(e)));
+st = 8u;
+continue;
+}
+else if ((m0_ == 10u)) {
+// `array`, empty: its closer (tested again: a step is taken from every place).
+if (((i == 0u) || (json_t2_peek_P2(src, starts, i) != 0x5du))) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+uint32_t s = ((uint32_t)(UklP1Recs_get(starts, (i - 1u))));
+e = (((uint32_t)(UklP1Recs_get(starts, i))) + 1u);
+i += 1u;
+json_t2_leaf_P2(d, 16u, ((uint64_t)(s)), ((uint64_t)(e)));
+st = 8u;
+continue;
+}
+else if ((m0_ == 11u)) {
+// `array`, empty: its closer (tested again: a step is taken from every place).
+if (((i == 0u) || (json_t2_peek_P2(src, starts, i) != 0x5du))) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+uint32_t s = ((uint32_t)(UklP1Recs_get(starts, (i - 1u))));
+e = (((uint32_t)(UklP1Recs_get(starts, i))) + 1u);
+i += 1u;
+json_t2_leaf_P2(d, 17u, ((uint64_t)(s)), ((uint64_t)(e)));
+st = 4u;
+continue;
+}
+else if ((m0_ == 12u)) {
+{
+uint32_t m7_ = json_t2_peek_P2(src, starts, i);
+if ((m7_ == 0x7bu)) {
+if ((depth == json_t2_DEPTH)) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+if ((json_t2_peek_P2(src, starts, (i + 1u)) == 0x7du)) {
+// `object`, empty: its opener.
+i += 1u;
+st = 5u;
+continue;
+} else {
+json_t2_open_P2(d, 14u, ((uint64_t)(json_t2_at_P2(src, starts, i))));
+UklP1Ret_set(ret, depth, 4u);
+depth += 1u;
+st = 1u;
+continue;
+}
+}
+else if ((m7_ == 0x5bu)) {
+if ((depth == json_t2_DEPTH)) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+if ((json_t2_peek_P2(src, starts, (i + 1u)) == 0x5du)) {
+// `array`, empty: its opener.
+i += 1u;
+st = 11u;
+continue;
+} else {
+json_t2_open_P2(d, 17u, ((uint64_t)(json_t2_at_P2(src, starts, i))));
+UklP1Ret_set(ret, depth, 4u);
+depth += 1u;
+st = 6u;
+continue;
+}
+}
+else {
+uint32_t t7_[5] = {9u, 10u, 11u, 12u, 13u};
+json_t2_R t6_ = json_t2_value_primitive_P2(src, starts, d, (&i), t7_);
+if (!t6_.ok) {
+uint32_t x = t6_.v;
+return ukl_step_err(x);
+}
+e = t6_.v;
+}
+}
+st = 4u;
+continue;
+}
+else if ((m0_ == 13u)) {
+{
+uint32_t m8_ = json_t2_peek_P2(src, starts, i);
+if ((m8_ == 0x3au)) {
+i += 1u;
+}
+else {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+}
+st = 12u;
+continue;
+}
+else if ((m0_ == 15u)) {
+// `object`, empty: its closer (tested again: a step is taken from every place).
+if (((i == 0u) || (json_t2_peek_P2(src, starts, i) != 0x7du))) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+uint32_t s = ((uint32_t)(UklP1Recs_get(starts, (i - 1u))));
+e = (((uint32_t)(UklP1Recs_get(starts, i))) + 1u);
+i += 1u;
+json_t2_leaf_P2(d, 15u, ((uint64_t)(s)), ((uint64_t)(e)));
+st = 14u;
+continue;
+}
+else if ((m0_ == 16u)) {
+// `array`, empty: its closer (tested again: a step is taken from every place).
+if (((i == 0u) || (json_t2_peek_P2(src, starts, i) != 0x5du))) {
+return ukl_step_err(json_t2_at_P2(src, starts, i));
+}
+uint32_t s = ((uint32_t)(UklP1Recs_get(starts, (i - 1u))));
+e = (((uint32_t)(UklP1Recs_get(starts, i))) + 1u);
+i += 1u;
+json_t2_leaf_P2(d, 16u, ((uint64_t)(s)), ((uint64_t)(e)));
+st = 14u;
+continue;
+}
+else {}
+}
+}
+return ukl_step_err(UKL_NONE);
+}
+
+
+#define UKL_P2_STEP(src, lx, d, en, ret, low, stop) json_t2_run_step_P2(src, lx, d, en, ret, low, stop)
+#include <ukl/part2_run.h>
+
+DEFINE_KERNEL2(tier2, json_t2_p2,
+               ARGS,     json_t2_BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               RWBUFFER, uint8_t,  wt,     "[n]",
+               RWBUFFER, uint32_t, aux,    "[n]",
+               ROBUFFER, uint32_t, rows,   "[3 * nf]",
+               TGID0,    uint32_t, c,      ,
+               TGID1,    uint32_t, file,   ,
+               LID0,     uint32_t, lid,    )
+{
+#if UKL_T1_SHAPE == 2
+    ukl_p2_thread(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, args.phase, c * UKL_SIMD_WIDTH + lid);
 #endif
 }

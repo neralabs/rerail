@@ -92,8 +92,8 @@ UKL_INLINE UklBWords ukl_p1_map(UKL_PRIVATE const UklB* b, uint32_t s)
 }
 // Each span's own record from its place (Part 2a's, `UKL_P1_RUNW` words): its start depth (the writer's, from the
 // file's start), its low point from there, the children it starts at that low point and the last of them (the file's
-// node), its frames' place among Part 2a's.
-#define UKL_P1_RUNW 5u
+// node), its frames' place among Part 2a's, its first node, the start of the node before it (`NONE`: none).
+#define UKL_P1_RUNW 7u
 UKL_INLINE UklBWords ukl_p1_runs(UKL_PRIVATE const UklB* b)
 {
     return ukl_p1_map(b, b->lspans);
@@ -805,6 +805,16 @@ UKL_INLINE void ukl_p1_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* mee
     rw[2] = one[4];
     rw[3] = one[5] == UKL_P1_NONE ? UKL_P1_NONE : nodes + one[5];
     rw[4] = fat;
+    rw[5] = nodes;
+    // The last start before it: the latest span's before it that starts a node, else the chunk's (its sum's).
+    uint32_t ls = one[6];
+    for (uint32_t d = 1u; d < UKL_SIMD_WIDTH; d <<= 1) {
+        uint32_t o = ukl_sg_shuffle(ls, sg >= d ? sg - d : sg __UKL_ARGS);
+        if (sg >= d && ls == UKL_P1_NONE)
+            ls = o;
+    }
+    uint32_t before = ukl_sg_shuffle(ls, sg > 0u ? sg - 1u : 0u __UKL_ARGS), cls = ukl_sg_shuffle(sg == 0u ? x[6] : 0u, 0u __UKL_ARGS);
+    rw[6] = sg > 0u && before != UKL_P1_NONE ? before : cls;
     if (c + 1u == b.chunks && sg == UKL_SIMD_WIDTH - 1u)
         fw[1] = fat + one[7];
     if (fat + one[7] <= fw[0])

@@ -748,6 +748,30 @@ the spans' starts by the frame walk, the serial walk's. On the M5, M3, M1 Max, m
 in registers (SUM 8.89 -> 8.23 ms, GB10 200 MB); the rest of its cost is the walk of each run again, Part 1's
 per-record work.
 
+### 22. Step 3 on runs: Part 2b writes each run's rows once, Part 2c places the side entries (2026-11-30)
+
+Part 2b (`ukl/part2_run.h`, launch 7) is Part 1's lane again, its `Out` the writer from the middle (`UklP2`, over
+`ukl/writer_mid.h`): the grammar's walk a record at a time (`run_step`, printed for `UklP2` as for Part 1's `UklP1`)
+from the run's place (Part 1's), its first node and the start of the node before it (Part 2a's run record, the latter a
+SIMD scan of the latest start), the last token's end before it (its record before's: a closer's byte past it, or the
+token pass's end), the frames open at its start that it closes or writes into (the frame walk's, from the one below its
+low point; a private stack bounded by `UKL_B_RUN * (STEP_OPENS_MAX + STEP_CLOSES_MAX) + 1`, the generator's), and the
+levels below its start B's, as Part 1 reads them. Each side entry's row is marked in its block's list's mask (an atomic
+or) and the entry kept at its row; the file's last run walks past its last record, so its end closes the root. Part 2c
+(launch 8) places each block's kept entries at their ranks (`ukl_wmid_place`) and sets each list's count.
+
+Test: `json_tier2_part1` makes the writer's blocks on the host (`make_blocks`), runs Part 2b and 2c on the device, then
+the CPU's `end_middle` and finish: 45 tapes (15 files at spans of 32, 3 and 7 records), each the serial tape byte for
+byte, on the M5, M3, M1 Max, mini and GB10. F and Z on the device are step 4.
+
+Found on the way: a CUDA queue that was not concurrent still ran two launches between barriers on its two streams at
+once (its flush forked every group of more than one), so Part 2c ran with Part 2b and lost side entries; a serial
+queue's launch is now a group of its own.
+
+Not yet: Part 2b walks each token itself (its `known` is none), so a long string is read again by one lane: 57 ms for
+Part 2 on a 4.6 MB file of three strings on the M5. The token pass's and long pass's answers are to write a token's nodes
+instead, as Part 1 counts them.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
