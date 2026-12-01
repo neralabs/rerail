@@ -59,6 +59,10 @@ impl Layer {
     /// The home `len` bytes at host address `host` are, as a directory names it (decision 0740): the reference of the
     /// block holding them, or of a ledger of their own the layer holds where no block does.
     fn home(&self, host: u64, len: usize) -> Result<u64, &'static str> {
+        // No bytes (an empty source, at a dangling address): nothing to read, no reference.
+        if len == 0 {
+            return Ok(0);
+        }
         if let Some(r) = rerail_blocks::descriptor::of_address(host as usize) {
             return Ok(r);
         }
