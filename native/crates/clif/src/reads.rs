@@ -51,9 +51,9 @@ impl Family {
     /// The pointers a read of this family takes before its own parameters.
     pub fn pointers(self) -> usize {
         match self {
-            Family::Tape => 2,
+            Family::Tape => 3,
             Family::Relation | Family::Lines | Family::Codes => 1,
-            Family::View => 5,
+            Family::View => 6,
         }
     }
 }
@@ -288,12 +288,12 @@ pub fn build_formats(read: &Read, call_conv: CallConv, name: UserFuncName, calle
     f.switch_to_block(entry);
     let params = f.block_params(entry).to_vec();
     let pointers = read.family.pointers();
-    let (view, doc_tape, lines, codes) = match read.family {
-        Family::Tape => (Some(params[1]), None, None, None),
-        Family::Relation | Family::Lines | Family::Codes => (None, None, None, None),
-        Family::View => (None, Some((params[1], params[2])), Some(params[3]), Some(params[4])),
+    let (view, zc, doc_tape, lines, codes) = match read.family {
+        Family::Tape => (Some(params[1]), Some(params[2]), None, None, None),
+        Family::Relation | Family::Lines | Family::Codes => (None, None, None, None, None),
+        Family::View => (None, None, Some((params[1], params[2], params[3])), Some(params[4]), Some(params[5])),
     };
-    let mut b = B { f, tape: params[0], view, doc_tape, lines, codes, args: params[pointers..].to_vec(), call_conv, callee, format, z, slot: None };
+    let mut b = B { f, tape: params[0], view, zc, doc_tape, lines, codes, args: params[pointers..].to_vec(), call_conv, callee, format, z, slot: None };
     let value = (read.body)(&mut b);
     b.f.ins().return_(&[value]);
     b.f.seal_all_blocks();
@@ -513,8 +513,11 @@ pub struct B<'a, 'c> {
     pub(crate) tape: Value,
     /// The tape's view (the tape's family alone).
     view: Option<Value>,
-    /// A view read's tape: its base and its view (the view's family alone).
-    doc_tape: Option<(Value, Value)>,
+    /// The 16z cache's first byte (the tape's family alone): its batch's (decision 0749), every word and entry of it
+    /// an offset from there; the view names no cache.
+    zc: Option<Value>,
+    /// A view read's tape: its base, its view and its batch's 16z cache (the view's family alone).
+    doc_tape: Option<(Value, Value, Value)>,
     /// A view read's lines' base (the view's family alone).
     lines: Option<Value>,
     /// A view read's codes' directory (the view's family alone).
@@ -766,22 +769,16 @@ impl B<'_, '_> {
         self.f.switch_to_block(done);
         self.f.block_params(done)[0]
     }
-    /// The dead entry of the cache the view names: what a read with no entry of its own reads (its zeros).
+    /// The dead entry of the batch's cache: what a read with no entry of its own reads (its zeros).
     fn dead_entry(&mut self) -> Value {
-        let lo = self.view(at::SIDE);
-        let hi = self.view(at::SIDE + 4);
-        let rel = wide(self, lo, hi);
-        let cache = self.f.ins().iadd(self.tape, rel);
+        let cache = self.zc.expect("a read of the tape's family");
         let dead = cache_load(self, cache, crate::view::cache::DEAD);
         let dead = self.f.ins().uextend(I64, dead);
         self.f.ins().iadd(cache, dead)
     }
-    /// One failure more in the cache the view names (`view::cache::FAILED`).
+    /// One failure more in the batch's cache (`view::cache::FAILED`).
     fn count_failed(&mut self) {
-        let lo = self.view(at::SIDE);
-        let hi = self.view(at::SIDE + 4);
-        let rel = wide(self, lo, hi);
-        let cache = self.f.ins().iadd(self.tape, rel);
+        let cache = self.zc.expect("a read of the tape's family");
         let one = self.c32(1);
         cache_add(self, cache, crate::view::cache::FAILED, one);
     }
@@ -822,18 +819,21 @@ impl B<'_, '_> {
         let callee = self.callee.func_ref(name, &signature, self.f.func);
         let mut all = vec![self.tape];
         all.extend(self.view);
+        if read.family == Family::Tape {
+            all.extend(self.zc);
+        }
         all.extend_from_slice(args);
         let call = self.f.ins().call(callee, &all);
         self.f.inst_results(call)[0]
     }
     /// The tape's read `name` called by a view read, with its tape's base and view.
     pub(crate) fn call_tape(&mut self, name: &str, args: &[Value]) -> Value {
-        let (base, view) = self.doc_tape.expect("a view read");
+        let (base, view, zc) = self.doc_tape.expect("a view read");
         let tape = std::mem::replace(&mut self.tape, base);
-        let held = self.view.replace(view);
+        let held = (self.view.replace(view), self.zc.replace(zc));
         let value = self.call(name, args);
         self.tape = tape;
-        self.view = held;
+        (self.view, self.zc) = held;
         value
     }
     /// The lines' read `name` called by a view read, with its lines' base.
@@ -1280,13 +1280,11 @@ fn slot(b: &mut B<'_, '_>) -> Value {
 }
 
 /// A 16z tape's block `block` (decision 0353 step 4b): the address of the cache entry that holds it decoded, found
-/// in the cache the view names (`view::cache`) or decoded into its head; the dead entry where the cache had no room.
+/// in its batch's cache (`view::cache`, its first byte the read's third pointer) or decoded into its head; the dead
+/// entry where the cache had no room.
 fn z_block(b: &mut B<'_, '_>) -> Value {
     let block = b.arg(0);
-    let lo = b.view(at::SIDE);
-    let hi = b.view(at::SIDE + 4);
-    let rel = wide(b, lo, hi);
-    let cache = b.f.ins().iadd(b.tape, rel);
+    let cache = b.zc.expect("a read of the tape's family");
     let lo = b.view(at::SIDE + 8);
     let hi = b.view(at::SIDE + 12);
     let id = wide(b, lo, hi);

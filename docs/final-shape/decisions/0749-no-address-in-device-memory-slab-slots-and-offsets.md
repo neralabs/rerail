@@ -168,8 +168,32 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    `SlabRef`, `<ukl/slabs.h>` and the launches' `slabs()` (step 1) are removed: a reference is 0740's, resolved by
    `<ukl/blocks.h>`; `a_kernel_reaches_other_blocks_by_their_descriptors` replaces the slab-slot test, and the
    launches bind with `blocks()`. The two rules name references and blocks.
-   Left: the 16z cache's offset from its tape (`DocView::side`, `zcache_for`) is a difference of two buffers' device
-   addresses; the cache becomes a block of its own, named by a reference.
+3'd. The 16z cache is its batch's, and no view names it. Before, a view held the cache's offset from its tape
+   (`TapeView::side[0..2]`): a difference of two buffers' device addresses (`slabs::zcache_for`, the views layer's
+   `made::reads`), written into a view that outlives the batch whose cache it named.
+   - Lifetimes. A view lives as long as its document (`Resident::view`, a growth's rows); a batch's block lives for
+     the batch. A view never refers to what it outlives, so the cache is not named from a view at all.
+   - Where it lies. The cache is a region of the batch's own block, sized as `view::cache::Spec::configured` sizes
+     it, at an offset the block's header records. Every 16z read takes the cache's first byte as its own pointer
+     (`zc`; the tape family's third pointer, the view family's fourth), and every word and entry of it is an offset
+     from there: an offset in one block.
+   - Reuse. An entry is a pure function of a frozen tape block (its key: the tape's id and the block). So a cache
+     kept past its batch is reused as it is, never cleared, and one dropped and started again empty is as correct.
+     By default each batch has a fresh one. A longer-lived cache is a batch's reference to it, in its block's
+     header; a held batch's renewal in the facts layer reuses the held one, as it does now. A cache owned by the
+     residency waits for the statistics to show blocks decoded again and again.
+   - Statistics, always on and cheap. Exact: decodes (misses), bytes decoded, duplicates, failures, waits. Sampled:
+     lookups and hits where the key's hash has its low 4 bits zero, counted 16 each; and hits on entries made
+     before this batch (carried), judged by their generation's epoch against the batch's first. Reported to the
+     profile (`zcache.*`) at release, with the hit rate and decodes per 16z node read.
+   - Steps: (1) the reads take the cache's first byte (the UKL's `tape_f16z.h`, the CLIF's `z_block`, `dead_entry`,
+     `count_failed`; the JIT's task context and `jit::Reads`; `ZCache::view_for` names no cache); (2) the slabs'
+     batch holds the cache in its block, `zcache_for`'s lease and its write of `side` removed; (3) the views layer
+     the same, `ViewDir::cache` removed; (4) the statistics; (5) a case of `rerail-no-address-as-integer` for an
+     address difference written into a view.
+   - Done: step 1. Until steps 2 and 3, the packed batch's kernels find the cache where its view's `side` puts it
+     (`device_tape.h`'s `tape_zcache`) and the join's at the directory's home of it (`view_zcache`); each read then
+     takes it apart from the view.
 3. The join program: `Job` and its records of `SlabRef`s; the kernels bind slots and resolve at a job's start; size
    scripts, sort and scan descriptors by slot and offset; `Rebase`/`readdress` removed.
 4. The atoms directory, the `has` sets, the fused joins' job table.

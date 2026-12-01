@@ -1031,7 +1031,7 @@ UKL_INLINE void phase_parents(UKL_GLOBAL const DocView* docs,uint32_t files,Tape
   for(uint32_t b=0u;b<32u;b++){
     uint32_t n=lw*32u+b,e=TAPE_NONE;
     if(((valid>>b)&1u)!=0u&&n>0u){
-      uint32_t v=(uint32_t)clif_tape_slot(t,(CLIF_VIEW_SPACE const uint32_t*)&d,n-1u);
+      uint32_t v=(uint32_t)clif_tape_slot(t,(CLIF_VIEW_SPACE const uint32_t*)&d,tape_zcache(t,d),n-1u);
       e=(v&1u)==0u?n-1u:((v&2u)!=0u?n-(v>>2u):(PHASE_LINK|(n-(v>>2u))));
       // A link out of the block: a head, for whichever thread takes it (past the list's room, this thread's own).
       if((e&PHASE_LINK)!=0u&&rs+(e&~PHASE_LINK)/32u<first){

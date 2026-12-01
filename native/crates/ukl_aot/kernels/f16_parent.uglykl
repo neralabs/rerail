@@ -36,7 +36,7 @@ UKL_DEFINE_KERNEL(f16, parent_step,
                   GID0,     uint32_t,   i,     )
 {
   if(i>=args.nodes)return;
-  uint64_t r=clif_f16_parent_step(tape,view,i);
+  uint64_t r=clif_f16_parent_step(tape,view,tape,i);
   steps[i]=(r&CLIF_T_LINK)!=0u?LINKED|(uint32_t)r:(uint32_t)r;
 }
 
@@ -68,7 +68,7 @@ UKL_DEFINE_KERNEL(f16, parent_group,
   uint32_t first=i-lid;
   uint32_t r=CLIF_T_NONE;
   if(i<args.nodes){
-    uint64_t s=clif_f16_parent_step(tape,view,i);
+    uint64_t s=clif_f16_parent_step(tape,view,tape,i);
     r=(s&CLIF_T_LINK)!=0u?LINKED|(uint32_t)s:(uint32_t)s;
   }
   steps[lid]=r;
@@ -77,7 +77,7 @@ UKL_DEFINE_KERNEL(f16, parent_group,
   for(uint32_t k=0u;k<7u&&r!=CLIF_T_NONE&&(r&LINKED)!=0u&&(r&(LINKED-1u))>=first;k++)
     r=steps[(r&(LINKED-1u))-first];
   if(r!=CLIF_T_NONE&&(r&LINKED)!=0u)
-    r=clif_f16_parent(tape,view,r&(LINKED-1u));
+    r=clif_f16_parent(tape,view,tape,r&(LINKED-1u));
   out[i]=r;
 }
 
@@ -106,12 +106,12 @@ UKL_DEFINE_KERNEL(f16, parent_group,
 UKL_INLINE void parent_back_node(UKL_GLOBAL const uint8_t* tape, UKL_GLOBAL const uint32_t* view, UKL_GLOBAL uint32_t* out, UKL_GLOBAL uint32_t* seen, uint32_t nodes, bool filled, uint32_t first, uint32_t lane, uint32_t i)
 {
   if(!filled){
-    if(i<nodes)ukl_atomic_store(&out[i],clif_f16_parent(tape,view,i));
+    if(i<nodes)ukl_atomic_store(&out[i],clif_f16_parent(tape,view,tape,i));
     return;
   }
   uint32_t r=CLIF_T_NONE;
   if(i<nodes){
-    uint64_t s=clif_f16_parent_step(tape,view,i);
+    uint64_t s=clif_f16_parent_step(tape,view,tape,i);
     r=(s&CLIF_T_LINK)!=0u?LINKED|(uint32_t)s:(uint32_t)s;
     ukl_atomic_store(&out[i],r);
   }
@@ -123,13 +123,13 @@ UKL_INLINE void parent_back_node(UKL_GLOBAL const uint8_t* tape, UKL_GLOBAL cons
     if(ukl_sg_published(seen,j,first))
       q=ukl_atomic_load(&out[j]);
     if(q==NOT_READY){
-      uint64_t t=clif_f16_parent_step(tape,view,j);
+      uint64_t t=clif_f16_parent_step(tape,view,tape,j);
       q=(t&CLIF_T_LINK)!=0u?LINKED|(uint32_t)t:(uint32_t)t;
     }
     r=q;
   }
   if(PARENT_BACK_LINKED(r))
-    r=clif_f16_parent(tape,view,r&(LINKED-1u));
+    r=clif_f16_parent(tape,view,tape,r&(LINKED-1u));
   ukl_atomic_store(&out[i],r);
 }
 

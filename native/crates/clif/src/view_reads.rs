@@ -120,6 +120,10 @@ pub fn ukl() -> String {
     s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_lines_base(ViewBases T, UKL_GLOBAL const ViewDir* d, UKL_GLOBAL const ViewRow* e) { return view_home(T, d, e->homes[1], 0); }\n";
     // The codes' directory (decision 0697), every row's: the binary's, by its fixed descriptor (decision 0740).
     s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_codes(ViewBases T, UKL_GLOBAL const ViewDir* d) { return view_home(T, d, d->codes, 0); }\n";
+    // The batch's 16z cache, which every read of a 16z tape takes by its first byte (decision 0749: no view names it):
+    // the directory's home of it (`ViewDir::cache`, one more than its home), or none, the directory's block (no read
+    // of format 16 reaches it).
+    s += "UKL_INLINE UKL_GLOBAL const uint8_t* view_zcache(ViewBases T, UKL_GLOBAL const ViewDir* d) { return d->cache != 0u ? view_home(T, d, d->cache - 1u, 0) : view_block(d); }\n";
     s += "typedef struct ViewDoc {\n";
     for (ty, name, _) in fields.iter() {
         s += &format!("    {ty} {name};\n");

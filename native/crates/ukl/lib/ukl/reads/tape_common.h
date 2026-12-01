@@ -102,7 +102,10 @@
 #define CLIF_T_C_FOUND 1u
 #define CLIF_T_C_PENDING 2u
 
-#define CLIF_T_ARGS UKL_GLOBAL const uint8_t* t, CLIF_VIEW_SPACE const uint32_t* v
+// A tape's reads take its first byte, its view, and its batch's 16z cache's first byte (`zc`, decision 0749: the cache
+// is the batch's, never named by the view; a reader of format 16 alone passes its tape's first byte, which no read
+// reaches).
+#define CLIF_T_ARGS UKL_GLOBAL const uint8_t* t, CLIF_VIEW_SPACE const uint32_t* v, UKL_GLOBAL const uint8_t* zc
 
 // ---- the one load of the tape in place ------------------------------------------------------------------------------
 

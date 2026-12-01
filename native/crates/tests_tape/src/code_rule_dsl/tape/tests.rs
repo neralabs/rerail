@@ -7408,14 +7408,15 @@ fn the_clif_reads_read_every_format_as_the_document_does() {
             // cache made for it.
             let doc = doc.alone();
             let (tape, view) = doc.doc_tape().in_place().unwrap();
-            let view = &doc.doc_tape().cache().map_or(view, |c| c.view_for(&view, tape.as_ptr()));
+            let view = &doc.doc_tape().cache().map_or(view, |c| c.view_for(&view));
+            let zc = doc.doc_tape().cache().map_or(std::ptr::null(), |c| c.at().cast_const());
             let codes = resident::doc_codes(&doc).unwrap();
             let none = |v: Option<u32>| v.unwrap_or(NONE);
             let n = doc.transducer_len() as u32;
             assert_eq!(view.nodes, n);
             for i in 0..n {
                 let at = |what: &str| format!("{what} of {i} ({format:?}, {lang:?})");
-                let code = codes[reads.one("tape_number", tape, view, i as usize) as usize];
+                let code = codes[reads.one("tape_number", tape, view, zc, i as usize) as usize];
                 assert_eq!(
                     (code.kind, code.field, code.flags),
                     (
@@ -7428,52 +7429,52 @@ fn the_clif_reads_read_every_format_as_the_document_does() {
                 );
                 let end = doc.transducer_descendants(i).end;
                 assert_eq!(
-                    reads.one("tape_end_of", tape, view, i as usize),
+                    reads.one("tape_end_of", tape, view, zc, i as usize),
                     end,
                     "{}",
                     at("subtree")
                 );
                 let span = doc.transducer_span(i);
                 assert_eq!(
-                    reads.one("tape_start", tape, view, i as usize) as usize,
+                    reads.one("tape_start", tape, view, zc, i as usize) as usize,
                     span.start,
                     "{}",
                     at("start")
                 );
                 assert_eq!(
-                    reads.one("tape_end", tape, view, i as usize) as usize,
+                    reads.one("tape_end", tape, view, zc, i as usize) as usize,
                     span.end,
                     "{}",
                     at("end")
                 );
                 assert_eq!(
-                    reads.one("tape_parent", tape, view, i as usize),
+                    reads.one("tape_parent", tape, view, zc, i as usize),
                     none(doc.transducer_parent(i)),
                     "{}",
                     at("parent")
                 );
                 assert_eq!(
-                    reads.one("tape_next", tape, view, i as usize),
+                    reads.one("tape_next", tape, view, zc, i as usize),
                     none(doc.transducer_next_sibling(i, false)),
                     "{}",
                     at("next")
                 );
                 let kids = doc.transducer_children(i).collect::<Vec<_>>();
                 assert_eq!(
-                    reads.one("tape_child_count", tape, view, i as usize) as usize,
+                    reads.one("tape_child_count", tape, view, zc, i as usize) as usize,
                     kids.len(),
                     "{}",
                     at("children")
                 );
                 assert_eq!(
-                    reads.one("tape_first_child", tape, view, i as usize),
+                    reads.one("tape_first_child", tape, view, zc, i as usize),
                     none(kids.first().copied()),
                     "{}",
                     at("first child")
                 );
                 for (k, &kid) in kids.iter().enumerate().take(8) {
                     assert_eq!(
-                        reads.two("tape_child", tape, view, i as usize, k as u32),
+                        reads.two("tape_child", tape, view, zc, i as usize, k as u32),
                         kid,
                         "{}",
                         at("a child")

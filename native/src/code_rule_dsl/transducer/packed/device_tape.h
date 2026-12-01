@@ -30,10 +30,13 @@ UKL_INLINE DocView doc_of(UKL_GLOBAL const DocView* docs,uint32_t count,uint32_t
 
 // ---- the reads (decision 0310): `<ukl/reads/tape.h>`, the tape's reads in CLIF written by hand (0524), which the CPU's
 // JIT and the tape crate read through too; each takes the document's first byte and its view.
-#define TAPE_READ(C,D) tape_doc(C,D),(CLIF_VIEW_SPACE const uint32_t*)&(D)
+// A 16z tape's cache, which its reads take by its first byte (decision 0749): until it is a region of the batch's
+// block, where its view's `side` puts it from the document's first byte (format 16's reads reach none).
+UKL_INLINE UKL_GLOBAL const uint8_t* tape_zcache(UKL_GLOBAL const uint8_t* doc,DocView d){return doc+(int64_t)((uint64_t)d.side[0]|((uint64_t)d.side[1]<<32));}
+#define TAPE_READ(C,D) tape_doc(C,D),(CLIF_VIEW_SPACE const uint32_t*)&(D),tape_zcache(tape_doc(C,D),D)
 UKL_SHARED uint32_t tape_size(TapeBlocks s,DocView d,uint32_t i){return clif_tape_size(TAPE_READ(s,d),i);}
 // The node's code's number in its document's (format 16: its language's) table.
-UKL_SHARED uint32_t tape_number(UKL_GLOBAL const uint8_t* doc,DocView d,uint32_t i){return clif_tape_number(doc,(CLIF_VIEW_SPACE const uint32_t*)&d,i);}
+UKL_SHARED uint32_t tape_number(UKL_GLOBAL const uint8_t* doc,DocView d,uint32_t i){return clif_tape_number(doc,(CLIF_VIEW_SPACE const uint32_t*)&d,tape_zcache(doc,d),i);}
 // The node's code: its language's table, its slab's: `codes` from the document, modulo 2^32 (an i32), so a table before the document is reached too (decision 0336 §7).
 UKL_SHARED UKL_GLOBAL const DeviceCode* tape_code(TapeBlocks s,DocView d,uint32_t i){UKL_GLOBAL const uint8_t* doc=tape_doc(s,d);return ((UKL_GLOBAL const DeviceCode*)(doc+(int32_t)d.codes))+tape_number(doc,d,i);}
 UKL_SHARED uint32_t tape_kind(TapeBlocks s,DocView d,uint32_t i){return tape_code(s,d,i)->kind;}
