@@ -5,22 +5,26 @@
 .scope include "**/*.py"
 // Bandit's B202 (tarfile_unsafe_members): a call whose function name contains `extractall`, once the file has
 // imported `tarfile` exactly (`import tarfile`, aliased or not, or `from . import tarfile`), unless its `filter=`
-// keyword reads "data" as Bandit reads keywords: a str constant, a name or an attribute's last part. Bandit does
-// not trace the receiver, so any `extractall` counts, `zipfile`'s included. Its severity levels for `members=`
-// are not modelled: every finding has one message.
+// keyword is the str constant "data" (a name `data` or an attribute `tarfile.data` does not count). Bandit does not
+// trace the receiver, so any `extractall` counts, `zipfile`'s included. Its severity levels for `members=` are not
+// modelled: every finding has one message.
 //   import tarfile
 //   tar.extractall(path)                    B202
 //   tar.extractall(path, filter="data")     not reported
 //   from tarfile import open                does not count as importing tarfile
 
-#include "python/security.rerail"   // call_leaf, imported_exact, kw_literal
+#include "python/security.rerail"   // call_leaf, imported_exact, kwarg, literal
 
 exact_probe("tarfile").
 
 .violation B202(at: node) code "B202"
     "Pass filter=\"data\" to this extractall call, or validate each member's path, so entries can't escape the target directory."
     suppress nosec "B202"
-B202(c) :- call_leaf(c, x), contains("extractall", x), imported_exact(c, "tarfile"), !kw_literal(c, "filter", "str", "data").
+B202(c) :- call_leaf(c, x), contains("extractall", x), imported_exact(c, "tarfile"), !data_filter(c).
+
+// data_filter(c): c passes `filter=` the str constant "data" (parenthesized, or implicitly concatenated).
+.decl data_filter(c: node)
+data_filter(c) :- kwarg(c, "filter", v), literal(v, "str", "data"), (kind(v, "string") ; kind(v, "concatenated_string")).
 
 // Tests (decision 0130): run by `rerail-engine test-rr`, left out of the rule otherwise.
 .test extractall_after_a_tarfile_import_is_reported
