@@ -300,8 +300,10 @@ impl<'p> Findings<'_, 'p> {
             .unwrap_or_default();
         let scoped = self.scope_filter()?;
         // Every finding the run's (each declared `cross_file`, an input's error): their index is the run's too, declared
-        // so (decision 0729 rule 3). One finding in a file keeps it per file.
-        let all_run = violations.iter().all(|f| f.cross) && on.iter().all(|(what, _, _)| what == "input_error") && guest_errors.is_empty();
+        // so (decision 0729 rule 3). One finding in a file keeps it per file; so does a scope, whose drop
+        // (`!rr_scope_drop(p)`, made from each document's path) is a document's relation the cross part does not hold
+        // (RR320: `a_guest_reading_policys_findings_beside_a_scoped_place_finding_stay_per_file`'s `.scope dirs`).
+        let all_run = !scoped && violations.iter().all(|f| f.cross) && on.iter().all(|(what, _, _)| what == "input_error") && guest_errors.is_empty();
         // A finding is its rule, clause, code, path, line and column (the anchor's 0-based byte column): two findings
         // on one line are two rows. A finding with no column (a place, an error of a file or input) has column 0.
         self.b.fields().declare("violation", &[("rule", "sym"), ("clause", "sym"), ("code", "sym"), ("path", "sym"), ("line", "int"), ("col", "int")]);
