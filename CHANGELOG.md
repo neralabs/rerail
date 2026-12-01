@@ -6,7 +6,7 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-0.2.3 makes `.rerail`, Rerail's rule language, the way rules are written. Every rule pack now ships its rules in `.rerail`, with much the same findings; your own `.rerail` rules need no pack, and `/rerail-create` writes them; and new packs cover Prisma, Postgres migrations and TanStack Query. Rule checks answer sooner after an edit: the Django pack's check of a 600-file project takes about 4 seconds, not 25. Hooks wait far less while Rerail opens a large checkout or waits for its database, but they no longer wait for the disk, so a power cut can cost the last few seconds of history. `rerail update` brings your packs along.
+0.2.3 makes `.rerail`, Rerail's rule language, the way rules are written. Every rule pack now ships its rules in `.rerail`, with much the same findings; your own `.rerail` rules need no pack, and `/rerail-create` writes them; and new packs for Prisma, Postgres migrations and TanStack Query check architectural, higher-level rules, more powerful than linter rules. Rule checks answer sooner after an edit: the Django pack's check of a 600-file project takes about 4 seconds, not 25. Hooks wait far less while Rerail opens a large checkout or waits for its database, but they no longer wait for the disk, so a power cut can cost the last few seconds of history. `rerail update` brings your packs along.
 
 ## 0.2.2 (2026-11-25)
 
