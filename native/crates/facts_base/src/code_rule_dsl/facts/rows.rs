@@ -2098,7 +2098,7 @@ impl Part {
         let cols = (0..k).map(|c| rel.rows.reader(c)).collect();
         let rel = std::ptr::from_ref(rel);
         let life = beside.held.life;
-        Some(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in() }), cap: u32::MAX, skip: 0, end: u32::MAX })
+        Some(Part { held: Arc::new(Held { facts, life, rel, cols, lent: std::sync::atomic::AtomicU32::new(0), free_at: std::sync::atomic::AtomicU32::new(u32::MAX), base: None, absorbed: 0, aliased: None, ix_room: 0, made_in: made_in(), keys_one: Mutex::default(), keys_held: Mutex::default() }), cap: u32::MAX, skip: 0, end: u32::MAX })
     }
 
     /// `for_writes_with_room`, the columns `narrow` names 4 bytes wide (`spec_narrow`).

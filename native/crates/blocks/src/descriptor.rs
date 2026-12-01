@@ -46,6 +46,13 @@ fn table() -> *mut AtomicU64 {
     *TABLE.get_or_init(|| crate::mem::reserve(MAX as usize * 8) as usize) as *mut AtomicU64
 }
 
+/// The host's table of bases: word `d` is descriptor `d`'s block's host address, for every live descriptor. What the
+/// host's readers (the views' directory reads, `rerail_reads::dir_reads`) resolve a reference through, in host memory;
+/// no device reads it (decision 0749).
+pub fn host_table() -> *const u64 {
+    table() as *const u64
+}
+
 /// A descriptor for a block at `base`, its word in the host's table written. Panics past `MAX` live at once.
 pub(crate) fn take(base: usize) -> u32 {
     let d = FREE.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_else(|| NEXT.fetch_add(1, Relaxed));

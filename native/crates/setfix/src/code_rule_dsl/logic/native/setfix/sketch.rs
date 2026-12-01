@@ -31,11 +31,14 @@ pub(super) struct Sketch {
     /// is counted is made for all of them, so it never outgrows its filter and is not read again (`grow`); `fit`
     /// folds it to its keys after. 0: `4 * SMALL`.
     hint: usize,
+    /// Whether its registers count its values by their texts' hashes (`StatHash`): two sketches' registers compare
+    /// (`overlap`) only where they count alike.
+    pub(super) by_text: bool,
 }
 
 impl Default for Sketch {
     fn default() -> Sketch {
-        Sketch { core: rerail_blocks::sketch::Sketch::new_in(crate::code_rule_dsl::facts::rows::run_room()), keys: None, own_keys: true, sample: Sample::default(), hint: 0 }
+        Sketch { core: rerail_blocks::sketch::Sketch::new_in(crate::code_rule_dsl::facts::rows::run_room()), keys: None, own_keys: true, sample: Sample::default(), hint: 0, by_text: false }
     }
 }
 
@@ -43,7 +46,7 @@ impl Default for Sketch {
 /// columns' filters only where its rows change them. Its core shares its counts the same way.
 impl Clone for Sketch {
     fn clone(&self) -> Sketch {
-        Sketch { core: self.core.clone(), keys: self.keys.clone(), own_keys: false, sample: self.sample.clone(), hint: self.hint }
+        Sketch { core: self.core.clone(), keys: self.keys.clone(), own_keys: false, sample: self.sample.clone(), hint: self.hint, by_text: self.by_text }
     }
 }
 
@@ -51,6 +54,19 @@ impl Clone for Sketch {
 #[inline]
 pub(super) fn mix(v: i64) -> u64 {
     crate::code_rule_dsl::logic::bloom::hash(v)
+}
+
+/// The hash a column's distinct values are estimated by (its HyperLogLog's registers and rank counts): `mix` of the
+/// value, or, for a column of symbols where the run hashes them by their texts (`text_hash`), the text's hash kept
+/// with its atom, the same whatever ids the run's interning gave them (decision 0742). Its keys' filter and its
+/// join-size counters are always by `mix`: probes test ids, and a join's counts point-query one column's values on the
+/// other's counters. The floor's sketch places a row by it as it adds and as it removes the row (`add_by`, `remove_by`).
+pub(super) use rerail_blocks::sketch::StatHash;
+
+/// Whether a column of symbols' statistics count each value by its text's hash (`RERAIL_SKETCH_TEXT_HASH=on`, a
+/// measurement switch, decision 0742).
+pub fn text_hash() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SKETCH_TEXT_HASH").is_ok_and(|v| v == "on"))
 }
 
 /// A column's values, read in turn where they lie (`Sketch::add_batch`'s).
@@ -77,10 +93,15 @@ impl Sketch {
     }
 
     pub(super) fn add(&mut self, v: i64) {
-        let h = mix(v);
-        let ended = self.core.add(v);
+        self.add_by(v, None);
+    }
+
+    /// `add`, its statistics counting `v` by `stat`.
+    pub(super) fn add_by(&mut self, v: i64, stat: StatHash<'_>) {
+        self.by_text |= stat.is_some();
+        let ended = self.core.add_n_by(v, 1, stat);
         if self.keys.is_some() {
-            self.add_key(h);
+            self.add_key(mix(v));
         }
         if let Some(values) = ended {
             self.start_keys(values);
@@ -114,13 +135,14 @@ impl Sketch {
     /// Values `batch` (its column's rows past those it has) added, as `add` each then `grow`: their counts first,
     /// then their keys, and a filter they would outgrow (its distinct values, as the sketch counts them now, past its
     /// bits) made once at twice them from `all` (every value, theirs too), not written a key at a time first.
-    pub(super) fn add_batch(&mut self, batch: &impl Values, all: &impl Values) {
+    pub(super) fn add_batch(&mut self, batch: &impl Values, all: &impl Values, stat: StatHash<'_>) {
+        self.by_text |= stat.is_some();
         // The batch's first value its filter takes: none it had before its filter was made (they are in it).
         let mut from = if self.keys.is_some() { 0 } else { usize::MAX };
         let mut i = 0usize;
         batch.each(|v| {
             i += 1;
-            if let Some(values) = self.core.add(v) {
+            if let Some(values) = self.core.add_n_by(v, 1, stat) {
                 self.start_keys(values);
                 from = i;
             }
@@ -165,7 +187,12 @@ impl Sketch {
 
     /// A row of value `v` taken out, as `add` put it in (`Sketch::remove`). The row must be one it was given.
     pub(super) fn remove(&mut self, v: i64) {
-        self.core.remove(v);
+        self.remove_by(v, None);
+    }
+
+    /// `remove` of a row added by `stat` (`add_by`): the cells its add counted.
+    pub(super) fn remove_by(&mut self, v: i64, stat: StatHash<'_>) {
+        self.core.remove_n_by(v, 1, stat);
     }
 
     /// Distinct values.

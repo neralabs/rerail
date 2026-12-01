@@ -154,7 +154,8 @@ pub(in crate::code_rule_dsl) struct Pending {
 
 /// The program's own buffers a launch binds, in `join_run`'s order, and the rest it reaches.
 pub(in crate::code_rule_dsl) struct Reached<'a> {
-    pub(in crate::code_rule_dsl) binds: [(&'static str, &'a Buffer); 10],
+    /// The program's own buffers, each with the bytes a pooled lease was asked for (`Held::asked`).
+    pub(in crate::code_rule_dsl) binds: [(&'static str, &'a Buffer, Option<usize>); 10],
     /// The blocks it binds (decision 0749), by slot: each one's buffer, its descriptor and the buffer's offset in it.
     pub(in crate::code_rule_dsl) blocks: Vec<(&'a Buffer, u32, u64)>,
     /// Its top, with the bytes its pooled lease was asked for (`Held::asked`).

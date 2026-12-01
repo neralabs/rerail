@@ -962,6 +962,14 @@ impl Atoms {
         self.lookup(value).ok().flatten()
     }
 
+    /// `f` of a read of each atom's text's hash (`hash_str`, kept with the atom: no string is read), under one read
+    /// of the arena: `None` for an id this process does not hold. A statistic of a column of symbols hashed by its
+    /// texts is the same whatever order the run interned them in (`RERAIL_SKETCH_TEXT_HASH`, decision 0742).
+    pub fn with_hashes<R>(&self, f: impl FnOnce(&dyn Fn(Sym) -> Option<u64>) -> R) -> R {
+        let state = self.state.read();
+        f(&|s| state.atoms.hash_of(s))
+    }
+
     /// The atom `intern` would give `value` without making one: in memory, or found where interning finds a stored
     /// atom (outside a run's provisional ids, decision 0160, and before a fork, 0170). Inside a run, or forked,
     /// interning reads nothing and a string not held gets a new id, which no row holds: so `None` there, and no read.

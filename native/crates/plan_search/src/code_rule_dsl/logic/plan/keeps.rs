@@ -1202,6 +1202,22 @@ pub(in crate::code_rule_dsl) fn observed_made(chunk: &SharedObserved) -> Observe
     chunk.made.as_ref().map(|m| std::mem::take(&mut *m.lock())).unwrap_or_default()
 }
 
+/// Decision 0742 §2: the observations `at` with what `layers` (strata's chunk observations, every job's handed in)
+/// observed added, in their order: a stratum's, from its chunk's as it began and the strata it reads from. Where none
+/// observed anything, `at` itself.
+pub(in crate::code_rule_dsl) fn observed_with(at: &Arc<Observed>, layers: &[&SharedObserved]) -> Arc<Observed> {
+    let mut observed: Option<Observed> = None;
+    for l in layers {
+        l.fold(true);
+        let Some(made) = l.made.as_ref() else { continue };
+        let made = made.lock();
+        if !made.is_empty() {
+            observed.get_or_insert_with(|| Observed::clone(at)).add(made.clone());
+        }
+    }
+    observed.map_or_else(|| Arc::clone(at), Arc::new)
+}
+
 /// The observations as last published: `None` while not observing.
 pub(in crate::code_rule_dsl) fn observed_now(s: &SharedObserved) -> Option<Arc<Observed>> {
     s.published.load_full()

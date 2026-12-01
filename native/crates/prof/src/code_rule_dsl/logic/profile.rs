@@ -2872,6 +2872,8 @@ pub fn hold_records() -> Option<Holding> {
 /// A run of its own for a test of the crates below `logic` (whose runs are `logic::run`'s), where none is under way.
 #[cfg(any(test, feature = "test-hooks"))]
 pub use rerail_context::test_run;
+/// A run's records its planning reads, filed in its chunks' order (decision 0742).
+pub use rerail_context::filed;
 
 /// Forgets everything recorded (a run's start).
 pub fn reset() {

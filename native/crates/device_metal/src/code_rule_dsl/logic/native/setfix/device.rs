@@ -3104,7 +3104,7 @@ struct ClassStratum {
     /// The automata its text tests walk (their block), where a rule has one, and the store's atoms whose one rolling
     /// cache keeps their verdicts.
     automata: Option<(Arc<crate::code_rule_dsl::text::automata::Automata>, Arc<crate::content_store::atoms::Atoms>)>,
-    /// The store's atoms, which name its heads' made texts no atom was (`name_texts`).
+    /// The store's atoms, which name its heads' made texts no atom was (`name_class_texts`).
     store_atoms: Arc<crate::content_store::atoms::Atoms>,
 }
 
@@ -3217,7 +3217,7 @@ impl ClassStratum {
             cols.dedup();
             if !cols.is_empty() {
                 let arena = ran.arena.as_ref().ok_or("a head of made texts of a launch with no arena")?;
-                rep.made += name_texts(arena, &part, n as usize, &cols, &store_atoms)? as u64;
+                rep.made += name_class_texts(arena, &part, n as usize, &cols, &store_atoms)? as u64;
             }
             fresh[h].place(super::Placed::Part(part), None);
             let first = cs.iter().find(|c| rules[c.0].2 == h).map(|c| c.0).expect("a head's rule");
@@ -5465,7 +5465,7 @@ fn fixpoint_here(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRul
 /// distinct texts interned at once. A value that is no arena text (a symbol, a lattice's top) stays as it is.
 /// `intern_texts` of a join class's head (decision 0724): the made texts of its columns `cols` in its first `n` rows,
 /// in its launch's arena (`StratumRan::arena`), named, each its symbol where its value lies: how many texts it named.
-fn name_texts(a: &rerail_join_classes::device::Arena, part: &Part, n: usize, cols: &[usize], atoms: &crate::content_store::atoms::Atoms) -> Result<usize, String> {
+fn name_class_texts(a: &rerail_join_classes::device::Arena, part: &Part, n: usize, cols: &[usize], atoms: &crate::content_store::atoms::Atoms) -> Result<usize, String> {
     // copy: not block data: the columns' distinct texts, interned at once.
     let mut values: Vector<i64> = cols.iter().flat_map(|&c| (0..n as u32).map(move |x| part.get(x, c))).filter(|&v| v < 0).collect();
     values.sort_unstable();

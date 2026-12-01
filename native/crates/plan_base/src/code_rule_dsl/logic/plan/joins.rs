@@ -354,6 +354,20 @@ pub fn chunk_memo(at: &Memo) -> Arc<ChunkMemo> {
     Arc::new(ChunkMemo { memo: RwLock::new(at.clone()), ops: Mutex::new(Vec::new()) })
 }
 
+/// Decision 0742 §2: the memo `at` with the writes of `layers` (strata's chunk memos) applied over it, each in the
+/// order it wrote them, in the layers' order: a stratum's memo, from its chunk's as it began and the writes of the
+/// strata it reads from. A write for the run's memo alone (`write_filed`) is not read in the chunk, so not here.
+/// Where no layer wrote, the memo `at` itself.
+pub fn memo_with(at: &Arc<Memo>, layers: &[&ChunkMemo]) -> Arc<Memo> {
+    let mut memo: Option<Memo> = None;
+    for l in layers {
+        for op in l.ops.lock().iter().filter(|op| !matches!(op, Op::Growth { .. })) {
+            op.apply(memo.get_or_insert_with(|| Memo::clone(at)));
+        }
+    }
+    memo.map_or_else(|| Arc::clone(at), Arc::new)
+}
+
 /// What a chunk wrote, for its filing.
 pub fn ops_of(c: &ChunkMemo) -> Vec<Op> {
     std::mem::take(&mut *c.ops.lock())

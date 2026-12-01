@@ -428,12 +428,54 @@ pub fn symbols(conn: impl Scoped) -> Result<Arc<Symbols>> {
     // A connection's symbols are found once (by its path) and kept for it until it closes (`forget_scope`).
     let on = on(conn);
     if let Some(s) = on.syms.lock().as_ref() {
+        sketch_atoms_from(s);
         return Ok(Arc::clone(s));
     }
     let s = symbols_by_path(conn)?;
     forgotten_on_close();
     *on.syms.lock() = Some(Arc::clone(&s));
+    sketch_atoms_from(&s);
     Ok(s)
+}
+
+/// The run's atoms, whose texts' hashes its sketches of symbol columns count by (`sketch::text_hash`, decision 0742):
+/// the first symbols the run reads.
+#[derive(Default)]
+struct SketchAtoms(parking_lot::Mutex<Option<Arc<crate::content_store::atoms::Atoms>>>);
+
+fn sketch_atoms_from(s: &Symbols) {
+    if sketch::text_hash() {
+        crate::code_rule_dsl::logic::run::local::<SketchAtoms>().0.lock().get_or_insert_with(|| Arc::clone(s.atoms()));
+    }
+}
+
+/// The columns of each relation the program declares symbols (`sym`): over atoms the spec types them as integers
+/// (`i`, the planner's `sym_char`), so the planner notes them here for the sketches (`sketch::text_hash`).
+#[derive(Default)]
+struct SymbolColumns(parking_lot::Mutex<rustc_hash::FxHashMap<String, Vec<bool>>>);
+
+/// Notes `rel`'s symbol columns (`SymbolColumns`), where the run sketches symbols by their texts.
+pub fn note_symbol_columns(rel: &str, syms: impl Iterator<Item = bool>) {
+    if sketch::text_hash() {
+        crate::code_rule_dsl::logic::run::local::<SymbolColumns>().0.lock().entry(rel.to_owned()).or_insert_with(|| syms.collect());
+    }
+}
+
+/// `f` of the hash column `c` of `table` is sketched by (`sketch::StatHash`): its texts' where the run counts symbols
+/// so and the column holds symbols, else none (`mix`).
+fn with_stat_hash<R>(table: &str, c: usize, f: impl FnOnce(sketch::StatHash<'_>) -> R) -> R {
+    let sym = sketch::text_hash() && crate::code_rule_dsl::logic::run::local::<SymbolColumns>().0.lock().get(table).is_some_and(|s| s.get(c) == Some(&true));
+    let atoms = if sym { crate::code_rule_dsl::logic::run::local::<SketchAtoms>().0.lock().clone() } else { None };
+    match atoms {
+        Some(a) => a.with_hashes(|hash| {
+            let by = |v: i64| match u32::try_from(v) {
+                Ok(id) if v < DEFERRED => hash(id).unwrap_or_else(|| sketch::mix(v)),
+                _ => sketch::mix(v),
+            };
+            f(Some(&by))
+        }),
+        None => f(None),
+    }
 }
 /// The path of `conn`'s main database (`""` in memory), found once per connection and kept until it closes
 /// (`forget_scope`): SQLite's `sqlite3_db_filename` takes the connection's mutex at every call.
@@ -865,13 +907,16 @@ impl Lat {
 }
 
 /// The id of a live row equal to `row` in the relation of `orders` (its first holds every column), not `skip`.
-/// Each column's sketch (`Sketch`) of rows `0..n` of `rows` (`k` columns), its live rows counted.
-fn sketches_of(rows: &Rows, k: usize, n: usize, dead: &[u64]) -> Vec<Sketch> {
+/// Each column's sketch (`Sketch`) of rows `0..n` of `rows` (`k` columns) of relation `table`, its live rows counted,
+/// each column by its statistic's hash (`with_stat_hash`).
+fn sketches_of(table: &str, rows: &Rows, k: usize, n: usize, dead: &[u64]) -> Vec<Sketch> {
     let mut sketches = vec![Sketch::default(); k];
-    for id in (0..n as u32).filter(|&id| !is_dead(dead, id)) {
-        for (c, sk) in sketches.iter_mut().enumerate() {
-            sk.add(rows.value(id, k, c));
-        }
+    for (c, sk) in sketches.iter_mut().enumerate() {
+        with_stat_hash(table, c, |stat| {
+            for id in (0..n as u32).filter(|&id| !is_dead(dead, id)) {
+                sk.add_by(rows.value(id, k, c), stat);
+            }
+        });
     }
     for (c, sk) in sketches.iter_mut().enumerate() {
         sk.grow(|| (0..n as u32).map(|id| rows.value(id, k, c)));
@@ -1088,9 +1133,9 @@ impl Rel {
         if id as usize >= self.indexed {
             return;
         }
-        let (data, k) = (&self.data, self.k);
+        let (data, k, table) = (&self.data, self.k, self.table.as_str());
         for (c, sk) in self.sketches.iter_mut().enumerate() {
-            sk.remove(data.value(id, k, c));
+            with_stat_hash(table, c, |stat| sk.remove_by(data.value(id, k, c), stat));
         }
         if let Some(stats) = &mut self.stats {
             let row: Vec<i64> = (0..k).map(|c| data.value(id, k, c)).collect();
@@ -1236,11 +1281,15 @@ impl Rel {
         // Only the orders that hold every row are started from: one a reader built over fewer (a lazily filled
         // order) is left out, not a reason to copy every row (0364 R2).
         let whole: Vec<bool> = old.chains.iter().map(|o| o.rows() == old.n).collect();
-        let held = old.chains.first().is_some_and(|o| o.cols.len() == k && o.rows() == old.n) && old.sketches.len() == k;
+        // Its sketches are held where each counts as the run counts its column (`with_stat_hash`): a row they remove
+        // leaves the cell its add counted (decision 0742).
+        let held = old.chains.first().is_some_and(|o| o.cols.len() == k && o.rows() == old.n)
+            && old.sketches.len() == k
+            && old.sketches.iter().enumerate().all(|(c, s)| s.by_text == with_stat_hash(table, c, |stat| stat.is_some()));
         let made: Option<(Index, Vec<Sketch>)> = (!held).then(|| {
             let mut ix = Index::led((0..k).collect());
             ix.add_run_in(&old.rows, k, 0, old.n, 0, &old.sorted.within(&ix.cols, 0, old.n as u32));
-            (ix, sketches_of(&old.rows, k, old.n, &old.dead))
+            (ix, sketches_of(table, &old.rows, k, old.n, &old.dead))
         });
         let orders: Vec<Index> = match &made { Some((ix, _)) => vec![ix.clone()], None => old.chains.iter().zip(&whole).filter(|(_, w)| **w).map(|(o, _)| o.clone()).collect() };
         let data = &old.rows;
@@ -1279,7 +1328,7 @@ impl Rel {
         let mut stats = old.stats.clone();
         for &id in killed.iter() {
             for (c, sk) in sketches.iter_mut().enumerate() {
-                sk.remove(old.rows.value(id, k, c));
+                with_stat_hash(table, c, |stat| sk.remove_by(old.rows.value(id, k, c), stat));
             }
             if let Some(stats) = &mut stats {
                 let row: Vec<i64> = (0..k).map(|c| old.rows.value(id, k, c)).collect();
@@ -1771,12 +1820,12 @@ impl Rel {
         let _s = (self.n - self.indexed >= SPANNED_ROWS).then(|| crate::code_rule_dsl::logic::profile::span(|| "rows sketched and counted (indexed_to_n)".into()));
         // Its live rows only: one killed before it is counted is never counted (`uncount_row`); every value is its
         // filter's when it grows (a filter may hold more keys than its column, never fewer).
-        let (data, dead, k, lo, hi) = (&self.data, &self.dead, self.k, self.indexed, self.n);
+        let (data, dead, k, lo, hi, table) = (&self.data, &self.dead, self.k, self.indexed, self.n, self.table.as_str());
         // Each column's sketch and its live rows' bounds, in one read of each value.
         let sketch = |c: usize, sk: &mut Sketch, r: &mut [i64; 2]| {
             let b = std::cell::Cell::new(*r);
             let batch = ColValues { data, c, lo, hi, bounds: Some(&b), dead: Some(&dead[..]) };
-            sk.add_batch(&batch, &ColValues { data, c, lo: 0, hi, bounds: None, dead: None });
+            with_stat_hash(table, c, |stat| sk.add_batch(&batch, &ColValues { data, c, lo: 0, hi, bounds: None, dead: None }, stat));
             *r = b.get();
         };
         let count = |stats: &mut Option<KeptStats>| if let Some(stats) = stats {
@@ -2859,7 +2908,7 @@ impl Fresh {
         }
         if moved {
             let levels = (!self.levels.is_empty()).then_some(&mut self.levels);
-            rows::permute(self.end, &src, |q| data.row(q, k), |q, row| {
+            rows::permute(&src, |q| data.row(q, k), |q, row| {
                 // SAFETY: its slots are this writer's, and it alone reads and writes them now.
                 unsafe { data.put(q, row) }
             }, levels);

@@ -4864,7 +4864,7 @@ impl Batch {
                 uses.extend(kit.rooms.relocs.iter().map(|(b, _)| (b, true)));
                 let reached = super::join_capture::Reached {
                     blocks: kit.binds.blocks().into_iter().map(|s| (&s.buffer, s.d, s.off)).collect(),
-                    binds: [("descs", &kit.descs.buffer), ("items", &kit.items.buffer), ("phases", &kit.phases.buffer), ("segs", &kit.segs.buffer), ("scans", &kit.scans.buffer), ("sorts", &kit.sorts.buffer), ("script", &kit.script.buffer), ("ctl", r.ctl.whole()), ("counts", &kit.counts.buffer), ("blkd", &kit.binds.row.buffer)],
+                    binds: [("descs", &kit.descs.buffer, kit.descs.asked()), ("items", &kit.items.buffer, kit.items.asked()), ("phases", &kit.phases.buffer, kit.phases.asked()), ("segs", &kit.segs.buffer, kit.segs.asked()), ("scans", &kit.scans.buffer, kit.scans.asked()), ("sorts", &kit.sorts.buffer, kit.sorts.asked()), ("script", &kit.script.buffer, kit.script.asked()), ("ctl", r.ctl.whole(), None), ("counts", &kit.counts.buffer, None), ("blkd", &kit.binds.row.buffer, None)],
                     top: kit.top.as_ref().map(|t| (t.whole(), t.held_whole().asked())),
                     holds: kit.hold.iter().map(|h| (&h.buffer, h.asked())).collect(),
                     text: text.as_ref(),

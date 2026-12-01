@@ -84,6 +84,21 @@ pub fn bucket(h: u64) -> (usize, i32) {
     (((h >> 8) & 0xff) as usize, if h & 1 == 0 { 1 } else { -1 })
 }
 
+/// The hash a sketch's registers and rank counts place a value by, where it is not `hash` (decision 0742): a column
+/// of symbols counted by its texts' hashes, the same whatever ids the run interned them as. Its counters and few
+/// values are always by `hash`: a join's counts point-query one column's values on the other's counters. A sketch
+/// is given the same one at every add and removal, so a removed row leaves the cell its add counted.
+pub type StatHash<'a> = Option<&'a dyn Fn(i64) -> u64>;
+
+/// Value `v`'s register and rank: by `stat` where given, else by its hash `h`.
+#[inline(always)]
+fn place_of(v: i64, h: u64, stat: StatHash<'_>) -> (usize, u8) {
+    place(match stat {
+        Some(f) => f(v),
+        None => h,
+    })
+}
+
 /// A key's register and rank, from its hash.
 #[inline(always)]
 fn place(h: u64) -> (usize, u8) {
@@ -586,11 +601,16 @@ impl Sketch {
 
     /// `n` rows of `v` (`add`'s, `n` at once).
     pub fn add_n(&mut self, v: i64, n: u64) -> Option<Vec<i64>> {
+        self.add_n_by(v, n, None)
+    }
+
+    /// `add_n`, its registers and rank counts placing `v` by `stat` (`StatHash`).
+    pub fn add_n_by(&mut self, v: i64, n: u64, stat: StatHash<'_>) -> Option<Vec<i64>> {
         if n == 0 {
             return None;
         }
         let h = hash(v);
-        let (r, rho) = place(h);
+        let (r, rho) = place_of(v, h, stat);
         if rho > self.registers[r] {
             self.registers[r] = rho;
         }
@@ -603,7 +623,7 @@ impl Sketch {
         if let Some(sparse) = &mut self.sparse {
             if !sparse.add_n(v, n) {
                 let all: Vec<(i64, u64)> = sparse.counts().chain([(v, n)]).collect();
-                self.start_ranks(all);
+                self.start_ranks(all, stat);
                 self.sparse = None;
             }
         } else if let Some(dense) = &mut self.dense {
@@ -614,7 +634,7 @@ impl Sketch {
                     self.sparse = Some(sparse);
                 } else {
                     let all: Vec<(i64, u64)> = dense.counts().chain([(v, n)]).collect();
-                    self.start_ranks(all);
+                    self.start_ranks(all, stat);
                 }
                 self.dense = None;
             }
@@ -641,7 +661,7 @@ impl Sketch {
             }
             // No exact counts left: its rows' ranks from here on, from the values it held and this one.
             if self.dense.is_none() && self.sparse.is_none() {
-                let ranks = Self::ranks_of(&self.room, small().map(|e| (e[0], e[1] as u64)).chain([(v, n)]));
+                let ranks = Self::ranks_of(&self.room, small().map(|e| (e[0], e[1] as u64)).chain([(v, n)]), stat);
                 for r in 0..REGISTERS {
                     self.registers[r] = Self::register(&ranks, r);
                 }
@@ -662,12 +682,17 @@ impl Sketch {
 
     /// `n` rows of `v` taken out (`remove`'s, `n` at once).
     pub fn remove_n(&mut self, v: i64, n: u64) {
+        self.remove_n_by(v, n, None);
+    }
+
+    /// `remove_n` of rows added by `stat` (`add_n_by`): their registers and rank counts placed by it.
+    pub fn remove_n_by(&mut self, v: i64, n: u64, stat: StatHash<'_>) {
         let n = n.min(self.rows);
         if n == 0 {
             return;
         }
         let h = hash(v);
-        let (r, rho) = place(h);
+        let (r, rho) = place_of(v, h, stat);
         self.own_counts();
         self.counts.count_n(h, -(n as i64));
         self.rows -= n;
@@ -680,7 +705,7 @@ impl Sketch {
             self.registers.iter_mut().for_each(|x| *x = 0);
             let live: Vec<i64> = self.counts.few().into_iter().flatten().filter(|e| e[1] > 0).map(|e| e[0]).collect();
             for x in live {
-                let (r, rho) = place(hash(x));
+                let (r, rho) = place_of(x, hash(x), stat);
                 self.registers[r] = self.registers[r].max(rho);
             }
         }
@@ -693,11 +718,11 @@ impl Sketch {
         }
     }
 
-    /// The rank counts of `values` (each with its rows).
-    fn ranks_of(room: &Arc<dyn Room>, values: impl Iterator<Item = (i64, u64)>) -> Vector<u32> {
+    /// The rank counts of `values` (each with its rows), placed by `stat` (`StatHash`).
+    fn ranks_of(room: &Arc<dyn Room>, values: impl Iterator<Item = (i64, u64)>, stat: StatHash<'_>) -> Vector<u32> {
         let mut ranks: Vector<u32> = zeros(room, REGISTERS * RANKS);
         for (x, n) in values {
-            let (r, rho) = place(hash(x));
+            let (r, rho) = place_of(x, hash(x), stat);
             ranks[cell(r, rho)] += n as u32;
         }
         ranks
@@ -705,8 +730,8 @@ impl Sketch {
 
     /// Its rank counts made as it ends its last exact counts, from them (`values`: each with its rows, the row being
     /// added among them), and its registers from those.
-    fn start_ranks(&mut self, values: Vec<(i64, u64)>) {
-        let ranks = Self::ranks_of(&self.room, values.into_iter());
+    fn start_ranks(&mut self, values: Vec<(i64, u64)>, stat: StatHash<'_>) {
+        let ranks = Self::ranks_of(&self.room, values.into_iter(), stat);
         for r in 0..REGISTERS {
             self.registers[r] = Self::register(&ranks, r);
         }
@@ -895,7 +920,7 @@ impl Sketch {
             if let Some(few) = self.counts.few() {
                 ended = Some(few.map(|e| e[0]).collect());
             }
-            self.start_ranks(held);
+            self.start_ranks(held, None);
             self.dense = None;
             self.sparse = None;
             self.counts.end_few();
@@ -1077,7 +1102,7 @@ impl Sketch {
         let mut s = self.clone();
         if let Some(held) = self.exact_counts() {
             s.own_counts();
-            s.start_ranks(held.iter().map(|e| (e[0], e[1] as u64)).collect());
+            s.start_ranks(held.iter().map(|e| (e[0], e[1] as u64)).collect(), None);
             s.dense = None;
             s.sparse = None;
             s.counts.end_few();
@@ -1514,6 +1539,35 @@ mod tests {
         assert!(Sketch::kept_exact(&|i| bytes[i], 0));
         assert_ne!(bare, s);
         assert!(s.is_exact(), "the sketch itself unchanged");
+    }
+
+    /// Decision 0742: a sketch placed by a statistic's hash (`StatHash`, a column of symbols by its texts') counts
+    /// its registers by it and its counters by `hash`; rows it adds and removes by it leave it as a sketch of the
+    /// rows left, in each form (its few values' registers made again by it, its rank counts' cells its adds').
+    #[test]
+    fn a_sketch_placed_by_a_statistics_hash_removes_by_it() {
+        let by = |v: i64| hash(v.wrapping_mul(31).wrapping_add(7));
+        for (what, all) in forms() {
+            let (keep, drop) = all.split_at(all.len() / 2);
+            let mut s = Sketch::new_in(room());
+            let mut kept = Sketch::new_in(room());
+            for &v in &all {
+                s.add_n_by(v, 1, Some(&by));
+            }
+            for &v in keep {
+                kept.add_n_by(v, 1, Some(&by));
+            }
+            for &v in drop {
+                s.remove_n_by(v, 1, Some(&by));
+            }
+            assert_eq!(s.rows(), kept.rows(), "{what}: rows");
+            if s.is_exact() {
+                assert_eq!(s.registers(), kept.registers(), "{what}: registers by the statistic's hash");
+            }
+            let plain = of(keep.iter().copied());
+            assert_eq!(s.counts().counters().collect::<Vec<_>>(), plain.counts().counters().collect::<Vec<_>>(), "{what}: counters by `hash`");
+            assert!((s.ndv() as f64 - kept.ndv() as f64).abs() <= 0.02 * kept.ndv() as f64 + 1.0, "{what}: {} distinct, against {}", s.ndv(), kept.ndv());
+        }
     }
 
     /// A sketch read back from its bytes is the sketch it was, in each form: its bytes alike, its readings alike,
