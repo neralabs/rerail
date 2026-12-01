@@ -166,13 +166,8 @@ fn a_batch_over_several_slabs_reads_each_document_where_it_lies() {
             assert_eq!(document.source.as_ref().map(|s| s.id), (source_slab.id != document.slab.id).then_some(source_slab.id), "{format:?}: the source's slab, held");
         }
         let documents: Vec<Arc<Resident>> = first.iter().chain(&rest).cloned().collect();
-        // A batch reaches its blocks through its table of their device bases (decision 0740), and a 16z batch its
-        // cache by address: refused where buffers have none (OpenCL without host USM: Apple's, AMD's).
-        if !rerail_metal::lane::device().unwrap().has_addresses() {
-            assert!(DocTable::new(documents).is_none(), "{format:?}: a batch refused without device addresses");
-            drop(held_big);
-            continue;
-        }
+        // A batch reaches its blocks as the buffers it binds and their descriptors (decisions 0740, 0749), on every
+        // device.
         let table = DocTable::new(documents.clone()).unwrap();
         let block = table.block.as_ref().expect("one block bound");
         assert_eq!(block.id, first[0].slab.id, "{format:?}: the first document's slab is bound");
@@ -195,7 +190,8 @@ fn a_batch_over_several_slabs_reads_each_document_where_it_lies() {
                 });
                 let slab = slab.expect("a reference into the document's slabs");
                 let within = rerail_blocks::descriptor::host_base(d) - slab.host() as u64;
-                assert_eq!(blocks.blocks[k].0.device_address(), slab.device_buffer().device_address().map(|a| a + within), "{format:?}: the block's buffer, from its first byte in its slab");
+                let (bound, slab) = (&blocks.blocks[k].0, slab.device_buffer());
+                assert!(bound.whole().same(&slab.whole()) && bound.offset() == slab.offset() + within, "{format:?}: the block's buffer, from its first byte in its slab");
             }
             assert!(row[2 * blocks.blocks.len()] == 0, "{format:?}: the used slots first, then none");
             // Past the batch's numbering, and a 16z view's reads of the batch's cache (its entry size, shared), set for
@@ -316,12 +312,6 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
             Some((_, documents)) => documents.clone(),
             None => admit(&store, &digests, &grammar).unwrap(),
         };
-        // A 16z batch needs its cache's address in each view, and a batch over two slabs their addresses: refused
-        // where buffers have none (OpenCL 1.2).
-        if (format == Format::F16Z || split) && !rerail_metal::lane::device().unwrap().has_addresses() {
-            assert!(DocTable::new(documents).is_none(), "{format:?}: refused without device addresses");
-            continue;
-        }
         let table = DocTable::new(documents).unwrap();
         assert_eq!(table.slabs.len(), usize::from(split), "{format:?}: the batch's other slabs");
         let expected_format = match format {

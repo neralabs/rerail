@@ -148,7 +148,7 @@ mod tests {
         let a = upload(&vec![7_u32; bytes.div_ceil(4)]).unwrap();
         assert!(a.byte_length() >= bytes);
         assert_eq!(a.read::<u32>(3), [7, 7, 7]);
-        let first = a.device_buffer().device_address();
+        let first = a.device_buffer().whole();
         let released = shared::released_idle();
         drop(a);
         let b = zeroed::<u8>(bytes).unwrap();
@@ -156,7 +156,7 @@ mod tests {
             assert!(shared::released_idle() > released, "the returned block served the lease, or was released");
             return;
         }
-        assert_eq!(b.device_buffer().device_address(), first);
+        assert!(b.device_buffer().whole().same(&first), "the returned block served the lease");
         assert_eq!(b.read::<u32>(3), [0, 0, 0]);
     }
 }

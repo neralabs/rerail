@@ -190,7 +190,6 @@ impl Docs {
                 let buffer = rerail_device::shared::get()?
                     .wrap_static(rerail_tape_format::codes_dir::bytes())
                     .unwrap_or_else(|e| panic!("the device's wrap of the codes' directory: {e}"));
-                buffer.device_address()?;
                 Some(buffer)
             })
             .as_ref()

@@ -23,9 +23,9 @@ mod native {
         alloc_uninitialized_array_sync, gpu_seconds_awaited, transfer_to_device_immutable, transfer_to_host_sync, wrap_host_memory, MetalComputeEvent as Event,
         MetalComputeFunction as Function, MetalComputeFunctionLibrary as Library, MetalComputeQueue as Queue,
     };
-    /// The kernels' address of a buffer's first byte.
-    pub fn device_address(b: &Buffer) -> Option<u64> {
-        Some(b.gpu_address())
+    /// Whether two Metal buffers are one: the same object, not two wraps of the same pages.
+    pub fn same(a: &Buffer, b: &Buffer) -> bool {
+        std::ptr::eq::<metal::BufferRef>(&**a, &**b)
     }
     pub type Device = metal::Device;
     pub type Buffer = metal::Buffer;
@@ -47,9 +47,9 @@ mod native {
         CudaComputeEvent as Event, CudaComputeFunction as Function, CudaComputeFunctionLibrary as Library, CudaComputeQueue as Queue, CudaDevice as Device,
         CudaQueueRoot as QueueRoot, CudaSharedEvent as SharedEvent,
     };
-    /// The kernels' address of a buffer's first byte.
-    pub fn device_address(b: &Buffer) -> Option<u64> {
-        Some(b.device_address())
+    /// Whether two buffers are one: the same allocation, not two over the same memory.
+    pub fn same(a: &Buffer, b: &Buffer) -> bool {
+        a.same(b)
     }
     /// CUDA, or HIP where the process opened AMD's driver (`compute_kernel_cuda::Vendor`).
     pub fn name() -> &'static str {
@@ -130,8 +130,7 @@ fn on_cpu(b: &Buffer) -> cpu::CpuBuffer {
 }
 
 /// `b` as `device` binds it: a CPU device's wrap of another backend's host memory by its address (`on_cpu`), else
-/// `b` itself. What a buffer's address (`Buffer::device_address`) is on that device: a pooled lease of the process's
-/// GPU bound by the host's work is its host address there.
+/// `b` itself: a pooled lease of the process's GPU bound by the host's work is its host memory there.
 pub fn on_device(device: &Device, b: &Buffer) -> Buffer {
     match (device, &b.whole) {
         (Device::Cpu(_), Whole::Cpu(_)) | (Device::Native(_), _) | (Device::OpenCl(_), _) => b.clone(),
@@ -246,25 +245,6 @@ impl Device {
             #[cfg(target_os = "macos")]
             Device::Native(_) => 0,
             Device::Cpu(_) | Device::OpenCl(_) => 0,
-        }
-    }
-
-    /// Whether every buffer has a kernels' address (`Buffer::device_address`), memory wrapped in place too: every
-    /// backend's, OpenCL's where its opening's check passed (its addresses read by a kernel, `ClDevice::has_addresses`).
-    pub fn has_addresses(&self) -> bool {
-        match self {
-            Device::OpenCl(d) => d.has_addresses(),
-            _ => true,
-        }
-    }
-
-    /// Whether the buffers it allocates have a kernels' address (not memory wrapped in place): every backend's, and
-    /// OpenCL's where its addresses are read by a kernel, or are Intel's unified shared memory's
-    /// (`ClDevice::allocations_have_addresses`).
-    pub fn allocations_have_addresses(&self) -> bool {
-        match self {
-            Device::OpenCl(d) => d.allocations_have_addresses(),
-            _ => true,
         }
     }
 
@@ -435,17 +415,35 @@ impl Buffer {
         self.len
     }
 
-    /// The kernels' address of the buffer's first byte, for a pointer that a buffer holds (a directory of tapes, a
-    /// view's rows): Metal's GPU address, CUDA's device pointer, the host's on the CPU, an OpenCL host allocation's
-    /// (Intel's unified shared memory), else the one a kernel reads (`ClBuffer::address`). `None` on an OpenCL
-    /// device whose opening's check failed, whose kernels follow no pointer a buffer holds.
-    pub fn device_address(&self) -> Option<u64> {
-        let whole = match &self.whole {
-            Whole::Native(b) => native::device_address(b),
-            Whole::Cpu(b) => Some(b.device_address()),
-            Whole::OpenCl(b) => b.address(),
+    /// Whether `other` is this buffer: a range of the same block's buffer (the same object, not another over the
+    /// same memory) at the same offset and length. A buffer has no address the engine reads (decision 0749): identity
+    /// is this, a place is a reference (`rerail_blocks::descriptor`).
+    pub fn same(&self, other: &Buffer) -> bool {
+        let whole = match (&self.whole, &other.whole) {
+            (Whole::Native(a), Whole::Native(b)) => native::same(a, b),
+            (Whole::Cpu(a), Whole::Cpu(b)) => a.same(b),
+            (Whole::OpenCl(a), Whole::OpenCl(b)) => a.same(b),
+            _ => false,
         };
-        whole.map(|a| a + self.at)
+        whole && self.at == other.at && self.len == other.len
+    }
+
+    /// Whether a kernel reaches the blocks' buffers of `self` and `other` (`whole`) through one mapping of their
+    /// memory, so that a write through one is seen through the other within a launch. Yes for the same buffer, and
+    /// for two buffers over the same memory where the device follows the host's (or its own) one address for it: the
+    /// CPU's, CUDA's. Two Metal buffers over the same pages are two resources, which no hazard orders, and an OpenCL
+    /// device may keep an image of each buffer: not one mapping. The address is the device layer's own, never given
+    /// out (decision 0749).
+    pub fn one_mapping(&self, other: &Buffer) -> bool {
+        match (&self.whole, &other.whole) {
+            (Whole::Cpu(a), Whole::Cpu(b)) => a.contents() == b.contents(),
+            #[cfg(not(target_os = "macos"))]
+            (Whole::Native(a), Whole::Native(b)) => a.device_address() == b.device_address(),
+            #[cfg(target_os = "macos")]
+            (Whole::Native(a), Whole::Native(b)) => native::same(a, b),
+            (Whole::OpenCl(a), Whole::OpenCl(b)) => a.same(b),
+            _ => false,
+        }
     }
 
     /// The Metal buffer, when the process's device is Metal and this is all of it (a range is bound at its offset,
@@ -1007,6 +1005,8 @@ enum ReservedKind {
     /// The host's pages, wrapped over the bytes mapped: every wrap made (the last the one the kernels use now), then
     /// the pages, unmapped after the wraps are dropped (field order).
     Wrapped(std::sync::Mutex<Vec<(Buffer, usize)>>, Device, std::sync::Arc<HostPages>),
+    /// An allocation of its first bytes: a discrete CUDA device's memory, which the host cannot map.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Fixed(usize),
 }
 
@@ -1141,11 +1141,13 @@ pub fn reserve(device: &Device, bytes: usize, mapped: usize, host_reads: bool) -
             let buffer = Buffer::from(Whole::Cpu(unsafe { cpu::wrap_host_memory(d, ptr, len)? }));
             Ok(Reserved { buffer, kind: ReservedKind::Host(pages, std::sync::atomic::AtomicUsize::new(mapped)) })
         }
-        // OpenCL where its kernels read a wrap's address (`Device::has_addresses`): the host's pages wrapped, as
-        // macOS 15's Metal's are, each `map` a larger wrap at another address. Before, a fixed allocation of its first
-        // bytes: a program's arena past them could only run again.
-        Device::OpenCl(d) if d.has_addresses() => wrapped(),
-        _ => Ok(Reserved { buffer: alloc_uninitialized_array_sync::<u8>(device, mapped), kind: ReservedKind::Fixed(mapped) }),
+        // OpenCL: the host's pages wrapped, as macOS 15's Metal's are, each `map` a larger wrap bound again by its
+        // block's reference (decision 0749). Before, where its kernels read no wrap's address, a fixed allocation of
+        // its first bytes: a program's arena past them could only run again.
+        Device::OpenCl(_) => wrapped(),
+        // A discrete CUDA device's memory, which the host cannot map: a fixed allocation of its first bytes.
+        #[cfg(not(target_os = "macos"))]
+        Device::Native(_) => Ok(Reserved { buffer: alloc_uninitialized_array_sync::<u8>(device, mapped), kind: ReservedKind::Fixed(mapped) }),
     }
 }
 

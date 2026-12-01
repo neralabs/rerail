@@ -258,4 +258,22 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    preprocessor's device rungs on Metal.
 4. The atoms directory, the `has` sets, the fused joins' job table. Done with 3.
 5. The address machinery removed (6 above).
+   Done. The device layer gives no address: `Buffer::device_address` is gone, and the backends' own (CUDA's
+   device pointer, the CPU's host one) are the crate's, for binding a launch's arguments and naming a copy. A
+   buffer's identity is `Buffer::same` (the same object, at the same offset and length), and whether two buffers
+   reach a block's memory through one mapping is `Buffer::one_mapping` (the CPU's and CUDA's wraps of the same
+   memory are one; Metal's are two resources; OpenCL's may be two images), which the join program's check of a
+   block written through two wraps asks. `Device::has_addresses` and `allocations_have_addresses` are gone with
+   OpenCL's `AddressProbe`, `ClBuffer::address`, its launch's list of host allocations reached by address
+   (`CL_KERNEL_EXEC_INFO_USM_PTRS_INTEL`) and the test of a kernel writing through a table of addresses. Intel's
+   unified shared memory stays a kind of allocation, checked at the opening by a kernel writing to one it is passed
+   (`writes_host_allocations`). An OpenCL reservation is the host's pages wrapped on every OpenCL device, each wrap
+   bound again by its block's reference. The views are read in place on every device: a tape's home names its
+   slab's buffer, the codes' directory and the 16z cache need no address, and the tests that expected no in-place
+   reads where buffers had no address (`views_read_on_the_device_are_the_hosts_rows`, the slab batches') expect them
+   everywhere. The fused joins and the views' batches run on any device (`Fused::can`, `DocTable::new`).
+   The opaque `DeviceAddress` (step 1) is not made: with no address given out of the device layer there is none to
+   wrap, and the type system's refusal is `pod_struct!`'s (a pointer is not `Pod`) with the rules'.
+   Tests: the join program's, the node texts' and the views read in place (19) on the CPU device; on the M3's
+   Metal with the slab batches, the pools' and the fused joins'.
 6. Verified: every backend's tests; Apple's OpenCL under 10 concurrent processes; the Radeon; the GB10; CUDA.

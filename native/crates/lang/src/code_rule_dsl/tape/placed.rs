@@ -69,11 +69,9 @@ pub fn home_of(room: Option<&std::sync::Arc<dyn Room>>, bytes: &[u8]) -> HomeOf 
             && bytes.as_ptr() >= held.start
             && bytes.as_ptr_range().end <= held.end
         {
-            // The slab's buffer, where the device reads through it (a device whose buffers the kernels cannot reach
-            // by their contents, OpenCL without shared memory, reads no home). A row names the home by its block's
-            // descriptor (decision 0740).
-            let buffer = slab.device_buffer();
-            let device = buffer.device_address().is_some().then(|| buffer.clone());
+            // The slab's buffer, which the device reads the home through, on every device: a row names the home by
+            // its block's descriptor (decision 0740), resolved against the buffers a launch binds (decision 0749).
+            let device = Some(slab.device_buffer().clone());
             return HomeOf { id: host, host: host as u64, at: at as u64, device };
         }
     }

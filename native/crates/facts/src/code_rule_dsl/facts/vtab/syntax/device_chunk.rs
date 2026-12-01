@@ -286,7 +286,7 @@ fn build_views(batch: &Batch) -> Option<ViewsInPlace> {
             sources = false;
         }
         for slab in &r.slabs {
-            if !slabs.iter().any(|s| s.device_address() == slab.device_address()) {
+            if !slabs.iter().any(|s| s.same(slab)) {
                 slabs.push(slab.clone());
             }
         }
@@ -295,7 +295,7 @@ fn build_views(batch: &Batch) -> Option<ViewsInPlace> {
     let codes = device.and_then(|_| docs.codes_device()).cloned();
     let cache = docs.zcache_made().cloned();
     if let Some(c) = &cache {
-        on_device &= c.buffer.as_ref().and_then(|b| b.device_address()).is_some();
+        on_device &= c.buffer.is_some();
     }
     let at = docs.dir_at();
     let mut buffers = Vec::new();
@@ -441,12 +441,12 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
         buffers.push(b.device_buffer(device).ok()?);
         dir_on_device = Some(dir);
         for slab in own.iter().flat_map(|o| o.buffers.iter().skip(1)) {
-            if !buffers.iter().any(|s| s.device_address() == slab.device_address()) {
+            if !buffers.iter().any(|s| s.same(slab)) {
                 buffers.push(slab.clone());
             }
         }
         for f in own.iter().flat_map(|o| o.fixed.iter()) {
-            if !fixed.iter().any(|s| s.device_address() == f.device_address()) {
+            if !fixed.iter().any(|s| s.same(f)) {
                 fixed.push(f.clone());
             }
         }

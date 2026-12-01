@@ -130,7 +130,7 @@
       "violation": {
         "code": "DEVICE_ADDRESS_TAKEN",
         "anchor": "witness.span",
-        "message": "Don't read a buffer's raw device address: no address is ever stored in device memory (decision 0749). Bind the block the kernel reads as one of its block slots (<ukl/blocks.h>) and refer to it with a reference (descriptor and offset); `Buffer::device_address` gives a buffer's identity, never a number."
+        "message": "Don't read a buffer's raw device address: no address is ever stored in device memory (decision 0749). Bind the block the kernel reads as one of its block slots (<ukl/blocks.h>) and refer to it with a reference (descriptor and offset); `Buffer::same` gives a buffer's identity; the device layer gives no address."
       }
     },
     {
@@ -191,7 +191,7 @@
       "violation": {
         "code": "DEVICE_ADDRESS_ARITHMETIC",
         "anchor": "witness.span",
-        "message": "Don't do arithmetic on a buffer's device address: a sum or difference of addresses is an address, and written into a view, a kernel's arguments or a buffer it is an address in device memory (decision 0749; a 16z view held the cache's device address less its tape's, `side[0..2]`, which outlived the batch whose cache it named). `Buffer::device_address` gives a buffer's identity, to compare, never a number to compute with. Bind the block and refer to data in it by an offset in it, or by its descriptor and an offset (`descriptor::refer`)."
+        "message": "Don't do arithmetic on a buffer's device address: a sum or difference of addresses is an address, and written into a view, a kernel's arguments or a buffer it is an address in device memory (decision 0749; a 16z view held the cache's device address less its tape's, `side[0..2]`, which outlived the batch whose cache it named). `Buffer::same` gives a buffer's identity, to compare; the device layer gives no address. Bind the block and refer to data in it by an offset in it, or by its descriptor and an offset (`descriptor::refer`)."
       }
     },
     {

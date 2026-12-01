@@ -2886,12 +2886,11 @@ impl Batch {
     }
 
     /// Whether the open program (its jobs queued, and those in its program) reaches `b`'s memory through another wrap
-    /// of it (another device address).
+    /// of it (another buffer over its pages).
     fn reached_otherwise(&self, b: &Buffer) -> Result<bool, Error> {
-        let at = address(b)?;
         let others = self.program.uses.iter().chain(self.queued.iter().flat_map(|j| j.uses.iter()));
         for (u, _) in others {
-            if u.contents() == b.contents() && address(u)? != at {
+            if u.contents() == b.contents() && !one_wrap(u, b) {
                 return Ok(true);
             }
         }
@@ -4493,17 +4492,16 @@ impl Batch {
     fn launch(&mut self, mut r: Ran) -> Result<(), Error> {
         let kit = &mut r.kit;
         // One wrap of each block a launch reaches (decision 0353: a block lies in one place, and the device reads it
-        // there through one address). A block wrapped for the device is wrapped again, longer, at another address, when
-        // it grows past its wrap (`Block::device_buffer`): a program whose encoding grew a block it had bound reaches
-        // its memory at two addresses. On the M3 Max's GPU (G15) two such addresses are not coherent within a launch:
+        // there through one buffer). A block wrapped for the device is wrapped again, longer, when it grows past its
+        // wrap (`Block::device_buffer`): a program whose encoding grew a block it had bound reaches its memory through
+        // two buffers. On the M3 Max's GPU (G15) two such wraps are not coherent within a launch:
         // a round's rows and its relation's length written through one were not seen through the other until the
         // launch ended, and a fixpoint appended its last round's rows again each round after. Not run.
         // Read alone through both, it is read as it was before the launch: only a block written through one is refused.
-        let mut wraps: std::collections::HashMap<usize, (u64, bool, bool)> = std::collections::HashMap::new();
+        let mut wraps: std::collections::HashMap<usize, (Buffer, bool, bool)> = std::collections::HashMap::new();
         for (b, write) in &kit.uses {
-            let at = address(b)?;
-            let w = wraps.entry(b.contents() as usize).or_insert((at, false, false));
-            w.1 |= w.0 != at;
+            let w = wraps.entry(b.contents() as usize).or_insert_with(|| (b.clone(), false, false));
+            w.1 |= !one_wrap(&w.0, b);
             w.2 |= *write;
         }
         if wraps.values().any(|&(_, two, written)| two && written) {
@@ -6181,17 +6179,17 @@ impl ProgramSizes {
     }
 }
 
-/// A buffer's address for the device's kernels, as its identity alone: two wraps of one block's memory are told
-/// apart by it (a launch refuses a block written through two, `launch`). Never written anywhere (decision 0749): a
-/// record names a place by its reference (`reference`). A device whose buffers have none (OpenCL without unified
-/// shared memory) runs no join on the device, as a view read in place needs one too.
-fn address(b: &Buffer) -> Result<u64, Error> {
-    b.device_address().ok_or(Error::UnsupportedBackend)
+/// Whether `a` and `b` are one wrap of the same memory, as long (`Buffer::same`: the same object, not another over
+/// the same pages). A buffer has no address the engine reads (decision 0749): a record names a place by its reference
+/// (`reference`).
+pub(super) fn same(a: &Buffer, b: &Buffer) -> bool {
+    a.same(b)
 }
 
-/// Whether `a` and `b` are the same wrap of the same memory, as long.
-pub(super) fn same(a: &Buffer, b: &Buffer) -> bool {
-    a.device_address() == b.device_address() && a.length() == b.length()
+/// Whether `a` and `b` reach their block's memory through one mapping (`Buffer::one_mapping`): two wraps of it on
+/// Metal are two resources (`launch`); on the CPU, the same memory.
+fn one_wrap(a: &Buffer, b: &Buffer) -> bool {
+    a.one_mapping(b)
 }
 
 /// `b`'s first byte's reference (decision 0740): its block's descriptor, as a kernel binds it (the outermost memory

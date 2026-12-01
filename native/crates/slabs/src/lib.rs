@@ -443,7 +443,7 @@ impl DocTable {
     /// its tape and source by reference, and the batch's table of bases (`bases`) gives each block's base on the
     /// device. Nothing is copied. Before, a batch over several slabs was copied into one (`gather`); with the
     /// residency full of tapes' homes that copy found no room, and each wave was halved until its files shared a slab
-    /// (0476's small label runs). `None` for a batch past the u32 numbering, or on a device that gives no addresses.
+    /// (0476's small label runs). `None` for a batch past the u32 numbering.
     pub fn new(documents: Vec<Arc<Resident>>) -> Option<Self> {
         let block = documents.first().map(|document| Arc::clone(&document.slab));
         let mut slabs: Vec<Arc<Slab>> = Vec::new();
@@ -988,7 +988,7 @@ mod tests {
         // An object past `SLAB_BYTES` gets a class of its own: 64 MiB + 1 MiB is in the 80 MiB class.
         let big = vec![0xA5_u8; SLAB_BYTES + (1 << 20)];
         let first = admit_sources(&[&big]).unwrap();
-        let address = first[0].slab.device_buffer().device_address();
+        let buffer = first[0].slab.device_buffer().whole();
         assert_eq!(first[0].bytes(), &big[..]);
         drop(first);
         assert!(evict(), "the residency's slab retired");
@@ -997,7 +997,7 @@ mod tests {
         // zero with them.
         let small = vec![0x11_u8; SLAB_BYTES + (1 << 19)];
         let again = admit_sources(&[&small]).unwrap();
-        assert_eq!(again[0].slab.device_buffer().device_address(), address, "the evicted slab's buffer served the next lease");
+        assert!(again[0].slab.device_buffer().whole().same(&buffer), "the evicted slab's buffer served the next lease");
         assert_eq!(again[0].bytes(), &small[..]);
         // SAFETY: the room's margin, inside the slab, written with the source.
         let margin = unsafe { std::slice::from_raw_parts(again[0].slab.host().add(again[0].offset + small.len()), SOURCE_MARGIN) };
