@@ -51,10 +51,11 @@ The context the plan step wrote, in `<out>/context/`:
 - `diffs/<sha>.diff`: each of those commits' message and diff against its first parent, cut past 400,000 characters.
 - `prs/<n>.json`: the title, body, files and merge commit of each pull request in `prs`, and on a full pass of every
   pull request merged since the stable release.
-- `overlap/<n>.md`: for each pull request in `prs`, the entries since stable whose pull requests changed a file it
-  changed later, which it may have made false, numbered, each in full; "None." when there are none.
-- `unmatched.md`: the bullets since stable that no entry file added since then reads as (written by hand, generated
-  from a pack's rules, reworded since, or from a changeset older than the stable release), each in full.
+- `overlap/<n>.md`: for each pull request in `prs`, the entries since stable whose pull requests changed a source or
+  configuration file it changed later, which it may have made false, numbered, each in full; "None." when there are
+  none.
+- `unmatched.md`: the bullets since stable in the Release commit that no entry file added since then reads as
+  (written by hand, generated from a pack's rules, or from a changeset older than the stable release), each in full.
 - `shipping-prs.md`: each pull request merged since the stable release and what it ships.
 - `checklist.md`: the items of the Release pull request's "Before merging" checklist.
 - `npm.json`: for core and each pack, what npm's registry has (`dist-tags`, `keywords`, `repository`, `readme`), null when it

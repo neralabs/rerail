@@ -10,7 +10,7 @@
 // (context.mjs): <out-dir>/context/ holds commits.md (every commit on main since the stable release), shipping-prs.md,
 // diffs/<sha>.diff for each of those commits, prs/<n>.json for the pull requests the run checks (every one since stable
 // on a full pass), overlap/<n>.md for each pull request in `prs` (the entries since stable whose pull requests changed
-// a file it changed later, which it may have made false) and unmatched.md (the bullets since stable tied to no pull
+// a source or configuration file it changed later, which it may have made false) and unmatched.md (the bullets since stable tied to no pull
 // request), checklist.md, npm.json (core's and each pack's dist-tags, keywords, repository and readme) and
 // release-changes.md; and, when RELEASE_PREP_STABLE_TREE names a folder, it checks the stable release's tag out there
 // (a detached worktree). plan.json's `paths` name the work tree, the run's folder, the stable tree and the trusted copy
@@ -261,9 +261,10 @@ function writeHistory(context, plan) {
 }
 
 /**
- * The changelogs whose bullets are the entries since the stable release, in the work tree (the Release commit with
- * the previous edits), as overlapContext reads them: core's down to the stable release, and each pack changelog the
- * Release commit changed (`releaseChanges`) down to the version npm's `latest` has for that pack (all of it with none).
+ * The changelogs whose bullets are the entries since the stable release, as overlapContext reads them: `text` in the
+ * Release commit, where entries are matched, and `edited` in the work tree (the Release commit with the previous
+ * edits), as agents read them. Core's down to the stable release, and each pack changelog the Release commit changed
+ * (`releaseChanges`) down to the version npm's `latest` has for that pack (all of it with none).
  */
 function sinceStable(plan, releaseChanges, npm) {
   const packs = releaseChanges.flatMap((path) => {
@@ -273,7 +274,8 @@ function sinceStable(plan, releaseChanges, npm) {
     const { name } = JSON.parse(manifest);
     return [{ path, pack: name, until: npm[name]?.["dist-tags"]?.latest ?? null }];
   });
-  return [{ path: "CHANGELOG.md", pack: null, until: plan.stable }, ...packs].map((changelog) => ({ ...changelog, text: readable(changelog.path) ?? "" }));
+  const released = textIn(plan.release);
+  return [{ path: "CHANGELOG.md", pack: null, until: plan.stable }, ...packs].map((changelog) => ({ ...changelog, text: released(changelog.path) ?? "", edited: readable(changelog.path) ?? "" }));
 }
 
 /**

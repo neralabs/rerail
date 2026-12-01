@@ -155,8 +155,27 @@ export function changelogBullets({ path, pack, text, until }) {
   );
 }
 
-/** Paths no overlap counts: where entries and changelogs live, and the lockfile every dependency change touches. */
-const unshared = (path) => /^\.(?:changelog|changeset)\//u.test(path) || /^(?:packs\/[^/]+\/)?CHANGELOG\.md$/u.test(path) || path === "package-lock.json";
+/**
+ * Paths no overlap counts, as a change to them is no sign an entry's behaviour changed: where entries live, the lockfile
+ * every dependency change touches, documentation and tests (a `docs/`, `test/` or `tests/` folder at any depth, every
+ * Markdown file, the changelogs included, and context7.json). Shared source and configuration are the signal.
+ */
+const unshared = (path) => /^\.(?:changelog|changeset)\//u.test(path) || /(?:^|\/)(?:docs|tests?)\//u.test(path) || /\.md$/u.test(path) || ["package-lock.json", "context7.json"].includes(path);
+
+/**
+ * The bullets of `changelog` since the stable release, read in the Release commit's `text` (before any edit a previous
+ * run stored, so its own rewording never unties a bullet from its entry file), each with the `shown` bullet (`{ type,
+ * text }`) as the work tree's `edited` text has it: the bullet at the same position of the same section when the
+ * section has as many bullets there, else the Release commit's with `moved` set, as a previous run may have edited it.
+ */
+function releasedBullets(changelog) {
+  const edited = Map.groupBy(changelogBullets({ ...changelog, text: changelog.edited }), ({ section }) => section);
+  const released = Map.groupBy(changelogBullets(changelog), ({ section }) => section);
+  return [...released].flatMap(([section, bullets]) => {
+    const now = edited.get(section) ?? [];
+    return bullets.map((bullet, index) => ({ ...bullet, shown: now.length === bullets.length ? now[index] : { ...bullet, moved: true } }));
+  });
+}
 
 /** `bullets` with the `entries` each matches: those whose texts' key is the bullet's, in core's changelog or a pack's the changeset names. */
 function matchBullets(bullets, entries) {
@@ -191,15 +210,18 @@ function overlapping(number, bullets, commits) {
   });
 }
 
-/** Where a bullet is: its file, its section's heading and its type. */
-const placed = ({ path, section, type }) => `${path}, ${section}, ${type ?? "under no type heading"}`;
+/** Where a bullet is: its file, its section's heading and its type in the work tree. */
+const placed = ({ path, section, shown }) => `${path}, ${section}, ${shown.type ?? "under no type heading"}`;
+
+/** A bullet as the work tree has it, or the Release commit's text and where to look when a previous run may have edited it. */
+const inFull = ({ path, shown }) => `${shown.text}\n${shown.moved ? `\nA previous run may have edited this bullet: find it in \`${path}\`.\n` : ""}`;
 
 /** context/overlap/<number>.md: the bullets `overlapping` lists, numbered, each in full. */
 function overlapText(number, listed) {
   const title = `# Entries since stable that #${number} may have made false\n\n`;
   if (listed.length === 0) return `${title}None.\n`;
-  const intro = `Each is a bullet since the stable release whose pull request changed a file #${number} changed later. Give each its own finding, item \`#${number}: earlier-entries <k>\`, <k> its number here.\n\n`;
-  const bullets = listed.map(({ bullet, from, shared }, index) => `## ${index + 1}. ${placed(bullet)}: from ${from.join(", ")}\n\nShared paths: ${shared.map((path) => `\`${path}\``).join(", ")}\n\n${bullet.text}\n`);
+  const intro = `Each is a bullet since the stable release whose pull request changed a source or configuration file #${number} changed later. Give each its own finding, item \`#${number}: earlier-entries <k>\`, <k> its number here.\n\n`;
+  const bullets = listed.map(({ bullet, from, shared }, index) => `## ${index + 1}. ${placed(bullet)}: from ${from.join(", ")}\n\nShared paths: ${shared.map((path) => `\`${path}\``).join(", ")}\n\n${inFull(bullet)}`);
   return `${title}${intro}${bullets.join("\n")}`;
 }
 
@@ -207,8 +229,8 @@ function overlapText(number, listed) {
 function unmatchedText(bullets) {
   const title = "# Entries since stable tied to no pull request\n\n";
   if (bullets.length === 0) return `${title}None.\n`;
-  const intro = "No entry file added since the stable release reads as these bullets: they were written in a changelog by hand, generated from a pack's rules, reworded since, or came from a changeset older than the stable release.\n\n";
-  return `${title}${intro}${bullets.map((bullet) => `## ${placed(bullet)}\n\n${bullet.text}\n`).join("\n")}`;
+  const intro = "No entry file added since the stable release reads as these bullets: they were written in a changelog by hand, generated from a pack's rules, reworded in a release candidate's released notes, or came from a changeset older than the stable release.\n\n";
+  return `${title}${intro}${bullets.map((bullet) => `## ${placed(bullet)}\n\n${inFull(bullet)}`).join("\n")}`;
 }
 
 /**
@@ -216,11 +238,12 @@ function unmatchedText(bullets) {
  * text, from: `entryLog` (entryHistory's input) and `textAt(sha, path)`, the text of an entry file at a commit (null
  * where there is none); `commits`, the commits since the stable release (firstParentCommits, full shas, newest first,
  * with both sides of a rename); and the `changelogs` whose bullets are since the stable release (changelogBullets'
- * input): core's down to the stable release, and each released pack's down to the version npm's `latest` has.
+ * input, `text` the Release commit's, plus `edited`, the work tree's): core's down to the stable release, and each
+ * released pack's down to the version npm's `latest` has.
  */
 export function overlapContext({ entryLog, textAt, commits, changelogs, prs }) {
   const entries = entryHistory(entryLog).map((entry) => ({ ...entry, versions: entry.versions.map((version) => ({ ...version, text: textAt(version.sha, version.path) })).filter(({ text }) => text !== null) }));
-  const bullets = matchBullets(changelogs.flatMap(changelogBullets), entries);
+  const bullets = matchBullets(changelogs.flatMap(releasedBullets), entries);
   return {
     overlap: prs.map((number) => ({ number, text: overlapText(number, overlapping(number, bullets, commits)) })),
     unmatched: unmatchedText(bullets.filter(({ entries: matched }) => matched.length === 0)),

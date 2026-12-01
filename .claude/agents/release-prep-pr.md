@@ -59,8 +59,11 @@ settle, item `stale <n>: not reached`.
    through a pull request to `main`: report it as `needs-you`.
 2. **`earlier-entries`.** Does this PR make an entry since stable false, or say the same as one? Fix that bullet,
    in the first section or a release candidate's dated section: it is what stable users read.
-   - First `context/overlap/<n>.md`: the earlier entries whose pull requests changed a file this PR changed later,
-     numbered, each in full with its file, section, pull request and the shared paths. Give each its own finding,
+   - First `context/overlap/<n>.md`: the earlier entries whose pull requests changed a source or configuration file
+     this PR changed later (documentation, tests and Markdown do not count), numbered, each in full with its file,
+     section, pull request and the shared paths. Entries from PRs merged after this one are not listed: their own
+     check reads the code with this PR in it. A bullet a previous run may have edited is shown as the Release commit
+     wrote it, with the file to find it in: judge it as it reads there now. Give each its own finding,
      item `#<n>: earlier-entries <k>`, `k` its number there: `ok` with what you compared in the shared paths, `fixed`
      when your edit fixes the bullet, or `needs-you`. A listed bullet with no finding counts as not checked.
    - Then scan the rest of the entries since stable, and the bullets `context/unmatched.md` lists (tied to no pull
