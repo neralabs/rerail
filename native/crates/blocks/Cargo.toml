@@ -11,6 +11,8 @@ test-hooks = ["rerail-context/test-hooks"]
 
 [dependencies]
 rerail-context = { path = "../context" }
+# The run's device binding, registered from above (`alloc::RUN_DEVICE`).
+rerail-registry = { path = "../registry" }
 # Plain values, rooms and the vector, below the tape format (decision 0628 §3); this crate's blocks are their room.
 rerail-vector = { path = "../vector" }
 libc = "0.2.189"

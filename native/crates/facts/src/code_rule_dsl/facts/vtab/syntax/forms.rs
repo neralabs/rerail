@@ -9,7 +9,7 @@
 use super::{Batch, Projected};
 use rerail_blocks::vector::Vector;
 use rerail_clif::ids::NONE;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// What a form is asked for: the batch, the keyed column's values asked (`None`: every row), the relations it reads
 /// (as the run holds them, in their declared order), its words, and the texts of symbols those relations hold.
@@ -87,19 +87,21 @@ pub trait Form: Send + Sync {
     fn rows(&self, call: &FormCall<'_>, column: usize, out: &mut FormRows) -> Result<(), String>;
 }
 
-static FORMS: OnceLock<Vec<&'static dyn Form>> = OnceLock::new();
+/// The forms, the tape's then the languages' (`install_forms`), registered once at boot.
+static FORMS: rerail_registry::Slot<&'static [&'static dyn Form]> = rerail_registry::Slot::new("the forms of node functions (facts::vtab::syntax::forms::FORMS)");
 
 /// The language-free forms.
 const TAPE: &[&dyn Form] = &[&SameSpan, &Unwrap, &NearestText, &Subtrees, &Reach, &FieldText, &FieldAndText, &Text, &Dotted, &NearestOf, &Walk, &Nodes, &StepDown, &StepDownNamed];
 
 /// Registers a language's forms (once, at load), with the tape's.
 pub fn install_forms(forms: Vec<&'static dyn Form>) {
-    let _ = FORMS.set(TAPE.iter().copied().chain(forms).collect());
+    // copy: not block data: the forms' table, made once a process.
+    FORMS.register("rerail-boot", Box::leak(TAPE.iter().copied().chain(forms).collect::<Vec<_>>().into_boxed_slice()));
 }
 
 /// The form named `name`.
 pub fn form(name: &str) -> Option<&'static dyn Form> {
-    FORMS.get().map_or(TAPE, |f| f.as_slice()).iter().copied().find(|f| f.name() == name)
+    FORMS.try_get().unwrap_or(TAPE).iter().copied().find(|f| f.name() == name)
 }
 
 /// The documents of sorted node cells `keys` (`cell(k)` each's), each one's run of them, in key order: a cell names its

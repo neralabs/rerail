@@ -69,7 +69,10 @@ mod tests {
     #[test]
     fn a_cpu_run_takes_anonymous_blocks() {
         use crate::code_rule_dsl::logic::device::binding as placement;
-        install_block_device(placement::block_device);
+        // Registered once a process; this binary's tests may run this one again (`--test-threads`, retries).
+        if rerail_blocks::alloc::RUN_DEVICE.try_get().is_none() {
+            install_block_device(placement::block_device);
+        }
         let cpu = placement::set_binding(placement::Binding::Cpu);
         let r = in_chunk(|| {
             let mut r = Rows::new(2);

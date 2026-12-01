@@ -4469,6 +4469,7 @@ dependencies = [
  "rerail-context",
  "rerail-device",
  "rerail-gpu",
+ "rerail-registry",
  "rerail-vector",
  "rustc-hash",
  "serde",

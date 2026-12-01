@@ -754,9 +754,9 @@ pub fn place_table(words: &[u32]) -> rerail_tape_format::tape::Words {
 }
 
 /// Installs what a block of relations, and a tape's room (`tape::placed::place`), asks about the device
-/// (`placement::block_device`): `rerail_blocks::alloc::run_device`'s answer; the first one stays.
+/// (`placement::block_device`): `rerail_blocks::alloc::run_device`'s answer, registered once (a second is refused).
 pub fn install_block_device(device: fn() -> rerail_blocks::alloc::Device) {
-    rerail_blocks::alloc::install_run_device(device);
+    rerail_blocks::alloc::RUN_DEVICE.register("rerail-boot", device);
 }
 
 /// The batches' relations held now, the most bytes first (`syntax::made::sources_held`, above this crate, installed by
