@@ -2926,6 +2926,10 @@ impl Batch {
         let mut job = Job::new(JobKind::Index, views_format([rel]), Stage::default());
         if ix.dir != 0 {
             job.names(ix.dir);
+            // Its keys are read through the view (`ix_keys_view_lanes`): its directory's homes' blocks are bound with
+            // the program's (`Binds::new`), as a copy's and a stage's are. Unbound, the CPU device's read of its
+            // codes' home found no block (decision 0749, step 3'b).
+            self.program.dirs.push(ix.dir);
         }
         job.p = Some(ix.bytes().to_vec());
         job.p_refs = vec![std::mem::offset_of!(IxParams, dir)];
