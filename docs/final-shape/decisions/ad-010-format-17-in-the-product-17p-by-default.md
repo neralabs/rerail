@@ -22,7 +22,20 @@ a run of 17p and the other way.
 
 A run of format 17 makes each document's home from its writer's format 16 home, its presence and auxiliary index
 included (`g17_with`), at a cache line (`Tape17::aligned`), in `TapeImage::written_16`. That is one pass over the home
-at write time, on the CPU, where every writer of the product runs.
+at write time, on the CPU, where every writer of the product runs. The pass reads no parent, place or line by a
+search: the subtrees open around a node, each with its named children so far, give its parent and place, and its
+start's line moves on along the newline index (starts only rise in preorder); its end lines take the start lines it
+found. Measured by the lab's `g17_with` row (`tape_lab --profile profiling`, one C file of 979 nodes, this Mac at a load
+of about 40, the faster of two runs), ns a node:
+
+| variant | a search a read | one pass |
+|---|---|---|
+| 17p | 42.1 | 14.3 |
+| 17 | 135.0 | 49.6 |
+| 17b | 26.8 | 14.7 |
+
+A writer that writes 17 directly would save the rest of this pass. It is not built: the writer is one writer in
+Rust, CLIF and UKL, held to the same bytes, and the pass is now the cost of reading the 16 home once.
 
 ### 2. Every reader reads format 17
 

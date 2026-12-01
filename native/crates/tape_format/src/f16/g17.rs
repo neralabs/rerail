@@ -89,6 +89,14 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
         out.resize(line_groups_at + n.div_ceil(LINE_GROUP as usize) * LINE, 0);
     }
     let mut prev_line = 0u32;
+    // One pass in preorder (AD-010): the subtrees open around the node, each with its named children so far, give its
+    // parent and its place (its named siblings before it, `aux_index::place`) with no search; starts only rise in
+    // preorder, so its start's line is the last line found moved on.
+    let mut open: Vec<(usize, usize, u32)> = Vec::new();
+    let newlines = u32_at(home, head::NEWLINES);
+    let next_of = |k: u32| if k < newlines { r16::line_start(b, &v, k + 1) } else { u32::MAX };
+    let (mut line_at, mut line_from, mut next_line) = (0u32, 0u32, next_of(0));
+    let mut start_lines: Vec<u32> = Vec::with_capacity(if holds.lines { n } else { 0 });
     // Each field's escapes: (node, value), in node order.
     let mut side: [Vec<(u32, u32)>; SIDES] = Default::default();
     let mut prev = 0u32;
@@ -110,11 +118,23 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
         };
         let byte = u8::try_from(byte).map_err(|_| format!("node {i}'s code {number} past a code byte"))?;
         let start = r16::start_stated(b, &v, x);
-        put(&mut out, &mut side, g + sizes + k, x, r::SIDE_SIZES, (rd.subtree_end(i) - i) as u32);
+        let end = rd.subtree_end(i);
+        put(&mut out, &mut side, g + sizes + k, x, r::SIDE_SIZES, (end - i) as u32);
         put(&mut out, &mut side, g + lengths + k, x, r::SIDE_LENGTHS, r16::length(b, &v, x));
-        let parent = rd.parent(i);
+        while open.last().is_some_and(|&(_, e, _)| e <= i) {
+            open.pop();
+        }
+        let named = aux.as_ref().is_some_and(|aux| aux.named(number));
+        let (parent, place) = match open.last_mut() {
+            Some((q, _, count)) => {
+                let place = *count;
+                *count += u32::from(named);
+                (Some(*q), place)
+            }
+            None => (None, 0),
+        };
+        open.push((i, end, 0));
         let step = parent.map_or(0, |q| (i - q) as u32);
-        let place = aux.as_ref().map_or(0, |aux| crate::aux_index::place(&rd, aux, x));
         // A step or place past a byte: an earlier node of the group with the same parent, if one, names both.
         let same = (step >= u32::from(STEP_SAME) || (aux.is_some() && place >= u32::from(STEP_SAME)))
             .then(|| family.iter().position(|&(p, _, direct)| direct && p == parent && parent.is_some()))
@@ -156,7 +176,16 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
         if !holds.lines {
             continue;
         }
-        let line = r16::line(b, &v, start);
+        if start < line_from {
+            // A start before the last one's line (none in a parser's preorder): its line searched for.
+            line_at = r16::line(b, &v, start);
+            (line_from, next_line) = (r16::line_start(b, &v, line_at), next_of(line_at));
+        }
+        while start >= next_line {
+            line_at += 1;
+            (line_from, next_line) = (next_line, next_of(line_at));
+        }
+        let line = line_at;
         let (lg, lk) = (line_groups_at + (i / LINE_GROUP as usize) * LINE, i % LINE_GROUP as usize);
         if lk == 0 {
             out[lg..lg + 4].copy_from_slice(&line.to_le_bytes());
@@ -170,9 +199,16 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
             };
         }
         prev_line = line;
-        // The lines from the node's last leaf's start to its end: two bits, 3 escaping to the side list.
+        start_lines.push(line);
+    }
+    // The lines from each node's last leaf's start (its start's line, found above) to its end: two bits, 3 escaping to
+    // the side list.
+    for i in 0..if holds.lines { n } else { 0 } {
+        let x = i as u32;
+        let lg = line_groups_at + (i / LINE_GROUP as usize) * LINE;
+        let lk = i % LINE_GROUP as usize;
         let last = rd.subtree_end(i) - 1;
-        let ends = r16::line(b, &v, start + r16::length(b, &v, x)) - r16::line(b, &v, r16::start_stated(b, &v, last as u32));
+        let ends = r16::line(b, &v, r16::start_stated(b, &v, x) + r16::length(b, &v, x)) - start_lines[last];
         out[lg + LINE_ENDS + lk / 4] |= (ends.min(3) as u8) << (2 * (lk % 4));
         if ends >= 3 {
             side[r::SIDE_ENDS].push((x, ends));

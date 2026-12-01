@@ -371,6 +371,30 @@ fn spin(format: &str) -> Option<usize> {
     (f == format).then(|| n.parse().ok()).flatten()
 }
 
+/// `g17_with` over every file's format 16 home in each format 17 variant the run reads: the faster of two passes, ns a
+/// node (the conversion `TapeImage::written_16` makes at each write of format 17).
+fn convert_row(files: &[File], nodes: usize) {
+    let mut row = format!("{:<22}", "g17_with");
+    for &format in formats() {
+        let Some(holds) = holds(format) else {
+            row += &format!(" {:>9}", "-");
+            continue;
+        };
+        let pass = || {
+            let t0 = Instant::now();
+            for file in files {
+                let Some((_, h16)) = file.homes.iter().find(|h| h.0 == "16") else { continue };
+                let lang = f16::lang(h16[f16::head::LANGUAGE]).expect("a language's table");
+                std::hint::black_box(f16::g17::g17_with(h16, lang, holds).expect("format 17 of a format 16 home"));
+            }
+            t0.elapsed()
+        };
+        let took = pass().min(pass());
+        row += &format!(" {:>9.2}", took.as_nanos() as f64 / nodes.max(1) as f64);
+    }
+    println!("{row}  ns a node");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = PathBuf::from(args.first().expect("tape-lab DIR [LANG...]"));
@@ -388,6 +412,10 @@ fn main() {
         let names: String = formats().iter().map(|f| format!(" {f:>9}")).collect();
         let ratios: String = formats()[1..].iter().map(|f| format!(" {:>7}", format!("{f}/{}", formats()[0]))).collect();
         println!("{:<22}{names} {ratios}  units", "accessor");
+        // Making format 17's home from format 16's (`g17_with`, the run's write of 17): ns a node, each variant.
+        if only.as_deref().is_none_or(|o| "g17_with".contains(o)) {
+            convert_row(&files, nodes);
+        }
         // A 16z block's decode: formats 16 and 17 decode nothing (a block's first read is a point read).
         if formats().contains(&"16z") && only.as_deref().is_none_or(|o| "block_decode".contains(o)) {
             decode_row(&files);
