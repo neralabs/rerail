@@ -37,9 +37,13 @@ export function exportInputs(env) {
   return { kind, release };
 }
 
+/** The line the release-prep skill writes under "Needs you" when it has nothing there. */
+const NOTHING_NEEDED = "- Nothing from the run's checks.";
+
 /**
  * `status` with a "Needs you" line for each previous edit plan.mjs dropped (`refused`, plan.json's `refusedPrevious`:
- * `{ path, reason }` each), at the end of its `## Needs you` section, or in a new one at its end.
+ * `{ path, reason }` each), at the end of its `## Needs you` section, in place of the skill's "nothing" line when that
+ * is all it holds, or in a new section at its end.
  */
 export function withDroppedPrevious(status, refused) {
   const lines = refused.filter((entry) => typeof entry?.reason === "string").map(({ reason }) => `- The previous run's edit was dropped: ${reason}`);
@@ -49,7 +53,9 @@ export function withDroppedPrevious(status, refused) {
   const start = heading.index + heading[0].length;
   const next = /^## /mu.exec(status.slice(start));
   const end = next === null ? status.length : start + next.index;
-  return `${status.slice(0, end).trimEnd()}\n${lines.join("\n")}\n${end < status.length ? `\n${status.slice(end)}` : ""}`;
+  const held = status.slice(start, end).trim();
+  const kept = held === NOTHING_NEEDED ? [] : [held].filter((text) => text !== "");
+  return `${status.slice(0, start)}\n\n${[...kept, ...lines].join("\n")}\n${end < status.length ? `\n${status.slice(end)}` : ""}`;
 }
 
 /* v8 ignore start: the CLI shell over deriveEdits, exercised by running it against a throwaway repository. */

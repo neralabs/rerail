@@ -15,7 +15,7 @@ import { changelogLead, changelogSection, firstChangelogSection } from "../../sc
 import { applySet } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits, deriveEdits, runDigest } from "../../scripts/release/prep/edits.mjs";
 import { linkOnTheWay, planRun, previousRefusals, previousRun } from "../../scripts/release/prep/plan.mjs";
-import { agentInputs, agentRun, carriedLines, changedEntries, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
+import { agentInputs, agentRun, carriedLines, changedEntries, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
 import {
@@ -937,13 +937,13 @@ describe("push", () => {
     expect(moved).not.toMatch(/\b(?:push|commit|pushEditSet|pushUnlessUnchanged|stagedEdits)\(/u);
   });
 
-  it("keeps nothing from a push whose lease failed but what a run whose head moved keeps, read against the head now", () => {
+  it("after a failed lease, keeps the set against the head the remote that refused the push names, never GitHub's record", () => {
     const source = pushSource();
     const pushed = source.slice(source.indexOf("function pushEditSet("), source.indexOf("function leaseFailedRun("));
     expect(pushed).toContain("if (!pushUnlessUnchanged(commits, subject)) return false;");
-    expect(pushed).toContain("moved: false");
     const failed = source.slice(source.indexOf("function leaseFailedRun("), source.indexOf("function foreignRun("));
-    expect(failed).toMatch(/openReleasePull\(gh\)[\s\S]*movedRun\(outDir, agentDir, \{ pull, comments: statusComments\(gh, pull\), agent \}\)/u);
+    expect(failed).toContain("movedHeadAfterLease(remoteHeadLine(), commits.head)");
+    expect(failed).not.toContain("openReleasePull(");
   });
 
   it("runs every git command with hooks and the file-system monitor off", () => {
@@ -951,6 +951,21 @@ describe("push", () => {
     expect(source.match(/execFileSync\("git"/gu)).toEqual(['execFileSync("git"']);
     expect(source).toContain('execFileSync("git", [...GIT_HARDENING, ...args]');
     expect(source).toContain('const GIT_HARDENING = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];');
+  });
+});
+
+describe("movedHeadAfterLease", () => {
+  const [leased, moved] = ["a".repeat(40), "b".repeat(40)];
+  const line = (sha) => `${sha}\trefs/heads/changeset-release/main\n`;
+  it("is the head the remote names when it is another full sha than the leased one", () => {
+    expect(movedHeadAfterLease(line(moved), leased)).toBe(moved);
+    expect(movedHeadAfterLease(`${"c".repeat(40)}\trefs/heads/other\n${line(moved)}`, leased)).toBe(moved);
+  });
+  it("is none with no evidence of a move: the leased head, no branch, or no full sha", () => {
+    expect(movedHeadAfterLease(line(leased), leased)).toBeNull();
+    expect(movedHeadAfterLease("", leased)).toBeNull();
+    expect(movedHeadAfterLease(`${"c".repeat(40)}\trefs/heads/changeset-release/main-x\n`, leased)).toBeNull();
+    for (const sha of ["main", "b".repeat(39), "B".repeat(40), `--upload-pack=${moved}`]) expect(movedHeadAfterLease(line(sha), leased)).toBeNull();
   });
 });
 

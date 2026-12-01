@@ -20,7 +20,8 @@
 // writes the status comment with that set's digest, the watermark the run checked through and a line saying the edits
 // are not on the branch yet. The set is the agent job's as it came (it applied on the agent's tree; the old Release
 // commit may be gone), less every edit the Release commit on the branch now refuses as a push would (stale edits stay,
-// for the next run to redo): read before the push when the head had moved already, and again after a failed lease. None
+// for the next run to redo): read before the push when the head had moved already, and after a failed lease at the
+// head the remote that refused the push names (none kept when it names the leased head). None
 // is kept when the set was malformed or a commit by someone else is on top. Its watermark is the agent job's only while
 // that is on the way to the Release commit read now and not behind the recorded one; else the recorded one stays. A
 // kept set reaches the branch only through the next push, with every refusal.
@@ -486,6 +487,18 @@ export const unchangedPush = ({ head, release, headTree, headSubject, tree, subj
 /** Whether `git push` output says the Release branch moved on the remote since the push step read it: the lease failed. */
 export const leaseRejected = (stderr) => /! \[rejected\][^\n]*\((?:stale info|fetch first|non-fast-forward)\)|! \[remote rejected\][^\n]*\((?:cannot lock ref|incorrect old value)/u.test(stderr);
 
+/**
+ * The head the Release branch moved to, from the `git ls-remote <remote> refs/heads/<Release branch>` output of the
+ * remote that refused the push, or null when it gives no evidence of a move: no such branch (`output` empty), a value
+ * that is not a full sha, or the head the push leased on, `leased`. GitHub's own record of the pull request's head can
+ * lag a push, so the remote is asked, not GitHub.
+ */
+export function movedHeadAfterLease(output, leased) {
+  const line = output.split("\n").find((candidate) => candidate.endsWith(`\trefs/heads/${RELEASE_BRANCH}`));
+  const head = line?.split("\t")[0] ?? "";
+  return /^[0-9a-f]{40}$/u.test(head) && head !== leased ? head : null;
+}
+
 /* v8 ignore start: the CLI shell over pushEdits, exercised by running it against a throwaway repository. */
 /** Hooks and a file-system monitor are commands the checkout names: off, since the edits are untrusted. */
 const GIT_HARDENING = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
@@ -520,6 +533,15 @@ function fetchHead(head) {
     gitExec(["fetch", "--quiet", "--no-tags", remote(), head]);
   } catch (error) {
     throw new Error(`git fetch of the Release pull request's head ${head} failed with exit code ${error.status}`);
+  }
+}
+
+/** The remote's `git ls-remote` line for the Release branch. Its error leaves out the command line, which holds the remote. */
+function remoteHeadLine() {
+  try {
+    return gitExec(["ls-remote", remote(), `refs/heads/${RELEASE_BRANCH}`]);
+  } catch (error) {
+    throw new Error(`git ls-remote of ${RELEASE_BRANCH} failed with exit code ${error.status}`);
   }
 }
 
@@ -646,14 +668,15 @@ function pushEditSet(outDir, agentDir, { pull, commits, comments, stable }) {
 }
 
 /**
- * After a failed lease, the branch moved under the run: reads the Release pull request again and keeps what `movedRun`
- * keeps against the Release commit it has now.
+ * After a failed lease on `commits.head`: asks the remote that refused the push where the branch is now
+ * (`movedHeadAfterLease`), and keeps what `movedRun` keeps against the Release commit there; nothing when the remote
+ * shows no move.
  */
-function leaseFailedRun(outDir, agentDir, agent) {
+function leaseFailedRun(outDir, agentDir, { pull, commits, agent }) {
   notice(`release prep: ${RELEASE_BRANCH} moved since this run read it, so nothing was pushed`);
-  const pull = openReleasePull(gh);
-  if (pull === null) return notice("release prep: no Release pull request is open now, so no edit set is kept");
-  movedRun(outDir, agentDir, { pull, comments: statusComments(gh, pull), agent });
+  const head = movedHeadAfterLease(remoteHeadLine(), commits.head);
+  if (head === null) return notice(`release prep: the remote shows ${RELEASE_BRANCH} at no other commit than ${commits.head}, so no edit set is kept`);
+  movedRun(outDir, agentDir, { pull: { ...pull, headRefOid: head }, comments: statusComments(gh, pull), agent });
 }
 
 /** Writes the status comment of a run that found a commit by someone else on top of the Release commit, and pushes nothing. */
@@ -716,7 +739,7 @@ function headRun(outDir, agentDir, { pull, comments, agent }) {
   sameWatermark(agent.watermark, commits.watermark);
   if (checked.kind === "needs-full") return needsFullRun(outDir, pull, comments);
   if (agentDir === undefined) throw new Error("usage: node scripts/release/prep/push.mjs <out-dir> <agent-dir>");
-  if (!pushEditSet(outDir, agentDir, { pull, commits, comments, stable: pushStable(agent.stable, () => npmStable(run)) })) leaseFailedRun(outDir, agentDir, agent);
+  if (!pushEditSet(outDir, agentDir, { pull, commits, comments, stable: pushStable(agent.stable, () => npmStable(run)) })) leaseFailedRun(outDir, agentDir, { pull, commits, agent });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

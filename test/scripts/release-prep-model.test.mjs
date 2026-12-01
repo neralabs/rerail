@@ -247,6 +247,13 @@ describe("withDroppedPrevious", () => {
     expect(withDroppedPrevious("## Needs you\n\n- one\n", refused)).toBe(`## Needs you\n\n- one\n${line}\n`);
   });
 
+  it("puts the lines in place of the skill's line saying there is nothing, when that is all the section holds", () => {
+    const status = "## Needs you\n\n- Nothing from the run's checks.\n\n## Changes this run\n\n- none\n";
+    expect(withDroppedPrevious(status, refused)).toBe(`## Needs you\n\n${line}\n\n## Changes this run\n\n- none\n`);
+    expect(withDroppedPrevious("## Needs you\n\n- Nothing from the run's checks.\n", refused)).toBe(`## Needs you\n\n${line}\n`);
+    expect(withDroppedPrevious("## Needs you\n\n- one\n- Nothing from the run's checks.\n", refused)).toContain("- Nothing from the run's checks.");
+  });
+
   it("leaves the status as it is with nothing dropped, and ignores an entry with no reason", () => {
     expect(withDroppedPrevious("s\n", [])).toBe("s\n");
     expect(withDroppedPrevious("s\n", [{ path: "x" }, null])).toBe("s\n");
