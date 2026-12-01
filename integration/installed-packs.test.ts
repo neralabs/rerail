@@ -176,14 +176,19 @@ function publishedManifest(spec: string): Manifest | undefined {
   }
 }
 
-/** The lines set-up prints under "Rule packs set-up could not use:", one per pack, grouped by problem. */
-function unusable(stdout: string): string[] {
+/**
+ * The packs set-up names under "Rule packs set-up could not use:", one line per pack, grouped by problem, and how many
+ * more its closing "…and N more." line counts when there were more than it shows.
+ */
+function unusable(stdout: string): { shown: string[]; more: number } {
   const lines = stdout.split("\n");
   const heading = lines.indexOf("  Rule packs set-up could not use:");
-  if (heading < 0) return [];
+  if (heading < 0) return { shown: [], more: 0 };
   const block = lines.slice(heading + 1);
   const end = block.findIndex(line => !line.startsWith("    "));
-  return (end < 0 ? block : block.slice(0, end)).map(line => line.trim());
+  const shown = (end < 0 ? block : block.slice(0, end)).map(line => line.trim());
+  const more = /^…and (\d+) more\.$/u.exec(shown.at(-1) ?? "");
+  return more === null ? { shown, more: 0 } : { shown: shown.slice(0, -1), more: Number(more[1]) };
 }
 
 interface RepositoryRules {
@@ -220,11 +225,12 @@ describe.skipIf(!NPM)("rule packs installed from npm", { timeout: NPM_TIMEOUT_MS
     // A TypeScript project: the TypeScript pack fits its dependency, complexity its *.ts source, and JavaScript its
     // source too, holding eslint-eqeqeq, which the pack starts off and the lint config turns on. Every published pack
     // loads; a listed pack never released yet (neverReleasedUnusable) is named as not published, or, published by hand
-    // for the next release's core, as needing a newer Rerail.
+    // for the next release's core, as needing a newer Rerail: the first few by name and the rest counted.
     for (const id of ["javascript", "typescript", "complexity"]) expect(confirm.stdout).toMatch(new RegExp(`--packs \\S*\\b${id}@\\d+\\.\\d+\\.\\d+`, "u"));
     const expected = neverReleasedUnusable();
-    expect(unusable(confirm.stdout)).toHaveLength(expected.length);
-    expect(unusable(confirm.stdout)).toEqual(expect.arrayContaining(expected));
+    const { shown, more } = unusable(confirm.stdout);
+    expect(shown.length + more).toBe(expected.length);
+    expect(expected).toEqual(expect.arrayContaining(shown));
     expect(confirm.stdout).toContain("eslint-eqeqeq starts on");
     expect(existsSync(join(home, "packs", "package.json"))).toBe(false);
 
