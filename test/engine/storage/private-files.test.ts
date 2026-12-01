@@ -46,6 +46,14 @@ describe.skipIf(process.platform === "win32")("what Rerail keeps private", () =>
     expect(await mode(join(home, "untaken-events"))).toBe(0o700);
   });
 
+  it("is the folder of the rules created by you written in .rerail, kept private as the home is made", async () => {
+    const home = join(await temporaryDirectory(), "home");
+    await mkdir(join(home, "created-rules"), { recursive: true });
+    await chmod(join(home, "created-rules"), 0o755);
+    makeRerailHome(home);
+    expect(await mode(join(home, "created-rules"))).toBe(0o700);
+  });
+
   it("is a folder kept private on every call, made or not, since a chmod starts no program", async () => {
     const folder = join(await temporaryDirectory(), "tokens");
     await mkdir(folder);
@@ -147,6 +155,19 @@ describe.skipIf(process.platform === "win32")("what Rerail keeps private", () =>
     openRerailDatabase(path).$client.close();
     expect(await mode(path)).toBe(0o600);
     expect(await mode(`${path}.pre-update`)).toBe(0o600);
+  });
+
+  it("is a Rerail home a person made with mkdir, with the private files in it, once a writer opens its database there", async () => {
+    const home = join(await temporaryDirectory(), "home");
+    const createdRules = join(home, "created-rules");
+    await mkdir(createdRules, { recursive: true });
+    for (const folder of [home, createdRules]) await chmod(folder, 0o755);
+    await writeFile(join(home, "daemon.json"), "{}");
+    await chmod(join(home, "daemon.json"), 0o644);
+
+    openRerailDatabase(join(home, "rerail.sqlite")).$client.close();
+
+    expect(await Promise.all([home, createdRules, join(home, "daemon.json")].map(mode))).toEqual([0o700, 0o700, 0o600]);
   });
 
   it("keeps the locks a connection in this process holds while it tightens that database", async () => {

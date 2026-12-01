@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { eq } from "drizzle-orm";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -28,6 +28,7 @@ import { runRuleDraftCommand, type RuleDraftReport } from "../../src/cli/rule-dr
 import { BLOCK_STEERS_NOTE } from "../../src/engine/index.js";
 import { installPack, installPackDirectory, withOlderTokenRule } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
+import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder, symlinkOrSkip } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
@@ -947,6 +948,25 @@ describe("rerail rules add", () => {
       setUp: true,
       repository: [{ id: "acme:no-console-log", kind: "library_rule", folder: "", on: true }],
     });
+  });
+
+  it("keeps a Rerail home a person made with mkdir private, as a daemon start keeps it", async ({ skip }) => {
+    skip(!POSIX_MODES, NO_POSIX_MODES);
+    const repo = await repository();
+    const file = writeDraft(repo, { kind: "code", rule: noConsolePolicy() });
+    const root = await mkdtemp(join(tmpdir(), "rerail-rule-draft-home-"));
+    directories.push(root);
+    const home = join(root, "home");
+    mkdirSync(home);
+    chmodSync(home, 0o755);
+    vi.stubEnv("RERAIL_HOME", home);
+    try {
+      expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(statSync(home).mode & 0o777).toBe(0o700);
   });
 
   it("refuses a rule without a title, which rules test reports as what rules add would refuse", async () => {

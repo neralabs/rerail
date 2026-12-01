@@ -9,7 +9,7 @@ import { RERAIL_BASELINE_SCHEMA_STATEMENTS } from "./baseline-schema.js";
 import { RERAIL_SCHEMA_STATEMENTS } from "./schema-sql.generated.js";
 import { enableWal } from "./sqlite-wal.js";
 import { defaultRerailHome, RERAIL_DATABASE_FILE } from "./rerail-home.js";
-import { keepFilesPrivate } from "./private-files.js";
+import { keepFilesPrivate, keepRerailHomeFilesPrivate, makeRerailHomeFolder, type PrivateMachine } from "./private-files.js";
 import { apartFromLockWaits } from "./write-lock-wait.js";
 
 export type RerailDatabase = BetterSQLite3Database<typeof schema> & { readonly $client: Database.Database };
@@ -19,6 +19,8 @@ export interface OpenRerailDatabaseOptions {
   readonly?: boolean;
   /** The migration steps a writable open runs: this build's (`RERAIL_MIGRATIONS`) unless a test passes its own. */
   migrations?: readonly Migration[];
+  /** The system a writable open keeps the Rerail home holding the file private on (`makeRerailHomeFolder`); tests pass their own. */
+  machine?: PrivateMachine;
 }
 
 export { RERAIL_DATABASE_FILE };
@@ -245,7 +247,10 @@ function checkedStamp(database: RerailDatabase, path: string, supported: number)
 
 /**
  * Open the Rerail database, creating the directory, file, and schema as needed.
- * Writers own the file mode (0600) and directory mode (0700) they create.
+ * Writers own the file mode (0600) and directory mode (0700) they create. The folder holding the file is the Rerail
+ * home, and a writable open keeps it private as a daemon start does (`makeRerailHome`), so every command that writes
+ * the home with no daemon running tightens a home a person made with `mkdir`: the folder before it connects, with its
+ * ACL on Windows when the open made it, and the home's private files once the file's stamp is checked.
  *
  * `PRAGMA user_version` holds the file's compatibility floor. A file stamped by a newer Rerail, a file with
  * tables or a stamp no Rerail wrote, a file from before the migration baseline, and a file that is not SQLite at
@@ -267,6 +272,7 @@ export function openRerailDatabase(path: string, options: OpenRerailDatabaseOpti
   const readonly = options.readonly === true;
   const migrations = options.migrations ?? RERAIL_MIGRATIONS;
   const supported = schemaVersionOf(migrations);
+  if (!readonly) makeRerailHomeFolder(dirname(path), options.machine);
   const database = openChecked(path, readonly, migrations, supported);
   if (!readonly) return database;
   let upgrade: string | undefined;
@@ -396,12 +402,16 @@ function openChecked(path: string, readonly: boolean, migrations: readonly Migra
   return database;
 }
 
-/** A writable open checks the stamp before it sets the file mode or switches the journal to WAL. */
+/**
+ * A writable open checks the stamp before it sets the file mode or switches the journal to WAL, and before it keeps
+ * the home's private files private, the file among them: a file it refuses keeps its mode.
+ */
 function checkBeforeWriting(database: RerailDatabase, path: string, supported: number): void {
   // A plain read: the WAL switch cannot run inside a transaction, so the stamp is read again under the lock.
   const refusal = schemaRefusal(path, schemaStamp(database), supported);
   if (refusal !== undefined) throw new Error(refusal);
   prepareWriter(database, path);
+  keepRerailHomeFilesPrivate(dirname(path));
 }
 
 /**

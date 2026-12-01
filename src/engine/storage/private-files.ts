@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   CLAUDE_STATUS_DATABASE_FILE,
+  CREATED_RULES_FOLDER,
   DAEMON_ACCESS_TOKEN_FILE,
   DAEMON_LOG_FILE,
   DAEMON_STATE_FILE,
@@ -259,7 +260,7 @@ export async function openToOthers(path: string, reader: AccessReader = {}): Pro
  * missing, a symlink, another user's, or neither a folder nor a regular file is left alone. Windows has no such modes;
  * there the folder's ACL does this ({@link keepFolderPrivate}).
  */
-function keepPrivate(path: string): void {
+export function keepPrivate(path: string): void {
   const stats = ownStats(path);
   if (stats === undefined || (stats.mode & 0o077) === 0) return;
   if (stats.isDirectory()) chmodSync(path, 0o700);
@@ -320,19 +321,33 @@ export function keepFilesPrivate(folder: string, prefixes: readonly string[]): v
  * What the Rerail home holds that is the person's alone: the database and its WAL, journal and pre-update copies
  * (`rerail.sqlite*`), the coding-agent recovery database (`harness.sqlite*`), the daemon's state, capability and log,
  * the Claude Code status lines it keeps (`status/`), the events hooks left while the daemon did not read
- * (`untaken-events/`), and the remote sink's configuration, tokens, outbox and machine id (`remote.json`,
- * `remote-tokens/`, `remote-outbox.sqlite*`, `machine-id`).
+ * (`untaken-events/`), the files of the rules created by you written in `.rerail` (`created-rules/`), and the remote
+ * sink's configuration, tokens, outbox and machine id (`remote.json`, `remote-tokens/`, `remote-outbox.sqlite*`,
+ * `machine-id`).
  */
 const PRIVATE_HOME_FILES: readonly string[] = [RERAIL_DATABASE_FILE, CLAUDE_STATUS_DATABASE_FILE, DAEMON_STATE_FILE, DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE,
-  STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR, REMOTE_CONFIG_FILE, REMOTE_TOKENS_FOLDER, REMOTE_OUTBOX_FILE, MACHINE_ID_FILE];
+  STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR, CREATED_RULES_FOLDER, REMOTE_CONFIG_FILE, REMOTE_TOKENS_FOLDER, REMOTE_OUTBOX_FILE, MACHINE_ID_FILE];
 
 /**
  * Creates the Rerail home (`0700`) when absent, and keeps it and the private files in it private
- * ({@link keepFolderPrivate}, {@link keepFilesPrivate}). On Windows a home it creates gets its ACL, which everything
- * later written in it inherits; the daemon launch repairs one an earlier release made.
+ * ({@link makeRerailHomeFolder}, {@link keepRerailHomeFilesPrivate}). On Windows a home it creates gets its ACL, which
+ * everything later written in it inherits; the daemon launch repairs one an earlier release made.
  */
 export function makeRerailHome(home: string, machine: PrivateMachine = {}): void {
+  makeRerailHomeFolder(home, machine);
+  keepRerailHomeFilesPrivate(home);
+}
+
+/**
+ * The folder half of {@link makeRerailHome}: creates the Rerail home (`0700`) when absent and keeps the folder itself
+ * private ({@link keepFolderPrivate}), with its ACL on Windows when this call made it. It changes no file in it.
+ */
+export function makeRerailHomeFolder(home: string, machine: PrivateMachine = {}): void {
   const created = mkdirSync(home, { recursive: true, mode: 0o700 });
   keepFolderPrivate(home, { ...machine, made: created !== undefined });
+}
+
+/** The files half of {@link makeRerailHome}: each file and folder of `home` that is the person's alone, kept private. */
+export function keepRerailHomeFilesPrivate(home: string): void {
   keepFilesPrivate(home, PRIVATE_HOME_FILES);
 }

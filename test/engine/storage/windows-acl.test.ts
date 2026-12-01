@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withHomeLock } from "../../../src/engine/native/file-lock.js";
+import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { makeLedgerFolder } from "../../../src/engine/storage/ledger-paths.js";
 import { keepFolderPrivate, keepFoundFolderPrivate, makeRerailHome, openToOthers } from "../../../src/engine/storage/private-files.js";
 import {
@@ -238,6 +239,16 @@ describe("an owner-only ACL on Windows", () => {
     await withHomeLock(home, lock, async () => undefined);
     expect(acl.restricted).toEqual([[home, true]]);
     await withHomeLock(home, lock, async () => undefined);
+    expect(acl.restricted).toHaveLength(1);
+  });
+
+  it("goes on a Rerail home a command's database open makes first, as `rerail rules add` with no home yet does", async () => {
+    const home = join(await temporaryRoot(), "rerail-home");
+    const acl = recordingAcl();
+    const machine = { acl, platform: "win32" as const, profile: ELSEWHERE };
+    openRerailDatabase(join(home, "rerail.sqlite"), { machine }).$client.close();
+    expect(acl.restricted).toEqual([[home, true]]);
+    openRerailDatabase(join(home, "rerail.sqlite"), { machine }).$client.close();
     expect(acl.restricted).toHaveLength(1);
   });
 

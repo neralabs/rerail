@@ -219,6 +219,21 @@ describe("rerail scrub", () => {
     expect(await runScrubCommand([], () => "usage")).toBe(0);
     expect(readFileSync(outside, "utf8")).toBe(line);
   });
+
+  it("keeps a Rerail home a person made with mkdir private, as a daemon start keeps it", async ({ skip }) => {
+    skip(!POSIX_MODES, NO_POSIX_MODES);
+    const home = join(await temporaryRoot(), "home");
+    mkdirSync(home);
+    openRerailDatabase(join(home, "rerail.sqlite")).$client.close();
+    // After the database is made: making it tightens the home too.
+    chmodSync(home, 0o755);
+    vi.stubEnv("RERAIL_HOME", home);
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+    expect(statSync(home).mode & 0o777).toBe(0o700);
+  });
 });
 
 /** A Rerail home recording one checkout, with an event that holds a token earlier builds stored. */
