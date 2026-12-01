@@ -4,6 +4,8 @@ Status: decided (2026-11-29), by the user's plan for the dead-code program's sta
 reads the stage's rows from its files' memo entries). It amends 0709 (a stage is cut with everything below it, and the
 program left keeps its own copy of those rules).
 
+Amended by 0747: a cross-file relation below the stage that the program reads is handed on as one of its exports.
+
 ## Intro
 
 0709 cuts a stage from a program: the staged relations and every relation below them, run first, as a phase. The

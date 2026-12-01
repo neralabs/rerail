@@ -3154,6 +3154,44 @@ hit(n, c) :- kind(n, "call"), sup(_, c), defs(_, c).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A cross-file relation below a staged one that the program reads too is handed on by the stage (decision 0747):
+/// `reach` is under `deep`, and `pair` reads both. Derived by the stage alone, the program reads the stage's `reach`
+/// instead of deriving it again, as each of the typing program's five stages and the program derived points-to's solver.
+#[test]
+fn a_cross_file_relation_the_program_reads_below_a_staged_one_is_handed_on() {
+    const PROGRAM: &str = r#"
+.decl defs(d: doc, x: symbol)
+defs(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl calls_in(d: doc, y: symbol)
+calls_in(d, y) :- kind(n, "call"), field(n, "function", i), text(i, y), docof(n, d).
+.decl reach(x: symbol, y: symbol) cross_file
+reach(x, y) :- defs(d, x), calls_in(d, y).
+reach(x, z) :- reach(x, y), defs(d, y), calls_in(d, z).
+.decl deep(x: symbol) staged
+deep(x) :- reach(x, y), reach(y, x).
+.decl pair(x: symbol, y: symbol) cross_file
+pair(x, y) :- reach(x, y), deep(x).
+.output pair
+"#;
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("hand-cross");
+    let _ = std::fs::remove_dir_all(&dir);
+    let names = ["a", "b", "c", "d", "e"];
+    for (i, x) in names.iter().enumerate() {
+        let to = dir.join("ws").join(format!("m{i}.py"));
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, format!("def {x}():\n    pass\n\n{}()\n", names[(i + 1) % names.len()])).unwrap();
+    }
+    crate::install_store_functions();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let deciding = crate::code_rule_dsl::logic::profile::Deciding::open();
+    super::run(PROGRAM, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let staging: Vec<String> = deciding.close().into_iter().map(|d| format!("{d:?}")).filter(|d| d.contains("staging") && d.contains("probes")).collect();
+    let pairs = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("pair").map(|r| r.shown()).unwrap_or_default().len();
+    assert_eq!(pairs, names.len() * names.len(), "every name reaches every name on the cycle");
+    assert!(staging.iter().any(|d| d.contains("1 staged, 1 handed on (reach)")), "{staging:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A relation of constants is no file's rows: `hook("a")` binds the same value in every file, so a probe of `defs`' read
 /// keyed by it alone held every file's calls with every hook (`internal_dead_code`'s `reach_edges`, its `decl_class`
 /// probe keyed by `constructor_hook(n)`: 4.4 M rows over `all`, each chunk the same). The read is read whole.
