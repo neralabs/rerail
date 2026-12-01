@@ -1,8 +1,15 @@
-import { mkdtemp } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, realpath } from "node:fs/promises";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
+import { queryObjects } from "node:v8";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import type { RerailDaemon } from "../../src/daemon/index.js";
+import { DeliveryWait } from "../../src/daemon/delivery-wait.js";
 import { NativeSessionServer } from "../../src/daemon/native-session-server.js";
 import { NativeSessionClient } from "../../src/harness/index.js";
 import { RerailRuntime, SqliteSessionReader } from "../../src/runtime/index.js";
@@ -10,6 +17,8 @@ import { CodeRuleBridge, RepositoryWorktreeWalks, SqliteAuditStore } from "../..
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../support/native-daemon.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
+
+const run = promisify(execFile);
 
 describe("NativeSessionServer request boundary", () => {
   let root: string | undefined;
@@ -643,4 +652,144 @@ describe("native sessions at rest", () => {
     });
     expect(held.aborted).toBe(true);
   }, 30_000);
+
+  /** A daemon of `prefix`'s own checkout, and a session there whose `await-deliveries` it holds now. */
+  async function heldAsk(prefix: string): Promise<{ daemon: RerailDaemon; asking: Promise<Response> }> {
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const root = await mkdtemp(join(tmpdir(), prefix));
+    directories.push(root);
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    startTestRepository(root);
+    const daemon = await startNativeTestDaemon(root);
+    const asked = Promise.withResolvers<void>();
+    const handle: (this: NativeSessionServer, input: unknown, signal?: AbortSignal) => Promise<unknown> = NativeSessionServer.prototype.handle;
+    vi.spyOn(NativeSessionServer.prototype, "handle").mockImplementation(function (this: NativeSessionServer, input: unknown, signal?: AbortSignal) {
+      if (z.object({ operation: z.literal("await-deliveries") }).safeParse(input).success) asked.resolve();
+      return handle.call(this, input, signal);
+    });
+    const send = (body: object): Promise<Response> => fetch(new URL("/native/session", daemon.url), {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-rerail-access": daemon.state().accessToken!, authorization: `Bearer ${daemon.state().nativeToken!}` },
+      body: JSON.stringify({ workspaceRoot: root, sessionId: "held", host: "pi", ...body }),
+    });
+    expect((await send({ operation: "initialize", entries: [], input: { cwd: root, modelPath: resolve("model"), rules: [] } })).status).toBe(200);
+    expect((await send({ operation: "poll" })).status).toBe(200);
+    const asking = send({ operation: "await-deliveries" });
+    await asked.promise;
+    return { daemon, asking };
+  }
+
+  it("have the system probe the connection of a held ask, so a client that left with no close still ends it", async () => {
+    // Each probe the daemon's own end of a connection asks for: the system's keepalive, and after how long.
+    const asked: Array<{ local: string; args: Parameters<Socket["setKeepAlive"]> }> = [];
+    const setKeepAlive = Socket.prototype.setKeepAlive;
+    vi.spyOn(Socket.prototype, "setKeepAlive").mockImplementation(function (this: Socket, ...args: Parameters<Socket["setKeepAlive"]>) {
+      asked.push({ local: String(this.localPort), args });
+      return setKeepAlive.apply(this, args);
+    });
+    const { daemon, asking } = await heldAsk("rerail-native-probed-");
+    // The daemon's own ends: the client's fetch probes its ends too, from ports of its own.
+    const probes = asked.filter(({ local }) => local === new URL(daemon.url).port).map(({ args }) => args);
+
+    // Every connection the session opened, the held ask's last, is probed after a quiet shorter than a lease, so a
+    // session whose client vanished is released, never kept.
+    expect(probes.length).toBeGreaterThanOrEqual(3);
+    expect(probes.every(([enable, after]) => enable === true && typeof after === "number" && after > 0 && after < 60_000)).toBe(true);
+    await daemon.close();
+    await Promise.allSettled([asking]);
+  }, 30_000);
+
+  it("end the ask the daemon holds for a session when the daemon closes", async () => {
+    const { daemon, asking } = await heldAsk("rerail-native-closed-");
+    const ended = asking.then(response => `answered ${response.status}`, () => "connection ended");
+
+    await daemon.close();
+
+    expect(await Promise.race([ended, delay(5_000).then(() => "still held")])).not.toBe("still held");
+  }, 30_000);
+});
+
+describe("a native session against a daemon process", () => {
+  let root: string | undefined;
+  let pid: number | undefined;
+
+  /** Whether process `id` still runs. */
+  const runs = (id: number): boolean => {
+    try {
+      process.kill(id, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  afterEach(async () => {
+    if (pid !== undefined && runs(pid)) process.kill(pid);
+    pid = undefined;
+    if (root !== undefined) await removeFolder(root);
+    root = undefined;
+  });
+
+  // The daemon a person starts, from the built CLI: its entry starts each read's Git in starter threads on Windows
+  // (daemon-entry.ts), which a daemon in the test's own process never does.
+  it("holds the session's ask, ends it when the daemon stops, and the daemon exits", async () => {
+    root = await realpath(await mkdtemp(join(tmpdir(), "rerail-native-process-")));
+    const home = join(root, "home");
+    const repo = join(root, "app");
+    await mkdir(repo, { recursive: true });
+    startTestRepository(repo, join(home, "rerail.sqlite"));
+    const env = { ...process.env, RERAIL_HOME: home, HOME: root, USERPROFILE: root, RERAIL_AUTOSTART: "0" };
+    const cli = resolve("dist", "cli", "cli.js");
+    await run(process.execPath, [cli, "daemon", "start", "--port", "0", "--workspace-root", repo], { cwd: repo, env });
+    const state = z.object({ pid: z.number(), url: z.string(), accessToken: z.string(), nativeToken: z.string() })
+      .parse(JSON.parse(await readFile(join(home, "daemon.json"), "utf8")));
+    pid = state.pid;
+    const send = (body: object): Promise<Response> => fetch(new URL("/native/session", state.url), {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-rerail-access": state.accessToken, authorization: `Bearer ${state.nativeToken}` },
+      body: JSON.stringify({ workspaceRoot: repo, sessionId: "process", host: "pi", ...body }),
+    });
+    expect((await send({ operation: "initialize", entries: [], input: { cwd: repo } })).status).toBe(200);
+    const polled = await send({ operation: "poll" });
+    expect(await polled.json()).toMatchObject({ waitForDeliveries: true });
+    const ended = send({ operation: "await-deliveries" }).then(response => `answered ${response.status}`, () => "connection ended");
+    expect(await Promise.race([ended, delay(1_000).then(() => "held")])).toBe("held");
+
+    await run(process.execPath, [cli, "daemon", "stop"], { cwd: repo, env });
+
+    expect(await Promise.race([ended, delay(10_000).then(() => "still held")])).not.toBe("still held");
+    const end = Date.now() + 30_000;
+    while (runs(state.pid) && Date.now() < end) await delay(100);
+    expect(runs(state.pid)).toBe(false);
+  }, 120_000);
+});
+
+describe("DeliveryWait", () => {
+  it("keeps nothing of an ask whose client went away", async () => {
+    const wait = new DeliveryWait();
+    wait.taking();
+    /** Promises alive after a full collection: an ask that keeps one keeps everything it reaches. */
+    const alive = (): number => queryObjects(Promise, { format: "count" });
+    const asks = async (count: number): Promise<void> => {
+      for (let index = 0; index < count; index += 1) {
+        const client = new AbortController();
+        const ask = wait.until(client.signal);
+        client.abort();
+        await ask;
+      }
+    };
+    await asks(100);
+    const before = alive();
+
+    await asks(2_000);
+
+    expect(wait.held).toBe(false);
+    expect(alive() - before).toBeLessThan(500);
+    // The wait still answers the asks held when the session gains a delivery.
+    const held = wait.until(undefined);
+    expect(wait.held).toBe(true);
+    wait.wake();
+    await held;
+    expect(wait.held).toBe(false);
+  });
 });
