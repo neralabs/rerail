@@ -337,11 +337,12 @@ fn persisted_image_round_trips_without_parsing() {
     // `_jsx_closing_tag_lt`, Patch 24's `_no_line_terminator_here`, Patch 28's
     // `_member_name_here`, Patch 29's `_template_escape_without_digits`, Patch 30's `using`
     // declarations, `grammars/tree-sitter-typescript/PATCHES.md`) renumbers them; so does the language's format 16
-    // table (its codes, from the grammar, decision 0631, and their numbering, by a corpus's counts: revision 5), and a
-    // change of format 16's layout (decision 0434) or of what its home holds (its auxiliary index, decision 0656).
+    // table (its codes, from the grammar, decision 0631, and their numbering, by a corpus's counts: revision 5), a
+    // change of format 16's layout (decision 0434) or of what its home holds (its auxiliary index, decision 0656), and
+    // of format 17's (AD-004 to AD-008), the run's default (17p, AD-010), made from format 16's home.
     assert_eq!(
         digest,
-        "7a5af35f41d747bf64e59f1f34fe3b9d04cd6d435a9180cd6a9a592d5f2f6ef5"
+        "f11d3bb14adbbf2cd7afae29b22c0b2c563e04e2876d447c9fa0b0fdc289f17c"
     );
 }
 
@@ -365,10 +366,10 @@ fn file_documents_persist_apart_and_are_checked() {
     assert_eq!(document.parent, 0);
     // The test embedder writes its program as well as copying it.
     assert_eq!(document.role, DocumentRole::Generated);
-    // The file's tape is its own tree alone: a format 16 tape of the host's nodes, nothing after it (a byte past a
-    // tape is refused).
+    // The file's tape is its own tree alone: a tape of the run's format of the host's nodes, nothing after it (a byte
+    // past a tape is refused).
     let primary = image.primary.to_bytes().unwrap();
-    assert!(super::resident::stored(&primary).is_ok(), "a format 16 tape");
+    assert!(super::resident::stored(&primary).is_ok(), "a stored tape");
     assert_eq!(TapeImage::from_bytes(&primary, &grammar).unwrap().node_count(), image.primary.node_count());
     let read = image.round_trip(&grammar).unwrap();
     assert_eq!(read.primary.to_bytes().unwrap(), primary);

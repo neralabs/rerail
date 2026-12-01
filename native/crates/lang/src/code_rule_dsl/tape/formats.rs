@@ -1,13 +1,13 @@
 //! Decision 0293: a document's tape through the one API (`rerail_tape_format::tape`), in the format the run stores
 //! (`RERAIL_TAPE`), read in place:
 //!
-//! - **16** (the default since 2026-11-17, 0156): format 16, written by every parser as it parses (the lean parsers'
+//! - **16**: format 16, written by every parser as it parses (the lean parsers'
 //!   writer, `lean`; a tree-sitter walk's ops, `TreeOps`; simdjson's events); the store keeps it, and a load reads it
 //!   as stored;
 //! - **16z**: format 16 in fixed LZ4 blocks, a block decoded where a read falls in it;
-//! - **17**, **17p**, **17l**, **17b** (AD-002 to AD-009): format 17's groups, a 64-byte line each, read in place,
-//!   holding each node's place (p), its line groups (l), both (17) or neither (b). Its home is made from the
-//!   writer's format 16 home (`written_16`), until a writer writes it directly.
+//! - **17**, **17p** (the default since 2026-12-01, AD-010), **17l**, **17b** (AD-002 to AD-009): format 17's groups, a
+//!   64-byte line each, read in place, holding each node's place (p), its line groups (l), both (17) or neither (b).
+//!   Its home is made from the writer's format 16 home (`written_16`), until a writer writes it directly.
 //!
 //! Every language has its table, made from its grammar (decision 0631). A node whose code the table lacks, or past
 //! format 16's bounds, is an error: there is no other format to keep (format 15 is removed, 0631).
@@ -49,18 +49,18 @@ impl Format {
     /// 17: format 17 with its places and line groups.
     pub const F17_ALL: Format = Format::F17(f16::g17::Holds { places: true, lines: true });
 
-    /// `RERAIL_TAPE`: `16` (the default since the user took 0156, 2026-11-17) or `16z`. Another value stops the run,
-    /// so a measurement never reads a format it did not ask for.
+    /// `RERAIL_TAPE`: `17p` (the default since 2026-12-01, AD-010), `17`, `17l`, `17b`, `16` or `16z`. Another value
+    /// stops the run, so a measurement never reads a format it did not ask for.
     pub fn of_run() -> Format {
         #[cfg(any(test, feature = "test-hooks"))]
         if let Some(format) = AS_RUN.with(std::cell::Cell::get) {
             return format;
         }
         rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_TAPE").as_deref() {
-            Err(_) | Ok("" | "16") => Format::F16,
+            Ok("16") => Format::F16,
             Ok("16z") => Format::F16Z,
             Ok("17") => Format::F17_ALL,
-            Ok("17p") => Format::F17P,
+            Err(_) | Ok("" | "17p") => Format::F17P,
             Ok("17l") => Format::F17(f16::g17::Holds { places: false, lines: true }),
             Ok("17b") => Format::F17(f16::g17::Holds { places: false, lines: false }),
             Ok(other) => panic!("RERAIL_TAPE={other}: the formats are 16, 16z, 17, 17p, 17l and 17b (format 15 is removed, decision 0631)"),
