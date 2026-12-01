@@ -58,7 +58,7 @@ UKL_DEFINE_KERNEL(classes, class_2,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -108,7 +108,7 @@ UKL_DEFINE_KERNEL(classes, class_3,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -155,7 +155,7 @@ UKL_DEFINE_KERNEL(classes, class_4,
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -199,7 +199,7 @@ UKL_DEFINE_KERNEL(classes, class_5,
         cp_count(ctl, 2u, live, lane __UKL_ARGS);
         cp_emit(&parts[1], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -245,7 +245,7 @@ UKL_DEFINE_KERNEL(classes, class_15,
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -294,7 +294,7 @@ UKL_DEFINE_KERNEL(classes, class_16,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -342,7 +342,7 @@ UKL_DEFINE_KERNEL(classes, class_17,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -389,7 +389,7 @@ UKL_DEFINE_KERNEL(classes, class_24,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -439,7 +439,7 @@ UKL_DEFINE_KERNEL(classes, class_25,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -487,7 +487,7 @@ UKL_DEFINE_KERNEL(classes, class_26,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -545,7 +545,7 @@ UKL_DEFINE_KERNEL(classes, class_29,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -609,7 +609,7 @@ UKL_DEFINE_KERNEL(classes, class_30,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -679,7 +679,7 @@ UKL_DEFINE_KERNEL(classes, class_31,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 6u, l);
+    cp_finish(ctl, q, phase, 6u, l);
 }
 #endif
 
@@ -735,7 +735,7 @@ UKL_DEFINE_KERNEL(classes, class_32,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -794,7 +794,7 @@ UKL_DEFINE_KERNEL(classes, class_33,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -856,7 +856,7 @@ UKL_DEFINE_KERNEL(classes, class_34,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -918,7 +918,7 @@ UKL_DEFINE_KERNEL(classes, class_35,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -986,7 +986,7 @@ UKL_DEFINE_KERNEL(classes, class_36,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 6u, l);
+    cp_finish(ctl, q, phase, 6u, l);
 }
 #endif
 
@@ -1060,7 +1060,7 @@ UKL_DEFINE_KERNEL(classes, class_37,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 7u, l);
+    cp_finish(ctl, q, phase, 7u, l);
 }
 #endif
 
@@ -1119,7 +1119,7 @@ UKL_DEFINE_KERNEL(classes, class_38,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -1195,7 +1195,7 @@ UKL_DEFINE_KERNEL(classes, class_39,
         cp_count(ctl, 8u, live, lane __UKL_ARGS);
         cp_emit(&parts[7], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 7u, l);
+    cp_finish(ctl, q, phase, 7u, l);
 }
 #endif
 
@@ -1251,7 +1251,7 @@ UKL_DEFINE_KERNEL(classes, class_40,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -1301,7 +1301,7 @@ UKL_DEFINE_KERNEL(classes, class_41,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -1354,7 +1354,7 @@ UKL_DEFINE_KERNEL(classes, class_42,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -1406,7 +1406,7 @@ UKL_DEFINE_KERNEL(classes, class_43,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -1462,7 +1462,7 @@ UKL_DEFINE_KERNEL(classes, class_44,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -1511,7 +1511,7 @@ UKL_DEFINE_KERNEL(classes, class_45,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -1558,7 +1558,7 @@ UKL_DEFINE_KERNEL(classes, class_46,
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -1608,7 +1608,7 @@ UKL_DEFINE_KERNEL(classes, class_47,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -1658,7 +1658,7 @@ UKL_DEFINE_KERNEL(classes, class_48,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -1714,7 +1714,7 @@ UKL_DEFINE_KERNEL(classes, class_49,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -1767,7 +1767,7 @@ UKL_DEFINE_KERNEL(classes, class_50,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -1823,7 +1823,7 @@ UKL_DEFINE_KERNEL(classes, class_51,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -1875,7 +1875,7 @@ UKL_DEFINE_KERNEL(classes, class_52,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -1930,7 +1930,7 @@ UKL_DEFINE_KERNEL(classes, class_53,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -1979,7 +1979,7 @@ UKL_DEFINE_KERNEL(classes, class_54,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -2031,7 +2031,7 @@ UKL_DEFINE_KERNEL(classes, class_55,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -2084,7 +2084,7 @@ UKL_DEFINE_KERNEL(classes, class_56,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -2134,7 +2134,7 @@ UKL_DEFINE_KERNEL(classes, class_57,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -2180,7 +2180,7 @@ UKL_DEFINE_KERNEL(classes, class_58,
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -2229,7 +2229,7 @@ UKL_DEFINE_KERNEL(classes, class_59,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -2278,7 +2278,7 @@ UKL_DEFINE_KERNEL(classes, class_60,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -2330,7 +2330,7 @@ UKL_DEFINE_KERNEL(classes, class_61,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -2385,7 +2385,7 @@ UKL_DEFINE_KERNEL(classes, class_62,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -2434,7 +2434,7 @@ UKL_DEFINE_KERNEL(classes, class_63,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -2487,7 +2487,7 @@ UKL_DEFINE_KERNEL(classes, class_64,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -2543,7 +2543,7 @@ UKL_DEFINE_KERNEL(classes, class_65,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -2602,7 +2602,7 @@ UKL_DEFINE_KERNEL(classes, class_66,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -2661,7 +2661,7 @@ UKL_DEFINE_KERNEL(classes, class_67,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -2713,7 +2713,7 @@ UKL_DEFINE_KERNEL(classes, class_68,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -2772,7 +2772,7 @@ UKL_DEFINE_KERNEL(classes, class_69,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -2825,7 +2825,7 @@ UKL_DEFINE_KERNEL(classes, class_70,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -2880,7 +2880,7 @@ UKL_DEFINE_KERNEL(classes, class_71,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -2945,7 +2945,7 @@ UKL_DEFINE_KERNEL(classes, class_72,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -3010,7 +3010,7 @@ UKL_DEFINE_KERNEL(classes, class_73,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -3060,7 +3060,7 @@ UKL_DEFINE_KERNEL(classes, class_74,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3113,7 +3113,7 @@ UKL_DEFINE_KERNEL(classes, class_75,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3163,7 +3163,7 @@ UKL_DEFINE_KERNEL(classes, class_76,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3219,7 +3219,7 @@ UKL_DEFINE_KERNEL(classes, class_77,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3264,7 +3264,7 @@ UKL_DEFINE_KERNEL(classes, class_78,
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3315,7 +3315,7 @@ UKL_DEFINE_KERNEL(classes, class_79,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3368,7 +3368,7 @@ UKL_DEFINE_KERNEL(classes, class_80,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3420,7 +3420,7 @@ UKL_DEFINE_KERNEL(classes, class_81,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3477,7 +3477,7 @@ UKL_DEFINE_KERNEL(classes, class_82,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -3527,7 +3527,7 @@ UKL_DEFINE_KERNEL(classes, class_83,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3580,7 +3580,7 @@ UKL_DEFINE_KERNEL(classes, class_84,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -3631,7 +3631,7 @@ UKL_DEFINE_KERNEL(classes, class_85,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -3684,7 +3684,7 @@ UKL_DEFINE_KERNEL(classes, class_86,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3737,7 +3737,7 @@ UKL_DEFINE_KERNEL(classes, class_87,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3790,7 +3790,7 @@ UKL_DEFINE_KERNEL(classes, class_88,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3843,7 +3843,7 @@ UKL_DEFINE_KERNEL(classes, class_89,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3891,7 +3891,7 @@ UKL_DEFINE_KERNEL(classes, class_90,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -3944,7 +3944,7 @@ UKL_DEFINE_KERNEL(classes, class_91,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -4002,7 +4002,7 @@ UKL_DEFINE_KERNEL(classes, class_92,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -4055,7 +4055,7 @@ UKL_DEFINE_KERNEL(classes, class_93,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -4106,7 +4106,7 @@ UKL_DEFINE_KERNEL(classes, class_94,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -4156,7 +4156,7 @@ UKL_DEFINE_KERNEL(classes, class_95,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -4204,7 +4204,7 @@ UKL_DEFINE_KERNEL(classes, class_96,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -4269,7 +4269,7 @@ UKL_DEFINE_KERNEL(classes, class_97,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -4328,7 +4328,7 @@ UKL_DEFINE_KERNEL(classes, class_98,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -4387,7 +4387,7 @@ UKL_DEFINE_KERNEL(classes, class_102,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -4433,7 +4433,7 @@ UKL_DEFINE_KERNEL(classes, class_103,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -4487,7 +4487,7 @@ UKL_DEFINE_KERNEL(classes, class_106,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -4537,7 +4537,7 @@ UKL_DEFINE_KERNEL(classes, class_107,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -4597,7 +4597,7 @@ UKL_DEFINE_KERNEL(classes, class_108,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -4653,7 +4653,7 @@ UKL_DEFINE_KERNEL(classes, class_109,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -4706,7 +4706,7 @@ UKL_DEFINE_KERNEL(classes, class_111,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -4756,7 +4756,7 @@ UKL_DEFINE_KERNEL(classes, class_112,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -4815,7 +4815,7 @@ UKL_DEFINE_KERNEL(classes, class_114,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -4865,7 +4865,7 @@ UKL_DEFINE_KERNEL(classes, class_115,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -4927,7 +4927,7 @@ UKL_DEFINE_KERNEL(classes, class_116,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -4985,7 +4985,7 @@ UKL_DEFINE_KERNEL(classes, class_117,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5046,7 +5046,7 @@ UKL_DEFINE_KERNEL(classes, class_118,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -5102,7 +5102,7 @@ UKL_DEFINE_KERNEL(classes, class_121,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5156,7 +5156,7 @@ UKL_DEFINE_KERNEL(classes, class_122,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5214,7 +5214,7 @@ UKL_DEFINE_KERNEL(classes, class_123,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5269,7 +5269,7 @@ UKL_DEFINE_KERNEL(classes, class_124,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5324,7 +5324,7 @@ UKL_DEFINE_KERNEL(classes, class_126,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5380,7 +5380,7 @@ UKL_DEFINE_KERNEL(classes, class_127,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5430,7 +5430,7 @@ UKL_DEFINE_KERNEL(classes, class_128,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5485,7 +5485,7 @@ UKL_DEFINE_KERNEL(classes, class_130,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5536,7 +5536,7 @@ UKL_DEFINE_KERNEL(classes, class_131,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5583,7 +5583,7 @@ UKL_DEFINE_KERNEL(classes, class_132,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5637,7 +5637,7 @@ UKL_DEFINE_KERNEL(classes, class_133,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5693,7 +5693,7 @@ UKL_DEFINE_KERNEL(classes, class_134,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -5752,7 +5752,7 @@ UKL_DEFINE_KERNEL(classes, class_135,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -5804,7 +5804,7 @@ UKL_DEFINE_KERNEL(classes, class_136,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5855,7 +5855,7 @@ UKL_DEFINE_KERNEL(classes, class_137,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5914,7 +5914,7 @@ UKL_DEFINE_KERNEL(classes, class_138,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -5970,7 +5970,7 @@ UKL_DEFINE_KERNEL(classes, class_139,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -6017,7 +6017,7 @@ UKL_DEFINE_KERNEL(classes, class_141,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -6066,7 +6066,7 @@ UKL_DEFINE_KERNEL(classes, class_142,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -6119,7 +6119,7 @@ UKL_DEFINE_KERNEL(classes, class_143,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -6175,7 +6175,7 @@ UKL_DEFINE_KERNEL(classes, class_144,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -6234,7 +6234,7 @@ UKL_DEFINE_KERNEL(classes, class_145,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -6299,7 +6299,7 @@ UKL_DEFINE_KERNEL(classes, class_146,
         cp_count(ctl, 11u, live, lane __UKL_ARGS);
         cp_emit(&parts[10], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -6367,7 +6367,7 @@ UKL_DEFINE_KERNEL(classes, class_147,
         cp_count(ctl, 13u, live, lane __UKL_ARGS);
         cp_emit(&parts[12], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -6429,7 +6429,7 @@ UKL_DEFINE_KERNEL(classes, class_148,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -6482,7 +6482,7 @@ UKL_DEFINE_KERNEL(classes, class_150,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -6534,7 +6534,7 @@ UKL_DEFINE_KERNEL(classes, class_151,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -6596,7 +6596,7 @@ UKL_DEFINE_KERNEL(classes, class_167,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -6676,7 +6676,7 @@ UKL_DEFINE_KERNEL(classes, class_168,
         cp_count(ctl, 14u, live, lane __UKL_ARGS);
         cp_emit(&parts[13], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -6762,7 +6762,7 @@ UKL_DEFINE_KERNEL(classes, class_169,
         cp_count(ctl, 15u, live, lane __UKL_ARGS);
         cp_emit(&parts[14], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 6u, l);
+    cp_finish(ctl, q, phase, 6u, l);
 }
 #endif
 
@@ -6818,7 +6818,7 @@ UKL_DEFINE_KERNEL(classes, class_170,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -6883,7 +6883,7 @@ UKL_DEFINE_KERNEL(classes, class_171,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -6966,7 +6966,7 @@ UKL_DEFINE_KERNEL(classes, class_172,
         cp_count(ctl, 9u, live, lane __UKL_ARGS);
         cp_emit(&parts[8], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 8u, l);
+    cp_finish(ctl, q, phase, 8u, l);
 }
 #endif
 
@@ -7043,7 +7043,7 @@ UKL_DEFINE_KERNEL(classes, class_173,
         cp_count(ctl, 8u, live, lane __UKL_ARGS);
         cp_emit(&parts[7], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 7u, l);
+    cp_finish(ctl, q, phase, 7u, l);
 }
 #endif
 
@@ -7120,7 +7120,7 @@ UKL_DEFINE_KERNEL(classes, class_174,
         cp_count(ctl, 13u, live, lane __UKL_ARGS);
         cp_emit(&parts[12], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -7188,7 +7188,7 @@ UKL_DEFINE_KERNEL(classes, class_176,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -7259,7 +7259,7 @@ UKL_DEFINE_KERNEL(classes, class_177,
         cp_count(ctl, 12u, live, lane __UKL_ARGS);
         cp_emit(&parts[11], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -7332,7 +7332,7 @@ UKL_DEFINE_KERNEL(classes, class_178,
         cp_count(ctl, 13u, live, lane __UKL_ARGS);
         cp_emit(&parts[12], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -7394,7 +7394,7 @@ UKL_DEFINE_KERNEL(classes, class_180,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -7450,7 +7450,7 @@ UKL_DEFINE_KERNEL(classes, class_182,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -7509,7 +7509,7 @@ UKL_DEFINE_KERNEL(classes, class_183,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -7571,7 +7571,7 @@ UKL_DEFINE_KERNEL(classes, class_184,
         cp_count(ctl, 12u, live, lane __UKL_ARGS);
         cp_emit(&parts[11], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -7630,7 +7630,7 @@ UKL_DEFINE_KERNEL(classes, class_185,
         cp_count(ctl, 10u, live, lane __UKL_ARGS);
         cp_emit(&parts[9], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -7688,7 +7688,7 @@ UKL_DEFINE_KERNEL(classes, class_191,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -7773,7 +7773,7 @@ UKL_DEFINE_KERNEL(classes, class_192,
         cp_count(ctl, 16u, live, lane __UKL_ARGS);
         cp_emit(&parts[15], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -7840,7 +7840,7 @@ UKL_DEFINE_KERNEL(classes, class_193,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -7912,7 +7912,7 @@ UKL_DEFINE_KERNEL(classes, class_195,
         cp_count(ctl, 12u, live, lane __UKL_ARGS);
         cp_emit(&parts[11], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -7967,7 +7967,7 @@ UKL_DEFINE_KERNEL(classes, class_197,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -8043,7 +8043,7 @@ UKL_DEFINE_KERNEL(classes, class_200,
         cp_count(ctl, 14u, live, lane __UKL_ARGS);
         cp_emit(&parts[13], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -8111,7 +8111,7 @@ UKL_DEFINE_KERNEL(classes, class_201,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -8161,7 +8161,7 @@ UKL_DEFINE_KERNEL(classes, class_206,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -8220,7 +8220,7 @@ UKL_DEFINE_KERNEL(classes, class_207,
         cp_count(ctl, 8u, live, lane __UKL_ARGS);
         cp_emit(&parts[7], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -8282,7 +8282,7 @@ UKL_DEFINE_KERNEL(classes, class_208,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -8357,7 +8357,7 @@ UKL_DEFINE_KERNEL(classes, class_209,
         cp_count(ctl, 10u, live, lane __UKL_ARGS);
         cp_emit(&parts[9], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -8404,7 +8404,7 @@ UKL_DEFINE_KERNEL(classes, class_210,
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -8454,7 +8454,7 @@ UKL_DEFINE_KERNEL(classes, class_211,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -8510,7 +8510,7 @@ UKL_DEFINE_KERNEL(classes, class_212,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -8572,7 +8572,7 @@ UKL_DEFINE_KERNEL(classes, class_213,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -8621,7 +8621,7 @@ UKL_DEFINE_KERNEL(classes, class_214,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -8673,7 +8673,7 @@ UKL_DEFINE_KERNEL(classes, class_215,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -8733,7 +8733,7 @@ UKL_DEFINE_KERNEL(classes, class_216,
         cp_count(ctl, 9u, live, lane __UKL_ARGS);
         cp_emit(&parts[8], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -8802,7 +8802,7 @@ UKL_DEFINE_KERNEL(classes, class_217,
         cp_count(ctl, 8u, live, lane __UKL_ARGS);
         cp_emit(&parts[7], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -8851,7 +8851,7 @@ UKL_DEFINE_KERNEL(classes, class_218,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -8910,7 +8910,7 @@ UKL_DEFINE_KERNEL(classes, class_219,
         cp_count(ctl, 9u, live, lane __UKL_ARGS);
         cp_emit(&parts[8], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -8959,7 +8959,7 @@ UKL_DEFINE_KERNEL(classes, class_220,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -9011,7 +9011,7 @@ UKL_DEFINE_KERNEL(classes, class_222,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -9067,7 +9067,7 @@ UKL_DEFINE_KERNEL(classes, class_223,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -9130,7 +9130,7 @@ UKL_DEFINE_KERNEL(classes, class_224,
         cp_count(ctl, 8u, live, lane __UKL_ARGS);
         cp_emit(&parts[7], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -9201,7 +9201,7 @@ UKL_DEFINE_KERNEL(classes, class_225,
         cp_count(ctl, 8u, live, lane __UKL_ARGS);
         cp_emit(&parts[7], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -9259,7 +9259,7 @@ UKL_DEFINE_KERNEL(classes, class_226,
         cp_count(ctl, 7u, live, lane __UKL_ARGS);
         cp_emit(&parts[6], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -9323,7 +9323,7 @@ UKL_DEFINE_KERNEL(classes, class_227,
         cp_count(ctl, 10u, live, lane __UKL_ARGS);
         cp_emit(&parts[9], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -9397,7 +9397,7 @@ UKL_DEFINE_KERNEL(classes, class_228,
         cp_count(ctl, 9u, live, lane __UKL_ARGS);
         cp_emit(&parts[8], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -9453,7 +9453,7 @@ UKL_DEFINE_KERNEL(classes, class_234,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -9504,7 +9504,7 @@ UKL_DEFINE_KERNEL(classes, class_235,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -9568,7 +9568,7 @@ UKL_DEFINE_KERNEL(classes, class_236,
         cp_count(ctl, 12u, live, lane __UKL_ARGS);
         cp_emit(&parts[11], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -9619,7 +9619,7 @@ UKL_DEFINE_KERNEL(classes, class_237,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -9672,7 +9672,7 @@ UKL_DEFINE_KERNEL(classes, class_238,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -9734,7 +9734,7 @@ UKL_DEFINE_KERNEL(classes, class_239,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -9793,7 +9793,7 @@ UKL_DEFINE_KERNEL(classes, class_240,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -9855,7 +9855,7 @@ UKL_DEFINE_KERNEL(classes, class_241,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -9914,7 +9914,7 @@ UKL_DEFINE_KERNEL(classes, class_245,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 4u, l);
+    cp_finish(ctl, q, phase, 4u, l);
 }
 #endif
 
@@ -9962,7 +9962,7 @@ UKL_DEFINE_KERNEL(classes, class_251,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -10010,7 +10010,7 @@ UKL_DEFINE_KERNEL(classes, class_252,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -10059,7 +10059,7 @@ UKL_DEFINE_KERNEL(classes, class_253,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -10112,7 +10112,7 @@ UKL_DEFINE_KERNEL(classes, class_281,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -10170,7 +10170,7 @@ UKL_DEFINE_KERNEL(classes, class_284,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -10219,7 +10219,7 @@ UKL_DEFINE_KERNEL(classes, class_285,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -10271,7 +10271,7 @@ UKL_DEFINE_KERNEL(classes, class_286,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -10329,7 +10329,7 @@ UKL_DEFINE_KERNEL(classes, class_287,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -10381,7 +10381,7 @@ UKL_DEFINE_KERNEL(classes, class_288,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -10437,7 +10437,7 @@ UKL_DEFINE_KERNEL(classes, class_289,
         cp_count(ctl, 6u, live, lane __UKL_ARGS);
         cp_emit(&parts[5], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -10487,7 +10487,7 @@ UKL_DEFINE_KERNEL(classes, class_290,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -10560,7 +10560,7 @@ UKL_DEFINE_KERNEL(classes, class_291,
         cp_count(ctl, 11u, live, lane __UKL_ARGS);
         cp_emit(&parts[10], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 5u, l);
+    cp_finish(ctl, q, phase, 5u, l);
 }
 #endif
 
@@ -10613,7 +10613,7 @@ UKL_DEFINE_KERNEL(classes, class_296,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -10660,7 +10660,7 @@ UKL_DEFINE_KERNEL(classes, class_297,
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -10710,7 +10710,7 @@ UKL_DEFINE_KERNEL(classes, class_298,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -10757,7 +10757,7 @@ UKL_DEFINE_KERNEL(classes, class_302,
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -10810,7 +10810,7 @@ UKL_DEFINE_KERNEL(classes, class_306,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -10863,7 +10863,7 @@ UKL_DEFINE_KERNEL(classes, class_309,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -10913,7 +10913,7 @@ UKL_DEFINE_KERNEL(classes, class_316,
         cp_count(ctl, 3u, live, lane __UKL_ARGS);
         cp_emit(&parts[2], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -10966,7 +10966,7 @@ UKL_DEFINE_KERNEL(classes, class_318,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif
 
@@ -11046,7 +11046,7 @@ UKL_DEFINE_KERNEL(classes, class_319,
         cp_count(ctl, 8u, live, lane __UKL_ARGS);
         cp_emit(&parts[7], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 8u, l);
+    cp_finish(ctl, q, phase, 8u, l);
 }
 #endif
 
@@ -11096,7 +11096,7 @@ UKL_DEFINE_KERNEL(classes, class_325,
         cp_count(ctl, 4u, live, lane __UKL_ARGS);
         cp_emit(&parts[3], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 2u, l);
+    cp_finish(ctl, q, phase, 2u, l);
 }
 #endif
 
@@ -11152,6 +11152,6 @@ UKL_DEFINE_KERNEL(classes, class_328,
         cp_count(ctl, 5u, live, lane __UKL_ARGS);
         cp_emit(&parts[4], (CPB)h, live, s, l, lane, part, base CPX_ARGS);
     }
-    cp_finish(ctl, phase, 3u, l);
+    cp_finish(ctl, q, phase, 3u, l);
 }
 #endif

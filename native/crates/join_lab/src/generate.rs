@@ -268,7 +268,7 @@ pub fn kernels(chains: &[Vec<String>], invocation: &str) -> String {
         f.push_str(&format!("        live = cp_distinct(&parts[{n}], (CPB)held, q, ctl, {phase}u, t, tab, s, lane CPX_ARGS __UKL_ARGS);\n"));
         f.push_str(&format!("        cp_count(ctl, {}u, live, lane __UKL_ARGS);\n", n + 1));
         f.push_str(&format!("        cp_emit(&parts[{n}], (CPB)h, live, s, l, lane, part, base CPX_ARGS);\n    }}\n"));
-        f.push_str(&format!("    cp_finish(ctl, phase, {phases}u, l);\n}}\n#endif\n"));
+        f.push_str(&format!("    cp_finish(ctl, q, phase, {phases}u, l);\n}}\n#endif\n"));
     }
     f
 }

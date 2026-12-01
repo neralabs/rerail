@@ -30,7 +30,6 @@
 // (queue `k` the one phase `k` takes, 1 to 7), each phase's groups done, each part's rows in and rows out, the
 // phases, and each phase's dispatch's three words (`Pass::chain_at`).
 #define CTL_PHASE 0u
-#define CTL_QCAP 1u
 #define CTL_QLEN 2u
 #define CTL_DONE 10u
 #define CTL_COUNT 18u
@@ -39,9 +38,8 @@
 #define CTL_TMASK 51u
 // Set where a sum ran past 64 bits (the CPU's `AggSetup::over`: the stratum's rows are then the host's).
 #define CTL_OVER 52u
-// The run's first item in the stratum's queues (its rules' runs one after another in one buffer): the distinct
-// phase's table holds items by their place there, so a later rule of the same head finds an earlier one's rows.
-#define CTL_QBASE 53u
+// Set where a distinct table had no free slot left for a row (the host doubles it and launches again).
+#define CTL_TFULL 53u
 // The distinct phase's statistics (decision 0747): its rows that were their key's first in the table (claimed it), and
 // those the head held already. Its rows in are its queue's, its rows kept its count's.
 #define CTL_DFIRST 56u
@@ -50,7 +48,22 @@
 // Each fused part's passed counts (`RowProg::filter`'s: its matches, then each fused step's rows), from the part's
 // first (`ClassPart::pbase`).
 #define CTL_PASSED 96u
-#define CTL_WORDS 160u
+// Each queue's first item in the launch's pool and the items it holds (`CTL_QAT + 2 * k`, `+ 1`), set by the finisher
+// of the phase that wrote it (`cp_finish`); queue `k` from 1.
+#define CTL_QAT 160u
+#define CTL_WORDS 176u
+
+// The launch's queues' pool (`device::Launch`, `run_rounds`): one buffer of items, its first its header, as words:
+// the next free item (from 1), the items it has room for, the most any queue wanted (its first item plus its length,
+// counted past the room), and whether a queue ran past the room. A phase writes the queue it fills from the pool's
+// head, which only a finisher moves (so it holds while the phase runs), as many items as the pool has left; its
+// finisher records where the queue lies and what it holds, and moves the head past it. The chain runs one phase at a
+// time, so the phase running has the pool's rest: no queue has a room of its own. The distinct table holds items by
+// their place in the pool, so a later rule of the same head finds an earlier one's rows.
+#define QP_HEAD 0u
+#define QP_ROOM 1u
+#define QP_WANT 2u
+#define QP_SHORT 3u
 
 // A recursive component's words (`rnd`, `device::run_rounds`): the round under way, set once a round made no rows (the
 // fixpoint), set once a room ran past (a queue, a head, a map: the launch's later rounds do nothing, and the host
@@ -294,9 +307,19 @@ UKL_INLINE void cp_passed(CPP p, UKL_GLOBAL uint32_t* ctl, UKL_PRIVATE const CPP
     }
 }
 
-// Queue `k`'s first item in the stratum's queues: the run's (`CTL_QBASE`), past its queues before (`CTL_QCAP` each).
+// Queue `k`'s first item in the pool, once the phase that filled it ended (`cp_finish`).
 UKL_INLINE uint64_t cp_qat(UKL_GLOBAL uint32_t* ctl, uint32_t k) {
-    return (uint64_t)ctl[CTL_QBASE] + (uint64_t)(k - 1u) * ctl[CTL_QCAP];
+    return (uint64_t)ctl[CTL_QAT + 2u * k];
+}
+
+// Queue `k`'s items to read: those its phase wrote within the pool (`cp_finish`).
+UKL_INLINE uint32_t cp_qn(UKL_GLOBAL uint32_t* ctl, uint32_t k) {
+    return ctl[CTL_QAT + 2u * k + 1u];
+}
+
+// The pool's header (`QP_*`), in its first item: written by finishers and gates alone, read by the phases.
+UKL_INLINE UKL_GLOBAL uint32_t* cp_pool(UKL_GLOBAL const int64_t* q) {
+    return (UKL_GLOBAL uint32_t*)(UKL_GLOBAL void*)q;
 }
 
 // ---- The parts ----
@@ -463,8 +486,10 @@ UKL_INLINE void cp_probe_out(CPP p, CPB b, bool live, UKL_PRIVATE const int64_t*
     if (l == 0u) *base = total != 0u ? ukl_atomic_add(&ctl[CTL_QLEN + k], total) : 0u;
     ukl_tg_barrier();
     uint32_t first = *base + off;
-    uint32_t cap = ctl[CTL_QCAP];
-    UKL_GLOBAL int64_t* items = q + cp_qat(ctl, k) * CP_ITEM;
+    // The pool's rest from its head (which holds while the phase runs).
+    UKL_GLOBAL uint32_t* qp = cp_pool(q);
+    uint32_t head = ukl_atomic_poll(&qp[QP_HEAD]), cap = ukl_atomic_poll(&qp[QP_ROOM]) - head;
+    UKL_GLOBAL int64_t* items = q + (uint64_t)head * CP_ITEM;
     for (uint32_t j = 0u; j < n && first + j < cap; j++) {
         UKL_GLOBAL int64_t* it = items + (uint64_t)(first + j) * CP_ITEM;
         for (uint32_t c = 0u; c < CP_SLOTS; c++) it[c] = s[c];
@@ -478,9 +503,7 @@ UKL_INLINE void cp_probe_out(CPP p, CPB b, bool live, UKL_PRIVATE const int64_t*
 UKL_INLINE bool cp_probe_in(CPP p, CPB b, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_PRIVATE int64_t* s, UKL_PRIVATE CPPass* r CPX_PARAMS) {
     r->m = 0u;
     r->d = 0u;
-    uint32_t cap = ctl[CTL_QCAP];
-    uint32_t n = ukl_atomic_poll(&ctl[CTL_QLEN + k]);
-    if (t >= n || t >= cap) return false;
+    if (t >= cp_qn(ctl, k)) return false;
     UKL_GLOBAL const int64_t* it = q + (cp_qat(ctl, k) + t) * CP_ITEM;
     for (uint32_t c = 0u; c < CP_SLOTS; c++) s[c] = it[c];
     uint32_t row = cp_holds(p, b, (uint32_t)it[CP_SLOTS], s CPX_ARGS);
@@ -498,9 +521,11 @@ UKL_INLINE void cp_rows_out(CPP p, bool live, UKL_PRIVATE const int64_t* s, UKL_
     if (l == 0u) *base = total != 0u ? ukl_atomic_add(&ctl[CTL_QLEN + k], total) : 0u;
     ukl_tg_barrier();
     uint32_t at = *base + off;
-    uint32_t cap = ctl[CTL_QCAP];
+    // The pool's rest from its head (which holds while the phase runs).
+    UKL_GLOBAL uint32_t* qp = cp_pool(q);
+    uint32_t head = ukl_atomic_poll(&qp[QP_HEAD]), cap = ukl_atomic_poll(&qp[QP_ROOM]) - head;
     if (live && at < cap) {
-        UKL_GLOBAL int64_t* it = q + (cp_qat(ctl, k) + at) * CP_ITEM;
+        UKL_GLOBAL int64_t* it = q + ((uint64_t)head + at) * CP_ITEM;
         for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) it[c] = cp_read(p, (CPB)0, 0u, s, p->slots[c]);
     }
     ukl_tg_barrier();
@@ -533,9 +558,7 @@ UKL_INLINE uint64_t cp_dkey(CPP p, UKL_PRIVATE const int64_t* v) {
 // equal to it (its index of every column probed where it lies, each row's mark read before the row: decision 0671's
 // tags are its filter). A bitmap's head claims its key's bit, its held rows' bits read first.
 UKL_INLINE uint32_t cp_distinct_why(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_GLOBAL uint32_t* tab, UKL_PRIVATE int64_t* v CPX_PARAMS) {
-    uint32_t cap = ctl[CTL_QCAP];
-    uint32_t n = ukl_atomic_poll(&ctl[CTL_QLEN + k]);
-    if (t >= n || t >= cap) return CPW_NONE;
+    if (t >= cp_qn(ctl, k)) return CPW_NONE;
     // Its place in the stratum's queues: the table's slots hold places there, a rule's of the same head before it too.
     uint64_t at_q = cp_qat(ctl, k) + t;
     uint32_t w = p->nslots < CP_SLOTS ? p->nslots : CP_SLOTS;
@@ -555,9 +578,13 @@ UKL_INLINE uint32_t cp_distinct_why(CPP p, CPB held, UKL_GLOBAL const int64_t* q
     } else if (p->dedup != CPD_PROVEN) {
         uint32_t slot = (uint32_t)h & mask;
         uint32_t mine = p->dcodec == CPC_P32 ? (uint32_t)cp_dkey(p, v) | CPC_HIGH : (uint32_t)at_q + 1u;
+        bool got_none = true;
         for (uint32_t tries = 0u; tries <= mask; tries++) {
             uint32_t got = ukl_atomic_cas(&tab[slot], 0u, mine);
-            if (got == 0u) break;
+            if (got == 0u) {
+                got_none = false;
+                break;
+            }
             if (p->dcodec == CPC_P32) {
                 if (got == mine) return CPW_SAME;
             } else {
@@ -568,6 +595,8 @@ UKL_INLINE uint32_t cp_distinct_why(CPP p, CPB held, UKL_GLOBAL const int64_t* q
             }
             slot = (slot + 1u) & mask;
         }
+        // No slot left: its table too small for its rows (the host doubles it, and launches again).
+        if (got_none) ukl_atomic_store(&ctl[CTL_TFULL], 1u);
     }
     if (p->hmap != CP_NONE) {
         // A recursive head's rows so far (none of this round's), by its every-column map.
@@ -654,8 +683,8 @@ UKL_INLINE void cp_emit(CPP p, CPB h, bool live, UKL_PRIVATE const int64_t* v, u
 
 #ifdef CLASS_GATE
 // A recursive component's gate (`device::run_rounds`), between two rounds of one launch: every thread zeroes its
-// words of the distinct tables; the first decides the round. A queue past its room, or a head past the rows its room
-// and maps hold, stops the launch's rounds (`RND_STOP`), the heads' words as before the round, which the host goes on
+// words of the distinct tables; the first decides the round. A queue past the pool's room (`QP_SHORT`), a distinct
+// table with no slot left (`CTL_TFULL`), or a head past the rows its room and maps hold, stops the launch's rounds (`RND_STOP`), the heads' words as before the round, which the host goes on
 // from. Else each head's rows so far are those it claimed, its delta the round's; no head with new rows is the
 // fixpoint (`RND_DONE`). The next round's rules' first phases sized: a head's delta or rows so far, an input's rows;
 // none once stopped or done. Its words (`gw`): the round, the table's words, the round's rules' control words to
@@ -670,11 +699,13 @@ UKL_DEFINE_KERNEL(classes, class_gate,
                RWBUFFER, uint32_t,  maps,  "[the heads' maps]",
                ROBUFFER, uint32_t,  gw,    "[the gate's words]",
                RWBUFFER, uint32_t,  tx,    "[the texts made]",
+               RWBUFFER, int64_t,   q,     "[the queues' pool]",
                TGID0,    uint32_t,  g,     ,
                LID0,     uint32_t,  l,     )
 {
     uint32_t t = g * JOIN_TG + l;
     uint32_t words = gw[1], stride = JOIN_TG * gw[2];
+    UKL_GLOBAL uint32_t* qp = cp_pool(q);
     uint32_t round = gw[0], nchk = gw[3], nnext = gw[4];
     UKL_GLOBAL const uint32_t* chk = gw + 5u;
     UKL_GLOBAL const uint32_t* next = chk + 2u * nchk;
@@ -689,11 +720,8 @@ UKL_DEFINE_KERNEL(classes, class_gate,
     uint32_t nheads = rnd[RND_NHEADS];
     bool over = rnd[RND_STOP] != 0u || rnd[RND_DONE] != 0u;
     if (!over) {
-        bool stop = false;
-        for (uint32_t i = 0u; i < nchk; i++) {
-            UKL_GLOBAL const uint32_t* c = ctl + chk[2u * i];
-            for (uint32_t q = 1u; q < chk[2u * i + 1u]; q++) stop = stop || c[CTL_QLEN + q] > c[CTL_QCAP];
-        }
+        bool stop = qp[QP_SHORT] != 0u;
+        for (uint32_t i = 0u; i < nchk; i++) stop = stop || ctl[chk[2u * i] + CTL_TFULL] != 0u;
         for (uint32_t x = 0u; x < nheads; x++) {
             UKL_GLOBAL uint32_t* w = rnd + RND_HEADS + RND_HW * x;
             stop = stop || w[RND_LEN] > w[RND_CAP];
@@ -714,6 +742,8 @@ UKL_DEFINE_KERNEL(classes, class_gate,
             }
             rnd[RND_ROUND] = round + 1u;
             tx[0] = 0u;
+            // The next round's queues from the pool's start: this round's are read no more.
+            qp[QP_HEAD] = 1u;
             if (!any) rnd[RND_DONE] = 1u;
         }
         over = rnd[RND_STOP] != 0u || rnd[RND_DONE] != 0u;
@@ -751,6 +781,20 @@ UKL_DEFINE_KERNEL(classes, class_maps,
     int64_t v[CP_SLOTS];
     for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) v[c] = (int64_t)clif_rel_get((CPB)h, p->rel, t, c, p->rel);
     cp_insert(p, t, v, maps, rnd, true);
+}
+#endif
+
+#ifdef CLASS_ZERO
+// A launch's distinct tables (and its bitmaps) zeroed on the device, its first work (`device::zero_on_device`): no
+// table is zeroed on the host. Its words its grid, then how many words.
+UKL_DEFINE_KERNEL(classes, class_zero,
+               RWBUFFER, uint32_t,  w,     "[the words to zero]",
+               ROBUFFER, uint32_t,  zw,    "[4]",
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t stride = zw[0] * JOIN_TG;
+    for (uint32_t x = g * JOIN_TG + l; x < zw[3]; x += stride) w[x] = 0u;
 }
 #endif
 
@@ -1988,16 +2032,24 @@ UKL_INLINE bool cp_text_op(CPP p, UKL_PRIVATE const int64_t* s CPT_PARAMS) {
 // The phase's end, each group's: the last group of its dispatch to finish (`ukl_chain_finish`) sizes the next
 // phase's from its queue's length (at most its room) and sets the phase; past the last, or a queue empty, the chain
 // ends. Every thread calls it.
-UKL_INLINE void cp_finish(UKL_GLOBAL uint32_t* ctl, uint32_t phase, uint32_t nphases, uint32_t l) {
+UKL_INLINE void cp_finish(UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL int64_t* q, uint32_t phase, uint32_t nphases, uint32_t l) {
     ukl_tg_barrier();
     if (l != 0u) return;
     uint32_t groups = ctl[CTL_GRID + 4u * phase];
     if (!ukl_chain_finish(&ctl[CTL_DONE + phase], groups)) return;
     uint32_t next = phase + 1u;
     if (next >= nphases) return;
-    uint32_t n = ukl_atomic_poll(&ctl[CTL_QLEN + next]);
-    uint32_t cap = ctl[CTL_QCAP];
-    n = n < cap ? n : cap;
+    // The queue this phase filled: where it lies in the pool and what it holds there; the head moved past it, and
+    // what it wanted past the pool's room counted.
+    UKL_GLOBAL uint32_t* qp = cp_pool(q);
+    uint32_t head = ukl_atomic_poll(&qp[QP_HEAD]), room = ukl_atomic_poll(&qp[QP_ROOM]);
+    uint32_t want = ukl_atomic_poll(&ctl[CTL_QLEN + next]);
+    uint32_t n = want < room - head ? want : room - head;
+    ukl_atomic_store(&ctl[CTL_QAT + 2u * next], head);
+    ukl_atomic_store(&ctl[CTL_QAT + 2u * next + 1u], n);
+    ukl_atomic_store(&qp[QP_HEAD], head + n);
+    ukl_atomic_max(&qp[QP_WANT], head + want);
+    if (want > n) ukl_atomic_store(&qp[QP_SHORT], 1u);
     ukl_atomic_store(&ctl[CTL_PHASE], next);
     ukl_chain_set(&ctl[CTL_GRID + 4u * next], (n + JOIN_TG - 1u) / JOIN_TG);
 }

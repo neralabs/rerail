@@ -192,22 +192,60 @@ fn dedup_of(w: &[u32], phases: usize, parts: usize) -> [u32; 4] {
     [w[CTL_QLEN + phases - 1], w[CTL_DFIRST], w[CTL_DHELD], w[CTL_COUNT + parts + 1]]
 }
 
+/// A launch's queues' pool's header (`QP_*`) written for `items` items: its head at 1 (its first item the header),
+/// none wanted, not short.
+#[cfg(feature = "device")]
+fn pool_header(queues: &rerail_accel_gpu::gpu::join::Held, items: usize) {
+    use ctl::*;
+    // SAFETY: the buffer holds the header's item at least, and no launch reads it now.
+    let w = unsafe { std::slice::from_raw_parts_mut(queues.buffer.contents().cast::<u32>(), 4) };
+    w[QP_HEAD] = 1;
+    w[QP_ROOM] = (items + 1) as u32;
+    w[QP_WANT] = 0;
+    w[QP_SHORT] = 0;
+}
+
+/// A launch's queues' pool's header, its work done.
+#[cfg(feature = "device")]
+fn pool_read(queues: &rerail_accel_gpu::gpu::join::Held) -> [u32; 4] {
+    // SAFETY: the buffer holds the header's item, and its launch is done.
+    let w = unsafe { std::slice::from_raw_parts(queues.buffer.contents().cast::<u32>(), 4) };
+    [w[0], w[1], w[2], w[3]]
+}
+
+/// `words` words of `buffer` from its first zeroed on the device (`class_zero`), a dispatch chained by `go`: its
+/// words (its grid, then how many), held to the launch's end.
+#[cfg(feature = "device")]
+fn zero_on_device(buffer: &rerail_device::device::Buffer, words: usize, go: &mut dyn FnMut(&rerail_accel_gpu::gpu::join::Pipe, &[(&rerail_device::device::Buffer, u64)], &rerail_device::device::Buffer, &[u64])) -> Result<rerail_accel_gpu::gpu::join::Held, String> {
+    use rerail_accel_gpu::gpu::join::{Held, pipeline};
+    let pipe = pipeline("class_zero", "class_zero", || round_source("CLASS_ZERO"))?;
+    let n = u32::try_from(words).map_err(|_| "a table past 4 G words")?;
+    let w = Held::of_bytes(&[n.div_ceil(ctl::TG as u32).clamp(1, 1024), 1, 1, n].iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?;
+    go(&pipe, &[(buffer, 0), (&w.buffer, 0)], &w.buffer, &[0]);
+    Ok(w)
+}
+
 /// The control words (`parts.uglykl`'s `CTL_*`).
 #[cfg(feature = "device")]
 mod ctl {
-    pub const CTL_QCAP: usize = 1;
     pub const CTL_QLEN: usize = 2;
     pub const CTL_TMASK: usize = 51;
     pub const CTL_OVER: usize = 52;
-    pub const CTL_QBASE: usize = 53;
+    pub const CTL_TFULL: usize = 53;
     pub const CTL_DFIRST: usize = 56;
     pub const CTL_DHELD: usize = 57;
     pub const CTL_COUNT: usize = 18;
     pub const CTL_GRID: usize = 64;
     pub const CTL_PASSED: usize = 96;
-    pub const CTL_WORDS: usize = 160;
-    /// The passed counts' words a run has (`CTL_PASSED` to `CTL_WORDS`).
-    pub const PASSED_WORDS: usize = CTL_WORDS - CTL_PASSED;
+    pub const CTL_QAT: usize = 160;
+    pub const CTL_WORDS: usize = 176;
+    /// The passed counts' words a run has (`CTL_PASSED` to `CTL_QAT`).
+    pub const PASSED_WORDS: usize = CTL_QAT - CTL_PASSED;
+    /// The queues' pool's header (`parts.uglykl`'s `QP_*`), in its first item.
+    pub const QP_HEAD: usize = 0;
+    pub const QP_ROOM: usize = 1;
+    pub const QP_WANT: usize = 2;
+    pub const QP_SHORT: usize = 3;
     /// A queue item's longs: the slots, then a candidate's place.
     pub const ITEM: usize = crate::class::SLOTS + 1;
     /// A threadgroup's threads (`JOIN_TG`).
@@ -1023,6 +1061,8 @@ pub struct StratumRan {
     pub dedup: Vec<[u32; 4]>,
     pub launches: u32,
     pub seconds: f64,
+    /// The host's wall seconds waiting for its launches' work (`Report::wait_wall`).
+    pub wait: f64,
     /// Each head's rows sorted into its first order by the launch (`HeadRun::sort`): false where it has none or their
     /// key needs more than 64 bits.
     pub sorted: Vec<bool>,
@@ -1033,10 +1073,11 @@ pub struct StratumRan {
 
 /// A stratum's rules run on the device as one launch (decision 0603): each rule's class a chain of its phases, the
 /// rules' chains one after another in one pass (`Pass::chain_on`), with no host step between them. Each rule its own
-/// control words and queues (one buffer for the stratum's, a rule's from its `CTL_QBASE`); the rules of a head share
-/// its distinct table, which holds rows by their place in those queues: a head's rows are distinct across its rules,
-/// and none of those it holds (`HeadRun::held`). A launch whose queue or head ran past its room is launched again with
-/// that room grown, every head's rows from its own (its chunks reserved to what it claimed).
+/// control words; its queues in the launch's pool (`QP_*`), each the pool's rest while its phase fills it, its room
+/// sized on the device; the rules of a head share its distinct table, which holds rows by their place in the pool: a
+/// head's rows are distinct across its rules, and none of those it holds (`HeadRun::held`). A launch whose pool, table
+/// or head ran past its room is launched again with that room grown to what it wanted, every head's rows from its own
+/// (its chunks reserved to what it claimed).
 #[cfg(feature = "device")]
 pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<StratumRan, String> {
     let _evaluation = rerail_accel::gpu::launch::LaunchScope::enter();
@@ -1050,7 +1091,12 @@ pub fn run_stratum(rules: &[RuleRun<'_>], heads: &[HeadRun<'_>]) -> Result<Strat
 #[cfg(feature = "device")]
 pub struct Launch {
     preps: Vec<Prep>,
+    /// Each rule's rows into its distinct phase, guessed (the planner's estimate, at least its scan's rows): its
+    /// head's distinct table twice its rules', doubled where a table ran out of slots (`CTL_TFULL`).
     caps: Vec<usize>,
+    /// The queues' pool's items (`QP_*`): every queue's room, sized on the device as the phases run (`cp_finish`);
+    /// past it, twice what its queues wanted.
+    pool: usize,
     bases: Vec<u32>,
     /// Its made texts' room (bytes, `arena`): none where no rule makes one.
     arena: usize,
@@ -1177,7 +1223,9 @@ impl Launch {
             let records = Held::of(bytes.iter().copied())?;
             preps.push(Prep { phases: 2 + chain.iter().filter(|n| **n == "Probe").count(), rows: scanned(blocks[0], &parts[first]), parts, records, pipe });
         }
-        let caps = preps.iter().zip(rules).map(|(p, r)| p.rows.max(r.guess).max(TG).next_power_of_two()).collect();
+        let caps: Vec<usize> = preps.iter().zip(rules).map(|(p, r)| p.rows.max(r.guess).max(TG).next_power_of_two()).collect();
+        // The pool first as the queues' guesses together: a phase takes what it needs of it, not a room of its own.
+        let pool = preps.iter().zip(&caps).map(|(p, &c)| (p.phases - 1) * c).sum::<usize>().max(TG);
         // The rows each head has (an earlier run's): its rules' go after them.
         let bases: Vec<u32> = heads.iter().map(|h| h.rel.rows.len.load(Acquire)).collect();
         let arena = if makes_text(&rules.iter().collect::<Vec<_>>()) { ARENA_ROOM } else { 0 };
@@ -1185,7 +1233,7 @@ impl Launch {
         // record holds.
         let sorting = heads.iter().zip(&bases).any(|(h, &b)| h.sort.is_some_and(|o| o.len() <= sw::COLS) && b == 0);
         let sort = if sorting { Some(pipeline("class_sort", "class_sort", || round_source("CLASS_SORT"))?) } else { None };
-        Ok(Launch { preps, caps, bases, arena, held: None, sort, sorts: Vec::new(), built: Vec::new(), bits: None, ran: StratumRan::default() })
+        Ok(Launch { preps, caps, pool, bases, arena, held: None, sort, sorts: Vec::new(), built: Vec::new(), bits: None, ran: StratumRan::default() })
     }
 
     /// Its launches to its rows, each in a pass of its own.
@@ -1193,7 +1241,9 @@ impl Launch {
         loop {
             let pass = rerail_accel_gpu::gpu::join::Pass::new()?;
             self.encode(rules, heads, &pass)?;
+            let t0 = std::time::Instant::now();
             let seconds = pass.commit_wait()?;
+            self.ran.wait += t0.elapsed().as_secs_f64();
             if let Some(ran) = self.after(rules, heads, seconds)? {
                 return Ok(ran);
             }
@@ -1217,14 +1267,9 @@ impl Launch {
             h.rel.rows.len.store(base, Release);
             h.rel.rows.needed.store(0, Release);
         }
-        // Each rule's queues after the rules' before it; each head's table after the heads' before it, its slots
-        // twice its rules' rows into their distinct phases.
-        let mut qbase = Vec::with_capacity(rules.len());
-        let mut items = 0usize;
-        for (p, &cap) in preps.iter().zip(caps) {
-            qbase.push(items);
-            items += (p.phases - 1) * cap;
-        }
+        // The queues' pool (`QP_*`); each head's table after the heads' before it, its slots twice its rules' rows into
+        // their distinct phases.
+        let items = self.pool;
         if items >= u32::MAX as usize {
             return Err(format!("a stratum's queues of {items} items (a table holds their places in 32 bits)"));
         }
@@ -1243,25 +1288,40 @@ impl Launch {
             tslots.push(slots);
             words += slots;
         }
-        let queues = Held::new((items * ITEM * 8).max(8))?;
-        let table = Held::zeroed(words.max(1) * 4)?;
-        let ctl = Held::zeroed(rules.len() * CTL_WORDS * 4)?;
+        // The launch encoded before's buffers, taken again where they hold what this one needs: nothing zeroed on the
+        // host but its control words; its tables zeroed on the device (`class_zero`), first.
+        let old = self.held.take();
+        let (queues, table, ctl, none, tx) = match old {
+            Some([q, tb, c, n, x]) => (Some(q), Some(tb), Some(c), Some(n), Some(x)),
+            None => (None, None, None, None, None),
+        };
+        let fits = |h: &Option<Held>, bytes: usize| h.as_ref().and_then(Held::asked).is_some_and(|a| a >= bytes);
+        let qbytes = (items + 1) * ITEM * 8;
+        let queues = if fits(&queues, qbytes) { queues.expect("fits") } else { Held::new(qbytes)? };
+        let table = if fits(&table, words.max(1) * 4) { table.expect("fits") } else { Held::new(words.max(1) * 4)? };
+        let ctl = if fits(&ctl, rules.len() * CTL_WORDS * 4) { ctl.expect("fits") } else { Held::new(rules.len() * CTL_WORDS * 4)? };
         {
-            // SAFETY: the buffer holds a rule's `CTL_WORDS` words each, and no launch reads it yet.
+            // SAFETY: the buffers hold a rule's `CTL_WORDS` words each, and the pool's header; no launch reads them now.
             let w = unsafe { std::slice::from_raw_parts_mut(ctl.buffer.contents().cast::<u32>(), rules.len() * CTL_WORDS) };
+            w.fill(0);
             for (k, r) in rules.iter().enumerate() {
                 let w = &mut w[k * CTL_WORDS..(k + 1) * CTL_WORDS];
-                w[CTL_QCAP] = caps[k] as u32;
-                w[CTL_QBASE] = qbase[k] as u32;
                 w[CTL_TMASK] = (tslots[r.head] - 1) as u32;
                 w[CTL_GRID] = preps[k].rows.div_ceil(TG) as u32;
                 w[CTL_GRID + 1] = 1;
                 w[CTL_GRID + 2] = 1;
             }
+            pool_header(&queues, items);
         }
         // No recursive head's maps or words (`run_rounds`'): no part reads them.
-        let none = Held::zeroed(64)?;
-        let tx = arena(self.arena)?;
+        let none = match none {
+            Some(n) => n,
+            None => Held::zeroed(64)?,
+        };
+        let tx = match tx {
+            Some(x) if self.arena == 0 => x,
+            _ => arena(self.arena)?,
+        };
         let atoms = atoms_of(&rules.iter().collect::<Vec<_>>(), &none.buffer, pass);
         let autos = automata_of(&rules.iter().collect::<Vec<_>>())?;
         let kept = kept_of(&rules.iter().collect::<Vec<_>>())?;
@@ -1275,7 +1335,9 @@ impl Launch {
                 started = true;
             }
         };
-        let mut built = encode_indexes(&rules.iter().collect::<Vec<_>>(), &bufs, &mut go)?;
+        // Its distinct tables (a bitmap's both halves) zeroed on the device, first.
+        let mut built = vec![zero_on_device(&table.buffer, words.max(1), &mut go)?];
+        built.extend(encode_indexes(&rules.iter().collect::<Vec<_>>(), &bufs, &mut go)?);
         // A bitmap's head's held rows' bits, set before its rules read them (`class_bits`): from its first rule's emit.
         for h in 0..heads.len() {
             let Some(k) = rules.iter().position(|r| r.head == h) else { continue };
@@ -1349,16 +1411,25 @@ impl Launch {
         self.ran.launches += 1;
         // SAFETY: the launch is done; the buffer holds a rule's `CTL_WORDS` words each.
         let w = unsafe { std::slice::from_raw_parts(ctl.buffer.contents().cast::<u32>(), rules.len() * CTL_WORDS) };
-        // Each head's rows into its distinct phases, at most its rows out: where a queue before ran past its room,
-        // scaled by how far (the items it took were that share of those it wanted).
+        // The pool past its room: twice what its queues wanted (the queues after a short one ran on less than their
+        // rows, so this is what it is at least).
+        let qp = pool_read(&held[0]);
+        if qp[QP_SHORT] != 0 {
+            self.pool = (2 * qp[QP_WANT] as usize).next_power_of_two();
+            grow = true;
+        }
+        // Each head's rows into its distinct phases, at most its rows out (their queue's wanted); a table out of slots
+        // doubled, its head's rules' guesses with it.
         let mut into = vec![0u64; heads.len()];
         for (k, p) in self.preps.iter().enumerate() {
             let w = &w[k * CTL_WORDS..(k + 1) * CTL_WORDS];
-            let wanted = (1..p.phases).map(|q| w[CTL_QLEN + q] as usize).max().unwrap_or(0);
-            let scale: f64 = (1..p.phases - 1).map(|q| (f64::from(w[CTL_QLEN + q]) / self.caps[k] as f64).max(1.0)).product();
-            into[rules[k].head] += (f64::from(w[CTL_QLEN + p.phases - 1]) * scale).ceil() as u64;
-            if wanted > self.caps[k] {
-                self.caps[k] = wanted.next_power_of_two();
+            into[rules[k].head] += u64::from(w[CTL_QLEN + p.phases - 1]);
+            if w[CTL_TFULL] != 0 {
+                for (c, r) in self.caps.iter_mut().zip(rules) {
+                    if r.head == rules[k].head {
+                        *c *= 2;
+                    }
+                }
                 grow = true;
             }
         }
@@ -1435,6 +1506,8 @@ pub struct RoundsRan {
     pub rounds: u32,
     pub launches: u32,
     pub seconds: f64,
+    /// The host's wall seconds waiting for its launches' work (`Report::wait_wall`).
+    pub wait: f64,
 }
 
 /// The component's words (`parts.uglykl`'s `RND_*`).
@@ -1574,6 +1647,13 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
     // Whether a launch built the indexes its rules probe (`RuleRun::indexes`): its first, before its rules; its inputs
     // do not change between launches.
     let mut indexed = false;
+    // The queues' pool (`QP_*`): every queue's room, sized on the device as the phases run; past it, twice what a
+    // round's queues wanted. First, a round's queues' guesses together.
+    let mut pool = preps.iter().zip(&caps).map(|(p, &c)| (p.phases - 1) * c).sum::<usize>().max(TG);
+    // The buffers of the launch before, taken again where they hold what the next needs: its queues, tables, control
+    // words, maps and the component's words. Nothing zeroed on the host but its words; its tables and maps zeroed on
+    // the device, first.
+    let mut kept_bufs: [Option<Held>; 5] = [None, None, None, None, None];
     loop {
         let nh = heads.len();
         for (h, &m) in heads.iter().zip(&n) {
@@ -1661,14 +1741,9 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
                 (k, nreg - 1)
             }).collect());
         }
-        // Each rule's queues after the rules' before it, each round's run of it the same; each head's table after
-        // the heads' before it, its slots twice its seeds' or its deltas' rows into their distinct phases, the more.
-        let mut qbase = Vec::with_capacity(all.len());
-        let mut items = 0usize;
-        for (p, &cap) in preps.iter().zip(&caps) {
-            qbase.push(items);
-            items += (p.phases - 1) * cap;
-        }
+        // The queues' pool; each head's table after the heads' before it, its slots twice its seeds' or its deltas'
+        // rows into their distinct phases, the more.
+        let items = pool;
         if items >= u32::MAX as usize {
             return Err(format!("a component's queues of {items} items (a table holds their places in 32 bits)"));
         }
@@ -1682,12 +1757,18 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             tslots.push(slots);
             twords += slots;
         }
-        let queues = Held::new((items * ITEM * 8).max(8))?;
-        let table = Held::zeroed(twords.max(1) * 4)?;
-        let ctl = Held::zeroed(nreg.max(1) * CTL_WORDS * 4)?;
-        let mapsb = Held::zeroed(words.max(1) * 4)?;
         let rwords = rnd::HEADS + rnd::HW * nh + many * nh;
-        let rndb = Held::zeroed(rwords * 4)?;
+        let mut take = |i: usize, bytes: usize| -> Result<Held, String> {
+            match kept_bufs[i].take() {
+                Some(h) if h.asked().is_some_and(|a| a >= bytes) => Ok(h),
+                _ => Held::new(bytes),
+            }
+        };
+        let queues = take(0, (items + 1) * ITEM * 8)?;
+        let table = take(1, twords.max(1) * 4)?;
+        let ctl = take(2, nreg.max(1) * CTL_WORDS * 4)?;
+        let mapsb = take(3, words.max(1) * 4)?;
+        let rndb = take(4, rwords * 4)?;
         // The delta maps (`MapOf::delta`): each its first word and a half's slots, the gates zero a half each.
         let dels: Vec<(u32, u32)> = maps.iter().enumerate().filter(|(_, m)| m.delta).map(|(m, of)| (first[m] as u32, slots[of.head] as u32)).collect();
         let ggroups = dels.iter().map(|d| d.1 as usize).fold(twords, usize::max).div_ceil(TG).clamp(1, 256);
@@ -1735,11 +1816,11 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         {
             // SAFETY: the buffers hold the words written, and no launch reads them yet.
             let w = unsafe { std::slice::from_raw_parts_mut(ctl.buffer.contents().cast::<u32>(), nreg.max(1) * CTL_WORDS) };
+            w.fill(0);
+            pool_header(&queues, items);
             for (i, rs) in regions.iter().enumerate() {
                 for &(k, reg) in rs {
                     let w = &mut w[reg * CTL_WORDS..(reg + 1) * CTL_WORDS];
-                    w[CTL_QCAP] = caps[k] as u32;
-                    w[CTL_QBASE] = qbase[k] as u32;
                     w[CTL_TMASK] = (tslots[all[k].head] - 1) as u32;
                     if i == 0 {
                         let rows = match preps[k].over {
@@ -1753,6 +1834,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
                 }
             }
             let r = unsafe { std::slice::from_raw_parts_mut(rndb.buffer.contents().cast::<u32>(), rwords) };
+            r.fill(0);
             r[rnd::NHEADS] = nh as u32;
             for h in 0..nh {
                 let x = &mut r[rnd::HEADS + rnd::HW * h..rnd::HEADS + rnd::HW * (h + 1)];
@@ -1779,7 +1861,9 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
                 started = true;
             }
         };
-        // The indexes its rules probe that the launch builds, first: in its first launch.
+        // Its tables and maps zeroed on the device, first; then the indexes its rules probe that the launch builds, in
+        // its first launch.
+        let _zeroed = [zero_on_device(&table.buffer, twords.max(1), &mut go)?, zero_on_device(&mapsb.buffer, words.max(1), &mut go)?];
         let _built = if indexed { Vec::new() } else { encode_indexes(&all, &bufs, &mut go)? };
         indexed = true;
         let size = std::mem::size_of::<ClassPart>() as u64;
@@ -1809,9 +1893,12 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
                     go(pipe, &bound, &words.buffer, &sw::grids(at));
                 }
             }
-            go(&gate, &[(&rndb.buffer, 0), (&ctl.buffer, 0), (&table.buffer, 0), (&mapsb.buffer, 0), (&gwb.buffer, (gat[i] * 4) as u64), (&tx.buffer, 0)], &grids.buffer, &[0]);
+            go(&gate, &[(&rndb.buffer, 0), (&ctl.buffer, 0), (&table.buffer, 0), (&mapsb.buffer, 0), (&gwb.buffer, (gat[i] * 4) as u64), (&tx.buffer, 0), (&queues.buffer, 0)], &grids.buffer, &[0]);
         }
+        let t0 = std::time::Instant::now();
         ran.seconds += pass.commit_wait()?;
+        ran.wait += t0.elapsed().as_secs_f64();
+        let qp = pool_read(&queues);
         ran.launches += 1;
         // SAFETY: the launch is done; the buffers hold the words written.
         let w = unsafe { std::slice::from_raw_parts(ctl.buffer.contents().cast::<u32>(), nreg.max(1) * CTL_WORDS) };
@@ -1872,12 +1959,19 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
             if wanted > tx_room {
                 tx_room = (2 * wanted).next_power_of_two();
             }
+            // The pool past its room: twice what the round's queues wanted (a component's rounds' rows grow round on
+            // round). A table out of slots doubled, its head's rules' guesses with it.
+            if qp[QP_SHORT] != 0 {
+                pool = (2 * qp[QP_WANT] as usize).next_power_of_two();
+            }
             for &(k, reg) in &regions[done_rounds] {
-                let w = &w[reg * CTL_WORDS..(reg + 1) * CTL_WORDS];
-                let wanted = (1..preps[k].phases).map(|q| w[CTL_QLEN + q] as usize).max().unwrap_or(0);
-                // Twice what the round wanted: a component's rounds' rows grow round on round.
-                if wanted > caps[k] {
-                    caps[k] = (2 * wanted).next_power_of_two();
+                if w[reg * CTL_WORDS + CTL_TFULL] != 0 {
+                    let h = all[k].head;
+                    for (c, r) in caps.iter_mut().zip(&all) {
+                        if r.head == h {
+                            *c *= 2;
+                        }
+                    }
                 }
             }
             for (h, head) in heads.iter().enumerate() {
@@ -1893,6 +1987,8 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
         } else {
             many = (2 * many).clamp(32, 256);
         }
+        // Its buffers for the next launch: its work is done.
+        kept_bufs = [Some(queues), Some(table), Some(ctl), Some(mapsb), Some(rndb)];
     }
 }
 

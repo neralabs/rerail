@@ -431,6 +431,64 @@ use rerail_blocks::vector::Vector;
         }
     }
 
+    /// The fixes' "sizing on the device": a stratum of a join that fans out past its scan's rows beside a scan of many
+    /// rows runs in one launch (its queues the pool's rest as each phase runs, sized on the device, not a room each
+    /// guessed), its rows the CPU's, the host's wait for it reported (`wait_wall`).
+    #[test]
+    fn a_stratums_queues_sized_on_the_device_run_in_one_launch() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let mut x = 0x5123_u64;
+        let mut next = |m: i64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((x >> 33) as i64).rem_euclid(m)
+        };
+        db.execute_batch("CREATE TEMP TABLE a (c0, c1); CREATE TEMP TABLE b (c0, c1); CREATE TEMP TABLE w (c0, c1);").unwrap();
+        // A key of 40 values: each of a's rows meets about a hundred of b's.
+        for _ in 0..3000 {
+            db.execute("INSERT INTO a VALUES (?1, ?2)", [next(1 << 20), next(40)]).unwrap();
+        }
+        for _ in 0..4000 {
+            db.execute("INSERT INTO b VALUES (?1, ?2)", [next(40), next(1 << 20)]).unwrap();
+        }
+        for _ in 0..60_000 {
+            db.execute("INSERT INTO w VALUES (?1, ?2)", [next(1 << 30), next(1 << 30)]).unwrap();
+        }
+        let src = |t: &str| format!("t:x:{}:{}:ii", hex(&format!("temp.{t}")), hex("c0, c1"));
+        let (a, b, w) = (src("a"), src("b"), src("w"));
+        let stratum = [format!("pos {a} v0 v1\npos {b} v1 v2\nhead v0 v2"), format!("pos {w} v0 v1\nhead v0 v1")];
+        let mut got = Vec::new();
+        for device in [false, true] {
+            db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+            let mut spec = vec!["name pool_test".to_owned()];
+            if device {
+                spec.push("device".into());
+            }
+            spec.push("rel h0 ii empty".into());
+            spec.extend(stratum.iter().map(|rule| format!("seed 0 {}", hex(rule))));
+            super::super::open(&db, &spec.join("\n")).unwrap();
+            super::super::run(&db, "pool_test", 0).unwrap();
+            if device {
+                let rep = super::take_report().expect("a device report");
+                assert!(rep.refused.is_none() && rep.classes as usize == stratum.len(), "run as its classes: {rep:?}");
+                assert_eq!(rep.programs, 1, "one launch, its queues sized on the device: {rep:?}");
+                assert!(rep.wait_wall > 0.0, "the host's wait reported: {rep:?}");
+            }
+            super::super::close(&db, "pool_test").unwrap();
+            let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            rows.sort_unstable();
+            got.push(rows);
+        }
+        assert!(got[0].len() > 200_000, "{} rows", got[0].len());
+        assert_eq!(got[1], got[0], "the classes' rows are the CPU's");
+    }
+
     /// The join lab's catalogue (`shape_of`, `shapes.yaml`): two joins of the same steps over relations of other names
     /// are one shape, a join with a negation after them another, and each shape's rows per stage are the program's.
     #[test]

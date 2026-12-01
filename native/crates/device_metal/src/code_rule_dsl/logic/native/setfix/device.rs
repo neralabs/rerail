@@ -3489,6 +3489,7 @@ impl ClassStratum {
         rep.in_place = cs.iter().map(|c| c.1.blocks.len() as u32).sum();
         rep.programs += ran.launches;
         rep.gpu_seconds += ran.seconds;
+        rep.wait_wall += ran.wait;
         rep.rows = ran.rows.iter().map(|&n| u64::from(n)).sum();
         count("rules run as their classes", cs.len() as u64);
         count("launches", u64::from(ran.launches));
@@ -5570,6 +5571,7 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
     }
     rep.programs += ran.launches;
     rep.gpu_seconds += ran.seconds;
+    rep.wait_wall += ran.wait;
     rep.rounds = ran.rounds;
     rep.classes = cs.len() as u32;
     rep.handed = !ran.done;
