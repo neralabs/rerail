@@ -219,7 +219,7 @@ interface ConfigurationRows {
 type LibraryEntry = Pick<LibraryRow, "ruleId" | "revision" | "payloadHash"> & { readonly rule: LibraryRule | undefined };
 
 function libraryEntry(row: StoredLibraryRow, named: StoredRowLog): LibraryEntry {
-  const read = readLibraryRow(row, named);
+  const read = readLibraryRow(row, named.file, named);
   return { ruleId: row.ruleId, revision: row.revision, payloadHash: row.payloadHash, rule: read.ok ? read.rule : undefined };
 }
 
