@@ -898,8 +898,9 @@ own that each checkout keeps while a session works in it.
   rule's, under its id, mode and settings.
 - **Tool calls.** A rule that reads tool calls runs at each call of a session where conversation rules run, in a
   process of its own that reads no file of the checkout, within 30 seconds (`RERAIL_RR_DEADLINE_MS` replaces it). It
-  waits for no other `.rerail` run. Each finding steers at the call, every time; a run that fails steers nothing and
-  says why in the daemon's log.
+  waits for no other `.rerail` run. A call it cannot be found at starts no process: one of a tool it does not read, or
+  without a string at any argument it reads (a Read or an Edit, for a rule that reads only a `command`). Each finding
+  steers at the call, every time; a run that fails steers nothing and says why in the daemon's log.
 
 #### Command reference
 

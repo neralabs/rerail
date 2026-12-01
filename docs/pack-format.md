@@ -326,6 +326,9 @@ translations:check`), shipped by no pack and loaded by no catalog. A candidate i
   `tool_input(c, key, value)`, core.rerail), not files: it is a conversation rule, run at every call of a session
   where conversation rules run, as a JSON tool-call rule is matched. The `.rerail` runner is given the call alone, and
   each finding steers at that call with the finding's message, at the rule's mode, every time (there is no `repeat`).
+  A call none of its findings can be at starts no run: where the positive atoms its findings derive from name tools
+  (`tool_call(c, "Bash")`) or arguments (`tool_input(c, "command", s)`), a call of another tool, or with a string at
+  none of those arguments. An argument read by a variable key, or only under a negation, names none.
   Its examples are commands, as a JSON `tool:*` rule's are: `{ "text": "npm run fixtures:push" }`, with no `path`,
   each run as a Bash call whose `command` is the text.
 - **Tests.** The file's `.test` blocks are its own tests. Their fixtures may be written inline, or read from files

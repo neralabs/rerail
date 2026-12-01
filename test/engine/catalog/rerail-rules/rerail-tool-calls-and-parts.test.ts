@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { validatePack, type PackCheckName, type PackValidation } from "../../../../conformance/pack-validation.js";
 import { configureBundledCodeRule } from "../../../../src/engine/catalog/rule-config.js";
 import { readRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
@@ -17,8 +17,9 @@ import { rulePackFileSchema } from "../../../../src/engine/catalog/rule-packs.js
 import type { RepositoryKey } from "../../../../src/engine/catalog/repository-model.js";
 import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { RrAuditRun } from "../../../../src/engine/rr/rr-audit-run.js";
-import { rrRunOptions } from "../../../../src/engine/rr/rr-runner.js";
+import { runRerailPolicies, rrRunOptions, rrRunPolicies, type RrToolCall } from "../../../../src/engine/rr/rr-runner.js";
 import { rerailToolCallFindings } from "../../../../src/engine/rr/rr-tool-calls.js";
+import { stableJsonText } from "../../../../src/engine/stable-json.js";
 import { openRerailDatabase, type RerailDatabase } from "../../../../src/engine/storage/database.js";
 import { RerailRuntime } from "../../../../src/runtime/index.js";
 import { withExperiments } from "../../../support/environment/experiments.js";
@@ -28,6 +29,11 @@ import { removeFolderSync } from "../../../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
 
 withExperiments("CONVERSATION_RULES");
+// Every run passes through; a test reads which were started.
+vi.mock("../../../../src/engine/rr/rr-runner.js", { spy: true });
+
+/** The calls each run at a tool call started since the last `vi.clearAllMocks()` was given. */
+const toolCallRuns = (): (readonly RrToolCall[])[] => vi.mocked(runRerailPolicies).mock.calls.flatMap(([run]) => (run.toolCalls === undefined ? [] : [run.toolCalls]));
 
 const TOOL_CALLS = fixturesPath("packs", "rr-tool-calls");
 const PARTS = fixturesPath("packs", "rr-parts");
@@ -102,6 +108,19 @@ const failing = (validation: PackValidation): Partial<Record<PackCheckName, stri
 /** A Bash call whose command is `command`. */
 const bash = (id: string, command: string) => ({ id, tool: "Bash", input: { command } });
 
+/** A runtime for the checkout at `root`, whose edits no auditor checks. */
+function runtimeAt(root: string, databasePath: string): RerailRuntime {
+  return new RerailRuntime({
+    autostart: false, workspaceRoot: root, storageRoot: join(root, "sessions"), modelPath: resolve("model"), databasePath,
+    createAuditor: () => ({
+      openWorkspace: async () => undefined,
+      acceptsPath: () => false,
+      auditGeneratedEdits: async (_sessionId, batch) => ({ revision: batch.revision, disposition: "continue", violations: [], failures: [] }),
+      close: async () => undefined,
+    }),
+  });
+}
+
 describe("a pack's .rerail rule that reads tool calls", { timeout: CHILD_TIMEOUT }, () => {
   it("is read as a conversation rule, whose examples are commands", () => {
     const catalog = readRuleCatalog([TOOL_CALLS]);
@@ -136,37 +155,79 @@ describe("a pack's .rerail rule that reads tool calls", { timeout: CHILD_TIMEOUT
     }
   });
 
+  it("starts no run at a call it cannot be found at, and finds at every call what a run of it finds", async () => {
+    const { root, databasePath } = checkout(["rr-tool-calls"]);
+    const catalogs = new CheckoutCatalogs(databasePath, { ruleCatalog: readRuleCatalog([TOOL_CALLS]) });
+    try {
+      const rules = catalogs.conversationRules(root, "").toolCallRules();
+      // It reads the command of any tool's call.
+      expect(rules.map(rule => rule.calls)).toEqual([{ tools: null, inputs: ["command"] }]);
+      const corpus = folder("rerail-rr-0721-corpus-");
+      const unfound: RrToolCall[] = [
+        { id: "edit", tool: "Edit", input: { file_path: "notes.md", new_string: PUSH } },
+        { id: "nested", tool: "Bash", input: { options: { command: PUSH } } },
+        { id: "number", tool: "Bash", input: { command: 7 } },
+      ];
+      const found: RrToolCall[] = [bash("caught", PUSH), bash("passes", STAGE), { id: "shell", tool: "Shell", input: { command: PUSH } }];
+      const expected: Record<string, string[][]> = { caught: [[PUBLISH, PUBLISH]], shell: [[PUBLISH, PUBLISH]] };
+      for (const call of [...unfound, ...found]) {
+        const run = await runRerailPolicies({ root: corpus, policies: rrRunPolicies(rules), options: rrRunOptions(rules), toolCalls: [call] });
+        expect(run.status === "completed" ? run.findings.map(({ policy, code }) => [policy, code]) : run, call.id).toEqual(expected[call.id] ?? []);
+        vi.clearAllMocks();
+        const outcome = await rerailToolCallFindings(rules, call);
+        expect(outcome.failures, call.id).toEqual([]);
+        expect(outcome.findings.map(({ ruleId, code }) => [ruleId, code]), call.id).toEqual(expected[call.id] ?? []);
+        expect(toolCallRuns(), call.id).toEqual(unfound.includes(call) ? [] : [[call]]);
+      }
+    } finally {
+      catalogs.close();
+    }
+  });
+
   it("never rejects: a folder it cannot make for the run is a failure that says why, and nothing is found", async () => {
     const notAFolder = join(folder("rerail-rr-0721-scratch-"), "a-file");
     writeFileSync(notAFolder, "");
-    const rule = { id: PUBLISH, mode: "steer" as const, documents: [{ path: join(TOOL_CALLS, "rules", `${PUBLISH}.rerail`) }], files: [], config: null };
+    const rule = { id: PUBLISH, mode: "steer" as const, documents: [{ path: join(TOOL_CALLS, "rules", `${PUBLISH}.rerail`) }], files: [], config: null, calls: { tools: null, inputs: null } };
     const outcome = await rerailToolCallFindings([rule], bash("caught", PUSH), { scratch: notAFolder });
     expect(outcome.findings).toEqual([]);
     // The platform names why: ENOTDIR on POSIX, ENOENT on Windows; either way the failed mkdtemp.
     expect(outcome.failures).toEqual([expect.stringMatching(/^The \.rerail run at a tool call failed: E[A-Z]+: .*, mkdtemp /u)]);
   });
 
-  it("steers at a session's call that uploads pack data, as a JSON tool-call rule does, and at no other", async () => {
+  it("steers at a session's call that uploads pack data, as a JSON tool-call rule does, and at no other, starting no run at a call without a command", async () => {
     installPackDirectory(changed(TOOL_CALLS), "rr-tool-calls", undefined, "0.1.0");
     const root = folder("rerail-rr-0721-session-");
     const databasePath = join(root, "rerail.sqlite");
     setUpTestRepository(root, { packs: ["rr-tool-calls"] }, databasePath);
-    const runtime = new RerailRuntime({
-      autostart: false, workspaceRoot: root, storageRoot: join(root, "sessions"), modelPath: resolve("model"), databasePath,
-      createAuditor: () => ({
-        openWorkspace: async () => undefined,
-        acceptsPath: () => false,
-        auditGeneratedEdits: async (_sessionId, batch) => ({ revision: batch.revision, disposition: "continue", violations: [], failures: [] }),
-        close: async () => undefined,
-      }),
-    });
+    const runtime = runtimeAt(root, databasePath);
     try {
       await runtime.ingest({ kind: "session-start", eventId: "start", session: { host: "claude-code", sessionId: "calls", cwd: root } });
       const pushed = await runtime.ingest({ kind: "call", eventId: "push", sessionId: "calls", toolCallId: "push", toolName: "Bash", input: { command: PUSH } });
       expect(pushed).toEqual([expect.objectContaining({ requested: "steer", ruleIds: [PUBLISH], content: expect.stringContaining("Pack data reaches S3 through review") })]);
       const staged = await runtime.ingest({ kind: "call", eventId: "stage", sessionId: "calls", toolCallId: "stage", toolName: "Bash", input: { command: STAGE } });
       expect(staged).toEqual([]);
+      vi.clearAllMocks();
+      const written = await runtime.ingest({ kind: "call", eventId: "write", sessionId: "calls", toolCallId: "write", toolName: "Write", input: { file_path: "notes.md", content: PUSH } });
+      expect(written).toEqual([]);
+      expect(toolCallRuns()).toEqual([]);
     } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("parses no call's arguments in a session with no rule that reads tool calls", async () => {
+    const root = folder("rerail-rr-0721-none-");
+    const databasePath = join(root, "rerail.sqlite");
+    setUpTestRepository(root, { packs: [] }, databasePath);
+    const runtime = runtimeAt(root, databasePath);
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      await runtime.ingest({ kind: "session-start", eventId: "start", session: { host: "claude-code", sessionId: "quiet", cwd: root } });
+      const input = { file_path: "notes.md", content: PUSH.repeat(1_000) };
+      expect(await runtime.ingest({ kind: "call", eventId: "write", sessionId: "quiet", toolCallId: "write", toolName: "Write", input })).toEqual([]);
+      expect(parse.mock.calls.filter(([text]) => text === stableJsonText(input))).toEqual([]);
+    } finally {
+      parse.mockRestore();
       await runtime.dispose();
     }
   });

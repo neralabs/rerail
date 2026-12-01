@@ -368,8 +368,12 @@ export type RrDescription =
       description: string | null;
       mode: "block" | "steer" | "log";
       language: string | null;
-      /** The files it reads, as its run selects them: `text` names those read as text whatever their language. */
-      scope: { include: string[]; exclude: string[]; text: string[]; toolCalls: boolean };
+      /**
+       * The files it reads, as its run selects them: `text` names those read as text whatever their language. `calls`:
+       * of a rule that reads tool calls, the calls a finding of it can be at in a run given one call (one of `tools`, with
+       * one of `inputs` among its string arguments; null leaves either open); null for one that reads files.
+       */
+      scope: { include: string[]; exclude: string[]; text: string[]; toolCalls: boolean; calls: { tools: string[] | null; inputs: string[] | null } | null };
       /** The codes its findings can have, sorted. */
       codes: string[];
       /** How many `.test` blocks it holds. */

@@ -78,7 +78,7 @@ fn describe_reads_what_a_rule_states_and_names_why_a_file_is_refused() {
     let row = &rows[0];
     assert_eq!(row["ok"], true, "{row:#}");
     assert_eq!([&row["id"], &row["revision"], &row["description"], &row["mode"], &row["language"]], [&json!("rr-host-shout"), &json!(2), &json!("Calls of shout()."), &json!("log"), &json!("python")]);
-    assert_eq!(row["scope"], json!({"include": ["**/*.py"], "exclude": ["vendor/**"], "text": [], "toolCalls": false}));
+    assert_eq!(row["scope"], json!({"include": ["**/*.py"], "exclude": ["vendor/**"], "text": [], "toolCalls": false, "calls": null}));
     let violations = json!([{"name": "Shout", "suppress": [{"tool": "ruff", "rules": ["T201"]}], "fixes": []}]);
     assert_eq!([&row["codes"], &row["tests"], &row["violations"], &row["options"]], [&json!(["Shout"]), &json!(1), &violations, &json!([])]);
     let files: Vec<&str> = row["files"].as_array().unwrap().iter().map(|file| file["path"].as_str().unwrap()).collect();
@@ -111,11 +111,40 @@ fn describe_gives_the_scope_the_run_selects_files_by() {
             "exclude": ["shop/migrations/**", "test/**", "**/test/**", "tests/**", "**/tests/**"],
             "text": ["**/*.md"],
             "toolCalls": false,
+            "calls": null,
         }),
         "{:#}",
         rows[0]
     );
-    assert_eq!(rows[1]["scope"], json!({"include": [], "exclude": ["vendor/**"], "text": [], "toolCalls": false}), "{:#}", rows[1]);
+    assert_eq!(rows[1]["scope"], json!({"include": [], "exclude": ["vendor/**"], "text": [], "toolCalls": false, "calls": null}), "{:#}", rows[1]);
+}
+
+/// A rule that reads tool calls is described with the calls a finding of it can be at: the tools and the arguments
+/// its positive atoms write, through the relations it derives (a rule needs what its narrowest atom does, a relation
+/// what any of its rules does, recursion included); an argument read by a variable key, or only under a negation,
+/// leaves the call open.
+#[test]
+fn describe_gives_the_calls_a_tool_call_rules_finding_can_be_at() {
+    let rule = |id: &str, body: &str| format!(".policy \"{id}\" revision 1\n.mode steer\n.scope tool_calls\n.violation V(at: symbol) code \"{id}\" \"found\"\n{body}\n");
+    let files = [
+        ("command.rerail", rule("rr-host-command", ".decl pushed(c: symbol)\npushed(c) :- tool_input(c, \"command\", s), match(\"(?s:.*)push(?s:.*)\", s).\n.decl quiet(c: symbol)\nquiet(c) :- tool_input(c, \"description\", s), match(\"quiet\", s).\nV(c) :- tool_call(c, _), pushed(c), !quiet(c).")),
+        ("either.rerail", rule("rr-host-either", "V(c) :- tool_call(c, \"Bash\"), (tool_input(c, \"command\", s) ; tool_input(c, \"script\", s)), match(\"(?s:.*)push(?s:.*)\", s).")),
+        ("any-key.rerail", rule("rr-host-any-key", "V(c) :- tool_input(c, k, s), k != \"description\", match(\"(?s:.*)secret(?s:.*)\", s).")),
+        ("negated.rerail", rule("rr-host-negated", "V(c) :- tool_call(c, \"Edit\"), !tool_input(c, \"file_path\", _).")),
+        ("recursive.rerail", rule("rr-host-recursive", ".decl a(c: symbol)\n.decl b(c: symbol)\na(c) :- tool_input(c, \"path\", _).\na(c) :- b(c).\nb(c) :- a(c), tool_call(c, \"Read\").\nV(c) :- b(c).")),
+    ];
+    let written: Vec<(&str, &str)> = files.iter().map(|(name, text)| (*name, text.as_str())).collect();
+    let root = folder("rr-host-describe-calls", &written);
+    let rows = describe::describe(&files.map(|(name, _)| root.join(name)));
+    let _ = std::fs::remove_dir_all(&root);
+    let calls: Vec<Value> = rows.iter().map(|row| row["scope"]["calls"].clone()).collect();
+    assert_eq!(calls, [
+        json!({"tools": null, "inputs": ["command"]}),
+        json!({"tools": ["Bash"], "inputs": ["command", "script"]}),
+        json!({"tools": null, "inputs": null}),
+        json!({"tools": ["Edit"], "inputs": null}),
+        json!({"tools": ["Read"], "inputs": ["path"]}),
+    ], "{rows:#?}");
 }
 
 /// Decision 0724: a file's description is kept as an image under a key of the files its program reads, and read again

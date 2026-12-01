@@ -3406,8 +3406,10 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    */
   async #deliverToolCallFindings(state: RuntimeSessionState, sample: AdapterSample): Promise<void> {
     const rules = state.ruleSync?.toolCallRules ?? [];
+    // The rules first: a call's input, a whole file for a Write, is parsed only where a rule may read it.
+    if (rules.length === 0) return;
     const call = sampleToolCall(sample);
-    if (rules.length === 0 || call === undefined) return;
+    if (call === undefined) return;
     const outcome = await rerailToolCallFindings(rules, call);
     for (const failure of outcome.failures) process.stderr.write(`rerail: ${failure}\n`);
     for (const finding of outcome.findings) await this.#deliverFinding(state, sample, finding);

@@ -113,7 +113,7 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
     const elsewhere = join(directory, "elsewhere.rerail");
     const describe = (paths: readonly string[]): RrDescription[] => paths.map(path => ({
       path, ok: true, id: "mine-no-print", revision: 1, description: "d", mode: "steer", language: "python",
-      scope: { include: [], exclude: [], text: [], toolCalls: false }, codes: [], tests: 0,
+      scope: { include: [], exclude: [], text: [], toolCalls: false, calls: null }, codes: [], tests: 0,
       violations: [], options: [], listOptions: [], anyOption: false, runSettings: [], optionTakes: [],
       files: [{ path, sha256: "0" }, { path: join(dirname(path), "lib", "calls.rerail"), sha256: "1" }, { path: elsewhere, sha256: "2" }],
     }));
@@ -126,7 +126,7 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
   it("has the limits a pack's .rerail rule has, and outside a pack reads no tool calls and offers no fix", () => {
     const described: RerailDescription = {
       path: "/x/r.rerail", ok: true, id: "r", revision: 1, description: "d", mode: "steer", language: "python",
-      scope: { include: [], exclude: [], text: [], toolCalls: false }, codes: [], tests: 0,
+      scope: { include: [], exclude: [], text: [], toolCalls: false, calls: null }, codes: [], tests: 0,
       violations: [], options: [], listOptions: [], anyOption: false, runSettings: [], optionTakes: [],
       files: [{ path: "/x/r.rerail", sha256: "0" }],
     };

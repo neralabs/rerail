@@ -1,13 +1,16 @@
 /**
  * The rules written in `.rerail` that read the coding agent's tool calls (`.scope tool_calls`, decision 0721), run at
  * a call as a JSON tool-call rule is matched at one: the call is given to the `.rerail` runner, and each finding is the
- * rule's match, at the mode the rule is on in. The pack validation runs a rule's examples here too
- * (`conformance/rerail-pack-rules.ts`), so they are judged as a session's calls are.
+ * rule's match, at the mode the rule is on in. A call none of the rules can be found at, as the engine states each
+ * rule's calls (`RerailCalls`: its tools and the arguments it reads), starts no run: a rule that reads only `command`
+ * runs at no Read or Edit. The pack validation runs a rule's examples here too (`conformance/rerail-pack-rules.ts`),
+ * so they are judged as a session's calls are.
  */
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RuleConfig } from "../catalog/repository-model.js";
+import type { RerailCalls } from "../catalog/rerail-rules/rerail-rule.js";
 import type { RuleMode } from "../catalog/rule-mode.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { runRerailPolicies, rrRunOptions, rrRunPolicies, type RrRunOutcome, type RrToolCall } from "./rr-runner.js";
@@ -30,6 +33,24 @@ export interface RerailToolCallRule {
   readonly files: readonly { readonly path: string; readonly sha256: string }[];
   /** The repository's values for the options it reads; null: none is set. */
   readonly config: RuleConfig | null;
+  /** The calls a finding of it can be at: a run at any other finds nothing of it. */
+  readonly calls: RerailCalls;
+}
+
+/** Whether `input`, a call's arguments, holds a string at `key`, a dotted path through its objects (`options.branch`), as the run's `tool_input` rows are made: through no array. */
+function holdsString(input: Readonly<Record<string, unknown>>, key: string): boolean {
+  let value: unknown = input;
+  for (const part of key.split(".")) {
+    if (typeof value !== "object" || value === null || Array.isArray(value) || !Object.hasOwn(value, part)) return false;
+    value = (value as Record<string, unknown>)[part];
+  }
+  return typeof value === "string";
+}
+
+/** Whether a finding of `rule` can be at `call`: the call is of one of the tools it reads, with one of the arguments it reads (`RerailCalls`). */
+export function rerailRuleMayFind(rule: Pick<RerailToolCallRule, "calls">, call: RrToolCall): boolean {
+  const { tools, inputs } = rule.calls;
+  return (tools === null || tools.includes(call.tool)) && (inputs === null || inputs.some(key => holdsString(call.input, key)));
 }
 
 /** A finding of a rule at a call: the rule, the mode it is on in, and the finding's code and message. */
@@ -71,12 +92,13 @@ export interface RerailToolCallRunOptions {
 
 /**
  * The findings of `rules` at `call`, in one run whose corpus is an empty folder: such a rule reads the call and no
- * file. A rule whose file changed since the catalog read it is left out, with a failure, as a checkout's run leaves
+ * file. A rule that cannot be found at the call (`rerailRuleMayFind`) is left out, and where none is left no run
+ * starts. A rule whose file changed since the catalog read it is left out, with a failure, as a checkout's run leaves
  * it out (`rr-rule-files.ts`). Never rejects: a run that fails, or a folder that cannot be made, is a failure that
  * says why; a folder that cannot be removed afterwards is noted on stderr and costs no finding.
  */
 export async function rerailToolCallFindings(rules: readonly RerailToolCallRule[], call: RrToolCall, options: RerailToolCallRunOptions = {}): Promise<RerailToolCallOutcome> {
-  const { rules: unchanged, failures } = unchangedRules(rules);
+  const { rules: unchanged, failures } = unchangedRules(rules.filter(rule => rerailRuleMayFind(rule, call)));
   const changed = failures.map(failure => failure.message);
   if (unchanged.length === 0) return { findings: [], failures: changed };
   let root: string | undefined;

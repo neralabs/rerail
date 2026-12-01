@@ -8,6 +8,7 @@ use crate::code_rule_dsl::logic::json_rules::is_policy_path;
 use crate::code_rule_dsl::logic::plan::corpus::phase0;
 use crate::code_rule_dsl::logic::rr;
 use crate::code_rule_dsl::logic::rr::images::Descriptions;
+use crate::code_rule_dsl::logic::rr::lower::TOOL_CALLS;
 use rerail_rr_syntax::syntax::{Item, Tok, tokens};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -396,11 +397,81 @@ impl Header {
 /// file, when none), its `dirs` and `include` forms; `exclude`, its `exclude` forms and `tests false`; `text`, the files
 /// it reads as text, whatever their language (`.scope text`). An `include` taken from a policy option is known only at
 /// the run, so a rule with one takes any file; an `exclude` from one is left out, which takes more files, never fewer.
+/// `calls`: of a rule that reads tool calls, the calls a finding of it can be at (`calls`); null for one that reads files.
 fn scope(program: &Program, header: &Header) -> Value {
     let (within, out) = program.doc_scopes.iter().flatten().next().cloned().unwrap_or_default();
     let known = |globs: Vec<String>| globs.into_iter().filter(|g| !g.starts_with(OPTION_GLOB)).collect::<Vec<_>>();
     let include = if within.iter().any(|g| g.starts_with(OPTION_GLOB)) { Vec::new() } else { within };
-    json!({"include": include, "exclude": known(out), "text": program.text_globs, "toolCalls": header.tool_calls})
+    let calls = if header.tool_calls { calls(program, &header.id) } else { Value::Null };
+    json!({"include": include, "exclude": known(out), "text": program.text_globs, "toolCalls": header.tool_calls, "calls": calls})
+}
+
+/// The calls a finding of tool-call policy `policy` can be at, in a run given one call (as the product runs it at each
+/// of a session's calls): `tools`, the tools one of which the call is of (`tool_call`'s), and `inputs`, the arguments
+/// one of which it has as a string (`tool_input`'s keys); null where the rules leave it open: any tool, or a call with
+/// none of its arguments read as well. A run given a call of no listed tool, or with none of the listed arguments,
+/// finds nothing at it, so the product starts none (`rr-tool-calls.ts`). An empty list: no call is found.
+fn calls(program: &Program, policy: &str) -> Value {
+    let listed = |need: Need| need.map_or(Value::Null, |names| json!(names));
+    json!({"tools": listed(need(program, policy, TOOL_CALLS[0])), "inputs": listed(need(program, policy, TOOL_CALLS[1]))})
+}
+
+/// What a row of a relation needs of the call in one respect: its tool, or its arguments (`need`). `Some`: one of the
+/// names (none: the row is never derived); `None`: nothing, the row may be derived whatever the call's.
+type Need = Option<std::collections::BTreeSet<String>>;
+
+/// What `policy`'s findings need of the run's `rel` rows (`tool_call(call, tool)` or `tool_input(call, key, value)`):
+/// the names one of which the call's row has in column 1. An atom of `rel` that writes the name needs it; one of a
+/// relation the program derives needs what each rule of it needs (computed up to a fixpoint, each relation starting at
+/// never derived), where a rule needs what its narrowest positive atom does; anything else needs nothing: a negated
+/// atom, an aggregate's, a relation the program states facts of or is given, and `rel` itself where the program states
+/// rows of it. Each value only grows, so the loop ends; where it does, each relation's value holds what each of its
+/// rules needs, so a row derived at a call has what its value names, by induction on its derivation.
+fn need(program: &Program, policy: &str, rel: &str) -> Need {
+    let given = |name: &str| program.facts.contains_key(name) || program.inputs.iter().any(|input| input == name);
+    let mut needs: std::collections::HashMap<&str, Need> =
+        program.rules.iter().map(|rule| rule.head.rel.as_str()).filter(|name| !given(name)).map(|name| (name, Some(Default::default()))).collect();
+    // A program that derives or states rows of `rel` has them whatever the call's.
+    let rel_named = !given(rel) && !needs.contains_key(rel);
+    needs.remove(rel);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for rule in &program.rules {
+            let need = rule_need(rule, rel, rel_named, &needs);
+            if let Some(held) = needs.get_mut(rule.head.rel.as_str()) {
+                let joined = joined(held.clone(), need);
+                changed |= joined != *held;
+                *held = joined;
+            }
+        }
+    }
+    program.rules.iter().filter(|rule| finding_of(&rule.head, policy)).map(|rule| rule_need(rule, rel, rel_named, &needs)).fold(Some(Default::default()), joined)
+}
+
+/// What `rule` needs of the call: what its narrowest positive atom needs (`need`), or nothing where none needs any.
+fn rule_need(rule: &Rule, rel: &str, rel_named: bool, needs: &std::collections::HashMap<&str, Need>) -> Need {
+    let atom_need = |atom: &Atom| -> Need {
+        if atom.rel.as_str() != rel {
+            return needs.get(atom.rel.as_str()).cloned().flatten();
+        }
+        match atom.args.get(1) {
+            Some(Term::Str(name)) if rel_named => Some([name.as_str().to_owned()].into()),
+            _ => None,
+        }
+    };
+    let positive = rule.body.iter().filter_map(|literal| match literal {
+        Literal::Atom(atom) if !atom.neg && !atom.gated => Some(atom),
+        _ => None,
+    });
+    positive.filter_map(atom_need).min_by_key(|names| names.len())
+}
+
+/// What one of two rows needs, where either may be the one derived.
+fn joined(a: Need, b: Need) -> Need {
+    let (mut a, b) = (a?, b?);
+    a.extend(b);
+    Some(a)
 }
 
 /// The first setting named `key`, as written.

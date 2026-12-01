@@ -755,7 +755,7 @@ export interface ConversationRuleSource {
 function toolCallRuleOf(rule: EffectiveRule): RerailToolCallRule[] {
   if (rule.document.kind !== "rerail" || rule.configError !== null || rule.notRun !== null) return [];
   const document = rule.document.rule;
-  return [{ id: document.id, mode: rule.mode, documents: rerailRuleDocuments(document).map(({ path }) => ({ path })), files: rerailRuleFiles(document), config: rule.config }];
+  return [{ id: document.id, mode: rule.mode, documents: rerailRuleDocuments(document).map(({ path }) => ({ path })), files: rerailRuleFiles(document), config: rule.config, calls: document.calls }];
 }
 
 interface CheckoutEntry {

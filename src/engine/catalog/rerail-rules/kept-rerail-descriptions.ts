@@ -20,8 +20,11 @@ export const keptDescriptionSchema = z.object({
   description: z.string().nullable(),
   mode: z.enum(RULE_MODES),
   language: z.string().nullable(),
-  // A reading kept by an earlier build has no `text`; it is kept beside this build's, never read by it.
-  scope: z.object({ include: z.array(z.string()), exclude: z.array(z.string()), text: z.array(z.string()).default([]), toolCalls: z.boolean() }),
+  // A reading kept by an earlier build has no `text` or `calls`; it is kept beside this build's, never read by it.
+  scope: z.object({
+    include: z.array(z.string()), exclude: z.array(z.string()), text: z.array(z.string()).default([]), toolCalls: z.boolean(),
+    calls: z.object({ tools: z.array(z.string()).nullable(), inputs: z.array(z.string()).nullable() }).nullable().default(null),
+  }),
   codes: z.array(z.string()),
   tests: z.number(),
   // None of these is in a reading kept by a build before decision 0720; such a reading is never read by this build either.

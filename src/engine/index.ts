@@ -83,6 +83,7 @@ export {
   describeRerailRules,
   RERAIL_DOCUMENT_EXTENSION,
   RERAIL_SUPPRESS_KEYS,
+  rerailCallsOf,
   rerailPartMismatch,
   unsupportedRerailRule,
   type RerailDescription,

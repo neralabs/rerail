@@ -10,6 +10,7 @@ import {
   describeRerailRules,
   loadNativeBinding,
   RERAIL_SUPPRESS_KEYS,
+  rerailCallsOf,
   rerailPartMismatch,
   rerailToolCallFindings,
   runRerailPolicies,
@@ -238,7 +239,7 @@ async function fileExampleFailures({ id, documents, codes }: ExampleRule, side: 
  */
 async function toolCallExampleFailures({ id, documents, codes }: ExampleRule, side: "caught" | "passes", example: RerailExample): Promise<string[]> {
   if (example.path !== undefined || example.with !== undefined) return [`${id}: the ${side} example has a path or other files; a tool-call rule's example is a command alone`];
-  const rule = { id: documents[0].id, mode: "steer" as const, documents: documents.map(({ path }) => ({ path })), files: [], config: null };
+  const rule = { id: documents[0].id, mode: "steer" as const, documents: documents.map(({ path }) => ({ path })), files: [], config: null, calls: rerailCallsOf(documents) };
   const outcome = await rerailToolCallFindings([rule], { id: side, tool: "Bash", input: { command: example.text } });
   if (outcome.failures.length > 0) return [`${id}: the ${side} example (${example.text}): ${outcome.failures.join("; ")}`];
   return judged(id, codes, side, example.text, outcome.findings.map(finding => finding.code));

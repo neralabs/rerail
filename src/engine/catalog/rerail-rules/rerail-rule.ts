@@ -31,6 +31,17 @@ export interface RerailScope {
   readonly text: readonly string[];
 }
 
+/**
+ * The calls a finding of a `.rerail` rule that reads tool calls can be at, in a run given one call (`describeRr`): a
+ * call of one of `tools` with one of `inputs` among its string arguments (`tool_input`'s keys: `command`,
+ * `options.branch`); null leaves either open. The product starts no run at a call none of a session's rules can be
+ * found at (`rr-tool-calls.ts`).
+ */
+export interface RerailCalls {
+  readonly tools: readonly string[] | null;
+  readonly inputs: readonly string[] | null;
+}
+
 /** One `.violation` of a `.rerail` rule: its name, the linters' comments that silence it, and the fixes it offers. */
 export interface RerailViolation {
   readonly name: string;
@@ -82,6 +93,8 @@ export interface RerailRule extends RerailRuleDocument {
   readonly description: string | null;
   /** Whether it reads the coding agent's tool calls (`.scope tool_calls`): a conversation rule, run at each call. */
   readonly toolCalls: boolean;
+  /** The calls a finding of it can be at (`RerailCalls`): any of its documents'. Open for a rule that reads files, which is given no call. */
+  readonly calls: RerailCalls;
   /** The violation codes its documents' own `.violation`s report, sorted. */
   readonly codes: readonly string[];
   /**
@@ -174,6 +187,7 @@ export function rerailRuleOf(documents: readonly [ReadRerailDocument, ...ReadRer
     mode: first.described.mode,
     description: first.described.description,
     toolCalls: first.described.scope.toolCalls,
+    calls: rerailCallsOf(all),
     codes: [...new Set(all.flatMap(described => described.codes))].sort(),
     options: [...new Set(all.flatMap(described => described.options))].sort(),
     listOptions: listOptionsOf(all),
@@ -191,4 +205,18 @@ function listOptionsOf(all: readonly RerailDescription[]): string[] {
   if (all.some(described => described.anyOption)) return [];
   const lists = new Set(all.flatMap(described => described.listOptions));
   return [...lists].filter(name => all.every(described => !described.options.includes(name) || described.listOptions.includes(name))).sort();
+}
+
+/**
+ * The calls a finding of a rule whose documents are `all` can be at: those any document's can (each list the union of
+ * theirs, open where one's is). A document the engine states no calls of (one that reads files) leaves both open.
+ */
+export function rerailCallsOf(all: readonly RerailDescription[]): RerailCalls {
+  const calls = all.map(described => described.scope.calls ?? { tools: null, inputs: null });
+  return { tools: unionOf(calls.map(call => call.tools)), inputs: unionOf(calls.map(call => call.inputs)) };
+}
+
+/** Every name of `lists`, sorted, each once; null where one of them is. */
+function unionOf(lists: readonly (readonly string[] | null)[]): string[] | null {
+  return lists.includes(null) ? null : [...new Set(lists.flatMap(list => list ?? []))].sort();
 }

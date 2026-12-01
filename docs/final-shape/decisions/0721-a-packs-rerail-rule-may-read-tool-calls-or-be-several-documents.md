@@ -34,7 +34,14 @@ not ship in a pack:
    runs (one at a time, minutes long) and has a deadline of its own, 30 seconds; it is gated as every conversation
    rule is, on internal testing's conversation rules. A file of the rule changed since the catalog read it leaves it
    out, as a checkout's run does. A run that fails steers nothing and says why on the daemon's log, as a `.rerail`
-   steer not delivered does.
+   steer not delivered does. A call none of the rules can be found at starts no run, and its input is parsed only
+   where a rule reads tool calls: the engine's description of a rule (`describeRr`, `scope.calls`) states the calls a
+   finding of it can be at, in a run given one call, read from the positive `tool_call` and `tool_input` atoms its
+   findings derive from: the tools, and the string arguments, one of which the call must have (`null`: open). The
+   shipped rule reads only a `command`, so a Read, an Edit or a Write is given none. A long-lived child for these runs
+   was weighed and left: the checkout's resident session (decision 0727) is busy for seconds with an edit's check,
+   which a call would wait behind, and a child of their own would be one more process kept per daemon for calls most
+   of which no rule reads.
 2. **`runRr` takes `toolCalls`.** The request's calls are put among each run group's settings, where the engine's
    corpus reads them (`corpus::added`); a `.scope tool_calls` policy's finding is in no file, with no span. No option
    may take the name, as before (`RUN_SETTINGS`).
@@ -65,6 +72,8 @@ not ship in a pack:
 
 The fixture packs `fixtures/packs/rr-tool-calls` (a copy of `rerail-pack-data-through-publish`'s translation) and
 `fixtures/packs/rr-parts` (copies of `rerail-generator-placement`'s four documents and `rerail-ui-color-tokens`'s
-three) prove the path end to end (`test/engine/catalog/rerail-rules/rerail-tool-calls-and-parts.test.ts`);
-`rr_host::tests` proves a request's tool calls in the engine. The shipped packs' entries stay JSON: moving them is a
+three) prove the path end to end (`test/engine/catalog/rerail-rules/rerail-tool-calls-and-parts.test.ts`, a call no
+rule can be found at among them, which starts no run, and every other finding what a run of the rules finds);
+`rr_host::tests` proves a request's tool calls in the engine, and the calls a rule's description states
+(`describe_gives_the_calls_a_tool_call_rules_finding_can_be_at`). The shipped packs' entries stay JSON: moving them is a
 shipping decision of its own.
