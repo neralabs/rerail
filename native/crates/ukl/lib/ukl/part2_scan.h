@@ -95,7 +95,7 @@ UKL_INLINE UklFs ukl_fs_scan(UklFs own, UKL_PRIVATE UklFs* r, uint32_t lane __UK
     return x;
 }
 
-// The stretch back from lane `lane`'s start over whole lanes, by the rounds `r`, while it stays at level `l` or above
+// The stretch back from lane `lane`'s start (`UKL_SIMD_WIDTH`: the group's end) over whole lanes, by the rounds `r`, while it stays at level `l` or above
 // (`l` <= 0, from that start): its summary in `*s`; the first lane it covers (0: it reaches the turn's start, else
 // the lane before it dips below `l`). Every lane takes the same steps, whatever the text.
 UKL_INLINE uint32_t ukl_fs_back(UKL_PRIVATE const UklFs* r, uint32_t lane, int32_t l, UKL_PRIVATE UklFs* s __UKL_PARAMS)
@@ -104,7 +104,9 @@ UKL_INLINE uint32_t ukl_fs_back(UKL_PRIVATE const UklFs* r, uint32_t lane, int32
     UklFs x = ukl_fs_id();
     UKL_UNROLL
     for (int32_t k = (int32_t)UKL_FS_ROUNDS_MAX - 2; k >= 0; k--) {
-        if ((1u << (uint32_t)k) >= UKL_SIMD_WIDTH)
+        // The whole group's round only from past its last lane (the turn's end): from a lane, the rounds below it
+        // reach the group's start.
+        if ((1u << (uint32_t)k) > UKL_SIMD_WIDTH || ((1u << (uint32_t)k) == UKL_SIMD_WIDTH && lane < UKL_SIMD_WIDTH))
             continue;
         UklFs v = ukl_fs_shuffle(r[k], cur > 0u ? cur - 1u : 0u __UKL_ARGS);
         UklFs t = ukl_fs_then(v, x);
