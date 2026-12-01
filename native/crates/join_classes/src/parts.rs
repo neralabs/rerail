@@ -1540,7 +1540,7 @@ pub fn drive<const S: usize>(counts: &[core::cell::Cell<u64>; STEPS_MOST], clock
         clock.to(was);
     }
     let counts = &counts[..];
-    let mut c = Chunk::<S>::boxed();
+    let mut c = spare_chunk::<S>();
     let was = clock.to(0);
     src.each(&mut c, &mut |c: &mut Chunk<S>| through(counts, clock, links, 0, c));
     for (i, link) in links.iter().enumerate() {
@@ -1549,6 +1549,53 @@ pub fn drive<const S: usize>(counts: &[core::cell::Cell<u64>; STEPS_MOST], clock
         clock.to(at);
     }
     clock.to(was);
+    keep_chunk(c);
+}
+
+std::thread_local! {
+    /// A drive's chunk kept for the thread's next (`spare_chunk`), its size's: a chunk of `SLOTS` slots is 96 KB, past
+    /// the allocator's thread cache, and a class run a binding at a time (`Drive::Each`) took and freed one a binding,
+    /// half of annotation_reachable's class runs' time.
+    static SPARE: Spare = const { Spare(core::cell::Cell::new(None)) };
+}
+
+/// The thread's spare chunk (`SPARE`), freed as the thread ends.
+struct Spare(core::cell::Cell<Option<(core::ptr::NonNull<u8>, core::alloc::Layout)>>);
+
+impl Drop for Spare {
+    fn drop(&mut self) {
+        if let Some(old) = self.0.take() {
+            free_spare(old);
+        }
+    }
+}
+
+/// The thread's spare chunk where it has one of `Chunk<S>`'s size (a drive within a drive's part finds none taken), else
+/// a new one. Its rows are as `Chunk::boxed`'s: none read before written.
+fn spare_chunk<const S: usize>() -> Box<Chunk<S>> {
+    let want = core::alloc::Layout::new::<Chunk<S>>();
+    match SPARE.with(|s| s.0.take()) {
+        // SAFETY: a chunk `keep_chunk` let go of, of this layout: the box's own allocation, every field plain integers.
+        Some((p, l)) if l == want => unsafe { Box::from_raw(p.as_ptr().cast::<Chunk<S>>()) },
+        Some(other) => {
+            free_spare(other);
+            Chunk::<S>::boxed()
+        }
+        None => Chunk::<S>::boxed(),
+    }
+}
+
+/// Keeps `c` as the thread's spare (`spare_chunk`), freeing the one it held.
+fn keep_chunk<const S: usize>(c: Box<Chunk<S>>) {
+    let p = core::ptr::NonNull::new(Box::into_raw(c).cast::<u8>()).expect("a box's pointer");
+    if let Some(old) = SPARE.with(|s| s.0.replace(Some((p, core::alloc::Layout::new::<Chunk<S>>())))) {
+        free_spare(old);
+    }
+}
+
+fn free_spare((p, l): (core::ptr::NonNull<u8>, core::alloc::Layout)) {
+    // SAFETY: a chunk's box's allocation, of layout `l` (`keep_chunk`), no longer referenced.
+    unsafe { std::alloc::dealloc(p.as_ptr(), l) }
 }
 
 /// A class's chain (`drive`'s, over `SLOTS` slots): `counts` and `clock`, then each part's type and setup, the
