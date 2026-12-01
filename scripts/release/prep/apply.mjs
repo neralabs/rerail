@@ -13,7 +13,7 @@
 //
 //   node scripts/release/prep/apply.mjs <edits.json> [<undo.json>]
 import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deriveEdits, leadOf } from "./edits.mjs";
 import { knownEdit, pushEdits } from "./push.mjs";
@@ -68,8 +68,11 @@ export function applySet({ text, read, typeAt }) {
   return { files: result.files, applied: result.applied.length, stale: [], refused, undo: deriveEdits(written, read, [...result.files.keys()]) };
 }
 
-/** The first of `paths` (resolved) outside the run's folder `out`, or undefined; with no `out`, none is. */
-export const outsideRunFolder = (paths, out) => (out === undefined || out === "" ? undefined : paths.find((path) => !within(resolve(path), resolve(out))));
+/**
+ * The first of `paths` (resolved) outside the run's folder `out`, or undefined; with no `out`, none is. Resolved as
+ * POSIX paths, as the tool guard judges the same arguments: apply.mjs runs on the Linux runner.
+ */
+export const outsideRunFolder = (paths, out) => (out === undefined || out === "" ? undefined : paths.find((path) => !within(posix.resolve(path), posix.resolve(out))));
 
 /* v8 ignore start: the CLI shell over applySet, exercised by a scratch run on a copy of CHANGELOG.md. */
 /** The type of what is at `path` in the work tree, named as git names objects: "blob", "tree", or null where there is nothing. */

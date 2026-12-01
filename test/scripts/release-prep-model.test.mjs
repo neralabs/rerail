@@ -809,7 +809,8 @@ describe("tool-guard-hook.mjs", () => {
     return spawnSync(process.execPath, [script], { input: JSON.stringify(input), env, encoding: "utf8" }).status;
   }
 
-  it("decides when it is started through a symbolic link: a refused call exits 2, an allowed one 0", () => {
+  // The hook resolves POSIX paths, as on the Linux runner it runs on; Windows also needs privileges for a symbolic link.
+  it.skipIf(process.platform === "win32")("decides when it is started through a symbolic link: a refused call exits 2, an allowed one 0", () => {
     const folder = mkdtempSync(join(tmpdir(), "release-prep-guard-"));
     try {
       for (const name of ["ws", "out", "trusted"]) mkdirSync(join(folder, name));

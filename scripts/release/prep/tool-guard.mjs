@@ -14,8 +14,12 @@
 // and refuses every other tool, WebFetch and WebSearch among them, whatever name a tool that runs commands or reaches
 // the network comes under. The roots come from the step's environment: RELEASE_PREP_WORKSPACE,
 // RELEASE_PREP_OUT, RELEASE_PREP_STABLE_TREE and RELEASE_PREP_TRUSTED. The hook itself is tool-guard-hook.mjs, which
-// runs the check whatever path it is started by; this module holds the rules.
-import { basename, isAbsolute, resolve } from "node:path";
+// runs the check whatever path it is started by; this module holds the rules. The guard runs on the Linux runner and
+// judges the POSIX paths Claude Code gives it, so it resolves them as POSIX paths on every platform (its tests run on
+// Windows too).
+import { posix } from "node:path";
+
+const { basename, isAbsolute, resolve } = posix;
 
 /** Whether `path` is `root` or under it. An empty root holds nothing. */
 export const within = (path, root) => root !== "" && (path === root || path.startsWith(`${root}/`));

@@ -8,8 +8,11 @@
 //
 //   node scripts/release/prep/tool-guard-hook.mjs < <hook input JSON>
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { posix } from "node:path";
 import { toolRefusal } from "./tool-guard.mjs";
+
+// POSIX paths, as the guard judges them: the hook runs on the Linux runner only.
+const { basename, dirname, join, resolve } = posix;
 
 /* v8 ignore start: the hook's CLI over toolRefusal, run by Claude Code and by a spawning test. */
 /** `path` made absolute and resolved through its symbolic links, as far as it exists. */
