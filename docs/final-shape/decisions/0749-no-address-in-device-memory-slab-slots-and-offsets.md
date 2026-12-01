@@ -299,3 +299,10 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    buffer bound in 34 arguments at its offsets), the reservations (wrapped fails the same), a second OpenCL buffer
    over live pages (none made), `const` rows, and the chain's dispatches (`RERAIL_PROGRAM_BUDGET=1`). Turning off a
    scan's own tiles (`RERAIL_SCAN_OWN_TILES=1`) fails 13 of 16. The Radeon's run was lost with its host.
+   Where it came from, each revision's tree run on the M1 Max's OpenCL: step 2 (9123813459) passes 15 of 15; the
+   merge of Typing-support after it (2801b8053d) fails 11 of 16 with the same buckets; Typing-support alone
+   (045ab9b237) runs no join program on OpenCL (`UnsupportedBackend`). The merge brought 0740's references, which
+   the join program then resolved through a table of base addresses in device memory (`JB[r >> 32].p`), meaningless
+   to Apple's OpenCL. Step 3'b replaced the table with the bound blocks, and the failures stayed: every reference a
+   job record holds names a block the launch binds (`Binds::new`, which would refuse one), so what is left is in
+   the kernel's reads on that driver. Apple's OpenCL prints nothing from a kernel's `printf`.
