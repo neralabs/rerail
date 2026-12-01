@@ -17,7 +17,8 @@ import { dirname, join } from "node:path";
 import { expect as expectPage } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
-import { APPROVAL_GUARD_SKIP_REASON, candidateHasApprovalGuard } from "../support/approvals.js";
+import { APPROVAL_GUARD_SKIP_REASON, candidatePredatesApprovalRemoval } from "../support/approvals.js";
+import { auditSettled } from "../support/audit.js";
 import { daemonClient, type DaemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
 import { setUpRerail } from "../support/install.js";
@@ -83,20 +84,6 @@ const ongoing = (api: DaemonClient, sessionId: string, ruleId?: string): Promise
 
 /** The dashboard's own cut of a long title in its rule filter (`truncate` in `ui/format.js`). */
 const truncate = (text: string, length: number): string => (text.length > length ? `${text.slice(0, length - 1)}…` : text);
-
-/**
- * Waits for the session's audit of its last edit to finish. A hook returns after a short wait whether or not the audit
- * is done (a Python rule set takes a second or more), and the violations an audit finds are written when it ends.
- */
-async function auditSettled(api: DaemonClient, sessionId: string): Promise<void> {
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    const { audit } = await api.get<{ audit: { status: string } | null }>(`/api/sessions/${sessionId}`);
-    if (audit === null || audit.status !== "running") return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(`the audit of session ${sessionId} was still running after 60 s`);
-}
 
 const candidate = await journeyCandidate();
 const PACKS = Object.entries(candidate.packs).map(([npmName, version]) => ({ id: npmName.slice(PACK_PREFIX.length), npmName, version }));
@@ -197,7 +184,7 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
     expect(list.stdout).toContain(`  ${id}@${version}  `);
 
     // Nothing awaits approval: no pack, no rule, and the count a session's HUD shows is known and exactly 0.
-    if (await candidateHasApprovalGuard(installed())) {
+    if (await candidatePredatesApprovalRemoval(installed())) {
       console.warn(`pack ${id}: approval assertions skipped: ${APPROVAL_GUARD_SKIP_REASON}`);
       return;
     }
