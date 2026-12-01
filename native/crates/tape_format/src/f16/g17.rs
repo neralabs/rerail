@@ -57,7 +57,7 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
 
 /// What a format 17 tape holds past its groups' four fields (AD-008): each node's place (its groups then 12 nodes, not
 /// 15), and its line groups.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Holds {
     pub places: bool,
     pub lines: bool,
@@ -219,10 +219,17 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
     Ok(out)
 }
 
-/// A format 17 home, held in 64-byte lines (`Line`): its groups at cache lines.
+/// Where a format 17 home's tape ends and its presence's blocks, from its header: what a reader of its presence alone
+/// takes (`StoredPresence`). `None` for a header too short.
+pub fn end_and_blocks(buf: &[u8]) -> Option<(usize, usize)> {
+    (buf.len() >= HEAD && buf.starts_with(MAGIC17)).then(|| (u32_at(buf, END) as usize, u32_at(buf, BLOCKS) as usize))
+}
+
+/// A format 17 home, read where it lies (a room's, the store's, or its writer's): its groups at cache lines where its
+/// home is at one (`aligned`, and every room's).
+#[derive(Clone)]
 pub struct Tape17 {
-    lines: crate::Vector<Line>,
-    size: usize,
+    buf: crate::home::Home,
     n: usize,
     mark: u8,
     source_len: u64,
@@ -233,9 +240,28 @@ pub struct Tape17 {
 }
 
 impl Tape17 {
-    /// The home `bytes` loaded into lines (a load: the bytes as they are, where its reads read them), checked: its
-    /// header, its regions within it, its side lists' starts in order and within their entries, its presence.
+    /// Bytes in hand as a home at a cache line, in 64-byte lines (`Line`): a copy, for bytes nothing placed (a
+    /// converter's, a test's).
+    pub fn aligned(bytes: &[u8]) -> crate::home::Home {
+        let mut lines = crate::Vector::with_capacity(bytes.len().div_ceil(LINE));
+        lines.resize(bytes.len().div_ceil(LINE), Line([0; LINE]));
+        // copy: bytes in hand into lines; the lines' bytes, at least `bytes.len()` of them.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), lines.as_mut_ptr().cast::<u8>(), bytes.len()) };
+        let (region, _) = lines.into_region();
+        // SAFETY: the region holds `bytes.len()` written bytes, its own.
+        crate::home::Home::from(unsafe { crate::Vector::<u8>::from_region(region, bytes.len(), None) })
+    }
+
+    /// Bytes in hand loaded at a cache line (`aligned`), checked (`from_home`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        Self::from_home(Self::aligned(bytes))
+    }
+
+    /// Home `buf` read where it lies, checked: its header, its regions within it, its side lists' starts in order and
+    /// within their entries, its presence.
+    pub fn from_home(buf: impl Into<crate::home::Home>) -> Result<Self, String> {
+        let buf: crate::home::Home = buf.into();
+        let bytes: &[u8] = &buf;
         if bytes.len() < HEAD || !bytes.starts_with(MAGIC17) {
             return Err("not a format 17 tape".into());
         }
@@ -261,18 +287,35 @@ impl Tape17 {
             }
         }
         let (presence, aux) = presence::find(bytes, end, blocks)?;
-        let mut lines = crate::Vector::with_capacity(bytes.len().div_ceil(LINE));
-        lines.resize(bytes.len().div_ceil(LINE), Line([0; LINE]));
-        // SAFETY: the lines' bytes, at least `bytes.len()` of them.
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), lines.as_mut_ptr().cast::<u8>(), bytes.len()) };
-        Ok(Tape17 { lines, size: bytes.len(), n, mark: bytes[head::MARK], source_len: u64_at(bytes, head::SOURCE_LEN)?, newlines: u32_at(bytes, head::NEWLINES), at, presence, aux })
+        let (mark, source_len, newlines) = (bytes[head::MARK], u64_at(bytes, head::SOURCE_LEN)?, u32_at(bytes, head::NEWLINES));
+        Ok(Tape17 { buf, n, mark, source_len, newlines, at, presence, aux })
     }
 
     /// Its home's bytes.
     #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
-        // SAFETY: the lines' first `len` bytes, written by the load.
-        unsafe { std::slice::from_raw_parts(self.lines.as_ptr().cast::<u8>(), self.size) }
+        &self.buf
+    }
+    /// Its home's bytes, as the store keeps them (format 16's `extent`).
+    pub fn extent(&self) -> &[u8] {
+        &self.buf
+    }
+    /// Where its bytes are.
+    pub fn home(&self) -> &crate::home::Home {
+        &self.buf
+    }
+    /// The source's length.
+    pub fn source_len(&self) -> u64 {
+        self.source_len
+    }
+    /// The language tag its header names.
+    pub fn tag(&self) -> u8 {
+        self.buf[head::LANGUAGE]
+    }
+    /// Its ERROR and MISSING nodes, in preorder, as its writer listed them, read in its home; `None` where its home
+    /// holds no presence.
+    pub fn faults(&self) -> Option<&[u32]> {
+        self.presence_bytes().and_then(presence::faults_in_place)
     }
     pub fn len(&self) -> usize {
         self.n
@@ -290,9 +333,9 @@ impl Tape17 {
     }
     /// Its presence's bytes in its home, if it has one.
     pub fn presence_bytes(&self) -> Option<&[u8]> {
-        (self.presence != 0).then(|| &self.bytes()[self.presence..if self.aux == 0 { self.size } else { self.aux }])
+        (self.presence != 0).then(|| &self.bytes()[self.presence..if self.aux == 0 { self.buf.len() } else { self.aux }])
     }
-    /// Its groups' first byte's address (a multiple of 64).
+    /// Its groups' first byte's address (a multiple of 64 where its home is at a cache line).
     pub fn groups_addr(&self) -> usize {
         self.bytes().as_ptr() as usize + self.at[0]
     }
@@ -322,6 +365,11 @@ impl Tape17 {
         })
     }
 
+    /// What it holds past its groups' four fields (AD-008).
+    pub fn holds(&self) -> Holds {
+        Holds { places: self.at[7] == 1, lines: self.at[8] != 0 }
+    }
+
     /// The nodes a group holds: 12 with places, 15 without (AD-008).
     pub fn group_nodes(&self) -> u32 {
         if self.at[7] == 1 { GROUP } else { GROUP_NO_PLACES }
@@ -331,6 +379,12 @@ impl Tape17 {
     pub fn reader<'a>(&'a self, lang: &'a Lang) -> Result<F17<'a>, String> {
         presence::of_lang(self.presence_bytes(), lang)?;
         Ok(F17 { t: self, b: self.bytes(), lang, view: self.view(lang)? })
+    }
+}
+
+impl std::fmt::Debug for Tape17 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tape17").field("nodes", &self.n).field("bytes", &self.buf.len()).field("holds", &self.holds()).finish()
     }
 }
 

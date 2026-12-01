@@ -840,7 +840,7 @@ pub enum Written {
     F16Z(Tape16Z),
 }
 
-/// A stored format 16 or 16z tape's presence, read in place in its stored bytes (`buf`, its home as stored: the tape,
+/// A stored format 16, 16z or 17 tape's presence, read in place in its stored bytes (`buf`, its home as stored: the tape,
 /// then its presence) by the tape's read (`tape_has_kind`), through its view's `presence` (no other read of the tape
 /// is asked here). What a planner asks of a tape it has not loaded.
 pub struct StoredPresence<'a> {
@@ -852,18 +852,22 @@ impl<'a> StoredPresence<'a> {
     /// The presence `buf` holds after its tape, checked to fill it, of `lang`'s kinds and fields; `None` where it holds
     /// none (a tape stored without one) or is no format 16 or 16z tape's home.
     pub fn of(buf: &'a [u8], lang: &Lang) -> Option<Self> {
-        let p = header(buf).ok()?;
-        let end = if buf.starts_with(MAGIC16) {
-            p.end
-        } else if buf.starts_with(MAGIC16Z) {
-            u32_at(buf, head::Z + 4 * ZEND) as usize
+        let (end, blocks) = if buf.starts_with(MAGIC17) {
+            g17::end_and_blocks(buf)?
         } else {
-            return None;
+            let p = header(buf).ok()?;
+            if buf.starts_with(MAGIC16) {
+                (p.end, p.block_count())
+            } else if buf.starts_with(MAGIC16Z) {
+                (u32_at(buf, head::Z + 4 * ZEND) as usize, p.block_count())
+            } else {
+                return None;
+            }
         };
         if end > buf.len() {
             return None;
         }
-        let at = presence::find(buf, end, p.block_count()).ok().map(|(at, _)| at).filter(|&at| at != 0)?;
+        let at = presence::find(buf, end, blocks).ok().map(|(at, _)| at).filter(|&at| at != 0)?;
         presence::of_lang(Some(&buf[at..]), lang).ok()?;
         Some(StoredPresence { buf, view: TapeView { presence: u32::try_from(at).ok()?, ..Default::default() } })
     }
@@ -3112,6 +3116,7 @@ mod tests {
             let Written::F16(t) = w else { panic!("16") };
             let r16 = t.reader(lang).unwrap();
             let index = crate::aux_index::AuxIndex::read(t.aux_bytes().unwrap()).unwrap();
+            let jit = rerail_clif::jit::Reads::new();
             for (places, lines) in [(true, true), (true, false), (false, true), (false, false)] {
                 let holds = g17::Holds { places, lines };
                 let tag = format!("{tag} {holds:?}");
@@ -3123,6 +3128,7 @@ mod tests {
                 assert_eq!(sa.len(), n, "{tag}: its nodes");
                 let view = z.view(lang).unwrap();
                 let views = crate::view_reads::Tape::standalone(z.bytes(), &view);
+                same_reads(&jit, &r16, z.bytes(), &view, z.bytes().as_ptr());
                 for i in (0..n).chain((0..n).map(|i| (i * 977) % n)) {
                     assert_eq!(sa.code(i), r16.code(i), "{tag}: code of {i}");
                     assert_eq!(sa.subtree_end(i), r16.subtree_end(i), "{tag}: end of {i}'s subtree");
@@ -3141,6 +3147,15 @@ mod tests {
                     let place = crate::aux_index::place(&r16, &index, x);
                     assert_eq!(sa.held_place(i), holds.places.then_some(place), "{tag}: place of {i}");
                     assert_eq!(views.place(x), place, "{tag}: the views' place of {i}");
+                    // The JIT's reads of format 17 (its own bodies, picked by the view's format).
+                    let (b, cache) = (z.bytes(), z.bytes().as_ptr());
+                    assert_eq!(jit.one("tape_place", b, &view, cache, i), place, "{tag}: the JIT's place of {i}");
+                    assert_eq!(u64::from(jit.one("tape_start_stated", b, &view, cache, i)), r16.span(i).0, "{tag}: the JIT's stated start of {i}");
+                    assert_eq!(u64::from(jit.one("tape_length", b, &view, cache, i)), r16.span(i).1 - r16.span(i).0, "{tag}: the JIT's length of {i}");
+                    if i > 0 {
+                        let prev = r16.start(i - 1) as u32;
+                        assert_eq!(u64::from(jit.two("tape_start_next", b, &view, cache, i, prev)), r16.start(i), "{tag}: the JIT's next start of {i}");
+                    }
                     let any = crate::tape::AnyTape::F17(sa);
                     assert_eq!((any.code(i), any.subtree_end(i), any.span(i), any.parent(i)), (r16.code(i), r16.subtree_end(i), r16.span(i), r16.parent(i)), "{tag}: AnyTape's reads of {i}");
                     assert_eq!((any.held_place(i), any.held_line(i)), (sa.held_place(i), sa.held_line(i)), "{tag}: AnyTape's held reads of {i}");

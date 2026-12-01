@@ -64,6 +64,7 @@ enum Index {
     Own(rerail_tape_format::home::Home),
     F16(std::sync::Arc<rerail_tape_format::f16::Tape16>),
     F16Z(std::sync::Arc<rerail_tape_format::f16::Tape16Z>),
+    F17(std::sync::Arc<rerail_tape_format::f16::g17::Tape17>),
 }
 
 impl std::ops::Deref for Index {
@@ -73,6 +74,7 @@ impl std::ops::Deref for Index {
             Index::Own(h) => h,
             Index::F16(t) => t.extent(),
             Index::F16Z(t) => t.extent(),
+            Index::F17(t) => t.extent(),
         }
     }
 }
@@ -83,6 +85,7 @@ impl Index {
             Index::Own(h) => h,
             Index::F16(t) => t.home(),
             Index::F16Z(t) => t.home(),
+            Index::F17(t) => t.home(),
         }
     }
 }
@@ -133,6 +136,10 @@ impl LineTable {
     }
     pub fn of_f16z(t: &std::sync::Arc<rerail_tape_format::f16::Tape16Z>) -> Self {
         Self { at: t.lines_at() as u32, len: t.source_len() as u32, home: Index::F16Z(t.clone()) }
+    }
+    /// A format 17 tape's line index, format 16's as it is, in its home.
+    pub fn of_f17(t: &std::sync::Arc<rerail_tape_format::f16::g17::Tape17>) -> Self {
+        Self { at: t.lines_at() as u32, len: t.source_len() as u32, home: Index::F17(t.clone()) }
     }
 
     /// The index's bytes.

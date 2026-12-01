@@ -4,7 +4,10 @@
 //! - **16** (the default since 2026-11-17, 0156): format 16, written by every parser as it parses (the lean parsers'
 //!   writer, `lean`; a tree-sitter walk's ops, `TreeOps`; simdjson's events); the store keeps it, and a load reads it
 //!   as stored;
-//! - **16z**: format 16 in fixed LZ4 blocks, a block decoded where a read falls in it.
+//! - **16z**: format 16 in fixed LZ4 blocks, a block decoded where a read falls in it;
+//! - **17**, **17p**, **17l**, **17b** (AD-002 to AD-009): format 17's groups, a 64-byte line each, read in place,
+//!   holding each node's place (p), its line groups (l), both (17) or neither (b). Its home is made from the
+//!   writer's format 16 home (`written_16`), until a writer writes it directly.
 //!
 //! Every language has its table, made from its grammar (decision 0631). A node whose code the table lacks, or past
 //! format 16's bounds, is an error: there is no other format to keep (format 15 is removed, 0631).
@@ -22,6 +25,8 @@ use std::sync::Arc;
 pub enum Format {
     F16,
     F16Z,
+    /// Format 17, holding what its `Holds` names.
+    F17(f16::g17::Holds),
 }
 
 /// Format 16's and 16z's stored layout: 3 since decision 0336 §6 (a newline index after the side lists, its count
@@ -36,7 +41,13 @@ pub enum Format {
 const F16_LAYOUT: u32 = 11;
 
 impl Format {
-    pub const ALL: [Format; 2] = [Format::F16, Format::F16Z];
+    /// Every format a run may store, as the tests' matrix takes them: 17 with its places (17p) and with everything
+    /// (17), so both of its group sizes and both of its line reads are run.
+    pub const ALL: [Format; 4] = [Format::F16, Format::F16Z, Format::F17P, Format::F17_ALL];
+    /// 17p: format 17 with each node's place.
+    pub const F17P: Format = Format::F17(f16::g17::Holds { places: true, lines: false });
+    /// 17: format 17 with its places and line groups.
+    pub const F17_ALL: Format = Format::F17(f16::g17::Holds { places: true, lines: true });
 
     /// `RERAIL_TAPE`: `16` (the default since the user took 0156, 2026-11-17) or `16z`. Another value stops the run,
     /// so a measurement never reads a format it did not ask for.
@@ -48,7 +59,11 @@ impl Format {
         rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_TAPE").as_deref() {
             Err(_) | Ok("" | "16") => Format::F16,
             Ok("16z") => Format::F16Z,
-            Ok(other) => panic!("RERAIL_TAPE={other}: the formats are 16 and 16z (format 15 is removed, decision 0631)"),
+            Ok("17") => Format::F17_ALL,
+            Ok("17p") => Format::F17P,
+            Ok("17l") => Format::F17(f16::g17::Holds { places: false, lines: true }),
+            Ok("17b") => Format::F17(f16::g17::Holds { places: false, lines: false }),
+            Ok(other) => panic!("RERAIL_TAPE={other}: the formats are 16, 16z, 17, 17p, 17l and 17b (format 15 is removed, decision 0631)"),
         })
     }
 
@@ -65,6 +80,12 @@ impl Format {
         match self {
             Format::F16 => "16",
             Format::F16Z => "16z",
+            Format::F17(h) => match (h.places, h.lines) {
+                (true, true) => "17",
+                (true, false) => "17p",
+                (false, true) => "17l",
+                (false, false) => "17b",
+            },
         }
     }
 }
@@ -313,9 +334,16 @@ impl TapeImage {
             let nodes = written.nodes.as_ref().ok_or("a tape written without the record of its nodes (`f16::Finished::nodes`)")?;
             lay_aux(&mut written.tape, nodes, language, source, &digest)?;
         }
-        let held = match written.tape {
-            f16::Written::F16(t) => Held::F16(Arc::new(t)),
-            f16::Written::F16Z(t) => Held::F16Z(Arc::new(t)),
+        let held = match (written.tape, Format::of_run()) {
+            // A run that stores format 17: its home made from the writer's format 16 home, index and all (`g17_with`),
+            // one pass at a cache line, until a writer writes format 17 itself.
+            (f16::Written::F16(t), Format::F17(holds)) => {
+                let lang = f16::lang(t.tag()).ok_or("a format 16 tape of a language without its table")?;
+                let home = f16::g17::g17_with(t.extent(), lang, holds)?;
+                Held::F17(Arc::new(f16::g17::Tape17::from_bytes(&home)?))
+            }
+            (f16::Written::F16(t), _) => Held::F16(Arc::new(t)),
+            (f16::Written::F16Z(t), _) => Held::F16Z(Arc::new(t)),
         };
         let index_at = Self::index_at(&held)?;
         Ok(TapeImage { held, language, source_len: source.len(), source_digest: Some(digest), written_from, index_at })
@@ -326,6 +354,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => f16::lang(t.tag()),
             Held::F16Z(t) => f16::lang(t.tag()),
+            Held::F17(t) => f16::lang(t.tag()),
         }
     }
 }
@@ -517,6 +546,7 @@ impl DocTape {
         match self.image.held() {
             Held::F16(t) => Ok((t.extent(), t.placement().view(lang.ok_or("a format 16 tape of a language without its table")?, 0)?)),
             Held::F16Z(z) => Ok((z.extent(), z.view(lang.ok_or("a 16z tape of a language without its table")?)?)),
+            Held::F17(t) => Ok((t.extent(), t.view(lang.ok_or("a format 17 tape of a language without its table")?)?)),
         }
     }
 

@@ -7345,7 +7345,7 @@ fn the_cursor_walk_writes_each_format_directly() {
         let encode = || TapeImage::encode_tree_image(tree.root_node(), &grammar, &source, None, &|| false);
         let native = AstGrep::doc(StrDoc::new(&source, lang));
         let expected = stored(&native);
-        for format in [Format::F16, Format::F16Z] {
+        for format in [Format::F16, Format::F16Z, Format::F17P] {
             let image = as_run(format, encode).unwrap_or_else(|e| panic!("{lang:?}: {e}"));
             let at = format!("{lang:?} in {}", format.name());
             assert_eq!(image.format(), format, "{at}: written in the run's format");
@@ -7387,7 +7387,7 @@ fn no_intermediate_tape() {
         (GrammarDialect::Json, "{\"a\": [1, \"x\\n\", true, null], \"b\": {}}\n"),
         (GrammarDialect::Json, "{\"a\": 1, // c\n}\n"),
     ];
-    for format in [Format::F16, Format::F16Z] {
+    for format in [Format::F16, Format::F16Z, Format::F17P] {
         for &(lang, source) in &cases {
             let grammar = Grammar::new(lang).unwrap();
             let at = format!("{lang:?} in {}", format.name());

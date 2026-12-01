@@ -494,6 +494,8 @@ pub const PRESENCE_BLOCK: usize = rerail_tape_format::f16::PART;
 pub enum Held {
     F16(Arc<rerail_tape_format::f16::Tape16>),
     F16Z(Arc<rerail_tape_format::f16::Tape16Z>),
+    /// Format 17 (AD-002 to AD-009), read in place like format 16.
+    F17(Arc<rerail_tape_format::f16::g17::Tape17>),
 }
 
 /// A folded code: kind (10 bits, ERROR's is `ERROR_CODE`) and field (6 bits) as v8's `kf`, the
@@ -1263,6 +1265,7 @@ impl TapeImage {
         let own = match &self.held {
             Held::F16(t) => t.home(),
             Held::F16Z(t) => t.home(),
+            Held::F17(t) => t.home(),
         };
         if own.placed() || !placed::reads_tapes() {
             return Ok(own.clone());
@@ -1300,6 +1303,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.extent().len(),
             Held::F16Z(t) => t.extent().len(),
+            Held::F17(t) => t.extent().len(),
         }
     }
 
@@ -1315,6 +1319,10 @@ impl TapeImage {
                 put(t.extent());
                 Ok(())
             }
+            Held::F17(t) => {
+                put(t.extent());
+                Ok(())
+            }
         }
     }
 
@@ -1323,6 +1331,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.extent(),
             Held::F16Z(t) => t.extent(),
+            Held::F17(t) => t.extent(),
         }
     }
 
@@ -1331,6 +1340,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.presence_bytes().is_some(),
             Held::F16Z(t) => t.presence_bytes().is_some(),
+            Held::F17(t) => t.presence_bytes().is_some(),
         }
     }
 
@@ -1339,6 +1349,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.aux_bytes(),
             Held::F16Z(t) => t.aux_bytes(),
+            Held::F17(t) => t.aux_bytes(),
         }
     }
 
@@ -1354,6 +1365,7 @@ impl TapeImage {
         let b = match held {
             Held::F16(t) => t.aux_bytes(),
             Held::F16Z(t) => t.aux_bytes(),
+            Held::F17(t) => t.aux_bytes(),
         };
         let b = b.ok_or("a stored tape without its auxiliary index")?;
         Ok(rerail_tape_format::doc_index::DocIndex::read(b).map_err(|e| format!("a stored tape's auxiliary index: {e}"))?.at())
@@ -1372,14 +1384,21 @@ impl TapeImage {
 
     /// A format 16 or 16z tape held as stored, in `bytes`: any other bytes are refused.
     fn sixteen(bytes: rerail_tape_format::home::Home, grammar: &Arc<Grammar>) -> Result<Self, String> {
-        use rerail_tape_format::f16::{MAGIC16, MAGIC16Z, Tape16, Tape16Z};
+        use rerail_tape_format::f16::{MAGIC16, MAGIC16Z, MAGIC17, Tape16, Tape16Z, g17::Tape17};
         let magic = bytes.get(..8).ok_or("a short tape")?;
-        if magic != MAGIC16 && magic != MAGIC16Z {
-            return Err("not a format 16 or 16z tape".into());
+        if magic != MAGIC16 && magic != MAGIC16Z && magic != MAGIC17 {
+            return Err("not a format 16, 16z or 17 tape".into());
         }
         let tag = super::language::tape_tag(grammar.lang).ok_or("unsupported tape language")?;
         let lang = rerail_tape_format::f16::lang(tag).ok_or("a format 16 tape of a language without its table")?;
-        let held = if bytes[..8] == *MAGIC16 {
+        let held = if bytes[..8] == *MAGIC17 {
+            let t = Tape17::from_home(bytes)?;
+            if t.tag() != tag {
+                return Err("tape image grammar mismatch".into());
+            }
+            t.reader(lang)?;
+            Held::F17(Arc::new(t))
+        } else if bytes[..8] == *MAGIC16 {
             let t = Tape16::from_bytes(bytes)?;
             if t.tag() != tag {
                 return Err("tape image grammar mismatch".into());
@@ -1398,6 +1417,7 @@ impl TapeImage {
         let source_len = match &held {
             Held::F16(t) => t.source_len(),
             Held::F16Z(t) => t.source_len(),
+            Held::F17(t) => t.source_len(),
         };
         // Its index, which every reader reads (`doc_index`).
         let index_at = Self::index_at(&held)?;
@@ -1425,6 +1445,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.faults(),
             Held::F16Z(t) => t.faults(),
+            Held::F17(t) => t.faults(),
         }
     }
 
@@ -1448,6 +1469,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => Some((room, t.extent())),
             Held::F16Z(t) => Some((room, t.extent())),
+            Held::F17(t) => Some((room, t.extent())),
         }
     }
 
@@ -1472,6 +1494,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.home().room(),
             Held::F16Z(t) => t.home().room(),
+            Held::F17(t) => t.home().room(),
         }
     }
 
@@ -1662,6 +1685,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) if same => LineTable::of_f16(t),
             Held::F16Z(t) if same => LineTable::of_f16z(t),
+            Held::F17(t) if same => LineTable::of_f17(t),
             _ if placed => LineTable::placed(source, terminators),
             _ => LineTable::new(source, terminators),
         }
@@ -1672,6 +1696,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.tag(),
             Held::F16Z(t) => t.tag(),
+            Held::F17(t) => t.tag(),
         }
     }
 
@@ -1685,6 +1710,7 @@ impl TapeImage {
         match self.held {
             Held::F16(_) => formats::Format::F16,
             Held::F16Z(_) => formats::Format::F16Z,
+            Held::F17(ref t) => formats::Format::F17(t.holds()),
         }
     }
 
@@ -1701,6 +1727,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => AnyTape::F16(t.reader(lang(t.tag())).expect("checked when held")),
             Held::F16Z(t) => AnyTape::F16Z(t.reader(lang(t.tag()), cache).expect("checked when held")),
+            Held::F17(t) => AnyTape::F17(t.reader(lang(t.tag())).expect("checked when held")),
         }
     }
 
@@ -1749,6 +1776,7 @@ impl TapeImage {
         match &self.held {
             Held::F16(t) => t.len(),
             Held::F16Z(t) => t.len(),
+            Held::F17(t) => t.len(),
         }
     }
 
@@ -1764,6 +1792,7 @@ impl TapeImage {
             + match &self.held {
                 Held::F16(t) => t.bytes(),
                 Held::F16Z(t) => t.bytes(),
+                Held::F17(t) => t.bytes().len(),
             }
     }
 }

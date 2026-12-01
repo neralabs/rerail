@@ -158,7 +158,7 @@ fn a_run_reads_the_tapes_another_formats_run_stored() {
     use crate::code_rule_dsl::tape;
     use crate::code_rule_dsl::tape::formats::{Format, this_thread_stores};
     use crate::code_rule_dsl::facts::core::build_cached_with_tape;
-    for (wrote, reads) in [(Format::F16, Format::F16Z), (Format::F16Z, Format::F16)] {
+    for (wrote, reads) in [(Format::F16, Format::F16Z), (Format::F16Z, Format::F16), (Format::F16, Format::F17P), (Format::F17P, Format::F16), (Format::F17_ALL, Format::F16Z)] {
         let at = format!("written by {}, read by {}", wrote.name(), reads.name());
         let dir = tempfile::tempdir().unwrap();
         let cache = crate::content_store::ContentStore::open(&dir.path().join("p.sqlite")).unwrap();
@@ -190,7 +190,7 @@ fn a_stored_tape_holds_the_presence_its_writer_made() {
     use crate::code_rule_dsl::tape::{self, PRESENCE_BLOCK};
     use crate::code_rule_dsl::tape::formats::{Format, this_thread_stores};
     use crate::code_rule_dsl::facts::core::build_cached_with_tape;
-    for format in [Format::F16, Format::F16Z] {
+    for format in [Format::F16, Format::F16Z, Format::F17P] {
         this_thread_stores(format);
         let at = format.name();
         let dir = tempfile::tempdir().unwrap();

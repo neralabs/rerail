@@ -514,6 +514,7 @@ pub(in crate::code_rule_dsl) fn run_view_format() -> u32 {
     match crate::code_rule_dsl::tape::formats::Format::of_run() {
         crate::code_rule_dsl::tape::formats::Format::F16 => 16,
         crate::code_rule_dsl::tape::formats::Format::F16Z => rerail_clif::view::F16Z_FORMAT,
+        crate::code_rule_dsl::tape::formats::Format::F17(_) => rerail_clif::view::F17_FORMAT,
     }
 }
 
