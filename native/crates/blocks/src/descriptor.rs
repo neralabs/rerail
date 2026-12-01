@@ -73,11 +73,12 @@ pub fn host_base(d: u32) -> u64 {
     unsafe { (*table().add(d.min(MAX - 1) as usize)).load(Relaxed) }
 }
 
-/// The reference of host address `addr`: the live block whose memory holds it (the innermost, `ledger::of_address`),
-/// its descriptor and `addr`'s offset from its base. `None` where no block holds it, or the offset is past 32 bits.
+/// The reference of host address `addr`: the live block whose memory holds it, named as a kernel binds it
+/// (`Ledger::named`: the outermost memory holding that block, decision 0749), and `addr`'s offset from that memory's
+/// base. `None` where no block holds it, or the offset is past 32 bits.
 pub fn of_address(addr: usize) -> Option<Ref> {
-    let l = crate::ledger::of_address(addr)?;
-    refer(l.descriptor(), (addr - l.base()) as u64)
+    let (d, base) = crate::ledger::of_address(addr)?.named();
+    refer(d, (addr - base) as u64)
 }
 
 /// Memory that lives as long as the process and is no block's (the binary's own, such as the codes' directory,

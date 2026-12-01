@@ -42,6 +42,9 @@ pub struct Region {
     pub len: usize,
     pub kind: u32,
     pub source: String,
+    /// The region whose memory it is part of, and its offset there (`within <name> <parent> <offset>`): a range of a
+    /// block (a pooled region's lease, decision 0749), laid out in the block's memory, never apart from it.
+    pub within: Option<(String, usize)>,
 }
 
 impl Region {
@@ -128,7 +131,13 @@ impl Wave {
                     let f: Vec<&str> = rest.splitn(7, ' ').collect();
                     let [name, role, base, dev, len, kind, source] = f[..] else { return Err(bad(format!("region: {line}"))) };
                     let hex = |h: &str| u64::from_str_radix(h.trim_start_matches("0x"), 16).map_err(|e| bad(format!("region: {line}: {e}")));
-                    w.regions.push(Region { name: name.to_owned(), role: role.to_owned(), base: hex(base)?, dev: hex(dev)?, len: num(len)? as usize, kind: num(kind)? as u32, source: source.to_owned() });
+                    w.regions.push(Region { name: name.to_owned(), role: role.to_owned(), base: hex(base)?, dev: hex(dev)?, len: num(len)? as usize, kind: num(kind)? as u32, source: source.to_owned(), within: None });
+                }
+                "within" => {
+                    let f: Vec<&str> = rest.split(' ').collect();
+                    let [name, parent, at] = f[..] else { return Err(bad(format!("within: {line}"))) };
+                    let r = w.regions.iter_mut().find(|r| r.name == name).ok_or_else(|| bad(format!("within: no region {name}: {line}")))?;
+                    r.within = Some((parent.to_owned(), num(at)? as usize));
                 }
                 "after" => {
                     let (name, source) = rest.split_once(' ').ok_or_else(|| bad(format!("after: {line}")))?;
@@ -193,10 +202,22 @@ impl Wave {
         // The regions the lab writes into: those the launch writes, and those holding a word bound again.
         let mut bound_in: std::collections::HashSet<usize> = relocs.chunks_exact(32).map(|q| u64::from_le_bytes(q[..8].try_into().expect("8 bytes")) as usize).collect();
         bound_in.extend(self.codes.iter().filter_map(|c| self.regions.iter().position(|r| r.name == c.0)));
-        let mut mems = Vec::with_capacity(self.regions.len());
+        let mut mems: Vec<Mem> = Vec::with_capacity(self.regions.len());
         for r in &self.regions {
             let path = self.source_path(&r.source);
-            let mem = if r.sparse() {
+            let mem = if let Some((parent, at)) = &r.within {
+                // A range of a block laid out already: its memory the block's, its runs written into it.
+                let pi = self.regions.iter().position(|q| q.name == *parent).filter(|&pi| pi < mems.len()).ok_or_else(|| bad(format!("{}: within {parent}, not laid out before it", r.name)))?;
+                let parent_len = mems[pi].len();
+                if at + r.len > parent_len {
+                    return Err(bad(format!("{}: {} bytes at {at} of {parent}, of {parent_len}", r.name, r.len)));
+                }
+                let m = Mem::Within { p: (mems[pi].base() + at) as *mut u8, len: r.len, parent: pi, at: *at };
+                if r.sparse() {
+                    read_runs(&path, |o, bytes| m.write(o, bytes))?;
+                }
+                m
+            } else if r.sparse() {
                 let m = Mem::reserve(r.len);
                 read_runs(&path, |at, bytes| m.write(at, bytes))?;
                 m
@@ -347,6 +368,8 @@ fn read_runs(path: &Path, mut put: impl FnMut(usize, &[u8])) -> io::Result<()> {
 pub enum Mem {
     Reserved { p: *mut u8, len: usize },
     Mapped(Block),
+    /// A range of region `parent`'s memory (`Region::within`), at `at` there.
+    Within { p: *mut u8, len: usize, parent: usize, at: usize },
 }
 
 impl Mem {
@@ -357,20 +380,20 @@ impl Mem {
 
     pub fn base(&self) -> usize {
         match self {
-            Mem::Reserved { p, .. } => *p as usize,
+            Mem::Reserved { p, .. } | Mem::Within { p, .. } => *p as usize,
             Mem::Mapped(b) => b.bytes(0, 0).as_ptr() as usize,
         }
     }
 
     pub fn len(&self) -> usize {
         match self {
-            Mem::Reserved { len, .. } => *len,
+            Mem::Reserved { len, .. } | Mem::Within { len, .. } => *len,
             Mem::Mapped(b) => b.used(),
         }
     }
 
     fn write(&self, at: usize, bytes: &[u8]) {
-        let Mem::Reserved { p, len } = self else { panic!("a write into a mapped block") };
+        let (Mem::Reserved { p, len } | Mem::Within { p, len, .. }) = self else { panic!("a write into a mapped block") };
         assert!(at + bytes.len() <= *len, "a write past a region: {at} + {} of {len}", bytes.len());
         // SAFETY: within the reservation, which only the lab's thread touches while it is loaded.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.add(at), bytes.len()) };
@@ -536,11 +559,13 @@ impl Loaded {
             }
             // The words bound again hold the lab's addresses, the after-image the engine's: not compared.
             let skip: std::collections::HashSet<usize> = relocated.iter().filter(|q| q.0 == i).map(|q| q.1).collect();
+            // A block's ranges laid out in it (`Region::within`) are compared as their own regions, each by its role.
+            let ranges: Vec<(usize, usize)> = self.wave.regions.iter().filter_map(|c| c.within.as_ref().filter(|(p, _)| *p == r.name).map(|&(_, at)| (at, at + c.len))).collect();
             let mut d = Diff { region: name.clone(), compared: 0, differ: 0, first: None, words: Vec::new(), before: None };
             let mut hold = |at: usize, want: &[u8]| {
                 let got = m.bytes(at, want.len());
                 for (k, (a, b)) in got.iter().zip(want).enumerate() {
-                    if skip.contains(&((at + k) / 8 * 8)) {
+                    if skip.contains(&((at + k) / 8 * 8)) || ranges.iter().any(|&(s, e)| s <= at + k && at + k < e) {
                         continue;
                     }
                     if a != b {

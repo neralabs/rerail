@@ -103,6 +103,10 @@ struct Region {
     /// Its bytes all mapped and all its user's (a pooled lease's asked bytes): kept whole, not as its written pages,
     /// which the system finds by whole pages (a lease that begins inside a page another holds is not found there).
     whole: bool,
+    /// The region whose memory it is part of, and its offset there (`within <name> <parent> <offset>`): a buffer of
+    /// the program's own that is a range of a block (a pooled region's lease, decision 0749). A replay lays the block
+    /// out whole, as the kernels reach it, and this range in it.
+    within: Option<(usize, usize)>,
 }
 
 impl Region {
@@ -272,7 +276,7 @@ const DIR_RUN: usize = std::mem::offset_of!(rerail_blocks::atoms::DirEntry, run)
 fn place(cfg: &Config, p: &rerail_blocks::ledger::Placed, dev: usize, w: bool, n: usize, written: &mut u64) -> std::io::Result<Region> {
     let name = format!("r{n}");
     if p.kind == 0 {
-        return Ok(Region { source: format!("{name}.zst"), name, role: "lease", base: p.start, dev, len: p.end - p.start, kind: 0, written: w, whole: false });
+        return Ok(Region { source: format!("{name}.zst"), name, role: "lease", base: p.start, dev, len: p.end - p.start, kind: 0, written: w, whole: false, within: None });
     }
     // Its used bytes: its top, or past it where it was laid out by its own writes, not bumped (an atoms block's
     // directory and atoms: its top its header's), to its last written page.
@@ -289,7 +293,7 @@ fn place(cfg: &Config, p: &rerail_blocks::ledger::Placed, dev: usize, w: bool, n
             source
         }
     };
-    Ok(Region { name, role: "block", base: p.start, dev, len, kind: p.kind, source, written: w, whole: false })
+    Ok(Region { name, role: "block", base: p.start, dev, len, kind: p.kind, source, written: w, whole: false, within: None })
 }
 
 /// A buffer of the program's own as a region (`<name>.zst`), once. A pooled lease's, its `asked` bytes, kept whole
@@ -305,13 +309,25 @@ fn own(regions: &mut Vec<Region>, name: String, role: &'static str, b: &Buffer, 
         return;
     }
     let dev = b.device_address().map_or(base, |a| a as usize);
+    // A range of a block's buffer (a pooled region's lease): the block first, whole, as the kernels reach it.
+    let all = b.whole();
+    let within = (b.offset() != 0 || b.length() != all.length()).then(|| {
+        let wbase = all.contents() as usize;
+        let p = regions.iter().position(|r| r.base == wbase && r.within.is_none()).unwrap_or_else(|| {
+            let n = format!("r{}", regions.len());
+            let wdev = all.device_address().map_or(wbase, |a| a as usize);
+            regions.push(Region { source: format!("{n}.zst"), name: n, role: "lease", base: wbase, dev: wdev, len: all.length() as usize, kind: 0, written: true, whole: false, within: None });
+            regions.len() - 1
+        });
+        (p, b.offset() as usize)
+    });
     // address (0740): a capture's own note of the buffer's device range, to find a word's region; no device reads it
-    regions.push(Region { source: format!("{name}.zst"), name, role, base, dev, len, kind: 0, written: true, whole: asked.is_some() });
+    regions.push(Region { source: format!("{name}.zst"), name, role, base, dev, len, kind: 0, written: true, whole: asked.is_some(), within });
 }
 
-/// The region whose device range holds `a`.
+/// The region whose device range holds `a`: a block laid out whole, not a range within it.
 fn at_dev(regions: &[Region], a: usize) -> Option<usize> {
-    regions.iter().position(|t| t.dev <= a && a < t.dev + t.len)
+    regions.iter().position(|t| t.within.is_none() && t.dev <= a && a < t.dev + t.len)
 }
 
 /// The word at byte `o` of region `r`.
@@ -360,11 +376,12 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     }
     let mut written = 0u64;
     for (addr, dev, w) in targets {
-        if let Some(r) = regions.iter_mut().find(|r| r.base <= addr && addr < r.base + r.len) {
+        if let Some(r) = regions.iter_mut().find(|r| r.within.is_none() && r.base <= addr && addr < r.base + r.len) {
             r.written |= w;
             continue;
         }
-        let Some(p) = rerail_blocks::ledger::placed_at(addr) else { continue };
+        // The block a reference to it names, whole (decision 0749): a lease's region, not the lease.
+        let Some(p) = rerail_blocks::ledger::placed_outer(addr) else { continue };
         regions.push(place(cfg, &p, dev - (addr - p.start), w, regions.len(), &mut written)?);
     }
     // The views' directories its words reach (each self-describing: its own offset in its block, its homes there),
@@ -519,7 +536,11 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
                 if a < 1 << 32 || bound.contains(&(i, o)) {
                     continue;
                 }
-                if let Some(t) = regions.iter().position(|t| t.len <= 64 << 20 && t.sparse() && t.dev <= a && a < t.dev + t.len) {
+                // In a pooled region (decision 0749), only a lease's bytes: its header and the room no lease holds are
+                // a block's (a pair of 32-bit values falls there: a size op's `op` and register 9).
+                if let Some(t) = regions.iter().position(|t| t.len <= 64 << 20 && t.sparse() && t.dev <= a && a < t.dev + t.len)
+                    && !(regions[t].role == "lease" && rerail_blocks::ledger::placed_at(regions[t].base + (a - regions[t].dev)).is_some_and(|p| p.kind != 0))
+                {
                     unbound += 1;
                     match unbound_in.iter_mut().find(|u| (u.0, u.1) == (i, t)) {
                         Some(u) => {
@@ -567,6 +588,11 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     }
     for r in &regions {
         writeln!(w, "region {} {} {:#x} {:#x} {} {} {}", r.name, r.role, r.base, r.dev, r.len, r.kind, r.source)?;
+    }
+    for r in &regions {
+        if let Some((p, at)) = r.within {
+            writeln!(w, "within {} {} {at}", r.name, regions[p].name)?;
+        }
     }
     w.flush()?;
     chosen().0.lock().unwrap_or_else(|e| e.into_inner()).bytes += written;

@@ -5180,7 +5180,9 @@ impl Binds {
                 rerail_blocks::descriptor::fixed(c, b.length() as usize);
             }
             let l = rerail_blocks::ledger::of_address(c as usize).unwrap_or_else(|| panic!("a buffer a program binds at {c:p}, of no block (decision 0740)"));
-            slots.push((address(b)?, b.length(), l.descriptor(), (c as usize - l.base()) as u64));
+            // Named as the outermost memory holding it (decision 0749): a lease by its region's block.
+            let (d, base) = l.named();
+            slots.push((address(b)?, b.length(), d, (c as usize - base) as u64));
         }
         slots.sort_unstable();
         let held = |slots: &[(u64, u64, u32, u64)], a: u64| slots.iter().any(|&(at, len, _, _)| a >= at && a <= at + len);
@@ -5188,7 +5190,8 @@ impl Binds {
         for &a in named {
             if a != 0 && !held(&slots, a) && !held(&more, a) {
                 if let (Some(p), Some(l)) = (rerail_blocks::ledger::placed_at(a as usize), rerail_blocks::ledger::of_address(a as usize)) {
-                    more.push((p.start as u64, (p.end - p.start) as u64, l.descriptor(), (p.start - l.base()) as u64));
+                    let (d, base) = l.named();
+                    more.push((p.start as u64, (p.end - p.start) as u64, d, (p.start - base) as u64));
                 }
             }
         }

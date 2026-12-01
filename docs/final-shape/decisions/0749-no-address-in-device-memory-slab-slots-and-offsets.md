@@ -106,6 +106,26 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    of them, and the n descriptors they are; a reference's descriptor is matched among them to its buffer argument, in
    registers. Leases come out of a few big slabs, so that n stays small (the join program reaches 13 buffers a job, 48
    a level, 26-161 a program as leases are now).
+
+   3'a. Done: a kernel is passed whole blocks only. The device layer's `Buffer` is a block's one buffer (`Whole`) and
+   a range of it (`at`, `len`): a range is bound as the block's buffer at its offset, made resident as the whole
+   buffer, copied and filled at its offset, and the Metal buffer of a range is refused (`Buffer::metal`). A pool lease
+   below `SLAB_MIN` is a chunk of a region (`shared::Region`: a block over one pooled 64 MB buffer, with a free list),
+   handed out as a range of the region's buffer; it keeps its own ledger, so a queued use still holds it, and goes
+   back to its region when that work completes. A region left empty goes back to the pool, which keeps it idle under
+   the budget as any slab. A thread leases from its own shard of regions (16), so the join workers meet at no one
+   lock and a launch's leases lie in few regions; the CPU device's shards of idle small leases are removed. A
+   ledger made inside another names the outermost (`Ledger::named`, `outermost`): a reference to a lease names its
+   region, so one word of the table resolves every lease in it. Two buffers over the same pages are never made:
+   the first try, a 4 GB lease block wrapped once for the references while each lease kept a wrap of its own, failed
+   on Metal (54 of 74 device tests), where two wraps are two resources that no hazard orders.
+   Measured over the setfix device and join_rust tests (5,804 launches on the CPU device, 5,824 on Metal): a
+   launch binds 2 to 26 blocks, 3 to 11 in nearly all; before, 30 to 141, all but 1 to 9 of them leases. The launches
+   past 16 are the made views' homes: a document's tape made in the heap, each a ledger of its own
+   (`made/reads.rs`, `Layer::home`), which go into blocks next.
+   The join capture keeps whole blocks too: a lease is captured as its region, a buffer of the program's own as a
+   range within it (`within <name> <parent> <offset>`), which the join lab lays out in the region's memory and binds
+   on Metal as a range of the region's one wrap. `ledger::placed_outer` finds the block a reference names.
 3. The join program: `Job` and its records of `SlabRef`s; the kernels bind slots and resolve at a job's start; size
    scripts, sort and scan descriptors by slot and offset; `Rebase`/`readdress` removed.
 4. The atoms directory, the `has` sets, the fused joins' job table.

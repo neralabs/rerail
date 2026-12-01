@@ -118,7 +118,7 @@ UKL_DEFINE_KERNEL(deferrable, fill, RWBUFFER, uint32_t, p, "[block]", ARGS, Fill
                 })
                 .copy();
                 let wrap_len = b.used().div_ceil(16384) * 16384;
-                Buffer::Native(device.new_buffer_with_bytes_no_copy(b.base_ptr().cast(), wrap_len as u64, metal::MTLResourceOptions::StorageModeShared, Some(&d)))
+                Buffer::from(rerail_device::device::Whole::Native(device.new_buffer_with_bytes_no_copy(b.base_ptr().cast(), wrap_len as u64, metal::MTLResourceOptions::StorageModeShared, Some(&d))))
             } else {
                 b.device_buffer(&shared.device).unwrap()
             };

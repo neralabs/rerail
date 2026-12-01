@@ -38,10 +38,12 @@ impl Wraps {
                 // A block mapped from its file: wrapped over its whole pages (its file's tail page mapped whole), as a
                 // no-copy wrap is of whole pages.
                 // SAFETY: the mapping outlives the wrap, which the device only reads.
+                // A range of a block's memory: the block's one buffer, at its offset (decision 0749).
+                Mem::Within { parent, at, len, .. } => bufs[*parent].range(*at as u64, *len as u64),
                 Mem::Mapped(b) => unsafe { rerail_device::device::wrap_host_memory(&shared.device, b.bytes(0, 0).as_ptr().cast_mut(), b.used().max(1).next_multiple_of(rerail_blocks::block::PAGE)) }?,
             };
             dev.push(b.device_address().ok_or("the metal engine: a buffer without a device address")?);
-            writes.push(matches!(m, Mem::Reserved { .. }));
+            writes.push(matches!(m, Mem::Reserved { .. } | Mem::Within { .. }));
             bufs.push(b);
         }
         // A measurement aid: `LAB_WRAPS` names each wrap whose device address is not its memory's.
