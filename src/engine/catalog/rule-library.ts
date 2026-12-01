@@ -442,11 +442,12 @@ function storeCopy(
         tx.insert(ruleAttachments)
           .values({ repositoryKey, folder, sourceKind: "library_rule", sourceId: id, createdAt: now })
           .onConflictDoNothing().run();
+        // A person's setting (no origin), so calibrating the repository's lint config never turns the original back on.
         tx.insert(ruleSettings)
-          .values({ ownerKind: "repository", ownerId: repositoryKey, folder, targetKind: "rule", targetId: sourceId, on: false, mode: null, updatedAt: now })
+          .values({ ownerKind: "repository", ownerId: repositoryKey, folder, targetKind: "rule", targetId: sourceId, on: false, mode: null, origin: null, updatedAt: now })
           .onConflictDoUpdate({
             target: [ruleSettings.ownerKind, ruleSettings.ownerId, ruleSettings.folder, ruleSettings.targetKind, ruleSettings.targetId],
-            set: { on: false, updatedAt: now },
+            set: { on: false, origin: null, updatedAt: now },
           })
           .run();
       }

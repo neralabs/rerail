@@ -184,8 +184,9 @@ class Home {
     const added = this.cli(["packs", "add", folder]);
     if (added.status !== 0) throw new Error(`rerail packs add ${pack}: ${lastLine(added.stderr || added.stdout)}`);
     const manifest = JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as { name: string; version: string };
+    if (!existsSync(join(this.checkout, "src", "cli", "rule-approval-cli.ts"))) return manifest.version;
     const approved = this.cli(["rules", "approve", manifest.name]);
-    if (approved.status !== 0 && !`${approved.stderr}${approved.stdout}`.includes("Unknown rules action: approve")) throw new Error(`rerail rules approve ${manifest.name}: ${lastLine(approved.stderr || approved.stdout)}`);
+    if (approved.status !== 0) throw new Error(`rerail rules approve ${manifest.name}: ${lastLine(approved.stderr || approved.stdout)}`);
     return manifest.version;
   }
 

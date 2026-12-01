@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 import { exportRulesDump, importRulesDump } from "../../../src/engine/catalog/rule-bootstrap.js";
 import {
@@ -175,6 +176,16 @@ describe("copyRerailRuleToLibrary", () => {
     expect(getLibraryRule(db, "no-console-copy")?.copiedFromRuleId).toBeNull();
   });
 
+  it("switches the original off with a person's setting, so calibrating the lint config never turns it back on", async () => {
+    const db = await repositoryWithLintPack([""]);
+    setRuleSetting(db, { owner: { kind: "repository", repositoryKey: REPOSITORY }, folder: "", targetKind: "rule", targetId: "no-console", on: true, mode: "log", origin: "lint-config" });
+
+    copyRerailRuleToLibrary(db, ruleCatalog, REPOSITORY, "no-console", codeRule("x", { message: "edited" }));
+
+    expect(db.select({ on: ruleSettings.on, mode: ruleSettings.mode, origin: ruleSettings.origin }).from(ruleSettings)
+      .where(eq(ruleSettings.targetId, "no-console")).all()).toEqual([{ on: false, mode: "log", origin: null }]);
+  });
+
   it("leaves the original following the rule catalog", async () => {
     const db = await repositoryWithLintPack([""]);
     copyRerailRuleToLibrary(db, ruleCatalog, REPOSITORY, "no-console", codeRule("x", { message: "edited" }));
@@ -255,6 +266,28 @@ describe("rules dump", () => {
     const target = await temporaryDatabase();
     expect(importRulesDump(target, withShared, dump)).toEqual({ library: 1, repositories: 0, onBlock: [] });
     expect(getLibraryRule(target, "shared")?.document.rule.mode).toBe("steer");
+  });
+
+  it("switches off the original of a copy a dump adds where the dump sets no on for it there, as an older Rerail's dump of a copy still waiting", async () => {
+    const source = await repositoryWithLintPack(["web"]);
+    copyRerailRuleToLibrary(source, ruleCatalog, REPOSITORY, "no-console", codeRule("x", { message: "edited" }));
+    type Setting = { targetKind: string; targetId: string; folder: string; on: boolean | null; mode: string | null };
+    const dump = JSON.parse(JSON.stringify(exportRulesDump(source))) as { repositories: Array<{ settings: Setting[] }> };
+    // An older Rerail left the copy waiting for its first approval, with the original still on: the dump has no off for it.
+    const settings = dump.repositories[0]!.settings;
+    dump.repositories[0]!.settings = settings.filter(setting => setting.targetId !== "no-console");
+    const onAt = (db: Awaited<ReturnType<typeof temporaryDatabase>>) => loadCheckoutRuleSet(db, ruleCatalog, checkout(CHECKOUT), RUNNING, [])
+      .rulesFor("web/a.ts").map(rule => [rule.document.rule.id, rule.on]);
+
+    const target = await temporaryDatabase();
+    importRulesDump(target, ruleCatalog, dump);
+    expect(onAt(target)).toEqual([["no-console", false], ["no-console-copy", true], ["no-var", false]]);
+
+    // A dump that turns the original on there keeps it on.
+    dump.repositories[0]!.settings.push({ targetKind: "rule", targetId: "no-console", folder: "web", on: true, mode: null });
+    const kept = await temporaryDatabase();
+    importRulesDump(kept, ruleCatalog, dump);
+    expect(onAt(kept)).toEqual([["no-console", true], ["no-console-copy", true], ["no-var", false]]);
   });
 
   it("imports a repository listed under one of this machine's aliases into the repository that holds the alias", async () => {

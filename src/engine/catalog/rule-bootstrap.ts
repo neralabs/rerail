@@ -217,7 +217,8 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
         shadowBundled: true,
       });
     }
-    importRepositories(tx, db, dump.repositories, now);
+    const copiedFrom = new Map(documents.flatMap(({ document, entry }) => (entry.copiedFromRuleId === null ? [] : [[document.rule.id, entry.copiedFromRuleId] as const])));
+    importRepositories(tx, db, dump.repositories, copiedFrom, now);
   }, { behavior: "immediate" });
   const onBlock = new Set([
     ...documents.filter(({ document }) => document.rule.mode === "block").map(({ document }) => document.rule.id),
@@ -234,13 +235,22 @@ type RepositoryWriter = Pick<RerailDatabase, "insert" | "delete">;
  * The dump's repositories, each into the one this machine knows under its key or an alias, else a new one. The rows are
  * read as the export reads them, through `db`, whose file the line naming a damaged row names; `tx` runs on its connection.
  */
-function importRepositories(tx: RepositoryWriter, db: RerailDatabase, entries: readonly DumpRepository[], now: number): void {
+function importRepositories(
+  tx: RepositoryWriter, db: RerailDatabase, entries: readonly DumpRepository[], copiedFrom: ReadonlyMap<string, string>, now: number,
+): void {
   const known = readableRepositoryRows(db);
-  for (const repository of entries) importRepository(tx, known, repository, now);
+  for (const repository of entries) importRepository(tx, known, repository, copiedFrom, now);
 }
 
-/** One repository of a dump: its row written, its attachments and repository settings replaced. */
-function importRepository(tx: RepositoryWriter, known: ReturnType<typeof readableRepositoryRows>, repository: DumpRepository, now: number): void {
+/**
+ * One repository of a dump: its row written, its attachments and repository settings replaced. Where the dump adds a
+ * copy (`copiedFrom`, copy to original) and sets no `on` for its original at that folder, the original is switched off
+ * there, as making the copy does: a dump from before rule approval was removed holds no such setting for a copy that
+ * still waited for its first approval.
+ */
+function importRepository(
+  tx: RepositoryWriter, known: ReturnType<typeof readableRepositoryRows>, repository: DumpRepository, copiedFrom: ReadonlyMap<string, string>, now: number,
+): void {
   // A repository this machine knows under another key, or under one of its aliases, takes the dump's configuration.
   const names = [repository.repositoryKey, ...repository.aliases];
   const existing = known.find(row => names.includes(row.repositoryKey) || row.aliases.some(alias => names.includes(alias)));
@@ -270,5 +280,17 @@ function importRepository(tx: RepositoryWriter, known: ReturnType<typeof readabl
   for (const setting of repository.settings) {
     tx.insert(ruleSettings).values({ ownerKind: "repository", ownerId: key, ...setting, folder: normalizeFolder(setting.folder), updatedAt: now })
       .onConflictDoNothing().run();
+  }
+  for (const attachment of repository.attachments) {
+    const original = attachment.sourceKind === "library_rule" ? copiedFrom.get(attachment.sourceId) : undefined;
+    if (original === undefined) continue;
+    const folder = normalizeFolder(attachment.folder);
+    const set = repository.settings.find(setting => setting.targetKind === "rule" && setting.targetId === original && normalizeFolder(setting.folder) === folder);
+    if (set?.on != null) continue;
+    tx.insert(ruleSettings).values({ ownerKind: "repository", ownerId: key, folder, targetKind: "rule", targetId: original, on: false, mode: null, updatedAt: now })
+      .onConflictDoUpdate({
+        target: [ruleSettings.ownerKind, ruleSettings.ownerId, ruleSettings.folder, ruleSettings.targetKind, ruleSettings.targetId],
+        set: { on: false, updatedAt: now },
+      }).run();
   }
 }

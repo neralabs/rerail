@@ -468,9 +468,11 @@ runs as it is set at once: `rerail rules add` and `/rerail-create` add a coding 
 An edit of a rule created by you changes it in place, in every repository it is added to. A copy of a By Rerail rule
 turns the original off wherever the copy is added. In Claude Code, `/rerail-create`'s command file pre-approves
 `rerail rules add`, so the host asks no one; elsewhere the host's permission flow decides whether the person is asked.
-A rule file the agent writes into a worktree's `.rerail/rules/` needs no Rerail command at all. So a prompt-injected
-agent can put a message in front of every later session where its rule runs (T3), or swap a By Rerail rule for a
-copy that checks less (T4), with no person in the loop.
+`rerail rules add --repo <dir>` adds the rule to whichever repository it names, not only the one the agent works in;
+the MCP API refuses another repository, the CLI does not. A rule file the agent writes into a worktree's
+`.rerail/rules/` needs no Rerail command at all. So a prompt-injected agent can put a message in front of every later
+session where its rule runs (T3), or swap a By Rerail rule for a copy that checks less (T4), with no person in the
+loop.
 
 <details>
 <summary>What narrows it</summary>

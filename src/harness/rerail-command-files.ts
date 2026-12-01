@@ -172,9 +172,10 @@ const typedWords = (agent: CommandFileAgent, name: RerailCommandName): string =>
 function createBody(agent: CommandFileAgent, { cli, packageRoot, shell }: AgentCommandContext): CommandBody {
   return {
     text: createRuleInstructions({ cli, packageRoot, request: typedWords(agent, "rerail-create"), shell }),
-    // `rules export --output` writes any path, so Claude Code asks before it runs; the others only read or propose a
-    // rule (`rules show` prints one). `rules import` replaces the person's rules and is refused in a coding agent's
-    // session, so it is not listed.
+    // `rules export --output` writes any path, so Claude Code asks before it runs. `rules evidence`, `rules show` and
+    // `rules test` only read; `rules add` adds or changes a rule that runs at once (a copy turns its original off), and
+    // is pre-approved as the risk the threat model accepts (T1). `rules import` replaces the person's rules and is
+    // refused in a coding agent's session, so it is not listed.
     allowed: [`${cli} rules evidence *`, `${cli} rules show *`, `${cli} rules test *`, `${cli} rules add *`],
   };
 }

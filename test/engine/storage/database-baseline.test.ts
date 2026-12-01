@@ -584,16 +584,18 @@ describe("the migration path", () => {
       INSERT INTO rule_attachments (repository_key, folder, source_kind, source_id, created_at) VALUES
         ('repo', 'web', 'library_rule', 'waiting', 10), ('repo', 'api', 'library_rule', 'waiting', 10),
         ('repo', '', 'library_rule', 'stale', 10), ('repo', 'web', 'library_rule', 'approved', 10), ('repo', '', 'library_rule', 'own', 10);
-      INSERT INTO rule_settings (owner_kind, owner_id, folder, target_kind, target_id, "on", updated_at) VALUES ('repository', 'repo', 'web', 'rule', 'c', 1, 13);
+      INSERT INTO rule_settings (owner_kind, owner_id, folder, target_kind, target_id, "on", mode, origin, updated_at) VALUES
+        ('repository', 'repo', 'web', 'rule', 'c', 1, NULL, NULL, 13), ('repository', 'repo', 'web', 'rule', 'a', NULL, 'log', 'lint-config', 9);
     `);
     openRerailDatabase(path).$client.close();
     const reader = new Database(path, { readonly: true });
     try {
-      expect(reader.prepare(`SELECT folder, target_id AS targetId, "on" FROM rule_settings ORDER BY target_id, folder`).all()).toEqual([
-        { folder: "api", targetId: "a", on: 0 },
-        { folder: "web", targetId: "a", on: 0 },
-        { folder: "", targetId: "b", on: 0 },
-        { folder: "web", targetId: "c", on: 1 },
+      // A person's setting: calibrating the lint config never turns the original back on.
+      expect(reader.prepare(`SELECT folder, target_id AS targetId, "on", origin FROM rule_settings ORDER BY target_id, folder`).all()).toEqual([
+        { folder: "api", targetId: "a", on: 0, origin: null },
+        { folder: "web", targetId: "a", on: 0, origin: null },
+        { folder: "", targetId: "b", on: 0, origin: null },
+        { folder: "web", targetId: "c", on: 1, origin: null },
       ]);
       // The approvals stay, for an older build that shares the file.
       expect(reader.prepare("SELECT count(*) FROM rule_approvals").pluck().get()).toBe(3);
