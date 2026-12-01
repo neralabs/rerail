@@ -135,8 +135,8 @@ Steer feedback is the agent's one-line reason for ignoring a steer (`rerail feed
 
 ### Secrets
 
-Rerail redacts recognized secrets before they reach disk and skips output of secret-like files; unknown formats can
-still be stored.
+Rerail redacts recognized secrets before they reach disk and skips output of secret-like files; unknown formats, and a
+rule's own text, can still be stored.
 
 `rerail scrub` redacts older history, then rewrites the database file.
 

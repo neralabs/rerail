@@ -178,7 +178,7 @@ Code-rule path filters (`scope.include`, `scope.exclude`; exclusions win) apply 
 ### Reset, scrub and seed
 
 - **`rerail reset`** deletes the current repository's history across all its worktrees. Rules and settings stay.
-- **`rerail scrub`** redacts secrets earlier versions stored, with the scrubber all writes now use (`src/engine/secret-scrub.ts`).
+- **`rerail scrub`** redacts secrets earlier versions stored, with the scrubber Rerail now runs on the same writes (`src/engine/secret-scrub.ts`).
 - **`rerail seed`** idempotently adds mock data for MCP and UI work.
 
 <details>
