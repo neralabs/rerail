@@ -255,13 +255,16 @@ const SUMMARY = "from app.legacy import new_total\n\n\ndef summary(items):\n    
 /** A Python function at cyclomatic complexity 10, over the complexity pack's ceiling, with an assert in it. */
 const TOO_COMPLEX = `def classify(a, b, c, d, e, f, g):\n    score = 0\n${["a", "b", "c", "d", "e", "f", "g"].map((flag, index) => `    if ${flag}:\n        score += ${index + 1}\n`).join("")}    assert score >= 0\n    if a and b:\n        score += 8\n    return score\n`;
 
-/** The Django pack's rule whose model is resolved across files: a numeric field read, changed and saved in one function. */
-const DJANGO_RULE = "django-practice-read-modify-write";
-const MODELS = "from django.db import models\n\n\nclass Article(models.Model):\n    title = models.CharField(max_length=100)\n    hits = models.CharField(max_length=10)\n";
-/** `MODELS` with `hits` a number: `shop/views.py`, which adds to it and saves, breaks `DJANGO_RULE`. */
-const MODELS_NEXT = MODELS.replace("hits = models.CharField(max_length=10)", "hits = models.IntegerField(default=0)");
-const SHOP_VIEWS = "from shop.models import Article\n\n\ndef view(request, pk):\n    article = Article.objects.get(pk=pk)\n    article.hits += 1\n    article.save()\n";
-const LIKES = "from shop.models import Article\n\n\ndef unlike(request, pk):\n    article = Article.objects.get(pk=pk)\n    article.hits = article.hits - 1\n    article.save()\n";
+/**
+ * The Django pack's rule whose model is resolved across files: a row's related object loaded only to read the key the
+ * row holds, where the row's model, in another file, declares the field a foreign key.
+ */
+const DJANGO_RULE = "django-practice-fk-id-not-relation";
+const MODELS = "from django.db import models\n\n\nclass Author(models.Model):\n    name = models.CharField(max_length=80)\n\n\nclass Article(models.Model):\n    title = models.CharField(max_length=100)\n    author = models.CharField(max_length=80)\n";
+/** `MODELS` with `author` a foreign key: `shop/views.py`, which reads its key through the related row, breaks `DJANGO_RULE`. */
+const MODELS_NEXT = MODELS.replace("author = models.CharField(max_length=80)", "author = models.ForeignKey(Author, on_delete=models.CASCADE)");
+const SHOP_VIEWS = "from shop.models import Article\n\n\ndef view(request, pk):\n    article = Article.objects.get(pk=pk)\n    return article.author.id\n";
+const LIKES = "from shop.models import Article\n\n\ndef author_key(request, pk):\n    article = Article.objects.get(pk=pk)\n    return article.author.pk\n";
 
 /** The node pack's rule that resolves an import as Node does, against the files of the checkout. */
 const IMPORT_RULE = "n-no-missing-import";
@@ -378,12 +381,13 @@ describe("rules written in .rerail, against a daemon of this build", () => {
     await session.start();
     await session.awaitCodeRules();
     await awaitRerailWarm(session, "shop/probe.py", "x = 1\n", DJANGO_RULE);
-    // `Article.hits` is a text field: changed and saved, it breaks no rule.
+    // `Article.author` is a text field: its `.id` loads nothing, so it breaks no rule.
     await session.write("shop/drafts.py", SHOP_VIEWS.replace("def view", "def draft"));
     expect((await rerailAuditOf("shop/drafts.py", DJANGO_RULE)).violations).toEqual([]);
     // The Django pack's typing phases run again at each check: about 1.3 s here on 2 threads, past a hook's 1 s
     // (decision 0727, Gaps), so its steer reaches the agent in the edit's answer or at the session's next step.
-    // A number now: the view that adds to it, in a file the edit did not write, breaks the rule.
+    // A foreign key now: the view that reads its key through the related row, in a file the edit did not write, breaks
+    // the rule.
     expect(await steeredBy(session, await session.write("shop/models.py", MODELS_NEXT), DJANGO_RULE)).toContain("views.py");
     expect((await rerailAuditOf("shop/models.py", DJANGO_RULE)).violations.map(({ path }) => path)).toContain("shop/views.py");
     // And a view written now, whose model is in another file.
