@@ -2173,7 +2173,7 @@ fn run_observed_within(
     // would be taken for the program's run (`shared_role`): the program derives them itself, as with
     // `RERAIL_STAGE_SHARED=off`.
     let _shared = match _stages.0.as_slice() {
-        [st] if !st.shared.is_empty() && !st.exports.is_empty() && std::env::var("RERAIL_STAGE_SHARED").map_or(true, |v| v != "off") => Some(crate::code_rule_dsl::logic::profile::bind(calls::SharedBound(Some(Arc::new(calls::Shared {
+        [st] if !st.shared.is_empty() && !st.exports.is_empty() && crate::code_rule_dsl::logic::profile::var("RERAIL_STAGE_SHARED").map_or(true, |v| v != "off") => Some(crate::code_rule_dsl::logic::profile::bind(calls::SharedBound(Some(Arc::new(calls::Shared {
             stage: st.name.clone(),
             rels: st.shared.clone(),
             inner: Default::default(),

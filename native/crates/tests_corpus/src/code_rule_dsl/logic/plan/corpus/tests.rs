@@ -2772,16 +2772,12 @@ fn staged_w_run(name: &str, env: &[(&str, &str)]) -> (super::Report, Vec<Vec<Str
     let rule = dir.join("program.rerail");
     std::fs::write(&rule, STAGED_W).unwrap();
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
-    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
-    for (k, v) in env {
-        unsafe { std::env::set_var(k, v) };
-    }
+    // The test's own switches (`switches::set`): set in the process, they reached the runs of every test beside it.
+    let switches = super::switches::set(env);
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
     let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18);
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
-    for (k, _) in env {
-        unsafe { std::env::remove_var(k) };
-    }
+    drop(switches);
     let report = report.unwrap_or_else(|e| panic!("{e}"));
     let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("site").map(|r| r.shown()).unwrap_or_default();
     rows.sort();
@@ -3115,9 +3111,10 @@ pairs(x, y) :- defs(x), calls(y), both(x, y).
     let staging: Vec<String> = deciding.close().into_iter().map(|d| format!("{d:?}")).filter(|d| d.contains("staging") && d.contains("probes")).collect();
     let pairs = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("pairs").map(|r| r.shown()).unwrap_or_default().len();
     assert_eq!(pairs, names.len() * (names.len() - 1), "every def with every other call");
-    // The three per-file readers' probes, located by their calls and definitions; `pairs`' three reads, each of whose
-    // other reads are exports, are read whole.
-    assert!(staging.iter().any(|d| d.contains("3 staged") && d.contains("3 probes, 3 exports read whole")), "{staging:?}");
+    // The three per-file readers' probes, located by their calls and definitions. `pairs`, declared `cross_file`, is
+    // the cross part's, which reads the exports as inputs: no probe of it is made (6732af7636), so none is their
+    // product, and no file's entry is keyed by them whole.
+    assert!(staging.iter().any(|d| d.contains("3 staged") && d.contains("3 probes, 0 exports read whole")), "{staging:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5597,19 +5594,19 @@ fn counted_run_report(name: &str, files: &[(String, String)], program: &str, env
     }
     let frames = dir.with_extension("frames");
     let _ = std::fs::remove_file(&frames);
-    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
-    unsafe { std::env::set_var("RERAIL_JOIN_FRAMES", &frames) };
-    for (k, v) in env {
-        unsafe { std::env::set_var(k, v) };
-    }
+    // The run's frames file and the test's switches, the test's own (`switches::set`): set in the process, another
+    // test's run wrote its frames here and ran with this one's switches (the dead-code budget counted 7895 rows of
+    // 7088 beside `a_staged_relation_adds_no_join_work`'s `RERAIL_STAGE_SHARED=off`).
+    let frames_path = frames.to_string_lossy().into_owned();
+    let mut vars: Vec<(&str, &str)> = vec![("RERAIL_JOIN_FRAMES", frames_path.as_str())];
+    vars.extend_from_slice(env);
+    let switches = super::switches::set(&vars);
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
     let out = dir.join("out");
     let ran = super::run_all(&[program], &dir, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 20);
     let got = shown.iter().map(|rel| crate::code_rule_dsl::logic::plan::output::shown(&out, rel).unwrap_or_default()).collect();
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
-    for (k, _) in env {
-        unsafe { std::env::remove_var(k) };
-    }
+    drop(switches);
     let rows = join_rows_of(&frames);
     // RERAIL_TEST_FRAMES_TOP=1: the run's largest join components, to find what a failed budget spent.
     if std::env::var_os("RERAIL_TEST_FRAMES_TOP").is_some() {

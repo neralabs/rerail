@@ -10760,13 +10760,13 @@ pub fn reads_empty_input(j: &JoinRule) -> bool {
 /// Measurement: whether each join runs under frames that name it (`RERAIL_JOIN_FRAMES`, a file), so a profiler's
 /// samples split by rule: `framed`, and the `join-frame` lines `open_spec_within` writes to that file.
 pub(crate) fn join_frames() -> bool {
-    env_set!("RERAIL_JOIN_FRAMES")
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| rerail_prof::code_rule_dsl::logic::profile::var_os("RERAIL_JOIN_FRAMES").is_some())
 }
 
 /// Appends a `join-frame` line to the file `RERAIL_JOIN_FRAMES` names (a profiler's launch may drop the run's stderr).
 pub(crate) fn join_frame_line(line: String) {
     use std::io::Write;
-    let Some(path) = std::env::var_os("RERAIL_JOIN_FRAMES") else { return };
+    let Some(path) = rerail_prof::code_rule_dsl::logic::profile::var_os("RERAIL_JOIN_FRAMES") else { return };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) { let _ = f.write_all(format!("{line}\n").as_bytes()); }
 }
 
