@@ -172,6 +172,21 @@ function treeRefusal(path, typeAt) {
   return type === null || type === "blob" ? null : `\`${shown(path)}\` is a ${type} in the Release commit, not a file`;
 }
 
+/**
+ * Adds to `refused` each path of `files` (path to text, null: deleted) that is not refused already and would be both a
+ * file and a directory: a file the edit set writes that is a proper ancestor of another file it writes, and that other
+ * file. Git cannot hold both, so neither is staged.
+ */
+function refuseFileAndDirectory(files, refused) {
+  const written = new Set([...files].filter(([path, content]) => content !== null && !refused.has(path)).map(([path]) => path));
+  for (const path of written) {
+    const parent = ancestors(path).find((ancestor) => written.has(ancestor));
+    if (parent === undefined) continue;
+    if (!refused.has(parent)) refused.set(parent, `\`${shown(parent)}\` is written as a file while the edit set also writes \`${shown(path)}\` under it`);
+    if (!refused.has(path)) refused.set(path, `\`${shown(path)}\` is under \`${shown(parent)}\`, which the edit set also writes as a file`);
+  }
+}
+
 /** `result` less every file, applied edit and stale edit at a path in its `refused`. */
 function withoutRefused({ files, applied, stale, refused }) {
   const kept = (edit) => !refused.has(editPath(edit));
@@ -182,7 +197,8 @@ function withoutRefused({ files, applied, stale, refused }) {
  * What the push step makes of the agent's `edits` (each of a known shape) on the Release commit, whose files `read`
  * gives (null where absent) and whose object types `typeAt` gives. A path release prep does not edit, or that cannot be
  * a regular file there, is refused before anything is read; the rest are applied with `applyEdits`; then a package.json
- * changed beyond its keywords and repository is refused. Every edit to a refused path is dropped. Returns the `files`
+ * changed beyond its keywords and repository is refused, and so is each pair of paths it would write as a file and as a
+ * directory at once (`refuseFileAndDirectory`). Every edit to a refused path is dropped. Returns the `files`
  * the commit changes (null: deleted), the edits `applied` to them (the edit set that makes the commit again), the
  * `stale` edits of kept paths, and `refused`, each path with its reason. A `{ lead }` is an edit to CHANGELOG.md.
  */
@@ -197,6 +213,7 @@ export function pushEdits({ edits, read, typeAt }) {
     const reason = packageJsonChangeRefusal(path, read(path), content);
     if (reason !== null) refused.set(path, reason);
   }
+  refuseFileAndDirectory(files, refused);
   return withoutRefused({ files, applied, stale, refused });
 }
 

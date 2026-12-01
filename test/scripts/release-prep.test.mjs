@@ -532,6 +532,28 @@ describe("pushEdits", () => {
     expect(pushEdits({ edits: [{ path: "docs/dir.md", create: "x" }], read, typeAt: (path) => types2[path] ?? null }).refused.get("docs/dir.md")).toBe("`docs/dir.md` is a tree in the Release commit, not a file");
   });
 
+  it("drops both paths when the edit set writes one as a file and another under it, before anything is staged", () => {
+    const edits = [{ path: "docs/new.md", create: "file\n" }, { path: "docs/a.md", old: "one", new: "two" }, { path: "docs/new.md/b.md", create: "under\n" }];
+    const { files, applied, refused } = pushed(edits);
+    expect([...files.keys()]).toEqual(["docs/a.md"]);
+    expect(applied).toEqual([edits[1]]);
+    expect([...refused]).toEqual([
+      ["docs/new.md", "`docs/new.md` is written as a file while the edit set also writes `docs/new.md/b.md` under it"],
+      ["docs/new.md/b.md", "`docs/new.md/b.md` is under `docs/new.md`, which the edit set also writes as a file"],
+    ]);
+    const deeper = pushed([{ path: "docs/x/y.md/z.md", create: "z" }, { path: "docs/x", create: "x" }, { path: "docs/x/y.md", create: "y" }]);
+    expect([deeper.files.size, [...deeper.refused.keys()].sort()]).toEqual([0, ["docs/x", "docs/x/y.md", "docs/x/y.md/z.md"]]);
+  });
+
+  it("judges a file and a directory only among the paths it writes: a path refused already, or deleted, is none", () => {
+    // The new package.json is refused on its own; the file it would sit under then stands alone and is kept.
+    const refusedChild = pushed([{ path: "docs/pkg.md", create: "x" }, { path: "docs/pkg.md/package.json", create: "{}" }]);
+    expect([...refusedChild.files.keys()]).toEqual(["docs/pkg.md"]);
+    expect(refusedChild.refused.get("docs/pkg.md/package.json")).toMatch(/is new/u);
+    const deleted = pushed([{ path: "docs/a.md", delete: true }, { path: "docs/b.md", create: "x" }]);
+    expect([[...deleted.files.keys()], deleted.refused.size]).toEqual([["docs/a.md", "docs/b.md"], 0]);
+  });
+
   it("reports the stale edits of paths it kept", () => {
     const edits = [{ path: "docs/a.md", old: "absent", new: "x" }, { path: "docs/a.md", old: "one", new: "two" }];
     expect(pushed(edits)).toMatchObject({ applied: [edits[1]], stale: [edits[0]] });
@@ -858,6 +880,16 @@ describe("a run whose branch moved under it", () => {
     for (const path of ["src/a.ts", "docs/link.md", "docs/run.md", "docs/a.md/b.md", "packs/p/package.json"]) expect(lines.some((line) => line.includes(`\`${path}\``))).toBe(true);
     expect(lines.find((line) => line.includes("docs/link.md"))).toMatch(/mode 120000/u);
     expect(lines.find((line) => line.includes("docs/run.md"))).toMatch(/mode 100755/u);
+  });
+
+  it("drops both paths when the set writes one as a file and another under it, as a push would", () => {
+    const both = [{ path: "docs/c.md", create: "c\n" }, { path: "docs/c.md/d.md", create: "d\n" }];
+    const { edits: kept, lines } = keep([edits[0], ...both, edits[1]]);
+    expect(kept).toEqual(edits);
+    expect(lines).toEqual([
+      "- The agent's edit to `docs/c.md` was dropped: `docs/c.md` is written as a file while the edit set also writes `docs/c.md/d.md` under it",
+      "- The agent's edit to `docs/c.md/d.md` was dropped: `docs/c.md/d.md` is under `docs/c.md`, which the edit set also writes as a file",
+    ]);
   });
 
   it("keeps a package.json change within its keywords and repository, and keeps none of a malformed set", () => {
@@ -1706,6 +1738,12 @@ describe("applySet", () => {
       { path: "src/x.ts", reason: '`src/x.ts` is not a path release prep edits (docs/release.md, "Release pull request")' },
       { path: "docs/link.md", reason: "`docs/link.md` is a link in the Release commit, not a file" },
     ]);
+  });
+
+  it("writes nothing when the set writes one path as a file and another under it", () => {
+    const result = applied([{ path: "docs/new.md", create: "x" }, { path: "docs/new.md/b.md", create: "y" }]);
+    expect(result).toMatchObject({ ...nothing, stale: [] });
+    expect(result.refused.map(({ path }) => path)).toEqual(["docs/new.md", "docs/new.md/b.md"]);
   });
 
   it("allows a package.json's keywords and refuses any other key, and a new package.json", () => {
