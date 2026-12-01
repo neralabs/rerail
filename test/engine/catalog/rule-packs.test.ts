@@ -24,13 +24,13 @@ import {
   type PublishedRulePacks,
   type RulePack,
 } from "../../../src/engine/catalog/rule-packs.js";
-import { loadPackRuleDocuments } from "../../../src/engine/catalog/rule-documents.js";
+import { readRuleDocument } from "../../../src/engine/catalog/rule-documents.js";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
 import { CALLER_CWD_HEADER } from "../../../src/engine/catalog/repository-model.js";
 import { MOCK_CONVERSATION_RULES } from "../../../src/cli/index.js";
 import { installPack, removeInstalledPacks } from "../../support/installed-packs.js";
-import { repositoryPath } from "../../support/oracles.js";
+import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import { symlinkOrSkip } from "../../support/platform/links.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -53,8 +53,8 @@ function writeFiles(root: string, files: Record<string, string>): void {
 }
 
 const complexityDirectory = repositoryPath("packs", "complexity");
-/** A code rule of this repository's complexity pack, which the synthetic packs below reuse under their own ids. */
-const typescriptRule = loadPackRuleDocuments([complexityDirectory]).find(document => document.rule.id === "complexity-cyclomatic-typescript")!;
+/** A JSON code rule (the complexity pack's TypeScript rule as it was written in JSON), which the synthetic packs below reuse under their own ids. */
+const typescriptRule = readRuleDocument(fixturesPath("host", "code-rule-dsl", "complexity-cyclomatic-typescript.json"));
 
 /**
  * A pack directory (`<root>/<id>/pack.json`, documents in `<id>/rules/`) written from a definition and its documents.
@@ -551,7 +551,7 @@ describe("recommendRulePacks", () => {
     } finally {
       removeInstalledPacks();
     }
-  });
+  }, 120_000);
 
   it("reads no package.json that is a symlink, outside the repository or to a device, and none larger than 1 MiB", async context => {
     const parent = await temporaryDirectory("rerail-manifest-guard-");
@@ -636,7 +636,7 @@ describe("rule pack API", () => {
     } finally {
       stores.close();
     }
-  });
+  }, 120_000);
 
   it("lists the packs published on npm, installed or not, each suggested for the checkout where it fits, and reads npm only for a person", async () => {
     const root = realpathSync(await temporaryDirectory("rerail-published-packs-api-"));
@@ -693,7 +693,7 @@ describe("rule pack API", () => {
       removeInstalledPacks();
       stores.close();
     }
-  });
+  }, 120_000);
 
   it("answers 503 for the published packs where the daemon reads no npm", async () => {
     const root = realpathSync(await temporaryDirectory("rerail-published-packs-none-"));

@@ -1,0 +1,25 @@
+.policy "ruff-c406-unnecessary-literal-dict" revision 2
+.description "Write a dict literal instead of passing a list or tuple of pairs to dict(); the call builds a throwaway sequence first."
+.language python
+.mode steer
+.scope include "**/*"
+
+// Ruff C406 (flake8-comprehensions): `dict(…)` of the builtin dict, whose one argument is a list or tuple
+// display of two-element tuples, or an empty one. Ruff counts each tuple's elements only, so `(k, *v)`
+// counts too. Its fix is unsafe; none here.
+//   dict([(1, 2), (3, 4)])    dict(())      ← C406: {1: 2, 3: 4}, {}
+//   dict([(1, 2), x])                       not reported
+//   x: "dict" "([(1, 2)])" = 1              ← C406: a string type definition is code, reported at the string
+//   y: Literal["dict([(1, 2)])"]            not reported: a literal's string is a value
+#include "python/python-14.rerail"
+//   c14_bname(c, x), c14_only(c, a), list_like(e, k), c14_two(t)
+
+.violation C406(at: node) code "C406"
+    "Rewrite `dict([(k, v), ...])` as the dict literal `{{k: v, ...}}` and `dict([])` as `{{}}`; leave it when a pair unpacks with `*`, as in `(k, *v)`."
+    suppress ruff "C406"
+C406(c) :- c14_bname(c, "dict"), c14_only(c, a), list_like(a, k), (k = "list" ; k = "tuple"),
+    !not_pair(a).
+// not_pair(a): an element of display a is not a two-element tuple. (A negation, not a count, as python/python-14's
+// relations: they hold in a parsed string's tree too.)
+.decl not_pair(a: node)
+not_pair(a) :- c14_bname(c, "dict"), c14_only(c, a), child(a, e, _), !kind(e, "comment"), !c14_two(e).

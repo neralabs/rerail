@@ -102,7 +102,7 @@ describe("rerail's command dispatch", () => {
     [["start", "--nope"], "Unknown start option: --nope"],
     [["state", "--nope"], "Unknown state option: --nope"],
     [["rules", "evidence", "--nope"], "Unknown rules evidence option: --nope"],
-    [["rules", "approve", "--nope"], "Unknown rules approve option: --nope"],
+    [["rules", "approve"], "Unknown rules action: approve"],
     [["rules", "test", "--nope"], "rules test needs a draft file; rerail rules test --help shows its format"],
     [["rules", "add", "--nope"], "rules add needs a draft file; rerail rules add --help shows its format"],
     [["rules", "nope"], "Unknown rules action: nope"],

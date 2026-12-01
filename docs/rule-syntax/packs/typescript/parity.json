@@ -1,0 +1,150 @@
+{
+  "format": "rerail.translation-parity/v1",
+  "pack": "typescript",
+  "differences": {
+    "fixes": {
+      "typescript-eslint-array-type": {
+        "right": "translation",
+        "reason": "The translation's autofix is upstream's: typescript-eslint's array-type sets meta.fixable: 'code' and reports each Array<T>/ReadonlyArray<T> with a fix(fixer), not a suggestion (packages/eslint-plugin/src/rules/array-type.ts, https://github.com/typescript-eslint/typescript-eslint/blob/main/packages/eslint-plugin/src/rules/array-type.ts); the original has no fix. Each fix is checked by the run: it parses and removes its finding (nested generics rewrite to string[][]).",
+        "observed": {
+          "fixtures translationOnly": 65,
+          "rerail-typescript translationOnly": 287
+        }
+      },
+      "typescript-eslint-ban-tslint-comment": {
+        "right": "translation",
+        "reason": "One place, fixtures 013.ts: upstream's fix removes the comment and the character after it, the line break (fixer.removeRange([comment.range[0], comment.range[1] + 1]) in packages/eslint-plugin/src/rules/ban-tslint-comment.ts), which is the translation's range; the original removes the comment only.",
+        "observed": {
+          "fixtures different": 1
+        }
+      },
+      "typescript-eslint-consistent-generic-constructors": {
+        "right": "translation",
+        "reason": "Two kinds. Different (fixtures 034.ts, 035.ts): comments in the annotation outside the type arguments move with the arguments, as upstream's fix does (packages/eslint-plugin/src/rules/consistent-generic-constructors.ts, getIDToAttachAnnotation/extra comments), giving new Foo/* comment */<string>(); the original drops them. Translation only (039.ts, 040.ts): accessor fields, which upstream's autofix handles (meta.fixable: 'code', AccessorProperty) and the original does not.",
+        "observed": {
+          "fixtures different": 2,
+          "fixtures translationOnly": 2
+        }
+      },
+      "typescript-eslint-consistent-indexed-object-style": {
+        "right": "translation",
+        "reason": "The translation autofixes a mapped type over Partial/Required/Readonly forms that typescript-eslint autofixes (meta.fixable: 'code'; fix(fixer) in packages/eslint-plugin/src/rules/consistent-indexed-object-style.ts for 'record' mode), and offers none where comments would be lost (hasUnpreservedComments: upstream only suggests there); the original has no fix for these. The run checks each: it parses and removes its finding.",
+        "observed": {
+          "fixtures translationOnly": 6,
+          "rerail-typescript translationOnly": 1
+        }
+      },
+      "typescript-eslint-consistent-type-assertions": {
+        "right": "translation",
+        "reason": "The translation's fix rewrites <T>x as x as T, which is typescript-eslint's autofix for assertionStyle 'as' (meta.fixable: 'code', fix(fixer) in packages/eslint-plugin/src/rules/consistent-type-assertions.ts), with upstream's parentheses (getWrappedCode); the original has no fix. The run checks each: it parses and removes its finding.",
+        "observed": {
+          "fixtures translationOnly": 10
+        }
+      },
+      "typescript-eslint-no-array-constructor": {
+        "right": "translation",
+        "reason": "One place, fixtures 032.ts: both fix new Array(0, 1, 2) spread over lines. Upstream's autofix writes `[` + the source text between the parentheses + `]` (getArgumentsText in packages/eslint-plugin/src/rules/no-array-constructor.ts), keeping the line breaks and indentation, as the translation does; the original's result `[0,\\n1,\\n2,]` loses the formatting.",
+        "observed": {
+          "fixtures different": 1
+        }
+      },
+      "typescript-eslint-no-import-type-side-effects": {
+        "right": "translation",
+        "reason": "The translation fixes every import whose specifiers are all inline type, as upstream's autofix does for any number of specifiers (meta.fixable: 'code', fix(fixer) in packages/eslint-plugin/src/rules/no-import-type-side-effects.ts); the original fixes only the one-specifier forms. The run checks each: it parses and removes its finding.",
+        "observed": {
+          "fixtures translationOnly": 2,
+          "rerail-typescript translationOnly": 1
+        }
+      },
+      "typescript-eslint-prefer-function-type": {
+        "right": "translation",
+        "reason": "Translation only (5, no-misused-new fixtures): the translation also fixes construct signatures (interface I { new (): T } to type I = new () => T), which typescript-eslint's autofix covers (TSConstructSignatureDeclaration in packages/eslint-plugin/src/rules/prefer-function-type.ts, meta.fixable: 'code'); the original fixes call signatures only. Different (1, prefer-function-type/021.ts): upstream builds the type from the member's source text as written (sourceCode.getText, no re-indentation), so the nested object type keeps its indentation, as in the translation and in upstream's own test output for this case; the original re-indents it. The run checks each: it parses and removes its finding.",
+        "observed": {
+          "fixtures translationOnly": 5,
+          "fixtures different": 1
+        }
+      },
+      "typescript-eslint-prefer-namespace-keyword": {
+        "right": "translation",
+        "reason": "Upstream's fix replaces only the module keyword token with namespace (fixer.replaceText(moduleType, 'namespace') in packages/eslint-plugin/src/rules/prefer-namespace-keyword.ts), which is the translation's range; the original replaces the whole declaration, and in 2 cases its result does not parse.",
+        "observed": {
+          "fixtures different": 9
+        }
+      }
+    },
+    "messages": {
+      "typescript-eslint-adjacent-overload-signatures": {
+        "right": "translation",
+        "reason": "One place: a member whose key is the string '#private'. typescript-eslint's getNameFromMember (packages/eslint-plugin/src/util/misc.ts) returns a literal key that needs quoting as \"${name}\", double-quoted, so upstream prints All \"#private\" signatures should be adjacent.; the original single-quotes it. The template is the original's.",
+        "observed": {
+          "fixtures": 1
+        }
+      },
+      "typescript-eslint-class-methods-use-this": {
+        "right": "translation",
+        "reason": "One place, fixtures no-dupe-class-members/015.ts:4: the method's key is the literal 1e1. ESLint's getFunctionNameWithKind names it by astUtils.getStaticPropertyName, which returns String(node.value) for a Literal key (https://github.com/eslint/eslint/blob/main/lib/rules/utils/ast-utils.js), so upstream says 'method '10''; the original prints the source text '1e1'. The template is the original's.",
+        "observed": {
+          "fixtures": 1
+        }
+      },
+      "typescript-eslint-explicit-member-accessibility": {
+        "right": "translation",
+        "reason": "The translation names the member as typescript-eslint's getNameFromMember does (packages/eslint-plugin/src/util/misc.ts, https://github.com/typescript-eslint/typescript-eslint/blob/main/packages/eslint-plugin/src/util/misc.ts): by its key alone, so a comment before the key is no part of the name (fixtures class-literal-property-style/015.ts lines 4-5: the original's $NAME captured \"/* before get */\"), and a numeric literal key by its value as a string, quoted as it is no identifier (no-dupe-class-members/015.ts:4: \"10\" for 1e1, where the original prints the source text \"1e1\"). The template is the original's.",
+        "observed": {
+          "fixtures": 3
+        }
+      },
+      "typescript-eslint-no-unused-vars": {
+        "right": "translation",
+        "reason": "Two cases where the original's wording is not upstream's. (1) A parameter with a default value (`b = 1`) is reported \"assigned a value but never used\": typescript-eslint picks getAssignedMessageData when any reference isWrite() (packages/eslint-plugin/src/rules/no-unused-vars.ts), and its scope manager makes a parameter's default a write reference (packages/scope-manager/src/referencer/Referencer.ts referencingDefaultValue, ReferenceFlag.Write); the original says \"defined\". (2) A variable read only in a type position (typeof x, a type predicate) gets upstream's usedOnlyAsType message \"'{{varName}}' is {{action}} but only used as a type{{additional}}.\" (no-unused-vars.ts messages.usedOnlyAsType), which the original lacks; the rule's own test a_type_predicate_is_a_type_only_reference (typescript-eslint 8.74.0) pins it. Every other finding renders the original's text.",
+        "observed": {
+          "fixtures": 85
+        }
+      }
+    },
+    "lintConfig": {
+      "typescript-eslint-explicit-function-return-type": {
+        "right": "translation",
+        "reason": "With every option set to a non-default value the original cannot take the config: set-up's applyCodeRuleConfig refuses it (clauses.2.forbid.ast.utils.allowed-function.any: Too small: expected array to have >=1 items), as the options together remove every alternative of one `any`, so set-up drops the repository's options (note: option not mapped; it keeps its default options). The translation reads each option by name and takes the config, as typescript-eslint takes these options together (https://typescript-eslint.io/rules/explicit-function-return-type/#options).",
+        "observed": {
+          "on": {
+            "original": [
+              "[\"\",true,true,null]"
+            ],
+            "translation": [
+              "[\"\",true,true,[[\"allowConciseArrowFunctionExpressionsStartingWithVoid\",true],[\"allowDirectConstAssertionInArrowFunctions\",false],[\"allowedNames\",[\"foo\",\"log\",\"warn\",\"error\"]],[\"allowExpressions\",true],[\"allowFunctionsWithoutTypeParameters\",true],[\"allowHigherOrderFunctions\",false],[\"allowIIFEs\",true],[\"allowTypedFunctionExpressions\",false]]]"
+            ]
+          }
+        }
+      },
+      "typescript-eslint-no-inferrable-types": {
+        "right": "translation",
+        "reason": "With ignoreParameters and ignoreProperties both true the original cannot take the config: set-up's applyCodeRuleConfig refuses it (clauses.4.forbid.ast.rule.any: Too small: expected array to have >=1 items), so the repository's options are dropped. The translation reads both by name and takes them, as typescript-eslint does (https://typescript-eslint.io/rules/no-inferrable-types/#options).",
+        "observed": {
+          "on": {
+            "original": [
+              "[\"\",true,true,null]"
+            ],
+            "translation": [
+              "[\"\",true,true,[[\"ignoreParameters\",true],[\"ignoreProperties\",true]]]"
+            ]
+          }
+        }
+      },
+      "typescript-eslint-no-invalid-void-type": {
+        "right": "translation",
+        "reason": "The check's config sets allowInGenericTypeArguments to an object {\"list\": []}, the original's own encoding of the option (allowInGenericTypeArguments.list); typescript-eslint's schema takes a boolean or a non-empty array of type names there (https://typescript-eslint.io/rules/no-invalid-void-type/#options), so no ESLint config holds that shape. The translation reads upstream's option, allowInGenericTypeArguments, as a boolean or a list (option_item), and so maps a real config's [\"Foo\"]; it refuses the object, and with it this synthetic config.",
+        "observed": {
+          "on": {
+            "original": [
+              "[\"\",true,true,[[\"allowAsThisParameter\",true],[\"allowInGenericTypeArguments.list\",[]]]]"
+            ],
+            "translation": [
+              "[\"\",true,true,null]"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

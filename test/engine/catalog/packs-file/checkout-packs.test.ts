@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { listedPackCatalog, sessionRuleCatalog } from "../../../../src/engine/catalog/packs-file/checkout-packs.js";
-import { approve, packSubject } from "../../../../src/engine/catalog/rule-approval.js";
 import { loadRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
 import { loadCheckoutRuleSet } from "../../../../src/engine/catalog/rule-configuration.js";
 import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
@@ -88,7 +87,7 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
     expect(broken.skipped.at(-1)!.reason).toMatch(/^\.rerail\/packs\.json is not valid JSON/u);
   });
 
-  it("runs a listed folder's rules in its folders only, in Log until a person approves the pack", () => {
+  it("runs a listed folder's rules in its folders only, as they are set", () => {
     const root = checkout();
     const databasePath = join(folder(), "rerail.sqlite");
     setUpTestRepository(root, {}, databasePath);
@@ -98,10 +97,8 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
       const catalog = sessionRuleCatalog(loadRuleCatalog(), root);
       const rules = (path: string) => loadCheckoutRuleSet(catalogs.database, catalog, catalogs.checkout(root)!, { started: true, setUp: true, startedBy: "repository" }, [])
         .rulesFor(path).filter(rule => rule.source.packId === "design-rerail").map(rule => [rule.document.rule.id, rule.attachmentFolder, rule.mode]);
-      expect(rules("design/a.py")).toEqual([["design-rule", "design", "log"]]);
-      expect(rules("web/a.py")).toEqual([]);
-      approve(catalogs.database, packSubject(catalog, catalog.packs.get("design-rerail")!)!);
       expect(rules("design/a.py")).toEqual([["design-rule", "design", "steer"]]);
+      expect(rules("web/a.py")).toEqual([]);
     } finally {
       catalogs.close();
     }

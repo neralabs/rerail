@@ -41,8 +41,6 @@ export interface PresentationCounts {
   rules: number | null;
   /** Steers delivered in this session; null when the history cannot establish a total. */
   steered: number | null;
-  /** Rules and packs on in the session's checkout that run in Log waiting for the person's approval; null when unknown. */
-  awaitingApproval: number | null;
 }
 
 export interface SessionPresentation {
@@ -217,9 +215,8 @@ function conflictSegment(dashboard: URL, { conflicts, summary }: NonNullable<z.i
 }
 
 /**
- * `R E R A I L ● 26 rules · worktree · 2 to approve`, with each rule overlay in force in the checkout after the count
- * (linked to its pack page), what runs in Log waiting for a person's approval (linked to Overview, which lists it),
- * `steered N×` only once Rerail has steered in this session (A1f), and Merge Assist's segment while the checkout has an
+ * `R E R A I L ● 26 rules · worktree · steered 3×`, with each rule overlay in force in the checkout after the count
+ * (linked to its pack page), `steered N×` only once Rerail has steered in this session (A1f), and Merge Assist's segment while the checkout has an
  * open conflict that is not quiet (`conflictSegment`).
  */
 function onPresentation(
@@ -240,7 +237,6 @@ function onPresentation(
     packPage.hash = `pack/${encodeURIComponent(label)}`;
     items.push({ text: label, url: packPage.href });
   }
-  if ((hud.awaitingApproval ?? 0) > 0) items.push({ text: `${hud.awaitingApproval} to approve`, url: rulesDashboardUrl(origin, scope) });
   if (hud.steeringCount === null) items.push({ text: "steering unavailable", url: sessionUrl });
   else if (hud.steeringCount > 0) items.push({ text: `steered ${hud.steeringCount}×`, url: sessionUrl });
   if (hud.mergeAssist !== undefined) {
@@ -251,7 +247,7 @@ function onPresentation(
   items.push(...health.map(text => ({ text, url: null })));
   return presentation({
     status: "on", brandUrl: sessionUrl, items, presence, repositoryState: "started",
-    counts: { rules: hud.activeRuleCount, steered: hud.steeringCount, awaitingApproval: hud.awaitingApproval ?? null },
+    counts: { rules: hud.activeRuleCount, steered: hud.steeringCount },
   });
 }
 

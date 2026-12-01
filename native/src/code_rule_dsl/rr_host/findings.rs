@@ -1,47 +1,132 @@
-//! A run's findings as `runRr` hands them: each of `run_policies`' diagnostics, with its span (`spans`) and its
-//! parameters as texts.
+//! A run's findings as `runRr` hands them: each of `run_policies`' diagnostics, with its span (`spans`), its
+//! parameters as texts and its fix (`fixes`). A node of a guest document (a Vue `<script>`'s, a Blade view's PHP) is
+//! placed in its file through the guest the run recorded (`guests::Recording`, decision 0725). A finding whose `at`
+//! the file's tree does not name (a `match` group's span) spans its line's text from the column its own row gives its
+//! `at` (`col`, decision 0726).
 
-use super::spans::FileSpans;
+use super::fixes::{self, Edits};
+use super::spans::{self, FileSpans, Placed, shared};
 use crate::code_rule_dsl::language::{CodeRuleLanguage, label, label_named, label_of_path};
+use crate::code_rule_dsl::lines::Span;
+use crate::code_rule_dsl::logic::plan::corpus::guests::Recording;
 use crate::code_rule_dsl::logic::plan::output::{self, Node, Outputs};
 use crate::code_rule_dsl::logic::rr;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// The findings of the run whose report is `report` and whose outputs are under `out`, over the corpus at `root`.
-pub fn of(root: &Path, out: &Path, report: &Value) -> Result<Vec<Value>, String> {
-    let mut located = Located { root, nodes: file_nodes(out)?, languages: languages(report), files: HashMap::new() };
-    Ok(report["diagnostics"].as_array().into_iter().flatten().map(|diagnostic| located.finding(diagnostic)).collect())
+/// The findings of the run whose report is `report` and whose outputs are under `out`, over the corpus at `root`; the
+/// guests it made recorded in `made`.
+pub fn of(root: &Path, out: &Path, report: &Value, made: &Recording) -> Result<Vec<Value>, String> {
+    let dirs = output_dirs(out);
+    let (nodes, guests) = at_nodes(&dirs)?;
+    let mut located = Located { root, nodes, guests, made, edits: Edits::read(&dirs, made)?, languages: languages(report), files: HashMap::new() };
+    let diagnostics = report["diagnostics"].as_array().into_iter().flatten();
+    Ok(diagnostics.map(|diagnostic| {
+        let span = at_column(diagnostic, located.span(diagnostic));
+        located.finding(diagnostic, span)
+    }).collect())
 }
 
-/// What a finding's span is read from: the nodes of the run's files its findings name, each policy's language, and
-/// each file read so far.
+/// Finding `d`'s span, `placed`: where that is its line's text (its `at` no node the file's tree names: a `match`
+/// group's span), from the column its row gives its `at` (`col`, the `at`'s 0-based byte column in its line).
+fn at_column(d: &Value, placed: Option<Placed>) -> Option<Span> {
+    let (span, exact) = placed?;
+    let col = d["col"].as_u64().and_then(|col| usize::try_from(col).ok()).filter(|_| !exact);
+    Some(col.and_then(|col| spans::at_column(span, col)).unwrap_or(span))
+}
+
+/// A file as its policy's run parses it: its path and dialect.
+type FileKey = (String, Option<&'static str>);
+
+/// Nodes of the run's files, each with its file's path.
+type FileNodes = HashSet<(String, i64)>;
+
+/// What a finding's span and fix are read from: the nodes of the run's files its findings name, the nodes of guests
+/// they name, the guests the run made, its fixes' edits, each policy's language, and each file read so far.
 struct Located<'r> {
     root: &'r Path,
-    nodes: HashSet<(String, i64)>,
+    nodes: FileNodes,
+    guests: HashSet<i64>,
+    made: &'r Recording,
+    edits: Edits,
     languages: HashMap<String, Option<String>>,
-    files: HashMap<(String, Option<&'static str>), Option<FileSpans>>,
+    files: HashMap<FileKey, Option<FileSpans>>,
 }
 
 impl Located<'_> {
-    fn finding(&mut self, d: &Value) -> Value {
+    fn finding(&mut self, d: &Value, span: Option<Span>) -> Value {
         json!({
             "policy": d["policy"], "clause": d["clause"], "code": d["code"], "message": d["message"], "path": d["path"],
-            "line": d["line"], "span": self.span(d), "tag": d["tag"], "parameters": parameters(&d["parameters"]),
+            "line": d["line"], "span": span.map_or(Value::Null, |span| json!(span)), "tag": d["tag"],
+            "parameters": parameters(&d["parameters"]), "fix": self.fix(d),
         })
     }
 
-    /// The finding's span; `null` for a finding in no file (a tool call's), or in a file that no longer reads.
-    fn span(&mut self, d: &Value) -> Value {
-        let Some(path) = d["path"].as_str().filter(|path| !path.is_empty()) else { return Value::Null };
+    /// The key of finding `d`'s file as its policy's run parses it (its path and dialect), read into `files` once;
+    /// `None` for a finding in no file (a tool call's).
+    fn file_key(&mut self, d: &Value) -> Option<FileKey> {
+        let path = d["path"].as_str().filter(|path| !path.is_empty())?;
         let language = d["policy"].as_str().and_then(|policy| self.languages.get(policy)).cloned().flatten();
-        let label = parsed_as(language.as_deref(), path);
-        let node = d["at"].as_i64().filter(|&at| self.nodes.contains(&(path.to_owned(), at)));
+        let key = (path.to_owned(), parsed_as(language.as_deref(), path));
         let root = self.root;
-        let file = self.files.entry((path.to_owned(), label)).or_insert_with(|| FileSpans::read(root, path, label));
-        let span = file.as_ref().and_then(|file| file.span(node, d["line"].as_i64().unwrap_or(0)));
-        span.map_or(Value::Null, |span| json!(span))
+        self.files.entry(key.clone()).or_insert_with(|| FileSpans::read(root, path, key.1));
+        Some(key)
+    }
+
+    /// The finding's span, and whether it is its `at`'s own; none for a finding in no file (a tool call's), or in a file
+    /// that no longer reads.
+    fn span(&mut self, d: &Value) -> Option<Placed> {
+        let line = d["line"].as_i64().unwrap_or(0);
+        match self.guest_node(d) {
+            Some((key, at)) => self.files.get(&key).and_then(Option::as_ref).and_then(|file| file.placed(Some(at), line)),
+            None => self.file_span(d, line),
+        }
+    }
+
+    /// The span of finding `d` at a node of its file's own tree, or at line `line`: the suppressions stage's, where
+    /// it read the file (`spans::shared`), so the file is not parsed again.
+    fn file_span(&mut self, d: &Value, line: i64) -> Option<Placed> {
+        let path = d["path"].as_str().filter(|path| !path.is_empty())?;
+        let language = d["policy"].as_str().and_then(|policy| self.languages.get(policy)).cloned().flatten();
+        let node = d["at"].as_i64().filter(|&at| self.nodes.contains(&(path.to_owned(), at)));
+        if let Some(span) = shared(path, parsed_as(language.as_deref(), path), node, line) {
+            return span;
+        }
+        let key = self.file_key(d)?;
+        self.files.get(&key).and_then(Option::as_ref).and_then(|file| file.placed(node, line))
+    }
+
+    /// Finding `d`'s file and its `at`, where that is a node of a guest document of the file the run recorded, made
+    /// again in the file (`add_guest`).
+    fn guest_node(&mut self, d: &Value) -> Option<(FileKey, i64)> {
+        let at = d["at"].as_i64().filter(|at| self.guests.contains(at))?;
+        let key = self.file_key(d)?;
+        self.add_guest(&key, at).then_some((key, at))
+    }
+
+    /// Whether the guest document node `value` is in was recorded as one of the file of `key`'s, and is made again in
+    /// it (`FileSpans::add_guest`; one that does not make again gives its nodes no span).
+    fn add_guest(&mut self, key: &FileKey, value: i64) -> bool {
+        let Some((_, chain)) = self.made.chain(value >> 32).filter(|(path, _)| *path == key.0) else { return false };
+        let Some(file) = self.files.get_mut(key).and_then(Option::as_mut) else { return false };
+        file.add_guest(value >> 32, &chain);
+        true
+    }
+
+    /// The finding's first fix whose edits all apply, as one replacement (`fixes`); `null` for none.
+    fn fix(&mut self, d: &Value) -> Value {
+        if self.edits.of(d).is_empty() {
+            return Value::Null;
+        }
+        let Some(key) = self.file_key(d) else { return Value::Null };
+        // The guests whose nodes the edits name, made again in the file.
+        let nodes: Vec<i64> = self.edits.of(d).iter().flatten().flat_map(|edit| edit.nodes()).collect();
+        for value in nodes {
+            self.add_guest(&key, value);
+        }
+        let Some(file) = self.files.get(&key).and_then(Option::as_ref) else { return Value::Null };
+        self.edits.of(d).iter().find_map(|edits| fixes::compose(file, &key.0, edits)).unwrap_or(Value::Null)
     }
 }
 
@@ -74,26 +159,22 @@ fn setting<'v>(settings: &'v [Value], key: &str) -> Option<&'v str> {
     settings.iter().find(|pair| pair[0] == key).and_then(|pair| pair[1].as_str())
 }
 
-/// The `at` of every finding of the outputs under `out` that is a node of a file of the run (not a guest's, not a
-/// place), with its file's path: those whose span is read off the file's tree.
-fn file_nodes(out: &Path) -> Result<HashSet<(String, i64)>, String> {
+/// The `at` of every finding of the outputs in `dirs` that is a node of a file of the run (not a place), with its
+/// file's path, and of every one that is a node of a guest document: those whose span is read off a tree.
+fn at_nodes(dirs: &[PathBuf]) -> Result<(FileNodes, HashSet<i64>), String> {
     let at = rr::DIAGNOSTIC_HEAD.iter().position(|column| *column == "at").ok_or("a finding has no `at` column")?;
-    let mut nodes = HashSet::new();
-    for dir in output_dirs(out) {
-        let outputs = Outputs::open(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        for rel in outputs.names().into_iter().filter(|rel| rr::is_diagnostic(rel)) {
-            nodes.extend(outputs.rows(rel).iter().filter_map(|row| file_node(row.get(at))));
+    let (mut nodes, mut guests) = (HashSet::new(), HashSet::new());
+    for dir in dirs {
+        let outputs = Outputs::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for row in outputs.names().into_iter().filter(|rel| rr::is_diagnostic(rel)).flat_map(|rel| outputs.rows(rel)) {
+            match row.get(at) {
+                output::Value::Node(Node::Of { path: Some(path), value, .. }) => nodes.insert((path.to_owned(), value)),
+                output::Value::Node(Node::Guest { .. }) => guests.insert(row.raw(at)),
+                _ => false,
+            };
         }
     }
-    Ok(nodes)
-}
-
-/// A node of a file of the run: its file's path and its value.
-fn file_node(value: output::Value<'_>) -> Option<(String, i64)> {
-    match value {
-        output::Value::Node(Node::Of { path: Some(path), value, .. }) => Some((path.to_owned(), value)),
-        _ => None,
-    }
+    Ok((nodes, guests))
 }
 
 /// `dir` and every directory under it that holds a run's outputs.

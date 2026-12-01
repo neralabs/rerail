@@ -128,11 +128,15 @@ describe("describeRerailPolicies", () => {
       description: "Calls of shout().",
       mode: "log",
       language: "python",
-      scope: { include: ["**/*.py"], exclude: ["vendor/**"], text: [], toolCalls: false },
+      scope: { include: ["**/*.py"], exclude: ["vendor/**"], text: [], toolCalls: false, calls: null },
       codes: ["Shout"],
       tests: 1,
-      suppresses: true,
-      fixes: false,
+      violations: [{ name: "Shout", suppress: [{ tool: "ruff", rules: ["T201"] }], fixes: [] }],
+      options: [],
+      listOptions: [],
+      anyOption: false,
+      runSettings: expect.arrayContaining(["inputFiles", "dialect"]),
+      optionTakes: [],
       // The rule file first, then what it reads, as the engine read it: `core.rerail`, then its own library file.
       files: [
         { path: rule, sha256: sha256(SHOUT) },

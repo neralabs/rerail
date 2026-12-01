@@ -15,9 +15,8 @@ import { LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } f
 import { decodeCursor, encodeCursor } from "../engine/storage/page-cursor.js";
 import { flushRecordWrites, openRecordWriter, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
 import { nameOnce, type StoredListLog } from "../engine/storage/stored-list.js";
-import { listRepositoryRules, ruleConfigurationSignature } from "../engine/catalog/rule-configuration.js";
+import { ruleConfigurationSignature } from "../engine/catalog/rule-configuration.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
-import { awaitingApprovalOf } from "../engine/catalog/rule-approval.js";
 import { auditViolations, checkouts, events, ruleViolationRollup, sessions, sessionsOfRepository, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
 import { stableJsonText } from "../engine/stable-json.js";
 import type { DroppedEvents, LostEvent, LostEvents } from "./session-state.js";
@@ -200,8 +199,6 @@ export interface SessionHud {
    * while its `.rerail/rules` holds rules that load (`worktree-pack.ts`); empty otherwise.
    */
   overlays: string[];
-  /** While `activeRuleCount` is current, how many rules and packs that are on run in Log waiting for a person's approval. */
-  awaitingApproval: number | null;
   /** The footer's Merge Assist segment, present only while the session's checkout has an open conflict that is not quiet. */
   mergeAssist?: ConflictFooter;
 }
@@ -980,11 +977,6 @@ export class SqliteSessionReader {
   readonly path: string;
   readonly #database: LazyReadonlyRerailDatabase;
   readonly #repositoryIds: string | readonly string[] | undefined;
-  /**
-   * The footer's count of what waits for approval, by repository, owners and configuration signature: the signature
-   * covers every setting, approval and rule document the count reads, so it is counted once per change, not per poll.
-   */
-  readonly #awaitingApproval = new Map<string, number>();
   readonly #log: StoredListLog;
 
   /** `log`: where the line that names an event whose stored text does not read goes (`sayLeftOut`). */
@@ -1030,7 +1022,7 @@ export class SqliteSessionReader {
 
   hud(sessionId: string): SessionHud {
     const database = this.#database.open();
-    if (database === undefined) return { activeRuleCount: null, steeringCount: null, overlays: [], awaitingApproval: null };
+    if (database === undefined) return { activeRuleCount: null, steeringCount: null, overlays: [] };
     const source = { database, log: this.#log };
     // Read coverage, lifetime totals, and the catalog signature from one snapshot.
     return database.transaction(() => {
@@ -1039,22 +1031,9 @@ export class SqliteSessionReader {
         activeRuleCount: current === undefined ? null : current.activeRuleCount,
         steeringCount: trackedFromStart(source, sessionId) ? steeringCount(source, sessionId) : null,
         overlays: current !== undefined && isWorktreePack(catalog.packs.get(WORKTREE_PACK_ID)) ? [WORKTREE_PACK_ID] : [],
-        awaitingApproval: current === undefined ? null
-          : this.#awaitingApprovalIn(database, catalog, current.repositoryId, current.owners, current.ruleSignature),
         ...sessionConflictFooter(database, sessionId, owners),
       };
     });
-  }
-
-  #awaitingApprovalIn(database: RerailDatabase, catalog: RuleCatalog, repositoryKey: string, owners: readonly string[], signature: string): number {
-    const key = stableJsonText([repositoryKey, owners, signature])!;
-    const known = this.#awaitingApproval.get(key);
-    if (known !== undefined) return known;
-    // Signatures a session no longer has are never asked for again: keep the map to what open sessions use.
-    if (this.#awaitingApproval.size >= 64) this.#awaitingApproval.clear();
-    const count = awaitingApprovalIn(database, catalog, repositoryKey, owners);
-    this.#awaitingApproval.set(key, count);
-    return count;
   }
 
   /**
@@ -1258,15 +1237,6 @@ export class SqliteSessionReader {
   close(): void {
     this.#database.close();
   }
-}
-
-/**
- * How many rules and packs (each counted once) the session's checkout runs in Log because their content waits for a
- * person's approval; only rules that are on count.
- */
-function awaitingApprovalIn(database: RerailDatabase, catalog: RuleCatalog, repositoryKey: string, owners: readonly string[]): number {
-  const [checkoutPath, ...parentCheckoutPaths] = owners;
-  return awaitingApprovalOf(listRepositoryRules(database, catalog, repositoryKey, checkoutPath === undefined ? {} : { checkoutPath, parentCheckoutPaths }).rules);
 }
 
 /**

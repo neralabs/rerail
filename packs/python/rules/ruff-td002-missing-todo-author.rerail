@@ -1,0 +1,39 @@
+.policy "ruff-td002-missing-todo-author" revision 2
+.description "Name an author on every TODO comment so readers know who has the context for the work."
+.language python
+.mode steer
+.scope include "**/*"
+
+// Ruff TD002 (flake8-todos): a TODO, FIXME or XXX with no author right after the tag: `(name)`, or `@name`
+// followed by whitespace or a colon.
+//   # TODO: fix this               ← TD002
+//   # TODO @mona                   ← TD002: nothing after the name, so it is not taken as an author
+//   # TODO(charlie): fix this      not reported
+//   # TODO @mona: fix this         not reported
+#include "python/misc2-todo-span.rerail"   // todo_at; python/misc2-todo: todo_item and the TD helpers
+
+.violation TD002(at: span, tag: symbol, msg: symbol) code "TD002" "{msg}"
+    suppress ruff "TD002"
+TD002(t, D, cat("Add the author after `", D, "`, as `", D, "(name): ...` or `", D, " @name: ...`, naming whoever owns the follow-up; if nobody is known, leave it and tell the user.")) :-
+    todo_item(c, D, _), todo_author(c, "no", a), !prefix("@", a), todo_at(c, t).
+TD002(t, D, cat(cat("Follow the author with a colon and the description, as `", D), " @name: description`, adding the name if the `@` is empty; if nobody is known, leave it and tell the user.")) :-
+    todo_item(c, D, _), todo_author(c, "no", a), prefix("@", a), todo_at(c, t).
+
+// Ruff's first word (TodoDirective::from_comment) is a run of `char::is_alphanumeric` characters, Unicode letters
+// and numbers: `→`, `：`, `_` and `€` end it, so those are tags; `é`, `²` and `Ⅻ` continue it, so those are not. A
+// later `#` piece is read the same way, after Unicode whitespace (here a no-break space).
+.test the_tag_ends_at_any_non_alphanumeric exactly
+    .fixture "app/todo.py" ```
+        # TODO→ arrow
+        # TODO：wide colon
+        # TODOé not a tag
+        # TODO² not a tag
+        # TODO_x underscore
+        # TODOⅫ roman
+        # see #  FIXME€ euro
+        ```
+    .expect TD002 at "app/todo.py":1
+    .expect TD002 at "app/todo.py":2
+    .expect TD002 at "app/todo.py":5
+    .expect TD002 at "app/todo.py":7
+.end

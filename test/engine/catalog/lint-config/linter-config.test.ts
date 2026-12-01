@@ -178,19 +178,21 @@ describe("settleVerdicts", () => {
 
     /**
      * A copy in `folder` of the Python pack holding only the rules `ruleIds`, with their entries in its `pack.json` and
-     * their documents as the pack has them. Reading all of the pack's several hundred rule documents takes seconds on a
-     * loaded machine, past a test's 5 s, and no other rule of the pack bears on how these settle.
+     * their documents (and any parts) as the pack has them. Reading all of the pack's several hundred rule documents
+     * takes seconds on a loaded machine, past a test's 5 s, and no other rule of the pack bears on how these settle.
      */
     function pythonPackOf(folder: string, ruleIds: readonly string[]): string {
       const python = fileURLToPath(new URL("../../../../packs/python", import.meta.url));
       mkdirSync(join(folder, "rules"), { recursive: true });
-      const pack = JSON.parse(readFileSync(join(python, "pack.json"), "utf8")) as { rules: { id: string }[] };
-      writeFileSync(join(folder, "pack.json"), JSON.stringify({ ...pack, rules: pack.rules.filter(rule => ruleIds.includes(rule.id)) }));
-      for (const file of ["package.json", ...ruleIds.map(ruleId => join("rules", `${ruleId}.json`))]) copyFileSync(join(python, file), join(folder, file));
+      const pack = JSON.parse(readFileSync(join(python, "pack.json"), "utf8")) as { rules: { id: string; document: string; parts?: string[] }[] };
+      const rules = pack.rules.filter(rule => ruleIds.includes(rule.id));
+      writeFileSync(join(folder, "pack.json"), JSON.stringify({ ...pack, rules }));
+      for (const file of ["package.json", ...rules.flatMap(rule => [rule.document, ...(rule.parts ?? [])])]) copyFileSync(join(python, file), join(folder, file));
       return folder;
     }
 
-    it("keeps Python's B009 and B010 off under a Ruff config, noting it only where the config selects them by name or prefix", async () => {
+    // The rules are .rerail: reading them starts the engine's describe child, which takes seconds on a loaded machine.
+    it("keeps Python's B009 and B010 off under a Ruff config, noting it only where the config selects them by name or prefix", { timeout: 120_000 }, async () => {
       const temporary = await mkdtemp(join(tmpdir(), "rerail-held-off-"));
       try {
         const held = ["ruff-b009-get-attr-with-constant", "ruff-b010-set-attr-with-constant"];
@@ -235,6 +237,7 @@ describe("portsOf", () => {
     packs: new Map([
       ["one", { rules: [rule("all-kinds"), rule("conversation"), rule("no-document"), rule("plain", false, "its steer did harm")] }],
       ["two", { rules: [rule("plain", false, "its steer did harm"), rule("define-only")] }],
+      ["three", { rules: [rule("rerail-port"), rule("rerail-anywhere")] }],
     ]),
     documents: new Map<string, unknown>([
       ["all-kinds", code([
@@ -255,6 +258,19 @@ describe("portsOf", () => {
       ["conversation", { kind: "conversation", rule: {} }],
       ["plain", { kind: "code", rule: { clauses: [{ violation: { suppress: {} } }], scope: { include: ["**/*.py"], exclude: ["tests/**"] } } }],
       ["define-only", code([{ define: { options: { c: { type: "string" } } } }])],
+      // Rules written in .rerail, as the catalog reads them: their violations' suppress lines, the options they read.
+      ["rerail-port", {
+        kind: "rerail",
+        rule: {
+          options: ["option"], anyOption: false, runSettings: [],
+          scope: { include: ["**/*.ts"], exclude: ["dist/**"], text: [] },
+          violations: [
+            { name: "A", suppress: [{ tool: "eslint", rules: ["curly"] }, { tool: "ruff", rules: ["E1"] }, { tool: "flake8", rules: ["E1", "E2"] }, { tool: "unknown", rules: ["x"] }], fixes: [] },
+            { name: "B", suppress: [{ tool: "oxlint", rules: ["curly"] }], fixes: ["f"] },
+          ],
+        },
+      }],
+      ["rerail-anywhere", { kind: "rerail", rule: { options: [], anyOption: false, runSettings: [], scope: { include: [], exclude: [], text: [] }, violations: [{ name: "C", suppress: [], fixes: [] }] } }],
     ]),
   } as unknown as RuleCatalog;
 
@@ -271,6 +287,20 @@ describe("portsOf", () => {
       },
       { ruleId: "plain", suppress: NO_NAMES, declared: {}, startsOn: false, heldOff: "its steer did harm", scope: { include: ["**/*.py"], exclude: ["tests/**"] } },
       { ruleId: "define-only", suppress: NO_NAMES, declared: { c: { type: "string" } }, startsOn: true },
+    ]);
+  });
+
+  it("ports a rule written in .rerail with the names of its suppress lines, by the tool each names, and the options it reads", () => {
+    expect(portsOf(catalog, ["three"])).toEqual([
+      {
+        ruleId: "rerail-port",
+        suppress: { ...NO_NAMES, eslint: ["curly"], noqa: ["E1", "E2"], oxlint: ["curly"] },
+        declared: { option: null },
+        startsOn: true,
+        scope: { include: ["**/*.ts"], exclude: ["dist/**"] },
+      },
+      // A scope with no include takes any file.
+      { ruleId: "rerail-anywhere", suppress: NO_NAMES, declared: {}, startsOn: true, scope: { include: ["**/*"], exclude: [] } },
     ]);
   });
 

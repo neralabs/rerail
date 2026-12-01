@@ -50,7 +50,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/require-v-for-key"
       },
-      "policy": "rules/eslint-plugin-vue-require-v-for-key.json",
+      "policy": "rules/eslint-plugin-vue-require-v-for-key.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -63,7 +63,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-use-v-if-with-v-for"
       },
-      "policy": "rules/eslint-plugin-vue-no-use-v-if-with-v-for.json",
+      "policy": "rules/eslint-plugin-vue-no-use-v-if-with-v-for.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -77,7 +77,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-duplicate-attributes"
       },
-      "policy": "rules/eslint-plugin-vue-no-duplicate-attributes.json",
+      "policy": "rules/eslint-plugin-vue-no-duplicate-attributes.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -91,7 +91,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-v-html"
       },
-      "policy": "rules/eslint-plugin-vue-no-v-html.json",
+      "policy": "rules/eslint-plugin-vue-no-v-html.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -104,7 +104,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-child-content"
       },
-      "policy": "rules/eslint-plugin-vue-no-child-content.json",
+      "policy": "rules/eslint-plugin-vue-no-child-content.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -117,7 +117,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-deprecated-v-on-native-modifier"
       },
-      "policy": "rules/eslint-plugin-vue-no-deprecated-v-on-native-modifier.json",
+      "policy": "rules/eslint-plugin-vue-no-deprecated-v-on-native-modifier.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -130,7 +130,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/valid-v-for"
       },
-      "policy": "rules/eslint-plugin-vue-valid-v-for.json",
+      "policy": "rules/eslint-plugin-vue-valid-v-for.rerail",
       "capabilities": [
         "syntax",
         "compare",
@@ -144,7 +144,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-v-text-v-html-on-component"
       },
-      "policy": "rules/eslint-plugin-vue-no-v-text-v-html-on-component.json",
+      "policy": "rules/eslint-plugin-vue-no-v-text-v-html-on-component.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -157,7 +157,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/v-on-event-hyphenation"
       },
-      "policy": "rules/eslint-plugin-vue-v-on-event-hyphenation.json",
+      "policy": "rules/eslint-plugin-vue-v-on-event-hyphenation.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -170,7 +170,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/attribute-hyphenation"
       },
-      "policy": "rules/eslint-plugin-vue-attribute-hyphenation.json",
+      "policy": "rules/eslint-plugin-vue-attribute-hyphenation.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -197,7 +197,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-unused-vars"
       },
-      "policy": "rules/eslint-plugin-vue-no-unused-vars.json",
+      "policy": "rules/eslint-plugin-vue-no-unused-vars.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -212,7 +212,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-template-shadow"
       },
-      "policy": "rules/eslint-plugin-vue-no-template-shadow.json",
+      "policy": "rules/eslint-plugin-vue-no-template-shadow.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -227,7 +227,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-unused-refs"
       },
-      "policy": "rules/eslint-plugin-vue-no-unused-refs.json",
+      "policy": "rules/eslint-plugin-vue-no-unused-refs.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -242,7 +242,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-ref-as-operand"
       },
-      "policy": "rules/eslint-plugin-vue-no-ref-as-operand.json",
+      "policy": "rules/eslint-plugin-vue-no-ref-as-operand.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -258,7 +258,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-mutating-props"
       },
-      "policy": "rules/eslint-plugin-vue-no-mutating-props.json",
+      "policy": "rules/eslint-plugin-vue-no-mutating-props.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -273,7 +273,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-dupe-keys"
       },
-      "policy": "rules/eslint-plugin-vue-no-dupe-keys.json",
+      "policy": "rules/eslint-plugin-vue-no-dupe-keys.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -288,7 +288,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/return-in-computed-property"
       },
-      "policy": "rules/eslint-plugin-vue-return-in-computed-property.json",
+      "policy": "rules/eslint-plugin-vue-return-in-computed-property.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -303,7 +303,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-async-in-computed-properties"
       },
-      "policy": "rules/eslint-plugin-vue-no-async-in-computed-properties.json",
+      "policy": "rules/eslint-plugin-vue-no-async-in-computed-properties.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -318,7 +318,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-side-effects-in-computed-properties"
       },
-      "policy": "rules/eslint-plugin-vue-no-side-effects-in-computed-properties.json",
+      "policy": "rules/eslint-plugin-vue-no-side-effects-in-computed-properties.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -333,7 +333,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-export-in-script-setup"
       },
-      "policy": "rules/eslint-plugin-vue-no-export-in-script-setup.json",
+      "policy": "rules/eslint-plugin-vue-no-export-in-script-setup.rerail",
       "capabilities": [
         "syntax",
         "suppression"
@@ -346,7 +346,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-setup-props-reactivity-loss"
       },
-      "policy": "rules/eslint-plugin-vue-no-setup-props-reactivity-loss.json",
+      "policy": "rules/eslint-plugin-vue-no-setup-props-reactivity-loss.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -360,7 +360,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/no-watch-after-await"
       },
-      "policy": "rules/eslint-plugin-vue-no-watch-after-await.json",
+      "policy": "rules/eslint-plugin-vue-no-watch-after-await.rerail",
       "capabilities": [
         "syntax",
         "scope",
@@ -375,7 +375,7 @@
         "tool": "eslint-plugin-vue",
         "rule": "vue/require-valid-default-prop"
       },
-      "policy": "rules/eslint-plugin-vue-require-valid-default-prop.json",
+      "policy": "rules/eslint-plugin-vue-require-valid-default-prop.rerail",
       "capabilities": [
         "syntax",
         "scope",

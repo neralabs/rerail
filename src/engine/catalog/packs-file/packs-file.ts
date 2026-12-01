@@ -4,7 +4,7 @@
  * package name at one exact version; a pack kept in the repository by its folder, relative to the repository's root.
  * Either may name the folders it judges (`folders`); without them it judges the whole repository. Either may set
  * option values for its rules (`config`, resolved by `pack-config.ts`). Reading the file only says which packs, where
- * and with which options: fetching them and approving their content are the caller's and the approval policy's.
+ * and with which options: fetching them is the caller's.
  */
 import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
 import { join } from "node:path";
@@ -309,9 +309,9 @@ export function folderPackIdentity(pack: RepositoryPack, checkoutPath: string): 
 /**
  * The catalog of the declared packs in `directories`, read and checked as installed packs are (`readRuleCatalog`). A
  * repository pack counts as installed from a folder, whatever its `package.json` names, so it never passes as
- * Rerail's own and runs in Log until a person approves its content. A pack that fails a check is in `skipped`, with
- * its folder as `path`. A repository pack without `pack.json` is its rule documents (`repositoryPackLayout`), read as
- * a checkout's own rules are, as the pack `folderPackId(path)`: a document that fails is in `skipped` with its own path.
+ * Rerail's own. A pack that fails a check is in `skipped`, with its folder as `path`. A repository pack without
+ * `pack.json` is its rule documents (`repositoryPackLayout`), read as a checkout's own rules are, as the pack
+ * `folderPackId(path)`: a document that fails is in `skipped` with its own path.
  */
 export function declaredPackCatalog(directories: readonly DeclaredPackDirectory[], options: { coreVersion?: string; compile?: boolean } = {}): RuleCatalog {
   const layouts = directories.map(entry => ({ entry, layout: entry.pack.kind === "repository" ? repositoryPackLayout(entry.directory) : { kind: "pack" as const } }));

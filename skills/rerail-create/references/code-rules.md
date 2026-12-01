@@ -474,5 +474,5 @@ read-back why the rule is JSON. `rerail rules test --help` prints the draft form
 Core's library is in the Rerail package, under `docs/rule-syntax/lib/`: `core.rerail` declares every relation a rule can
 read, each with an example, and the folders beside it hold each language's library (`python/ast.rerail`,
 `tsx/jsx.rerail`). The package is the folder above `dist/cli/cli.js` in the command your launcher runs: for Rerail's
-managed install, `~/.rerail/current`. `rerail rules show <id>` prints any rule Rerail ships; the Django pack's are
-written in `.rerail`, with `#include "lib/django.rerail"` beside them.
+managed install, `~/.rerail/current`. `rerail rules show <id>` prints any rule Rerail ships; every pack's rules are
+written in `.rerail`, with the files they include beside them (the Django pack's `#include "lib/django.rerail"`).

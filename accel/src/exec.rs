@@ -113,7 +113,22 @@ fn stack_low() -> Option<usize> {
     (top > size && size > 0).then(|| top - size)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn stack_low() -> Option<usize> {
+    // SAFETY: this thread's own attributes, read into a zeroed `pthread_attr_t` that is destroyed once read.
+    unsafe {
+        let mut attr: libc::pthread_attr_t = std::mem::zeroed();
+        if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) != 0 {
+            return None;
+        }
+        let (mut low, mut size) = (std::ptr::null_mut(), 0usize);
+        let read = libc::pthread_attr_getstack(&attr, &mut low, &mut size);
+        libc::pthread_attr_destroy(&mut attr);
+        (read == 0 && size > 0).then_some(low as usize)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn stack_low() -> Option<usize> {
     None
 }
@@ -1697,7 +1712,7 @@ pub fn process_cpu() -> f64 {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod stack_tests {
     /// The guard on helping ([`super::help_once`]) reads the stack left below a frame: on a thread of a known stack,
     /// it is that stack less what the thread has used (2026-11-13: unbounded helps overflowed a pool thread).
@@ -1716,5 +1731,23 @@ mod stack_tests {
             left
         }).unwrap().join().unwrap();
         assert!(deeper + (512 << 10) <= left + (64 << 10), "a frame of 512 KiB is counted: {deeper} after {left}");
+    }
+
+    /// A wait on a pool thread with less than the margin of stack left runs none of the pool's jobs ([`super::help_once`]),
+    /// on Linux as on macOS: with no measure of the stack there, every wait ran the queued jobs on its frames, each
+    /// of whose waits did again, and a describe child's pool thread was seen 5 MB deep. The same wait with stack to
+    /// spare runs the job.
+    #[test]
+    fn a_wait_with_too_little_stack_left_runs_no_job() {
+        let helped = |stack: usize| {
+            // The executor's own pool type, of one thread, so the job queued is this wait's to run or leave.
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(1).stack_size(stack).build().unwrap();
+            pool.install(|| {
+                rayon::spawn(|| {});
+                super::help_once()
+            })
+        };
+        assert!(!helped(super::HELP_STACK_MARGIN - (1 << 20)), "a thread with less than the margin left ran a job");
+        assert!(helped(4 * super::HELP_STACK_MARGIN), "a thread with stack to spare ran none");
     }
 }

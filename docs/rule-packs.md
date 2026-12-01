@@ -138,7 +138,7 @@ Packs never install into a project's `node_modules`: one Rerail serves every rep
 - **`add`** takes ids or package names (`@neralabs/rerail-pack-typescript`, `@acme/rerail-pack-sql`, `rerail-pack-lint`). It takes a version, range, dist-tag, or an existing tarball or folder; it refuses npm options, `npm:` aliases, git and URL specs. If a pack it installed is left out, or another stops loading, it puts the change back and fails with why.
 - **Where `add` adds it.** In a checkout Rerail knows, one it is set up or started in or a worktree of one, `add` adds each pack it names, for the whole repository, whether or not the install changed it: running it again adds a pack installed earlier. A repository not set up is set up with it, and Rerail is not started there. A pack added there already, in any folder, stays where it is. Run in a folder Rerail does not know, a pack named by a folder or tarball inside a checkout Rerail knows is added to that checkout's repository the same way: `rerail packs add ./web-client/.rerail`, run in the folder holding the `web-client` repository, adds it to `web-client`. Run so, the repository holding a folder is the Git repository the folder is in, never one around it: a pack kept in a clone or submodule Rerail does not know is added nowhere, and `add` names that repository to start Rerail in first. Any other pack, from npm or from a folder outside such a checkout (a CI machine installing packs for `rerail scan --pack`, say), it only installs, and says which. From a coding agent's session it does not change a set-up repository, as `repository_attachments_set` does not; a repository not set up yet is set up with it, as the API allows. Unlike the API, it does not refuse an agent another repository: the command cannot tell which repository the agent works in, so it acts on the one it runs in, or the one holding the pack's folder.
 - **Updating a pack.** A pack is pinned to the version installed, so `add <id>` with no version leaves an installed pack where it is. `update` moves every pack; to move one, name the version (`add typescript@0.1.6`) or the tag (`add typescript@latest`).
-- **`update`** takes each pack npm installed up to the version under the update channel's tag, or `next`'s for a pack the channel has no version of, and installs the newest version in between whose core range takes the active core: a newest version made for a later core gives way to an older one that fits. A prerelease counts only when the tag's version is one. It never moves a pack to an older version (one installed from `next`, say), and leaves one from a folder or tarball alone. Each pack installs and is checked on its own: one that fails or does not load is put back alone, the others still move, and the command exits 1, naming why. A third party's new version runs in Log until you approve it. A pack npm cannot be asked about gets a `warning:` line.
+- **`update`** takes each pack npm installed up to the version under the update channel's tag, or `next`'s for a pack the channel has no version of, and installs the newest version in between whose core range takes the active core: a newest version made for a later core gives way to an older one that fits. A prerelease counts only when the tag's version is one. It never moves a pack to an older version (one installed from `next`, say), and leaves one from a folder or tarball alone. Each pack installs and is checked on its own: one that fails or does not load is put back alone, the others still move, and the command exits 1, naming why. A pack npm cannot be asked about gets a `warning:` line.
 - **`remove`** refuses to remove, by name, the package holding an id (the one loading under it, or Rerail's own) while another holder stays. Repositories adding the id would then run the other.
 
 </details>
@@ -174,7 +174,7 @@ A pack must pass:
 The catalog reads only packs the packs folder's `package.json` lists as its own dependencies. A pack npm installed only as another package's dependency is never read. It is reported as left out, saying it is not in that `package.json`, with `rerail packs add <package>` as the fix. If that `package.json` is missing or unreadable, every pack on disk is reported that way, with why, not as no packs.
 
 1. **Package.** `package.json` matches `rulePackPackageSchema`, named `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>`. So `@neralabs/rerail-pack-foo` in a `rerail-pack-foo` folder is left out (`it is installed as rerail-pack-foo, but its package.json names @neralabs/rerail-pack-foo`): no package borrows Rerail's publisher.
-2. **`pack.json`.** Valid (`rulePackFileSchema`, `match` included); every listed document carries the listed id. A rule document the schema refuses is named with its first issue (`Rule pack complexity: rules/<rule>.json clauses.0.forbid.ast.language Invalid option: …`). Core asks the engine to read each `.rerail` document, with every file it includes, in a short-lived process that runs nothing; one it refuses leaves the pack out with the engine's words (`Rule pack django lists <rule>, whose document rules/<rule>.rerail the engine refuses: …`), as does one on Block, one that reads tool calls, or one whose findings carry a fix, none of which a pack's `.rerail` rule may do yet. The engine's reading of each file is kept beside the compile verdicts, by the bytes of the file and of every file it includes, so an unchanged pack starts no process.
+2. **`pack.json`.** Valid (`rulePackFileSchema`, `match` included); every listed document carries the listed id. A rule document the schema refuses is named with its first issue (`Rule pack complexity: rules/<rule>.json clauses.0.forbid.ast.language Invalid option: …`). Core asks the engine to read each `.rerail` document, with every file it includes, in a short-lived process that runs nothing; one it refuses leaves the pack out with the engine's words (`Rule pack django lists <rule>, whose document rules/<rule>.rerail the engine refuses: …`), as does one on Block, which a pack's `.rerail` rule may not be on yet. The engine's reading of each file is kept beside the compile verdicts, by the bytes of the file and of every file it includes, so an unchanged pack starts no process.
 3. **Core range.** Prereleases included. It is the reason given whenever it leaves this Rerail out, also for a pack whose `pack.json` or rule documents this Rerail cannot read: a pack made for a newer Rerail holds what an older one does not know, and `it needs a newer Rerail (>=0.1.5-0) than this one (0.1.4)` says what to do where the refusal of an unknown field or language would not.
 4. **Compilation.** One refused only as `language-not-supported` loads, inactive until the engine reads its language. One refused for reading a token a tape may leave out (`a token test reads a token the tape may leave out`) is a form older packs were written in, which this engine no longer answers: the pack loads, and that rule alone never runs. It keeps its settings and is shown as not running wherever rules are shown (`inactive` with code `reads-left-out-token` in the API, the dashboard's Not running, `rerail packs list` and `rerail rules show`), it is left out of every rule count, and set-up and the refresh that ends `rerail update` name the packs that have such rules. It is not a failed audit. A newer version of the pack runs it again. Any other refusal leaves the pack out.
 5. **No clash.** Rerail's own wins (`pack id sql is taken by @neralabs/rerail-pack-sql`); between third parties, the first by package name. Install location never decides. While Rerail's own pack for an id is installed but left out (by its core range, say), the other is left out too (`pack id sql is kept for @neralabs/rerail-pack-sql, which is installed but left out`). Repositories adding the id run nothing until Rerail's loads.
@@ -190,7 +190,7 @@ Reasons are written for the person reading set-up, `rerail packs list` or `rerai
 
 Anyone can publish a pack to npm; Rerail loads it like its own but has not reviewed it.
 
-Install it with `rerail packs add <package>`, or from its tarball or folder. Its rules run in Log until a person approves this version with `rerail rules approve <package>` ([approval](rule-scoping.md#approval)).
+Install it with `rerail packs add <package>`, or from its tarball or folder. It is added and on at once, and its rules run as they are set: their steer text reaches the coding agent with no one reading it first ([threat model, T3](threat-model.md#t3-prompt-injection-through-steer-text)).
 
 <details>
 <summary>Naming, publisher and how each surface marks it</summary>
@@ -201,9 +201,9 @@ It must be named `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>` (`<id>` from 
 
 | Surface | Third party's pack | From a folder or tarball |
 |---|---|---|
-| `rerail packs list` | package name; `waiting for approval` | adds `(from the folder <path>)` |
+| `rerail packs list` | package name | adds `(from the folder <path>)` |
 | `rerail packs add` | warns once per pack (below) | `… was installed from the folder <path>, not from npm, and Rerail has not reviewed it.` |
-| `GET /api/rule-packs` | `approval` | `installedFrom: "folder"` (or `"tarball"`) |
+| `GET /api/rule-packs` | `publisher` | `installedFrom: "folder"` (or `"tarball"`) |
 | Dashboard | `By @acme · not reviewed` | `From a folder · not reviewed` (third party: `By @acme · From a folder · not reviewed`), never `By Rerail` |
 | Set-up table | `Acme SQL (by @acme)` | `SQL (from a folder)` |
 | Steer note | `From the Acme SQL rule pack by @acme, which Rerail has not reviewed.` | `From the SQL rule pack, installed from a folder, which Rerail has not reviewed.` |
@@ -211,13 +211,12 @@ It must be named `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>` (`<id>` from 
 </details>
 
 <details>
-<summary>Dashboard, warnings, approval, clashes and updates</summary>
+<summary>Dashboard, warnings, clashes and updates</summary>
 
 - **Dashboard.** It names the publisher wherever it names such a pack (a rule's origin, History, the rules of a pack not added). A Rerail-like scope (`@rerail`) is still a third party's. A rule whose pack is gone is `From a rule pack`, with no publisher.
-- **Warning.** `rerail packs add`, and set-up before its question, say Rerail has not reviewed the pack, that its rules run in Log until a person approves this version, and that their steer text then reaches the coding agent.
-- **Approval.** Approve with `rerail rules approve <package>` or Approve on the pack's dashboard sheet. Each new version waits again. Rerail's own packs from npm need none.
+- **Warning.** `rerail packs add`, and set-up before its question, say Rerail has not reviewed the pack, and that its steer text reaches the coding agent.
 - **Clashes.** Pack and rule ids are not namespaced; repositories add packs by id. A third party's pack sharing a pack id or rule id with Rerail's is left out with why, and `rerail packs add` puts it back and fails.
-- **Set-up and updates.** Set-up fetches only Rerail's packs, but offers an installed third party's pack wherever it fits; `--packs` names it by package name (`@acme/rerail-pack-sql@1.0.0`). `rerail update` ends by updating each installed pack, a third party's included, to the newest version on its channel (or on `next`, for a pack the channel has no version of) that fits the active core (`rerail packs update`). A third party's new version is marked as waiting for approval, and runs in Log until you approve it. A pack from a folder or tarball is left alone, and one installed newer than the channel's (from `next`) is never moved to an older version.
+- **Set-up and updates.** Set-up fetches only Rerail's packs, but offers an installed third party's pack wherever it fits; `--packs` names it by package name (`@acme/rerail-pack-sql@1.0.0`). `rerail update` ends by updating each installed pack, a third party's included, to the newest version on its channel (or on `next`, for a pack the channel has no version of) that fits the active core (`rerail packs update`). A third party's new version runs as it is set once installed, as the version before it did. A pack from a folder or tarball is left alone, and one installed newer than the channel's (from `next`) is never moved to an older version.
 
 </details>
 
@@ -225,7 +224,7 @@ It must be named `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>` (`<id>` from 
 
 A checkout can carry its own rules in `<checkout>/.rerail/rules/`, with no pack, install or attachment.
 
-Each `.json` rule document or `.rerail` rule directly in that folder is one rule. Rerail reads the folder as pack `worktree`, for that checkout only. Only the top level's `.rerail/rules/` is read this way: a `.rerail` further down, such as `web/.rerail`, runs only when the top level's `.rerail/packs.json` lists it, as a pack named for its path ([rule packs declared in the repository](repository-packs.md#the-file)). Each rule runs in Log until a person approves it (`rerail rules approve <id>`, in the checkout). A `.rerail` rule is read by the engine as a pack's is, in one short-lived process when a file in the folder or a file a rule includes changes, and is left out, with why, where the engine refuses it or it does what a pack's `.rerail` rule cannot do yet ([pack format](pack-format.md#rules-written-in-rerail)).
+Each `.json` rule document or `.rerail` rule directly in that folder is one rule. Rerail reads the folder as pack `worktree`, for that checkout only. Only the top level's `.rerail/rules/` is read this way: a `.rerail` further down, such as `web/.rerail`, runs only when the top level's `.rerail/packs.json` lists it, as a pack named for its path ([rule packs declared in the repository](repository-packs.md#the-file)). Each rule runs as it is set. A `.rerail` rule is read by the engine as a pack's is, in one short-lived process when a file in the folder or a file a rule includes changes, and is left out, with why, where the engine refuses it or it does what a pack's `.rerail` rule cannot do yet ([pack format](pack-format.md#rules-written-in-rerail)).
 
 <details>
 <summary>What it reads, settings, edits and file checks</summary>
@@ -254,7 +253,7 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
   - `GET /api/rule-packs?checkout=<path>` (`rule_packs_list`; MCP calls use the calling agent's checkout): the pack with publisher `worktree`, left-out files in `skipped`. `GET /api/repository/rules` for the checkout lists its rules as the pack's.
   - Dashboard, scoped to the checkout: **In this worktree**, never among packs to add, with no Remove pack. Overview names each left-out file with why. Its switches write this checkout's settings, not the repository's.
   - Steer note: `From this worktree's own rules.`
-- **Trust.** The folder comes from the working tree, so whatever a branch commits there runs in every started checkout of that branch and reaches the coding agent. Rerail has not reviewed it, so approval is needed again after each edit ([approval](rule-scoping.md#approval)). To keep rules to one worktree, exclude the folder from Git (`.git/info/exclude`).
+- **Trust.** The folder comes from the working tree, so whatever a branch commits there runs in every started checkout of that branch and reaches the coding agent. Rerail has not reviewed it, and an edit applies at once; code review of the branch is the check on what it says ([threat model, T3](threat-model.md#t3-prompt-injection-through-steer-text)). To keep rules to one worktree, exclude the folder from Git (`.git/info/exclude`).
 
 </details>
 
@@ -263,8 +262,8 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
 A repository can list the packs it runs in `.rerail/packs.json`, by
 published pack and exact version or by a folder in the repository, each for the whole repository or only the
 `folders` it names, so every machine scanning a commit runs the same rules. The headless `rerail scan` reads it
-([headless scan](headless-scan.md#packs-the-repository-lists)); sessions run the folders of rules it lists, set-up
-offers it, and `rerail rules approve` lists its folder packs ([design](repository-packs.md)).
+([headless scan](headless-scan.md#packs-the-repository-lists)); sessions run the folders of rules it lists, and set-up
+offers it ([design](repository-packs.md)).
 
 ## Where a pack's rules live
 
@@ -285,14 +284,31 @@ Core reads each installed pack's `pack.json` and listed documents into memory, r
 | Two versions of a pack are installed | Only one can be. Rerail installs into `$RERAIL_HOME/packs` and reads only the `node_modules/rerail-pack-<id>` and `node_modules/@<scope>/rerail-pack-<id>` the packs folder's `package.json` lists, one version each. |
 | Two packages hold one pack id | Rerail's own loads, else the first by package name; the other is reported as left out. Repositories add packs by id, so they run the one that loads. While Rerail's own is installed but left out, neither loads. |
 | A pack's core range excludes the running core | Skipped and reported; repositories adding it report it as `missing`. |
-| A person edits a pack's rule | The rule is copied into the library and added where the original is. The copy keeps the edit through upgrades; the original follows them. Saved in the dashboard, the copy is approved and the original switched off where the copy is added. A coding agent's copy (`library_rules_upsert`, or `rerail rules show` then `rerail rules add` from any agent) runs in Log, beside the running original, until a person approves it ([copy on edit](rule-scoping.md#coding-agents)). Option values change through `config` settings instead. |
+| A person edits a pack's rule | The rule is copied into the library and added where the original is. The copy keeps the edit through upgrades; the original follows them. The original is switched off where the copy is added, whether the copy is saved in the dashboard or by a coding agent (`library_rules_upsert`, or `rerail rules show` then `rerail rules add`) ([copy on edit](rule-scoping.md#coding-agents)). Option values change through `config` settings instead. |
 | `rerail rules export` / `import` | `rules.json` carries attachments and settings by id, never pack rules. Without the pack, its attachments are `missing` until it is installed. |
 
 </details>
 
 ## Format
 
-A pack is `packs/<id>/pack.json`, in the `rerail.rule-pack/v1` format, beside the rule documents it lists in `packs/<id>/rules/`. A rule document is a JSON document or a `.rerail` file ([Rules written in .rerail](pack-format.md#rules-written-in-rerail)), which takes no options and runs through the `.rerail` runner.
+A pack is `packs/<id>/pack.json`, in the `rerail.rule-pack/v1` format, beside the rule documents it lists in `packs/<id>/rules/`. A rule document is a JSON document or a `.rerail` file ([Rules written in .rerail](pack-format.md#rules-written-in-rerail)), which runs through the `.rerail` runner: it takes the options its rules read, which settings give values as they do a JSON rule's, offers fixes with `fix` lines, and, as a port, names its tool's suppression comments with `suppress` lines.
+
+A `.rerail` rule steers at the coding agent's edit, in the edit's own answer, where its check ends within the agent's wait for an edit's checks: 1 second in Claude Code, Codex and Cursor, 10 in OMP and Pi. Each checkout where a session works keeps its `.rerail` rules running in an engine session of its own, which made its first run over the whole checkout as the rules opened; a check after an edit reads again only the files that changed and reruns only the cross-file work their changes reach. So a rule that reads other files (a Django model's fields, a function another module marks deprecated) steers at the edit too, and so does a finding the edit causes in a file it did not write. A check that takes longer than the agent's wait steers at the end of the turn, which waits for it, or else at the next step; where the checkout's session is lost, edits wait for a run over the whole checkout ([Rules written in .rerail](reference.md#rules-written-in-rerail) in the reference has the timings and budgets).
+
+Where each pack steers on a medium repository (about 600 files), by what its check after a one-file edit takes, measured with the engine's command line on Linux (4 cores, the engine on 2 threads; decisions 0728 and 0729). An agent's hook waits for a check whose last one ended at least 150 ms inside its wait. After the checkout's first run, or the first after its rules change, the session runs one check with nothing changed to measure what a check costs; an edit made before it ends steers at the turn's end, and the edits after it as the table says:
+
+| Pack | Check after a one-file edit | Claude Code, Codex, Cursor | OMP, Pi |
+|---|---:|---|---|
+| `complexity` | 0.2 s | At the edit | At the edit |
+| `typescript` | 0.5–0.6 s | At the edit | At the edit |
+| `javascript` | 0.7–0.8 s | At the edit, or the turn's end when a check runs long | At the edit |
+| `complexity`, `typescript` and `javascript` together | 0.8–1.06 s | At the turn's end, or the next step | At the edit |
+| `django` | 3.4–4.0 s | At the turn's end, or the next step | At the edit |
+| `python` | 13–17 s | At the turn's end, or the next step | At the turn's end, or the next step |
+
+The other packs' checks are not measured on a repository of that size yet, and none of these on macOS or Windows. A checkout's first run reads every file (about 40 seconds for the `typescript` pack on that repository, about 2 minutes for `python`): edits made before it ends steer at the turn's end or the next step. Each checkout's session holds its rules' state in memory, about 1–1.6 GB for the JavaScript and TypeScript packs and 2.5 GB for `python` on that repository.
+
+All of the daemon's `.rerail` work shares half the machine: every checkout's session and every run over a checkout. They take turns in one queue, so one engine computes at a time, on half the cores: a check waits for the run ahead of it, and Rerail waits for a check at an edit only when nothing else is queued. Their memory together stays within half the machine's, or `RERAIL_RR_MEMORY_MB` where it is set. Past it, the session no check used for longest, and none is using now, is ended: that checkout's edits steer at the turn's end, from a run over the whole checkout, until a later tool call finds room for its session again. On a 16 GB laptop three `python` checkouts of that size fit while no other run is going.
 
 Every `pack.json` field, with an example, is in [pack-format.md, "pack.json"](pack-format.md#packjson); what every pack must prove is its [validation contract](pack-format.md#the-validation-contract).
 
