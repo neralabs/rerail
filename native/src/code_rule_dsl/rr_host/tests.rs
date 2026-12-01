@@ -1045,3 +1045,21 @@ fn a_match_span_is_on_eslints_line_and_column() {
     let want = [("a.js", 1, 0, 12), ("a.js", 3, 2, 7), ("b.js", 1, 0, 3), ("b.js", 2, 1, 0), ("c.js", 1, 0, 3), ("c.js", 3, 2, 0), ("d.js", 1, 0, 3), ("d.js", 1, 0, 4), ("d.js", 2, 1, 0), ("e.js", 2, 1, 1)];
     assert_eq!(found, want.map(|(p, l, s, c)| (p.to_owned(), l, s, c)), "{result:#}");
 }
+
+/// An empty file has one line, empty: a finding at its line 1 is on line 1, column 1, as Ruff and ESLint report one
+/// (D104 on an empty `__init__.py`), in a Python document as in any other.
+#[test]
+fn an_empty_file_has_a_line_1() {
+    let root = folder("rr-host-empty", &[("pkg/__init__.py", ""), ("a.js", "")]);
+    let policy = |name: &str, language: &str, glob: &str| {
+        format!(".policy \"{name}\" revision 1\n.language {language}\n.mode steer\n.scope include \"{glob}\"\n.violation E(at: span) code \"e\" \"e\"\nE(@place(p, 1)) :- doc(_, p, _).\n")
+    };
+    let (py, js) = (policy("rr-host-empty-py", "python", "**/*.py"), policy("rr-host-empty-js", "typescript", "**/*.js"));
+    let rules = folder("rr-host-empty-rules", &[("py.rerail", py.as_str()), ("js.rerail", js.as_str())]);
+    let result = run_over(&root, &[rules.join("py.rerail"), rules.join("js.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let mut found: Vec<(String, Value)> = result["findings"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().to_owned(), json!([f["line"], f["span"]]))).collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let at_start = json!([1, {"startByte": 0, "endByte": 0, "startLine": 0, "startColumn": 0, "endLine": 0, "endColumn": 0}]);
+    assert_eq!(found, [("a.js".to_owned(), at_start.clone()), ("pkg/__init__.py".to_owned(), at_start)], "{result:#}");
+}

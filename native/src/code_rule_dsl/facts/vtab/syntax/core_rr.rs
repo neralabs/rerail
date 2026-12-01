@@ -109,7 +109,7 @@ pub enum Breaks {
     /// `\n`, a `\r` before it left out of the line's text: a document read as text, and the languages below do not
     /// name.
     Newline,
-    /// `\r\n`, a lone `\r` and `\n` (Ruff's), a last line without a terminator counted only when it is not empty.
+    /// `\r\n`, a lone `\r` and `\n` (Ruff's).
     Python,
     /// `\r\n`, a lone `\r`, `\n`, U+2028 and U+2029: where the dialect's adapter declares ESLint's terminators
     /// (`lines::Terminators::Eslint`), as the JSON engine's spans and ESLint count its lines.
@@ -178,8 +178,8 @@ impl Lines {
             }
         })
     }
-    /// A line ends at `breaks`' terminators. A last line without a terminator counts when it is not empty (Python)
-    /// or always (the others, so an empty file has one empty line, as `split('\n')` gives); a lone `\r` that ends a
+    /// A line ends at `breaks`' terminators. A last line without a terminator counts, and so an empty file has one
+    /// empty line (Ruff, ESLint and the JSON engine report a finding in it at line 1); a lone `\r` that ends a
     /// `Breaks::Newline` document is left out of its last line's text.
     pub fn new(src: &str, breaks: Breaks) -> Self {
         // A borrowed, one-shot source is indexed immediately without copying its text.
@@ -214,14 +214,11 @@ impl Lines {
             }
         }
         let last = *starts.last().unwrap() as usize;
-        if last < b.len() || (b.is_empty() && breaks != Breaks::Python) {
+        if last < b.len() || b.is_empty() {
             let end = if breaks == Breaks::Newline && b.last() == Some(&b'\r') { b.len() - 1 } else { b.len() };
             ends.push(end.max(last) as u32);
         } else {
             starts.pop();
-        }
-        if starts.is_empty() {
-            starts.push(0);
         }
         LineIndex { starts, ends }
     }

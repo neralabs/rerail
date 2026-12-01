@@ -1,4 +1,4 @@
-.policy "ruff-d104-undocumented-public-package" revision 2
+.policy "ruff-d104-undocumented-public-package" revision 3
 .description "Give each public Python package a docstring at the top of its init module that describes what the package provides."
 .language python
 .mode steer
@@ -6,14 +6,11 @@
 
 // Ruff D104 (pydocstyle): a public package's `__init__.py` with no docstring, reported at line 1. Public: no
 // segment of the package's dotted name starts with `_` (dunders aside). An empty `__init__.py` is reported too,
-// at the file's start: it has no line 1 to place the finding on. `.pyi` stubs are not checked.
+// at its line 1 (an empty file has one, empty). `.pyi` stubs are not checked.
 //   pkg/__init__.py:  import os        ← D104 at line 1
 #include "python/docstrings.rerail"
 
 .violation D104(at: span) code "D104"
     "Add a docstring as the first statement of this package's `__init__.py`, summarizing what the package provides."
     suppress ruff "D104"
-D104(@place(p, 1)) :- d104_package(d, p), src_line(d, 1, _).
-D104(@place(p, 0)) :- d104_package(d, p), !src_line(d, 1, _).
-.decl d104_package(d: number, p: symbol)  // document d, at path p, is a public package's `__init__.py` with no docstring
-d104_package(d, p) :- doc_missing(m, "module", _, _), docof(m, d), file_name(d, "__init__.py"), doc(d, p, _).
+D104(@place(p, 1)) :- doc_missing(m, "module", _, _), docof(m, d), file_name(d, "__init__.py"), doc(d, p, _).

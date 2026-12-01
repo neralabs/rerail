@@ -132,7 +132,7 @@
 .decl source(d: number, sp: span)
 // src_line(d, 12, sp): physical line 12, without its terminator, as line(n, l) numbers lines: a Python document's
 // end at \r\n, \r and \n (Ruff's), an ECMAScript document's at those, U+2028 and U+2029 too (ESLint's), others at
-// \n only.
+// \n only. An empty file has one line, empty.
 // A Datalog version over match_all would be exact for \n only, so it is native.
 .decl src_line(d: number, l: number, sp: span)
 // src_line_lf(d, 12, sp): line 12 split at \n only, a \r kept (a regex rule's `terminators: "lf"`).

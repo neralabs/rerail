@@ -10,9 +10,11 @@
         assert_eq!(js.count(), 2);
         assert_eq!(js.span(1), [0, 1]);
         assert_eq!(js.span(2), [3, 6]);
-        assert_eq!(Lines::new("", Breaks::Newline).count(), 1);
-        assert_eq!(Lines::new("", Breaks::Python).count(), 0);
-        assert_eq!(Lines::new("", Breaks::Eslint).count(), 1);
+        // An empty file has one empty line, line 1, in every language.
+        for breaks in [Breaks::Newline, Breaks::Python, Breaks::Eslint] {
+            let empty = Lines::new("", breaks);
+            assert_eq!((empty.count(), empty.span(1), empty.place([0, 0])), (1, [0, 0], (1, 1, 0)), "{breaks:?}");
+        }
         // A node ending at a line's start ends on the line before.
         assert_eq!(js.place([0, 3]), (1, 1, 0));
         assert_eq!(js.place([4, 5]), (2, 2, 1));
