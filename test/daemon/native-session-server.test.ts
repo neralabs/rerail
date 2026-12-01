@@ -516,28 +516,46 @@ describe("NativeSessionServer request boundary", () => {
     await vi.waitFor(() => expect(of).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   });
 
-  // The daemon passes its way out's stop: a session here keeps it from running on a file a newer Rerail raised the floor of.
-  it("hands a refusal of the daemon's database to onDatabaseRefused once a newer Rerail raised its floor under an open session", async () => {
+  // The daemon passes its way out's stop, which closes this server: a session here keeps it from running on a file a
+  // newer Rerail raised the floor of, and each session's end, which reads the settings on its own path, fails there.
+  it("hands a refusal of the daemon's database to onDatabaseRefused once a newer Rerail raised its floor, then closes every session and answers their held asks", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-native-server-"));
     vi.stubEnv("RERAIL_HOME", join(root, "home"));
     const databasePath = join(root, "rerail.sqlite");
     startTestRepository(root, databasePath);
     const refused = vi.fn<(refusal: string) => void>();
-    server = new NativeSessionServer({ workspaceRoot: root, modelPath: resolve("model"), databasePath, onDatabaseRefused: refused });
-    const session = { workspaceRoot: root, sessionId: "s", host: "omp" as const };
-    await server.handle({ ...session, operation: "initialize", entries: [] });
-    await server.handle({ ...session, operation: "await-code-rules" });
+    const opened = new NativeSessionServer({ workspaceRoot: root, modelPath: resolve("model"), databasePath, onDatabaseRefused: refused });
+    server = opened;
+    const answered: string[] = [];
+    const held = await Promise.all(["s", "t"].map(async (sessionId) => {
+      const session = { workspaceRoot: root!, sessionId, host: "omp" as const };
+      await opened.handle({ ...session, operation: "initialize", entries: [] });
+      await opened.handle({ ...session, operation: "await-code-rules" });
+      await opened.handle({ ...session, operation: "poll" });
+      // Wrapped, so this map waits for the ask to be sent, not answered.
+      return { ask: opened.handle({ ...session, operation: "await-deliveries" }).then((reply) => {
+        answered.push(sessionId);
+        return reply;
+      }) };
+    }));
+    const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const later = new Database(databasePath);
-    const floor = z.number().parse(later.pragma("user_version", { simple: true }));
     try {
       later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next; PRAGMA user_version = 1000;");
       await vi.waitFor(() => expect(refused).toHaveBeenCalledWith(expect.stringContaining("was written by a newer Rerail (schema v1000)")), { timeout: 15_000 });
+      expect(answered).toEqual([]);
+
+      await expect(opened.close()).resolves.toBeUndefined();
+      await expect(Promise.all(held.map(({ ask }) => ask))).resolves.toEqual([{ deliveries: [], entries: [] }, { deliveries: [], entries: [] }]);
+      const lines = said.mock.calls.map(([line]) => String(line));
+      for (const sessionId of ["s", "t"]) {
+        expect(lines.filter(line => line.startsWith(`Rerail native session ${sessionId} could not end as the server closed:`) && line.includes("no such column"))).toHaveLength(1);
+      }
     } finally {
-      // Put back: the session's close reads the settings on its own path, which this change leaves as it was.
-      later.exec(`ALTER TABLE audit_settings RENAME COLUMN settings_json_next TO settings_json; PRAGMA user_version = ${floor};`);
+      said.mockRestore();
       later.close();
     }
-  }, 20_000);
+  }, 30_000);
 });
 
 describe("native sessions at rest", () => {

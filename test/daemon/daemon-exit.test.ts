@@ -59,7 +59,7 @@ describe("the daemon's way out", () => {
   });
 
   // A newer Rerail raised the database's floor: each failed read of each runtime asks, and a stop may come first.
-  it("says a refused database once, before its one close, and nothing of it once a stop is under way", async () => {
+  it("says a refused database once, before its one close, and nothing of it once a stop or a restart is under way", async () => {
     const refused = process_();
     refused.exit.refused("the file was written by a newer Rerail");
     refused.exit.refused("the file was written by a newer Rerail");
@@ -73,6 +73,14 @@ describe("the daemon's way out", () => {
     stopFirst.finish();
     await settled();
     expect(stopFirst.events).toEqual(["close", "release", "exit 0"]);
+
+    // The tray's Restart or the heap ceiling: the next daemon's own open says the refusal.
+    const restartFirst = process_();
+    restartFirst.exit.restart();
+    restartFirst.exit.refused("the file was written by a newer Rerail");
+    restartFirst.finish();
+    await settled();
+    expect(restartFirst.events).toEqual(["close", "release", "relaunch", "exit 0"]);
   });
 
   it("says why and exits 1 when the close fails, and starts nothing", async () => {
