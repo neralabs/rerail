@@ -174,8 +174,8 @@ export type CreatedRerailRuleRead = { readonly ok: true; readonly rule: RerailRu
 
 /**
  * Why `described`, a rule outside a pack, cannot run where a pack's could, or undefined. A pack's rule reads tool calls
- * and offers fixes (decisions 0720, 0721); a rule of yours or a worktree's does neither yet, since your rules' library,
- * approval and conversation runs take a `.rerail` rule as a code rule without fixes.
+ * and offers fixes (decisions 0720, 0721); a rule of yours or a worktree's does neither yet, since your rules' library
+ * and conversation runs take a `.rerail` rule as a code rule without fixes.
  */
 function unsupportedOutsidePack(described: RerailDescription): string | undefined {
   if (described.scope.toolCalls) return "a .rerail rule that reads tool calls (.scope tool_calls) is supported only in a rule pack yet";
