@@ -479,7 +479,14 @@ impl<'a> Board<'a> {
             for k in 0..self.comps[c].members.len() {
                 let m = self.comps[c].members[k];
                 if !std::mem::replace(&mut waved[m], true) {
-                    let specs = run.seed_specs(&sccs[m], &rules_of(m));
+                    // Decision 0742 §2: a member every stratum it reads from has retired is planned in its own view (all
+                    // its ancestors' writes are made, whatever the threads' timing); one chained after an earlier member
+                    // of its component, ahead of it, read there alone.
+                    let specs = if self.pending[m] == 0 {
+                        super::in_stratum(&crate::code_rule_dsl::logic::front::CompAt::of(sccs, m), || run.seed_specs(&sccs[m], &rules_of(m)))
+                    } else {
+                        super::ahead_of(sccs, m, || run.seed_specs(&sccs[m], &rules_of(m)))
+                    };
                     t = self.spend(8, t);
                     let mine: Vec<_> = specs.iter().map(|s| s.0.clone()).collect();
                     self.plan(m, &run.db, reads_of[m].clone(), wants_of[m].clone(), mine, super::ahead_device(), stream, ambient)?;

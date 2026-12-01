@@ -179,6 +179,10 @@ impl Default for Counts {
     }
 }
 
+/// The hash a column of symbols counts its values by (decision 0742): their texts', the same whatever ids the run's
+/// interning gave them; `bloom::hash` of the id otherwise.
+pub type TextHash = std::sync::Arc<dyn Fn(i64) -> u64 + Send + Sync>;
+
 /// A column's counts as the planner reads them: its sketch's `Counts`, read where they lie, with its rows and sum
 /// of squared rows a value (`F2`) as the statistics read them.
 #[derive(Clone)]
@@ -189,6 +193,9 @@ pub struct JoinCounts {
     /// Each value's rows, where its source counted them (`of_counts`), past `EXACT` values too: a point query is
     /// then exact, not its counter's (the few tiny documents of the annotations shared counters with the largest).
     exact: Option<std::sync::Arc<std::collections::HashMap<i64, u64>>>,
+    /// The hash its counters bucket a value by, where it is its texts' (`TextHash`); `bloom::hash` where none. Two
+    /// columns' counters are multiplied only where they count alike.
+    text: Option<TextHash>,
 }
 
 impl std::fmt::Debug for JoinCounts {
@@ -214,7 +221,21 @@ impl Joined {
 impl JoinCounts {
     /// A sketch's counts, held (not copied), with its rows and its `F2`.
     pub fn new(counts: std::sync::Arc<Counts>, rows: u64, f2: u64) -> JoinCounts {
-        JoinCounts { counts, rows: rows as f64, f2: f2 as f64, exact: None }
+        JoinCounts { counts, rows: rows as f64, f2: f2 as f64, exact: None, text: None }
+    }
+
+    /// Its counters bucket each value by `text` (a column of symbols counted by its texts, decision 0742).
+    pub fn by_text(mut self, text: Option<TextHash>) -> JoinCounts {
+        self.text = text;
+        self
+    }
+
+    /// The hash its counters bucket `v` by.
+    fn hash(&self, v: i64) -> u64 {
+        match &self.text {
+            Some(t) => t(v),
+            None => super::bloom::hash(v),
+        }
     }
 
     /// A column's counts, from its values (as a sketch's adds make them: for tests and columns the engine does not
@@ -271,7 +292,7 @@ impl JoinCounts {
         match self.counts.few() {
             Some(mut few) => few.find(|e| e[0] == v).map_or(0.0, |e| e[1] as f64),
             None => {
-                let (b, s) = bucket(super::bloom::hash(v));
+                let (b, s) = bucket(self.hash(v));
                 f64::from(self.counts.counter(b).load(Relaxed) * s)
             }
         }
@@ -290,6 +311,14 @@ impl JoinCounts {
             (exact(other, self).unwrap_or(0.0), 0.0)
         } else if let Some(j) = exact(self, other).or_else(|| exact(other, self)) {
             (j, (bound * bound / BUCKETS as f64).sqrt())
+        } else if self.text.is_some() != other.text.is_some() {
+            // Counters that bucket by different hashes tell nothing of each other (decision 0742): a side whose every
+            // value's rows are counted (`of_counts`) point-queries the other's counters, each value by the other's hash.
+            let by_values = |c: &JoinCounts, o: &JoinCounts| -> Option<f64> { Some(c.exact.as_ref()?.iter().map(|(&v, &n)| n as f64 * o.point(v)).sum()) };
+            match by_values(self, other).or_else(|| by_values(other, self)) {
+                Some(j) => (j, (bound * bound / BUCKETS as f64).sqrt()),
+                None => (bound, f64::INFINITY),
+            }
         } else {
             let j: f64 = self.counts.counters().zip(other.counts.counters()).map(|(a, b)| f64::from(a) * f64::from(b)).sum();
             (j, ((bound * bound + j * j) / BUCKETS as f64).sqrt())
@@ -301,6 +330,37 @@ impl JoinCounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Decision 0742: counters that bucket by different hashes (a column of symbols counted by its texts, one counted by
+    /// its ids) are never multiplied: a side whose every value's rows are counted point-queries the other's counters,
+    /// each value by the other's hash; with neither, the join is not told.
+    #[test]
+    fn counters_of_different_hashes_are_never_multiplied() {
+        let text: TextHash = std::sync::Arc::new(|v: i64| super::super::bloom::hash(v ^ 0x7e57));
+        let by_text = |values: &[i64]| {
+            let c = Counts::new();
+            let mut each: std::collections::HashMap<i64, u64> = std::collections::HashMap::new();
+            for &v in values {
+                c.count(text(v));
+                if !c.add_few(v) {
+                    c.end_few();
+                }
+                *each.entry(v).or_default() += 1;
+            }
+            JoinCounts::new(std::sync::Arc::new(c), values.len() as u64, each.values().map(|n| n * n).sum()).by_text(Some(std::sync::Arc::clone(&text)))
+        };
+        let a: Vec<i64> = (0..20_000).map(|i| i % 2_000).collect();
+        let b: Vec<i64> = (0..5_000).map(|i| i % 1_000).collect();
+        // Each of b's 1,000 values: 10 rows of a, 5 of b.
+        let want = 1_000.0 * 10.0 * 5.0;
+        let exact = JoinCounts::of_counts((0..1_000).map(|v| (v, 5)));
+        let got = by_text(&a).join(&exact);
+        assert!(got.tells() && (got.rows / want - 1.0).abs() < 0.2, "{got:?} against {want}");
+        let counted = JoinCounts::of(b.iter().copied());
+        assert!(!by_text(&a).join(&counted).tells(), "two counters of different hashes");
+        let same = by_text(&a).join(&by_text(&b));
+        assert!(same.tells() && (same.rows / want - 1.0).abs() < 0.2, "{same:?} against {want}");
+    }
 
     /// Two skewed columns of 20,000 rows, a few keys heavy in both: the estimate is the join's rows within its error,
     /// and its error a small part of them; two of few values join exactly; one of few values against the other's

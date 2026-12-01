@@ -1993,6 +1993,12 @@ fn sym_char(inputs: &Inputs, t: &str) -> char {
     if t == "sym" && inputs.atoms.is_none() { 's' } else { 'i' }
 }
 
+/// A relation's types as its set fixpoint's `rel` line gives them: `sym_char`'s, but a symbol held as an atom is `a`
+/// (read as `i`), so its sketches count it by its text (decision 0742) in the relation's own layout.
+fn rel_line_types<'t>(inputs: &Inputs, types: impl IntoIterator<Item = &'t str>) -> String {
+    types.into_iter().map(|t| if t == "sym" && inputs.atoms.is_some() { 'a' } else { sym_char(inputs, t) }).collect()
+}
+
 /// A plan's step strings, which say whether a replan changed it.
 /// A stratum's name in the profile: its relations, cut at 80 characters.
 /// The kind of literal the native set engine has no step for, as the profile groups SQLite's fallbacks: an
@@ -3370,10 +3376,7 @@ impl<'a> Run<'a, '_> {
         let h = scc.iter().next().expect("a relation");
         let ri: BTreeMap<String, usize> = scc.iter().enumerate().map(|(i, r)| (r.to_owned(), i)).collect();
         let native_rels = self.native_rels.clone();
-        let types: BTreeMap<String, String> = scc.iter().map(|r| (r.to_owned(), pf.types(r).iter().map(|t| sym_char(&self.model.inputs, t)).collect())).collect();
-        for r in scc.iter() {
-            super::native::setfix::note_symbol_columns(r, pf.types(r).iter().map(|t| *t == "sym"));
-        }
+        let types: BTreeMap<String, String> = scc.iter().map(|r| (r.to_owned(), rel_line_types(&self.model.inputs, pf.types(r).iter().copied()))).collect();
         let bodies: Vec<Body<'_>> = rules.iter().map(|&r| vs.at(r)).collect();
         let mut wanted = BTreeSet::new();
         self.model.wants(bodies.iter().map(|b| (b, None)), &mut wanted);
@@ -4106,10 +4109,9 @@ impl<'a> Run<'a, '_> {
             kept
         };
         let typed: HashMap<String, String> = rels.iter().map(|r| ((*r).to_owned(), f.types(r).iter().map(|t| sym_char(&self.model.inputs, t)).collect::<String>())).collect();
-        for r in rels.iter() {
-            super::native::setfix::note_symbol_columns(r, f.types(r).iter().map(|t| *t == "sym"));
-        }
         let types = |r: &str| typed[r].clone();
+        let line_typed: HashMap<String, String> = rels.iter().map(|r| ((*r).to_owned(), rel_line_types(&self.model.inputs, f.types(r).iter().copied()))).collect();
+        let line_types = |r: &str| line_typed[r].clone();
         // Nothing left to run (every rule joined an empty relation, and no relation of the stratum has facts): the
         // stratum's relations are held with no rows, and no component is specified or opened. A relation with facts
         // (`d("a"). d(y) :- d(x), e(x, y).` with `e` empty) holds its facts, which the component seeds.
@@ -4312,12 +4314,12 @@ impl<'a> Run<'a, '_> {
             if f.produced(r) && self.inputs.contains(r) {
                 let cols = (0..f.width(r)).map(|c| self.model.col(r, c)).collect::<Vec<_>>().join(", ");
                 let sql = format!("SELECT {cols} FROM {}", self.model.relation(pf, r, false).render());
-                rel_lines.push(SpecLine::Rel { name: (*r).to_owned(), types: types(r), start: Start::From(sql) });
+                rel_lines.push(SpecLine::Rel { name: (*r).to_owned(), types: line_types(r), start: Start::From(sql) });
             } else if let Some((_, x, g, _)) = based.as_ref().filter(|b| b.0 == **r) {
-                rel_lines.push(SpecLine::Rel { name: (*r).to_owned(), types: types(r), start: Start::Base { old: x.clone(), gone: g.clone(), seeded: sql_seeded.contains(*r) } });
+                rel_lines.push(SpecLine::Rel { name: (*r).to_owned(), types: line_types(r), start: Start::Base { old: x.clone(), gone: g.clone(), seeded: sql_seeded.contains(*r) } });
             } else {
                 let empty = !f.has_facts(r) && !sql_seeded.contains(*r);
-                rel_lines.push(SpecLine::Rel { name: (*r).to_owned(), types: types(r), start: if empty { Start::Empty } else { Start::Rows } });
+                rel_lines.push(SpecLine::Rel { name: (*r).to_owned(), types: line_types(r), start: if empty { Start::Empty } else { Start::Rows } });
             }
         }
         // A lattice relation's key and join, after the relations (decision 0124).
@@ -5969,8 +5971,7 @@ impl<'a> Run<'a, '_> {
             })
         };
         let tables: HashMap<String, (String, String)> = rels.iter().map(|r| ((*r).to_owned(), (format!("sfx_f_{r}"), format!("sfx_d_{r}")))).collect();
-        let types = |r: &str| fields.types(r).iter().map(|t| sym_char(&self.model.inputs, t)).collect::<String>();
-        let mut lines: Vec<SpecLine> = rels.iter().map(|r| SpecLine::Rel { name: (*r).to_owned(), types: types(r), start: Start::Rows }).collect();
+        let mut lines: Vec<SpecLine> = rels.iter().map(|r| SpecLine::Rel { name: (*r).to_owned(), types: rel_line_types(&self.model.inputs, fields.types(r).iter().copied()), start: Start::Rows }).collect();
         // Each edge table: its name, its width, the plan of the rest that fills it, and the rest as a version.
         let mut edges: Vec<(String, usize, Vec<Step>, Arc<Version>)> = Vec::new();
         let mut probes: Vec<(RuleKey, Vec<Step>, usize, usize)> = Vec::new();
@@ -8397,7 +8398,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                         }
                     }
                     if native.contains("program") {
-                        specs.extend(run.seed_specs(scc, &rules));
+                        specs.extend(ahead_of(&sccs, j, || run.seed_specs(scc, &rules)));
                     }
                 }
                 // What the level's strata wait for (decision 0730), built now, beside each other: the loop runs them
@@ -10846,6 +10847,57 @@ mod ordered_tests {
         let ((), m1) = in_view(&v1, || ());
         ordered.file(m1);
         assert!(in_view(&ordered.next_view(), noted).0, "chunk 2 begins with chunk 0's");
+    }
+
+    /// Decision 0742 §3: what the run writes outside every chunk while its chunks evaluate (a fixpoint beside them, a
+    /// phase's own run) is the run's at once, but no chunk begins from it: a chunk begins from the run's as the chunks
+    /// began and the chunks filed before its window, whatever the run wrote meanwhile at its threads' times. A plan the
+    /// run had as the chunks began is read as it was then, whatever the run learns of it in place.
+    #[test]
+    fn a_chunk_begins_from_the_filed_chunks_never_from_the_runs_writes_beside_them() {
+        let _own = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::profile::Shared::new());
+        let _plans = KeepPlans::start();
+        let order = [Step { at: 0, mode: None }, Step { at: 1, mode: None }];
+        let kept: Kept = (order.to_vec().into(), 1.0, None, 1.0, None, None);
+        with_plans(|p| plans_put(p.expect("a corpus run's plans"), 0x0742_0000, kept.clone()));
+        let mut ordered = OrderedPlans::begin(2).expect("a corpus run's plans");
+        let (chunk, beside): (PlanKey, PlanKey) = (0x0742_0001, 0x0742_0002);
+        let noted = |key: PlanKey| move || joins::note(&key).is_some();
+        let ran = || plans_get(&0x0742_0000).and_then(|k| k.5);
+        let (v0, v1) = (ordered.next_view(), ordered.next_view());
+        let ((), m0) = in_view(&v0, || joins::put_tried(chunk, 7, &order, 3.0));
+        // The run's own, beside the chunks: a note, a plan, what a kept plan's line did.
+        joins::put_tried(beside, 7, &order, 3.0);
+        with_plans(|p| plans_put(p.expect("a corpus run's plans"), beside, kept.clone()));
+        plans_learnt(&0x0742_0000, Learnt::Ran(5.0));
+        assert!(noted(beside)() && plans_get(&beside).is_some() && ran() == Some(5.0), "the run's at once");
+        ordered.file(m0);
+        let ((), m1) = in_view(&v1, || ());
+        ordered.file(m1);
+        let v2 = ordered.next_view();
+        assert!(in_view(&v2, noted(chunk)).0, "chunk 2 begins with chunk 0's");
+        assert!(!in_view(&v2, noted(beside)).0, "not with the run's note beside the chunks");
+        assert!(in_view(&v2, || plans_get(&beside)).0.is_none(), "nor its plan");
+        assert_eq!(in_view(&v2, ran).0, None, "a plan the run had is read as it was as the chunks began");
+        assert!(noted(chunk)() && noted(beside)(), "the run's holds both");
+    }
+
+    /// Decision 0742 §3: a chunk's critical path reads the lines its own strata ran, never those of a chunk beside it
+    /// (one log for the run had whichever chunk ended first take every chunk's lines); outside the chunks, the run's.
+    #[test]
+    fn a_chunk_takes_the_lines_its_strata_ran_never_a_neighbours() {
+        let _own = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::profile::Shared::new());
+        let _plans = KeepPlans::start();
+        let mut ordered = OrderedPlans::begin(2).expect("a corpus run's plans");
+        let line = |key: PlanKey| joins::LineRun { stratum: "s".into(), key, work: 10.0, ..Default::default() };
+        let keys = |l: Vec<joins::LineRun>| l.iter().map(|l| l.key).collect::<Vec<_>>();
+        let (v0, v1) = (ordered.next_view(), ordered.next_view());
+        in_view(&v0, || in_stratum_view((7, 0), &[], || lines_push(vec![line(1)])));
+        in_view(&v1, || lines_push(vec![line(2)]));
+        lines_push(vec![line(3)]);
+        assert_eq!(keys(in_view(&v1, lines_take).0), vec![2], "chunk 1 ended first: its own line alone");
+        assert_eq!(keys(in_view(&v0, lines_take).0), vec![1], "chunk 0's, its stratum's");
+        assert_eq!(keys(lines_take()), vec![3], "the run's");
     }
 
     /// Decision 0478 step 7: a device stage's growth (rows out per row in, which sizes its next run's space) is read as

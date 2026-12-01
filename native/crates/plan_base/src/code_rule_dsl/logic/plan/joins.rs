@@ -379,12 +379,33 @@ pub fn file_ops(mut ops: Vec<Op>) {
     if ops.is_empty() {
         return;
     }
-    ops.sort_by(|a, b| a.key().cmp(&b.key()).then_with(|| a.within(b)));
+    filing_order(&mut ops);
     let held = joins();
     let mut m = held.memo.write();
     for op in &ops {
         op.apply(&mut m);
     }
+}
+
+/// A chunk's writes in the order they are filed: each line's in the order it wrote them, the lines by key.
+fn filing_order(ops: &mut [Op]) {
+    ops.sort_by(|a, b| a.key().cmp(&b.key()).then_with(|| a.within(b)));
+}
+
+/// Decision 0742 §3: the memo `at` with a chunk's writes `ops` filed over it, as `file_ops` files them into the run's:
+/// the memo the chunks after it begin from, made of the filed chunks' writes alone (what the run wrote outside every
+/// chunk meanwhile, at its threads' times, is not in it). Where it wrote nothing, `at` itself.
+pub fn memo_filed(at: &Arc<Memo>, ops: &[Op]) -> Arc<Memo> {
+    if ops.is_empty() {
+        return Arc::clone(at);
+    }
+    let mut ops = ops.to_vec();
+    filing_order(&mut ops);
+    let mut memo = Memo::clone(at);
+    for op in &ops {
+        op.apply(&mut memo);
+    }
+    Arc::new(memo)
 }
 
 /// The memo of the chunk whose planning runs here (Q261): its view's, in the run's kept plans (`super::KeptPlans`).
