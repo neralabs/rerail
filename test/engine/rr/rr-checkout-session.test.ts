@@ -342,8 +342,9 @@ describe("a checkout's resident .rerail session", () => {
   it("ends the least recently used session not checking once the resident sessions pass their memory budget together, never one checking", async () => {
     const memory = new ResidentMemory(() => 10);
     const fakes = [fakeSession(), fakeSession(), fakeSession()];
-    const [a, b, c] = fakes.map((fake, index) => checkout(fake, memory, `/checkout-${index}`));
-    for (const { shared } of [a, b, c]) shared.warm(RULES);
+    const checkouts = fakes.map((fake, index) => checkout(fake, memory, `/checkout-${index}`));
+    const [a, b, c] = checkouts;
+    for (const { shared } of checkouts) shared.warm(RULES);
     await settle();
     for (const fake of fakes) fake.runs[0]!.end(completed([]));
     await settle();
@@ -368,8 +369,9 @@ describe("a checkout's resident .rerail session", () => {
   it("starts a session the memory budget ended again at a rules load where what it held fits", async () => {
     const memory = new ResidentMemory(() => 10);
     const fakes = [fakeSession(), fakeSession()];
-    const [a, b] = fakes.map((fake, index) => checkout(fake, memory, `/checkout-${index}`));
-    for (const { shared } of [a, b]) shared.warm(RULES);
+    const checkouts = fakes.map((fake, index) => checkout(fake, memory, `/checkout-${index}`));
+    const [a, b] = checkouts;
+    for (const { shared } of checkouts) shared.warm(RULES);
     await settle();
     for (const fake of fakes) fake.runs[0]!.end(completed([]));
     await settle();
