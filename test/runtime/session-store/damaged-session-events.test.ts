@@ -92,8 +92,8 @@ describe("a session event whose stored text does not read", () => {
     const logged = spyOnStderr();
     const sessions = reader(path);
 
-    expect(sessions.hud("session-a")).toEqual({ activeRuleCount: null, steeringCount: 3, overlays: [], awaitingApproval: null });
-    expect(sessions.hud("session-a")).toEqual({ activeRuleCount: null, steeringCount: 3, overlays: [], awaitingApproval: null });
+    expect(sessions.hud("session-a")).toEqual({ activeRuleCount: null, steeringCount: 3, overlays: [] });
+    expect(sessions.hud("session-a")).toEqual({ activeRuleCount: null, steeringCount: 3, overlays: [] });
     expect(sessions.hud("session-b").steeringCount).toBe(1);
     expect(namingLines(logged(), "session-a", coverage)).toHaveLength(1);
   });
@@ -104,7 +104,7 @@ describe("a session event whose stored text does not read", () => {
     damage(path, "session-a", coverage, text => JSON.stringify({ ...JSON.parse(text) as object, ownerCheckoutPaths: "not a list" }));
     const logged = spyOnStderr();
 
-    expect(reader(path).hud("session-a")).toEqual({ activeRuleCount: null, steeringCount: 3, overlays: [], awaitingApproval: null });
+    expect(reader(path).hud("session-a")).toEqual({ activeRuleCount: null, steeringCount: 3, overlays: [] });
     expect(namingLines(logged(), "session-a", coverage)).toHaveLength(1);
   });
 
