@@ -292,9 +292,10 @@ fn reported(dir: &std::path::Path, root: &std::path::Path, suppressions: &super:
     Ok((kept, dropped))
 }
 
-/// A finding's row as its JSON object: `policy`, `clause`, `code`, `path`, `line`, `at`, `tag` (`null` for none),
-/// `message`, and `parameters` by name. Each value as its column holds it: a text a string, an integer or a node a
-/// number (a node's value as the run held it), NULL `null`. Nothing is parsed.
+/// A finding's row as its JSON object: `policy`, `clause`, `code`, `path`, `line`, `at`, `message`, `col` (the `at`'s
+/// byte column in its line, 0 for a place), `tag` (`null` for none), and `parameters` by name. Each value as its column
+/// holds it: a text a string, an integer or a node a number (a node's value as the run held it), NULL `null`. Nothing
+/// is parsed.
 fn diagnostic(row: &crate::code_rule_dsl::logic::plan::output::Row<'_>) -> Result<serde_json::Value, String> {
     use crate::code_rule_dsl::logic::plan::output::Value;
     let value = |c: usize| -> serde_json::Value {

@@ -359,6 +359,43 @@ fn a_finding_at_a_match_groups_span_starts_at_its_column() {
     assert_eq!(spans_and_fixes(&result, text), expected, "{result:#}");
 }
 
+/// Declarations of several kinds on one line, each a finding whose message names its keyword.
+const KEYWORDS: &str = "var a; var b; let c; let d; const e = 1; const f = 2;\n";
+
+/// A policy reporting each declaration of `KEYWORDS` at `at` (`loc`: its keyword's `match` group span; `node`: the
+/// declaration), its message naming the keyword.
+fn keyword_policy(at: &str) -> String {
+    let head = if at == "loc" { "t" } else { "d" };
+    format!(".policy \"rr-host-keyword-{at}\" revision 1\n.language typescript\n.mode log\n\
+             .violation Kw(at: {at}, k: symbol) \"a '{{k}}' statement\"\n\
+             Kw({head}, k) :- (kind(d, \"variable_declaration\") ; kind(d, \"lexical_declaration\")),\n    \
+             match(\"(?s)(?<t>[a-z]+)\\\\b.*\", d), text(t, k).\n")
+}
+
+/// Each finding's span belongs to its message, as their rows pair them: several findings of a `.violation` on one
+/// line, their messages naming their own keyword, at a `match` group's span (placed at their line, then at the
+/// column of their row in the `violation` index) and at a node.
+#[test]
+fn each_findings_span_is_the_one_of_its_message() {
+    let root = folder("rr-host-keyword", &[("a.ts", KEYWORDS)]);
+    let rules = folder("rr-host-keyword-rules", &[("loc.rerail", &keyword_policy("loc")), ("node.rerail", &keyword_policy("node"))]);
+    let result = run_over(&root, &[rules.join("loc.rerail"), rules.join("node.rerail")]);
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let found = |policy: &str| -> Vec<(i64, String)> {
+        let of = result["findings"].as_array().unwrap().iter().filter(|f| f["policy"] == policy);
+        let mut found: Vec<(i64, String)> = of.map(|f| (f["span"]["startColumn"].as_i64().unwrap(), f["message"].as_str().unwrap().to_owned())).collect();
+        found.sort();
+        found
+    };
+    let keywords = ["var a", "var b", "let c", "let d", "const e", "const f"];
+    let expected: Vec<(i64, String)> = keywords
+        .iter()
+        .map(|k| (i64::try_from(byte_offset(KEYWORDS, k)).unwrap(), format!("a '{}' statement", k.split(' ').next().unwrap())))
+        .collect();
+    assert_eq!(found("rr-host-keyword-loc"), expected, "at: loc: {result:#}");
+    assert_eq!(found("rr-host-keyword-node"), expected, "at: node: {result:#}");
+}
+
 /// A library whose text relation is `extensible`, and the look-alike `q`s of its words, at match spans in a word's span.
 const LOOK: &str = ".decl look_text(t: loc) extensible
 .decl look_word(t: loc, w: span)

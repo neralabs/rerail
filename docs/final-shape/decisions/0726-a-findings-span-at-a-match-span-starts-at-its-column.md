@@ -15,7 +15,8 @@ packs shipping their `.rerail` translations (decision 0722) the conformance chec
 positive at column 1 beside a miss at the right column.
 
 The run knows the column: every finding in a file has its row in the `violation` index, an output of every run
-(`rr::lower`), whose `col` is the `at`'s 0-based byte column in its line, read by the run from its own `col` rows.
+(`rr::lower`), whose `col` is the `at`'s 0-based byte column in its line, read by the run from its own `col` rows. Each
+finding's own row (its relation's, `rr::lower::findings`) holds the same column beside its message.
 
 The same check showed a second difference: a Python type string that is no plain copy of its text (escaped, or a
 concatenation, `x: "Li" "st[str]"`) was a guest whose nodes were mapped into the string's pieces (decision 0058 §3),
@@ -25,24 +26,27 @@ places every node of it at the whole string; the JSON originals did the same.
 ## Decision
 
 1. **A finding placed at its line takes the run's column.** After the findings' spans are read, each finding whose span
-   is its line's text (its `at` names no node the reader can place) starts at the column the `violation` index gives
-   it: its line's text from that byte on, its end the line's end, as before.
-2. **The index pairs by identity.** The index keys a finding by its policy, clause, code, path and line, a set of
-   columns. Of a key's columns, those no finding of the key placed at its node starts at go to its findings placed at
-   their line, both in order (a group's spans are numbered along the text). Where they do not pair one to one, the
-   line's text stays.
+   is its line's text (its `at` names no node the reader can place) starts at the column the run gave its `at`: its
+   line's text from that byte on, its end the line's end, as before.
+2. **A finding takes its own row's column.** The column is read from the finding's own row (`col`, after `message`),
+   where the run read it beside its `at`, line and message: a reader never pairs findings with columns by order. A
+   first build read the columns from the `violation` index, which keys a finding by its policy, clause, code, path and
+   line only, and gave a key's columns to its findings in the order of their `at`s; a group's spans are not numbered
+   along the text (one pattern matched over several nodes), so findings of one line took each other's columns, each
+   message beside another finding's place. A place's row and a tool call's have column 0.
 3. **Nothing else moves.** A finding placed at its node (of the file or a guest, decision 0725) keeps its span; a
    finding at a `@place`, whose column is 0, keeps its line's.
 4. **A complex type string stands whole.** A guest in the `annotation` grammar whose text is no plain copy of its
    string stands at the whole string (`Placement::At`), every node of it, in the run and when the reader makes it
    again (`guests::annotation_place`). A plain one is copied, as before; other grammars' strings keep their map.
 
-The run's image is left as it is: the index is already written by every run, memo hits included, so no recording is
-needed (0725's record serves guests, which the reader must make again; a column needs no making).
+The run's image is left as it is: the column is a column of the finding's row, written by every run, memo hits
+included, so no recording is needed (0725's record serves guests, which the reader must make again; a column needs no
+making).
 
 ## Consequences
 
 - A finding at a regex group, a keyword token among them, is placed at the token, as the JSON original placed it.
 - A rule needs no stored token (`.stored`) or `token_before` work-around to report a keyword's column in the product.
 - A finding in an escaped or concatenated type string is at the string, as Ruff reports it.
-- The span's end is still its line's end: the index gives no end column.
+- The span's end is still its line's end: the run gives no end column.
