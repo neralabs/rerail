@@ -279,6 +279,17 @@ describe("scrubValue", () => {
     expect(scrubbed.text).toMatch(/^\[redacted:github-token:/u);
   });
 
+  it("scrubs an object's and a map's keys as it scrubs strings, keeping the value under each key", () => {
+    const payload = { input: { grants: { [GITHUB_PAT_CLASSIC]: "read", admin: "write" } }, scopes: new Map([[GITLAB, ["api"]]]) };
+    expect(scrubValue(payload)).toEqual({
+      input: { grants: { [`[redacted:github-token:${hash(GITHUB_PAT_CLASSIC)}]`]: "read", admin: "write" } },
+      scopes: new Map([[`[redacted:gitlab-token:${hash(GITLAB)}]`, ["api"]]]),
+    });
+    expect(Object.keys(payload.input.grants)).toEqual([GITHUB_PAT_CLASSIC, "admin"]);
+    const clean = { grants: { read: "all" }, scopes: new Map([["api", 1]]) };
+    expect(scrubValue(clean)).toBe(clean);
+  });
+
   it("keeps an own __proto__ key a key", () => {
     const parsed = JSON.parse(`{"__proto__": {"note": "${GITHUB_PAT_CLASSIC}"}}`) as Record<string, unknown>;
     const scrubbed = scrubValue(parsed);
