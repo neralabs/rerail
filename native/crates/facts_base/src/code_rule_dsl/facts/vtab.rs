@@ -99,11 +99,12 @@ pub struct KindTableAt {
     pub dir_at: u64,
 }
 
-/// A view the host reads where it lies (`Source::host_view`, decision 0724): its batch's views' directory at its host
-/// address, its read's kind (1 + its place in `rerail_reads::views::VIEWS`), its rows, and what keeps the directory.
+/// A view the host reads where it lies (`Source::host_view`, decision 0724): its batch's views' directory by its
+/// reference (decision 0749: the batch's block's descriptor and the directory's offset, resolved through the host's
+/// table), its read's kind (1 + its place in `rerail_reads::views::VIEWS`), its rows, and what keeps the directory.
 /// The join classes read its rows' columns through it (`rerail_reads::dir_reads::Rows`), no row made.
 pub struct HostView {
-    pub dir: u64,
+    pub dir: rerail_blocks::descriptor::Ref,
     pub kind: u32,
     pub rows: usize,
     pub keep: Arc<dyn std::any::Any + Send + Sync>,

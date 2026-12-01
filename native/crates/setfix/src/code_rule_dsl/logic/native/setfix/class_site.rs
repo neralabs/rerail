@@ -139,8 +139,8 @@ impl<'a> Data<'a> {
             return Data::Block(v, Rc::new(b));
         }
         if let Some(h) = v.src.host_view().filter(|h| h.rows == n)
-            // SAFETY: the directory at its host address, its batch held by `keep` while the rows are read; its homes'
-            // references resolved through the host's table (decision 0740).
+            // SAFETY: the directory by its reference, its batch held by `keep` while the rows are read; it and its
+            // homes resolved through the host's table (decisions 0740, 0749).
             && let Some(rows) = unsafe { rerail_reads::dir_reads::Rows::new(rerail_blocks::descriptor::host_table().cast(), h.dir, h.kind) }
         {
             counted(super::CLASS_TAPE);

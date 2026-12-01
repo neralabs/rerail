@@ -143,17 +143,19 @@ pub struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    /// View `kind`'s (its read's kind: 1 + its place in `views::VIEWS`) rows of directory `dir` (its host address),
-    /// its homes resolved through the host's table of bases `b` (`rerail_blocks::descriptor::host_table`). None for a
-    /// kind of no view here (a placed view's, whose rows past its directory's are a relation's).
+    /// View `kind`'s (its read's kind: 1 + its place in `views::VIEWS`) rows of the directory `dir` names (its
+    /// reference, decision 0749: its block's descriptor and its offset there), it and its homes resolved through the
+    /// host's table of bases `b` (`rerail_blocks::descriptor::host_table`). None for a kind of no view here (a placed
+    /// view's, whose rows past its directory's are a relation's), or no directory.
     ///
     /// # Safety
-    /// `dir` is a views' directory at its host address, its batch held while this lives; `b` the host's table.
+    /// `dir` names a views' directory, its batch held while this lives; `b` the host's table.
     pub unsafe fn new(b: *const *mut u8, dir: u64, kind: u32) -> Option<Rows<'a>> {
         if kind == 0 || kind > LAST_VIEW + 1 || dir == 0 {
             return None;
         }
-        Some(Rows { b, d: dir as *const ViewDir, k: kind - 1, found: core::cell::RefCell::new((u32::MAX, None, crate::units::UnitWalk::new())) })
+        let d = (*b.add((dir >> 32) as usize)).cast_const().wrapping_add(dir as u32 as usize).cast::<ViewDir>();
+        Some(Rows { b, d, k: kind - 1, found: core::cell::RefCell::new((u32::MAX, None, crate::units::UnitWalk::new())) })
     }
 
     /// Row `r`'s column `c` (the view's own column, the source's numbering).
