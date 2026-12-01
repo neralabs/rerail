@@ -2911,6 +2911,24 @@ typedef struct Dedup { uint32_t cap; uint32_t in_slot; uint32_t out_slot; uint32
 UKL_STATIC_ASSERT(sizeof(Dedup) == 128, "Dedup: size");
 typedef JSPACE const Dedup* DedupP;
 
+// A head's key (`dedup_key_one` says its words): a sorted dedup's, a held bitmap's, a set's map's packed keys'.
+typedef struct HeadKeyP { uint32_t reserved; uint32_t nparts; uint32_t rank_shift; uint32_t rank; uint32_t part[16][4]; uint32_t total; uint32_t odd; uint32_t pad[2]; } HeadKeyP;
+UKL_STATIC_ASSERT(sizeof(HeadKeyP) == 288, "HeadKeyP: size");
+
+// A row's index among every row its key's bounds allow (a held bitmap's): its parts less their least, end to end, no
+// tag. `vals` its value in each column of the key's.
+UKL_INLINE uint64_t held_index(JSPACE const HeadKeyP* p, UKL_PRIVATE const uint64_t* vals)
+{
+    uint64_t x = 0ul;
+    for (uint32_t i = 0u; i < p->nparts && i < 16u; i++) {
+        uint32_t w = p->part[i][1];
+        if (w == 0u || w >= 64u) continue;
+        uint64_t base = (uint64_t)p->part[i][2] | ((uint64_t)p->part[i][3] << 32);
+        x = (x << w) | (vals[p->part[i][0]] - base);
+    }
+    return x;
+}
+
 UKL_INLINE bool same_row(DedupP d, Longs T, uint32_t a, uint32_t b) {
     for (uint32_t c = 0; c < d->ncols && c < 16; c++) if (T[(uint64_t)d->cols[c] * d->cap + a] != T[(uint64_t)d->cols[c] * d->cap + b]) return false;
     return true;
@@ -2949,9 +2967,145 @@ UKL_INLINE uint32_t fingerprint(uint64_t h) {
     return (uint32_t)(h >> 32);
 }
 
-// Thread `t` clears places 4t to 4t + 3: the rows' count and 4 threads cover the places (`dedup_mask`).
-UKL_LARGE void dedup_clear_one(JSPACE uint32_t* P, JSPACE const uint32_t* totals, DedupP d, uint32_t t)
+// A set's map's codec (decision 0747, step 3; a dedup's `sorted` bits 4 on, a set job's `LatP::level`): how a row is
+// kept in a place, `set_slot` words a place, an empty place all 0.
+// - SET_IDFP: [its row + 1, its row hash's high half]: placed by its high half (a growth reads no other word), a row
+//   read where the halves are equal;
+// - SET_P32: [its packed key | SET_HIGH] (`set_pack`, 31 bits at most);
+// - SET_P64: [its packed key's low half, its high half | SET_HIGH] (63 bits at most).
+// A packed key holds its row whole: equal keys are equal rows, and no row is read. Its row hash is its key's
+// (`set_key_bits_hash`), placed by its low half. A place is taken by a compare-and-swap of the word never 0 where it is
+// held (an IdFp's first, a packed key's high one): a phase places distinct rows, so a place taken is passed by, and the
+// other word written after its readers' phase cannot come before.
+#define SET_IDFP 0u
+#define SET_P32 1u
+#define SET_P64 2u
+#define SET_HIGH 0x80000000u
+UKL_INLINE uint32_t set_slot(uint32_t codec) { return codec == SET_P32 ? 1u : 2u; }
+UKL_INLINE uint32_t dedup_codec(DedupP d) { return (d->sorted >> 4) & 15u; }
+
+// A dedup's method (its `sorted` word's bits 0..4, decision 0747, step 5: the host's selector's): 0 a claim of places,
+// 1 sorted keys, 2 parts by hash (the CPU's), and two that claim nothing, their hashes kept for their held probe and
+// their placing: `DEDUP_PROVEN`, every candidate its key's first (each rule's rows distinct and one rule into its
+// head, `setfix::device::makes_distinct_rows`); `DEDUP_ONE`, its first candidate alone (every row the same: a head of
+// constants).
+#define DEDUP_PROVEN 3u
+#define DEDUP_ONE 4u
+// A held map's read behind its held filter (`dedup::Filtered`, decision 0747 step 6): the host's choice, where its
+// map is far past a core's cache; in its word's bit 8, past its codec.
+#define DEDUP_FILTERED 256u
+UKL_INLINE uint32_t dedup_method(DedupP d) { return d->sorted & 15u; }
+
+// A row's packed key (`SET_P32`, `SET_P64`): `held_index` of its values in the dedup's columns.
+UKL_INLINE uint64_t set_pack(DedupP d, Longs T, JSPACE const HeadKeyP* p, uint32_t x)
 {
+    uint64_t vals[8];
+    for (uint32_t c = 0; c < d->ncols && c < 8; c++) vals[c] = (uint64_t)T[(uint64_t)d->cols[c] * d->cap + x];
+    return held_index(p, vals);
+}
+
+// A packed key's row hash: `bloom::key` of it, one value.
+UKL_INLINE uint64_t set_key_bits_hash(uint64_t k) {
+    return clif_bloom_hash((JSPACE const uint8_t*)0, 0ul, k);
+}
+
+// A set's dedup's row hash: its columns' (`row_key_hash`), or its packed key's.
+UKL_INLINE uint64_t set_row_hash(DedupP d, Longs T, JSPACE const HeadKeyP* p, uint32_t x) {
+    return dedup_codec(d) == SET_IDFP ? row_key_hash(d, T, x) : set_key_bits_hash(set_pack(d, T, p, x));
+}
+
+// A dedup's statistics (decision 0747, `Words::stats`, the Rust's `dedup::ST_*`): its round's held hits; its last
+// round's rows in, firsts, held hits, kept; its round's rows its held filter may hold, and its last round's; its rounds;
+// whether its hash pass keeps registers; its held filter's words; its batch's HyperLogLog registers (`Sketch`'s format,
+// a word each); its held filter (`bloom`'s format, two words a filter word).
+#define ST_HELD 0u
+#define ST_LAST 1u
+#define ST_MAY 5u
+#define ST_LAST_MAY 6u
+#define ST_ROUNDS 7u
+#define ST_HASHED 8u
+#define ST_HFW 9u
+// Its keys sampled by their hash (`sampled`): 1 in 2^ST_SAMPLE (0: every key).
+#define ST_SAMPLE 10u
+#define ST_REG 12u
+#define ST_HF 268u
+
+// A key's filter mask (`rerail_blocks::bloom::mask`): five bits, from 6-bit fields of its hash's low half.
+UKL_INLINE uint64_t filter_mask(uint32_t lo)
+{
+    uint64_t m = 0ul;
+    for (uint32_t i = 0u; i < 5u; i++) m |= 1ul << ((lo >> (6u * i)) & 63u);
+    return m;
+}
+
+// A key of hash `(lo, hi)` added to filter `F` of `words` words (`rerail_blocks::bloom::place`: its word from the high
+// half), each 32-bit half by an atomic or where a bit is not set yet.
+UKL_INLINE void filter_add(JSPACE uint32_t* F, uint32_t words, uint32_t lo, uint32_t hi)
+{
+    uint32_t w = hi & (words - 1u);
+    uint64_t m = filter_mask(lo);
+    uint32_t a = (uint32_t)m, b = (uint32_t)(m >> 32);
+    if (a != 0u && (F[2u * w] & a) != a) ukl_atomic_or(&F[2u * w], a);
+    if (b != 0u && (F[2u * w + 1u] & b) != b) ukl_atomic_or(&F[2u * w + 1u], b);
+}
+
+// Whether filter `F` may hold the key of hash `(lo, hi)`.
+UKL_INLINE bool filter_may(JSPACE const uint32_t* F, uint32_t words, uint32_t lo, uint32_t hi)
+{
+    uint32_t w = hi & (words - 1u);
+    uint64_t m = filter_mask(lo);
+    uint32_t a = (uint32_t)m, b = (uint32_t)(m >> 32);
+    return (F[2u * w] & a) == a && (F[2u * w + 1u] & b) == b;
+}
+
+// Whether a key of hash low half `lo` is in its statistics' sample (`ST_SAMPLE`): its top bits 0.
+UKL_INLINE bool sampled(JSPACE const uint32_t* st, uint32_t lo)
+{
+    uint32_t s = st[ST_SAMPLE];
+    return s == 0u || (lo >> (32u - s)) == 0u;
+}
+
+// Its held filter's words (none: 0).
+UKL_INLINE JSPACE uint32_t* held_filter(JSPACE uint32_t* st)
+{
+    return st + ST_HF;
+}
+
+// A key's HyperLogLog register raised to its rank (`Sketch::add_counted`): its hash's top byte, and its leading zeros
+// past it.
+UKL_INLINE void hll_add(JSPACE uint32_t* st, uint32_t lo, uint32_t hi)
+{
+    uint64_t h = (uint64_t)lo | ((uint64_t)hi << 32);
+    uint32_t r = hi >> 24, rho = ukl_clz64((h << 8) | 0x80ul) + 1u;
+    if (st[ST_REG + r] < rho) ukl_atomic_max(&st[ST_REG + r], rho);
+}
+
+// Its round's numbers kept as its last (its scatter's first thread, its mark done); its round's emptied. A round of no
+// rows (a fixpoint's last) tells its next nothing: counted, its last kept.
+UKL_INLINE void dedup_end_round(JSPACE uint32_t* st, uint32_t n, uint32_t kept)
+{
+    st[ST_ROUNDS] = st[ST_ROUNDS] + 1u;
+    if (n == 0u) return;
+    uint32_t held = st[ST_HELD];
+    st[ST_LAST] = n;
+    st[ST_LAST + 1u] = kept + held;
+    st[ST_LAST + 2u] = held;
+    st[ST_LAST + 3u] = kept;
+    st[ST_LAST_MAY] = st[ST_MAY];
+    st[ST_HELD] = 0u;
+    st[ST_MAY] = 0u;
+}
+
+// Thread `t` clears places 4t to 4t + 3: the rows' count and 4 threads cover the places (`dedup_mask`); and its
+// statistics' register `t`, and on by its threads (its rows and 4), where its hash pass keeps them and it has rows.
+UKL_LARGE void dedup_clear_one(JSPACE uint32_t* P, JSPACE const uint32_t* totals, JSPACE uint32_t* st, DedupP d, uint32_t t)
+{
+    uint32_t rows = ukl_min(totals[d->in_slot], d->cap), step = rows + 4u;
+    if (rows != 0u && st[ST_HASHED] != 0u && t < step) {
+        for (uint32_t r = t; r < 256u; r += step) st[ST_REG + r] = 0u;
+    }
+    // A method that claims no places clears none.
+    if (dedup_method(d) >= DEDUP_PROVEN) return;
     uint32_t mask = dedup_mask(totals, d);
     for (uint32_t k = 0; k < 4u; k++) {
         uint64_t i = 4ul * (uint64_t)t + k;
@@ -2959,15 +3113,21 @@ UKL_LARGE void dedup_clear_one(JSPACE uint32_t* P, JSPACE const uint32_t* totals
     }
 }
 
-UKL_LARGE void dedup_claim_one(Longs T, JSPACE const uint32_t* totals, JSPACE uint32_t* P, DedupP d, uint32_t x)
+UKL_LARGE void dedup_claim_one(Longs T, JSPACE const uint32_t* totals, JSPACE uint32_t* P, JSPACE uint32_t* st, JSPACE const HeadKeyP* hk, DedupP d, uint32_t x)
 {
     uint32_t n = ukl_min(totals[d->in_slot], d->cap);
     if (x >= n) return;
     uint32_t mask = dedup_mask(totals, d);
     // Its hash kept, past its places and its rows' places (its mark's, its placing's): low halves, then high.
-    uint64_t h = row_key_hash(d, T, x);
+    uint64_t h = set_row_hash(d, T, hk, x);
     P[2u * d->places + x] = (uint32_t)h;
     P[3u * d->places + x] = fingerprint(h);
+    // The hash pass's estimates: its batch's registers, and its rows its held filter may hold.
+    if (st[ST_HASHED] != 0u && sampled(st, (uint32_t)h)) {
+        hll_add(st, (uint32_t)h, fingerprint(h));
+        if (st[ST_HFW] != 0u && filter_may(held_filter(st), st[ST_HFW], (uint32_t)h, fingerprint(h))) ukl_atomic_add(&st[ST_MAY], 1u);
+    }
+    if (dedup_method(d) >= DEDUP_PROVEN) return;
     uint32_t at = (uint32_t)h & mask;
     // Bounded: a place at a time.
     for (uint32_t k = 0; k <= mask; k++) {
@@ -2979,55 +3139,103 @@ UKL_LARGE void dedup_claim_one(Longs T, JSPACE const uint32_t* totals, JSPACE ui
     P[d->places + x] = NONE;
 }
 
-// Whether the relation holds row `x` (`Dedup::seen`): its map's place for the row's key, and on, until an empty one; a
-// place's row read only where its fingerprint is the row's. Its hash as its claim kept it (`P`).
-UKL_INLINE bool dedup_held(Longs T, JSPACE const uint32_t* P, JSPACE const uint8_t* R, JSPACE const uint8_t* HB, DedupP d, uint32_t x)
+// A row's home place in a set's map of `mask + 1` places (a power of two): its row hash's high half's top bits, for
+// every codec (`dedup_lanes::set_home`): a map in its rows' hash order, a split's part's homes one run of its places.
+UKL_INLINE uint32_t set_home(uint32_t hi, uint32_t mask)
+{
+    return mask == 0u ? 0u : hi >> (ukl_clz64((uint64_t)mask) - 32u);
+}
+
+// Whether the relation holds row `x` (`Dedup::seen`): its map's place for the row, and on, until an empty one (`SET_*`):
+// a packed key compared whole; an IdFp's row read only where its fingerprint is the row's. Its hash as its claim kept
+// it (`P`).
+UKL_INLINE bool dedup_held(Longs T, JSPACE const uint32_t* P, JSPACE const uint8_t* R, JSPACE const uint8_t* HB, JSPACE const HeadKeyP* hk, DedupP d, uint32_t x)
 {
     JSPACE const uint32_t* M = (JSPACE const uint32_t*)(HB + d->h_at);
-    uint32_t at = P[2u * d->places + x] & d->hmask, fp = P[3u * d->places + x];
+    uint32_t codec = dedup_codec(d), fp = P[3u * d->places + x];
+    if (codec != SET_IDFP) {
+        uint64_t k = set_pack(d, T, hk, x);
+        uint32_t a = (uint32_t)k | (codec == SET_P32 ? SET_HIGH : 0u), b = (uint32_t)(k >> 32) | SET_HIGH, at = set_home(fp, d->hmask);
+        for (uint32_t i = 0; i <= d->hmask; i++) {
+            uint32_t w = codec == SET_P32 ? M[at] : M[2u * at + 1u];
+            if (w == 0u) return false;
+            if (codec == SET_P32 ? w == a : (w == b && M[2u * at] == a)) return true;
+            at = (at + 1u) & d->hmask;
+        }
+        return false;
+    }
+    uint32_t at = set_home(fp, d->hmask);
     for (uint32_t k = 0; k <= d->hmask; k++) {
-        uint32_t r = M[3u * at];
-        if (r == 0xffffffffu) return false;
-        bool same = M[3u * at + 1u] == fp;
-        for (uint32_t c = 0; same && c < d->ncols && c < 16; c++) same = (int64_t)clif_rel_get(R, d->r_at, r, c, 0ul) == T[(uint64_t)d->cols[c] * d->cap + x];
+        uint32_t r = M[2u * at];
+        if (r == 0u) return false;
+        bool same = M[2u * at + 1u] == fp;
+        for (uint32_t c = 0; same && c < d->ncols && c < 16; c++) same = (int64_t)clif_rel_get(R, d->r_at, r - 1u, c, 0ul) == T[(uint64_t)d->cols[c] * d->cap + x];
         if (same) return true;
         at = (at + 1) & d->hmask;
     }
     return false;
 }
 
-// Row `id` placed in map `M` (`mask` its places less one), a place of its own from its hash's: its row, its hash's
-// high half (its fingerprint), its low half.
-UKL_INLINE void map_put(JSPACE uint32_t* M, uint32_t mask, uint32_t id, uint32_t lo, uint32_t hi)
+// A place taken in map `M` (`codec`'s, `mask` its places less one) from place `at` on: its words `w0` and `w1`
+// (`SET_*`; a P32's `w0` alone).
+UKL_INLINE void set_put(JSPACE uint32_t* M, uint32_t codec, uint32_t mask, uint32_t at, uint32_t w0, uint32_t w1)
 {
-    uint32_t at = lo & mask;
     for (uint32_t k = 0; k <= mask; k++) {
-        if (ukl_atomic_cas(&M[3u * at], 0xffffffffu, id) == 0xffffffffu) {
-            ukl_atomic_store(&M[3u * at + 1u], hi);
-            ukl_atomic_store(&M[3u * at + 2u], lo);
+        if (codec == SET_P32) {
+            if (ukl_atomic_cas(&M[at], 0u, w0) == 0u) return;
+        } else if (codec == SET_P64) {
+            if (ukl_atomic_cas(&M[2u * at + 1u], 0u, w1) == 0u) { ukl_atomic_store(&M[2u * at], w0); return; }
+        } else if (ukl_atomic_cas(&M[2u * at], 0u, w0) == 0u) {
+            ukl_atomic_store(&M[2u * at + 1u], w1);
             return;
         }
-        at = (at + 1) & mask;
+        at = (at + 1u) & mask;
     }
 }
 
-// Row `id` of the relation placed in its map (`Dedup::seen`): a new row, so a place of its own, from its hash as its
-// claim kept it (`P`).
-UKL_INLINE void dedup_place(JSPACE const uint32_t* P, JSPACE uint8_t* HB, DedupP d, uint32_t x, uint32_t id)
+// A row placed in map `M`: row `id` of row hash `h` (`SET_IDFP`), or packed key `k` of row hash `h`.
+UKL_INLINE void set_place_row(JSPACE uint32_t* M, uint32_t codec, uint32_t mask, uint32_t id, uint64_t k, uint64_t h)
 {
-    map_put((JSPACE uint32_t*)(HB + d->h_at), d->hmask, id, P[2u * d->places + x], P[3u * d->places + x]);
+    if (codec == SET_IDFP) set_put(M, codec, mask, set_home(fingerprint(h), mask), id + 1u, fingerprint(h));
+    else set_put(M, codec, mask, set_home(fingerprint(h), mask), (uint32_t)k | (codec == SET_P32 ? SET_HIGH : 0u), (uint32_t)(k >> 32) | SET_HIGH);
 }
 
-UKL_LARGE void dedup_mark_one(Longs T, JSPACE const uint32_t* totals, JSPACE const uint32_t* P, JSPACE uint32_t* counts, JSPACE const uint8_t* R, JSPACE const uint8_t* HB, DedupP d, uint32_t x)
+// Row `id` of the relation placed in its map (`Dedup::seen`): a new row, so a place of its own, from its hash as its
+// claim kept it (`P`), and its packed key where its codec packs; and into its held filter.
+UKL_INLINE void dedup_place(Longs T, JSPACE const uint32_t* P, JSPACE uint8_t* HB, JSPACE uint32_t* st, JSPACE const HeadKeyP* hk, DedupP d, uint32_t x, uint32_t id)
+{
+    uint32_t lo = P[2u * d->places + x], hi = P[3u * d->places + x], codec = dedup_codec(d);
+    uint64_t k = codec == SET_IDFP ? 0ul : set_pack(d, T, hk, x);
+    set_place_row((JSPACE uint32_t*)(HB + d->h_at), codec, d->hmask, id, k, (uint64_t)lo | ((uint64_t)hi << 32));
+    if (st[ST_HFW] != 0u && sampled(st, lo)) filter_add(held_filter(st), st[ST_HFW], lo, hi);
+}
+
+// Row `x` ruled out by its head's held filter (`DEDUP_FILTERED`, `dedup::Filtered`), not probed in its map: in a round
+// of `n` rows whose hash pass estimates few of them held (`dedup::filter_round`: its filter's hits, its sample's,
+// scaled, under an eighth), a key of its sample its filter cannot hold.
+UKL_INLINE bool dedup_filtered_out(JSPACE const uint32_t* P, JSPACE uint32_t* st, DedupP d, uint32_t n, uint32_t x)
+{
+    if ((d->sorted & DEDUP_FILTERED) == 0u || st[ST_HASHED] == 0u || st[ST_HFW] == 0u) return false;
+    if ((((uint64_t)st[ST_MAY]) << st[ST_SAMPLE]) * 8ul >= (uint64_t)n) return false;
+    uint32_t lo = P[2u * d->places + x], hi = P[3u * d->places + x];
+    return sampled(st, lo) && !filter_may(held_filter(st), st[ST_HFW], lo, hi);
+}
+
+UKL_LARGE void dedup_mark_one(Longs T, JSPACE const uint32_t* totals, JSPACE const uint32_t* P, JSPACE uint32_t* counts, JSPACE const uint8_t* R, JSPACE const uint8_t* HB, JSPACE uint32_t* st, JSPACE const HeadKeyP* hk, DedupP d, uint32_t x)
 {
     if (x > d->cap) return;
     uint32_t n = ukl_min(totals[d->in_slot], d->cap);
     // Its counts are its rows' and one (`level_sizes`): none past them written.
     if (x >= n) { if (x == n) counts[x] = 0; return; }
-    // Its place (its claim's) holds the least of its equal rows.
-    uint32_t at = P[d->places + x];
-    uint32_t keep = (uint32_t)(at != NONE && P[at] == x);
-    if (keep != 0u && d->seen != 0u && dedup_held(T, P, R, HB, d, x)) keep = 0u;
+    // Its place (its claim's) holds the least of its equal rows; a method that claims none, every row or the first.
+    uint32_t method = dedup_method(d), keep;
+    if (method == DEDUP_PROVEN) keep = 1u;
+    else if (method == DEDUP_ONE) keep = (uint32_t)(x == 0u);
+    else {
+        uint32_t at = P[d->places + x];
+        keep = (uint32_t)(at != NONE && P[at] == x);
+    }
+    if (keep != 0u && d->seen != 0u && !dedup_filtered_out(P, st, d, n, x) && dedup_held(T, P, R, HB, hk, d, x)) { keep = 0u; ukl_atomic_add(&st[ST_HELD], 1u); }
     counts[x] = keep;
 }
 
@@ -3041,8 +3249,6 @@ UKL_LARGE void dedup_mark_one(Longs T, JSPACE const uint32_t* totals, JSPACE con
 // `total`: the level's wide sort's keys (its size script's); `odd`: its passes are odd, its sorted keys in its region's
 // second half. Its region (`h_at`, claimed by its size script): keys A and B, then its histograms. A key holds its
 // whole row, so the sort moves keys alone, and the kept rows are decoded from them (`head_row`).
-typedef struct HeadKeyP { uint32_t reserved; uint32_t nparts; uint32_t rank_shift; uint32_t rank; uint32_t part[16][4]; uint32_t total; uint32_t odd; uint32_t pad[2]; } HeadKeyP;
-UKL_STATIC_ASSERT(sizeof(HeadKeyP) == 288, "HeadKeyP: size");
 #define WIDE_KEYS(base, n, i) ((JSPACE uint64_t*)(base) + (uint64_t)(i) * (n))
 #define WIDE_HIST(base, n) ((base) + 4ul * (n))
 
@@ -3072,20 +3278,6 @@ UKL_INLINE void head_row(uint64_t k, JSPACE const HeadKeyP* p, JSPACE int64_t* O
     }
 }
 
-// A row's index among every row its key's bounds allow (a held bitmap's): its parts less their least, end to end, no
-// tag. `vals` its value in each column of the key's.
-UKL_INLINE uint64_t held_index(JSPACE const HeadKeyP* p, UKL_PRIVATE const uint64_t* vals)
-{
-    uint64_t x = 0ul;
-    for (uint32_t i = 0u; i < p->nparts && i < 16u; i++) {
-        uint32_t w = p->part[i][1];
-        if (w == 0u || w >= 64u) continue;
-        uint64_t base = (uint64_t)p->part[i][2] | ((uint64_t)p->part[i][3] << 32);
-        x = (x << w) | (vals[p->part[i][0]] - base);
-    }
-    return x;
-}
-
 // Row `x`'s key, at the job's first key `eb` of the level's wide sort.
 UKL_LARGE void dedup_key_one(Longs T, JSPACE const uint32_t* totals, JSPACE uint64_t* keys, DedupP d, JSPACE const HeadKeyP* p, uint32_t eb, uint32_t x)
 {
@@ -3096,7 +3288,7 @@ UKL_LARGE void dedup_key_one(Longs T, JSPACE const uint32_t* totals, JSPACE uint
 
 // Sorted key `t`: kept where it is not the one before it, and (`seen`: a held bitmap at `h_at` of `VC`, its index bits
 // `hmask`, a key's low bits its index) its held bit is clear.
-UKL_LARGE void dedup_mark_sorted_one(JSPACE const uint32_t* totals, JSPACE const uint64_t* keys, JSPACE uint32_t* counts, DedupP d, JSPACE const uint8_t* VC, uint32_t eb, uint32_t t)
+UKL_LARGE void dedup_mark_sorted_one(JSPACE const uint32_t* totals, JSPACE const uint64_t* keys, JSPACE uint32_t* counts, DedupP d, JSPACE const uint8_t* VC, JSPACE uint32_t* st, uint32_t eb, uint32_t t)
 {
     if (t > d->cap) return;
     uint32_t n = ukl_min(totals[d->in_slot], d->cap);
@@ -3107,18 +3299,18 @@ UKL_LARGE void dedup_mark_sorted_one(JSPACE const uint32_t* totals, JSPACE const
     if (keep != 0u && d->seen != 0u) {
         JSPACE const uint32_t* B = (JSPACE const uint32_t*)(VC + d->h_at);
         uint64_t x = key & ((1ul << d->hmask) - 1ul);
-        if (((B[x >> 5] >> (uint32_t)(x & 31ul)) & 1u) != 0u) keep = 0u;
+        if (((B[x >> 5] >> (uint32_t)(x & 31ul)) & 1u) != 0u) { keep = 0u; ukl_atomic_add(&st[ST_HELD], 1u); }
     }
     counts[t] = keep;
 }
 
 // Sorted key `t`'s row, where it was kept, decoded from it: the rows in their keys' order.
 UKL_LARGE void dedup_scatter_sorted_one(JSPACE uint32_t* totals, JSPACE const uint32_t* offsets, JSPACE int64_t* O, DedupP d, JSPACE uint8_t* VC, JSPACE const HeadKeyP* p,
-                                         JSPACE const uint64_t* keys, uint32_t eb, uint32_t t)
+                                         JSPACE const uint64_t* keys, JSPACE uint32_t* st, uint32_t eb, uint32_t t)
 {
     uint32_t o0 = offsets[0];
     uint32_t n = ukl_min(totals[d->in_slot], d->cap);
-    if (t == 0) totals[d->out_slot] = (offsets[n] - o0);
+    if (t == 0) { totals[d->out_slot] = (offsets[n] - o0); dedup_end_round(st, n, offsets[n] - o0); }
     if (t >= n) return;
     uint32_t at = (offsets[t] - o0);
     if ((offsets[t + 1] - o0) == at) return;
@@ -3132,13 +3324,13 @@ UKL_LARGE void dedup_scatter_sorted_one(JSPACE uint32_t* totals, JSPACE const ui
     }
 }
 
-UKL_LARGE void dedup_scatter_one(Longs T, JSPACE uint32_t* totals, JSPACE const uint32_t* P, JSPACE const uint32_t* offsets, JSPACE int64_t* O, JSPACE const uint8_t* R, JSPACE uint8_t* HB, DedupP d, uint32_t x)
+UKL_LARGE void dedup_scatter_one(Longs T, JSPACE uint32_t* totals, JSPACE const uint32_t* P, JSPACE const uint32_t* offsets, JSPACE int64_t* O, JSPACE const uint8_t* R, JSPACE uint8_t* HB, JSPACE uint32_t* st, JSPACE const HeadKeyP* hk, DedupP d, uint32_t x)
 {
     // Its offsets are its own: the level's scan's, less its first (`Batch::level`).
     uint32_t o0 = offsets[0];
     // Its rows' counts alone: past them, a slot may hold another round's (a phase's items are its rows', 0603 step 5).
     uint32_t n = ukl_min(totals[d->in_slot], d->cap);
-    if (x == 0) totals[d->out_slot] = (offsets[n] - o0);
+    if (x == 0) { totals[d->out_slot] = (offsets[n] - o0); dedup_end_round(st, n, offsets[n] - o0); }
     if (x >= n) return;
     uint32_t at = (offsets[x] - o0);
     if ((offsets[x + 1] - o0) == at) return;
@@ -3146,9 +3338,10 @@ UKL_LARGE void dedup_scatter_one(Longs T, JSPACE uint32_t* totals, JSPACE const 
     for (uint32_t c = 0; c < d->ncols && c < 16; c++) O[(uint64_t)c * d->ocap + at] = T[(uint64_t)d->cols[c] * d->cap + x];
     // The row it becomes: the relation's rows as the device holds them, and its place among the new ones
     // (`Batch::append_live` writes them there).
-    if (d->seen == 1u) dedup_place(P, HB, d, x, clif_rows_len(R, d->r_rows_at) + at);
-    // Placed after its head's gate (code 7): its hash past its columns, the placing's (a derived fact, written once).
-    if (d->seen == 2u) O[(uint64_t)d->ncols * d->ocap + at] = (int64_t)((uint64_t)P[2u * d->places + x] | ((uint64_t)P[3u * d->places + x] << 32));
+    if (d->seen == 1u) dedup_place(T, P, HB, st, hk, d, x, clif_rows_len(R, d->r_rows_at) + at);
+    // Placed after its head's gate (code 7): its hash past its columns (its packed key, where its codec packs), the
+    // placing's (a derived fact, written once).
+    if (d->seen == 2u) O[(uint64_t)d->ncols * d->ocap + at] = dedup_codec(d) == SET_IDFP ? (int64_t)((uint64_t)P[2u * d->places + x] | ((uint64_t)P[3u * d->places + x] << 32)) : (int64_t)set_pack(d, T, hk, x);
 }
 
 // ---- A batch's jobs (decisions 0601, 0603): its levels' work, run by its program (`join_run`). ----
@@ -3348,15 +3541,27 @@ UKL_LARGE void lat_clear_one(JSPACE uint32_t* P, JSPACE uint32_t* best, JSPACE u
 }
 
 // The key map's slot `i` emptied (a map new, or grown).
-UKL_LARGE void lat_hclear_one(JSPACE uint8_t* HB, JSPACE const LatP* pp, uint32_t i)
+UKL_LARGE void lat_hclear_one(JSPACE uint8_t* HB, JSPACE uint32_t* st, JSPACE const LatP* pp, uint32_t i)
 {
     LatP p;
     clif_struct(LatP, p, pp);
     // A program's tail's growth of a map that did not grow (`omask` all ones, `Batch::lattice_tail`): nothing.
     if (i > p.hmask || p.omask == 0xffffffffu) return;
+    // A set's map made (code 4, its statistics given: `had` 1): its held filter emptied with it, place `i` word `i`, and
+    // on by its places.
+    if (p.code == 4u && p.had == 1u && st[ST_HFW] != 0u) {
+        JSPACE uint32_t* F = held_filter(st);
+        for (uint32_t w = i; w < st[ST_HFW]; w += p.hmask + 1u) { F[2u * w] = 0u; F[2u * w + 1u] = 0u; }
+    }
     JSPACE uint32_t* H = (JSPACE uint32_t*)(HB + p.h_at);
     // Code 6: a held bitmap's word.
     if (p.code == 6u) { H[i] = 0u; return; }
+    // A set's map (code 4 made, 8 grown): its place's words (`SET_*`, its codec `level`) all 0.
+    if (p.code == 4u || p.code == 8u) {
+        uint32_t w = set_slot(p.level);
+        for (uint32_t q = 0u; q < w; q++) H[w * i + q] = 0u;
+        return;
+    }
     H[3 * i] = 0xffffffffu;
     H[3 * i + 1] = 0;
     H[3 * i + 2] = 0;
@@ -3364,21 +3569,25 @@ UKL_LARGE void lat_hclear_one(JSPACE uint8_t* HB, JSPACE const LatP* pp, uint32_
 
 // The old map's slot `s` (at `h0_at` in `OB`, `omask + 1` slots) into the new one (grown: every key placed again, its
 // changes and round with it); its key read in `R`'s row.
-// Code 4 (a set's map, `Dedup::seen`): row `s` of the relation's first `n` placed instead, each row a key of its own,
-// by its row hash (`set_key_hash`).
+// Code 4 (a set's map, `Dedup::seen`, its codec `level`): row `s` of the relation's first `n` placed instead, each row a
+// key of its own, by its row hash (`set_key_hash`), or its packed key (`held_index` under the key past `pp`).
 // Code 6 (a set's held bitmap): row `s`'s bit set, at its index under the key past `pp` (`held_index`).
-// Code 7: a round's new row `s` placed after its head's gate, from its hash as its dedup wrote it: column `top` of its
-// rows out `L` (`pmask` their room). No row read, none hashed again.
-// Code 8 (a set's map grown): the old map's slot `s` placed again from the hash's low half it keeps. No row read.
-UKL_LARGE void lat_rehash_one(JSPACE const uint8_t* R, Longs L, JSPACE const uint8_t* OB, JSPACE uint8_t* HB, JSPACE const LatP* pp, uint32_t s)
+// Code 7: a round's new row `s` placed after its head's gate, from its hash (its packed key) as its dedup wrote it:
+// column `top` of its rows out `L` (`pmask` their room). No row read.
+// Code 8 (a set's map grown): the old map's slot `s` placed again from its words (an IdFp's high half, a packed key's
+// hash). No row read.
+UKL_LARGE void lat_rehash_one(JSPACE const uint8_t* R, Longs L, JSPACE const uint8_t* OB, JSPACE uint8_t* HB, JSPACE uint32_t* st, JSPACE const LatP* pp, uint32_t s)
 {
     LatP p;
     clif_struct(LatP, p, pp);
     if (p.code == 8u) {
         if (s > p.omask || p.omask == 0xffffffffu) return;
         JSPACE const uint32_t* O = (JSPACE const uint32_t*)(OB + p.h0_at);
-        if (O[3 * s] == 0xffffffffu) return;
-        map_put((JSPACE uint32_t*)(HB + p.h_at), p.hmask, O[3 * s], O[3 * s + 2], O[3 * s + 1]);
+        uint32_t codec = p.level, w = set_slot(codec), a = O[w * s], b = w == 2u ? O[w * s + 1u] : 0u;
+        if ((codec == SET_P64 ? b : a) == 0u) return;
+        uint32_t hi = codec == SET_IDFP ? b
+            : fingerprint(set_key_bits_hash(codec == SET_P32 ? (uint64_t)(a & ~SET_HIGH) : ((uint64_t)a | ((uint64_t)(b & ~SET_HIGH) << 32))));
+        set_put((JSPACE uint32_t*)(HB + p.h_at), codec, p.hmask, set_home(hi, p.hmask), a, b);
         return;
     }
     if (p.code == 6u) {
@@ -3393,16 +3602,25 @@ UKL_LARGE void lat_rehash_one(JSPACE const uint8_t* R, Longs L, JSPACE const uin
     // `OB` holds (at most `n`), after its head's gate.
     if (p.code == 7u) {
         if (s >= ukl_min(*(JSPACE const uint32_t*)(OB + p.h0_at), p.n)) return;
-        uint64_t h = (uint64_t)L[(uint64_t)p.top * p.pmask + s];
-        map_put((JSPACE uint32_t*)(HB + p.h_at), p.hmask, clif_rows_len(R, p.r_rows_at) + s, (uint32_t)h, fingerprint(h));
+        uint64_t v = (uint64_t)L[(uint64_t)p.top * p.pmask + s], h = p.level == SET_IDFP ? v : set_key_bits_hash(v);
+        set_place_row((JSPACE uint32_t*)(HB + p.h_at), p.level, p.hmask, clif_rows_len(R, p.r_rows_at) + s, v, h);
+        if (p.had == 1u && st[ST_HFW] != 0u && sampled(st, (uint32_t)h)) filter_add(held_filter(st), st[ST_HFW], (uint32_t)h, fingerprint(h));
         return;
     }
     if (p.code == 4u) {
         if (s >= p.n) return;
         int64_t key[8];
         for (uint32_t c = 0; c < p.nkeys && c < 8; c++) key[c] = lat_r(R, &p, s, c);
-        uint64_t h = set_key_hash(key, p.nkeys);
-        map_put((JSPACE uint32_t*)(HB + p.h_at), p.hmask, s, (uint32_t)h, fingerprint(h));
+        uint64_t k = 0ul, h;
+        if (p.level == SET_IDFP) h = set_key_hash(key, p.nkeys);
+        else {
+            uint64_t vals[8];
+            for (uint32_t c = 0; c < p.nkeys && c < 8; c++) vals[c] = (uint64_t)key[c];
+            k = held_index((JSPACE const HeadKeyP*)(pp + 1), vals);
+            h = set_key_bits_hash(k);
+        }
+        set_place_row((JSPACE uint32_t*)(HB + p.h_at), p.level, p.hmask, s, k, h);
+        if (p.had == 1u && st[ST_HFW] != 0u && sampled(st, (uint32_t)h)) filter_add(held_filter(st), st[ST_HFW], (uint32_t)h, fingerprint(h));
         return;
     }
     if (s > p.omask || p.omask == 0xffffffffu) return;
@@ -4008,8 +4226,8 @@ UKL_INLINE bool prog_item(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const
         case PK_IX_PLACE: ix_place_one((JSPACE const uint8_t*)L, (JSPACE const uint32_t*)jr_VC, jr_counters, (JSPACE const IxP*)jr_P, JOB_WORD(jw, eb), t); break;
         case PK_IX_OFFS: ix_offs_one((JSPACE const uint8_t*)L, (JSPACE const uint32_t*)V, jr_A, (JSPACE const IxP*)jr_P, JOB_WORD(jw, kb), JOB_WORD(jw, eb), t); break;
         case PK_IX_MARK: ix_mark_one(JB, (JSPACE const uint8_t*)L, (JSPACE const uint32_t*)V, (JSPACE const uint32_t*)jr_VC, jr_A, jr_counters, (JSPACE const IxP*)jr_P, jr_RF != 0 ? jr_RF : (JSPACE const uint8_t*)L, JOB_WORD(jw, kb), JOB_WORD(jw, eb), t); break;
-        case PK_DEDUP_CLEAR: dedup_clear_one(H, jr_totals, jr_dd, t); break;
-        case PK_DEDUP_CLAIM: dedup_claim_one(L, jr_totals, H, jr_dd, t); break;
+        case PK_DEDUP_CLEAR: dedup_clear_one(H, jr_totals, jr_counters, jr_dd, t); break;
+        case PK_DEDUP_CLAIM: dedup_claim_one(L, jr_totals, H, jr_counters, (JSPACE const HeadKeyP*)jr_P, jr_dd, t); break;
         // A sorted dedup's (t58 increment A): `H` its keys in, `W[0]` its places in; `W[1]`, `W[2]` its keys and places
         // sorted.
         case PK_DEDUP_KEY: {
@@ -4024,11 +4242,11 @@ UKL_INLINE bool prog_item(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const
             else row_text_one(JB, L, jr_A, jr_totals, jr_counters, c, V, jr_G, jr_S, jr_P, jr_D, jr_VC, H, ctl, jr_s, g * (JOIN_TG / SGW) + l / SGW, l % SGW __UKL_ARGS);
             break;
         case PK_DEDUP_MARK:
-            if (jr_dd->sorted != 0u) {
+            if ((jr_dd->sorted & 15u) == 1u) {
                 JSPACE const HeadKeyP* hk = (JSPACE const HeadKeyP*)jr_P;
-                dedup_mark_sorted_one(jr_totals, WIDE_KEYS(H, hk->total, hk->odd), c, jr_dd, jr_VC, JOB_WORD(jw, eb), t);
+                dedup_mark_sorted_one(jr_totals, WIDE_KEYS(H, hk->total, hk->odd), c, jr_dd, jr_VC, jr_counters, JOB_WORD(jw, eb), t);
             }
-            else dedup_mark_one(L, jr_totals, H, c, (JSPACE const uint8_t*)jr_S, jr_VC, jr_dd, t);
+            else dedup_mark_one(L, jr_totals, H, c, (JSPACE const uint8_t*)jr_S, jr_VC, jr_counters, (JSPACE const HeadKeyP*)jr_P, jr_dd, t);
             break;
         // Every stage's item, by its one body (`stage_one`); a scatter's stage its writer's (`ws`).
         case PK_STAGE_COUNT:
@@ -4043,17 +4261,17 @@ UKL_INLINE bool prog_item(Bases JB, UKL_GLOBAL const Job* jobs, UKL_GLOBAL const
         }
         case PK_ROW_SCATTER: row_scatter_one(L, V, jr_totals, c, O, jr_s, t); break;
         case PK_DEDUP_SCATTER:
-            if (jr_dd->sorted != 0u) {
+            if ((jr_dd->sorted & 15u) == 1u) {
                 JSPACE const HeadKeyP* hk = (JSPACE const HeadKeyP*)jr_P;
-                dedup_scatter_sorted_one(jr_totals, c, O, jr_dd, jr_VC, hk, WIDE_KEYS(H, hk->total, hk->odd), JOB_WORD(jw, eb), t);
+                dedup_scatter_sorted_one(jr_totals, c, O, jr_dd, jr_VC, hk, WIDE_KEYS(H, hk->total, hk->odd), jr_counters, JOB_WORD(jw, eb), t);
             }
-            else dedup_scatter_one(L, jr_totals, H, c, O, (JSPACE const uint8_t*)jr_S, jr_VC, jr_dd, t);
+            else dedup_scatter_one(L, jr_totals, H, c, O, (JSPACE const uint8_t*)jr_S, jr_VC, jr_counters, (JSPACE const HeadKeyP*)jr_P, jr_dd, t);
             break;
         // A fold's buffers: `L` its rows, `A` its places, `totals` the best row a place, `H` its flags, `S` the relation's
         // block, `VC` its key map's, `G` the old map's, `O` the changed rows, `counters` theirs, `V` the arena.
-        case PK_LAT_HCLEAR: lat_hclear_one(jr_VC, (JSPACE const LatP*)jr_P, t); break;
-        case PK_LAT_REHASH: lat_rehash_one((JSPACE const uint8_t*)jr_S, L, jr_G, jr_VC, (JSPACE const LatP*)jr_P, t); break;
-        case PK_SET_PLACE: lat_rehash_one((JSPACE const uint8_t*)jr_S, L, jr_G, jr_VC, (JSPACE const LatP*)jr_P, t); break;
+        case PK_LAT_HCLEAR: lat_hclear_one(jr_VC, jr_A, (JSPACE const LatP*)jr_P, t); break;
+        case PK_LAT_REHASH: lat_rehash_one((JSPACE const uint8_t*)jr_S, L, jr_G, jr_VC, jr_A, (JSPACE const LatP*)jr_P, t); break;
+        case PK_SET_PLACE: lat_rehash_one((JSPACE const uint8_t*)jr_S, L, jr_G, jr_VC, jr_A, (JSPACE const LatP*)jr_P, t); break;
         case PK_LAT_CLEAR: lat_clear_one(LA, LT, H, (JSPACE const LatP*)jr_P, t); break;
         case PK_LAT_CLAIM: lat_claim_one(L, LA, jr_cnt, (JSPACE const LatP*)jr_P, t); break;
         case PK_LAT_BEST: lat_best_one(L, LA, LT, H, (JSPACE uint32_t*)V, jr_cnt, (JSPACE const LatP*)jr_P, t); break;

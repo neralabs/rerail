@@ -1269,6 +1269,10 @@ impl Rel {
     pub fn tail_moved(&self, n: usize) -> Option<crate::code_rule_dsl::facts::rows::Lent> {
         self.data.tail_moved(n)
     }
+    /// Its table's name.
+    pub fn table(&self) -> &str {
+        &self.table
+    }
     /// Whether it folds rows into a lattice (decision 0124) rather than adding them.
     pub fn folds(&self) -> bool {
         self.lat.is_some()

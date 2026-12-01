@@ -36,7 +36,7 @@ use crate::code_rule_dsl::logic::device::caps;
 use crate::code_rule_dsl::logic::profile;
 use crate::code_rule_dsl::facts::rows::{InRelations, Part};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
@@ -2099,6 +2099,73 @@ fn one_launch(rep: &Report) {
 /// The report of the last stratum the device ran or refused on this thread (taken).
 pub(in crate::code_rule_dsl) fn take_report() -> Option<Report> {
     LAST.with_borrow_mut(Option::take)
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// The set heads' dedup statistics of this thread's runs (decision 0747), handed to its tests as they lie.
+    static STATS: std::cell::RefCell<Vec<(usize, mj::Words)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The set heads' dedups as their selector chose them (`choose`), each program's: its head's and its type.
+    static CHOSEN: std::cell::RefCell<Vec<(usize, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The set heads' dedups this thread's runs chose (`choose`), each program's.
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn take_chosen() -> Vec<(usize, String)> {
+    CHOSEN.with_borrow_mut(std::mem::take)
+}
+
+/// The set heads' dedup statistics this thread's runs left (`mj::Words::stats`), its head's each.
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn take_stats() -> Vec<(usize, mj::Words)> {
+    STATS.with_borrow_mut(std::mem::take)
+}
+
+/// A set head's held filter (`mj::Words::stats`), read in place: its words from word `ST_HF`, two a word.
+pub(in crate::code_rule_dsl) struct HeldFilter<'a> {
+    pub(in crate::code_rule_dsl) w: &'a mj::Words,
+    pub(in crate::code_rule_dsl) len: usize,
+}
+
+impl HeldFilter<'_> {
+    pub(in crate::code_rule_dsl) fn of(w: &mj::Words) -> HeldFilter<'_> {
+        HeldFilter { w, len: w.get(mj::ST_HFW) as usize }
+    }
+}
+
+impl crate::code_rule_dsl::logic::bloom::Words for HeldFilter<'_> {
+    fn len(&self) -> usize {
+        self.len
+    }
+    fn word(&self, i: usize) -> u64 {
+        u64::from(self.w.get(mj::ST_HF + 2 * i)) | u64::from(self.w.get(mj::ST_HF + 2 * i + 1)) << 32
+    }
+}
+
+/// Head `h`'s dedup statistics as its last round of rows left them, for the profile: its counts, and its hash pass's
+/// estimates (decision 0747): its distinct rows (its registers), its relation's rows (its held filter), and the rows
+/// of its batch its relation holds (its distinct rows, as a share of its rows its held filter passed). Each of its
+/// sample's (`ST_SAMPLE`), scaled to its whole.
+fn dedup_stats(h: usize, codec: u32, st: &mj::Words) -> crate::code_rule_dsl::logic::profile::DedupStats {
+    use crate::code_rule_dsl::logic::bloom::Words as _;
+    let held = HeldFilter::of(st);
+    let hashed = st.get(mj::ST_HASHED) != 0;
+    let scale = 1u32 << st.get(mj::ST_SAMPLE);
+    let distinct = hashed.then(|| super::sketch::hll_distinct((0..256).map(|r| st.get(mj::ST_REG + r).min(255) as u8)) * scale as usize);
+    let (rows_in, may) = (st.get(mj::ST_LAST), st.get(mj::ST_LAST_MAY).saturating_mul(scale));
+    crate::code_rule_dsl::logic::profile::DedupStats {
+        head: h,
+        rows_in,
+        firsts: st.get(mj::ST_LAST + 1),
+        held: st.get(mj::ST_LAST + 2),
+        kept: st.get(mj::ST_LAST + 3),
+        may_held: may,
+        rounds: st.get(mj::ST_ROUNDS),
+        codec,
+        distinct,
+        held_keys: (held.len > 0).then(|| held.keys() * f64::from(scale)),
+        overlap: distinct.filter(|_| held.len > 0 && rows_in > 0).map(|d| d as f64 * f64::from(may) / f64::from(rows_in)),
+    }
 }
 
 /// Notes that the device refused the stratum being opened or run: it runs on the CPU, and the profile names why.
@@ -5275,20 +5342,275 @@ struct SetHead {
     part: Option<Part>,
     map: Option<super::keys::KeyMap>,
     bits: Option<(Vector<u32>, u32)>,
+    /// Its dedup's statistics (decision 0747, `mj::Words::stats`): its rounds' counts, kept across its programs, its
+    /// batch's registers and filter, and its held rows' filter. Made with its map or bitmap, again as its map grows.
+    stats: Option<mj::Words>,
+    /// Its map's codec (decision 0747, step 3; `mj::SET_*`), and a packed one's key and its bits (`set_pack_key`):
+    /// chosen with its map each program, from its bounds then (`mj::set_codec` of its bits, as `choose`'s).
+    codec: u32,
+    key: Option<mj::SortKey>,
+    key_bits: Option<u32>,
+}
+
+/// The held rows a set head may have (its bound, its map's) from which its dedup statistics sample their keys
+/// (`mj::Words::stats`): its sample's then 4096 or more, its registers' and its filter's error a few percent.
+const SAMPLE_ROWS: usize = 1 << 16;
+
+/// The sample of a set head's dedup statistics (`mj::Words::stats`) for a head of `rows` held rows at most: 1 in 16
+/// from `SAMPLE_ROWS`, else every key; a test build's `RERAIL_STATS_SAMPLE` its own.
+fn stats_sample(rows: usize) -> u32 {
+    #[cfg(feature = "test-hooks")]
+    if let Some(s) = std::env::var("RERAIL_STATS_SAMPLE").ok().and_then(|v| v.parse().ok()) {
+        return s;
+    }
+    if rows >= SAMPLE_ROWS { 4 } else { 0 }
+}
+
+/// Whether a test build keeps no hash-pass estimates (`RERAIL_STATS_OFF`): its rounds' counts alone (a toggle to tell them apart).
+fn stats_off() -> bool {
+    cfg!(feature = "test-hooks") && std::env::var_os("RERAIL_STATS_OFF").is_some()
 }
 
 /// A key map where it lies, for the device to bind.
 fn map_at(m: &super::keys::KeyMap) -> mj::LatMap<'_> {
-    mj::LatMap { home: m.facts().expect("a map in a block"), at: m.words().offset(), places: m.places(), grows: None }
+    mj::LatMap { home: m.facts().expect("a map in a block"), at: m.words().offset(), places: m.places(), grows: None, stats: None, codec: mj::SET_IDFP, key: None, method: mj::SetMethod::Claim, filtered: false }
+}
+
+/// A set head's map where it lies, with its statistics.
+fn set_map_at(s: &SetHead) -> mj::LatMap<'_> {
+    mj::LatMap { stats: s.stats.as_ref(), codec: s.codec, key: s.key.as_ref(), ..map_at(s.map.as_ref().expect("its map")) }
 }
 
 /// A held bitmap where it lies, for the device to bind.
 fn bits_at((words, bits): &(Vector<u32>, u32)) -> mj::HeldBits<'_> {
-    mj::HeldBits { home: words.facts().expect("a bitmap in a block"), at: words.offset(), bits: *bits }
+    mj::HeldBits { home: words.facts().expect("a bitmap in a block"), at: words.offset(), bits: *bits, stats: None }
 }
 
 /// A recursive set head's rows' sort key, over its columns (t58 increment A): its first order under `bounds` (its
 /// rules' fixed point, `head_bounds`), where its index bits fit a held bitmap (`mj::HELD_BITS_MAX`).
+/// A set head's map's packing key and its bits (decision 0747, step 3): its bounds' `HeadKey` where every column of its
+/// is a part and its index fits 63 bits, its rows then packed in its map's places (`mj::set_codec`: 31 bits a
+/// `SET_P32`'s, 63 a `SET_P64`'s); else none, a row id and fingerprint a place (`SET_IDFP`). A test build's
+/// test thread's `set_codec_forced` its fact's own: `idfp` no bits, `p64` 63 where its key allows it.
+fn set_pack_key(rel: &super::Rel, bounds: Option<&Vec<[i64; 2]>>) -> (Option<u32>, Option<mj::SortKey>) {
+    let key = (|| {
+        if rel.folds() || rel.k == 0 || rel.k > 8 {
+            return None;
+        }
+        let order = rel.first_order();
+        let hk = HeadKey::of(order, bounds?)?;
+        let key = mj::SortKey { parts: hk.parts.iter().map(|&(c, lo, w)| (c as u32, w, lo)).collect(), bits: hk.bits, presorted: false };
+        (order.len() == rel.k && key.index_bits() <= 63 && key.parts.iter().all(|&(_, w, _)| w < 64)).then_some(key)
+    })();
+    #[cfg(feature = "test-hooks")]
+    match SET_CODEC.get() {
+        Some("idfp") => return (None, None),
+        Some("p64") if key.is_some() => return (Some(63), key),
+        _ => {}
+    }
+    (key.as_ref().map(mj::SortKey::index_bits), key)
+}
+
+/// What the engine knows of a set head's dedup as its program is encoded (decision 0747, step 5). `choose` reads it
+/// whole (no `..`), so a fact no choice reads does not compile; the profile names each choice with its facts (`set
+/// dedup`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DedupFacts {
+    /// Every rule into the head makes the same row of constants (`one_row_of_constants`): a round's rows one row.
+    at_most_one: bool,
+    /// One rule into the head, which makes each of its rows once (`makes_distinct_rows`).
+    proven: bool,
+    /// Its rows held as bits of their packed key (`SetHead::bits`: its bounds' key within `mj::HELD_BITS_MAX`).
+    bitmap: bool,
+    /// Its rows' packed key's bits (`set_pack_key`), none where they do not pack in 63: its map's codec.
+    key_bits: Option<u32>,
+    /// Its map's bytes (`SetHead::map`: its places, its codec's words each).
+    map_bytes: usize,
+    /// Its statistics keep a held filter and its hash pass's estimates (`mj::ST_HFW`, `mj::ST_HASHED`): its rows
+    /// its filter may hold, a round's, before its map is probed.
+    held_filter: bool,
+}
+
+/// The held map past which a set head's dedup reads its held filter first (`Filtered`): far past a core's cache, where
+/// a probe of a row it does not hold misses it. A test thread's `set_filter_map_bytes` its own.
+const FILTER_MAP_BYTES: usize = 4 << 20;
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// A test thread's codec forced on its set heads' maps (`set_codec_forced`).
+    static SET_CODEC: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// A test thread's `FILTER_MAP_BYTES` (`set_filter_map_bytes`).
+    static FILTER_BYTES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// A test thread's set heads' maps' codec forced (`set_pack_key`): `idfp`, or `p64` where its key packs.
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn set_codec_forced(codec: Option<&'static str>) {
+    SET_CODEC.set(codec);
+}
+
+/// A test thread's map size past which a held filter is read first (`filter_map_bytes`).
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn set_filter_map_bytes(bytes: Option<usize>) {
+    FILTER_BYTES.set(bytes);
+}
+
+fn filter_map_bytes() -> usize {
+    #[cfg(feature = "test-hooks")]
+    if let Some(b) = FILTER_BYTES.get() {
+        return b;
+    }
+    FILTER_MAP_BYTES
+}
+
+/// A set head's dedup as `choose` chose it: its method, its map's codec (`mj::SET_*`), and whether its held rows are
+/// read behind its held filter (`Filtered`, on in a round its hash pass estimates few of them held).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DedupChoice {
+    method: DedupMethod,
+    codec: u32,
+    filtered: bool,
+}
+
+/// The dedups a set head's may be (the join program's `Dedup<C, S, W, H>`, page "Set Dedup Traits").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DedupMethod {
+    /// `Dedup<Bitmap, Whole, Sort, Bits>`: its rows' packed keys sorted, held in its bitmap.
+    BitmapSort,
+    /// `Dedup<C, Whole, One, Map>`: its first candidate alone, probed.
+    One,
+    /// `Dedup<C, Whole, Proven, Map>`: every candidate probed, none claimed.
+    Proven,
+    /// `Dedup<C, Whole, Claim, Map>`: one table every thread claims.
+    Whole,
+}
+
+impl DedupChoice {
+    /// Its type, as the join program names it.
+    fn name(&self) -> String {
+        let c = match self.codec {
+            mj::SET_P32 => "Packed32",
+            mj::SET_P64 => "Packed64",
+            _ => "IdFp",
+        };
+        let h = if self.filtered { "Filtered<Map>" } else { "Map" };
+        match self.method {
+            DedupMethod::BitmapSort => "Dedup<Bitmap, Whole, Sort, Bits>".to_owned(),
+            DedupMethod::One => format!("Dedup<{c}, Whole, One, {h}>"),
+            DedupMethod::Proven => format!("Dedup<{c}, Whole, Proven, {h}>"),
+            DedupMethod::Whole => format!("Dedup<{c}, Whole, Claim, {h}>"),
+        }
+    }
+    /// Its map's method (`mj::LatMap::method`).
+    fn set_method(&self) -> mj::SetMethod {
+        match self.method {
+            DedupMethod::One => mj::SetMethod::One,
+            DedupMethod::Proven => mj::SetMethod::Proven,
+            DedupMethod::Whole | DedupMethod::BitmapSort => mj::SetMethod::Claim,
+        }
+    }
+}
+
+/// A set head's dedup chosen from its facts (decision 0747, steps 5 and 6; page "Set Dedup Traits", "Choosing the
+/// combination"): a head held as bits sorts its keys; one row a round, its first probed; rows made once, each probed;
+/// else one table. Its codec its key's (`mj::set_codec`); its held filter read before its map where its map is far
+/// past a core's cache (`filter_map_bytes`), as its rounds' hash passes estimate (`Filtered`). The CPU join program's
+/// choices (parts by hash, a sorted run, a key of its head's) went with that program (decision 0724): the CPU's
+/// distinct phase is the classes', which take these choices in the fixes after this merge.
+fn choose(f: &DedupFacts) -> DedupChoice {
+    let DedupFacts { at_most_one, proven, bitmap, key_bits, map_bytes, held_filter } = *f;
+    let method = if bitmap {
+        DedupMethod::BitmapSort
+    } else if at_most_one {
+        DedupMethod::One
+    } else if proven {
+        DedupMethod::Proven
+    } else {
+        DedupMethod::Whole
+    };
+    let filtered = method != DedupMethod::BitmapSort && held_filter && map_bytes >= filter_map_bytes();
+    DedupChoice { method, codec: mj::set_codec(key_bits), filtered }
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// A test's thread whose set heads' maps grow as their rows come (`set_rows_off`).
+    static SET_ROWS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A test's thread's set heads' maps made as their rows come, not at an earlier run's rows (`set_rows_before`).
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn set_rows_off(off: bool) {
+    SET_ROWS_OFF.set(off);
+}
+
+/// The rows an earlier chunk's component of a set head ended with (`joins::set_rows`), none where none did; on a test
+/// thread that turned it off (`set_rows_off`), none (a map grown as its rows come).
+fn set_rows_before(rel: &super::Rel) -> usize {
+    #[cfg(feature = "test-hooks")]
+    if SET_ROWS_OFF.get() {
+        return 0;
+    }
+    crate::code_rule_dsl::logic::plan::joins::set_rows(set_rows_key(rel)).map_or(0, |r| r.max(0.0) as usize)
+}
+
+/// A set head's key in the run's memo of its rows (`joins::set_rows_key`).
+fn set_rows_key(rel: &super::Rel) -> u64 {
+    crate::code_rule_dsl::logic::plan::joins::set_rows_key(rel.table())
+}
+
+/// Whether every rule into head `h` (`rules`) makes the same row of constants: a round's rows are then one row
+/// (`DedupFacts::at_most_one`).
+fn one_row_of_constants(rules: &[(&Plan, &JoinRule, usize)], h: usize) -> bool {
+    let mut heads = rules.iter().filter(|r| r.2 == h).map(|r| &r.0.head);
+    let Some(first) = heads.next() else { return false };
+    first.iter().all(Option::is_some) && heads.all(|x| x == first)
+}
+
+/// Whether rule `j` makes each of its head's rows once in a round (decision 0747, step 5: `Proven`). Sound, not
+/// complete: each step makes at most one binding of each it is given, and two bindings differ in a head column. So an
+/// atom reads a relation of distinct rows, the component's own (a set head's, or a lattice's by its key), each of its
+/// columns a key, a slot it binds or a test against one, and every slot it binds a head column's; a step past atoms
+/// filters or computes one value (a split, a row a part, does not). An input is not taken for distinct: a table's rows
+/// are read as SQL keeps them (`setfix::input_of`), and a view's are a projection of its source, either of which may
+/// repeat a row.
+fn makes_distinct_rows(j: &JoinRule, store: &Store) -> bool {
+    let head: HashSet<usize> = j.out.iter().filter_map(|t| match *t {
+        Term::Slot(s) => Some(s),
+        _ => None,
+    }).collect();
+    j.steps.iter().all(|st| match st {
+        Step::Atom { neg: true, .. } => true,
+        Step::Atom { src, keys, binds, tests, .. } => {
+            let k = match src {
+                Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].k,
+                Src::In(..) => return false,
+            };
+            let mut read = vec![false; k];
+            for &(c, _) in keys {
+                read.get_mut(c).map(|r| *r = true);
+            }
+            for &(c, s) in binds {
+                if !head.contains(&s) {
+                    return false;
+                }
+                read.get_mut(c).map(|r| *r = true);
+            }
+            // A test's column equal to one read.
+            for &(a, b) in tests {
+                if read.get(a).copied().unwrap_or(false) || read.get(b).copied().unwrap_or(false) {
+                    read.get_mut(a).map(|r| *r = true);
+                    read.get_mut(b).map(|r| *r = true);
+                }
+            }
+            read.iter().all(|&r| r)
+        }
+        Step::Split { .. } => false,
+        Step::Unused { .. } | Step::Eq { .. } | Step::Lt { .. } | Step::Ne { .. } | Step::Doc { .. } | Step::Test { .. } | Step::In { .. } | Step::Let { .. }
+        | Step::Cat { .. } | Step::Func { .. } | Step::DocOf { .. } | Step::Scalar { .. } | Step::StrJoin { .. } => true,
+    })
+}
+
 fn set_key(rel: &super::Rel, bounds: Option<&Vec<[i64; 2]>>) -> Option<mj::SortKey> {
     if rel.folds() || rel.k == 0 || rel.k > 8 {
         return None;
@@ -5401,9 +5723,16 @@ fn fixpoint_here(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &JoinRul
     // component, not on its thread (`device_rounds`' deltas).
     let mut beside: Vec<(Option<super::keys::KeyMap>, Option<(Vector<u32>, u32)>)> = Vec::new();
     for &h in heads {
-        let Some(SetHead { part: Some(part), map, bits }) = sets.remove(&h) else { continue };
+        let Some(SetHead { part: Some(part), map, bits, stats, codec, .. }) = sets.remove(&h) else { continue };
         beside.push((map, bits));
+        if let Some(st) = stats {
+            rep.dedups.push(dedup_stats(h, codec, &st));
+            #[cfg(feature = "test-hooks")]
+            STATS.with_borrow_mut(|s| s.push((h, st)));
+        }
         let n = part.len() as usize;
+        // Its rows, for a later chunk's map of it (`joins::set_rows`).
+        crate::code_rule_dsl::logic::plan::joins::note_set_rows(set_rows_key(&store.rels[h]), n as f64);
         if n == 0 {
             continue;
         }
@@ -6154,18 +6483,43 @@ fn encode_program<'p>(seeding: Option<(&[(&'p Plan, &JoinRule, usize)], &mut Has
                 let words = unsafe { crate::code_rule_dsl::facts::rows::unwritten_in::<u32>(Some(&l.total.home()), mj::HeldBits::words_for(b)) };
                 kept.bits.extend(set.bits.replace((words, b)).map(|x| x.0));
             }
+            if set.stats.is_none() {
+                set.stats = Some(mj::Words::stats(false, 0, 0).map_err(e)?);
+            }
             batch.set_bits(&lp.own.total[&h], l.len, bits_at(set.bits.as_ref().expect("its bitmap")), &key).map_err(e)?;
             continue;
         }
-        // Its rows and twice what a round adds (`LiveHead::room`: twice what a stopped round saw), within its bound:
-        // the round its map stopped fits the next program's.
-        let need = (2 * (2 * (l.len + l.room)).min(l.bound)).next_power_of_two().max(16);
-        if set.map.as_ref().is_none_or(|m| m.places() < need) {
+        // Its rows and twice what a round adds (`LiveHead::room`: twice what a stopped round saw), or the rows an earlier
+        // chunk's component of it ended with (`joins::set_rows`, decision 0747 step 5), within its bound: the round its
+        // map stopped fits the next program's, and a map of a head as large as before is made so, not grown to it.
+        let before = set_rows_before(&store.rels[h]);
+        let need = (2 * (2 * (l.len + l.room)).max(before).min(l.bound)).next_power_of_two().max(16);
+        // Its codec from its bounds now (`set_pack_key`): its map's places its codec's words.
+        (set.key_bits, set.key) = set_pack_key(&store.rels[h], lp.bounds.get(&h));
+        set.codec = mj::set_codec(set.key_bits);
+        let w = mj::set_slot(set.codec);
+        if set.map.as_ref().is_none_or(|m| m.places() < need || m.slot() != w) {
             // SAFETY: `lat_hclear_one` (`set_map`'s first phase) writes every slot before any read.
-            let words = unsafe { crate::code_rule_dsl::facts::rows::unwritten_in(Some(&l.total.home()), need * super::keys::SLOT) };
-            kept.maps.extend(set.map.replace(super::keys::KeyMap::of(words, 0)));
+            let words = unsafe { crate::code_rule_dsl::facts::rows::unwritten_in(Some(&l.total.home()), need * w) };
+            kept.maps.extend(set.map.replace(super::keys::KeyMap::of_slots(words, 0, w)));
         }
-        batch.set_map(&lp.own.total[&h], l.len, map_at(set.map.as_ref().expect("its map"))).map_err(e)?;
+        // Its statistics: registers, and a held filter of its bound's rows (its map grows within a program, its filter
+        // not: `kept_words_for`'s most); made again where its bound passed its filter, its last round's counts carried.
+        let held_keys = l.bound.max(need / 2);
+        // Its keys sampled (1 in 16) where its held rows may be many (`SAMPLE_ROWS`): its hash pass's estimates, its
+        // placings' filter and its filter's clear at a sixteenth of the rows, every one where they are few.
+        let sample = stats_sample(held_keys);
+        if set.stats.as_ref().is_none_or(|st| st.get(mj::ST_HASHED) == 0 || st.get(mj::ST_SAMPLE) != sample || (st.get(mj::ST_HFW) as usize) < crate::code_rule_dsl::logic::bloom::kept_words_for(held_keys >> sample)) {
+            let st = if stats_off() { mj::Words::stats(false, 0, 0) } else { mj::Words::stats(true, held_keys, sample) }.map_err(e)?;
+            if let Some(old) = set.stats.take() {
+                for i in mj::ST_LAST..mj::ST_HASHED {
+                    st.set(i, old.get(i));
+                }
+                kept.words.push(old);
+            }
+            set.stats = Some(st);
+        }
+        batch.set_map(&lp.own.total[&h], l.len, set_map_at(set)).map_err(e)?;
     }
     for (&h, lh) in lp.lattices.iter() {
         if let (Some(g), Some(m)) = (&live[&h].lat_map, &lh.map) {
@@ -6206,11 +6560,10 @@ fn encode_program<'p>(seeding: Option<(&[(&'p Plan, &JoinRule, usize)], &mut Has
             let most = (2 * live[&h].bound).next_power_of_two().max(16);
             tail.push((h, &*lp.own.total[&h], store.rels[h].k - 1, map_at(map), most, false));
         }
-        // A set head's map: its rows a key of all its columns (code 4's).
+        // A set head's map: its rows a key of all its columns (code 4's), its places its codec's.
         for &h in &set_growing {
-            let map = lp.sets[&h].map.as_ref().expect("its map");
             let most = (2 * live[&h].bound).next_power_of_two().max(16);
-            tail.push((h, &*lp.own.total[&h], store.rels[h].k, map_at(map), most, true));
+            tail.push((h, &*lp.own.total[&h], store.rels[h].k, set_map_at(&lp.sets[&h]), most, true));
         }
         batch.lattice_tail(&tail, &round_word, &one).map_err(e)?;
         kept.words.extend([round_word, one]);
@@ -6314,7 +6667,7 @@ fn lat_grows(lp: &Looped<'_>, live: &HashMap<usize, LiveHead>, h: usize) -> bool
 /// places, a map of four times its rows' places (within twice its bound) in its block, its rows placed again in it by
 /// the program's tail (`mj::Batch::lattice_tail`), and its readers re-pointed (`mj::Grown::maps`). Its rounds' gates
 /// share its map (`LatGrowing::now`): a gate whose cap is behind it is given its half.
-fn map_growth(h: usize, l: &LiveHead, g: &LatGrowing, had: usize, new: impl Fn() -> u32 + 'static) -> mj::RoomGrow {
+fn map_growth(h: usize, l: &LiveHead, g: &LatGrowing, had: usize, w: usize, new: impl Fn() -> u32 + 'static) -> mj::RoomGrow {
     let total = l.total.clone();
     let (now, grown) = (g.now.clone(), g.grown.clone());
     let most = (2 * l.bound).next_power_of_two().max(16);
@@ -6332,8 +6685,8 @@ fn map_growth(h: usize, l: &LiveHead, g: &LatGrowing, had: usize, new: impl Fn()
             return Ok(None);
         }
         // SAFETY: the tail's growth (`lat_hclear_one`) writes every slot before any read.
-        let words = unsafe { crate::code_rule_dsl::facts::rows::unwritten_in(Some(&total.home()), places * super::keys::SLOT) };
-        let m = super::keys::KeyMap::of(words, had);
+        let words = unsafe { crate::code_rule_dsl::facts::rows::unwritten_in(Some(&total.home()), places * w) };
+        let m = super::keys::KeyMap::of_slots(words, had, w);
         let at = m.words().offset() as u64;
         now.set((at, places));
         grown.borrow_mut().push(m);
@@ -6466,20 +6819,35 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
         // columns (`mj::Batch::set_place`).
         let fresh = batch.table(k + usize::from(set_grows(lp, live, h)), cap).map_err(e)?;
         let set = lp.sets.get(&h).ok_or("a set head")?;
+        // Its dedup chosen from its facts (decision 0747, step 5).
+        let sorted_key = set_key(&store.rels[h], lp.bounds.get(&h));
+        let facts = DedupFacts {
+            at_most_one: one_row_of_constants(rules, h),
+            proven: rules.iter().filter(|r| r.2 == h).count() == 1 && rules.iter().any(|r| r.2 == h && makes_distinct_rows(r.1, store)),
+            bitmap: set.bits.is_some() && sorted_key.is_some(),
+            key_bits: set.key_bits,
+            map_bytes: set.map.as_ref().map_or(0, |m| 4 * m.places() * m.slot()),
+            held_filter: set.stats.as_ref().is_some_and(|st| st.get(mj::ST_HFW) != 0 && st.get(mj::ST_HASHED) != 0),
+        };
+        let chosen = choose(&facts);
+        crate::code_rule_dsl::logic::profile::decision("set dedup", || format!("{}: {facts:?}", chosen.name()));
+        #[cfg(feature = "test-hooks")]
+        CHOSEN.with_borrow_mut(|c| c.push((h, chosen.name())));
         // Sorted, less its held bitmap's rows (`SetHead::bits`): one rule's rows come in its order already, made
         // distinct by its run's sort under the same bounds (`run_key`).
-        match (set.bits.as_ref(), set_key(&store.rels[h], lp.bounds.get(&h))) {
+        match (set.bits.as_ref().filter(|_| chosen.method == DedupMethod::BitmapSort), sorted_key) {
             (Some(bits), Some(mut key)) => {
                 let mut from = rules.iter().zip(runs).filter_map(|(r, run)| run.as_ref().filter(|_| r.2 == h));
                 key.presorted = match (from.next(), from.next()) {
                     (Some(run), None) => !run.raw && run.key.as_ref().is_some_and(|rk| rk.bits == key.bits),
                     _ => false,
                 };
-                batch.dedup_sorted(&union, &all, 0, 2, &words, &fresh, Some(bits_at(bits)), &key).map_err(e)?;
+                batch.dedup_sorted(&union, &all, 0, 2, &words, &fresh, Some(mj::HeldBits { stats: set.stats.as_ref(), ..bits_at(bits) }), &key).map_err(e)?;
             }
             _ => {
-                let map = set.map.as_ref().ok_or("a set head's map")?;
-                let map = mj::LatMap { grows: set_grows(lp, live, h).then_some(h), ..map_at(map) };
+                set.map.as_ref().ok_or("a set head's map")?;
+                debug_assert_eq!(chosen.codec, set.codec, "its map's codec, its facts'");
+                let map = mj::LatMap { grows: set_grows(lp, live, h).then_some(h), method: chosen.set_method(), filtered: chosen.filtered, ..set_map_at(set) };
                 batch.dedup_less(&union, &all, 0, 2, &words, &fresh, Some((&lp.own.total[&h], map))).map_err(e)?;
             }
         }
@@ -6504,17 +6872,19 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
         // them the program parks and its map grows (`map_growth`), its rows placed in it again by the program's
         // tail. Its dedup only read it (its rows are placed after this gate, `set_place`), so it holds written rows.
         if m.fresh.is_some() && set_grows(lp, live, m.end.head) {
-            let half = lp.sets[&m.end.head].map.as_ref().expect("its map").places() / 2;
+            let map = lp.sets[&m.end.head].map.as_ref().expect("its map");
+            let half = map.places() / 2;
             let g = l.set_map.as_ref().expect("a set head's map growing");
-            rooms_grow.push((checks.len(), map_growth(m.end.head, l, g, 0, m.end.words.reader(m.end.slot()))));
+            rooms_grow.push((checks.len(), map_growth(m.end.head, l, g, 0, map.slot(), m.end.words.reader(m.end.slot()))));
             checks.push((mj::At::Len(total), Some(mj::At::Word(&m.end.words, m.end.slot())), half));
         }
         // A lattice head's map, its rows mapped to its bound: the same, its keys and changed rows at most half its
         // places (`lat_grows`).
         if m.fresh.is_none() && l.mapped >= l.bound && lat_grows(lp, live, m.end.head) {
-            let half = lp.lattices[&m.end.head].map.as_ref().expect("its key map").places() / 2;
+            let map = lp.lattices[&m.end.head].map.as_ref().expect("its key map");
+            let half = map.places() / 2;
             let g = l.lat_map.as_ref().expect("a lattice head's map growing");
-            rooms_grow.push((checks.len(), map_growth(m.end.head, l, g, g.had, m.end.words.reader(m.end.slot()))));
+            rooms_grow.push((checks.len(), map_growth(m.end.head, l, g, g.had, map.slot(), m.end.words.reader(m.end.slot()))));
             checks.push((mj::At::Len(total), Some(mj::At::Word(&m.end.words, m.end.slot())), half));
         }
     }
@@ -6541,7 +6911,7 @@ fn encode_live_tail(runs: &[Option<Run<'_>>], rules: &[(&Plan, &JoinRule, usize)
             (Some(fresh), _) => {
                 batch.append_live(mj::Rows::Table(&fresh), cap, (2, &end.words), &ident, &total).map_err(e)?;
                 if set_grows(lp, live, h) {
-                    let map = mj::LatMap { grows: Some(h), ..map_at(lp.sets[&h].map.as_ref().expect("its map")) };
+                    let map = mj::LatMap { grows: Some(h), ..set_map_at(&lp.sets[&h]) };
                     batch.set_place(&total, &fresh, cap, (2, &end.words), map).map_err(e)?;
                 }
                 batch.place_rows(mj::Rows::Table(&fresh), cap, Some(2), &end.words, &ident, into(h)?, 0).map_err(e)?;

@@ -69,6 +69,16 @@ pub fn text_hash() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SKETCH_TEXT_HASH").is_ok_and(|v| v == "on"))
 }
 
+/// The distinct keys HyperLogLog registers `registers` (`Sketch`'s format: 256, each a key's leading zeros past its
+/// hash's top byte, plus one) estimate: a dedup's batch's (decision 0747), as a column's.
+pub fn hll_distinct(registers: impl Iterator<Item = u8>) -> usize {
+    let mut r = [0u8; rerail_blocks::sketch::kept_form::REGISTERS];
+    for (x, v) in r.iter_mut().zip(registers) {
+        *x = v;
+    }
+    rerail_blocks::sketch::kept_form::estimate(&r, u64::MAX) as usize
+}
+
 /// A column's values, read in turn where they lie (`Sketch::add_batch`'s).
 pub(super) trait Values {
     fn each(&self, f: impl FnMut(i64));

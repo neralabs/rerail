@@ -91,7 +91,7 @@ fn round_pos(x: f64) -> u64 {
 }
 
 /// Distinct values from the registers (HyperLogLog, with its small-range correction), at least 1 and at most `rows`.
-fn estimate(registers: &[u8; REGISTERS], rows: u64) -> u64 {
+pub fn estimate(registers: &[u8; REGISTERS], rows: u64) -> u64 {
     if rows == 0 {
         return 0;
     }

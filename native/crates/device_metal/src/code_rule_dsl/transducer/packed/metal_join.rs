@@ -1740,6 +1740,27 @@ impl Words {
         Ok(address(&self.held.buffer)? + self.byte(0))
     }
 
+    /// A set head's dedup statistics (decision 0747): the words `ST_*` name. Its round's held hits; its last round's
+    /// rows in, firsts, held hits and kept; its round's rows its held filter may hold, and its last round's; its rounds;
+    /// where `hashed`, its batch's HyperLogLog registers (`Sketch`'s format, a word each), made by its claim's hash pass
+    /// and emptied by its clear; and its held rows' filter (`bloom`'s format, `kept_words_for(held_keys)`, none where 0),
+    /// emptied as its map is made and added to by every placing, which its hash pass probes. Its words past its header
+    /// are written on the device before any read: none is zeroed here.
+    ///
+    /// Its keys are sampled by their hash (`ST_SAMPLE`, 1 in `2^sample`); its held filter holds its sample's keys.
+    pub(in crate::code_rule_dsl) fn stats(hashed: bool, held_keys: usize, sample: u32) -> Result<Words, Error> {
+        let hw = if held_keys == 0 { 0 } else { crate::code_rule_dsl::logic::bloom::kept_words_for(held_keys >> sample) };
+        let len = ST_HF + 2 * hw;
+        let w = Words { held: std::sync::Arc::new(Held::new(4 * len)?), at: 0, len };
+        for i in 0..ST_REG {
+            w.set(i, 0);
+        }
+        w.set(ST_HASHED, u32::from(hashed));
+        w.set(ST_HFW, hw as u32);
+        w.set(ST_SAMPLE, sample);
+        Ok(w)
+    }
+
     /// Word `i`'s address in the shared buffer.
     fn word(&self, i: usize) -> *mut u32 {
         assert!(i < self.len, "word {i} of {}", self.len);
@@ -1769,6 +1790,20 @@ impl Words {
         move || unsafe { b.contents().cast::<u32>().add(i).read() }
     }
 }
+
+/// A set head's dedup statistics' words (`Words::stats`, the join program's `dedup::ST_*`): its round's held hits; its
+/// last round's rows in, firsts, held hits, kept; its round's held filter's hits, its last round's; its rounds; whether
+/// it keeps registers; its held filter's words; its registers; its held filter (two words a filter word).
+pub(in crate::code_rule_dsl) const ST_HELD: usize = 0;
+pub(in crate::code_rule_dsl) const ST_LAST: usize = 1;
+pub(in crate::code_rule_dsl) const ST_MAY: usize = 5;
+pub(in crate::code_rule_dsl) const ST_LAST_MAY: usize = 6;
+pub(in crate::code_rule_dsl) const ST_ROUNDS: usize = 7;
+pub(in crate::code_rule_dsl) const ST_HASHED: usize = 8;
+pub(in crate::code_rule_dsl) const ST_HFW: usize = 9;
+pub(in crate::code_rule_dsl) const ST_SAMPLE: usize = 10;
+pub(in crate::code_rule_dsl) const ST_REG: usize = 12;
+pub(in crate::code_rule_dsl) const ST_HF: usize = ST_REG + 256;
 
 /// An automaton the device reads (a test's table, a regex's replacement automata) where the automata block holds it
 /// (decision 0478 step 2c): the block's device buffer (a no-copy wrap), bound at the automaton's offset. Nothing is
@@ -3480,6 +3515,12 @@ impl Batch {
                   held: Option<(&DevRel, LatMap<'_>)>, sorted: Option<(&SortKey, Option<HeldBits<'_>>)>) -> Result<(), Error> {
         let (key, bits) = (sorted.map(|s| s.0), sorted.and_then(|s| s.1));
         assert!(cols.len() <= 16 && out.room() == table.room());
+        // Its statistics (`Words::stats`): its head's, or its own of counts alone.
+        let own_stats = match held.and_then(|h| h.1.stats).or(bits.and_then(|b| b.stats)) {
+            Some(_) => None,
+            None => Some(Words::stats(false, 0, 0)?),
+        };
+        let stats = held.and_then(|h| h.1.stats).or(bits.and_then(|b| b.stats)).or(own_stats.as_ref()).expect("its statistics");
         let places = (2 * table.room()).next_power_of_two().max(16);
         let mut d = [0u32; 32];
         d[0] = table.room() as u32;
@@ -3500,6 +3541,10 @@ impl Batch {
                 for (w, v) in [(26, r.at), (28, r.rows_at()), (30, map.at as u64)] {
                     (d[w], d[w + 1]) = (v as u32, (v >> 32) as u32);
                 }
+                // Its codec (decision 0747, step 3): in its method word's bits 4 on, a packed one's key its `HeadKeyP`;
+                // its method, its selector's (step 5), in bits 0..4.
+                assert_eq!(map.codec != SET_IDFP, map.key.is_some(), "a packed map's key");
+                d[25] |= map.codec << 4 | map.method.bits() | if map.filtered { DEDUP_FILTERED } else { 0 };
                 Some((r, bound(map.home)?))
             }
             None => None,
@@ -3542,8 +3587,13 @@ impl Batch {
             job.p = Some(k.words().iter().flat_map(|x| x.to_ne_bytes()).collect());
             (job.wide, job.key_bits, job.presorted) = (table.room(), k.bits, k.presorted);
         }
+        // A packed map's key, its rows packed by it (`set_pack`); a sorted one's is its sort's (ranked in its level).
+        if let Some(k) = held.and_then(|(_, m)| m.key).filter(|_| key.is_none()) {
+            job.p = Some(k.words().iter().flat_map(|x| x.to_ne_bytes()).collect());
+        }
         job.desc.o = out.reach_by(&mut job, true)?;
-        let (mut reads, mut writes) = (vec![table.key(job.desc.l), job.desc.totals], vec![out.key(job.desc.o), job.desc.totals]);
+        job.desc.counters = stats.reach(&mut job, 0, true)?;
+        let (mut reads, mut writes) = (vec![table.key(job.desc.l), job.desc.totals], vec![out.key(job.desc.o), job.desc.totals, job.desc.counters]);
         if let Some((r, hb)) = hb {
             job.desc.s = job.reach(&r.buffer.buffer, 0, false)?;
             job.desc.vc = job.reach(&hb.buffer, 0, true)?;
@@ -3556,10 +3606,12 @@ impl Batch {
             writes.push(job.desc.vc);
             job.own.push(bb);
         }
-        // Its clear a thread for 4 places (`dedup_clear_one`); a sorted one's keys instead (`dedup_key_one`).
-        (job.n, job.count, job.scatter, job.clear, job.claim) = if key.is_some() { (n, n, n, 0, 0) } else { (n, n, n, places / 4, table.room()) };
+        // Its clear a thread for 4 places (`dedup_clear_one`), and 64 at least: its statistics' registers, 4 a thread;
+        // a sorted one's keys instead (`dedup_key_one`).
+        (job.n, job.count, job.scatter, job.clear, job.claim) = if key.is_some() { (n, n, n, 0, 0) } else { (n, n, n, (places / 4).max(64), table.room()) };
         job.m = (Some(job.desc.totals + 4 * in_slot as u64), table.room());
         job.own_words.push(p);
+        job.own_words.extend(own_stats);
         job.order(&reads, &writes);
         self.queue(job)
     }
@@ -3824,7 +3876,7 @@ impl Batch {
         self.program.rooms.tail = Some(Tail { first: self.program.phases.len() as u32, grows: Vec::new(), jump: None });
         for &(h, r, nkeys, map, most, set) in heads {
             // Its items as its map's places at most; its masks the host's (none grows until it writes them).
-            let p = LatParams { top: 0, n: 0, had: 0, nkeys: nkeys as u32, code: if set { 8 } else { 0 }, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask: u32::MAX,
+            let p = LatParams { top: 0, n: 0, had: 0, nkeys: nkeys as u32, code: if set { 8 } else { 0 }, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: map.codec, omask: u32::MAX,
                                 counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at: map.at as u64 };
             let hb = bound(map.home)?;
             let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
@@ -3941,7 +3993,8 @@ impl Batch {
     /// `lat_rehash_one`): a program's first work, so a round its gate stopped leaves nothing in it.
     pub(in crate::code_rule_dsl) fn set_map(&mut self, r: &DevRel, n: usize, map: LatMap<'_>) -> Result<(), Error> {
         assert!(map.places.is_power_of_two() && 2 * n <= map.places && r.cols <= 8);
-        let p = LatParams { top: 0, n: n as u32, had: 0, nkeys: r.cols as u32, code: 4, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask: 0,
+        // Its statistics' held filter emptied and every row added (`had` 1: `a` is its statistics, `Words::stats`).
+        let p = LatParams { top: 0, n: n as u32, had: u32::from(map.stats.is_some()), nkeys: r.cols as u32, code: 4, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: map.codec, omask: 0,
                             counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at: 0 };
         let hb = bound(map.home)?;
         let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
@@ -3950,9 +4003,19 @@ impl Batch {
         for d in [&mut job.desc.l, &mut job.desc.a, &mut job.desc.totals, &mut job.desc.h, &mut job.desc.o, &mut job.desc.counters, &mut job.desc.v, &mut job.desc.g] {
             *d = job.desc.s;
         }
-        job.p = Some(lat_bytes(&p).to_vec());
+        if let Some(st) = map.stats {
+            job.desc.a = st.reach(&mut job, 0, true)?;
+        }
+        // Its codec `level`; a packed one's key's `HeadKeyP` past its `LatP`, for its rows' keys.
+        let mut bytes = lat_bytes(&p).to_vec();
+        if let Some(k) = map.key {
+            bytes.extend(k.words().iter().flat_map(|x| x.to_ne_bytes()));
+        }
+        job.p = Some(bytes);
         (job.count, job.clear, job.lattice) = (0, 0, [map.places, n]);
-        job.order(&[job.desc.s], &[job.desc.vc]);
+        let mut writes = vec![job.desc.vc];
+        writes.extend(map.stats.map(|_| job.desc.a));
+        job.order(&[job.desc.s], &writes);
         job.own.push(hb);
         self.queue(job)
     }
@@ -3966,7 +4029,7 @@ impl Batch {
     /// them there), so none is read or hashed again (decision 0747).
     pub(in crate::code_rule_dsl) fn set_place(&mut self, r: &DevRel, fresh: &Table, cap: usize, count: (usize, &Words), map: LatMap<'_>) -> Result<(), Error> {
         assert!(map.places.is_power_of_two() && r.cols <= 8 && fresh.slots > r.cols);
-        let p = LatParams { top: r.cols as i64, n: u32::MAX, had: 0, nkeys: r.cols as u32, code: 7, after: NONE, pmask: fresh.room() as u32, hmask: (map.places - 1) as u32, level: 0, omask: 0,
+        let p = LatParams { top: r.cols as i64, n: u32::MAX, had: u32::from(map.stats.is_some()), nkeys: r.cols as u32, code: 7, after: NONE, pmask: fresh.room() as u32, hmask: (map.places - 1) as u32, level: map.codec, omask: 0,
                             counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at: 4 * count.0 as u64 };
         let hb = bound(map.home)?;
         let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
@@ -3977,6 +4040,10 @@ impl Batch {
         for d in [&mut job.desc.a, &mut job.desc.totals, &mut job.desc.h, &mut job.desc.o, &mut job.desc.counters, &mut job.desc.v] {
             *d = job.desc.s;
         }
+        // Its statistics' held filter, which it adds its rows to (`had` 1).
+        if let Some(st) = map.stats {
+            job.desc.a = st.reach(&mut job, 0, true)?;
+        }
         // Its rows' hashes' stride its room, or where it is placed its size script's.
         job.reads_placed(fresh, &[(4, LP_PMASK)]);
         job.desc.l = fresh.reach_by(&mut job, false)?;
@@ -3985,7 +4052,9 @@ impl Batch {
         // Its items as many as the round's rows (its count's word on the device), `cap` its threads as guessed.
         job.rows = Some((job.desc.g + 4 * count.0 as u64, 0));
         (job.count, job.clear, job.lattice, job.set_place) = (0, 0, [0, 0], cap);
-        job.order(&[job.desc.s, job.desc.g, fresh.key(job.desc.l)], &[job.desc.vc]);
+        let mut writes = vec![job.desc.vc];
+        writes.extend(map.stats.map(|_| job.desc.a));
+        job.order(&[job.desc.s, job.desc.g, fresh.key(job.desc.l)], &writes);
         job.own.push(hb);
         self.queue(job)
     }
@@ -6049,6 +6118,9 @@ const PK_RADIX_HIST: u32 = 3;
 const PK_RADIX_SCATTER: u32 = 4;
 /// A sorted dedup's keys (t58 increment A, `dedup_key_one`).
 const PK_DEDUP_KEY: u32 = 32;
+/// A held map's dedup read behind its held filter (`LatMap::filtered`): its words' `sorted` bit 8, past its codec (the
+/// kernels' `DEDUP_FILTERED`).
+const DEDUP_FILTERED: u32 = 1 << 8;
 const PK_SET_PLACE: u32 = 33;
 /// A scan's candidates found once (`scan_prep_one`), before its level's size script.
 const PK_SCAN_PREP: u32 = 34;
@@ -6167,6 +6239,8 @@ pub(in crate::code_rule_dsl) struct HeldBits<'a> {
     /// Its first word's byte offset in its block, and its words (`2^bits / 32`, at least one).
     pub(in crate::code_rule_dsl) at: usize,
     pub(in crate::code_rule_dsl) bits: u32,
+    /// Its head's dedup statistics (`Words::stats`; no held filter: the bitmap is exact).
+    pub(in crate::code_rule_dsl) stats: Option<&'a Words>,
 }
 
 impl HeldBits<'_> {
@@ -7976,6 +8050,62 @@ pub(in crate::code_rule_dsl) struct LatMap<'a> {
     /// The head whose map this is, where it grows as its program's rounds reach it (`Grown::maps`): a fold of it is
     /// re-pointed at its map grown.
     pub(in crate::code_rule_dsl) grows: Option<usize>,
+    /// A set head's dedup statistics (`Words::stats`): its rounds' counts, its batch's registers and filter, and its
+    /// held rows' filter, which its placings add to.
+    pub(in crate::code_rule_dsl) stats: Option<&'a Words>,
+    /// A set head's map's codec (decision 0747, step 3; the kernels' `SET_*`): `SET_IDFP` (a lattice's map too), or a
+    /// packed one, its rows packed by `key` (`set_codec`).
+    pub(in crate::code_rule_dsl) codec: u32,
+    pub(in crate::code_rule_dsl) key: Option<&'a SortKey>,
+    /// A set head's dedup's method, its selector's (`SetMethod`).
+    pub(in crate::code_rule_dsl) method: SetMethod,
+    /// Whether its dedup reads its held filter before its map (decision 0747, step 6: `Filtered`), its selector's:
+    /// its words' bit 8 (`DEDUP_FILTERED`), on in a round its hash pass estimates few of its rows held.
+    pub(in crate::code_rule_dsl) filtered: bool,
+}
+
+/// A set head's dedup's method, as its selector chose it (decision 0747, step 5: `setfix::device::choose`): its words'
+/// `sorted` bits 0..4 (the kernels' `dedup_method`). `Claim`: a table of places every candidate claims; `Proven`: every candidate its
+/// key's first (each rule's rows distinct, one rule into the head); `One`: its first candidate alone (every row the
+/// same). The last two claim nothing: their hashes are kept for their held probe and their placing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::code_rule_dsl) enum SetMethod {
+    #[default]
+    Claim,
+    Proven,
+    One,
+}
+
+impl SetMethod {
+    /// Its words' `sorted` bits.
+    fn bits(self) -> u32 {
+        match self {
+            SetMethod::Claim => 0,
+            SetMethod::Proven => 3,
+            SetMethod::One => 4,
+        }
+    }
+}
+
+/// A set head's map's codecs (the kernels' `SET_*`): a row id and its hash's
+/// high half a place; a row packed into 31 bits; into 63.
+pub(in crate::code_rule_dsl) const SET_IDFP: u32 = 0;
+pub(in crate::code_rule_dsl) const SET_P32: u32 = 1;
+pub(in crate::code_rule_dsl) const SET_P64: u32 = 2;
+
+/// Words a place of a set's map of codec `codec`.
+pub(in crate::code_rule_dsl) fn set_slot(codec: u32) -> usize {
+    if codec == SET_P32 { 1 } else { 2 }
+}
+
+/// A set head's map's codec for its packed key's bits `bits` (its bounds' packing, `HeadKey`): packed where they fit 31
+/// or 63, else (none) a row id and its fingerprint.
+pub(in crate::code_rule_dsl) fn set_codec(bits: Option<u32>) -> u32 {
+    match bits {
+        Some(b) if b <= 31 => SET_P32,
+        Some(b) if b <= 63 => SET_P64,
+        _ => SET_IDFP,
+    }
 }
 
 /// A lattice the device folds by (`Batch::lattice_fold`): 0 min, 1 max, 2 flat, 3 shortlex (its values arena texts,

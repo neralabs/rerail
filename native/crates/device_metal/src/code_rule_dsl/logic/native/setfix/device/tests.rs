@@ -803,6 +803,359 @@ use rerail_blocks::vector::Vector;
         assert_eq!(got[1], got[0], "the device's rows are the CPU's");
     }
 
+    /// A recursive set head's dedup statistics (decision 0747), as its last round of rows left them: its counts (its
+    /// firsts its kept rows and its held hits), its held filter holding every row of the head (no row a filter misses)
+    /// and estimating their number, its batch's registers estimating its firsts, and its rows its held filter passed
+    /// (every held hit's among them) estimating its held hits.
+    #[test]
+    fn a_set_heads_dedup_statistics_are_its_rounds_and_its_rows() {
+        dedup_statistics(0);
+    }
+
+    /// As `a_set_heads_dedup_statistics_are_its_rounds_and_its_rows`, its keys sampled 1 in 16 (`RERAIL_STATS_SAMPLE`,
+    /// a large program's): its held filter holding every row of its sample, its estimates its whole's within its
+    /// sample's error.
+    #[test]
+    fn a_set_heads_sampled_dedup_statistics_are_its_rows() {
+        dedup_statistics(4);
+    }
+
+    fn dedup_statistics(asked: u32) {
+        use crate::code_rule_dsl::logic::bloom::Words as _;
+        // SAFETY: this test's process alone (nextest runs each test in its own).
+        unsafe { std::env::set_var("RERAIL_STATS_SAMPLE", asked.to_string()) };
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        db.execute_batch("CREATE TEMP TABLE e (c0, c1); CREATE TEMP TABLE q (c0, c1);").unwrap();
+        // Two chains of 120 nodes, ids 2^33 apart (a key past a bitmap's: the head's map), each node to the next two.
+        let spread = 1i64 << 33;
+        for c in 0..2i64 {
+            let at = |v: i64| (c * 1000 + v) * spread + 7;
+            for v in 0..119i64 {
+                db.execute("INSERT INTO e VALUES (?1, ?2)", [at(v), at(v + 1)]).unwrap();
+                if v + 2 < 120 {
+                    db.execute("INSERT INTO e VALUES (?1, ?2)", [at(v), at(v + 2)]).unwrap();
+                }
+            }
+        }
+        let e = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let seed = format!("pos {e} v0 v1\nhead v0 v1");
+        let step = format!("pos d0 v0 v1\npos {e} v1 v2\nhead v0 v2");
+        let spec = ["name stats".to_owned(), "device".into(), "rel q is empty".into(), format!("seed 0 {}", hex(&seed)), format!("join 0 0 {}", hex(&step))];
+        drop(super::take_stats());
+        super::super::open(&db, &spec.join("\n")).unwrap();
+        super::super::run(&db, "stats", 0).unwrap();
+        let r = super::take_report().expect("a device report");
+        assert!(r.refused.is_none() && !r.handed, "the component on the device: {r:?}");
+        super::super::close(&db, "stats").unwrap();
+        let rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.q").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(rows.len(), 2 * 120 * 119 / 2, "the closure");
+        let [d] = r.dedups.as_slice() else { panic!("one set head's statistics: {:?}", r.dedups) };
+        assert_eq!(d.firsts, d.kept + d.held, "{d:?}");
+        assert!(d.rounds >= 2 && d.firsts > 0 && d.rows_in >= d.firsts, "{d:?}");
+        let stats = super::take_stats();
+        let [(_, st)] = stats.as_slice() else { panic!("one head's statistics") };
+        // Its keys sampled by their hash (1 in `scale`): its estimates within a share, and a few of its sample's keys.
+        let sample = st.get(super::mj::ST_SAMPLE);
+        assert_eq!(sample, asked, "its sample as asked");
+        let scale = f64::from(1u32 << sample);
+        let near = |est: f64, real: f64, by: f64| (est - real).abs() <= by * real + 3.0 * scale;
+        assert!(near(d.held_keys.expect("a held filter"), rows.len() as f64, 0.15), "its held filter's keys, against {}: {d:?}", rows.len());
+        assert!(near(d.distinct.expect("its registers") as f64, f64::from(d.firsts), 0.15), "its registers' distinct rows: {d:?}");
+        if sample == 0 {
+            assert!(d.may_held >= d.held, "every held hit's row its held filter passed: {d:?}");
+        }
+        assert!(near(d.overlap.expect("its estimate of its held hits"), f64::from(d.held), 0.25), "its batch's rows its relation holds: {d:?}");
+        // Every row of the head its sample holds in its held filter, read where it lies.
+        let held = super::HeldFilter::of(st);
+        for &(a, b) in &rows {
+            let h = rerail_blocks::bloom::key(&[a, b]);
+            if sample != 0 && (h as u32) >> (32 - sample) != 0 {
+                continue;
+            }
+            let (w, m) = rerail_blocks::bloom::place(h, held.len());
+            assert_eq!(held.word(w) & m, m, "row ({a}, {b}) in its held filter");
+        }
+    }
+
+    /// A recursive set head's map in a packed codec (decision 0747, step 3): two chains of 120 nodes, ids 16 apart (15
+    /// bits a column, its key 30: past a bitmap's 24), each node to the next two; its map's places its rows' packed keys
+    /// (`SET_P32`), compared whole. Its rows the closure's.
+    #[test]
+    fn a_set_heads_packed32_map_is_its_closure() {
+        set_codec_closure(16, None, super::mj::SET_P32, 120);
+    }
+
+    /// As `a_set_heads_packed32_map_is_its_closure`, ids 2^13 apart (48 bits): `SET_P64`.
+    #[test]
+    fn a_set_heads_packed64_map_is_its_closure() {
+        set_codec_closure(1 << 13, None, super::mj::SET_P64, 120);
+    }
+
+    /// As `a_set_heads_packed64_map_is_its_closure`, chains of 700 nodes: its map grown within its programs (its rows
+    /// placed again from their places' words, code 8), its rows the closure's, and its work its rows kept a row id and
+    /// fingerprint a place: as many rows made (a row its map lost would be kept again, and its rounds' rows grow).
+    #[test]
+    fn a_set_heads_packed64_map_grown_does_idfps_work() {
+        let idfp = set_codec_closure(1 << 13, Some("idfp"), super::mj::SET_IDFP, 700);
+        let p64 = set_codec_closure(1 << 13, None, super::mj::SET_P64, 700);
+        assert_eq!(p64, idfp, "its rows made and its rounds, as an IdFp map's");
+    }
+
+    /// A key a packed codec takes, kept a row id and fingerprint a place (`set_codec_forced`: idfp): its rows read to
+    /// compare.
+    #[test]
+    fn a_set_heads_idfp_map_of_a_packable_key_is_its_closure() {
+        set_codec_closure(16, Some("idfp"), super::mj::SET_IDFP, 120);
+    }
+
+    /// A 30-bit key in a 63-bit codec's places (`set_codec_forced`: p64): its high word's bits all its mark.
+    #[test]
+    fn a_set_heads_31_bit_key_in_a_packed64_map_is_its_closure() {
+        set_codec_closure(16, Some("p64"), super::mj::SET_P64, 120);
+    }
+
+    /// Its rows made and its rounds. Its codec forced (`force`, its thread's) or chosen from its bounds.
+    fn set_codec_closure(spread: i64, force: Option<&'static str>, codec: u32, nodes: i64) -> (u64, u32) {
+        // Its map grown as its rows come, not made at an earlier run's size (`set_rows_before`).
+        super::set_rows_off(true);
+        super::set_codec_forced(force);
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return (0, 0);
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        db.execute_batch("CREATE TEMP TABLE e (c0, c1); CREATE TEMP TABLE q (c0, c1);").unwrap();
+        let mut want = Vec::new();
+        for c in 0..2i64 {
+            let at = |v: i64| (c * 1000 + v) * spread + 7;
+            for v in 0..nodes - 1 {
+                db.execute("INSERT INTO e VALUES (?1, ?2)", [at(v), at(v + 1)]).unwrap();
+                if v + 2 < nodes {
+                    db.execute("INSERT INTO e VALUES (?1, ?2)", [at(v), at(v + 2)]).unwrap();
+                }
+            }
+            for a in 0..nodes {
+                for b in a + 1..nodes {
+                    want.push((at(a), at(b)));
+                }
+            }
+        }
+        want.sort_unstable();
+        let e = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let seed = format!("pos {e} v0 v1
+head v0 v1");
+        let step = format!("pos d0 v0 v1
+pos {e} v1 v2
+head v0 v2");
+        let spec = ["name codec".to_owned(), "device".into(), "rel q is empty".into(), format!("seed 0 {}", hex(&seed)), format!("join 0 0 {}", hex(&step))];
+        super::super::open(&db, &spec.join("\n")).unwrap();
+        super::super::run(&db, "codec", 0).unwrap();
+        let r = super::take_report().expect("a device report");
+        assert!(r.refused.is_none() && !r.handed, "the component on the device: {r:?}");
+        super::super::close(&db, "codec").unwrap();
+        let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.q").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        rows.sort_unstable();
+        let [d] = r.dedups.as_slice() else { panic!("one set head's statistics: {:?}", r.dedups) };
+        assert_eq!(d.codec, codec, "its map's codec: {d:?}");
+        assert!(d.held > 0, "its map held rows its rounds made again: {d:?}");
+        assert!(nodes < 500 || r.maps_grown > 0, "its map grown: {r:?}");
+        assert_eq!(rows.len(), want.len(), "the closure's rows, each once");
+        assert_eq!(rows, want, "the closure");
+        (r.rows, r.rounds)
+    }
+
+    /// A set dedup's facts with none that chooses (decision 0747, step 5): one table, a row id and fingerprint a place.
+    fn no_facts() -> super::DedupFacts {
+        super::DedupFacts { at_most_one: false, proven: false, bitmap: false, key_bits: None, map_bytes: 0, held_filter: false }
+    }
+
+    /// Each fact of a set dedup's changes its choice, the others unchanged (decision 0747, step 5: a test per fact).
+    #[test]
+    fn a_set_dedups_held_bitmap_chooses_its_sort() {
+        use super::DedupMethod::*;
+        assert_eq!(super::choose(&no_facts()).method, Whole);
+        assert_eq!(super::choose(&super::DedupFacts { bitmap: true, ..no_facts() }).method, BitmapSort);
+    }
+
+    #[test]
+    fn a_set_dedups_one_row_a_round_chooses_one() {
+        use super::DedupMethod::*;
+        assert_eq!(super::choose(&super::DedupFacts { at_most_one: true, ..no_facts() }).method, One);
+    }
+
+    #[test]
+    fn a_set_dedups_rows_made_once_choose_proven() {
+        use super::DedupMethod::*;
+        assert_eq!(super::choose(&super::DedupFacts { proven: true, ..no_facts() }).method, Proven);
+    }
+
+    #[test]
+    fn a_set_dedups_key_bits_choose_its_codec() {
+        assert_eq!(super::choose(&no_facts()).codec, super::mj::SET_IDFP);
+        assert_eq!(super::choose(&super::DedupFacts { key_bits: Some(20), ..no_facts() }).codec, super::mj::SET_P32);
+        assert_eq!(super::choose(&super::DedupFacts { key_bits: Some(40), ..no_facts() }).codec, super::mj::SET_P64);
+    }
+
+    /// A map far past a core's cache, its statistics keeping a held filter: read behind it (`Filtered`). Neither alone.
+    #[test]
+    fn a_set_dedups_large_map_with_a_held_filter_is_filtered() {
+        let big = super::FILTER_MAP_BYTES.max(super::filter_map_bytes());
+        assert!(!super::choose(&no_facts()).filtered);
+        assert!(!super::choose(&super::DedupFacts { map_bytes: big, ..no_facts() }).filtered);
+        assert!(!super::choose(&super::DedupFacts { held_filter: true, ..no_facts() }).filtered);
+        assert!(super::choose(&super::DedupFacts { map_bytes: big, held_filter: true, ..no_facts() }).filtered);
+        // A bitmap's rows are its bits: no map to read behind a filter.
+        assert!(!super::choose(&super::DedupFacts { map_bytes: big, held_filter: true, bitmap: true, ..no_facts() }).filtered);
+    }
+
+    /// A closure of steps of one and two (`q(x, z) :- q(x, y), e(y, z)`), its held map read behind its held filter
+    /// (`Filtered`: `set_filter_map_bytes` 0): a pair is reached by paths of several lengths, so a later round's
+    /// candidates are some held, most new, which its filter rules out unprobed. Its rows the closure's, each once.
+    #[test]
+    fn a_set_heads_closure_behind_its_held_filter_is_its_closure() {
+        super::set_filter_map_bytes(Some(0));
+        // Its nodes far apart: its bounds no bitmap's (`HELD_BITS_MAX`), its rows held in its map.
+        let at = |v: i64| v << 40;
+        let e: Vec<(i64, i64)> = (0..200i64).map(|i| (at(i), at(i + 1))).chain((0..198).map(|i| (at(i), at(i + 2)))).collect();
+        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let Some((rows, chosen)) = one_rule_component("filtered", &e, &format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2")) else { return };
+        assert!(chosen.iter().any(|c| c.contains("Filtered<Map>")), "chosen: {chosen:?}");
+        let want: Vec<(i64, i64)> = (0..200i64).flat_map(|a| (a + 1..=200).map(move |b| (at(a), at(b)))).collect();
+        assert_eq!(rows, want);
+    }
+
+    /// A component of `e`'s rows (`seed`: them into `q`) and one join rule of `step` (its delta `d0`): `q`'s rows,
+    /// sorted, and its set head's dedups as chosen (`take_chosen`), or none where the device is not here.
+    fn one_rule_component(name: &str, e: &[(i64, i64)], step: &str) -> Option<(Vec<(i64, i64)>, Vec<String>)> {
+        one_rule_run(name, &format!("q_{name}"), e, step).map(|(rows, chosen, _)| (rows, chosen))
+    }
+
+    /// `one_rule_component`, its head's table `head` (its own: the run's memo keeps a head's rows by its table,
+    /// `joins::set_rows`), with its device report.
+    fn one_rule_run(name: &str, head: &str, e: &[(i64, i64)], step: &str) -> Option<(Vec<(i64, i64)>, Vec<String>, super::Report)> {
+        one_rule_keyed(name, head, e, None, step).map(|(rows, chosen, r, _)| (rows, chosen, r))
+    }
+
+    /// `one_rule_run`, its seed from `seed`'s rows (else `e`'s), its head keyed by its first column where `seed` is
+    /// given (`key 0 0`), with the keys its rows broke (`key_breaks`).
+    #[allow(clippy::type_complexity)]
+    fn one_rule_keyed(name: &str, head: &str, e: &[(i64, i64)], seed: Option<&[(i64, i64)]>, step: &str) -> Option<(Vec<(i64, i64)>, Vec<String>, super::Report, Vec<(usize, Vec<usize>)>)> {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return None;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        db.execute_batch(&format!("CREATE TEMP TABLE e (c0, c1); CREATE TEMP TABLE s (c0, c1); CREATE TEMP TABLE {head} (c0, c1);")).unwrap();
+        for &(a, b) in e {
+            db.execute("INSERT INTO e VALUES (?1, ?2)", [a, b]).unwrap();
+        }
+        for &(a, b) in seed.unwrap_or_default() {
+            db.execute("INSERT INTO s VALUES (?1, ?2)", [a, b]).unwrap();
+        }
+        let st = format!("t:x:{}:{}:ii", hex(if seed.is_some() { "temp.s" } else { "temp.e" }), hex("c0, c1"));
+        let seed_rule = format!("pos {st} v0 v1\nhead v0 v1");
+        let mut spec = vec![format!("name {name}"), "device".into(), format!("rel {head} is empty")];
+        if seed.is_some() {
+            spec.push("key 0 0".into());
+        }
+        spec.extend([format!("seed 0 {}", hex(&seed_rule)), format!("join 0 0 {}", hex(step))]);
+        super::take_chosen();
+        super::super::open(&db, &spec.join("\n")).unwrap();
+        super::super::run(&db, name, 0).unwrap();
+        let r = super::take_report().expect("a device report");
+        assert!(r.refused.is_none() && !r.handed, "the component on the device: {r:?}");
+        let broke = super::super::key_breaks(&db, name).unwrap().into_iter().map(|(i, c)| (i, c.to_vec())).collect();
+        super::super::close(&db, name).unwrap();
+        let mut rows: Vec<(i64, i64)> = db.prepare(&format!("SELECT c0, c1 FROM temp.{head}")).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        rows.sort_unstable();
+        Some((rows, super::take_chosen().into_iter().map(|c| c.1).collect(), r, broke))
+    }
+
+    /// A set head's map grown as a closure's rows come, then, run again (a later chunk's component of the same head),
+    /// made at the rows the first ended with (`joins::set_rows`, decision 0747 step 5): not grown. Its rows the same.
+    #[test]
+    fn a_set_heads_map_is_made_at_an_earlier_runs_rows() {
+        let at = |v: i64| v << 40;
+        let e: Vec<(i64, i64)> = (0..600i64).map(|i| (at(i), at(i + 1))).chain((0..598).map(|i| (at(i), at(i + 2)))).collect();
+        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let step = format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2");
+        let Some((first, _, r1)) = one_rule_run("sized1", "q_sized", &e, &step) else { return };
+        let Some((again, _, r2)) = one_rule_run("sized2", "q_sized", &e, &step) else { return };
+        assert!(r1.maps_grown > 0, "its first run's map grown: {r1:?}");
+        assert_eq!(r2.maps_grown, 0, "its second run's made at its rows: {r2:?}");
+        assert_eq!(first.len(), 600 * 601 / 2);
+        assert_eq!(first, again);
+    }
+
+    /// A rule that binds no slot its head does not keep (`q(y, x) :- q(x, y)`): its rows made once each, its dedup
+    /// `Proven` (no places claimed), its rows held probed. Its rows: `e`'s and their swaps.
+    #[test]
+    fn a_set_heads_swap_rule_is_proven_and_its_rows_are_the_cpus() {
+        let e: Vec<(i64, i64)> = (0..3000i64).map(|i| (i * 7 + 1, i * 13 + 2)).collect();
+        let Some((rows, chosen)) = one_rule_component("swap", &e, "pos d0 v0 v1\nhead v1 v0") else { return };
+        let mut want: Vec<(i64, i64)> = e.iter().flat_map(|&(a, b)| [(a, b), (b, a)]).collect();
+        want.sort_unstable();
+        want.dedup();
+        // Its seed's program (a table's rows, which may repeat) claims; its rule's, proven.
+        assert!(chosen.len() >= 2 && !chosen[0].contains("Proven") && chosen[1..].iter().all(|c| c.contains("Proven")), "chosen: {chosen:?}");
+        assert_eq!(rows, want);
+    }
+
+    /// A rule whose head is constants (`q(5, 6) :- q(x, y)`): one row a round, its dedup `One` (its first candidate
+    /// alone, probed). Its rows: `e`'s and the one.
+    #[test]
+    fn a_set_heads_rule_of_constants_is_one_and_its_rows_are_the_cpus() {
+        let e: Vec<(i64, i64)> = (0..3000i64).map(|i| (i * 7 + 1, i * 13 + 2)).collect();
+        let Some((rows, chosen)) = one_rule_component("consts", &e, "pos d0 v0 v1\nhead i:5 i:6") else { return };
+        let mut want = e.clone();
+        want.push((5, 6));
+        want.sort_unstable();
+        // Its seed's program (a table's rows, which may repeat) claims; its rule's, one row.
+        assert!(chosen.len() >= 2 && !chosen[0].contains("Proven") && chosen[1..].iter().all(|c| c.contains(", One,")), "chosen: {chosen:?}");
+        assert_eq!(rows, want);
+    }
+
+    /// A round of 64000 candidates, half of them twice (32 sources, each to two hubs, each hub to the same 1000
+    /// targets): one table's claim. Its rows the closure's, each once.
+    #[test]
+    fn a_set_heads_round_of_many_parts_is_its_closure() {
+        // Its values 2^40 and more apart: its rows pack in no 63 bits (an IdFp map), so no sort of its keys.
+        let at = |v: i64| v << 40;
+        let (hubs, targets) = ([at(1_000_000), at(1_000_001)], (2_000_000i64..2_001_000).map(at));
+        let mut e: Vec<(i64, i64)> = (0..32i64).flat_map(|s| hubs.map(|h| (at(s), h))).collect();
+        e.extend(hubs.iter().flat_map(|&h| targets.clone().map(move |t| (h, t))));
+        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let Some((rows, chosen)) = one_rule_component("parts", &e, &format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2")) else { return };
+        let mut want = e.clone();
+        want.extend((0..32i64).flat_map(|s| targets.clone().map(move |t| (at(s), t))));
+        want.sort_unstable();
+        assert!(chosen.iter().all(|c| !c.contains("Proven") && !c.contains("One")), "chosen: {chosen:?}");
+        assert_eq!(rows.len(), want.len(), "the closure's rows, each once");
+        assert_eq!(rows, want);
+    }
+
+    /// A rule that binds a slot its head drops (the closure's `q(x, z) :- q(x, y), e(y, z)`): two bindings may make one
+    /// row, so not `Proven`, its rows claimed.
+    #[test]
+    fn a_set_heads_closure_is_not_proven() {
+        let e: Vec<(i64, i64)> = (0..200i64).map(|i| (i, i + 1)).chain((0..198).map(|i| (i, i + 2))).collect();
+        let et = format!("t:x:{}:{}:ii", hex("temp.e"), hex("c0, c1"));
+        let Some((rows, chosen)) = one_rule_component("closure", &e, &format!("pos d0 v0 v1\npos {et} v1 v2\nhead v0 v2")) else { return };
+        assert!(!chosen.is_empty() && chosen.iter().all(|c| !c.contains("Proven") && !c.contains("One")), "chosen: {chosen:?}");
+        let want: Vec<(i64, i64)> = (0..200i64).flat_map(|a| (a + 1..=200).map(move |b| (a, b))).collect();
+        assert_eq!(rows, want);
+    }
+
     /// An own column of made texts (decision 0307) keyed by a constant and by a symbol, beside a node: probed by the
     /// node, the column compared with each as texts. Its rows are the CPU's.
     #[test]
