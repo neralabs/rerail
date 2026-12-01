@@ -270,6 +270,8 @@ UKL_INLINE void ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_
 
 // Part 2b as map, prefix sum, write (`ukl_p2s_thread`), and its rare tokens' walks.
 #include <ukl/part2_scan_run.h>
+// Part 2b as Part 2a's walk again, writing (`ukl_p2w_lane`).
+#include <ukl/part2_walk.h>
 
 // Thread `j` of phase `ph` of the file whose tier 1 row is `at`, its writer's region `wt` and row `row`
 // (`UKL_P2_ROW` words), its scratch in `aux`.
@@ -286,6 +288,11 @@ UKL_INLINE void ukl_p2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
     if (ph == UKL_P2_PH_ROWS) {
         if (j < b.chunks * UKL_SIMD_WIDTH)
             ukl_p2_lane(&b, blk + at[4], j, t, kept);
+        return;
+    }
+    if (ph == UKL_P2_PH_WALK) {
+        if (j < b.chunks * UKL_SIMD_WIDTH)
+            ukl_p2w_lane(&b, blk + at[4], j, t, kept);
         return;
     }
     if (ph == UKL_P2_PH_RARE) {

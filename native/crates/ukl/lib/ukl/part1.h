@@ -276,14 +276,12 @@ UKL_INLINE void ukl_p1_tokens(UKL_PRIVATE UklP1Recs* r)
     r->rq = r->tbase + b->mk[b->slots * q + nt + 4u];
 }
 
-// The token pass's answer at the record starting at `pos` (the cursor's file's): 0 none, 1 a token (its nodes, its last
-// node's start, its end), 2 refused (the byte, into `*end`).
-UKL_INLINE uint32_t ukl_p1_token(UKL_PRIVATE UklP1Recs* starts, UKL_GLOBAL const uint32_t* tokens, uint32_t room, uint32_t pos, UKL_PRIVATE uint32_t* nodes,
-                                 UKL_PRIVATE uint32_t* last, UKL_PRIVATE uint32_t* end)
+// The place in the tokens of the token at the record starting at `pos` (the cursor's file's), else `UKL_P1_NONE`.
+UKL_INLINE uint32_t ukl_p1_token_at(UKL_PRIVATE UklP1Recs* starts, uint32_t pos)
 {
     UKL_PRIVATE const UklB* b = starts->b;
     if (pos >= b->n)
-        return 0u;
+        return UKL_P1_NONE;
     // The record's block (the file's last record is read apart from the cursor's walk: its block loaded here; any
     // block's mask is the cursor's to seek in).
     ukl_p1_load(starts, pos);
@@ -292,8 +290,19 @@ UKL_INLINE uint32_t ukl_p1_token(UKL_PRIVATE UklP1Recs* starts, UKL_GLOBAL const
         ukl_p1_tokens(starts);
     uint32_t bm = starts->bq;
     if (((bm >> p) & 1u) == 0u)
+        return UKL_P1_NONE;
+    return starts->rq + ukl_popcount32(bm & ((1u << p) - 1u));
+}
+
+// The token pass's answer at the record starting at `pos` (the cursor's file's): 0 none, 1 a token (its nodes, its last
+// node's start, its end), 2 refused (the byte, into `*end`).
+UKL_INLINE uint32_t ukl_p1_token(UKL_PRIVATE UklP1Recs* starts, UKL_GLOBAL const uint32_t* tokens, uint32_t room, uint32_t pos, UKL_PRIVATE uint32_t* nodes,
+                                 UKL_PRIVATE uint32_t* last, UKL_PRIVATE uint32_t* end)
+{
+    uint32_t k = ukl_p1_token_at(starts, pos);
+    if (k == UKL_P1_NONE)
         return 0u;
-    uint32_t w = tokens[starts->rq + ukl_popcount32(bm & ((1u << p) - 1u))];
+    uint32_t w = tokens[k];
     uint32_t tag = w & 15u;
     if (tag == UKL_TOKEN_NONE)
         return 0u;

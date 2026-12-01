@@ -131,6 +131,8 @@ pub struct Lexer {
 pub const PART2_PHASES: u32 = 3;
 /// Part 2b's rare tokens' phase (`UKL_P2_PH_RARE`), launched after its rows in phase 0.
 const PART2_RARE: u32 = 3;
+/// Part 2b's walk (`<ukl/part2_walk.h>`'s `UKL_P2_PH_WALK`).
+const PART2_WALK: u32 = 4;
 
 impl Lexer {
     /// Part 2b and 2c (`<ukl/part2_run.h>`) of `lex`, its Part 1 run: its rows written into the writer's region `wt`
@@ -173,8 +175,15 @@ impl Lexer {
         match phase {
             // The old rows, a lane a run, to measure against until they are removed (decision 0726, Part 2b v2's step 6).
             0 if std::env::var_os("RERAIL_P2_OLD_ROWS").is_some() => launch(q, "p2", lex.rchunks, 0),
-            0 => {
+            // Part 2b v2 (map, prefix sum, write), to measure against until it is removed (decision 0726 §33).
+            0 if std::env::var_os("RERAIL_P2_V2").is_some() => {
                 launch(q, "p2s", lex.rchunks, 0);
+                q.barrier();
+                launch(q, "p2", room.div_ceil(sw).max(1), PART2_RARE);
+            }
+            // Part 2b: Part 2a's walk again, a thread a run, writing (`<ukl/part2_walk.h>`); then the rare tokens.
+            0 => {
+                launch(q, "p2", lex.rchunks, PART2_WALK);
                 q.barrier();
                 launch(q, "p2", room.div_ceil(sw).max(1), PART2_RARE);
             }
