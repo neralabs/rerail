@@ -1,7 +1,7 @@
 {
   "format": "rerail.translation-equivalence/v1",
   "pack": "python",
-  "equivalent": false,
+  "equivalent": true,
   "untranslated": {},
   "different": {
     "bandit-b110-try-except-pass": {
