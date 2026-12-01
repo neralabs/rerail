@@ -21,11 +21,23 @@
     suppress oxlint "no-unneeded-ternary"
     suppress biome "lint/complexity/noUselessTernary"
     fix simplify "Simplify the ternary"
-no_unneeded_ternary(t, "Unnecessary use of boolean literals in conditional expression.") :- two_booleans(t, _, _).
-no_unneeded_ternary(t, "Unnecessary use of conditional expression for default assignment.") :-
+// Each message names what the ternary becomes, the fix's text (none is offered for `f() ? true : true`).
+no_unneeded_ternary(t, cat("Replace this ternary with ", v, "; both branches give the same value.")) :-
+    two_booleans(t, v, v), field(t, "condition", c), deparen(c, x), kind(x, "identifier").
+no_unneeded_ternary(t, cat("Replace this ternary with ", v,
+        ", since both branches match, keeping the condition as a statement only if it has side effects.")) :-
+    two_booleans(t, v, v), field(t, "condition", c), deparen(c, x), !kind(x, "identifier").
+no_unneeded_ternary(t, cat("Replace this ternary with ", s, ".")) :- two_booleans(t, "false", "true"),
+    field(t, "condition", c), invert(c, s).
+no_unneeded_ternary(t, cat("Replace this ternary with its condition ", s, ".")) :- two_booleans(t, "true", "false"),
+    field(t, "condition", c), deparen(c, x), boolean_test(x), text(c, s).
+no_unneeded_ternary(t, cat("Replace this ternary with !", s, ".")) :- two_booleans(t, "true", "false"),
+    field(t, "condition", c), deparen(c, x), !boolean_test(x), invert(c, s).
+no_unneeded_ternary(t, cat("Replace this ternary with ", ct, " || ", s, ".")) :-
     option("defaultAssignment", "false"), !two_booleans(t, _, _), kind(t, "ternary_expression"),
     field(t, "condition", c), deparen(c, x), kind(x, "identifier"), text(x, n),
-    field(t, "consequence", y), deparen(y, z), kind(z, "identifier"), text(z, n).
+    field(t, "consequence", y), deparen(y, z), kind(z, "identifier"), text(z, n), text(c, ct),
+    field(t, "alternative", a), or_operand(a, s).
 
 // two_booleans(t, c, a): both branches are boolean literals, c and a their values (parentheses aside).
 .decl two_booleans(t: node, c: symbol, a: symbol)

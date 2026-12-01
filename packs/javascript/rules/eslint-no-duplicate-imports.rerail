@@ -14,14 +14,14 @@
 .violation duplicate(at: node, msg: symbol) code "no-duplicate-imports" "{msg}"
     suppress eslint "no-duplicate-imports"
     suppress oxlint "no-duplicate-imports"
-// One finding a declaration and message, as ESLint reports each message id once: a third import of a module names
-// the first one's line, not one finding for each earlier import.
-duplicate(x, cat("Merge this import into the earlier import from '", m, "' (line ", to_string(l), ").")) :-
-    dup(x, "import", _, "import", m), l = min lp : { dup(x, "import", p, "import", m), line(p, lp) }.
+// One finding a declaration and message, as ESLint reports each message id once: a third import of a module is one
+// finding, not one for each earlier import.
+duplicate(x, cat("Merge this import into the earlier import from '", m, "'.")) :-
+    dup(x, "import", _, "import", m).
 duplicate(x, cat("Combine this import with the re-export from '", m, "': import once, then export the imported names.")) :-
     dup(x, "import", _, "export", m).
-duplicate(x, cat("Merge this re-export into the earlier re-export from '", m, "' (line ", to_string(l), ").")) :-
-    dup(x, "export", _, "export", m), l = min lp : { dup(x, "export", p, "export", m), line(p, lp) }.
+duplicate(x, cat("Merge this re-export into the earlier re-export from '", m, "'.")) :-
+    dup(x, "export", _, "export", m).
 duplicate(x, cat("Replace this re-export from '", m, "' by exporting the names already imported from it.")) :-
     dup(x, "export", _, "import", m).
 

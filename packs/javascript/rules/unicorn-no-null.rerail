@@ -13,14 +13,12 @@
 //   foo(null)   let a = null;   return null;   x == null   Object["create"](null)   new Object.create(null)  → reported
 // The API calls must be plain calls of a dotted (not computed) member with that argument count; only
 // insertBefore and useRef may be optional calls.
-// Fixes, as unicorn's: `x == null` becomes `x == undefined` (an autofix: loose equality treats them alike);
-// `return null` and `let a = null` may drop the null; anything else may become undefined.
+// The fix, unicorn's autofix: `x == null` becomes `x == undefined` (loose equality treats them alike). Elsewhere
+// unicorn only suggests (drop the null, or write undefined), so there is no fix.
 .violation unicorn_no_null(at: node) code "unicorn/no-null" "Use undefined instead of null."
     suppress eslint "unicorn/no-null"
     suppress oxlint "no-null"
     fix safe loose "Replace `null` with `undefined`."
-    fix remove "Remove `null`."
-    fix to_undefined "Replace `null` with `undefined`."
 unicorn_no_null(n) :- kind(n, "null"), !null_allowed(n), !strict_eq(n).
 
 .decl null_allowed(n: node)
@@ -44,11 +42,5 @@ strict_eq(n) :- !option("checkStrictEquality", "true"), kind(b, "binary_expressi
     (field(b, "left", n) ; field(b, "right", n)).
 
 loose(n) :- loose_eq(n) => replace(n, `undefined`).
-remove(n) :- kind(r, "return_statement"), child(r, n, _) => delete(n).
-remove(n) :- kind(v, "variable_declarator"), field(v, "value", n), field(v, "name", x), child(d, v, _),
-    !kind(d, "lexical_declaration") => replace(v, `$x`).
-remove(n) :- kind(v, "variable_declarator"), field(v, "value", n), field(v, "name", x), child(d, v, _),
-    kind(d, "lexical_declaration"), !op(d, "const") => replace(v, `$x`).
-to_undefined(n) :- !loose_eq(n) => replace(n, `undefined`).
 .decl loose_eq(n: node)  // x == null, x != null
 loose_eq(n) :- kind(b, "binary_expression"), (op(b, "==") ; op(b, "!=")), (field(b, "left", n) ; field(b, "right", n)).

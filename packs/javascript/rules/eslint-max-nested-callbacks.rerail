@@ -15,7 +15,7 @@
 // ESLint pops its stack when any function expression ends, a callback or not, so after `const g = () => 1`
 // inside a callback it undercounts; this rule counts the real depth (NOTES-js-1.md).
 .violation max_nested_callbacks(at: node, k: number, m: number) code "max-nested-callbacks"
-    "Too many nested callbacks ({k}). Flatten this callback with a named function, promises or async/await; callbacks may nest {m} deep."
+    "Flatten this callback with a named function, promises or async/await; callbacks may nest {m} deep."
     suppress eslint "max-nested-callbacks"
     suppress oxlint "max-nested-callbacks"
     suppress biome "lint/nursery/noExcessiveNestedCallbacks"

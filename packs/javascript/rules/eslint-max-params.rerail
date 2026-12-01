@@ -9,12 +9,12 @@
 
 // ESLint's max-params: a function, method or arrow with more than `max` parameters (default 3; `max`, or the
 // number form). Defaults, rest and destructured parameters count like any other.
-//   function f(a, b, c, d) {}    → Function 'f' has too many parameters (4). Maximum allowed is 3.
+//   function f(a, b, c, d) {}    → Function 'f' has too many parameters (4, limit 3); group them into one options object.
 // `countThis` (TypeScript only): "except-void" (the default) leaves out `this: void`, "never" any `this`
 // parameter, "always" counts it; the deprecated `countVoidThis: true` is "always".
 // Reported at the function's head: a method's key, an arrow's `=>`, else the function itself.
 .violation max_params(at: loc, name: symbol, k: number, m: number) code "max-params"
-    "{name} has too many parameters ({k}). Maximum allowed is {m}; group them into one options object."
+    "{name} has too many parameters ({k}, limit {m}); group them into one options object."
     suppress eslint "max-params"
     suppress oxlint "max-params"
     suppress biome "lint/complexity/useMaxParams"

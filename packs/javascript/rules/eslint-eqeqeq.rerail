@@ -12,7 +12,7 @@
 // `null` (with "always"): "always" (the default) reports null checks too, "ignore" does not, and "never"
 // asks for the loose form:   a === null   → Expected '==' and instead saw '==='.
 // The finding is on the operator. Where the change cannot alter behaviour (a typeof comparison, two literals
-// of one type) the fix is ESLint's autofix; elsewhere it is ESLint's suggestion.
+// of one type) the fix is ESLint's autofix; elsewhere ESLint only suggests, so there is no fix.
 .decl config(c: symbol)  // the first option; "always" when unset
 config(c) :- option("option", c).
 config("always") :- !option("option", _).
@@ -36,7 +36,13 @@ null_check(n) :- binop(n, _, l, r), (null_lit(l) ; null_lit(r)).
 typeof_binary(n) :- binop(n, _, l, r), (kind(l, "unary_expression"), op(l, "typeof") ;
     kind(r, "unary_expression"), op(r, "typeof")).
 .decl same_literals(n: node)  // `"a" == "b"`: two Literals whose values have one typeof
-same_literals(n) :- binop(n, _, l, r), literal_type(l, t), literal_type(r, t).
+same_literals(n) :- binop(n, _, l, r), eq_literal_type(l, t), eq_literal_type(r, t).
+// eq_literal_type(e, t): literal_type, and ESLint's getLiteralType also takes a static template as a string:
+//   `hello` == 'hello'   `a` != `b`
+.decl eq_literal_type(e: node, t: symbol)
+eq_literal_type(e, t) :- literal_type(e, t).
+eq_literal_type(e, "string") :- deparen(e, x), kind(x, "template_string"),
+    count : { child(x, c, _), kind(c, "template_substitution") } = 0.
 .decl harmless(n: node)
 harmless(n) :- (typeof_binary(n) ; same_literals(n)).
 
@@ -45,7 +51,5 @@ harmless(n) :- (typeof_binary(n) ; same_literals(n)).
     suppress oxlint "eqeqeq"
     suppress biome "lint/suspicious/noDoubleEquals"
     fix autofix "Use '{want}' instead of '{saw}'."
-    fix suggest "Use '{want}' instead of '{saw}'."
 eqeqeq(t, w, o) :- check(n, w), op_token(n, t), text(t, o).
 autofix(t, w, _) :- op_token(n, t), check(n, w), harmless(n) => replace(t, `$w`).
-suggest(t, w, _) :- op_token(n, t), check(n, w), !harmless(n) => replace(t, `$w`).

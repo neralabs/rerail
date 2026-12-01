@@ -7,7 +7,7 @@
 #include "tsx/eslint-a-functions.rerail"   // empty_block: a trailing `} // note` comment is not inside
 
 // ESLint's no-empty: a block with nothing in it, not even a comment, and a switch with no cases.
-//   if (a) {}                    → Empty block; suggestion: `{ /* empty */ }`
+//   if (a) {}                    → Empty block (ESLint suggests `{ /* empty */ }`; a suggestion, so no fix here)
 //   try { f(); } catch (e) {}    → reported, unless allowEmptyCatch is true
 //   switch (a) {}                → Empty switch statement.
 //   if (a) { /* nothing */ }     fine: the comment says why
@@ -17,7 +17,6 @@
     suppress eslint "no-empty"
     suppress oxlint "no-empty"
     suppress biome "lint/suspicious/noEmptyBlockStatements"
-    fix add_comment "Add comment inside empty block statement."
 no_empty(b, "Add the missing code to this empty block, or add a comment saying why it is intentionally empty.") :-
     empty_block(b), child(p, b, _), kind(p, k), !not_a_block(k), !allowed(k).
 // A switch with no cases and no comment between its braces. The finding is at its `{`.
@@ -40,6 +39,3 @@ not_a_block("module"). not_a_block("ambient_declaration").
 
 .decl allowed(k: symbol)
 allowed("catch_clause") :- option("allowEmptyCatch", "true").
-
-// The suggestion fills the braces, as ESLint's does.
-add_comment(b, _) => replace(b, `{ /* empty */ }`).

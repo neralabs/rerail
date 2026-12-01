@@ -24,7 +24,7 @@ traced_global("Intl"). traced_global("Temporal").
 
 no_obj_calls(c, cat("Call a method on '", x, "' instead; it is a namespace object, not a function or constructor.")) :-
     obj_call(c, f, x), report_name(f, x).
-no_obj_calls(c, cat("Call a method on '", n, "' instead; it refers to '", x, "', a namespace object, not a function or constructor.")) :-
+no_obj_calls(c, cat("Call a method on '", n, "' instead; it refers to '", x, "', a namespace object, not a function.")) :-
     obj_call(c, f, x), report_name(f, n), n != x.
 no_obj_calls(c, cat("Call a method on '", x, "' instead of calling this expression; '", x, "' is a namespace object, not a function.")) :-
     obj_call(c, f, x), !report_name(f, _).

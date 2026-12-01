@@ -11,11 +11,11 @@
 
 // ESLint's max-classes-per-file: a file with more than `max` classes (default 1; `max`, or the number form).
 // Class declarations count, abstract ones too, and so do class expressions unless `ignoreExpressions`:
-//   class A {} class B {}            → File has too many classes (2). Maximum allowed is 1.
+//   class A {} class B {}            → File has too many classes. Maximum allowed is 1.
 //   class A {} const B = class {};   the same; with ignoreExpressions it is fine
 // ESLint reports the Program, which starts at the file's first token: here its first statement.
 .violation max_classes_per_file(at: node, k: number, m: number) code "max-classes-per-file"
-    "File has too many classes ({k}). Maximum allowed is {m}."
+    "File has too many classes. Maximum allowed is {m}."
     suppress eslint "max-classes-per-file"
     suppress oxlint "max-classes-per-file"
     suppress biome "lint/style/noExcessiveClassesPerFile"

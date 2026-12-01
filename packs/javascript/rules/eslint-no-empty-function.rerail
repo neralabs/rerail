@@ -8,22 +8,27 @@
 //   function_node, fn_block, fn_holder, member_kind, fn_words, generator
 
 // ESLint's no-empty-function: a function whose `{ }` body holds no statement and no comment.
-//   function foo() {}                  → Unexpected empty function 'foo'.
+//   function foo() {}                  → Implement this empty function 'foo', or add a comment saying why …
 //   function foo() { /* no-op */ }     fine: the comment says why
 //   const f = () => 0;                 fine: no block at all
 // `allow` lists kinds that may be empty: functions, arrowFunctions, generatorFunctions, methods,
 // generatorMethods, getters, setters, constructors, asyncFunctions, asyncMethods; and, for TypeScript,
 // privateConstructors, protectedConstructors, decoratedFunctions, overrideMethods. A constructor with
-// parameter properties (`constructor(private a) {}`) is never reported. Reported at the body's `{`.
+// parameter properties (`constructor(private a) {}`) is never reported. Reported at the body's `{`. No fix:
+// upstream only offers a suggestion, a comment inside.
 .violation no_empty_function(at: node, name: symbol) code "no-empty-function"
-    "Unexpected empty {name}. Implement it, or add a comment saying why it is intentionally empty."
+    "Implement this empty {name}, or add a comment saying why it is intentionally empty."
     suppress eslint "no-empty-function"
     suppress oxlint "no-empty-function"
     suppress biome "lint/suspicious/noEmptyBlockStatements"
-    fix explain "Add comment inside empty {name}."
-no_empty_function(b, s) :- fn_block(f, b), empty_body(b), sort(f, k), !allowed(f, k), fn_words(f, s).
-// The fix rewrites the whole block, so only one with no comment hung in it (below), which it would drop.
-explain(b, _) :- count : { child(b, _, _) } = 0 => replace(b, `{ /* empty */ }`).
+no_empty_function(b, s) :- fn_block(f, b), empty_body(b), sort(f, k), k != "constructors", !allowed(f, k),
+    fn_words(f, s).
+.violation no_empty_constructor(at: node) code "no-empty-function"
+    "Remove this empty constructor, or add a comment saying why it must stay."
+    suppress eslint "no-empty-function"
+    suppress oxlint "no-empty-function"
+    suppress biome "lint/suspicious/noEmptyBlockStatements"
+no_empty_constructor(b) :- fn_block(f, b), empty_body(b), sort(f, "constructors"), !allowed(f, "constructors").
 
 // empty_body(b): nothing but comments after the `}` in b. tree-sitter hangs a line comment that follows the `}` of a
 // function declaration inside its block (`function f() {} // why`: the block's text runs to the line's end), where

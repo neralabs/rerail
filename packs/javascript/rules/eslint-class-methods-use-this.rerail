@@ -11,7 +11,7 @@
 //   fn_region
 
 // ESLint's class-methods-use-this: an instance method that never uses `this` or `super`.
-//   class A { foo() { return 1; } }          → Expected 'this' to be used by class method 'foo'.
+//   class A { foo() { return 1; } }          → Make method 'foo' static or move it out of the class, since …
 //   class A { foo() { return this.x; } }     fine
 //   class A { static foo() {} }              fine: static, as are constructors
 // Arrow functions see their method's `this`; a nested `function` has its own. Options:
@@ -21,7 +21,7 @@
 //   ignoreClassesWithImplements   "all": skip classes with `implements`; "public-fields": only their public members
 // fn is the function the finding is about (a member's own, or its computed key's), so two at one head stay two.
 .violation class_methods_use_this(at: node, name: symbol, fn: node) code "class-methods-use-this"
-    "Expected 'this' to be used by class {name}. Make it static or move it out of the class."
+    "Make {name} static or move it out of the class, since it never uses this."
     suppress eslint "class-methods-use-this"
     suppress oxlint "class-methods-use-this"
     suppress biome "lint/nursery/useThisInClassMethods"

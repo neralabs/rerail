@@ -60,22 +60,25 @@ before(i, p) :- import_decl(i), node(d, i, _, si, _), j = max s : { import_decl(
 // Different syntaxes: i's must not come earlier in memberSyntaxSortOrder than p's.
 //   import { a, b } from "m";
 //   import * as ns from "n";      reported by default: "all" goes before "multiple"
-.violation sort_syntax(at: node, a: symbol, b: symbol, p: node) code "sort-imports"
-    "Expected '{a}' syntax before '{b}' syntax: move this import above the one on line {p.line}."
+.violation sort_syntax(at: node, a: symbol, b: symbol) code "sort-imports"
+    "Move this {a} above the {b}s."
     suppress eslint "sort-imports"
     suppress oxlint "sort-imports"
-sort_syntax(i, a, b, p) :- prev(i, p), member_syntax(i, a), member_syntax(p, b),
-    syntax_pos(a, x), syntax_pos(b, y), x < y.
+sort_syntax(i, an, bn) :- prev(i, p), member_syntax(i, a), member_syntax(p, b),
+    syntax_pos(a, x), syntax_pos(b, y), x < y, syntax_name(a, an), syntax_name(b, bn).
+.decl syntax_name(s: symbol, n: symbol)  // how the message names each syntax
+syntax_name("none", "side-effect import (import 'x')"). syntax_name("all", "namespace import (import * as x)").
+syntax_name("multiple", "multi-name import"). syntax_name("single", "single-name import").
 
 // The same syntax: by first local name.
 //   import b from "b";
 //   import a from "a";            reported
-.violation sort_alpha(at: node, x: symbol, y: symbol, p: node) code "sort-imports"
-    "Imports should be sorted alphabetically: '{x}' goes before '{y}' (line {p.line})."
+.violation sort_alpha(at: node) code "sort-imports"
+    "Move this import so the imports are in alphabetical order by their first imported name."
     suppress eslint "sort-imports"
     suppress oxlint "sort-imports"
-sort_alpha(i, x, y, p) :- prev(i, p), member_syntax(i, s), member_syntax(p, s),
-    first_member(i, a, x), first_member(p, b, y), key(a, kx), key(b, ky), kx < ky.
+sort_alpha(i) :- prev(i, p), member_syntax(i, s), member_syntax(p, s),
+    first_member(i, a, _), first_member(p, b, _), key(a, kx), key(b, ky), kx < ky.
 
 // ---- members ----
 // named(i, m, k, x): the names in braces only. ESLint sorts the ImportSpecifiers; a default or namespace

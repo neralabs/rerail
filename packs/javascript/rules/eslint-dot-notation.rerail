@@ -14,7 +14,7 @@
 // for snake_case.
 // No fix when a comment sits between the brackets (or the dot and the name); after a decimal integer the dot
 // gets a space (`5 .a`), so it does not read as a decimal point.
-.violation dot_notation(at: node, how: symbol) code "dot-notation" "Write {how}."
+.violation dot_notation(at: node, msg: symbol) code "dot-notation" "{msg}"
     suppress eslint "dot-notation"
     suppress biome "lint/complexity/useLiteralKeys"
     fix to_dot "Use dot notation"
@@ -36,11 +36,17 @@ key(n, i, v, cat("`", cat(v, "`"))) :- kind(n, "subscript_expression"), field(n,
 allowed(n) :- key(n, _, v, _), option("allowKeywords", "false"), es3_reserved(v).
 allowed(n) :- key(n, _, v, _), option("allowPattern", p), p != "", match(cat(".*(?:", cat(p, ").*")), v).
 
-dot_notation(i, cat(dot, cat(v, cat(" instead of [", cat(s, "]"))))) :- key(n, i, v, s),
-    match("[a-zA-Z_$][a-zA-Z0-9_$]*", v), !allowed(n),
-    (field(n, "optional_chain", _), dot = "?." ; !field(n, "optional_chain", _), dot = ".").
-dot_notation(p, cat("[\"", cat(x, cat("\"] instead of .", cat(x, ", a syntax error in ES3"))))) :-
+dot_notation(i, cat("Write ", d, v, " instead of ", d0, "[", s, "]", tail, ".")) :- key(n, i, v, s),
+    match("[a-zA-Z_$][a-zA-Z0-9_$]*", v), !allowed(n), shown_dot(n, d, d0, tail).
+dot_notation(p, cat("Replace .", x, " with [\"", x, "\"]; keywords are not allowed as dotted property names here.")) :-
     option("allowKeywords", "false"), dotted_member(_, _, p), text(p, x), es3_reserved(x).
+// shown_dot(n, d, d0, tail): how the message writes the dot, what stands before the brackets, and its ending:
+// `?.` and `?.`; after a decimal integer object `5 .` and `5`, and why the space; else `.` and nothing.
+.decl shown_dot(n: node, d: symbol, d0: symbol, tail: symbol)
+shown_dot(n, "?.", "?.", "") :- key(n, _, _, _), field(n, "optional_chain", _).
+shown_dot(n, cat(ot, " ."), ot, "; the space keeps the dot out of the number") :- key(n, _, _, _),
+    !field(n, "optional_chain", _), decimal_object(n), field(n, "object", o), text(o, ot).
+shown_dot(n, ".", "", "") :- key(n, _, _, _), !field(n, "optional_chain", _), !decimal_object(n).
 
 // to_dot: `[` … `]` become `.v` (`?.` already has its dot). The edits are the three pieces of that range.
 // A name that would run into the next token gets a space: `a['b']in c` becomes `a.b in c`.

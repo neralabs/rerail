@@ -1,5 +1,5 @@
 .policy "eslint-no-self-compare" revision 4
-.description "Don't compare a value with itself; the result is always the same, except for NaN, which Number.isNaN() tests directly."
+.description "Don't compare a value to itself; the result is fixed, and to check for NaN use Number.isNaN() instead."
 .language typescript
 .mode steer
 .scope include "**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"

@@ -36,7 +36,7 @@ no_unexpected_multiline(q, "Move the template literal onto the line of its tag, 
 layout_at(q) :- kind(c, "call_expression"), field(c, "arguments", q), kind(q, "template_string").
 // `a⏎ /b/g`: a `/` whose left side is a division, followed at once by regex flags. The flags are ESLint 10's,
 // with d and v (9.39 knows only gimsuy).
-no_unexpected_multiline(t, "Move the / onto the line of the numerator, or add a semicolon if the next line starts a regular expression.") :-
+no_unexpected_multiline(t, "Move the / onto the line of the numerator, or add a semicolon if the previous line ends a statement.") :-
     kind(b, "binary_expression"), op(b, "/"), field(b, "left", e), deparen(e, n), kind(n, "binary_expression"),
     op(n, "/"), field(b, "right", r), structural_before(r, ""), text(r, g), match("(?s)[dgimsuvy]+\\b.*", g),
     field(n, "left", x), after_line(x, l), !end_line(x, l), div_op(x, t).

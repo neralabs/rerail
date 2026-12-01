@@ -17,13 +17,42 @@
 // The fix writes 0b111110111, 0o767, 0x1F7: only when the string is all digits of its radix (so the literal
 // has the same value) and the call holds no comment. A word just before it gets a space, as ESLint's
 // canTokensBeAdjacent asks:  return(parseInt)("1", 2)  →  return 0b1. No options.
-.violation prefer_numeric_literals(at: node, system: symbol, f: node) code "prefer-numeric-literals"
-    "Use {system} literals instead of {f}()."
+.violation prefer_numeric_literals(at: node, msg: symbol) code "prefer-numeric-literals" "{msg}"
     suppress eslint "prefer-numeric-literals"
     suppress oxlint "prefer-numeric-literals"
     suppress biome "lint/complexity/useNumericLiterals"
     fix safe to_literal "Replace the call with the number literal."
-prefer_numeric_literals(c, system, f) :- radix_call(c, f, _, r), int_radix(r, system, _, _).
+// The message names the literal where the call can be written as it with no space added: no comment in the call,
+// no keyword token just before it and no `in`/`instanceof` just after it (as the JSON's after-keyword and
+// before-word-op read its neighbours). The fix still writes the spaced literal there, as ESLint does.
+prefer_numeric_literals(c, cat("Replace this ", fn, "() call with the ", system, " literal ", x, ".")) :-
+    radix_call(c, f, _, r), int_radix(r, system, _, _), lit_text(c, x), !inner_comment(c), !after_keyword(c),
+    !before_word_op(c), callee_shown(f, fn).
+prefer_numeric_literals(c, cat("Use ", system, " literals instead of ", fn, "().")) :-
+    radix_call(c, f, _, r), int_radix(r, system, _, _), callee_shown(f, fn),
+    (!lit_text(c, _) ; inner_comment(c) ; after_keyword(c) ; before_word_op(c)).
+// callee_shown(f, y): the callee without parentheses as a message shows it: one that runs past a line or 80
+// characters is cut to its first line's first 79, trailing blanks dropped, and `…`.
+.decl callee_shown(f: node, y: symbol)
+callee_shown(f, x) :- radix_call(_, f, _, _), deparen(f, g), node_text(g, x), strlen(x) <= 80, !match("(?s).*\\n.*", x).
+callee_shown(f, cat(@rx_replace(@rx_extract(x, "^[^\\n]{0,79}", 0), " +$", ""), "…")) :- radix_call(_, f, _, _),
+    deparen(f, g), node_text(g, x), (strlen(x) > 80 ; match("(?s).*\\n.*", x)).
+// after_keyword(c) / before_word_op(c): the code just before c ends with a keyword, the code just after it starts
+// with `in` or `instanceof` (the JSON's follows/precedes, climbing while c starts or ends its parent). A comment
+// right before c is a neighbour of its own to the JSON: `yield/**/parseInt(…)` is not after a keyword.
+layout_at(c) :- radix_call(c, _, _, _).
+.decl after_keyword(c: node)
+after_keyword(c) :- radix_call(c, _, _, _), prev_code(c, s), !comment_before(c),
+    match("(?s)(.*[^A-Za-z0-9_$])?(return|await|of|in|yield|typeof|void|delete|case|throw|new|else|do|instanceof)\\s*", s).
+.decl comment_before(c: node)
+comment_before(c) :- radix_call(c, _, _, _), child(p, c, _), node(_, c, _, s, _), structural_before(c, g),
+    o = s - strlen(g), child(p, k, _), node(_, k, _, _, o), comment(k, _).
+.decl before_word_op(c: node)
+before_word_op(c) :- radix_call(c, _, _, _), next_code(c, s), !comment_after(c),
+    match("(?s)\\s*(in|instanceof)([^A-Za-z0-9_$].*)?", s).
+.decl comment_after(c: node)
+comment_after(c) :- radix_call(c, _, _, _), child(p, c, _), node(_, c, _, _, e), structural_after(c, g),
+    o = e + strlen(g), child(p, k, _), node(_, k, _, o, _), comment(k, _).
 
 // radix_call(c, f, v, r): c is `f(s, r)`, f parseInt or Number.parseInt (parentheses or ?. aside), s's value v.
 .decl radix_call(c: node, f: node, v: symbol, r: symbol)
@@ -37,13 +66,14 @@ parse_int(g) :- static_prop(g, o, "parseInt"), kind(o, "identifier"), text(o, "N
 int_radix("2", "binary", "0b", "[01]+"). int_radix("8", "octal", "0o", "[0-7]+").
 int_radix("16", "hexadecimal", "0x", "[0-9a-fA-F]+").
 
-to_literal(c, _, _) :- lit_text(c, x), !inner_comment(c), lit_lead(c, x, l), y = cat(l, x) => replace(c, `$y`).
-// lit_lead(c, x, l): x is the literal; l is " " where the token before touches c and cannot touch x.
+to_literal(c, _) :- lit_text(c, x), !inner_comment(c), lit_lead(c, x, l), y = cat(l, x) => replace(c, `$y`).
+// lit_lead(c, x, l): x is the literal; l is " " where the token before touches c and cannot touch x. ESLint's
+// getTokenBefore skips comments, so after `yield/**/` the token before does not touch c.
 .decl lit_lead(c: node, x: symbol, l: symbol)
 lit_lead(c, x, " ") :- lit_spaced(c, x).
 lit_lead(c, x, "") :- lit_text(c, x), !lit_spaced(c, x).
 .decl lit_spaced(c: node, x: symbol)
-lit_spaced(c, x) :- lit_text(c, x), touching(c, s), cannot_touch(c, s, x).
+lit_spaced(c, x) :- lit_text(c, x), touching(c, s), cannot_touch(c, s, x), !comment_before(c).
 layout_at(c) :- lit_text(c, _).
 .decl lit_text(c: node, x: symbol)
 lit_text(c, cat(p, v)) :- radix_call(c, _, v, r), int_radix(r, _, p, d), match(d, v).
