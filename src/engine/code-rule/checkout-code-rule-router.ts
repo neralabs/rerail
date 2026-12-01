@@ -725,6 +725,15 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
     await this.#settleLanes(lane => lane.enforcer.settleUnwaitedChecks());
   }
 
+  /**
+   * Settles once every lane's run of the `.rerail` rules their last change started has ended: the boundary that read
+   * the rules waits for it within its own wait. A lane still opening waits for its first run itself, at most
+   * `OPEN_WAIT_MS`, and its edits wait for its opening.
+   */
+  async settleRulesWarming(): Promise<void> {
+    await Promise.all([...this.#lanes.values()].map(lane => lane.enforcer.takeRulesWarming()));
+  }
+
   /** Every lane checks in the router's scope: in repository scope a steering wait waits for a walk's audits too. */
   steeringWaitsForLog(): boolean {
     return this.#settings.scope === "repository";

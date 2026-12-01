@@ -163,6 +163,16 @@ function editCheckWaitMs(host: RerailHost): number {
 const HOOK_TURN_END_UNWAITED_MS = 15_000;
 
 /**
+ * The longest a user prompt waits for the run of the checkout's `.rerail` rules that the rules it read again started,
+ * where they changed (`settleRulesWarming`): 5 s, as opening waits for the first run (`OPEN_WAIT_MS`). The next edit
+ * then finds them warm, and its check is waited for at its own answer, within the edit's own wait (a hook's 1 s); one
+ * that waited for that run itself would wait for nothing. A prompt is answered well inside a hook's 30 s, and only
+ * the prompt after a change waits: on a small checkout the run takes a second or two, on a larger one the prompt goes
+ * on and the first edits after it steer late, as at open.
+ */
+const RULES_CHANGED_WAIT_MS = 5_000;
+
+/**
  * How long a code-rule boundary of a reopened session waits for its rules to open. A session opens again on its next
  * event after an idle close (`IDLE_SESSION_MS`), a daemon restart or a resume, and its rules may compile again (about
  * 12 s of CPU for a TypeScript repository's five packs on a Windows laptop). Its first edit went unchecked at its own
@@ -1703,6 +1713,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // A code-rule boundary reached while the session's evaluator is still opening (indexing) goes on without code rules.
     const bridge = CODE_RULE_BOUNDARIES[event.kind] === true ? await this.#codeRuleWorkspaceNow(state, event) : state.codeRuleBridge;
     bridge?.refreshCodeRules();
+    if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
     await this.#noteTurnWindow(state, event);
     await this.#ingestEventWork(state, bridge, event, yields, signal);
   }

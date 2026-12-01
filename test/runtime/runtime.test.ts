@@ -453,9 +453,13 @@ describe("Rerail tool results waiting for their edit's check", () => {
    * edit wrote `bad`: Claude Code's unless `host` says otherwise. With `steeringWaitsForLog`, a wait for the edits that
    * may steer waits for a walk's `log` edits too, as in repository scope. With `unwaited`, no wait for the edit checks
    * waits for an edit's check, as for a `.rerail` check that cannot end within the host's wait: only a wait for the
-   * checks no boundary waited for (`settleUnwaitedChecks`, which `unwaitedAsked` says was asked) does.
+   * checks no boundary waited for (`settleUnwaitedChecks`, which `unwaitedAsked` says was asked) does. With
+   * `rulesWarming`, each wait for the run of rules a reload started (`settleRulesWarming`) waits for what it returns.
    */
-  async function hookSession(host: "claude-code" | "codex" | "omp" = "claude-code", { steeringWaitsForLog = false, unwaited = false } = {}) {
+  async function hookSession(
+    host: "claude-code" | "codex" | "omp" = "claude-code",
+    { steeringWaitsForLog = false, unwaited = false, rulesWarming }: { steeringWaitsForLog?: boolean; unwaited?: boolean; rulesWarming?: () => Promise<void> } = {},
+  ) {
     // The real path: macOS's temporary folder is reached through a symlink, which would name the file twice.
     const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-hook-check-")));
     directories.push(root);
@@ -515,6 +519,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
           unwaitedAsked.resolve();
           await Promise.all(unwaitedChecks);
         },
+        ...(rulesWarming === undefined ? {} : { settleRulesWarming: rulesWarming }),
         close: async () => undefined,
       }),
     });
@@ -561,6 +566,37 @@ describe("Rerail tool results waiting for their edit's check", () => {
       await runtime.dispose();
     }
   });
+
+  // The rules read again at a prompt changed: the run of them that started is waited for there, so the next edit finds
+  // them warm and its check is waited for at its own answer, within its one second.
+  it("waits at a user prompt for the run of the rules its reload started, at most 5 s", async () => {
+    const first = Promise.withResolvers<void>();
+    const runs = [first.promise, new Promise<void>(() => undefined)];
+    let asked = 0;
+    const rulesWarming = (): Promise<void> => {
+      asked += 1;
+      return runs.shift() ?? Promise.resolve();
+    };
+    const { runtime, session } = await hookSession("claude-code", { rulesWarming });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const prompt = (eventId: string) => runtime.ingest({ kind: "user-prompt", eventId, sessionId: session.sessionId, session, text: "Go on." });
+      let answered = false;
+      const waiting = prompt("prompt-1").then(() => { answered = true; });
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect([asked, answered]).toEqual([1, false]);
+      first.resolve();
+      await waiting;
+      // A run that outlasts the wait: the prompt answers once it is spent.
+      const capped = prompt("prompt-2");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await capped).toEqual([]);
+      expect(asked).toBe(2);
+    } finally {
+      vi.useRealTimers();
+      await runtime.dispose();
+    }
+  }, 30_000);
 
   // A check no boundary waited for that outlasts the stop's wait for it (behind a cold first run, or the Python pack's)
   // must not hold the stop until the hook gives up, which would lose the steers of the checks it did wait for.

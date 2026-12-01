@@ -1694,6 +1694,12 @@ export interface CodeRuleAuditor {
    */
   settleUnwaitedChecks?(): Promise<void>;
   /**
+   * Wait until the run of the `.rerail` rules their last change started (`refreshCodeRules`) has ended; never fails. The
+   * boundary that read the changed rules (a user prompt) waits for it within its own wait, as opening waits for the
+   * first run, so the edit after it finds them warm and is waited for at its own answer. Nothing to wait for when absent.
+   */
+  settleRulesWarming?(): Promise<void>;
+  /**
    * Whether `settleGeneratedEdits("steering")` waits for a walk's `log` edits too: in repository scope every batch, a
    * walk's included, is checked by one audit of the whole repository. False when absent.
    */

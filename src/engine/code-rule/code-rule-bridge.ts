@@ -3126,6 +3126,11 @@ export class CodeRuleBridge {
     await this.#auditor.settleUnwaitedChecks?.();
   }
 
+  /** The auditor's `settleRulesWarming`: the run of the rules this boundary's refresh started (`refreshCodeRules`). */
+  async settleRulesWarming(): Promise<void> {
+    await this.#auditor.settleRulesWarming?.();
+  }
+
   /** Whether its wait for the edits that may steer waits for a walk's `log` edits too (the auditor's `steeringWaitsForLog`). */
   steeringWaitsForLog(): boolean {
     return this.#auditor.steeringWaitsForLog?.() === true;

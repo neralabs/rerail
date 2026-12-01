@@ -858,8 +858,9 @@ own that each checkout keeps while a session works in it.
 - **The first run.** A checkout's rules wait to open for the session's first run for at most 5 seconds; on a larger
   checkout it goes on after they open, and edits made meanwhile are checked once it ends, their steers late. After a
   change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated) the session runs the new rules
-  in the background, and the first check of them reports no finding in another file as the edit's. One run at a time
-  per checkout: writes made while one goes on share the next.
+  in the background, and the user prompt that read them waits for that run for at most 5 seconds, so the next edit is
+  checked warm; the first check of them reports no finding in another file as the edit's. One run at a time per
+  checkout: writes made while one goes on share the next.
 - **Where a check is not made.** A file whose text on disk is not what the session wrote (another writer changed
   it) waits for a run over the whole checkout, once it has had no write for 10 seconds or the agent's turn ends; so
   do every write's files when the checkout's session is lost (stopped at a budget, its process ended, or a run of it

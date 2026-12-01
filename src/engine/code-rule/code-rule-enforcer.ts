@@ -948,6 +948,14 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
 
   /**
+   * The run of the `.rerail` rules their last change started, for the boundary that read them
+   * (`CheckoutRerailRuns.takeRulesWarming`).
+   */
+  takeRulesWarming(): Promise<void> | undefined {
+    return this.#rerail?.takeRulesWarming();
+  }
+
+  /**
    * Waits until every accepted generated edit is checked and its findings published. With `steering`, only the edits that
    * may steer the session: a tool call's result waits for its own edit's check, not for a walk's `log` edits queued
    * around it, which steer no session.
