@@ -93,12 +93,13 @@ nothing.
   against the Release commit. With nothing relevant merged since the last run, a run puts the edit set back on the new
   Release commit without a model call. Otherwise the model checks only the pull requests merged since the last run,
   redoes each stored edit whose text a merge changed, and checks the lead again when the stable release (core's
-  `latest`) has moved. A pull request is relevant when it changes what core ships, a pack, a doc, a skill or the
-  release notes.
-- **Bursts.** One run at a time, never cancelled, and one waiting. The waiting run covers everything merged since the
-  last run. A run whose branch was rebuilt under it pushes nothing, but keeps its edit set for the next run, which then
-  checks only what merged after. GitHub keeps only the newest waiting run, so a run started by hand can be replaced by
-  a later rebuild's run; start it again.
+  `latest`) has moved. A pull request is relevant when it changes what core ships, a pack, a doc, a skill, `README.md`,
+  `context7.json` or the release notes. After a Release pull request merges, the next one's first run starts from no
+  stored edits, since the merged one's are on `main`, and writes the new section's lead.
+- **Concurrency.** One run at a time, never cancelled, and one waiting. The waiting run covers everything merged since
+  the last run. A run whose branch was rebuilt under it pushes nothing, but keeps its edit set for the next run, which
+  then checks only what merged after. GitHub keeps only the newest waiting run, so a run started by hand can be replaced
+  by a later rebuild's run; start it again.
 - **Status comment.** One comment by the app's bot on the Release pull request, edited in place: what release prep
   checked, what it changed, and what needs a person (below).
 - **Merge guard.** While the repository variable `RELEASE_PREP_GUARD` is `on`, CI's `lint` job, and with it the
@@ -118,12 +119,11 @@ gh workflow run release-prep.yml -f promote=<version>  # also check the lead of 
   commit. It starts from the edit set and checks what merged as any run does, but does not check the docs or the
   other checklist boxes as a whole, so it costs less than a full pass.
 - **`full=true`:** needed for the first run, and whenever no stored edit set matches the status comment, such as after
-  the stored one expired (it is kept 90 days). Until a full pass runs, every other run pushes nothing, and the status
-  comment names this command. A full pass starts from the Release commit, without the stored edits, and also checks
-  the docs and each checklist box.
-- **`promote=<version>`:** the lead is checked only on a run in which the model runs, so with nothing merged since the
-  last run, add `-f entries=true`. Its edit reaches `main` only when the Release pull request merges
-  ([Before promoting](#before-promoting)).
+  the stored one expired (it is kept 90 days), or the comment records no commit on `main` to check from. Until a full
+  pass runs, every other run pushes nothing, and the status comment names this command. A full pass starts from the
+  Release commit, without the stored edits, and also checks the docs and each checklist box.
+- **`promote=<version>`:** the model checks that version's lead too, even with nothing merged since the last run. Its
+  edit reaches `main` only when the Release pull request merges ([Before promoting](#before-promoting)).
 
 <details>
 <summary>The status comment</summary>
@@ -139,14 +139,15 @@ It opens with the hand-edit note, then four sections:
   check of every entry is behind. Then come the edits it refused or could not apply, and, when the branch was rebuilt
   during the run, that the edits are not on it yet.
 
-The first line of the push step's section reads "Every entry was checked through this commit." only after a full pass
-or an entries run found every check done for every entry since the stable release, with nothing relevant merged since.
-Otherwise it names the commit the last such run checked through and how many relevant pull requests merged since, or
-says no run has checked every entry since the stable release. A new stable release resets it.
+The first line of the push step's section reads "Every entry was checked through this commit." only after a full pass or
+an entries run found every check done for every entry since the stable release, with nothing relevant merged since.
+Otherwise it names the commit the last such run checked through and, when it has the count, how many relevant pull
+requests merged since, or says no run has checked every entry since the stable release. A new stable release resets it.
 
-Hidden markers at the end, HTML comments, record what the next run starts from: among them the commit on `main` the
-last run checked through, the stable version it saw, the digest of the edit set it kept, and the commit the last check
-of every entry ran through. The comment is public, so a scrub hit is named by location only.
+Hidden markers at the end, HTML comments, record what the next run starts from: among them the commit on `main` the last
+run checked through, the stable version it saw, the digest of the edit set and status it kept, the Release pull request
+that edit set was made for, and the commit the last check of every entry ran through. The comment is public, so a scrub
+hit is named by location only.
 
 </details>
 
@@ -175,7 +176,9 @@ of every entry ran through. The comment is public, so a scrub hit is named by lo
   tool.
 - The job the model runs in holds a read-only token and the Bedrock key. The job that pushes holds the only write
   token. It checks out the workflow's commit afresh, treats the model's edit set and status as data, runs nothing the
-  model wrote, and pushes with a lease on the head it read.
+  model wrote, and pushes with a lease on the head it read. A model that got past the tool guard could still write the
+  run's Actions caches through the runner's token: the workflow saves none, and the only one the job that pushes
+  restores is the npm cache, from which `npm ci` installs nothing that does not match the lockfile's integrity hashes.
 - Release prep edits only `CHANGELOG.md`, `README.md`, `context7.json`, Markdown under `docs/` (not
   `docs/rule-syntax/lib/`, which ships with core), `skills/` and `plugins/*/skills/`, each pack's `CHANGELOG.md` and
   `README.md`, and `keywords` and `repository` in a `package.json`; regular files only. It never adds an entry file to
@@ -440,7 +443,7 @@ Release notes pitch the release to people who opt into each update; the GitHub R
   writes it on the Release pull request when there is none ([Release pull request](#release-pull-request)), and
   changes it only when an upgrader from the stable release needs to know something it leaves out or says wrongly. To
   write it yourself, write it under `## Unreleased` at the top of `CHANGELOG.md` on `main`; release prep keeps it by the
-  same rule.
+  same rule, in place of any lead it wrote before.
 - **Format.** From 0.1.1 the notes follow [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), with the two
   differences `CHANGELOG.md`'s header states: headings read `## <version> (<date>)`, and pending entries wait in
   `.changelog/` rather than under `## Unreleased`. A pack's notes take the same format and types, its lead and rule
