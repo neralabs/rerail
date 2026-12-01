@@ -126,7 +126,7 @@ macro_rules! acc {
 acc!(
     scan_kinds, scan_kfe, scan_parents, scan_spans, scan_columns, scan_index_image, scan_leaf_texts, scan_closure,
     kinds_by_presence, kinds_by_scan, kinds_by_rare, counts_by_index, counts_by_scan,
-    point_kind, point_span, point_size, point_text, point_line, point_line_text,
+    point_kind, point_span, point_size, point_text, point_line, point_line_only, point_end_line, point_line_text,
     nav_parent, nav_ancestors, nav_children, nav_next_sibling, nav_place, nav_place_walk, nav_nth_child,
     nav_nth_child_walk, nav_implied_after, nav_structural_key,
     term_atoms, term_atoms_hash, may_have_text_index, may_have_text_source, line_of, line_of_text, line_text,
@@ -399,9 +399,27 @@ fn point_text<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
 fn point_line<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     let h = c.random.iter().fold(0, |h, &i| {
         let s = c.t.start(i as usize) as u32;
-        let line = rerail_reads::lines::line(c.lines, s);
+        let line = c.t.held_line(i as usize).unwrap_or_else(|| rerail_reads::lines::line(c.lines, s));
         let col = s - rerail_reads::lines::start(c.lines, line);
         mix(h, u64::from(line) << 32 | u64::from(col))
+    });
+    (h, c.random.len() as u64)
+}
+
+/// A node's start's line alone (`line(n, l)`): held where the format holds it, else the newline index.
+fn point_line_only<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let h = c.random.iter().fold(0, |h, &i| {
+        let line = c.t.held_line(i as usize).unwrap_or_else(|| rerail_reads::lines::line(c.lines, c.t.start(i as usize) as u32));
+        mix(h, u64::from(line))
+    });
+    (h, c.random.len() as u64)
+}
+
+/// A node's end's line (`end_line(n, l)`): held where the format holds it, else the newline index.
+fn point_end_line<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
+    let h = c.random.iter().fold(0, |h, &i| {
+        let line = c.t.held_end_line(i as usize).unwrap_or_else(|| rerail_reads::lines::line(c.lines, c.t.end(i as usize) as u32));
+        mix(h, u64::from(line))
     });
     (h, c.random.len() as u64)
 }
@@ -937,7 +955,8 @@ fn line_point_in_order<T: Tape>(c: &Ctx<'_, T>) -> (u64, u64) {
     for i in 0..c.n() {
         let s = c.t.start_next(i, prev);
         prev = s;
-        h = mix(h, u64::from(rerail_reads::lines::line(c.lines, s as u32)));
+        let line = c.t.held_line(i).unwrap_or_else(|| rerail_reads::lines::line(c.lines, s as u32));
+        h = mix(h, u64::from(line));
     }
     (h, c.n() as u64)
 }

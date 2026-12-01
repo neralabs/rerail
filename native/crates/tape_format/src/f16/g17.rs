@@ -11,7 +11,7 @@
 
 use super::{Lang, MAGIC17, Tape16, byte_table, head, presence, u32_at, u64_at};
 use crate::reads::f16 as r16;
-use crate::reads::f17::{self as r, ESCAPE, GAPS, GROUP, LENGTHS, LINE, PLACES, SIDES, SIDE_BLOCK, SIZES, START, STEPS};
+use crate::reads::f17::{self as r, ESCAPE, GAPS, GROUP, LENGTHS, LINE, LINE_ENDS, LINE_GROUP, LINE_STEPS, PLACES, SIDES, SIDE_BLOCK, SIZES, START, STEPS};
 use crate::tape::{CodeSet, CodeTable, Tape};
 use rerail_clif::view::TapeView;
 
@@ -28,6 +28,7 @@ const END: usize = 48;
 const BLOCKS: usize = 52;
 const CODES_AT: usize = 56;
 const PLACES_HELD: usize = 60;
+const LINE_GROUPS_AT: usize = 64;
 /// The view's format number.
 pub const FORMAT: u32 = 17;
 
@@ -55,6 +56,10 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
     // The code bytes after the groups, at a line: 64 a line, as format 16's code column.
     let codes_at = HEAD + groups * LINE;
     out.resize((codes_at + n).next_multiple_of(LINE), 0);
+    // The line groups after them (AD-006): a line a group's first node's start's, and a byte a node after it.
+    let line_groups_at = out.len();
+    out.resize(line_groups_at + n.div_ceil(LINE_GROUP as usize) * LINE, 0);
+    let mut prev_line = 0u32;
     // Places from the home's index, where it has one (`aux_index::place`).
     let aux = t.aux_bytes().map(crate::aux_index::AuxIndex::read).transpose()?;
     // Each field's escapes: (node, value), in node order.
@@ -93,6 +98,27 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
             put(GAPS, r::SIDE_GAPS, start.wrapping_sub(prev));
         }
         out[codes_at + i] = byte;
+        let line = r16::line(b, &v, start);
+        let (lg, lk) = (line_groups_at + (i / LINE_GROUP as usize) * LINE, i % LINE_GROUP as usize);
+        if lk == 0 {
+            out[lg..lg + 4].copy_from_slice(&line.to_le_bytes());
+        } else {
+            let step = line - prev_line;
+            out[lg + LINE_STEPS + lk] = if step < u32::from(ESCAPE) {
+                step as u8
+            } else {
+                side[r::SIDE_LINES].push((x, step));
+                ESCAPE
+            };
+        }
+        prev_line = line;
+        // The lines from the node's last leaf's start to its end: two bits, 3 escaping to the side list.
+        let last = rd.subtree_end(i) - 1;
+        let ends = r16::line(b, &v, start + r16::length(b, &v, x)) - r16::line(b, &v, r16::start_stated(b, &v, last as u32));
+        out[lg + LINE_ENDS + lk / 4] |= (ends.min(3) as u8) << (2 * (lk % 4));
+        if ends >= 3 {
+            side[r::SIDE_ENDS].push((x, ends));
+        }
         prev = start;
     }
     // The side lists: a table of (starts, entries) a field, then each field's starts (a u32 a block of `SIDE_BLOCK`
@@ -124,7 +150,7 @@ pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
     out.extend_from_slice(lines);
     out.extend_from_slice(&[0; 8]);
     let end = out.len();
-    for (at, value) in [(GROUPS_AT, HEAD), (SIDE_AT, side_at), (LINES_AT, lines_at), (LINES_LEN, lines.len()), (END, end), (BLOCKS, p.block_count()), (CODES_AT, codes_at), (PLACES_HELD, usize::from(aux.is_some()))] {
+    for (at, value) in [(GROUPS_AT, HEAD), (SIDE_AT, side_at), (LINES_AT, lines_at), (LINES_LEN, lines.len()), (END, end), (BLOCKS, p.block_count()), (CODES_AT, codes_at), (PLACES_HELD, usize::from(aux.is_some())), (LINE_GROUPS_AT, line_groups_at)] {
         out[at..at + 4].copy_from_slice(&u32::try_from(value).map_err(|_| "a tape past 4 GiB")?.to_le_bytes());
     }
     // The home's presence and index after the tape, as they lay after format 16's (`presence::at`).
@@ -144,7 +170,7 @@ pub struct Tape17 {
     mark: u8,
     source_len: u64,
     newlines: u32,
-    at: [usize; 8],
+    at: [usize; 9],
     presence: usize,
     aux: usize,
 }
@@ -157,11 +183,11 @@ impl Tape17 {
             return Err("not a format 17 tape".into());
         }
         let n = usize::try_from(u64_at(bytes, head::NODES)?).ok().filter(|&n| n < 1 << 30).ok_or("a tape of too many nodes")?;
-        let at: [usize; 8] = std::array::from_fn(|k| u32_at(bytes, GROUPS_AT + 4 * k) as usize);
-        let [groups_at, side_at, lines_at, lines_len, end, blocks, codes_at, held] = at;
+        let at: [usize; 9] = std::array::from_fn(|k| u32_at(bytes, GROUPS_AT + 4 * k) as usize);
+        let [groups_at, side_at, lines_at, lines_len, end, blocks, codes_at, held, line_groups_at] = at;
         let groups = n.div_ceil(GROUP as usize);
         let bad = || "a format 17 tape's regions do not fit it".to_owned();
-        if groups_at != HEAD || codes_at != groups_at + groups * LINE || side_at != (codes_at + n).next_multiple_of(LINE) || held > 1 || side_at + 8 * SIDES > lines_at || lines_at + lines_len + 8 != end || end > bytes.len() || blocks != n.div_ceil(super::PART) {
+        if groups_at != HEAD || codes_at != groups_at + groups * LINE || line_groups_at != (codes_at + n).next_multiple_of(LINE) || side_at != line_groups_at + n.div_ceil(LINE_GROUP as usize) * LINE || held > 1 || side_at + 8 * SIDES > lines_at || lines_at + lines_len + 8 != end || end > bytes.len() || blocks != n.div_ceil(super::PART) {
             return Err(bad());
         }
         let side_blocks = n.div_ceil(SIDE_BLOCK as usize);
@@ -222,7 +248,7 @@ impl Tape17 {
         Ok(TapeView {
             nodes: at(self.n),
             format: FORMAT,
-            columns: [at(self.at[0]), at(self.at[1]), at(self.at[6]), at(self.at[7]), 0],
+            columns: [at(self.at[0]), at(self.at[1]), at(self.at[6]), at(self.at[7]), at(self.at[8])],
             cut,
             per,
             source_len: u32::try_from(self.source_len).map_err(|_| "a source past 4 GiB")?,
@@ -286,6 +312,14 @@ impl Tape for F17<'_> {
     #[inline(always)]
     fn held_place(&self, i: usize) -> Option<u32> {
         self.s().place(i as u32)
+    }
+    #[inline(always)]
+    fn held_line(&self, i: usize) -> Option<u32> {
+        self.s().line(i as u32)
+    }
+    #[inline(always)]
+    fn held_end_line(&self, i: usize) -> Option<u32> {
+        self.s().end_line(i as u32)
     }
     #[inline(always)]
     fn parent(&self, i: usize) -> Option<usize> {

@@ -3109,6 +3109,10 @@ mod tests {
                 assert_eq!(views.size(x) as usize, r16.subtree_end(i) - i, "{tag}: the views' size of {i}");
                 assert_eq!((u64::from(views.start(x)), u64::from(views.end(x))), r16.span(i), "{tag}: the views' span of {i}");
                 assert_eq!(views.parent(x), r16.parent(i).map_or(crate::reads::NONE, |p| p as u32), "{tag}: the views' parent of {i}");
+                let line = r16.line(r16.start(i) as u32);
+                assert_eq!(sa.held_line(i), Some(line), "{tag}: line of {i}");
+                let end_line = r16.line(r16.end(i) as u32);
+                assert_eq!(sa.held_end_line(i), Some(end_line), "{tag}: end line of {i}");
                 let place = crate::aux_index::place(&r16, &index, x);
                 assert_eq!(sa.held_place(i), Some(place), "{tag}: place of {i}");
                 assert_eq!(views.place(x), place, "{tag}: the views' place of {i}");

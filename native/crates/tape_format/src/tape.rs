@@ -529,6 +529,16 @@ pub trait Tape {
     fn held_place(&self, _i: usize) -> Option<u32> {
         None
     }
+    /// The line (from 0) of `i`'s start, and of its end, where the tape holds lines (format 17, AD-006), else `None`:
+    /// a line is then read in the newline index.
+    #[inline(always)]
+    fn held_line(&self, _i: usize) -> Option<u32> {
+        None
+    }
+    #[inline(always)]
+    fn held_end_line(&self, _i: usize) -> Option<u32> {
+        None
+    }
     fn start(&self, i: usize) -> u64;
     fn end(&self, i: usize) -> u64;
     /// `i`'s code and the id just past its subtree, together: a format that reads a node where its block lies (16z,

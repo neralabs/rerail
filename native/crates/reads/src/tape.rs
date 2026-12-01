@@ -646,7 +646,17 @@ pub mod f17 {
     pub const SIDE_LENGTHS: usize = 3;
     pub const SIDE_STEPS: usize = 4;
     pub const SIDE_PLACES: usize = 5;
-    pub const SIDES: usize = 6;
+    /// The line steps' escapes, and the nodes whose end is on a later line than their last leaf's start: the lines
+    /// between.
+    pub const SIDE_LINES: usize = 6;
+    pub const SIDE_ENDS: usize = 7;
+    pub const SIDES: usize = 8;
+    /// Nodes a line group holds (AD-006). Group `g` at `columns[4] + 64 g`: the line (from 0) of node `48 g`'s start
+    /// (u32); a byte a node from byte 4, the lines from the node before's start to its own (the first's unused); two
+    /// bits a node from byte 52, the lines from its last leaf's start to its end, 3 escaping to `SIDE_ENDS`.
+    pub const LINE_GROUP: u32 = 48;
+    pub const LINE_STEPS: usize = 4;
+    pub const LINE_ENDS: usize = 52;
     pub const SIDE_BLOCK: u32 = 1024;
 
     /// A format 17 tape as its reads take it: its bytes and its view (`Tape17::view`).
@@ -674,6 +684,20 @@ pub mod f17 {
         #[cold]
         #[inline(never)]
         pub fn side(&self, f: usize, i: u32) -> u32 {
+            self.side_find(f, i).1
+        }
+
+        /// Node `i`'s value in side list `f`, 0 where it has none (a list of a few entries: a block's searched).
+        #[inline]
+        pub fn side_or(&self, f: usize, i: u32) -> u32 {
+            match self.side_find(f, i) {
+                (true, v) => v,
+                (false, _) => 0,
+            }
+        }
+
+        #[inline(always)]
+        fn side_find(&self, f: usize, i: u32) -> (bool, u32) {
             let t = self.t;
             let table = self.v.columns[1] as usize + 8 * f;
             let (starts, entries) = (u32le(t, table) as usize, u32le(t, table + 4) as usize);
@@ -683,7 +707,67 @@ pub mod f17 {
                 let mid = (lo + hi) / 2;
                 if u32le(t, entries + 8 * mid) < i { lo = mid + 1 } else { hi = mid }
             }
-            u32le(t, entries + 8 * lo + 4)
+            let end = u32le(t, starts + 4 * b + 4) as usize;
+            if lo < end && u32le(t, entries + 8 * lo) == i { (true, u32le(t, entries + 8 * lo + 4)) } else { (false, 0) }
+        }
+
+        /// The line (from 0) of the node's start, where the tape holds lines (`columns[4]`), else `None`: its line
+        /// group's first line and the steps after it to its own, in one line (words folded), unless one is escaped.
+        #[inline]
+        pub fn line(&self, i: u32) -> Option<u32> {
+            let base = self.v.columns[4] as usize;
+            if base == 0 {
+                return None;
+            }
+            let g = i / LINE_GROUP;
+            let k = (i - g * LINE_GROUP) as usize;
+            let at = base + g as usize * LINE;
+            let line: &[u8; LINE] = self.t[at..at + LINE].try_into().unwrap();
+            let from = u32::from_le_bytes(line[..4].try_into().unwrap());
+            // Steps 1..=k.
+            let steps = &line[LINE_STEPS + 1..LINE_STEPS + 1 + k];
+            const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+            const HIGH: u64 = 0x8080_8080_8080_8080;
+            let ones = |w: u64| !(((!w & LOW7).wrapping_add(LOW7)) | !w) & HIGH;
+            let fold = |w: u64| {
+                let w = (w & 0x00ff_00ff_00ff_00ff) + ((w >> 8) & 0x00ff_00ff_00ff_00ff);
+                let w = (w & 0x0000_ffff_0000_ffff) + ((w >> 16) & 0x0000_ffff_0000_ffff);
+                (w & 0xffff_ffff) + (w >> 32)
+            };
+            let (mut sum, mut escaped) = (0u64, 0u64);
+            let mut words = steps.chunks_exact(8);
+            for w in &mut words {
+                let w = u64::from_le_bytes(w.try_into().unwrap());
+                escaped |= ones(w);
+                sum += fold(w);
+            }
+            for &b in words.remainder() {
+                escaped |= u64::from(b == ESCAPE);
+                sum += u64::from(b);
+            }
+            if escaped == 0 {
+                return Some(from.wrapping_add(sum as u32));
+            }
+            let first = i - k as u32;
+            Some((1..=k).fold(from, |l, j| {
+                let b = line[LINE_STEPS + j];
+                l.wrapping_add(if b != ESCAPE { u32::from(b) } else { self.side(SIDE_LINES, first + j as u32) })
+            }))
+        }
+
+        /// The line (from 0) of the node's end, where the tape holds lines: its last leaf's start's (the node before
+        /// its subtree's end) and the lines after it to the end, in two bits (3: from `SIDE_ENDS`).
+        #[inline]
+        pub fn end_line(&self, i: u32) -> Option<u32> {
+            let base = self.v.columns[4] as usize;
+            if base == 0 {
+                return None;
+            }
+            let g = i / LINE_GROUP;
+            let k = (i - g * LINE_GROUP) as usize;
+            let ends = u32::from(self.t[base + g as usize * LINE + LINE_ENDS + k / 4] >> (2 * (k % 4)) & 3);
+            let line = self.line(i + self.size(i) - 1)?;
+            Some(line + if ends < 3 { ends } else { self.side(SIDE_ENDS, i) })
         }
 
         /// Node `i`'s byte at field `at`, its escape's value from side list `f`.
