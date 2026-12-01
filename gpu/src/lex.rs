@@ -650,8 +650,16 @@ impl Lex {
     /// The byte the file's walk is refused at, as Part 1 found it (the walk again in the span it is refused in).
     pub fn p1_err(&self, sw: usize, places: usize) -> Option<u32> {
         let spans = self.rchunks * sw;
-        let at = self.p1_span_places(places) + 4 * (spans + places.div_ceil(4) * spans) as u64;
+        let at = self.p1_span_places(places) + 4 * (spans + places.div_ceil(4) * spans + P1_RUNW * spans) as u64;
         Some(Lex::part(&self.pool, at, 1)[0]).filter(|&b| b != u32::MAX)
+    }
+
+    /// Span `s`'s own record (Part 2a's): its start depth, its low point, the children it starts there, the last of
+    /// them, its frames' place.
+    pub fn p1_run(&self, s: usize, places: usize) -> [u32; P1_RUNW] {
+        let spans = self.rchunks * crate::device::simd_width() as usize;
+        let at = self.p1_span_places(places) + 4 * (spans + places.div_ceil(4) * spans + P1_RUNW * s) as u64;
+        Lex::part(&self.pool, at, P1_RUNW).try_into().unwrap()
     }
 
     /// The token pass's tokens' nodes, summed.
@@ -761,11 +769,15 @@ fn b_words(chunks: usize, sw: usize, records: usize) -> usize {
 }
 
 /// Part 1's area's words (`<ukl/part1_run.h>`): its chunks' tree (a record a place a node), each chunk's sum (a
-/// record) and the file's, each span's place, each span's end places (a byte a place), the byte refused at; Part 2a's
+/// record) and the file's, each span's place, each span's end places (a byte a place), each span's own record (Part
+/// 2a's), the byte refused at; Part 2a's
 /// frames' room and the frames pushed, then `frames` frames (`P1_FW` words each).
 fn p1_words(chunks: usize, sw: usize, places: usize, frames: usize) -> usize {
-    P1_W * places * (2 * chunks + 64) + P1_W * (chunks + 1) + chunks * sw * (1 + places.div_ceil(4)) + 1 + 2 + P1_FW * frames
+    P1_W * places * (2 * chunks + 64) + P1_W * (chunks + 1) + chunks * sw * (1 + places.div_ceil(4) + P1_RUNW) + 1 + 2 + P1_FW * frames
 }
+
+/// A span's own record's words in Part 2a (`<ukl/part1_run.h>`'s `UKL_P1_RUNW`).
+pub const P1_RUNW: usize = 5;
 
 /// A frame's words in Part 2a (`<ukl/part1_run.h>`'s `UKL_P1_FW`).
 pub const P1_FW: usize = 4;

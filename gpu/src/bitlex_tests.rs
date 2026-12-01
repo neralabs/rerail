@@ -974,30 +974,56 @@ impl rerail_json_aot::middle::Out for P2aFrames {
 }
 
 /// Part 2a's frames, the serial walk's: at each span's end (`run` records a span, `spans` of them), the frames it opened
-/// and leaves open, outermost first, as they are there; the file's in span order. `None` where the walk refuses.
-fn part2a_serial(src: &[u8], lexed: &rerail_json_aot::Lexed, run: usize, spans: usize) -> Option<Vec<[u32; 4]>> {
+/// and leaves open, outermost first, as they are there; the file's in span order. And the frames open at each span's
+/// start, outermost first, as they are there (to the file's end). `None` where the walk refuses.
+#[allow(clippy::type_complexity)]
+fn part2a_serial(src: &[u8], lexed: &rerail_json_aot::Lexed, run: usize, spans: usize) -> Option<(Vec<[u32; 4]>, Vec<Vec<[u32; 4]>>)> {
     use rerail_json_aot::middle::{Entry, STEP_DEPTH, Stop, run_step};
     let mut d = P2aFrames { c: P1Count { nodes: 0, last_start: u32::MAX, fd: 0, fm: 0, fn_: 0, flast: u32::MAX }, open: Vec::new(), run: 0 };
     let mut ret = [0u8; STEP_DEPTH];
     let mut en = Entry::default();
-    let mut out = Vec::new();
+    let (mut out, mut at) = (Vec::new(), Vec::new());
     for s in 0..spans {
         let stop = ((s + 1) * run).min(lexed.count);
         d.run = s;
+        at.push(d.open.iter().map(|(f, _)| *f).collect());
         // SAFETY: the file is padded (`padded`); the walk's levels' places are `ret`'s.
         match unsafe { run_step(src, lexed, &mut d, en, &mut ret, 0, stop) } {
             Stop::At(e) => en = e,
             Stop::Read(_) => panic!("the serial walk closed a level it does not know"),
             Stop::Done(Ok(())) => {
                 out.extend(d.open.iter().filter(|(_, r)| *r == s).map(|(f, _)| *f));
-                return Some(out);
+                return Some((out, at));
             }
             Stop::Done(Err(_)) => return None,
         }
         out.extend(d.open.iter().filter(|(_, r)| *r == s).map(|(f, _)| *f));
     }
-    Some(out)
+    Some((out, at))
 }
+
+/// The frame walk (`ukl_p1_frame_at`) a thread a query: query `j`'s span and level in, the frame out (its node, its
+/// children so far, its last child, its start).
+const F_WALK_UKL: &str = r#"
+DEFINE_KERNEL2(tier2, json_t2_test_frame_walk,
+               RWBUFFER, uint32_t, blk,   "[n]",
+               ROBUFFER, uint32_t, files, "[6]",
+               RWBUFFER, uint32_t, q,     "[6 * n + 1]",
+               GID0,     uint32_t, j,     )
+{
+#if UKL_T1_SHAPE == 2
+    if (j >= q[0])
+        return;
+    UklB r;
+    ukl_b_file(&r, blk, blk, files);
+    UKL_GLOBAL uint32_t* x = q + 1u + 6u * j;
+    uint32_t f[4];
+    ukl_p1_frame_at(&r, x[0], x[1], f);
+    for (uint32_t k = 0u; k < 4u; k++)
+        x[2u + k] = f[k];
+#endif
+}
+"#;
 
 /// One step of the table (`STEP_TABLE`, read off `run_step` by the generator) from `place` at record `i`, the walk at
 /// `depth` with the levels' kinds `kinds` (the text's): the next place (`places` refused, `places + 1` ended), the
@@ -1162,9 +1188,14 @@ fn json_tier2_part1() {
     all.push(format!("[{}]", vec!["[]"; 2000].join(", ")).into_bytes());
     all.push(format!("[{}]", vec!["{}"; 2000].join(",")).into_bytes());
     all.push(json_of(300_000, 3));
-    let (mut runs, mut spans_seen, mut refused, mut frames, mut reruns) = (0, 0usize, 0, 0usize, 0usize);
+    let (mut runs, mut spans_seen, mut refused, mut frames, mut reruns, mut walked) = (0, 0usize, 0, 0usize, 0usize, 0usize);
     for (blocks, run) in [(2usize, 32usize), (1, 3), (16, 7)] {
         let lx = lexer(Options { span: blocks, run, ..Options::from_env() });
+        // The frame walk's queries' kernel, laid out as the lexer's.
+        let o = Options::from_env();
+        let defs = [("UKL_T1_SHAPE", o.shape.to_string()), ("UKL_LANE_BITS", o.lane_bytes.to_string()), ("UKL_B_RUN", format!("{run}u"))];
+        let defs: Vec<(&str, &str)> = defs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let fw = crate::kernels::program_with(&format!("json_tier2_frame_walk_{run}.uglykl"), &format!("{}{}", rerail_json_aot::TIER2_UKL, F_WALK_UKL), &defs).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
         let mut kept = Kept::default();
         for (k, f) in all.iter().enumerate() {
             let at = |what: &str| format!("{}: file {k}, spans of {run} records: {what}", crate::device::backend());
@@ -1195,7 +1226,7 @@ fn json_tier2_part1() {
             }
             if total.0[0] != places {
                 // Part 2a: the frames each span opens and leaves open, in span order, the serial walk's.
-                let want = part2a_serial(&buf, &typed.lexed, run, spans).expect("the serial walk refused where Part 1 did not");
+                let (want, opens) = part2a_serial(&buf, &typed.lexed, run, spans).expect("the serial walk refused where Part 1 did not");
                 let [room, need] = lex.p1_frames_head();
                 assert!(need <= room, "{}", at("Part 2a's frames past their room after the run"));
                 let got = lex.p1_frames();
@@ -1204,6 +1235,32 @@ fn json_tier2_part1() {
                 }
                 assert_eq!(need as usize, want.len(), "{}", at("the frames Part 2a pushed (their count)"));
                 frames += want.len();
+                // The frame walk: every frame open at every span's start, the serial walk's.
+                let mut qs = vec![0u32];
+                let mut wanted = Vec::new();
+                for (s, st) in opens.iter().enumerate() {
+                    assert_eq!(lex.p1_run(s, places as usize)[0] as usize, st.len(), "{}", at(&format!("span {s}'s start depth (Part 2a's)")));
+                    for (l, f) in st.iter().enumerate() {
+                        if wanted.len() < 1 << 20 {
+                            qs.extend_from_slice(&[s as u32, l as u32, 0, 0, 0, 0]);
+                            wanted.push(*f);
+                        }
+                    }
+                }
+                if !wanted.is_empty() {
+                    qs[0] = wanted.len() as u32;
+                    let qb = kept.get("the frame walk's queries", 4 * qs.len());
+                    crate::lex::words_of(&qb, qs.len()).copy_from_slice(&qs);
+                    let rows = kept.get("the frame walk's row", 24);
+                    crate::lex::words_of(&rows, 6).copy_from_slice(&crate::lex::words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
+                    crate::kernels::launch(&mut q, fw.function("json_t2_test_frame_walk").unwrap()).buffer("blk", &lex.src).buffer("files", &rows).buffer("q", &qb).run(&[wanted.len().div_ceil(64) as u64], &[64]).unwrap();
+                    q.flush().await_().unwrap();
+                    let got = crate::lex::words_of(&qb, qs.len());
+                    for (j, w) in wanted.iter().enumerate() {
+                        assert_eq!(got[3 + 6 * j..7 + 6 * j], w[..], "{}", at(&format!("span {}'s frame {} by the frame walk (node, children, last child, start)", got[1 + 6 * j], got[2 + 6 * j])));
+                    }
+                    walked += wanted.len();
+                }
             }
             refused += usize::from(total.0[0] == places);
             runs += 1;
@@ -1211,7 +1268,7 @@ fn json_tier2_part1() {
         }
         reruns += kept.bails.iter().filter(|(what, _)| *what == "Part 2a's frames").count();
     }
-    eprintln!("{}: Part 1 on {runs} runs: {spans_seen} spans' places, each chunk's sum and the file's the serial walk's; {refused} refused, at its byte; Part 2a's {frames} frames pushed, the serial walk's ({reruns} runs again past their room)", crate::device::backend());
+    eprintln!("{}: Part 1 on {runs} runs: {spans_seen} spans' places, each chunk's sum and the file's the serial walk's; {refused} refused, at its byte; Part 2a's {frames} frames pushed, the serial walk's ({reruns} runs again past their room); {walked} frames at spans' starts by the frame walk, the serial walk's", crate::device::backend());
 }
 
 /// A JSON file of at least `bytes` bytes: a list of objects (numbers, strings, lists, a nest every 50), its numbers

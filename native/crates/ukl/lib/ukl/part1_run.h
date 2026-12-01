@@ -90,10 +90,18 @@ UKL_INLINE UklBWords ukl_p1_map(UKL_PRIVATE const UklB* b, uint32_t s)
 {
     return ukl_p1_span_place(b) + b->lspans + UKL_P1_MAP_W * s;
 }
+// Each span's own record from its place (Part 2a's, `UKL_P1_RUNW` words): its start depth (the writer's, from the
+// file's start), its low point from there, the children it starts at that low point and the last of them (the file's
+// node), its frames' place among Part 2a's.
+#define UKL_P1_RUNW 5u
+UKL_INLINE UklBWords ukl_p1_runs(UKL_PRIVATE const UklB* b)
+{
+    return ukl_p1_map(b, b->lspans);
+}
 // The byte the file's walk is refused at (`NONE`: none, or not yet found).
 UKL_INLINE UklBWords ukl_p1_err(UKL_PRIVATE const UklB* b)
 {
-    return ukl_p1_map(b, b->lspans);
+    return ukl_p1_runs(b) + UKL_P1_RUNW * b->lspans;
 }
 // Part 2a's frames (`UKL_P1_FW` words each: the node, its children so far, its last child, its start): their room (the
 // host's), the frames the file pushes (SUM's: past the room, the host runs it again with that), the frames.
@@ -598,6 +606,109 @@ UKL_INLINE void ukl_p1_row(UKL_LOCAL const uint32_t* sh, uint32_t s, uint32_t p,
     y[7] = 0u;
 }
 
+// Tree node `x` (its chunks from `lo`) from its start: its low point (the writer's depth, from the file's start), the
+// children it starts there and the last of them (the file's node).
+UKL_INLINE void ukl_p1_part(UKL_PRIVATE const UklB* b, uint32_t x, uint32_t lo, UKL_PRIVATE int32_t* low, UKL_PRIVATE uint32_t* n,
+                            UKL_PRIVATE uint32_t* last)
+{
+    UklBWords s = ukl_p1_sum(b, lo);
+    if (s[0] >= UKL_P1_PLACES) {
+        *low = 0x7fffffff;
+        *n = 0u;
+        *last = UKL_P1_NONE;
+        return;
+    }
+    UklBWords w = ukl_p1_node_p(b, x) + UKL_P1_W * s[0];
+    *low = (int32_t)s[2] + (int32_t)w[3];
+    *n = w[4];
+    *last = w[5] == UKL_P1_NONE ? UKL_P1_NONE : s[1] + w[5];
+}
+// Runs `from - 1` down to `to` (Part 2a's records), nearest first: the first whose low point reaches level `l` (its
+// index; `NONE`: none), the children those after it start at depth `l + 1` added to `*kids`, the nearest last child.
+UKL_INLINE uint32_t ukl_p1_back(UKL_GLOBAL const uint32_t* runs, uint32_t from, uint32_t to, int32_t l, UKL_PRIVATE uint32_t* kids, UKL_PRIVATE uint32_t* last)
+{
+    for (uint32_t s = from; s > to; s--) {
+        UKL_GLOBAL const uint32_t* w = runs + UKL_P1_RUNW * (s - 1u);
+        int32_t low = (int32_t)w[0] + (int32_t)w[1];
+        if (low <= l)
+            return s - 1u;
+        if (low == l + 1) {
+            *kids += w[2];
+            if (*last == UKL_P1_NONE)
+                *last = w[3];
+        }
+    }
+    return UKL_P1_NONE;
+}
+// The frame of level `l` (the writer's: 0 the root's) open at span `r`'s start, into `f` (its node, its children so
+// far, its last child, its start; all `NONE`: none): pushed by the latest span before `r` whose low point reaches `l`
+// (Part 2a's), at `l` less that low point among its pushes, and the children the spans between start at depth `l + 1`
+// added. That span found by the spans before `r` in its chunk, then Part 1's tree: up through each left sibling (its
+// record at its start's place, the sum's) till one reaches `l`, then down to its last chunk that does.
+UKL_INLINE void ukl_p1_frame_at(UKL_PRIVATE const UklB* b, uint32_t r, uint32_t l, UKL_PRIVATE uint32_t* f)
+{
+    UKL_GLOBAL const uint32_t* runs = ukl_p1_runs(b);
+    uint32_t kids = 0u, last = UKL_P1_NONE, c = r / UKL_SIMD_WIDTH;
+    int32_t li = (int32_t)l;
+    uint32_t e = ukl_p1_back(runs, r, c * UKL_SIMD_WIDTH, li, &kids, &last);
+    if (e == UKL_P1_NONE) {
+        uint32_t lv = b->chunks, base = 0u, i = c, level = 0u, found = UKL_P1_NONE, bases[40], lvs[40];
+        for (; level < 40u && lv > 1u; level++) {
+            bases[level] = base;
+            lvs[level] = lv;
+            if ((i & 1u) != 0u) {
+                int32_t low;
+                uint32_t n, nl;
+                ukl_p1_part(b, base + i - 1u, (i - 1u) << level, &low, &n, &nl);
+                if (low <= li) {
+                    found = i - 1u;
+                    break;
+                }
+                if (low == li + 1) {
+                    kids += n;
+                    if (last == UKL_P1_NONE)
+                        last = nl;
+                }
+            }
+            base += lv;
+            lv = (lv + 1u) >> 1;
+            i >>= 1;
+        }
+        if (found != UKL_P1_NONE) {
+            uint32_t t = found;
+            for (uint32_t k = level; k > 0u; k--) {
+                uint32_t rc = 2u * t + 1u;
+                if (rc < lvs[k - 1u]) {
+                    int32_t low;
+                    uint32_t n, nl;
+                    ukl_p1_part(b, bases[k - 1u] + rc, rc << (k - 1u), &low, &n, &nl);
+                    if (low <= li) {
+                        t = rc;
+                        continue;
+                    }
+                    if (low == li + 1) {
+                        kids += n;
+                        if (last == UKL_P1_NONE)
+                            last = nl;
+                    }
+                }
+                t = 2u * t;
+            }
+            e = ukl_p1_back(runs, t * UKL_SIMD_WIDTH + UKL_SIMD_WIDTH, t * UKL_SIMD_WIDTH, li, &kids, &last);
+        }
+    }
+    if (e == UKL_P1_NONE) {
+        f[0] = f[1] = f[2] = f[3] = UKL_P1_NONE;
+        return;
+    }
+    UKL_GLOBAL const uint32_t* w = runs + UKL_P1_RUNW * e;
+    UklBWords fr = ukl_p1_frames(b) + 2u + UKL_P1_FW * (w[4] + (uint32_t)(li - ((int32_t)w[0] + (int32_t)w[1])));
+    f[0] = fr[0];
+    f[1] = fr[1] + kids;
+    f[2] = last != UKL_P1_NONE ? last : fr[2];
+    f[3] = fr[3];
+}
+
 // Thread `lid` of chunk `c`'s threadgroup (one SIMD group) in phase `ph` (lane `sg`), its records in threadgroup memory
 // `sh` (`UKL_P1_SHARED` words). Every lane reaches the group's barriers and shuffles: what a group skips, it skips
 // whole (a file refused, a chunk past the file's).
@@ -688,6 +799,12 @@ UKL_INLINE void ukl_p1_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL uint32_t* mee
     uint32_t nodes = ukl_sg_shuffle(sg == 0u ? x[1] : 0u, 0u __UKL_ARGS) + ukl_sg_exclusive_sum(one[1], sg __UKL_ARGS);
     uint32_t fat = ukl_sg_shuffle(sg == 0u ? x[7] : 0u, 0u __UKL_ARGS) + ukl_sg_exclusive_sum(one[7], sg __UKL_ARGS);
     UklBWords fw = ukl_p1_frames(&b);
+    UklBWords rw = ukl_p1_runs(&b) + UKL_P1_RUNW * span;
+    rw[0] = ukl_sg_shuffle(sg == 0u ? x[2] : 0u, 0u __UKL_ARGS) + ukl_sg_exclusive_sum(one[2], sg __UKL_ARGS);
+    rw[1] = one[3];
+    rw[2] = one[4];
+    rw[3] = one[5] == UKL_P1_NONE ? UKL_P1_NONE : nodes + one[5];
+    rw[4] = fat;
     if (c + 1u == b.chunks && sg == UKL_SIMD_WIDTH - 1u)
         fw[1] = fat + one[7];
     if (fat + one[7] <= fw[0])

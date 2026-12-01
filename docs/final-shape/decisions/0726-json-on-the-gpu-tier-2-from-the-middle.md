@@ -734,9 +734,19 @@ because out-of-line functions took their addresses (21 local loads a record); WA
 at 12 warps a SM. Part 1, ordinary JSON: GB10 200 MB 21.6 → 9.75 ms; M5 20 MB 1.37 → 1.11 ms. Part 2a adds 0.78 ms
 to SUM there (M5 20 MB), not yet looked at.
 
+The frame walk (`ukl_p1_frame_at`, the library's): level `l`'s frame at span `r`'s start is the one pushed by the
+latest span before `r` whose low point reaches `l`, at `l` less that low point among its pushes, with the children the
+spans between start at depth `l + 1` added. Part 2a stores each span's own record from its place (its start depth, low
+point, children there and the last of them, its frames' place); the walk reads the spans before `r` in its chunk, then
+Part 1's tree (each node's record at its start's place, the sum's): up through the left siblings till one reaches `l`,
+then down to its span. Part 2b reads the frames it closes and the one it writes into this way.
+
 Tests: `json_tier2_part1` (54 runs at spans of 32, 3 and 7 records): each span's place and each chunk's sum the
-serial walk's, and the 53,084 frames Part 2a pushes the serial walk's (`part2a_serial`: the writer's frames, each with
-the span it opened in), 3 files run again past the frames' room; on the M5, M3, M1 Max, mini and GB10.
+serial walk's; the 53,084 frames Part 2a pushes the serial walk's (`part2a_serial`: the writer's frames, each with the
+span it opened in), 3 files run again past the frames' room; each span's start depth, and the 759,977 frames open at
+the spans' starts by the frame walk, the serial walk's. On the M5, M3, M1 Max, mini and GB10. Part 2a's top frame is
+in registers (SUM 8.89 -> 8.23 ms, GB10 200 MB); the rest of its cost is the walk of each run again, Part 1's
+per-record work.
 
 ## Tests
 
