@@ -9,7 +9,7 @@
  *   session is checked again;
  * - a second repository is set up, React and TypeScript, with packs the first does not run: after a daemon restart, a
  *   session in the first repository edits a file in the second, which is checked by the second's rules, and another
- *   session's hooks are not delayed by more than 1 s meanwhile (#933);
+ *   session's hooks do not wait for that edit's compile (#933);
  * - a session in a worktree of the second repository whose main checkout was deleted is told Rerail is on only as it is
  *   checked: its write steers it and is recorded (#799).
  *
@@ -34,8 +34,10 @@ const SETUP_TIMEOUT_MS = 1_200_000;
 const STEP_TIMEOUT_MS = 300_000;
 /** How long a daemon a hook started in the background may take to answer. */
 const DAEMON_UP_WITHIN_MS = 60_000;
-/** How much longer the first repository's hooks may take while the second repository's first edit is checked (#933). */
-const MOST_DELAY_MS = 1_000;
+/** How much longer than the warm median the cold edit's PreToolUse must take, or the run shows no compile to wait on (#933). */
+const LEAST_COLD_EXTRA_MS = 200;
+/** The share of the cold edit's extra time the other session's hooks may rise by while it runs (#933). */
+const MOST_RISE_SHARE = 0.5;
 /** The first repository's calls timed alone, for its hooks' own round trip. */
 const BASELINE_CALLS = 5;
 
@@ -208,11 +210,17 @@ describe("Rerail on day two", () => {
    * The measurement, as #933 reproduces it: right after a daemon restart, a session in the first repository edits a
    * file in the second repository, whose rules no one has loaded since (the edit's capture of the file's prior text is
    * where they compile), while another session in the first repository keeps making calls. Each hook's round trip is
-   * timed from its spawn to its answer (wall-clock timestamps around each spawn). Each of the timed session's hooks that
-   * overlaps the edit's hooks may take at most 1 s longer than the slowest of the same session's hooks alone. The edit
-   * breaks the second repository's rule and is steered and recorded, so its rules are known to have loaded.
+   * timed from its spawn to its answer (wall-clock timestamps around each spawn). The edit breaks the second repository's
+   * rule and is steered and recorded, so its rules are known to have loaded.
+   *
+   * The bound is relative to the cold edit, so it scales with the runner's speed. The issue is a hook waiting on another
+   * repository's compile; a fixed bound cannot tell waiting from not waiting when the compile is fast (about 0.5 s on a
+   * fast Mac, about 3 s in the issue). The cold edit's extra time is its PreToolUse less the timed session's warm median
+   * alone; it must be at least 200 ms, or the run had no compile to wait on and proves nothing. The timed session's rise
+   * is its slowest hook that overlaps the edit's hooks less its slowest hook alone; it must stay under half the cold
+   * edit's extra time. A hook that waits for the compile rises by about all of it.
    */
-  it("does not delay another session's hooks by more than 1 s with a first edit in a second repository after a restart (#933)", async () => {
+  it("does not make another session's hooks wait for a first edit's compile in a second repository after a restart (#933)", async () => {
     await secondRepository();
     // A restart: no repository's rules are loaded.
     for (const step of [["daemon", "stop"], ["daemon", "start"]]) {
@@ -265,7 +273,16 @@ describe("Rerail on day two", () => {
         expect(found.map((each) => ({ sessionId: each.sessionId, logged: each.logged })), "who the cold edit's finding is recorded for").toEqual([{ sessionId: editorId, logged: false }]);
 
         expect(overlapping.length, `the timed session's hooks that ran while the edit's did: ${JSON.stringify(report)}`).toBeGreaterThan(0);
-        expect(Math.max(...overlapping.map(took)), `the slowest of the timed session's hooks meanwhile, against ${slowestAlone} ms alone: ${JSON.stringify(report)}`).toBeLessThanOrEqual(slowestAlone + MOST_DELAY_MS);
+        const sorted = alone.map(took).sort((a, b) => a - b);
+        const warmMedian = sorted[Math.floor(sorted.length / 2)]!;
+        const coldPre = editRuns.find((run) => run.event === "PreToolUse");
+        expect(coldPre, "the cold edit's PreToolUse hook").toBeDefined();
+        const coldExtra = took(coldPre!) - warmMedian;
+        const rise = Math.max(...overlapping.map(took)) - slowestAlone;
+        const measured = `rise ${rise} ms, cold extra ${coldExtra} ms (cold PreToolUse ${took(coldPre!)} ms, warm median ${warmMedian} ms), ratio ${(rise / coldExtra).toFixed(2)}: ${JSON.stringify(report)}`;
+        console.info(`day-two #933: ${measured}`);
+        expect(coldExtra, `the cold edit's PreToolUse over the warm median: without ${LEAST_COLD_EXTRA_MS} ms of compile to wait on, the run proves nothing; ${measured}`).toBeGreaterThanOrEqual(LEAST_COLD_EXTRA_MS);
+        expect(rise, `the timed session's rise while the cold edit ran, against half its extra time; ${measured}`).toBeLessThan(coldExtra * MOST_RISE_SHARE);
       });
     });
   }, STEP_TIMEOUT_MS);
