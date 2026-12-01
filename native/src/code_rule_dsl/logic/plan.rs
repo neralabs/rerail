@@ -2397,8 +2397,20 @@ impl Model {
         if let Some(k) = &kept && let Some(got) = self.budget_takes(k, b, first, &sizes) {
             plan_cache(8);
             super::profile::decision("plan cache (decision 0038)", || format!("a kept plan taken as it is: its rule did {} rows of work when it last ran, less than a search costs (decision 0122)", k.5.unwrap_or(0.0)));
-            // Its sizes now, against which the next run's growth is measured.
-            remember(&key, &got);
+            // Its rows now, against which the next run's growth is measured. It read no distributions (decision 0123:
+            // a line not priced requests none, so a relation bound lazily reads as one distinct value), so its price's
+            // stay those it was last priced at: else a run that took the plan kept it again with distributions it never
+            // read, and the next run, reading them measured, again (decision 0104: a warm run writes nothing).
+            let cards = (1 + usize::from(first.is_some()) + b.read_count()).min(sizes.len());
+            let misses_at = sizes.len().saturating_sub(b.len()).max(cards);
+            match k.4.as_ref().filter(|p| p.sizes.len() == sizes.len()) {
+                Some(previous) => {
+                    let mut now = sizes.clone();
+                    now[cards..misses_at].copy_from_slice(&previous.sizes[cards..misses_at]);
+                    plans_learnt(&key, Learnt::Priced(Arc::new(Priced { sizes: now, got: got.clone() })));
+                }
+                None => remember(&key, &got),
+            }
             return Ok(got);
         }
         // Why a kept plan was not taken as it is (`RERAIL_PLAN_CACHE_COUNTS`).
@@ -4650,7 +4662,7 @@ fn vtab_indexes(rel: &str) -> Vec<Vec<String>> {
         "text" | "name" | "str" | "strprefix" | "node_text" | "comment" | "structural_before" | "structural_after" => &[&["n"], &["s", "n"]],
         // W's values (`facts::vtab::syntax::Extra`).
         "value" | "static_value" | "rr_value_lit" => &[&["n"], &["v", "n"]],
-        "value_type_of" => &[&["n"], &["t", "n"]],
+        "value_type_of" | "static_value_type_of" => &[&["n"], &["t", "n"]],
         "value_type" => &[&["v"], &["t", "v"]],
         "fstring_piece" => &[&["n"], &["v", "n"]],
         "fstring_template" => &[&["n"], &["v", "n"]],
@@ -9698,14 +9710,32 @@ pub fn identities_of(prog: &Program, sccs: &[BTreeSet<String>], by_stratum: &[Ve
 }
 
 /// The identity of a relation no rule of `prog` derives (an input, the program's facts): its name, its declaration
-/// and its facts (`identities`).
+/// and its facts (`identities`). A relation the transducer makes over a kind set (`nearest`'s and the tree axes',
+/// `front::is_transduced`) also by the set's kinds: its name keeps the set's name, which an edit of the facts that list
+/// the kinds leaves, so without them a store read back the rows of the set as it was, and a rule edited under the same
+/// id and revision was tested as it read before.
 pub fn leaf_identity(f: Fields<'_>, rel: &str) -> [u8; 32] {
     use sha2::{Digest as _, Sha256};
     let mut h = Sha256::new();
     h.update(b"rerail.relation/v1\0leaf\0");
     h.update(rel.as_bytes());
     h.update(tree_text::leaf(&f, rel).as_bytes());
+    if let Some(kinds) = transduced_kinds(&f, rel) {
+        h.update(b"\0kinds\0");
+        for kind in kinds {
+            h.update(f.text(*kind).as_bytes());
+            h.update(b"\0");
+        }
+    }
     h.finalize().into()
+}
+
+/// The kinds of the set a relation the transducer makes is over (`rr_nearest_<set>`, `rr_inside_<set>`,
+/// `rr_has_<set>`), in the set's order; `None` for any other relation, or a set the program does not hold.
+fn transduced_kinds<'v>(f: &Fields<'v>, rel: &str) -> Option<&'v [super::program_image::AtomId]> {
+    use crate::code_rule_dsl::logic::front::{AXIS, DESCENDANTS, NEAREST};
+    let set = [NEAREST, AXIS, DESCENDANTS].iter().find_map(|prefix| rel.strip_prefix(prefix))?;
+    f.kindset(set)
 }
 
 /// `leaf_identity` of the relations of a program a caller holds as a tree, read from its version, made at the first

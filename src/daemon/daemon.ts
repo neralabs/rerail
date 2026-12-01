@@ -13,6 +13,7 @@ import { PACKAGE_ROOT } from "../engine/package-root.js";
 import { spawn } from "../engine/child-process.js";
 import { replaceFile } from "../engine/file-replace.js";
 import { prepareDaemonGit } from "../engine/git.js";
+import { stopAskingSubmodules } from "../engine/catalog/checkouts/declared-submodules.js";
 import type { CodingAgentState } from "../engine/adapter-contract.js";
 import { DAEMON_ACCESS_TOKEN_FILE, DAEMON_LOG_FILE, dashboardLink, lookupDaemon, relaunchDaemon, sameSecret, type DaemonHealth, type DaemonLaunchOptions, type DaemonState, type DaemonTlsFiles, type NativeStatus } from "../runtime/daemon-control.js";
 import { daemonExit } from "./daemon-exit.js";
@@ -29,7 +30,7 @@ import { startCheckoutPruning, type CheckoutPruning } from "./checkout-pruning.j
 import { startHistorySync, type HistorySync, type HistorySyncOptions } from "./history-sync.js";
 import type { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
 import { getRequestListener } from "@hono/node-server";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { accessCapability, createRerailApi, hostAllowlist, publicHostSet, requestBodyLimit } from "../api/http.js";
 import { createRerailMcpHandler } from "../api/mcp.js";
@@ -112,6 +113,7 @@ export interface RerailDaemonOptions {
   /**
    * The port a daemon started in place of another tries first: the one that daemon held, so a dashboard link shown for
    * it still answers. When it cannot be had, the start goes on as `port` says; an explicit `port` other than 0 wins.
+   * Taken, it is not written to `portFile`: it stays the port of the daemon this one replaced.
    */
   preferredPort?: number;
   /** Where the port the daemon listens on is remembered, so dashboard links outlive a restart. */
@@ -170,6 +172,12 @@ export interface RerailDaemonOptions {
    * asks npm and `update` is null.
    */
   updateChecks?: () => { newest(): DaemonHealth["update"]; stop(): void };
+  /**
+   * The channel `update-state.json` records, the one this computer's Rerail and rule packs update from, read on every
+   * `/healthz` (`updateChannel`). A managed install's
+   * entry point passes set-up's, whether or not it checks for updates; omitted, as for a checkout's daemon, it is null.
+   */
+  updateChannel?: () => string | undefined;
   /**
    * Keeps what a coding agent's status line shows drawn ahead of time, from the daemon's `stores`, until the daemon
    * closes and stops it. The daemon's entry point passes presentation's (`keepClaudeStatusFiles`), a layer above the
@@ -362,6 +370,17 @@ function foundInstead(text: string | undefined): string {
  */
 const errorStack = (error: unknown): string => (error instanceof Error ? error.stack ?? error.message : String(error));
 
+/**
+ * Whether a started daemon writes the port it listens on (`port`) as the one links point at, in place of `remembered`.
+ * Not after a start that asked for any free port (`0`), which takes a throwaway one, nor for the port it tried first
+ * (`preferredPort`), which was the replaced daemon's: a later start keeps the port the person or the default made the
+ * home's. A port given as `port`, and one a start went on to past the port it tried first, are written as before.
+ */
+function remembersPort(options: Pick<RerailDaemonOptions, "port" | "preferredPort">, port: number, remembered: number | undefined): boolean {
+  if (options.port === 0 || port === remembered) return false;
+  return options.port !== undefined || port !== options.preferredPort;
+}
+
 /** Remembering the port is a convenience: a failed write leaves the daemon running and is only reported. */
 async function rememberPort(portFile: string, port: number): Promise<void> {
   try {
@@ -440,6 +459,34 @@ function daemonUi(options: RerailDaemonOptions): { uiRoot: string | undefined; u
   return { uiRoot, ui: uiRoot === undefined || options.dev === true ? "dev" : "bundled" };
 }
 
+/**
+ * The answer that refuses a `/native/session` request before its body is read: browsers always send Origin, and Rerail
+ * processes always send JSON with the private capability.
+ */
+function nativeRefusal(context: Context, nativeToken: string): Response | undefined {
+  if (context.req.header("origin") !== undefined) return context.json({ error: "native-origin-forbidden" }, 403);
+  if (context.req.header("content-type") !== "application/json") return context.json({ error: "native-content-type-required" }, 415);
+  if (!sameSecret(context.req.header("authorization"), `Bearer ${nativeToken}`)) return context.json({ error: "native-authorization-invalid" }, 403);
+  return undefined;
+}
+
+/** A `/native/session` request's body when it is a JSON object addressed to `workspaceRoot`, else the answer that refuses it. */
+async function nativeBody(context: Context, workspaceRoot: string): Promise<{ body: { workspaceRoot: string } } | { refused: Response }> {
+  let body: unknown;
+  try {
+    body = await context.req.json();
+  } catch {
+    return { refused: context.json({ error: "native-request-invalid" }, 400) };
+  }
+  if (!addressedBody(body)) return { refused: context.json({ error: "native-request-invalid" }, 400) };
+  if (resolve(body.workspaceRoot) !== workspaceRoot) return { refused: context.json({ error: "native-workspace-mismatch" }, 403) };
+  return { body };
+}
+
+function addressedBody(body: unknown): body is { workspaceRoot: string } {
+  return body !== null && typeof body === "object" && !Array.isArray(body) && "workspaceRoot" in body && typeof body.workspaceRoot === "string";
+}
+
 /** What the HTTP app serves. `health` asks the daemon the app ends up behind. */
 function daemonApp({ stores, options, publicHosts, accessToken, nativeToken, sessions, workspaceRoot, uiRoot, health }: {
   stores: DatabaseApiStores; options: RerailDaemonOptions; publicHosts: ReturnType<typeof publicHostSet>; accessToken: string; nativeToken: string;
@@ -469,25 +516,13 @@ function daemonApp({ stores, options, publicHosts, accessToken, nativeToken, ses
   }
 
   app.post("/native/session", async (context) => {
-    // Browsers always send Origin, and Rerail processes always send JSON with the private capability.
-    if (context.req.header("origin") !== undefined) return context.json({ error: "native-origin-forbidden" }, 403);
-    if (context.req.header("content-type") !== "application/json") return context.json({ error: "native-content-type-required" }, 415);
-    if (!sameSecret(context.req.header("authorization"), `Bearer ${nativeToken}`)) {
-      return context.json({ error: "native-authorization-invalid" }, 403);
-    }
-    let body: unknown;
+    const refused = nativeRefusal(context, nativeToken);
+    if (refused !== undefined) return refused;
+    const read = await nativeBody(context, workspaceRoot);
+    if ("refused" in read) return read.refused;
     try {
-      body = await context.req.json();
-    } catch {
-      return context.json({ error: "native-request-invalid" }, 400);
-    }
-    if (body === null || typeof body !== "object" || Array.isArray(body)
-      || !("workspaceRoot" in body) || typeof body.workspaceRoot !== "string") {
-      return context.json({ error: "native-request-invalid" }, 400);
-    }
-    if (resolve(body.workspaceRoot) !== workspaceRoot) return context.json({ error: "native-workspace-mismatch" }, 403);
-    try {
-      return context.json(await sessions.handle(body));
+      // The request's signal ends with its connection, which is how a held `await-deliveries` learns its client went away.
+      return context.json(await sessions.handle(read.body, context.req.raw.signal));
     } catch (error) {
       return context.json({
         error: "native-request-invalid",
@@ -774,8 +809,7 @@ export class RerailDaemon {
     const options = this.#options;
     if (options.stateFile !== undefined) await this.#record(options.stateFile);
     this.#startRemoteSink();
-    // A start that asked for any free port (`0`) takes a throwaway one; it does not replace the port links point at.
-    if (options.portFile !== undefined && options.port !== 0 && this.port !== remembered) await rememberPort(options.portFile, this.port);
+    if (options.portFile !== undefined && remembersPort(options, this.port, remembered)) await rememberPort(options.portFile, this.port);
   }
 
   /** Once nothing can fail the start: checkouts whose folder is gone stop costing every read of their repository. */
@@ -947,6 +981,7 @@ export class RerailDaemon {
       installedAt: this.#stores.installedAt(),
       experiments: enabledExperiments(),
       update: this.#updateChecks?.newest() ?? null,
+      updateChannel: this.#options.updateChannel?.() ?? null,
     };
   }
 
@@ -1011,6 +1046,9 @@ export class RerailDaemon {
       } finally {
         this.#worktreeWalks.close();
         await this.#mergeAssist?.stop();
+        // Once the sessions have closed, which list nested checkouts no more: a checkout's submodules asked again off
+        // the thread end here, with their Git.
+        await stopAskingSubmodules();
         this.#stores.close();
         if (this.#options.stateFile !== undefined) await this.#removeOwnRecord(this.#options.stateFile);
         // Last, once nothing of this daemon is open and its record is gone. Where a step above threw, the process's exit
@@ -1707,6 +1745,18 @@ function optionalDaemonOptions(arguments_: DaemonArguments, tls: DaemonTlsMateri
   };
 }
 
+/**
+ * The arguments a daemon restarting itself (its heap ceiling, the tray's Restart) launches the next one with: its own
+ * (`argv`, its entry script first), with the port it listens on to try first (`--prefer-port`) in place of any it was
+ * given. A daemon started on any free port (`--port 0`, as OMP's and Pi's attach starts it) then comes back on the port
+ * a dashboard link shown for it names, and one another program took meanwhile costs no failed restart.
+ */
+export function relaunchArguments(argv: readonly string[], port: number): string[] {
+  const given = argv.indexOf("--prefer-port");
+  const own = given === -1 ? argv : [...argv.slice(0, given), ...argv.slice(given + 2)];
+  return [...own, "--prefer-port", String(port)];
+}
+
 /** What a started daemon says on stdout, which is daemon.log: where it listens, and what it runs with. */
 function reportStart(daemon: RerailDaemon): void {
   const health = daemon.health();
@@ -1776,9 +1826,10 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
       await daemon.close();
     },
     release: () => mainInstance?.release(),
-    // The same arguments and the same launch as `rerail daemon start`, once this daemon's port, socket and state are free.
+    // Its own arguments, trying first the port it listens on, and the same launch as `rerail daemon start`, once this
+    // daemon's port, socket and state are free.
     relaunch: () => {
-      relaunchDaemon(process.argv.slice(1), join(defaultRerailHome(), DAEMON_LOG_FILE));
+      relaunchDaemon(relaunchArguments(process.argv.slice(1), daemon.port), join(defaultRerailHome(), DAEMON_LOG_FILE));
     },
     exit: code => process.exit(code),
     log: line => process.stderr.write(line),

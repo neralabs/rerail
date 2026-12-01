@@ -4,8 +4,8 @@ import { availableParallelism, homedir, userInfo } from "node:os";
 import { dirname, join, posix, resolve, win32 } from "node:path";
 import { getSystemErrorMap, promisify } from "node:util";
 import { MessageChannel, type MessagePort, receiveMessageOnPort, Worker } from "node:worker_threads";
-import { endProcessTree, execFile, spawnSync } from "./child-process.js";
-import { runGitSync, startGit, type GitProcess } from "./git-start.js";
+import { execFile, spawnSync } from "./child-process.js";
+import { endGitTree, runGitSync, startGit, type GitProcess } from "./git-start.js";
 import { fileStamp } from "./file-stamp.js";
 import { CallGuard, OLDER_GIT, READS_NO_WORKTREE, stdoutOrFailure, unanswered, type AskLater, type GitVariables } from "./git-guard/call-guard.js";
 import { guardedCall, inTurn, type StartLater } from "./git-guard/guarded-diff.js";
@@ -1159,7 +1159,7 @@ type RunGitAsyncOptions = RunGitOptions & GitReadOptions & {
  * {@link runGit} without blocking: the same safe configuration, environment and timeout, and `input` written to Git's
  * stdin. Rejects with {@link GitUnavailableError} when Git is missing, never on a non-zero exit; a Git that could not
  * start, timed out, was stopped by `signal` or overflowed `maxBuffer` (1 MiB by default, for stdout and stderr each)
- * answers a null status with its error. The timeout and `signal` end Git as they end a batch read
+ * answers a null status with its error, a timed-out one's coded `ETIMEDOUT` as {@link runGit} gives it. The timeout and `signal` end Git as they end a batch read
  * ({@link settleWhenDone}), with every process it started, and the answer comes once that Git has exited
  * ({@link GitReadOptions}); once `signal` is aborted it starts no Git. When the Git kept for the process is gone, it
  * runs once more with the Git found again, looked for off this thread while this call waits, all within its one time
@@ -1206,8 +1206,7 @@ async function runGitAsyncWith(executable: string, args: readonly string[], opti
     child.stderr.destroy();
     const output = { stdout: printed.stdout.join(""), stderr: printed.stderr.join("") };
     if (ended) {
-      const why = signal?.aborted === true ? "the read was stopped" : `it ran past its time limit of ${timeout} ms`;
-      settle({ status: null, ...output, error: new Error(`Git was ended: ${why}`) });
+      settle({ status: null, ...output, error: endedError(signal?.aborted === true, timeout) });
     } else if (failure !== undefined || child.exitCode === null) {
       settle({ status: null, ...(child.signalCode === null ? {} : { signal: child.signalCode }), ...output, error: failure ?? new Error(`Git was ended by ${child.signalCode ?? "a signal"}`) });
     } else settle({ status: child.exitCode, ...output });
@@ -1217,6 +1216,15 @@ async function runGitAsyncWith(executable: string, args: readonly string[], opti
   endInput(child, options.input);
   const [result] = await Promise.all([promise, exited(child)]);
   return result;
+}
+
+/**
+ * The error of a Git {@link runGitAsync} ended: one its owner's signal stopped, or one that ran past its time limit,
+ * which carries `ETIMEDOUT`, as `spawnSync` names the same ending, so a caller tells it from every other failure.
+ */
+function endedError(stopped: boolean, timeout: number): Error {
+  if (stopped) return new Error("Git was ended: the read was stopped");
+  return Object.assign(new Error(`Git was ended: it ran past its time limit of ${timeout} ms`), { code: "ETIMEDOUT" });
 }
 
 /**
@@ -1983,6 +1991,24 @@ function lookPastTimeLimit(child: GitProcess, limitMs: number, end: () => void):
   return stop;
 }
 
+/**
+ * {@link lookPastTimeLimit} from the moment `child` exists: at once for a child that has its pid, else at its `spawn`.
+ * A start on the asking thread returns only once Windows has made the process, so a read's limit has always counted
+ * Git's run; a child the starter thread makes (`git-starter/git-thread.ts`) may first wait there behind the starts asked before it,
+ * and that wait is not its run.
+ */
+function lookOnceStarted(child: GitProcess, limitMs: number, end: () => void): () => void {
+  if (child.pid !== undefined) return lookPastTimeLimit(child, limitMs, end);
+  const started = (): void => {
+    stop = lookPastTimeLimit(child, limitMs, end);
+  };
+  let stop = (): void => {
+    child.off("spawn", started);
+  };
+  child.once("spawn", started);
+  return () => stop();
+}
+
 /** What ends a Git read before its Git is done: its time limit, and the signal that stops the reads it belongs to. */
 interface ReadLimits {
   readonly timeoutMs: number;
@@ -1991,7 +2017,7 @@ interface ReadLimits {
 
 /**
  * Calls `settle` once `child` fails to start, its output closes, or {@link EXIT_DRAIN_MS} after it exits once ended,
- * whichever comes first. `timeoutMs`, or `signal` once aborted, ends the whole process tree (`endProcessTree`), never
+ * whichever comes first. `timeoutMs`, or `signal` once aborted, ends the whole process tree (`endGitTree`), never
  * the child alone: on Windows the process Rerail starts can still be a launcher that runs the real Git as its own child
  * (a scoop shim, or Git for Windows' `cmd\git.exe` without its own git.exe beside it; {@link gitBehindLauncher}), and
  * killing only the launcher left the real Git running in the repository. Node's own `signal` option kills the child
@@ -2018,10 +2044,10 @@ function settleWhenDone(child: GitProcess, settle: (ended: boolean) => void, { t
     stopLooking();
     ended = true;
     // A child that has exited has no tree left to reach, and its pid may name another process by now.
-    if (child.exitCode === null && child.signalCode === null) endProcessTree(child);
+    if (child.exitCode === null && child.signalCode === null) endGitTree(child);
     else drain();
   };
-  const stopLooking = lookPastTimeLimit(child, timeoutMs, end);
+  const stopLooking = lookOnceStarted(child, timeoutMs, end);
   signal?.addEventListener("abort", end, { once: true });
   const done = (): void => {
     forget();

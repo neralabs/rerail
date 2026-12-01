@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import Database from "better-sqlite3";
+import { describe, expect, it, vi } from "vitest";
+import { runRuleApproveCommand } from "../../../src/cli/index.js";
 import { exportRulesDump, importRulesDump } from "../../../src/engine/catalog/rule-bootstrap.js";
 import { approve, isApproved, ruleSubject } from "../../../src/engine/catalog/rule-approval.js";
 import {
@@ -25,6 +28,7 @@ import {
   REPOSITORY,
   RUNNING,
   temporaryDatabase,
+  temporaryDirectory,
   testBundle,
 } from "../../support/rule-configuration-builders.js";
 
@@ -97,6 +101,69 @@ describe("library rules", () => {
     expect(quarantinedLibraryRules(db)).toEqual([{ ruleId: "python-this", kind: "code", owner: "library", reason: expect.stringMatching(/this/u) }]);
     expect(() => exportRulesDump(db)).toThrow(/cannot export 1 quarantined library rule/u);
   });
+
+  it("quarantines a row whose stored document is no JSON, names it once, reads the others and lets a write mend it", async () => {
+    const db = await temporaryDatabase();
+    for (const id of ["good", "broken"]) upsertLibraryRule(db, ruleCatalog, codeRule(id), "code");
+    upsertLibraryRule(db, ruleCatalog, conversation("chat"), "conversation");
+    // Its first byte changed, as a damaged file leaves it.
+    const text = db.$client.prepare("SELECT document_json FROM library_rules WHERE rule_id = 'broken'").pluck().get() as string;
+    db.$client.prepare("UPDATE library_rules SET document_json = ? WHERE rule_id = 'broken'").run(`[${text.slice(1)}`);
+    const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      expect(listLibraryRules(db).map(rule => rule.document.rule.id)).toEqual(["chat", "good"]);
+      expect(getLibraryRule(db, "broken")).toBeUndefined();
+      expect(quarantinedLibraryRules(db)).toEqual([{
+        ruleId: "broken", kind: "code", owner: "library",
+        reason: expect.stringMatching(/^its document in the database is no JSON object \(.+\), which only a damaged file or a hand edit leaves$/u),
+      }]);
+      expect(() => exportRulesDump(db)).toThrow(/cannot export 1 quarantined library rule/u);
+      expect(log.mock.calls.map(([line]) => String(line))).toEqual([expect.stringMatching(
+        /^rerail: .+rerail\.sqlite: library rule broken is quarantined and runs nowhere: the document_json of its row is no JSON object \(.+\)/u,
+      )]);
+    } finally {
+      log.mockRestore();
+    }
+
+    upsertLibraryRule(db, ruleCatalog, codeRule("broken"), "code");
+    expect(listLibraryRules(db).map(rule => rule.document.rule.id)).toEqual(["broken", "chat", "good"]);
+    expect(quarantinedLibraryRules(db)).toEqual([]);
+  });
+
+  /** `rerail rules approve broken good` where library rule broken's stored document is no JSON: its exit code and output. */
+  async function approveBrokenAndGood(db: Awaited<ReturnType<typeof temporaryDatabase>>): Promise<{ code: number; printed: string }> {
+    for (const id of ["broken", "good"]) upsertLibraryRule(db, ruleCatalog, codeRule(id), "code");
+    // Its first byte changed, as a damaged file leaves it.
+    const text = db.$client.prepare("SELECT document_json FROM library_rules WHERE rule_id = 'broken'").pluck().get() as string;
+    db.$client.prepare("UPDATE library_rules SET document_json = ? WHERE rule_id = 'broken'").run(`[${text.slice(1)}`);
+    const repo = await temporaryDirectory();
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+    let printed = "";
+    const stdout = { write: (line: string) => { printed += line; } };
+    const code = runRuleApproveCommand(["broken", "good", "--repo", repo], () => "usage", { stdout }, db.$client.name);
+    return { code, printed };
+  }
+
+  it("rerail rules approve says a library rule whose stored document is no JSON runs nowhere, approves it not, and the others", async () => {
+    const db = await temporaryDatabase();
+
+    expect(await approveBrokenAndGood(db)).toEqual({
+      code: 1,
+      printed: expect.stringMatching(
+        /^● broken has content that is no JSON object \(.+\), which only a damaged file or a hand edit leaves; it runs nowhere and is not approved\n● good \(code rule\) has this content:\n[^●]+● Approved rule good: .+\n$/u,
+      ),
+    });
+    expect(db.$client.prepare("SELECT subject_id FROM rule_approvals ORDER BY subject_id").pluck().all()).toEqual(["good"]);
+  });
+
+  it("leaves a library rule rerail rules approve could not show waiting once its document is written again as it was", async () => {
+    const db = await temporaryDatabase();
+    await approveBrokenAndGood(db);
+
+    const written = upsertLibraryRule(db, ruleCatalog, codeRule("broken"), "code");
+
+    expect(isApproved(db, ruleSubject("broken", written.payloadHash))).toBe(false);
+  });
 });
 
 describe("copyRerailRuleToLibrary", () => {
@@ -132,6 +199,26 @@ describe("copyRerailRuleToLibrary", () => {
     const edit = upsertLibraryRule(db, ruleCatalog, codeRule("no-console-copy", { message: "No print, at all" }), "code");
     approve(db, ruleSubject("no-console-copy", edit.payloadHash));
     expect(rulesAt()[0]).toEqual(["no-console", "pack", true, "steer"]);
+  });
+
+  it("reads a .rerail copy before taking the write lock, and reads it again when another writer took its id meanwhile", async () => {
+    const db = await repositoryWithLintPack([""]);
+    const readUnder: string[] = [];
+    const edited = (id: string) => {
+      // Another writer, waiting not at all, gets the lock while the copy is read.
+      const other = new Database(db.$client.name, { timeout: 0 });
+      other.exec("BEGIN IMMEDIATE");
+      other.exec("ROLLBACK");
+      other.close();
+      if (readUnder.push(id) === 1) upsertLibraryRule(db, ruleCatalog, codeRule(id), "code");
+      return { kind: "code" as const, rule: codeRule(id, { message: "edited" }) };
+    };
+
+    const copied = copyRerailRuleToLibrary(db, ruleCatalog, REPOSITORY, "no-console", edited);
+
+    expect(readUnder).toEqual(["no-console-copy", "no-console-copy-2"]);
+    expect(copied.rule).toMatchObject({ copiedFromRuleId: "no-console", document: { rule: { id: "no-console-copy-2" } } });
+    expect(getLibraryRule(db, "no-console-copy")?.copiedFromRuleId).toBeNull();
   });
 
   it("leaves the original following the rule catalog", async () => {

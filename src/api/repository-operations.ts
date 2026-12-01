@@ -8,7 +8,7 @@
  */
 import { existsSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z, ZodError } from "zod";
 import { resetRepositoryHistoryIn, type RerailDatabase } from "../engine/storage/database.js";
 import { CodeRuleCompileError, EngineUnavailableError } from "../engine/code-rule/code-rule-compile.js";
@@ -20,6 +20,7 @@ import {
   type EffectiveRule,
   type LibraryRule,
   type RepositoryStatus,
+  type RuleAttachment,
   type RuleCatalog,
   type RuleConfig,
   type RuleSetting,
@@ -38,7 +39,9 @@ import {
   type RepositoryListing,
 } from "../engine/catalog/repository-registry.js";
 import { setCheckoutStarted, setRepositoryStarted, stateOf } from "../runtime/repository-start.js";
-import { addAttachment, listRepositoryRules, recordSetUp, removeAttachment, setRuleSetting } from "../engine/catalog/rule-configuration.js";
+import {
+  addAttachment, listRepositoryRules, readSettings, recordSetUp, removeAttachment, setRuleSetting, setRuleSettingKeepingOptions, type ReadSetting,
+} from "../engine/catalog/rule-configuration.js";
 import {
   copyRerailRuleToLibrary,
   getLibraryRule,
@@ -48,7 +51,7 @@ import {
   validateLibraryDocument,
   writeLibraryRule,
 } from "../engine/catalog/rule-library.js";
-import { configureBundledCodeRule } from "../engine/catalog/rule-config.js";
+import { configureBundledCodeRule, rerailOptionsRefusal } from "../engine/catalog/rule-config.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
 import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
@@ -70,6 +73,7 @@ import {
   libraryUpsertResultSchema,
   linkBodySchema,
   quarantinedRuleSchema,
+  rerailRuleBody,
   repositoryContextSchema,
   repositoryRulesSchema,
   repositorySummarySchema,
@@ -393,9 +397,11 @@ function libraryRecord(rule: LibraryRule): z.infer<typeof libraryRuleRecordSchem
     createdAt: rule.createdAt,
     updatedAt: rule.updatedAt,
   };
-  return rule.document.kind === "code"
-    ? { kind: "code", rule: rule.document.rule, ...shared, ...inactiveOf("code", rule.document.rule) }
-    : { kind: "conversation", rule: rule.document.rule, ...shared, ...inactiveOf("conversation", rule.document.rule) };
+  switch (rule.document.kind) {
+    case "code": return { kind: "code", rule: rule.document.rule, ...shared, ...inactiveOf("code", rule.document.rule) };
+    case "conversation": return { kind: "conversation", rule: rule.document.rule, ...shared, ...inactiveOf("conversation", rule.document.rule) };
+    case "rerail": return { kind: "rerail", rule: rerailRuleBody(rule.document.rule), ...shared };
+  }
 }
 
 interface SettingChange {
@@ -430,6 +436,14 @@ function foldedChanges(changes: readonly SettingChange[]): SettingChange[] {
   return [...folded.values()];
 }
 
+/** Why options for `id` do not apply where it is your library rule, which takes none; undefined where it is not one. */
+function libraryOptionsRefusal(stores: RerailApiStores, id: string): string | undefined {
+  const library = stores.database().select({ kind: sql<unknown>`json_extract(${libraryRules.document}, '$.kind')` })
+    .from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
+  if (library === undefined) return undefined;
+  return library.kind === "rerail" ? rerailOptionsRefusal(id) : `config applies to rules by Rerail; ${id} is your library rule`;
+}
+
 /**
  * Rejects a `config` that can't apply: it is for one code rule by Rerail over the whole repository, and each option
  * must be one the rule's document declares, with a value its declaration allows.
@@ -439,21 +453,29 @@ function checkConfig(stores: RerailApiStores, catalog: RuleCatalog, change: Sett
   const id = change.targetId;
   if (change.targetKind !== "rule") throw new ApiError(400, "invalid-setting", `config applies to one rule, not to pack ${id}`);
   if (change.folder !== "") throw new ApiError(400, "invalid-setting", "config applies to a rule over the whole repository; set it with folder \"\"");
-  const library = stores.database().select({ id: libraryRules.ruleId }).from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
-  if (library !== undefined) throw new ApiError(400, "invalid-setting", `config applies to rules by Rerail; ${id} is your library rule`);
+  const library = libraryOptionsRefusal(stores, id);
+  if (library !== undefined) throw new ApiError(400, "invalid-setting", library);
   const configured = configureBundledCodeRule(catalog, id, change.config);
   if (!configured.ok) throw new ApiError(400, "invalid-setting", configured.reason);
 }
 
-/** The `.rerail` rules a setting's target holds: the rule it names, or each such rule of the pack it names. */
-function rerailRulesOf(catalog: RuleCatalog, change: SettingChange): string[] {
+/**
+ * The `.rerail` rules a setting's target holds: the rule it names, or each such rule of the pack it names. A rule of
+ * yours is one when the library stores it as written in `.rerail`, read or not.
+ */
+function rerailRulesOf(stores: RerailApiStores, catalog: RuleCatalog, change: SettingChange): string[] {
+  if (change.targetKind === "rule") {
+    const library = stores.database().select({ kind: sql<unknown>`json_extract(${libraryRules.document}, '$.kind')` })
+      .from(libraryRules).where(eq(libraryRules.ruleId, change.targetId)).get();
+    if (library !== undefined) return library.kind === "rerail" ? [change.targetId] : [];
+  }
   const ids = change.targetKind === "rule" ? [change.targetId] : (catalog.packs.get(change.targetId)?.rules ?? []).map(rule => rule.id);
   return ids.filter(id => catalog.documents.get(id)?.kind === "rerail");
 }
 
 /** Rejects a setting that cannot apply (`checkConfig`), or that puts a rule written in `.rerail` on block, which is not supported yet. */
 function checkSetting(stores: RerailApiStores, catalog: RuleCatalog, change: SettingChange): void {
-  const rerail = change.mode === "block" ? rerailRulesOf(catalog, change) : [];
+  const rerail = change.mode === "block" ? rerailRulesOf(stores, catalog, change) : [];
   if (rerail.length > 0) throw new ApiError(400, "invalid-setting", `block mode is not supported yet for a rule written in .rerail (${rerail.join(", ")}); use steer`);
   checkConfig(stores, catalog, change);
 }
@@ -464,16 +486,20 @@ function notSetUp(db: Pick<RerailDatabase, "select">, repositoryKey: string): bo
     .where(eq(repositories.repositoryKey, repositoryKey)).get()?.configuredAt === null;
 }
 
-/** The setting `owner` stores for `change`'s folder and target, if any. */
-function storedSetting(db: Pick<RerailDatabase, "select">, owner: RuleSetting["owner"], change: SettingChange) {
-  return db.select({ on: ruleSettings.on, mode: ruleSettings.mode, suppressions: ruleSettings.suppressions, config: ruleSettings.config })
-    .from(ruleSettings).where(and(
+/**
+ * The setting `owner` stores for `change`'s folder and target, if any. Options whose stored text does not read are none
+ * here (`readSettings`): a change that names no options keeps that text (`keepsOptions`), and one that names them mends the row.
+ */
+function storedSetting(db: Pick<RerailDatabase, "select">, owner: RuleSetting["owner"], change: SettingChange): ReadSetting | undefined {
+  return readSettings(db, {
+    where: and(
       eq(ruleSettings.ownerKind, owner.kind),
       eq(ruleSettings.ownerId, owner.kind === "repository" ? owner.repositoryKey : owner.checkoutPath),
       eq(ruleSettings.folder, change.folder),
       eq(ruleSettings.targetKind, change.targetKind),
       eq(ruleSettings.targetId, change.targetId),
-    )).get();
+    ),
+  })[0];
 }
 
 /** The mode `change` writes to `owner`'s setting, beside the mode stored there. */
@@ -494,6 +520,36 @@ function mergedSetting(db: Pick<RerailDatabase, "select">, owner: RuleSetting["o
     suppressions: change.suppressions === undefined ? stored?.suppressions ?? null : change.suppressions,
     config: change.config === undefined ? stored?.config ?? null : change.config,
   };
+}
+
+/**
+ * Whether `change` names no options while those `owner`'s setting stores do not read: its write keeps that text, so the
+ * rule keeps its `configError` until a change names options, `null` included, rather than running with its defaults.
+ */
+function keepsOptions(db: Pick<RerailDatabase, "select">, owner: RuleSetting["owner"], change: SettingChange): boolean {
+  return change.config === undefined && (storedSetting(db, owner, change)?.unread ?? null) !== null;
+}
+
+/** Writes each of `changes` that keeps its stored options (`keepsOptions`); returns the others' settings for the caller to write. */
+function writeKeptOptions(db: Pick<RerailDatabase, "select" | "insert" | "update" | "delete">, owner: RuleSetting["owner"], changes: readonly SettingChange[]): RuleSetting[] {
+  const others: RuleSetting[] = [];
+  for (const change of changes) {
+    const setting = mergedSetting(db, owner, change);
+    if (keepsOptions(db, owner, change)) setRuleSettingKeepingOptions(db, setting);
+    else others.push(setting);
+  }
+  return others;
+}
+
+/** Adds `add` to repository `repositoryKey`, set up already, and writes `settings` there, in the caller's transaction. */
+function addWithSettings(
+  tx: Pick<RerailDatabase, "select" | "insert" | "update" | "delete">,
+  repositoryKey: string,
+  add: readonly Omit<RuleAttachment, "repositoryKey">[],
+  settings: readonly RuleSetting[],
+): void {
+  for (const entry of add) addAttachment(tx, { repositoryKey, ...entry });
+  for (const setting of settings) setRuleSetting(tx, setting);
 }
 
 function settingRecord(setting: RuleSetting): z.infer<typeof ruleSettingRecordSchema> {
@@ -634,7 +690,7 @@ export const repositoryOperations: readonly Operation[] = [
     id: "repository_settings_set",
     method: "PUT",
     path: "/api/repository/settings",
-    summary: "Turn rules or whole packs on or off, change their mode, or choose whether linters' suppression comments (eslint-disable, noqa, ...) silence them (suppressions: honour or ignore), for the repository or for one checkout (this worktree), optionally in one folder. config sets the option values of one code rule by Rerail over the whole repository (folder \"\"); an unknown option or a value the option does not allow is rejected. null clears a value so the next owner decides; an omitted value is kept. A coding agent may change checkout settings at any time, and the repository's only before it is set up.",
+    summary: "Turn rules or whole packs on or off, change their mode, or choose whether linters' suppression comments (eslint-disable, noqa, ...) silence them (suppressions: honour or ignore), for the repository or for one checkout (this worktree), optionally in one folder. config sets the option values of one code rule by Rerail over the whole repository (folder \"\"); an unknown option or a value the option does not allow is rejected. null clears a value so the next owner decides; an omitted value is kept. Stored options that are no JSON object (a damaged file or a hand edit) stay as stored until a change names config, and this answer gives them as config null; the rule's configError in repository_rules_get says why. A coding agent may change checkout settings at any time, and the repository's only before it is set up.",
     body: settingsSetBodySchema,
     output: z.object({ settings: z.array(ruleSettingRecordSchema), ...blockNoteShape }),
     handler: async (stores, input, caller) => {
@@ -659,7 +715,7 @@ export const repositoryOperations: readonly Operation[] = [
       // Merged over the settings as the database holds them once the write lock is free, and saved in that transaction.
       const settings = await writtenWhenFree(stores, database => {
         const merged = changes.map(change => mergedSetting(database, owner, change));
-        for (const setting of merged) setRuleSetting(database, setting);
+        for (const setting of writeKeptOptions(database, owner, changes)) setRuleSetting(database, setting);
         return merged;
       });
       return { settings: settings.map(settingRecord), ...blockNote([input.mode]) };
@@ -688,7 +744,7 @@ export const repositoryOperations: readonly Operation[] = [
       for (const change of changes) checkSetting(stores, catalog, change);
       // The attachments and the settings that go with them are one change: nobody sees a pack before its settings.
       db.transaction(tx => {
-        const settings = changes.map(change => mergedSetting(tx, owner, change));
+        const settings = writeKeptOptions(tx, owner, changes);
         if (notSetUp(tx, repositoryKey) && (add.length > 0 || input.configure === true)) {
           recordSetUp(tx, repositoryKey, {
             packs: add.filter(entry => entry.sourceKind === "pack").map(entry => ({ packId: entry.sourceId, folder: entry.folder })),
@@ -696,8 +752,7 @@ export const repositoryOperations: readonly Operation[] = [
             settings,
           });
         } else {
-          for (const entry of add) addAttachment(tx, { repositoryKey, ...entry });
-          for (const setting of settings) setRuleSetting(tx, setting);
+          addWithSettings(tx, repositoryKey, add, settings);
         }
         for (const entry of remove) removeAttachment(tx, { repositoryKey, ...entry });
       }, { behavior: "immediate" });
@@ -802,7 +857,7 @@ export const repositoryOperations: readonly Operation[] = [
     id: "rule_packs_published",
     method: "GET",
     path: "/api/rule-packs/published",
-    summary: "List the rule packs rerail packs recommend offers, installed or not: each pack published on npm that fits this Rerail, at npm's version, or at the installed version where that stands in (npm cannot give the pack, or the one installed is newer). Each comes with its version, rule count, the version installed if any, and why it is suggested for a checkout when it fits (matched locally, as for the recommendations). A person's read asks npm when no list is held or the one held is a day old, and the first waits for it, but not within five minutes of a read that failed; a coding agent's read only returns what is held. Installs nothing: rerail packs add <id>@<version> installs a pack, then repository_attachments_set adds it.",
+    summary: "List the rule packs rerail packs recommend offers, installed or not: each pack published on npm that fits this Rerail, at npm's version, or at the installed version where that stands in (npm cannot give the pack, or the one installed is newer). Each comes with its version, rule count, the version installed if any, and why it is suggested for a checkout when it fits (matched locally, as for the recommendations). A person's read asks npm when no list is held or the one held is a day old, and the first waits for it, but not within five minutes of a read that failed; a coding agent's read only returns what is held. Installs nothing: rerail packs add <id>@<version> installs a pack and adds it to the repository of the checkout it runs in, and repository_attachments_set adds it to a repository.",
     query: z.object({ ...targetShape }).strict(),
     output: publishedRulePacksSchema,
     handler: async (stores, input, caller) => {

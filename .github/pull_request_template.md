@@ -21,6 +21,10 @@ Fixes #
 - [ ] Tests cover the behavior this changes
 - [ ] Docs updated? A change to commands, coding agents or setup updates `README.md` and `docs/` in this pull request,
       and `context7.json` where it names what changed
+- [ ] A change to a `rerail` command (its arguments, flags, output or exit codes) or to the engine (the rule format,
+      what a rule can match, the languages it parses) updates every skill and slash command that runs or describes it
+      (`skills/`, `plugins/*/skills/`, `src/harness/rerail-commands.ts`); the changed commands, and each skill or slash
+      command that runs or describes what changed or that this changes, ran end to end in a coding agent on this branch
 - [ ] A feature that enters, graduates from or leaves internal testing updates `docs/internal-testing.md`
 - [ ] It carries only approved Rerail context: the code, the docs, fixtures, comments, the commits, this description
       and any agent session trace hold no private project names, customer names, old product names (such as "Tempo"),

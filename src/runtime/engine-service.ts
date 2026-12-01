@@ -37,6 +37,7 @@ import { nativeTreeWatch, type TreeWatch } from "../engine/code-rule/tree-watch.
 import { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
 import { NO_UNTAKEN_EVENTS, untakenEventTaker, type UntakenEventTaker, type UntakenPass } from "../engine/storage/untaken-events.js";
 import { GitIgnoreMatchers } from "../engine/native/git-ignore-matchers.js";
+import { askGitWithoutBlocking, gitAsksEnded } from "../engine/native/git-access.js";
 import {
   endSuspendedSessions, failQueuedScans, type IngestOptions, RerailRuntime, type RerailRuntimeOptions, type SessionSuspension, type SuspendedSessions,
 } from "./runtime.js";
@@ -442,8 +443,8 @@ function eventSession(event: AdapterEvent): RoutedSession {
 }
 
 /**
- * The runtime the work of `session` goes to: the one its configuration and folder name, or, for a request that names
- * neither, the one runtime the session already uses.
+ * The runtime the work of `session` goes to: the one its configuration and folder name (`checkoutRoute`), or, for a
+ * request that names neither, the one runtime the session already uses.
  */
 function resolveRuntimeRoute(
   { sessionId, cwd }: RoutedSession,
@@ -454,15 +455,31 @@ function resolveRuntimeRoute(
   const workspaceRoot = configuration?.workspaceRoot ?? options.workspaceRoot ?? cwd;
   const configurationKey = configurationKeyOf(configuration, options);
   if (workspaceRoot === undefined) return { runtimeKey: knownRuntimeKey(sessionId, configurationKey, state) };
-  const runtimeOptions = routedRuntimeOptions(workspaceRoot, configuration, options);
-  const runtimeKey = JSON.stringify([
-    runtimeOptions.storageRoot,
-    runtimeOptions.modelPath,
-    runtimeOptions.databasePath,
-    runtimeOptions.workspaceRoot,
-  ]);
-  if (configurationKey !== undefined) state.runtimeKeysByConfiguration.set(configurationKey, runtimeKey);
-  return { runtimeKey, runtimeOptions };
+  const route = checkoutRoute(sessionId, routedRuntimeOptions(workspaceRoot, configuration, options), state);
+  if (configurationKey !== undefined) state.runtimeKeysByConfiguration.set(configurationKey, route.runtimeKey);
+  return route;
+}
+
+/**
+ * The runtime made with `runtimeOptions`, unless a runtime of this service already holds `sessionId` over the same
+ * database and checkout: then that one, whatever model folder or storage root it was made with. One session's hooks
+ * can name two of either: an event a hook left while the daemon did not read names the model folder of the Rerail
+ * version it ran, and the hooks after an update name the new version's; `RERAIL_MODEL_PATH` or `RERAIL_STORAGE_ROOT`
+ * can be set for some of a session's hooks and not others. A second runtime's claim on the session is refused while
+ * the first holds it, so each event sent there went unrecorded. Another database or checkout keeps a runtime of its own.
+ */
+function checkoutRoute(sessionId: string, runtimeOptions: RerailRuntimeOptions, state: EngineRoutingState): RuntimeRoute {
+  for (const runtimeKey of state.runtimeKeysBySession.get(sessionId) ?? []) {
+    const held = state.runtimeOptions.get(runtimeKey);
+    if (held !== undefined && sameCheckout(held, runtimeOptions)) return { runtimeKey, runtimeOptions: held };
+  }
+  const { storageRoot, modelPath, databasePath, workspaceRoot } = runtimeOptions;
+  return { runtimeKey: JSON.stringify([storageRoot, modelPath, databasePath, workspaceRoot]), runtimeOptions };
+}
+
+/** Whether runtimes made with `a` and `b` record one checkout in one database, whatever model folder or storage root each has. */
+function sameCheckout(a: RerailRuntimeOptions, b: RerailRuntimeOptions): boolean {
+  return a.databasePath === b.databasePath && a.workspaceRoot === b.workspaceRoot;
 }
 
 /** What names a request's configuration among the runtimes: its storage, model and database; none without one. */
@@ -524,23 +541,28 @@ async function routeEngineEvent(
   const { sessionId } = session;
   const { runtimeKey, runtimeOptions } = resolveRuntimeRoute(session, configuration, options, state);
   const lane = laneOf(runtimeKey, sessionId);
-  // The event's work holds its runtime until it has ended: nothing closes it for want of use meanwhile, under an end
-  // too, which notes no use.
-  const release = state.kept.claim(runtimeKey);
-  const execution = state.lanes.run(lane, async () => {
-    const runtime = runtimeFor(state, runtimeKey, runtimeOptions, sessionId);
-    // Every event, not only a start: a session whose start was lost still uses this runtime until it ends.
-    if (event.kind !== "session-end") noteSessionUse(state, sessionId, runtimeKey, (options.now ?? Date.now)());
-    const deliveries = await runtime.ingest(event, { signal, observedAt });
-    // Read in the session's lane, so the facts are this event's and not those of the session's next one.
-    const routed = { deliveries, facts: readFacts === undefined ? undefined : guardedFacts(() => readFacts(runtime, deliveries)) };
-    // A hook past its own limit has closed its connection: the steers its answer took go to the session's next answer.
-    if (answer !== undefined) await keepUnheard(answer(routed), () => runtime.returnUndelivered(sessionId, deliveries));
-    return routed;
-  });
-  void execution.then(release, release);
-  track(state, execution);
   try {
+    // Made and held for the session when its route is chosen, not when its lane runs: the session's next event routed
+    // meanwhile (a pass of untaken events hands on its events without waiting) goes to this runtime (`checkoutRoute`).
+    // A runtime that cannot be made holds nothing, and a session's end it fails is still handled below.
+    const runtime = runtimeFor(state, runtimeKey, runtimeOptions, sessionId);
+    if (event.kind !== "session-end") holdSessionRuntime(state, sessionId, runtimeKey);
+    // The event's work holds its runtime until it has ended: nothing closes it for want of use meanwhile, under an end
+    // too, which notes no use.
+    const release = state.kept.claim(runtimeKey);
+    const execution = state.lanes.run(lane, async () => {
+      // Every event, not only a start: a session whose start was lost still uses this runtime until it ends.
+      if (event.kind !== "session-end") noteSessionUse(state, sessionId, runtimeKey, (options.now ?? Date.now)());
+      const deliveries = await runtime.ingest(event, { signal, observedAt });
+      // Read in the session's lane, so the facts are this event's and not those of the session's next one.
+      const routed = { deliveries, facts: readFacts === undefined ? undefined : guardedFacts(() => readFacts(runtime, deliveries)) };
+      // A hook past its own limit has closed its connection: the steers its answer took go to the session's next
+      // answer.
+      if (answer !== undefined) await keepUnheard(answer(routed), () => runtime.returnUndelivered(sessionId, deliveries));
+      return routed;
+    });
+    void execution.then(release, release);
+    track(state, execution);
     return await execution;
   } finally {
     if (event.kind === "session-end") afterSessionEnd(state, sessionId, runtimeKey);
@@ -646,10 +668,15 @@ function runtimeFor(
 
 /** `sessionId` uses the runtime at `runtimeKey` from now on, and was last heard from `at`. */
 function noteSessionUse(state: EngineRoutingState, sessionId: string, runtimeKey: string, at: number): void {
+  holdSessionRuntime(state, sessionId, runtimeKey);
+  state.lastEventAt.set(laneOf(runtimeKey, sessionId), at);
+}
+
+/** `sessionId`'s work goes to the runtime at `runtimeKey` (`checkoutRoute`) until the session lets it go (`releaseSessionRuntime`). */
+function holdSessionRuntime(state: EngineRoutingState, sessionId: string, runtimeKey: string): void {
   const keys = state.runtimeKeysBySession.get(sessionId) ?? new Set<string>();
   keys.add(runtimeKey);
   state.runtimeKeysBySession.set(sessionId, keys);
-  state.lastEventAt.set(laneOf(runtimeKey, sessionId), at);
 }
 
 /** Keeps `work` among what `close` waits for until it settles. */
@@ -1423,6 +1450,14 @@ export async function startEngineService(options: EngineServiceOptions): Promise
   const databasePath = resolvePath(options.databasePath ?? defaultRerailDatabasePath());
   // Before any runtime registers an owner: every row this service's runtimes write names it.
   const ownerLock = holdOwnerLock(databasePath);
+  // Git's answer for the engine's in-process reads, asked now without holding the start: the server listens at once,
+  // and a session's first events wait for no Git ask. The close ends the asks still running (`endGitAsks`).
+  const gitAsks = new AbortController();
+  askGitWithoutBlocking(gitAsks.signal);
+  const endGitAsks = async (): Promise<void> => {
+    gitAsks.abort();
+    await gitAsksEnded();
+  };
   const routing: EngineRoutingState = {
     runtimes: new Map(),
     runtimeKeysBySession: new Map(),
@@ -1498,6 +1533,9 @@ export async function startEngineService(options: EngineServiceOptions): Promise
         for (const writer of routing.receiptWriters.values()) writer.close();
         routing.receiptWriters.clear();
       } finally {
+        // No reader is left to take an answer, also when the server's or a runtime's close failed: ending the asks waits
+        // for their Git to exit, never for Git to answer, and never fails.
+        await endGitAsks();
         // Also when the server's or a runtime's close failed: a suspended session left open would read as live with no
         // daemon. Its lock goes once its sessions have ended, and its file stays, so a later sweep ends any session a
         // failed close left open (`OwnerLock.release`). The engine's watch thread and its handles go however the sessions'
@@ -1527,6 +1565,8 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     try {
       await Promise.all([...routing.runtimes.values()].map(runtime => runtime.dispose()));
     } finally {
+      // First, as it never fails: what follows may.
+      await endGitAsks();
       closeWalks();
       ownerLock.release();
     }
