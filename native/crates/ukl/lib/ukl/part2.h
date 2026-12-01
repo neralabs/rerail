@@ -10,6 +10,16 @@
 // the frames open at its start that it closes or writes into (the frame walk's); its side entries kept for Part 2c.
 
 #pragma once
+// Part 2's step and token walks inlined into the run's loop: no function out of line takes the cursor's or the
+// writer's address, so both stay in registers (as calls, each of their fields was a load or store of the thread's
+// stack, a record's chain thousands of cycles long). Not on the Apple G13, whose back end numbers a function's loop
+// exits in 8 bits (decision 0672).
+#if !defined(UKL_METAL_G13)
+#undef UKL_STEP_FN
+#define UKL_STEP_FN UKL_INLINE
+#undef UKL_KNOWN_WALK
+#define UKL_KNOWN_WALK UKL_INLINE
+#endif
 #define UKL_WMID_F UKL_PRIVATE
 #include <ukl/writer_mid.h>
 

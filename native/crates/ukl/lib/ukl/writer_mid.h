@@ -22,8 +22,12 @@
 // A side area's masks: after its counts and its four lists (`writer16::SIDE_MASKS`).
 #define UKL_WMID_SIDE_MASKS (16u + 4u * CLIF_W_SIDE_LIST)
 
+// The cursor's cells are stored through `o`, the region's bytes as plain device memory: nothing reads a cell while
+// cursors write (Part 2b), so they need none of the writer's coherent stores (volatile on CUDA: an L2 trip each). The
+// state's constants are read once, at `resume`; a block's room and side area from its table entry once a block.
 typedef struct UklWMid {
     UKL_GLOBAL const uint8_t* t;
+    UKL_GLOBAL uint8_t* o;
     uint64_t s;
     uint64_t room;
     uint64_t area;
@@ -33,46 +37,79 @@ typedef struct UklWMid {
     UKL_WMID_F uint32_t* f;
     uint32_t open_len;
     UKL_GLOBAL uint32_t* kept;
+    // The rooms' and side areas' first bytes, a block's stride; each array's escape and width, each column's offset
+    // in a room; the code byte's cutoff and the numbers a prefix byte covers; the checkpoints' width.
+    uint64_t rooms, sides, table;
+    uint64_t esc0, esc1, esc2;
+    uint32_t w0, w1, w2;
+    uint32_t at1, at2, at3, at4;
+    uint32_t cut, per, cw;
 } UklWMid;
 
 // Row `j`'s entry of list `q` of block `b` in the kept entries: its first word (`writer16::kept_at`, two words a value).
 UKL_INLINE uint64_t ukl_wmid_kept_at(uint32_t b, uint32_t q, uint32_t j) { return 2u * (((uint64_t)b * 4u + q) * CLIF_W_Z + j); }
 
-// `v`'s low `w` bytes at `a`, a byte at a time.
-UKL_INLINE void ukl_wmid_store(UKL_W_T, uint64_t a, uint64_t w, uint64_t v)
+// `v`'s low `w` bytes at `a`: one store where `a` is aligned to a width of 1, 2, 4 or 8 (every column is: its rows `w`
+// apart from a multiple of 8), else a byte at a time. Never a word with the bytes past it kept: cursors write next to
+// each other in one block.
+UKL_INLINE void ukl_wmid_store(UKL_GLOBAL uint8_t* o, uint64_t a, uint32_t w, uint64_t v)
 {
-    for (uint64_t k = 0u; k < w; k++)
-        ukl_w_st8(t, a + k, (v >> (8u * k)) & 255u);
+    if (w == 1u) {
+        o[a] = (uint8_t)v;
+    } else if (w == 2u && (a & 1u) == 0u) {
+        *(UKL_GLOBAL uint16_t*)(o + a) = (uint16_t)v;
+    } else if (w == 4u && (a & 3u) == 0u) {
+        *(UKL_GLOBAL uint32_t*)(o + a) = (uint32_t)v;
+    } else if (w == 8u && (a & 7u) == 0u) {
+        *(UKL_GLOBAL uint64_t*)(o + a) = v;
+    } else {
+        for (uint32_t k = 0u; k < w; k++)
+            o[a + k] = (uint8_t)(v >> (8u * k));
+    }
+}
+
+// Block `b`'s room and side area, by its table entry (in 16z a room is any one given back).
+UKL_INLINE uint64_t ukl_wmid_room(UKL_PRIVATE const UklWMid* d, uint32_t b) { return d->rooms + ukl_w_ld32(d->t, d->table + (uint64_t)b * CLIF_W_TABLE); }
+UKL_INLINE uint64_t ukl_wmid_area(UKL_PRIVATE const UklWMid* d, uint32_t b)
+{
+    return d->sides + (uint64_t)ukl_w_ld32(d->t, d->table + (uint64_t)b * CLIF_W_TABLE + 4u) * CLIF_W_SIDE_AREA;
 }
 
 // Block `b`'s room and side area held.
 UKL_INLINE void ukl_wmid_hold(UKL_PRIVATE UklWMid* d, uint32_t b)
 {
-    d->room = ukl_w_room_of(d->t, d->s, b);
-    d->area = ukl_w_area_of(d->t, d->s, b);
+    d->room = ukl_wmid_room(d, b);
+    d->area = ukl_wmid_area(d, b);
     d->hb = b;
 }
 
 // Row `j`'s entry `v` in side list `q` of block `b`, its area at `area` (`State::mid_entry`): its row marked in the
-// list's mask, the entry kept.
-UKL_INLINE void ukl_wmid_entry(UKL_PRIVATE UklWMid* d, uint64_t area, uint32_t b, uint32_t q, uint32_t j, uint64_t v)
+// list's mask, the entry kept. Rare (a value past its array's width): a call, not a body at every put.
+UKL_RARE void ukl_wmid_entry_at(UKL_GLOBAL uint8_t* o, UKL_GLOBAL uint32_t* kept, uint64_t area, uint32_t b, uint32_t q, uint32_t j, uint64_t v)
 {
     uint64_t word = area + UKL_WMID_SIDE_MASKS + (uint64_t)q * (CLIF_W_Z / 8u) + 8u * (uint64_t)(j >> 6);
     uint32_t bit = j & 63u;
-    ukl_atomic_or((UKL_GLOBAL uint32_t*)(UKL_GLOBAL uint8_t*)(d->t + word + (bit >= 32u ? 4u : 0u)), 1u << (bit & 31u));
+    ukl_atomic_or((UKL_GLOBAL uint32_t*)(o + word + (bit >= 32u ? 4u : 0u)), 1u << (bit & 31u));
     uint64_t k = ukl_wmid_kept_at(b, q, j);
-    d->kept[k] = (uint32_t)v;
-    d->kept[k + 1u] = (uint32_t)(v >> 32);
+    kept[k] = (uint32_t)v;
+    kept[k + 1u] = (uint32_t)(v >> 32);
+}
+UKL_INLINE void ukl_wmid_entry(UKL_PRIVATE UklWMid* d, uint64_t area, uint32_t b, uint32_t q, uint32_t j, uint64_t v)
+{
+    ukl_wmid_entry_at(d->o, d->kept, area, b, q, j, v);
 }
 
-// Row `j`'s value `v` in array `a` of block `b` at `room` and `area` (`State::mid_put_x`).
+// Row `j`'s value `v` in array `a` (a constant at each call) of block `b` at `room` and `area` (`State::mid_put_x`).
 UKL_INLINE void ukl_wmid_put_in(UKL_PRIVATE UklWMid* d, uint64_t room, uint64_t area, uint32_t b, uint32_t a, uint32_t j, uint64_t v)
 {
-    uint64_t esc = ukl_w_esc(d->t, d->s, a);
-    if (v >= esc)
+    uint64_t esc = a == 0u ? d->esc0 : a == 1u ? d->esc1 : d->esc2;
+    uint32_t w = a == 0u ? d->w0 : a == 1u ? d->w1 : d->w2;
+    uint32_t at = a == 0u ? d->at1 : a == 1u ? d->at2 : d->at3;
+    if (v >= esc) {
         ukl_wmid_entry(d, area, b, a + 1u, j, v);
-    uint64_t w = ukl_w_width(d->t, d->s, a);
-    ukl_wmid_store(d->t, room + ukl_w_col(d->t, d->s, a + 1u) + (uint64_t)j * w, w, v < esc ? v : esc);
+        v = esc;
+    }
+    ukl_wmid_store(d->o, room + at + (uint64_t)j * w, w, v);
 }
 
 // In the held block.
@@ -81,23 +118,20 @@ UKL_INLINE void ukl_wmid_put(UKL_PRIVATE UklWMid* d, uint32_t a, uint32_t j, uin
 // Row `j`'s code `number` in the held block (`State::mid_code_at`).
 UKL_INLINE void ukl_wmid_code(UKL_PRIVATE UklWMid* d, uint32_t j, uint32_t number)
 {
-    UKL_GLOBAL const uint8_t* t = d->t;
-    uint32_t cut = ukl_w_get32(t, d->s, CLIF_W_AT_CUT);
+    uint32_t cut = d->cut;
     if (number < cut) {
-        ukl_w_st8(t, d->room + j, number);
+        d->o[d->room + j] = (uint8_t)number;
         return;
     }
-    uint32_t per = ukl_w_get32(t, d->s, CLIF_W_AT_PER);
     uint32_t past = number - cut;
-    ukl_w_st8(t, d->room + j, cut + past / per);
-    ukl_wmid_entry(d, d->area, d->hb, 0u, j, past % per);
+    d->o[d->room + j] = (uint8_t)(cut + past / d->per);
+    ukl_wmid_entry(d, d->area, d->hb, 0u, j, past % d->per);
 }
 
 // Row `j`'s checkpoint `start` in the held block.
 UKL_INLINE void ukl_wmid_checkpoint(UKL_PRIVATE UklWMid* d, uint32_t j, uint64_t start)
 {
-    uint64_t cw = ukl_w_get32(d->t, d->s, CLIF_W_AT_CW);
-    ukl_wmid_store(d->t, d->room + ukl_w_col(d->t, d->s, 4u) + (uint64_t)(j / CLIF_W_K) * cw, cw, start);
+    ukl_wmid_store(d->o, d->room + d->at4 + (uint64_t)(j / CLIF_W_K) * d->cw, d->cw, start);
 }
 
 // A frame pushed: node `i`, no children, none last, its start.
@@ -119,7 +153,24 @@ UKL_INLINE UklWMid ukl_wmid_resume(UKL_W_T, uint64_t s, uint32_t n, uint64_t pre
 {
     UklWMid d;
     d.t = t;
+    d.o = (UKL_GLOBAL uint8_t*)t;
     d.s = s;
+    d.rooms = ukl_w_rooms(t, s);
+    d.sides = ukl_w_part(t, s, CLIF_W_PART_SIDES);
+    d.table = ukl_w_part(t, s, CLIF_W_PART_TABLE);
+    d.esc0 = ukl_w_esc(t, s, 0u);
+    d.esc1 = ukl_w_esc(t, s, 1u);
+    d.esc2 = ukl_w_esc(t, s, 2u);
+    d.w0 = (uint32_t)ukl_w_width(t, s, 0u);
+    d.w1 = (uint32_t)ukl_w_width(t, s, 1u);
+    d.w2 = (uint32_t)ukl_w_width(t, s, 2u);
+    d.at1 = (uint32_t)ukl_w_col(t, s, 1u);
+    d.at2 = (uint32_t)ukl_w_col(t, s, 2u);
+    d.at3 = (uint32_t)ukl_w_col(t, s, 3u);
+    d.at4 = (uint32_t)ukl_w_col(t, s, 4u);
+    d.cut = ukl_w_get32(t, s, CLIF_W_AT_CUT);
+    d.per = ukl_w_get32(t, s, CLIF_W_AT_PER);
+    d.cw = ukl_w_get32(t, s, CLIF_W_AT_CW);
     d.n = n;
     d.prev_start = prev_start;
     d.f = f;
@@ -157,7 +208,7 @@ UKL_INLINE uint32_t ukl_wmid_node(UKL_PRIVATE UklWMid* d, bool first, uint32_t n
             if (first) {
                 // The node before is the block before's last.
                 uint32_t b = (i - 1u) / CLIF_W_Z;
-                ukl_wmid_put_in(d, ukl_w_room_of(d->t, d->s, b), ukl_w_area_of(d->t, d->s, b), b, 0u, (i - 1u) % CLIF_W_Z, v);
+                ukl_wmid_put_in(d, ukl_wmid_room(d, b), ukl_wmid_area(d, b), b, 0u, (i - 1u) % CLIF_W_Z, v);
             } else {
                 ukl_wmid_put(d, 0u, j - 1u, v);
             }
@@ -238,8 +289,8 @@ UKL_INLINE void UklWMid_close(UKL_PRIVATE UklWMid* d, uint64_t end)
     uint32_t b = i / CLIF_W_Z;
     uint64_t room = d->room, area = d->area;
     if (b != (d->n - 1u) / CLIF_W_Z) {
-        room = ukl_w_room_of(d->t, d->s, b);
-        area = ukl_w_area_of(d->t, d->s, b);
+        room = ukl_wmid_room(d, b);
+        area = ukl_wmid_area(d, b);
     }
     ukl_wmid_put_in(d, room, area, b, 2u, j, end - start);
     if (size > 1u)
