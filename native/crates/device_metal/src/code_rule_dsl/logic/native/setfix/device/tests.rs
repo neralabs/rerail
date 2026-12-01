@@ -2909,7 +2909,9 @@ use rerail_blocks::vector::Vector;
         let source = |name: &str| Arc::clone(&all.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name}")).1);
         let (long, node) = (source(LONG_TEXT_NODES), source("node"));
         let view = long.node_texts_in_place().expect("the node view in place, at the host's addresses");
-        let d = view.dir as *const ViewDir;
+        // The directory by its reference (decision 0740), through the host's table of descriptors.
+        let d = rerail_blocks::descriptor::split(view.dir);
+        let d = (rerail_blocks::descriptor::host_base(d.0) + u64::from(d.1)) as *const ViewDir;
         // The homes through the host's table of descriptors (decision 0740), as a host executor reads them.
         let host = rerail_ukl_rust::join_program::Blocks::host(|d| rerail_blocks::descriptor::host_base(d) as *mut u8);
         rerail_ukl_rust::join_program::set_blocks(&raw const host);
@@ -2979,7 +2981,9 @@ use rerail_blocks::vector::Vector;
         let find = |name: &str| Arc::clone(&sources.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name}")).1);
         let long: Arc<dyn Source> = Arc::new(Layered::new(LONG_TEXT_NODES, find(LONG_TEXT_NODES), Arc::clone(&values)));
         let view = long.node_texts_in_place().expect("the node view over the chunk and its value, in place");
-        let d = view.dir as *const ViewDir;
+        // The directory by its reference (decision 0740), through the host's table of descriptors.
+        let d = rerail_blocks::descriptor::split(view.dir);
+        let d = (rerail_blocks::descriptor::host_base(d.0) + u64::from(d.1)) as *const ViewDir;
         // The homes through the host's table of descriptors (decision 0740), as a host executor reads them.
         let host = rerail_ukl_rust::join_program::Blocks::host(|d| rerail_blocks::descriptor::host_base(d) as *mut u8);
         rerail_ukl_rust::join_program::set_blocks(&raw const host);

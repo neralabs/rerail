@@ -229,6 +229,33 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
      the CPU device the join program's Rust read through a null codes table (step 3'b; 50589ebfd8).
 3. The join program: `Job` and its records of `SlabRef`s; the kernels bind slots and resolve at a job's start; size
    scripts, sort and scan descriptors by slot and offset; `Rebase`/`readdress` removed.
-4. The atoms directory, the `has` sets, the fused joins' job table.
+   Done (3 and 4 with it): every record holds references from the moment it is written. A job reaches a buffer as
+   its reference (`Job::reach`: the block's descriptor, as a kernel binds it, and the offset), so its descriptor's
+   words, its parameters, its segments' counts, its scan levels, its sort passes and its size scripts' ops are
+   references as made; `Binds::refer_words` and `find`, which rewrote each address into a reference before a launch,
+   are removed, and the binder only checks that each reference names a block it binds (on the CPU device, a block no
+   buffer holds is wrapped in place). A buffer the host cannot read (a sort's room, the arena on the M1 Max) is named
+   by its reservation's own descriptor (`DeviceOnly`, `reference_in`). A block wrapped again (grown, an arena or a
+   sort's room mapped further) is bound again by its reference (`Binds::rewrap`); no record changes, so `Rebase`,
+   `retext` and `readdress` are removed. The views' directory is a reference too, the host's and the device's alike
+   (`ViewInPlace::dir`, `ViewsInPlace::dir`, `HostDir::dir`, a placed relation's `PlacedDir`), and so is a `node`
+   view's table by kind (`KindTableAt::dir`); `dir_on_device`'s address arithmetic is gone. The `has` sets
+   (`Stage::v_set`) are references; the atoms directory's place already was one, and is now reached as one. A
+   tape's home keeps no device address (`HomeOf::device` is the slab's buffer). The join capture writes no device
+   address (`region` lines lose theirs; the arena on Metal is found as the `counts` buffer itself), and the join lab
+   places a size op's reference through the blocks it binds (`Loaded::script_ops`). The two sites
+   `device-address-arithmetic` matched (3'd (5)) are gone with them.
+   The fused joins (`sort_all`, `probe_all`, decision 0100 §9): their job tables hold references, each kernel binds
+   `UKL_BLOCKS` and resolves its job's references once at its start (`bound_blocks` on the host). Any device runs
+   them (`Fused::can`: a device), so the batch's per-probe path for a device without addresses (`space.rs`'s
+   `Job::Each`) is removed.
+   The preprocessor's device batch (`pp_on`) names each buffer by its offset in the arena from a base of its own
+   (`ARENA_BASE`), on every device; the kernel already read each as the arena's pointer at its offset from `hb`. A
+   test kernel that took a tape, a cache, lines and the codes' directory by address
+   (`the_view_reads_are_the_hosts_rows`) binds them as buffers.
+   Tests: the join program's (`metal_join::tests`, 16) and the node texts read in place (2), on the CPU device and
+   on the M3's Metal; the fused joins' (`probe`, 5) on the CPU device and Metal; the view reads and the
+   preprocessor's device rungs on Metal.
+4. The atoms directory, the `has` sets, the fused joins' job table. Done with 3.
 5. The address machinery removed (6 above).
 6. Verified: every backend's tests; Apple's OpenCL under 10 concurrent processes; the Radeon; the GB10; CUDA.

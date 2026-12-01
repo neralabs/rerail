@@ -31,17 +31,18 @@
 //! **One submission, a launch a level.** A `Batch` encodes every stage of every rule it is given into one submission
 //! of the device layer's queue (serial: each dispatch sees the last one's writes). Its stages are queued and launched
 //! a level at a time (`Batch::flush`, decision 0601): every rule's stage at one depth in one launch of each kernel,
-//! each job's buffers reached by their device addresses, one scan of all their counts; so a stratum's launches are
-//! its levels', not its rules'. Every launch counts in the evaluation's launch budget. The kernels are UKL (`join_stages.uglykl`; decision 0440 step C),
-//! on every backend; a view read in place (decision 0353 step 4d) is read through its directory's addresses, which
-//! only a device with them has (`ViewInPlace`, made on Metal alone). A table's capacity is fixed when its stage is
+//! each job's buffers named by references (decision 0749: a block's descriptor and an offset, resolved against the
+//! blocks the launch binds), one scan of all their counts; so a stratum's launches are its levels', not its rules'.
+//! Every launch counts in the evaluation's launch budget. The kernels are UKL (`join_stages.uglykl`; decision 0440 step
+//! C), on every backend; a view read in place (decision 0353 step 4d) is read through its directory's reference
+//! (`ViewInPlace`). A table's capacity is fixed when its stage is
 //! encoded; a stage whose rows overflow it writes none past it and reports its true count, and the caller runs it again
 //! from that stage with the exact size.
 //!
 //! Every loop has a bound that follows from its input, and threadgroup memory is not used.
 //!
 //! A parameter block past a launch's own (a stage's, a copy's, a dedup's, an index's: their arrays and a view's
-//! address) lies in a buffer of its own (`Batch::block`), which the batch keeps until its work completes.
+//! reference) lies in a buffer of its own (`Batch::block`), which the batch keeps until its work completes.
 
 use rerail_blocks::vector::Vector;
 use super::Error;
@@ -357,8 +358,8 @@ pub(in crate::code_rule_dsl) struct Stage {
     pub(in crate::code_rule_dsl) agg: [u32; 2],
     /// The arithmetic binds: `[operation, first operand, second operand, sources]` (`ARITH_*`).
     pub(in crate::code_rule_dsl) arith: [[u32; 4]; MAX_ARITH],
-    /// A probed view read in place (decision 0353 step 4d): its batch's directory's GPU address
-    /// (`view_reads::ViewDir`), and the view's number (1 + `device_chunk::VIEW_*`; 0: a relation).
+    /// A probed view read in place (decision 0353 step 4d): its batch's directory's reference
+    /// (`view_reads::ViewDir`, decision 0740), and the view's number (1 + `device_chunk::VIEW_*`; 0: a relation).
     pub(in crate::code_rule_dsl) v_dir: u64,
     pub(in crate::code_rule_dsl) r_view: u32,
     /// 1 when the probed view is `child` probed by its parent, off the tape (`DevIndex::by_parent`).
@@ -622,10 +623,10 @@ pub fn axis_in_place(views: &crate::code_rule_dsl::facts::vtab::ViewInPlace, nod
     }
     use crate::code_rule_dsl::facts::nearest::AxisRows;
     let (inside, child) = (rows == AxisRows::Inside, rows == AxisRows::NearestChild);
-    // Its table of bases (decision 0740): the views' blocks (the directory's, the slabs, the codes', the caches'),
-    // each by its descriptor; the directory a reference into it.
-    let binds = Binds::new(views.buffers.iter().chain(views.fixed.iter()).chain(views.caches.iter().filter_map(|c| c.buffer.as_ref())), &[views.dir], &[views.dir], &[]).map_err(|e| format!("{e:?}: the axis's table"))?;
-    let dir = binds.refer(views.dir).map_err(|e| format!("{e:?}: the axis's directory"))?;
+    // The blocks it binds (decision 0749): the views' (the directory's, the slabs, the codes', the caches'), each by
+    // its descriptor; the directory a reference into them.
+    let dir = views.dir;
+    let binds = Binds::new(views.buffers.iter().chain(views.fixed.iter()).chain(views.caches.iter().filter_map(|c| c.buffer.as_ref())), &[dir], &[dir], &[]).map_err(|e| format!("{e:?}: the axis's blocks"))?;
     let mut params = AxisParams { dir, n: n as u32, bits: u32::from(bits.is_some()), inside: u32::from(inside), child: u32::from(child), rows_at: 0, rows: 0 };
     let start_bytes = (4 * (n + 1)).next_multiple_of(PAGE);
     let start_at = block.try_alloc(start_bytes, PAGE).ok_or("the batch's block cannot hold the axis's starts")?;
@@ -931,7 +932,7 @@ impl DevRel {
         self.far.as_ref().map_or(bound, |f| &f.buffer)
     }
 
-    /// The address of its far base's block for a job that reads it (`JobDesc::rf`): 0, none, when its chain reaches
+    /// The reference of its far base's block for a job that reads it (`JobDesc::rf`): 0, none, when its chain reaches
     /// no other block (the kernels then read its own).
     fn far_reach(&self, job: &mut Job) -> Result<u64, Error> {
         self.far.as_ref().map_or(Ok(0), |f| job.reach(&f.buffer, 0, false))
@@ -968,7 +969,7 @@ impl DevRel {
         self.mapped.map_or(self.rows, |m| m.0)
     }
 
-    /// The address of its rows' length (`Rows::len`) for a job that reaches its buffer: a gate on its room.
+    /// The offset of its rows' length (`Rows::len`) in its block, for a job that reaches its buffer: a gate on its room.
     fn len_at(&self) -> u64 {
         self.rows_at()
     }
@@ -1057,8 +1058,8 @@ impl DevAtoms {
         self.end
     }
 
-    /// The directory's address for `job`, which reaches it and its runs' blocks: the references its entries hold
-    /// (decision 0740) resolve through the launch's table, which binds what its jobs use.
+    /// The directory's reference for `job`, which reaches it and its runs' blocks: the references its entries hold
+    /// (decision 0740) resolve against the blocks the launch binds, which are what its jobs use.
     fn reach(&self, job: &mut Job) -> Result<u64, Error> {
         for b in &self.reads {
             job.reach(b, 0, false)?;
@@ -1148,7 +1149,7 @@ struct CopyParams {
 const _: () = assert!(std::mem::size_of::<CopyParams>() == 264);
 
 /// An index's key pass's parameters (`ix_key_one`'s `IxP`): the rows, the key's columns, the relation's descriptor's
-/// offset in its block, the buckets' mask, each key column, and a view read in place (its directory's address and
+/// offset in its block, the buckets' mask, each key column, and a view read in place (its directory's reference and
 /// number; 0: a relation).
 #[repr(C)]
 struct IxParams {
@@ -1193,7 +1194,7 @@ pub(in crate::code_rule_dsl) struct DevIndex {
     buffer: Held,
     /// The relation's columns it is by (`Batch::index`'s `cols`), to find it again (`Batch::again`).
     pub(in crate::code_rule_dsl) cols: Vec<usize>,
-    /// A walk by kind's table (`walk` 5, `by_kind`): its address where the stage reads the view's directory.
+    /// A walk by kind's table (`walk` 5, `by_kind`): its reference, in the view's directory's block.
     table: u64,
 }
 
@@ -1253,8 +1254,8 @@ fn bind_right(stage: &mut Stage, rel: &DevRel, index: Option<&DevIndex>) {
     (stage.v_dir, stage.r_view) = rel.view.as_ref().map_or((0, 0), |v| (v.dir, v.kind));
     stage.v_parent = 0;
     // The set's size, its axis in the top bits (`HAS_AXIS`): of every kind, each node is in it, its words not read.
-    // address (0740): the set's address, rewritten as a reference with `v_dir` before any launch (`Binds::refer_words`)
-    (stage.v_set, stage.v_nset, stage.v_has) = rel.has.as_ref().map_or((0, 0, 0), |set| (set.buffer.buffer.device_address().expect("a has axis's set where views are read in place"), if rel.has_axis == 3 { u32::MAX } else { (rel.has_axis << HAS_AXIS) | (set.len / 2) as u32 }, 0));
+    // The set by its reference (decision 0740), as `v_dir`.
+    (stage.v_set, stage.v_nset, stage.v_has) = rel.has.as_ref().map_or((0, 0, 0), |set| (reference(&set.buffer.buffer).expect("a has axis's set, in a block"), if rel.has_axis == 3 { u32::MAX } else { (rel.has_axis << HAS_AXIS) | (set.len / 2) as u32 }, 0));
     if let Some(ix) = index {
         stage.r_index = ix.index;
         // Walks of the tape (`DevIndex::walk`): a parent's children (1), a `has` climb or subtree (2, 3), a node's own
@@ -1451,14 +1452,15 @@ struct Place {
     rec: Words,
     /// The arena it lies in, once its program launched (`run_program`): read back through it.
     arena: std::cell::RefCell<Option<std::rc::Rc<Held>>>,
-    /// Its order against other jobs' tables (`Job::order`): an address no buffer has.
+    /// Its order against other jobs' tables (`Job::order`): a key no reference has.
     key: u64,
     /// Whether its batch is done (`Batch::finish`): it lies where its size script placed it, read there as a table
     /// is (`Table::lies`), its rows' room as the device wrote it (`Table::room`).
     fixed: std::cell::Cell<bool>,
 }
 
-/// Where the keys of placed tables start (`Place::key`): past any device address.
+/// Where the keys of placed tables start (`Place::key`): past any reference (its descriptor below
+/// `descriptor::MAX`, 2^24).
 const PLACE_KEYS: u64 = 1 << 62;
 
 impl Table {
@@ -1497,13 +1499,13 @@ impl Table {
         }
     }
 
-    /// Its address as `job` reaches it (`lies`).
+    /// Its reference as `job` reaches it (`lies`).
     fn reach_by(&self, job: &mut Job, write: bool) -> Result<u64, Error> {
         let (b, at) = self.lies();
         job.reach(&b, at, write)
     }
 
-    /// The address its jobs are ordered by (`Job::order`): its buffer's (`at`), or its place's key.
+    /// The key its jobs are ordered by (`Job::order`): its buffer's reference (`at`), or its place's key.
     fn key(&self, at: u64) -> u64 {
         self.place.as_ref().map_or(at, |p| p.key)
     }
@@ -1807,19 +1809,19 @@ fn reserve_from(device: &rerail_device::device::Device, bytes: usize, mapped: us
 }
 
 /// A buffer the host cannot read (a reservation for the device alone, whose contents are none: on the M1 Max's Metal,
-/// a sparse buffer's private storage), as `Binds` binds it: its device address, its length, and its reservation's own
-/// descriptor (decision 0740), since no host address finds its block.
+/// a sparse buffer's private storage), as `Binds` binds it: its reservation's own descriptor (decision 0740), since no
+/// host address finds its block, and the buffer.
 #[derive(Clone)]
-struct DeviceOnly(u64, u64, u32, Buffer);
+struct DeviceOnly(u32, Buffer);
 
 impl DeviceOnly {
-    /// `r`'s, where the host cannot read it; none where it can (`Binds` finds its block at its host address).
+    /// `r`'s, where the host cannot read it; none where it can (`reference` finds its block at its host address).
     fn of(r: &Reservation) -> Result<Option<DeviceOnly>, Error> {
         let b = r.buffer();
         if !b.contents().is_null() {
             return Ok(None);
         }
-        Ok(Some(DeviceOnly(address(&b)?, b.length(), r.ledger().descriptor(), b.clone())))
+        Ok(Some(DeviceOnly(r.ledger().descriptor(), b)))
     }
 }
 
@@ -2630,8 +2632,8 @@ impl Batch {
         if v.kind != 1 + VIEW_NODE || !cols.contains(&2) || cols.contains(&1) || rel.is_has() {
             return Ok(None);
         }
-        let Some(t) = table.filter(|t| v.dir != 0 && t.dirs.contains(&v.dir)) else { return Ok(None) };
-        // Its address where the stage reads the directory: the directory's, less its offset in the block.
+        let Some(t) = table.filter(|t| v.dir != 0 && t.dir == v.dir) else { return Ok(None) };
+        // Its reference: the directory's block, the directory's offset there less its own, and the table's (one block).
         let table = v.dir - t.dir_at + t.at;
         let home = rel.home.clone().expect("a view's relation of no columns");
         Ok(Some(DevIndex { index: NONE, rows: rel.rows, fresh: None, built: false, walk: 5, buffer: bound(&home)?, cols: Vec::new(), table }))
@@ -3363,7 +3365,7 @@ impl Batch {
     }
 
     /// `n` rows of `src` (as many as slot `count.0` of `count.1` holds, at most `n`), each column of `dst` a column of
-    /// `src` or a constant (`cols`), into `dst`'s rows `dst_off..` (past the word at address `off` too, when given):
+    /// `src` or a constant (`cols`), into `dst`'s rows `dst_off..` (past the word at reference `off` too, when given):
     /// `rows_copy`, either side a table or a relation in its block.
     #[allow(clippy::too_many_arguments)]
     fn copy(&mut self, src: Rows<'_>, n: usize, count: Option<(usize, &Words)>, cols: &[Col], dst: Rows<'_>, dst_off: usize, off: Option<u64>) -> Result<(), Error> {
@@ -3430,7 +3432,7 @@ impl Batch {
             job.names(p.v_dir);
             self.program.dirs.push(p.v_dir);
         }
-        // Its rows' place past a word an earlier phase wrote (`sum_one`): an address its parameters hold.
+        // Its rows' place past a word an earlier phase wrote (`sum_one`): a reference its parameters hold.
         if let Some(o) = off {
             job.names(o);
         }
@@ -3948,11 +3950,11 @@ impl Batch {
                 ]
             })
             .collect();
-        // Each job's parameter words that hold an address, typed (the join program's `Ref` fields): its stages'
+        // Each job's parameter words that hold a reference, typed (the join program's `Ref` fields): its stages'
         // views' directories, view sets and node directories (`Stage::v_dir`, `v_set`, `n_dir`: its stage's, its
-        // scatter's and its probes'), and its own record's (`Job::p_refs`). Each becomes a reference into the
-        // program's table of bases (decision 0737), and is re-pointed when a block it reaches is wrapped again
-        // (`Kit::grow_rooms`). None is found by its value: a word of other data can equal an address.
+        // scatter's and its probes'), and its own record's (`Job::p_refs`). Each names a block the program binds
+        // (`Binds::new` checks them), which a block wrapped again leaves as it is (`Kit::grow_rooms`). None is found by
+        // its value: a word of other data can equal a reference.
         let mut relocs: Vec<u64> = Vec::new();
         {
             use std::mem::offset_of;
@@ -3970,7 +3972,7 @@ impl Batch {
             }
         }
         let params = self.block(&params)?;
-        let pa = address(&params.buffer)?;
+        let pa = reference(&params.buffer)?;
         let prog = &mut self.program;
         prog.uses.push((params.buffer.clone(), false));
         prog.rooms.relocs.extend(relocs.into_iter().map(|o| (params.buffer.clone(), o)));
@@ -4082,8 +4084,9 @@ impl Batch {
             total += j.n;
             if let (JobKind::Index, Some((a, _, _, _)), Some(f)) = (j.kind, &sort, sorted) {
                 (d.at.kb, d.at.eb) = (kb as u32, eb as u32);
-                (d.h, d.s) = (address(&a[0].buffer)?, address(&a[1].buffer)?);
-                (d.v, d.vc) = (address(&f[0].buffer)?, address(&f[1].buffer)?);
+                let held_ref = |h: &Held| reference_in(&h.buffer, &prog.device_only);
+                (d.h, d.s) = (held_ref(&a[0])?, held_ref(&a[1])?);
+                (d.v, d.vc) = (held_ref(&f[0])?, held_ref(&f[1])?);
                 kb += j.buckets;
                 eb += j.count;
             }
@@ -4146,7 +4149,7 @@ impl Batch {
         // The sort's histograms' scan, its levels made before the level's size script, which sizes them, and the sort.
         let sort_first = prog.sorts.len();
         let hist_scan = match &sort {
-            Some((_, _, hist, tiles)) => Some(prog.scan_levels_sized(ScanData::At(address(&hist.buffer)?), 256 * tiles)),
+            Some((_, _, hist, tiles)) => Some(prog.scan_levels_sized(ScanData::At(reference_in(&hist.buffer, &prog.device_only)?), 256 * tiles)),
             None => None,
         };
         let sizes = hist_scan.map(|h| SortSizes { first: sort_first, passes: passes as usize, hist: h, tiles: sort.as_ref().map_or(1, |s| s.3) });
@@ -4160,16 +4163,18 @@ impl Batch {
         if let (Some((a, b, hist, tiles)), Some(f)) = (&sort, sorted) {
             job_phase(prog, &[(JobKind::Index, PK_IX_KEY, |j| j.count)]);
             let (mut from, mut to) = (a, b);
-            let ha = address(&hist.buffer)?;
+            let held_ref = |h: &Held, prog: &Program| reference_in(&h.buffer, &prog.device_only);
+            let ha = held_ref(hist, prog)?;
             for pass in 0..passes {
                 debug_assert_eq!(prog.sorts.len(), sort_first + pass as usize, "the sort's passes where its size script set them");
                 let x = prog.sorts.len() as u32;
+                let (keys, values, out_keys, out_values) = (held_ref(&from[0], prog)?, held_ref(&from[1], prog)?, held_ref(&to[0], prog)?, held_ref(&to[1], prog)?);
                 prog.sorts.push(SortPass {
-                    keys: address(&from[0].buffer)?,
-                    values: address(&from[1].buffer)?,
+                    keys,
+                    values,
                     hist: ha,
-                    out_keys: address(&to[0].buffer)?,
-                    out_values: address(&to[1].buffer)?,
+                    out_keys,
+                    out_values,
                     w: SortWords { n: ix_rows as u32, shift: 8 * pass, tiles: *tiles as u32, wide: 0 },
                     pad2: 0,
                 });
@@ -4343,11 +4348,13 @@ impl Batch {
                 self.pool.insert(std::rc::Rc::new(held)).clone()
             }
         };
-        let ca = address(&counts.buffer)?;
-        // Where the arena's buffer changes (a wrapped arena mapped further: `Reserved::map`), each launch resolves
-        // its address again (`Kit::rebase`): the scripts' ops and the scan levels that name it.
-        let arena_scans: Vec<(usize, bool, bool)> = prog.scans.iter().enumerate().map(|(i, l)| (i, matches!(l.data, ScanData::Script), matches!(l.sums, Some(ScanData::Script)))).filter(|&(_, d, s)| d || s).collect();
-        let ops = prog.script.clone();
+        // The arena's reference (decision 0740): its block's, or its reservation's where the host cannot read it.
+        // Where its buffer changes (a wrapped arena mapped further: `Reserved::map`), its block is bound again
+        // (`Kit::rebase`), and no record changes.
+        let ca = match &self.reserved {
+            Some(r) if counts.buffer.contents().is_null() => reserved_reference(r)?,
+            _ => reference(&counts.buffer)?,
+        };
         for p in prog.made.drain(..) {
             *p.arena.borrow_mut() = Some(counts.clone());
             self.made.push(p);
@@ -4371,8 +4378,8 @@ impl Batch {
         let phases = bytes(as_bytes(&prog.phases))?;
         let scan_levels = bytes(as_bytes(&scans))?;
         let sorts = bytes(as_bytes(&prog.sorts))?;
-        // The size scripts' addresses, now that the buffers they name are made.
-        let (da, sa, xa) = (address(&descs.buffer)?, address(&scan_levels.buffer)?, address(&sorts.buffer)?);
+        // The places the size scripts name, now that the buffers they name are made.
+        let (da, sa, xa) = (reference(&descs.buffer)?, reference(&scan_levels.buffer)?, reference(&sorts.buffer)?);
         let late = |l: Late| l.at(da, sa, xa, ca);
         let mut seg_counts = prog.segs.clone();
         for &(i, l) in &prog.seg_late {
@@ -4405,8 +4412,8 @@ impl Batch {
         // What it reaches, held for its life (decision 0491 step 2): from its jobs' queueing (`queue`), and whatever it
         // reaches beside them, as long as it may launch (a rerun, `finish`, binds them again after its first submission
         // completed; a caller may have dropped them once they were queued).
-        // Its table of bases (decision 0737), and its records' addresses as references into it: what it reaches,
-        // its own buffers, the open submission's residents, the arena, its top and holds, the text arena and its table.
+        // The blocks it binds (decision 0749), which every reference its records hold names: what it reaches, its own
+        // buffers, the open submission's residents, the arena, its top and holds, the text arena and its table.
         let text_bufs: Vec<Buffer> = self.arena.as_ref().map(|a| a.buffer()).into_iter().chain(self.arena.as_ref().and_then(|a| a.canon_buffer())).collect();
         let desc_words: Vec<usize> = (0..std::mem::offset_of!(JobDesc, at) / 8).map(|w| 8 * w).chain((std::mem::offset_of!(JobDesc, rf)..std::mem::size_of::<JobDesc>()).step_by(8)).collect();
         let sort_words = {
@@ -4428,7 +4435,7 @@ impl Batch {
         Binds::words_of(&sorts.buffer, prog.sorts.len(), std::mem::size_of::<SortPass>(), &sort_words, &mut named);
         Binds::words_of(&script.buffer, prog.script.len(), std::mem::size_of::<SizeOp>(), &[std::mem::offset_of!(SizeOp, w)], &mut named);
         for (b, o) in &prog.rooms.relocs {
-            // SAFETY: a parameters word that holds an address its job reached (`Rooms::relocs`).
+            // SAFETY: a parameters word that holds a reference its job reached (`Rooms::relocs`).
             named.push(unsafe { b.contents().cast::<u8>().add(*o as usize).cast::<u64>().read_unaligned() });
         }
         let binds = Binds::new(
@@ -4445,20 +4452,6 @@ impl Batch {
             &std::mem::take(&mut prog.dirs),
             &device_only,
         )?;
-        binds.refer_words(&descs.buffer, prog.descs.len(), std::mem::size_of::<JobDesc>(), &desc_words, "descs")?;
-        binds.refer_words(&segs.buffer, seg_counts.len(), std::mem::size_of::<SegAt>(), &[std::mem::offset_of!(SegAt, count)], "segs")?;
-        binds.refer_words(&scan_levels.buffer, scans.len(), std::mem::size_of::<ScanLevel>(), &[std::mem::offset_of!(ScanLevel, data), std::mem::offset_of!(ScanLevel, sums)], "scans")?;
-        binds.refer_words(&sorts.buffer, prog.sorts.len(), std::mem::size_of::<SortPass>(), &sort_words, "sorts")?;
-        binds.refer_words(&script.buffer, prog.script.len(), std::mem::size_of::<SizeOp>(), &[std::mem::offset_of!(SizeOp, w)], "script")?;
-        for (b, o) in &prog.rooms.relocs {
-            // SAFETY: a parameters word that holds an address its job reached (`Rooms::relocs`); no work of it runs.
-            unsafe {
-                let w = b.contents().cast::<u8>().add(*o as usize).cast::<u64>();
-                let v = w.read_unaligned();
-                assert!(binds.find(v).is_some(), "a parameters word at {o} holds {v:#x}, in no buffer the program binds (decision 0740)");
-                w.write_unaligned(binds.refer(v)?);
-            }
-        }
         let held = std::mem::replace(&mut self.queued_held, rerail_blocks::ledger::Fence::new());
         for (b, _) in &prog.uses {
             if !b.contents().is_null() {
@@ -4466,7 +4459,7 @@ impl Batch {
             }
         }
         let kit = Kit { binds, held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, format, uses: prog.uses, hold: prog.hold, rooms: std::mem::take(&mut prog.rooms), maps_grown: false,
-                        rebase: Rebase { ca, ops, scans: arena_scans, at: (da, sa, xa), ta: self.arena.as_ref().map_or(Ok(0), |a| address(&a.buffer()))?, tt: self.arena.as_ref().and_then(|a| a.canon_buffer()).map_or(Ok(0), |b| address(&b))? },
+                        text: self.arena.as_ref().map(|a| a.buffer()), table: self.arena.as_ref().and_then(|a| a.canon_buffer()),
                         end, labels: std::mem::take(&mut prog.labels) };
         // What its jobs reach, held while the program lives (`Ran::holds`).
         let holds = rerail_blocks::ledger::Fence::new();
@@ -4519,30 +4512,30 @@ impl Batch {
         }
         let nphases = kit.phase_items.len();
         // A wrapped arena mapped further since its last launch: a new buffer over the same pages, at another address
-        // (Metal) or at the same one, longer (CUDA's host memory at the host's address).
+        // (Metal) or at the same one, longer (CUDA's host memory at the host's address). Its block bound again; no
+        // record changes (decision 0749).
         if let Some(a) = &kit.reserved {
             let now = a.buffer();
-            if address(&now)? != kit.rebase.ca || now.length() != kit.counts.buffer.length() {
+            if !same(&now, &kit.counts.buffer) {
+                let at = reserved_reference(a)?;
                 let held = std::rc::Rc::new(Held::kept(now, Box::new(a.clone())));
                 self.pool = Some(held.clone());
-                kit.rebase(held)?;
+                kit.rebase(at, held)?;
             }
         }
-        // A text arena mapped further since (`Arena::grow`): its jobs' descriptors that reach it, its new wrap's.
+        // A text arena mapped further since (`Arena::grow`): its new wrap bound in its block's slot.
         if let Some(a) = &self.arena {
             let b = a.buffer();
-            let now = address(&b)?;
-            if kit.rebase.ta != 0 && now != kit.rebase.ta {
-                kit.retext(&b)?;
+            if kit.text.as_ref().is_some_and(|t| !same(t, &b)) {
+                kit.binds.rewrap(reference(&b)?, &b)?;
+                kit.text = Some(b);
             }
             // Its canonical table grown since (decision 0659), likewise.
-            if let Some(t) = a.canon_buffer() {
-                let now = address(&t)?;
-                if kit.rebase.tt != 0 && now != kit.rebase.tt {
-                    let old = kit.rebase.tt;
-                    kit.readdress(old, &t)?;
-                    kit.rebase.tt = now;
-                }
+            if let Some(t) = a.canon_buffer()
+                && kit.table.as_ref().is_some_and(|o| !same(o, &t))
+            {
+                kit.binds.rewrap(reference(&t)?, &t)?;
+                kit.table = Some(t);
             }
         }
         let pipe = program_pipe(kit.format)?;
@@ -4562,8 +4555,8 @@ impl Batch {
         r.ctl.set(1, 0);
         self.done.launch_items = if self.done.launch_items == 0 { dispatches } else { self.done.launch_items.min(dispatches) };
         let args: Vec<u8> = [nphases as u32, kit.dispatches, kit.end, 0].iter().flat_map(|w| w.to_ne_bytes()).collect();
-        let text = self.arena.as_ref().filter(|_| kit.rebase.ta != 0).map(|a| a.buffer());
-        let table = self.arena.as_ref().filter(|_| kit.rebase.tt != 0).and_then(|a| a.canon_buffer());
+        let text = self.arena.as_ref().filter(|_| kit.text.is_some()).map(|a| a.buffer());
+        let table = self.arena.as_ref().filter(|_| kit.table.is_some()).and_then(|a| a.canon_buffer());
         // Its own submission: what is open committed first, so the chain is one launch alone.
         self.submit_open()?;
         // The builders whose jobs it holds (every one encoded and not launched yet): whether it built their indexes
@@ -4793,7 +4786,7 @@ fn units(bytes: usize) -> usize {
 /// input where its producer placed it (its offset into the job's descriptor, its rows' room into its parameters), a
 /// row's values and a dedup's places placed by it; then the level's counts claimed (each job's its input's room and
 /// one), each job's first word, and the scan's three levels' values, sums and counts. None for a level of neither.
-/// `pa`: the level's parameter blocks' address; `placed`: each job's blocks in it.
+/// `pa`: the level's parameter blocks' reference; `placed`: each job's blocks in it.
 #[allow(clippy::too_many_arguments)]
 fn level_sizes(prog: &mut Program, jobs: &[Job], first_job: usize, total: usize, pa: u64, placed: &[[Option<u64>; 5]], sort: Option<SortSizes>, wide: Option<SortSizes>)
                -> Result<Option<usize>, Error> {
@@ -4816,7 +4809,7 @@ fn level_sizes(prog: &mut Program, jobs: &[Job], first_job: usize, total: usize,
             place_out(prog, j, p, first_job, i, pa, placed, top)?;
         }
         if let Some(p) = &j.d_place {
-            let rec = address(&p.rec.buffer.buffer)?;
+            let rec = reference(&p.rec.buffer.buffer)?;
             prog.uses.push((p.rec.buffer.buffer.clone(), false));
             prog.op(OpAt::of(SZ_LOAD, t, 0, 0).w(Late::Abs(rec)));
             prog.op(OpAt::of(SZ_PUT32, t, 0, 0).w(desc(i, word_at!(JobDesc, at.o_at))));
@@ -4826,7 +4819,7 @@ fn level_sizes(prog: &mut Program, jobs: &[Job], first_job: usize, total: usize,
             }
         }
         let Some(p) = &j.l_place else { continue };
-        let rec = address(&p.rec.buffer.buffer)?;
+        let rec = reference(&p.rec.buffer.buffer)?;
         prog.uses.push((p.rec.buffer.buffer.clone(), false));
         prog.op(OpAt::of(SZ_LOAD, t, 0, 0).w(Late::Abs(rec)));
         prog.op(OpAt::of(SZ_PUT32, t, 0, 0).w(desc(i, if j.o_reads { word_at!(JobDesc, at.o_at) } else { word_at!(JobDesc, at.l_at) })));
@@ -4935,7 +4928,7 @@ fn level_sizes(prog: &mut Program, jobs: &[Job], first_job: usize, total: usize,
         let n_of = |prog: &mut Program, j: &Job, into: u32| -> Result<(), Error> {
             match (&j.l_place, j.n) {
                 (Some(p), n) if n > 0 => {
-                    prog.op(OpAt::of(SZ_LOAD, u, 0, 0).w(Late::Abs(address(&p.rec.buffer.buffer)? + 4)));
+                    prog.op(OpAt::of(SZ_LOAD, u, 0, 0).w(Late::Abs(reference(&p.rec.buffer.buffer)? + 4)));
                     prog.op(OpAt::of(SZ_ADD, u, u, ZERO).c(Late::Abs(1)));
                 }
                 (_, n) => prog.op(OpAt::of(SZ_CONST, u, 0, 0).c(Late::Abs(n as u64))),
@@ -5033,7 +5026,7 @@ struct SortSizes {
 #[allow(clippy::too_many_arguments)]
 fn place_out(prog: &mut Program, j: &Job, p: &std::rc::Rc<Place>, first_job: usize, i: usize, pa: u64, placed: &[[Option<u64>; 5]], top: u64) -> Result<(), Error> {
     let (rows, w, x) = (11u32, 12u32, 13u32);
-    let rec = address(&p.rec.buffer.buffer)?;
+    let rec = reference(&p.rec.buffer.buffer)?;
     prog.uses.push((p.rec.buffer.buffer.clone(), true));
     prog.made.push(p.clone());
     prog.op(OpAt::of(SZ_MAX, rows, rows, 0).c(Late::Abs(1)));
@@ -5063,7 +5056,7 @@ fn made_sizes(prog: &mut Program, jobs: &[Job], first_job: usize, pa: u64, place
     prog.op(OpAt::of(SZ_CONST, R_ARENA, 0, 0).c(Late::Arena(0)));
     for (i, j) in jobs.iter().enumerate() {
         let Some(p) = j.o_place.as_ref().filter(|_| !j.o_reads && j.o_rows.is_none()) else { continue };
-        let rec = address(&p.rec.buffer.buffer)?;
+        let rec = reference(&p.rec.buffer.buffer)?;
         prog.uses.push((p.rec.buffer.buffer.clone(), true));
         prog.made.push(p.clone());
         prog.op(OpAt::of(SZ_LOAD, base, 0, 0).w(Late::Desc(first_job + i, word_at!(JobDesc, at.base))));
@@ -5072,7 +5065,7 @@ fn made_sizes(prog: &mut Program, jobs: &[Job], first_job: usize, pa: u64, place
             None => prog.op(OpAt::of(SZ_CONST, m, 0, 0).c(Late::Abs(j.m.1 as u64))),
         }
         match &j.l_place {
-            Some(l) => prog.op(OpAt::of(SZ_LOAD, cap, 0, 0).w(Late::Abs(address(&l.rec.buffer.buffer)? + 4))),
+            Some(l) => prog.op(OpAt::of(SZ_LOAD, cap, 0, 0).w(Late::Abs(reference(&l.rec.buffer.buffer)? + 4))),
             None => prog.op(OpAt::of(SZ_CONST, cap, 0, 0).c(Late::Abs(j.m.1 as u64))),
         }
         prog.op(OpAt::of(SZ_MIN, m, m, cap));
@@ -5110,7 +5103,7 @@ pub(in crate::code_rule_dsl) enum At<'a> {
 }
 
 impl At<'_> {
-    /// Its address, for `job`, which reaches its buffer.
+    /// Its reference, for `job`, which reaches its buffer.
     fn reach(&self, job: &mut Job, write: bool) -> Result<u64, Error> {
         match *self {
             At::Word(w, slot) => {
@@ -5144,14 +5137,10 @@ pub(in crate::code_rule_dsl) enum RoundOp<'a> {
 /// a round's end writes.
 const ROWS_LEN: u64 = std::mem::offset_of!(rerail_blocks::rows::Rows, len) as u64;
 
-/// A launched program's buffers (`Batch::launch`), kept while it may launch again (`Batch::programs_done`).
-/// What a program's launch resolves again where its arena's buffer changes (`Kit::rebase`): the arena's address it
-/// was resolved for, its size scripts' ops, its scan levels that read the arena (data, sums), and the other buffers'
-/// addresses (descriptors, scan levels, sort passes).
 /// The blocks a program reaches (decisions 0737, 0740, 0749): each a buffer its launch binds (`<ukl/blocks.h>`'s
 /// `blk0` ...), with the block's descriptor and the buffer's offset from the block's first byte in its row (`blkd`).
 /// Its records (descriptors, segments, scan levels, sort passes, size ops, parameters) name a place as a reference
-/// (`refer`: the block's descriptor in the high 32 bits, the offset from its first byte in the low 32), the same on
+/// (`reference`: the block's descriptor in the high 32 bits, the offset from its first byte in the low 32), the same on
 /// every launch and every executor; a kernel resolves one against the blocks it was passed, in registers. No address is
 /// written to device memory, not even a table of the blocks': a buffer wrapped again (a block grown, an arena or a
 /// sort's room mapped further) is bound again (`rewrap`), and no record is written.
@@ -5159,106 +5148,83 @@ const ROWS_LEN: u64 = std::mem::offset_of!(rerail_blocks::rows::Rows, len) as u6
 const BLOCK_SLOTS: usize = 20;
 
 struct Binds {
-    /// The buffers it binds, by device address.
+    /// The buffers it binds, each its block's descriptor and offset there.
     slots: Vec<Slot>,
     /// The blocks' row (`blkd`): a slot's descriptor (0: none) and its buffer's offset in its block, two words a slot.
     row: Held,
 }
 
-/// A buffer a program binds: its device address and length, its block's descriptor (decision 0740), the buffer's
-/// offset from its block's first byte, and the buffer.
+/// A buffer a program binds: its block's descriptor (decision 0740), the buffer's offset from its block's first byte,
+/// its length, and the buffer.
 struct Slot {
-    at: u64,
-    len: u64,
     d: u32,
     off: u64,
+    len: u64,
     buffer: Buffer,
 }
 
 impl Binds {
-    /// The blocks of `bufs`' wraps (each address once, its longest length), and of those of `named` none of them holds:
-    /// a host address the CPU device reads (a view's directory read on the host, which no buffer wraps), its block's
-    /// memory as the ledger places it, wrapped in place where the CPU device reads it. A buffer is named by its block's
-    /// descriptor: the ledger found at its host address (every buffer a kernel binds is a block's or a lease's, decision
-    /// 0487), the outermost memory holding it (decision 0749: a lease by its region's block).
+    /// The blocks of `bufs` (each block by its descriptor, its longest wrap bound), and of the references `named`
+    /// names that none of them holds: host memory the CPU device reads where it lies (a view's directory read on the
+    /// host, which no buffer wraps), its block's memory as the ledger places it, wrapped in place. A buffer is named by
+    /// its block's descriptor (`reference_in`): the outermost memory holding it (decision 0749: a lease by its
+    /// region's block). A reference of a block it binds none of, on a device, is a design fault, refused loudly.
     fn new<'b>(bufs: impl Iterator<Item = &'b Buffer>, named: &[u64], dirs: &[u64], device_only: &[DeviceOnly]) -> Result<Binds, Error> {
         // The buffers the host cannot read, each a whole reservation: its own descriptor, at its offset 0.
-        let mut slots: Vec<Slot> = device_only.iter().map(|o| Slot { at: o.0, len: o.1, d: o.2, off: 0, buffer: o.3.clone() }).collect();
+        let mut slots: Vec<Slot> = device_only.iter().map(|o| Slot { d: o.0, off: 0, len: o.1.length(), buffer: o.1.clone() }).collect();
         for b in bufs {
-            let c = b.contents().cast::<u8>();
-            if c.is_null() {
+            if b.contents().is_null() {
                 continue;
             }
-            // The binary's own memory a device wrapped (`Shared::wrap_static`: the codes' directory) is no block's: a
-            // fixed descriptor, once.
-            if rerail_blocks::ledger::of_address(c as usize).is_none() && rerail_device::shared::opened().is_some_and(|s| s.holds_static(c as usize)) {
-                rerail_blocks::descriptor::fixed(c, b.length() as usize);
-            }
-            let l = rerail_blocks::ledger::of_address(c as usize).unwrap_or_else(|| panic!("a buffer a program binds at {c:p}, of no block (decision 0740)"));
-            let (d, base) = l.named();
-            slots.push(Slot { at: address(b)?, len: b.length(), d, off: (c as usize - base) as u64, buffer: b.clone() });
+            let (d, off) = rerail_blocks::descriptor::split(reference(b)?);
+            slots.push(Slot { d, off: u64::from(off), len: b.length(), buffer: b.clone() });
         }
-        slots.sort_unstable_by_key(|s| s.at);
-        let held = |slots: &[Slot], a: u64| slots.iter().any(|s| a >= s.at && a <= s.at + s.len);
         let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::UnsupportedBackend)?;
-        let mut more: Vec<Slot> = Vec::new();
-        for &a in named {
-            if a != 0 && !held(&slots, a) && !held(&more, a) {
-                if let (Some(p), Some(l)) = (rerail_blocks::ledger::placed_at(a as usize), rerail_blocks::ledger::of_address(a as usize)) {
-                    // Host memory no buffer wraps: only the CPU device reads it where it lies.
-                    assert!(device.is_cpu(), "a program's record names {a:#x}, host memory no buffer it binds wraps (decision 0749)");
-                    let (d, base) = l.named();
-                    // SAFETY: the block's memory, live while the ledger is (the program holds what it reaches).
-                    let buffer = unsafe { rerail_device::device::wrap_host_memory(device, p.start as *mut u8, p.end - p.start) }.map_err(|_| Error::BackendCapacity)?;
-                    more.push(Slot { at: address(&buffer)?, len: (p.end - p.start) as u64, d, off: (p.start - base) as u64, buffer });
-                }
+        // Host memory of a block, by a reference into it, wrapped in place for the CPU device.
+        let wrap_in_place = |d: u32, off: u32, what: &str| -> Result<Slot, Error> {
+            let base = rerail_blocks::descriptor::host_base(d) as usize;
+            let p = rerail_blocks::ledger::placed_at(base + off as usize).unwrap_or_else(|| panic!("{what} names descriptor {d}, offset {off:#x}, no block's memory (decision 0740)"));
+            assert!(device.is_cpu(), "{what} names descriptor {d}, offset {off:#x}, a block no buffer the program binds holds (decision 0749)");
+            // SAFETY: the block's memory, live while its ledger is (the program holds what it reaches).
+            let buffer = unsafe { rerail_device::device::wrap_host_memory(device, p.start as *mut u8, p.end - p.start) }.map_err(|_| Error::BackendCapacity)?;
+            Ok(Slot { d, off: (p.start - base) as u64, len: (p.end - p.start) as u64, buffer })
+        };
+        for &r in named {
+            let (d, off) = rerail_blocks::descriptor::split(r);
+            if r != 0 && !slots.iter().any(|s| s.d == d) {
+                slots.push(wrap_in_place(d, off, "a program's record")?);
             }
         }
-        slots.extend(more);
-        slots.sort_unstable_by_key(|s| s.at);
         // Each view directory's homes (decision 0740: references, each its block's descriptor): the blocks its reads
         // reach. A device binds those it reads as the program's resident buffers already (the views' slabs and rooms);
         // a home it has no buffer of (a source no slab holds) the views layer keeps from it (`views.refused.
         // source_unplaced`), and it is not bound. The CPU device reads every home where it lies, which no buffer of
         // the program wraps: its block wrapped in place.
         let mut homes: Vec<Slot> = Vec::new();
-        for &a in dirs {
-            let Some(s) = slots.iter().find(|s| a >= s.at && a < s.at + s.len) else { continue };
-            let c = s.buffer.contents().cast::<u8>();
-            if c.is_null() {
+        for &r in dirs {
+            let (d, off) = rerail_blocks::descriptor::split(r);
+            if r == 0 || !slots.iter().any(|s| s.d == d) {
                 continue;
             }
-            // SAFETY: a view's directory inside the buffer that holds it, its homes in its block (`ViewDir::at`).
+            // SAFETY: a view's directory in its block, which the host shares (the host's table of descriptors), its
+            // homes in the same block (`ViewDir::at`).
             let refs: Vec<u64> = unsafe {
-                let d = c.add((a - s.at) as usize).cast::<rerail_reads::views::ViewDir>();
-                let vd = d.read_unaligned();
-                let homes = d.cast::<u8>().sub(vd.at as usize).add(vd.homes as usize).cast::<u64>();
+                let dir = (rerail_blocks::descriptor::host_base(d) as usize + off as usize) as *const rerail_reads::views::ViewDir;
+                let vd = dir.read_unaligned();
+                let homes = dir.cast::<u8>().sub(vd.at as usize).add(vd.homes as usize).cast::<u64>();
                 (0..vd.nhomes as usize).map(|h| homes.add(h).read_unaligned()).collect()
             };
-            for r in refs {
-                let d = (r >> 32) as u32;
-                if r == 0 || slots.iter().chain(&homes).any(|s| s.d == d) {
+            for h in refs {
+                let (hd, hoff) = rerail_blocks::descriptor::split(h);
+                if h == 0 || slots.iter().chain(&homes).any(|s| s.d == hd) || !device.is_cpu() {
                     continue;
                 }
-                if !device.is_cpu() {
-                    continue;
-                }
-                let base = rerail_blocks::descriptor::host_base(d) as usize;
-                let p = rerail_blocks::ledger::placed_at(base).filter(|p| p.start == base).unwrap_or_else(|| panic!("a view's home names descriptor {d}, at {base:#x}, no block's first byte"));
-                // SAFETY: the block's memory, live while the view is (the batch holds its documents).
-                let buffer = unsafe { rerail_device::device::wrap_host_memory(device, base as *mut u8, p.end - p.start) }.map_err(|_| Error::BackendCapacity)?;
-                homes.push(Slot { at: address(&buffer)?, len: (p.end - p.start) as u64, d, off: 0, buffer });
+                homes.push(wrap_in_place(hd, hoff, "a view's home")?);
             }
         }
         slots.extend(homes);
-        slots.sort_unstable_by_key(|s| s.at);
-        slots.dedup_by(|b, a| {
-            let same = a.at == b.at;
-            if same && b.len > a.len {
-                std::mem::swap(a, b);
-            }
-            same
-        });
+        slots.sort_unstable_by_key(|s| (s.d, s.off, std::cmp::Reverse(s.len)));
+        slots.dedup_by_key(|s| (s.d, s.off));
         let row = Held::new(8 * BLOCK_SLOTS).map_err(|_| Error::BackendCapacity)?;
         let binds = Binds { slots, row };
         binds.write_row();
@@ -5298,33 +5264,15 @@ impl Binds {
         out
     }
 
-    /// `a`'s reference: its block's descriptor and its offset from the block's base (one past a buffer's end its
-    /// end's). 0: none. An offset past 32 bits is refused: its stratum runs on the CPU.
-    fn refer(&self, a: u64) -> Result<u64, Error> {
-        if a == 0 {
-            return Ok(0);
-        }
-        let (d, off) = self.find(a).unwrap_or_else(|| panic!("a program's record names {a:#x}, in no buffer it binds (decision 0740)"));
-        rerail_blocks::descriptor::refer(d, off).ok_or(Error::BackendCapacity)
-    }
-
-    /// The descriptor of the block of the buffer that holds `a`, and `a`'s offset from the block's base.
-    fn find(&self, a: u64) -> Option<(u32, u64)> {
-        let k = self.slots.partition_point(|s| s.at <= a);
-        let i = (0..k).rev().take(2).find(|&i| a <= self.slots[i].at + self.slots[i].len)?;
-        let s = &self.slots[i];
-        Some((s.d, a - s.at + s.off))
-    }
-
-    /// The buffer bound at `old` now `new` (the same memory wrapped again): bound in its place, its row written again.
-    fn rewrap(&mut self, old: u64, new: &Buffer) -> Result<(), Error> {
-        let (at, len) = (address(new)?, new.length());
+    /// The buffer whose first byte is `at` (a reference) now `new` (the same memory wrapped again): bound in its
+    /// place, its row written again. No record changes: each names the block, not the wrap.
+    fn rewrap(&mut self, at: u64, new: &Buffer) -> Result<(), Error> {
+        let (d, off) = rerail_blocks::descriptor::split(at);
         for s in self.slots.iter_mut() {
-            if s.at == old {
-                (s.at, s.len, s.buffer) = (at, len, new.clone());
+            if s.d == d && s.off == u64::from(off) {
+                (s.len, s.buffer) = (new.length(), new.clone());
             }
         }
-        self.slots.sort_unstable_by_key(|s| s.at);
         self.write_row();
         Ok(())
     }
@@ -5339,76 +5287,29 @@ impl Binds {
             }
         }
     }
-
-    /// Each reference among the `u64` words `fields` of each of the `n` `stride`-byte records `b` begins with, from
-    /// the address it holds (past them, a lease's bytes no one wrote).
-    fn refer_words(&self, b: &Buffer, n: usize, stride: usize, fields: &[usize], what: &str) -> Result<(), Error> {
-        assert!(n * stride <= b.length() as usize, "{what}: its records within its buffer");
-        let p = b.contents().cast::<u8>();
-        for i in 0..n {
-            for &o in fields {
-                // SAFETY: within the buffer, a field of its records; no work of the program runs yet.
-                unsafe {
-                    let w = p.add(i * stride + o).cast::<u64>();
-                    let v = w.read_unaligned();
-                    if v != 0 && self.find(v).is_none() {
-                        let k = self.slots.partition_point(|s| s.at <= v);
-                        let near: Vec<String> = self.slots[k.saturating_sub(2)..(k + 2).min(self.slots.len())].iter().map(|s| format!("{:#x}+{:#x} (descriptor {})", s.at, s.len, s.d)).collect();
-                        panic!("{what}: record {i}'s word at {o} holds {v:#x}, in no buffer the program binds (decision 0740); the bound buffers around it: {}", near.join(", "));
-                    }
-                    w.write_unaligned(self.refer(v)?);
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-struct Rebase {
-    ca: u64,
-    ops: Vec<OpAt>,
-    scans: Vec<(usize, bool, bool)>,
-    at: (u64, u64, u64),
-    /// The batch's text arena's address its descriptors name (0: none), for one mapped further (`Kit::retext`).
-    ta: u64,
-    /// Its canonical table's (decision 0659), likewise.
-    tt: u64,
 }
 
 impl Kit {
-    /// Its arena now `counts` (a wrapped arena's newer wrap, the same pages at another address): its slot in the
-    /// table of bases written again (decision 0737). Between launches: no work of it runs.
-    fn rebase(&mut self, counts: std::rc::Rc<Held>) -> Result<(), Error> {
-        let ca = address(&counts.buffer)?;
-        self.binds.rewrap(self.rebase.ca, &counts.buffer)?;
-        self.rebase.ca = ca;
+    /// Its arena now `counts` (a wrapped arena's newer wrap, the same pages at another address), whose block's first
+    /// byte is `at`: bound again in its block's slot (decision 0749). Between launches: no work of it runs.
+    fn rebase(&mut self, at: u64, counts: std::rc::Rc<Held>) -> Result<(), Error> {
+        self.binds.rewrap(at, &counts.buffer)?;
         self.counts = counts;
         Ok(())
     }
-
-    /// Its batch's text arena now at `ta` (a wrapped arena's newer wrap, the same pages at another address): its slot
-    /// bound again. Between launches: no work of it runs.
-    fn retext(&mut self, b: &Buffer) -> Result<(), Error> {
-        let old = self.rebase.ta;
-        self.binds.rewrap(old, b)?;
-        self.rebase.ta = address(b)?;
-        Ok(())
-    }
-
-    /// The buffer bound at `old` now `now`: bound again. Between launches.
-    fn readdress(&mut self, old: u64, now: &Buffer) -> Result<(), Error> {
-        self.binds.rewrap(old, now)
-    }
 }
 
+/// A launched program's buffers (`Batch::launch`), kept while it may launch again (`Batch::programs_done`).
 struct Kit {
-    /// Its table of bases (decision 0737): where every reference its records hold resolves.
+    /// The blocks it binds (decision 0749): where every reference its records hold resolves.
     binds: Binds,
     /// What it reaches (`uses`), held from its jobs' queueing until it is dropped: no launch of it binds a buffer
     /// whose lease went back to the pool meanwhile.
     held: Arc<rerail_blocks::ledger::Fence>,
-    /// Its addresses as resolved, for a launch whose arena moved (`Kit::rebase`).
-    rebase: Rebase,
+    /// The batch's text arena's wrap and its canonical table's (decision 0659) as bound (none: the program reaches
+    /// none), for one mapped further since (`launch`).
+    text: Option<Buffer>,
+    table: Option<Buffer>,
     descs: Held,
     items: Held,
     phases: Held,
@@ -5468,7 +5369,7 @@ pub(in crate::code_rule_dsl) type RoomGrow = Box<dyn FnMut() -> Result<Option<Gr
 
 /// A program's rooms mapped as its rows reach them (decision 0603's fewer reruns, on a device whose mapped pages are
 /// real memory): its gates' growths, its live indexes, its levels' sorts of them, and the words of its parameters
-/// that held an address its jobs reached (`Job::names`), each made a reference when the program is bound.
+/// that hold a reference its jobs reached (`Job::names`), each checked when the program is bound.
 #[derive(Default)]
 struct Rooms {
     gates: Vec<GateRoom>,
@@ -5587,34 +5488,19 @@ impl Kit {
             }
         }
         for f in &blocks {
-            let old = f.block.kept_device_buffer(device);
+            // Its new wrap bound in its block's slot, and every wrap of it the program reaches it through (its jobs'
+            // uses, wrapped when they were encoded) made the new one. Each is the block's pages from its first (one
+            // block, one place: decision 0353), so every reference into it holds.
             let new = f.block.device_buffer(device).map_err(|_| Error::BackendCapacity)?;
-            // Every wrap of it the program reaches it through: its kept one, and those its jobs bound when they were
-            // encoded, which a later encoding may have wrapped again since (its kept wrap is then another). Each is
-            // the block's pages from its first (one block, one place: decision 0353), so the same offsets in the new.
-            let na = address(&new)?;
-            let host = new.contents() as usize;
-            let mut wraps: Vec<u64> = old.iter().map(|(b, _)| address(b)).collect::<Result<_, _>>()?;
-            for (b, _) in &self.uses {
-                if b.contents() as usize == host {
-                    wraps.push(address(b)?);
-                }
-            }
-            wraps.sort_unstable();
-            wraps.dedup();
-            for at in wraps {
-                if at != na {
-                    self.rebind(at, &new)?;
-                }
-            }
+            self.rebind(&new, |b| b.contents() == new.contents())?;
         }
         // The index builds' rows, where they moved in their blocks.
         for (f, old, new) in moved {
-            let base = address(&f.block.device_buffer(device).map_err(|_| Error::BackendCapacity)?)?;
+            let base = reference(&f.block.device_buffer(device).map_err(|_| Error::BackendCapacity)?)?;
             self.repoint(base + old as u64, base + new as u64);
         }
         // The levels' sorts of the live indexes, mapped for their rows.
-        let mut remapped: Vec<(u64, Buffer)> = Vec::new();
+        let mut remapped: Vec<(Buffer, u64, Buffer)> = Vec::new();
         for s in &self.rooms.sorts {
             let rows = s.fixed + s.live.iter().map(|&i| self.rooms.live_ix[i].rows.get() as usize).sum::<usize>();
             for (r, bytes) in s.reserved.iter().map(|r| (r, 4 * rows)).chain(s.hist.iter().map(|h| (h, sort_hist_bytes(rows)))) {
@@ -5623,13 +5509,13 @@ impl Kit {
                     return Ok(false);
                 }
                 let new = r.buffer();
-                if address(&old)? != address(&new)? || old.length() != new.length() {
-                    remapped.push((address(&old)?, new));
+                if !same(&old, &new) {
+                    remapped.push((old, reserved_reference(r)?, new));
                 }
             }
         }
-        for (old, new) in remapped {
-            self.rebind(old, &new)?;
+        for (old, at, new) in remapped {
+            self.rebind_at(at, &new, |b| same(b, &old))?;
         }
         self.maps_grown = !maps.is_empty();
         if self.maps_grown {
@@ -5703,23 +5589,25 @@ impl Kit {
         }
     }
 
-    /// A buffer the program reached at `old` now `new` (the same memory wrapped again: a block grown, a sort's room
-    /// mapped further): its slot in the table of bases written again (decision 0737: no record holds its address), and
-    /// the launch's resident buffers.
-    fn rebind(&mut self, old: u64, new: &Buffer) -> Result<(), Error> {
-        self.binds.rewrap(old, new)?;
+    /// A block the program reaches now `new` (the same memory wrapped again: a block grown): bound in its block's slot
+    /// (decision 0749: no record holds an address, so none changes), and its uses that `was` names made `new`.
+    fn rebind(&mut self, new: &Buffer, was: impl Fn(&Buffer) -> bool) -> Result<(), Error> {
+        self.rebind_at(reference(new)?, new, was)
+    }
+
+    /// `rebind`, `new`'s first byte's reference `at` (a reservation the host cannot read: a sort's room mapped further).
+    fn rebind_at(&mut self, at: u64, new: &Buffer, was: impl Fn(&Buffer) -> bool) -> Result<(), Error> {
+        self.binds.rewrap(at, new)?;
         for (b, _) in &mut self.uses {
-            if address(b)? == old {
+            if was(b) {
                 *b = new.clone();
             }
         }
         Ok(())
     }
 
-    /// Its jobs' descriptors' references to `old` written to `new` (a live index's rows moved in its block).
-    fn repoint(&mut self, old: u64, new: u64) {
-        let refer = |a: u64| self.binds.find(a).and_then(|(d, off)| rerail_blocks::descriptor::refer(d, off));
-        let (Some(from), Some(to)) = (refer(old), refer(new)) else { return };
+    /// Its jobs' descriptors' references `from` written `to` (a live index's rows moved in its block).
+    fn repoint(&mut self, from: u64, to: u64) {
         let n = self.descs.buffer.length() as usize / std::mem::size_of::<JobDesc>();
         let descs = self.descs.buffer.contents().cast::<u8>();
         let words = (0..std::mem::offset_of!(JobDesc, at)).step_by(8).chain((std::mem::offset_of!(JobDesc, rf)..std::mem::size_of::<JobDesc>()).step_by(8));
@@ -5912,7 +5800,8 @@ struct Program {
     /// begin), so the levels take turns in the same memory, and a program binds five blocks for its sorts, not five a
     /// level (decision 0749: a launch binds the blocks it reaches).
     sort_rooms: [Option<(usize, std::sync::Arc<Reservation>)>; 5],
-    /// The views' directories its jobs read, by address: each one's homes' blocks are bound with its own (`Binds::new`).
+    /// The views' directories its jobs read, by reference: each one's homes' blocks are bound with its own
+    /// (`Binds::new`).
     dirs: Vec<u64>,
     /// Its rooms mapped as its rows reach them (`Kit::rooms`).
     rooms: Rooms,
@@ -5927,7 +5816,7 @@ impl Program {
             // Its top, its room and what a parked script wanted, in units (`size_one`'s claim).
             self.top = Some(std::rc::Rc::new(Words::zeroed(3)?));
         }
-        address(&self.top.as_ref().expect("made").buffer.buffer)
+        reference(&self.top.as_ref().expect("made").buffer.buffer)
     }
 
     fn op(&mut self, o: OpAt) {
@@ -6013,7 +5902,7 @@ impl Program {
                 break;
             }
             let sums = Held::new(4 * (tiles + 1))?;
-            let sa = address(&sums.buffer)?;
+            let sa = reference(&sums.buffer)?;
             self.hold.push(sums);
             levels.push((d, m, Some((sa, tiles))));
             (d, m) = (ScanData::At(sa), tiles);
@@ -6292,10 +6181,48 @@ impl ProgramSizes {
     }
 }
 
-/// A buffer's address for the device's kernels (decision 0601's jobs): a device whose buffers have none
-/// (OpenCL without unified shared memory) runs no join on the device, as a view read in place needs one too.
+/// A buffer's address for the device's kernels, as its identity alone: two wraps of one block's memory are told
+/// apart by it (a launch refuses a block written through two, `launch`). Never written anywhere (decision 0749): a
+/// record names a place by its reference (`reference`). A device whose buffers have none (OpenCL without unified
+/// shared memory) runs no join on the device, as a view read in place needs one too.
 fn address(b: &Buffer) -> Result<u64, Error> {
     b.device_address().ok_or(Error::UnsupportedBackend)
+}
+
+/// Whether `a` and `b` are the same wrap of the same memory, as long.
+pub(super) fn same(a: &Buffer, b: &Buffer) -> bool {
+    a.device_address() == b.device_address() && a.length() == b.length()
+}
+
+/// `b`'s first byte's reference (decision 0740): its block's descriptor, as a kernel binds it (the outermost memory
+/// holding it, `Ledger::named`), and the byte's offset there. The binary's own memory a device wrapped
+/// (`Shared::wrap_static`: the codes' directory) is no block's: a fixed descriptor, once. A buffer the host cannot read
+/// is found among `device_only`, by its reservation's own descriptor.
+fn reference_in(b: &Buffer, device_only: &[DeviceOnly]) -> Result<u64, Error> {
+    let c = b.contents().cast::<u8>();
+    if c.is_null() {
+        let o = device_only.iter().find(|o| same(&o.1, b)).unwrap_or_else(|| panic!("a buffer the host cannot read, of no reservation the program knows (decision 0740)"));
+        return rerail_blocks::descriptor::refer(o.0, 0).ok_or(Error::BackendCapacity);
+    }
+    if rerail_blocks::ledger::of_address(c as usize).is_none() && rerail_device::shared::opened().is_some_and(|s| s.holds_static(c as usize)) {
+        rerail_blocks::descriptor::fixed(c, b.length() as usize);
+    }
+    let r = rerail_blocks::descriptor::of_address(c as usize).unwrap_or_else(|| panic!("a buffer a program reaches at {c:p}, of no block (decision 0740)"));
+    Ok(r)
+}
+
+/// `b`'s first byte's reference, a buffer the host reads (`reference_in`).
+fn reference(b: &Buffer) -> Result<u64, Error> {
+    reference_in(b, &[])
+}
+
+/// A reservation's buffer's reference: its own descriptor where the host cannot read it, else its block's.
+fn reserved_reference(r: &Reservation) -> Result<u64, Error> {
+    let b = r.buffer();
+    if b.contents().is_null() {
+        return rerail_blocks::descriptor::refer(r.ledger().descriptor(), 0).ok_or(Error::BackendCapacity);
+    }
+    reference(&b)
 }
 
 /// `join_stages.uglykl`'s `Job`, byte for byte: a queued launch's buffers by device address, its parameter blocks'
@@ -6630,17 +6557,18 @@ impl Job {
         }
     }
 
-    /// An address the job's parameters hold (`a`, inside a buffer it reaches), which its encoding makes a reference
-    /// of (`Rooms::relocs`).
+    /// A reference the job's parameters hold (`a`, inside a buffer it reaches), which the program's binds check
+    /// (`Rooms::relocs`).
     fn names(&mut self, a: u64) -> u64 {
         a
     }
 
-    /// `b`'s address `at` bytes in, which the job reaches (and writes, when `write`).
+    /// `b`'s reference `at` bytes in (decision 0740), which the job reaches (and writes, when `write`). An offset past
+    /// 32 bits is refused, as a capacity.
     fn reach(&mut self, b: &Buffer, at: u64, write: bool) -> Result<u64, Error> {
-        let a = address(b)?;
+        let (d, off) = rerail_blocks::descriptor::split(reference(b)?);
         self.uses.push((b.clone(), write));
-        Ok(a + at)
+        rerail_blocks::descriptor::refer(d, u64::from(off) + at).ok_or(Error::BackendCapacity)
     }
 
     /// Where its rows' count lies on the device, and the threads past it its grids take: its phases' items are that

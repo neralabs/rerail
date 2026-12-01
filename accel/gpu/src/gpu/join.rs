@@ -1888,10 +1888,9 @@ impl ProbeOne {
 
 // ---- One dispatch for a batch's small sorts, one for its probes (decision 0100 §9). ----
 //
-// Each job's buffers are reached through device addresses in a table the host writes (`Buffer::device_address`),
-// and made resident with the launches: a batch of any number of joins costs the host two launches. A device without
-// addresses for its allocations (OpenCL without Intel's unified shared memory) takes the radix sort and the probe
-// join instead (`Fused::can`).
+// Each job's buffers are references in a table the host writes (decision 0749: each its block's descriptor and an
+// offset), resolved against the blocks the launches bind (`<ukl/blocks.h>`), and made resident with them: a batch of
+// any number of joins costs the host two launches.
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -1941,20 +1940,47 @@ pub struct Fused {
     probes: Vec<ProbeDesc>,
     /// Per threadgroup of the probe dispatch: (probe, arena block, block in the probe, 0).
     table: Vec<[u32; 4]>,
-    /// Every buffer the tables point to, made resident with one call.
+    /// Every buffer the tables refer to, made resident with one call, and its block bound.
     used: Vec<Buffer>,
 }
 
+/// The blocks of `used` as a kernel binds them (decision 0749): each block once, by the first buffer of it (a lease is
+/// a range of its region's buffer, bound as that buffer at its offset), and their row (`blkd`: each block's
+/// descriptor and that buffer's offset from the block's first byte). More blocks than a launch binds is an error.
+fn bound_blocks(used: &[Buffer]) -> Result<(Vec<Buffer>, Held), String> {
+    let mut blocks: Vec<(u32, u64, Buffer)> = Vec::new();
+    for b in used {
+        let c = b.contents() as usize;
+        let (d, base) = rerail_blocks::ledger::of_address(c).ok_or("a fused join's buffer in no block (decision 0740)")?.named();
+        if !blocks.iter().any(|s| s.0 == d) {
+            blocks.push((d, (c - base) as u64, b.clone()));
+        }
+    }
+    if blocks.len() > rerail_gpu::kernels::BLOCK_SLOTS {
+        return Err(format!("a fused batch reaches {} blocks, past the {} a launch binds (decision 0749)", blocks.len(), rerail_gpu::kernels::BLOCK_SLOTS));
+    }
+    let row = Held::zeroed(8 * rerail_gpu::kernels::BLOCK_SLOTS)?;
+    // SAFETY: the row's `2 * BLOCK_SLOTS` words, the host's alone before the submission is committed.
+    let words = unsafe { std::slice::from_raw_parts_mut(row.buffer.contents().cast::<u32>(), 2 * rerail_gpu::kernels::BLOCK_SLOTS) };
+    for (k, (d, off, _)) in blocks.iter().enumerate() {
+        words[2 * k] = *d;
+        words[2 * k + 1] = u32::try_from(*off).map_err(|_| "a buffer's offset in its block past 32 bits")?;
+    }
+    Ok((blocks.into_iter().map(|s| s.2).collect(), row))
+}
+
 impl Fused {
-    /// Whether the process's device can run the fused sorts and probes: their tables hold the addresses of leased
-    /// buffers, which the device allocated (`Device::allocations_have_addresses`).
+    /// Whether the process has a device to run the fused sorts and probes on: their tables hold references, which
+    /// every device resolves against the blocks it is passed (decision 0749).
     pub fn can() -> bool {
-        device().is_ok_and(|d| d.allocations_have_addresses())
+        device().is_ok()
     }
 
-    fn addr(&mut self, b: &Buffer) -> u64 {
+    /// `b`'s reference (decision 0740): its block's descriptor and its first byte's offset there, the block bound with
+    /// the dispatch.
+    fn refer(&mut self, b: &Buffer) -> u64 {
         self.used.push(b.clone());
-        b.device_address().expect("a fused join on a device with addresses (`Fused::can`)")
+        rerail_blocks::descriptor::of_address(b.contents() as usize).expect("a fused join's buffer, in a block (decision 0740)")
     }
 
     /// `columns` (raw 64-bit, at most `SMALL` rows, one to three) to be sorted by column 0 in the batch's sort
@@ -1972,14 +1998,14 @@ impl Fused {
         let others: Vec<Column> = (1..k).map(|_| Held::new(8 * n.max(1)).map(|b| Column { buffer: b, width: Width::W64, base: 0, bits: 64, rows: n })).collect::<Result<_, _>>()?;
         let mut d = SortDesc { n: n as u32, m: n.next_power_of_two().max(2) as u32, k: k as u32, ..Default::default() };
         for (i, c) in columns.iter().enumerate() {
-            d.c[i] = self.addr(&c.buffer.buffer);
+            d.c[i] = self.refer(&c.buffer.buffer);
         }
-        d.perm = self.addr(&perm.buffer);
-        d.starts = self.addr(&starts.buffer);
-        d.rkeys = self.addr(&rkeys.buffer);
-        d.nruns = self.addr(&nruns.buffer);
+        d.perm = self.refer(&perm.buffer);
+        d.starts = self.refer(&starts.buffer);
+        d.rkeys = self.refer(&rkeys.buffer);
+        d.nruns = self.refer(&nruns.buffer);
         for (i, c) in others.iter().enumerate() {
-            d.o[i] = self.addr(&c.buffer.buffer);
+            d.o[i] = self.refer(&c.buffer.buffer);
         }
         self.sorts.push(d);
         let bytes = 4 * n + (n + 1) * 12 + others.iter().map(Column::bytes).sum::<usize>();
@@ -2019,21 +2045,21 @@ impl Fused {
             return Ok(ProbeOne { nl, first, blocks });
         }
         let mut d = ProbeDesc { nl: nl as u32, k: k as u32, kw: right.key.bytes() as u32, kbase: right.base, ..Default::default() };
-        d.rkeys = self.addr(&right.rkeys.buffer);
-        d.starts = self.addr(&right.starts.buffer);
-        d.nruns = self.addr(&right.nruns.buffer);
-        d.perm = self.addr(&right.perm.buffer);
+        d.rkeys = self.refer(&right.rkeys.buffer);
+        d.starts = self.refer(&right.starts.buffer);
+        d.nruns = self.refer(&right.nruns.buffer);
+        d.perm = self.refer(&right.perm.buffer);
         d.screen_at = NO_SCREEN;
         if let Some(f) = &right.screen {
-            d.screen = self.addr(&f.held.buffer);
+            d.screen = self.refer(&f.held.buffer);
             d.screen_at = f.at;
         }
         for (i, c) in left.iter().enumerate() {
-            d.l[i] = self.addr(&c.buffer.buffer);
+            d.l[i] = self.refer(&c.buffer.buffer);
             d.lbase[i] = c.base;
         }
         for (i, c) in right.others.iter().enumerate() {
-            d.r[i] = self.addr(&c.buffer.buffer);
+            d.r[i] = self.refer(&c.buffer.buffer);
             d.rbase[i] = c.base;
             d.rw[i] = c.width.bytes() as u32;
         }
@@ -2057,26 +2083,31 @@ impl Fused {
         for b in &self.used {
             pass.use_read_write(b);
         }
+        // The blocks every job's references name, bound with each launch (`UKL_BLOCKS`): a slot past them its first's.
+        let (blocks, row) = bound_blocks(&self.used)?;
+        let slots: Vec<&Buffer> = match blocks.first() {
+            Some(first) => (0..rerail_gpu::kernels::BLOCK_SLOTS).map(|k| blocks.get(k).unwrap_or(first)).chain([&row.buffer]).collect(),
+            None => Vec::new(),
+        };
         if !self.sorts.is_empty() {
             let pipe = fixed("sort_all")?;
             let t = table(raw(self.sorts.as_ptr().cast(), std::mem::size_of_val(&self.sorts[..])))?;
-            pass.run(&pipe, &[&t.buffer], &[], &[], self.sorts.len());
+            let mut bufs = vec![&t.buffer];
+            bufs.extend(slots.iter().copied());
+            pass.run(&pipe, &bufs, &[], &[], self.sorts.len());
             keep.push(t);
         }
         if !self.table.is_empty() {
             let pipe = fixed("probe_all")?;
             let jobs = table(raw(self.probes.as_ptr().cast(), std::mem::size_of_val(&self.probes[..])))?;
             let tab = table(raw(self.table.as_ptr().cast(), std::mem::size_of_val(&self.table[..])))?;
-            pass.run(
-                &pipe,
-                &[&jobs.buffer, &tab.buffer, &arena.pairs.buffer, &arena.head.buffer, &arena.blocks.buffer, &arena.flags.buffer],
-                &[arena.cap as u32],
-                &[],
-                self.table.len(),
-            );
+            let mut bufs = vec![&jobs.buffer, &tab.buffer, &arena.pairs.buffer, &arena.head.buffer, &arena.blocks.buffer, &arena.flags.buffer];
+            bufs.extend(slots.iter().copied());
+            pass.run(&pipe, &bufs, &[arena.cap as u32], &[], self.table.len());
             keep.push(jobs);
             keep.push(tab);
         }
+        keep.push(row);
         Ok(())
     }
 }

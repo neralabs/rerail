@@ -89,9 +89,6 @@ struct Region {
     name: String,
     role: &'static str,
     base: usize,
-    /// Where the device reaches it (`Buffer::device_address`): the address the program's words hold, the host's
-    /// (`base`) on the CPU device, the GPU's on Metal.
-    dev: usize,
     len: usize,
     kind: u32,
     /// Its bytes' source: a block file (`blocks/<digest>.blk`), a mapped file (`file:<path>`), or its own runs
@@ -266,12 +263,12 @@ fn write_run(cfg: &Config) -> std::io::Result<()> {
 
 /// An atoms directory's entry's bytes, and its run's reference's offset in it (`rerail_blocks::atoms::DirEntry`).
 
-/// The block or lease `p` holds (its device address `dev`) as region `r<n>`: a lease's written pages as its own runs,
+/// The block or lease `p` holds as region `r<n>`: a lease's written pages as its own runs,
 /// a block mapped from a file by its path, any other block's used bytes as a block file (counted in `written`).
-fn place(cfg: &Config, p: &rerail_blocks::ledger::Placed, dev: usize, w: bool, n: usize, written: &mut u64) -> std::io::Result<Region> {
+fn place(cfg: &Config, p: &rerail_blocks::ledger::Placed, w: bool, n: usize, written: &mut u64) -> std::io::Result<Region> {
     let name = format!("r{n}");
     if p.kind == 0 {
-        return Ok(Region { source: format!("{name}.zst"), name, role: "lease", base: p.start, dev, len: p.end - p.start, kind: 0, written: w, whole: false, within: None });
+        return Ok(Region { source: format!("{name}.zst"), name, role: "lease", base: p.start, len: p.end - p.start, kind: 0, written: w, whole: false, within: None });
     }
     // Its used bytes: its top, or past it where it was laid out by its own writes, not bumped (an atoms block's
     // directory and atoms: its top its header's), to its last written page.
@@ -288,7 +285,7 @@ fn place(cfg: &Config, p: &rerail_blocks::ledger::Placed, dev: usize, w: bool, n
             source
         }
     };
-    Ok(Region { name, role: "block", base: p.start, dev, len, kind: p.kind, source, written: w, whole: false, within: None })
+    Ok(Region { name, role: "block", base: p.start, len, kind: p.kind, source, written: w, whole: false, within: None })
 }
 
 /// A buffer of the program's own as a region (`<name>.zst`), once. A pooled lease's, its `asked` bytes, kept whole
@@ -298,21 +295,18 @@ fn own(regions: &mut Vec<Region>, name: String, role: &'static str, b: &Buffer, 
     if len == 0 || regions.iter().any(|r| r.base == base && r.len == len) {
         return;
     }
-    let dev = b.device_address().map_or(base, |a| a as usize);
     // A range of a block's buffer (a pooled region's lease): the block first, whole, as the kernels reach it.
     let all = b.whole();
     let within = (b.offset() != 0 || b.length() != all.length()).then(|| {
         let wbase = all.contents() as usize;
         let p = regions.iter().position(|r| r.base == wbase && r.within.is_none()).unwrap_or_else(|| {
             let n = format!("r{}", regions.len());
-            let wdev = all.device_address().map_or(wbase, |a| a as usize);
-            regions.push(Region { source: format!("{n}.zst"), name: n, role: "lease", base: wbase, dev: wdev, len: all.length() as usize, kind: 0, written: true, whole: false, within: None });
+            regions.push(Region { source: format!("{n}.zst"), name: n, role: "lease", base: wbase, len: all.length() as usize, kind: 0, written: true, whole: false, within: None });
             regions.len() - 1
         });
         (p, b.offset() as usize)
     });
-    // address (0740): a capture's own note of the buffer's device range, to find a word's region; no device reads it
-    regions.push(Region { source: format!("{name}.zst"), name, role, base, dev, len, kind: 0, written: true, whole: asked.is_some(), within });
+    regions.push(Region { source: format!("{name}.zst"), name, role, base, len, kind: 0, written: true, whole: asked.is_some(), within });
 }
 
 /// The word at byte `o` of region `r`.
@@ -354,14 +348,14 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     for (k, &(b, d, off)) in reach.blocks.iter().enumerate() {
         let c = b.contents() as usize;
         // A device's own memory (a sparse buffer's private storage, the arena on Metal): the host cannot read it, and
-        // its region is the program's own buffer's (`counts`), found by its device address.
+        // its region is the program's own buffer's (`counts`), the same buffer.
         if c == 0 {
-            let dev = b.device_address().map_or(0, |a| a as usize).wrapping_sub(off as usize);
-            match regions.iter().position(|r| r.within.is_none() && r.base == 0 && r.dev == dev) {
+            let role = reach.binds.iter().find(|(_, o)| super::metal_join::same(o, b)).map(|(r, _)| *r);
+            match role.and_then(|role| regions.iter().position(|r| r.within.is_none() && r.name == role)) {
                 Some(i) => slots.push((k, i, off)),
                 None => {
                     unresolved += 1;
-                    unwritten.push((k, d, format!("device-only:{dev:#x}+{}", b.length())));
+                    unwritten.push((k, d, format!("device-only:{}", b.length())));
                 }
             }
             continue;
@@ -371,7 +365,6 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
             codes.push(k);
             continue;
         }
-        let dev = b.device_address().map_or(c, |a| a as usize) - off as usize;
         let i = match regions.iter().position(|r| r.within.is_none() && r.base == start) {
             Some(i) => i,
             None => {
@@ -381,7 +374,7 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
                     unwritten.push((k, d, format!("at:{start:#x}+{off}:{at:x?}")));
                     continue;
                 };
-                regions.push(place(cfg, &p, dev, false, regions.len(), &mut written)?);
+                regions.push(place(cfg, &p, false, regions.len(), &mut written)?);
                 regions.len() - 1
             }
         };
@@ -401,9 +394,9 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
         written += write_runs(&dir.join(&r.source), r, &runs)?;
     }
     // Words of a region of its own that point inside a region of its own or a lease (at most 64 MB: not a
-    // reservation, whose range a pair of 32-bit values may fall in): an address its encoding wrote (decision 0749:
-    // none is ever written to device memory), which a replay would read or write in the engine's memory. A capture
-    // holds none. Its encoding writes its own buffers alone: a lease a job reaches is another's, written as far as its
+    // reservation, whose range a pair of 32-bit values may fall in), at the host's address: an address its encoding
+    // wrote (decision 0749: none is ever written to device memory), which a replay would read or write in the engine's
+    // memory. A capture holds none. Its encoding writes its own buffers alone: a lease a job reaches is another's, written as far as its
     // owner wrote it, and past that its last user's bytes (a lease is not zeroed), which no launch reads.
     let mut unbound = 0u64;
     // Each region's, by the region it points into: its count and its first offsets (`unbound_in`).
@@ -417,8 +410,8 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
                 }
                 // In a pooled region (decision 0749), only a lease's bytes: its header and the room no lease holds are
                 // a block's (a pair of 32-bit values falls there: a size op's `op` and register 9).
-                if let Some(t) = regions.iter().position(|t| t.len <= 64 << 20 && t.sparse() && t.dev <= a && a < t.dev + t.len)
-                    && !(regions[t].role == "lease" && rerail_blocks::ledger::placed_at(regions[t].base + (a - regions[t].dev)).is_some_and(|p| p.kind != 0))
+                if let Some(t) = regions.iter().position(|t| t.base != 0 && t.len <= 64 << 20 && t.sparse() && t.base <= a && a < t.base + t.len)
+                    && !(regions[t].role == "lease" && rerail_blocks::ledger::placed_at(a).is_some_and(|p| p.kind != 0))
                 {
                     unbound += 1;
                     match unbound_in.iter_mut().find(|u| (u.0, u.1) == (i, t)) {
@@ -463,7 +456,7 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
         writeln!(w, "label {} {} {} {:016x}", l.shape, l.rule.replace(' ', "_"), l.work, l.stratum)?;
     }
     for r in &regions {
-        writeln!(w, "region {} {} {:#x} {:#x} {} {} {}", r.name, r.role, r.base, r.dev, r.len, r.kind, r.source)?;
+        writeln!(w, "region {} {} {:#x} {} {} {}", r.name, r.role, r.base, r.len, r.kind, r.source)?;
     }
     for r in &regions {
         if let Some((p, at)) = r.within {

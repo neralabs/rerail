@@ -112,12 +112,12 @@ pub fn device_view(view: View) -> Option<u32> {
 /// reads a view through them; nothing makes the view's rows.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub struct ViewsInPlace {
-    /// The directory's offset in the batch's block (`ViewDir::at`): every executor's reads take it there, the host's at
-    /// the block's host address, the device's at its device address.
+    /// The directory's offset in the batch's block (`ViewDir::at`): every executor's reads take it there.
     pub at: usize,
-    /// The directory's GPU address, which a stage's constants point at (`Stage::v_dir`): `None` where there is no
-    /// device, or a document's tape is in a home the device does not read (a vector of the host's).
-    pub dir: Option<u64>,
+    /// The directory's reference (decision 0740: the batch's block's descriptor and `at`), which a stage's constants
+    /// name (`Stage::v_dir`) where the device reads it: `None` where there is no device, or a document's tape is in a
+    /// home the device does not read (a vector of the host's).
+    pub dir: Option<rerail_blocks::descriptor::Ref>,
     /// The buffers the device's reads reach by address, which a pass that reads a view makes resident: the batch's
     /// block's (the directory's, its entries' and its cache's), and each slab a tape or its lines lie in.
     pub buffers: Vec<rerail_device::device::Buffer>,
@@ -160,9 +160,9 @@ impl ViewsInPlace {
     pub fn holds(&self) -> (bool, bool) {
         if Self::read_on_host() { (self.host.lines, self.host.locs) } else { (self.lines, self.locs) }
     }
-    /// View `view`'s read in place as the join programs here read it (`read_on_host`): on the host, the directory at
-    /// its host address with no buffer made resident (its cache's included); on the device, at the device's, with
-    /// its buffers. `None` where the device has no address for it.
+    /// View `view`'s read in place as the join programs here read it (`read_on_host`): on the host, with no buffer
+    /// made resident (its cache's included); on the device, with its buffers. The same reference on both. `None` where
+    /// the device does not read it.
     pub fn read_of(&self, view: u32, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::ViewInPlace> {
         let (dir, buffers, fixed, caches) = if Self::read_on_host() {
             (self.host.dir, Vec::new(), Vec::new(), self.caches.iter().map(|c| crate::code_rule_dsl::facts::vtab::ZCache { buffer: None, ..c.clone() }).collect())
@@ -176,12 +176,12 @@ impl ViewsInPlace {
 }
 
 
-/// A views' directory as the host reads it: its host address, and whether it holds every document's lines and `Loc`
-/// rows there (the device's refusals of homes it has no address for are not the host's).
+/// A views' directory as the host reads it: its reference, and whether it holds every document's lines and `Loc`
+/// rows there (the device's refusals of homes it does not read are not the host's).
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[derive(Clone, Copy, Debug)]
 pub struct HostDir {
-    pub dir: u64,
+    pub dir: rerail_blocks::descriptor::Ref,
     pub lines: bool,
     pub locs: bool,
 }
@@ -300,25 +300,32 @@ fn build_views(batch: &Batch) -> Option<ViewsInPlace> {
     let at = docs.dir_at();
     let mut buffers = Vec::new();
     let mut fixed = Vec::new();
+    // The directory's reference (decision 0740), the host's and the device's alike: the batch's block's descriptor
+    // and its offset there.
+    let dir = dir_ref(&batch.block, at)?;
     let mut dir_on_device = None;
     if let Some(device) = device.filter(|_| on_device) {
         // The block's buffer made after its last allocation (the rows' entries), so it covers them; the cache's is
         // bound apart (`ViewInPlace::cache`).
-        let buffer = batch.block.device_buffer(device).ok()?;
-        dir_on_device = Some(buffer.device_address()? + at as u64);
-        buffers.push(buffer);
+        buffers.push(batch.block.device_buffer(device).ok()?);
         buffers.extend(slabs);
         fixed.extend(codes);
+        dir_on_device = Some(dir);
     }
-    // The host's: the same directory at its host address, its homes by their descriptors through the host's table (decision 0740), and each 16z
-    // view's cache found from the directory's (`ViewDir::cache`), not the device's offset in the row.
-    // address (0740): the host's own directory, read by the join programs on the host, never by a device
-    let host = HostDir { dir: batch.block.base_ptr() as u64 + at as u64, lines, locs };
+    // The host's: the same directory, its homes by their descriptors through the host's table (decision 0740), and
+    // each 16z view's cache found from the directory's (`ViewDir::cache`).
+    let host = HostDir { dir, lines, locs };
     let lines = lines && dev_lines && dir_on_device.is_some();
     let locs = locs && dev_locs && dir_on_device.is_some();
     let sources = sources && dir_on_device.is_some();
-    // address (0740): the directory's device address, made a reference by the encoder before any launch (`Binds::refer_words`)
     Some(ViewsInPlace { at: at as usize, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches: cache.into_iter().collect(), format: format.unwrap_or(0) })
+}
+
+/// The reference of the directory at `at` in `block` (decision 0740): the block's descriptor as a kernel binds it
+/// (the outermost memory holding it), and the directory's offset there. `None` past 32 bits: refused, as a capacity.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn dir_ref(block: &rerail_blocks::Block, at: usize) -> Option<rerail_blocks::descriptor::Ref> {
+    rerail_blocks::descriptor::of_address(block.ptr::<u8>(at) as usize)
 }
 
 /// The one format of `so_far` and `next`, or 0 for several (decision 0576).
@@ -428,11 +435,11 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
     let device = crate::code_rule_dsl::tape::placed::device();
     let mut buffers: Vec<rerail_device::device::Buffer> = Vec::new();
     let mut fixed: Vec<rerail_device::device::Buffer> = Vec::new();
+    let dir = dir_ref(b, at as usize)?;
     let mut dir_on_device = None;
     if let Some(device) = device.filter(|_| own.iter().all(|o| o.dir.is_some())) {
-        let buffer = b.device_buffer(device).ok()?;
-        dir_on_device = Some(buffer.device_address()? + at as u64);
-        buffers.push(buffer);
+        buffers.push(b.device_buffer(device).ok()?);
+        dir_on_device = Some(dir);
         for slab in own.iter().flat_map(|o| o.buffers.iter().skip(1)) {
             if !buffers.iter().any(|s| s.device_address() == slab.device_address()) {
                 buffers.push(slab.clone());
@@ -444,15 +451,13 @@ pub fn views_over(batch: &Batch, values: &[Arc<Batch>]) -> Option<ViewsInPlace> 
             }
         }
     }
-    // The host's: the same directory at its host address, each batch's rows' homes by their descriptors, through the host's table (decision 0740).
-    // address (0740): the host's own directory, read by the join programs on the host, never by a device
-    let host = HostDir { dir: b.base_ptr() as u64 + at as u64, lines: own.iter().all(|o| o.host.lines), locs: own.iter().all(|o| o.host.locs) };
+    // The host's: the same directory, each batch's rows' homes by their descriptors, through the host's table (decision 0740).
+    let host = HostDir { dir, lines: own.iter().all(|o| o.host.lines), locs: own.iter().all(|o| o.host.locs) };
     let lines = dir_on_device.is_some() && own.iter().all(|o| o.lines);
     let locs = dir_on_device.is_some() && own.iter().all(|o| o.locs);
     let sources = dir_on_device.is_some() && own.iter().all(|o| o.sources);
     let caches = own.iter().flat_map(|o| o.caches.iter().cloned()).collect();
     // The batches' one format, else 0, which the stages read whatever the format (decision 0576).
     let format = own.iter().map(|o| o.format).reduce(|a, b| same_format(Some(a), b)).unwrap_or(0);
-    // address (0740): the directory's device address, made a reference by the encoder before any launch (`Binds::refer_words`)
     Some(ViewsInPlace { at: at as usize, dir: dir_on_device, buffers, fixed, lines, locs, sources, host, caches, format })
 }

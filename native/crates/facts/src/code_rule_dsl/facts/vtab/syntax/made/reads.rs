@@ -261,10 +261,10 @@ impl Docs {
         let source = &p.facts.source;
         let source_home = placed::home_of(source.home().room(), source.as_bytes());
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        let device_of = |h: &placed::HomeOf| h.device.as_ref().map_or(0, |d| d.0);
+        let on_device = |h: &placed::HomeOf| h.device.is_some();
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-        let device_of = |_: &placed::HomeOf| 0u64;
-        let (tape_gpu, lines_gpu, source_gpu) = (device_of(&tape_home), device_of(&lines_home), device_of(&source_home));
+        let on_device = |_: &placed::HomeOf| false;
+        let (tape_gpu, lines_gpu, source_gpu) = (on_device(&tape_home), on_device(&lines_home), on_device(&source_home));
         // Each home by its block's descriptor (decision 0740), what every executor resolves through its own table.
         let refs = [
             self.layer.home(tape_home.host, tape_home.at as usize + bytes.len())?,
@@ -306,14 +306,14 @@ impl Docs {
             (&raw mut (*at).bytes).write(u32::try_from(bytes.len()).map_err(|_| "views.refused.tape_past_4g")?);
         }
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        let slabs: Vec<rerail_device::device::Buffer> = [&tape_home, &lines_home, &source_home].into_iter().filter_map(|h| h.device.as_ref().map(|d| d.1.clone())).collect();
+        let slabs: Vec<rerail_device::device::Buffer> = [&tape_home, &lines_home, &source_home].into_iter().filter_map(|h| h.device.clone()).collect();
         Ok(RowReads {
             entry: Some(entry),
             nodes,
             locs,
-            tape_device: tape_gpu != 0,
-            lines_device: lines_gpu != 0,
-            source_device: source_gpu != 0,
+            tape_device: tape_gpu,
+            lines_device: lines_gpu,
+            source_device: source_gpu,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             slabs,
         })
