@@ -1,6 +1,6 @@
-import { availableParallelism } from "node:os";
+import { availableParallelism, totalmem } from "node:os";
 import { describe, expect, it } from "vitest";
-import { describeBudgets, rrBudgets } from "../../../src/engine/rr/rr-budgets.js";
+import { describeBudgets, rrBudgets, rrMemoryBytes } from "../../../src/engine/rr/rr-budgets.js";
 
 describe("describeBudgets", () => {
   it("reads rule files on every core, for at most 60 seconds", () => {
@@ -17,5 +17,13 @@ describe("describeBudgets", () => {
 
   it("leaves a run on half the cores", () => {
     expect(rrBudgets(undefined, {}).threads).toBe(Math.max(1, Math.floor(availableParallelism() / 2)));
+  });
+});
+
+describe("rrMemoryBytes", () => {
+  it("caps each child, and the resident sessions together, at half the physical memory or RERAIL_RR_MEMORY_MB", () => {
+    expect(rrMemoryBytes({})).toBe(Math.floor(totalmem() / 2));
+    expect(rrMemoryBytes({ RERAIL_RR_MEMORY_MB: "512" })).toBe(512 * 1024 ** 2);
+    expect(rrBudgets(undefined, { RERAIL_RR_MEMORY_MB: "512" }).memoryBytes).toBe(512 * 1024 ** 2);
   });
 });

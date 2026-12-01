@@ -71,7 +71,14 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
    child is (`rr-budgets.ts`): its threads (half the cores), its resident memory (half the machine's,
    `RERAIL_RR_MEMORY_MB`), each run's deadline. One child per checkout where a session works (`rr-checkout-session.ts`,
    shared by every session of the process in that checkout, held and released by each); killed with the last session
-   there, and with the daemon.
+   there, and with the daemon. The resident children of the daemon also share one memory budget, the same cap
+   (`ResidentMemory`, `rrMemoryBytes`): each child's memory reports (every 200 ms, read where its own cap is checked)
+   are summed, and while the sum is past the budget the least recently used session with no run going on or asked is
+   ended, its checkout's edits going to the runs after edits (6). A session checking is never ended, nor the slot's
+   child, which its own cap bounds. So with several checkouts open the daemon's `.rerail` children hold about the
+   machine's memory at most (by default: half the residents together, half the slot's child), where one cap per child
+   let them hold half of it each. Threads are not shared out: a resident child's threads work only while its checkout's
+   check runs, and cores shared past their count cost time, not memory.
 2. **The first run when the checkout's rules load.** The enforcer's `openWorkspace` starts it (`CheckoutRerailRuns.open`)
    and waits for it at most 5 s (`OPEN_WAIT_MS`): on a small checkout the rules open warm, so the first edit after they
    open is checked warm; on a larger one opening goes on, the first run in the background. A reopened session's
@@ -88,9 +95,12 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
    lines written since the file's oldest unreported edit in `ai-output` scope, the whole file in `touched-files`), with
    each check an audit of its own (`ongoing`). As the native workspace reports a source an edit gave other facts, a
    check also reports the findings its run has in files it did not write that the run before it, of the same rules,
-   read and did not have, where such a file was not written since that run started: a cross-file rule's finding the
-   edit caused elsewhere (a model field turned numeric, a function marked deprecated). After the rules changed, the
-   run before carried another program, whose findings say nothing of the edit's: a check then reports none elsewhere
+   read and did not have, where such a file was not written since that run started and the run before ran the
+   finding's rule: a cross-file rule's finding the edit caused elsewhere (a model field turned numeric, a function
+   marked deprecated). A rule whose policy failed in the run before (past the engine's work budget, its error) left no
+   findings there, so its findings now are none of the edit's; where a failure there names no policy, no finding
+   elsewhere is (`CheckoutRrSession`'s last run keeps its failures). After the rules changed, the run before carried
+   another program, whose findings say nothing of the edit's: a check then reports none elsewhere
    (`CheckoutRrSession`'s last run keeps its rule set). A session's run lists the files it read
    (`paths`, `rr_host::run_kept`), so a file that only now came into the checkout's listing (one another program held
    from every read) is no finding of the edit's. A file the session could not read is recorded as a failure to read
@@ -100,28 +110,36 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
 5. **Past the budget, the late steer.** A check whose run ends after the boundary's wait still steers, at the next
    boundary, as any late steer does. A boundary waits for a check only where the session ends one within the host's
    own wait (`CheckoutRrSession.quickWithin`, given the host's `editCheckWaitMs`: 1 s for a hook, 10 s for OMP and Pi):
-   it has completed a run of the rules asked for now, and its last run after one of the same rules ended within that
-   wait. Otherwise (the first run still going, the first run of rules just changed still going, or a pack whose checks
-   take longer, Django's in a hook) the check goes on unwaited: a boundary would stop waiting for it anyway, and a check
-   left going past a boundary's wait makes the session's later boundaries answer without waiting for any edit's check,
-   JSON ones included, until it ends (`waitsBehind`). The turn's end waits for such a check of the session's edits,
-   made once the session was ready (`settleUnwaitedChecks`, never overdue): a hook's stop within one budget of 15 s
-   for the edit checks and these together (`HOOK_TURN_END_WAIT_MS`, half the 30 s its answer is waited for), the end
-   of an OMP or Pi agent's run within its 10 s; its findings ride that answer, as a JSON check's do, or, past it, steer
-   at the next boundary. A check made during a cold run (the first, or the first after the rules changed) waits behind
-   it, and no boundary, turn ends included, waits for it. A check is waited for at an edit only where the last one
-   ended 150 ms inside the host's wait (`QUICK_MARGIN_MS`); after the rules change, how long checks took is forgotten.
+   it has completed a run of the rules asked for now, and its last run ended within that wait. After a cold run (the
+   first, or the first of rules just changed) that is the cold run itself: a check after an edit cost less than the
+   session's first run in every row of the table above, so a check is waited for at the first edit only where the
+   whole cold run fit the wait (a small checkout), and after that by the last check measured. Otherwise (the first run
+   still going, the first run of rules just changed still going, a cold run longer than the wait, or a pack whose
+   checks take longer, Django's in a hook) the check goes on unwaited: a boundary would stop waiting for it anyway, and
+   a check left going past a boundary's wait makes the session's later boundaries answer without waiting for any
+   edit's check, JSON ones included, until it ends (`waitsBehind`). The turn's end waits for such a check of the
+   session's edits, made once the session was ready (`settleUnwaitedChecks`, never overdue): a hook's stop within one
+   budget of 15 s for the edit checks and these together (`HOOK_TURN_END_WAIT_MS`, half the 30 s its answer is waited
+   for), the end of an OMP or Pi agent's run within its 10 s; its findings ride that answer, as a JSON check's do, or,
+   past it, steer at the next boundary; that check's run is measured, so the next edit is waited for where it was
+   quick. A check made during a cold run (the first, or the first after the rules changed) waits behind it, and no
+   boundary, turn ends included, waits for it. A check is waited for at an edit only where the last run ended 150 ms
+   inside the host's wait (`QUICK_MARGIN_MS`); after the rules change, how long checks took is forgotten.
 6. **The whole-checkout runs after edits are the fallback only** (`rr-edit-runs.ts`): for a session's files whose text
    on disk is not what the edit wrote (another writer changed it, before or after the run), and for every file of a
-   session's edits once the checkout's session is lost (killed at a budget, its process ended, or a run of it failed)
-   or could not start. A session lost to a run that failed (the engine's error, or a panic it contained) may hold
-   part of that run in its store: its child is killed, and the next load of the checkout's rules (a change, or another
-   session's open) starts a new one. Any other lost session is not started again while sessions hold it; the next
-   session to open in the checkout after the last one closes starts a new one. A run of another rule set writes its
-   outputs in a directory of its own (`RrSession`'s `out/<n>`, the earlier ones removed): the engine reads every
-   outputs directory below the one it is given, and one an earlier run of other rules left there placed a run's
-   findings and fixes by files as they were. A run of the same rules writes over the last one's, as the engine does
-   best.
+   session's edits once the checkout's session is lost (killed at a budget, its process ended, a run of it failed,
+   or ended by the resident sessions' memory budget) or could not start. A session lost to a run that failed (the
+   engine's error, or a panic it contained) may hold part of that run in its store: its child is killed, and the next
+   load of the checkout's rules starts a new one, whether or not they changed: a session's tool calls read them again
+   (`refreshCodeRules`), so its edits do not stay on whole-checkout runs. A session started again whose run of the same
+   rules fails again is not started again for them until a rules change: an error the engine meets at every run would
+   otherwise make each tool call a cold run. A session the memory budget ended starts again at the next rules load too;
+   each starts again only where what its child last held fits beside the other sessions. Any other lost session is not
+   started again while sessions hold it; the next session to open in the checkout after the last one closes starts a
+   new one. A run of another rule set writes its outputs in a directory of its own (`RrSession`'s `out/<n>`, the
+   earlier ones removed): the engine reads every outputs directory below the one it is given, and one an earlier run of
+   other rules left there placed a run's findings and fixes by files as they were. A run of the same rules writes over
+   the last one's, as the engine does best.
 7. **What invalidates the session.** Nothing is invalidated by hand: every run reads the checkout from disk, and the
    session keys a file's rows by its content, so a change outside the session (a `git checkout`, another tool) is
    simply what the next run reads, parsed and evaluated again. A change to the checkout's `.rerail` rules (a pack
@@ -150,7 +168,7 @@ the Django pack 4.7–5.1 s, the Python pack 13–17 s in 2.4 GB.
   unchanged run (28 s) costs each program its fixed part. The fix is in the batch, not the session: phases shared by
   a batch's programs, or the pack's rules packed into fewer programs (decision 0168 packs a third of them). Until then
   a Python checkout's checks steer steps later, still sooner than a run with nothing kept (303 s); on a 16 GB laptop,
-  whose half the session may take, it may pass its memory budget and fall back to those runs.
+  whose half the resident sessions share, it may pass its memory budget and fall back to those runs.
 - **The JavaScript pack in a hook, 1.3–1.5 s where a hook waits 1 s.** Its 36 rules run as 4 programs, each a run per
   dialect the checkout holds, and each run costs its fixed part even when nothing in it changed (listing and hashing
   the files, replaying the memo, measuring the statistics, reading the outputs): 0.87 s for an unchanged checkout,
@@ -158,15 +176,23 @@ the Django pack 4.7–5.1 s, the Python pack 13–17 s in 2.4 GB.
   edit; a hook gets it at the next step.
 - **A medium checkout's first run** takes what a run with nothing kept takes (40 s for the TypeScript packs, minutes
   for Python's 317 rules): edits made before it ends steer late.
+- **Several checkouts on one machine share half its memory.** The resident sessions' budget is read from the reports
+  of their children, 200 ms apart, so a sum may pass it for that long, and sessions checking together are never ended:
+  while their checks run they may hold more, each within its own cap. A checkout whose session the budget ended stays
+  on runs after edits while the others hold what it needs; on a 16 GB laptop, three Python checkouts of the size above
+  (2.4 GB each) fit, a fourth does not.
 
 ## Checked
 
 - Unit tests: `test/engine/rr/rr-checkout-session.test.ts` (the session's lifecycle: first run at warm, rule changes,
-  shared runs, deadlines, which sessions are waited for, loss, release), `test/engine/rr/rr-edit-checks.test.ts`
-  (steers at the edit, a finding caused elsewhere and the ones that are not, `ai-output` lines, the fallback, files
-  that could not be read, the repository's changes, a closed session), `test/engine/rr/rr-session.test.ts` (the
-  resident child with the addon: runs in one process, killed at memory or deadline, its directory removed), the
-  enforcer's (`code-rule-enforcer-mechanical.test.ts`: each owner's write goes to the session), and the engine's
+  shared runs, deadlines, which sessions are waited for, after a cold run and after a check, loss, a session started
+  again after a failed run and only once for the same rules, the resident sessions' memory budget, release),
+  `test/engine/rr/rr-checkout-runs.test.ts` (a lost session started again at a rules load that changed nothing),
+  `test/engine/rr/rr-edit-checks.test.ts` (steers at the edit, a finding caused elsewhere and the ones that are not,
+  a rule that failed in the run before among them, `ai-output` lines, the fallback, files that could not be read, the
+  repository's changes, a closed session), `test/engine/rr/rr-session.test.ts` (the resident child with the addon:
+  runs in one process, killed at memory or deadline, its directory removed), the enforcer's
+  (`code-rule-enforcer-mechanical.test.ts`: each owner's write goes to the session), and the engine's
   `rr_host::tests::a_sessions_run_after_an_edit_finds_what_a_run_with_nothing_kept_finds`.
 - Integration: `integration/rerail-pack-rules.test.ts` steers in the edit's own answer on the shipped complexity
   pack's rule, the shipped node pack's import rule (resolved against the checkout's other files), the fixture's

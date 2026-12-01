@@ -8,7 +8,8 @@
  * What a check reports: the findings in the lines each file's edit wrote (in `touched-files` scope, the whole file),
  * and, as the native workspace reports a source an edit gave other facts, the findings the run has in files the check
  * did not write that the run before it read and did not have, where such a file was not written since that run
- * started: a cross-file rule's finding the edit caused elsewhere.
+ * started and the run before ran the finding's rule (one that failed there left no findings): a cross-file rule's
+ * finding the edit caused elsewhere.
  *
  * A file whose text on disk is not the text its edit wrote, before or after the run (another writer changed it), is
  * left to the runs after edits, which wait for this session's next write of it; so are a check's files when the
@@ -67,6 +68,18 @@ function unwrittenSince(root: string, path: string, since: number): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The ids of `rules` that a run which could not run the policies of `failures` ran: a rule none of whose files failed.
+ * A rule that failed left no findings in that run, so its findings in a later run are no change an edit made. A failure
+ * that names no policy, or a file of none of `rules`, may be any rule's: then none.
+ */
+function ranRules(failures: RrSessionFindings["failures"], rules: readonly RerailRuleEntry[]): ReadonlySet<string> {
+  const byPath = new Map(rules.flatMap(rule => rule.documents.map(document => [document.path, rule.id] as const)));
+  const failed = failures.map(failure => (failure.policy === null ? undefined : byPath.get(failure.policy)));
+  if (failed.includes(undefined)) return new Set();
+  return new Set(rules.map(rule => rule.id).filter(id => !failed.includes(id)));
 }
 
 export class RerailEditChecks {
@@ -177,14 +190,16 @@ export class RerailEditChecks {
 
   /**
    * The findings of `found` in files the check did not write that the run `before` it read and did not have, in files
-   * not written since that run started: what the check's edits caused there. None after the session's first run.
+   * not written since that run started, by rules that run ran (`ranRules`): what the check's edits caused there. None
+   * after the session's first run.
    */
   #causedElsewhere(check: Check, found: readonly CodeRuleViolation[], before: RrSessionFindings | undefined): CodeRuleViolation[] {
     if (before === undefined) return [];
     const own = new Set(check.files.map(file => file.edit.path));
     const known = new Set(before.findings.map(rrFindingId));
-    return found.filter(({ id, path }) =>
-      !own.has(path!) && before.paths.has(path!) && !known.has(id) && unwrittenSince(this.#host.workspaceRoot, path!, before.startedAt));
+    const ran = ranRules(before.failures, check.rules);
+    return found.filter(({ id, ruleId, path }) =>
+      ran.has(ruleId) && !own.has(path!) && before.paths.has(path!) && !known.has(id) && unwrittenSince(this.#host.workspaceRoot, path!, before.startedAt));
   }
 
   /**

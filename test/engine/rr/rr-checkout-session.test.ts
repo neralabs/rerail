@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as settle } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
-import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
+import { CheckoutRrSession, ResidentMemory, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import type { RrSessionRun } from "../../../src/engine/rr/rr-session.js";
 import type { RrBudgets, RrFinding, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -52,15 +52,20 @@ function fakeSession(): FakeSession {
   };
 }
 
-/** A checkout session over `fake`, held once, and how many times it started a resident session. */
-function checkout(fake: FakeSession) {
+/**
+ * A checkout session over `fake`, held once, with the resident sessions' memory budget `memory`: how many times it
+ * started a resident session, and a report of its child's memory.
+ */
+function checkout(fake: FakeSession, memory?: ResidentMemory, root = "/checkout") {
   let starts = 0;
-  const shared = new CheckoutRrSession("/checkout", () => {
+  let reported: ((rssBytes: number) => void) | undefined;
+  const shared = new CheckoutRrSession(root, (_root, report) => {
     starts += 1;
+    reported = report;
     return fake.session;
-  });
+  }, memory);
   shared.hold();
-  return { shared, starts: () => starts };
+  return { shared, starts: () => starts, report: (rssBytes: number) => reported!(rssBytes) };
 }
 
 describe("a checkout's resident .rerail session", () => {
@@ -78,15 +83,16 @@ describe("a checkout's resident .rerail session", () => {
   });
 
   // A hook waits 1 s for an edit's checks, OMP and Pi 10 s.
-  it("is waited for by a host whose wait its last run after the first ended within, whatever its first run took", async () => {
+  it("is waited for by a host whose wait its last run ended within: after a cold run that took longer, not until a check is measured", async () => {
     const fake = fakeSession();
     const { shared } = checkout(fake);
     shared.warm(RULES);
     await settle();
     expect(shared.quickWithin(10_000)).toBe(false);
+    // The Python pack's first run: what the check after it costs is not known, but less.
     fake.runs[0]!.end(completed([], 40_000));
     await settle();
-    expect(shared.quickWithin(1_000)).toBe(true);
+    expect([shared.ready, shared.quickWithin(1_000), shared.quickWithin(10_000)]).toEqual([true, false, false]);
     void shared.check(RULES);
     await settle();
     fake.runs[1]!.end(completed([], 2_500));
@@ -110,6 +116,16 @@ describe("a checkout's resident .rerail session", () => {
     expect(shared.quickWithin(1_000)).toBe(false);
   });
 
+  it("is waited for at the first check after a cold run that itself ended within the host's wait", async () => {
+    const fake = fakeSession();
+    const { shared } = checkout(fake);
+    shared.warm(RULES);
+    await settle();
+    fake.runs[0]!.end(completed([], 600));
+    await settle();
+    expect([shared.quickWithin(1_000), shared.quickWithin(700)]).toEqual([true, false]);
+  });
+
   it("is neither ready nor waited for while the first run of rules just changed goes on, whatever the last ones took", async () => {
     const fake = fakeSession();
     const { shared } = checkout(fake);
@@ -127,10 +143,15 @@ describe("a checkout's resident .rerail session", () => {
     expect([shared.ready, shared.quickWithin(10_000)]).toEqual([false, false]);
     fake.runs[2]!.end(completed([], 40_000));
     await settle();
-    expect([shared.ready, shared.quickWithin(1_000)]).toEqual([true, true]);
+    expect([shared.ready, shared.quickWithin(1_000), shared.quickWithin(10_000)]).toEqual([true, false, false]);
+    const measured = shared.check(OTHER_RULES);
+    await settle();
+    fake.runs[3]!.end(completed([], 300));
+    await measured;
+    expect(shared.quickWithin(1_000)).toBe(true);
   });
 
-  it("forgets how long its checks took once the rules change, their first run being cold", async () => {
+  it("forgets how long its checks took once the rules change: the new rules' cold run is what the next check is judged by", async () => {
     const fake = fakeSession();
     const { shared } = checkout(fake);
     shared.warm(RULES);
@@ -143,7 +164,7 @@ describe("a checkout's resident .rerail session", () => {
     expect(shared.quickWithin(10_000)).toBe(false);
     shared.warm(OTHER_RULES);
     await settle();
-    fake.runs[2]!.end(completed([], 40_000));
+    fake.runs[2]!.end(completed([], 400));
     await settle();
     expect(shared.quickWithin(1_000)).toBe(true);
   });
@@ -292,6 +313,79 @@ describe("a checkout's resident .rerail session", () => {
     const ran = await shared.check(RULES);
     expect(ran.outcome).toEqual({ status: "failed", message: "the .rerail session could not start: spawn failed" });
     expect(shared.lost).toBe("the .rerail session could not start: spawn failed");
+  });
+
+  it("starts again at the next rules load once for the rules a run failed with, and again once the rules change", async () => {
+    const fake = fakeSession();
+    const { shared, starts } = checkout(fake);
+    shared.warm(RULES);
+    await settle();
+    fake.runs[0]!.end({ status: "failed", message: "the engine panicked" });
+    await settle();
+    expect(shared.startsAgain).toBe(true);
+    shared.warm(RULES);
+    await settle();
+    expect([shared.lost, starts()]).toEqual([undefined, 2]);
+    // The session started again fails the same way: an error the engine meets at every run is no reason to read the
+    // checkout cold at every rules load.
+    fake.runs[1]!.end({ status: "failed", message: "the engine panicked" });
+    await settle();
+    expect(shared.startsAgain).toBe(false);
+    shared.warm(RULES);
+    await settle();
+    expect([starts(), fake.runs.length]).toEqual([2, 2]);
+    shared.warm(OTHER_RULES);
+    await settle();
+    expect([shared.lost, starts()]).toEqual([undefined, 3]);
+  });
+
+  it("ends the least recently used session not checking once the resident sessions pass their memory budget together, never one checking", async () => {
+    const memory = new ResidentMemory(() => 10);
+    const fakes = [fakeSession(), fakeSession(), fakeSession()];
+    const [a, b, c] = fakes.map((fake, index) => checkout(fake, memory, `/checkout-${index}`));
+    for (const { shared } of [a, b, c]) shared.warm(RULES);
+    await settle();
+    for (const fake of fakes) fake.runs[0]!.end(completed([]));
+    await settle();
+    // `a` checks an edit: `b` is now the least recently used.
+    const checked = a!.shared.check(RULES);
+    await settle();
+    b!.report(4);
+    c!.report(4);
+    a!.report(4);
+    expect(fakes.map(fake => fake.closed())).toEqual([false, true, false]);
+    expect(b!.shared.lost).toMatch(/^the \.rerail session was ended: the resident sessions of this process passed their memory budget/u);
+    // Past the budget alone, the session checking is kept: `c`, idle, is ended.
+    a!.report(20);
+    expect(fakes.map(fake => fake.closed())).toEqual([false, true, true]);
+    expect(a!.shared.lost).toBeUndefined();
+    fakes[0]!.runs[1]!.end(completed([]));
+    expect((await checked).outcome.status).toBe("completed");
+    // The checkout ended goes to the runs after edits, its checks failing at once.
+    expect((await b!.shared.check(RULES)).outcome).toMatchObject({ status: "failed", message: b!.shared.lost });
+  });
+
+  it("starts a session the memory budget ended again at a rules load where what it held fits", async () => {
+    const memory = new ResidentMemory(() => 10);
+    const fakes = [fakeSession(), fakeSession()];
+    const [a, b] = fakes.map((fake, index) => checkout(fake, memory, `/checkout-${index}`));
+    for (const { shared } of [a, b]) shared.warm(RULES);
+    await settle();
+    for (const fake of fakes) fake.runs[0]!.end(completed([]));
+    await settle();
+    a!.report(6);
+    b!.report(6);
+    expect(fakes.map(fake => fake.closed())).toEqual([true, false]);
+    // Its 6 do not fit beside `b`'s 6.
+    expect(a!.shared.startsAgain).toBe(false);
+    a!.shared.warm(RULES);
+    await settle();
+    expect(a!.starts()).toBe(1);
+    b!.report(3);
+    expect(a!.shared.startsAgain).toBe(true);
+    a!.shared.warm(RULES);
+    await settle();
+    expect([a!.starts(), a!.shared.lost, fakes[0]!.runs.length]).toEqual([2, undefined, 2]);
   });
 
   it("closes its process when the last session working in the checkout lets it go", async () => {

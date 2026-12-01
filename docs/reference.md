@@ -846,15 +846,17 @@ own that each checkout keeps while a session works in it.
 | A session's tool call, where conversation rules run | The session's `.rerail` rules that read tool calls (`.scope tool_calls`), over that call alone, before the call's answer. | A delivery at the call, as a JSON tool-call rule's match is; no audit. |
 
 - **Steering.** An edit's answer waits for its `.rerail` check as it waits for its JSON check (a hook up to 1 second,
-  OMP and Pi up to 10) where the checkout's last check ended within that wait, and the check's findings steer in it:
+  OMP and Pi up to 10) where the checkout's last run ended within that wait, and the check's findings steer in it:
   those in the lines the session wrote (`ai-output`) or in the whole written file (`touched-files`), and a finding the
-  write caused in a file it did not write, which the run before it, of the same rules, did not have. Where the last
-  check took longer than the agent's wait (the Django pack's check on a medium application takes about 4 seconds, so
-  a hook does not wait for it), the edit's answer goes on without it, so a slow check never keeps the session's
-  answers from waiting for the JSON checks. The turn's end waits for such a check instead, unless it waits behind a
-  cold run (the checkout's first, or the first of rules just changed): a hook's stop up to 15 seconds for all the
-  turn's checks together, the end of an OMP or Pi agent's run within its 10 seconds. A check that ends later steers at
-  the session's next boundary, as a late steer does. Findings of a rule in `log` mode are recorded only.
+  write caused in a file it did not write, which the run before it, of the same rules, did not have and could have
+  had (its rule ran there). After a cold run (the checkout's first, or the first of rules just changed) that last run
+  is the cold run, which costs more than a check: the first edit's answer waits only on a checkout small enough for
+  that run to end within the wait. Where the last run took longer than the agent's wait (the Django pack's check on a
+  medium application takes about 4 seconds, so a hook does not wait for it), the edit's answer goes on without it, so
+  a slow check never keeps the session's answers from waiting for the JSON checks. The turn's end waits for such a
+  check instead, unless it waits behind a cold run: a hook's stop up to 15 seconds for all the turn's checks together,
+  the end of an OMP or Pi agent's run within its 10 seconds. A check that ends later steers at the session's next
+  boundary, as a late steer does. Findings of a rule in `log` mode are recorded only.
 - **The first run.** A checkout's rules wait to open for the session's first run for at most 5 seconds; on a larger
   checkout it goes on after they open, and edits made meanwhile are checked once it ends, their steers late. After a
   change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated) the session runs the new rules
@@ -863,19 +865,22 @@ own that each checkout keeps while a session works in it.
   checkout: writes made while one goes on share the next.
 - **Where a check is not made.** A file whose text on disk is not what the session wrote (another writer changed
   it) waits for a run over the whole checkout, once it has had no write for 10 seconds or the agent's turn ends; so
-  do every write's files when the checkout's session is lost (stopped at a budget, its process ended, or a run of it
-  failed), for as long as a session works in the checkout. Such a run's findings steer at the session's next
-  boundary. A session lost to a failed run starts again the next time the checkout's rules load: when they change,
-  or when another session opens in the checkout.
+  do every write's files when the checkout's session is lost (stopped at a budget, its process ended, a run of it
+  failed, or ended by the sessions' shared memory budget), for as long as a session works in the checkout. Such a
+  run's findings steer at the session's next boundary. A session lost to a failed run starts again at the session's
+  next tool call, whether or not the rules changed, once for the same rules until one of its runs completes; one the
+  memory budget ended starts again at a tool call where what it held fits.
 - **Budgets.** The session's first run, and its first run of rules it has not run before, may take the `.rerail`
   runner's default deadline, a run after a write 5 minutes, and a run over the whole checkout after edits 5 minutes. A
   session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since
   no agent waits for it.
-  `RERAIL_RR_DEADLINE_MS` replaces all of them. Runs are also bounded by memory (`RERAIL_RR_MEMORY_MB`, each
-  checkout's session on its own) and threads (`RERAIL_RR_THREADS`). `RERAIL_RR_QUIET_MS` replaces the 10-second quiet
-  period. A run stopped at a budget gives each of its rules a `budget-exceeded` failure that names the setting to
-  raise; the other rules' results stand. `RERAIL_RR_STORE=checkout` keeps the engine's on-disk store of the checkout
-  between runs over the whole checkout: faster on a small project, slower and heavier on a large one.
+  `RERAIL_RR_DEADLINE_MS` replaces all of them. Runs are also bounded by memory (`RERAIL_RR_MEMORY_MB`, half the
+  machine's by default: each checkout's session and each run on its own, and the daemon's sessions of every checkout
+  together, past which the session no check used for longest and none is using now is ended) and threads
+  (`RERAIL_RR_THREADS`, each child's own). `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period. A run stopped at
+  a budget gives each of its rules a `budget-exceeded` failure that names the setting to raise; the other rules'
+  results stand. `RERAIL_RR_STORE=checkout` keeps the engine's on-disk store of the checkout between runs over the
+  whole checkout: faster on a small project, slower and heavier on a large one.
 - **Reading the rules.** Rerail reads what a pack's `.rerail` rules say when it loads the pack, on every core
   (`RERAIL_RR_THREADS` replaces that), and waits at most 60 seconds for that; the runs' deadline does not change it,
   `RERAIL_RR_DESCRIBE_DEADLINE_MS` does. It keeps what it read, so only the first load of a pack version takes that

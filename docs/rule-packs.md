@@ -296,7 +296,7 @@ A pack is `packs/<id>/pack.json`, in the `rerail.rule-pack/v1` format, beside th
 
 A `.rerail` rule steers at the coding agent's edit, in the edit's own answer, where its check ends within the agent's wait for an edit's checks: 1 second in Claude Code, Codex and Cursor, 10 in OMP and Pi. Each checkout where a session works keeps its `.rerail` rules running in an engine session of its own, which made its first run over the whole checkout as the rules opened; a check after an edit reads again only the files that changed and reruns only the cross-file work their changes reach. So a rule that reads other files (a Django model's fields, a function another module marks deprecated) steers at the edit too, and so does a finding the edit causes in a file it did not write. A check that takes longer than the agent's wait steers at the end of the turn, which waits for it, or else at the next step; where the checkout's session is lost, edits wait for a run over the whole checkout ([Rules written in .rerail](reference.md#rules-written-in-rerail) in the reference has the timings and budgets).
 
-Where each pack steers on a medium repository (about 600 files), by what its check after a one-file edit takes, measured with the engine's command line on Linux (4 cores, the engine on 2 threads; decisions 0728 and 0729). An agent's hook waits for a check whose last one ended at least 150 ms inside its wait:
+Where each pack steers on a medium repository (about 600 files), by what its check after a one-file edit takes, measured with the engine's command line on Linux (4 cores, the engine on 2 threads; decisions 0728 and 0729). An agent's hook waits for a check whose last one ended at least 150 ms inside its wait. The first check after the checkout's first run, or after its rules change, is judged by that run, which costs more than a check: on a small checkout it is waited for, on a medium one it steers at the turn's end, and the edits after it as the table says:
 
 | Pack | Check after a one-file edit | Claude Code, Codex, Cursor | OMP, Pi |
 |---|---:|---|---|
@@ -308,6 +308,8 @@ Where each pack steers on a medium repository (about 600 files), by what its che
 | `python` | 13–17 s | At the turn's end, or the next step | At the turn's end, or the next step |
 
 The other packs' checks are not measured on a repository of that size yet, and none of these on macOS or Windows. A checkout's first run reads every file (about 40 seconds for the `typescript` pack on that repository, about 2 minutes for `python`): edits made before it ends steer at the turn's end or the next step. Each checkout's session holds its rules' state in memory, about 1–1.6 GB for the JavaScript and TypeScript packs and 2.5 GB for `python` on that repository.
+
+The sessions of every checkout the daemon checks share one memory budget: half the machine's memory, or `RERAIL_RR_MEMORY_MB` where it is set, which also caps each session and each run on its own. Past it, the session no check used for longest, and none is using now, is ended: that checkout's edits steer at the turn's end, from a run over the whole checkout, until a later tool call finds room for its session again. On a 16 GB laptop three `python` checkouts of that size fit. Each session's engine has half the cores; sessions do not share them out, as only a session checking uses them.
 
 Every `pack.json` field, with an example, is in [pack-format.md, "pack.json"](pack-format.md#packjson); what every pack must prove is its [validation contract](pack-format.md#the-validation-contract).
 

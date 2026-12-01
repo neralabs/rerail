@@ -55,11 +55,17 @@ export class RrSession {
   #outputsMade = 0;
   /** Settled once the child has ended, or failed to start. */
   readonly #exited: Promise<void>;
+  /** Told each memory report of the child within its cap: what the resident sessions' shared budget reads. */
+  readonly #reported: ((rssBytes: number) => void) | undefined;
 
-  /** The session of the checkout at `root`, its child started now with `budgets`' threads, memory and store. */
-  constructor(root: string, budgets: RrBudgets) {
+  /**
+   * The session of the checkout at `root`, its child started now with `budgets`' threads, memory and store; each of its
+   * memory reports within `budgets` goes to `reported`.
+   */
+  constructor(root: string, budgets: RrBudgets, reported?: (rssBytes: number) => void) {
     this.#root = root;
     this.#budgets = budgets;
+    this.#reported = reported;
     this.#started = startSessionChild(budgets);
     const { child } = this.#started;
     const { promise: exited, resolve: exit } = Promise.withResolvers<void>();
@@ -140,7 +146,8 @@ export class RrSession {
 
   #measured(rssBytes: number): void {
     this.#peakRssBytes = Math.max(this.#peakRssBytes, rssBytes);
-    if (rssBytes > this.#budgets.memoryBytes) this.#kill("memory");
+    if (rssBytes > this.#budgets.memoryBytes) return this.#kill("memory");
+    this.#reported?.(rssBytes);
   }
 
   /** The outcome of a run the child answered. */

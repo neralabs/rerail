@@ -148,8 +148,9 @@ export class CheckoutRerailRuns {
 
   /**
    * The checkout's rules were read again: a run after edits that carries rules since changed starts again, and where
-   * the rules changed, the session runs them in the background, a run the boundary that read them may wait for
-   * (`takeRulesWarming`). The first rules the session warms are opening's to wait for (`open`), not a boundary's.
+   * the rules changed, or the session starts again (`CheckoutRrSession.startsAgain`), the session runs them in the
+   * background, a run the boundary that read them may wait for (`takeRulesWarming`). The first rules the session warms
+   * are opening's to wait for (`open`), not a boundary's.
    */
   rulesChanged(): void {
     this.#edits.rulesChanged();
@@ -159,9 +160,10 @@ export class CheckoutRerailRuns {
   }
 
   /**
-   * The run of the checkout's rules that their last change started (`rulesChanged`), once: the boundary that read them
-   * waits for it within its own wait, as opening waits for the first run (`OPEN_WAIT_MS`), so the edit after it finds
-   * them warm and is waited for at its own answer. Undefined where no change started one since the last taken.
+   * The run of the checkout's rules that their last change, or the session's start again, started (`rulesChanged`),
+   * once: the boundary that read them waits for it within its own wait, as opening waits for the first run
+   * (`OPEN_WAIT_MS`), so the edit after it finds them warm, and is waited for at its own answer where that run ended
+   * within the host's wait (`CheckoutRrSession.quickWithin`). Undefined where nothing started one since the last taken.
    */
   takeRulesWarming(): Promise<void> | undefined {
     const warming = this.#rulesWarming;
@@ -170,12 +172,15 @@ export class CheckoutRerailRuns {
   }
 
   /**
-   * The session warmed with the rules of the catalog's version now, unless it was with them already, or the session's
-   * edits are never waited for (it starts no resident session): that run's end; undefined where none started.
+   * The session warmed with the rules of the catalog's version now, unless it was with them already and is not to
+   * start again (`CheckoutRrSession.startsAgain`: a run that failed lost it, or the resident sessions' memory budget
+   * ended it), or the session's edits are never waited for (it starts no resident session): that run's end; undefined
+   * where none started.
    */
   #warm(): Promise<void> | undefined {
     const version = this.#host.catalog.status.version;
-    if (this.#host.editCheckWaitMs === undefined || this.#warmed === version) return undefined;
+    if (this.#host.editCheckWaitMs === undefined) return undefined;
+    if (this.#warmed === version && !this.#session.startsAgain) return undefined;
     this.#warmed = version;
     return this.#checks.warm();
   }

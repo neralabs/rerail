@@ -199,6 +199,24 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.steers).toEqual([]);
   });
 
+  it.each([
+    { names: "the rule's file", policy: "/packs/sample/rules/models.rerail", reported: ["views"] },
+    { names: "no policy", policy: null, reported: [] },
+  ])("leaves a finding elsewhere of a rule that failed in the run before, where the failure names $names", async ({ policy, reported }) => {
+    const fake = checks([rule("models"), rule("views")]);
+    onDisk("app/views.py", "c.hits += 1\nc.save()\n", new Date(Date.now() - 60_000));
+    fake.edits.warm();
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(1));
+    // The run before could not run `models` (past the engine's work budget, say), so it left no finding of it.
+    fake.runs[0]!({ status: "completed", findings: [], failures: [{ policy, message: "work budget exceeded" }], files: READ.length, wallMs: 1, peakRssBytes: 1, paths: READ });
+    onDisk("app/models.py", "class C:\n    hits = 1\n");
+    const checked = fake.check(1, written("app/models.py", "class C:\n    hits = 1\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(completed([finding("models", "app/views.py", 0, 0, 11), finding("views", "app/views.py", 1, 12, 20)]));
+    await checked;
+    expect(fake.finished[0]!.violations?.map(violation => violation.ruleId)).toEqual(reported);
+  });
+
   it("records a file the session could not read as a failure to read it, and runs nothing for it", async () => {
     const fake = checks([rule("assert")]);
     await warmed(fake);

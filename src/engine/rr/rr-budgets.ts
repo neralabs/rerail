@@ -9,11 +9,15 @@ import { availableParallelism, totalmem } from "node:os";
  *
  * The budgets are one child's. The runs over a whole checkout take one slot a process (`rr-run-slots.ts`): every
  * checkout's runs after edits and every audit's run take turns in it, one child at a time. Each checkout where a
- * session works also keeps its resident session child (`rr-session.ts`, decision 0727), which takes no slot: it lives
- * beside the slot's child, with budgets of its own (its threads and memory as a run's child's, its runs' deadlines
- * its own). So a process's `.rerail` children take half the memory and half the cores each: the slot's child, and
- * one resident child per checkout with a session. A headless `rerail scan` is a process of its own, beside the
- * daemon's, and keeps no resident child.
+ * session works may also keep a resident session child (`rr-session.ts`, decision 0727), which takes no slot: it lives
+ * beside the slot's child, its threads and memory capped as a run's child's, its runs' deadlines its own. The resident
+ * children of a process also share one memory budget, a child's cap (`rrMemoryBytes`, `ResidentMemory` in
+ * `rr-checkout-session.ts`): past it, the least recently used session not checking is ended. So a process's `.rerail`
+ * children hold about two caps at most, the machine's memory by default: the slot's child one, the resident ones one
+ * together. A session checking is never ended, so while checks run the residents may hold more, each within its own
+ * cap. Threads are not shared out: each child has half the cores, a resident child's threads work only while its
+ * checkout's check runs, and cores shared past their count cost time, not memory. A headless `rerail scan` is a
+ * process of its own, beside the daemon's, and keeps no resident child.
  */
 export interface RrBudgets {
   /** Wall time, from the child's start. */
@@ -108,12 +112,22 @@ export function describeBudgets(environment: NodeJS.ProcessEnv = process.env): R
   return { deadlineMs: positive(environment, RR_DESCRIBE_DEADLINE) ?? DESCRIBE_DEADLINE_MS, ...childLimits(environment, availableParallelism()) };
 }
 
+/**
+ * A child's memory cap, `RERAIL_RR_MEMORY_MB` where it is set, else half the physical memory: each run's child's and
+ * each resident session child's, and the budget of a process's resident session children together (`ResidentMemory`),
+ * so the residents together hold what one run's child may, beside the slot's child. Throws for a variable that holds
+ * no value it takes.
+ */
+export function rrMemoryBytes(environment: NodeJS.ProcessEnv = process.env): number {
+  const memoryMb = positive(environment, "RERAIL_RR_MEMORY_MB");
+  return memoryMb === undefined ? defaultMemoryBytes() : memoryMb * 1024 ** 2;
+}
+
 /** A child's threads, memory and store: each `RERAIL_RR_*` variable that is set, else the default (`threads`, the caller's). */
 function childLimits(environment: NodeJS.ProcessEnv, threads: number): Omit<RrBudgets, "deadlineMs"> {
-  const memoryMb = positive(environment, "RERAIL_RR_MEMORY_MB");
   return {
     threads: positive(environment, "RERAIL_RR_THREADS") ?? threads,
-    memoryBytes: memoryMb === undefined ? defaultMemoryBytes() : memoryMb * 1024 ** 2,
+    memoryBytes: rrMemoryBytes(environment),
     store: keepsStore(environment),
   };
 }
