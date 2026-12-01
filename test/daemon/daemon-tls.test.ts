@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { ChildProcess, execFile, spawn } from "node:child_process";
 import { createPrivateKey } from "node:crypto";
 import { once } from "node:events";
@@ -93,6 +94,12 @@ const HOLD_MS = 60_000;
  */
 const HOLDING_CASE_MS = HOLD_MS + 30_000;
 
+/**
+ * How long `rerail daemon start` waits for its daemon (`START_TIMEOUT_MS`), which the runtime keeps out of this layer's
+ * reach: a refused start must end inside it, its daemon on loopback too, as daemon.ts says of its Node child's waits.
+ */
+const DAEMON_START_WAIT_MS = 15_000;
+
 /** `ChildProcess#spawn`, which every start in node:child_process goes through; Node's types leave it out. */
 type Spawn = (this: ChildProcess, options: object) => unknown;
 
@@ -111,6 +118,24 @@ function recordStarts(into: ChildProcess[]): () => void {
   };
   return () => {
     prototype.spawn = spawnChild;
+  };
+}
+
+/** The delay of each timer set on behalf of the start `refusal` runs, in the order it set them (`recordWaits`). */
+const startWaits = new AsyncLocalStorage<number[]>();
+
+/**
+ * Adds the delay of each timer a start that `refusal` runs sets to that start's list (`startWaits`), until the function
+ * returned is called: those its listeners on its Node child's pipe set too, which run in the start's context.
+ */
+function recordWaits(): () => void {
+  const setTimer = globalThis.setTimeout;
+  globalThis.setTimeout = function (this: unknown, ...args: Parameters<typeof setTimer>) {
+    startWaits.getStore()?.push(args[1] ?? 0);
+    return setTimer.apply(this, args);
+  } as typeof setTimer;
+  return () => {
+    globalThis.setTimeout = setTimer;
   };
 }
 
@@ -274,16 +299,24 @@ Start-Sleep ${HOLD_MS / 1_000}`;
   }
 
   /**
-   * What a start of `files` threw, how long it took to throw it, and each process it started that still ran, never
-   * ended, once it threw (its pid and command line): a start ends the Node child it starts on Windows.
+   * What a start of `files` threw, how long it took to throw it, the delay of each timer it set (`recordWaits`), and
+   * each process it started that still ran, never ended, once it threw (its pid and command line): a start ends the
+   * Node child it starts on Windows.
    */
-  async function refusal(files: { certFile: string; keyFile: string }, access: Parameters<typeof loadDaemonTls>[1]): Promise<{ error: unknown; ms: number; left: string[] }> {
+  async function refusal(files: { certFile: string; keyFile: string }, access: Parameters<typeof loadDaemonTls>[1]): Promise<{ error: unknown; ms: number; waits: number[]; left: string[] }> {
     const before = started.length;
+    const waits: number[] = [];
+    const stopWaits = recordWaits();
     const begun = performance.now();
-    const error = await loadDaemonTls(files, access).then(() => undefined, (thrown: unknown) => thrown);
+    const error = await startWaits.run(waits, () => loadDaemonTls(files, access)).then(() => undefined, (thrown: unknown) => thrown).finally(stopWaits);
     const ms = performance.now() - begun;
+    // Every start here spawns its Node child: none recorded would let `left` pass whatever the start did.
+    expect(started.length).toBeGreaterThan(before);
+    // Its waits one after another (for the child to begin, for its open, for its exit) fit inside `rerail daemon
+    // start`'s wait, whatever this machine's speed.
+    expect(waits.reduce((all, wait) => all + wait, 0)).toBeLessThan(DAEMON_START_WAIT_MS);
     const left = started.slice(before).filter(child => !child.killed && stillRuns(child));
-    return { error, ms, left: left.map(child => `pid ${child.pid}: ${child.spawnargs.join(" ")}`) };
+    return { error, ms, waits, left: left.map(child => `pid ${child.pid}: ${child.spawnargs.join(" ")}`) };
   }
 
   /**
@@ -564,7 +597,7 @@ Start-Sleep ${HOLD_MS / 1_000}`;
     await beforeEachNodeStart("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);");
     const oplock = await holdOplock(files.keyFile);
     if (oplock !== "held") skip(`PowerShell could not hold an oplock here: ${oplock}`);
-    const { error, ms, left } = await refusal(files, shared);
+    const { error, ms, waits, left } = await refusal(files, shared);
     // The start's own bounds ended its wait, never the holder: it still holds the key.
     expect(holdersRun()).toBe(true);
     expect(error).not.toBeInstanceOf(TlsKeyExposedError);
@@ -572,6 +605,8 @@ Start-Sleep ${HOLD_MS / 1_000}`;
     expect((error as Error).message).toBe(`${files.keyFile} can be read by other accounts (BU); a TLS private key must be readable by its owner only: icacls "${files.keyFile}" /inheritance:r /grant:r "${userInfo().username}:R"`);
     // 3 s to start, then the 2 s an open gets from the moment the process begins.
     expect(ms).toBeGreaterThanOrEqual(3_000 + 2_000);
+    // Its waits for the process to begin, for its open and for its exit, all in the sum `refusal` checks.
+    expect(waits).toHaveLength(3);
     expect(left).toEqual([]);
   }, HOLDING_CASE_MS);
 
@@ -639,11 +674,13 @@ Start-Sleep ${HOLD_MS / 1_000}`;
       const oplock = await holdOplock(held);
       if (oplock !== "held") skip(`PowerShell could not hold an oplock here: ${oplock}`);
       // An open of the held file in the daemon itself would wait as long as the holder lives, `HOLD_MS`.
-      const { error, left } = await refusal(files, shared);
+      const { error, waits, left } = await refusal(files, shared);
       // The start's own bounds ended its wait, never the holder: it still holds the file.
       expect(holdersRun()).toBe(true);
       expect(error).not.toBeInstanceOf(TlsKeyExposedError);
       expect((error as Error).message).toBe(`${files.keyFile} can be read by other accounts (BU); a TLS private key must be readable by its owner only: icacls "${files.keyFile}" /inheritance:r /grant:r "${userInfo().username}:R"`);
+      // Its waits for the process to begin, for its open and for its exit, all in the sum `refusal` checks.
+      expect(waits).toHaveLength(3);
       expect(left).toEqual([]);
       await endHolders();
     }
@@ -659,7 +696,7 @@ Start-Sleep ${HOLD_MS / 1_000}`;
     await beforeEachNodeStart("require('node:fs').writeSync(1, 'hi\\n');");
     const oplock = await holdOplock(files.keyFile);
     if (oplock !== "held") skip(`PowerShell could not hold an oplock here: ${oplock}`);
-    const { error, ms, left } = await refusal(files, shared);
+    const { error, ms, waits, left } = await refusal(files, shared);
     // The start's own bounds ended its wait, never the holder: it still holds the key.
     expect(holdersRun()).toBe(true);
     expect(error).not.toBeInstanceOf(TlsKeyExposedError);
@@ -667,6 +704,8 @@ Start-Sleep ${HOLD_MS / 1_000}`;
     expect((error as Error).message).toBe(`${files.keyFile} can be read by other accounts (BU); a TLS private key must be readable by its owner only: icacls "${files.keyFile}" /inheritance:r /grant:r "${userInfo().username}:R"`);
     // The 2 s an open gets.
     expect(ms).toBeGreaterThanOrEqual(2_000);
+    // Its waits for the process to begin, for its open and for its exit, all in the sum `refusal` checks.
+    expect(waits).toHaveLength(3);
     expect(left).toEqual([]);
     // With the key free, what the preload prints costs nothing: the start serves this computer alone.
     await endHolders();
