@@ -7,6 +7,7 @@
 //! through a document's symbols block, never interning.
 
 use crate::dir::{BlockId, Directory};
+use crate::op::Runner;
 use rerail_blocks::atoms::{atoms_bytes, count_in, find_in, lay_out_in, name_in};
 use rerail_blocks::block::kind;
 use rerail_blocks::maps::hash_bytes;
@@ -15,6 +16,89 @@ use rerail_rr_syntax::tape::{FIELD_NAMES, KIND_NAMES};
 /// How many atoms, and string bytes, the block has room for (address space only: nothing is resident until written).
 const CAP: u32 = 1 << 20;
 const BYTES_CAP: u64 = 64 << 20;
+
+/// The host's record of the names answers it read (AD-003 B9: a name the host has is turned into its symbol by the
+/// `names` operation; its answer gives the atoms' count too): a symbol found, and the count as the last answer gave
+/// it, for one atoms block. An atom keeps its id while its block lasts, so a symbol read once holds; a name found
+/// missing stays missing while the count is the one it was missing at (an operation that adds atoms answers a new
+/// count: `intern`'s, `note`).
+#[derive(Default, Debug)]
+pub struct Answered {
+    atoms: Option<Atoms>,
+    count: Option<u32>,
+    syms: std::collections::HashMap<String, Option<i64>>, // copy: derived (the names answers read)
+}
+
+impl Answered {
+    /// The record, for `atoms`: emptied when it was of another block.
+    fn of(&mut self, atoms: Atoms) -> &mut Answered {
+        if self.atoms != Some(atoms) {
+            *self = Answered { atoms: Some(atoms), ..Answered::default() };
+        }
+        self
+    }
+
+    /// The symbols of `names` in `atoms` (none made), each `None` when it has none: launched (`names`) only for a name
+    /// the record lacks, every name then asked at once, its answer recorded.
+    pub fn symbols(&mut self, ops: &Runner, dir: &mut Directory, atoms: Atoms, names: &[&str]) -> Result<Vec<Option<i64>>, String> {
+        let r = self.of(atoms);
+        if names.iter().any(|s| !r.syms.contains_key(*s)) {
+            return r.launch(ops, dir, atoms, names);
+        }
+        Ok(names.iter().map(|s| r.syms.get(*s).copied().flatten()).collect())
+    }
+
+    /// The symbols of `names` when every one has one: `None`, with no launch, when the record has one of them missing.
+    pub fn all(&mut self, ops: &Runner, dir: &mut Directory, atoms: Atoms, names: &[&str]) -> Result<Option<Vec<i64>>, String> {
+        if names.iter().any(|s| self.of(atoms).syms.get(*s) == Some(&None)) {
+            return Ok(None);
+        }
+        Ok(self.symbols(ops, dir, atoms, names)?.into_iter().collect())
+    }
+
+    /// The symbol of `name`, `symbols`' of one.
+    pub fn symbol(&mut self, ops: &Runner, dir: &mut Directory, atoms: Atoms, name: &str) -> Result<Option<i64>, String> {
+        Ok(self.symbols(ops, dir, atoms, &[name])?[0])
+    }
+
+    /// One launch of `names` over `names`, its symbols and the atoms' count recorded.
+    pub fn launch(&mut self, ops: &Runner, dir: &mut Directory, atoms: Atoms, names: &[&str]) -> Result<Vec<Option<i64>>, String> {
+        let (syms, count) = crate::intern::symbols(ops, dir, atoms, names, false)?;
+        let r = self.of(atoms);
+        r.counted(count);
+        for (s, y) in names.iter().zip(&syms) {
+            r.syms.insert((*s).to_string(), *y);
+        }
+        Ok(syms)
+    }
+
+    /// How many atoms `atoms` holds: the last answer's word, else a launch of `names` over no name.
+    pub fn count(&mut self, ops: &Runner, dir: &mut Directory, atoms: Atoms) -> Result<u32, String> {
+        match self.of(atoms).count {
+            Some(c) => Ok(c),
+            None => {
+                self.launch(ops, dir, atoms, &[])?;
+                Ok(self.count.expect("just answered"))
+            }
+        }
+    }
+
+    /// `intern`'s answer recorded: its path's and module's symbols, and the atoms' count after it.
+    pub fn note(&mut self, atoms: Atoms, path: &str, module: &str, i: crate::intern::Interned) {
+        let r = self.of(atoms);
+        r.counted(i.count);
+        r.syms.insert(path.to_string(), Some(i.path));
+        r.syms.insert(module.to_string(), Some(i.module));
+    }
+
+    /// The atoms' count as an answer gave it: a name missing at another count may be there now.
+    fn counted(&mut self, count: u32) {
+        if self.count != Some(count) {
+            self.syms.retain(|_, y| y.is_some());
+        }
+        self.count = Some(count);
+    }
+}
 
 /// The atoms block, by its directory id. Ids start at 1, so 0 is never a symbol.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,7 +125,9 @@ impl Atoms {
         Ok(Atoms(id))
     }
 
-    /// The id of `s`, when it has one.
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    /// The id of `s`, when it has one (a test's reading, on the host).
     pub fn find(self, dir: &Directory, s: &str) -> Option<i64> {
         let l = dir.read("atoms", &[self.0]).ok()?;
         find(l.block(0), s)
@@ -55,13 +141,15 @@ impl Atoms {
         u32::try_from(id).ok().and_then(|i| name_in(l.block(0), i)).map_or_else(|| format!("#{id}"), str::to_owned)
     }
 
-    /// How many atoms it holds.
+    #[cfg(any(test, feature = "test-hooks"))]
+    /// How many atoms it holds (a test's reading, on the host).
     pub fn count(self, dir: &Directory) -> u32 {
         dir.read("atoms", &[self.0]).map_or(0, |l| count_in(l.block(0)))
     }
 }
 
-/// The id of `s` in the atoms block `atoms` (its bytes, where they lie), when it has one.
+#[cfg(any(test, feature = "test-hooks"))]
+/// The id of `s` in the atoms block `atoms` (its bytes, where they lie), when it has one (tests').
 pub fn find(atoms: &[u8], s: &str) -> Option<i64> {
     find_in(atoms, s, hash_bytes(s.as_bytes())).map(i64::from)
 }
@@ -73,6 +161,7 @@ pub struct Names {
 }
 
 impl Names {
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn new(atoms: &[u8]) -> Names {
         let id = |n: &str| find(atoms, n).unwrap_or(0);
         Names { kind: std::array::from_fn(|k| id(KIND_NAMES[k])), field: std::array::from_fn(|f| id(FIELD_NAMES[f])) }

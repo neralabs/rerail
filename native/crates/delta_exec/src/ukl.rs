@@ -79,6 +79,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_gated_case, merge_not_due_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
+    Ukl { sig: &crate::intern::NAMES, module: "intern", cases: &[names_case, names_made_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
 ];
 
@@ -560,7 +561,7 @@ fn k0_launch(dir: &mut Directory, srcs: &[&str]) -> Case {
     for k in 0..k0_twin::R {
         slots[k0_twin::RUNS + k] = Trace::new(&crate::kform::shape(k)).expect("a trace").open(dir, 64);
     }
-    (slots[k0_twin::CACHE], slots[k0_twin::LANG]) = (cache.0, crate::intern::language(dir).expect("the language"));
+    (slots[k0_twin::CACHE], slots[k0_twin::LANG]) = (cache.0, crate::intern::language(&Runner::new().expect("the CPU's runner"), dir).expect("the language"));
     Case { slots, params: params(rerail_delta_twins::k0::K0P { docs: u64::from(d.first.0), diff: -1 }) }
 }
 
@@ -803,6 +804,27 @@ fn house_launch(dir: &mut Directory, texts: &[Vec<u8>], known: &[u8], open: &[u8
     dir.refer(names, b, far).expect("the blobs' block");
     let p = crate::house::HouseP::of(at as u64, head.0, &[(b.0, far as u32)]).expect("one block");
     Case { slots: vec![pb, head, runs, names], params: p.to_vec() }
+}
+
+/// `names` over an atoms block holding some names already (made by a launch of its own): `names` found and not.
+fn names_launch(dir: &mut Directory, make: bool) -> Case {
+    let cpu = Runner::new().expect("the CPU's runner");
+    let atoms = crate::sym::Atoms::new(dir);
+    crate::intern::symbols(&cpu, dir, atoms, &["a.rerail", "module", "\u{e9}t\u{e9}", "x"], true).expect("names made");
+    let names = ["x", "b.rerail", "a.rerail", "", "\u{e9}t\u{e9}", "b.rerail", "a name past eight bytes", "z"];
+    let (plan, p) = crate::intern::names_plan(&cpu, dir, &names, make).expect("the names' plan");
+    let answer = dir.make(kind::CONTROL, rerail_delta_twins::intern::names_answer_bytes(names.len()));
+    Case { slots: vec![plan.block, atoms.0, answer], params: p.to_vec() }
+}
+
+/// Names found and not, none made.
+fn names_case(dir: &mut Directory) -> Case {
+    names_launch(dir, false)
+}
+
+/// Names found and made, in order (a repeated new one made once).
+fn names_made_case(dir: &mut Directory) -> Case {
+    names_launch(dir, true)
 }
 
 /// Blobs new, known (in the rows), housed earlier in the run (in the open runs), repeated in the launch, and empty;

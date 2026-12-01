@@ -43,13 +43,23 @@ DECLARE_KERNEL2(delta_exec, drop_parts,
     ARGS, DropP, p, )
 
 // rerail_delta_exec::intern
+DECLARE_KERNEL2(delta_exec, names,
+    ROBUFFER, ukl_scratch_block, plan, "[block]",
+    RWBUFFER, ukl_atoms_block, atoms, "[block]",
+    WOBUFFER, ukl_control_block, answer, "[block]",
+    ARGS, NamesP, p, )
+
+DECLARE_KERNEL2(delta_exec, language,
+    WOBUFFER, ukl_control_block, table, "[block]",
+    ARGS, LanguageP, p, )
+
 DECLARE_KERNEL2(delta_exec, intern,
     ROBUFFER, ukl_tape_block, source, "[block]",
     ROBUFFER, ukl_tape_block, tape, "[block]",
     RWBUFFER, ukl_atoms_block, atoms, "[block]",
     RWBUFFER, ukl_facts_block, syms, "[block]",
     ROBUFFER, ukl_control_block, lang, "[block]",
-    ROBUFFER, ukl_control_block, names, "[block]",
+    RWBUFFER, ukl_control_block, names, "[block]",
     ARGS, InternP, p, )
 
 // rerail_delta_exec::k0

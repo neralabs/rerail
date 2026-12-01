@@ -450,6 +450,8 @@ pub struct World {
     pub answers: Trace,
     pub places: Trace,
     pub asked: Asked,
+    /// The names answers read (AD-003 B9): the paths' and modules' symbols, the atoms' count.
+    pub names: crate::sym::Answered,
     /// The journal's cursors for the root as the last run began (`Observer::mark`), and as this one did: what the
     /// journal names after the last run's is what changed since that run read the files (`changed`).
     cursors: [Option<Vec<String>>; 2],
@@ -469,6 +471,7 @@ impl World {
             answers: t(answers_shape(), heads[1])?,
             places: t(places_shape(), heads[2])?,
             asked: Asked::default(),
+            names: crate::sym::Answered::default(),
             cursors: [None, None],
         })
     }
@@ -726,10 +729,7 @@ impl World {
     /// while the atoms keep their ids; `intern` runs only for a key not answered.
     #[allow(clippy::too_many_arguments)]
     pub fn intern_answer(&mut self, ops: &Runner, dir: &mut Directory, blobs: &mut BlobRows, atoms: crate::sym::Atoms, doc: &Doc) -> Result<BlobId, String> {
-        let key = match (atoms.find(dir, &doc.path), atoms.find(dir, &doc.module)) {
-            (Some(p), Some(m)) => Some(intern_key(doc.after.tape, p, m)),
-            _ => None,
-        };
+        let key = self.names.all(ops, dir, atoms, &[&doc.path, &doc.module])?.map(|s| intern_key(doc.after.tape, s[0], s[1]));
         if let Some(k) = &key
             && let Some(row) = probe(dir, &self.answers, k)?
         {
@@ -740,10 +740,12 @@ impl World {
         }
         let get = |id: &BlobId| blobs.get(dir, id)?.ok_or_else(|| format!("{}: a blob nothing holds", doc.path));
         let (src, tape) = (get(&doc.after.source)?, get(&doc.after.tape)?);
-        let s = crate::intern::intern(ops, dir, blobs, atoms, src, tape, &doc.path, &doc.module)?;
+        let i = crate::intern::interned(ops, dir, blobs, atoms, src, tape, &doc.path, &doc.module, crate::op::Tiling::WHOLE)?;
+        let s = i.blob;
         self.asked.interns += 1;
-        let (p, m) = (atoms.find(dir, &doc.path).ok_or("the path, interned")?, atoms.find(dir, &doc.module).ok_or("the module, interned")?);
-        let k = intern_key(doc.after.tape, p, m);
+        // intern's answer: its path and module, and the atoms' count after it.
+        self.names.note(atoms, &doc.path, &doc.module, i);
+        let k = intern_key(doc.after.tape, i.path, i.module);
         put_row(ops, dir, &mut self.answers, &k, Some(answer_row(&k, s)))?;
         Ok(s)
     }

@@ -87,16 +87,17 @@ impl DocSet {
     }
 
     /// The row of the document at `path`, by its path's symbol (the set's index on its path), when it has one.
-    fn row_at(&self, dir: &Directory, atoms: Atoms, path: &str) -> Result<Option<Row>, String> {
-        let (Some(p), Some(h)) = (atoms.find(dir, path), self.tape.head()) else { return Ok(None) };
-        self.tape.reading(dir, Some(h), |s| Read::matching(s, &[ColumnIndex::new(TAPE_PATH as u16)], &[p]).next().map(|r| Row::of(s, r)))
+    fn row_at(&mut self, bench: &mut Bench, atoms: Atoms, path: &str) -> Result<Option<Row>, String> {
+        let Some(h) = self.tape.head() else { return Ok(None) };
+        let Some(p) = self.world.names.symbol(&bench.ops, &mut bench.dir, atoms, path)? else { return Ok(None) };
+        self.tape.reading(&bench.dir, Some(h), |s| Read::matching(s, &[ColumnIndex::new(TAPE_PATH as u16)], &[p]).next().map(|r| Row::of(s, r)))
     }
 
     /// The key of the document at `path` (decision 0052 §3, from its path's hash): its row's, when the set has one.
-    pub fn key(&self, dir: &Directory, atoms: Atoms, path: &str) -> Result<i64, String> {
-        Ok(match self.row_at(dir, atoms, path)? {
+    pub fn key(&mut self, bench: &mut Bench, atoms: Atoms, path: &str) -> Result<i64, String> {
+        Ok(match self.row_at(bench, atoms, path)? {
             Some(r) => r[0],
-            None => key_of(path, |k| probe(dir, &self.tape, &[k]).ok().flatten().is_some()),
+            None => key_of(path, |k| probe(&bench.dir, &self.tape, &[k]).ok().flatten().is_some()),
         })
     }
 
@@ -195,7 +196,7 @@ impl DocSet {
         let mut held = Vec::new(); // copy: derived (the changed documents' paths and modules)
         for p in named {
             let Some(path) = p.to_str() else { continue };
-            if self.row_at(&bench.dir, atoms, path)?.is_some() {
+            if self.row_at(bench, atoms, path)?.is_some() {
                 held.push((path.to_string(), module(path)));
             }
         }
@@ -213,10 +214,10 @@ impl DocSet {
     pub fn read_all(&mut self, bench: &mut Bench, leaves: &mut LeavesW, atoms: Atoms, docs: &[(&str, &str)]) -> Result<Vec<Doc>, String> {
         let mut named = Vec::with_capacity(docs.len()); // copy: derived (the load δ's asks)
         for &(path, module) in docs {
-            let kept = self.row_at(&bench.dir, atoms, path)?;
+            let kept = self.row_at(bench, atoms, path)?;
             let d = match &kept {
                 Some(r) => r[0],
-                None => self.key(&bench.dir, atoms, path)?,
+                None => self.key(bench, atoms, path)?,
             };
             named.push(Load1 { d, path: path.to_string(), module: module.to_string(), before: kept.as_ref().map(|r| row_blobs(r).0) });
         }
@@ -254,7 +255,7 @@ impl DocSet {
                 let one = std::slice::from_ref(a);
                 let syms = blob((Intern { at: reach!(), atoms, named: one }).answer(&key, leaves)?, "intern")?;
                 self.world.place(&bench.ops, &mut bench.dir, a.d, Some(doc.after.source))?;
-                let p = atoms.find(&bench.dir, &a.path).ok_or("the path, interned")?;
+                let p = self.world.names.symbol(&bench.ops, &mut bench.dir, atoms, &a.path)?.ok_or("the path, interned")?;
                 rows.push(tape_row(a.d, p, rerail_rr_syntax::grammar()[1], &doc.after, &syms));
             }
             out.push(doc);
@@ -521,7 +522,7 @@ impl Asked {
 #[allow(clippy::too_many_arguments)]
 pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms, docs: &mut DocSet, bench: &mut Bench, last: Option<&Pins>) -> Result<(Pins, Doc, Work), String> {
     match last {
-        Some(p) if p.tape != docs.tape.head() || p.outs != inst.heads() || p.want != inst.want.head() || p.asks != inst.ask_heads() || p.atoms.count != u64::from(globals.count(&bench.dir)) => {
+        Some(p) if p.tape != docs.tape.head() || p.outs != inst.heads() || p.want != inst.want.head() || p.asks != inst.ask_heads() || p.atoms.count != u64::from(docs.world.names.count(&bench.ops, &mut bench.dir, globals)?) => {
             return Err(format!("pins of another state: {p:?} (a run starts where the last run left its traces)"));
         }
         Some(_) => {}
@@ -536,7 +537,7 @@ pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms,
         // The blobs of slabs the residency retired or dropped since, forgotten (their documents load again).
         bench.blobs.forget_dead(&bench.ops, &mut bench.dir)?;
         // The run's productions: the want on L1's outputs. A request is answered by the spelling the run names it by.
-        let d = docs.key(&bench.dir, globals, l0)?;
+        let d = docs.key(bench, globals, l0)?;
         let productions = crate::contract::AtKey { ports: RELATIONS.len(), key: d };
         // The run's want through its plan block (AD-003 A5), the host's own input: unchanged, nothing launched.
         let (wb, wa) = inst.set_want(&mut bench.cx(), &productions)?;
@@ -549,7 +550,7 @@ pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms,
                 return Err(format!("a run past {MAX_ROUNDS} rounds: each asked what the last answered"));
             }
             docs.resident(bench)?;
-            let count = u64::from(globals.count(&bench.dir));
+            let count = u64::from(docs.world.names.count(&bench.ops, &mut bench.dir, globals)?);
             let ins = [(&docs.tape, from.0, docs.tape.head())];
             let atoms = [GlobalIn { block: globals.0, before: from.1, after: count }];
             work += inst.step(l1, &mut bench.cx(), &ins, &atoms, Some(want))?;
@@ -570,7 +571,7 @@ pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms,
                 doc = Some(docs.read(bench, &mut leaves, globals, l0, module)?);
                 answered = true;
             }
-            if docs.tape.head() == from.0 && u64::from(globals.count(&bench.dir)) == count {
+            if docs.tape.head() == from.0 && u64::from(docs.world.names.count(&bench.ops, &mut bench.dir, globals)?) == count {
                 break;
             }
         }
@@ -807,7 +808,7 @@ pub fn harness_over_edits(bench: &mut Bench, base: &std::path::Path, wants: bool
     use std::collections::BTreeSet;
     let (mut docs, atoms, heads, globals) = l0_edit_chain(bench, base, wants)?;
     let wanted = if wants {
-        let d = docs.key(&bench.dir, atoms, L0_PATH)?;
+        let d = docs.key(bench, atoms, L0_PATH)?;
         let all: BTreeSet<(usize, i64)> = (0..RELATIONS.len()).map(|k| (k, d)).collect();
         let cycle = [all.clone(), BTreeSet::from([(1, d), (3, d)]), BTreeSet::new(), BTreeSet::new(), all];
         Some((0..heads.len()).map(|k| cycle[k % cycle.len()].clone()).collect::<Vec<_>>())

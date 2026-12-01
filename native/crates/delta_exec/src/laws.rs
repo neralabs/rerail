@@ -241,7 +241,7 @@ fn edit_among_in(bench: &mut Bench, base: &Path, others: usize, edit: Edit) -> R
     let step_ledger = bench.dir.take_work();
     bench.dir.validate(false);
     // L7: only the edited module's partitions changed, in every output.
-    let e = docs.key(&bench.dir, atoms, "e.rerail")?;
+    let e = docs.key(bench, atoms, "e.rerail")?;
     for (k, (t, before)) in inst.outs.iter().zip(&o1).enumerate() {
         let l = t.read(&bench.dir, &[*before, t.head()])?;
         let table = l.table();
@@ -367,9 +367,9 @@ pub fn demand_moves(bench: &mut Bench, base: &Path) -> Result<(), String> {
         Ok(())
     };
     let (pins, ..) = crate::boot::run(&L1, &mut inst, L0, "bootstrap-l0", atoms, &mut docs, bench, None)?;
-    let (reads, l0) = (docs.world.asked.reads, docs.key(&bench.dir, atoms, L0)?);
+    let (reads, l0) = (docs.world.asked.reads, docs.key(bench, atoms, L0)?);
     let (pins, doc, _) = crate::boot::run(&L1, &mut inst, "other.rerail", "other", atoms, &mut docs, bench, Some(&pins))?;
-    let other = docs.key(&bench.dir, atoms, "other.rerail")?;
+    let other = docs.key(bench, atoms, "other.rerail")?;
     if doc.is_identity() || other == l0 {
         return Err("the other document read as a new one".into());
     }
@@ -420,7 +420,7 @@ pub fn let_go_among(bench: &mut Bench, base: &Path, others: usize) -> Result<Vec
     docs.read_all(bench, &mut leaves, atoms, &named)?;
     docs.world.commit_leaves(&bench.ops, &mut bench.dir, leaves)?;
     docs.world.end();
-    let keys: Vec<i64> = paths.iter().map(|(p, _)| docs.key(&bench.dir, atoms, p)).collect::<Result<_, _>>()?;
+    let keys: Vec<i64> = paths.iter().map(|(p, _)| docs.key(bench, atoms, p)).collect::<Result<_, _>>()?;
     // The asks: every document, then every one but `e`.
     let mut asks = Trace::new(&asks_shape())?.with_roll_up(RollUp::Never);
     let all: Vec<(Vec<i64>, i32)> = keys.iter().map(|&k| (vec![k], 1)).collect();

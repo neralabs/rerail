@@ -453,7 +453,7 @@ fn the_work_of_one_edit_does_not_grow_with_the_rest() {
         let b = &runs[0];
         let load = b.read_ledger.iter().find(|w| w.op == "answer_load").map(|w| w.items);
         assert_eq!((load, b.asked.reads), (Some(1), 1), "{what}: the edit's read asks the load answer of the edited document alone (the journal names it): {:?}", b.asked);
-        assert!(b.read_launches <= 8, "{what}: the edit's read: its load answer, its parse and intern (none of no new name) each with its blobs' house (AD-003 B4), the set's replace and commit, and the commit's gated merge (AD-003 B2): {}", b.read_launches);
+        assert!(b.read_launches <= 9, "{what}: the edit's read: its load answer, its parse and intern (none of no new name) each with its blobs' house (AD-003 B4), the set's replace and commit, the commit's gated merge (AD-003 B2), and a path never named asked of `names` (AD-003 B9): {}", b.read_launches);
         assert!(b.step_ledger.iter().any(|w| w.op == "L1" && w.phase == "host"), "{what}: L1's own reads in the ledger");
         for (r, n) in runs.iter().zip(sizes) {
             let m = crate::laws::merges(&r.read_ledger) + crate::laws::merges(&r.step_ledger);

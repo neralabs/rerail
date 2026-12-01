@@ -286,6 +286,30 @@ or given through the plan block (B6's `give`: a leaf, the document set's answers
 - `Trace::write`, `written_diff`, the operators' `Writer` (`Out::writer`, `Asks::writer`), `push_layer`, `push_with`
   and `Parts::write` are test support: tests' operators (`toys`), the harness's inputs and the registry cases (C1).
 
+## B9: names stay in intern
+
+The host no longer looks a name up in the atoms block. A name it has (a path, a module) is turned into its symbol by an
+operation, as intern turns a document's:
+
+- `intern` answers the host. Its symbols block's head holds the path's and the module's symbols (as before), and its
+  names block, now read-write, gets one word past the names given: the atoms' count once its scan is done
+  (`intern::count_at`). The host reads both once the batch is done (`intern::interned`, the run's answer).
+- `names` (`intern.rs`, `ukl/intern.uglykl`): names the host has enter through the plan block, two sections
+  (`Tag::NameLens`, a length a row; `Tag::NameBytes`, their bytes back to back in a column of words, read in place:
+  a column's cells lie back to back), and are found (or made, where its params say) in the atoms by one lane, their
+  symbols and the atoms' count written into its answer. It runs for a name the
+  host has no answer for: a path asked before any intern named it (`DocSet::key`, `row_at`), the atoms' count before a
+  run's first intern.
+- `sym::Answered` (in `World`) is the host's record of the answers it read: a symbol keeps its id while its atoms block
+  lasts, so a path's symbol read once holds, and the count is the last answer's. An identity run reads it and launches
+  nothing for its names. A name found missing is recorded too, while the count is the one it was missing at; an
+  intern key with a name recorded missing launches nothing (`Answered::all`). An edit that adds a module asks
+  `names` once for its new path (P1's bound on an edit's read is 9: before B9 the host's own lookup was free).
+- `language`: the language's table is written by an operation (`intern::LANGUAGE`, one lane), once a directory, then
+  frozen (A4).
+- `Atoms::find`, `Atoms::count`, `sym::find` and `Names::new` are test readings (`cfg(test-hooks)`); `Atoms::name`, for
+  a message, keeps its mark.
+
 ## Tests
 
 - `rerail_gpu::device::memory_kind_tests`: a CUDA or HIP device's kind by its attributes (the GB10, the V100 on
