@@ -43,10 +43,18 @@ export interface RrSessionFindings {
   readonly startedAt: number;
 }
 
-/** A check's run: how it ended, and the completed run before it (none for the first), which its changes are against. */
+/**
+ * A check's run: how it ended, and the completed run before it of the same rules (none for the first, and none after
+ * the rules changed), which its changes are against.
+ */
 export interface RrSessionCheck {
   readonly outcome: RrRunOutcome;
   readonly before: RrSessionFindings | undefined;
+}
+
+/** The last completed run: its findings, and the rule set it carried (`ruleSetKey`). */
+interface LastRun extends RrSessionFindings {
+  readonly rules: string;
 }
 
 /**
@@ -54,14 +62,6 @@ export interface RrSessionCheck {
  * lost and the checkout's edits go back to runs with nothing kept. `RERAIL_RR_DEADLINE_MS` replaces it.
  */
 const CHECK_DEADLINE_MS = 5 * 60_000;
-
-/**
- * The longest a boundary waits for an edit's checks (OMP's and Pi's, `NATIVE_EDIT_CHECK_MS`): a session whose last run
- * took longer is not waited for (`quick`). A boundary would stop waiting for its check anyway, and a check still going
- * on past a boundary's wait makes the session's later boundaries answer without waiting for any edit's check, JSON ones
- * included, until it ends.
- */
-const QUICK_RUN_MS = 10_000;
 
 /** A run asked for and not started yet: the rules it will carry (the newest asked), and its end. */
 interface Waiting {
@@ -81,9 +81,11 @@ export class CheckoutRrSession {
   /** Why no session runs here: it could not start, or it was lost. */
   #lost: string | undefined;
   #holders = 0;
-  /** The last completed run's findings, and how long it took. */
-  #last: RrSessionFindings | undefined;
+  /** The last completed run, and how long the last run after an earlier one of its rules took. */
+  #last: LastRun | undefined;
   #lastWallMs = 0;
+  /** Whether the session was lost to a run that failed (`#runFailed`): the next rules load starts another (`warm`). */
+  #failed = false;
   /** The rule set the newest run asked for carries. */
   #asked: string | undefined;
   #waiting: Waiting | undefined;
@@ -105,9 +107,14 @@ export class CheckoutRrSession {
     return this.#last !== undefined && this.lost === undefined;
   }
 
-  /** Whether a boundary may wait for a check: the session is ready, and its last run ended within `QUICK_RUN_MS`. */
-  get quick(): boolean {
-    return this.ready && this.#lastWallMs <= QUICK_RUN_MS;
+  /**
+   * Whether a boundary that waits `waitMs` for an edit's checks (the host's cap) may wait for a check here: the session
+   * is ready, and its last run after an earlier one of the same rules ended within that wait. A check that cannot end
+   * within it would cost the boundary its whole wait for nothing, and one left going past a boundary's wait makes the
+   * session's later boundaries answer without waiting for any edit's check, JSON ones included, until it ends.
+   */
+  quickWithin(waitMs: number): boolean {
+    return this.ready && this.#lastWallMs <= waitMs;
   }
 
   /** One more session of this process works in the checkout. */
@@ -125,6 +132,7 @@ export class CheckoutRrSession {
     const session = this.#session;
     this.#session = undefined;
     this.#last = undefined;
+    this.#failed = false;
     this.#lost = "the sessions that worked in the checkout ended";
     sessions.delete(this.#root);
     await session?.close();
@@ -132,11 +140,12 @@ export class CheckoutRrSession {
 
   /**
    * The checkout's rules are `rules` now: where the session's runs carry another set (or none yet), a run of them
-   * starts in the background, so the next check finds them warm. Its findings go to no one. Resolves once the newest
-   * run asked for has ended, however it ended.
+   * starts in the background, so the next check finds them warm. Its findings go to no one. A session lost to a run
+   * that failed starts again here. Resolves once the newest run asked for has ended, however it ended.
    */
   warm(rules: RrRuleSet): Promise<void> {
     if (rules.policies.length === 0) return Promise.resolve();
+    if (this.#failed) this.#startAgain();
     if (this.#asked !== ruleSetKey(rules)) void this.check(rules).catch(() => undefined);
     return this.#tail.then(() => undefined);
   }
@@ -160,23 +169,54 @@ export class CheckoutRrSession {
   /** `waiting`'s run, its turn come: no later check joins it. */
   async #start(waiting: Waiting): Promise<RrSessionCheck> {
     if (this.#waiting === waiting) this.#waiting = undefined;
-    const before = this.#last;
+    const rules = ruleSetKey(waiting.rules);
+    // A run of another rule set is a run of another program: a finding the last run's rules did not have is no change
+    // an edit made.
+    const before = this.#last?.rules === rules ? this.#last : undefined;
     const startedAt = Date.now();
-    const outcome = await this.#run(waiting.rules);
+    const outcome = await this.#run(waiting.rules, before);
+    if (outcome.status === "failed") this.#runFailed(outcome.message);
     if (outcome.status !== "completed") return { outcome, before };
-    this.#last = { findings: outcome.findings, paths: new Set(outcome.paths ?? []), startedAt };
-    // The first run reads every file cold: what a check costs is what a run after it costs.
+    this.#last = { findings: outcome.findings, paths: new Set(outcome.paths ?? []), startedAt, rules };
+    // A run of rules the session has not run reads every file cold for them: what a check costs is what a run after
+    // it costs.
     if (before !== undefined) this.#lastWallMs = outcome.wallMs;
     return { outcome, before };
   }
 
-  /** A run of `rules` in the session, which starts here on the first; a failed run when none can start. */
-  async #run(rules: RrRuleSet): Promise<RrRunOutcome> {
+  /**
+   * A run in the session, which starts here on the first; a failed run when none can start. A run with no run of its
+   * rules `before` it reads the whole checkout cold for them: it takes a scan's deadline; a run after one an edit's.
+   */
+  async #run(rules: RrRuleSet, before: LastRun | undefined): Promise<RrRunOutcome> {
     const session = this.#opened();
     if (session === undefined) return { status: "failed", message: this.#lost! };
-    // The first run reads the whole checkout cold: it takes a scan's deadline; later runs an edit's.
-    const deadlineMs = rrBudgets(this.#last === undefined ? undefined : CHECK_DEADLINE_MS).deadlineMs;
+    const deadlineMs = rrBudgets(before === undefined ? undefined : CHECK_DEADLINE_MS).deadlineMs;
     return await session.run({ policies: [...rules.policies], options: { ...rules.options } }, deadlineMs);
+  }
+
+  /**
+   * A run ended `failed`. Where the session's child answered it (the engine's error, or a panic it contained), the
+   * session's store may hold part of that run: the session is lost and its child killed, so the checkout's edits go
+   * to the runs after edits, and the next rules load starts another (`warm`). A session lost already, or none started,
+   * has nothing more to lose.
+   */
+  #runFailed(message: string): void {
+    const session = this.#session;
+    if (session === undefined || session.lost !== undefined) return;
+    this.#session = undefined;
+    this.#last = undefined;
+    this.#lost = `a run of the .rerail session failed: ${message}`;
+    this.#failed = true;
+    void session.close();
+  }
+
+  /** The session lost to a run that failed starts again: its next run starts a new child, which reads cold. */
+  #startAgain(): void {
+    this.#failed = false;
+    this.#lost = undefined;
+    this.#asked = undefined;
+    this.#lastWallMs = 0;
   }
 
   /** The session, its child started on first use; undefined where it cannot start (the reason in `#lost`). */

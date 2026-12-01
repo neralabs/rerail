@@ -60,6 +60,12 @@ export interface CheckoutCodeRuleRouterOptions {
   readonly steerShell?: SteerShell | undefined;
   /** The daemon's Git ignore matchers, one per checkout for every session (`GitIgnoreMatchers`); the router's own without it. */
   readonly gitIgnoreMatchers?: GitIgnoreMatchers | undefined;
+  /**
+   * How long the session's boundaries wait for an edit's checks, its host's cap, for every lane (the enforcer's
+   * option). None for a session whose edits no boundary waits for: a headless scan, which makes none, so its
+   * checkouts' `.rerail` rules open no resident session.
+   */
+  readonly editCheckWaitMs?: number | undefined;
 }
 
 interface Lane {
@@ -714,6 +720,11 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
     await this.#settleLanes(lane => lane.enforcer.settleGeneratedEdits(only));
   }
 
+  /** Settles once every lane's `.rerail` checks of the session's edits that no boundary waited for have ended. */
+  async settleUnwaitedChecks(): Promise<void> {
+    await this.#settleLanes(lane => lane.enforcer.settleUnwaitedChecks());
+  }
+
   /** Every lane checks in the router's scope: in repository scope a steering wait waits for a walk's audits too. */
   steeringWaitsForLog(): boolean {
     return this.#settings.scope === "repository";
@@ -913,6 +924,7 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
       // lane: one refused stays none for the lane, and one that timed out opens again after GIT_OPEN_AGAIN_MS.
       openGitIgnore: () => this.#takeGitIgnore(root),
       steerShell: this.#options.steerShell,
+      editCheckWaitMs: this.#options.editCheckWaitMs,
       presentPath: path => relative(this.#sessionRoot, join(root, path)).split(sep).join("/"),
       nestedCheckouts: () => this.#nestedCheckoutsOf(root),
     });

@@ -23,6 +23,12 @@ export interface CheckoutRerailHost {
   readonly steerTarget: SteerTarget;
   /** Folders of the checkout that are checkouts of their own, judged in their own lanes. */
   readonly nestedCheckouts: () => readonly string[];
+  /**
+   * How long the session's boundaries wait for an edit's checks (its host's cap): a check is waited for where the
+   * checkout's session ends one within it. Undefined for a session whose edits no boundary waits for (a headless scan
+   * makes none): its checkout's rules open no resident session.
+   */
+  readonly editCheckWaitMs: number | undefined;
 }
 
 /** An audit's results as its native evaluation gave them: what the `.rerail` run's are added to. */
@@ -66,6 +72,8 @@ export class CheckoutRerailRuns {
   readonly #audits = new Map<string, RrAuditRun>();
   /** The catalog version the session was last warmed with. */
   #warmed: string | undefined;
+  /** The checks of this session's edits that may steer and that no boundary waited for, until each ends. */
+  readonly #unwaited = new Set<Promise<void>>();
 
   constructor(host: CheckoutRerailHost) {
     this.#host = host;
@@ -84,7 +92,7 @@ export class CheckoutRerailRuns {
   /**
    * The checkout's rules have loaded: the checkout's session makes its first run of them now, in the background, so
    * the first edit's check finds it warm. Resolves once that run has ended, or after `OPEN_WAIT_MS`, whichever comes
-   * first: the run goes on either way.
+   * first: the run goes on either way. A session whose edits no boundary waits for opens none.
    */
   async open(): Promise<void> {
     const { promise: waited, resolve } = Promise.withResolvers<void>();
@@ -96,9 +104,10 @@ export class CheckoutRerailRuns {
 
   /**
    * Checks the edits of a revision some rule takes in the checkout's session; the check, to wait for, where the session
-   * is quick (`CheckoutRrSession.quick`). Undefined where none is taken; where the session is not quick, the check goes
-   * on unwaited and steers at a later boundary; where it is lost, a session's edits wait for the next run after edits,
-   * and a change no session made (`owner` `repository`) runs none.
+   * ends one within the host's wait (`CheckoutRrSession.quickWithin`). Undefined where none is taken; where the session
+   * is not that quick, the check goes on unwaited, and a turn's end waits for it where it may steer
+   * (`settleUnwaited`); where it is lost, a session's edits wait for the next run after edits, and a change no session
+   * made (`owner` `repository`) runs none.
    */
   gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Promise<void> | undefined {
     const taken = edits.filter(edit => this.#edits.takes(edit.path));
@@ -107,11 +116,30 @@ export class CheckoutRerailRuns {
       if (owner === "session") this.#edits.gather(taken, revision, scope, mode);
       return undefined;
     }
-    const waited = this.#session.quick;
+    const waitMs = this.#host.editCheckWaitMs;
+    const waited = waitMs !== undefined && this.#session.quickWithin(waitMs);
     const check = this.#checks.check(taken, revision, scope, mode, owner);
     if (waited) return check;
-    check.catch((error: unknown) => process.stderr.write(`rerail: a .rerail check failed: ${error instanceof Error ? error.message : String(error)}\n`));
+    this.#leaveUnwaited(check, owner === "session" && mode !== "log");
     return undefined;
+  }
+
+  /** `check`, which no boundary waits for, left to end; one that may `steer` is kept for the turn's end until it does. */
+  #leaveUnwaited(check: Promise<void>, steers: boolean): void {
+    const ended = check.catch((error: unknown) => {
+      process.stderr.write(`rerail: a .rerail check failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    });
+    if (!steers) return;
+    this.#unwaited.add(ended);
+    void ended.then(() => this.#unwaited.delete(ended));
+  }
+
+  /**
+   * Settles once the checks of this session's edits that may steer and that no boundary waited for, going on now, have
+   * ended (never fails): a turn's end waits for them within its budget, so their steers ride its answer.
+   */
+  async settleUnwaited(): Promise<void> {
+    await Promise.all(this.#unwaited);
   }
 
   /**
@@ -123,10 +151,13 @@ export class CheckoutRerailRuns {
     void this.#warm();
   }
 
-  /** The session warmed with the rules of the catalog's version now, unless it was with them already: that run's end. */
+  /**
+   * The session warmed with the rules of the catalog's version now, unless it was with them already, or the session's
+   * edits are never waited for (it starts no resident session): that run's end.
+   */
   #warm(): Promise<void> {
     const version = this.#host.catalog.status.version;
-    if (this.#warmed === version) return Promise.resolve();
+    if (this.#host.editCheckWaitMs === undefined || this.#warmed === version) return Promise.resolve();
     this.#warmed = version;
     return this.#checks.warm();
   }

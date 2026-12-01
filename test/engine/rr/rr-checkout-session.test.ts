@@ -73,25 +73,31 @@ describe("a checkout's resident .rerail session", () => {
     expect(shared.ready).toBe(true);
   });
 
-  it("is waited for once ready, whatever its first run took, until a run after it takes longer than a boundary waits", async () => {
+  // A hook waits 1 s for an edit's checks, OMP and Pi 10 s.
+  it("is waited for by a host whose wait its last run after the first ended within, whatever its first run took", async () => {
     const fake = fakeSession();
     const { shared } = checkout(fake);
     shared.warm(RULES);
     await settle();
-    expect(shared.quick).toBe(false);
+    expect(shared.quickWithin(10_000)).toBe(false);
     fake.runs[0]!.end(completed([], 40_000));
     await settle();
-    expect(shared.quick).toBe(true);
+    expect(shared.quickWithin(1_000)).toBe(true);
     void shared.check(RULES);
     await settle();
-    fake.runs[1]!.end(completed([], 25_000));
+    fake.runs[1]!.end(completed([], 2_500));
     await settle();
-    expect(shared.quick).toBe(false);
+    expect([shared.quickWithin(1_000), shared.quickWithin(10_000)]).toEqual([false, true]);
     void shared.check(RULES);
     await settle();
-    fake.runs[2]!.end(completed([], 700));
+    fake.runs[2]!.end(completed([], 25_000));
     await settle();
-    expect(shared.quick).toBe(true);
+    expect(shared.quickWithin(10_000)).toBe(false);
+    void shared.check(RULES);
+    await settle();
+    fake.runs[3]!.end(completed([], 700));
+    await settle();
+    expect(shared.quickWithin(1_000)).toBe(true);
   });
 
   it("warms again only when the rules change", async () => {
@@ -117,7 +123,7 @@ describe("a checkout's resident .rerail session", () => {
     expect(starts()).toBe(0);
   });
 
-  it("gives a check the run after the one going on, shared by the checks asked meanwhile, with the run before it", async () => {
+  it("gives a check the run after the one going on, shared by the checks asked meanwhile, with no run before it where the rules changed", async () => {
     const fake = fakeSession();
     const { shared } = checkout(fake);
     shared.warm(RULES);
@@ -135,10 +141,23 @@ describe("a checkout's resident .rerail session", () => {
     fake.runs[1]!.end(completed([finding("a.py"), finding("b.py")]));
     const ran = await first;
     expect(ran.outcome.status).toBe("completed");
-    expect(ran.before?.findings.map(found => found.path)).toEqual(["a.py"]);
+    // The run before carried other rules: what this one finds that it did not is the new rules', no edit's.
+    expect(ran.before).toBeUndefined();
   });
 
-  it("gives the first run a scan's deadline and later runs an edit's", async () => {
+  it("gives a check the completed run before it, where that run carried the same rules", async () => {
+    const fake = fakeSession();
+    const { shared } = checkout(fake);
+    shared.warm(RULES);
+    await settle();
+    fake.runs[0]!.end(completed([finding("a.py")]));
+    const checked = shared.check(RULES);
+    await settle();
+    fake.runs[1]!.end(completed([finding("a.py"), finding("b.py")]));
+    expect((await checked).before?.findings.map(found => found.path)).toEqual(["a.py"]);
+  });
+
+  it("gives a run of rules it has not run before a scan's deadline, and later runs an edit's", async () => {
     const fake = fakeSession();
     const { shared } = checkout(fake);
     shared.warm(RULES);
@@ -146,8 +165,32 @@ describe("a checkout's resident .rerail session", () => {
     fake.runs[0]!.end(completed([]));
     void shared.check(RULES);
     await settle();
-    expect(fake.runs[0]!.deadlineMs).toBe(10 * 60_000);
-    expect(fake.runs[1]!.deadlineMs).toBe(5 * 60_000);
+    fake.runs[1]!.end(completed([]));
+    void shared.check(OTHER_RULES);
+    await settle();
+    expect(fake.runs.map(entry => entry.deadlineMs)).toEqual([10 * 60_000, 5 * 60_000, 10 * 60_000]);
+  });
+
+  it("is lost when a run fails in its process, which it stops, and starts again when the rules load next", async () => {
+    const fake = fakeSession();
+    const { shared, starts } = checkout(fake);
+    shared.warm(RULES);
+    await settle();
+    fake.runs[0]!.end(completed([]));
+    const checked = shared.check(RULES);
+    await settle();
+    // A panic the engine contained: the session's store may hold part of the run.
+    fake.runs[1]!.end({ status: "failed", message: "the engine panicked" });
+    expect((await checked).outcome.status).toBe("failed");
+    expect(shared.lost).toBe("a run of the .rerail session failed: the engine panicked");
+    expect(fake.closed()).toBe(true);
+    expect(shared.quickWithin(10_000)).toBe(false);
+    shared.warm(RULES);
+    await settle();
+    expect(shared.lost).toBeUndefined();
+    expect(starts()).toBe(2);
+    // The new process reads the checkout cold.
+    expect(fake.runs.map(entry => entry.deadlineMs)).toEqual([10 * 60_000, 5 * 60_000, 10 * 60_000]);
   });
 
   it("says why it is lost, and fails its checks once lost", async () => {

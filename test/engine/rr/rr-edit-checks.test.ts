@@ -150,6 +150,23 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.steers[0]!.metadata?.generatedEdit?.violations.map(violation => violation.path)).toEqual(["app/views.py"]);
   });
 
+  it("reports no finding of a rule just turned on in a file it did not write as one the edit caused", async () => {
+    const rules = [rule("models")];
+    const fake = checks(rules);
+    onDisk("app/views.py", "c.hits += 1\nc.save()\n", new Date(Date.now() - 60_000));
+    await warmed(fake);
+    // A rule turned on: the rules load again with the edit, whose check shares the run of them that loading starts.
+    rules.push(rule("views"));
+    void fake.edits.warm();
+    onDisk("app/models.py", "class C:\n    hits = 1\n");
+    const checked = fake.check(1, written("app/models.py", "class C:\n    hits = 1\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(completed([finding("views", "app/views.py", 0, 0, 11)]));
+    await checked;
+    expect(fake.finished[0]!.violations).toEqual([]);
+    expect(fake.steers).toEqual([]);
+  });
+
   it("leaves another file's finding the run before had, and one in a file written since that run started", async () => {
     const models = rule("models");
     const fake = checks([models]);

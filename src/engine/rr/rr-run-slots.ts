@@ -1,9 +1,11 @@
 /**
- * At most one `.rerail` child process at a time in this process, whatever started it: a checkout's run after edits
+ * At most one `.rerail` run child process at a time in this process, whatever started it: a checkout's run after edits
  * (`rr-run-queue.ts`), an audit's run (`rr-audit-run.ts`), or runs of two checkouts. Each child may take half the
- * machine's memory and threads (`rr-budgets.ts`), so two side by side could take all of it. Runs wait their turn in
- * the order they asked. A run is made only when its turn comes (`RrTurn.start`), so what it carries is decided then,
- * not when it asked; its deadline counts from its child's start; and a run aborted before its turn starts no child.
+ * machine's memory and threads (`rr-budgets.ts`), so two side by side could take all of it. A checkout's resident
+ * session child (`rr-session.ts`) takes no turn here: it lives beside them (`rr-budgets.ts` says how). Runs wait their
+ * turn in the order they asked. A run is made only when its turn comes (`RrTurn.start`), so what it carries is decided
+ * then, not when it asked; its deadline counts from its child's start; and a run aborted before its turn starts no
+ * child.
  */
 import { type RrRun, type RrRunOutcome, runRerailPolicies } from "./rr-runner.js";
 

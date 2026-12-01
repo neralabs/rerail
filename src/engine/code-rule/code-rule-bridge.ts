@@ -3119,6 +3119,13 @@ export class CodeRuleBridge {
     }
   }
 
+  /** The auditor's `settleUnwaitedChecks` once the bridge's queued work is done. */
+  async settleUnwaitedChecks(): Promise<void> {
+    this.#requireSession();
+    await this.#queue;
+    await this.#auditor.settleUnwaitedChecks?.();
+  }
+
   /** Whether its wait for the edits that may steer waits for a walk's `log` edits too (the auditor's `steeringWaitsForLog`). */
   steeringWaitsForLog(): boolean {
     return this.#auditor.steeringWaitsForLog?.() === true;

@@ -7,9 +7,13 @@ import { availableParallelism, totalmem } from "node:os";
  * The figures below are the Django pack's (27 rules) with no store, on 16 threads, a full run each time: 15 s and
  * 0.8 GB on a 229-file project, 123 s and 4.7 GB on a 1,300-file one, 251 s and 7.7 GB on a 4,500-file one.
  *
- * The budgets are one child's, and one child runs at a time in a process (`rr-run-slots.ts`): every checkout's runs
- * after edits and every audit's run take turns. So a process's `.rerail` runs take at most half the memory and half
- * the cores together. A headless `rerail scan` is a process of its own, beside the daemon's.
+ * The budgets are one child's. The runs over a whole checkout take one slot a process (`rr-run-slots.ts`): every
+ * checkout's runs after edits and every audit's run take turns in it, one child at a time. Each checkout where a
+ * session works also keeps its resident session child (`rr-session.ts`, decision 0727), which takes no slot: it lives
+ * beside the slot's child, with budgets of its own (its threads and memory as a run's child's, its runs' deadlines
+ * its own). So a process's `.rerail` children take half the memory and half the cores each: the slot's child, and
+ * one resident child per checkout with a session. A headless `rerail scan` is a process of its own, beside the
+ * daemon's, and keeps no resident child.
  */
 export interface RrBudgets {
   /** Wall time, from the child's start. */

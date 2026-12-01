@@ -144,6 +144,15 @@ const HOOK_EDIT_CHECK_MS = 1_000;
  * for the source walk (`BOUNDARY_DISCOVERY_WAIT_MS`) that precedes it.
  */
 const NATIVE_EDIT_CHECK_MS = 10_000;
+
+/**
+ * How long a session of `host` waits at a tool's result for that edit's checks: `NATIVE_EDIT_CHECK_MS` in OMP and Pi,
+ * `HOOK_EDIT_CHECK_MS` in a one-shot hook. Its evaluator waits for a `.rerail` check only where it ends within this.
+ */
+function editCheckWaitMs(host: RerailHost): number {
+  return ADAPTER_CAPABILITIES[host].toolSurface === "native" ? NATIVE_EDIT_CHECK_MS : HOOK_EDIT_CHECK_MS;
+}
+
 /**
  * How long a code-rule boundary of a reopened session waits for its rules to open. A session opens again on its next
  * event after an idle close (`IDLE_SESSION_MS`), a daemon restart or a resume, and its rules may compile again (about
@@ -1367,6 +1376,8 @@ export interface RerailRuntimeOptions {
     followGitignore: boolean;
     /** The shell the session's coding agent runs commands in, which its steers' commands are written for. */
     steerShell: SteerShell;
+    /** How long the session's tool results wait for an edit's checks: its host's cap (`editCheckWaitMs`). */
+    editCheckWaitMs: number;
   } & AuditSettings) => CodeRuleAuditor;
   /** How long a turn end or command result waits for the session's shell-write walk; the bridge's default otherwise. */
   discoveryWaitMs?: number;
@@ -1799,7 +1810,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
           await this.#finishCall(state, bridge, event);
           await this.#append(state, { type: "policy-result", toolCallId: call!.id });
           // The call's own edit may steer; a walk's `log` edits queued around it steer no one, so the result waits for none.
-          await this.#awaitEditChecks(state, bridge, ADAPTER_CAPABILITIES[state.descriptor.host].toolSurface === "native" ? NATIVE_EDIT_CHECK_MS : HOOK_EDIT_CHECK_MS, "steering");
+          await this.#awaitEditChecks(state, bridge, editCheckWaitMs(state.descriptor.host), "steering");
         });
       } finally {
         if (window !== undefined) {
@@ -1861,11 +1872,17 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * A hook host's stop waits for every edit check of the session, so the turn's steers ride its answer, for as long as
    * its answer is waited for (`signal`): once the hook gives up, the stop stops waiting and the session's next event runs
    * at once. The checks carry on, overdue as past a cap (`#awaitEditChecks`), and their steers wait for that next event.
+   * Then, while its answer is still waited for, it waits for the `.rerail` checks no boundary waited for
+   * (`settleUnwaitedChecks`); past that they steer at the next event, never overdue, so no later boundary stops waiting
+   * for any check behind them.
    */
   async #settleWhileAnswerWaited(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, signal: AbortSignal | undefined): Promise<void> {
     if (bridge === undefined) return;
     const settled = bridge.settleGeneratedEdits();
-    if (await settledBefore(settled, signal)) return;
+    if (await settledBefore(settled, signal)) {
+      await settledBefore(bridge.settleUnwaitedChecks(), signal);
+      return;
+    }
     this.#leaveOverdue(state, settled, overdueKinds(undefined, bridge.steeringWaitsForLog()));
   }
 
@@ -2039,7 +2056,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   /**
    * The end of an OMP or Pi agent's run, which their turn end is not (they end a turn at every model call). Finishes
    * the calls still waiting for their result, as a hook host's stop does; waits, as a turn end does, for the session's
-   * edit checks within `NATIVE_EDIT_CHECK_MS`, then answers with the steers still pending and the digest of the
+   * edit checks within `NATIVE_EDIT_CHECK_MS`, and for what is left of it for the `.rerail` checks no boundary waited
+   * for (`settleUnwaitedChecks`, never overdue), then answers with the steers still pending and the digest of the
    * findings no earlier boundary waited for. Findings that arrive later wait for the session's next yield.
    */
   yieldDeliveries(sessionId: string): Promise<AdapterDelivery[]> {
@@ -2050,7 +2068,10 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       const bridge = state.codeRuleReady ? state.codeRuleBridge : undefined;
       await this.#waitingForEditChecks(state, true, async () => {
         await this.#settleUnresolvedCalls(state);
+        const startedAt = performance.now();
         await this.#awaitEditChecks(state, bridge, NATIVE_EDIT_CHECK_MS);
+        const leftMs = NATIVE_EDIT_CHECK_MS - (performance.now() - startedAt);
+        if (bridge !== undefined && leftMs > 0) await settledWithin(bridge.settleUnwaitedChecks(), leftMs);
       });
       const deliveries = await this.#collectPendingSteers(state);
       const digest = await this.#takeMissedDigest(state);
@@ -2667,6 +2688,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         ...auditSettings,
         followGitignore: followsGitignore,
         steerShell: steerShell(session.host),
+        editCheckWaitMs: editCheckWaitMs(session.host),
       });
       bridge = this.#codeRuleBridge({ session, checkout, auditor, opened, followsGitignore, suspension });
       opened.codeRuleBridge = bridge;
