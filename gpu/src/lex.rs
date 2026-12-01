@@ -129,6 +129,8 @@ pub struct Lexer {
 
 /// Part 2's phases (`<ukl/part2_run.h>`'s `UKL_P2_PH_*`): Part 2b, then Part 2c's two.
 pub const PART2_PHASES: u32 = 3;
+/// Part 2b's rare tokens' phase (`UKL_P2_PH_RARE`), launched after its rows in phase 0.
+const PART2_RARE: u32 = 3;
 
 impl Lexer {
     /// Part 2b and 2c (`<ukl/part2_run.h>`) of `lex`, its Part 1 run: its rows written into the writer's region `wt`
@@ -151,21 +153,28 @@ impl Lexer {
         // `lex`'s tier 1 row alone, as a batch of one.
         let file = kept.get("Part 2's file", 24);
         words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
-        // Part 2b a lane a run; Part 2c a thread a block, then a thread an entry.
-        let groups = match phase {
-            0 => lex.rchunks,
-            1 => nodes.div_ceil(1024).max(1).div_ceil(sw),
-            _ => room.div_ceil(sw).max(1),
+        // Part 2b a SIMD group a chunk (`<ukl/part2_scan_run.h>`: map, prefix sum, write), then its rare tokens a thread
+        // an entry kept (`UKL_P2_PH_RARE`); Part 2c a thread a block, then a thread an entry.
+        let launch = |q: &mut crate::device::ComputeQueue, kernel: &str, groups: usize, phase: u32| {
+            crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_{kernel}", self.grammar.name)).unwrap())
+                .value("args", &BArgs { n: groups as u32, phase })
+                .buffer("blk", &lex.src)
+                .buffer("files", &file)
+                .buffer("wt", wt)
+                .buffer("aux", aux)
+                .buffer("rows", rows)
+                .run(&[groups as u64, 1], &[sw as u64, 1])
+                .unwrap();
         };
-        crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_p2", self.grammar.name)).unwrap())
-            .value("args", &BArgs { n: groups as u32, phase })
-            .buffer("blk", &lex.src)
-            .buffer("files", &file)
-            .buffer("wt", wt)
-            .buffer("aux", aux)
-            .buffer("rows", rows)
-            .run(&[groups as u64, 1], &[sw as u64, 1])
-            .unwrap();
+        match phase {
+            0 => {
+                launch(q, "p2s", lex.rchunks, 0);
+                q.barrier();
+                launch(q, "p2", room.div_ceil(sw).max(1), PART2_RARE);
+            }
+            1 => launch(q, "p2", nodes.div_ceil(1024).max(1).div_ceil(sw), 1),
+            _ => launch(q, "p2", room.div_ceil(sw).max(1), phase),
+        }
         // Part 2c reads every run's marks and kept entries, each phase the one before's: the queue may run launches at
         // once.
         q.barrier();

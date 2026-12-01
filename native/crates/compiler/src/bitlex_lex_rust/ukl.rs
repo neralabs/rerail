@@ -2667,11 +2667,47 @@ DEFINE_KERNEL2(tier2, {p}p1,
             print_fn_via(&lines, f, &format!("{p}{f}_P2"), "UklP2", via, p, &names2, &returns, &mut fns)?;
         }
         out.push_str(&fns);
+        let (s_child, s_end_e, s_end_token, s_end_record) = (konst("STEP_TOKEN_CHILD")?, konst("STEP_END_E")?, konst("STEP_END_TOKEN")?, konst("STEP_END_RECORD")?);
+        let (s_e_keep, s_e_token, s_e_record) = (konst("STEP_E_KEEP")?, konst("STEP_E_TOKEN")?, konst("STEP_E_RECORD")?);
         let _ = write!(
             out,
             r#"
 #define UKL_P2_STEP(src, lx, d, en, ret, low, stop) {p}run_step_P2(src, lx, d, en, ret, low, stop)
+// Part 2b as map, prefix sum, write (`<ukl/part2_scan_run.h>`): each entry's ops' arguments (`STEP_ARGS`), what it
+// leaves the last token's end (`STEP_E`), the file's end's step (`STEP_END`), a token's numbers and its content's;
+// the primitive's walk for the rare tokens.
+#define UKL_P2S_ARGS(k) {p}STEP_ARGS[k]
+#define UKL_P2S_E(k) ((uint32_t){p}STEP_E[k])
+#define UKL_P2S_END(k) {p}STEP_END[k]
+#define UKL_P2S_END_ARGS(k) {p}STEP_END_ARGS[k]
+#define UKL_P2S_TOKEN_CODE(k) {p}STEP_TOKEN_CODES[k]
+#define UKL_P2S_CHILD {s_child}u
+#define UKL_P2S_END_E {s_end_e}u
+#define UKL_P2S_END_TOKEN {s_end_token}u
+#define UKL_P2S_END_RECORD {s_end_record}u
+#define UKL_P2S_E_KEEP {s_e_keep}u
+#define UKL_P2S_E_TOKEN {s_e_token}u
+#define UKL_P2S_E_RECORD {s_e_record}u
+#define UKL_P2_PRIMITIVE(src, starts, d, ip, n) {p}{prim}_P2(src, starts, d, ip, n)
+#define UKL_P2_PRIM_N {arity}u
 #include <ukl/part2_run.h>
+
+DEFINE_KERNEL2(tier2, {p}p2s,
+               ARGS,     {p}BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               RWBUFFER, uint8_t,  wt,     "[n]",
+               RWBUFFER, uint32_t, aux,    "[n]",
+               ROBUFFER, uint32_t, rows,   "[3 * nf]",
+               SHARED,   uint32_t, sh,     UKL_P2S_SHARED,
+               TGID0,    uint32_t, c,      ,
+               TGID1,    uint32_t, file,   ,
+               LANE,     uint16_t, lane,   )
+{{
+#if UKL_T1_SHAPE == 2
+    ukl_p2s_thread(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, c, lane, sh __UKL_ARGS);
+#endif
+}}
 
 DEFINE_KERNEL2(tier2, {p}p2,
                ARGS,     {p}BArgs, args,   ,

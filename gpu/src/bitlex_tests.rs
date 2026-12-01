@@ -903,7 +903,7 @@ fn json_tier2_brackets() {
         let p = crate::kernels::program_with(&format!("json_tier2_b_levels_{run}.uglykl"), &format!("{}{}", rerail_json_aot::TIER2_UKL, B_LEVELS_UKL), &defs).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
         let mut kept = Kept::default();
         for (k, f) in all.iter().enumerate() {
-            let at = |what: &str| format!("{}: file {k}, spans of {run} records: {what}", crate::device::backend());
+            let at = |what: &str| format!("{}: file {k} ({} bytes: {:?}), spans of {run} records: {what}", crate::device::backend(), f.len(), String::from_utf8_lossy(&f[..f.len().min(60)]));
             let (buf, n) = (rerail_json_aot::padded(f), f.len());
             let typed = rerail_json_aot::lex_typed(&buf, n, LEX_BLOCKS);
             let lex = lx.lex(&mut q, &mut kept, &buf, n);
@@ -1290,12 +1290,15 @@ fn json_tier2_part1() {
     let sw = crate::device::simd_width() as usize;
     let places = rerail_json_aot::middle::STEP_PLACES as u32;
     let depth = rerail_json_aot::middle::STEP_DEPTH;
-    let mut all = files();
+    // The small cases first: a failure's first file is then the smallest.
+    let mut all = vec![
+        b"[1, 2, 3]".to_vec(),
+        b"{\"a\": [], \"b\": {}, \"c\": [[]], \"d\": [{}]}".to_vec(),
+        b"[1, 2,]".to_vec(),
+        b"[1 2]".to_vec(),
+    ];
+    all.extend(files());
     all.extend(nested());
-    all.push(b"[1, 2, 3]".to_vec());
-    all.push(b"{\"a\": [], \"b\": {}, \"c\": [[]], \"d\": [{}]}".to_vec());
-    all.push(b"[1, 2,]".to_vec());
-    all.push(b"[1 2]".to_vec());
     all.push(format!("{}{}", "[{\"k\": ".repeat(300), "}]".repeat(300)).into_bytes());
     all.push(format!("{}1{}", "[".repeat(depth), "]".repeat(depth)).into_bytes());
     all.push(format!("[{}]", vec!["[]"; 2000].join(", ")).into_bytes());
@@ -1313,7 +1316,7 @@ fn json_tier2_part1() {
         let fw = crate::kernels::program_with(&format!("json_tier2_frame_walk_{run}.uglykl"), &format!("{}{}", rerail_json_aot::TIER2_UKL, F_WALK_UKL), &defs).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
         let mut kept = Kept::default();
         for (k, f) in all.iter().enumerate() {
-            let at = |what: &str| format!("{}: file {k}, spans of {run} records: {what}", crate::device::backend());
+            let at = |what: &str| format!("{}: file {k} ({} bytes: {:?}), spans of {run} records: {what}", crate::device::backend(), f.len(), String::from_utf8_lossy(&f[..f.len().min(60)]));
             let (buf, n) = (rerail_json_aot::padded(f), f.len());
             let typed = rerail_json_aot::lex_typed(&buf, n, LEX_BLOCKS);
             let lex = lx.lex(&mut q, &mut kept, &buf, n);
@@ -1424,6 +1427,25 @@ fn json_tier2_part1() {
                     let d = got.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
                     let diffs: Vec<(usize, u8, u8)> = got.iter().zip(&want).enumerate().filter(|(_, (a, b))| a != b).map(|(k, (a, b))| (k, *a, *b)).take(40).collect();
                     eprintln!("Part 2's differences (byte, got, want): {diffs:?}");
+                    // The first node whose code, start, end, parent or subtree differs, as the tapes read.
+                    {
+                        use rerail_tape_format::tape::Tape;
+                        let (tg, tw) = (rerail_tape_format::f16::Tape16::from_bytes(rerail_tape_format::Vector::from(&got[..])), rerail_tape_format::f16::Tape16::from_bytes(rerail_tape_format::Vector::from(&want[..])));
+                        if let (Ok(tg), Ok(tw)) = (tg, tw) {
+                            if let (Ok(g), Ok(w)) = (tg.reader(&lang), tw.reader(&lang)) {
+                                fn node<T: Tape>(t: &T, i: usize) -> (u32, u64, u64, Option<usize>, usize) {  (t.code(i), t.start(i), t.end(i), t.parent(i), t.subtree_end(i)) }
+                                let first = (0..g.len().min(w.len())).find(|&i| node(&g, i) != node(&w, i));
+                                if w.len() < 64 {
+                                    for i in 0..g.len().max(w.len()) {
+                                        eprintln!("  {i}: got {:?} want {:?}", (i < g.len()).then(|| node(&g, i)), (i < w.len()).then(|| node(&w, i)));
+                                    }
+                                }
+                                if let Some(i) = first {
+                                    eprintln!("node {i} of {} (code, start, end, parent, subtree end): got {:?}, want {:?}; before: {:?}", w.len(), node(&g, i), node(&w, i), (i.saturating_sub(3)..i).map(|k| node(&w, k)).collect::<Vec<_>>());
+                                }
+                            }
+                        }
+                    }
                     let words = |t: &[u8]| t[..120.min(t.len())].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8]))).collect::<Vec<_>>();
                     panic!("{}", at(&format!("Part 2's tape ({} bytes) differs from the serial one ({} bytes) first at byte {d}: {:?} against {:?}; heads {:?} against {:?}", got.len(), want.len(), &got[d.saturating_sub(8)..(d + 40).min(got.len())], &want[d.saturating_sub(8)..(d + 40).min(want.len())], words(&got), words(&want))));
                 }

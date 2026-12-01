@@ -2066,7 +2066,41 @@ return ukl_step_err(UKL_NONE);
 
 
 #define UKL_P2_STEP(src, lx, d, en, ret, low, stop) json_t2_run_step_P2(src, lx, d, en, ret, low, stop)
+// Part 2b as map, prefix sum, write (`<ukl/part2_scan_run.h>`): each entry's ops' arguments (`STEP_ARGS`), what it
+// leaves the last token's end (`STEP_E`), the file's end's step (`STEP_END`), a token's numbers and its content's;
+// the primitive's walk for the rare tokens.
+#define UKL_P2S_ARGS(k) json_t2_STEP_ARGS[k]
+#define UKL_P2S_E(k) ((uint32_t)json_t2_STEP_E[k])
+#define UKL_P2S_END(k) json_t2_STEP_END[k]
+#define UKL_P2S_END_ARGS(k) json_t2_STEP_END_ARGS[k]
+#define UKL_P2S_TOKEN_CODE(k) json_t2_STEP_TOKEN_CODES[k]
+#define UKL_P2S_CHILD 1u
+#define UKL_P2S_END_E 0u
+#define UKL_P2S_END_TOKEN 1u
+#define UKL_P2S_END_RECORD 2u
+#define UKL_P2S_E_KEEP 0u
+#define UKL_P2S_E_TOKEN 1u
+#define UKL_P2S_E_RECORD 2u
+#define UKL_P2_PRIMITIVE(src, starts, d, ip, n) json_t2_value_primitive_P2(src, starts, d, ip, n)
+#define UKL_P2_PRIM_N 5u
 #include <ukl/part2_run.h>
+
+DEFINE_KERNEL2(tier2, json_t2_p2s,
+               ARGS,     json_t2_BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               RWBUFFER, uint8_t,  wt,     "[n]",
+               RWBUFFER, uint32_t, aux,    "[n]",
+               ROBUFFER, uint32_t, rows,   "[3 * nf]",
+               SHARED,   uint32_t, sh,     UKL_P2S_SHARED,
+               TGID0,    uint32_t, c,      ,
+               TGID1,    uint32_t, file,   ,
+               LANE,     uint16_t, lane,   )
+{
+#if UKL_T1_SHAPE == 2
+    ukl_p2s_thread(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, c, lane, sh __UKL_ARGS);
+#endif
+}
 
 DEFINE_KERNEL2(tier2, json_t2_p2,
                ARGS,     json_t2_BArgs, args,   ,

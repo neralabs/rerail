@@ -392,6 +392,9 @@ UKL_INLINE void ukl_wmid_place(UKL_W_T, uint64_t s, UKL_GLOBAL const uint32_t* k
         return;
     UKL_GLOBAL const uint32_t* e = kept + ukl_wmid_pool(kept) + (uint64_t)k * UKL_WMID_K_ENTRY;
     uint32_t i = e[0], q = e[1], b = i / CLIF_W_Z, j = i % CLIF_W_Z;
+    // Past the side lists: another list's entry kept in the pool (Part 2b's rare tokens), not a side entry.
+    if (q >= 4u)
+        return;
     UKL_GLOBAL const uint32_t* m = kept + ukl_wmid_mask(b, q);
     uint32_t r = ukl_popcount32(m[j >> 5] & ((1u << (j & 31u)) - 1u));
     for (uint32_t w = 0u; w < (j >> 5); w++)

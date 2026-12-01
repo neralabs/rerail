@@ -16,6 +16,8 @@
 #define UKL_P2_PH_ROWS 0u
 #define UKL_P2_PH_SIZE 1u
 #define UKL_P2_PH_PLACE 2u
+// Part 2b's rare tokens (`<ukl/part2_scan_run.h>`), a thread an entry kept, after its rows.
+#define UKL_P2_PH_RARE 3u
 // The frames a run reads from before it and opens, at most: its records times the most one step closes and opens, and
 // the one it writes into.
 #define UKL_P2_FRAMES (UKL_B_RUN * (UKL_P1_OPENS_MAX + UKL_P1_CLOSES_MAX) + 1u)
@@ -266,6 +268,9 @@ UKL_INLINE void ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_
     }
 }
 
+// Part 2b as map, prefix sum, write (`ukl_p2s_thread`), and its rare tokens' walks.
+#include <ukl/part2_scan_run.h>
+
 // Thread `j` of phase `ph` of the file whose tier 1 row is `at`, its writer's region `wt` and row `row`
 // (`UKL_P2_ROW` words), its scratch in `aux`.
 UKL_INLINE void ukl_p2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL uint8_t* wt, UKL_GLOBAL uint32_t* aux,
@@ -281,6 +286,10 @@ UKL_INLINE void ukl_p2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
     if (ph == UKL_P2_PH_ROWS) {
         if (j < b.chunks * UKL_SIMD_WIDTH)
             ukl_p2_lane(&b, blk + at[4], j, t, kept);
+        return;
+    }
+    if (ph == UKL_P2_PH_RARE) {
+        ukl_p2s_rare(&b, blk + at[4], t, kept, j);
         return;
     }
     if (ph == UKL_P2_PH_SIZE) {
