@@ -5,7 +5,7 @@
 import { changelogEntries } from "../core.mjs";
 import { shipsWithCore } from "../core-paths.mjs";
 import { changesetEntries, changesetSummary } from "../packs.mjs";
-import { releaseNoteEntry } from "../release-notes.mjs";
+import { changeType, releaseNoteEntry } from "../release-notes.mjs";
 
 /** The most files one commit's line in commits.md names. */
 const LISTED_FILES = 30;
@@ -65,8 +65,9 @@ export const capped = (text, limit) => (text.length <= limit ? text : `${text.sl
 
 // Entries a new pull request may have made false. Runs are incremental: an entry checked once is checked again only
 // when a pull request the run checks may have made it false. So each entry since the stable release is tied to the
-// pull request that wrote it (the commit on main that added its file to .changelog/ or .changeset/), and each pull
-// request the run checks is given the earlier entries whose pull requests changed a file it changed, in full.
+// pull requests that wrote it (each commit on main that added, edited or retyped its file in .changelog/ or
+// .changeset/), and each pull request the run checks is given the earlier entries whose pull requests changed a file it
+// changed, in full.
 
 /** An entry file: a core entry in .changelog/ or a pack's changeset in .changeset/, not their READMEs. */
 const ENTRY_FILE = /^\.(?:changelog|changeset)\/(?!README\.md$)[^/]+\.md$/u;
@@ -90,21 +91,45 @@ function carried(open, { status, from }) {
   return status === "A" || status === "D" ? undefined : entry;
 }
 
+/** What a retype keeps of an entry file's path: its folder and its name after the change-type prefix. */
+function retypeKey(path) {
+  const type = changeType(path);
+  const folder = path.slice(0, path.lastIndexOf("/") + 1);
+  const name = path.slice(folder.length);
+  return `${folder}${type === null ? name : name.slice(type.length + 1)}`;
+}
+
+/**
+ * The open entries `changes` (one commit's) delete, by retypeKey: a retype that also rewords is too much for git to
+ * see a rename, so it logs an add and a delete in the same folder, and the add carries the deleted entry on.
+ */
+const deletedEntries = (open, changes) => new Map(changes.filter(({ status, from }) => status === "D" && open.has(from)).map(({ from }) => [retypeKey(from), open.get(from)]));
+
+/** The entry deleted in the same commit that the add `change` retypes, taken out of `deleted`, or undefined. */
+function retyped(deleted, { status, path }) {
+  if (status !== "A") return undefined;
+  const entry = deleted.get(retypeKey(path));
+  deleted.delete(retypeKey(path));
+  return entry;
+}
+
 /**
  * Each entry file added in `log`, `git log --first-parent --reverse --name-status --find-renames --format=@%H%x09%s
- * <range> -- .changelog .changeset` output (oldest first), as `{ sha, pr, versions }`: the commit that added it, the
- * pull request that commit names (null: none), and each `{ sha, path }` its text had until a commit deleted it: a pull
- * request that changes an entry not released yet edits its file (.changelog/README.md), and one that renames it keeps
- * it. An edit of a file not added in `log` counts as adding it.
+ * <range> -- .changelog .changeset` output (oldest first), as `{ versions }`: each `{ sha, path }` its text had, from
+ * the commit that added it until a commit deleted it. A pull request that changes an entry not released yet edits its
+ * file (.changelog/README.md); one that renames or retypes it keeps it, an add and a delete of the same name after
+ * the type prefix in one commit included. An edit of a file not added in `log` counts as adding it.
  */
 export function entryHistory(log) {
   const entries = [];
   const open = new Map();
-  for (const { sha, subject, files } of firstParentCommits(log)) {
-    for (const change of files.map(nameStatus)) {
-      const entry = carried(open, change);
+  for (const { sha, files } of firstParentCommits(log)) {
+    const changes = files.map(nameStatus);
+    const deleted = deletedEntries(open, changes);
+    for (const change of changes) {
+      const entry = carried(open, change) ?? retyped(deleted, change);
       if (change.status === "D" || !ENTRY_FILE.test(change.path)) continue;
-      const kept = entry ?? { sha, pr: subjectPull(subject), versions: [] };
+      const kept = entry ?? { versions: [] };
       if (entry === undefined) entries.push(kept);
       kept.versions.push({ sha, path: change.path });
       open.set(change.path, kept);
@@ -164,17 +189,40 @@ const unshared = (path) =>
   /^\.(?:changelog|changeset)\//u.test(path) || /\.md$/u.test(path) || path === "package-lock.json" || (!shipsWithCore(path) && (/(?:^|\/)(?:docs|tests?)\//u.test(path) || path === "context7.json"));
 
 /**
+ * The work tree's bullets `released` (one section's, in the Release commit) pair with, by index: first the bullet of
+ * the same text, then of the same first sentence (noteKey), wherever a previous run moved it; then, for one left
+ * unpaired, the bullet at its position when the section has as many bullets and that bullet is paired with no other.
+ * Undefined where none fits: a previous run may have edited it.
+ */
+function pairedBullets(released, edited) {
+  const paired = new Array(released.length);
+  const taken = new Set();
+  const pair = (fits) =>
+    released.forEach((bullet, index) => {
+      if (paired[index] !== undefined) return;
+      const at = edited.findIndex((candidate, position) => !taken.has(position) && fits(bullet, candidate, index, position));
+      if (at === -1) return;
+      paired[index] = edited[at];
+      taken.add(at);
+    });
+  pair((bullet, candidate) => bullet.text === candidate.text);
+  pair((bullet, candidate) => noteKey(bullet.text) === noteKey(candidate.text));
+  if (edited.length === released.length) pair((_, __, index, position) => index === position);
+  return paired;
+}
+
+/**
  * The bullets of `changelog` since the stable release, read in the Release commit's `text` (before any edit a previous
  * run stored, so its own rewording never unties a bullet from its entry file), each with the `shown` bullet (`{ type,
- * text }`) as the work tree's `edited` text has it: the bullet at the same position of the same section when the
- * section has as many bullets there, else the Release commit's with `moved` set, as a previous run may have edited it.
+ * text }`) as the work tree's `edited` text has it (pairedBullets), else the Release commit's with `moved` set, as a
+ * previous run may have edited it.
  */
 function releasedBullets(changelog) {
   const edited = Map.groupBy(changelogBullets({ ...changelog, text: changelog.edited }), ({ section }) => section);
   const released = Map.groupBy(changelogBullets(changelog), ({ section }) => section);
   return [...released].flatMap(([section, bullets]) => {
-    const now = edited.get(section) ?? [];
-    return bullets.map((bullet, index) => ({ ...bullet, shown: now.length === bullets.length ? now[index] : { ...bullet, moved: true } }));
+    const paired = pairedBullets(bullets, edited.get(section) ?? []);
+    return bullets.map((bullet, index) => ({ ...bullet, shown: paired[index] ?? { ...bullet, moved: true } }));
   });
 }
 
@@ -188,26 +236,32 @@ function matchBullets(bullets, entries) {
   });
 }
 
+/** Who wrote a commit: the pull request its subject names, or the commit itself when it names none. */
+const author = ({ sha, subject }) => {
+  const pr = subjectPull(subject);
+  return pr === null ? `commit ${sha.slice(0, 10)}` : `#${pr}`;
+};
+
 /**
- * The matched `bullets` pull request `number` may have made false, from `commits` (firstParentCommits, newest first):
- * each bullet an earlier commit's entry gave whose files share a path with the pull request's, less the unshared ones,
- * as `{ bullet, from, shared }`. A pull request's own entries are left out, and so are later ones, which their own
+ * The matched `bullets` the pull request `{ number, sha }` (its merge commit on main) may have made false, from
+ * `commits` (firstParentCommits, newest first): each bullet whose entry has a version an earlier commit wrote, with
+ * files that share a path with the pull request's, less the unshared ones, as `{ bullet, from, shared }`, `from` each
+ * such commit's pull request. The pull request's own versions are left out, and so are later ones, which their own
  * pull request's check reads against the code that has this one. None when its commit is not in `commits`.
  */
-function overlapping(number, bullets, commits) {
-  const at = commits.findIndex(({ subject }) => subjectPull(subject) === number);
+function overlapping({ number, sha }, bullets, commits) {
+  const at = commits.findIndex((commit) => commit.sha === sha);
   if (at === -1) return [];
   const files = new Set(commits[at].files.filter((path) => !unshared(path)));
+  const earlier = new Map(commits.slice(at + 1).map((commit) => [commit.sha, commit]));
   return bullets.flatMap((bullet) => {
-    const earlier = bullet.entries.flatMap((entry) => {
-      const index = commits.findIndex(({ sha }) => sha === entry.sha);
-      if (index <= at || entry.pr === number) return [];
-      const shared = commits[index].files.filter((path) => files.has(path));
-      return shared.length === 0 ? [] : [{ entry, shared }];
+    const writers = [...new Set(bullet.entries.flatMap(({ versions }) => versions.map((version) => earlier.get(version.sha))))].flatMap((commit) => {
+      if (commit === undefined || subjectPull(commit.subject) === number) return [];
+      const shared = commit.files.filter((path) => files.has(path));
+      return shared.length === 0 ? [] : [{ commit, shared }];
     });
-    if (earlier.length === 0) return [];
-    const from = [...new Set(earlier.map(({ entry }) => (entry.pr === null ? `commit ${entry.sha.slice(0, 10)}` : `#${entry.pr}`)))];
-    return [{ bullet, from, shared: [...new Set(earlier.flatMap(({ shared }) => shared))].sort() }];
+    if (writers.length === 0) return [];
+    return [{ bullet, from: [...new Set(writers.map(({ commit }) => author(commit)))], shared: [...new Set(writers.flatMap(({ shared }) => shared))].sort() }];
   });
 }
 
@@ -235,7 +289,8 @@ function unmatchedText(bullets) {
 }
 
 /**
- * context/overlap/<n>.md for each pull request in `prs`, as `{ number, text }`, and context/unmatched.md's `unmatched`
+ * context/overlap/<n>.md for each pull request `{ number, sha }` in `prs` (`sha` its merge commit on main), as
+ * `{ number, text }`, and context/unmatched.md's `unmatched`
  * text, from: `entryLog` (entryHistory's input) and `textAt(sha, path)`, the text of an entry file at a commit (null
  * where there is none); `commits`, the commits since the stable release (firstParentCommits, full shas, newest first,
  * with both sides of a rename); and the `changelogs` whose bullets are since the stable release (changelogBullets'
@@ -246,7 +301,7 @@ export function overlapContext({ entryLog, textAt, commits, changelogs, prs }) {
   const entries = entryHistory(entryLog).map((entry) => ({ ...entry, versions: entry.versions.map((version) => ({ ...version, text: textAt(version.sha, version.path) })).filter(({ text }) => text !== null) }));
   const bullets = matchBullets(changelogs.flatMap(releasedBullets), entries);
   return {
-    overlap: prs.map((number) => ({ number, text: overlapText(number, overlapping(number, bullets, commits)) })),
+    overlap: prs.map((pull) => ({ number: pull.number, text: overlapText(pull.number, overlapping(pull, bullets, commits)) })),
     unmatched: unmatchedText(bullets.filter(({ entries: matched }) => matched.length === 0)),
   };
 }

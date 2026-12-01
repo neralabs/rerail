@@ -97,14 +97,18 @@ describe("entryHistory", () => {
       "@b\tRetype (#2)", "R100\t.changelog/fixed-x.md\t.changelog/changed-x.md", "T\t.changeset/added-y.md", "",
       "@c\tRelease (#3)", "D\t.changelog/changed-x.md", "",
       "@d\tAgain (#4)", "A\t.changelog/changed-x.md", "R090\tdocs/z.md\t.changelog/added-z.md", "",
+      // Retyped and reworded in one commit, too much for git to see a rename: an add and a delete of the same name.
+      "@e\tRetype and reword (#5)", "A\t.changelog/fixed-z.md", "D\t.changelog/added-z.md", "A\t.changeset/fixed-z.md", "",
     ].join("\n");
     expect(entryHistory(log)).toEqual([
-      { sha: "a", pr: 1, versions: [{ sha: "a", path: ".changelog/fixed-x.md" }, { sha: "b", path: ".changelog/changed-x.md" }] },
+      { versions: [{ sha: "a", path: ".changelog/fixed-x.md" }, { sha: "b", path: ".changelog/changed-x.md" }] },
       // An edit of a file no commit in the log added counts as adding it.
-      { sha: "b", pr: 2, versions: [{ sha: "b", path: ".changeset/added-y.md" }] },
+      { versions: [{ sha: "b", path: ".changeset/added-y.md" }] },
       // Added again after a release deleted it: a new entry.
-      { sha: "d", pr: 4, versions: [{ sha: "d", path: ".changelog/changed-x.md" }] },
-      { sha: "d", pr: 4, versions: [{ sha: "d", path: ".changelog/added-z.md" }] },
+      { versions: [{ sha: "d", path: ".changelog/changed-x.md" }] },
+      { versions: [{ sha: "d", path: ".changelog/added-z.md" }, { sha: "e", path: ".changelog/fixed-z.md" }] },
+      // The same name in the other folder is another entry.
+      { versions: [{ sha: "e", path: ".changeset/fixed-z.md" }] },
     ]);
   });
 });
@@ -123,7 +127,10 @@ describe("overlapContext", () => {
     }
     git(cwd, "add", "--all");
     git(cwd, "commit", "--quiet", "-m", subject);
+    return git(cwd, "rev-parse", "HEAD").trim();
   }
+  /** The pull requests `prs` (number to merge commit) as overlapContext takes them. */
+  const pulls = (prs) => Object.entries(prs).map(([number, sha]) => ({ number: Number(number), sha }));
   /** A changelog the work tree holds as the Release commit wrote it. */
   const unedited = (changelog) => ({ ...changelog, edited: changelog.text });
   const changeset = (packs, summary) => `---\n${packs.map((name) => `"${name}": patch`).join("\n")}\n---\n\n${summary}\n`;
@@ -142,9 +149,9 @@ describe("overlapContext", () => {
     commit(dir, "Add a rule (#3)", { ".changeset/added-rule.md": changeset(["@neralabs/php", "@neralabs/js"], "`php-rule` flags x."), ".changeset/changed-empty.md": changeset(["@neralabs/php"], ""), "src/b.ts": "b2\n" });
     commit(dir, "Retype the walk entry (#4)", { ".changelog/fixed-walk.md": null, ".changelog/changed-walk.md": "Walks keep git's answer.\nBelow the top too.\n" });
     commit(dir, "Reword the walk entry (#5)", { ".changelog/changed-walk.md": "Walks below a checkout's top keep git's answer. Even in a worktree.\n" });
-    commit(dir, "Add c (#6)", { ".changelog/added-c.md": "Rerail adds c.\n", "src/a.ts": "a3\n", "src/c.ts": "c\n" });
-    commit(dir, "Add d (#7)", { ".changelog/added-d.md": "Rerail adds d.\n", "src/a.ts": "a4\n", "src/b.ts": "b3\n" });
-    commit(dir, "Document the walk (#8)", { "docs/walk.md": "Walks, documented.\n", ".changelog/README.md": "Entries, one per file.\n", ".changeset/config.json": "{ }\n", "CHANGELOG.md": `${readFileSync(join(dir, "CHANGELOG.md"), "utf8")}\n`, "packs/php/CHANGELOG.md": "# @neralabs/php\n\n## 0.1.0 (2026-01-01)\n\n- Old pack. \n" });
+    const six = commit(dir, "Add c (#6)", { ".changelog/added-c.md": "Rerail adds c.\n", "src/a.ts": "a3\n", "src/c.ts": "c\n" });
+    const seven = commit(dir, "Add d (#7)", { ".changelog/added-d.md": "Rerail adds d.\n", "src/a.ts": "a4\n", "src/b.ts": "b3\n" });
+    const eight = commit(dir, "Document the walk (#8)", { "docs/walk.md": "Walks, documented.\n", ".changelog/README.md": "Entries, one per file.\n", ".changeset/config.json": "{ }\n", "CHANGELOG.md": `${readFileSync(join(dir, "CHANGELOG.md"), "utf8")}\n`, "packs/php/CHANGELOG.md": "# @neralabs/php\n\n## 0.1.0 (2026-01-01)\n\n- Old pack. \n" });
     const watermark = git(dir, "rev-parse", "HEAD").trim();
     const core = readChangelogEntries(dir).map(({ type, entry }) => ({ type, entry }));
     const changesets = readChangesets(join(dir, ".changeset"));
@@ -154,11 +161,11 @@ describe("overlapContext", () => {
       { path: "packs/php/CHANGELOG.md", pack: "@neralabs/php", until: "0.1.0", text: releasedPackChangelog(readFileSync(join(dir, "packs/php/CHANGELOG.md"), "utf8"), "@neralabs/php", "0.1.1", "2026-02-01", generated, changesetNotes(changesets, "@neralabs/php")) },
       { path: "packs/js/CHANGELOG.md", pack: "@neralabs/js", until: "0.1.0", text: releasedPackChangelog(readFileSync(join(dir, "packs/js/CHANGELOG.md"), "utf8"), "@neralabs/js", "0.1.1", "2026-02-01", { lead: "The pack ships 1 rule.", entries: [] }, changesetNotes(changesets, "@neralabs/js")) },
     ];
-    // A previous run's edits in the work tree: it reworded #2's bullet, keeping core's section's bullet count, and added
-    // a bullet to php's section, which changes its count.
+    // A previous run's edits in the work tree: it reworded #2's bullet, keeping core's section's bullet count, and
+    // reworded #3's bullet in php's section and added one, which changes its count.
     const edits = {
       "CHANGELOG.md": ["- Walks below a checkout's top keep git's answer. Even in a worktree.", "- Walks under a checkout's top keep git's answer, even in a worktree."],
-      "packs/php/CHANGELOG.md": ["- `php-rule` flags x.", "- `php-rule` flags x.\n- `php-rule` also flags y."],
+      "packs/php/CHANGELOG.md": ["- `php-rule` flags x.", "- `php-rule` flags x and y, now.\n- `php-rule` also flags z."],
     };
     const changelogs = released.map((changelog) => {
       const [old, replacement] = edits[changelog.path] ?? ["", ""];
@@ -168,13 +175,13 @@ describe("overlapContext", () => {
     const commits = firstParentCommits(git(dir, "log", "--first-parent", "--no-renames", "--name-only", "--format=@%H%x09%s", `v0.1.0..${watermark}`));
     const entryLog = git(dir, "log", "--first-parent", "--reverse", "--name-status", "--find-renames", "--format=@%H%x09%s", `v0.1.0..${watermark}`, "--", ".changelog", ".changeset");
     const textAt = (sha, path) => git(dir, "show", `${sha}:${path}`);
-    return { dir, input: { entryLog, textAt, commits, changelogs } };
+    return { dir, shas: { 6: six, 7: seven, 8: eight, 99: "9".repeat(40) }, input: { entryLog, textAt, commits, changelogs } };
   }
 
   it("lists, for each pull request, the earlier entries whose pull requests changed a file it changed, in full", () => {
-    const { dir, input } = history();
+    const { dir, shas, input } = history();
     try {
-      const { overlap } = overlapContext({ ...input, prs: [6, 7, 8, 99] });
+      const { overlap } = overlapContext({ ...input, prs: pulls(shas) });
       const [six, seven, eight, unknown] = overlap.map(({ text }) => text);
       // #2's entry, renamed by #4 and reworded by #5, is still #2's: #6 changed src/a.ts after it.
       // Matched in the Release commit's text, shown as the work tree reads it: the section's bullet count is unchanged.
@@ -186,9 +193,11 @@ describe("overlapContext", () => {
       // #7's entries are later than #6's: only #7 lists #6's, and the changeset's bullet in both packs' changelogs.
       expect(seven).toContain("## 1. CHANGELOG.md, 0.1.1 (2026-02-01), Added: from #6\n\nShared paths: `src/a.ts`\n\n- Rerail adds c.\n");
       expect(seven).toContain("## 2. CHANGELOG.md, 0.1.1 (2026-02-01), Changed: from #2\n");
-      // php's section gained a bullet in the work tree: the Release commit's text, and where to find it.
+      // Reworded, in a section that gained a bullet: the Release commit's text, and where to find it.
       expect(seven).toContain("## 3. packs/php/CHANGELOG.md, 0.1.1 (2026-02-01), Added: from #3\n\nShared paths: `src/b.ts`\n\n- `php-rule` flags x.\n\nA previous run may have edited this bullet: find it in `packs/php/CHANGELOG.md`.\n");
-      expect(seven).not.toContain("also flags y");
+      expect(seven).not.toContain("also flags z");
+      // The same bullet in js's changelog, unedited.
+      expect(seven).toMatch(/## 4\. packs\/js\/CHANGELOG\.md, 0\.1\.1 \(2026-02-01\), Added: from #3\n\nShared paths: `src\/b\.ts`\n\n- `php-rule` flags x\.\n(?!\nA previous)/u);
       expect(seven).toContain("## 4. packs/js/CHANGELOG.md, 0.1.1 (2026-02-01), Added: from #3\n");
       expect(seven).not.toContain("Rerail adds d.");
       // #8 shares only a doc, the changelogs and the entry folders' other files with #2: no overlap.
@@ -208,7 +217,9 @@ describe("overlapContext", () => {
       const { unmatched } = overlapContext({ ...input, prs: [] });
       expect(unmatched).toContain("## CHANGELOG.md, 0.1.1 (2026-02-01), under no type heading\n\n- A bullet written by hand.\n");
       expect(unmatched).toContain("## CHANGELOG.md, 0.1.1-next.1 (2026-01-05), Fixed\n\n- A release candidate's bullet nobody wrote a file for.\n");
-      expect(unmatched).toContain("## packs/php/CHANGELOG.md, 0.1.1 (2026-02-01), Changed\n\n- `php-old` now starts on save (was on commit).\n\nA previous run may have edited this bullet: find it in `packs/php/CHANGELOG.md`.\n");
+      // Unedited in a section whose count changed: paired by its text.
+      expect(unmatched).toContain("## packs/php/CHANGELOG.md, 0.1.1 (2026-02-01), Changed\n\n- `php-old` now starts on save (was on commit).\n");
+      expect(unmatched).not.toContain("may have edited");
       // A bullet a previous run reworded still matches its entry file: it is read in the Release commit's text.
       expect(unmatched).not.toContain("Walks under");
       expect(unmatched).not.toContain("Old.");
@@ -232,7 +243,7 @@ describe("overlapContext", () => {
       { path: "packs/php/CHANGELOG.md", pack: "@neralabs/php", until: null, text: "## 0.2.0 (d)\n\n### Fixed\n\n- Same words.\n" },
       { path: "packs/js/CHANGELOG.md", pack: "@neralabs/js", until: null, text: "## 0.2.0 (d)\n\n### Fixed\n\n- Same words.\n" },
     ].map(unedited);
-    const { overlap, unmatched } = overlapContext({ entryLog, textAt: (_, path) => texts[path] ?? null, commits, changelogs, prs: [9] });
+    const { overlap, unmatched } = overlapContext({ entryLog, textAt: (_, path) => texts[path] ?? null, commits, changelogs, prs: pulls({ 9: "p".repeat(40) }) });
     expect(overlap[0].text).toContain("## 1. CHANGELOG.md");
     expect(overlap[0].text).toContain("## 2. packs/php/CHANGELOG.md");
     expect(overlap[0].text).not.toContain("## 3.");
@@ -244,7 +255,7 @@ describe("overlapContext", () => {
     const run = (shared) => {
       const commits = [{ sha: "p".repeat(40), subject: "Touch (#9)", files: shared }, { sha: "e".repeat(40), subject: "Entry (#1)", files: [".changelog/fixed-x.md", ...shared] }];
       const changelogs = [{ path: "CHANGELOG.md", pack: null, until: null, text: "## 1.0.1 (unreleased)\n\n### Fixed\n\n- X.\n" }].map(unedited);
-      return overlapContext({ entryLog: `@${"e".repeat(40)}\tEntry (#1)\nA\t.changelog/fixed-x.md\n`, textAt: () => "X.\n", commits, changelogs, prs: [9] }).overlap[0].text;
+      return overlapContext({ entryLog: `@${"e".repeat(40)}\tEntry (#1)\nA\t.changelog/fixed-x.md\n`, textAt: () => "X.\n", commits, changelogs, prs: pulls({ 9: "p".repeat(40) }) }).overlap[0].text;
     };
     expect(run(quiet)).toMatch(/\n\nNone\.\n$/u);
     expect(run([...quiet, "src/a.ts", "package.json"])).toContain("Shared paths: `package.json`, `src/a.ts`\n");
@@ -256,7 +267,7 @@ describe("overlapContext", () => {
     const commits = [{ sha: "p".repeat(40), subject: "Touch (#9)", files: ["src/a.ts"] }, { sha: "e".repeat(40), subject: "Entry (#1)", files: ["src/a.ts"] }];
     const entryLog = `@${"e".repeat(40)}\tEntry (#1)\nA\t.changelog/fixed-x.md\n`;
     const text = "## 1.0.1 (2026-02-01)\n\n### Added\n\n- A.\n\n### Fixed\n\n- X.\n";
-    const shown = (edited) => overlapContext({ entryLog, textAt: () => "X.\n", commits, changelogs: [{ path: "CHANGELOG.md", pack: null, until: null, text, edited }], prs: [9] }).overlap[0].text;
+    const shown = (edited) => overlapContext({ entryLog, textAt: () => "X.\n", commits, changelogs: [{ path: "CHANGELOG.md", pack: null, until: null, text, edited }], prs: pulls({ 9: "p".repeat(40) }) }).overlap[0].text;
     // Retyped and reworded: the same section, the same count, the same position.
     expect(shown("## 1.0.1 (2026-02-01)\n\n### Added\n\n- A.\n\n### Changed\n\n- X, reworded.\n")).toContain("## 1. CHANGELOG.md, 1.0.1 (2026-02-01), Changed: from #1\n\nShared paths: `src/a.ts`\n\n- X, reworded.\n");
     // A bullet folded into another: the count changed.
@@ -265,11 +276,61 @@ describe("overlapContext", () => {
     expect(shown("")).toContain("- X.\n\nA previous run may have edited this bullet: find it in `CHANGELOG.md`.\n");
   });
 
+  it("pairs a bullet with the work tree's bullet of the same text or first sentence wherever a previous run moved it", () => {
+    const [one, two, pull] = ["e".repeat(40), "f".repeat(40), "p".repeat(40)];
+    const commits = [{ sha: pull, subject: "Touch (#9)", files: ["src/a.ts", "src/b.ts"] }, { sha: two, subject: "Two (#2)", files: ["src/b.ts", ".changelog/fixed-two.md"] }, { sha: one, subject: "One (#1)", files: ["src/a.ts", ".changelog/fixed-one.md"] }];
+    const entryLog = `@${one}\tOne (#1)\nA\t.changelog/fixed-one.md\n\n@${two}\tTwo (#2)\nA\t.changelog/fixed-two.md\n`;
+    const texts = { ".changelog/fixed-one.md": "One thing.\n", ".changelog/fixed-two.md": "Two thing.\n" };
+    const text = "## 1.0.1 (2026-02-01)\n\n### Fixed\n\n- One thing.\n- Two thing.\n";
+    const shown = (edited) => overlapContext({ entryLog, textAt: (_, path) => texts[path] ?? null, commits, changelogs: [{ path: "CHANGELOG.md", pack: null, until: null, text, edited }], prs: pulls({ 9: pull }) }).overlap[0].text;
+    // Retyped: #2's bullet moved above #1's, its words unchanged.
+    const retyped = shown("## 1.0.1 (2026-02-01)\n\n### Changed\n\n- Two thing.\n\n### Fixed\n\n- One thing.\n");
+    expect(retyped).toContain("## 1. CHANGELOG.md, 1.0.1 (2026-02-01), Fixed: from #1\n\nShared paths: `src/a.ts`\n\n- One thing.\n");
+    expect(retyped).toContain("## 2. CHANGELOG.md, 1.0.1 (2026-02-01), Changed: from #2\n\nShared paths: `src/b.ts`\n\n- Two thing.\n");
+    // Moved, a later sentence added: paired by its first sentence.
+    expect(shown("## 1.0.1 (2026-02-01)\n\n### Fixed\n\n- Two thing. Now more.\n- One thing.\n")).toContain("Fixed: from #2\n\nShared paths: `src/b.ts`\n\n- Two thing. Now more.\n");
+    // Reworded and moved: at its position stands another bullet, unchanged, so the note.
+    expect(shown("## 1.0.1 (2026-02-01)\n\n### Fixed\n\n- Two thing.\n- Uno thing.\n")).toContain("Fixed: from #1\n\nShared paths: `src/a.ts`\n\n- One thing.\n\nA previous run may have edited this bullet: find it in `CHANGELOG.md`.\n");
+    // Reworded in place: the bullet at its position.
+    expect(shown("## 1.0.1 (2026-02-01)\n\n### Fixed\n\n- Uno thing.\n- Two thing.\n")).toContain("Fixed: from #1\n\nShared paths: `src/a.ts`\n\n- Uno thing.\n");
+  });
+
+  it("ties an entry to each pull request that wrote a version of it, through a retype git sees as an add and a delete", () => {
+    const dir = mkdtempSync(join(tmpdir(), "release-prep-versions-"));
+    try {
+      git(dir, "init", "--quiet", "--initial-branch=main");
+      commit(dir, "Start", { "CHANGELOG.md": "# Changelog\n\n## 0.1.0 (2026-01-01)\n\n- Old.\n", "src/a.ts": "a\n", "src/b.ts": "b\n", "src/c.ts": "c\n" });
+      git(dir, "tag", "v0.1.0");
+      commit(dir, "Fix the walk (#2)", { ".changelog/fixed-walk.md": "Walks keep git's answer.\n", "src/a.ts": "a2\n" });
+      commit(dir, "Retype the walk entry (#4)", { ".changelog/fixed-walk.md": null, ".changelog/changed-walk.md": "Every walk below a checkout's top now keeps the answer git gives, even inside a linked worktree.\n" });
+      commit(dir, "Add one (#3)", { ".changelog/fixed-one.md": "One thing.\n", "src/c.ts": "c2\n" });
+      commit(dir, "Reword one (#5)", { ".changelog/fixed-one.md": "One thing, now with b.\n", "src/b.ts": "b2\n" });
+      const six = commit(dir, "Touch (#6)", { "src/a.ts": "a3\n", "src/b.ts": "b3\n", "src/c.ts": "c3\n" });
+      commit(dir, "Reword one again (#7)", { ".changelog/fixed-one.md": "One thing, now with b and d.\n", "src/b.ts": "b4\n" });
+      const watermark = git(dir, "rev-parse", "HEAD").trim();
+      const entryLog = git(dir, "log", "--first-parent", "--reverse", "--name-status", "--find-renames", "--format=@%H%x09%s", `v0.1.0..${watermark}`, "--", ".changelog", ".changeset");
+      // git logs #4's retype as an add and a delete, not a rename.
+      expect(entryLog).toMatch(/\nA\t\.changelog\/changed-walk\.md\nD\t\.changelog\/fixed-walk\.md\n/u);
+      const text = releaseChangelog(readFileSync(join(dir, "CHANGELOG.md"), "utf8"), "0.1.1", "2026-02-01", readChangelogEntries(dir)).text;
+      const commits = firstParentCommits(git(dir, "log", "--first-parent", "--no-renames", "--name-only", "--format=@%H%x09%s", `v0.1.0..${watermark}`));
+      const changelogs = [{ path: "CHANGELOG.md", pack: null, until: "0.1.0", text, edited: text }];
+      const { overlap, unmatched } = overlapContext({ entryLog, textAt: (sha, path) => git(dir, "show", `${sha}:${path}`), commits, changelogs, prs: pulls({ 6: six }) });
+      // #2's entry, retyped and reworded by #4, is still #2's.
+      expect(overlap[0].text).toContain("## 1. CHANGELOG.md, 0.1.1 (2026-02-01), Changed: from #2\n\nShared paths: `src/a.ts`\n");
+      // #3 wrote the entry and #5 reworded it, each with code #6 changed; #7's version is later than #6.
+      expect(overlap[0].text).toContain("## 2. CHANGELOG.md, 0.1.1 (2026-02-01), Fixed: from #3, #5\n\nShared paths: `src/b.ts`, `src/c.ts`\n\n- One thing, now with b and d.\n");
+      expect(overlap[0].text).not.toContain("#7");
+      expect(unmatched).toMatch(/\n\nNone\.\n$/u);
+    } finally {
+      removeFolderSync(dir);
+    }
+  });
+
   it("names the commit of an entry that no pull request merged", () => {
     const sha = "e".repeat(40);
     const commits = [{ sha: "p".repeat(40), subject: "Touch (#9)", files: ["src/a.ts"] }, { sha, subject: "Pushed straight to main", files: ["src/a.ts", ".changelog/fixed-x.md"] }];
     const changelogs = [{ path: "CHANGELOG.md", pack: null, until: null, text: "## 1.0.1 (unreleased)\n\n### Fixed\n\n- X.\n" }].map(unedited);
-    const { overlap } = overlapContext({ entryLog: `@${sha}\tPushed straight to main\nA\t.changelog/fixed-x.md\n`, textAt: () => "X.\n", commits, changelogs, prs: [9] });
+    const { overlap } = overlapContext({ entryLog: `@${sha}\tPushed straight to main\nA\t.changelog/fixed-x.md\n`, textAt: () => "X.\n", commits, changelogs, prs: pulls({ 9: "p".repeat(40) }) });
     expect(overlap[0].text).toContain("Fixed: from commit eeeeeeeeee\n");
   });
 });

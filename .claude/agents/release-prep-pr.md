@@ -64,8 +64,8 @@ settle, item `stale <n>: not reached`.
      never count; documentation and tests only when they ship with core. Entries from PRs merged after this one are not
      listed: their own check reads the code with this PR in it. A bullet a previous run may have edited is shown as the
      Release commit wrote it, with the file to find it in: judge it as it reads there now. Give each its own finding,
-     item `#<n>: earlier-entries <k>`, `k` its number there: `ok` with what you compared in the shared paths, `fixed`
-     when your edit fixes the bullet, or `needs-you`. A listed bullet with no finding counts as not checked.
+     item exactly `#<n>: earlier-entries <k>`, `k` its number there: `ok` with what you compared in the shared paths,
+     `fixed` when your edit fixes the bullet, or `needs-you`. A listed bullet with no finding counts as not checked.
    - Then scan the rest of the entries since stable, and the bullets `context/unmatched.md` lists (tied to no pull
      request, so no overlap names them), for one this PR made false or repeats. Give the scan one finding, item
      exactly `#<n>: earlier-entries`.

@@ -132,8 +132,10 @@ Each agent writes its two files and answers in one line, `wrote <n> findings, <m
      `#<n>: earlier-entries`), `docs`, `skills-and-slash-commands`, `npm-pages` and `scrub` (`lead-impact` is not
      required). An `entry-stale-<n>` agent's items are `stale <n>: <check>`, checked the same way (item `stale <n>`).
    - In a PR batch, for each PR with no `not reached` finding, each bullet its `<out>/context/overlap/<n>.md` lists
-     with no finding `#<n>: earlier-entries <k>` (item `#<n>: earlier-entries <k>`). Grep `^## [0-9]+\.` in that file:
-     one heading `## <k>.` per bullet; a file that says "None." lists none.
+     with no finding whose item is exactly `#<n>: earlier-entries <k>` (item `#<n>: earlier-entries <k>`): an item
+     for bullet 1 is not one for bullet 10. Grep `^## [0-9]+\.` in that file: one heading `## <k>.` per bullet; a
+     file that says "None." lists none. A missing file means none of the PR's earlier entries were checked: item
+     `#<n>: earlier-entries`, evidence "not checked: the plan step wrote no context/overlap/<n>.md".
    - Each stale file named in its prompt with no `stale <n>` finding (item `stale <n>`).
    - A docs or checklist agent cut short: its item (`docs`, or the checklist label with its range), evidence that its
      findings cover only part of it.
