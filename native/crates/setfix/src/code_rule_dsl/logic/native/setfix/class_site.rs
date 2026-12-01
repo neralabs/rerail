@@ -529,6 +529,13 @@ impl<'a> Grows<'a> {
         if self.rel.view.as_ref().is_some_and(|v| v.src.made_on_lookup()) {
             return None;
         }
+        // A key on a column the source reads its rows by their own id in (a node's facts by the node, `reads_own`) is
+        // read by the walk a node at a time or in batches (`kinds::OwnRead`), never an index of every row: grown, it
+        // hashed the rows a whole read gives, which a lookup's key need not match (a Vue file's guest documents' nodes:
+        // `no-mutating-props` and `no-unused-refs` found nothing where the walk finds their rows).
+        if self.rel.view.as_ref().is_some_and(|v| self.ix.cols.iter().any(|&c| super::reads_own(v, c))) {
+            return None;
+        }
         let asked = self.asked.get() + n as u64;
         self.asked.set(asked);
         if asked * GROW_AT < self.rel.len() as u64 {
