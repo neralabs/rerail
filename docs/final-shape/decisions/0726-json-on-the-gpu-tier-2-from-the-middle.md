@@ -914,6 +914,22 @@ tree): a run of `L` levels read the runs and nodes before it `L` times over, and
 
 Ordinary JSON is shallow, so the lookups were a small part of its Part 2b.
 
+### 27. Part 2b's stores staged per SIMD group: built, measured, not taken (2026-12-01)
+
+A SIMD group's lanes write runs of rows about 33 apart, so each store instruction of the group reaches as many lines
+as lanes. Built: each group's rows of its nodes (1,024 from its first run's first node) written into threadgroup
+memory, 16 bits a cell (the byte and a written bit, a cell being written once), then stored together, a lane a row;
+a cell outside the stage stored at once, and a group storing only the cells it wrote. The tape was the serial one.
+
+| Part 2b at 200 MB | without | stage of 1,024 rows (8 KB) | of 256 (2 KB) |
+|---|---|---|---|
+| M5 | 45.4 ms | 66.5 | 55.2 |
+| GB10 | 76.8 | 74.3 | — |
+
+The scattered stores are not what bounds Part 2b: on the M5 the stage costs more than it saves even when it holds
+a quarter of the rows (its test at every store, the threadgroup memory a group holds), and on the GB10 it saves 3%.
+Not taken.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
