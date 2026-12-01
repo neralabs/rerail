@@ -1624,7 +1624,8 @@ impl P {
             }
         }
     }
-    /// An element's `with M` and `without M`, after its choices of kinds and words.
+    /// An element's `with M` and `without M`, after its choices of kinds and words, or after a `~` of them (a run's:
+    /// `(~(A | B) without M)*`, each other token without `M`).
     fn with_marks(&mut self, mut c: Vec<TokenElem>) -> R<Vec<TokenElem>> {
         let plain = |x: &TokenElem| matches!(x, TokenElem::Kind(_) | TokenElem::Word(_) | TokenElem::Without(_) | TokenElem::With(_));
         loop {

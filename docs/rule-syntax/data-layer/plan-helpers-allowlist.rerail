@@ -110,9 +110,9 @@ pha_latest(e, v) :- pha_asked(e), kind(e, "identifier"), text(e, x), docof(e, d)
 // ---- 2. callsites -----------------------------------------------------------------------------------------------
 // pha_module(d, m): the linter's module name for a path: from the first `impl` directory on, else after the first
 // `api`, else from the first layer package (l1234_x), else the whole path. "a/impl/b/c.py" gives "impl.b.c".
-.decl pha_module(d: number, m: symbol)
+.decl pha_module(d: doc, m: symbol)
 pha_module(d, @replace_all(m, "/", ".")) :- doc(d, _, _), r = min r2 : { pha_module_by(d, r2, _) }, pha_module_by(d, r, m).
-.decl pha_module_by(d: number, rank: number, m: symbol)
+.decl pha_module_by(d: doc, rank: number, m: symbol)
 pha_module_by(d, 0, m) :- doc(d, p, _), match("(?:.*?/)?(?<m>impl(/.*)?)\\.py", p).
 pha_module_by(d, 1, m) :- doc(d, p, _), match("(?:.*?/)?api/(?<m>.*)\\.py", p).
 pha_module_by(d, 2, m) :- doc(d, p, _), match("(?:.*?/)?(?<m>l[0-9]{4}_.*)\\.py", p).
@@ -158,6 +158,6 @@ pha_finding(t, cat("lazy terminal ", h, " assigned to eager alias")) :- assign_v
 PHA001(n, c) :- pha_finding(n, c), !pha_allowed(n).
 
 // PHA000: the allowlist in the linter no longer matches its signature. It replaces every other finding.
-.violation PHA000(at: loc) "Plan helper allowlist signature verification failed."
+.violation PHA000(at: node) "Plan helper allowlist signature verification failed."
 PHA000(@place("scripts/lint_plan_helpers_allowlist.py", 1)) :- !allow_status("plan_helpers", "valid").
 .gate PHA000

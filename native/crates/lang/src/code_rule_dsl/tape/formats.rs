@@ -73,7 +73,7 @@ impl Format {
 impl Drop for TreeOps {
     fn drop(&mut self) {
         // SAFETY: taken once, here, and not used after.
-        unsafe { std::mem::ManuallyDrop::take(&mut self.w) }.give_back();
+        machine_writers().give(unsafe { std::mem::ManuallyDrop::take(&mut self.w) });
     }
 }
 
@@ -119,11 +119,18 @@ impl Code {
     }
 }
 
+/// The machine's format 16 writers not in use (decision 0442), which every parse of the run takes its writer from.
+fn machine_writers() -> Arc<rerail_tape_format::Writers> {
+    rerail_prof::code_rule_dsl::logic::profile::machine::<rerail_tape_format::Writers>()
+}
+
 /// The run's format 16 target for `language`, its lines ending at `terminators` (its ecosystem's, decision 0612), each
 /// of the parser's keys numbered in the language's table through its code (`number`).
 fn sixteen(language: GrammarDialect, terminators: crate::code_rule_dsl::lines::Terminators, number: impl Fn(&'static Lang, u32) -> Option<u32> + Send + Sync + 'static) -> Result<rerail_tape_format::Sixteen, String> {
     let (lang, tag, z) = run_16(language)?;
-    Ok(rerail_tape_format::Sixteen { lang, terminators, tag, z, blocks: true, number: Arc::new(move |key| number(lang, key)), rooms: super::placed::rooms(), sha256: None })
+    // The machine's writers (decision 0442): one made a parse worker, given back at each tape's finish.
+    let writers = Some(machine_writers());
+    Ok(rerail_tape_format::Sixteen { lang, terminators, tag, z, blocks: true, number: Arc::new(move |key| number(lang, key)), writers, sha256: None, rooms: super::placed::rooms() })
 }
 
 /// The language's format 16 table, its tag and whether the run stores 16z; `Err` for a language with no tape tag or
@@ -139,7 +146,7 @@ pub fn run_16(language: GrammarDialect) -> Result<(&'static Lang, u8, bool), Str
 /// table lacks, or a node past format 16's bounds, makes `finish` an error.
 pub(super) struct TreeOps {
     lang: &'static Lang,
-    /// The thread's writer (`SPARE`), its parts' buffers kept from the documents before: given back when done.
+    /// The machine's writer (`Writers`), its parts' buffers kept from the documents before: given back when done.
     w: std::mem::ManuallyDrop<f16::Writer>,
     /// The open nodes' ends.
     ends: Vec<u32>,
@@ -160,10 +167,11 @@ impl TreeOps {
     pub(super) fn of_run_as(language: GrammarDialect, source: &[u8], nodes: usize, packed: bool) -> Result<Self, String> {
         let (lang, tag, z) = run_16(language)?;
         let z = z && packed;
-        // The thread's writer, used again: its parts are a document's working memory (about 20 buffers), and a new
+        // The machine's writer, used again: its parts are a document's working memory (about 20 buffers), and a new
         // writer a document made them each again (1.14 M arrays, 14,091 GB·s on cold PostHog). Its tape is the
         // document's own (`finish` takes it out), written in the run's rooms (decision 0353 row 17).
-        let w = f16::Writer::reused_in(super::placed::rooms(), &f16::Document::new(lang, source, tag, z, true, nodes), crate::code_rule_dsl::lines::terminators(language));
+        let mut w = rerail_tape_format::Writers::take_for(Some(&machine_writers()), super::placed::rooms());
+        w.begin(&f16::Document { lang, source, tag, z, blocks: true, nodes, sha256: None }, crate::code_rule_dsl::lines::terminators(language));
         Ok(TreeOps { lang, w: std::mem::ManuallyDrop::new(w), ends: Vec::with_capacity(64), numbers: Default::default(), aliases: Vec::new(), bad: None })
     }
 

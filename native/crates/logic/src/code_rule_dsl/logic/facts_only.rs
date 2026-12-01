@@ -41,6 +41,8 @@ const FACT_STORE: &[&str] = &[
     // bookkeeping its capacity check reads in one row, as `store_state` is.
     "store_bytes",
     "guest_keys",
+    // The sum of the bytes of the files the rows above and the kept facts' name (the disk budget's, kept by triggers).
+    "store_bytes",
     "push_pending",
     "rows",
     "git_alias",
@@ -286,6 +288,18 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/rr.rs", "NODES"),
     // `core_names` less 0174's on-request relations: a set of the engine's own, as `CORE`, the same for every run.
     ("code_rule_dsl/logic/rr.rs", "SHAPE"),
+    // The kind set rules (0701 §5.1): a program of the engine's own files, lowered once, as `CORE`, the same for
+    // every run.
+    ("code_rule_dsl/logic/rr.rs", "RULES"),
+    // A thread's connection for rules passes (0701 §5.1): scratch, its inputs bound and its relations forgotten
+    // within each run, nothing kept from one run for another.
+    ("code_rule_dsl/logic/plan/corpus/preparation/rules_pass.rs", "ENGINE"),
+    // The frame keys of the run under way (`reuse::Naming`), bound to the run's context for its manifest to name: the
+    // run's own, gone with it, nothing kept for another.
+    ("code_rule_dsl/logic/plan/corpus/reuse.rs", "RunFrame"),
+    // The profiler's labels of the system's dispatch queues by thread port (macOS), noted as it samples: a measurement's,
+    // never a result.
+    ("code_rule_dsl/logic/profile.rs", "QUEUE_LABELS"),
     // The library images shipped beside the executable (0264), read once: an input, as `CORE`'s core.rerail, no result.
     ("code_rule_dsl/logic/rr/images.rs", "SHIPPED"),
     // The rule files' entries a thread read before its run (0275), taken by the run's manifest: a queue.
@@ -488,8 +502,7 @@ fn every_table_is_facts_or_listed() {
     for t in FACT_STORE.iter().chain(SCRATCH).chain(NOT_YET_TABLES.iter().map(|t| &t.0)) {
         assert!(seen.insert(*t), "{t} is in two lists");
     }
-    // At its pin, 0, the list can only grow: so it is equal to the pin.
-    assert_eq!(NOT_YET_TABLES.len(), NOT_YET_TABLES_PIN, "a cache table added to the list, pinned at {NOT_YET_TABLES_PIN} (it may only shrink)");
+    assert_eq!(NOT_YET_TABLES.len(), NOT_YET_TABLES_PIN, "a cache table moved or added (the list may only shrink): its pin is {NOT_YET_TABLES_PIN}, the list {}", NOT_YET_TABLES.len());
 }
 
 #[test]
@@ -501,6 +514,5 @@ fn every_kept_map_is_state_or_listed() {
     assert!(new.is_empty(), "maps in no list of decision 0104 (a result kept for later use is facts, not a map of its own):\n{}", new.join("\n"));
     let gone: Vec<String> = listed.difference(&found).map(|(f, s)| format!("{f}\t{s}")).collect();
     assert!(gone.is_empty(), "listed maps no longer there (cut them from the list, and lower the pin if moved):\n{}", gone.join("\n"));
-    // At its pin, 0, the list can only grow: so it is equal to the pin.
-    assert_eq!(NOT_YET_MAPS.len(), NOT_YET_MAPS_PIN, "a cache map added to the list, pinned at {NOT_YET_MAPS_PIN} (it may only shrink)");
+    assert_eq!(NOT_YET_MAPS.len(), NOT_YET_MAPS_PIN, "a cache map moved or added (the list may only shrink): its pin is {NOT_YET_MAPS_PIN}, the list {}", NOT_YET_MAPS.len());
 }

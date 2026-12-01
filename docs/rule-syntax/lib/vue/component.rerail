@@ -44,11 +44,11 @@ vscript(p, s) :- kind(se, "script_element"), child(se, raw, _), kind(raw, "raw_t
 .decl vscript_setup(t: node)  // a start tag with a `setup` attribute: <script setup lang="ts">
 vscript_setup(t) :- kind(t, "start_tag"), child(t, a, _), kind(a, "attribute"), child(a, n, 0),
     kind(n, "attribute_name"), text(n, "setup").
-.decl vsetup_doc(d: number)  // file d has a <script setup>
+.decl vsetup_doc(d: doc)  // file d has a <script setup>
 vsetup_doc(d) :- kind(se, "script_element"), child(se, t, 0), vscript_setup(t), docof(se, d).
 .decl vin_setup(n: node)  // n is code of <script setup>
 vin_setup(n) :- vscript(p, "true"), within(n, p).
-.decl vscript_root(p: node, d: number)
+.decl vscript_root(p: node, d: doc)
 vscript_root(p, d) :- vscript(p, _), docof(p, d).
 .context script of vue roots vscript_root exports vcomp
 .from vue vscript, vsetup_doc for script
@@ -60,8 +60,8 @@ vcomp(o) :- kind(e, "export_statement"), field(e, "value", w), deparen(w, o), ki
 vcomp(o) :- kind(c, "call_expression"), vdefiner(c), vlast_arg(c, o).
 vcomp(o) :- kind(c, "new_expression"), field(c, "constructor", f), text(f, "Vue"), call_arg(c, a, 0), vskip_as(a, o),
     kind(o, "object").
-vcomp(o) :- kind(o, "object"), vin_script(o), line(o, l), comment(k, s), contains("@vue/component", s),
-    end_line(k, l - 1), docof(k, d), docof(o, d).
+vcomp(o) :- kind(o, "object"), vin_script(o), node_line_number(o, l), comment(k, s), contains("@vue/component", s),
+    node_end_line_number(k, lk), lk = l - 1, docof(k, d), docof(o, d).
 .decl vin_script(n: node)
 vin_script(n) :- vscript(p, _), within(n, p).
 // vunwrap(e, x): e without parentheses and TypeScript's `as` / `satisfies`: export default {} as Component.
@@ -207,7 +207,7 @@ vprop_name(c, x, k) :- vprops_call(c), field(c, "type_arguments", ta), child(ta,
     field(m, "name", k), key_static(k, x).
 // vprops_type(f, y, body): document f's script declares type y with members body. By document: a type of another
 // file's is not this file's (decision 0677).
-.decl vprops_type(f: number, y: symbol, body: node)
+.decl vprops_type(f: doc, y: symbol, body: node)
 vprops_type(f, y, b) :- kind(i, "interface_declaration"), vin_script(i), field(i, "name", n), text(n, y),
     field(i, "body", b), docof(i, f).
 vprops_type(f, y, b) :- kind(i, "type_alias_declaration"), vin_script(i), field(i, "name", n), text(n, y),

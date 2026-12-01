@@ -352,6 +352,8 @@ fn arithmetic(r: &Rels) -> Vec<Case> {
                 v.push(case("arith", "ii", format!("pos {a} v0 v1\nfunc {op} v2 i:{k} v0\nhead v2 v1"), true));
             }
         }
+        // After a semi-join (a stage of no program): the calls and the filter after them one stage of their own.
+        v.push(case("arith", "ii", format!("pos {a} v0 v1\npos {a} v0 v1\nfunc rr_add v2 v0 v1\nfunc rr_sub v3 v1 i:2\nlt v0 v2\nhead v0 v3"), true));
         // Chains of them, and a value bound twice.
         v.push(case("arith", "ii", format!("pos {a} v0 v1\nfunc rr_add v2 v0 v1\nfunc rr_mul v3 v2 v2\nfunc mod v4 v3 i:7\nhead v0 v4"), true));
         v.push(case("arith", "ii", format!("pos {a} v0 v1\nfunc rr_sub v2 v0 v1\nfunc rr_div v3 v0 v2\nfunc rr_max v4 v3 i:-3\nhead v4 v1"), true));
@@ -869,6 +871,9 @@ fn parity_row_texts_past_the_arena() {
     assert!(report.arena_reruns == 0 && report.reruns == 0 && report.remaps >= 1, "the arena grown in place: {report:?}");
     assert!(crows.len() > 10_000, "{} rows", crows.len());
     assert_eq!(drows, crows, "the device's rows are the CPU's");
-    assert_eq!(dcounts, ccounts);
+    // Each counts by its own plan where it walks steps as one (`plan_unwalked`): compared as the parity cases are.
+    if let Err(e) = super::tests::counts_agree(&ccounts.0, &dcounts.0, &ccounts.1, &ccounts.2) {
+        panic!("{e}");
+    }
 }
 

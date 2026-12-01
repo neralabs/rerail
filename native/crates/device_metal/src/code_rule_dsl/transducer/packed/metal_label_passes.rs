@@ -2302,13 +2302,14 @@ impl Runner<'_> {
         Ok(self.stacks.as_ref().expect("stacks").buffer().clone())
     }
 
-    /// The batch's chunk block, as kernels read documents (their `chunk` row; a stand-in for none).
+    /// The batch's table of bases, as kernels read documents (their `chunk` row, decision 0740; a stand-in for none).
     fn block(&self) -> &Buffer {
-        self.tapes.table.block.as_ref().map_or(self.flags.buffer(), |block| block.device_buffer())
+        self.tapes.table.chunk().unwrap_or(self.flags.buffer())
     }
 
-    /// A launch of `kernel` in the run's command, as `label`, with the block at its `chunk` row where it has one
-    /// (`LabelKernel`), and the batch's slabs and 16z cache as slots where the kernel reads views (decision 0749).
+    /// A launch of `kernel` in the run's command, as `label`, with the table of bases at its `chunk` row where it has
+    /// one (`LabelKernel`). What the batch's reads reach through it is made resident: every slab its documents lie in
+    /// (read; decision 0740, 0471) and the 16z documents' cache.
     fn launch(&mut self, kernel: &LabelKernel, label: &str) -> lane::Launch<'_> {
         let block = self.block().clone();
         crate::code_rule_dsl::prof::count("gpu.encoders", 1);
@@ -2318,8 +2319,11 @@ impl Runner<'_> {
         if let Some(slot) = kernel.chunk {
             launch = launch.slot(slot, &block, 0);
         }
-        if kernel.kernel.get_argument_info().iter().any(|a| a.name == "slab0") {
-            launch = launch.slabs(&self.tapes.table.bound());
+        for slab in self.tapes.table.reads() {
+            launch = launch.uses_read(slab.device_buffer());
+        }
+        if let Some(cache) = self.tapes.table.cache() {
+            launch = launch.uses(cache);
         }
         launch
     }
@@ -2337,7 +2341,7 @@ impl Runner<'_> {
         crate::code_rule_dsl::prof::count("gpu.commits", 1);
         // A 16z block that found no room in the batch's cache read its dead entry: the batch goes back to the wave,
         // to be split, before any of its results is read.
-        if let Some(cache) = &self.tapes.table.cache
+        if let Some(cache) = self.tapes.table.cache()
             && rerail_metal::slabs::zcache_failed(cache) > 0
         {
             return Err(capacity());
@@ -2811,27 +2815,15 @@ impl Runner<'_> {
             // Lanes times states is the arena: one over the buffer budget runs again with fewer states.
             let acquire = || crate::code_rule_dsl::prof::time("size.lease", || MetalWorkspaceLease::acquire(totals, scheduler_bytes, output_bytes, tasks));
             let mut lease = match acquire() {
-                // Not room now: admitted as a stratum's tables are (Q203, Q203), its need in bytes, waiting for what
-                // threads that go on hold to come back while waiting is worth it; its buffers are then drawn from the
-                // reservation. Refused, the run goes on with fewer states (`run_batch`), then the wave splits.
+                // Not room now: admitted as a stratum's tables are (Q203), its need in bytes (it fits, or the run ends
+                // with the memory it needs); its buffers are then drawn from the reservation.
                 Err(Error::BackendCapacity) => {
                     let bytes = MetalWorkspace::bytes_for(totals, scheduler_bytes, output_bytes, tasks);
-                    match rerail_accel::gpu::shared::admit(bytes, crate::code_rule_dsl::logic::plan::placement::admission_patience(self.nodes as f64)) {
-                        Ok(admitted) => {
-                            crate::code_rule_dsl::prof::count("wave.admitted", 1);
-                            if admitted.waited > 0.0 {
-                                crate::code_rule_dsl::prof::count("wave.admission_waits", 1);
-                            }
-                            let lease = acquire();
-                            drop(admitted);
-                            lease
-                        }
-                        Err(why) => {
-                            crate::code_rule_dsl::prof::count("wave.admission_refused", 1);
-                            crate::code_rule_dsl::logic::profile::decision("a matcher wave's workspace not admitted (Q203)", || format!("{} MB: {why}", bytes >> 20));
-                            Err(Error::BackendCapacity)
-                        }
-                    }
+                    let admitted = rerail_accel::gpu::shared::admit(bytes);
+                    crate::code_rule_dsl::prof::count("wave.admitted", 1);
+                    let lease = acquire();
+                    drop(admitted);
+                    lease
                 }
                 got => got,
             }
@@ -3349,20 +3341,25 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// The interpreter's buffers for a prepared batch, in `run_batch`'s order: over resident tapes, the document table
-    /// at `files`; the documents are read in the slabs the launch binds as slots (`launch`, decision 0749).
+    /// The interpreter's buffers for a prepared batch, in `run_batch`'s order: over resident
+    /// tapes, the document table at `files` and the table of bases at `nodes` (decision 0740), which the kernel reads
+    /// (`RERAIL_RESIDENT`; `children`, `source` and `lineStarts` bind it too, unread).
     fn bound(&self, prepared: &Prepared) -> Vec<Buffer> {
         let lease = &self.workspace.as_ref().expect("a workspace").lease;
         let tapes = &self.tapes;
+        let block = self.block();
         let program_buffers = &prepared.program;
-        // The documents' tapes, sources and line starts are read in the slabs by their views (decision 0749).
+        // The table of bases at `nodes`, where the kernel reads it; the other three are unread there.
+        let (files, nodes, children, source, lines) = (tapes.docs.buffer(), block, block, block, block);
         [
             prepared.tasks.buffer(),
             prepared.header.buffer(),
-            tapes.docs.buffer(),
+            files,
+            nodes,
             program_buffers.programs.buffer(),
             program_buffers.words.buffer(),
             program_buffers.longs.buffer(),
+            children,
             tapes.supertypes.buffer(),
             lease.pending.buffer(),
             lease.captures.buffer(),
@@ -3381,7 +3378,9 @@ impl Runner<'_> {
             program_buffers.assertions.buffer(),
             program_buffers.assertion_data.buffer(),
             program_buffers.string_bytes.buffer(),
+            source,
             lease.value_states.buffer(),
+            lines,
             lease.final_captures.buffer(),
             lease.output_storage.buffer(),
         ]
@@ -3398,10 +3397,6 @@ impl Runner<'_> {
         let lanes = prepared.lanes.len() as u64;
         self.stage(key)?;
         let prepared = self.prepared.get(&key).and_then(Option::as_ref).expect("prepared");
-        // `label_sweep` binds four slots (`UKL_SLABS4`), as `run_batch`.
-        if self.tapes.table.bound().len() > super::metal_program_backend::BATCH_SLOTS {
-            return Err(capacity());
-        }
         let buffers = self.bound(prepared);
         // The round, and its changed flag cleared, in the prefix after the labels.
         let at = 4 * (2 + self.plan_labels * self.words) as u64;
@@ -3899,10 +3894,6 @@ impl Runner<'_> {
         let lanes_count = prepared.lanes.len();
         self.stage(level)?;
         let prepared = self.prepared.get(&level).and_then(Option::as_ref).expect("prepared");
-        // `run_batch` binds four slots (`UKL_SLABS4`): a batch over more is split.
-        if self.tapes.table.bound().len() > super::metal_program_backend::BATCH_SLOTS {
-            return Err(capacity());
-        }
         let buffers = self.bound(prepared);
         crate::code_rule_dsl::prof::count(concat!("kernel.", "Rerail label pass programs"), 1);
         let kernel = LabelKernel { kernel: self.engine.kernel().clone(), chunk: None, stats: None, spill: [None; 3], queue: None };

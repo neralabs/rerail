@@ -32,30 +32,30 @@
 .decl npm_ignored(path: symbol)
 .input npm_ignored
 
-.decl pkg_file(d: number, dir: symbol, rel: symbol)
+.decl pkg_file(d: doc, dir: symbol, rel: symbol)
 pkg_file(d, "", f) :- doc(d, f, _), package_for(f, "").
 pkg_file(d, dir, substr(f, strlen(dir) + 1, strlen(f) - strlen(dir) - 1)) :- doc(d, f, _), package_for(f, dir),
     dir != "".
 
 // pkg_bin_target(dir, b): `"bin": "./cli.js"` or `"bin": { "x": "./cli.js" }` in dir/package.json, resolved:
 // dir/cli.js.
-.decl pkg_bin_target(dir: symbol, b: symbol)
+.decl pkg_bin_target(dir: symbol, b: symbol) staged
 pkg_bin_target(dir, @join(dir, v)) :- package_field(dir, "bin", v).
 pkg_bin_target(dir, @join(dir, v)) :- package_field(dir, k, v), match("bin/[^/]+", k).
-.decl pkg_bin_file(d: number)
+.decl pkg_bin_file(d: doc)
 pkg_bin_file(d) :- doc(d, f, _), package_for(f, dir), pkg_bin_target(dir, b),
     (f = b ; f = cat(b, ".js") ; f = cat(b, "/index") ; f = cat(b, "/index.js")).
 
 // A `#!` line counts only with a line break after it (the plugin's /^(#!.+?)?(\r)?\n/): text follows it.
-.decl src_shebang(d: number, t: symbol)
+.decl src_shebang(d: doc, t: symbol)
 src_shebang(d, t) :- node(d, h, "hash_bang_line", _, e), node(d, _, "program", _, pe), pe > e, text(h, t).
-.decl src_bom(d: number)
+.decl src_bom(d: doc)
 // The grammar reads a `#!` line only at the very start of the text, so only a byte order mark can stand before it.
-src_bom(d) :- kind(h, "hash_bang_line"), col(h, c), c > 0, docof(h, d).
-.decl src_env_shebang(d: number)
+src_bom(d) :- kind(h, "hash_bang_line"), node_start_column(h, c), c > 0, docof(h, d).
+.decl src_env_shebang(d: doc)
 src_env_shebang(d) :- src_shebang(d, t), prefix("#!/usr/bin/env", t).
 
-.decl program_start(d: number, at: loc)
+.decl program_start(d: doc, at: node)
 // Its first token starts its first child that is code (not a comment or the `#!` line).
 program_start(d, c) :- kind(p, "program"), docof(p, d), child(p, c, i), program_code(c),
     i = min j : { child(p, x, j), program_code(x) }.
@@ -66,10 +66,10 @@ program_code(c) :- child(p, c, _), kind(p, "program"), !kind(c, "comment"), !kin
 // pkg_listed(d, opt). gitignore's rules: the last pattern that matches wins, and `!p` re-includes; a pattern with a
 // `/` before its end is anchored at the package root (a leading `/` only anchors), any other matches at any depth;
 // a trailing `/` matches directories only; a matched directory covers everything in it, which no `!` below undoes.
-.decl pkg_listed(d: number, opt: symbol)
+.decl pkg_listed(d: doc, opt: symbol)
 pkg_listed(d, o) :- pkg_file(d, _, rel), gi_on(d, o, rel).
 pkg_listed(d, o) :- pkg_file(d, _, rel), gi_on(d, o, a), prefix(cat(a, "/"), rel).
-.decl gi_path(d: number, o: symbol, p: symbol, dir: number)  // d's path and its directories, for option o
+.decl gi_path(d: doc, o: symbol, p: symbol, dir: number)  // d's path and its directories, for option o
 gi_path(d, o, rel, 0) :- pkg_file(d, _, rel), option_item(o, _, _), gi_option(o).
 gi_path(d, o, a, 1) :- gi_path(d, o, p, _), match("(?<a>.+)/[^/]+", p).
 .decl gi_option(o: symbol)
@@ -87,8 +87,8 @@ gi_dir(r, 0, r) :- gi_neg(_, _, r), !suffix("/", r).
 gi_anchor(r, 1, substr(r, 1, strlen(r) - 1)) :- gi_dir(_, _, r), prefix("/", r).
 gi_anchor(r, 1, r) :- gi_dir(_, _, r), !prefix("/", r), contains("/", r).
 gi_anchor(r, 0, r) :- gi_dir(_, _, r), !contains("/", r).
-.decl gi_hit(d: number, o: symbol, p: symbol, i: number, neg: number)
+.decl gi_hit(d: doc, o: symbol, p: symbol, i: number, neg: number)
 gi_hit(d, o, p, i, n) :- gi_path(d, o, p, dir), gi_pat(o, i, n, b, an, dn), (dn = 0 ; dir = 1),
     (glob(b, p) ; an = 0, glob(cat("**/", b), p)).
-.decl gi_on(d: number, o: symbol, p: symbol)  // the last pattern matching p is not a `!`
+.decl gi_on(d: doc, o: symbol, p: symbol)  // the last pattern matching p is not a `!`
 gi_on(d, o, p) :- gi_hit(d, o, p, i, 0), i = max j : { gi_hit(d, o, p, j, _) }.

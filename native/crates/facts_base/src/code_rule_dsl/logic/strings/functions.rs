@@ -31,6 +31,9 @@ use Kind::{Number, Text};
 const FUNCTIONS: &[(&str, &[Kind], Kind)] = &[
     ("qname", &[Text, Text], Text),
     ("pkg_up", &[Text, Number], Text),
+    // t17's `@join_nonempty(sep, a, b)`: `a` and `b` joined with `sep`, an empty one left out (more parts fold,
+    // `rr::lower`).
+    ("join_nonempty", &[Text, Text, Text], Text),
     ("head", &[Text], Text),
     ("dir", &[Text], Text),
     ("join", &[Text, Text], Text),
@@ -136,6 +139,23 @@ const FUNCTIONS: &[(&str, &[Kind], Kind)] = &[
     // A node's string literal's content (the syntax table's `LongTexts::str_any`): `str`'s answer (decisions 0174,
     // 0353 step 3).
     ("rr_node_str", &[Number], Text),
+    // A node's structural digest's 64 hex digits (the syntax table's `LongTexts::digest_hex`), read in its document's
+    // hashes: `@tree_digest_hex(n)`, for a key or a signature over the digest's text; `@tree_digest(n)` is its 64-bit
+    // value, a number.
+    ("tree_digest_hex", &[Number], Text),
+    // The length in characters of a node's, token's or span's text (the syntax table's `LongTexts::text_len`), counted
+    // in its source: `@text_len(n)`, strlen of its text with no text made.
+    ("text_len", &[Number], Number),
+    // How many spaces, tabs and form feeds a node's, token's or span's text starts with (`LongTexts::indent`), counted
+    // in its source: `@indent(n)`.
+    ("indent", &[Number], Number),
+    // Node paths (decision 0722, the syntax table's `Batch::node_path`): a node's name across files, its granule's key
+    // atom in the high 32 bits and its steps below; the node a path names in its document; its granule's own path.
+    ("node_path", &[Number], Number),
+    ("path_node", &[Number], Number),
+    ("path_unit", &[Number], Number),
+    ("path_spelling", &[Number], Text),
+    ("path_file", &[Number], Text),
     // `core.rerail`'s per-node values of a node (the syntax table's `LongTexts::core_read`), each read where a rule binds
     // the node instead of a row a node (decision 0353 step 3): `name`, `comment`, `strprefix`.
     ("rr_node_name", &[Number], Text),
@@ -190,6 +210,8 @@ pub fn catalogue(f: &str, n: usize) -> Option<(&'static str, bool)> {
         ("char", 1) => ("sql_char", false),
         ("substr_bytes", 3) => ("sql_substr_bytes", false),
         ("rx_matches", 2) => ("rx", false),
+        // `@drop_components(q, k)`: `q` without its last `k` dotted parts, `pkg_up`'s meaning.
+        ("drop_components", 2) => ("pkg_up", false),
         _ => return None,
     })
 }
@@ -340,6 +362,11 @@ pub fn eval(name: &str, text: &[&str], numbers: &[i64]) -> Value {
     let out = match name {
         "qname" => Some(format!("{}#{}", t(0), t(1))),
         "pkg_up" => Some(pkg_up(t(0), numbers[0])),
+        "join_nonempty" => Some(match (t(1).is_empty(), t(2).is_empty()) {
+            (true, _) => t(2).to_owned(),
+            (_, true) => t(1).to_owned(),
+            _ => format!("{}{}{}", t(1), t(0), t(2)),
+        }),
         "head" => Some(t(0).split('.').next().unwrap_or("").to_owned()),
         "str_between" => t(0).strip_prefix(t(1)).and_then(|rest| rest.strip_suffix(t(2))).map(str::to_owned),
         "dir" => Some(t(0).rsplit_once('/').map_or("", |(d, _)| d).to_owned()),

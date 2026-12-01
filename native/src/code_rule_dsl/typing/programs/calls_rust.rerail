@@ -92,15 +92,15 @@ rs_same(n, c + 1) :- child(p, n, _), node(_, p, _, b, e), node(_, n, _, b, e), r
 modn(r, q) :- node(d, r, "source_file", _, _), doc(d, _, q).
 modn(m, @dot(q, x)) :- kind(m, "mod_item"), field(m, "body", _), nm(m, x), nearest(m, p, modk), modn(p, q).
 // modq(q): q is a module of the crate.
-.decl modq(q: symbol)
+.decl modq(q: symbol) staged
 modq(q) :- modn(m, q).
 // `mod x;` in module p names the file module `<p>.x`; an inline `mod x { }` is its own.
-.decl moddecl(p: symbol, x: symbol)
+.decl moddecl(p: symbol, x: symbol) staged
 moddecl(q, x) :- kind(md, "mod_item"), !field(md, "body", _), nm(md, x), nearest(md, p, modk), modn(p, q).
-.decl modinline(p: symbol, x: symbol, c: symbol)
+.decl modinline(p: symbol, x: symbol, c: symbol) staged
 modinline(q, x, c) :- kind(m, "mod_item"), field(m, "body", _), nm(m, x), nearest(m, p, modk), modn(p, q), modn(m, c).
 // Cross-file: `mod x;` names the module of another file, by its name (decision 0652).
-.decl modchild(p: symbol, x: symbol, c: symbol) cross_file
+.decl modchild(p: symbol, x: symbol, c: symbol) cross_file staged
 modchild(p, x, c) :- moddecl(p, x), modq(c), c = @dot(p, x).
 modchild(p, x, c) :- modinline(p, x, c).
 .decl modpar(c: symbol, p: symbol)
@@ -125,7 +125,7 @@ item_l(ss, x, "trait", vs) :- kind(v, "trait_item"), iparent(v, s), nm(v, x), rs
 // modsite(s, x): scope s declares module x.
 .decl modsite(s: symbol, x: symbol)
 modsite(ss, x) :- kind(v, "mod_item"), iparent(v, s), nm(v, x), rs_ss(s, ss).
-.decl item(s: symbol, x: symbol, k: symbol, v: symbol)
+.decl item(s: symbol, x: symbol, k: symbol, v: symbol) staged
 item(s, x, k, v) :- item_l(s, x, k, v).
 item(s, x, "mod", c) :- modsite(s, x), modchild(s, x, c).
 .decl pubitem(s: symbol, x: symbol)
@@ -204,29 +204,29 @@ lglob(p, x, m) :- lwalk(p, x, m), modn(m, _), !bound_here(m, x).
 // What each file says of its paths, by term: its first segment is bound in scope s (`rfound`) or comes from a glob
 // import into module m (`rglob`); it is `crate` (`rcrate`), `self` (`rmod`), `super` (`rsuper`), `Self` (`rself`,
 // the impl type's base path), or a member y of path p (`rscoped`).
-.decl rfound(p: symbol, s: symbol, x: symbol)
+.decl rfound(p: symbol, s: symbol, x: symbol) staged
 rfound(pt, ss, x) :- lfound(p, x, s), rs_tm(p, pt), rs_ss(s, ss).
-.decl rglob(p: symbol, m: symbol, x: symbol)
+.decl rglob(p: symbol, m: symbol, x: symbol) staged
 rglob(pt, q, x) :- lglob(p, x, m), modn(m, q), rs_tm(p, pt).
-.decl rcrate(p: symbol, m: symbol)
+.decl rcrate(p: symbol, m: symbol) staged
 rcrate(pt, x) :- kind(p, "crate"), text(p, x), rs_tm(p, pt).
-.decl rmod(p: symbol, m: symbol)
+.decl rmod(p: symbol, m: symbol) staged
 rmod(pt, q) :- kind(p, "self"), field(_, "path", p), nearest(p, m, modk), modn(m, q), rs_tm(p, pt).
 rmod(pt, q) :- kind(p, "self"), kind(w, "use_wildcard"), child(w, p, 0), nearest(p, m, modk), modn(m, q), rs_tm(p, pt).
-.decl rsuper(p: symbol, m: symbol)
+.decl rsuper(p: symbol, m: symbol) staged
 rsuper(pt, q) :- kind(p, "super"), nearest(p, m, modk), modn(m, q), rs_tm(p, pt).
 .decl selfk(kind: symbol)
 selfk("identifier"). selfk("type_identifier").
-.decl rself(p: symbol, b: symbol)
+.decl rself(p: symbol, b: symbol) staged
 rself(pt, bt) :- kind(p, k), selfk(k), text(p, "Self"), nearest(p, i, implk), kind(i, "impl_item"), field(i, "type", t),
     tbase(t, b), rs_tm(p, pt), rs_tm(b, bt).
 .decl scopedk(kind: symbol)
 scopedk("scoped_identifier"). scopedk("scoped_type_identifier").
-.decl rscoped(n: symbol, p: symbol, y: symbol)
+.decl rscoped(n: symbol, p: symbol, y: symbol) staged
 rscoped(nt, pt, y) :- kind(n, k), scopedk(k), field(n, "path", p), nm(n, y), rs_tm(n, nt), rs_tm(p, pt).
 
 // Cross-file: a path resolves to what any file of the crate defines (decision 0652).
-.decl res(p: symbol, k: symbol, v: symbol) cross_file
+.decl res(p: symbol, k: symbol, v: symbol) cross_file staged
 res(p, k, v) :- rfound(p, s, x), item(s, x, k, v).
 res(p, k, v) :- rfound(p, s, x), ures(s, x, k, v).
 res(p, k, v) :- rglob(p, m, x), globx(m, x, k, v).
@@ -237,7 +237,7 @@ res(p, "mod", q) :- rsuper(p, m), modpar(m, q).
 // `Self` in an impl is the impl's type.
 res(p, k, v) :- rself(p, b), res(b, k, v).
 res(n, k, v) :- rscoped(n, p, y), res(p, kp, e), member(kp, e, y, k, v).
-.decl ures(s: symbol, x: symbol, k: symbol, v: symbol)
+.decl ures(s: symbol, x: symbol, k: symbol, v: symbol) staged
 ures(s, x, k, v) :- uent(s, x, p, y), res(p, kp, e), member(kp, e, y, k, v).
 // What a module exports to paths through it (visibility not checked) and to glob imports (checked).
 .decl mexport(m: symbol, y: symbol, k: symbol, v: symbol)
@@ -248,10 +248,10 @@ mexport(m, y, k, v) :- globx(m, y, k, v).
 mpub(m, y) :- pubitem(m, y).
 mpub(m, y) :- pubuse(m, y).
 // A glob import into m: the source module's public names, or all of them when m is inside it (`use super::*`).
-.decl globx(m: symbol, y: symbol, k: symbol, v: symbol)
+.decl globx(m: symbol, y: symbol, k: symbol, v: symbol) staged
 globx(m, y, k, v) :- glob_(m, p), res(p, "mod", n), mexport(n, y, k, v), mpub(n, y), !bound(m, y).
 globx(m, y, k, v) :- glob_(m, p), res(p, "mod", n), inmod(m, n), mexport(n, y, k, v), !bound(m, y).
-.decl member(kp: symbol, e: symbol, y: symbol, k: symbol, v: symbol)
+.decl member(kp: symbol, e: symbol, y: symbol, k: symbol, v: symbol) staged
 member("mod", e, y, k, v) :- mexport(e, y, k, v).
 member("struct", e, y, k, v) :- assoc(e, y, k, v).
 member("enum", e, y, k, v) :- assoc(e, y, k, v).
@@ -278,7 +278,7 @@ traitfnk("function_item"). traitfnk("function_signature_item").
 .decl trait_fn(tr: symbol, y: symbol, f: symbol, k: symbol)
 trait_fn(ts, y, fs, k) :- kind(tr, "trait_item"), field(tr, "body", b), child(b, f, _), kind(f, k), traitfnk(k), nm(f, y),
     rs_ss(tr, ts), rs_ss(f, fs).
-.decl variant(e: symbol, y: symbol, v: symbol)
+.decl variant(e: symbol, y: symbol, v: symbol) staged
 variant(es, y, vs) :- kind(e, "enum_item"), field(e, "body", b), child(b, v, _), kind(v, "enum_variant"), nm(v, y),
     rs_ss(e, es), rs_ss(v, vs).
 .decl impl_of(i: symbol, t: symbol)

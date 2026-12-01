@@ -1019,6 +1019,16 @@ mod tests {
         let (hash, mask): (Wide, Wide) = unsafe { (std::mem::transmute::<*const u8, Wide>(reads.function("bloom_hash")), std::mem::transmute::<*const u8, Wide>(reads.function("bloom_mask"))) };
         let may: May = unsafe { std::mem::transmute::<*const u8, May>(reads.function("bloom_may")) };
         let (at, len): (Atom, Len) = unsafe { (std::mem::transmute::<*const u8, Atom>(reads.function("atoms_at")), std::mem::transmute::<*const u8, Len>(reads.function("atoms_len"))) };
+        type RunOf = extern "C" fn(*const u8, u32) -> u64;
+        type Runs = extern "C" fn(*const u8) -> u32;
+        // SAFETY: each read's signature: the directory's address, then its parameters.
+        let (run_of, run_at, run_ids): (RunOf, RunOf, RunOf) = unsafe { (std::mem::transmute::<*const u8, RunOf>(reads.function("atoms_run")), std::mem::transmute::<*const u8, RunOf>(reads.function("atoms_run_at")), std::mem::transmute::<*const u8, RunOf>(reads.function("atoms_run_ids"))) };
+        let runs_n: Runs = unsafe { std::mem::transmute::<*const u8, Runs>(reads.function("atoms_runs")) };
+        // A run's reference resolved as the host resolves it (decision 0740).
+        let root = |r: u64| {
+            let (d, off) = rerail_blocks::descriptor::split(r);
+            (rerail_blocks::descriptor::host_base(d) + u64::from(off)) as *const u8
+        };
         let keys: Vec<i64> = (0..3_000i64).map(|i| (i * 0x9E37_79B9) ^ (i << 40)).chain([0, -1, i64::MIN, i64::MAX]).collect();
         for &k in &keys {
             let h = bloom::hash(k);
@@ -1055,27 +1065,34 @@ mod tests {
             b.append(w, k_hash(w)).unwrap();
         }
         let runs = [a.run_from(1), b.run_from(12)];
-        let dir = AtomsDir::host(&runs);
+        let dir = AtomsDir::new(&runs);
         for id in 0..=22u32 {
             // SAFETY: a host directory over blocks that live here.
             let host = unsafe { str_in(dir.root(), id) };
-            let n = len(dir.root(), id);
-            let jit = (n != u32::MAX).then(|| unsafe { std::slice::from_raw_parts(at(dir.root(), id) as *const u8, n as usize) });
+            let r = run_of(dir.root(), id);
+            let jit = if id == 0 {
+                Some(&b""[..])
+            } else {
+                (r != 0).then(|| unsafe { std::slice::from_raw_parts(at(root(r), id) as *const u8, len(root(r), id) as usize) })
+            };
             assert_eq!(jit, host, "id {id}");
         }
         // A string by its hash (decision 0666): the JIT's candidates, each compared as the kernels compare them,
         // find what the host's `find_in` finds. Every word, a word under another's hash (a tag that differs), one of
         // a length no atom of its tag has, one in no run, and a block of one hash for every atom (each a candidate).
-        type Find = extern "C" fn(*const u8, u64, u32, u32) -> u32;
-        // SAFETY: the read's signature: the directory's address, the hash, the length, the candidate's number.
+        type Find = extern "C" fn(*const u8, u64, u32, u32, u64) -> u32;
+        // SAFETY: the read's signature: the run's root, the hash, the length, the candidate's number, the run's ids.
         let find: Find = unsafe { std::mem::transmute::<*const u8, Find>(reads.function("atoms_find")) };
         let by_jit = |dir: &AtomsDir, s: &[u8], h: u64| -> Option<u32> {
             if s.is_empty() {
                 return Some(0);
             }
-            (0..).map(|k| find(dir.root(), h, s.len() as u32, k)).take_while(|&id| id != u32::MAX).find(|&id| {
-                // SAFETY: an id the read gives is one a run holds.
-                (unsafe { str_in(dir.root(), id) }) == Some(s)
+            (0..runs_n(dir.root())).find_map(|k| {
+                let (r, ids) = (root(run_at(dir.root(), k)), run_ids(dir.root(), k));
+                (0..).map(|j| find(r, h, s.len() as u32, j, ids)).take_while(|&id| id != u32::MAX).find(|&id| {
+                    // SAFETY: an id the read gives is one a run holds.
+                    (unsafe { str_in(dir.root(), id) }) == Some(s)
+                })
             })
         };
         let mut asked: Vec<(Vec<u8>, u64)> = words.iter().map(|w| (w.as_bytes().to_vec(), k_hash(w))).collect();
@@ -1089,7 +1106,7 @@ mod tests {
         for w in &words {
             same.append(w, 7 << 32).unwrap();
         }
-        let one = AtomsDir::host(&[same.run_from(1)]);
+        let one = AtomsDir::new(&[same.run_from(1)]);
         for (k, w) in words.iter().enumerate() {
             assert_eq!(by_jit(&one, w.as_bytes(), 7 << 32), Some(k as u32 + 1), "{w}: a candidate of many");
         }

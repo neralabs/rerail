@@ -22,7 +22,7 @@
 #include "tsx/names.rerail"
 
 
-.decl program(d: number, p: node)
+.decl program(d: doc, p: node)
 program(d, p) :- kind(p, "program"), docof(p, d).
 
 // ---- statements and directives ---------------------------------------------------------------------------------
@@ -133,10 +133,10 @@ region(r) :- code_region(r, _).
 //   4. under a package.json with no valid `type`, Node's syntax detection: a module if the file has
 //      module syntax (module_syntax, below), else CommonJS.
 // Nothing gives "script" unless the option does: ESLint's flat config only has "module" and "commonjs" defaults.
-.decl source_type(d: number, t: symbol)
+.decl source_type(d: doc, t: symbol)
 source_type(d, t) :- program(d, _), option("sourceType", t).
 source_type(d, t) :- program(d, _), !option("sourceType", _), by_file(d, t).
-.decl by_file(d: number, t: symbol)
+.decl by_file(d: doc, t: symbol)
 by_file(d, t) :- program(d, _), doc(d, f, _), ext_type(e, t), suffix(e, f).
 by_file(d, "module") :- program(d, _), doc(d, f, _), !typed_ext(d), !pkg_ext(f).
 by_file(d, t) :- governed(d, f), package_for(f, dir), package_field(dir, "type", t), pkg_type(t).
@@ -146,15 +146,15 @@ by_file(d, t) :- governed(d, f), package_for(f, dir), !valid_type(dir),
 .decl ext_type(e: symbol, t: symbol)
 ext_type(".mjs", "module"). ext_type(".mts", "module"). ext_type(".d.ts", "module").
 ext_type(".cjs", "commonjs"). ext_type(".cts", "commonjs").
-.decl typed_ext(d: number)
+.decl typed_ext(d: doc)
 typed_ext(d) :- doc(d, f, _), ext_type(e, _), suffix(e, f).
 .decl pkg_ext(f: symbol)  // the extensions a package.json `type` decides
 pkg_ext(f) :- doc(_, f, _), (suffix(".js", f) ; suffix(".jsx", f) ; suffix(".ts", f)).
-.decl governed(d: number, f: symbol)
+.decl governed(d: doc, f: symbol)
 governed(d, f) :- program(d, _), doc(d, f, _), !typed_ext(d), pkg_ext(f).
 .decl pkg_type(t: symbol)
 pkg_type("module"). pkg_type("commonjs").
-.decl valid_type(dir: symbol)
+.decl valid_type(dir: symbol) staged
 valid_type(dir) :- package_field(dir, "type", t), pkg_type(t).
 // module_syntax(d): a top-level import or export that only parses in a module. TypeScript's erased forms
 // (`import type`, `export type`, exported interfaces and type aliases, `declare`) and its CommonJS forms
@@ -201,7 +201,7 @@ import_syntax(i, s) :- import_member(i, m, 0, _), !kind(m, "namespace_import"),
 .decl import_prev(i: node, p: node, gap: number)
 import_prev(i, p, g) :- import_decl(i), docof(i, d), visit_index(i, vi),
     j = max j2 : { import_decl(o), docof(o, d), visit_index(o, j2), j2 < vi },
-    import_decl(p), docof(p, d), visit_index(p, j), line(i, a), end_line(p, b), g = max(a - b - 1, 0).
+    import_decl(p), docof(p, d), visit_index(p, j), node_line_number(i, a), node_end_line_number(p, b), g = max(a - b - 1, 0).
 // import_group(i, g): imports separated by no line form a group; g is its first import.
 //   import a from "a";             group of a
 //   import b from "b";             group of a

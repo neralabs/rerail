@@ -13,6 +13,7 @@
 //! exact probe. A test the filter rejects reads no row.
 
 use super::{InRel, JoinRule, Key, Src, Step};
+use crate::code_rule_dsl::logic::device::Ahead;
 use crate::code_rule_dsl::logic::access::{self, Access, Kind, Use};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -161,14 +162,15 @@ pub(super) fn observe_walk(of: &str, col: usize, src: &Arc<dyn crate::code_rule_
     o.0.lock().unwrap().entry(a).or_default().add(Use { tests: 1, found: u64::from(new) });
 }
 
-/// The level's build ahead (decision 0706 §4, §5): of the indexes its strata's membership steps have needed so far in
-/// the run, those on a relation it reads (`reads`) that the run holds complete, whose use pays for their build,
-/// built now in parallel into the relations' blocks. Returns (indexes built, relations).
-pub(super) fn prefetch(reads: &BTreeSet<String>, held: impl Fn(&str) -> Option<Arc<InRel>>, bound: impl Fn(&str) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>) -> (usize, usize) {
+/// The level's build ahead (decision 0706 §4, §5), as items (decision 0730): of the indexes its strata's membership
+/// steps have needed so far in the run, those on a relation it reads (`reads`) that the run holds complete, whose
+/// use pays for their build, each built into its relation's block by whoever takes it, beside the others. A build
+/// that finds its index made makes none (0).
+pub(super) fn items(reads: &BTreeSet<String>, held: impl Fn(&str) -> Option<Arc<InRel>>, bound: impl Fn(&str) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>>) -> Vec<Ahead> {
     if !on() {
-        return (0, 0);
+        return Vec::new();
     }
-    let Some(o) = crate::code_rule_dsl::logic::run::local_if_any::<Observed>() else { return (0, 0) };
+    let Some(o) = crate::code_rule_dsl::logic::run::local_if_any::<Observed>() else { return Vec::new() };
     if trace() {
         let all = o.0.lock().unwrap();
         for (a, u) in all.iter().filter(|(a, _)| reads.contains(&a.rel)) {
@@ -177,85 +179,76 @@ pub(super) fn prefetch(reads: &BTreeSet<String>, held: impl Fn(&str) -> Option<A
         }
     }
     let wanted: Vec<(Access, Use)> = o.0.lock().unwrap().iter().filter(|(a, _)| reads.contains(&a.rel)).map(|(a, u)| (a.clone(), *u)).collect();
-    // A view's value index (E4), on the source the view is bound to: built in parallel with the relations'.
-    let values: Vec<(Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, usize, Option<(usize, i64)>)> = wanted
-        .iter()
-        .filter_map(|(a, u)| match &a.kind {
-            Kind::Value(c) if access::pays(&a.kind, 0, *u) => bound(&a.rel).map(|s| (s, usize::from(*c), None)),
+    let mut out = Vec::new();
+    for (a, u) in wanted {
+        // A view's value index (E4), on the source the view is bound to.
+        let value = match &a.kind {
+            Kind::Value(c) if access::pays(&a.kind, 0, u) => bound(&a.rel).map(|s| (s, usize::from(*c), None)),
             // A view's bits by a constant (the prepare of its tests), priced over the nodes its tests found.
             // The view's source: a view held in place under its name (`hold_view_in_place`, `kind` over `node`'s),
             // else the source bound to it.
-            Kind::ValueBits(n, c, k) if access::pays(&a.kind, u.found, *u) => held(&a.rel)
+            Kind::ValueBits(n, c, k) if access::pays(&a.kind, u.found, u) => held(&a.rel)
                 .and_then(|r| r.view.as_ref().map(|v| Arc::clone(&v.src)))
                 .or_else(|| bound(&a.rel))
                 .map(|s| (s, usize::from(*c), Some((usize::from(*n), *k)))),
             _ => None,
-        })
-        .collect();
-    let jobs: Vec<(Arc<InRel>, Kind)> = wanted
-        .into_iter()
-        .filter_map(|(a, u)| {
-            let rel = held(&a.rel)?;
-            (rel.view.is_none() && access::pays(&a.kind, rel.n as u64, u)).then_some((rel, a.kind))
-        })
-        .collect();
-    if jobs.is_empty() && values.is_empty() {
-        return (0, 0);
-    }
-    let _span = crate::code_rule_dsl::logic::profile::span(|| "index builds ahead (decision 0706)".into());
-    use rayon::prelude::*;
-    let made_values: Vec<Option<usize>> = values.par_iter().map(|(s, c, k)| match k { None => s.build_value_index(*c), Some((n, k)) => s.build_value_bits(*n, *c, *k) }).collect();
-    if crate::code_rule_dsl::prof::on() {
-        for ((_, _, k), m) in values.iter().zip(&made_values) {
-            if k.is_some() {
-                crate::code_rule_dsl::prof::count_named_args(format_args!("view bits: built {}", if m.is_some() { "ahead" } else { "none" }), m.unwrap_or(0).max(1));
-            }
+        };
+        if let Some((src, c, k)) = value {
+            let key = format!("value {:p} {c} {k:?}", Arc::as_ptr(&src) as *const u8);
+            let seconds = access::build_ns(&a.kind, u.found) * 1e-9;
+            out.push(Ahead { key, seconds, build: Box::new(move || {
+                let _span = crate::code_rule_dsl::logic::profile::span(|| "index builds ahead (decision 0706)".into());
+                let m = match k { None => src.build_value_index(c), Some((n, k)) => src.build_value_bits(n, c, k) };
+                if k.is_some() && crate::code_rule_dsl::prof::on() {
+                    crate::code_rule_dsl::prof::count_named_args(format_args!("view bits: built {}", if m.is_some() { "ahead" } else { "none" }), m.unwrap_or(0).max(1));
+                }
+                if trace() {
+                    eprintln!("RERAIL_INDEX_TRACE built value {c} {k:?} at {:p} gen {}: {m:?}", Arc::as_ptr(&src), src.value_bits_gen());
+                }
+                let Some(rows) = m else { return Ok(0) };
+                #[cfg(any(test, feature = "test-hooks"))]
+                VALUES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let b = crate::code_rule_dsl::logic::run::local::<Built>();
+                let mut b = b.0.lock().unwrap();
+                b[3] += 1;
+                b[2] += rows as u64;
+                Ok(1)
+            }) });
+            continue;
         }
-    }
-    if trace() {
-        for ((s, c, k), m) in values.iter().zip(&made_values) {
-            eprintln!("RERAIL_INDEX_TRACE built value {c} {k:?} at {:p} gen {}: {m:?}", Arc::as_ptr(s), s.value_bits_gen());
+        let Some(rel) = held(&a.rel) else { continue };
+        if rel.view.is_some() || !access::pays(&a.kind, rel.n as u64, u) || !matches!(a.kind, Kind::NodeBits(_) | Kind::Filter(_)) {
+            continue;
         }
-    }
-    let made: Vec<Option<(usize, u64)>> = jobs
-        .par_iter()
-        .map(|(rel, kind)| {
-            let ib = rel.in_block()?;
-            match kind {
+        let key = format!("rows {:p} {:?}", Arc::as_ptr(&rel), a.kind);
+        let seconds = access::build_ns(&a.kind, rel.n as u64) * 1e-9;
+        let kind = a.kind;
+        out.push(Ahead { key, seconds, build: Box::new(move || {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "index builds ahead (decision 0706)".into());
+            let Some(ib) = rel.in_block() else { return Ok(0) };
+            let made = match &kind {
                 Kind::NodeBits(c) => {
                     use rerail_blocks::relation::{NODE_BITS, NODE_ROWS};
                     let r = ib.relation();
                     let had = r.find_node_index(NODE_ROWS, *c, ib.rows).or_else(|| r.find_node_index(NODE_BITS, *c, ib.rows)).is_some();
-                    ib.own_node_bits(*c).filter(|_| !had).map(|_| (0, rel.n as u64))
+                    ib.own_node_bits(*c).filter(|_| !had).map(|_| 0)
                 }
                 Kind::Filter(cols) => {
                     let had = ib.own_filter(cols, false).is_some();
-                    ib.own_filter(cols, true).filter(|_| !had).map(|_| (1, rel.n as u64))
+                    ib.own_filter(cols, true).filter(|_| !had).map(|_| 1)
                 }
                 _ => None,
-            }
-        })
-        .collect();
-    let rels: BTreeSet<*const InRel> = jobs.iter().zip(&made).filter(|(_, m)| m.is_some()).map(|((r, _), _)| Arc::as_ptr(r)).collect();
-    for ((rel, _), _) in jobs.iter().zip(&made).filter(|(_, m)| m.is_some()) {
-        rel.ahead.fetch_add(1, std::sync::atomic::Ordering::Release);
+            };
+            let Some(k) = made else { return Ok(0) };
+            rel.ahead.fetch_add(1, std::sync::atomic::Ordering::Release);
+            let b = crate::code_rule_dsl::logic::run::local::<Built>();
+            let mut b = b.0.lock().unwrap();
+            b[k] += 1;
+            b[2] += rel.n as u64;
+            Ok(1)
+        }) });
     }
-    let b = crate::code_rule_dsl::logic::run::local::<Built>();
-    let mut b = b.0.lock().unwrap();
-    let mut n = 0;
-    for (k, rows) in made.into_iter().flatten() {
-        b[k] += 1;
-        b[2] += rows;
-        n += 1;
-    }
-    for rows in made_values.into_iter().flatten() {
-        #[cfg(any(test, feature = "test-hooks"))]
-        VALUES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        b[3] += 1;
-        b[2] += rows as u64;
-        n += 1;
-    }
-    (n, rels.len())
+    out
 }
 
 /// `RERAIL_INDEX_TRACE`: the needs, wants and builds, on stderr.
@@ -330,7 +323,7 @@ pub(super) fn build_orders(jobs: &[(&InRel, &super::Csr)]) -> usize {
     }
     let _span = crate::code_rule_dsl::logic::profile::span(|| "orders built ahead (decision 0706 E5)".into());
     use rayon::prelude::*;
-    jobs.par_iter().for_each(|(rel, ix)| {
+    rerail_context::on_cores(|| jobs.par_iter().for_each(|(rel, ix)| {
         // A one-column key's probe reads its rows by value where they are (`Csr::by_value`): that index is its order,
         // and the runs are not made for it.
         if ix.by_value_kind() && super::cands::by_value_on()
@@ -343,7 +336,7 @@ pub(super) fn build_orders(jobs: &[(&InRel, &super::Csr)]) -> usize {
         AHEAD.with(|a| a.set(true));
         let _ = ix.runs(rel);
         AHEAD.with(|a| a.set(false));
-    });
+    }));
     #[cfg(any(test, feature = "test-hooks"))]
     AHEAD_MADE.with(|a| a.set(a.get() + jobs.len()));
     let b = crate::code_rule_dsl::logic::run::local::<Built>();

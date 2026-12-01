@@ -37,7 +37,7 @@
 #include "tsx/values.rerail"
 #include "tsx/eslint-a-common.rerail"
 
-.decl cjs_file(d: number, x: symbol)
+.decl cjs_file(d: doc, x: symbol)
 cjs_file(d, x) :- package_type(d, "commonjs"), cjs_global(x).
 cjs_file(d, x) :- cjs_global(x), directive_global(d, x).
 .decl cjs_ref(r: node, x: symbol)

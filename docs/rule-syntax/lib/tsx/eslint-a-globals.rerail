@@ -97,7 +97,7 @@ global_this(t) :- this_owner(t, f), kind(f, k), function_kind(k), !strict_scope(
     default_this(f).
 // top_this_global(d): ESLint's isTopLevelOfScript: any file that is not a module, unless the parser's globalReturn
 // is set. A CommonJS file counts, though Node runs it with this = module.exports.
-.decl top_this_global(d: number)
+.decl top_this_global(d: doc)
 top_this_global(d) :- source_type(d, t), t != "module", !option("globalReturn", "true").
 
 // default_this(f): ESLint's isDefaultThisBinding, with capIsConstructor. f's this is the default binding unless

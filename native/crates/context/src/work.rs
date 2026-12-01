@@ -210,7 +210,7 @@ fn in_user_code(os: u64) -> bool {
     }
 }
 
-/// No platform but macOS asks (its CPU clock is exact, `thread_cpu_ns` gives no running state).
+/// Off macOS a thread's CPU clock is exact (`thread_cpu_ns` answers no `running`), so the sampler never asks where it is.
 #[cfg(not(target_vendor = "apple"))]
 fn in_user_code(_os: u64) -> bool {
     true

@@ -157,10 +157,9 @@ pub fn admit_docs(docs: &[crate::code_rule_dsl::tape::TapeDoc]) -> Result<Vec<Ar
 }
 
 /// A document taken where its tape and source lie (`admit_docs`): `stored`, the tape as stored in `slab`, and its
-/// source in its slab at its offset. Its view names the tape at its own place (the document's first byte) and the
-/// source by its offset from there, an i64; a source in another slab by its offset in that slab, which `source`
-/// holds (decision 0749: no address). Its language's table is its slab's (`slab_table`): nothing is derived
-/// beside it.
+/// source in its slab at its offset. Its view names the tape and the source each by reference (decision 0740), the
+/// source's in its own slab where that is another: no address. Its language's table is its slab's (`slab_table`):
+/// nothing is derived beside it.
 fn place_lying(
     slab: &Arc<Slab>,
     stored: &[u8],
@@ -171,9 +170,8 @@ fn place_lying(
     grammar: &Grammar,
 ) -> Result<Placed, Error> {
     let offset = (stored.as_ptr() as usize).checked_sub(slab.host() as usize).filter(|&at| at + stored.len() <= slab.byte_length()).ok_or_else(|| invalid("a placed tape outside its slab"))?;
-    // In its own slab, the source's offset there; a batch binds that slab and names its slot (`DocTable::new`).
-    let source_offset = if source_slab.id == slab.id { source_at as i64 - offset as i64 } else { source_at as i64 };
-    let mut document = describe(slab, offset, stored, source, source_offset, table, plan, grammar)?;
+    let source_place = source_slab.place(source_at).ok_or(Error::BackendCapacity)?;
+    let mut document = describe(slab, offset, stored, source, source_place, table, plan, grammar)?;
     document.document.digest = *digest;
     // Its range: the tape (all its view's parts but the source).
     document.document.len = stored.len();
@@ -231,23 +229,23 @@ fn place(
             }
         }
     }
-    let source_offset = (source_at - tape_at) as i64;
-    let mut placed = describe(slab, offset, tape, source, source_offset, table, plan, grammar)?;
+    let source_place = slab.place(source_at).ok_or(Error::BackendCapacity)?;
+    let mut placed = describe(slab, offset, tape, source, source_place, table, plan, grammar)?;
     placed.document.digest = *digest;
     placed.document.bytes = [aligned(plan.tape), aligned(plan.source), 0];
     placed.document.len = plan.bytes();
     Ok(placed)
 }
 
-/// A document's view and record, its tape at `offset` of `slab` (its first byte) and its source `source_offset` from
-/// there.
+/// A document's view and record, its tape at `offset` of `slab` (its first byte) and its source at `source_place` (a
+/// reference, decision 0740).
 #[allow(clippy::too_many_arguments)]
 fn describe(
     slab: &Arc<Slab>,
     offset: usize,
     tape: &[u8],
     source: &[u8],
-    source_offset: i64,
+    source_place: u64,
     table: TableAt,
     plan: &Plan,
     grammar: &Grammar,
@@ -261,7 +259,6 @@ fn describe(
     // alone.
     let at = |part: usize| u32::try_from(part - offset).map_err(|_| invalid("a part past 4 GiB of its document"));
     let mut view = DocView {
-        at: u32::try_from(offset).map_err(|_| invalid("a slab offset past 4 GiB"))?,
         nodes: count(plan.nodes)?,
         node_base: 0,
         tape: at(tape_at)?,
@@ -312,7 +309,9 @@ fn describe(
             view.codes = slab_table(table, lang, grammar, plan, offset, &mut new_table)?;
         }
     }
-    view.set_source_offset(source_offset);
+    // The tape's first byte and the source by reference (decision 0740): each block's descriptor, the offset there.
+    view.set_place(slab.place(offset).ok_or(Error::BackendCapacity)?);
+    view.set_source_place(source_place);
     view.source_len = count(plan.source)?;
     view.code_count = count(plan.codes)?;
     crate::code_rule_dsl::prof::count("residency.decompressed_kb", (plan.tape + plan.source) >> 10);

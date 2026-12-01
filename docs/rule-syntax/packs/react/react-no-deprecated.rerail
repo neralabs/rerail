@@ -69,7 +69,7 @@ destructured_module(e, "ReactPerf") :- kind(e, "identifier"), text(e, "Perf").
 
 // deprecated(d, t, old): in document d, the name t is deprecated, reported as old. "React.x" entries follow the
 // pragma: with `@jsx Foo`, Foo.render is deprecated and React.render is not.
-.decl deprecated(d: number, t: symbol, old: symbol)
+.decl deprecated(d: doc, t: symbol, old: symbol)
 deprecated(d, cat(p, ".", x), cat(p, ".", x)) :- pragma(d, p), pragma_api(x).
 deprecated(d, t, t) :- doc(d, _, _), fixed_api(t).
 .decl lifecycle_name(x: symbol)

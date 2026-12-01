@@ -56,7 +56,11 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    `TapeView`'s `at` is its document's offset in its slab and `at_high` that slab's slot; `source` and `source_high` the
    same for its source. The reads (CLIF, written once, decision 0310) resolve a view against the slot table they are
    given, on every reader: the CPU executor, the JIT, the kernels and SQLite's virtual tables.
-3a. **The views (step 2's design).** A view is read where it lies; its reads take the slab its document lies in:
+3a. **The views (step 2's design, superseded).** The merge of Typing-support (2026-11-30) replaced these slot views with
+   decision 0740's references: a view's home, a placed directory and an atoms directory hold a block's descriptor and an
+   offset, 32 bits each. 0740 resolves a descriptor through a per-launch table of base addresses, which this decision
+   forbids: step 3 replaces that table with the launch's bound buffers and their descriptors, resolved in registers.
+   Step 2's design, kept for its record. A view is read where it lies; its reads take the slab its document lies in:
    - A stored `TapeView`'s `at` is its document's offset in its slab and `at_high` that slab's slot; `source` and
      `source_high` the same for its source; a 16z view's `side[0]` is its cache's slot (`side[1]` 0).
    - A kernel takes the document's slab into a register (`device_tape.h`'s `doc_slab`: `ukl_slab(bound, at_high)`),
@@ -96,7 +100,12 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    `ukl_slab_at`) and `Launch::slabs`, tested by `a_kernel_reaches_other_slabs_by_their_slots` (the CPU, Apple's
    OpenCL, Metal); the two rules and their cases. `DeviceAddress` opaque lands with the conversion: the compiler lists
    its sites.
-2. `TapeView` slots; the CLIF reads take the slot table; `DocViews` and the 16z cache bind slots.
+2. Done (`9123813459`), then superseded at the merge of Typing-support by 0740's references (3a): `TapeView` slots;
+   the CLIF reads take the slot table; `DocViews` and the 16z cache bind slots.
+3'. Every table of bases (0740's `Bases`, `REF`, the CPU device's host table) replaced: a launch binds its buffers, n
+   of them, and the n descriptors they are; a reference's descriptor is matched among them to its buffer argument, in
+   registers. Leases come out of a few big slabs, so that n stays small (the join program reaches 13 buffers a job, 48
+   a level, 26-161 a program as leases are now).
 3. The join program: `Job` and its records of `SlabRef`s; the kernels bind slots and resolve at a job's start; size
    scripts, sort and scan descriptors by slot and offset; `Rebase`/`readdress` removed.
 4. The atoms directory, the `has` sets, the fused joins' job table.

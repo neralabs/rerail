@@ -70,13 +70,13 @@ annt_overload_impl(f) :- annt_defn(f, u, s), kind(f, "function_definition"), !an
 // ---- visibility --------------------------------------------------------------------------------------------------
 // annt_private_module(d): the file, or a package above it, has a name Ruff calls private: a leading `_`, not a
 // dunder.
-.decl annt_private_module(d: number)
+.decl annt_private_module(d: doc)
 annt_private_module(d) :- file_name(d, n), match("_([^_.][^.]*|_[^.]*[^_.]|_[^.]*[^_.]_)?\\.pyi?", n).
 annt_private_module(d) :- pkg(d, p), match("(.*\\.)?_([^_.][^.]*|_[^.]*[^_.]|_[^.]*[^_.]_)?(\\..*)?", p).
 // annt_hidden(g): a top-level def or class that `__all__` leaves out.
 .decl annt_hidden(g: node)
 annt_hidden(g) :- def_name(g, x), docof(g, d), all_value(v), docof(v, d), !annt_listed(d, x).
-.decl annt_listed(d: number, x: symbol)
+.decl annt_listed(d: doc, x: symbol)
 annt_listed(d, x) :- all_entry(s, x), docof(s, d).
 .decl annt_parent(g: node, p: node)
 .decl annt_parent_kind(k: symbol)
@@ -99,7 +99,7 @@ ann_private(f) :- ann_method(f), def_name(f, x), decorator(f, e), dotted_expr(e,
 annt_fixed("posonly"). annt_fixed("pos"). annt_fixed("kwonly").
 .decl annt_skipped(f: node, i: number)   // the receiver: a non-static method's first non-variadic parameter
 annt_skipped(f, i) :- ann_method(f), !ann_static(f), i = min j : { sig_param(f, _, _, j, k, _, _), annt_fixed(k) }.
-.decl ann_param(f: node, nm: node, x: symbol, k: symbol, a: loc)
+.decl ann_param(f: node, nm: node, x: symbol, k: symbol, a: node)
 ann_param(f, nm, x, k, a) :- kind(f, "function_definition"), sig_param(f, _, nm, i, k, a, _), text(nm, x),
     !annt_skipped(f, i).
 

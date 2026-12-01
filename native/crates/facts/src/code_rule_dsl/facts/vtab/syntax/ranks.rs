@@ -52,7 +52,7 @@ pub enum Item {
     Anchor = 11,
     /// A numbered node with text, as the rules read it (`text`'s node rows, `text_view`): of a kind or field whose text
     /// a rule reads, within the inline bound or token-like or of a kind read at any length.
-    Text = 12,
+    Text = rerail_clif::ids::TEXT_ITEM as isize,
 }
 
 const _: () = assert!(Item::Anchor as i64 == rerail_clif::view_reads::ANCHOR_ITEM && Item::Text as u32 + 1 == rerail_clif::ids::ITEMS);
@@ -169,7 +169,11 @@ impl Ranks {
         let first = a / 64;
         let n = (b.div_ceil(64).max(first) - first) as usize + 1;
         let mut count = [0u32; ITEMS];
-        let groups = Cells::build(block, n, |groups| {
+        let groups = Cells::build(block, n, |groups: &mut [[u64; WORDS]]| {
+            // The walk sets marks one by one: each group's written clear first (its memory holds what was there).
+            for g in groups.iter_mut() {
+                g[..ITEMS].fill(0);
+            }
             walk(&mut Marks { first, groups });
             for g in groups.iter_mut() {
                 for (k, c) in count.iter().enumerate() {

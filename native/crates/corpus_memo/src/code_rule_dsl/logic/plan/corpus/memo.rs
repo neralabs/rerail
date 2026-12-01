@@ -302,7 +302,7 @@ pub enum SettingsScope {
 /// path, a variable its head drops) is of every file's rows, and so is a memoised relation still keyed by one.
 pub fn settings_scopes(local: &crate::code_rule_dsl::logic::plan::body::Placed, rels: &BTreeSet<String>) -> BTreeMap<String, SettingsScope> {
     use crate::code_rule_dsl::logic::program_image::TermRef;
-    use crate::code_rule_dsl::typing::file_local::{setting_by_folder, setting_by_path, setting_key_hop, setting_input};
+    use crate::code_rule_dsl::logic::plan::phased::{Keyed, declared_key};
     /// A relation's reads of the settings: of any file's, of its own file's, and keyed by its columns' paths or folders.
     #[derive(Clone, Default, PartialEq)]
     struct Reach {
@@ -312,16 +312,18 @@ pub fn settings_scopes(local: &crate::code_rule_dsl::logic::plan::body::Placed, 
         path: BTreeSet<usize>,
     }
     let v = &local.v;
-    let base = |rel: &str| -> Option<Reach> {
-        if setting_by_folder(rel) {
-            Some(Reach { folder: [0].into(), ..Reach::default() })
-        } else if setting_by_path(rel).is_some() {
-            Some(Reach { path: [0].into(), ..Reach::default() })
-        } else if setting_input(rel) {
-            // Keyed by nothing (`Keyed::Whole`: `env`, `py_names__dj_app_defers`): every file's rows.
-            Some(Reach { all: true, ..Reach::default() })
-        } else {
-            None
+    // Each relation's declared key (`phased::declared_key`, what `file_local::setting_input` and its kin read), looked
+    // up once: the fixpoints below read it for every atom of every rule, each round.
+    let keys: std::cell::RefCell<Vec<Option<Option<Keyed>>>> = std::cell::RefCell::new(vec![None; v.rel_end() as usize]);
+    let key = |a: &crate::code_rule_dsl::logic::program_image::AtomRef<'_>| -> Option<Keyed> {
+        keys.borrow_mut()[a.rel().0 as usize].get_or_insert_with(|| declared_key(v.rel_name(a.rel()))).clone()
+    };
+    let base = |k: Option<Keyed>| -> Option<Reach> {
+        match k? {
+            Keyed::ByKey(_) => Some(Reach { folder: [0].into(), ..Reach::default() }),
+            Keyed::ByPath(_) => Some(Reach { path: [0].into(), ..Reach::default() }),
+            // Keyed by nothing (`env`, `py_names__dj_app_defers`): every file's rows.
+            Keyed::Whole => Some(Reach { all: true, ..Reach::default() }),
         }
     };
     // A rule's own paths (its document's, `doc(d, p, _)`), and the folders its own file's rows name: read at its own
@@ -331,7 +333,10 @@ pub fn settings_scopes(local: &crate::code_rule_dsl::logic::plan::body::Placed, 
         let own: HashSet<_> = atoms.iter().filter(|a| v.rel_name(a.rel()) == "doc").filter_map(|a| a.args().nth(1).and_then(|t| t.var())).collect();
         let mut folders: HashSet<_> = atoms
             .iter()
-            .filter_map(|a| setting_by_path(v.rel_name(a.rel())).flatten().map(|c| (a, c)))
+            .filter_map(|a| match key(a) {
+                Some(Keyed::ByPath(c)) => c.map(|c| (a, c)),
+                _ => None,
+            })
             .filter(|(a, _)| a.args().next().and_then(|t| t.var()).is_some_and(|p| own.contains(&p)))
             .filter_map(|(a, c)| a.args().nth(c).and_then(|t| t.var()))
             .collect();
@@ -345,7 +350,10 @@ pub fn settings_scopes(local: &crate::code_rule_dsl::logic::plan::body::Placed, 
         loop {
             let more: Vec<_> = atoms
                 .iter()
-                .filter_map(|a| setting_key_hop(v.rel_name(a.rel())).map(|c| (a, c)))
+                .filter_map(|a| match key(a) {
+                    Some(Keyed::ByKey(c)) => c.map(|c| (a, c)),
+                    _ => None,
+                })
                 .filter(|(a, _)| a.args().next().and_then(|t| t.var()).is_some_and(|k| folders.contains(&k)))
                 .filter_map(|(a, c)| a.args().nth(c).and_then(|t| t.var()))
                 .filter(|x| !folders.contains(x))
@@ -385,7 +393,7 @@ pub fn settings_scopes(local: &crate::code_rule_dsl::logic::plan::body::Placed, 
             let mut got = reach.get(head).cloned().unwrap_or_default();
             for a in &atoms {
                 let rel = v.rel_name(a.rel());
-                let Some(r) = base(rel).or_else(|| reach.get(rel).cloned()) else { continue };
+                let Some(r) = base(key(a)).or_else(|| reach.get(rel).cloned()) else { continue };
                 got.all |= r.all;
                 got.own |= r.own;
                 for (keys, by_folder) in [(&r.folder, true), (&r.path, false)] {
@@ -785,23 +793,40 @@ pub struct Entry {
     pub outputs: BTreeMap<String, (Vector<usize>, crate::code_rule_dsl::logic::plan::output::Rows)>,
 }
 
-/// Each path's document key: from its hash, in `1..2^30`, the next free one on a collision. A key is in each entry,
-/// so a key a collision moved only misses the memo. Guests (decision 0055) take `2^30..2^31`, so every key's
-/// `key << 32` stays positive.
+/// Each path's document key, in `1..2^30` (decision 0729 step 5, "keep probing, sorted"): its path's hash, whatever
+/// other paths the run has or the order it lists them. Of paths sharing a hash, the least keeps it, and the others
+/// take, in path order, the next key free and no path's hash: a key changes only when a path of the same hash comes
+/// or goes. A key is in each entry, so a key a collision moved only misses the memo. Guests (decision 0055) take
+/// `2^30..2^31`, so every key's `key << 32` stays positive.
 pub fn doc_keys(paths: &[String]) -> Vector<i64> {
     const SPAN: u64 = (1 << 30) - 1;
-    let mut taken = HashSet::with_capacity(paths.len());
-    paths
+    let hashed: Vec<u64> = paths
         .iter()
         .map(|path| {
             let hash: [u8; 32] = Sha256::digest(path.as_bytes()).into();
-            let mut key = u64::from_le_bytes(hash[..8].try_into().expect("8 bytes")) % SPAN + 1;
-            while !taken.insert(key) {
-                key = key % SPAN + 1;
-            }
-            key as i64
+            u64::from_le_bytes(hash[..8].try_into().expect("8 bytes")) % SPAN + 1
         })
-        .collect()
+        .collect();
+    let mut order: Vec<usize> = (0..paths.len()).collect();
+    order.sort_by(|&a, &b| paths[a].cmp(&paths[b]));
+    let hashes: HashSet<u64> = hashed.iter().copied().collect();
+    let mut taken: HashSet<u64> = HashSet::with_capacity(paths.len());
+    let mut keys = vec![0i64; paths.len()];
+    let mut moved = Vec::new();
+    for &i in &order {
+        match taken.insert(hashed[i]) {
+            true => keys[i] = hashed[i] as i64,
+            false => moved.push(i),
+        }
+    }
+    for i in moved {
+        let mut key = hashed[i] % SPAN + 1;
+        while hashes.contains(&key) || !taken.insert(key) {
+            key = key % SPAN + 1;
+        }
+        keys[i] = key as i64;
+    }
+    keys.into_iter().collect()
 }
 
 /// The memo's frames' program part (decision 0225 §2): the phase that runs, and the names of the file-local part's
@@ -868,9 +893,8 @@ pub fn plan_digest(program: &[u8; 32]) -> [u8; 32] {
     hash.update(b"rerail.corpus-local/v5\0");
     hash.update(crate::code_rule_dsl::build_ids::engine().as_bytes());
     hash.update(crate::code_rule_dsl::build_ids::grammar_version().to_le_bytes());
-    // A memoised row's node ids are those of the scheme it was made under: preorder, per definition, or tape positions.
+    // A memoised row's node ids are those of the scheme it was made under: preorder or tape positions.
     match crate::code_rule_dsl::facts::vtab::syntax::node_ids() {
-        crate::code_rule_dsl::facts::vtab::syntax::NodeIds::Definition => hash.update(b"node-ids:definition\0"),
         crate::code_rule_dsl::facts::vtab::syntax::NodeIds::Tape => hash.update(b"node-ids:tape\0"),
         crate::code_rule_dsl::facts::vtab::syntax::NodeIds::Preorder => {}
     }
@@ -1062,12 +1086,23 @@ const MEMO_CONTENTS: usize = 4;
 /// (`core::kind_atom`, `syntax::field_atom`: `node`'s `kind` 1132, `field`'s `f` 65555), not an atom, and so is a
 /// derived relation's column the domains find holds one. Taken as atoms, a forked process would map those codes as
 /// this process's ids, and the check where an entry is made refused it (`symbol 65555 is no atom of this process's`).
+///
+/// Beside them, its node path columns (decision 0722): an atom in a path's high 32 bits, mapped and written so.
 #[derive(Clone, Default)]
-pub struct Syms(std::sync::Arc<HashMap<String, Vec<bool>>>);
+pub struct Syms(std::sync::Arc<HashMap<String, Vec<bool>>>, std::sync::Arc<HashMap<String, Vec<bool>>>);
 
 impl Syms {
     pub fn of(domains: &super::super::lower::Domains) -> Syms {
-        Syms(std::sync::Arc::new(domains.iter().map(|(r, cols)| (r.clone(), cols.iter().map(|d| matches!(d, super::super::lower::Domain::Name)).collect())).collect()))
+        let of = |want: super::super::lower::Domain| std::sync::Arc::new(domains.iter().map(|(r, cols)| (r.clone(), cols.iter().map(|d| *d == want).collect())).collect());
+        Syms(of(super::super::lower::Domain::Name), of(super::super::lower::Domain::Path))
+    }
+
+    /// The node path columns of an entry's rows under `key`, `width` wide: none in the `own:` rows (`columns`).
+    pub fn paths(&self, key: &str, width: usize) -> Option<Vec<bool>> {
+        if key.starts_with("own:") {
+            return Some(vec![false; width]);
+        }
+        self.1.get(key).cloned()
     }
 
     /// The symbol columns of an entry's rows under `key` (`Entry::rows`), `width` wide: a relation's own; the `own:`
@@ -1116,10 +1151,13 @@ pub fn foreign_symbol(entries: &[&Entry], syms: &Syms, atoms: usize) -> Option<(
         for (key, (w, rows)) in &entry.rows {
             let Some(cols) = syms.columns(key, *w) else { continue };
             let at: Vector<usize> = (0..(*w).min(cols.len())).filter(|&c| cols[c]).collect();
-            if at.is_empty() || *w == 0 {
+            // A node path's atom is its high 32 bits.
+            let paths = syms.paths(key, *w).unwrap_or_default();
+            let path_at: Vector<usize> = (0..(*w).min(paths.len())).filter(|&c| paths[c]).collect();
+            if (at.is_empty() && path_at.is_empty()) || *w == 0 {
                 continue;
             }
-            if let Some(v) = rows.chunks_exact(*w).flat_map(|row| at.iter().map(move |&c| row[c])).find(|&v| v < 0 || v as u64 >= atoms as u64) {
+            if let Some(v) = rows.chunks_exact(*w).flat_map(|row| at.iter().map(move |&c| row[c]).chain(path_at.iter().map(move |&c| row[c] >> 32))).find(|&v| v < 0 || v as u64 >= atoms as u64) {
                 return Some((key.clone(), v));
             }
         }

@@ -4359,6 +4359,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "sha2 0.10.9",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4441,6 +4442,7 @@ dependencies = [
  "rerail-bitlex",
  "rerail-blocks",
  "rerail-compiler",
+ "rerail-context",
  "rerail-tape-format",
  "rustc-hash",
  "sha2 0.11.1",
@@ -5075,7 +5077,7 @@ dependencies = [
  "libc",
  "metal",
  "objc",
- "rayon",
+ "rerail-context",
  "rerail-ukl",
  "rerail-ukl-rows",
  "rerail-ukl-rust",
@@ -5128,12 +5130,15 @@ dependencies = [
  "rerail-device",
  "rerail-device-metal",
  "rerail-facts",
+ "rerail-join-lab",
+ "rerail-join-shapes",
  "rerail-lang",
  "rerail-lang-python",
  "rerail-logic",
  "rerail-metal",
  "rerail-metal-programs",
  "rerail-prof",
+ "rerail-reads",
  "rerail-rr",
  "rerail-rr-parser",
  "rerail-rr-root",
@@ -5520,6 +5525,31 @@ dependencies = [
  "rerail-tape-format",
  "unicode-ident",
 ]
+
+[[package]]
+name = "rerail-join-lab"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rerail-accel-gpu",
+ "rerail-blocks",
+ "rerail-context",
+ "rerail-device",
+ "rerail-device-metal",
+ "rerail-engine",
+ "rerail-join-lab",
+ "rerail-join-shapes",
+ "rerail-reads",
+ "rerail-setfix",
+ "rerail-tape-format",
+ "rerail-ukl-rust",
+ "rustc-hash",
+ "zstd",
+]
+
+[[package]]
+name = "rerail-join-shapes"
+version = "0.1.0"
 
 [[package]]
 name = "rerail-json-aot"
@@ -6910,6 +6940,9 @@ dependencies = [
 [[package]]
 name = "rerail-reads"
 version = "0.1.0"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "rerail-registry"
@@ -7557,6 +7590,7 @@ dependencies = [
  "rerail-atoms",
  "rerail-blocks",
  "rerail-compiler",
+ "rerail-context",
  "rerail-facts",
  "rerail-lang",
  "rerail-logic-core",
@@ -9979,6 +10013,7 @@ dependencies = [
  "rerail-clif",
  "rerail-reads",
  "rerail-simd",
+ "rerail-ukl-rust",
 ]
 
 [[package]]

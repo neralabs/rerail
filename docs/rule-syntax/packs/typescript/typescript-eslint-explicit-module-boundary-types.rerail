@@ -17,7 +17,7 @@
 // name's declaration in the module and anything assigned to it), arrays, objects, and classes' members that are
 // not private. A function an exported function only returns is checked as well. Typed places, constructors and
 // setters, and the higher-order and `as const` cases are excused as in explicit-function-return-type.
-.violation explicit_module_boundary_types(at: loc, msg: symbol) code "@typescript-eslint/explicit-module-boundary-types"
+.violation explicit_module_boundary_types(at: place, msg: symbol) code "@typescript-eslint/explicit-module-boundary-types"
     "{msg}"
     suppress eslint "@typescript-eslint/explicit-module-boundary-types"
 explicit_module_boundary_types(h, "Add an explicit return type to this exported function.") :-
@@ -60,7 +60,7 @@ returned_by(f, g) :- fn_value(f), estree_parent(f, g), kind(g, "arrow_function")
 // parameters and catch bindings are not followed. A name used inside a function (a class field's value) sits in
 // another scope and is not followed either. m is the module's document: a name is followed in its own file only
 // (decision 0652: keyed by the name alone, every file's exports met every file's declarations of that name).
-.decl followed(m: number, x: symbol, d: node)
+.decl followed(m: doc, x: symbol, d: node)
 followed(m, x, d) :- module_site(x, s), docof(s, m), site_node(s, d).
 followed(m, x, d) :- module_site(x, s), docof(s, m), kind(a, "assignment_expression"), field(a, "left", l), deparen(l, i),
     kind(i, "identifier"), ref_site(i, s), field(a, "right", r), deparen(r, d).

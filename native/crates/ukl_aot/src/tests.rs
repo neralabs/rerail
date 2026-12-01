@@ -184,6 +184,7 @@ fn a_chain_past_seven_links_is_a_corrupt_tape() {
 
 /// The hand-vectorized NEON reads (`hand::parent_all`, the kernel's walks; `hand::parent_all_scan`, from the answers
 /// before) on every node of every document: the host's parents.
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn the_hand_vectorized_parent_is_the_hosts() {
     let lang = crate::parent::json_lang();
@@ -201,6 +202,7 @@ fn the_hand_vectorized_parent_is_the_hosts() {
 
 /// The 8-lane slot reader (`hand::slots_all`: its runs, gathers, and side lists' count search) on every node of every
 /// document: the host's slots, every escaped one among them.
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn the_hand_vectorized_slot_read_is_the_hosts() {
     let lang = crate::parent::json_lang();
@@ -289,15 +291,12 @@ fn the_label_passes_parents_are_the_hosts() {
     let lang = crate::parent::json_lang();
     let docs = crate::parent::documents(&lang);
     let all: Vec<&crate::parent::Doc> = docs.iter().collect();
-    // All in batches of the slots a launch binds (decision 0749), as the engine's are.
-    for batch in docs.iter().map(|d| vec![d]).chain(all.chunks(crate::label::SLOTS).map(<[_]>::to_vec)) {
+    for batch in docs.iter().map(|d| vec![d]).chain([all]) {
         let b = crate::label::Batch::new(&batch);
         for (w, k) in [(8, crate::label_parents_w8::label_parents_w8 as crate::Kernel), (32, crate::label_parents_w32::label_parents_w32)] {
             let got = unsafe { crate::label::run_parents(k, &b) };
             for (d, got) in batch.iter().zip(got) {
-                let want = crate::parent::scalar(d);
-                let apart: Vec<(usize, u32, u32)> = (0..got.len().max(want.len())).filter(|&i| got.get(i) != want.get(i)).map(|i| (i, got.get(i).copied().unwrap_or(!0), want.get(i).copied().unwrap_or(!0))).take(8).collect();
-                assert!(apart.is_empty(), "{}: not the host's parents ({} files, {w} lanes; at, got, host's: {apart:?})", d.name, batch.len());
+                assert!(got == crate::parent::scalar(d), "{}: not the host's parents ({} files, {w} lanes)", d.name, batch.len());
             }
         }
     }
@@ -370,7 +369,9 @@ fn the_label_passes_parents_on_the_cpu_device_are_the_hosts() {
             (std::slice::from_raw_parts(b.views.as_ptr().cast::<u32>(), size_of_val(&b.views[..]) / 4), std::slice::from_raw_parts((&raw const shape).cast::<u8>(), size_of::<crate::label::Shape>()))
         };
         let (vb, cb, pb) = (buffer_of(views).unwrap(), buffer_of(&d.bytes).unwrap(), buffer_of(&vec![0u32; 32 * words as usize]).unwrap());
-        launch(&q, k).buffer("docs", &vb).buffer("parents", &pb).bytes("shape", shape).buffer("chunk", &cb).slabs(&[&cb]).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
+        // The batch's table of bases (decision 0740): word 1 the document's bytes on the device, as `Batch` numbers it.
+        let bases = buffer_of(&[0u64, cb.device_address().expect("a buffer with an address")]).unwrap();
+        launch(&q, k).buffer("docs", &vb).buffer("parents", &pb).bytes("shape", shape).buffer("chunk", &bases).uses_read(&cb).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
         q.flush().await_().unwrap();
         let got = read::<u32>(&pb, d.nodes() as usize);
         let want = crate::parent::scalar(d);
@@ -409,7 +410,9 @@ fn the_label_passes_leaves_are_the_cpu_devices() {
             (std::slice::from_raw_parts(b.views.as_ptr().cast::<u32>(), size_of_val(&b.views[..]) / 4), std::slice::from_raw_parts((&raw const shape).cast::<u8>(), size_of::<crate::label::Shape>()))
         };
         let (vb, tb, cb, lb) = (buffer_of(views).unwrap(), buffer_of(&tests).unwrap(), buffer_of(&d.bytes).unwrap(), buffer_of(&vec![0u32; got.len()]).unwrap());
-        launch(&q, k).buffer("docs", &vb).buffer("tests", &tb).buffer("leaves", &lb).bytes("shape", shape).buffer("chunk", &cb).slabs(&[&cb]).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
+        // The batch's table of bases (decision 0740): word 1 the document's bytes on the device, as `Batch` numbers it.
+        let bases = buffer_of(&[0u64, cb.device_address().expect("a buffer with an address")]).unwrap();
+        launch(&q, k).buffer("docs", &vb).buffer("tests", &tb).buffer("leaves", &lb).bytes("shape", shape).buffer("chunk", &bases).uses_read(&cb).run(&[u64::from(words.div_ceil(crate::label::GROUP))], &[u64::from(crate::label::GROUP)]).unwrap();
         q.flush().await_().unwrap();
         let want = read::<u32>(&lb, got.len());
         assert!(want.iter().any(|&w| w != 0), "{}: no test held", d.name);
@@ -421,16 +424,14 @@ fn the_label_passes_leaves_are_the_cpu_devices() {
         assert!(apart.is_empty(), "{}: the Rust of 32 lanes is not the CPU device's leaves (at, Rust, c++: {apart:?})", d.name);
         alone.push((got, words));
     }
-    // In batches of the slots a launch binds, each where it lies: each file's words its own leaves.
+    // All in one batch, each where it lies: each file's words its own leaves.
     let all: Vec<&crate::parent::Doc> = docs.iter().collect();
-    for (c, batch) in all.chunks(crate::label::SLOTS).enumerate() {
-        let b = crate::label::Batch::new(batch);
-        let got = unsafe { crate::label::run_leaves(rerail_ukl_rust::label_leaves_w8::label_leaves_w8, &b, &tests) };
-        for (f, (one, words)) in alone[c * crate::label::SLOTS..][..batch.len()].iter().enumerate() {
-            for t in 0..tests.len() {
-                let (at, n) = (t * b.words() as usize + b.region(f) as usize, b.views[f].nodes.div_ceil(32) as usize);
-                assert!(got[at..at + n] == one[t * *words as usize..][..n], "{}: its leaves in a batch are not its own", batch[f].name);
-            }
+    let b = crate::label::Batch::new(&all);
+    let got = unsafe { crate::label::run_leaves(rerail_ukl_rust::label_leaves_w8::label_leaves_w8, &b, &tests) };
+    for (f, (one, words)) in alone.iter().enumerate() {
+        for t in 0..tests.len() {
+            let (at, n) = (t * b.words() as usize + b.region(f) as usize, b.views[f].nodes.div_ceil(32) as usize);
+            assert!(got[at..at + n] == one[t * *words as usize..][..n], "{}: its leaves in a batch are not its own", docs[f].name);
         }
     }
 }

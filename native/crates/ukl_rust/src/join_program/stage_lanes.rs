@@ -34,7 +34,8 @@ type W<const N: usize> = Mask<i64, N>;
 
 /// Whether stage `s` runs at lanes: a join, a semi-join or an anti-join of a relation in its block or a view read in
 /// place, probed by its keys through its index (or every row), with no walk of the tape (`has`, a parent's children),
-/// text, aggregate or text test.
+/// text, aggregate or text test. Its lookups (`Stage::nlooks`) are each matched lane's, found by its probe
+/// (`St::looks_rows`).
 pub(super) fn runs_at_lanes(s: &Stage) -> bool {
     s.v_has == 0 && s.v_parent == 0 && s.mode <= 2 && s.nkeys <= 8 && s.nslots <= 16
 }
@@ -124,6 +125,8 @@ struct Lanes<'a> {
     /// The relation's descriptor (`r + r_at`), its dead rows' (`r + r_dead`).
     d: *const u8,
     dead: *const u8,
+    /// The block its far base lies in (`far_block`).
+    far: *const u8,
 }
 
 /// Each lane's binding (`t`), its slots read once: a slot's values at its first use, one load where the lanes are `N`
@@ -181,6 +184,9 @@ where
     at: Found<N>,
     have: Cell<u32>,
     v: UnsafeCell<[MaybeUninit<I<N>>; 16]>,
+    /// Each lane's lookups' rows (`St::looks_rows`; `NONE`: none, or a lane that did not match), where the stage
+    /// has lookups: found for a step's matched lanes (`looks`), before its program reads them (`LOOK`, `LOOKED`).
+    lk: Cell<[R<N>; 3]>,
 }
 
 /// Where a step's rows are found: a relation's rows, or a view's, each lane's row found in its document.
@@ -189,7 +195,26 @@ where
     LaneCount<N>: SupportedLaneCount,
 {
     Rel(ln::RowAt<N>),
-    View([super::Row<'static>; N]),
+    View([LaneRow; N]),
+}
+
+/// A lane's row of a view: found in its document, whose reads (`reads::At`, its document's `Doc`) select its node once
+/// for all its columns; or a placed view's tail relation's row.
+#[derive(Clone)]
+enum LaneRow {
+    At(super::reads::At<'static>),
+    Rel(super::Row),
+}
+
+impl LaneRow {
+    #[inline(always)]
+    unsafe fn get(&self, c: u32) -> i64 {
+        match self {
+            LaneRow::At(at) => at.col(c) as i64,
+            // A relation's row reads no document.
+            LaneRow::Rel(row) => unsafe { row.get(c, &mut super::Found::new()) },
+        }
+    }
 }
 
 impl<const N: usize> Found<N>
@@ -200,7 +225,8 @@ where
     unsafe fn get(&self, c: u32) -> I<N> {
         match self {
             Found::Rel(at) => at.get(c).cast::<i64>(),
-            Found::View(rows) => Simd::from_array(core::array::from_fn(|j| rows[j].get(c))),
+            // SAFETY: the caller's.
+            Found::View(rows) => Simd::from_array(core::array::from_fn(|j| unsafe { rows[j].get(c) })),
         }
     }
 }
@@ -209,23 +235,66 @@ impl<const N: usize> Row<N>
 where
     LaneCount<N>: SupportedLaneCount,
 {
-    /// The lanes' rows `id` of the stage's relation (`l.d`), or of its view: each lane's found once, a lane whose
-    /// row repeats the one before's (consecutive candidates of one row) taking it.
+    /// A walk's row, filled for each step (`fill`): one a walk, not one a step (a step's of 8 lanes is over a
+    /// kilobyte, copied out of each construction).
     #[inline(always)]
-    unsafe fn new(l: &Lanes, id: R<N>) -> Self {
-        let s = l.st.s;
-        let at = if s.r_view == 0 {
-            Found::Rel(ln::rel_at(l.d, id, l.st.rf))
+    fn empty(l: &Lanes) -> Self {
+        let at = if l.st.s.r_view == 0 {
+            Found::Rel(ln::RowAt::none())
         } else {
-            let mut memo = NONE;
-            let first = vrow(s.r_view, s.v_dir, id[0], &mut memo);
-            let mut rows = [first; N];
-            for j in 1..N {
-                rows[j] = if id[j] == id[j - 1] { rows[j - 1] } else { vrow(s.r_view, s.v_dir, id[j], &mut memo) };
-            }
-            Found::View(rows)
+            Found::View(core::array::from_fn(|_| LaneRow::Rel(super::Row::Rel(core::ptr::null(), 0, 0, core::ptr::null()))))
         };
-        Row { at, have: Cell::new(0), v: UnsafeCell::new([MaybeUninit::uninit(); 16]) }
+        Row { at, have: Cell::new(0), v: UnsafeCell::new([MaybeUninit::uninit(); 16]), lk: Cell::new([sr(NONE); 3]) }
+    }
+
+    /// The lanes' rows `id` of the stage's relation (`l.d`), or of its view: each lane's found once, a lane whose
+    /// row repeats the one before's (consecutive candidates of one row) taking it. No column read yet.
+    #[inline(always)]
+    unsafe fn fill(&mut self, l: &Lanes, id: R<N>) {
+        let s = l.st.s;
+        self.have.set(0);
+        match &mut self.at {
+            Found::Rel(at) => *at = ln::rel_at(l.d, id, l.far),
+            Found::View(rows) => {
+                // Each lane's row found from the lane before's document (`super::Found`'s hint), its document's reads
+                // made once for the lanes in it.
+                let mut f = super::Found::new();
+                for j in 0..N {
+                    let row = if j > 0 && id[j] == id[j - 1] {
+                        rows[j - 1].clone()
+                    } else {
+                        match super::vrow(s.r_view, l.st.dir, id[j], &f) {
+                            super::Row::View(d, lo, k, i) => {
+                                let doc = match j.checked_sub(1).map(|p| &rows[p]) {
+                                    Some(LaneRow::At(a)) if f.d == d && f.lo == lo => a.doc().clone(),
+                                    _ => super::doc(d, super::view_rows(d).add(lo as usize)),
+                                };
+                                (f.d, f.lo) = (d, lo);
+                                LaneRow::At(super::reads::at(doc, k, i))
+                            }
+                            row => LaneRow::Rel(row),
+                        }
+                    };
+                    rows[j] = row;
+                }
+            }
+        }
+    }
+
+    /// The lookups' rows of each lane of `m` (each lane's binding `b`, its row `id`), the other lanes' none: a probe a
+    /// lane, as each lane's view row is found (`fill`).
+    #[inline(always)]
+    unsafe fn looks(&self, l: &Lanes, b: &BindAt<N>, id: R<N>, m: W<N>) {
+        let mut rows = [[NONE; N]; 3];
+        for j in 0..N {
+            if m.test(j) {
+                let r = l.st.looks_rows(b.t[j], id[j]);
+                for (k, x) in r.iter().enumerate() {
+                    rows[k][j] = *x;
+                }
+            }
+        }
+        self.lk.set(rows.map(Simd::from_array));
     }
 
     /// Column `c` of each lane's row.
@@ -265,13 +334,50 @@ where
 }
 
 impl Lanes<'_> {
+    /// Program column `k`'s values: a candidate's column, a slot, or a fused call's (`CALL`, as `St::colval`).
     #[inline(always)]
     fn colval<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, k: u32) -> I<N>
     where
         LaneCount<N>: SupportedLaneCount,
     {
+        let s = self.st.s;
+        match s.col_kind[k as usize] {
+            2 => {
+                let (v, ok) = self.arith(b, row, s.col_idx[k as usize]);
+                ok.select(v, si(0))
+            }
+            3 => {
+                let (_, ok) = self.arith(b, row, s.col_idx[k as usize]);
+                ok.select(si(1), si(0))
+            }
+            _ => self.colval0(b, row, k),
+        }
+    }
+
+    /// A column a call reads (`arith`): a candidate's or a slot, never another call's.
+    #[inline(always)]
+    fn colval0<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, k: u32) -> I<N>
+    where
+        LaneCount<N>: SupportedLaneCount,
+    {
         let (s, k) = (self.st.s, k as usize);
-        let v = if s.col_kind[k] == 0 { row.get(s.col_idx[k]) } else { b.slot(s.col_idx[k]) };
+        let v = match s.col_kind[k] {
+            0 => row.get(s.col_idx[k]),
+            // A lookup's column, each lane's row's (`St::look_value`); whether it found one (`St::looked`).
+            4 => {
+                let w = s.col_idx[k];
+                let rows = row.lk.get()[(w >> 16) as usize & 3];
+                // SAFETY: each lane's row one its lookup found (`Row::looks`), or none.
+                Simd::from_array(core::array::from_fn(|j| unsafe { self.st.look_value(w, rows[j]) }))
+            }
+            5 => {
+                let x = s.col_idx[k] as usize & 3;
+                let rows = row.lk.get()[x];
+                // SAFETY: lookup `x` one of the stage's (`Stage::nlooks`).
+                Simd::from_array(core::array::from_fn(|j| i64::from(unsafe { self.st.looked(x, rows[j]) })))
+            }
+            _ => b.slot(s.col_idx[k]),
+        };
         if s.col_doc[k] != 0 { v >> si(32) } else { v }
     }
 
@@ -294,6 +400,33 @@ impl Lanes<'_> {
         if s.key_kind[k] == 1 { b.slot(s.key_slot[k]) } else { si(s.key_const[k]) }
     }
 
+    /// The lanes whose row's column `rng_col` lies in the stage's range (`St::in_range`), its ends each lane's
+    /// binding's values past its keys.
+    #[inline(always)]
+    unsafe fn in_range<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>) -> W<N>
+    where
+        LaneCount<N>: SupportedLaneCount,
+    {
+        let s = self.st.s;
+        let (x, at) = (row.get(s.rng_col), s.nkeys);
+        if s.rng & RNG_DOC != 0 {
+            let d = self.key(b, at);
+            return x.simd_ge(d << si(32)) & x.simd_lt((d + si(1)) << si(32));
+        }
+        let mut m = W::<N>::splat(true);
+        let mut k = at;
+        if s.rng & RNG_LO != 0 {
+            let a = self.key(b, k);
+            m &= if s.rng & RNG_LO_IN != 0 { x.simd_ge(a) } else { x.simd_gt(a) };
+            k += 1;
+        }
+        if s.rng & RNG_HI != 0 {
+            let c = self.key(b, k);
+            m &= if s.rng & RNG_HI_IN != 0 { x.simd_le(c) } else { x.simd_lt(c) };
+        }
+        m
+    }
+
     /// Arithmetic bind `j`'s values and the lanes where they are defined (no overflow, no zero divisor), as `arith`.
     /// A product's, a quotient's and a remainder's overflow has no vector test on NEON: their lanes each.
     fn arith<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, j: u32) -> (I<N>, W<N>)
@@ -301,8 +434,8 @@ impl Lanes<'_> {
         LaneCount<N>: SupportedLaneCount,
     {
         let a = &self.st.s.arith[j as usize];
-        let x = if a[3] & 1 != 0 { self.parval(b, a[1]) } else { self.colval(b, row, a[1]) };
-        let y = if a[3] & 2 != 0 { self.parval(b, a[2]) } else { self.colval(b, row, a[2]) };
+        let x = if a[3] & 1 != 0 { self.parval(b, a[1]) } else { self.colval0(b, row, a[1]) };
+        let y = if a[3] & 2 != 0 { self.parval(b, a[2]) } else { self.colval0(b, row, a[2]) };
         let each = |f: fn(i64, i64) -> Option<i64>| {
             let (xs, ys) = (x.to_array(), y.to_array());
             let r: [Option<i64>; N] = core::array::from_fn(|i| f(xs[i], ys[i]));
@@ -322,12 +455,19 @@ impl Lanes<'_> {
             4 => each(i64::checked_rem),
             5 => (x.simd_max(y), Mask::splat(true)),
             6 => (x.simd_min(y), Mask::splat(true)),
+            // A node's text, as a test reads it: the lanes whose node has one (the head's bind makes it, `write_rows`).
+            8 => {
+                let xs = x.to_array();
+                // SAFETY: the stage's node view, bound for it (`Batch::bind_node_texts`), held for the launch.
+                let r: [bool; N] = core::array::from_fn(|i| unsafe { super::node_txt(self.st.ndir, xs[i], true).is_ok() });
+                (si(0), Mask::from_array(r))
+            }
             // A node's preorder key (`ARITH_NODE_ORDER`): each lane's node read off its tape through the stage's
             // node view; the lanes' rows are mostly one document's, found once and tried first for the next.
             _ => {
                 let (xs, mut memo) = (x.to_array(), u32::MAX);
                 // SAFETY: the stage's node view, bound for it (`Batch::bind_node_texts`), held for the launch.
-                let r: [Option<i64>; N] = core::array::from_fn(|i| unsafe { super::node_order(self.st.s.v_dir, xs[i], &mut memo) });
+                let r: [Option<i64>; N] = core::array::from_fn(|i| unsafe { super::node_order(self.st.dir, xs[i], &mut memo) });
                 (Simd::from_array(r.map(|v| v.unwrap_or(0))), Mask::from_array(r.map(|v| v.is_some())))
             }
         }
@@ -433,6 +573,29 @@ impl Lanes<'_> {
         (first, first + go.cast::<i32>().select(len, sr(0)))
     }
 
+    /// The lanes of `m` whose row (`id`, found in `row`) is live, has the binding's keys, passes the relation's column
+    /// tests and lies in the stage's range (`St::matches`).
+    #[inline(always)]
+    unsafe fn matched<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, id: R<N>, mut m: W<N>) -> W<N>
+    where
+        LaneCount<N>: SupportedLaneCount,
+    {
+        let s = self.st.s;
+        if s.r_dead != 0 {
+            m &= !ln::rel_dead(self.dead, id).cast::<i64>();
+        }
+        for k in 0..s.nkeys.min(8) as usize {
+            m &= row.get(s.key_rcol[k]).simd_eq(self.key(b, k as u32));
+        }
+        for k in 0..s.ntests.min(8) as usize {
+            m &= row.get(s.test_a[k]).simd_eq(row.get(s.test_b[k]));
+        }
+        if s.rng != 0 {
+            m &= self.in_range(b, row);
+        }
+        m
+    }
+
     /// Bindings `t0..t1`' candidates, a tile of bindings at a time: their groups found `N` bindings a step, their
     /// places expanded into chunks of candidates, `N` candidates a step for `v`.
     unsafe fn walk<const N: usize>(&self, f: *const u8, t0: u32, t1: u32, v: &mut impl Visit<N>)
@@ -445,6 +608,7 @@ impl Lanes<'_> {
         let (mut first, mut len) = ([0u32; TILE + SLACK], [0u32; TILE + SLACK]);
         let (mut cb, mut cq) = ([0u32; CANDS + SLACK], [0u32; CANDS + SLACK]);
         let (mut sk, mut ek) = ([0u32; TILE + SLACK], [0u32; TILE + SLACK]);
+        let mut row = Row::empty(self);
         let mut ta = t0;
         while ta < t1 {
             let nt = (t1 - ta).min(TILE as u32);
@@ -499,16 +663,10 @@ impl Lanes<'_> {
                     } else {
                         ln::rel_group_row(self.d, s.r_index, q)
                     };
-                    let row = Row::new(self, id);
-                    let mut m = valid.cast::<i64>();
-                    if s.r_dead != 0 {
-                        m &= !ln::rel_dead(self.dead, id).cast::<i64>();
-                    }
-                    for k in 0..nk {
-                        m &= row.get(s.key_rcol[k]).simd_eq(self.key(&b, k as u32));
-                    }
-                    for k in 0..s.ntests.min(8) as usize {
-                        m &= row.get(s.test_a[k]).simd_eq(row.get(s.test_b[k]));
+                    row.fill(self, id);
+                    let m = self.matched(&b, &row, id, valid.cast::<i64>());
+                    if s.nlooks > 0 {
+                        row.looks(self, &b, id, m);
                     }
                     v.each(self, &b, &row, m, k);
                     k += N as u32;
@@ -520,9 +678,31 @@ impl Lanes<'_> {
         }
     }
 
-    /// Each lane's row's slots and binds, each column's values given to `out` with the column.
+    /// The lanes `m`'s nodes whose text a bind of the stage makes and the node view does not hold, noted in the
+    /// stage's `unheld` (`St::texts_unheld`, its counter's word past its counts).
     #[inline(always)]
-    unsafe fn write_rows<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, mut out: impl FnMut(I<N>, u32))
+    unsafe fn texts_unheld<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, m: W<N>)
+    where
+        LaneCount<N>: SupportedLaneCount,
+    {
+        let s = self.st.s;
+        for k in 0..s.nbinds.min(16) as usize {
+            let i = s.bind_idx[k];
+            if s.bind_kind[k] != 0 || !self.st.makes_text(i) {
+                continue;
+            }
+            let a = &s.arith[(s.col_idx[i as usize] & 7) as usize];
+            let xs = if a[3] & 1 != 0 { self.parval(b, a[1]) } else { self.colval0(b, row, a[1]) }.to_array();
+            if (0..N).any(|j| m.test(j) && super::node_txt(self.st.ndir, xs[j], true).is_err()) {
+                self.st.unheld.set(true);
+            }
+        }
+    }
+
+    /// Each lane's row's slots and binds, each column's values given to `out` with the column. A node's text a bind
+    /// makes (`St::makes_text`) is made for the lanes written (`w`) alone, each into the arena.
+    #[inline(always)]
+    unsafe fn write_rows<const N: usize>(&self, b: &BindAt<N>, row: &Row<N>, w: W<N>, mut out: impl FnMut(I<N>, u32))
     where
         LaneCount<N>: SupportedLaneCount,
     {
@@ -533,6 +713,11 @@ impl Lanes<'_> {
         for k in 0..s.nbinds.min(16) as usize {
             let i = s.bind_idx[k];
             let v = match s.bind_kind[k] {
+                0 if self.st.makes_text(i) => {
+                    let a = &s.arith[(s.col_idx[i as usize] & 7) as usize];
+                    let xs = if a[3] & 1 != 0 { self.parval(b, a[1]) } else { self.colval0(b, row, a[1]) }.to_array();
+                    Simd::from_array(core::array::from_fn(|j| if w.test(j) { self.st.made_of(xs[j]) } else { 0 }))
+                }
                 3 => {
                     let (v, ok) = self.arith(b, row, i);
                     ok.select(v, si(0))
@@ -598,6 +783,7 @@ where
         } else {
             self.p0 += ones(m);
             let ok = m & l.defined(b, row);
+            l.texts_unheld(b, row, m);
             let v = if s.nops > 0 { l.eval(b, row) } else { U::splat(0) };
             for (q, &bit) in self.q.iter_mut().zip(&s.passed).take(s.npassed.min(16) as usize) {
                 *q += ones(if bit == NONE { ok } else { ok & l.out_bit(v, bit) });
@@ -660,7 +846,7 @@ where
     LaneCount<N>: SupportedLaneCount,
 {
     let s = st.s;
-    let l = Lanes { st, d: (st.r as *const u8).wrapping_add(s.r_at as usize), dead: (st.r as *const u8).wrapping_add(s.r_dead as usize) };
+    let l = Lanes { st, d: (st.r as *const u8).wrapping_add(s.r_at as usize), dead: (st.r as *const u8).wrapping_add(s.r_dead as usize), far: st.far };
     let v = if s.mode == 0 { v } else { core::ptr::null_mut() };
     let mut v = Count::<N> {
         counts,
@@ -783,11 +969,11 @@ impl Scatter {
             // Room for all 8 in this range: each column's lanes packed to the front and stored, 8 places at once.
             let ix = Simd::<u8, 64>::from_array(PACK64[bits as usize]);
             let at = self.run as usize;
-            l.write_rows(b, row, |v, c| pack8(v, ix, o.add(c as usize * cap + at)));
+            l.write_rows(b, row, w, |v, c| pack8(v, ix, o.add(c as usize * cap + at)));
         } else {
             let a = sr::<N>(self.run) + ranks::<N>(bits);
             let on = (w & a.simd_lt(sr(l.st.s.cap_out)).cast::<i64>()).to_bitmask();
-            l.write_rows(b, row, |v, c| ln::scatter64_ix(v.cast::<u64>(), o.add(c as usize * cap).cast::<u8>(), a, 3, on));
+            l.write_rows(b, row, w, |v, c| ln::scatter64_ix(v.cast::<u64>(), o.add(c as usize * cap).cast::<u8>(), a, 3, on));
         }
         self.run += bits.count_ones();
     }
@@ -800,7 +986,7 @@ where
     LaneCount<N>: SupportedLaneCount,
 {
     let s = st.s;
-    let l = Lanes { st, d: (st.r as *const u8).wrapping_add(s.r_at as usize), dead: (st.r as *const u8).wrapping_add(s.r_dead as usize) };
+    let l = Lanes { st, d: (st.r as *const u8).wrapping_add(s.r_at as usize), dead: (st.r as *const u8).wrapping_add(s.r_dead as usize), far: st.far };
     let o0 = *offsets;
     let end = (*offsets.add(t1 as usize)).wrapping_sub(o0).min(s.cap_out);
     let mut v = Scatter { o, run: (*offsets.add(t0 as usize)).wrapping_sub(o0), end };
@@ -850,6 +1036,7 @@ impl Lanes<'_> {
         let s = self.st.s;
         let iota = lane::<N>();
         let (mut cb, mut cq) = ([0u32; CANDS + SLACK], [0u32; CANDS + SLACK]);
+        let mut row = Row::empty(self);
         let mut i = 0u32;
         while i < nt {
             // The rows out of bindings from `i`, while a chunk has room for another's `FINDS_MAX`.
@@ -880,9 +1067,168 @@ impl Lanes<'_> {
                 } else {
                     ln::rel_group_row(self.d, s.r_index, q)
                 };
-                v.put(self, &b, &Row::new(self, id), valid.cast::<i64>());
+                row.fill(self, id);
+                if s.nlooks > 0 {
+                    row.looks(self, &b, id, valid.cast::<i64>());
+                }
+                v.put(self, &b, &row, valid.cast::<i64>());
                 k += N as u32;
             }
         }
+    }
+}
+
+/// The ranges of scans carrying lookups run at lanes (`scan_count_lanes`, `scan_scatter_lanes`), for a test to know
+/// the path it ran (test hooks alone).
+#[cfg(feature = "test-hooks")]
+pub static SCAN_LOOKS_AT_LANES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The ranges of scans carrying lookups run at lanes so far (`SCAN_LOOKS_AT_LANES`).
+#[cfg(feature = "test-hooks")]
+pub fn scan_looks_at_lanes() -> u64 {
+    SCAN_LOOKS_AT_LANES.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a scan (`scan_count_range`'s) runs at lanes: its candidates its relation's rows in order (walk 0), read
+/// where they lie or in its view, with no walk of the tape (`has`, a parent's children); not one that keeps every
+/// candidate (`scan_keeps_all`), whose counts are ones. A scan carrying lookups (`Stage::nlooks`) is one: each
+/// matched lane's found by its probe (`St::looks_rows`), as a join's.
+pub(super) fn scan_at_lanes(s: &Stage, c: &ScanCands) -> bool {
+    c.how == 0 && s.v_has == 0 && s.v_parent == 0 && s.nkeys <= 8 && s.nslots <= 16 && !scan_keeps_all(s, c)
+}
+
+/// A scan's candidates `r..` up to `r1`, `N` a step: each step's lanes, its rows' ids (a lane past `r1` lane 0's).
+#[inline(always)]
+fn scan_step<const N: usize>(c: &ScanCands, r: u32, r1: u32) -> (W<N>, R<N>)
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    let valid = (sr::<N>(r) + lane::<N>()).simd_lt(sr(r1));
+    let id0 = c.lo.wrapping_add(r);
+    (valid.cast::<i64>(), valid.select(sr::<N>(id0) + lane::<N>(), sr(id0)))
+}
+
+/// A scan's lookups' rows a candidate (`metal_join`'s `look_words`): past its four words of candidates (`ScanCands`, at
+/// `v`), lookup `k`'s row of candidate `r` at `k * nr + r`.
+#[inline(always)]
+unsafe fn scan_looks_at(v: *mut i64, s: &Stage, k: usize, r: u32) -> *mut u32 {
+    v.cast::<u32>().add(4 + k * s.nr as usize + r as usize)
+}
+
+/// A scan's (`scan_at_lanes`) candidates `r0..r1`, all below its candidates' count: each one's count (`scan_count_one`'s,
+/// 0 or 1) into `counts`, its stage's counters added to `acc`, and its lookups' rows (`NONE` for a candidate not
+/// passed) past its words at `v` (`scan_looks_at`) for its scatter. Its binding is the job's one (thread 0's slots).
+pub(super) unsafe fn scan_count_lanes<const N: usize>(st: &St, c: &ScanCands, counts: *mut u32, v: *mut i64, r0: u32, r1: u32, acc: &mut [u32; 17])
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    let s = st.s;
+    #[cfg(feature = "test-hooks")]
+    if s.nlooks > 0 {
+        SCAN_LOOKS_AT_LANES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+    let l = Lanes { st, d: (st.r as *const u8).wrapping_add(s.r_at as usize), dead: (st.r as *const u8).wrapping_add(s.r_dead as usize), far: st.far };
+    let b = BindAt::new(&l, sr(0), false);
+    let mut row = Row::empty(&l);
+    let unheld = s.counter != NONE && st.makes_texts();
+    let (mut p0, mut q) = (si::<N>(0), [si::<N>(0); 16]);
+    let mut r = r0;
+    while r < r1 {
+        let (valid, id) = scan_step::<N>(c, r, r1);
+        row.fill(&l, id);
+        let m = l.matched(&b, &row, id, valid);
+        let mut pass = m;
+        if m.any() {
+            if s.nlooks > 0 {
+                row.looks(&l, &b, id, m);
+            }
+            let v = if s.nops > 0 { l.eval(&b, &row) } else { U::splat(0) };
+            if unheld {
+                l.texts_unheld(&b, &row, m);
+            }
+            if s.counter != NONE {
+                p0 += ones(m);
+                for (q, &bit) in q.iter_mut().zip(&s.passed).take(s.npassed.min(16) as usize) {
+                    *q += ones(if bit == NONE { m } else { m & l.out_bit(v, bit) });
+                }
+            }
+            if s.last != NONE {
+                pass &= l.out_bit(v, s.last);
+            }
+        }
+        crate::stage_prof::tally(8, u64::from(valid.to_bitmask().count_ones()));
+        crate::stage_prof::tally(9, u64::from(m.to_bitmask().count_ones()));
+        let k = ones(pass).cast::<u32>();
+        let lk = row.lk.get();
+        let full = r + N as u32 <= r1;
+        if full {
+            self::st(counts.add(r as usize), k);
+        } else {
+            for x in 0..(r1 - r) as usize {
+                *counts.add(r as usize + x) = k[x];
+            }
+        }
+        // The passed candidates' lookups' rows, for the scatter (its rows out are these).
+        for (q, rows) in lk.iter().enumerate().take(s.nlooks.min(3) as usize) {
+            let rows = pass.cast::<i32>().select(*rows, sr(NONE));
+            let at = scan_looks_at(v, s, q, r);
+            if full {
+                self::st(at, rows);
+            } else {
+                for x in 0..(r1 - r) as usize {
+                    *at.add(x) = rows[x];
+                }
+            }
+        }
+        r += N as u32;
+    }
+    acc[0] += p0.reduce_sum() as u32;
+    for (a, q) in acc[1..].iter_mut().zip(&q).take(s.npassed.min(16) as usize) {
+        *a += q.reduce_sum() as u32;
+    }
+}
+
+/// A scan's (`scan_at_lanes`) candidates `r0..r1`, all below its candidates' count: the kept ones (their scanned
+/// counts, `offsets`, less `o0`) out in their order from `r0`'s place, below the stage's room. A step of none kept
+/// reads no row.
+pub(super) unsafe fn scan_scatter_lanes<const N: usize>(st: &St, c: &ScanCands, offsets: *const u32, o: *mut i64, v: *mut i64, r0: u32, r1: u32)
+where
+    LaneCount<N>: SupportedLaneCount,
+{
+    let s = st.s;
+    #[cfg(feature = "test-hooks")]
+    if s.nlooks > 0 {
+        SCAN_LOOKS_AT_LANES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+    let l = Lanes { st, d: (st.r as *const u8).wrapping_add(s.r_at as usize), dead: (st.r as *const u8).wrapping_add(s.r_dead as usize), far: st.far };
+    let b = BindAt::new(&l, sr(0), false);
+    let mut row = Row::empty(&l);
+    let o0 = *offsets;
+    let end = (*offsets.add(r1 as usize)).wrapping_sub(o0).min(s.cap_out);
+    let mut out = Scatter { o, run: (*offsets.add(r0 as usize)).wrapping_sub(o0), end };
+    let mut r = r0;
+    while r < r1 {
+        let (valid, id) = scan_step::<N>(c, r, r1);
+        let kept = if r + N as u32 <= r1 {
+            (ld::<N>(offsets.add(r as usize + 1)) - ld::<N>(offsets.add(r as usize))).simd_ne(sr(0)).cast::<i64>()
+        } else {
+            let at = |x: usize| if r as usize + x < r1 as usize { *offsets.add(r as usize + x + 1) != *offsets.add(r as usize + x) } else { false };
+            W::<N>::from_array(core::array::from_fn(at))
+        };
+        let w = kept & valid;
+        if w.any() {
+            row.fill(&l, id);
+            if s.nlooks > 0 {
+                // The rows its count found (`scan_count_lanes`), not probed again.
+                let mut lk = [sr::<N>(NONE); 3];
+                for (q, rows) in lk.iter_mut().enumerate().take(s.nlooks.min(3) as usize) {
+                    let at = scan_looks_at(v, s, q, r);
+                    *rows = if r + N as u32 <= r1 { ld::<N>(at) } else { Simd::from_array(core::array::from_fn(|x| if r + (x as u32) < r1 { *at.add(x) } else { NONE })) };
+                }
+                row.lk.set(lk);
+            }
+            out.put(&l, &b, &row, w);
+        }
+        r += N as u32;
     }
 }

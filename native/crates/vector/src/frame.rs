@@ -79,10 +79,10 @@ thread_local! {
 }
 
 impl Arena {
-    /// `f` of its chunks' list.
+    /// `f` of its chunks' list: the one borrow of it while `f` runs.
     fn with_chunks<R>(&self, f: impl FnOnce(&mut Vec<Chunk>) -> R) -> R {
-        // SAFETY: the arena is its thread's alone, and the list's one reference is `f`'s, which calls nothing of the
-        // arena's that reaches it.
+        // SAFETY: the arena is its thread's alone, and none of `f`'s callers (`bump_slow`, `trim`, a test) borrows
+        // the list again while it runs.
         f(unsafe { &mut *self.chunks.get() })
     }
 
@@ -103,34 +103,36 @@ impl Arena {
     #[cold]
     #[inline(never)]
     fn bump_slow(&self, bytes: usize, align: usize) -> *mut u8 {
-        self.with_chunks(|chunks| {
-            let mut cur = self.cur.get();
-            let mut top = chunks.get(cur).filter(|_| !self.top.get().is_null()).map_or(0, |c| self.top.get() as usize - c.ptr as usize);
-            loop {
-                if let Some(c) = chunks.get(cur) {
-                    let start = top.next_multiple_of(align);
-                    if start + bytes <= c.len {
-                        self.cur.set(cur);
-                        // SAFETY: inside the chunk.
-                        unsafe {
-                            self.top.set(c.ptr.add(start + bytes));
-                            self.end.set(c.ptr.add(c.len));
-                            return c.ptr.add(start);
-                        }
+        self.with_chunks(|chunks| self.bump_in(chunks, bytes, align))
+    }
+
+    fn bump_in(&self, chunks: &mut Vec<Chunk>, bytes: usize, align: usize) -> *mut u8 {
+        let mut cur = self.cur.get();
+        let mut top = chunks.get(cur).filter(|_| !self.top.get().is_null()).map_or(0, |c| self.top.get() as usize - c.ptr as usize);
+        loop {
+            if let Some(c) = chunks.get(cur) {
+                let start = top.next_multiple_of(align);
+                if start + bytes <= c.len {
+                    self.cur.set(cur);
+                    // SAFETY: inside the chunk.
+                    unsafe {
+                        self.top.set(c.ptr.add(start + bytes));
+                        self.end.set(c.ptr.add(c.len));
+                        return c.ptr.add(start);
                     }
-                    if top == 0 {
-                        // A free chunk too small for this take: made again, big enough.
-                        chunks[cur] = Chunk::new(Self::grown(c.len, bytes));
-                        continue;
-                    }
-                    cur += 1;
-                    top = 0;
+                }
+                if top == 0 {
+                    // A free chunk too small for this take: made again, big enough.
+                    chunks[cur] = Chunk::new(Self::grown(c.len, bytes));
                     continue;
                 }
-                let last = chunks.last().map_or(FIRST / 2, |c| c.len);
-                chunks.push(Chunk::new(Self::grown(last, bytes)));
+                cur += 1;
+                top = 0;
+                continue;
             }
-        })
+            let last = chunks.last().map_or(FIRST / 2, |c| c.len);
+            chunks.push(Chunk::new(Self::grown(last, bytes)));
+        }
     }
 
     /// The size of the chunk after one of `last` bytes, for a take of `bytes`.
@@ -164,21 +166,23 @@ impl Arena {
 
     /// Keeps at most `KEEP` bytes of chunks (with no frame open), and puts the top at the first one's start.
     fn trim(&self) {
-        self.with_chunks(|chunks| {
-            let mut kept = 0;
-            let n = chunks.iter().take_while(|c| {
-                kept += c.len;
-                kept <= KEEP
-            });
-            let n = n.count().max(1);
-            chunks.truncate(n);
-            self.cur.set(0);
-            if let Some(c) = chunks.first() {
-                self.top.set(c.ptr);
-                // SAFETY: the chunk's end.
-                self.end.set(unsafe { c.ptr.add(c.len) });
-            }
-        })
+        self.with_chunks(|chunks| self.trim_in(chunks))
+    }
+
+    fn trim_in(&self, chunks: &mut Vec<Chunk>) {
+        let mut kept = 0;
+        let n = chunks.iter().take_while(|c| {
+            kept += c.len;
+            kept <= KEEP
+        });
+        let n = n.count().max(1);
+        chunks.truncate(n);
+        self.cur.set(0);
+        if let Some(c) = chunks.first() {
+            self.top.set(c.ptr);
+            // SAFETY: the chunk's end.
+            self.end.set(unsafe { c.ptr.add(c.len) });
+        }
     }
 }
 
@@ -848,7 +852,7 @@ mod tests {
             small.fill(3);
             assert_eq!(big[MOST * 2 - 1], 1);
         });
-        ARENA.with(|a| a.with_chunks(|chunks| assert!(chunks.iter().map(|c| c.len).sum::<usize>() <= KEEP.max(MOST * 2 + ALIGN), "kept within the bound")));
+        ARENA.with(|a| assert!(a.with_chunks(|c| c.iter().map(|c| c.len).sum::<usize>()) <= KEEP.max(MOST * 2 + ALIGN), "kept within the bound"));
     }
 
     #[test]

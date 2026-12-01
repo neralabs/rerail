@@ -289,10 +289,16 @@ pub fn refusal(what: &str, e: &Exits) -> String {
         }
     }
     let list: Vec<String> = by.iter().map(|(f, n, high)| format!("{f}: {n} exits past 255, the highest {high}")).collect();
+    // The binary's other functions, the highest first: what the back end kept apart (its calls), and their room.
+    let mut others: Vec<&(String, u16)> = e.highest.iter().filter(|(f, _)| !by.iter().any(|b| b.0 == f)).collect();
+    others.sort_by_key(|(_, h)| std::cmp::Reverse(*h));
+    let others: Vec<String> = others.iter().take(6).map(|(f, h)| format!("{} {h}", &f[..f.len().min(60)])).collect();
     format!(
         "{what}: the Apple G13 (M1) back end numbers this kernel's loop exits past 255, which its 8-bit tests miss \
-         (decision 0672); split the function smaller. {}",
-        list.join("; ")
+         (decision 0672); split the function smaller. {}. Its {} functions' others, their highest: [{}]",
+        list.join("; "),
+        e.functions,
+        others.join(", ")
     )
 }
 

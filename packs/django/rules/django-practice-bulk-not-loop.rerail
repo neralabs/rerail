@@ -61,7 +61,7 @@ bnl_counter(body, v) :- bnl_loop(v, body), kind(a, "assignment"), within(a, body
 // names or defines (dj_number_fields), by the class's symbol, no node crossing (decision 0677).
 .decl bnl_number_literal(n: node)
 bnl_number_literal(n) :- unparen(n, m), (kind(m, "integer") ; kind(m, "float")).
-.decl bnl_number_field(d: number, x: symbol)
+.decl bnl_number_field(d: doc, x: symbol)
 bnl_number_field(d, x) :- doc(d, p, _), py_names__asked_at(p, k), py_names__denotes(k, q),
     py_names__dj_number_fields(q, _, x).
 bnl_number_field(d, x) :- doc(d, p, _), py_names__own_at(p, q), py_names__dj_number_fields(q, _, x).

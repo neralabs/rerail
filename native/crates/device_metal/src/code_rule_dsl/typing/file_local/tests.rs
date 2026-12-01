@@ -28,6 +28,16 @@ fn unrefused(version: Arc<Version>) -> Programs {
     p
 }
 
+/// The split of `version`, which the split refuses (decision 0727: no node crosses, a finding's place neither): each of
+/// `held` is named as holding a node in the cross part. What the split did besides is read from it unrefused.
+fn refused_for(version: Arc<Version>, held: &[&str]) -> Programs {
+    let refused = programs_of(Arc::clone(&version)).err().expect("a node crosses into the cross-file part (decision 0727)");
+    for rel in held {
+        assert!(refused.contains(&format!("  {rel}: holds a node")), "{rel} is refused: {refused}");
+    }
+    unrefused(version)
+}
+
 /// `v` with the file-local joins of its cross-file rules pushed into the chunks (`PushLocalJoins`), and the joins made.
 fn pushed(v: Arc<Version>) -> (Arc<Version>, Vec<String>) {
     let mut pass = PushLocalJoins::default();
@@ -39,7 +49,7 @@ fn pushed(v: Arc<Version>) -> (Arc<Version>, Vec<String>) {
 /// `v` with every row the chunks hand on located (`locate_all`), and the relations located.
 fn located(v: Arc<Version>) -> (Arc<Version>, Result<Vec<String>, Vec<String>>) {
     let mut p = Pipeline::new("test", v);
-    let found = locate_all(&mut p);
+    let found = locate_all(&mut p, &mut crate::code_rule_dsl::typing::file_local::PushLocalJoins::default());
     (p.finish().unwrap().0, found)
 }
 
@@ -124,9 +134,9 @@ fn source_relations_keep_their_document_location() {
 #[test]
 fn a_relation_of_values_read_across_files_and_per_file_is_relayed_not_moved() {
     let text = ".decl doc(d: number, p: symbol, x: number)\n.input doc\n.decl node(d: number, n: node, k: symbol, p: node, e: number)\n.input node\n\
-                .decl docof(n: loc, d: number)\n.input docof\n.decl owner(d: number)\nowner(d) :- doc(d, \"a.py\", _).\n\
-                .decl first(d: number, at: loc)\nfirst(d, n) :- node(d, n, \"program\", _, _).\nfirst(d, @place(p, 1)) :- doc(d, p, _), !node(d, _, \"program\", _, _).\n\
-                .decl spot(at: loc)\nspot(at) :- owner(d), first(d, at).\n.decl seen(d: number)\nseen(d) :- spot(v), docof(v, d).\n.output seen\n\
+                .decl docof(n: place, d: number)\n.input docof\n.decl owner(d: number)\nowner(d) :- doc(d, \"a.py\", _).\n\
+                .decl first(d: number, at: place)\nfirst(d, n) :- node(d, n, \"program\", _, _).\nfirst(d, @place(p, 1)) :- doc(d, p, _), !node(d, _, \"program\", _, _).\n\
+                .decl spot(at: place)\nspot(at) :- owner(d), first(d, at).\n.decl seen(d: number)\nseen(d) :- spot(v), docof(v, d).\n.output seen\n\
                 .decl found(k: number)\nfound(n) :- n = count : { spot(_) }.\n.output found\n";
     let v = read(text);
     assert!(split_of(&v).local.contains("spot"), "spot is file-local: {:?}", split_of(&v).local);
@@ -167,22 +177,27 @@ fn a_relation_over_a_derived_document_column_is_located() {
 
 /// A relation whose rows name no document (`aware()`, as data-layer's `ma_branch_aware`), handed on to a cross-file
 /// reader (`found`, as `MA033` over `ma_owner(_)`), whose rule reads its rows' nodes where the program has no `docof`
-/// or `node` to name their documents by, is moved to the cross-file part with its file-local readers (decision 0290).
+/// or `node` to name their documents by, is located through `docof`, which `locate` reads for it (`aware_at(d, 1)`),
+/// and read back from that (decision 0680), as one over a document column is: decision 0290 moved it to the
+/// cross-file part with its reads of `text`, and the cross part reads no base relation (decision 0727). Its reader
+/// `found` reads `owner(_)`, a node, in the cross part, which the split refuses (decision 0727).
 #[test]
-fn a_relation_over_nodes_no_document_names_moves_to_the_cross_file_part() {
+fn a_relation_over_nodes_no_document_names_is_located_through_docof() {
     let text = ".decl text(n: node, s: symbol)\n.input text\n.decl owner(n: node)\nowner(n) :- text(n, \"a\").\n\
                 .decl aware()\naware() :- owner(n), text(n, \"b\").\n.decl found(k: number)\nfound(1) :- owner(_), !aware().\n.output found\n";
     let v = read(text);
-    assert!(split_of(&v).local.contains("aware"), "the case: aware is file-local before the move");
+    assert!(split_of(&v).local.contains("aware"), "the case: aware is file-local before locate");
     let (v, found) = located(v);
-    let found = found.expect("every row the chunks hand on located");
-    assert_eq!(moved(&v), ["aware"]);
+    assert!(found.as_ref().is_ok_and(|l| l.iter().any(|r| r == "aware")), "aware is located: {found:?}");
+    assert!(moved(&v).is_empty(), "nothing moves: {:?}", moved(&v));
+    assert!(rules_of(&v, "aware_at").iter().all(|r| reads(&v, *r).contains(&"docof".to_owned())), "located through docof:\n{}", v.show());
     let parts = split_of(&v);
-    assert!(!parts.local.contains("aware") && !parts.local.contains("found") && parts.local.contains("owner"), "{:?}, located {found:?}", parts.local);
-    assert_eq!(parts.causes["aware"], "its rows name no document (moved by `locate`)");
+    assert!(!parts.local.contains("aware") && parts.local.contains("aware_at") && parts.local.contains("owner") && !parts.local.contains("found"), "{:?}", parts.local);
+    assert_eq!(parts.causes["aware"], "read back from its located form (`locate`)");
+    refused_for(Arc::clone(&v), &["owner"]);
     let (v, found) = located(v);
     found.unwrap();
-    assert_eq!(moved(&v), ["aware"]);
+    assert!(moved(&v).is_empty());
 }
 
 /// An earlier phase's export is placeless (decision 0709, amending 0083 §2.3): a rule that joins it is file-local, and
@@ -209,9 +224,9 @@ fn a_rule_joining_a_phase_export_or_an_option_is_file_local() {
 /// per-file only by its own document.
 #[test]
 fn a_join_by_a_files_own_path_stays_per_file() {
-    let text = ".decl doc(d: number, path: symbol, module: symbol)\n.input doc\n.decl src_line(d: number, l: number, sp: span)\n.input src_line\n\
+    let text = ".decl doc(d: number, path: symbol, module: symbol)\n.input doc\n.decl src_line(d: number, l: number, sp: place)\n.input src_line\n\
                 .decl package_for(path: symbol, dir: symbol)\n.input package_for\n\
-                .decl line_of(p: symbol, l: number)\nline_of(p, l) :- doc(d, p, _), src_line(d, l, _).\n\
+                .decl line_of(p: symbol, l: number)\nline_of(p, l) :- doc(d, p, _), document_line(d, Rr_line3), line_number(Rr_line3, l).\n\
                 .decl last(p: symbol, k: number)\nlast(p, k) :- line_of(p, _), k = max l : { line_of(p, l) }.\n\
                 .decl lead(p: symbol, l: number)\nlead(p, l) :- last(p, k), line_of(p, l), l < k.\n.output lead\n\
                 .decl same_pkg(p: symbol, q: symbol)\nsame_pkg(p, q) :- package_for(p, dir), package_for(q, dir), p != q.\n.output same_pkg\n\
@@ -263,9 +278,9 @@ fn a_symbol_built_from_a_files_module_stays_per_file() {
                 .decl qual(f: node, q: symbol)\n.input qual\n.decl docof(n: node, d: number)\n.input docof\n.decl line(n: node, l: number)\n.input line\n\
                 .decl mod_of(d: number, m: symbol)\nmod_of(d, @replace_all(m, \"/\", \".\")) :- doc(d, p, _), match(\"(?<m>.*)\\\\.py\", p).\n\
                 .decl sym(f: node, s: symbol)\nsym(f, cat(m, \".\", q)) :- qual(f, q), docof(f, d), mod_of(d, m).\n\
-                .decl last_def(s: symbol, f: node)\nlast_def(s, f) :- sym(f, s), line(f, l), l = max a : { sym(g, s), line(g, a) }.\n.output last_def\n\
+                .decl last_def(s: symbol, f: node)\nlast_def(s, f) :- sym(f, s), node_line_number(f, l), l = max a : { sym(g, s), node_line_number(g, a) }.\n.output last_def\n\
                 .decl tail(f: node, s: symbol)\ntail(f, cat(q, \".\", m)) :- qual(f, q), docof(f, d), mod_of(d, m).\n\
-                .decl last_tail(s: symbol, f: node)\nlast_tail(s, f) :- tail(f, s), line(f, l), l = max a : { tail(g, s), line(g, a) }.\n.output last_tail\n";
+                .decl last_tail(s: symbol, f: node)\nlast_tail(s, f) :- tail(f, s), node_line_number(f, l), l = max a : { tail(g, s), node_line_number(g, a) }.\n.output last_tail\n";
     let split = split_of(&read(text));
     for rel in ["mod_of", "sym", "last_def"] {
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
@@ -379,7 +394,7 @@ fn a_nullable_location_tested_set_places_its_head() {
 .decl child(p: node, c: node, i: number)
 .decl docof(n: node, d: number)
 .input node, child, docof
-.decl param(f: node, d: loc)
+.decl param(f: node, d: place)
 param(f, d) :- node(_, f, "param", _, _), child(f, d, 0).
 param(f, d) :- node(_, f, "param", _, _), !child(f, _, 0), unset(d).
 .decl simple(d: node)
@@ -392,6 +407,35 @@ bad(d) :- param(f, d), !unset(d), !simple(d).
     let split = split_of(&v);
     assert!(split.local.contains("bad"), "{:?} {:?}", split.local, split.causes);
     assert_eq!(split.locations["bad"], [0], "the default, tested set, is a location: {:?}", split.locations);
+    let (v, found) = located(v);
+    found.unwrap();
+    assert!(moved(&v).is_empty(), "nothing moves: {:?}", moved(&v));
+}
+
+/// A negated atom over a nullable location's document (`!skip(sd), sd = @doc(d)`, `d` a default that may be unset):
+/// the numbered check and the text's agree that the rule is per-file, the text's reading the negation's variables by
+/// the row's anchor, as the numbered one does (decision 0649's `nullable_row`). The text's read `d` as a location of
+/// its own and found the rule cross-file, against the numbered check (its `debug_assert`; the data layer's
+/// `p23_lao_txn` of 2026-11-27, `sig_param`'s default).
+#[test]
+fn a_negation_over_a_nullable_locations_document_is_per_file_to_both_checks() {
+    let text = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl child(p: node, c: node, i: number)
+.decl docof(n: node, d: number)
+.input node, child, docof
+.decl param(f: node, d: place)
+param(f, d) :- node(_, f, "param", _, _), child(f, d, 0).
+param(f, d) :- node(_, f, "param", _, _), !child(f, _, 0), unset(d).
+.decl skip(d: number)
+skip(d) :- node(d, _, "skipped", _, _).
+.decl bad(f: node)
+bad(f) :- param(f, d), sd = @doc(d), !skip(sd).
+.output bad
+"#;
+    let v = read(text);
+    let split = split_of(&v);
+    assert!(split.local.contains("bad"), "{:?} {:?}", split.local, split.causes);
     let (v, found) = located(v);
     found.unwrap();
     assert!(moved(&v).is_empty(), "nothing moves: {:?}", moved(&v));
@@ -435,7 +479,8 @@ far(f, k) :- node(_, f, "call", _, _), text(f, x), node(_, k, "class", _, _), te
     for rel in ["small", "lc", "used"] {
         assert!(split.local.contains(rel), "{rel}: {:?} {:?}", split.local, split.causes);
     }
-    let p = programs_of(v).unwrap();
+    // `far` holds its nodes in the cross part, which the split refuses (decision 0727); its guard is still its own.
+    let p = refused_for(v, &["far", "fa", "fb"]);
     assert!(!p.exports.iter().any(|x| x == "small"), "the cross-file part's guard is its own: {:?}", p.exports);
     crossings_checked(&p).unwrap();
 }
@@ -486,11 +531,7 @@ far(c) :- node(_, c, "call", _, _), child(c, f, 0), alias(_, x), callee2(f, x).
     assert!(moved_by_locate.is_empty() && found == ["rr_reader_demand_callee2"], "{moved_by_locate:?} located {found:?}");
     // The cross-file part reads the demand back from its twin, every file's (`rr_reader_demand_callee2(x) :- …_at(_, x)`).
     assert!(rules_of(&v, "rr_reader_demand_callee2").iter().any(|r| reads(&v, *r) == ["rr_reader_demand_callee2_at"]), "read back from its twin:\n{}", v.show());
-    // `callee2`, guarded by every file's demand, holds its file's node in the cross-file part: the split refuses that
-    // (decision 0677), and the demands' places are read from the split short of it.
-    let refused = programs_of(Arc::clone(&v)).err().expect("callee2 holds a node in the cross-file part");
-    assert!(refused.contains("  callee2: holds a node"), "{refused}");
-    let p = unrefused(v);
+    let p = refused_for(v, &["far", "callee2"]);
     assert!(!p.exports.iter().any(|x| x == "rr_reader_demand_callee"), "each file's own: {:?}", p.exports);
     crossings_checked(&p).unwrap();
 }
@@ -524,12 +565,12 @@ exported_at(m, x, c) :- defs(c, x), node(d, c, _, _, _), doc(d, _, m).
 at_def(n, c) :- imports(n, m, x), exported_at(m, x, c).
 .output at_def
 .decl exported_line(m: symbol, x: symbol, l: number)
-exported_line(m, x, l) :- defs(c, x), node(d, c, _, _, _), doc(d, _, m), line(c, l).
+exported_line(m, x, l) :- defs(c, x), node(d, c, _, _, _), doc(d, _, m), node_line_number(c, l).
 .decl at_line(n: node, l: number)
 at_line(n, l) :- imports(n, m, x), exported_line(m, x, l).
 .output at_line
 .decl first(m: symbol, x: symbol)
-first(m, x) :- defs(c, x), node(d, c, _, _, _), doc(d, _, m), line(c, 1).
+first(m, x) :- defs(c, x), node(d, c, _, _, _), doc(d, _, m), node_line_number(c, 1).
 .decl at_first(n: node)
 at_first(n) :- imports(n, m, x), first(m, x).
 .output at_first
@@ -547,7 +588,7 @@ mixed(v) :- fstr(_, v), v != "#n0".
 up(n) :- imports(n, m, x), exported(m, x), fstr(n, v), mixed(v).
 .output up
 "##;
-    let staging = FileLocal::staging(&branded(read(text)), &Default::default()).unwrap();
+    let staging = FileLocal::staging(&branded(read(text)), &Default::default(), &Default::default()).unwrap();
     let split = &staging.split;
     assert_eq!(staging.staged, ["exported".to_owned(), "first".to_owned()].into_iter().collect(), "causes: {:?}", split.causes);
     assert!(split.local.contains("uses") && split.local.contains("at_first"), "{:?}", split.causes);
@@ -559,6 +600,76 @@ up(n) :- imports(n, m, x), exported(m, x), fstr(n, v), mixed(v).
     // A view of values whose reader is per-file once `exported` is staged is the split's to cover, not a stage's: its
     // reader holds the value (decision 0708), and no stage runs it over every file (UP032's `mixed`).
     assert!(split.local.contains("up") && split.local.contains("mixed") && split.covered.contains("mixed"), "{:?} {:?}", staging.refused.get("mixed"), split.causes.get("mixed"));
+}
+
+/// A constant (`ver`, as `py_version`) staged makes a relation of names per file (`msym`, a class's methods by symbol,
+/// as python/calls' `method_sym`, through `sym` as `pt_scope_tm`); a rule joining it across files (`mro`, its
+/// ancestors' methods, as `mro_method_sym`) then crosses undeclared (decision 0652), and staging gives the constant
+/// up, with it every relation of names read through it: `eager` (the data layer's LEG_083_TYPED's) stays cross-file,
+/// and its per-file finding `found` with it, a node in the cross part (decision 0677). Declared `cross_file`, `mro`
+/// crosses as meant: the constant and `eager` are staged, and `found` is per file.
+#[test]
+fn a_declared_crossing_keeps_a_constants_staging() {
+    let text = |mro: &str| {
+        format!(
+            r##"
+.decl env(k: symbol, v: symbol)
+.decl kind(n: node, k: symbol)
+.decl scope(f: node, q: symbol)
+.decl term(c: node)
+.decl owner(c: node, f: node)
+.decl calls(q: symbol, g: symbol)
+.decl method(c: symbol, x: symbol, f: node)
+.decl cls(n: node, c: symbol)
+.decl base(n: node, b: symbol)
+.decl vt(n: node, w: symbol)
+.decl file_line(path: symbol, i: number, text: symbol)
+.input env, kind, scope, term, owner, calls, method, cls, base, vt, file_line
+.decl ext(c: symbol, b: symbol)
+ext(c, b) :- cls(n, c), base(n, b).
+.decl vtext(v: symbol)
+vtext(v) :- env("version", v).
+vtext(v) :- !env("version", _), env("venv", e), f = cat(e, "/pyvenv.cfg"), file_line(f, _, v).
+.decl ver(v: symbol)
+ver(v) :- vtext(v).
+ver("3") :- !vtext(_).
+.decl live(f: node)
+live(f) :- kind(f, "function_definition"), vt(f, w), ver(w).
+.decl sym(f: node, q: symbol)
+sym(f, q) :- live(f), scope(f, q).
+.decl msym(c: symbol, x: symbol, q: symbol)
+msym(c, x, q) :- method(c, x, f), sym(f, q).
+.decl sub(c: symbol, b: symbol)
+sub(c, b) :- ext(c, b).
+sub(c, b) :- sub(c, m), sub(m, b).
+.decl mro(c: symbol, x: symbol, q: symbol){mro}
+mro(c, x, q) :- msym(c, x, q).
+mro(c, x, q) :- sub(c, b), !msym(c, x, _), msym(b, x, q).
+.decl resolved(q: symbol)
+resolved(q) :- mro(_, _, q).
+.output resolved
+.decl inh(n: node)
+inh(n) :- cls(n, c), sub(c, "Base").
+.output inh
+.decl eager_at(q: symbol)
+eager_at(q) :- term(c), owner(c, f), sym(f, q).
+.decl eager(q: symbol)
+eager(q) :- eager_at(q).
+eager(q) :- calls(q, g), eager(g).
+.decl found(f: node)
+found(f) :- kind(f, "function_definition"), sym(f, q), eager(q).
+.output found
+"##
+        )
+    };
+    let constants: std::collections::BTreeSet<String> = ["ver".to_owned()].into_iter().collect();
+    let staged = |mro: &str| FileLocal::staging(&branded(read(&text(mro))), &Default::default(), &constants).unwrap();
+    let undeclared = staged("");
+    assert!(undeclared.refused.get("ver").is_some_and(|c| c.contains("mro would join documents undeclared")), "the case: {:?}", undeclared.refused);
+    assert!(!undeclared.staged.contains("eager") && !undeclared.split.local.contains("found"), "{:?} {:?}", undeclared.staged, undeclared.split.causes);
+    let declared = staged(" cross_file");
+    assert!(declared.staged.contains("ver") && declared.staged.contains("eager"), "staged: {:?} refused {:?}", declared.staged, declared.refused);
+    assert!(declared.split.local.contains("found"), "found is per file: {:?}", declared.split.causes);
 }
 
 /// `nearest(f, s, k)` places both nodes: `s` is an ancestor of `f`, in its tree (decision 0709). Python's scope walk
@@ -613,7 +724,7 @@ here(c) :- strs(c, v), vok(v).
         "{}{}{}",
         ".decl node(d: number, n: node, kind: symbol, start: number, end: number)\n.decl text(n: node, s: symbol)\n.input node, text\n",
         rules,
-        "strs(c, v) :- node(_, c, \"#k20\", _, _), text(c, v).\n.decl far(c: node, k: node) cross_file\nfar(c, k) :- strs(c, v), vok(v), node(_, k, \"#k21\", _, _), text(k, v).\n"
+        "strs(c, v) :- node(_, c, \"#k20\", _, _), text(c, v).\n.decl kv(v: symbol)\nkv(v) :- node(_, k, \"#k21\", _, _), text(k, v).\n.decl far(v: symbol) cross_file\nfar(v) :- vok(v), kv(v).\n"
     );
     let moved_by_locate = |v: &Version| -> Vec<String> { ProgramFields::qualifiers(v).into_iter().filter(|(_, w)| w.contains(MOVED_CROSS_FILE)).map(|(r, _)| r).collect() };
 
@@ -659,7 +770,7 @@ item(c, I, k + @count_matches("\n", W)) :- list(c, s, k), match("(?<W>[\\s,]*)(?
 parts(i, N, V) :- item(_, i, _), match("(?<N>[^:]*):(?<V>[\\s\\S]*)", i).
 parts(i, i, "#n0") :- item(_, i, _), !contains(":", i).
 .decl global(c: node, x: symbol, v: symbol, l: number)
-global(c, x, v, l + k) :- item(c, i, k), parts(i, x, v), line(c, l).
+global(c, x, v, l + k) :- item(c, i, k), parts(i, x, v), node_line_number(c, l).
 .output global
 .decl zero(t: symbol)
 zero(t) :- node(_, n, "#k12", _, _), text(n, t), match("0+", t), n < 6917529027641081856.
@@ -896,7 +1007,7 @@ missing(c, v) :- call_str(c, v), design(_), !codes(v).
     assert!(moved(&v).is_empty(), "{:?}", moved(&v));
     // The cross-file part reads `codes` back from its twin, every file's (`codes(v) :- codes_at(_, v)`).
     assert!(rules_of(&v, "codes").iter().any(|r| reads(&v, *r) == ["codes_at"]), "codes is read back from its twin:\n{}", v.show());
-    crossings_checked(&programs_of(v).unwrap()).unwrap();
+    crossings_checked(&refused_for(v, &["missing", "call_str"])).unwrap();
 }
 
 /// Two trees in one chunk (kinds 1 = module, 2 = function, 3 = other):
@@ -1113,7 +1224,7 @@ finding(n, s) :- node(_, n, "call", _, _), field(n, "function", f), text(f, s), 
     assert_eq!(finding.len(), 1);
     // What is left of the rule: the join and the cross-file negation.
     assert_eq!(reads(&v, finding[0]), [made[0].as_str(), "defined"]);
-    let parts = programs_of(Arc::clone(&v)).unwrap();
+    let parts = refused_for(Arc::clone(&v), &["finding"]);
     assert!(parts.exports.contains(&made[0]));
     assert!(!parts.base.iter().any(|b| b == "field" || b == "text" || b == "op"), "{:?}", parts.base);
     // The join takes the comparison and the negated base read along.
@@ -1269,7 +1380,7 @@ fn a_location_or_unset_column_keeps_a_rule_through_it_on_one_document() {
 .decl child(p: node, c: node, i: number)
 .decl field(p: node, f: symbol, c: node)
 .input node, child, field
-.decl ann_of(f: node, a: loc)
+.decl ann_of(f: node, a: place)
 ann_of(f, a) :- node(_, f, "function_definition", _, _), field(f, "return_type", a).
 ann_of(f, a) :- node(_, f, "function_definition", _, _), !field(f, "return_type", _), unset(a).
 .decl ann_head(f: node, e: node)
@@ -1354,7 +1465,7 @@ many(c) :- fmt(c, v), seen(v).
     assert!(found.as_ref().is_ok_and(|l| l.contains(&"ok".to_owned())), "{found:?}\n{}", v.show());
     let moves: Vec<String> = ProgramFields::qualifiers(&*v).into_iter().filter(|(_, w)| w.contains(crate::code_rule_dsl::typing::file_local::MOVED_CROSS_FILE)).map(|(r, _)| r).collect();
     assert!(moves.is_empty(), "nothing moved: {moves:?}");
-    let programs = programs_of(v).unwrap();
+    let programs = refused_for(v, &["many"]);
     crossings_checked(&programs).unwrap();
     for rel in ["pv", "rest", "bad", "ok", "flagged"] {
         assert!(programs.file_local.contains(rel), "{rel}: {:?}", programs.file_local);
@@ -1394,7 +1505,8 @@ distinct(a, x) :- attr(e, a, x, w), attr(e, b, x, v), a != b, !clash(x, v, w).
     }
     assert!(split.filters.contains("clash"), "{:?}", split.filters);
     crossings_checked(&programs_of(read(base)).unwrap()).unwrap();
-    let refused = crossings_checked(&programs_of(read(r#"
+    // A finding made in the cross part over another file's names: the split refuses it for its node (decision 0727).
+    let joined = read(r#"
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .decl text(n: node, s: symbol)
 .input node, text
@@ -1403,8 +1515,8 @@ defined(x) :- node(_, n, "def", _, _), text(n, x).
 .decl undefined_ref(n: node)
 undefined_ref(n) :- node(_, n, "ref", _, _), text(n, x), !defined(x).
 .output undefined_ref
-"#)).unwrap()).unwrap_err();
-    assert!(refused.contains("undefined_ref"), "{refused}");
+"#);
+    refused_for(joined, &["undefined_ref"]);
     // A located view joining two documents by a name (`pc_modattr`): each rule's reads are tied to a head location
     // column, and its reader holds both columns in its own document, so it reads only rows of its document.
     let located = r#"
@@ -1558,7 +1670,7 @@ fn a_cross_file_rule_reading_a_position_is_refused() {
             r#"
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .decl visit_index(n: node, i: number)
-.decl line(n: loc, l: number)
+.decl line(n: place, l: number)
 .decl text(n: node, s: symbol)
 .input node, visit_index, line, text
 .decl call(n: node, s: symbol)
@@ -1566,17 +1678,17 @@ call(n, s) :- node(_, n, "call", _, _), text(n, s).
 .decl first_of(s: symbol, i: number)
 {first_of}
 .decl local_at(n: node, l: number)
-local_at(n, l) :- call(n, _), line(n, l).
+local_at(n, l) :- call(n, _), node_line_number(n, l).
 .decl found(n: node, l: number)
-found(n, l) :- call(n, s), first_of(s, _), line(n, l).
+found(n, l) :- call(n, s), first_of(s, _), node_line_number(n, l).
 .output found, local_at
 "#
         ))
     };
     let refused = programs_of(program("first_of(s, i) :- call(n, s), call(m, s), n != m, visit_index(n, i).")).err().expect("a cross-file rule reads visit_index");
     assert!(refused.contains("first_of reads visit_index") && !refused.contains("found") && !refused.contains("local_at"), "{refused}");
-    // With no position read, `first_of` still reads its nodes in the cross-file part: the split refuses that (decision
-    // 0677), and short of it the program reads no position.
+    // Without the position, `first_of` still reads its nodes in the cross-file part: the split refuses it for that
+    // (decision 0677), and reads no position.
     let v = program("first_of(s, 0) :- call(n, s), call(m, s), n != m.");
     assert!(programs_of(Arc::clone(&v)).err().unwrap().contains("  first_of: reads a node"));
     let parts = unrefused(v);
@@ -1615,53 +1727,6 @@ named(n, m) :- node(d, n, "identifier", _, _), module(d, m).
     assert!(split.causes.is_empty(), "{:?}", split.causes);
 }
 
-#[test]
-fn the_cross_part_takes_node_attributes_as_a_semi_join_only_when_each_lookup_is_of_a_held_node() {
-    let source = |extra: &str| format!(r#"
-.decl node(d: number, n: node, kind: symbol, start: number, end: number)
-.decl child(p: node, c: node, i: number)
-.decl text(n: node, s: symbol)
-.decl line(n: loc, l: number)
-.input node, child, text, line
-.decl names(x: symbol)
-names(x) :- node(_, n, "string", _, _), text(n, x).
-.decl ident(n: node, x: symbol)
-ident(n, x) :- node(_, n, "identifier", _, _), text(n, x).
-.decl pick(n: node)
-pick(n) :- ident(n, x), names(x).
-.decl hit(n: node, l: number)
-hit(n, l) :- pick(n), line(n, l).
-{extra}
-.output hit, pick
-"#);
-    // As the corpus run splits: after the file-local joins are pushed into the chunks.
-    let split = |text: &str| programs_of(pushed(read(text)).0).unwrap();
-    let parts = split(&source(""));
-    assert!(parts.base.iter().any(|b| b == "line"), "{:?}", parts.base);
-    let held = semijoin_bases(&parts.versions.cross, &parts.base).expect("every lookup is of a node an export holds");
-    assert!(held.contains("line"), "{held:?}");
-    // `child(p, c, _)` reaches nodes no export holds: their lines would be missing. So would a cross-file rule's
-    // own enumeration of nodes (`node(_, n, "identifier", _, _), text(n, x), names(x)`).
-    let parts = split(&source(".decl kid(c: node, l: number)\nkid(c, l) :- pick(p), child(p, c, _), line(c, l).\n.output kid"));
-    assert!(parts.base.iter().any(|b| b == "child"), "{:?}", parts.base);
-    assert!(!semijoin_bases(&parts.versions.cross, &parts.base).unwrap().contains("line"));
-    let parts = programs_of(read(&source(".decl own(n: node)\nown(n) :- node(_, n, \"identifier\", _, _), text(n, x), names(x).\n.decl seen(n: node, l: number)\nseen(n, l) :- own(n), line(n, l).\n.output seen, own"))).unwrap();
-    let held = semijoin_bases(&parts.versions.cross, &parts.base).unwrap();
-    assert!(!held.contains("line") && !held.contains("node") && !held.contains("text"), "{held:?}");
-    // Per relation: a walk of `child` that looks up no attribute leaves `line` a semi-join for the other rules.
-    let parts = split(&source(".decl kid(c: node, i: number)\nkid(c, i) :- pick(p), child(p, c, i).\n.decl kidline(p: node, l: number)\nkidline(p, l) :- kid(c, _), pick(p), child(p, c, _), line(p, l).\n.output kid, kidline"));
-    assert!(parts.base.iter().any(|b| b == "child"), "{:?}", parts.base);
-    let held = semijoin_bases(&parts.versions.cross, &parts.base).unwrap();
-    assert!(held.contains("line"), "{held:?}");
-    // A tainted output's findings are decoded through `node`: kept whole.
-    assert!(!held.contains("node"), "{held:?}");
-    // `tape(n, par, ..)`'s parent is a node though a number: a walk up it reaches nodes no export holds.
-    let parts = split(&source(".decl tape(n: node, par: number, size: number, depth: number)\n.input tape\n.decl up(n: node, p: number)\nup(n, p) :- hit(n, _), names(_), tape(n, p, _, _).\nup(n, q) :- up(n, p), names(_), tape(p, q, _, _).\n.output up"));
-    if parts.base.iter().any(|b| b == "tape") {
-        assert!(!semijoin_bases(&parts.versions.cross, &parts.base).unwrap().contains("tape"));
-    }
-}
-
 /// A cross-file finding's place (`node(d, n, …), doc(d, p, _), line(n, l)`) narrows no node: pushed into the chunks
 /// whole, it is a row for every node (1.5 M over 277 files of the data layer, decision 0677 batch 8). The finding's
 /// own relation binds its node in the chunks (`warn(n) :- at(n, x), !names(x)`), so the pushed join reads that domain,
@@ -1672,7 +1737,7 @@ fn a_pushed_location_lookup_is_narrowed_to_the_findings_nodes() {
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
 .decl doc(d: number, p: symbol, h: symbol)
 .decl text(n: node, s: symbol)
-.decl line(n: loc, l: number)
+.decl line(n: place, l: number)
 .input node, doc, text, line
 .decl names(x: symbol)
 names(x) :- node(_, n, "string", _, _), text(n, x).
@@ -1681,7 +1746,7 @@ at(n, x) :- node(_, n, "identifier", _, _), text(n, x).
 .decl warn(n: node)
 warn(n) :- at(n, x), !names(x).
 .decl found(p: symbol, n: node, l: number)
-found(p, n, l) :- warn(n), node(d, n, _, _, _), doc(d, p, _), line(n, l).
+found(p, n, l) :- warn(n), node(d, n, _, _, _), doc(d, p, _), node_line_number(n, l).
 .output found, warn
 "#;
     let (v, made) = pushed(read(text));
@@ -1693,7 +1758,7 @@ found(p, n, l) :- warn(n), node(d, n, _, _, _), doc(d, p, _), line(n, l).
     let narrowing = reads(&v, join_rules[0]).into_iter().find(|r| made.contains(r)).unwrap_or_else(|| panic!("narrowed by the finding's domain: {}", v.show_rule(join_rules[0])));
     let domain: Vec<Vec<String>> = rules_of(&v, &narrowing).into_iter().map(|r| reads(&v, r)).collect();
     assert_eq!(domain, vec![vec!["at".to_owned()]], "the domain is `at`'s nodes");
-    let split = programs_of(v).unwrap();
+    let split = refused_for(v, &["found", "warn", "at"]);
     assert!(split.file_local.contains(&join) && split.file_local.contains(&narrowing), "both made in the chunks: {:?}", split.causes);
 }
 
@@ -1815,10 +1880,13 @@ named(f, s) :- uses(f, _), child(p, f, _), text(p, s).
     assert!(split.exports.iter().any(|e| e == named), "{:?}", split.exports);
 }
 
-/// A composition that a cross-file read of the same rule filters stays in the cross-file part (t31 A1): pushed, the
-/// chunks would export every (function, name bound around it) pair, not the few the filter asks about.
+/// A composition that a cross-file read of the same rule filters is pushed into the chunks, though they then export
+/// every (function, name bound around it) pair, not the few the filter asks about (t31 A1 kept it in the cross part):
+/// left there, its rule read `p`, a node it hands on nowhere, so a node id crossed (decision 0677; 2a7aa9b10a pushes
+/// a component that reads a node the rest of its rule leaves unread). The pair it hands on holds `f`, which the
+/// split then refuses (decision 0727): such a rule is made in its node's file, reading the names staged.
 #[test]
-fn a_composition_filtered_by_a_cross_file_read_is_not_pushed() {
+fn a_composition_reading_a_node_it_hands_on_nowhere_is_pushed() {
     let text = r#"
 .decl doc(d: number, path: symbol, module: symbol)
 .decl node(d: number, n: node, kind: symbol, start: number, end: number)
@@ -1837,9 +1905,10 @@ bound_in(p, x) :- field(p, "name", c), text(c, x).
 outer(f, x) :- wanted(f, x), field(p, "body", f), bound_in(p, x).
 "#;
     let (v, made) = pushed(read(text));
-    assert!(!made.iter().any(|m| m.ends_with("_outer")), "{made:?}");
+    let join = made.iter().find(|m| m.ends_with("_outer")).unwrap_or_else(|| panic!("the composition is pushed: {made:?}"));
     let outer = rules_of(&v, "outer");
-    assert_eq!(reads(&v, outer[0]), ["wanted", "field", "bound_in"]);
+    assert_eq!(reads(&v, outer[0]), ["wanted", join.as_str()]);
+    refused_for(v, &["outer"]);
 }
 
 /// The split read from the version (`FileLocal`) is maintained across an edit of a few rules: computed again only
@@ -1954,6 +2023,40 @@ fn exports_are_cut_on_a_version() {
     let shown = out.show();
     for made in ["xd_fl_later(", "dm_demand_0(", "xk_text_0("] {
         assert!(shown.contains(made), "{made} in\n{shown}");
+    }
+}
+
+/// The cut renames its readers' atoms alone on a version of two images: the reader in an overlay, the rest in its
+/// base, where a literal of another rule has the reader's literal's node (its place in its own image). Keyed by node
+/// alone, that literal was renamed too (`flag_col`'s `kind` read as `xd_called`, once a program stayed an edit of its
+/// library's union).
+#[test]
+fn exports_are_cut_by_their_readers_alone_on_an_overlay() {
+    use crate::code_rule_dsl::logic::program_image::build::T;
+    let base = read(
+        ".decl node(d: number, n: node, kind: symbol, start: number, end: number)\n.decl text(n: node, s: symbol)\n\
+         .decl within(c: node, n: node)\n.input node, text, within\n\
+         .decl fl_later(n: node, c: node)\nfl_later(n, c) :- within(c, n), node(_, c, \"call\", _, _).\n\
+         .decl named(n: node, s: symbol)\nnamed(n, s) :- text(n, s).\n\
+         .decl demand(n: node, m: node)\ndemand(n, m) :- named(n, s), named(m, s), node(_, n, \"function\", _, _), n != m.\n\
+         .decl later(n: node, c: node)\n.output later\n",
+    );
+    let mut b = Builder::on(&base);
+    b.rule().head("later", &[T::Var("n"), T::Var("c")]).atom("demand", &[T::Var("n"), T::Wild]).atom("fl_later", &[T::Var("n"), T::Var("c")]).atom("text", &[T::Var("c"), T::Wild]).finish().unwrap();
+    let v = b.finish_overlay().unwrap();
+    let reader = rules_of(&v, "later")[0];
+    let at = reader.body().find(|l| l.atom().is_some_and(|a| v.rel_name(a.rel()) == "fl_later")).unwrap().node();
+    let others: Vec<String> = v.rules().filter(|r| r.id() != reader.id()).map(|r| v.show_rule(r)).collect();
+    assert!(v.rules().any(|r| r.id() != reader.id() && r.body().any(|l| l.node() == at)), "a rule of the base has a literal at the reader's node {at}:\n{}", v.show());
+    let mut pass = DemandExports::default();
+    let mut p = Pipeline::new("test", Arc::clone(&v));
+    p.program(&mut pass);
+    let (out, _) = p.finish().unwrap();
+    assert!(pass.lines[0].starts_with("1 exports cut"), "{:?}", pass.lines);
+    let shown = out.show();
+    assert!(rules_of(&out, "later").iter().all(|r| reads(&out, *r).contains(&"xd_fl_later".to_owned())), "the reader reads the cut:\n{shown}");
+    for rule in &others {
+        assert!(shown.contains(rule.as_str()), "{rule} as it was, in\n{shown}");
     }
 }
 
@@ -2094,7 +2197,9 @@ outer(f, x) :- uses(f, x), fl_outer(f, x).
 }
 
 /// The file-local joins of cross-file rules are pushed on a version: helpers named from their content
-/// (`fl<h>_<head>`), each derived by the chunks and read in place of the join.
+/// (`fl<h>_<head>`), each derived by the chunks and read in place of the join. One atom with its nodes' attributes
+/// (`ATTRIBUTES`: `node`, `text`, ...) is read in the cross part by its key, and is no join (t50 item 3): `named`'s
+/// two `child` atoms are.
 #[test]
 fn local_joins_are_pushed_on_a_version() {
     let text = r#"
@@ -2104,6 +2209,7 @@ fn local_joins_are_pushed_on_a_version() {
 .decl docof(n: node, d: number)
 .decl line(n: node, l: number)
 .input node, child, text, docof, line
+// Any file's names, read by every file (decision 0652: declared so).
 .decl defined(s: symbol) cross_file
 defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
 .decl uses(f: node, x: symbol)
@@ -2117,10 +2223,10 @@ bound(p, x) :- node(_, p, "block", _, _), child(p, c, _), node(_, c, "assignment
 outer(f, x) :- uses(f, x), encl(f, p), bound(p, x).
 .decl named(f: node, s: symbol)
 .output named
-named(f, s) :- uses(f, _), child(p, f, _), text(p, s), !bound(p, s).
+named(f, s) :- uses(f, _), child(p, f, _), child(g, p, _), text(g, s), !bound(p, s).
 .decl at(f: node, l: number)
 .output at
-at(f, l) :- uses(f, _), docof(f, d), line(f, l), d > 0.
+at(f, l) :- uses(f, _), docof(f, d), node_line_number(f, l), d > 0.
 "#;
     let (out, made) = pushed(read(text));
     assert!(!made.is_empty(), "{made:?}");
@@ -2129,6 +2235,38 @@ at(f, l) :- uses(f, _), docof(f, d), line(f, l), d > 0.
         assert!(m.starts_with("fl") && local.contains(m), "{m}: a file-local helper, {made:?}");
         assert!(out.rules().any(|r| reads(&out, r).contains(m)), "{m} is read:\n{}", out.show());
     }
+}
+
+/// A helper a push made is its rule's pushed part already: moved to the cross part (`locate_all`'s move, its rows
+/// naming no document) and pushed again, it made a helper of itself, moved in turn, a chain without end (the data
+/// layer's `fl…_fl…_p40_plp_list_error`, 2026-11-28). A push that leaves the helpers (`PushLocalJoins::leave`) pushes
+/// none of their rules, and makes no helper.
+#[test]
+fn a_moved_helper_is_not_pushed_again() {
+    let text = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl child(p: node, c: node, i: number)
+.decl text(n: node, s: symbol)
+.input node, child, text
+.decl defined(s: symbol) cross_file
+defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
+.decl bound(p: node, x: symbol)
+.output bound
+bound(p, x) :- node(_, p, "block", _, _), child(p, c, _), node(_, c, "assignment", _, _), text(c, x), defined(x).
+"#;
+    let (out, made) = pushed(read(text));
+    assert!(!made.is_empty(), "a helper made: {made:?}");
+    let again = |leave: Vec<String>| {
+        let mut p = Pipeline::new("test", Arc::clone(&out));
+        p.program(&mut MoveCrossFile(made.clone()));
+        let mut push = PushLocalJoins { leave, ..PushLocalJoins::default() };
+        p.program(&mut push);
+        (p.finish().unwrap().0, push.made)
+    };
+    let (_, unleft) = again(Vec::new());
+    assert!(unleft.iter().any(|m| made.iter().any(|h| m.ends_with(h.as_str()) && m != h)), "pushed again, a helper of a helper: {unleft:?} of {made:?}");
+    let (left, none) = again(made.clone());
+    assert!(none.is_empty(), "leaving the helpers, none made: {none:?}\n{}", left.show());
 }
 
 /// A pushed join hands on only what the cross part reads (p297's `effect`, the 300-file bench): a bound of a variable
@@ -2165,6 +2303,34 @@ late(e) :- refers(_, e), docof(e, d), lead(d).
     let keeps_bound = helpers[0].body().any(|l| matches!(l.view(), crate::code_rule_dsl::logic::program_image::Lit::Cmp { .. }));
     assert!(reads_stated && keeps_bound, "the facts and the bound are the join's:\n{}", out.show());
     assert!(!out.rules().any(|r| { let h = out.rel_name(r.head().rel()); h.starts_with("fl") && h.ends_with("_late") }), "late's join narrows no node: the filter's:\n{}", out.show());
+}
+
+/// A test of a node's text (`text(s, "k")`, read since `text` is a view as `"k" = @rr_node_text_any(s)`) goes with the
+/// component that binds the node, and makes it a file-local helper: left in the cross part, the component's relation
+/// (an AST matcher's, `rr_ast_32_1(o, s)` in `rf_ref`) was scanned over every file to test its nodes, which made every
+/// document's rows (2026-11-24).
+#[test]
+fn a_test_of_a_nodes_text_is_pushed_with_its_node() {
+    let text = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl text(n: node, s: symbol)
+.decl lit(o: node, s: node)
+.input node, text, lit
+.decl defined(s: symbol)
+defined(s) :- node(_, n, "function_definition", _, _), text(n, s).
+.decl named(o: node, x: symbol)
+named(o, x) :- node(_, o, "identifier", _, _), text(o, x), defined(x).
+.decl tagged(o: node, x: symbol)
+.output tagged
+tagged(o, x) :- lit(o, s), "Literal" = @rr_node_text_any(s), named(o, x).
+"#;
+    let (out, made) = pushed(read(text));
+    let helpers: Vec<&String> = made.iter().filter(|m| m.ends_with("_tagged")).collect();
+    assert_eq!(helpers.len(), 1, "tagged's component is a helper: {made:?}\n{}", out.show());
+    let shown = out.show();
+    let rule = shown.lines().find(|l| l.starts_with(&format!("{}(", helpers[0]))).unwrap_or_default();
+    assert!(rule.contains("lit(") && rule.contains("rr_node_text_any"), "the helper holds the atom and the test of its node: {rule}");
+    assert!(split_of(&out).local.contains(helpers[0]), "{}: file-local", helpers[0]);
 }
 
 #[test]
@@ -2308,10 +2474,10 @@ fn a_rule_comparing_two_constants_falsely_derives_nothing() {
     let text = r#"
 .decl kind(n: node, k: symbol)
 .input kind
-.decl rx_at(n: node, at: loc)
+.decl rx_at(n: node, at: place)
 rx_at(n, at) :- kind(n, "decorator"), at = n.
 rx_at(n, at) :- kind(n, "decorator"), -1 != -1, at = -1.
-.decl mark(at: loc)
+.decl mark(at: place)
 mark(at) :- rx_at(_, at).
 mark(at) :- kind(at, "call"), "a" = "b".
 .output mark
@@ -2659,11 +2825,58 @@ sig_at(n, f) :- text(n, f), types__sig(f, n).
     assert!(named.get("sig_at").is_some_and(|w| w.contains("types__sig")), "a phase's export by its node: {named:#?}");
     assert!(named.get("placed").is_some_and(|w| w.contains("placed.n") && w.contains("reads def_name's column 0")), "{named:#?}");
     assert!(named.get("in_node_doc").is_some_and(|w| w.starts_with("reads a node")), "{named:#?}");
-    for kept in ["resolved", "in_doc", "def_doc", "counted", "uncalled", "unresolved", "def_name", "ref_name", "callee", "key_doc", "used_def"] {
+    // A per-file relation the cross part reads, handed on with a node column, is named too (decision 0727,
+    // 2a7aa9b10a: refused by its declared types): `def_name` and `ref_name` of the names joined across files, and
+    // the outputs made in the cross part with a node: `uncalled`, `unresolved` and `used_def`.
+    for handed in ["def_name", "ref_name", "uncalled", "unresolved", "used_def"] {
+        assert!(named.contains_key(handed), "{handed}: {named:#?}");
+    }
+    for kept in ["resolved", "in_doc", "def_doc", "counted", "callee", "key_doc"] {
         assert!(!named.contains_key(kept), "{kept}: {named:#?}");
     }
     // Refused, whatever made them (decision 0677): the split itself refuses the program, naming each with its rule.
     assert_eq!(nodes_checked(&p.nodes).unwrap_err(), programs_of(version).err().unwrap());
     let refused = nodes_checked(&p.nodes).unwrap_err();
     assert!(refused.contains("decision 0677") && refused.contains("  target: holds a node in target.r, target.d"), "{refused}");
+}
+
+/// A node path may cross into the cross-file part (decision 0722, amending 0677): `@node_path(n)` is a value of the
+/// node, the same whatever the file's ids, as `@doc(n)` is. The node `@path_node(p)` decodes is an id again:
+/// `decoded` carries one.
+#[test]
+fn a_node_path_crosses_and_the_node_it_decodes_is_named() {
+    let text = r#"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl text(n: node, s: symbol)
+.input node, text
+.decl def_path(p: node_path, s: symbol)
+def_path(@node_path(n), s) :- node(_, n, "def", _, _), text(n, s).
+.decl ref_name(n: node, s: symbol)
+ref_name(n, s) :- node(_, n, "ref", _, _), text(n, s).
+.decl target(p: node_path) cross_file
+target(p) :- def_path(p, s), ref_name(_, s).
+.decl decoded(n: node) cross_file
+decoded(n) :- target(p), n = @path_node(p).
+.decl hit(p: node_path)
+hit(p) :- target(p).
+.output hit
+.decl seen(n: node)
+seen(n) :- decoded(n), node(_, n, _, _, _).
+.output seen
+.decl decoded_in_head(n: node) cross_file
+decoded_in_head(@path_node(p)) :- target(p).
+.decl seen2(n: node)
+seen2(n) :- decoded_in_head(n), node(_, n, _, _, _).
+.output seen2
+"#;
+    // A decoded node is a node id in the cross-file part: the split refuses it (decision 0677), naming each, and the
+    // report is read from the split short of that.
+    let v = read(text);
+    let refused = programs_of(Arc::clone(&v)).err().unwrap();
+    assert!(refused.contains("  decoded: holds a node in decoded.n") && !refused.contains("  target:"), "{refused}");
+    let p = unrefused(v);
+    let named: std::collections::BTreeMap<&str, &str> = p.nodes.iter().map(|c| (c.rel.as_str(), c.why.as_str())).collect();
+    assert!(!named.contains_key("target") && !named.contains_key("def_path"), "a node path is no node id: {named:#?}");
+    assert!(named.get("decoded").is_some_and(|w| w.contains("decoded.n") && w.contains("@path_node")), "{named:#?}");
+    assert!(named.get("decoded_in_head").is_some_and(|w| w.contains("@path_node")), "{named:#?}");
 }

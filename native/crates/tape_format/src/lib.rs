@@ -13,9 +13,10 @@ pub mod newlines;
 /// The tape's reads in Rust, written directly (decision 0534): this crate's readers'.
 // The reads (decision 0534), in the crate below every reader of a tape (`rerail_reads::tape`), where they were.
 pub use rerail_reads::tape as reads;
-/// The views' reads in Rust, written directly (decision 0353 step 3 on the CPU): the host executor's reads of a
-/// document's views' rows, through its entry in its batch's views' directory.
-pub mod view_reads;
+/// The views' reads in Rust, written directly (decision 0353 step 3 on the CPU): the reads of a document's views' rows,
+/// through its entry in its batch's views' directory; the host executor's and the CPU's join program's
+/// (`rerail_reads::view_reads`).
+pub use rerail_reads::view_reads;
 /// The tape's writer in Rust, written directly (decision 0532): the host's, and a generated tier 2's `ops` module.
 pub mod writer16;
 /// A tape's auxiliary index (decision 0656): the names stream, the vocabulary, sibling places, code counts and rare
@@ -34,38 +35,36 @@ const _: () = assert!(KIND_LIMIT == codes::KIND_STRIDE as usize, "a kind atom's 
 /// The codes' directory (decision 0697): each shipped language's codes' kind atoms and field atoms, written by the
 /// build script from `tables/` (`codes::image`) and read where it lies in the binary: by the host's view reads
 /// (`codes_dir::kinds`), and as a home of the views' directory by the JIT's and the kernels' (`rerail_clif::view_reads::
-/// CodesDir`). Page-aligned and a whole number of pages, as a device's wrap of it in place takes it.
+/// CodesDir`). Page-aligned and a whole number of pages, as a device's wrap of it in place takes it, and in the
+/// binary's writable data, not its read-only text: Metal's wrap of a read-only mapping's pages left them unreadable to
+/// the host while the wrap was held (the JIT's view reads faulted on its first word). Never written.
 pub mod codes_dir {
     const LEN: usize = include!(concat!(env!("OUT_DIR"), "/codes_len.rs"));
     // Windows' objects (COFF) align a section to 8 KiB at most: there LLVM fails a 16 KiB static at the module's end
     // (rustc exited `STATUS_ILLEGAL_INSTRUCTION` at every opt level). Windows' pages are 4 KiB.
+    /// Its bytes in a cell, so the static is placed with the binary's writable data (interior mutability).
     #[cfg_attr(not(windows), repr(C, align(16384)))]
     #[cfg_attr(windows, repr(C, align(4096)))]
-    struct Aligned<T>(T);
+    struct Aligned<T>(core::cell::UnsafeCell<T>);
+    // SAFETY: never written; every reader only loads from it.
+    unsafe impl<T> Sync for Aligned<T> {}
     const _: () = assert!(LEN.is_multiple_of(super::codes::ALIGN) && super::codes::ALIGN.is_multiple_of(align_of::<Aligned<u8>>()));
     #[cfg(not(windows))]
     const _: () = assert!(align_of::<Aligned<u8>>() == super::codes::ALIGN);
     const _: () = assert!(cfg!(target_endian = "little"), "the directory's image is little-endian");
     const _: () = assert!(size_of::<rerail_clif::view_reads::CodesLang>() == super::codes::LANG_BYTES, "a language's place, as the reads read it");
-    static DIR: Aligned<[u8; LEN]> = Aligned(*include_bytes!(concat!(env!("OUT_DIR"), "/codes.bin")));
+    static DIR: Aligned<[u8; LEN]> = Aligned(core::cell::UnsafeCell::new(*include_bytes!(concat!(env!("OUT_DIR"), "/codes.bin"))));
 
     /// The directory's bytes.
     pub fn bytes() -> &'static [u8] {
-        &DIR.0
+        // SAFETY: never written (`Aligned`).
+        unsafe { &*DIR.0.get() }
     }
 
     /// Run `k` (0 kinds, 1 fields) of language `tag`: empty for a tag with no table.
     fn run(tag: u8, k: usize) -> &'static [u32] {
-        let at = |i: usize| u32::from_le_bytes(DIR.0[i..i + 4].try_into().expect("a u32")) as usize;
-        let place = usize::from(tag) * super::codes::LANG_BYTES;
-        let (kinds, fields) = (at(place), at(place + 4));
-        if kinds == 0 {
-            return &[];
-        }
-        let n = (fields - kinds) / 4;
-        let start = if k == 0 { kinds } else { fields };
-        // SAFETY: `n` u32s at a multiple of 4 from the page-aligned directory, inside it (`codes::image`).
-        unsafe { std::slice::from_raw_parts(DIR.0.as_ptr().add(start).cast::<u32>(), n) }
+        // SAFETY: the binary's directory, static.
+        unsafe { rerail_reads::views::code_atoms(bytes().as_ptr(), tag, k) }
     }
 
     /// Language `tag`'s codes' kind atoms, by number: the `kind` column's value of a node of each.
@@ -337,12 +336,15 @@ pub struct Sixteen {
     pub z: bool,
     pub blocks: bool,
     pub number: std::sync::Arc<dyn Fn(u32) -> Option<u32> + Send + Sync>,
-    /// Where the tape goes: rooms every reader reads it in (decision 0353 step 4a), or `None`, a vector of its own.
-    pub rooms: Option<std::sync::Arc<dyn home::Rooms>>,
+    /// The writers a parse takes its format 16 writer from and gives it back to (`Writers`); `None`, a writer of its
+    /// own.
+    pub writers: Option<std::sync::Arc<Writers>>,
     /// The source's SHA-256 where its reader took it, and the bytes it was taken of (`f16::SourceDigest::taken`): a
     /// writer given those very bytes takes none of its own (`f16::Document::sha256`). A parser that writes from
     /// another text (a template's masked view) still hashes its own.
     pub sha256: Option<f16::SourceDigest>,
+    /// Where the tape goes: rooms every reader reads it in (decision 0353 step 4a), or `None`, a vector of its own.
+    pub rooms: Option<std::sync::Arc<dyn home::Rooms>>,
 }
 
 /// Each language's keys' numbers in its table, by the names a lean crate gives them (`f16::Lang::number_named`): the
@@ -403,6 +405,31 @@ impl KeyTable {
     }
 }
 
+/// A machine's format 16 writers not in use (the machine's value, decision 0442): a parse takes one (`Writer::to`)
+/// and gives it back once its tape is finished, so a writer is made once a parse worker, not once a document, and its
+/// parts' room is not made and zeroed again (`f16::Writer::begin` grows only a part that is short).
+#[derive(Default)]
+pub struct Writers(std::sync::Mutex<Vec<f16::Writer>>);
+
+impl Writers {
+    /// A writer not in use, if any.
+    pub fn take(&self) -> Option<f16::Writer> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop()
+    }
+    /// `w` given back, holding no run's rooms (`f16::Writer::release_rooms`).
+    pub fn give(&self, mut w: f16::Writer) {
+        w.release_rooms();
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(w);
+    }
+    /// A writer for the next document, its tapes going to `rooms` (decision 0353 row 17): one of `writers` not in
+    /// use, else a new one (with no `writers`, always a new one).
+    pub fn take_for(writers: Option<&Writers>, rooms: Option<std::sync::Arc<dyn home::Rooms>>) -> f16::Writer {
+        let mut w = writers.and_then(Writers::take).unwrap_or_else(f16::Writer::empty);
+        w.place_in(rooms);
+        w
+    }
+}
+
 /// A node's key named as its grammar names it: what a parser without the grammar (a lean parser's own tests and
 /// tools) gives for each key, numbered in its language's table by these names (`f16::Lang::number_named`, `Named`).
 #[derive(Clone, Copy, Debug)]
@@ -431,8 +458,9 @@ impl Named {
             z: false,
             blocks: true,
             number: std::sync::Arc::new(move |key| lang.number_named(&name(key)?)),
-            rooms: None,
+            writers: None,
             sha256: None,
+            rooms: None,
         });
         Named { target }
     }
@@ -512,8 +540,8 @@ impl<T> Sink<()> for Kept<'_, T> {
 
 /// The format 16 writer the nodes are passed to as they are committed (`Writer::pass`).
 struct Passing {
-    /// The thread's format 16 writer (`f16::Writer::reused`), given back when the parse is done.
-    w: std::mem::ManuallyDrop<f16::Writer>,
+    /// The machine's format 16 writer (`Writers::take_for`), given back when the parse is done.
+    w: f16::Writer,
     number: std::sync::Arc<dyn Fn(u32) -> Option<u32> + Send + Sync>,
     /// Each code id's number, as far as resolved.
     numbers: Vector<u32>,
@@ -523,6 +551,16 @@ struct Passing {
     bad: Option<String>,
     /// A node read after its commit that the window no longer holds (`Writer::passed_node`).
     lost: std::cell::Cell<Option<usize>>,
+    /// Where `w` is given back when the parse is done with it, finished or not (`Writers`).
+    writers: Option<std::sync::Arc<Writers>>,
+}
+
+impl Drop for Passing {
+    fn drop(&mut self) {
+        if let Some(writers) = self.writers.take() {
+            writers.give(std::mem::replace(&mut self.w, f16::Writer::empty()));
+        }
+    }
 }
 
 /// A node passed to format 16's ops before its close: what the parse may still read of it, and its close.
@@ -540,13 +578,6 @@ struct Passed {
 
 // SAFETY: `repr(C)`, two words and four `u32`s: no padding, no address.
 rerail_vector::pod_struct!(Passed { node, end_at, key, start, end, pad });
-
-impl Drop for Passing {
-    fn drop(&mut self) {
-        // SAFETY: taken once, here, and not used after.
-        unsafe { std::mem::ManuallyDrop::take(&mut self.w) }.give_back();
-    }
-}
 
 impl Passing {
     fn fail(&mut self, why: impl FnOnce() -> String) {
@@ -708,12 +739,11 @@ impl<L: Layout> Writer<L> {
                 return self;
             }
         };
-        // The thread's writer, used again (t60 step 5), its tape written in the target's rooms (0353 row 17), and the
-        // source's digest its reader took (0703).
         let doc = f16::Document { lang: t.lang, source: src, tag: t.tag, z: t.z, blocks: t.blocks, nodes: self.cap, sha256: t.sha256.and_then(|d| d.of_source(src)) };
-        let mut w = f16::Writer::reused_for(t.rooms.clone());
+        // The machine's writer, used again, its tape written in the target's rooms (0353 row 17).
+        let mut w = Writers::take_for(t.writers.as_deref(), t.rooms.clone());
         w.begin_with(&doc, |out| newlines::index_into(out, src, t.terminators));
-        self.sixteen = Ok(Box::new(Passing { w: std::mem::ManuallyDrop::new(w), number: t.number, numbers: Vector::new(), open: Vector::new(), bad: None, lost: Default::default() }));
+        self.sixteen = Ok(Box::new(Passing { w, number: t.number, numbers: Vector::new(), open: Vector::new(), bad: None, lost: Default::default(), writers: t.writers }));
         // The columns hold the window: the nodes since the last commit (more grow it).
         if self.cap > WINDOW {
             let (cap, widths) = (WINDOW, self.layout.widths());
@@ -1654,7 +1684,7 @@ mod tests {
             let (kind, field) = (k & 0x3ff, k >> KIND_BITS & 0x3f);
             (k >> 16 == 0 && kind < 16 && field < 8).then_some(kind + 16 * field)
         };
-        Ok(Sixteen { lang: lang(), terminators: newlines::Terminators::Lf, tag: 1, z, blocks: true, number: std::sync::Arc::new(number), rooms: None, sha256: None })
+        Ok(Sixteen { lang: lang(), terminators: newlines::Terminators::Lf, tag: 1, z, blocks: true, number: std::sync::Arc::new(number), writers: None, sha256: None, rooms: None })
     }
 
     /// The rows of the tape `w` finishes.
@@ -1758,7 +1788,7 @@ mod tests {
             f16::Lang::new(CodeTable::new(entries), [1, 1, 1], 1).unwrap()
         });
         let number = |k: u32| (k >> 16 == 0 && k & 0x3ff < 16 && k >> 10 < 8).then(|| (k & 0x3ff) + 16 * (k >> 10));
-        let target = || Ok(Sixteen { lang, terminators: newlines::Terminators::Lf, tag: 1, z: false, blocks: true, number: std::sync::Arc::new(number), rooms: None, sha256: None });
+        let target = || Ok(Sixteen { lang, terminators: newlines::Terminators::Lf, tag: 1, z: false, blocks: true, number: std::sync::Arc::new(number), writers: None, sha256: None, rooms: None });
         let src = vec![b' '; 200_000];
         // 0: the calls joined; 1: the joined calls; 2: the plain ones (no chain, no node passed on).
         let build = |way: u8| {

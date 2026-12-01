@@ -277,10 +277,6 @@ impl Drop for MetalWorkspaceLease {
     }
 }
 
-/// The slab slots `run_batch` and `label_sweep` bind (`UKL_SLABS4`): Metal's 31 buffer indices hold their 27 rows and
-/// four slots (decision 0749).
-pub(in crate::code_rule_dsl) const BATCH_SLOTS: usize = 4;
-
 const BATCH_ENTRY: &str = include_str!("../../../../../../src/code_rule_dsl/transducer/packed/batch_runtime.uglykl");
 /// The interpreter of resident label batches (tasks from roots, not records: decision 0033), over a batch of tapes in
 /// `format` (0: mixed) as the label kernels read it ([`tape_view`]): the format told once, at the compile (decision
@@ -996,21 +992,24 @@ fn execute_on_device(
     allocation_started: std::time::Instant,
 ) -> Result<PackedExecution, Error> {
     let (program_buffers, task_buffer, header_buffer) = upload_batch(engine, &batch)?;
-    // The documents resident, in the batch's numbering: their views, read in their slabs (decision 0749).
+    // The documents resident, gathered into one block (decision 0289 §4), in the batch's numbering: their views
+    // where the files were, and the block where the node records were. The kernel reads nothing from the
+    // children, source and line start slots; the block stands in for them.
     let table = resident_doc_table(files)?;
-    let (file_buffer, supertype_buffer) = upload_documents(&table, &batch)?;
+    let (file_buffer, block, supertype_buffer) = upload_documents(&table, &batch)?;
     copy_scheduler_state(&workspace.scheduler, &batch);
     let allocation_elapsed = allocation_started.elapsed();
     print_workspace_profile(workspace);
-    // The rows by name (`run_batch`'s); the documents' tapes, sources and line starts are read in the slabs by their
-    // views (decision 0749).
+    // The rows by name (`run_batch`'s): the block stands for the node records, children, source and line starts.
     let buffers = [
         ("tasks", task_buffer.buffer()),
         ("header", header_buffer.buffer()),
         ("files", file_buffer.buffer()),
+        ("nodes", block),
         ("programs", program_buffers.programs.buffer()),
         ("words", program_buffers.words.buffer()),
         ("longs", program_buffers.longs.buffer()),
+        ("children", block),
         ("supertypes", supertype_buffer.buffer()),
         ("pending", workspace.pending.buffer()),
         ("captures", workspace.captures.buffer()),
@@ -1029,7 +1028,9 @@ fn execute_on_device(
         ("assertions", program_buffers.assertions.buffer()),
         ("assertionData", program_buffers.assertion_data.buffer()),
         ("stringBytes", program_buffers.string_bytes.buffer()),
+        ("source", block),
         ("valueWork", workspace.value_states.buffer()),
+        ("lineStarts", block),
         ("finalCaptures", workspace.final_captures.buffer()),
         ("outputStorage", workspace.output_storage.buffer()),
     ];
@@ -1049,26 +1050,23 @@ fn upload_batch(engine: &Engine, batch: &PackedBatch) -> Result<(Arc<ProgramBuff
 fn resident_doc_table(files: &[TapeDoc]) -> Result<crate::code_rule_dsl::residency::slabs::DocTable, Error> {
     let table = crate::code_rule_dsl::residency::slabs::admit_docs(files)?;
     let table = crate::code_rule_dsl::residency::slabs::DocTable::new(table).ok_or(Error::BackendCapacity)?;
-    // `run_batch` binds four slots (`UKL_SLABS4`): a batch over more is split.
-    if table.bound().len() > BATCH_SLOTS {
-        return Err(Error::BackendCapacity);
-    }
     if table.nodes != files.iter().map(TapeDoc::transducer_len).sum::<usize>() {
         return Err(Error::BackendFailure);
     }
     Ok(table)
 }
 
-/// The table's views and the batch's supertypes, on the device.
-fn upload_documents(table: &crate::code_rule_dsl::residency::slabs::DocTable, batch: &PackedBatch) -> Result<(HostMapped, HostMapped), Error> {
-    if table.block.is_none() {
-        return Err(Error::BackendFailure);
-    }
+/// The table's views and its table of bases (decision 0740), and the batch's supertypes, on the device.
+fn upload_documents<'table>(
+    table: &'table crate::code_rule_dsl::residency::slabs::DocTable,
+    batch: &PackedBatch,
+) -> Result<(HostMapped, &'table lane::Buffer, HostMapped), Error> {
     let file_buffer = HostMapped::from_slice(&table.views)?;
+    let block = table.chunk().ok_or(Error::BackendFailure)?;
     // The derived classes alone (`has_supertype`): the classes are the codes', read on the tape.
     let supertypes = batch.metal_supertypes();
     let supertype_buffer = HostMapped::from_slice(&supertypes)?;
-    Ok((file_buffer, supertype_buffer))
+    Ok((file_buffer, block, supertype_buffer))
 }
 
 /// Writes the batch's global arenas, then its evaluations, then its evaluation lanes, to the scheduler buffer.
@@ -1107,7 +1105,7 @@ fn print_workspace_profile(workspace: &MetalWorkspaceLease) {
 fn dispatch_batch(
     engine: &Engine,
     programs: &[Program],
-    buffers: [(&str, &lane::Buffer); 27],
+    buffers: [(&str, &lane::Buffer); 31],
     table: &crate::code_rule_dsl::residency::slabs::DocTable,
     lanes: u64,
     allocation_elapsed: std::time::Duration,
@@ -1132,8 +1130,14 @@ fn dispatch_batch(
     for (name, buffer) in buffers {
         launch = launch.buffer(name, buffer);
     }
-    // The batch's slabs and its 16z cache, bound as slots: its views name them (decision 0749).
-    launch = launch.slabs(&table.bound());
+    // Every slab the batch's documents lie in, which its reads reach through the table of bases (decision 0740),
+    // and the 16z documents' cache.
+    for slab in table.reads() {
+        launch = launch.uses_read(slab.device_buffer());
+    }
+    if let Some(cache) = table.cache() {
+        launch = launch.uses(cache);
+    }
     // A thread a lane, and no more: `run_batch` reads its lane by its thread.
     launch.threads_exact(lanes, 32);
     let execution_started = std::time::Instant::now();

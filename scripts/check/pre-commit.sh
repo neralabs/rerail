@@ -60,3 +60,6 @@ python3 scripts/check/check_no_relation_maps.py
 # Node ids' encodings are defined once (rerail_blocks::located, plan "Chunk node numbers"): a shift by 32 written by
 # hand in a crate that handles ids is refused unless marked as bits that are no id.
 python3 scripts/check/check_node_ids.py
+# No address written where a device reads it (decision 0740, step 7): a rule of the engine's own, run by the engine
+# built in this checkout (`$root`), on a commit that changes the engine's Rust.
+python3 scripts/check/check_device_addresses.py --root "$root"

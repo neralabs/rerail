@@ -92,6 +92,10 @@ pub struct Ledger {
     /// of the block, found by address, pins (`region::bind_address`).
     pub(crate) root: Mutex<std::sync::Weak<crate::region::Region>>,
     base: usize,
+    /// Its entry's place among the live ledgers at its base (`BLOCKS`' key): the order they were made in.
+    seq: u64,
+    /// Its descriptor (decision 0740): the number anything names its block by, given back when its memory goes.
+    desc: u32,
     /// Its pages may go to the OS: an anonymous block's (a slab's are the device buffer's, a file's are written back).
     pages: bool,
     ext: Arc<Extent>,
@@ -172,19 +176,29 @@ fn bit(bits: &[u64], i: usize) -> bool {
 
 impl Ledger {
     pub(crate) fn new(base: *mut u8, len: usize, pages: bool, ext: Arc<Extent>) -> Arc<Ledger> {
-        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, pages, ext });
-        let mut live = blocks_mut();
-        // After any at the same address: memory an outer ledger holds (a pooled lease) made a block's (`Block::over`)
-        // or `Tracked`, the inner ledger is the one its address finds (`of_address`).
-        let i = live.partition_point(|e| e.0 <= l.base);
-        live.insert(i, (l.base, l.base + len, Arc::downgrade(&l)));
+        // After any at the same address (a later `seq`): memory an outer ledger holds (a pooled lease) made a block's
+        // (`Block::over`) or `Tracked`, the inner ledger is the one its address finds (`of_address`).
+        let seq = SEQ.fetch_add(1, Relaxed);
+        let desc = crate::descriptor::take(base as usize);
+        let l = Arc::new(Ledger { state: Mutex::default(), chunk_uses: std::sync::atomic::AtomicUsize::new(0), uses: std::sync::atomic::AtomicUsize::new(0), root: Mutex::new(std::sync::Weak::new()), base: base as usize, seq, desc, pages, ext });
+        blocks_mut().insert((l.base, seq), (l.base + len, Arc::downgrade(&l)));
         l
+    }
+
+    /// Its descriptor (decision 0740).
+    pub fn descriptor(&self) -> u32 {
+        self.desc
+    }
+
+    /// Its block's base: where its descriptor's references count from.
+    pub fn base(&self) -> usize {
+        self.base
     }
 
     /// Its block keeps only its first `len` bytes now (a freeze gave the rest of its reservation back).
     pub(crate) fn resized(&self, len: usize) {
-        if let Some(e) = blocks_mut().iter_mut().find(|e| std::ptr::eq(e.2.as_ptr(), self)) {
-            e.1 = self.base + len;
+        if let Some(entry) = blocks_mut().get_mut(&(self.base, self.seq)) {
+            entry.0 = self.base + len;
         }
     }
 
@@ -383,6 +397,30 @@ impl Ledger {
         chunks.into_iter().map(|(at, size)| self.give_free_pages(s, at, size)).sum()
     }
 
+    /// `free_kept_split` of this block: its free chunks' bytes in pages not given back, by whether a live chunk
+    /// reaches the page.
+    fn free_kept_split(&self) -> (usize, usize) {
+        const PER: usize = PAGE / G;
+        let s = self.lock();
+        if !s.listed {
+            return (0, 0);
+        }
+        let (mut givable, mut pinned) = (0, 0);
+        for (c, l) in s.lists.iter().enumerate() {
+            let size = 1usize << (MIN_LOG as usize + c);
+            for &at in l {
+                for p in at / PAGE..(at + size).div_ceil(PAGE) {
+                    if bit(&s.given, p) {
+                        continue;
+                    }
+                    let overlap = (at + size).min((p + 1) * PAGE) - at.max(p * PAGE);
+                    if any(&s.live, p * PER, (p + 1) * PER) { pinned += overlap } else { givable += overlap }
+                }
+            }
+        }
+        (givable, pinned)
+    }
+
     /// The tail `at + keep..at + size` of a chunk just handed out is not the holder's (never written).
     pub(crate) fn untaken_tail(&self, at: usize, size: usize, keep: usize) {
         let mut s = self.lock();
@@ -565,12 +603,18 @@ impl Ledger {
     /// The block is dropped: `release` lets its memory go, now when no GPU use is queued, else when the last one
     /// completes (R5).
     pub(crate) fn let_go(&self, release: Box<dyn FnOnce() + Send>) {
-        let me = std::ptr::from_ref(self) as usize;
+        let key = (self.base, self.seq);
+        let desc = self.desc;
         let release: Box<dyn FnOnce() + Send> = Box::new(move || {
             // No longer found by its address before another mapping can take it; an outer ledger of the same memory
-            // (a lease's) stays.
-            blocks_mut().retain(|e| e.2.as_ptr() as usize != me);
-            release()
+            // (a lease's) stays. Found among the entries at its base (the list is in base order), not by a scan of
+            // every live block: on `all` the scan was 16% of the device joins' host side. By its key, in a tree: a
+            // sorted vector's insert and remove moved every later entry, a pooled lease's ledger each (`Ledger::new`'s
+            // memmove, 0.2 s of the head's on-CPU 66.8 s on m3's `all`).
+            blocks_mut().remove(&key);
+            release();
+            // Its descriptor last: no queued work reads it now, and no address finds the ledger.
+            crate::descriptor::give(desc);
         });
         let now = {
             let mut s = self.lock();
@@ -635,7 +679,7 @@ impl<T: Send + 'static> Drop for Tracked<T> {
 /// the CPU's join programs' binds queued on it (the data-layer rules over 50 files: 20 of 52 s of CPU in its waits
 /// and wakes, 2026-11-25).
 // state: bookkeeping (the blocks in the process, by address: what is mapped, not what a relation has)
-static BLOCKS: RwLock<Vec<(usize, usize, std::sync::Weak<Ledger>)>> = RwLock::new(Vec::new());
+static BLOCKS: RwLock<Live> = RwLock::new(std::collections::BTreeMap::new());
 
 /// Whether the process's device reads memory through the CPU's own page tables (`hold_give_backs`).
 static SHARES_PAGE_TABLES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -655,7 +699,11 @@ pub(crate) fn may_give_pages() -> bool {
     !SHARES_PAGE_TABLES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-type Live = Vec<(usize, usize, std::sync::Weak<Ledger>)>;
+/// The next ledger's `seq`.
+static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The live ledgers by base, then the order they were made in: each one's end and ledger.
+type Live = std::collections::BTreeMap<(usize, u64), (usize, std::sync::Weak<Ledger>)>;
 
 fn blocks() -> RwLockReadGuard<'static, Live> {
     BLOCKS.read().unwrap_or_else(|e| e.into_inner())
@@ -665,9 +713,59 @@ fn blocks_mut() -> RwLockWriteGuard<'static, Live> {
     BLOCKS.write().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The live entries in base order (then making order), each as (start, end, ledger).
+fn entries(live: &Live) -> impl DoubleEndedIterator<Item = (usize, usize, &std::sync::Weak<Ledger>)> {
+    live.iter().map(|(&(start, _), (end, l))| (start, *end, l))
+}
+
+/// The live entries starting at or below `addr`, nearest first (the innermost of nested ones first).
+fn below(live: &Live, addr: usize) -> impl Iterator<Item = (usize, usize, &std::sync::Weak<Ledger>)> {
+    live.range(..=(addr, u64::MAX)).rev().map(|(&(start, _), (end, l))| (start, *end, l))
+}
+
+/// The free chunks' bytes the live anonymous blocks keep in memory, split: those in pages no live chunk reaches (a give
+/// would take them: `GIVE_MIN`'s small chunks kept for the next of their class), and those in pages a live chunk
+/// shares (no give takes them: the blocks' fragmentation). A profile's measure.
+pub fn free_kept_split() -> (usize, usize) {
+    let ledgers: Vec<Arc<Ledger>> = entries(&blocks()).filter_map(|(_, _, l)| l.upgrade()).collect();
+    ledgers.iter().filter(|l| l.pages).map(|l| l.free_kept_split()).fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
+}
+
+/// The bytes in memory of every live ledger's memory (`mem::resident`): the anonymous blocks' by their kind
+/// (`block::kind`, 0 for none set), and the rest's (pooled leases and the blocks over them, file mappings). A range
+/// inside another (a block over a lease) is counted once. A profile's measure.
+pub fn resident_split() -> ([usize; 9], usize) {
+    // An anonymous block's memory is its used extent (`Extent::top`), not its reservation: `mincore` over every
+    // block's whole reservation took the profile's memory sampler a core (8,388 of a 30 s sample's, the data layer,
+    // 2026-11-28). A lease's or mapping's range is all its own.
+    let ranges: Vec<(usize, usize, Option<u32>)> = entries(&blocks())
+        .filter_map(|(a, b, l)| {
+            l.upgrade().map(|l| {
+                let kind = l.pages.then(|| l.ext.kind.load(Relaxed));
+                let end = if l.pages { b.min(a.saturating_add(l.ext.top.load(Relaxed))) } else { b };
+                (a, end, kind)
+            })
+        })
+        .collect();
+    let (mut anon, mut rest, mut end) = ([0; 9], 0, 0);
+    for (a, b, kind) in ranges {
+        if b <= end {
+            continue;
+        }
+        let from = a.max(end);
+        let r = crate::mem::resident(from, b - from);
+        match kind {
+            Some(k) => anon[(k as usize).min(8)] += r,
+            None => rest += r,
+        }
+        end = b;
+    }
+    (anon, rest)
+}
+
 /// Every live block's free chunks' pages to the OS (`Ledger::trim`): a run's end. The bytes given.
 pub fn trim_all() -> usize {
-    let ledgers: Vec<Arc<Ledger>> = blocks().iter().filter_map(|(_, _, l)| l.upgrade()).collect();
+    let ledgers: Vec<Arc<Ledger>> = entries(&blocks()).filter_map(|(_, _, l)| l.upgrade()).collect();
     ledgers.iter().map(|l| l.trim()).sum()
 }
 
@@ -675,8 +773,29 @@ pub fn trim_all() -> usize {
 /// another's (a block over a pooled lease: the block's, registered after the lease's).
 pub fn of_address(addr: usize) -> Option<Arc<Ledger>> {
     let live = blocks();
-    let i = live.partition_point(|e| e.0 <= addr);
-    live[..i].iter().rev().filter(|(start, end, _)| *start <= addr && addr < *end).find_map(|(_, _, l)| l.upgrade())
+    below(&live, addr).filter(|&(_, end, _)| addr < end).find_map(|(_, _, l)| l.upgrade())
+}
+
+/// Where a live block's memory holding `addr` is, as a join capture reads it (`of_address`'s ledger): its range, its
+/// kind (0: a lease's, no block's header), its used length, whether its pages are its own (an anonymous block's), and
+/// the file it is mapped from.
+#[derive(Clone, Debug)]
+pub struct Placed {
+    pub start: usize,
+    pub end: usize,
+    pub kind: u32,
+    pub top: usize,
+    pub anon: bool,
+    pub path: Option<std::path::PathBuf>,
+}
+
+/// The live block whose memory holds `addr` (the innermost), where it is (`Placed`).
+pub fn placed_at(addr: usize) -> Option<Placed> {
+    let live = blocks();
+    below(&live, addr).filter(|&(_, end, _)| addr < end).find_map(|(start, end, l)| {
+        let l = l.upgrade()?;
+        Some(Placed { start, end, kind: l.ext.kind.load(Relaxed), top: l.ext.top.load(Relaxed), anon: l.pages, path: l.ext.path.get().cloned() })
+    })
 }
 
 /// A command buffer's uses of blocks: registered before its work is encoded, completed by its completion handler
@@ -722,10 +841,10 @@ impl Fence {
         self.held_at(addr).is_some()
     }
 
-    /// The ledger `addr` lies in, its block's use held by it (once however often it is bound). Found once a fence
-    /// and address: it holds the ledger until it completes, so nothing frees what lies there and puts another block
-    /// there before. An address no ledger held at its first bind is none of a ledger's at the next: the buffer
-    /// bound there, held by its submission, keeps the memory from any block for the fence's life.
+    /// The ledger `addr` lies in, its block's use held by it (once however often it is bound, `uses_ledger`). Found
+    /// once a fence and address: it holds the ledger until it completes, so nothing frees what lies there and puts
+    /// another block there before. An address no ledger held at its first bind is none of a ledger's at the next:
+    /// the buffer bound there, held by its submission, keeps the memory from any block for the fence's life.
     pub(crate) fn held_at(&self, addr: usize) -> Option<Arc<Ledger>> {
         if let Some(l) = self.bound.lock().unwrap_or_else(|e| e.into_inner()).get(&addr) {
             return l.clone();
@@ -734,12 +853,17 @@ impl Fence {
             self.bound.lock().unwrap_or_else(|e| e.into_inner()).insert(addr, None);
             return None;
         };
-        let known = self.uses.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|u| Arc::ptr_eq(&u.0, &l));
-        if !known {
-            self.add(&l, Access::Write, None);
-        }
+        self.uses_ledger(&l);
         self.bound.lock().unwrap_or_else(|e| e.into_inner()).insert(addr, Some(Arc::clone(&l)));
         Some(l)
+    }
+
+    /// Its work reads or writes the block of ledger `l` (found by an address, `of_address`), once however often.
+    pub fn uses_ledger(&self, l: &Arc<Ledger>) {
+        let known = self.uses.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|u| Arc::ptr_eq(&u.0, l));
+        if !known {
+            self.add(l, Access::Write, None);
+        }
     }
 
     /// Whether a bind of `addr` for this access (`write`) was done already: its ledger held and its region pinned.
@@ -844,7 +968,6 @@ impl Drop for Fence {
         self.complete();
     }
 }
-
 
 /// A block's ledger as a region's guard (`rerail_vector::Region::guarded`): a vector in the block has each CPU read and
 /// write checked against the device's queued uses (R4).
@@ -961,6 +1084,39 @@ mod tests {
         b.ledger().cpu_read(next, 4096);
         // A use on a complete fence fails.
         assert!(fails(|| r.reads(&b)));
+    }
+
+    /// R4 through a vector in the block (`Region::guarded`): read freely while nothing is queued on the block
+    /// (`Region::device_queued`: no guard call), refused while a device write of its chunk is queued, read again once that
+    /// fence completes.
+    #[test]
+    fn a_vector_in_a_block_is_checked_while_a_use_of_it_is_queued() {
+        struct InBlock(Arc<Block>, std::sync::atomic::AtomicUsize);
+        impl crate::maps::Room for InBlock {
+            fn region(&self, bytes: usize, align: usize, name: &'static str) -> crate::maps::Region {
+                let (at, kept) = self.0.try_alloc_chunk_fit(bytes, align).expect("room in the block");
+                self.1.store(at, Relaxed);
+                // SAFETY: the chunk was taken for this region, `kept` bytes at `at`.
+                let m = unsafe { crate::region::Mutable::<u8>::adopt(&self.0, at, bytes, kept, name) };
+                crate::maps::region_of(m, None).guarded(self.0.ledger().clone(), at)
+            }
+        }
+        let b = Arc::new(listed());
+        let room = Arc::new(InBlock(b.clone(), std::sync::atomic::AtomicUsize::new(0)));
+        let mut v = crate::vector::Vector::<u64>::new_in(room.clone());
+        v.extend_from_slice(&[1, 2, 3]);
+        assert_eq!(v.iter().sum::<u64>(), 6, "nothing queued: read");
+        let other = b.try_alloc_chunk(4096, 64).unwrap();
+        let w = Fence::new();
+        w.writes_chunk(&b, other, 4096);
+        assert_eq!(v.iter().sum::<u64>(), 6, "a use of another chunk queued: read");
+        let mine = Fence::new();
+        mine.writes_chunk(&b, room.1.load(Relaxed), 64);
+        assert!(fails(|| { std::hint::black_box(v.iter().sum::<u64>()); }), "its own chunk written by the device: refused");
+        mine.complete();
+        w.complete();
+        v.push(4);
+        assert_eq!(v.iter().sum::<u64>(), 10, "the fences complete: read and written");
     }
 
     /// A region of a block asks its guard only while the device has uses of the block queued (`device_queued`, an

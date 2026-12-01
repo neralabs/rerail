@@ -40,6 +40,9 @@ impl<T: KernelField> KernelField for Ptr<T> {
     fn ty() -> String {
         "Ptr".into()
     }
+    fn empty() -> Self {
+        Ptr { off: AtomicI64::new(0), _t: PhantomData }
+    }
     fn deps(out: &mut Vec<String>) {
         T::deps(out);
         let s = "typedef struct Ptr {\n    int64_t off;\n} Ptr;\nUKL_STATIC_ASSERT(sizeof(Ptr) == 8, \"Ptr: size\");\n".to_string();
@@ -112,6 +115,9 @@ impl<T: KernelField> KernelField for Span<T> {
     fn ty() -> String {
         "Span".into()
     }
+    fn empty() -> Self {
+        Span { off: AtomicI64::new(0), len: AtomicU64::new(0), _t: PhantomData }
+    }
     fn deps(out: &mut Vec<String>) {
         T::deps(out);
         let s = "typedef struct Span {\n    int64_t off;\n    uint64_t len;\n} Span;\nUKL_STATIC_ASSERT(sizeof(Span) == 16, \"Span: size\");\n".to_string();
@@ -165,6 +171,9 @@ impl SlabRef {
 impl KernelField for SlabRef {
     fn ty() -> String {
         "SlabRef".into()
+    }
+    fn empty() -> Self {
+        SlabRef(0)
     }
     fn deps(out: &mut Vec<String>) {
         let s = "typedef uint64_t SlabRef;\n".to_string();

@@ -229,10 +229,10 @@ UKL_INLINE Task resident_task(UKL_GLOBAL const uint8_t* chunk,DocView doc,UKL_GL
 UKL_INLINE uint32_t resident_evaluation(UKL_GLOBAL const Evaluation* evaluations,uint32_t count,uint32_t index){uint32_t low=0u,high=count;while(high-low>1u){uint32_t middle=(low+high)/2u;if(evaluations[middle].taskStart<=index)low=middle;else high=middle;}return low;}
 #endif
 
-UKL_INLINE void run_task(Task task,UKL_GLOBAL const BatchHeader* header,UKL_GLOBAL const DocView* files,UklSlabs bound,UKL_GLOBAL const Program* programs,UKL_GLOBAL const uint32_t* words,UKL_GLOBAL const uint64_t* longs,UKL_GLOBAL const Supertype* supertypes,UKL_GLOBAL Pending* pending,UKL_GLOBAL Link* captures,UKL_GLOBAL Link* cursors,UKL_GLOBAL RepeatLink* repeats,UKL_GLOBAL uint8_t* schedulerStorage,UKL_GLOBAL Result* results,UKL_GLOBAL Status* status,UKL_GLOBAL const ValueRecord* values,UKL_GLOBAL const StringRecord* strings,UKL_GLOBAL const NfaState* nfaStates,UKL_GLOBAL const uint32_t* nfaData,UKL_GLOBAL const NfaRange* nfaRanges,UKL_GLOBAL const LuaInstruction* luaInstructions,UKL_GLOBAL const LuaMember* luaMembers,UKL_GLOBAL const Assertion* assertions,UKL_GLOBAL const uint32_t* assertionData,UKL_GLOBAL const uint8_t* stringBytes,UKL_GLOBAL uint32_t* valueWork,UKL_GLOBAL FinalCapture* finalCaptures,UKL_GLOBAL uint8_t* outputStorage,UKL_GLOBAL Evaluation* evaluation,UKL_GLOBAL Evaluation* sharedEvaluation){
- DocView doc=DOC_VIEW(bound,files[task.file]);UKL_GLOBAL const uint8_t* slab=doc_slab(bound,files[task.file]);
- NodeTable nodeTable={slab,doc};LineTable lineTable={slab,doc};FileTable fileTable={files};
- run_task_in(task,header,&(fileTable),&(nodeTable),programs,words,longs,slab,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,status,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,tape_source(bound,files[task.file])-doc.source_base,valueWork,&(lineTable),finalCaptures,outputStorage,evaluation,sharedEvaluation);
+UKL_INLINE void run_task(Task task,UKL_GLOBAL const BatchHeader* header,UKL_GLOBAL const DocView* files,UKL_GLOBAL const uint8_t* nodes,UKL_GLOBAL const Program* programs,UKL_GLOBAL const uint32_t* words,UKL_GLOBAL const uint64_t* longs,UKL_GLOBAL const uint8_t* children,UKL_GLOBAL const Supertype* supertypes,UKL_GLOBAL Pending* pending,UKL_GLOBAL Link* captures,UKL_GLOBAL Link* cursors,UKL_GLOBAL RepeatLink* repeats,UKL_GLOBAL uint8_t* schedulerStorage,UKL_GLOBAL Result* results,UKL_GLOBAL Status* status,UKL_GLOBAL const ValueRecord* values,UKL_GLOBAL const StringRecord* strings,UKL_GLOBAL const NfaState* nfaStates,UKL_GLOBAL const uint32_t* nfaData,UKL_GLOBAL const NfaRange* nfaRanges,UKL_GLOBAL const LuaInstruction* luaInstructions,UKL_GLOBAL const LuaMember* luaMembers,UKL_GLOBAL const Assertion* assertions,UKL_GLOBAL const uint32_t* assertionData,UKL_GLOBAL const uint8_t* stringBytes,UKL_GLOBAL const uint8_t* source,UKL_GLOBAL uint32_t* valueWork,UKL_GLOBAL const uint8_t* lineStarts,UKL_GLOBAL FinalCapture* finalCaptures,UKL_GLOBAL uint8_t* outputStorage,UKL_GLOBAL Evaluation* evaluation,UKL_GLOBAL Evaluation* sharedEvaluation){
+ DocView doc=files[task.file];UKL_GLOBAL const uint8_t* chunk=nodes;
+ NodeTable nodeTable={chunk,doc};LineTable lineTable={chunk,doc};FileTable fileTable={files};
+ run_task_in(task,header,&(fileTable),&(nodeTable),programs,words,longs,children,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,status,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,tape_source(chunk,doc)-doc.source_base,valueWork,&(lineTable),finalCaptures,outputStorage,evaluation,sharedEvaluation);
 }
 
 
@@ -265,9 +265,11 @@ UKL_DEFINE_KERNEL(batch_runtime, run_batch,
                   ROBUFFER, Task,           tasks,           "[header.taskCount]",
                   ROBUFFER, BatchHeader,    header,          "[1]",
                   ROBUFFER, DocView,        files,           "[header.fileCount]",
+                  ROBUFFER, uint8_t,        nodes,           "[the batch's block]",
                   ROBUFFER, Program,        programs,        "[header.programCount]",
                   ROBUFFER, uint32_t,       words,           "[header.structuralWordCount]",
                   ROBUFFER, uint64_t,       longs,           "[longs]",
+                  ROBUFFER, uint8_t,        children,        "[header.childCount]",
                   ROBUFFER, Supertype,      supertypes,      "[header.supertypeCount]",
                   RWBUFFER, Pending,        pending,         "[arena 0]",
                   RWBUFFER, Link,           captures,        "[arena 1]",
@@ -286,15 +288,13 @@ UKL_DEFINE_KERNEL(batch_runtime, run_batch,
                   ROBUFFER, Assertion,      assertions,      "[assertions]",
                   ROBUFFER, uint32_t,       assertionData,   "[assertion data]",
                   ROBUFFER, uint8_t,        stringBytes,     "[string bytes]",
+                  ROBUFFER, uint8_t,        source,          "[the batch's source]",
                   RWBUFFER, uint32_t,       valueWork,       "[value work]",
+                  ROBUFFER, uint8_t,        lineStarts,      "[the batch's block]",
                   RWBUFFER, FinalCapture,   finalCaptures,   "[final captures]",
                   RWBUFFER, uint8_t,        outputStorage,   "[output bytes]",
-                  UKL_SLABS4,
                   GID0, uint32_t, tid, )
 {
- // The batch's slabs, four (Metal's 31 buffer indices hold its 27 rows and four slots); the documents' tapes, sources
- // and line starts are read in them by their views (decision 0749), no row of their own.
- UklSlabs bound=UKL_SLABS4_BOUND;
  // A lowered matcher's round already settled (`metal_label_passes`): the label prefix head says skip.
  if(header->supertypeCount!=0u&&(supertypes[0].node&0x80000000u)!=0u)return;
  UKL_GLOBAL GlobalArenas* globalArenas=(UKL_GLOBAL GlobalArenas*)schedulerStorage;
@@ -310,6 +310,7 @@ UKL_DEFINE_KERNEL(batch_runtime, run_batch,
  }
 #ifdef RERAIL_RESIDENT
  // A lane's status is its own, reused by its tasks; it keeps their first error (`label_settle` folds it).
+ UKL_GLOBAL const uint8_t* chunk=nodes;
  UKL_GLOBAL Status* status=&statuses[tid];
  uint32_t firstError=0u;
 #endif
@@ -319,13 +320,13 @@ UKL_DEFINE_KERNEL(batch_runtime, run_batch,
 #ifdef RERAIL_RESIDENT
   uint32_t evaluationIndex=resident_evaluation(evaluations,header->evaluationCount,task);
   UKL_GLOBAL Evaluation* evaluation=&evaluations[evaluationIndex];
-  DocView rootDoc=DOC_VIEW(bound,files[evaluation->file]);UKL_GLOBAL const uint8_t* slab=doc_slab(bound,files[evaluation->file]);
+  DocView rootDoc=files[evaluation->file];
   uint32_t rootGroup=task-evaluation->taskStart;
-  uint64_t rootMask=root_mask(slab,rootDoc,(UKL_GLOBAL const uint32_t*)tasks,evaluation->rootRule,evaluation->file,rootGroup);
+  uint64_t rootMask=root_mask(chunk,rootDoc,(UKL_GLOBAL const uint32_t*)tasks,evaluation->rootRule,evaluation->file,rootGroup);
   ROOTS_EACH(rootMask,rootGroup,rootLocal){
-   Task own=resident_task(slab,rootDoc,evaluation,evaluationIndex,task,rootLocal);
+   Task own=resident_task(chunk,rootDoc,evaluation,evaluationIndex,task,rootLocal);
    lane_begin(lane,evaluation);
-   run_task(own,header,files,bound,programs,words,longs,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,status,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,valueWork,finalCaptures,outputStorage,lane,evaluation);
+   run_task(own,header,files,nodes,programs,words,longs,children,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,status,values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,source,valueWork,lineStarts,finalCaptures,outputStorage,lane,evaluation);
    // A stop at a budget below the ceiling is an overrun (decision 0334): the run is replanned, not failed. Its
    // evaluation records it (bit 1; bit 2 a stop at the ceiling), which the host reads to replan that evaluation alone
    // (`Runner::unfinished`).
@@ -337,7 +338,7 @@ UKL_DEFINE_KERNEL(batch_runtime, run_batch,
   UKL_GLOBAL Evaluation* evaluation=&evaluations[tasks[task].evaluation];
   Task own=tasks[task];
   lane_begin(lane,evaluation);
-  run_task(own,header,files,bound,programs,words,longs,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,&statuses[task],values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,valueWork,finalCaptures,outputStorage,lane,evaluation);
+  run_task(own,header,files,nodes,programs,words,longs,children,supertypes,pending,captures,cursors,repeats,schedulerStorage,results,&statuses[task],values,strings,nfaStates,nfaData,nfaRanges,luaInstructions,luaMembers,assertions,assertionData,stringBytes,source,valueWork,lineStarts,finalCaptures,outputStorage,lane,evaluation);
 #endif
  }
 #ifdef RERAIL_RESIDENT

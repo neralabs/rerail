@@ -995,8 +995,8 @@ pub type LayAux<'a> = &'a dyn Fn(&Written, &crate::aux_index::Nodes, Option<&Sou
 pub mod presence {
     use super::{Presence, u32_at};
 
-    /// The header's bytes.
-    pub const HEAD: usize = 16;
+    /// The header's bytes, and where a home's auxiliary index lies after a presence: the reads'.
+    pub use rerail_reads::tape::presence::{HEAD, aux_at};
 
     /// A code's word in the table the writers read (their `KINDS` part): its kind, `FAULT` where it is MISSING,
     /// and its field above. An ERROR code's kind is `ERROR_CODE`, so a node of either sets the presence's bit
@@ -1065,13 +1065,6 @@ pub mod presence {
     fn len_at(buf: &[u8], at: usize) -> u64 {
         let w = |k: usize| u64::from(u32_at(buf, at + 4 * k));
         HEAD as u64 + 8 * (w(0) + w(1)) * w(2) + 4 * w(3)
-    }
-
-    /// Where a home's auxiliary index lies after the presence at `at` that ends at `end` (decision 0656): its bytes
-    /// rounded up to 16, counted from the presence (a view's presence counts from its batch's block, not its home), as
-    /// `<ukl/reads/aux_index_tape.h>`'s `ukl_aux_in_home` finds it.
-    pub fn aux_at(at: usize, end: usize) -> usize {
-        at + (end - at).next_multiple_of(16)
     }
 
     /// Where the presence and the auxiliary index in the home `buf` of a tape `end` bytes long and of `blocks` blocks
@@ -1901,34 +1894,59 @@ fn next_id() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// What holds a cache's bytes (its own words, or the device's lease), and their first byte.
+pub type ZHolder = (Box<dyn std::any::Any + Send + Sync>, *mut u8);
+
+/// How a cache's bytes are had: `spec.bytes()` of them or more, made by `spec.init` (the cache's own words, or a lease
+/// of the device's pool); `None` where none is had.
+pub type ZMake = Box<dyn Fn(&rerail_clif::view::cache::Spec) -> Option<ZHolder> + Send + Sync>;
+
 /// The rolling cache a batch's 16z documents' blocks are decoded into (`rerail_clif::view::cache`, decision 0353
 /// step 4b): the batch's one block, which its host reads and its device's share (the device's buffer, where the batch
 /// has one). A block's entry is laid as the reads written once lay it (`z_decode`), keyed by its tape and number
 /// (`z_block`), so an entry either side decoded is read by the other.
+///
+/// Its bytes live for a run, not for whatever holds the cache: a batch a session keeps for its next run (decision
+/// 0616) lets them go when its run ends (`let_go`: a device lease goes back to the pool once no queued work reaches
+/// it), and the next read that needs them has them again (`at`), empty. Every reader takes the address at each read,
+/// so none keeps bytes that went.
 pub struct ZCache {
-    at: *mut u8,
-    bytes: usize,
-    /// The most bytes an entry takes (`Spec::entry_bytes`): a tape whose blocks take more is read uncached.
-    entry: usize,
-    /// What holds the bytes: the cache's own words, or the device's buffer.
-    _owner: Box<dyn std::any::Any + Send + Sync>,
+    /// Its first byte while it has its bytes; null once they went.
+    at: std::sync::atomic::AtomicPtr<u8>,
+    spec: rerail_clif::view::cache::Spec,
+    /// What holds the bytes, while it has them.
+    holder: std::sync::Mutex<Option<Box<dyn std::any::Any + Send + Sync>>>,
+    /// How its bytes are had again, once they went.
+    make: ZMake,
 }
 
-// SAFETY: the cache's words are read and written by any thread, with the atomics and fences of `view::cache`.
+// SAFETY: the cache's words are read and written by any thread, with the atomics and fences of `view::cache`; its
+// holder is behind its lock.
 unsafe impl Send for ZCache {}
 unsafe impl Sync for ZCache {}
 
 impl ZCache {
-    /// A cache in host memory for `blocks` blocks, its entries up to `entry` bytes (`Spec::configured`): its words in
-    /// the run's room, a block (decision 0353 step 4b), not the heap.
-    pub fn host(blocks: usize, entry: usize) -> ZCache {
+    /// A cache for `blocks` blocks, its entries up to `entry` bytes (`Spec::configured`), its bytes had by `make`.
+    /// `None` where `make` has none.
+    pub fn made(blocks: usize, entry: usize, make: ZMake) -> Option<ZCache> {
         let spec = rerail_clif::view::cache::Spec::configured(blocks, entry);
+        let (holder, at) = make(&spec)?;
+        Some(ZCache { at: std::sync::atomic::AtomicPtr::new(at), spec, holder: std::sync::Mutex::new(Some(holder)), make })
+    }
+
+    /// `spec`'s words in the run's room, a block (decision 0353 step 4b), not the heap, made by `spec.init`.
+    pub fn host_words(spec: &rerail_clif::view::cache::Spec) -> ZHolder {
         let mut words = crate::Vector::<u128>::with_capacity(spec.bytes().div_ceil(16));
         words.resize(spec.bytes().div_ceil(16), 0);
         let at = words.as_mut_ptr().cast::<u8>();
         // SAFETY: the words just made, `spec.bytes()` of them and more.
         spec.init(unsafe { std::slice::from_raw_parts_mut(at, spec.bytes()) }).expect("a cache's words of its size");
-        ZCache { at, bytes: spec.bytes(), entry: spec.entry_bytes(), _owner: Box::new(words) }
+        (Box::new(words), at)
+    }
+
+    /// A cache in host memory for `blocks` blocks, its entries up to `entry` bytes (`Spec::configured`).
+    pub fn host(blocks: usize, entry: usize) -> ZCache {
+        ZCache::made(blocks, entry, Box::new(|spec| Some(ZCache::host_words(spec)))).expect("host words")
     }
 
     /// A cache in host memory for `tapes`' blocks: a batch's 16z documents (`TapeDoc::in_batch`).
@@ -1937,12 +1955,26 @@ impl ZCache {
         ZCache::host(blocks, entry)
     }
 
-    /// The cache `at..at + spec.bytes()`, made by `spec.init`, which `owner` holds (the device's buffer).
+    /// The cache `at..at + spec.bytes()`, made by `spec.init`, which `owner` holds: had once (a test's), never again
+    /// once it lets them go.
     ///
     /// # Safety
     /// `at..at + spec.bytes()` is a live cache of `spec` while `owner` lives, and only the cache's atomics write it.
     pub unsafe fn over(at: *mut u8, spec: &rerail_clif::view::cache::Spec, owner: Box<dyn std::any::Any + Send + Sync>) -> ZCache {
-        ZCache { at, bytes: spec.bytes(), entry: spec.entry_bytes(), _owner: owner }
+        ZCache { at: std::sync::atomic::AtomicPtr::new(at), spec: *spec, holder: std::sync::Mutex::new(Some(owner)), make: Box::new(|_| None) }
+    }
+
+    /// Lets its bytes go (a device lease back to the pool once no queued work reaches it): its batch's run is over, so
+    /// no read of it runs. The next read has them again, empty (`at`).
+    pub fn let_go(&self) {
+        let mut holder = self.holder.lock().expect("a cache's holder");
+        self.at.store(std::ptr::null_mut(), std::sync::atomic::Ordering::Release);
+        drop(holder.take());
+    }
+
+    /// Whether it has its bytes now.
+    pub fn is_held(&self) -> bool {
+        !self.at.load(std::sync::atomic::Ordering::Acquire).is_null()
     }
 
     /// `view`, a 16z tape's whose bytes start at `tape`, read through this cache by the reads written once: the cache
@@ -1951,35 +1983,52 @@ impl ZCache {
     pub fn view_for(&self, view: &TapeView, tape: *const u8) -> TapeView {
         let mut v = *view;
         if v.format == rerail_clif::view::F16Z_FORMAT {
-            let rel = (self.at as i64).wrapping_sub(tape as i64);
+            let rel = (self.at() as i64).wrapping_sub(tape as i64);
             (v.side[0], v.side[1]) = (rel as u32, (rel >> 32) as u32);
-            (v.columns[3], v.columns[4]) = (self.entry as u32, 1);
+            (v.columns[3], v.columns[4]) = (self.spec.entry_bytes() as u32, 1);
         }
         v
     }
 
-    /// What holds its bytes (the device's buffer, where it is the device's).
-    pub fn owner(&self) -> &(dyn std::any::Any + Send + Sync) {
-        &*self._owner
+    /// `f` of what holds its bytes now (the device's lease, where it is the device's), had again if they went.
+    pub fn with_holder<R>(&self, f: impl FnOnce(&(dyn std::any::Any + Send + Sync)) -> R) -> R {
+        self.at();
+        let holder = self.holder.lock().expect("a cache's holder");
+        f(&**holder.as_ref().expect("a cache's bytes, had again"))
     }
     /// The most bytes an entry of it takes.
     pub fn entry_size(&self) -> usize {
-        self.entry
+        self.spec.entry_bytes()
     }
 
-    /// Its first byte.
+    /// Its first byte: its bytes had again, empty, where they went (`let_go`).
+    #[inline]
     pub fn at(&self) -> *mut u8 {
-        self.at
+        let at = self.at.load(std::sync::atomic::Ordering::Acquire);
+        if at.is_null() { self.had_again() } else { at }
+    }
+
+    #[cold]
+    fn had_again(&self) -> *mut u8 {
+        let mut holder = self.holder.lock().expect("a cache's holder");
+        let at = self.at.load(std::sync::atomic::Ordering::Acquire);
+        if !at.is_null() {
+            return at;
+        }
+        let (h, at) = (self.make)(&self.spec).expect("a 16z cache's bytes had again: its maker has none (a test's cache, had once)");
+        *holder = Some(h);
+        self.at.store(at, std::sync::atomic::Ordering::Release);
+        at
     }
     /// Its bytes.
     pub fn bytes(&self) -> usize {
-        self.bytes
+        self.spec.bytes()
     }
 }
 
 impl std::fmt::Debug for ZCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ZCache({} bytes)", self.bytes)
+        write!(f, "ZCache({} bytes)", self.bytes())
     }
 }
 
@@ -2014,7 +2063,7 @@ impl F16Z<'_> {
         // (`cache::still`). A hint of another cache's (the tape read in another batch) lies outside this one.
         let (hinted, hint_stamp) = (self.t.hint.0[0].load(SeqCst) as usize, self.t.hint.0[1].load(SeqCst) as u32);
         let at = c.at() as usize;
-        if hinted >= at + rerail_clif::view::cache::HEAD && hinted + size <= at + c.bytes {
+        if hinted >= at + rerail_clif::view::cache::HEAD && hinted + size <= at + c.bytes() {
             let e = hinted as *mut u8;
             // SAFETY: an entry `get` gave of this live cache (in its range, as the hint holds only those).
             if unsafe { cache::still(c.at(), e, key, hint_stamp) } {
@@ -2401,6 +2450,26 @@ mod tests {
         }
     }
 
+    /// A cache whose bytes went (`ZCache::let_go`: its batch's run over) has them again at its next read, empty, and a
+    /// 16z tape read through it answers as its tree does, before and after; one made once (`over`) is had no more.
+    #[test]
+    fn a_cache_let_go_is_had_again_at_its_next_read() {
+        let (nodes, table) = sample();
+        let tree = Plain(&nodes, &table);
+        let lang = lang_of(&table);
+        let number = numbers(&lang, &table).unwrap();
+        let z = sixteen(&lang, &tree, &number, 2_000).blocks();
+        let cache = ZCache::of([&z]);
+        same(&tree, &z.reader(&lang, Some(&cache)).unwrap(), &number);
+        cache.let_go();
+        assert!(!cache.is_held(), "its bytes went");
+        same(&tree, &z.reader(&lang, Some(&cache)).unwrap(), &number);
+        assert!(cache.is_held(), "had again by the read");
+        // SAFETY: the cache's bytes, which it holds; no read runs.
+        let counts = unsafe { rerail_clif::view::cache::Counts::read(cache.at()) };
+        assert_eq!(counts.failed, 0, "every block found room in the bytes had again");
+    }
+
     /// Format 16 written from a tree answers every question as the tree does.
     #[test]
     fn format_16_answers_as_its_tree() {
@@ -2642,7 +2711,7 @@ mod tests {
     /// generations turn while it reads).
     #[test]
     fn the_rust_16z_reads_are_the_jits() {
-        use crate::reads::f16z::slice::Z;
+        use crate::reads::f16z::Z;
         use rerail_clif::view::cache;
         let jit = rerail_clif::jit::Reads::new();
         // SAFETY: the read's signature: the tape's base, its view, a node; a u64.
@@ -2696,97 +2765,58 @@ mod tests {
         assert!(cache::Spec::check(own_cache).is_ok(), "the cache as its reads leave it");
     }
 
-    /// The Rust 16z reads (`crate::reads::f16z`, written directly, where the tape lies) read every node and line as
-    /// the CLIF's do through the JIT, each through a cache of its own of two blocks a generation (so it turns and
-    /// promotes), forward and back; then Rust and JIT readers on several threads share one cache, as a batch's
-    /// readers do, and every value read that is not the node's comes with a failure the cache counted (decision 0463).
+    /// Rust and JIT readers of a 16z tape on 8 threads share one cache, as a batch's readers do, each in an order of
+    /// its own (decision 0353 step 4b): the Rust reads (`reads::f16z::Z`) find it at its address, the JIT's at its
+    /// offset in the view, and every value read that is not the node's comes with a failure the cache counted
+    /// (decision 0463).
     #[test]
-    fn the_16z_rust_reads_are_the_jits() {
-        use crate::reads::{InPlace, f16z};
+    fn the_rust_and_jit_16z_reads_share_one_cache() {
+        use crate::reads::f16z::Z;
         use rerail_clif::view::cache;
         let jit = rerail_clif::jit::Reads::new();
-        // SAFETY: the read's signature: the tape's base, its view, a node; a u64.
-        let slot: extern "C" fn(*const u8, *const TapeView, u32) -> u64 = unsafe { std::mem::transmute(jit.function("tape_slot")) };
         let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: k, field: 0, flags: 0, alias: None, classes: Vec::new() }).collect();
         let table = CodeTable::new(entries);
         let lang = lang_of(&table);
         let (nodes, pos) = escaped_nodes();
         let plain = Plain(&nodes, &table);
         let Ok(Written::F16Z(z)) = write_from(&lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, true) else { panic!("16z") };
-        assert!(z.len() > 3 * Z, "the tape spans blocks");
-        let view = z.view(&lang).unwrap();
-        let b = z.as_bytes();
-        // A cache of its own for each reader, named by its address from the tape's (the view's `side[0..2]`), not
-        // shared (`columns[4]` 0).
+        let mut view = z.view(&lang).unwrap();
+        assert!(z.p.block_count() > 2, "more blocks than a cache's generation holds");
+        let n = view.nodes;
+        // The values to read, by the Rust reads through a cache of their own, read on this thread alone.
         let spec = cache::Spec::new(3, 2, view.columns[3] as usize);
-        let own = || {
-            let mut words = vec![0u128; spec.bytes().div_ceil(16)];
-            // SAFETY: the words just made, as bytes.
-            spec.init(unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), spec.bytes()) }).unwrap();
-            let mut v = view;
-            let rel = (words.as_ptr() as i64).wrapping_sub(b.as_ptr() as i64);
-            (v.side[0], v.side[1], v.columns[4]) = (rel as u32, (rel >> 32) as u32, 0);
-            (words, v)
-        };
-        let ((rust, vr), (cl, vj)) = (own(), own());
-        let vj = &vj;
-        // SAFETY: the tape's bytes, held while the reads run.
-        let t = unsafe { InPlace::new(b.as_ptr()) };
-        let n = vr.nodes;
-        let mut prev = 0;
-        for i in (0..n).chain((0..n).rev()) {
-            let k = i as usize;
-            assert_eq!(f16z::size(t, &vr, i), jit.one("tape_size", b, vj, k), "size of {i}");
-            assert_eq!(f16z::number(t, &vr, i), jit.one("tape_number", b, vj, k), "number of {i}");
-            assert_eq!(f16z::start_stated(t, &vr, i), jit.one("tape_start_stated", b, vj, k), "stated start of {i}");
-            assert_eq!(f16z::start(t, &vr, i), jit.one("tape_start", b, vj, k), "start of {i}");
-            assert_eq!(f16z::end(t, &vr, i), jit.one("tape_end", b, vj, k), "end of {i}");
-            assert_eq!(f16z::length(t, &vr, i), jit.one("tape_length", b, vj, k), "length of {i}");
-            assert_eq!(f16z::parent(t, &vr, i), jit.one("tape_parent", b, vj, k), "parent of {i}");
-            assert_eq!(f16z::slot(t, &vr, i), slot(b.as_ptr(), vj, i), "slot of {i}");
-            assert_eq!(f16z::start_next(t, &vr, i, prev), jit.two("tape_start_next", b, vj, k, prev), "next start of {i}");
-            prev = f16z::start(t, &vr, i);
-        }
-        for x in 0..=vr.source_len {
-            assert_eq!(f16z::line(t, &vr, x), jit.one("tape_line", b, vj, x as usize), "line of byte {x}");
-        }
-        for k in 0..vr.line_count {
-            assert_eq!(f16z::line_start(t, &vr, k), jit.one("tape_line_start", b, vj, k as usize), "line {k}'s start");
-        }
-        // SAFETY: each cache's bytes, which no read uses now.
-        let counts = |w: &Vec<u128>| cache::Counts::checked(unsafe { std::slice::from_raw_parts(w.as_ptr().cast::<u8>(), spec.bytes()) });
-        let (r, j) = (counts(&rust), counts(&cl));
-        assert_eq!((r.failed, r.misses, r.rotated, r.promoted), (j.failed, j.misses, j.rotated, j.promoted), "the caches' counts");
-        assert!(r.rotated > 0 && r.promoted > 0, "the caches turned and promoted: {r:?}");
-        // One cache, shared (the view's `columns[4]`), by Rust and JIT readers on 8 threads, each in an order of its own.
-        let expect: Vec<[u32; 3]> = (0..n).map(|i| [f16z::size(t, &vr, i), f16z::start(t, &vr, i), f16z::parent(t, &vr, i)]).collect();
-        let mut words = vec![0u128; spec.bytes().div_ceil(16)];
-        // SAFETY: the words just made, as bytes.
-        let buf = unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), spec.bytes()) };
-        spec.init(buf).unwrap();
-        let mut shared = view;
-        let rel = (buf.as_ptr() as i64).wrapping_sub(b.as_ptr() as i64);
-        (shared.side[0], shared.side[1], shared.columns[4]) = (rel as u32, (rel >> 32) as u32, 1);
+        let mut own = vec![0u64; (spec.bytes() + 64).div_ceil(8)];
+        let own_at = (64 - (own.as_ptr() as usize) % 64) % 64;
+        // SAFETY: the buffer's bytes past the alignment.
+        let own_cache = unsafe { std::slice::from_raw_parts_mut(own.as_mut_ptr().cast::<u8>().add(own_at), spec.bytes()) };
+        spec.init(own_cache).unwrap();
+        let alone = Z { t: z.as_bytes(), v: &view, cache: own_cache.as_ptr() };
+        let expect: Vec<[u32; 3]> = (0..n).map(|i| [alone.size(i), alone.start(i), alone.parent(i)]).collect();
+        // One cache after the tape, the view naming it by its offset (the JIT's) and the Rust reads by its address.
+        let at = z.as_bytes().len().next_multiple_of(64);
+        let mut bytes = z.as_bytes().to_vec();
+        bytes.resize(at + spec.bytes() + 64, 0);
+        let cache_at = at + (64 - (bytes.as_ptr() as usize + at) % 64) % 64;
+        spec.init(&mut bytes[cache_at..cache_at + spec.bytes()]).unwrap();
+        (view.side[0], view.side[1], view.columns[3], view.columns[4]) = (cache_at as u32, 0, spec.entry_bytes() as u32, 1);
         let wrong = std::sync::atomic::AtomicU32::new(0);
         type Read = extern "C" fn(*const u8, *const TapeView, u32) -> u32;
         // SAFETY: each read's signature: the tape's base, its view, a node.
         let jits: [Read; 3] = ["tape_size", "tape_start", "tape_parent"].map(|name| unsafe { std::mem::transmute::<*const u8, Read>(jit.function(name)) });
-        let base = b.as_ptr() as usize;
+        let (t, view) = (&bytes[..z.as_bytes().len()], &view);
+        let (base, cache) = (bytes.as_ptr() as usize, bytes[cache_at..].as_ptr() as usize);
         std::thread::scope(|s| {
             for w in 0..8u32 {
-                let (expect, wrong, shared) = (&expect, &wrong, &shared);
+                let (expect, wrong) = (&expect, &wrong);
                 s.spawn(move || {
+                    let rust = Z { t, v: view, cache: cache as *const u8 };
                     let mut x = w.wrapping_mul(0x9E37_79B9) | 1;
                     for _ in 0..4 * n {
                         x ^= x << 13;
                         x ^= x >> 17;
                         x ^= x << 5;
                         let i = x % n;
-                        let got = if w % 2 == 0 {
-                            [f16z::size(t, shared, i), f16z::start(t, shared, i), f16z::parent(t, shared, i)]
-                        } else {
-                            jits.map(|f| f(base as *const u8, shared, i))
-                        };
+                        let got = if w % 2 == 0 { [rust.size(i), rust.start(i), rust.parent(i)] } else { jits.map(|f| f(base as *const u8, view, i)) };
                         if got != expect[i as usize] {
                             wrong.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
@@ -2794,7 +2824,7 @@ mod tests {
                 });
             }
         });
-        let counts = cache::Counts::checked(buf);
+        let counts = cache::Counts::checked(&bytes[cache_at..cache_at + spec.bytes()]);
         let wrong = wrong.into_inner();
         assert!(wrong <= 3 * counts.failed, "{wrong} reads wrong with {} failures counted: {counts:?}", counts.failed);
         assert!(counts.rotated > 0, "the shared cache turned: {counts:?}");

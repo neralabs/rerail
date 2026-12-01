@@ -304,6 +304,28 @@ struct Parts {
     sliced: bool,
 }
 
+/// What a column's values name, which the parts holding a value are found by (`Parts::of`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Keyed {
+    /// Node ids: a node's document's key is its page's.
+    Nodes,
+    /// Document keys.
+    Documents,
+    /// Neither: any part may hold the value.
+    Values,
+}
+
+/// How `src`'s column `column` keys its rows' documents.
+fn keyed(src: &dyn Source, column: usize) -> Keyed {
+    if src.keys_documents(column) {
+        Keyed::Documents
+    } else if src.keys_nodes(column) {
+        Keyed::Nodes
+    } else {
+        Keyed::Values
+    }
+}
+
 impl Parts {
     /// The part holding row `row` of the parts.
     fn at(&self, row: usize) -> Option<(&Part, usize)> {
@@ -311,12 +333,19 @@ impl Parts {
         let p = &self.list[i];
         (row < p.start + p.src.len()).then(|| (p, row - p.start))
     }
-    /// The parts that may hold rows whose value is `v`: those that hold node ids of `v`'s key, and those whose rows
-    /// name node `v` of a document not theirs (`hosted`); where the column's values are document keys (`docs`), those
-    /// of the document `v` (a part is found by its documents' keys and their files', `Values::add`): no part is read
-    /// for a key it does not hold. Every part for a value no key names (an atom, a number).
-    fn of(&self, v: i64, docs: bool, each: &mut dyn FnMut(&Part)) {
-        let key = if docs { u32::try_from(v).ok() } else { rerail_blocks::located::is_located(v).then_some(rerail_blocks::located::Located(v).key()) };
+    /// The parts that may hold rows whose value is `v`, as the column keys them (`Keyed`): of a node column, those that
+    /// hold node ids of `v`'s key, and those whose rows name node `v` of a document not theirs (`hosted`); of a column
+    /// of document keys, those of the document `v` (a part is found by its documents' keys and their files',
+    /// `Values::add`): no part is read for a key it does not hold. Every part for a value no key names (an atom, a
+    /// number), and for every value of a column of neither (a kind, a field, a text: a kind's code read as a node id named
+    /// the host's document, and the guest's identifiers were never read).
+    fn of(&self, v: i64, keyed: Keyed, each: &mut dyn FnMut(&Part)) {
+        let docs = keyed == Keyed::Documents;
+        let key = match keyed {
+            Keyed::Documents => u32::try_from(v).ok(),
+            Keyed::Nodes => rerail_blocks::located::is_located(v).then_some(rerail_blocks::located::Located(v).key()),
+            Keyed::Values => None,
+        };
         let Some(key) = key else {
             if !docs {
                 self.list.iter().for_each(each);
@@ -366,11 +395,12 @@ pub(super) struct Dir {
     /// home is of the batch's rows alone: an index of the layered rows was never found there, and with its room taken
     /// by the base's indexes, each stratum built its own into a fresh home (the data-layer rules over 50 files: about
     /// 2,000 builds of `child`'s index of 58-70 K rows, 47 of the join program's 61 s, 2026-11-25).
-    homes: [std::sync::OnceLock<Option<(usize, Arc<crate::code_rule_dsl::facts::rows::IndexHome>)>>; 16],
+    homes: [std::sync::OnceLock<Option<(usize, crate::code_rule_dsl::facts::rows::Part)>>; super::device_chunk::VIEW_CODES],
     batches: Vec<Arc<super::Batch>>,
     /// The `node` view's rows by kind over the directory (`Batch::kind_table_over`: the chunk's batch's lists, then
-    /// each value's), its offset in the chunk's block: made the first time a stage probes the layered view by kind.
-    kinds: std::sync::OnceLock<u64>,
+    /// each value's), its offset in the chunk's block (`None`: refused, past 32 bits there): made the first time a stage
+    /// probes the layered view by kind.
+    kinds: std::sync::OnceLock<Option<u64>>,
 }
 
 impl Values {
@@ -631,12 +661,12 @@ pub struct Layered {
     /// For a base made on lookup, whose rows grow as it is read: the parts' rows, made whole once per admission.
     made: Option<Made>,
     width: usize,
+    /// `has_parts`' last answer and the values admitted then (`admitted << 1 | has`): asked again only when more are.
+    seen: AtomicU64,
     /// A placed base's relation over the values' directory (`view_over`), by its rows: made again when values are
     /// admitted, else kept, so its indexes are found again by every stratum that reads it.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     over: parking_lot::Mutex<Option<(usize, Arc<super::places::Over>)>>,
-    /// `has_parts`' last answer and the values admitted then (`admitted << 1 | has`): asked again only when more are.
-    seen: AtomicU64,
     /// `part_docs`' last answer and the values admitted then.
     part_docs: parking_lot::Mutex<(usize, Arc<[u32]>)>,
 }
@@ -652,9 +682,9 @@ impl Layered {
             values,
             made,
             width,
+            seen: AtomicU64::new(0),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             over: parking_lot::Mutex::new(None),
-            seen: AtomicU64::new(0),
             part_docs: parking_lot::Mutex::new((0, Arc::from([]))),
         }
     }
@@ -670,6 +700,10 @@ impl Layered {
     /// The source that holds node `n`'s document's rows: an admitted value's, else the batch's.
     pub fn source_of(&self, n: i64) -> Arc<dyn Source> {
         self.values.source_of(&self.name, n).unwrap_or_else(|| Arc::clone(&self.base))
+    }
+    /// SPIKE (`spike_strata`): each admitted value's batch, in the order admitted.
+    pub fn value_batches(&self) -> Vec<Arc<super::Batch>> {
+        self.values.batches.read().clone()
     }
     fn parts<T>(&self, f: impl FnOnce(&Parts) -> T) -> Option<T> {
         if self.values.admitted.load(Ordering::Acquire) == 0 {
@@ -817,7 +851,7 @@ impl Layered {
             return None;
         }
         let views = &dir.views;
-        let loc = (super::device_chunk::VIEW_LOC_LINE..=super::device_chunk::VIEW_LOC_DOCOF).contains(&dv_ref.view);
+        let loc = (super::device_chunk::VIEW_LOC_LINE..=super::device_chunk::VIEW_LOC_DOCOF).contains(&dv_ref.view) || (super::device_chunk::VIEW_TOK_LINE..=super::device_chunk::VIEW_TOK_DOCOF).contains(&dv_ref.view);
         let (lines, locs) = views.holds();
         if (dv_ref.view == super::device_chunk::VIEW_LINE && !lines) || (loc && !locs) {
             return None;
@@ -833,7 +867,7 @@ impl Layered {
                 match held.as_ref() {
                     Some((n, over)) if *n == rows => Arc::clone(over),
                     _ => {
-                        let over = Arc::new(p.over(v.dir, rows - p.spans_len())?);
+                        let over = Arc::new(p.over(v.dir_ref()?, rows - p.spans_len())?);
                         *held = Some((rows, Arc::clone(&over)));
                         over
                     }
@@ -841,19 +875,20 @@ impl Layered {
             };
             over.apply(v)?;
             v.keep = Arc::new((Arc::clone(&dir), Arc::clone(&over)));
-            v.grows = Some(over.home());
-            dv_ref.home = over.home().part();
+            dv_ref.home = over.home();
             return dv;
         }
         // Its own home, of its own rows (`Dir::homes`), not the base's.
-        use crate::code_rule_dsl::facts::rows::{AXIS_KEYS, IndexHome, Part};
-        dv_ref.home = match dir.homes.get(dv_ref.view as usize)?.get_or_init(|| IndexHome::new(rows, AXIS_KEYS).map(|home| (rows, home))) {
-            Some((n, home)) if *n == rows => {
-                v.grows = Some(Arc::clone(home));
-                home.part()
-            }
+        let make = || crate::code_rule_dsl::facts::rows::Part::for_device_indexed(0, rows, rerail_blocks::relation::ADDED_INDEXES).ok();
+        // Every view's code has its home (`VIEW_CODES`); a code past them refuses, counted.
+        let Some(home) = dir.homes.get(dv_ref.view as usize) else {
+            crate::code_rule_dsl::prof::count("views.refused.no_home", 1);
+            return None;
+        };
+        dv_ref.home = match home.get_or_init(|| make().map(|part| (rows, part))) {
+            Some((n, part)) if *n == rows => part.clone(),
             // Rows of another count than the first reader's: a home of its own, as each was before.
-            _ => Part::for_device_indexed(0, rows, AXIS_KEYS).ok()?,
+            _ => make()?,
         };
         dv
     }
@@ -967,6 +1002,7 @@ impl Source for Layered {
         let [alo, ahi] = match kind {
             ColKind::Key => keys,
             ColKind::Node => rerail_blocks::located::Located::range(keys[0], keys[1]),
+            ColKind::NodeOrNone => [-1, rerail_blocks::located::Located::range(keys[0], keys[1])[1]],
             ColKind::Atom | ColKind::U32 => [0, i64::from(u32::MAX)],
         };
         Some([lo.min(alo), hi.max(ahi)])
@@ -981,6 +1017,9 @@ impl Source for Layered {
     }
     fn estimated_len(&self) -> usize {
         self.base.estimated_len()
+    }
+    fn known_len(&self) -> Option<usize> {
+        self.base.known_len()
     }
     fn may_hold_rows(&self) -> bool {
         self.base.may_hold_rows() || self.values.total(&self.name) > 0
@@ -997,6 +1036,13 @@ impl Source for Layered {
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         self.base.statistics()
     }
+    /// The base's, while no value admitted holds rows of it: those lie past the base's rows.
+    fn placed(&self) -> Option<Arc<crate::code_rule_dsl::facts::vtab::Relation>> {
+        if self.has_parts() { None } else { self.base.placed() }
+    }
+    fn estimated_statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
+        self.base.estimated_statistics()
+    }
     /// The base's counts: the values admitted past its rows are a few (a chunk's tape values), and a count read
     /// across the rows made the base's batch whole.
     fn value_counts(&self, wanted: &[(usize, i64)]) -> Option<Vector<i64>> {
@@ -1007,6 +1053,9 @@ impl Source for Layered {
     }
     fn made_on_lookup(&self) -> bool {
         self.base.made_on_lookup()
+    }
+    fn text_matcher(&self) -> Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
+        self.base.text_matcher()
     }
     fn build_value_index(&self, column: usize) -> Option<usize> {
         self.base.build_value_index(column)
@@ -1055,7 +1104,7 @@ impl Source for Layered {
             self.scanned(|s| values.iter().for_each(|&v| s.holding(at, column, v).for_each(&mut *each)));
             return true;
         }
-        let docs = self.base.keys_documents(column);
+        let docs = keyed(self.base.as_ref(), column);
         self.parts(|p| {
             for &v in values {
                 p.of(v, docs, &mut |part| {
@@ -1082,7 +1131,7 @@ impl Source for Layered {
         }
         let base = self.base.lookup_seq(column, value)?;
         let mut more = rerail_blocks::vector::Vector::new();
-        let docs = self.base.keys_documents(column);
+        let docs = keyed(self.base.as_ref(), column);
         self.parts(|p| {
             p.of(value, docs, &mut |part| {
                 let at = self.base_len() + part.start;
@@ -1101,8 +1150,6 @@ impl Source for Layered {
     fn lookup_read(&self, column: usize, value: i64, columns: &[usize], each: &mut dyn FnMut(usize, &[i64])) -> bool {
         self.lookup_read_at(column, value, columns, &mut super::super::ProbeCursor::default(), each)
     }
-    /// The base's batch test (decision 0706 E1), then, for each value the base has no such row of, the parts that may
-    /// hold it, read as `lookup_read_at` reads them.
     /// The base's read; a node it has no row of, while the chunk has admitted values of the relation, may be a part's
     /// (or a made row's): the caller probes it as one row.
     fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], cursor: &mut super::super::ProbeCursor) -> bool {
@@ -1154,7 +1201,7 @@ impl Source for Layered {
         if p.list.is_empty() {
             return true;
         }
-        let (base, docs) = (self.base_len(), self.base.keys_documents(column));
+        let (base, docs) = (self.base_len(), keyed(self.base.as_ref(), column));
         let mut row = [0i64; 8];
         let row = &mut row[..columns.len()];
         {
@@ -1190,7 +1237,7 @@ impl Source for Layered {
         }
         // Each part that may hold the value, read as `lookup_read_at` reads it (a value's rows are few).
         let mut found = false;
-        p.of(value, self.base.keys_documents(column), &mut |part| {
+        p.of(value, keyed(self.base.as_ref(), column), &mut |part| {
             if found {
                 return;
             }
@@ -1204,6 +1251,9 @@ impl Source for Layered {
     }
     fn keys_documents(&self, column: usize) -> bool {
         self.base.keys_documents(column)
+    }
+    fn keys_nodes(&self, column: usize) -> bool {
+        self.base.keys_nodes(column)
     }
     fn rows_of_own_documents(&self) -> bool {
         self.base.rows_of_own_documents()
@@ -1297,7 +1347,7 @@ impl Source for Layered {
         }
         let &(_, v) = equal.iter().min_by_key(|e| e.0)?;
         let mut held = Some(false);
-        let docs = self.base.keys_documents(equal.iter().min_by_key(|e| e.0)?.0);
+        let docs = keyed(self.base.as_ref(), equal.iter().min_by_key(|e| e.0)?.0);
         self.parts(|p| {
             p.of(v, docs, &mut |part| {
                 held = match (held, part.src.holds(equal)) {
@@ -1564,11 +1614,19 @@ impl Source for Layered {
         self.base.kind_table()?;
         let batch = self.base.python_batch()?;
         let dir = self.values.dir(&batch)?;
-        let at = *dir.kinds.get_or_init(|| {
+        let at = (*dir.kinds.get_or_init(|| {
             let all: Vec<&super::Batch> = std::iter::once(&*batch).chain(dir.batches.iter().map(|b| &**b)).collect();
             super::Batch::kind_table_over(&all)
-        });
+        }))?;
         Some(crate::code_rule_dsl::facts::vtab::KindTableAt { at, dirs: [dir.views.host.dir, dir.views.dir.unwrap_or(0)], dir_at: dir.views.at as u64 })
+    }
+    // A chunk's rows alone are its base's, which the device reads whole (`MadeRows` makes them).
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn in_block_whole(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        if !self.has_parts() {
+            return self.base.in_block_whole();
+        }
+        self.in_block()
     }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn device_view(&self) -> Option<DeviceView> {
@@ -1618,27 +1676,38 @@ mod tests {
         }
     }
 
+    /// The id of document `key`'s node `local`, as its rows name it here (`Located`: a document's key and its node's
+    /// tape position, decision 0724 §1).
+    fn numbered(_: &Values, _: impl IntoIterator<Item = u32>) -> impl Fn(u32, u32) -> i64 {
+        |key, local| rerail_blocks::located::Located::new(key, local).0
+    }
+
     /// A part is found by the host nodes its rows name, not by its host's document: a probe of another node of that
     /// document asks no part (t50: every `text` probe of a file with parsed strings asked all of them).
     #[test]
     fn a_hosts_node_finds_only_the_parts_that_name_it() {
         let values = Values::default();
-        let (host, a, b) = (5i64 << 32, 10i64 << 32, 11i64 << 32);
+        let id = numbered(&values, [5, 10, 11]);
+        let (host, a, b) = (|l| id(5, l), |l| id(10, l), |l| id(11, l));
         let rel = |rows: Vec<Vec<i64>>| Arc::new(super::super::Relation::from_rows(&["n", "s"], &mut rows.into_iter().map(|r| r.into_iter().collect()))) as Arc<dyn Source>;
-        values.add(&[10], &[5], vec![("guest_of".to_owned(), rel(vec![vec![a | 1, host | 7], vec![a | 2, host | 7]]))]);
-        values.add(&[11], &[5], vec![("guest_of".to_owned(), rel(vec![vec![b | 1, host | 9]]))]);
+        values.add(&[10], &[5], vec![("guest_of".to_owned(), rel(vec![vec![a(1), host(7)], vec![a(2), host(7)]]))]);
+        values.add(&[11], &[5], vec![("guest_of".to_owned(), rel(vec![vec![b(1), host(9)]]))]);
         let parts = values.parts.load().get("guest_of").cloned().expect("guest_of's parts");
         let asked = |v: i64| {
             let mut starts = Vec::new();
-            parts.of(v, false, &mut |p: &Part| starts.push(p.start));
+            parts.of(v, Keyed::Nodes, &mut |p: &Part| starts.push(p.start));
             starts
         };
-        assert_eq!(asked(host | 7), vec![0], "the string its first part names");
-        assert_eq!(asked(host | 9), vec![2], "the string its second part names");
-        assert!(asked(host | 8).is_empty(), "a host node no part names");
-        assert_eq!(asked(a | 2), vec![0], "a value's own node");
-        assert_eq!(asked(b | 1), vec![2]);
-        assert!(values.source_of("guest_of", host | 8).is_none(), "a host's node is the batch's, not a value's");
+        assert_eq!(asked(host(7)), vec![0], "the string its first part names");
+        assert_eq!(asked(host(9)), vec![2], "the string its second part names");
+        assert!(asked(host(8)).is_empty(), "a host node no part names");
+        assert_eq!(asked(a(2)), vec![0], "a value's own node");
+        assert_eq!(asked(b(1)), vec![2]);
+        assert!(values.source_of("guest_of", host(8)).is_none(), "a host's node is the batch's, not a value's");
+        // A column of no node (a kind, a text) asks every part: its value names no document.
+        let mut every = Vec::new();
+        parts.of(host(7), Keyed::Values, &mut |p: &Part| every.push(p.start));
+        assert_eq!(every, vec![0, 2], "a value of a column of no node is in any part");
     }
 
     /// A layered source's read in place with parts is its lookup's rows with their values: the base's, then each part's
@@ -1646,12 +1715,13 @@ mod tests {
     #[test]
     fn a_layered_read_in_place_is_its_lookups_rows() {
         let values = Arc::new(Values::default());
-        let (host, a) = (5i64 << 32, 10i64 << 32);
+        let id = numbered(&values, [5, 10]);
+        let (host, a) = (|l| id(5, l), |l| id(10, l));
         let rel = |rows: Vec<Vec<i64>>| Arc::new(super::super::Relation::from_rows(&["n", "s"], &mut rows.into_iter().map(|r| r.into_iter().collect()))) as Arc<dyn Source>;
-        let base = rel(vec![vec![host | 1, 3], vec![host | 7, 4], vec![host | 7, 5]]);
-        values.add(&[10], &[5], vec![("r".to_owned(), rel(vec![vec![a | 1, host | 7], vec![host | 7, 6]]))]);
+        let base = rel(vec![vec![host(1), 3], vec![host(7), 4], vec![host(7), 5]]);
+        values.add(&[10], &[5], vec![("r".to_owned(), rel(vec![vec![a(1), host(7)], vec![host(7), 6]]))]);
         let layered = Layered::new("r", base, Arc::clone(&values));
-        for (column, v) in [(0, host | 7), (0, a | 1), (1, host | 7), (0, host | 1), (0, host | 9), (1, 4)] {
+        for (column, v) in [(0, host(7)), (0, a(1)), (1, host(7)), (0, host(1)), (0, host(9)), (1, 4)] {
             let mut read = Vec::new();
             assert!(layered.lookup_read(column, v, &[0, 1], &mut |r, row| read.push((r, row.to_vec()))), "read in place");
             let mut want: Vec<(usize, Vec<i64>)> = layered.lookup(column, &[v]).expect("a lookup").into_iter().map(|r| (r, vec![layered.value(r, 0), layered.value(r, 1)])).collect();
@@ -1668,6 +1738,7 @@ mod tests {
     #[test]
     fn an_add_copies_no_part_or_key_and_a_snapshot_reads_its_own() {
         let values = Values::default();
+        let id = numbered(&values, 1..=201);
         let part = || vec![("r".to_owned(), Arc::new(Counted(AtomicUsize::new(0), false)) as Arc<dyn Source>)];
         for k in 1..=200u32 {
             values.add(&[k], &[], part());
@@ -1687,7 +1758,7 @@ mod tests {
         // Each value's rows are found by its key, and each row in its part.
         assert_eq!(after.list.len(), 201);
         for k in 1..=201u32 {
-            assert!(values.source_of("r", i64::from(k) << 32).is_some(), "value {k}'s source");
+            assert!(values.source_of("r", id(k, 0)).is_some(), "value {k}'s source");
         }
         let (p, row) = after.at(3 * 150 + 1).expect("row 451's part");
         assert_eq!((p.start, row), (450, 1));
@@ -1741,12 +1812,12 @@ mod tests {
     /// a chunk read every probe's rows a point read each.
     #[test]
     fn a_layered_probe_read_as_found_is_its_lookup_and_rows() {
-        let id = |d: i64, l: i64| d << 32 | l;
-        let base = Arc::new(Table { rows: vec![[id(1, 0), 1], [id(1, 1), 1], [id(2, 0), 2], [7, 2]], read: true }) as Arc<dyn Source>;
         let values = Arc::new(Values::default());
+        let id = numbered(&values, [1, 2, 10, 11, 12, 99]);
+        let base = Arc::new(Table { rows: vec![[id(1, 0), 1], [id(1, 1), 1], [id(2, 0), 2], [7, 2]], read: true }) as Arc<dyn Source>;
         for (k, read) in [(10u32, true), (11, false), (12, true)] {
             let k64 = i64::from(k);
-            let part = Arc::new(Table { rows: vec![[id(k64, 0), k64], [id(k64, 1), k64], [7, k64]], read }) as Arc<dyn Source>;
+            let part = Arc::new(Table { rows: vec![[id(k, 0), k64], [id(k, 1), k64], [7, k64]], read }) as Arc<dyn Source>;
             values.add(&[k], &[], vec![("r".to_owned(), part)]);
         }
         let layered = Layered::new("r", base, Arc::clone(&values));
@@ -1815,18 +1886,19 @@ mod tests {
     #[test]
     fn a_values_long_text_nodes_answer_for_its_own_nodes_alone() {
         let values = Values::default();
+        let id = numbered(&values, [1, 7]);
         let nodes = Arc::new(Counted(AtomicUsize::new(0), false)) as Arc<dyn Source>;
         // Another relation's row of the value's node and its host's node 3.
-        let r = Arc::new(super::super::Relation::from_rows(&["n", "s"], &mut [[7i64 << 32 | 1, 1 << 32 | 3]].iter().map(|row| row.iter().copied().collect()))) as Arc<dyn Source>;
+        let r = Arc::new(super::super::Relation::from_rows(&["n", "s"], &mut [[id(7, 1), id(1, 3)]].iter().map(|row| row.iter().copied().collect()))) as Arc<dyn Source>;
         values.add(&[7], &[1], vec![(super::super::LONG_TEXT_NODES.to_owned(), nodes), ("r".to_owned(), r)]);
-        assert!(values.source_of(super::super::LONG_TEXT_NODES, 7 << 32).is_some(), "the value's own node");
-        assert!(values.source_of(super::super::LONG_TEXT_NODES, 1 << 32 | 3).is_none(), "its host's node is the batch's");
+        assert!(values.source_of(super::super::LONG_TEXT_NODES, id(7, 0)).is_some(), "the value's own node");
+        assert!(values.source_of(super::super::LONG_TEXT_NODES, id(1, 3)).is_none(), "its host's node is the batch's");
         // Another relation's too: a host's node is read in the batch. Its rows naming the node are found by a lookup
         // at it (`Parts::of`, `hosted`).
-        assert!(values.source_of("r", 1 << 32 | 3).is_none(), "its host's node is the batch's, for every relation");
+        assert!(values.source_of("r", id(1, 3)).is_none(), "its host's node is the batch's, for every relation");
         let parts = values.parts.load().get("r").cloned().expect("r's parts");
         let mut found = 0;
-        parts.of(1 << 32 | 3, false, &mut |_: &Part| found += 1);
+        parts.of(id(1, 3), Keyed::Nodes, &mut |_: &Part| found += 1);
         assert_eq!(found, 1, "the rows naming its host's node, by a lookup there");
     }
 

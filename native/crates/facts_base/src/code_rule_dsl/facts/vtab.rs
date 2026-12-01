@@ -76,14 +76,14 @@ pub struct ViewInPlace {
     pub dir: u64,
     pub kind: u32,
     pub buffers: Vec<rerail_device::device::Buffer>,
+    /// The binary's own memory its reads reach (the codes' directory, decision 0697): resident with `buffers`, held
+    /// by nothing, as it outlives every launch (`Pass::use_read_fixed`).
+    pub fixed: Vec<rerail_device::device::Buffer>,
     pub caches: Vec<ZCache>,
     pub failed: u32,
     /// Its batch's tape format (`ViewsInPlace::format`; 0: several), which the stages reading it are compiled for.
     pub format: u32,
     pub keep: Arc<dyn std::any::Any + Send + Sync>,
-    /// The view's home where its source keeps it (`rows::IndexHome`), made again with more room when a probe's index has
-    /// none in it: `None` for a home no source keeps.
-    pub grows: Option<Arc<super::rows::IndexHome>>,
 }
 
 /// A `node` view's rows by kind (`Source::kind_table`): the table's offset in its directory's block, and that
@@ -143,6 +143,21 @@ impl ZCache {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl ViewInPlace {
+    /// Its directory's reference (decision 0740): the block that holds it, found at its host address, the same for
+    /// every reader. Read on the device, `dir` is the device's address in one of its buffers: the host's is that
+    /// buffer's bytes at the same offset. `None` where no block holds it.
+    pub fn dir_ref(&self) -> Option<u64> {
+        let host = self
+            .buffers
+            .iter()
+            .find_map(|b| {
+                let a = b.device_address()?;
+                (self.dir >= a && self.dir < a + b.length()).then(|| b.contents() as u64 + (self.dir - a))
+            })
+            .unwrap_or(self.dir);
+        rerail_blocks::descriptor::of_address(host as usize)
+    }
+
     /// Its batches' caches' counts (none without one): for tuning, in the statistics mode (`RERAIL_ZCACHE_STATS`).
     pub fn cache_counts(&self) -> Vec<rerail_clif::view::cache::Counts> {
         self.caches.iter().map(ZCache::counts).collect()
@@ -172,6 +187,10 @@ pub struct ProbeCursor {
     /// join gives each of its steps' cursors, as a rule's body probes several views by the same node in turn, each
     /// from inside the step before's read. None: the probe's own (a lookup alone).
     pub node: Option<std::rc::Rc<std::cell::Cell<NodeMemo>>>,
+    /// Where the last probe's matches ended in the source's index the probe searched, where the source keeps one in
+    /// its probes' order (`field` by parent and field: the field's rows by parent), so a probe in that order finds
+    /// its first match by stepping on from there. A hint too: checked against the index's keys.
+    pub at: u32,
 }
 
 /// A source's memo of the node id it last found (`Batch::node_hint`): its documents (their address), the id, its
@@ -231,8 +250,36 @@ pub const LONG_TEXT_NODES: &str = "rr_long_text_node";
 /// the run's, so `functions::eval` gives none. `rr_node_order` is a node's preorder key, `node_order`'s `k`: what a
 /// comparison of two nodes reads (`lowering_tail::OrderNodes`), with no join. `name`, `comment`, `strprefix`, `op_at`
 /// and T's `text`, `intval` and `op` are core.rerail's and T's per-node values, read where a rule binds the node
-/// (decision 0353 step 3).
-pub const NODE_READS: [&str; 12] = ["rr_node_text", "rr_node_text_any", "rr_node_value", "rr_node_str", "rr_node_name", "rr_node_comment", "rr_node_strprefix", "rr_node_op_at", "rr_node_intval", "rr_node_op_t", "rr_node_t_text", "rr_node_order"];
+/// (decision 0353 step 3). Node paths are decision 0722's.
+pub const NODE_READS: [&str; 20] = [
+    "rr_node_text",
+    "rr_node_text_any",
+    "rr_node_value",
+    "rr_node_str",
+    "rr_node_name",
+    "rr_node_comment",
+    "rr_node_strprefix",
+    "rr_node_op_at",
+    "rr_node_intval",
+    "rr_node_op_t",
+    "rr_node_t_text",
+    "rr_node_order",
+    "tree_digest_hex",
+    "text_len",
+    "indent",
+    "node_path",
+    "path_node",
+    "path_unit",
+    "path_spelling",
+    "path_file",
+];
+
+/// The node reads that read a node path's base text alone (`@path_file`, `@path_unit`, decision 0722): a path's high
+/// 32 bits are an atom of the run's table, the base's text, so each is a function of a value, as a string function is
+/// of a symbol. They read no node, no tape and no batch: the executor answers them from the run's atoms where no
+/// batch is bound, and the split does not count them as node reads (`file_local::reads_a_node`), so the cross part
+/// reads them without the long-text nodes' binding (decision 0727).
+pub const PATH_ATOM_READS: [&str; 2] = ["path_unit", "path_file"];
 
 /// A row a producer hands a relation (`Relation::from_rows`, `staged`): its values on the stack, as the relation
 /// copies them into its block (decision 0687); a row past 8 columns goes on the heap.
@@ -332,10 +379,10 @@ pub trait Source: Send + Sync {
     /// Decision 0706 E1: node `n`'s text as `name` reads it, as its value, read where the text lies, no text made: the value `held` gives
     /// it (the atom it has, or a value the reader gave it), else, with `make`, its atom made (as the `text` view's reads
     /// make it). `None` where the source has no such read, or the text has no value and none is made (a reader then
-    /// reads it by `node_read`).
-    /// `table` is the run's atom table, its address and its database (`AtomTable::database`): a source's atom is the
-    /// run's only where its atoms are that table or of that database, else `None` (a source made in another store
-    /// numbers its atoms apart), and the text is read.
+    /// reads it by `node_read`), or where the source's atoms are neither `table`'s nor of its database (`table`: the
+    /// run's symbols' atom table, `Interner::atoms`, its address and its database, `AtomTable::database`: a batch made
+    /// over another store's atoms names another table's symbols, which the run cannot read; the reader then reads the
+    /// text. One database's tables number their atoms alike).
     fn node_atom(&self, _name: &str, _n: i64, _make: bool, _held: &dyn Fn(&str) -> Option<i64>, _table: AtomTableOf<'_>) -> Option<i64> { None }
     /// Column `c`'s rows a value, where the source knows them without reading its rows (`docof`'s documents: each
     /// one's nodes); `None` otherwise.
@@ -470,6 +517,13 @@ pub trait Source: Send + Sync {
     }
     fn estimated_len(&self) -> usize {
         self.len()
+    }
+    /// `estimated_len` where it makes no row; `None` where only a make would tell (a batch's relation that no count
+    /// gives, before its rows or sample are made: its `estimated_len` makes the sample, decision 0494). A chunk that
+    /// reuses a kept measure scales it by this, else by its documents: asking `estimated_len` there made every chunk's
+    /// sample, a matcher wave of its own before the wave that makes the rest (the `all` run: 25 more waves, 6.9 s).
+    fn known_len(&self) -> Option<usize> {
+        Some(self.estimated_len())
     }
     /// Whether it may hold a row: `false` only where it holds none. A test for an empty input (a rule over one is
     /// not run) asks this, not `len`, so a source whose rows are made when read (a batch's, decision 0494) answers
@@ -607,6 +661,12 @@ pub trait Source: Send + Sync {
     fn in_block(&self) -> Option<super::rows::InBlock> {
         None
     }
+    /// `in_block`, for a reader about to read every row (the device's stage over a whole view): a source whose rows are
+    /// made later (a batch's documents, decision 0494) makes them now, the whole read the reader does, where
+    /// `in_block` answers `None` until another read has made them.
+    fn in_block_whole(&self) -> Option<super::rows::InBlock> {
+        self.in_block()
+    }
     /// Its own index on `columns` (decision 0325 step 5), where the source holds its rows to be probed so (`held`):
     /// found or built in its block, its number with the relation it indexes. A probe reads a bucket's rows, candidates
     /// whose key it checks. `None` by default: a source answers its lookups, and a whole one in a block is given an
@@ -618,6 +678,12 @@ pub trait Source: Send + Sync {
     /// makes every one: a join probes such a source through `lookup`, whatever its match estimate.
     fn made_on_lookup(&self) -> bool {
         false
+    }
+    /// A text test's relation (decision 0037: `strtest_k(s)`, the strings that pass): its matcher, which a reader
+    /// whose string is bound tests it with (the device's verdict stage), never reading the relation's rows, whose
+    /// scan tests every string of the batch and makes its every document. `None` for every other source.
+    fn text_matcher(&self) -> Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
+        None
     }
     /// For a reader that takes the whole relation where a join would look it up (the device's keyed read, which
     /// sorts the rows it is given, decision 0277): whether its rows can be made at once, at the cost of a solve the
@@ -634,10 +700,23 @@ pub trait Source: Send + Sync {
     fn col_bounds(&self, _column: usize) -> Option<[i64; 2]> {
         None
     }
-    /// The planner's statistics (`syntax::statistics`'s rows) where the source knows them without
-    /// reading every row: a source whose rows are made on lookup.
+    /// The relation's statistics (`syntax::statistics`'s rows) where the source knows them exactly without reading
+    /// every row: a source whose rows are made on lookup (`within`'s, from the tree), or one counted where it lies. A
+    /// run counts and keeps them as the relation's: an estimate is `estimated_statistics`'.
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
         None
+    }
+    /// Its rows' relation, made, where it is counted where it lies (`Relation::counted_in_place`): its chunk hands
+    /// it to the run's count, which reads its columns' orders, and counts nothing of its own.
+    fn placed(&self) -> Option<Arc<Relation>> {
+        None
+    }
+    /// The planner's statistics: `statistics`, or before them an estimate made with no row of the whole made (a
+    /// sample of its documents, `made::MadeRows::sampled`). Only a plan reads them: the chunks' counts and the kept
+    /// statistics read `statistics`, and took a sample's for a count (a text test's passing strings went unioned by
+    /// no chunk, and the cross part's scan of one made every document: 27 s of `all`'s CPU, 2026-11-24).
+    fn estimated_statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
+        self.statistics()
     }
     /// How many rows hold each value `v` in column `c`, for each `(c, v)` of `wanted`, where the source keeps them
     /// (its rows do not change): `None` when the caller counts them.
@@ -702,6 +781,12 @@ pub trait Source: Send + Sync {
     /// step keyed so is a lookup (`setfix::lookups`), its one row read with a fused chunk's others. By default, none.
     fn names_one_row(&self, _keyed: &[(usize, Option<i64>)]) -> OneRow {
         OneRow::No
+    }
+    /// Whether `column` may hold node ids, whose high bits name their document (an admitted value's rows are found by
+    /// them, `values::Layered`). A source that knows its columns' kinds says which hold none (`node`'s kind, `field`'s
+    /// name, `text`'s atom).
+    fn keys_nodes(&self, _column: usize) -> bool {
+        true
     }
     /// Whether every row is of the source's own documents: each node id it holds, and each document key, one of
     /// theirs (a view of a batch's tapes), never a host's that a place names. An admitted value's part of such a
@@ -875,6 +960,40 @@ struct OnVtab {
     unresolved: parking_lot::Mutex<std::collections::BTreeSet<String>>,
     /// Its deferred set-up (`defer_setup`).
     setup: parking_lot::Mutex<Setup>,
+    /// The units a chunk's per-file program is evaluated one at a time over (decision 0724 §9), where bound
+    /// (`bind_units`): each unit's sources, by table.
+    units: parking_lot::Mutex<Option<Arc<dyn UnitSources>>>,
+}
+
+/// A chunk's units (decision 0724 §9): a file and its guests, the documents one evaluation has active. Each unit's
+/// sources are those of its own batch, which shares the chunk's made documents: a table bound whole for the chunk is
+/// read unit by unit through them.
+pub trait UnitSources: Send + Sync {
+    /// How many units the chunk holds.
+    fn count(&self) -> usize;
+    /// Unit `unit`'s source of table `name`: `None` where the chunk binds `name` to no unit's source (a table that is
+    /// no document's, which every unit reads whole).
+    fn source(&self, unit: usize, name: &str) -> Option<Arc<dyn Source>>;
+    /// Whether `name` is a table of the units' documents (read unit by unit), not one every unit reads whole.
+    fn per_unit(&self, name: &str) -> bool;
+    /// The binding's own number, none other's in the process: what a unit read is cached under, with the unit's.
+    fn id(&self) -> u64;
+}
+
+/// A new `UnitSources::id`.
+pub fn next_units_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Binds the units `db`'s per-file program runs over (`UnitSources`), or none.
+pub fn bind_units(db: &Connection, units: Option<Arc<dyn UnitSources>>) {
+    *on(db).units.lock() = units;
+}
+
+/// The units bound on `db` (`bind_units`).
+pub fn units_of(db: impl Scoped) -> Option<Arc<dyn UnitSources>> {
+    db.db().data().get_if_any::<OnVtab>()?.units.lock().clone()
 }
 
 /// What this module keeps for `db` (`OnVtab`).
@@ -1901,6 +2020,8 @@ pub struct Relation {
     /// Per column, whether its builder writes atoms there (`with_atoms`): a `u32` whatever rows come, so a source
     /// that makes it later bounds it before its rows are made.
     atoms: Box<[bool]>,
+    /// Counted where it lies (`counted_in_place`).
+    in_place: bool,
 }
 /// A column's sorted order, in the relation's block (t56 step 3), searched by the orders' one search
 /// (`rerail_blocks::order`): its rows in value order (then row), the value at every `FENCE`th, and each row's print of
@@ -1988,6 +2109,7 @@ impl Relation {
             grows: false,
             bounds: OnceLock::new(),
             atoms: columns.iter().map(|_| false).collect(),
+            in_place: false,
         }
     }
 
@@ -1997,6 +2119,29 @@ impl Relation {
         self.atoms = atoms.into();
         self
     }
+    /// This relation, counted where it lies: a batch's base relation, made once and fixed (the guests'), whose
+    /// chunk hands it to the run's count (`Source::placed`) rather than counting it into statistics of its own. Each
+    /// column's index is its values' postings, sorted; the run reads the chunks' together (`in_value_order`).
+    pub fn counted_in_place(mut self) -> Self {
+        self.in_place = true;
+        self
+    }
+
+    /// Whether it is counted where it lies (`counted_in_place`).
+    pub fn is_counted_in_place(&self) -> bool {
+        self.in_place
+    }
+
+    /// Column `column`'s values in value order (then row), each with its row: its index's order (`index`), the
+    /// postings of each value one run, read where they lie.
+    pub fn in_value_order(&self, column: usize) -> impl Iterator<Item = (i64, usize)> + '_ {
+        let ix = self.index(column);
+        (0..self.len()).map(move |p| {
+            let r = ix.row(p) as usize;
+            (self.value(r, column), r)
+        })
+    }
+
     /// Whether column `column` holds atoms (`with_atoms`).
     pub fn atom_column(&self, column: usize) -> bool {
         self.atoms.get(column).copied().unwrap_or(false)
@@ -2054,6 +2199,7 @@ impl Relation {
             bounds: OnceLock::new(),
             // A column of atoms where every run's relation writes atoms there.
             atoms: (0..k).map(|c| !runs.is_empty() && runs.iter().all(|(r, _)| r.atoms.get(c).copied().unwrap_or(false))).collect(),
+            in_place: !runs.is_empty() && runs.iter().all(|(r, _)| r.in_place),
         }
     }
 
@@ -2075,6 +2221,7 @@ impl Relation {
             grows: true,
             bounds: OnceLock::new(),
             atoms: self.atoms.clone(),
+            in_place: self.in_place,
         };
         let Relation { staged, cells, rows, .. } = more;
         match cells.into_inner() {
@@ -2239,21 +2386,6 @@ fn first_from(n: usize, from: usize, below: impl Fn(usize) -> bool) -> usize {
     a
 }
 impl Source for Relation {
-    fn col_bounds(&self, column: usize) -> Option<[i64; 2]> {
-        let k = self.columns.len();
-        let b = self.bounds.get_or_init(|| {
-            let mut b = vec![[i64::MAX, i64::MIN]; k];
-            for row in 0..self.rows {
-                for (c, x) in b.iter_mut().enumerate() {
-                    let v = self.value(row, c);
-                    x[0] = x[0].min(v);
-                    x[1] = x[1].max(v);
-                }
-            }
-            b
-        });
-        b.get(column).copied()
-    }
     fn revision(&self)->Option<u64> {Some(0)}
     fn columns(&self) -> Vec<String> {
         self.columns.iter().map(|c| (*c).to_owned()).collect()

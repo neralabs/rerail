@@ -26,9 +26,9 @@
 .export unit, def, binds, base, member, param, ret, vann, alias, flag, shape, tvar, module_file, at, ann, annarg, all
 
 // ---- the scopes P1 reads: a module, and the classes defined at module level or in such a class ----------------
-.decl scope(kind: symbol)
+.decl scope(kind: symbol) cross_file
 scope("module"). scope("function_definition"). scope("class_definition"). scope("lambda").
-.decl modnode(d: number, m: node)
+.decl modnode(d: doc, m: node)
 modnode(d, m) :- node(d, m, "module", _, _).
 .decl modname(m: node, q: symbol)
 modname(m, q) :- modnode(d, m), doc(d, _, q), q != "".
@@ -103,7 +103,7 @@ impmod(i, @dot(p, m)) :- kind(i, "import_from_statement"), field(i, "module_name
 .decl base(c: symbol, i: number, b: symbol)
 base(q, i, b) :- pdef(c, _, _, "class"), sym(c, q), field(c, "superclasses", args), child(args, e, i), !kind(e, "keyword_argument"), text(e, w), b = @replace_all(w, "\\s+", " ").
 // member(c, x, t): class c defines x, by a definition (t its symbol) or an assignment in its body (t "").
-.decl member(c: symbol, x: symbol, t: symbol)
+.decl member(c: symbol, x: symbol, t: symbol) staged
 member(q, x, t) :- pdef(f, c, x, _), pdef(c, _, _, "class"), sym(c, q), sym(f, t).
 member(q, x, "") :- kind(a, "assignment"), field(a, "left", l), kind(l, "identifier"), text(l, x), nearest(a, c, scope),
     pdef(c, _, _, "class"), sym(c, q), !py_dead_at(a).
@@ -200,7 +200,7 @@ module_file(q, p) :- modnode(d, m), modname(m, q), doc(d, p, _).
 module_file(q, p) :- sources__library(p, q, _, _).
 // at(s, p, l): where definition s is, path and line: a position, kept out of freshness (`.positions`).
 .decl at(s: symbol, p: symbol, l: number)
-at(q, p, l) :- sym(n, q), docof(n, d), doc(d, p, _), line(n, l).
+at(q, p, l) :- sym(n, q), docof(n, d), doc(d, p, _), node_line_number(n, l).
 
 // ---- annotations, read off their own trees -------------------------------------------------------------------
 // What P2 resolves an annotation by: its alternatives, each one's head name and its arguments. Read from the tree,

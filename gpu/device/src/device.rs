@@ -557,6 +557,16 @@ impl ComputeQueue {
         }
     }
 
+    /// A barrier between the launches before and after it (decision 0674's chain): their writes, buffers reached by
+    /// address too, seen by those after. In-order queues need none.
+    pub fn memory_barrier(&self) {
+        match &self.kind {
+            QueueKind::Native(q) => q.memory_barrier(),
+            QueueKind::Cpu(q) => q.memory_barrier(),
+            QueueKind::OpenCl(q) => q.memory_barrier(),
+        }
+    }
+
     pub fn flush(&mut self) -> ComputeEvent {
         match &mut self.kind {
             QueueKind::Native(q) => ComputeEvent::Native(q.flush()),
@@ -1094,14 +1104,18 @@ impl Reserved {
     }
 
     /// The host's addresses of every byte it can map, however far `map` grows it: its pages' range (a wrap's address
-    /// is its pages'), or its buffer's where it does not grow; null where the host cannot address it (Metal's private
-    /// storage). What a ledger finds it by while it lives (`rerail_accel_gpu::gpu::join::Held::reserved`).
+    /// is its pages'), or its buffer's where it does not grow; null, no bytes, where the host cannot address it
+    /// (Metal's private storage of a sparse buffer, a discrete card's allocation). What a ledger finds it by while it
+    /// lives (`rerail_blocks::ledger::Tracked`).
     pub fn span(&self) -> (*mut u8, usize) {
         match &self.kind {
             ReservedKind::Host(p, _) | ReservedKind::Wrapped(_, _, p) => (p.ptr, p.len),
             #[cfg(target_os = "macos")]
-            ReservedKind::Sparse(..) => (self.buffer.contents().cast::<u8>(), self.buffer.length() as usize),
-            ReservedKind::Fixed(n) => (self.buffer.contents().cast::<u8>(), *n),
+            ReservedKind::Sparse(..) => (std::ptr::null_mut(), 0),
+            ReservedKind::Fixed(n) => {
+                let at = self.buffer.contents().cast::<u8>();
+                (at, if at.is_null() { 0 } else { *n })
+            }
         }
     }
 

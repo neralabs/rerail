@@ -82,7 +82,7 @@ impl rerail_tape_format::Finish for Sink {
     type Out = Result<rerail_tape_format::f16::Finished, String>;
     fn target(&self) -> rerail_tape_format::Target {
         let number = std::sync::Arc::new(number);
-        Ok(rerail_tape_format::Sixteen { lang: lang(), terminators: rerail_tape_format::newlines::Terminators::Newlines, tag: 0, z: false, blocks: false, number, rooms: None, sha256: None })
+        Ok(rerail_tape_format::Sixteen { lang: lang(), terminators: rerail_tape_format::newlines::Terminators::Newlines, tag: 0, z: false, blocks: false, number, writers: None, rooms: None, sha256: None })
     }
     fn finish<L: rerail_tape_format::Layout>(&mut self, mut w: rerail_tape_format::Writer<L>) -> Result<Self::Out, rerail_tape_format::Redo> {
         w.finish_16_laid(None)

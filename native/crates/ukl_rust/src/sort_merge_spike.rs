@@ -373,18 +373,18 @@ pub(crate) mod vk {
     /// `p..p + 8` is writable.
     #[inline(always)]
     pub unsafe fn pack(v: V, bits: u64, p: *mut u64) -> usize {
-        // SAFETY: `p..p + 8` is writable (the caller's); the transmute is of a vector's bytes.
-        unsafe {
-            // Every lane kept: the vector as it is, one store.
-            if bits == 0xff {
-                p.cast::<[u64; 8]>().write_unaligned(v.to_array());
-                return 8;
-            }
-            let bytes = Simd::<u8, 64>::from_array(core::mem::transmute::<[u64; 8], [u8; 64]>(v.to_array()));
-            let ix = Simd::<u8, 64>::from_array(PACK64[bits as usize]);
-            p.cast::<[u8; 64]>().write_unaligned(bytes.swizzle_dyn(ix).to_array());
-            bits.count_ones() as usize
+        // Every lane kept: the vector as it is, one store.
+        if bits == 0xff {
+            // SAFETY: `p..p + 8` writable (the caller's).
+            unsafe { p.cast::<[u64; 8]>().write_unaligned(v.to_array()) };
+            return 8;
         }
+        // SAFETY: 8 `u64`s are 64 bytes, any bits a valid `u8`.
+        let bytes = Simd::<u8, 64>::from_array(unsafe { core::mem::transmute::<[u64; 8], [u8; 64]>(v.to_array()) });
+        let ix = Simd::<u8, 64>::from_array(PACK64[bits as usize]);
+        // SAFETY: `p..p + 8` writable (the caller's).
+        unsafe { p.cast::<[u8; 64]>().write_unaligned(bytes.swizzle_dyn(ix).to_array()) };
+        bits.count_ones() as usize
     }
 
     /// 8 values at `p`.
@@ -393,8 +393,8 @@ pub(crate) mod vk {
     /// `p..p + 8` is readable.
     #[inline(always)]
     pub unsafe fn load(p: *const u64) -> V {
-        // SAFETY: `p..p + 8` is readable (the caller's).
-        unsafe { V::from_array(p.cast::<[u64; 8]>().read_unaligned()) }
+        // SAFETY: `p..p + 8` readable (the caller's).
+        V::from_array(unsafe { p.cast::<[u64; 8]>().read_unaligned() })
     }
 
     /// The first place from `i` of `s` (sorted by `k >> sh`) whose `k >> sh` is past `t`: 8 compares a step.
@@ -452,8 +452,8 @@ pub(crate) mod vk32 {
     /// `p..p + 8` is readable.
     #[inline(always)]
     pub unsafe fn load(p: *const u32) -> V {
-        // SAFETY: `p..p + 8` is readable (the caller's).
-        unsafe { V::from_array(p.cast::<[u32; 8]>().read_unaligned()) }
+        // SAFETY: `p..p + 8` readable (the caller's).
+        V::from_array(unsafe { p.cast::<[u32; 8]>().read_unaligned() })
     }
 
     /// The lanes of `v` whose bits are in `bits`, in order, at `p`; `p..p + 8` written. Their count.
@@ -462,17 +462,17 @@ pub(crate) mod vk32 {
     /// `p..p + 8` is writable.
     #[inline(always)]
     pub unsafe fn pack(v: V, bits: u64, p: *mut u32) -> usize {
-        // SAFETY: `p..p + 8` is writable (the caller's); the transmute is of a vector's bytes.
-        unsafe {
-            if bits == 0xff {
-                p.cast::<[u32; 8]>().write_unaligned(v.to_array());
-                return 8;
-            }
-            let bytes = Simd::<u8, 32>::from_array(core::mem::transmute::<[u32; 8], [u8; 32]>(v.to_array()));
-            let ix = Simd::<u8, 32>::from_array(PACK32[bits as usize]);
-            p.cast::<[u8; 32]>().write_unaligned(bytes.swizzle_dyn(ix).to_array());
-            bits.count_ones() as usize
+        if bits == 0xff {
+            // SAFETY: `p..p + 8` writable (the caller's).
+            unsafe { p.cast::<[u32; 8]>().write_unaligned(v.to_array()) };
+            return 8;
         }
+        // SAFETY: 8 `u32`s are 32 bytes, any bits a valid `u8`.
+        let bytes = Simd::<u8, 32>::from_array(unsafe { core::mem::transmute::<[u32; 8], [u8; 32]>(v.to_array()) });
+        let ix = Simd::<u8, 32>::from_array(PACK32[bits as usize]);
+        // SAFETY: `p..p + 8` writable (the caller's).
+        unsafe { p.cast::<[u8; 32]>().write_unaligned(bytes.swizzle_dyn(ix).to_array()) };
+        bits.count_ones() as usize
     }
 
     /// The first place from `i` of `s` (sorted by `k >> sh`) whose `k >> sh` is past `t`: 16 compares a step.

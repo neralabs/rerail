@@ -83,11 +83,6 @@ enum Move {
     /// To a node nearer the root, and further from it (`Depths`).
     Shallower,
     Deeper,
-    /// To a greater and a smaller value, by `<` between two variables, where that is not document order: under node
-    /// ids per definition (`RERAIL_NODE_IDS=definition`, decision 0094 §2) a node's id follows preorder only inside
-    /// its granule, so `$a < $b` and a tree edge are moves in two orders, and a cycle may not mix them.
-    Greater,
-    Smaller,
 }
 
 impl Move {
@@ -99,15 +94,13 @@ impl Move {
             Move::Shorter => Move::Longer,
             Move::Shallower => Move::Deeper,
             Move::Deeper => Move::Shallower,
-            Move::Greater => Move::Smaller,
-            Move::Smaller => Move::Greater,
         }
     }
 
     /// The type of the values the move is between.
     fn ty(self) -> &'static str {
         match self {
-            Move::Later | Move::Earlier | Move::Shallower | Move::Deeper | Move::Greater | Move::Smaller => "node",
+            Move::Later | Move::Earlier | Move::Shallower | Move::Deeper => "node",
             Move::Longer | Move::Shorter => "sym",
         }
     }
@@ -259,19 +252,9 @@ fn base(p: &Prog<'_>) -> Moves {
     moves
 }
 
-/// Whether `<` between variables is its own order (`Move::Greater`), not document order: node ids per definition.
-fn by_value() -> bool {
-    crate::code_rule_dsl::facts::vtab::syntax::definition_ids()
-}
-
-/// The orders a node key may move along: document order, and under node ids per definition, values'
-/// (`Move::Greater`).
+/// The orders a node key may move along: document order (a node's id is its tape position, in preorder).
 fn ways() -> Vec<Move> {
-    let mut out = vec![Move::Later, Move::Earlier];
-    if by_value() {
-        out.extend([Move::Greater, Move::Smaller]);
-    }
-    out
+    vec![Move::Later, Move::Earlier]
 }
 
 /// A rule's variables' edges: `var → [(var, Some((move, strictly)) or None for the same value)]`. The head's
@@ -342,8 +325,8 @@ fn edges(rule: Rule<'_>, moves: &Moves) -> Edges {
             }
             Lit::Cmp { l, op, r } => {
                 let (Some(x), Some(y)) = (rule.var(l), rule.var(r)) else { continue };
-                // A node is its preorder index, so `<` moves later, unless ids are per definition (`Move::Greater`).
-                let (later, earlier) = if by_value() { (Move::Greater, Move::Smaller) } else { (Move::Later, Move::Earlier) };
+                // A node is its tape position, in preorder, so `<` moves later.
+                let (later, earlier) = (Move::Later, Move::Earlier);
                 match op {
                     CmpOp::Lt => add(x, y, Some((later, true))),
                     CmpOp::Le => add(x, y, Some((later, false))),
@@ -971,7 +954,7 @@ fn count_step<'v>(rule: Rule<'v>, bounds: &Bounds<'v>, edges: &Edges, head: Opti
         })
     };
     // A comparison is a move in values' order: document order's under preorder ids (`by_value`).
-    let smaller = if by_value() { Move::Smaller } else { Move::Earlier };
+    let smaller = Move::Earlier;
     let above = |x: &str| outside.contains(x) && reach(edges, x, b, smaller) == Some(true);
     let h = rule.head_arg(j)?;
     match rule.var(h) {
@@ -1216,7 +1199,14 @@ fn constant_keyed(rules: &[Rule<'_>], component: &super::Comp) -> bool {
 /// (`Error::UnboundedValueCycle`). It reads the version's rules in place, its components as the tree's strata made
 /// them (`graph::components_by_name`).
 pub fn check(v: &Version) -> Result<Vec<BTreeSet<String>>, Error> {
-    checked(v, &Given::default())
+    checked(v, &Given::default(), None)
+}
+
+/// `check` of the components that hold a relation of `touched` alone: a program linked from tailed modules, whose
+/// other components its modules' tails checked (decision 0639 §6a, E14: no component crosses modules). The
+/// guarantees of the components below them are made as `check` makes them.
+pub fn check_within(v: &Version, touched: &BTreeSet<String>) -> Result<Vec<BTreeSet<String>>, Error> {
+    checked(v, &Given::default(), Some(touched))
 }
 
 /// `check` of a program lowered without the rules of the library it reads (`rr::Text::lower_in`, decision 0246 §2):
@@ -1225,7 +1215,7 @@ pub fn check(v: &Version) -> Result<Vec<BTreeSet<String>>, Error> {
 /// so they guarantee nothing there (PR #508's 363b91c0b, t47).
 pub fn check_given(v: &Version, library: &Version) -> Result<Vec<BTreeSet<String>>, Error> {
     match check(v) {
-        Err(Error::UnboundedValueCycle { .. }) => checked(v, &given(v, library)),
+        Err(Error::UnboundedValueCycle { .. }) => checked(v, &given(v, library), None),
         done => done,
     }
 }
@@ -1281,8 +1271,9 @@ fn given(v: &Version, library: &Version) -> Given {
     Given { moves, depths, rels }
 }
 
-/// `check`, the relations of `given` guaranteeing what it holds for them.
-fn checked(v: &Version, given: &Given) -> Result<Vec<BTreeSet<String>>, Error> {
+/// `check`, the relations of `given` guaranteeing what it holds for them; with `within`, of the components that hold
+/// one of its relations alone (`check_within`).
+fn checked(v: &Version, given: &Given, within: Option<&BTreeSet<String>>) -> Result<Vec<BTreeSet<String>>, Error> {
     let about = About::of(v);
     // A program that does not stratify fails there, by name.
     let Ok(sccs) = graph::components_by_name(v, &about) else { return Ok(Vec::new()) };
@@ -1305,8 +1296,9 @@ fn checked(v: &Version, given: &Given) -> Result<Vec<BTreeSet<String>>, Error> {
         .iter()
         .map(|component| {
             let recursive = component.len() > 1 || component.iter().any(|r| edges_by.get(r).is_some_and(|e| e.iter().any(|(w, _)| w == r)));
-            if !recursive {
-                return (false, None);
+            // A component outside `within` was checked where its module was tailed: it needs no bound here.
+            if !recursive || within.is_some_and(|w| !component.iter().any(|r| w.contains(r))) {
+                return (recursive, None);
             }
             let rules: Vec<Rule<'_>> = component.iter().flat_map(|rel| by_head.get(rel).into_iter().flatten().copied()).collect();
             (true, value_cycle(&p, &rules, component).then(|| !constant_keyed(&rules, component)))

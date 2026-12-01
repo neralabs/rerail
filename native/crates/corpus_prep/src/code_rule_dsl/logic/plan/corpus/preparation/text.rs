@@ -47,6 +47,7 @@ pub fn passes(p: &mut Pipeline<'_>, dialect: crate::code_rule_dsl::language::Gra
         // Again, on the twins.
         p.rules(&mut NodeSubjects);
     }
+    p.rules(&mut HeadReads);
     p.rules(&mut ImpliedSets { added: 0 });
     let mut relations = TextRelations::default();
     p.rules(&mut relations);
@@ -327,12 +328,29 @@ fn relation(k: usize, m: usize) -> String {
     if m == 0 { format!("{PREFIX}{k}") } else { format!("{PREFIX}{k}_{m}") }
 }
 
-/// The names an `ast` literal's matcher text makes in its `transform`: they bind text, not nodes.
-fn transformed(text: &str) -> BTreeSet<String> {
-    serde_json::from_str::<serde_json::Value>(text)
-        .ok()
-        .and_then(|v| v.get("transform")?.as_object().map(|t| t.keys().cloned().collect()))
-        .unwrap_or_default()
+/// The names an `ast` literal's matcher text binds to text, not nodes: the names its `transform` makes, and the named
+/// groups of its regexes that no pattern binds as a metavariable (a group binds its text, as the data layer's
+/// `capture.NAME` reads it; a metavariable of the same name wins). The matcher wave binds them so (`ast_wave`).
+pub fn transformed(text: &str) -> BTreeSet<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return BTreeSet::new() };
+    let mut made: BTreeSet<String> = v.get("transform").and_then(|t| t.as_object()).map(|t| t.keys().cloned().collect()).unwrap_or_default();
+    fn strings<'v>(v: &'v serde_json::Value, key: Option<&'v str>, out: &mut Vec<(Option<&'v str>, &'v str)>) {
+        match v {
+            serde_json::Value::Object(o) => o.iter().for_each(|(k, x)| strings(x, Some(k), out)),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| strings(x, key, out)),
+            serde_json::Value::String(s) => out.push((key, s)),
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    strings(&v, None, &mut all);
+    let metavariable = |name: &str| all.iter().any(|(key, s)| *key != Some("regex") && regex::Regex::new(&format!(r"\$(?:\$\$)?{name}\b")).is_ok_and(|r| r.is_match(s)));
+    for (_, s) in all.iter().filter(|(key, _)| *key == Some("regex")) {
+        if let Ok(regex) = regex::Regex::new(s) {
+            made.extend(regex.capture_names().flatten().filter(|name| !metavariable(name)).map(str::to_owned));
+        }
+    }
+    made
 }
 
 impl RulePass for MatcherRelations {
@@ -397,9 +415,11 @@ impl RulePass for MatcherRelations {
         let before = inputs.len();
         for (k, (text, names)) in self.texts.iter().enumerate() {
             let rel = relation(k, names.len());
-            // A name of the rule's `transform` binds text (a symbol); every other name, and the root, a node.
+            // A name of the rule's `transform` or only a regex's named group binds text (a symbol); every other name (a
+            // metavariable), and the root, a node.
             let made = transformed(text);
-            let types = std::iter::once("node").chain(names.iter().map(|n| if made.contains(n) { "sym" } else { "node" }));
+            let text_of = |n: &String| made.contains(n) || crate::code_rule_dsl::typing::file_local::regex_group_only(text, n);
+            let types = std::iter::once("node").chain(names.iter().map(|n| if text_of(n) { "sym" } else { "node" }));
             let cols: Vec<(&str, &str)> = columns(&rel).iter().copied().zip(types).collect();
             b.fields().declare(&rel, &cols);
             if !inputs.contains(&rel) {
@@ -413,7 +433,7 @@ impl RulePass for MatcherRelations {
         let read = self.docof || v.rules().any(|r| r.body().filter_map(|l| l.atom()).any(|a| v.rel_name(a.rel()) == "docof"));
         if !self.out.is_empty() && !derived && !inputs.iter().any(|r| r == "docof") && read {
             if v.decl_of("docof").is_none() {
-                b.fields().declare("docof", &[("n", "loc"), ("d", "number")]);
+                b.fields().declare("docof", &[("n", "place"), ("d", "number")]);
             }
             inputs.push("docof".to_owned());
         }
@@ -450,7 +470,7 @@ impl RulePass for NodeSubjects {
             let types: Option<Vec<&str>> = v.decl_of(v.rel_name(a.rel())).map(|d| d.cols().map(|(_, t)| v.text(t)).collect());
             for (c, t) in a.args().enumerate() {
                 if let (TermRef::Var(s), Some(ty)) = (t, types.as_ref().and_then(|ts| ts.get(c)))
-                    && (*ty == "node" || *ty == "loc") {
+                    && (*ty == "node" || *ty == "place") {
                         nodes.insert(s);
                     }
             }
@@ -487,6 +507,61 @@ impl RulePass for NodeSubjects {
     }
 }
 
+// ---- a node read in a head is read in the body ----
+
+/// A node read (`syntax::NODE_READS`) in a rule's head, `len(n, @text_len(n)) :- …`, is read in its body: the head's
+/// argument that calls it becomes a fresh variable, bound by `v = <the argument>` in the body, where every other node
+/// read stands (`NodeReads` writes them so). In the head, the run read it in no batch where the rule was located
+/// (decision 0665: its located form's cross part reads it again, its binding of the long-text nodes holding no batch),
+/// and it made no row.
+struct HeadReads;
+
+/// Whether term `t` calls a node read.
+fn reads_a_node(v: &Version, t: TermRef<'_>) -> bool {
+    match t {
+        TermRef::Call(f, mut args) => crate::code_rule_dsl::facts::vtab::syntax::NODE_READS.contains(&v.text(f)) || args.any(|a| reads_a_node(v, a)),
+        _ => false,
+    }
+}
+
+/// The head's arguments that call a node read, each the variable named next in `names`.
+struct Hoisted<'a> {
+    v: &'a Version,
+    names: &'a [crate::code_rule_dsl::logic::program_image::AtomId],
+    next: usize,
+}
+
+impl Rewrite for Hoisted<'_> {
+    fn term(&mut self, site: crate::code_rule_dsl::logic::program_image::build::Site<'_>, t: TermRef<'_>) -> Option<T<'static>> {
+        use crate::code_rule_dsl::logic::program_image::build::Site;
+        // Asked of each argument before its own arguments: the whole argument is the one hoisted.
+        (matches!(site, Site::Head(_)) && reads_a_node(self.v, t)).then(|| {
+            self.next += 1;
+            T::VarAtom(self.names[self.next - 1])
+        })
+    }
+}
+
+impl RulePass for HeadReads {
+    const NAME: &'static str = "a node read in a head is read in the body";
+    fn rule(&mut self, cx: &Cx<'_>, r: RuleRef<'_>, out: &mut RuleOut<'_, '_>) -> Result<Step> {
+        let v = cx.v();
+        let read: Vec<TermRef<'_>> = r.head().args().filter(|&t| reads_a_node(v, t)).collect();
+        if read.is_empty() {
+            return Ok(Step::Keep);
+        }
+        let mut held: HashSet<String> = r.vars().map(|a| v.text(a).to_owned()).collect();
+        let mut count = 0;
+        let names: Vec<_> = read.iter().map(|_| fresh(&mut held, &mut count, "rr_head_read")).map(|n| out.builder().atom(&n)).collect();
+        let mut w = out.rewriting(&mut Hoisted { v, names: &names, next: 0 });
+        for (&t, &n) in read.iter().zip(&names) {
+            w = w.cmp(T::VarAtom(n), CmpOp::Eq, t_of(r, t));
+        }
+        w.finish()?;
+        Ok(Step::Written)
+    }
+}
+
 // ---- a bound node's per-node values are read ----
 
 /// `core.rerail`'s per-node relations a node read answers (decision 0353 step 3), each with its read: `text`'s at any
@@ -511,7 +586,9 @@ fn node_reads_of(v: &Version) -> Vec<(&'static str, &'static str)> {
     } else {
         TRel::ALL.into_iter().map(|r| (r.relation(false), r.read())).collect()
     };
-    of.into_iter().filter(|(rel, _)| inputs.contains(rel)).collect()
+    // `text` is read where a typed reader of it is an input (`TEXT_ALIASES`): a program that reads a token's text alone
+    // has no `text` input of its own.
+    of.into_iter().filter(|(rel, _)| inputs.contains(rel) || *rel == "text" && TEXT_ALIASES.iter().any(|a| inputs.contains(a))).collect()
 }
 
 /// `r(v, x)` of a per-node relation `r` of `core.rerail` (`NODE_READ_OF`), of a node `v` the rest of the body binds,
@@ -606,13 +683,43 @@ fn node_tests(v: &Version, of: &[(&'static str, &'static str)]) -> HashMap<Strin
     tests
 }
 
-/// core.rerail's base columns of the spans `text_any` reads off the source: a document's `source` and its lines.
-const LINE_SPANS: [(&str, usize); 2] = [("source", 1), ("src_line", 2)];
+/// core.rerail's base columns of the spans `text_any` reads off the source: a document's `source`, its lines and the
+/// token relations' tokens (`token_text`'s, decision 0724 §3: a token is a position the tape stores), by the engine's
+/// names and by the typed ones a rule writes (decision 0724 §4: `document_source`, `document_line`,
+/// `document_line_by_number`, `node_to_first_token`, …), which the lowering reads as the engine's after this pass
+/// (`lower::core`).
+const LINE_SPANS: [(&str, usize); 13] = [
+    ("source", 1),
+    ("src_line", 2),
+    ("document_source", 1),
+    ("document_line", 1),
+    ("document_line_by_number", 2),
+    ("first_token", 1),
+    ("last_token", 1),
+    ("token_before", 1),
+    ("token_after", 1),
+    ("node_to_first_token", 1),
+    ("node_to_last_token", 1),
+    ("node_to_token_before", 1),
+    ("node_to_token_after", 1),
+];
+
+/// The typed readers of a place's text that are the engine's `text` to the lowering (decision 0724 §4, `lower::core::
+/// ALIASES`): `token_text` and `place_text`. This pass reads them as `text`, so a token's text a rule binds is read in
+/// place as a node's is (a token is a position the tape stores). Not `match_text` nor `line_text`: a match's and a
+/// line's id is its number in its document and its text its own relation's (`Extra::match_reads`, 932e507f14;
+/// `Extra::line_reads`, 7622dea3e2), no node read's.
+const TEXT_ALIASES: [&str; 2] = ["token_text", "place_text"];
+
+/// Relation `name`, as the engine's per-node read where it is a typed reader of one (`TEXT_ALIASES`).
+fn read_name(name: &str) -> &str {
+    if TEXT_ALIASES.contains(&name) { "text" } else { name }
+}
 
 /// The columns of `v`'s relations that hold nodes alone (and, with `more`, those base columns too): a base relation's, `core.rerail`'s declared `node`
 /// (`facts::core::core_node_columns`) and a matcher's (`matchers`: its root and captures); and a file-local derived
 /// relation's (`local`, the split's), each column every rule of it fills with a variable its body binds in such a
-/// column: the greatest such set, so a recursive relation keeps a column its base cases fill with nodes. Not a
+/// column, or with the empty value: the greatest such set, so a recursive relation keeps a column its base cases fill with nodes. Not a
 /// cross-file relation's: a node it binds is read in the cross part, where an edit's old document is not the batch's,
 /// so the read of a node a maintained rule retracts would read the edited file's (`NodeReads`).
 fn node_columns(v: &Version, matchers: &BTreeSet<String>, local: &BTreeSet<String>, more: &[(&str, usize)]) -> HashMap<String, BTreeSet<usize>> {
@@ -625,6 +732,14 @@ fn node_columns(v: &Version, matchers: &BTreeSet<String>, local: &BTreeSet<Strin
     for (rel, c) in &core {
         if !derived.contains(rel.as_str()) && v.declares(rel) {
             cols.insert(rel.clone(), c.iter().copied().collect());
+        }
+    }
+    // A line's span (`src_line`'s): no node, but the reads answer it in place (`LongTexts::text_any` its text, the
+    // others none), so `text(sp, t)` of a line a rule binds reads that line, and no line's text is made for it
+    // (`text_demand`: a `text` row of a line made every line's text, D411's docstring lines all of a file's).
+    for (rel, c) in [("src_line", 2), ("document_line", 1), ("document_line_by_number", 2)] {
+        if !derived.contains(rel) && v.declares(rel) {
+            cols.insert(rel.to_owned(), BTreeSet::from([c]));
         }
     }
     for rel in matchers.iter().filter(|r| !derived.contains(r.as_str())) {
@@ -642,7 +757,10 @@ fn node_columns(v: &Version, matchers: &BTreeSet<String>, local: &BTreeSet<Strin
             let head = v.rel_name(r.head().rel());
             let Some(now) = cols.get(head) else { continue };
             let bound = node_bound(v, r, &cols);
-            let keep: BTreeSet<usize> = now.iter().copied().filter(|&c| matches!(r.head().args().nth(c), Some(TermRef::Var(x)) if bound.contains(&x))).collect();
+            // The empty value (`unset`, -1, decision 0649) is no node, and neither its rows nor its read have its text:
+            // `text` is a node's row, and the read finds no document for it. A column a rule fills with it still
+            // holds nodes alone where it holds one (FAST002's `fast_param(f, p, x, -1, d)` for an unannotated parameter).
+            let keep: BTreeSet<usize> = now.iter().copied().filter(|&c| matches!(r.head().args().nth(c), Some(TermRef::Var(x)) if bound.contains(&x)) || matches!(r.head().args().nth(c), Some(TermRef::Int(-1)))).collect();
             if keep.len() != now.len() {
                 cols.insert(head.to_owned(), keep);
                 changed = true;
@@ -801,11 +919,12 @@ impl RulePass for NodeReads {
         // and whether its node is bound.
         let of = |l: &LitRef<'_>| match l.view() {
             Lit::Atom(a) if !a.neg() => {
-                let name = v.rel_name(a.rel());
-                let rel = self.tests.get(name).map(|t| t.0).or_else(|| self.of.iter().find(|(rel, _)| name == *rel).map(|&(rel, _)| rel))?;
+                let written = v.rel_name(a.rel());
+                let name = read_name(written);
+                let rel = self.tests.get(written).map(|t| t.0).or_else(|| self.of.iter().find(|(rel, _)| name == *rel).map(|&(rel, _)| rel))?;
                 let read = self.of.iter().find(|(x, _)| *x == rel).expect("a per-node relation").1;
                 let a = args(a);
-                let arity = if self.tests.contains_key(name) { 1 } else { 2 };
+                let arity = if self.tests.contains_key(written) { 1 } else { 2 };
                 let bound = if rel == "text" { &spans_bound } else { &bound };
                 Some((rel, read, a.len() == arity && matches!(a[0], TermRef::Var(x) if bound.contains(&x))))
             }

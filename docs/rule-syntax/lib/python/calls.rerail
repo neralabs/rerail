@@ -41,13 +41,13 @@ owner(c, f) :- kind(c, "call"), nearest(c, f, fdef).
 order_key(n, q, i) :- nearest(n, h, fdef), qualname(h, q), visit_index(h, a), visit_index(n, b), i = b - a.
 order_key(n, "", i) :- kind(n, _), !nearest(n, _, fdef), visit_index(n, i).
 // The call graph is over definitions' symbols (decision 0677: no node crosses files): `call_target`'s, and a def's
-// own by `pt_tm` (python/points-to-file). A rule reads a def's node in its own file: `pt_def(f, q)`.
+// own by `pt_scope_tm` (python/points-to-file). A rule reads a def's node in its own file: `pt_def(f, q)`.
 // calls(f, g): the call graph edge "f may call g".
 .decl calls(f: symbol, g: symbol)
-calls(q, g) :- owner(c, f), pt_tm(f, q), call_target(c, g).
+calls(q, g) :- owner(c, f), pt_scope_tm(f, q), call_target(c, g).
 // calls_open(f): f makes at least one call whose target is unknown, so its out-edges are incomplete.
 .decl calls_open(f: symbol)
-calls_open(q) :- owner(c, f), pt_tm(f, q), call_open(c).
+calls_open(q) :- owner(c, f), pt_scope_tm(f, q), call_open(c).
 // reach(f, g): f may call g, directly or through a chain of calls. Only the known side: a chain through a
 // calls_open function may reach more.
 .decl reach(f: symbol, g: symbol)
@@ -55,12 +55,16 @@ reach(f, g) :- calls(f, g).
 reach(f, h) :- reach(f, g), calls(g, h).
 // method_sym(cq, x, f): class cq defines method x, whose definition's symbol is f: `method` (python/scopes) by
 // symbol, so a rule that walks classes and calls across files holds no node.
-.decl method_sym(cq: symbol, x: symbol, f: symbol)
-method_sym(cq, x, q) :- method(cq, x, f), pt_tm(f, q).
-// mro_method_sym(cq, x, f): `mro_method` by symbol: cq's own method x, else each ancestor's.
-.decl mro_method_sym(cq: symbol, x: symbol, f: symbol)
+.decl method_sym(cq: symbol, x: symbol, f: symbol) staged
+method_sym(cq, x, q) :- method(cq, x, f), pt_scope_tm(f, q).
+// mro_method_sym(cq, x, f): what `cq().x` may resolve to: cq's own method x, else each ancestor's. This is an
+// approximation of Python's MRO: with no own method it takes every ancestor's x (may), not the first in C3 order.
+// A class's ancestors' methods are other files' (`method_sym`, each stated in its class's file): it spans files
+// (decision 0652), by symbol, holding no node (decision 0677), made by a stage before the program and read by each
+// file as an input (decisions 0709, 0729 rule 4).
+.decl mro_method_sym(cq: symbol, x: symbol, f: symbol) staged
 mro_method_sym(cq, x, q) :- method_sym(cq, x, q).
-mro_method_sym(cq, x, q) :- class_def(_, cq), !method_sym(cq, x, _), subclass(cq, b), method_sym(b, x, q).
+mro_method_sym(cq, x, q) :- class_named(cq), !method_sym(cq, x, _), subclass(cq, b), method_sym(b, x, q).
 
 // ---- syntax --------------------------------------------------------------------------------------------------------
 // call(c): c is a call expression.
@@ -196,9 +200,9 @@ awaited(c) :- kind(c, "call"), child(w, c, 0), kind(w, "await").
 // A decorator imported from outside the run: the call targets the def and is open.
 .test an_outside_decorator_keeps_the_def_as_the_target uses decorated
     .decl target_at(l: number, f: number) cross_file
-    target_at(l, f) :- call_target(c, d), line(c, l), pt_def(g, d), line(g, f).
+    target_at(l, f) :- call_target(c, d), node_line_number(c, l), pt_def(g, d), node_line_number(g, f).
     .decl open_at(l: number)
-    open_at(l) :- call_open(c), line(c, l).
+    open_at(l) :- call_open(c), node_line_number(c, l).
     .expect target_at(46, 7)
     .expect open_at(46)
     .expect target_at(48, 12)
@@ -208,9 +212,9 @@ awaited(c) :- kind(c, "call"), child(w, c, 0), kind(w, "await").
 // A decorator of the run: the call targets the wrapper it returns, as before, and is not open.
 .test a_decorator_of_the_run_gives_its_wrapper uses decorated
     .decl target_at(l: number, f: number) cross_file
-    target_at(l, f) :- call_target(c, d), line(c, l), pt_def(g, d), line(g, f).
+    target_at(l, f) :- call_target(c, d), node_line_number(c, l), pt_def(g, d), node_line_number(g, f).
     .decl open_at(l: number)
-    open_at(l) :- call_open(c), line(c, l).
+    open_at(l) :- call_open(c), node_line_number(c, l).
     .expect target_at(49, 18)
     .expect no target_at(49, 25)
     .expect no open_at(49)
@@ -219,9 +223,9 @@ awaited(c) :- kind(c, "call"), child(w, c, 0), kind(w, "await").
 // Two outside decorators stacked: the def is the target, and the call is open.
 .test stacked_outside_decorators_keep_the_def_as_the_target uses decorated
     .decl target_at(l: number, f: number) cross_file
-    target_at(l, f) :- call_target(c, d), line(c, l), pt_def(g, d), line(g, f).
+    target_at(l, f) :- call_target(c, d), node_line_number(c, l), pt_def(g, d), node_line_number(g, f).
     .decl open_at(l: number)
-    open_at(l) :- call_open(c), line(c, l).
+    open_at(l) :- call_open(c), node_line_number(c, l).
     .expect target_at(50, 31)
     .expect open_at(50)
 .end
@@ -230,9 +234,9 @@ awaited(c) :- kind(c, "call"), child(w, c, 0), kind(w, "await").
 // outside `…property` replaces the def by a value its call does not run: open, no target.
 .test a_handled_decorator_and_a_property_are_unchanged uses decorated
     .decl target_at(l: number, f: number) cross_file
-    target_at(l, f) :- call_target(c, d), line(c, l), pt_def(g, d), line(g, f).
+    target_at(l, f) :- call_target(c, d), node_line_number(c, l), pt_def(g, d), node_line_number(g, f).
     .decl open_at(l: number)
-    open_at(l) :- call_open(c), line(c, l).
+    open_at(l) :- call_open(c), node_line_number(c, l).
     .decl targeted(l: number)
     targeted(l) :- target_at(l, _).
     .expect target_at(51, 37)
@@ -244,8 +248,10 @@ awaited(c) :- kind(c, "call"), child(w, c, 0), kind(w, "await").
 // A decorator imported from outside the run and from a module of the run (`except ImportError: from .compat import
 // cache`) may be the run's: the call targets its wrapper (`w`, app/compat.py:6), not the def.
 .test a_decorator_the_run_also_defines_gives_its_wrapper uses decorated
+    .decl both_line(l: number, d: node)
+    both_line(l, d) :- call_target(c, d), docof(c, k), doc(k, "app/both.py", _), node_line_number(c, l).
     .decl both_target(l: number, f: number) cross_file
-    both_target(l, f) :- call_target(c, d), docof(c, k), doc(k, "app/both.py", _), line(c, l), pt_def(g, d), line(g, f).
+    both_target(l, f) :- both_line(l, d), pt_def(g, d), node_line_number(g, f).
     .expect both_target(13, 6)
     .expect no both_target(13, 8)
 .end
@@ -253,8 +259,10 @@ awaited(c) :- kind(c, "call"), child(w, c, 0), kind(w, "await").
 // A method under an outside decorator is resolved in C3 order: in the diamond D(B, C) over A, `D().who()` runs
 // C.who (line 15), never A's `@lru_cache` who (line 6), which C overrides.
 .test an_outside_decorated_method_follows_the_method_order uses decorated
+    .decl diamond_line(l: number, d: node)
+    diamond_line(l, d) :- call_target(c, d), docof(c, k), doc(k, "app/diamond.py", _), node_line_number(c, l).
     .decl diamond_target(l: number, f: number) cross_file
-    diamond_target(l, f) :- call_target(c, d), docof(c, k), doc(k, "app/diamond.py", _), line(c, l), pt_def(g, d), line(g, f).
+    diamond_target(l, f) :- diamond_line(l, d), pt_def(g, d), node_line_number(g, f).
     .expect diamond_target(24, 15)
     .expect no diamond_target(24, 6)
 .end

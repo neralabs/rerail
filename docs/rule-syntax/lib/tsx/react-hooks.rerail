@@ -250,7 +250,7 @@ deps_tag(r) :- (kind(e, "jsx_opening_element") ; kind(e, "jsx_self_closing_eleme
 deps_tag(r) :- deps_tag(m), kind(m, "member_expression"), field(m, "object", r).
 .decl deps_js_tag(r: node)
 deps_js_tag(r) :- deps_tag(r), docof(r, d), !deps_ts_doc(d).
-.decl deps_ts_doc(d: number)
+.decl deps_ts_doc(d: doc)
 deps_ts_doc(d) :- doc(d, p, _), (suffix(".ts", p) ; suffix(".tsx", p) ; suffix(".mts", p) ; suffix(".cts", p)).
 
 // The key of a read: the plugin's getDependency. A read climbs its member chain, `props.user.id` → "props.user.id",

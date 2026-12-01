@@ -17,22 +17,22 @@
 // exemption is the same on its two script forms, so it is said once, over both.
 
 // pushed_by_script(c): c runs a package script's fixtures:push, or pack-fixtures.mjs's push.
-.decl pushed_by_script(c: symbol)
+.decl pushed_by_script(c: symbol) staged
 pushed_by_script(c) :- tool_input(c, "command", s), match("(?s:.*)(?:(?:^|[;&|(`\\n{]|\\bthen\\s|\\bdo\\s|\\b(?:bash|sh|zsh)\\s+-[A-Za-z]*c\\s+[\"']?)\\s*(?:(?:env|time|command|exec|nohup|sudo|timeout|gtimeout|nice|caffeinate|xargs)\\s+(?:-\\S+\\s+|\\d\\S*\\s+)*|aws-vault\\s+exec\\s+\\S+\\s+(?:-\\S+\\s+)*--\\s+|op\\s+run\\s+(?:-\\S+\\s+)*--\\s+|[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*(?:npm|pnpm|yarn|bun)\\s[^\\n;&|]*\\bfixtures:push(?:[\\s\"')`]|$))(?s:.*)", s).
 pushed_by_script(c) :- tool_input(c, "command", s), match("(?s:.*)(?:(?:^|[;&|(`\\n{]|\\bthen\\s|\\bdo\\s|\\b(?:bash|sh|zsh)\\s+-[A-Za-z]*c\\s+[\"']?)\\s*(?:(?:env|time|command|exec|nohup|sudo|timeout|gtimeout|nice|caffeinate|xargs)\\s+(?:-\\S+\\s+|\\d\\S*\\s+)*|aws-vault\\s+exec\\s+\\S+\\s+(?:-\\S+\\s+)*--\\s+|op\\s+run\\s+(?:-\\S+\\s+)*--\\s+|[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*(?:(?:node|bun|tsx|deno|npx)\\s[^\\n;&|]*?)?[\"']?\\S*pack-fixtures\\.mjs[\"']?(?:\\s+--?[A-Za-z][\\w-]*(?:[=\\s][^\\s;&|-]\\S*)?)*\\s+(?:push|upload|samples\\s+push)(?:[\\s\"')`]|$))(?s:.*)", s).
 
 // dry_run(c): c is only a dry run of one of them, its output perhaps cut by tail, head or grep.
-.decl dry_run(c: symbol)
+.decl dry_run(c: symbol) staged
 dry_run(c) :- tool_input(c, "command", s), match("(?s:.*)(?:^\\s*(?:(?:timeout\\s+\\S+|[A-Za-z_]\\w*=\\S*)[ \\t]+)*(?:npm[ \\t]+(?:run|run-script)[ \\t]+fixtures:push[ \\t](?:[^\\n;&|<>]*[ \\t])?--|(?:pnpm|yarn|bun)[ \\t]+(?:run[ \\t]+)?fixtures:push|(?:node[ \\t]+)?\\S*pack-fixtures\\.mjs)(?:[ \\t][^\\n;&|<>]*)?[ \\t]--dry-run(?:[ \\t][^\\n;&|<>]*)?(?:[ \\t]+2>&1)?(?:[ \\t]*\\|[ \\t]*(?:tail|head|grep)\\b[^\\n;&|]*)?[ \\t]*$)(?s:.*)", s).
 
 // written_to_bucket(c): c writes into the bucket's rerail/ with the AWS CLI: s3 cp, mv or sync, or s3api's writes.
-.decl written_to_bucket(c: symbol)
+.decl written_to_bucket(c: symbol) staged
 written_to_bucket(c) :- tool_input(c, "command", s), match("(?s:.*)(?:(?:^|[;&|(`\\n{]|\\bthen\\s|\\bdo\\s|\\b(?:bash|sh|zsh)\\s+-[A-Za-z]*c\\s+[\"']?)\\s*(?:(?:env|time|command|exec|nohup|sudo|timeout|gtimeout|nice|caffeinate|xargs)\\s+(?:-\\S+\\s+|\\d\\S*\\s+)*|aws-vault\\s+exec\\s+\\S+\\s+(?:-\\S+\\s+)*--\\s+|op\\s+run\\s+(?:-\\S+\\s+)*--\\s+|[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*aws\\s[^\\n;&|]*\\bs3\\s+(?:cp|mv|sync)\\s[^\\n;&|]*\\s[\"']?s3://nera-test-fixtures(?:/rerail/[^\\s\"']*|/rerail|/)?[\"']?(?:\\s+--?[\\w-]+(?:[=\\s][^\\s;&|<>-]\\S*)?)*\\s*(?:$|[;&|)\"'\\n<>]|\\d+>))(?s:.*)", s).
 written_to_bucket(c) :- tool_input(c, "command", s), match("(?s:.*)(?:(?:^|[;&|(`\\n{]|\\bthen\\s|\\bdo\\s|\\b(?:bash|sh|zsh)\\s+-[A-Za-z]*c\\s+[\"']?)\\s*(?:(?:env|time|command|exec|nohup|sudo|timeout|gtimeout|nice|caffeinate|xargs)\\s+(?:-\\S+\\s+|\\d\\S*\\s+)*|aws-vault\\s+exec\\s+\\S+\\s+(?:-\\S+\\s+)*--\\s+|op\\s+run\\s+(?:-\\S+\\s+)*--\\s+|[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*aws\\s[^\\n;&|]*\\bs3api\\s+(?:put-object|copy-object|create-multipart-upload|upload-part(?:-copy)?)(?:\\s[^\\n;&|]*)?\\s--bucket[=\\s]+[\"']?nera-test-fixtures\\b[^\\n;&|]*\\s--key[=\\s]+[\"']?rerail/)(?s:.*)", s).
 written_to_bucket(c) :- tool_input(c, "command", s), match("(?s:.*)(?:(?:^|[;&|(`\\n{]|\\bthen\\s|\\bdo\\s|\\b(?:bash|sh|zsh)\\s+-[A-Za-z]*c\\s+[\"']?)\\s*(?:(?:env|time|command|exec|nohup|sudo|timeout|gtimeout|nice|caffeinate|xargs)\\s+(?:-\\S+\\s+|\\d\\S*\\s+)*|aws-vault\\s+exec\\s+\\S+\\s+(?:-\\S+\\s+)*--\\s+|op\\s+run\\s+(?:-\\S+\\s+)*--\\s+|[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*aws\\s[^\\n;&|]*\\bs3api\\s+(?:put-object|copy-object|create-multipart-upload|upload-part(?:-copy)?)(?:\\s[^\\n;&|]*)?\\s--key[=\\s]+[\"']?rerail/[^\\n;&|]*\\s--bucket[=\\s]+[\"']?nera-test-fixtures\\b)(?s:.*)", s).
 
 // not_run(c): the push is text c writes or searches: a commit message, an issue's body, a heredoc, a search.
-.decl not_run(c: symbol)
+.decl not_run(c: symbol) staged
 not_run(c) :- tool_input(c, "command", s), match("(?s:.*)(?:\\bgit\\s+commit\\b|\\bgh\\s+(?:pr|issue|release)\\s+(?:create|edit|comment)\\b|<<-?\\s*['\"]?[A-Za-z_]\\w*|^\\s*(?:rg|grep|egrep|git\\s+grep|sed|awk)\\s)(?s:.*)", s).
 
 .violation PACK_DATA_PUSHED(at: symbol) code "rerail-pack-data-through-publish" "Pack data reaches S3 through review: stage it in publish/ with fixtures:stage and commit it; a maintainer dispatches pack-data-publish. Restore locks this rewrote from HEAD. Repair S3 only if asked."

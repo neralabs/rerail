@@ -121,3 +121,54 @@ Kept per-file facts are kept in that form, and a batch that reads them puts its 
 Built straight through, with no compatibility kept: the types and functions (§3, §4), the 95 rewrites (§5), lines,
 matches and tokens out of the node space, the batch ids (§1), the chunker (§2), leaving (§6), the 4-byte node columns,
 and the bench (300 files on the M1 Max, CPU: 463 violations and the same relation rows, then CPU, wall and peak).
+
+## 8. As built: the types and functions (step 2)
+
+What building §3 to §5 settled that the text above did not say:
+
+- **No `place` (2026-11-27, superseding step 2's).** The user: "No fucking "place" types. We have nodes, lines,
+  matches, or tokens. No places." Step 2 had added a `place` type that held any of the four, for the 108 columns RR201
+  names (a finding reported at a node in one clause and at a match in another, a JSON rule's metavariable bound by a
+  pattern or by a regex's group), with `place_*` reads over it. It goes, with its reads. A column that gets two types
+  is split into one relation per type, through its readers; a finding is one `.violation` per type under the same
+  code, so each finding keeps its place exactly. Nothing is made a node to fit a column.
+- **Text tests stay.** `match(re, x)` and `glob` over a node read its text, as before. Over a node, line, match or token a
+  named group of `match` is a `match`.
+- **The engine's reads are refused by name.** A rule that reads `line`, `end_line`, `col`, `source`, `src_line`,
+  `first_token`, `last_token`, `token_before`, `token_after` or `end_point` is a compile error naming the typed read
+  to use (`node_line_number`, `document_line`, `node_to_first_token`, …). The typed names lower to the engine's reads
+  in the lowering (`lower/core.rs`, as `next_sibling` does), so nothing is made for them. `text`, `docof` and the
+  node's other relations keep their names over nodes.
+- **Every regex form is typed.** `<type>_regex_match(re, x, m)` and `<type>_regex_group(re, x, m, name, g)` for each
+  of node, line, match and token, which lower to `match_all` and `match_group`.
+- **The rules were rewritten by a type inference, not by hand.** Each variable's type is inferred through every rule's
+  head to a fixpoint, per program and its includes. The rewrite left no site for a hand fix: 619 files.
+- **The JSON translator writes the types.** Its passes write a metavariable's column `place`, and a last pass
+  (`json_rules::place_columns`) narrows each to the one type its rows hold, so the python-main pack stays the
+  translator's output.
+- **A line by its number.** `document_line_by_number(d, k, l)` is line `l` of document `d`, numbered `k`: the read
+  a rule wrote as `src_line(d, k, l)`.
+- **How the check reads columns.** Each alternative of a disjunction is checked on its own (up to 64 per clause),
+  as a variable may be a node in one and a line in another. A `.violation`'s columns are typed as a `.decl`'s are. A
+  program that declares a relation under an engine read's name (a T program's own `line`), or under one of core's
+  names with another arity, reads it as its own.
+- **The type names `loc` and `span` are gone** from the engine as from the rules.
+
+## 9. One document active (step 4, 2026-11-28)
+
+The user's choices for the 4-byte node columns, superseding §1's slot bits and §2's slots:
+
+- **A node's id is its tape position, 32 bits.** "We want node IDs as tape positions"; "node ids should now be 32 bits
+  as only one document can be active when there is a node ID". No document's key, slot or kind is in a node's id, and
+  no relation holds a document column beside it.
+- **One document per evaluation, many per launch.** "One document per evaluation, except don't do it in the most
+  inefficient manner possible and have the work be set up so that a single launch can have multiple documents that are
+  iterated and/or parallelized in an outer loop." An evaluation's document is its active one: `docof` of a node is
+  the active document, never read from the node's bits.
+- **A host and its guests are one unit.** A guest's nodes are joined with its host's in one clause (`parsed`,
+  `host_node`, `guest_of`), so the active unit is a file and its guests: the host's tape positions, then each guest's
+  above a base past the host's and the guests' before it, in the one 32-bit space. `docof` of a guest's node reads the
+  base it is above. A guest made inside the fixpoint takes the next base.
+- **A cell is branded.** A node column's bits in a file's part are a `NodeCell` (`blocks::node_id`): `node()` gives
+  the `NodeId`, and `document()` panics, so no reader takes a document from a cell's bits. A node that leaves its file
+  is a `Located` (§6), made with the active document's key.

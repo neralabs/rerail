@@ -93,24 +93,27 @@
 
 // ---- the asks (decision 0705) ---------------------------------------------------------------------------------------
 // spelled_at(p, k): the file at path p spells the qualified name k ("m.x") through an import: its own rows, no node.
-.decl spelled_at(p: symbol, k: symbol)
+.decl spelled_at(p: symbol, k: symbol) staged
 spelled_at(p, k) :- qn(n, k), docof(n, d), doc(d, p, _).
 // asked(m, x): some file asks module m, a workspace file's, for x, directly or through a re-export or star import
 // that forwards it. A name of a module no file is (an outside package's, or an attribute chain past a module) is
 // asked of no file, so it makes no row. The forwards are each file's own, made whatever is asked (`fwd`, `star_of`),
 // so round 1 follows every ask through every re-export, and round 2 only answers: a cold run takes two rounds, not
 // one more for each re-export an ask passes.
-.decl asked(m: symbol, x: symbol) cross_file
-asked(m, x) :- spelled_at(_, k), split_dot(k, m, x), doc(_, _, m).
-asked(m2, x) :- asked(m, l), fwd(m, l, m2, x), doc(_, _, m2).
-asked(m2, x) :- asked(m, x), star_of(m, m2), doc(_, _, m2).
+// py_module_path(m, p): the file at path p is module m's: its own row, read in its own part (the cross part reads no
+// base relation, decision 0727). Declared by python/py-names-handed, whose `star_public` reads it.
+py_module_path(m, p) :- doc(_, p, m).
+.decl asked(m: symbol, x: symbol) cross_file staged
+asked(m, x) :- spelled_at(_, k), split_dot(k, m, x), py_module_path(m, _).
+asked(m2, x) :- asked(m, l), fwd(m, l, m2, x), py_module_path(m2, _).
+asked(m2, x) :- asked(m, x), star_of(m, m2), py_module_path(m2, _).
 // ask_in(p, x): the file at path p, module m's, is asked for x. The rounds hand it back as py_names__ask_in.
-.decl ask_in(p: symbol, x: symbol)
-ask_in(p, x) :- asked(m, x), doc(_, p, m).
+.decl ask_in(p: symbol, x: symbol) cross_file
+ask_in(p, x) :- asked(m, x), py_module_path(m, p).
 .decl py_names__ask_in(p: symbol, x: symbol)
 // The asked file's answers, in its own part: read at its own path, so each is per-file. python/imports' three rules
 // of exports and exported, for the asked names alone.
-.decl ans_def(m: symbol, x: symbol, q: symbol)
+.decl ans_def(m: symbol, x: symbol, q: symbol) staged
 ans_def(m, x, q) :- doc(d, p, m), py_names__ask_in(p, x), def_name(f, x), docof(f, d), nearest(f, s, scope),
     kind(s, "module"), qualname(f, q).
 // fwd(m, l, m2, x): module m binds l by `from m2 import x [as l]`, run when m is imported (python/imports'
@@ -118,41 +121,41 @@ ans_def(m, x, q) :- doc(d, p, m), py_names__ask_in(p, x), def_name(f, x), docof(
 // cross part drops a tuple the file imports only under `if TYPE_CHECKING:` (`tc_only`). That test resolves the
 // condition's name (`qn`), the file's binding analysis, so it reads no ask and is held in the memo entry from
 // round 1.
-.decl fwd_any(m: symbol, l: symbol, m2: symbol, x: symbol)
+.decl fwd_any(m: symbol, l: symbol, m2: symbol, x: symbol) staged
 fwd_any(m, l, m2, x) :- doc(d, _, m), import_alias(i, _, m2, x, l), docof(i, d), !nearest(i, _, fn_or_lambda), x != "".
-.decl fwd_rt(m: symbol, l: symbol, m2: symbol, x: symbol)
+.decl fwd_rt(m: symbol, l: symbol, m2: symbol, x: symbol) staged
 fwd_rt(m, l, m2, x) :- doc(d, _, m), import_alias(i, _, m2, x, l), docof(i, d), import_time(i), x != "".
-.decl tc_only(m: symbol, l: symbol, m2: symbol, x: symbol)
+.decl tc_only(m: symbol, l: symbol, m2: symbol, x: symbol) staged
 tc_only(m, l, m2, x) :- doc(d, _, m), import_alias(i, _, m2, x, l), docof(i, d), !nearest(i, _, fn_or_lambda),
     x != "", !fwd_rt(m, l, m2, x).
-.decl fwd(m: symbol, l: symbol, m2: symbol, x: symbol) cross_file
+.decl fwd(m: symbol, l: symbol, m2: symbol, x: symbol) cross_file staged
 fwd(m, l, m2, x) :- fwd_any(m, l, m2, x), !tc_only(m, l, m2, x).
 // star_of(m, m2): module m has `from m2 import *`, each file's own, whatever is asked; fwd_star(m, x, m2): x is
 // asked of m, so of m2 through it.
-.decl star_of(m: symbol, m2: symbol)
+.decl star_of(m: symbol, m2: symbol) staged
 star_of(m, m2) :- doc(d, _, m), kind(i, "import_from_statement"), docof(i, d), child(i, w, _),
     kind(w, "wildcard_import"), module_text(i, m2).
-.decl fwd_star(m: symbol, x: symbol, m2: symbol) cross_file
+.decl fwd_star(m: symbol, x: symbol, m2: symbol) cross_file staged
 fwd_star(m, x, m2) :- asked(m, x), star_of(m, m2).
 // all_here(d, x), all_assigned(d): document d's module-level `__all__` lists x; d assigns one, even an empty one.
 // Each file's own, read once, not once for each ask.
-.decl all_here(d: number, x: symbol)
+.decl all_here(d: doc, x: symbol)
 all_here(d, x) :- kind(a, "assignment"), docof(a, d), field(a, "left", l), text(l, "__all__"), field(a, "right", r),
     child(r, s, _), value(s, x), nearest(a, sc, scope), kind(sc, "module").
-.decl all_assigned(d: number)
+.decl all_assigned(d: doc)
 all_assigned(d) :- kind(a, "assignment"), docof(a, d), field(a, "left", l), text(l, "__all__"), nearest(a, sc, scope),
     kind(sc, "module").
-.decl ans_pub(m: symbol, x: symbol)
+.decl ans_pub(m: symbol, x: symbol) staged
 // python/imports' public_name, read through the file's own nodes: its `__all__` lists x, or it has none and x has no
 // leading `_` (dunder_all and has_all, by the module, would join another file's rows by its module's name).
 ans_pub(m, x) :- doc(d, p, m), py_names__ask_in(p, x), all_here(d, x).
 ans_pub(m, x) :- doc(d, p, m), py_names__ask_in(p, x), !prefix("_", x), !all_assigned(d).
 // The cross part: the answers followed through the forwards, as exports and resolve_export follow them.
-.decl asked_exported(m: symbol, x: symbol)
+.decl asked_exported(m: symbol, x: symbol) staged
 asked_exported(m, x) :- ans_def(m, x, _).
 asked_exported(m, l) :- fwd(m, l, _, _).
 asked_exported(m, x) :- fwd_star(m, x, m2), asked_exported(m2, x), ans_pub(m2, x).
-.decl asked_exports(m: symbol, x: symbol, q: symbol)
+.decl asked_exports(m: symbol, x: symbol, q: symbol) staged
 asked_exports(m, x, q) :- ans_def(m, x, q).
 asked_exports(m, l, q) :- fwd(m, l, m2, x), asked_exports(m2, x, q).
 asked_exports(m, l, q) :- fwd(m, l, m2, x), !asked_exported(m2, x), q = @dot(m2, x).
@@ -167,30 +170,30 @@ handed_attr(q) :- attr_at(_, k), res(k, q).
 
 // imported(p, q): an import statement of the file at path p names q: a module (`import a.b`, `from .m import x`'s
 // "pkg.m"), or a name of one ("pkg.m.x").
-.decl imported(p: symbol, q: symbol)
+.decl imported(p: symbol, q: symbol) staged
 imported(p, m) :- import_alias(i, _, m, _, _), docof(i, d), doc(d, p, _).
 imported(p, @dot(m, x)) :- import_alias(i, _, m, x, _), x != "", docof(i, d), doc(d, p, _).
 // above(q, m): m is q with one or more of its last segments dropped ("pkg" and "pkg.m" for "pkg.m.x").
-.decl above(q: symbol, m: symbol)
+.decl above(q: symbol, m: symbol) staged
 above(q, m) :- imported(_, q), m = @pkg_up(q, 1), m != "".
 above(q, m) :- above(q, m1), m = @pkg_up(m1, 1), m != "".
 // named_module(p, m): workspace module m is one the file at p names, or one above or below one it names: a name
 // through an import (`pkg.core.App` after `import pkg`) is resolved in the module its last dot ends.
-.decl named_module(p: symbol, m: symbol)
-named_module(p, m) :- doc(_, p, m).
+.decl named_module(p: symbol, m: symbol) cross_file
+named_module(p, m) :- py_module_path(m, p).
 named_module(p, q) :- imported(p, q), workspace_module(q).
 named_module(p, m) :- imported(p, q), above(q, m), workspace_module(m).
 named_module(p, m) :- imported(p, q), pkg_above(m, q).
 
-.decl reads_at(p: symbol, m: symbol)
+.decl reads_at(p: symbol, m: symbol) cross_file
 reads_at(p, m) :- named_module(p, m).
 // The module of each definition the file's own asks resolve to.
 reads_at(p, m) :- spelled_at(p, k), split_dot(k, m0, x), asked_exports(m0, x, r), defined(m, r).
 
-.decl defined(m: symbol, q: symbol)
+.decl defined(m: symbol, q: symbol) staged
 defined(m, q) :- qualname(f, q), module_of(f, m).
 
-.decl class(m: symbol, c: symbol)
+.decl class(m: symbol, c: symbol) staged
 class(m, c) :- class_def(n, c), module_of(n, m).
 
 
@@ -200,13 +203,13 @@ class(m, c) :- class_def(n, c), module_of(n, m).
 // three rules python/scopes' class_base reads through python/names' sym_of, with no node handed on.
 .decl base_expr(q: symbol, e: node)
 base_expr(q, e) :- class_def(c, q), field(c, "superclasses", al), child(al, e, _), !kind(e, "keyword_argument").
-.decl base_name(q: symbol, q0: symbol)
+.decl base_name(q: symbol, q0: symbol) staged
 base_name(q, q0) :- base_expr(q, e), qn(e, q0).
 // base_here(q, b): a base its class's own file resolves, a relation of its own so the node e is joined in the file's
 // part: read in base's rule, which is cross-file by its others, the join held e in the cross part (0677).
-.decl base_here(q: symbol, b: symbol)
+.decl base_here(q: symbol, b: symbol) staged
 base_here(q, b) :- base_expr(q, e), sym_of(e, b).
-.decl base(q: symbol, b: symbol)
+.decl base(q: symbol, b: symbol) staged
 base(q, b) :- base_here(q, b).
 // resolve_export's two rules, for a base's name (its `export_query` is python/imports' own, decision 0263).
 base(q, b) :- base_name(q, q0), split_dot(q0, m, x), asked_exports(m, x, b).
@@ -214,24 +217,24 @@ base(q, q0) :- base_name(q, q0), count : { split_dot(q0, m, x), asked_exported(m
 // A class of the run read as an attribute of a class (`class Meta(Named.Meta)`), as python/names' sym_of rule 3 reads
 // it: the object resolved by the file's own binding or through an import, the base its qualname where some module
 // defines it.
-.decl base_attr_here(q: symbol, c: symbol, a: symbol)
+.decl base_attr_here(q: symbol, c: symbol, a: symbol) staged
 base_attr_here(q, c, a) :- base_expr(q, e), attr_of(e, o, a), sym_of(o, c).
-.decl base_attr_name(q: symbol, c0: symbol, a: symbol)
+.decl base_attr_name(q: symbol, c0: symbol, a: symbol) staged
 base_attr_name(q, c0, a) :- base_expr(q, e), attr_of(e, o, a), qn(o, c0).
 base(q, b) :- base_attr_here(q, c, a), b = @dot(c, a), defined(_, b).
 base(q, b) :- base_attr_name(q, c0, a), split_dot(c0, m, x), asked_exports(m, x, c), b = @dot(c, a), defined(_, b).
 // anc(q, b): b is among q's bases, at any depth. Linear (a base's ancestors, not a join of two closures): its rows
 // are each class's ancestors, the depth of the hierarchy, not its square.
-.decl anc(q: symbol, b: symbol)
+.decl anc(q: symbol, b: symbol) staged
 anc(q, b) :- base(q, b).
 anc(q, b) :- base(q, m), anc(m, b).
-.decl ancestor(m: symbol, q: symbol, b: symbol)
+.decl ancestor(m: symbol, q: symbol, b: symbol) cross_file
 ancestor(m, q, b) :- class(m, q), anc(q, b).
 // A library's class has no bases here (no module of the run defines it), so these are where each line of bases
 // leaves the run.
-.decl run_class(q: symbol)
+.decl run_class(q: symbol) cross_file
 run_class(q) :- class(_, q).
-.decl library_ancestor(m: symbol, q: symbol, b: symbol)
+.decl library_ancestor(m: symbol, q: symbol, b: symbol) cross_file
 library_ancestor(m, q, b) :- ancestor(m, q, b), !run_class(b).
 
 // Class members (0677 fix 3b): what each class's body assigns and defines, by symbol, joined to its ancestors by
@@ -241,45 +244,45 @@ own_asg(q, x, r) :- class_def(c, q), field(c, "body", b), child(b, s, _), kind(s
     kind(a, "assignment"), field(a, "left", l), kind(l, "identifier"), text(l, x), field(a, "right", r).
 // A callee resolved by the three rules a base is (`base`): the file's own binding, a name through an import by the
 // modules' exports, else the name itself.
-.decl own_call_here(q: symbol, x: symbol, f: symbol)
+.decl own_call_here(q: symbol, x: symbol, f: symbol) staged
 own_call_here(q, x, f) :- own_asg(q, x, r), kind(r, "call"), field(r, "function", e), sym_of(e, f).
-.decl own_call_name(q: symbol, x: symbol, f0: symbol)
+.decl own_call_name(q: symbol, x: symbol, f0: symbol) staged
 own_call_name(q, x, f0) :- own_asg(q, x, r), kind(r, "call"), field(r, "function", e), qn(e, f0).
-.decl own_call(q: symbol, x: symbol, f: symbol)
+.decl own_call(q: symbol, x: symbol, f: symbol) cross_file
 own_call(q, x, f) :- own_call_here(q, x, f).
 own_call(q, x, f) :- own_call_name(q, x, f0), split_dot(f0, m, y), asked_exports(m, y, f).
 own_call(q, x, f0) :- own_call_name(q, x, f0), count : { split_dot(f0, m, y), asked_exported(m, y) } = 0.
-.decl own_kw(q: symbol, x: symbol, k: symbol, v: symbol)
+.decl own_kw(q: symbol, x: symbol, k: symbol, v: symbol) staged
 own_kw(q, x, k, v) :- own_asg(q, x, r), kind(r, "call"), field(r, "arguments", al), child(al, ka, _),
     kind(ka, "keyword_argument"), field(ka, "name", n), text(n, k), field(ka, "value", w), node_text(w, v).
-.decl own_ref_here(q: symbol, x: symbol, s: symbol)
+.decl own_ref_here(q: symbol, x: symbol, s: symbol) staged
 own_ref_here(q, x, s) :- own_asg(q, x, r), (e = r ; within(e, r)), sym_of(e, s).
-.decl own_ref_name(q: symbol, x: symbol, s0: symbol)
+.decl own_ref_name(q: symbol, x: symbol, s0: symbol) staged
 own_ref_name(q, x, s0) :- own_asg(q, x, r), (e = r ; within(e, r)), qn(e, s0).
-.decl own_ref(q: symbol, x: symbol, s: symbol)
+.decl own_ref(q: symbol, x: symbol, s: symbol) staged
 own_ref(q, x, s) :- own_ref_here(q, x, s).
 own_ref(q, x, s) :- own_ref_name(q, x, s0), split_dot(s0, m, y), asked_exports(m, y, s).
 own_ref(q, x, s0) :- own_ref_name(q, x, s0), count : { split_dot(s0, m, y), asked_exported(m, y) } = 0.
-.decl own_method(q: symbol, x: symbol)
+.decl own_method(q: symbol, x: symbol) staged
 own_method(q, x) :- class_def(c, q), kind(f, "function_definition"), nearest(f, c, scope), def_name(f, x).
-.decl member_call(m: symbol, q: symbol, x: symbol, f: symbol)
+.decl member_call(m: symbol, q: symbol, x: symbol, f: symbol) cross_file
 member_call(m, q, x, f) :- class(m, q), own_call(q, x, f).
-.decl member_kw(m: symbol, q: symbol, x: symbol, k: symbol, v: symbol)
+.decl member_kw(m: symbol, q: symbol, x: symbol, k: symbol, v: symbol) cross_file
 member_kw(m, q, x, k, v) :- class(m, q), own_kw(q, x, k, v).
-.decl member_method(m: symbol, q: symbol, x: symbol)
+.decl member_method(m: symbol, q: symbol, x: symbol) cross_file
 member_method(m, q, x) :- class(m, q), own_method(q, x).
-.decl anc_call(m: symbol, q: symbol, x: symbol, f: symbol)
+.decl anc_call(m: symbol, q: symbol, x: symbol, f: symbol) cross_file
 anc_call(m, q, x, f) :- class(m, q), anc(q, o), own_call(o, x, f).
-.decl anc_kw(m: symbol, q: symbol, x: symbol, k: symbol, v: symbol)
+.decl anc_kw(m: symbol, q: symbol, x: symbol, k: symbol, v: symbol) cross_file
 anc_kw(m, q, x, k, v) :- class(m, q), anc(q, o), own_kw(o, x, k, v).
 .decl anc_ref(m: symbol, q: symbol, x: symbol, s: symbol)
 anc_ref(m, q, x, s) :- class(m, q), anc(q, o), own_ref(o, x, s).
-.decl anc_method(m: symbol, q: symbol, x: symbol)
+.decl anc_method(m: symbol, q: symbol, x: symbol) cross_file
 anc_method(m, q, x) :- class(m, q), anc(q, o), own_method(o, x).
 // plain_def(m, q): each file's undecorated defs, by qualname (plain_here), under the module that defines them.
-.decl plain_here(q: symbol)
+.decl plain_here(q: symbol) staged
 plain_here(q) :- kind(g, "function_definition"), qualname(g, q), !decorator(g, _).
-.decl plain_def(m: symbol, q: symbol)
+.decl plain_def(m: symbol, q: symbol) cross_file
 plain_def(m, q) :- defined(m, q), plain_here(q).
 
 // ---- Django's model options and managers (0677 fix 3c) -------------------------------------------------------------
@@ -291,7 +294,7 @@ plain_def(m, q) :- defined(m, q), plain_here(q).
 .decl dj_meta_node(c: node, n: node)
 dj_meta_node(c, n) :- kind(c, "class_definition"), kind(n, "class_definition"), def_name(n, "Meta"), nearest(n, c, scope).
 // dj_meta_q(q, mt): class q declares Meta, of qualname mt.
-.decl dj_meta_q(q: symbol, mt: symbol)
+.decl dj_meta_q(q: symbol, mt: symbol) staged
 dj_meta_q(q, mt) :- class_def(c, q), dj_meta_node(c, n), class_def(n, mt).
 // dj_opt(q, k, v): class q's own Meta sets option k to v (`unique_together = (...)`), parentheses off.
 .decl dj_opt(q: symbol, k: symbol, v: node)
@@ -321,10 +324,10 @@ dj_group_node(q, cat(q, "#constraints.", to_string(i)), g, "") :- dj_opt(q, "con
     dj_constraint(k), dj_kwarg(k, "fields", g), dj_strings(g), !dj_kwarg(k, "condition", _).
 dj_group_node(q, cat(q, "#constraints.", to_string(i)), g, "condition") :- dj_opt(q, "constraints", v), dj_seq(v),
     child(v, k, i), dj_constraint(k), dj_kwarg(k, "fields", g), dj_strings(g), dj_kwarg(k, "condition", _).
-.decl dj_own_group(q: symbol, g: symbol, c: symbol, x: symbol)
+.decl dj_own_group(q: symbol, g: symbol, c: symbol, x: symbol) staged
 dj_own_group(q, g, c, x) :- dj_group_node(q, g, gn, c), child(gn, e, _), str(e, x).
 // dj_own_opaque(q): q's own Meta holds a uniqueness option not read (dj_opaque).
-.decl dj_own_opaque(q: symbol)
+.decl dj_own_opaque(q: symbol) staged
 dj_own_opaque(q) :- (dj_opt(q, "unique_together", v) ; dj_opt(q, "constraints", v)), !dj_seq(v).
 dj_own_opaque(q) :- dj_opt(q, "unique_together", v), !dj_strings(v), child(v, e, _), !kind(e, "comment"), unparen(e, g),
     !dj_strings(g).
@@ -333,58 +336,58 @@ dj_own_opaque(q) :- dj_opt(q, "constraints", v), child(v, k, _), dj_constraint(k
 dj_own_opaque(q) :- dj_opt(q, "constraints", v), child(v, k, _), !kind(k, "comment"), !kind(k, "call").
 .decl dj_fields_lit(k: node)
 dj_fields_lit(k) :- dj_kwarg(k, "fields", g), dj_strings(g).
-.decl dj_own_unmanaged(q: symbol)
+.decl dj_own_unmanaged(q: symbol) staged
 dj_own_unmanaged(q) :- dj_opt(q, "managed", v), !text(v, "True").
-.decl dj_own_abstract(q: symbol)
+.decl dj_own_abstract(q: symbol) staged
 dj_own_abstract(q) :- dj_opt(q, "abstract", v), text(v, "True").
 // dj_meta_from(c, b): class c takes the Meta of class b, a base of the run, as Django does: c declares no Meta (and so
 // inherits its bases' Meta attribute), or c's Meta subclasses b's own (`class Meta(B.Meta)`); through a chain of such.
-.decl dj_meta_from(c: symbol, b: symbol)
+.decl dj_meta_from(c: symbol, b: symbol) cross_file
 dj_meta_from(c, b) :- base(c, b), run_class(b), !dj_has_meta(c).
 dj_meta_from(c, b) :- base(c, b), dj_meta_q(c, mt), base(mt, mb), dj_meta_q(b, mb).
 dj_meta_from(c, a) :- dj_meta_from(c, b), dj_meta_from(b, a).
-.decl dj_has_meta(q: symbol)
+.decl dj_has_meta(q: symbol) cross_file
 dj_has_meta(q) :- dj_meta_q(q, _).
 // dj_model_q(q): q is a model by its line: a known model base itself, or one among its ancestors.
-.decl dj_model_q(q: symbol)
+.decl dj_model_q(q: symbol) cross_file
 dj_model_q(q) :- run_class(q), anc(q, b), dj_model_base(b).
 // dj_opts_from(q, s): class q's Meta options include class s's own Meta's: q's own, an abstract base's q takes
 // (dj_meta_from), and a concrete model base's, at any depth (multi-table inheritance or a proxy: that table's
 // constraints hold for q's rows too).
-.decl dj_opts_from(q: symbol, s: symbol)
+.decl dj_opts_from(q: symbol, s: symbol) cross_file
 dj_opts_from(q, q) :- run_class(q).
 dj_opts_from(q, s) :- dj_meta_from(q, s), dj_own_abstract(s).
 dj_opts_from(q, s) :- base(q, b), run_class(b), !dj_own_abstract(b), dj_model_q(b), dj_opts_from(b, s).
-.decl dj_group(m: symbol, q: symbol, g: symbol, x: symbol)
+.decl dj_group(m: symbol, q: symbol, g: symbol, x: symbol) cross_file
 dj_group(m, q, g, x) :- class(m, q), dj_opts_from(q, s), dj_own_group(s, g, "", x).
-.decl dj_cond_group(m: symbol, q: symbol, g: symbol, x: symbol)
+.decl dj_cond_group(m: symbol, q: symbol, g: symbol, x: symbol) cross_file
 dj_cond_group(m, q, g, x) :- class(m, q), dj_opts_from(q, s), dj_own_group(s, g, "condition", x).
-.decl dj_opaque(m: symbol, q: symbol)
+.decl dj_opaque(m: symbol, q: symbol) cross_file
 dj_opaque(m, q) :- class(m, q), dj_opts_from(q, s), dj_own_opaque(s).
-.decl dj_unmanaged(m: symbol, q: symbol)
+.decl dj_unmanaged(m: symbol, q: symbol) cross_file
 dj_unmanaged(m, q) :- class(m, q), dj_opts_from(q, s), dj_own_unmanaged(s).
-.decl dj_abstract(m: symbol, q: symbol)
+.decl dj_abstract(m: symbol, q: symbol) cross_file
 dj_abstract(m, q) :- class(m, q), dj_own_abstract(q).
 // Managers. dj_gq_call(k, f): class k's own get_queryset() calls f, resolved as a member call is (own_call).
-.decl dj_gq_call_here(k: symbol, f: symbol)
+.decl dj_gq_call_here(k: symbol, f: symbol) staged
 dj_gq_call_here(k, f) :- class_def(c, k), kind(d, "function_definition"), nearest(d, c, scope), def_name(d, "get_queryset"),
     kind(e, "call"), within(e, d), field(e, "function", fn), sym_of(fn, f).
-.decl dj_gq_call_name(k: symbol, f0: symbol)
+.decl dj_gq_call_name(k: symbol, f0: symbol) staged
 dj_gq_call_name(k, f0) :- class_def(c, k), kind(d, "function_definition"), nearest(d, c, scope),
     def_name(d, "get_queryset"), kind(e, "call"), within(e, d), field(e, "function", fn), qn(fn, f0).
-.decl dj_gq_call(k: symbol, f: symbol)
+.decl dj_gq_call(k: symbol, f: symbol) cross_file
 dj_gq_call(k, f) :- dj_gq_call_here(k, f).
 dj_gq_call(k, f) :- dj_gq_call_name(k, f0), split_dot(f0, m, y), asked_exports(m, y, f).
 // dj_mgr_class(s, k): manager class s runs its queries through class k of the run: itself, or the class its
 // get_queryset() (its own, else an ancestor's) calls (`return SlugQuerySet(self.model, using=self._db)`).
-.decl dj_mgr_class(s: symbol, k: symbol)
+.decl dj_mgr_class(s: symbol, k: symbol) cross_file
 dj_mgr_class(s, s) :- run_class(s).
 dj_mgr_class(s, k) :- own_method(s, "get_queryset"), dj_gq_call(s, k), run_class(k).
 dj_mgr_class(s, k) :- run_class(s), !own_method(s, "get_queryset"), anc(s, o), dj_gq_call(o, k), run_class(k).
 // dj_row_maker(x): the queryset methods that insert a row when the lookup finds none.
 .decl dj_row_maker(x: symbol)
 dj_row_maker("get_or_create"). dj_row_maker("update_or_create").
-.decl dj_manager_method(m: symbol, q: symbol, a: symbol, x: symbol)
+.decl dj_manager_method(m: symbol, q: symbol, a: symbol, x: symbol) cross_file
 dj_manager_method(m, q, a, x) :- class(m, q), (own_ref(q, a, s) ; anc(q, o), own_ref(o, a, s)), dj_mgr_class(s, k),
     dj_row_maker(x), (own_method(k, x) ; anc(k, o2), own_method(o2, x)).
 
@@ -394,7 +397,7 @@ dj_manager_method(m, q, a, x) :- class(m, q), (own_ref(q, a, s) ; anc(q, o), own
 // own into symbols, keyed by place ("path:line"); the phase joins senders and ancestors by symbol.
 // dj_place(n, p): node n's place, "path:line".
 .decl dj_place(n: node, p: symbol)
-dj_place(n, p) :- docof(n, d), doc(d, path, _), line(n, l), p = cat(path, ":", to_string(l)).
+dj_place(n, p) :- docof(n, d), doc(d, path, _), node_line_number(n, l), p = cat(path, ":", to_string(l)).
 // dj_bare_super(f): f's body, its docstring aside, is one statement calling the base class's method of f's name, maybe
 // returned: `super().<name>(…)`, or the old style `models.Model.<name>(self, …)`.
 .decl dj_bare_super(f: node)
@@ -404,7 +407,7 @@ dj_bare_super(f) :- def_name(f, x), field(f, "body", b), dj_code_len(f, b, 1), b
 dj_code_len(f, b, k) :- field(f, "body", b), body_len(b, n), docstring(f, _), k = n - 1.
 dj_code_len(f, b, k) :- field(f, "body", b), body_len(b, k), !docstring(f, _).
 // dj_own_hook(o, k, h): class o's own body defines method k, save or delete, doing more than a bare base call.
-.decl dj_own_hook(o: symbol, k: symbol, h: symbol)
+.decl dj_own_hook(o: symbol, k: symbol, h: symbol) staged
 dj_own_hook(o, k, h) :- class_def(c, o), kind(f, "function_definition"), nearest(f, c, scope), def_name(f, k),
     (k = "save" ; k = "delete"), !dj_bare_super(f), def_name(c, cn), dj_place(f, p), h = cat(cn, ".", k, "() (", p, ")").
 // dj_signal(e, x): e names Django's model signal x, pre_save or post_save. dj_receiver_deco(e): e names Django's
@@ -426,34 +429,34 @@ dj_rcv_site(k, v, x, fname, a) :- kind(k, "call"), field(k, "function", fn), att
     call_arg(k, -1, "sender", v), (posarg(k, 0, a) ; call_arg(k, -1, "receiver", a)), text(a, fname), docof(k, d),
     !dj_test_doc(d).
 // dj_rcv(p, x, fname): at place p a receiver fname of signal x is connected.
-.decl dj_rcv(p: symbol, x: symbol, fname: symbol)
+.decl dj_rcv(p: symbol, x: symbol, fname: symbol) staged
 dj_rcv(p, x, fname) :- dj_rcv_site(k, _, x, fname, _), dj_place(k, p).
 // The sender and the receiver function at place p, resolved by the three rules a base is (`base`).
-.decl dj_rcv_sender_here(p: symbol, q: symbol)
+.decl dj_rcv_sender_here(p: symbol, q: symbol) staged
 dj_rcv_sender_here(p, q) :- dj_rcv_site(k, v, _, _, _), dj_place(k, p), sym_of(v, q).
-.decl dj_rcv_sender_name(p: symbol, q0: symbol)
+.decl dj_rcv_sender_name(p: symbol, q0: symbol) staged
 dj_rcv_sender_name(p, q0) :- dj_rcv_site(k, v, _, _, _), dj_place(k, p), qn(v, q0).
-.decl dj_rcv_sender(p: symbol, q: symbol)
+.decl dj_rcv_sender(p: symbol, q: symbol) cross_file
 dj_rcv_sender(p, q) :- dj_rcv_sender_here(p, q).
 dj_rcv_sender(p, q) :- dj_rcv_sender_name(p, q0), split_dot(q0, m, y), asked_exports(m, y, q).
 dj_rcv_sender(p, q0) :- dj_rcv_sender_name(p, q0), count : { split_dot(q0, m, y), asked_exported(m, y) } = 0.
-.decl dj_rcv_fn_here(p: symbol, f: symbol)
+.decl dj_rcv_fn_here(p: symbol, f: symbol) staged
 dj_rcv_fn_here(p, fq) :- dj_rcv_site(k, _, _, _, a), dj_place(k, p), kind(a, "function_definition"), qualname(a, fq).
 dj_rcv_fn_here(p, fq) :- dj_rcv_site(k, _, _, _, a), dj_place(k, p), sym_of(a, fq).
-.decl dj_rcv_fn_name(p: symbol, f0: symbol)
+.decl dj_rcv_fn_name(p: symbol, f0: symbol) staged
 dj_rcv_fn_name(p, f0) :- dj_rcv_site(k, _, _, _, a), dj_place(k, p), qn(a, f0).
-.decl dj_rcv_fn(p: symbol, f: symbol)
+.decl dj_rcv_fn(p: symbol, f: symbol) cross_file
 dj_rcv_fn(p, fq) :- dj_rcv_fn_here(p, fq).
 dj_rcv_fn(p, fq) :- dj_rcv_fn_name(p, f0), split_dot(f0, m, y), asked_exports(m, y, fq).
 // dj_rcv_hook(q, h): a receiver connected for sender q, described: its signals, its name, its place.
-.decl dj_rcv_hook(q: symbol, h: symbol)
+.decl dj_rcv_hook(q: symbol, h: symbol) cross_file
 dj_rcv_hook(q, h) :- dj_rcv_sender(p, q), dj_rcv(p, _, fname), s = join x by x sep "/" : { dj_rcv(p, x, fname) },
     h = cat(s, " receiver `", fname, "` (", p, ")").
-.decl dj_hook(m: symbol, q: symbol, k: symbol, h: symbol)
+.decl dj_hook(m: symbol, q: symbol, k: symbol, h: symbol) cross_file
 dj_hook(m, q, k, h) :- class(m, q), dj_own_hook(q, k, h).
 dj_hook(m, q, k, h) :- class(m, q), anc(q, o), dj_own_hook(o, k, h).
 dj_hook(m, q, "save", h) :- class(m, q), dj_rcv_hook(q, h).
-.decl dj_receiver_fn(m: symbol, f: symbol, q: symbol)
+.decl dj_receiver_fn(m: symbol, f: symbol, q: symbol) cross_file
 dj_receiver_fn(m, fq, q) :- dj_rcv_fn(p, fq), dj_rcv_sender(p, q), defined(m, fq).
 
 // ---- Django's task classes and forms (0677, the tail) --------------------------------------------------------------
@@ -462,48 +465,48 @@ dj_receiver_fn(m, fq, q) :- dj_rcv_fn(p, fq), dj_rcv_sender(p, q), defined(m, fq
 // task decorators and apps into symbols; the phase joins them by symbol, a class's ancestors by `anc`. A name is read
 // as the file binds it or, imported, by its qualified name (`sym_of ; qn`), as dj_signal reads one.
 // dj_own_defer(o, x): class o's own method x, delay or apply_async, calls transaction.on_commit.
-.decl dj_own_defer(o: symbol, x: symbol)
+.decl dj_own_defer(o: symbol, x: symbol) staged
 dj_own_defer(o, x) :- class_def(c, o), kind(h, "function_definition"), nearest(h, c, scope), def_name(h, x),
     (x = "delay" ; x = "apply_async"), kind(oc, "call"), within(oc, h), field(oc, "function", of),
     (sym_of(of, q) ; qn(of, q)), q = "django.db.transaction.on_commit".
 // dj_defer_q(q): class q's delay or apply_async calls it: q's own method, else an ancestor's of the run (python/scopes'
 // mro_method: with no own method, any ancestor's).
-.decl dj_defer_q(q: symbol)
+.decl dj_defer_q(q: symbol) cross_file
 dj_defer_q(q) :- dj_own_defer(q, _).
 dj_defer_q(q) :- run_class(q), (x = "delay" ; x = "apply_async"), !own_method(q, x), anc(q, o), dj_own_defer(o, x).
 // dj_task_base_here(f, b): def f's decorator is a call passing `base=` the class b names (`@shared_task(base=X)`).
-.decl dj_task_base_here(f: symbol, b: symbol)
+.decl dj_task_base_here(f: symbol, b: symbol) staged
 dj_task_base_here(fq, bq) :- kind(g, "function_definition"), qualname(g, fq), decorator(g, e), kind(e, "call"),
     call_arg(e, _, "base", bv), (sym_of(bv, bq) ; qn(bv, bq)).
-.decl dj_deferred_task(m: symbol, f: symbol)
+.decl dj_deferred_task(m: symbol, f: symbol) cross_file
 dj_deferred_task(m, fq) :- defined(m, fq), dj_task_base_here(fq, bq), dj_defer_q(bq).
 // dj_task_here(f): def f is decorated as a task.
-.decl dj_task_here(f: symbol)
+.decl dj_task_here(f: symbol) staged
 dj_task_here(fq) :- kind(g, "function_definition"), qualname(g, fq), decorator(g, e), unparen(e, m), dj_task_deco(m).
 .decl dj_task_deco(e: node)
 dj_task_deco(e) :- attr_of(e, _, "task").
 dj_task_deco(e) :- (sym_of(e, q) ; qn(e, q)), (split_dot(q, _, "task") ; split_dot(q, _, "shared_task")).
 dj_task_deco(e) :- kind(e, "call"), field(e, "function", f), dj_task_deco(f).
-.decl dj_task_def(m: symbol, f: symbol)
+.decl dj_task_def(m: symbol, f: symbol) cross_file
 dj_task_def(m, fq) :- defined(m, fq), dj_task_here(fq).
 // dj_app_cls_here(b): a `celery.Celery(..., task_cls=X)` call, X naming class b.
-.decl dj_app_cls_here(b: symbol)
+.decl dj_app_cls_here(b: symbol) staged
 dj_app_cls_here(bq) :- kind(k, "call"), field(k, "function", f), (sym_of(f, c) ; qn(f, c)), c = "celery.Celery",
     call_arg(k, _, "task_cls", v), (sym_of(v, bq) ; qn(v, bq)).
-.decl dj_app_defers(b: symbol)
+.decl dj_app_defers(b: symbol) cross_file
 dj_app_defers(bq) :- dj_app_cls_here(bq), dj_defer_q(bq).
 // dj_own_view_model(o, s): class o's own body says `model = S` or `queryset = S.objects…`.
-.decl dj_own_view_model(o: symbol, s: symbol)
+.decl dj_own_view_model(o: symbol, s: symbol) staged
 dj_own_view_model(o, s) :- own_asg(o, x, r), (x = "model" ; x = "queryset"), unparen(r, e),
     (w = e ; dj_qs_root(e, w)), (sym_of(w, s) ; qn(w, s)).
-.decl dj_view_model(m: symbol, q: symbol, s: symbol)
+.decl dj_view_model(m: symbol, q: symbol, s: symbol) cross_file
 dj_view_model(m, q, s) :- class(m, q), dj_own_view_model(q, s).
 dj_view_model(m, q, s) :- class(m, q), anc(q, o), dj_own_view_model(o, s).
 // dj_own_clean_call(o, x): a method of class o calls `self.x()`, x a clean_… method.
-.decl dj_own_clean_call(o: symbol, x: symbol)
+.decl dj_own_clean_call(o: symbol, x: symbol) staged
 dj_own_clean_call(o, x) :- class_def(a, o), kind(k, "call"), field(k, "function", fn), attr_of(fn, s, x), prefix("clean_", x),
     text(s, "self"), nearest(k, a, "class_definition").
-.decl dj_anc_clean_call(m: symbol, q: symbol, x: symbol)
+.decl dj_anc_clean_call(m: symbol, q: symbol, x: symbol) cross_file
 dj_anc_clean_call(m, q, x) :- class(m, q), anc(q, o), dj_own_clean_call(o, x).
 
 // dj_model_class(m, q): class q of module m is a model (python/django's dj_model_at, by its symbol): a known base
@@ -511,12 +514,12 @@ dj_anc_clean_call(m, q, x) :- class(m, q), anc(q, o), dj_own_clean_call(o, x).
 // aside, where q is no query expression (a base under django.db.models' expressions, functions, aggregates or
 // lookups modules, or one of theirs as django.db.models exports it). A rule asks it of a class it knows by name alone,
 // a proven type among them, which no file names: so the verdict is handed on, not the classes it is made of.
-.decl dj_model_class(m: symbol, q: symbol)
+.decl dj_model_class(m: symbol, q: symbol) cross_file
 dj_model_class(m, q) :- class(m, q), dj_model_base(q).
 dj_model_class(m, q) :- ancestor(m, q, b), dj_model_base(b).
 dj_model_class(m, q) :- member_call(m, q, x, f), x != "output_field", split_dot(f, fm, t), dj_field_module(fm),
     (suffix("Field", t) ; dj_relation_class(t)), !dj_expression_class(m, q).
-.decl dj_expression_class(m: symbol, q: symbol)
+.decl dj_expression_class(m: symbol, q: symbol) cross_file
 dj_expression_class(m, q) :- ancestor(m, q, b), (prefix("django.db.models.expressions.", b) ;
     prefix("django.db.models.functions.", b) ; prefix("django.db.models.aggregates.", b) ;
     prefix("django.db.models.lookups.", b) ; dj_expression_base(b)).

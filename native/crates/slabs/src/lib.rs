@@ -13,9 +13,8 @@
 //!   compaction. A recycled slab holds its last lease's bytes, so the block zeroes each room as it
 //!   hands it out; a new one reads zero.
 //! - **A batch reads its documents where they lie** (`DocTable::new`): it binds its first
-//!   document's slab at slot 0, its other slabs and its 16z cache after it (`DocTable::bound`), and
-//!   each view names its document's slot and offset (decision 0353 step 4, 0749): no address.
-//!   Nothing is copied between slabs.
+//!   document's slab, makes its other slabs resident, and reaches a document in another slab by the
+//!   slabs' GPU addresses (decision 0353 step 4, 0471). Nothing is copied between slabs.
 //! - **A resident document** is keyed by its tape's SHA-256 (the store's canonical hash, which
 //!   covers the format version). It holds, in one slab: its format 16 or 16z tape byte-identical to
 //!   its frame's content, and the source's UTF-8 bytes. Nothing per node is derived beside the tape
@@ -160,6 +159,12 @@ impl Slab {
         &self.buffer
     }
 
+    /// The reference of its byte `offset` (decision 0740): the block that holds it, its descriptor and the offset
+    /// from its base. `None` past 4 GiB of it.
+    pub fn place(&self, offset: usize) -> Option<u64> {
+        rerail_blocks::descriptor::of_address(self.host() as usize + offset)
+    }
+
     /// Its bytes as the host writes them.
     pub fn host(&self) -> *mut u8 {
         self.block.base_ptr()
@@ -169,7 +174,8 @@ impl Slab {
         self.block.reserved()
     }
 
-    /// A room of `bytes` at 16 bytes, zero, or `None` when the slab cannot hold it.
+    /// A room of `bytes` at 16 bytes (as the slab's memory holds it: its holder writes it), or `None` when the slab
+    /// cannot hold it.
     fn room(&self, bytes: usize) -> Option<usize> {
         self.block.try_alloc(bytes, ALIGN)
     }
@@ -219,6 +225,15 @@ impl Resident {
         // SAFETY: admission wrote these bytes before publishing the document, and nothing writes
         // them again: a slab is append-only and the document's range is its own.
         unsafe { std::slice::from_raw_parts(slab.host().add(offset), length) }
+    }
+
+    /// Its source's bytes, read at its view's reference (decision 0740) through the host's table.
+    pub fn source_bytes(&self) -> &[u8] {
+        let (d, off) = rerail_blocks::descriptor::split(self.view.source_place());
+        let at = rerail_blocks::descriptor::host_base(d) as usize + off as usize;
+        // SAFETY: the reference names the source's room, which the document holds (`slab`, `source`), written before
+        // the document was published and never again.
+        unsafe { std::slice::from_raw_parts(at as *const u8, self.view.source_len as usize) }
     }
 
 
@@ -273,32 +288,43 @@ pub fn source_slabs(sources: &[Arc<ResidentSource>]) -> Option<(Vec<Arc<Slab>>, 
 /// batch's numbering, and the one block they are in (decision 0289 §4), `None` for no documents.
 pub struct DocTable {
     pub views: Vec<DocView>,
-    /// The block the batch binds at slot 0: its first document's slab.
+    /// Its first document's slab.
     pub block: Option<Arc<Slab>>,
-    /// The batch's other slabs, bound after the block as slots 1, 2, ... (decision 0749, `bound`).
+    /// The batch's other slabs. Its kernels make every slab resident (`use_resource`), the block's too, and read
+    /// each document through `bases`.
     pub slabs: Vec<Arc<Slab>>,
+    /// The batch's table of bases (decision 0740), which its kernels bind where they read documents (their `chunk`):
+    /// word `d` is the device's base of descriptor `d`'s block, written for the blocks its views name (a document's
+    /// tape and its source, each a reference). The rest is a lease's bytes no read reaches, never zeroed. A lease of
+    /// the pool (0487): the work that binds it holds it, and it goes back to the pool when the batch goes and that
+    /// work is done.
+    pub bases: Option<rerail_accel::gpu::shared::Pooled>,
     pub nodes: usize,
     /// The documents, held for the batch's life.
     pub documents: Vec<Arc<Resident>>,
     /// The cache the batch's 16z documents' reads decode their blocks into (decision 0353 step 4b, `view::cache`),
     /// which each of their views names: none where no tape is 16z. A kernel that reads them makes it resident to
-    /// be read and written, and its batch is refused where its failures rose (`cache_failed`).
-    pub cache: Option<rerail_device::device::Buffer>,
+    /// be read and written, and its batch is refused where its failures rose (`cache_failed`). The batch's own, for
+    /// its life alone: a lease of the pool (0487), held past the batch's drop only by work still queued that binds it,
+    /// then back in the pool.
+    pub cache: Option<rerail_accel::gpu::shared::Pooled>,
 }
 
 impl Drop for DocTable {
     /// Its cache's counts go to the profile (`zcache.*`), its batch done.
     fn drop(&mut self) {
         if let Some(cache) = &self.cache {
-            zcache_report(cache);
+            zcache_report(cache.device_buffer());
         }
     }
 }
 
-/// A cache for `views`' 16z documents, made on the device, bound by the batch at slot `slot` (decision 0749): each
-/// 16z view names that slot (`side[0]`), its entry size and its reads checked (shared). `Some(None)` where no view is
-/// 16z; `None` where there is no device to make it on. Its shape goes to the profile (`zcache.*`).
-pub fn zcache_for(views: &mut [DocView], slot: u32) -> Option<Option<rerail_device::device::Buffer>> {
+/// A cache for `views`' 16z documents, made on the device, each view pointed at it: its address less the view's
+/// document's (`base` + its `at`: where a kernel's reads take the document), its entry size, its reads checked
+/// (shared). `Some(None)` where no view is 16z; `None` where there is no device to make it on, and then no view may
+/// be read (a 16z view's cache would be its tape's own bytes): OpenCL 1.2's kernels follow no address a buffer
+/// holds. Its shape goes to the profile (`zcache.*`).
+pub fn zcache_for(views: &mut [DocView], base: impl Fn(&DocView) -> Option<u64>) -> Option<Option<rerail_accel::gpu::shared::Pooled>> {
     use rerail_clif::view::{F16Z_BLOCK, F16Z_FORMAT};
     let z: Vec<usize> = (0..views.len()).filter(|&i| views[i].format == F16Z_FORMAT).collect();
     if z.is_empty() {
@@ -307,13 +333,17 @@ pub fn zcache_for(views: &mut [DocView], slot: u32) -> Option<Option<rerail_devi
     let blocks = z.iter().map(|&i| (views[i].nodes as usize).div_ceil(F16Z_BLOCK as usize)).sum();
     let entry = z.iter().map(|&i| views[i].columns[3] as usize).max().unwrap_or(0);
     let spec = rerail_clif::view::cache::Spec::configured(blocks, entry);
-    let device = crate::device().ok()?;
-    let cache = rerail_device::device::alloc_uninitialized_array_sync::<u8>(device, spec.bytes());
-    // SAFETY: the buffer's bytes, shared with the host, read by no kernel yet.
-    spec.init(unsafe { std::slice::from_raw_parts_mut(cache.contents().cast::<u8>(), spec.bytes()) }).expect("a cache's buffer of its size");
+    crate::device().ok()?;
+    // A lease of the pool (0487): its own ledger, so a kernel that binds it holds it, and it goes back when the batch
+    // and that work are done. Its bytes are an earlier lease's; `init` writes every word the cache reads first.
+    let cache = rerail_accel::gpu::shared::lease(spec.bytes()).ok()?;
+    let address = cache.device_buffer().device_address()?;
+    // SAFETY: the lease's bytes (at least `spec.bytes()`), shared with the host, read by no kernel yet.
+    spec.init(unsafe { std::slice::from_raw_parts_mut(cache.host(), spec.bytes()) }).expect("a cache's buffer of its size");
     for &i in &z {
+        let rel = address.wrapping_sub(base(&views[i])?) as i64;
         let v = &mut views[i];
-        (v.side[0], v.side[1]) = (slot, 0);
+        (v.side[0], v.side[1]) = (rel as u32, (rel >> 32) as u32);
         (v.columns[3], v.columns[4]) = (spec.entry_bytes() as u32, 1);
     }
     rerail_prof::count("zcache.batches", 1);
@@ -347,6 +377,22 @@ fn zcache_counts(cache: &rerail_device::device::Buffer) -> rerail_clif::view::ca
 pub const MAX_SLABS: usize = 4;
 
 impl DocTable {
+    /// Every slab its documents lie in, the first one's (`block`) first: what its kernels make resident, each read
+    /// through `bases`.
+    pub fn reads(&self) -> impl Iterator<Item = &Arc<Slab>> {
+        self.block.iter().chain(&self.slabs)
+    }
+
+    /// The table its kernels bind where they read documents (their `chunk`, decision 0740). `None` for no documents.
+    pub fn chunk(&self) -> Option<&rerail_device::device::Buffer> {
+        self.bases.as_ref().map(|b| b.device_buffer())
+    }
+
+    /// Its 16z documents' cache (`cache`), which its kernels make resident to be read and written.
+    pub fn cache(&self) -> Option<&rerail_device::device::Buffer> {
+        self.cache.as_ref().map(|c| c.device_buffer())
+    }
+
     /// The format every view is in, or `None` for an empty or mixed batch: the label kernels are specialized to it
     /// (the reads' format test made a constant, t41).
     pub fn format(&self) -> Option<u32> {
@@ -354,11 +400,11 @@ impl DocTable {
         self.views.iter().all(|view| view.format == first).then_some(first)
     }
 
-    /// The table of `documents`, in order, read where they lie (decision 0749): the batch binds its slabs as slots,
-    /// the first document's (the block) at 0, its other slabs (a document's or its source's) after it in order, and
-    /// the 16z cache after them (`bound`). Each view names its document's slot and offset, its source's, and its
-    /// cache's slot: no address. Nothing is copied. `None` for a batch past the u32 numbering or past the slots a
-    /// launch binds (the wave splits it).
+    /// The table of `documents`, in order, read where they lie, in as many slabs as they are in (0471): each view names
+    /// its tape and source by reference, and the batch's table of bases (`bases`) gives each block's base on the
+    /// device. Nothing is copied. Before, a batch over several slabs was copied into one (`gather`); with the
+    /// residency full of tapes' homes that copy found no room, and each wave was halved until its files shared a slab
+    /// (0476's small label runs). `None` for a batch past the u32 numbering, or on a device that gives no addresses.
     pub fn new(documents: Vec<Arc<Resident>>) -> Option<Self> {
         let block = documents.first().map(|document| Arc::clone(&document.slab));
         let mut slabs: Vec<Arc<Slab>> = Vec::new();
@@ -367,32 +413,16 @@ impl DocTable {
                 slabs.push(Arc::clone(slab));
             }
         }
-        if 1 + slabs.len() + 1 > SLOTS {
-            return None;
-        }
-        let block_id = block.as_ref().map(|block| block.id);
-        let slot = |id: u64| -> u32 {
-            if Some(id) == block_id { 0 } else { 1 + slabs.iter().position(|s| s.id == id).expect("a slab of the batch") as u32 }
-        };
-        let cache_slot = 1 + slabs.len() as u32;
         let mut views = Vec::with_capacity(documents.len());
         let mut nodes = 0usize;
         let (mut source, mut lines) = (0usize, 0usize);
         for document in &documents {
-            let mut view = DocView {
+            let view = DocView {
                 node_base: u32::try_from(nodes).ok()?,
                 source_base: u32::try_from(source).ok()?,
                 line_base: u32::try_from(lines).ok()?,
                 ..document.view
             };
-            let own = slot(document.slab.id);
-            // A source in its own slab is at its offset there (`Resident::view`); else it lies after the document's
-            // first byte in the document's slab.
-            let (source_slot, source_at) = match &document.source {
-                Some(s) => (slot(s.id), u64::from(document.view.source)),
-                None => (own, (i64::from(document.view.at) + document.view.source_offset()) as u64),
-            };
-            view.set_place(own, document.view.at, source_slot, u32::try_from(source_at).ok()?, None);
             views.push(view);
             nodes += document.view.nodes as usize;
             source += document.view.source_len as usize;
@@ -400,21 +430,46 @@ impl DocTable {
         }
         u32::try_from(nodes).ok()?;
         u32::try_from(source).ok()?;
-        let cache = zcache_for(&mut views, cache_slot)?;
-        Some(Self { views, block, slabs, nodes, documents, cache })
-    }
-
-    /// The buffers the batch's launches bind as slots (`Launch::slabs`, `<ukl/slabs.h>`), in slot order: the block,
-    /// the other slabs, the 16z cache.
-    pub fn bound(&self) -> Vec<rerail_device::device::Buffer> {
-        let mut out: Vec<_> = self.block.iter().chain(&self.slabs).map(|s| s.device_buffer().clone()).collect();
-        out.extend(self.cache.clone());
-        out
+        let bases = bases_of(&documents)?;
+        // A document's first byte on the device: its block's word, and its offset there.
+        let at = |v: &DocView| bases.as_ref().map(|(_, words)| words.iter().find(|w| w.0 == v.at_high).map_or(0, |w| w.1).wrapping_add(u64::from(v.at)));
+        let cache = zcache_for(&mut views, at)?;
+        let bases = bases.map(|(b, _)| b);
+        Some(Self { views, block, slabs, nodes, documents, cache, bases })
     }
 }
 
-/// The slots a launch binds (`UKL_SLAB_SLOTS`, `rerail_blocks::SlabRef::SLOTS`).
-pub const SLOTS: usize = 8;
+/// The table of bases of `documents`' blocks (decision 0740): word `d` for each descriptor their views name, the
+/// device's base of its block (its slab's device address, plus where the block lies in the slab: a tape's home may
+/// be a block of its own inside it), and those words. `Some(None)` for no documents; `None` where the device gives
+/// no addresses.
+pub fn bases_of(documents: &[Arc<Resident>]) -> Option<Option<(rerail_accel::gpu::shared::Pooled, Vec<(u32, u64)>)>> {
+    if documents.is_empty() {
+        return Some(None);
+    }
+    let mut words: Vec<(u32, u64)> = Vec::new();
+    for document in documents {
+        let places = [(document.view.at_high, &document.slab), (document.view.source_high, document.source.as_ref().unwrap_or(&document.slab))];
+        for (d, slab) in places {
+            if words.iter().any(|w| w.0 == d) {
+                continue;
+            }
+            let host = rerail_blocks::descriptor::host_base(d);
+            let within = host.checked_sub(slab.host() as u64).filter(|&o| o < slab.byte_length() as u64)?;
+            words.push((d, slab.device_buffer().device_address()?.wrapping_add(within)));
+        }
+    }
+    let top = words.iter().map(|w| w.0).max().unwrap_or(0) as usize;
+    device().ok()?;
+    // A lease of the pool (0487), held by the work that binds it and back in the pool after it: its bytes an earlier
+    // lease's, only the words the views name written.
+    let table = rerail_accel::gpu::shared::lease(8 * (top + 1)).ok()?;
+    for &(d, base) in &words {
+        // SAFETY: word `d` of the lease's `top + 1` or more, shared with the host; no kernel reads it yet.
+        unsafe { table.host().cast::<u64>().add(d as usize).write(base) };
+    }
+    Some(Some((table, words)))
+}
 
 struct SlabEntry {
     slab: Arc<Slab>,
@@ -498,7 +553,9 @@ impl State {
                 match Slab::lease(self.next_slab + 1, length) {
                     Ok(slab) => {
                         self.next_slab += 1;
-                        let offset = slab.room(bytes).ok_or(Error::BackendCapacity)?;
+                        let Some(offset) = slab.room(bytes) else {
+                            return Err(refused(&format!("a new slab of {} bytes holds no room of {bytes}", slab.byte_length())));
+                        };
                         self.slabs.push(SlabEntry { slab: Arc::new(slab), last_use: self.clock, tapes: false });
                         rerail_prof::count("residency.slabs", 1);
                         return Ok((self.slabs.len() - 1, offset));
@@ -567,8 +624,8 @@ fn source_room(len: usize) -> usize {
     aligned(len.max(1) + SOURCE_MARGIN)
 }
 
-/// Zero bytes past each source in its slab (a slab is mapped zeroed, and nothing else is written
-/// there): tier 2 reads its words in place, a window past the file's end reading zeros, as the
+/// Zero bytes past each source in its slab, written with its bytes (a recycled slab holds an earlier
+/// user's): tier 2 reads its words in place, a window past the file's end reading zeros, as the
 /// batch's layout (`block_native::BACK`).
 pub const SOURCE_MARGIN: usize = 256;
 
@@ -606,8 +663,12 @@ pub fn admit_sources_digested(files: &[&[u8]], digests: &[[u8; 32]]) -> Result<V
         let room = source_room(bytes.len());
         let (at, offset) = state.room(room, &keep)?;
         let entry = &mut state.slabs[at];
-        // SAFETY: `room` gave this range to this source alone, inside the slab's mapping.
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), entry.slab.host().add(offset), bytes.len()) };
+        // SAFETY: `room` gave this range to this source alone, inside the slab's mapping: its bytes, then the zeros its
+        // readers' window reads past them (`SOURCE_MARGIN`), up to the room's end.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), entry.slab.host().add(offset), bytes.len());
+            std::ptr::write_bytes(entry.slab.host().add(offset + bytes.len()), 0, room - bytes.len());
+        }
         entry.last_use = clock;
         let slab = Arc::clone(&entry.slab);
         keep.push(slab.id);
@@ -853,9 +914,9 @@ mod tests {
     use super::*;
 
     /// The residency's slabs are the pool's: one evicted goes back to it whole, and the next slab leased of its class is
-    /// that buffer, its rooms zeroed though it holds the last lease's bytes.
+    /// that buffer, holding the last lease's bytes: a source placed there writes its margin's zeros with it.
     #[test]
-    fn an_evicted_slab_is_recycled_and_its_rooms_read_zero() {
+    fn an_evicted_slab_is_recycled_and_a_source_writes_its_margin() {
         if crate::device().is_err() {
             return;
         }
@@ -871,14 +932,15 @@ mod tests {
         drop(first);
         assert!(evict(), "the residency's slab retired");
         assert_eq!(held().sources, 0);
-        // A smaller source, of the same class: the buffer comes back, dirty, and its room reads zero past the bytes.
+        // A smaller source, of the same class: the buffer comes back, dirty, and its margin past the bytes is written
+        // zero with them.
         let small = vec![0x11_u8; SLAB_BYTES + (1 << 19)];
         let again = admit_sources(&[&small]).unwrap();
         assert_eq!(again[0].slab.device_buffer().device_address(), address, "the evicted slab's buffer served the next lease");
         assert_eq!(again[0].bytes(), &small[..]);
-        // SAFETY: the room's margin, inside the slab, written by no one but the zeroing.
+        // SAFETY: the room's margin, inside the slab, written with the source.
         let margin = unsafe { std::slice::from_raw_parts(again[0].slab.host().add(again[0].offset + small.len()), SOURCE_MARGIN) };
-        assert!(margin.iter().all(|&b| b == 0), "a room in a recycled slab is zero");
+        assert!(margin.iter().all(|&b| b == 0), "a source's margin in a recycled slab is zero");
         drop(again);
         clear();
     }

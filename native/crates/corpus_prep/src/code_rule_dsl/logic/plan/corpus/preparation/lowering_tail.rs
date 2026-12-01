@@ -8,7 +8,7 @@ use rerail_blocks::vector::Vector;
 use crate::code_rule_dsl::logic::plan::body::{Body, VarSet, lit_vars};
 use crate::code_rule_dsl::logic::program_image::build::T;
 use crate::code_rule_dsl::logic::program_image::manager::{Cx, ProgramPass, ProgramW};
-use crate::code_rule_dsl::logic::program_image::{Lit as L, RuleId, Slot, TermRef, Version};
+use crate::code_rule_dsl::logic::program_image::{AtomId, Lit as L, RuleId, Slot, TermRef, Version};
 use crate::code_rule_dsl::logic::program_image::fields::{FieldsMut, ProgramFields};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -154,6 +154,7 @@ pub struct LiteralsOnce;
 
 impl ProgramPass for LiteralsOnce {
     const NAME: &'static str = "each literal of a body once";
+    const LOCAL: bool = true;
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         let v = cx.v();
         let mut once: BTreeMap<RuleId, Vector<u32>> = BTreeMap::new();
@@ -192,6 +193,7 @@ pub struct DropSelfRules;
 
 impl ProgramPass for DropSelfRules {
     const NAME: &'static str = "drop the rules that are their own body";
+    const LOCAL: bool = true;
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         let v = cx.v();
         let args = |r: crate::code_rule_dsl::logic::program_image::RuleRef<'_>, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>| a.args().map(|t| v.show_term(r, t)).collect::<Vec<_>>();
@@ -214,6 +216,7 @@ pub struct FactsOnce;
 
 impl ProgramPass for FactsOnce {
     const NAME: &'static str = "each fact once";
+    const LOCAL: bool = true;
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         let v: &Version = cx.v();
         let mut once = Vec::new();
@@ -249,6 +252,7 @@ pub struct Unit;
 
 impl ProgramPass for Unit {
     const NAME: &'static str = "a rule reading no relation reads the unit";
+    const LOCAL: bool = true;
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         const UNIT: &str = "rr_unit";
         let v = cx.v();
@@ -327,7 +331,7 @@ impl AggregateDemand {
     /// Item `i`'s places: its variables at a `node`, `loc` or `span` column or a document's column
     /// (`front::document_column`), a nearest's two nodes, a placed demand's place columns.
     fn places(v: &Version, p: &Placement, i: Item) -> VarSet {
-        let place = |ty: &str| matches!(ty, "node" | "loc" | "span");
+        let place = |ty: &str| matches!(ty, "node" | "place");
         let mut out = VarSet::new();
         match i {
             Item::Placed(r) => {
@@ -625,7 +629,7 @@ impl ProgramPass for AggregateDemand {
                         crate::code_rule_dsl::logic::plan::body::term_vars(t, &mut keys);
                     }
                     // Every key a place: the demand is a node's, its guards joined through places.
-                    let by_place = v.columns_of(name).is_some_and(|cols| positions.iter().all(|&k| cols.get(k).is_some_and(|(_, ty)| matches!(ty.as_str(), "node" | "loc" | "span"))));
+                    let by_place = v.columns_of(name).is_some_and(|cols| positions.iter().all(|&k| cols.get(k).is_some_and(|(_, ty)| matches!(ty.as_str(), "node" | "place"))));
                     let Some(body) = guards(v, &p, r, &items, name, &keys, by_place, &deps, &reach) else {
                         refused = true;
                         break 'readers;
@@ -750,237 +754,6 @@ fn declare_placed(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_
     for (d, cols) in &p.decls {
         let pairs: Vec<(&str, &str)> = cols.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
         b.fields().declare(d, &pairs);
-    }
-}
-
-/// Rules that order nodes, under node ids per definition (decision 0094 §2). An id follows preorder only inside its
-/// granule, so a comparison of two nodes (`b < n`: a binding before a use) and a `min`/`max` over nodes read the
-/// nodes' preorder keys instead (`node_order`): the order preorder ids gave, so the rule means what it did.
-/// - `x < y`, both nodes: `kx = @rr_node_order(x), ky = @rr_node_order(y), kx < ky` (`<=`, `>`, `>=` likewise):
-///   each node's key read off the tape where its batch holds it, as `node_order`'s `k` is, not two joins with
-///   `node_order` (t57 §8, E2);
-/// - `v = max x : { r(…x…) }`, `x` a node: `kv = max k : { r_ord(…, _, k) }, r_ord(…, v, kv)`, where
-///   `r_ord(…, x, k) :- r(…x…), node_order(x, k)`: a helper `rr_ordered<k>`, written after the program's rules.
-///   `v` is the aggregated row's own node, read back from the helper at the key, not `node_order(v, kv)`: the key
-///   names one node (decision 0121's keys hold the document), but the split cannot see a document in a number, and
-///   took that rule for a join of two documents (decision 0652). The helper's row holds the group and its node
-///   together, as the aggregated atom did. Its columns bound only inside the aggregate are `_` there.
-///
-/// A variable is a node when a column it fills is declared `node`: in the head or any atom of the body. Fresh
-/// variables are numbered over the program in rule order.
-pub struct OrderNodes;
-
-/// The node read of a node's preorder key (`vtab::NODE_READS`).
-const NODE_ORDER_READ: &str = "rr_node_order";
-
-/// What a literal of a rule becomes.
-enum Ordered {
-    Keep(u32),
-    /// `x op y` over nodes: `kx = @rr_node_order(x), ky = @rr_node_order(y), kx op ky`.
-    Cmp { x: Slot, y: Slot, op: crate::code_rule_dsl::logic::program_image::CmpOp, k: usize },
-    /// `var = op o : { atom }` over a node `o`: `kv = op k : { helper(args, _, k) }, helper(args', var, kv)`, `args'`
-    /// the arguments bound outside the aggregate (`outer`), the others `_`.
-    Agg { lit: u32, var: Slot, o: Slot, op: crate::code_rule_dsl::logic::front::AggOp, k: usize, helper: usize, args: Vec<Slot>, outer: Vec<bool> },
-}
-
-impl ProgramPass for OrderNodes {
-    const NAME: &'static str = "order the nodes compared";
-    fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
-        use crate::code_rule_dsl::logic::front::AggOp;
-        use crate::code_rule_dsl::logic::program_image::{AggRef, AtomRef, CmpOp};
-        if !crate::code_rule_dsl::logic::front::orders_nodes() {
-            return Ok(());
-        }
-        let v = cx.v();
-        let typed = |a: AtomRef<'_>, nodes: &mut BTreeSet<Slot>| {
-            let cols = v.columns_of(v.rel_name(a.rel())).unwrap_or_default();
-            for (t, (_, ty)) in a.args().zip(&cols) {
-                if let TermRef::Var(s) = t
-                    && ty == "node"
-                {
-                    nodes.insert(s);
-                }
-            }
-        };
-        let op_of = |op: AggRef<'_>| match op {
-            AggRef::Min => Some(AggOp::Min),
-            AggRef::Max => Some(AggOp::Max),
-            _ => None,
-        };
-        let mut fresh = 0usize;
-        let mut helpers = 0usize;
-        let mut plans: BTreeMap<RuleId, Vec<Ordered>> = BTreeMap::new();
-        for r in v.rules() {
-            let mut nodes = BTreeSet::new();
-            typed(r.head(), &mut nodes);
-            for l in r.body() {
-                match l.view() {
-                    L::Atom(a) => typed(a, &mut nodes),
-                    L::Agg { atom, .. } => typed(atom, &mut nodes),
-                    L::Nearest { n, a, .. } => {
-                        nodes.insert(n);
-                        nodes.insert(a);
-                    }
-                    _ => {}
-                }
-            }
-            // A min or max over nodes is a node.
-            for l in r.body() {
-                if let L::Agg { var, op, over: Some(o), atom } = l.view()
-                    && op_of(op).is_some()
-                {
-                    let mut inner = BTreeSet::new();
-                    typed(atom, &mut inner);
-                    if inner.contains(&o) {
-                        nodes.insert(var);
-                    }
-                }
-            }
-            if nodes.is_empty() {
-                continue;
-            }
-            let mut plan = Vec::new();
-            let mut changed = false;
-            for l in r.body() {
-                match l.view() {
-                    L::Cmp { l: TermRef::Var(x), op, r: TermRef::Var(y) } if matches!(op, CmpOp::Lt | CmpOp::Le | CmpOp::Gt | CmpOp::Ge) && nodes.contains(&x) && nodes.contains(&y) => {
-                        plan.push(Ordered::Cmp { x, y, op, k: fresh });
-                        fresh += 2;
-                        changed = true;
-                    }
-                    L::Agg { var, op, over: Some(o), atom } if op_of(op).is_some() && {
-                        let mut inner = BTreeSet::new();
-                        typed(atom, &mut inner);
-                        inner.contains(&o)
-                    } =>
-                    {
-                        // The rows aggregated, each with its node's key: the atom's variables once each, but the node.
-                        let mut args: Vec<Slot> = Vec::new();
-                        for t in atom.args() {
-                            if let TermRef::Var(s) = t
-                                && s != o
-                                && !args.contains(&s)
-                            {
-                                args.push(s);
-                            }
-                        }
-                        // The arguments the rule binds outside the aggregate: its head's and its other literals'.
-                        let mut outside = crate::code_rule_dsl::logic::plan::body::VarSet::new();
-                        for t in r.head().args() {
-                            crate::code_rule_dsl::logic::plan::body::term_vars(t, &mut outside);
-                        }
-                        for other in r.body().filter(|x| x.node() != l.node()) {
-                            outside.extend(&lit_vars(other));
-                        }
-                        let outer = args.iter().map(|&s| outside.contains(s)).collect();
-                        plan.push(Ordered::Agg { lit: l.node(), var, o, op: op_of(op).expect("min or max"), k: fresh, helper: helpers, args, outer });
-                        fresh += 2;
-                        helpers += 1;
-                        changed = true;
-                    }
-                    _ => plan.push(Ordered::Keep(l.node())),
-                }
-            }
-            if changed {
-                plans.insert(r.id(), plan);
-            }
-        }
-        if plans.is_empty() {
-            return Ok(());
-        }
-        let node_order = crate::code_rule_dsl::logic::front::NODE_ORDER_REL;
-        let ord = |k: usize| format!("rr_ord{k}");
-        let input = std::sync::Arc::clone(w.input());
-        let mut declared: Vec<(String, Vec<(String, String)>)> = Vec::new();
-        // The helpers' declarations, in the order they are made.
-        let mut made: Vec<(RuleId, u32, usize, Vec<Slot>, usize)> = Vec::new();
-        for (id, plan) in &plans {
-            for o in plan {
-                if let Ordered::Agg { lit, k, helper, args, .. } = o {
-                    made.push((*id, *lit, *helper, args.clone(), *k));
-                }
-            }
-        }
-        made.sort_by_key(|m| m.2);
-        for (id, lit, helper, _, _) in &made {
-            let L::Agg { atom, over: Some(o), .. } = lit_at(&input, *id, *lit).view() else { return Err("an ordered aggregate".into()) };
-            let cols = input.columns_of(input.rel_name(atom.rel())).unwrap_or_default();
-            let mut seen: Vec<Slot> = Vec::new();
-            let mut decl: Vec<(String, String)> = Vec::new();
-            for (i, t) in atom.args().enumerate() {
-                if let TermRef::Var(s) = t
-                    && s != o
-                    && !seen.contains(&s)
-                {
-                    seen.push(s);
-                    decl.push((format!("c{i}"), cols.get(i).map_or_else(|| "int".to_owned(), |(_, ty)| ty.to_string())));
-                }
-            }
-            decl.push(("n".to_owned(), "node".to_owned()));
-            decl.push(("k".to_owned(), "int".to_owned()));
-            declared.push((format!("rr_ordered{helper}"), decl));
-        }
-        let names: Vec<String> = (0..helpers).map(|h| format!("rr_ordered{h}")).collect();
-        let b = w.derive()?;
-        for (rel, decl) in &declared {
-            let pairs: Vec<(&str, &str)> = decl.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
-            b.fields().declare(rel, &pairs);
-        }
-        // Declared as T's front end declares it (`front::tests::t_programs_match_t_front_end`): an ordered aggregate's
-        // helper reads it; a comparison reads the key in place (`@rr_node_order`), and an input no rule reads is
-        // never made.
-        b.fields().declare_absent(node_order, &[("n", "node"), ("k", "int")]);
-        b.fields().add_input(node_order);
-        use crate::code_rule_dsl::logic::program_image::build::t_of;
-        for r in input.rules() {
-            let Some(plan) = plans.get(&r.id()) else {
-                b.keep(&input, r);
-                continue;
-            };
-            let mut rb = b.rule().source(r.id()).head_from(&input, r, r.head());
-            for o in plan {
-                rb = match o {
-                    Ordered::Keep(n) => rb.lit(&input, r, lit_at(&input, r.id(), *n)),
-                    // Each node's key read where the node lies (`@rr_node_order`), then compared: no join. A key read
-                    // into a variable is a node read the split moves to the per-file part with its node (`push`), as
-                    // it moved `node_order`'s row: a position stays there (decision 0649).
-                    Ordered::Cmp { x, y, op, k } => {
-                        let (kx, ky) = (ord(*k), ord(k + 1));
-                        rb.cmp(T::Var(&kx), CmpOp::Eq, T::Call(NODE_ORDER_READ, vec![T::VarAtom(r.var(*x))]))
-                            .cmp(T::Var(&ky), CmpOp::Eq, T::Call(NODE_ORDER_READ, vec![T::VarAtom(r.var(*y))]))
-                            .cmp(T::Var(&kx), *op, T::Var(&ky))
-                    }
-                    Ordered::Agg { var, op, k, helper, args, outer, .. } => {
-                        let (kk, kv) = (ord(*k), ord(k + 1));
-                        let mut agg_args: Vec<T<'_>> = args.iter().map(|s| T::VarAtom(r.var(*s))).collect();
-                        agg_args.push(T::Wild);
-                        agg_args.push(T::Var(&kk));
-                        let mut at_args: Vec<T<'_>> = args.iter().zip(outer).map(|(s, &o)| if o { T::VarAtom(r.var(*s)) } else { T::Wild }).collect();
-                        at_args.push(T::VarAtom(r.var(*var)));
-                        at_args.push(T::Var(&kv));
-                        rb.agg(T::Var(&kv), op, Some(T::Var(&kk)), names[*helper].as_str(), &agg_args).atom(names[*helper].as_str(), &at_args)
-                    }
-                };
-            }
-            rb.finish()?;
-        }
-        // The helpers, after the program's rules: `rr_ordered<k>(args, k) :- atom, node_order(o, k)`.
-        for (id, lit, helper, args, k) in &made {
-            let r = input.rule(*id).expect("a rule of the input");
-            let L::Agg { atom, over: Some(o), .. } = lit_at(&input, *id, *lit).view() else { return Err("an ordered aggregate".into()) };
-            let kk = ord(*k);
-            let mut head_args: Vec<T<'_>> = args.iter().map(|s| T::VarAtom(r.var(*s))).collect();
-            head_args.push(T::VarAtom(r.var(o)));
-            head_args.push(T::Var(&kk));
-            let atom_args: Vec<T<'_>> = atom.args().map(|t| t_of(r, t)).collect();
-            b.rule()
-                .source(*id)
-                .head(names[*helper].as_str(), &head_args)
-                .atom_with(input.rel_name(atom.rel()), &atom_args, false, atom.gated())
-                .atom(node_order, &[T::VarAtom(r.var(o)), T::Var(&kk)])
-                .finish()?;
-        }
-        Ok(())
     }
 }
 
@@ -1231,6 +1004,7 @@ pub struct DeclareAxes;
 
 impl ProgramPass for DeclareAxes {
     const NAME: &'static str = "declare the tree axes read";
+    const LOCAL: bool = true;
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         let v = cx.v();
         let mut axes: Vec<&str> = Vec::new();
@@ -1285,6 +1059,7 @@ impl crate::code_rule_dsl::logic::program_image::build::Rewrite for Unit1<'_> {
 
 impl ProgramPass for BooleanRelations {
     const NAME: &'static str = "nullary relations as sets of the unit";
+    const LOCAL: bool = true;
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         let v: &Version = cx.v();
         let names: BTreeSet<String> = v.decls().into_iter().filter(|d| d.cols().next().is_none()).map(|d| v.text(d.name()).to_owned()).collect();
@@ -1322,6 +1097,7 @@ pub struct ScopeGlobs;
 
 impl ProgramPass for ScopeGlobs {
     const NAME: &'static str = "the scope's globs";
+    const LOCAL: bool = true;
     fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         use crate::code_rule_dsl::logic::rr::lower::{reads_tool_calls, scope_globs, scope_text_globs};
         let v = cx.v();
@@ -1359,6 +1135,8 @@ pub struct KindSets {
     /// The linked library of a module lowered in its scope (`rr::Library::version`): a set it reads has the library's
     /// kinds first (`kinds_of`).
     pub library: Option<std::sync::Arc<Version>>,
+    /// The rules that take out the sets no rule reads (`rr/kind-sets.rerail`, decision 0701 §5.1).
+    pub rules: fn() -> &'static super::rules_pass::RulesProgram,
 }
 
 /// The kinds of a unary relation of kinds: its facts, and the kinds of `s` for each rule `set(k) :- s(k)`, rules gone
@@ -1424,14 +1202,17 @@ impl ProgramPass for KindSets {
             let sets = format!("{:?}", library.kindset_map().unwrap_or_default());
             bytes.extend_from_slice(&crate::content_store::HashKey::sha256(sets.as_bytes()).sha256_bytes().unwrap_or_default());
         }
+        // The rules that take sets out.
+        bytes.extend_from_slice((self.rules)().text().as_bytes());
         bytes
     }
     fn run(&mut self, _cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         use crate::code_rule_dsl::logic::front::{Error, axis};
         let input = std::sync::Arc::clone(w.input());
         let v: &Version = &input;
-        // The fields' edit, staged (read through as it goes) and stated on the derivation at the end.
-        let mut head = crate::code_rule_dsl::logic::program_image::fields::Edit::on(&input);
+        // The step's edit, written as it goes and read through: its fields are stated on it directly. (They were
+        // staged on an edit of their own and copied onto it, row by row: python's library 87 µs a program.)
+        let b = w.on()?;
         let mut kindsets = v.kindset_map()?;
         let was_kindsets = kindsets.clone();
         let library = self.library.clone();
@@ -1444,37 +1225,28 @@ impl ProgramPass for KindSets {
                 continue;
             }
             // `members`.
-            match kinds_of(v, &head, library, &gone, &set, &mut BTreeSet::new()) {
+            match kinds_of(v, &b.fields(), library, &gone, &set, &mut BTreeSet::new()) {
                 Some(kinds) => drop(kindsets.insert(set, kinds)),
-                None if matches!(head.columns_of(&set).as_deref(), Some([(_, t)]) if matches!(t.as_str(), "sym" | "symbol")) => drop(derived.insert(set)),
+                None if matches!(b.fields().columns_of(&set).as_deref(), Some([(_, t)]) if matches!(t.as_str(), "sym" | "symbol")) => drop(derived.insert(set)),
                 None => return Err(Error::Syntax(format!("the kind set {set} is not a relation of kinds (one column of facts, or rules `{set}(k) :- s(k)` over such sets)")).to_string()),
             }
         }
-        // A set no rule reads is no relation of the program, to a fixed point.
+        // A set no rule reads but its own and those of sets taken out is no relation of the program: the rules of
+        // `rr/kind-sets.rerail` over the image's view (decision 0701 §5.1). A program that holds no kind set as a
+        // relation has none to take out and runs no rules, as the rules' own program does when it is lowered.
         let heads_of = |gone: &BTreeSet<String>, set: &str| v.rel(set).is_some_and(|rel| v.heads(rel).next().is_some()) && !gone.contains(set);
-        loop {
-            let unread: Vec<String> = kindsets
-                .keys()
-                .filter(|set| head.declares(set) || head.states_facts(set) || heads_of(&gone, set))
-                .filter(|set| {
-                    !v.rules().filter(|r| !gone.contains(v.rel_name(r.head().rel())) && v.rel_name(r.head().rel()) != set.as_str()).any(|r| {
-                        r.body().any(|l| matches!(l.view(), L::Atom(a) | L::Agg { atom: a, .. } if v.rel_name(a.rel()) == set.as_str()))
-                    })
-                })
-                .cloned()
-                .collect();
-            if unread.is_empty() {
-                break;
+        if kindsets.keys().any(|set| b.fields().declares(set) || b.fields().states_facts(set) || heads_of(&gone, set)) {
+            let rules = (self.rules)();
+            let sets: Vec<AtomId> = kindsets.keys().filter_map(|s| v.find(s)).collect();
+            let out = rules.run_on(&input, &sets, &["img_kindset_out", "img_undeclare", "img_drop_facts"])?;
+            let name = |row: &Vec<i64>| v.text(AtomId(row[0] as u32)).to_owned();
+            for row in &out[1] {
+                b.fields().undeclare(&name(row));
             }
-            for set in unread {
-                if head.states_facts(&set) {
-                    head.b.fields().drop_facts(&set);
-                }
-                if head.declares(&set) {
-                    head.b.fields().undeclare(&set);
-                }
-                gone.insert(set);
+            for row in &out[2] {
+                b.fields().drop_facts(&name(row));
             }
+            gone.extend(out[0].iter().map(name));
         }
         // `derived_axes`: each axis over a derived set read through a helper.
         let mut axes: BTreeMap<RuleId, Vec<AxisLit>> = BTreeMap::new();
@@ -1511,7 +1283,7 @@ impl ProgramPass for KindSets {
         // `base_relation_derived` for `child` and `node`, the rules gone left out.
         if !need.is_empty() {
             for rel in ["child", "node"] {
-                crate::code_rule_dsl::logic::rr::lower::base_relation_derived(&mut head.b.fields(), rel, heads_of(&gone, rel));
+                crate::code_rule_dsl::logic::rr::lower::base_relation_derived(&mut b.fields(), rel, heads_of(&gone, rel));
             }
         }
         // The helpers' rules, as `derived_axes` pushes them: a set's members once, then each helper's rules.
@@ -1519,8 +1291,8 @@ impl ProgramPass for KindSets {
         let mut made: Vec<(String, Vec<&'static str>, Body)> = Vec::new();
         for (set, helper) in &need {
             let member = format!("rr_in_{set}");
-            if !head.declares(&member) {
-                head.b.fields().declare(&member, &[("x", "node")]);
+            if !b.fields().declares(&member) {
+                b.fields().declare(&member, &[("x", "node")]);
                 made.push((member.clone(), vec!["x"], vec![("node".to_owned(), vec!["_", "x", "k", "_", "_"], false), (set.clone(), vec!["k"], false)]));
             }
             let rel = format!("rr_{helper}_{set}");
@@ -1535,28 +1307,29 @@ impl ProgramPass for KindSets {
                 _ => (vec!["a"], vec![vec![is("n", false), child("a", "n")], vec![me(vec!["p"]), child("a", "p")]]),
             };
             let pairs: Vec<(&str, &str)> = cols.iter().map(|c| (*c, "node")).collect();
-            head.b.fields().declare(&rel, &pairs);
+            b.fields().declare(&rel, &pairs);
             for body in bodies {
                 made.push((rel.clone(), cols.clone(), body));
             }
         }
         if kindsets != was_kindsets {
-            head.b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Kindsets(&kindsets));
+            b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::Kindsets(&kindsets));
         }
-        if gone.is_empty() && axes.is_empty() && made.is_empty() && head.b.is_empty() {
+        if gone.is_empty() && axes.is_empty() && made.is_empty() && b.is_empty() {
             return Ok(());
         }
-        let b = w.derive()?;
-        b.fields().state_fields_of(&head.b);
+        // An edit of the input, of what changed alone: the sets' rules taken out, each rule with an axis over a derived
+        // set written again in its place's stead, and the helpers' rules added. (A derivation copied every rule,
+        // declaration and fact of the program to take a few sets out: on python's library, 4.2 of the step's 10.2 ms.)
         use crate::code_rule_dsl::logic::program_image::build::t_of;
-        for r in input.rules() {
-            if gone.contains(input.rel_name(r.head().rel())) {
-                continue;
+        for set in &gone {
+            for r in input.rel(set).into_iter().flat_map(|rel| input.heads(rel)) {
+                b.remove(r.id());
             }
-            let Some(lits) = axes.get(&r.id()) else {
-                b.keep(&input, r);
-                continue;
-            };
+        }
+        for (&id, lits) in &axes {
+            let Some(r) = input.rule(id) else { return Err(format!("kind sets: rule {} of an axis is not the input's", id.0)) };
+            b.remove(id);
             let mut rb = b.rule().source(r.id()).head_from(&input, r, r.head());
             for l in r.body() {
                 rb = match lits.iter().find(|x| x.node == l.node()) {
@@ -1620,9 +1393,8 @@ impl ProgramPass for GrammarNames {
 
 /// The built-ins lowering writes out (`nearest`, `within`, …) and the core relations it rewrites where the program
 /// does not derive them (`rewritten`, its settings: `next_sibling`, `precedes`) are declared in `core.rerail` for the
-/// checker; they are no relations of the program. `within` stays declared where a rule reads it: the lowering made it
-/// the engine's relation (decision 0050); a program lowered without `core.rerail` (its own part, `parse_own`) still
-/// declares it.
+/// checker; they are no relations of the program. `within` is `WithinRead`'s: whether a rule reads it is the whole
+/// program's to say, and a module that states it may have its readers in another (decision 0639 §6a).
 pub struct BuiltinsOut {
     pub rewritten: Vec<String>,
 }
@@ -1632,11 +1404,9 @@ impl ProgramPass for BuiltinsOut {
     fn settings(&self) -> Vec<u8> {
         self.rewritten.join("\n").into_bytes()
     }
-    fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
+    fn run(&mut self, _cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
         use crate::code_rule_dsl::facts::vtab::syntax::WITHIN;
-        let v = cx.v();
-        let reads_within = v.rules().any(|r| r.body().any(|l| matches!(l.view(), L::Atom(a) if v.rel_name(a.rel()) == WITHIN)));
-        let out: Vec<&str> = crate::code_rule_dsl::logic::rr::lower::builtins(&self.rewritten).filter(|b| !(reads_within && *b == "within")).collect();
+        let out: Vec<&str> = crate::code_rule_dsl::logic::rr::lower::builtins(&self.rewritten).filter(|b| *b != WITHIN).collect();
         let head = w.on()?;
         for &b in &out {
             if head.declares(b) {
@@ -1646,9 +1416,37 @@ impl ProgramPass for BuiltinsOut {
         if out.iter().any(|b| head.input_names().iter().any(|i| i == b)) {
             head.fields().retain_inputs(|i| !out.contains(&i));
         }
+        Ok(())
+    }
+}
+
+/// `within` stays declared where a rule reads it: the lowering made it the engine's relation (decision 0050); a
+/// program lowered without `core.rerail` (its own part, `parse_own`) still declares it. Where no rule reads it, it is
+/// no relation of the program, as `BuiltinsOut`'s others are not. It reads every rule, so it runs on the program, after
+/// the modules' tails (decision 0639 §6a): a prelude states `within` an input, and its readers include it.
+pub struct WithinRead;
+
+impl ProgramPass for WithinRead {
+    const NAME: &'static str = "within read";
+    fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
+        use crate::code_rule_dsl::facts::vtab::syntax::WITHIN;
+        let v = cx.v();
+        let reads_within = v.rules().any(|r| r.body().any(|l| matches!(l.view(), L::Atom(a) if v.rel_name(a.rel()) == WITHIN)));
         if reads_within {
+            let head = w.on()?;
             head.fields().declare_absent(WITHIN, &[("n", "node"), ("a", "node")]);
             head.fields().add_input(WITHIN);
+            return Ok(());
+        }
+        let (declared, input) = (v.decl_of(WITHIN).is_some(), v.input_names().iter().any(|i| i == WITHIN));
+        if declared || input {
+            let head = w.on()?;
+            if declared {
+                head.fields().undeclare(WITHIN);
+            }
+            if input {
+                head.fields().retain_inputs(|i| i != WITHIN);
+            }
         }
         Ok(())
     }
@@ -1733,7 +1531,7 @@ impl ProgramPass for CoreDecls {
         vec![u8::from(self.docof_of_locs)]
     }
     fn run(&mut self, _cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
-        use crate::code_rule_dsl::logic::rr::lower::{core::declare_core, projection_at, projections, write_projection};
+        use crate::code_rule_dsl::logic::rr::lower::{core::declare_core, projections, write_projection};
         let input = std::sync::Arc::clone(w.input());
         let v: &Version = &input;
         // The fields' edit, staged and stated on the edit or the derivation at the end.
@@ -1756,26 +1554,13 @@ impl ProgramPass for CoreDecls {
             }
             return Ok(());
         }
-        // The program's order, the projections inserted where the tree inserts them.
-        enum Item<'r> {
-            Old(crate::code_rule_dsl::logic::program_image::RuleRef<'r>),
-            New(&'static str),
-        }
-        let mut order: Vec<Item<'_>> = input.rules().map(Item::Old).collect();
-        for rel in made {
-            let first = order.first().map(|x| match x {
-                Item::Old(r) => input.rel_name(r.head().rel()),
-                Item::New(r) => r,
-            });
-            order.insert(projection_at(rel, first), Item::New(rel));
-        }
-        let b = w.derive()?;
+        // An edit of the input: the projections' rules added. (A derivation copied every rule of the program to put
+        // them where the tree puts them, an order no reader reads; it was a new base, so a program linked on its
+        // library's union was no longer one, and nothing kept with the library was found from it.)
+        let b = w.on()?;
         b.fields().state_fields_of(&head.b);
-        for x in order {
-            match x {
-                Item::Old(r) => drop(b.keep(&input, r)),
-                Item::New(rel) => drop(write_projection(b, rel)?),
-            }
+        for rel in made {
+            write_projection(b, rel)?;
         }
         Ok(())
     }
@@ -1974,3 +1759,162 @@ impl ProgramPass for Declared {
 }
 
 // cratify: `tests` is rerail-logic's (it mounts it: it reads the language, `rr::parse_version`, or the corpus's root)
+
+/// Each place read by its value's type (decision 0724 step 3): a line's, a match's and a token's text, document, line
+/// and column are base relations of their own (`facts::core::TYPED_READS`), read over that type alone, as a node's
+/// `text`, `docof`, `line`, `end_line` and `col` are over nodes. The lowering, and a pass after it, write a read by its
+/// node name (core.rerail's `line_text(l, s)` is `text(l, s)` there); this pass writes it by its value's.
+///
+/// A variable's type is what makes its value: a `source` or `src_line` line, a regex's match (`rx_span`,
+/// `matchall_<k>`, `matchgroup_<k>`), a token read's token (`first_token`, `last_token`, `token_before`,
+/// `token_after`, a typed read of a token), and a derived relation's column the type its rules' heads put in it, to a
+/// fixpoint. A value no maker types is a node; one two makers type alike, either; one of two types (a column that holds
+/// both, which the type check refuses in a rule) keeps the node's name.
+pub struct TypedReads;
+
+/// The type the value in column `c` of an atom of `rel` (of `arity` columns) is, where `rel` makes it. The built-ins
+/// `match_all("re", sp, m)` and `match_group("re", sp, m, g, gsp)` make matches as the relations the text pass writes
+/// them as (`matchall_<k>`, `matchgroup_<k>`) do, which it does after this pass.
+fn made_type(rel: &str, c: usize, arity: usize) -> Option<crate::code_rule_dsl::facts::core::PlaceType> {
+    use crate::code_rule_dsl::facts::core::{PlaceType as P, typed};
+    use crate::code_rule_dsl::logic::strings::{GROUPS, MATCHES};
+    if let Some((ty, node)) = typed(rel) {
+        return match c {
+            0 => Some(ty),
+            1 if matches!(node, "token_before" | "token_after") => Some(P::Token),
+            _ => None,
+        };
+    }
+    match (rel, c) {
+        ("source", 1) | ("src_line", 2) => Some(P::Line),
+        ("rx_span", 4) => Some(P::Match),
+        ("match_all", 2) if arity == 3 => Some(P::Match),
+        ("match_group", 2 | 4) if arity == 5 => Some(P::Match),
+        ("first_token" | "last_token" | "token_before" | "token_after", 1) => Some(P::Token),
+        _ if rel.starts_with(MATCHES) && c == 1 => Some(P::Match),
+        _ if rel.starts_with(GROUPS) && (c == 1 || c == 3) => Some(P::Match),
+        _ => None,
+    }
+}
+
+/// The types of rule `r`'s variables, by slot: what each positive atom of its body (an aggregate's too) makes of it, as
+/// `made_type` and the derived relations' column types `columns` say.
+fn var_types(
+    v: &Version,
+    r: crate::code_rule_dsl::logic::program_image::RuleRef<'_>,
+    columns: &BTreeMap<(String, usize), BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
+) -> BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>> {
+    let mut out: BTreeMap<Slot, BTreeSet<_>> = BTreeMap::new();
+    for l in r.body() {
+        let a = match l.view() {
+            L::Atom(a) | L::Agg { atom: a, .. } if !a.neg() => a,
+            _ => continue,
+        };
+        let rel = v.rel_name(a.rel());
+        for (c, t) in a.args().enumerate() {
+            let TermRef::Var(s) = t else { continue };
+            if let Some(ty) = made_type(rel, c, a.arity()) {
+                out.entry(s).or_default().insert(ty);
+            } else if let Some(tys) = columns.get(&(rel.to_owned(), c)) {
+                out.entry(s).or_default().extend(tys.iter().copied());
+            }
+        }
+    }
+    out
+}
+
+/// Writes each place read of a rule by its subject's type (`TypedReads`).
+struct Retyped<'a> {
+    v: &'a Version,
+    columns: &'a BTreeMap<(String, usize), BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
+    types: BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
+}
+
+/// The read atom `a` is written by, where its subject's type has a read of its own; `types` its rule's variables'.
+fn retyped(
+    v: &Version,
+    a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>,
+    types: &BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
+) -> Option<&'static str> {
+    use crate::code_rule_dsl::facts::core::{PlaceType as P, counterpart, typed_read};
+    let node = counterpart(v.rel_name(a.rel()));
+    typed_read(P::Node, node)?;
+    let Some(TermRef::Var(s)) = a.args().next() else { return None };
+    let tys = types.get(&s)?;
+    let [ty] = tys.iter().copied().collect::<Vec<_>>()[..] else { return None };
+    typed_read(ty, node).filter(|r| *r != v.rel_name(a.rel()))
+}
+
+impl crate::code_rule_dsl::logic::program_image::build::Rewrite for Retyped<'_> {
+    fn begin(&mut self, r: crate::code_rule_dsl::logic::program_image::RuleRef<'_>) -> bool {
+        self.types = var_types(self.v, r, self.columns);
+        r.body().any(|l| matches!(l.view(), L::Atom(a) | L::Agg { atom: a, .. } if retyped(self.v, a, &self.types).is_some()))
+    }
+    fn atom_as(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>) -> Option<(String, bool, bool)> {
+        retyped(self.v, a, &self.types).map(|r| (r.to_owned(), a.neg(), a.gated()))
+    }
+}
+
+impl ProgramPass for TypedReads {
+    const NAME: &'static str = "each place read by its value's type";
+    fn run(&mut self, cx: &Cx<'_>, w: &mut ProgramW<'_>) -> Result<(), String> {
+        let v: &Version = cx.v();
+        // The derived relations' column types, to a fixpoint (each round only adds; a column holds at most four).
+        let mut columns: BTreeMap<(String, usize), BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>> = BTreeMap::new();
+        loop {
+            let mut changed = false;
+            for r in v.rules() {
+                let types = var_types(v, r, &columns);
+                let head = v.rel_name(r.head().rel()).to_owned();
+                for (c, t) in r.head().args().enumerate() {
+                    let TermRef::Var(s) = t else { continue };
+                    if let Some(tys) = types.get(&s) {
+                        let col = columns.entry((head.clone(), c)).or_default();
+                        let n = col.len();
+                        col.extend(tys.iter().copied());
+                        changed |= col.len() != n;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut reads: BTreeSet<&'static str> = BTreeSet::new();
+        for r in v.rules() {
+            let types = var_types(v, r, &columns);
+            for l in r.body() {
+                if let L::Atom(a) | L::Agg { atom: a, .. } = l.view()
+                    && let Some(read) = retyped(v, a, &types)
+                {
+                    reads.insert(read);
+                }
+            }
+        }
+        if reads.is_empty() {
+            return Ok(());
+        }
+        let input = std::sync::Arc::clone(w.input());
+        let mut inputs: Vec<String> = v.inputs().map(|a| v.text(a).to_owned()).collect();
+        let b = w.derive()?;
+        // Each typed read is declared as its node counterpart is, an input of the program.
+        for read in &reads {
+            let node = crate::code_rule_dsl::facts::core::counterpart(read);
+            let names = crate::code_rule_dsl::facts::core::input_columns(read).ok_or_else(|| format!("{read}: no columns"))?;
+            let types: Vec<String> = match v.decl_of(node) {
+                Some(d) => d.cols().map(|(_, t)| v.text(t).to_owned()).collect(),
+                None => names.iter().map(|_| "node".to_owned()).collect(),
+            };
+            let cols: Vec<(&str, &str)> = names.iter().copied().zip(types.iter().map(String::as_str)).collect();
+            if v.decl_of(read).is_none() {
+                b.fields().declare(read, &cols);
+            }
+            if !inputs.iter().any(|i| i == read) {
+                inputs.push((*read).to_owned());
+            }
+        }
+        b.fields().set_inputs(&inputs);
+        b.rewrite_all(&input, &mut Retyped { v: &input, columns: &columns, types: BTreeMap::new() })?;
+        Ok(())
+    }
+}

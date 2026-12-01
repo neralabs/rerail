@@ -42,32 +42,9 @@ impl Projected {
         if local == 0 {
             return None;
         }
-        match self.table().filter(|t| !t.whole()) {
-            Some(t) => Some(self.unit_on_granules(d, t, local)),
-            None => Some(self.unit_on_tree(d, local)),
-        }
+        Some(self.unit_on_tree(d, local))
     }
 
-    /// `unit_of` on the granule table: the node's granule, or the one around it where the node is the granule's start
-    /// or a wrapper start's child; then up the granules to the first a definition starts.
-    fn unit_on_granules(&self, d: &Dialect, t: &super::granules::Table, local: u32) -> u32 {
-        let x = self.node(local);
-        let Some(mut g) = t.granule_of(x) else { return 0 };
-        let (s, up) = t.start_up(g);
-        let s = self.local_of_node(s);
-        if s == local || (self.unit_flags(d, s) & WRAPPER != 0 && self.parent(local as usize) == s) {
-            let Some(up) = up else { return 0 };
-            g = up;
-        }
-        loop {
-            let (s, up) = t.start_up(g);
-            if let Some(u) = self.unit_at(d, self.local_of_node(s)) {
-                return u;
-            }
-            let Some(up) = up else { return 0 };
-            g = up;
-        }
-    }
 
     /// `unit_of` climbed on the tree: the first strict ancestor that roots a unit, past a wrapper whose own child the
     /// node is.

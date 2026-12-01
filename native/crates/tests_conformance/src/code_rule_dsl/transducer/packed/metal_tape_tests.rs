@@ -25,13 +25,11 @@ UKL_DEFINE_KERNEL(tape_tests, tape_conformance,
                   RWBUFFER, uint32_t, out,     "[count * 12]",
                   ROBUFFER, uint8_t,  chunk,   "[slab]",
                   ARGS,     Conformance, args, ,
-                  UKL_SLABS,
                   GID0,     uint32_t, g,       )
 {
  if(g>=args.count)return;
- UklSlabs bound=UKL_SLABS_BOUND;
- UKL_GLOBAL const uint8_t* s=doc_slab(bound,docs[nodeDoc[g]]);
- DocView d=DOC_VIEW(bound,docs[nodeDoc[g]]);
+ UKL_GLOBAL const uint8_t* s=chunk;
+ DocView d=docs[nodeDoc[g]];
  uint32_t i=g-d.node_base;
  UKL_GLOBAL uint32_t* o=out+g*12u;
  o[0]=tape_kind(s,d,i);o[1]=tape_field(s,d,i);o[2]=tape_flags(s,d,i);
@@ -108,16 +106,21 @@ fn the_device_reads_resident_tapes_as_the_packed_batch_records_them() {
     let node_doc = buffer_of(&node_doc).unwrap();
     let out = buffer_of(&vec![0u32; table.nodes * FIELDS]).unwrap();
     let mut q = ComputeQueue::new(&shared.queue);
-    launch(&q, program.function("tape_conformance").unwrap())
+    let mut run = launch(&q, program.function("tape_conformance").unwrap())
         .buffer("docs", &docs)
         .buffer("nodeDoc", &node_doc)
         .buffer("out", &out)
-        // The batch's one block (decision 0289 §4), read where it lies.
-        .buffer("chunk", table.block.as_ref().unwrap().device_buffer())
-        .value("args", &Conformance { count: table.nodes as u32, pad: 0 })
-        // Its slabs by slot, as its views name them (decision 0749).
-        .slabs(&table.bound().iter().collect::<Vec<_>>())
-        .run(&[table.nodes.div_ceil(64) as u64], &[64])
+        // The batch's table of its blocks' bases (decision 0740): each view's references resolve through it, to the
+        // slabs read where they lie, made resident.
+        .buffer("chunk", table.chunk().unwrap())
+        .value("args", &Conformance { count: table.nodes as u32, pad: 0 });
+    for slab in table.reads() {
+        run = run.uses_read(slab.device_buffer());
+    }
+    if let Some(cache) = table.cache() {
+        run = run.uses(cache);
+    }
+    run.run(&[table.nodes.div_ceil(64) as u64], &[64])
         .unwrap_or_else(|e| panic!("{e}"));
     q.flush().await_().unwrap();
     let read: Vec<u32> = read(&out, table.nodes * FIELDS);

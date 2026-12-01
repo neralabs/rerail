@@ -463,7 +463,9 @@ imp(m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text
 asked(m, x) :- imp(m, x).
 asked(m2, y) :- asked(m, x), k = @cat(m, x), forward(k, m2, y).
 .decl ask_in(p: symbol, x: symbol)
-ask_in(p, x) :- asked(m, x), doc(_, p, m).
+.decl module_path(m: symbol, p: symbol)
+module_path(m, p) :- doc(_, p, m).
+ask_in(p, x) :- asked(m, x), module_path(m, p).
 .decl q__ask_in(p: symbol, x: symbol)
 .decl answer(k: symbol, q: symbol)
 answer(@cat(m, x), @cat(m, t)) :- doc(d, p, m), q__ask_in(p, x), kind(f, "function_definition"), docof(f, d), field(f, "name", i), text(i, x), field(f, "parameters", ps), text(ps, t0), t = @cat(x, t0).
@@ -668,7 +670,9 @@ asked_at(p, @cat(m, x)) :- imp(p, m, x).
 .decl defn(m: symbol, x: symbol, t: symbol)
 defn(m, x, t) :- kind(f, "function_definition"), field(f, "name", i), text(i, x), field(f, "parameters", ps), text(ps, t), docof(f, d), doc(d, _, m).
 .decl resolved(k: symbol, q: symbol)
-resolved(k, q) :- asked_at(_, k), split_dot(k, m, x), imp(p2, m2, x), doc(_, p2, m), q = @cat(m2, x).
+.decl module_path(m: symbol, p: symbol)
+module_path(m, p) :- doc(_, p, m).
+resolved(k, q) :- asked_at(_, k), split_dot(k, m, x), imp(p2, m2, x), module_path(m, p2), q = @cat(m2, x).
 resolved(k, k) :- asked_at(_, k), split_dot(k, m, x), defn(m, x, _).
 .decl params(q: symbol, t: symbol)
 params(@cat(m, x), t) :- defn(m, x, t).
@@ -735,7 +739,9 @@ asked_at(p, @cat(m, x)) :- kind(s, "import_from_statement"), field(s, "module_na
 .decl asked(m: symbol, x: symbol)
 asked(m, x) :- kind(s, "import_from_statement"), field(s, "module_name", mn), text(mn, m), field(s, "name", nn), text(nn, x).
 .decl ask_in(p: symbol, x: symbol)
-ask_in(p, x) :- asked(m, x), doc(_, p, m).
+.decl module_path(m: symbol, p: symbol)
+module_path(m, p) :- doc(_, p, m).
+ask_in(p, x) :- asked(m, x), module_path(m, p).
 .decl q__ask_in(p: symbol, x: symbol)
 .decl defn(f: node, x: symbol)
 defn(f, x) :- kind(f, "function_definition"), field(f, "name", i), text(i, x).
@@ -751,8 +757,9 @@ resolved(k, q) :- answer(k, q).
 
     /// A later round's partial hits derive the rules that read the asks alone (decision 0705): the relations those
     /// read without reading an ask (`named`, a per-file relation made by three rules) are held in the file's entry
-    /// from round 1, so round 2's chunk of `m.py` runs `answer`'s rule and `resolved`'s (a union of `answer`'s rows,
-    /// per-file by decision 0680, located through `answer`'s twin), not `named`'s, `sig`'s and `defn`'s. Its
+    /// from round 1, so round 2's chunk of `m.py` runs `answer`'s rule and its copy `resolved`'s, not `named`'s, `sig`'s
+    /// and `defn`'s. Where the split relays `named` into `answer`'s located form, the cone stops at the export it
+    /// reads (`sig`), an entry's rows as well. Its
     /// constants are round 1's, not measured again (`phases::RoundsMeasured`).
     #[test]
     fn a_later_round_derives_only_the_rules_that_read_its_asks() {
@@ -763,7 +770,9 @@ resolved(k, q) :- answer(k, q).
         let q = report.phase_runs.iter().find(|r| r.name == "q").expect("q ran");
         assert_eq!(q.rounds.iter().map(|r| (r.asks, r.files - r.memo.0)).collect::<Vec<_>>(), [(1, 2), (1, 1)], "round 2 builds m.py alone");
         assert_eq!(q.rounds[0].partial_rules, 0, "round 1 has no partial hit");
-        assert_eq!(q.rounds[1].partial_rules, 2, "round 2's partial hit of m.py runs answer's rule and resolved's alone, named read from its entry");
+        // The rules that read the ask: `answer`'s and `resolved`'s (its copy), each at its located form (the split's
+        // `answer_at`, `resolved_at`); `named`, `sig` and `defn` are not among them.
+        assert_eq!(q.rounds[1].partial_rules, 2, "round 2's partial hit of m.py runs the rules that read the ask alone (answer's and resolved's), named read from its entry");
         assert_eq!((q.rounds[0].constants_measured, q.rounds[1].constants_measured), (1, 0), "round 2 reads its chunk's constants as round 1 measured them");
     }
 

@@ -1609,18 +1609,14 @@ fn expand_sized_once(unit: &Unit, lay: &Layout, sizes: &mut Sizes) -> Result<Exp
 /// caller runs it in halves.
 pub fn expand_batch(units: &[(&Unit, &Layout)], sizes: &mut [Sizes]) -> Result<Vec<Result<Expanded, Error>>, Error> {
     let n = units.len();
-    let Some(&(first, _)) = units.first() else { return Ok(Vec::new()) };
-    // Every unit's views from the first unit's slab, the one the command binds.
-    let members: Vec<Unit> = units.iter().map(|(u, _)| u.rebased(first)).collect::<Result<_, _>>()?;
-    let mut resident: Vec<std::sync::Arc<crate::slabs::Slab>> = Vec::new();
-    for m in &members {
-        for s in &m.slabs {
-            if !resident.iter().any(|r| r.id == s.id) {
-                resident.push(std::sync::Arc::clone(s));
-            }
-        }
+    if units.is_empty() {
+        return Ok(Vec::new());
     }
-    let mut runs: Vec<Runs<'_>> = members.iter().zip(units).zip(sizes.iter()).map(|((m, (_, l)), s)| Runs::new(m, l, s)).collect();
+    // The batch's one table of bases over every unit's documents (decision 0740), which the command binds, and every
+    // slab they lie in: each unit's views name their places by reference, the same in any batch.
+    let all = Unit::batch(&units.iter().map(|(u, _)| *u).collect::<Vec<_>>()).ok_or(Error::BackendCapacity)?;
+    let resident = all.slabs.clone();
+    let mut runs: Vec<Runs<'_>> = units.iter().zip(sizes.iter()).map(|((m, l), s)| Runs::new(m, l, s)).collect();
     let mut out: Vec<Option<Result<Expanded, Error>>> = (0..n).map(|_| None).collect();
     let mut stopped = 0;
     let (run, mut gpu) = (next_run(), 0f64);
@@ -1644,7 +1640,7 @@ pub fn expand_batch(units: &[(&Unit, &Layout)], sizes: &mut [Sizes]) -> Result<V
         arena.lease()?;
         let ran = {
             let refs: Vec<(&Front, &Lay)> = made.iter().map(|(_, m)| (&m.front, &m.l)).collect();
-            let data: &dyn crate::pp_arena::Bound = match members[0].data() {
+            let data: &dyn crate::pp_arena::Bound = match all.data() {
                 Some(b) => b,
                 None => &made[0].1.front.files,
             };
@@ -1668,7 +1664,7 @@ pub fn expand_batch(units: &[(&Unit, &Layout)], sizes: &mut [Sizes]) -> Result<V
                     by_end.sort_by_key(|s| std::cmp::Reverse(s.2));
                     eprintln!("UNITS {} units; the latest ends (unit: start..end us, phases, nodes):", spans.len());
                     for (k, a, b, p) in by_end.iter().take(6) {
-                        eprintln!("UNITS   unit {k}: {:.1}..{:.1}, {p} phases, nodes {}", (a - t0) as f64 / 1e3, (b - t0) as f64 / 1e3, members[*k].node_bound);
+                        eprintln!("UNITS   unit {k}: {:.1}..{:.1}, {p} phases, nodes {}", (a - t0) as f64 / 1e3, (b - t0) as f64 / 1e3, units[*k].0.node_bound);
                     }
                 }
                 for (k, m) in made {

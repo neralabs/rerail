@@ -157,14 +157,17 @@ impl FileLocal {
     /// placeless, and which read none of their own readers. Found to a fixed point: a relation no file-local rule reads
     /// once the others are staged is not staged.
     ///
-    /// `requests`: the program's requests and the relations their answers make (`corpus::world::answers`): answered
-    /// inside the program's fixpoint, by loads, so none is read by a stage, nor what they read.
-    pub fn staging(v: &std::sync::Arc<Version>, requests: &BTreeSet<String>) -> Result<Staging, String> {
+    /// `requests`: the program's requests and the relations their answers make (`corpus::world::answers`): asked and
+    /// answered inside the program's fixpoint (a guest's `parsed`, a document a load brings), so none is read by a
+    /// stage, nor what they read. `constants`: the relations the run folds before the program (`constants::fold`, decision
+    /// 0094 §6), a stage's own run among them: an answer read only through one of those (the Python version, by
+    /// `pyvenv.cfg`; the stubs' directories) is a fact by then, and what reads it may be staged (decision 0727).
+    pub fn staging(v: &std::sync::Arc<Version>, requests: &BTreeSet<String>, constants: &BTreeSet<String>) -> Result<Staging, String> {
         let d = crate::code_rule_dsl::logic::program_image::manager::analysis::<FieldsData>(v)?;
         let f = Fields::over(v, &d);
         let p = Program::of(v, f);
         let whole = p.split(None, None);
-        let (able, not_able) = p.stageable(&whole, requests);
+        let (able, not_able) = p.stageable(&whole, requests, constants);
         let comp = p.components();
         // A relation of names the split found cross-file, and why no stage takes it: its cause, for the report.
         let mut refused: BTreeMap<String, String> = not_able.into_iter().filter(|(r, _)| !whole.local.contains(r)).collect();
@@ -206,6 +209,21 @@ impl FileLocal {
                 // always ends.
                 let before = taken.len();
                 let crossings = split.crossings.clone();
+                // The staged relations a crossing rule reads itself first (`subclass`, read by `mro_method_sym`): one
+                // read further down (`py_version`, below `method_sym`'s symbols) joins nothing the crossing does. The
+                // loop asks again, and goes below only where none is read so.
+                let mut direct: Vec<(u32, u32)> = Vec::new();
+                for &c in &crossing {
+                    for &k in &p.rels.rules[c as usize] {
+                        direct.extend(p.rules[k].reads().map(|a| (a.rel().0, c)).filter(|(r, _)| taken.contains(r)));
+                    }
+                }
+                for (x, by) in direct {
+                    if taken.remove(&x) {
+                        let cause = crossings.get(p.name(by)).map_or("", |s| s.as_str());
+                        refused.insert(p.name(x).to_owned(), format!("not staged: {} would join documents undeclared ({cause})", p.name(by)));
+                    }
+                }
                 let mut unstage = |from: Vec<(u32, u32)>, taken: &mut BTreeSet<u32>| {
                     let mut seen: BTreeSet<u32> = BTreeSet::new();
                     let mut todo = from;
@@ -222,7 +240,9 @@ impl FileLocal {
                         }
                     }
                 };
-                unstage(crossing.iter().map(|&c| (c, c)).collect(), &mut taken);
+                if taken.len() == before {
+                    unstage(crossing.iter().map(|&c| (c, c)).collect(), &mut taken);
+                }
                 if taken.len() == before {
                     let readers: Vec<(u32, u32)> =
                         crossing.iter().flat_map(|&c| p.rels.reading[c as usize].iter().map(move |&k| (k, c))).map(|(k, c)| (p.rels.head[k], c)).collect();
@@ -502,7 +522,7 @@ impl<'v> Program<'v> {
     /// node, document key or path, nor a nullable one, and no covered view), of no node column, neither an output, native, a lattice, a test, nor moved or declared
     /// cross-file, whose rules and the rules below them read no position. A relation whose strongly connected
     /// component holds one not in `taken` reads one of its own readers: refused, a cycle.
-    fn stageable(&self, whole: &FileLocal, requests: &BTreeSet<String>) -> (BTreeSet<u32>, BTreeMap<String, String>) {
+    fn stageable(&self, whole: &FileLocal, requests: &BTreeSet<String>, constants: &BTreeSet<String>) -> (BTreeSet<u32>, BTreeMap<String, String>) {
         let rels = &self.rels;
         let n = rels.n;
         // Whether a relation's rules, or those below them, read a position: to their fixed point.
@@ -522,7 +542,7 @@ impl<'v> Program<'v> {
         let moved = |rel: &str| self.f.qualified(rel, super::CROSS_FILE) || self.f.qualified(rel, super::READ_LOCATED) || self.f.qualified(rel, super::MOVED_CROSS_FILE);
         // A request's cone and what a load answers (decision 0065 §2a) are the program's fixpoint's own: the documents a
         // load brings are read there, after any stage ran. A relation a request is derived from, or one derived from an
-        // answer, is not staged.
+        // answer other than through a folded constant, is not staged.
         let below = |from: Vec<u32>| -> Vec<bool> {
             let mut seen = vec![false; n];
             let mut todo = from;
@@ -568,11 +588,12 @@ impl<'v> Program<'v> {
                 }
             }
         }
+        // A folded constant is a fact before the program runs, whatever answers it read: what reads it is not answered.
         let mut answered: Vec<bool> = (0..n).map(|r| requests.contains(self.name(r as u32)) || self.f.produced(self.name(r as u32))).collect();
         loop {
             let mut changed = false;
             for r in 0..n {
-                if !answered[r] && rels.is_derived(r as u32) && rels.rules[r].iter().any(|&k| self.rules[k].reads().any(|a| answered[a.rel().0 as usize])) {
+                if !answered[r] && rels.is_derived(r as u32) && !constants.contains(self.name(r as u32)) && rels.rules[r].iter().any(|&k| self.rules[k].reads().any(|a| answered[a.rel().0 as usize])) {
                     answered[r] = true;
                     changed = true;
                 }
@@ -586,10 +607,11 @@ impl<'v> Program<'v> {
         for r in 0..n as u32 {
             let rel = self.name(r);
             let i = r as usize;
-            // A relation of names: what a stage could take, but for the reasons below.
+            // A relation of names: what a stage could take, but for the reasons below. One declared `staged` may hold
+            // document keys (decision 0729 rule 4): each file reads its rows as an input, joined with its own document.
             let names = rels.is_derived(r)
                 && !rels.rules[i].is_empty()
-                && whole.placing(rel).is_empty()
+                && (whole.placing(rel).is_empty() || self.f.qualified(rel, super::STAGED))
                 && !whole.nullable.contains_key(rel)
                 && !whole.covered.contains(rel)
                 && !whole.constants.contains(rel)
@@ -598,12 +620,15 @@ impl<'v> Program<'v> {
             if !names {
                 continue;
             }
-            let reason = if rels.output[i] || rels.test[i] || rels.functional[i] || !rels.candidate[i] || moved(rel) {
+            // Declared `cross_file staged` (decision 0729 rule 4): cross-file in its stage, an input to each file.
+            let declared = self.f.qualified(rel, super::STAGED) && self.f.qualified(rel, super::CROSS_FILE);
+            let reason = if rels.output[i] || rels.test[i] || rels.functional[i] || !rels.candidate[i] || (moved(rel) && !declared) {
                 Some("an output, a test, a function, native or lattice, or declared cross-file")
-            } else if positional[i] && self.f.columns(rel).is_some_and(|c| c.iter().any(|(_, t)| !matches!(*t, "sym" | "symbol"))) {
+            } else if positional[i] && self.f.columns(rel).is_some_and(|c| c.iter().any(|(_, t)| !matches!(*t, "sym" | "symbol" | "node_path"))) {
                 // A name found through positions (`qn`: a name's binding by where it is, in its own file) changes only
                 // with its file, as any per-file fact. A value that may be one (a number) would move with every edit
-                // above it.
+                // above it. A node path is a name too: its node's steps by field, kind and ordinal (decision 0722),
+                // not a place in the text; the writer spells its line when it writes.
                 Some("it reads positions, and a column may hold one")
             } else if crate::code_rule_dsl::logic::rr::lower::made_on_request(rel) {
                 Some("the on-request rewrite's (decision 0174)")
@@ -757,6 +782,11 @@ impl<'v> Program<'v> {
         let mut h = hasher();
         self.f.columns(self.name(r)).hash(&mut h);
         self.rels.output[r as usize].hash(&mut h);
+        // Its qualifiers, which place it as its rules do (`cross_file`, a move of `locate_all`'s, `read_located`): an
+        // edit of a qualifier alone (`MoveCrossFile`) is a change of the relation, its readers in the cone.
+        let mut words = self.f.qualifiers_of(self.name(r));
+        words.sort_unstable();
+        words.hash(&mut h);
         for &k in &self.rels.rules[r as usize] {
             h.write_u64(self.rules[k].hash());
         }
@@ -832,11 +862,14 @@ impl<'v> Program<'v> {
     /// document.
     fn base_locations(&self, rel: &str) -> Vector<usize> {
         // An undeclared one (a tree axis before lowering declares it) has none of its own, as the tree's.
-        let mut columns: Vector<usize> = self.f.columns(rel).unwrap_or_default().iter().enumerate().filter(|(_, (_, t))| *t == "node").map(|(i, _)| i).collect();
-        if let Some(column) = document_column(rel) {
+        // A line, a match and a token are locations as a node is (decision 0724 §3), and a typed read places as its
+        // node counterpart does (`match_document(m, d)` as `docof(n, d)`).
+        let mut columns: Vector<usize> = self.f.columns(rel).unwrap_or_default().iter().enumerate().filter(|(_, (_, t))| matches!(*t, "node" | "line" | "match" | "token" | "place")).map(|(i, _)| i).collect();
+        let node_read = crate::code_rule_dsl::facts::core::counterpart(rel);
+        if let Some(column) = document_column(node_read).filter(|c| !columns.contains(c)) {
             columns.push(column);
         }
-        if rel == "docof" && !columns.contains(&1) {
+        if node_read == "docof" && !columns.contains(&1) {
             columns.push(1);
         }
         // The tape's `tape(n, par, size, depth)` (the climbs' parent column, lower.rs `need_tape`) is declared over
@@ -1213,6 +1246,10 @@ impl<'v> Program<'v> {
                 }
             };
             let mut also: Vector<usize> = Vector::new();
+            // The rules reading a view that left the file-local part here (below), asked in the next round as a
+            // relation's that leaves by `failing` are: a covered reader skips its check this round, and is asked again
+            // only through them.
+            let mut left_here: Vector<usize> = Vector::new();
             let mut asked = asked;
             let anchoring = Anchoring { candidate: &cover_candidate, memo: Default::default() };
             let keyed = self.keyed(&local_now, &family_values, &placeless, &locs);
@@ -1240,6 +1277,7 @@ impl<'v> Program<'v> {
                         let whole: Vec<bool> = (0..n).map(|x| local_now[x] && !covered_now[x]).collect();
                         if rels.rules[r as usize].iter().any(|&k| !forms.get(k).one_document(r, rels, &placeless, &local_now, &filtering, &skip, &locs, &nulls, &whole, &keyed, &|root, x| self.root_held(self.rules[k], root, x, &placeless, &locs))) {
                             local_now[r as usize] = false;
+                            left_here.extend(rels.reading(r).iter().copied());
                             let filters_now: BTreeSet<String> = filters.iter().cloned().chain((0..n as u32).filter(|&x| skip[x as usize]).map(|x| self.name(x).to_owned())).collect();
                             let why = rels.rules[r as usize].iter().find_map(|&k| self.why_not_local(k, &local_now, &constants, &filters_now, &placing, &nullable, &whole, &keyed, &placeless, &locs));
                             causes.entry(self.name(r).to_owned()).or_insert_with(|| why.unwrap_or_else(|| "places more than one document".to_owned()));
@@ -1276,7 +1314,7 @@ impl<'v> Program<'v> {
                     return crossed.map(|x| (head, format!("reads cross-file {}", self.name(x))));
                 }
                 if forms.get(k).one_document(head, rels, &placeless, &local_now, &filtering, &skip, &locs, &nulls, &whole, &keyed, &|root, x| self.root_held(self.rules[k], root, x, &placeless, &locs)) {
-                    debug_assert!(explain(k, &local_now).is_none(), "the numbered check and the text's agree on {}", self.name(head));
+                    debug_assert!(explain(k, &local_now).is_none(), "the numbered check and the text's agree on {}: the text's finds {:?} in {}", self.name(head), explain(k, &local_now), self.v.show_rule(self.rules[k]));
                     return None;
                 }
                 let why = explain(k, &local_now);
@@ -1292,8 +1330,8 @@ impl<'v> Program<'v> {
                     rules.into_iter().filter(|&k| local_now[rels.head[k] as usize]).filter_map(check).collect()
                 }
             };
-            let mut next: Vector<usize> = Vector::new();
-            let mut left = false;
+            let mut left = !left_here.is_empty();
+            let mut next: Vector<usize> = left_here;
             for (r, why) in failing {
                 if std::mem::replace(&mut local_now[r as usize], false) {
                     next.extend(rels.reading(r));
@@ -1441,7 +1479,7 @@ impl<'v> Program<'v> {
         let union = |k: usize| {
             let documents: Vec<&Lit> = forms.get(k).lits.iter().filter(|l| match l {
                 Lit::Read { rel: x, unset, .. } => !placeless_or_input[*x as usize] && !rels.at_unset(*x, unset, &locs),
-                Lit::Ast | Lit::Nearest(..) => true,
+                Lit::Ast(_) | Lit::Nearest(..) => true,
                 Lit::Cmp | Lit::Same(..) => false,
             }).collect();
             matches!(documents.as_slice(), [] | [Lit::Read { neg: false, plain: true, .. }])
@@ -1704,6 +1742,12 @@ impl<'v> Program<'v> {
                         let x = a.rel().0;
                         if x == r || (rels.is_derived(x) && !local_now[x as usize] && !placeless[x as usize]) {
                             return Err(format!("own rule reads {}", self.name(x)));
+                        }
+                        // A world answer (`dir_entry`, a directory's listing) is the cross part's: its requests are
+                        // asked there, and no chunk holds a row of it. Derived in a chunk, the view had none, and every
+                        // reader's test of it failed (python/modules.rerail's `py_stub_dir`, typeshed's distributions).
+                        if !rels.is_derived(x) && crate::code_rule_dsl::logic::rr::WORLD.iter().any(|&(answer, _)| answer == self.name(x)) {
+                            return Err(format!("own rule reads {}, a world answer no chunk holds", self.name(x)));
                         }
                     }
                     L::Cmp { .. } | L::Nearest { .. } => {}
@@ -2062,6 +2106,23 @@ impl<'v> Program<'v> {
                 }
             }
         }
+        // And every variable equal to one, as `one_document`'s classes hold it: a scope guard's `rr_sd = @doc(a)`, whose
+        // negated read `!rr_scope_not(rr_sd)` is of `a`'s row's document as `a` is.
+        let mut more = true;
+        while more {
+            more = false;
+            for (a, b) in &equal_names {
+                for (x, y) in [(a, b), (b, a)] {
+                    if let Some(anchor) = nullable_row.get(x).cloned()
+                        && !nullable_row.contains_key(y)
+                        && !strict.contains(y)
+                    {
+                        nullable_row.insert(y.clone(), anchor);
+                        more = true;
+                    }
+                }
+            }
+        }
         let head = v.rel_name(rule.head().rel());
         let var = |s: Slot| v.text(rule.var(s)).to_owned();
         let local = |rel: &str| v.rel(rel).is_some_and(|r| local_now[r.0 as usize]);
@@ -2115,14 +2176,26 @@ impl<'v> Program<'v> {
         }
         // `@doc(a) = @doc(b)` and `d = @doc(n)`: one document's (`Lit::Same`).
         let mut same_doc: Vec<(String, String)> = Vec::new();
+        // The groups of negated reads, mapped through `nullable_row` once every tie is known (below).
+        let mut negated: Vec<usize> = Vec::new();
         for &(n, t) in &placed.splices {
             groups.push(BTreeSet::from([var(n), tape(t)]));
         }
         for (index, l) in rule.body().enumerate() {
             let (atom, plain) = match l.view() {
                 L::Atom(a) => (a, true),
-                L::Agg { atom, .. } => (atom, false),
-                L::Ast { .. } => return Some("an AST pattern".to_owned()),
+                L::Agg { var: x, op, over, atom } => {
+                    // `v = max o : { r(…o…) }`: `v` is one of `o`'s values, so in `o`'s document (under tape ids no
+                    // `OrderNodes` helper reads it back with its row, as under ids per definition).
+                    if let (crate::code_rule_dsl::logic::program_image::AggRef::Min | crate::code_rule_dsl::logic::program_image::AggRef::Max, Some(o)) = (op, over) {
+                        same_doc.push((var(x), var(o)));
+                    }
+                    (atom, false)
+                }
+                L::Ast { document, node, matcher, captures } => {
+                    groups.push(ast_places(v, rule, document, node, matcher, captures).map(var).collect());
+                    continue;
+                }
                 L::Nearest { n, a, .. } => {
                     groups.push(BTreeSet::from([var(n), var(a)]));
                     continue;
@@ -2211,12 +2284,27 @@ impl<'v> Program<'v> {
                 return Some(format!("reads {rel} with no location"));
             }
             vars.extend(at_key);
+            if atom.neg() {
+                negated.push(groups.len());
+            }
             groups.push(vars);
         }
         let mut equal: Vec<(String, String)> = super::var_equalities_in(v, rule).into_iter().map(|(a, b)| (var(a), var(b))).collect();
         equal.extend(same_doc);
         for g in &mut groups {
             super::close_under(g, &equal);
+        }
+        // `one_document`'s `nullable_row` is by class: a negated read of a variable one with a nullable column's
+        // (`!s(d), d = @doc(a)`, a nullable) is placed with the row holding the column, whichever literal ties them.
+        for &i in &negated {
+            for (x, anchor) in &nullable_row {
+                if groups[i].contains(x) {
+                    let mut class = BTreeSet::from([x.clone()]);
+                    super::close_under(&mut class, &equal);
+                    groups[i].retain(|y| !class.contains(y));
+                    groups[i].insert(anchor.clone());
+                }
+            }
         }
         let mut merged: Vec<BTreeSet<String>> = Vec::new();
         for group in groups {
@@ -2277,6 +2365,7 @@ fn one_place<'c>(v: &Version, reader: RuleRef<'_>, r: u32, placeless: &dyn Fn(u3
                 }
             }
             L::Nearest { n, a, .. } => join(&mut doc, n.0, a.0),
+            L::Ast { document, node, matcher, captures } => ast_places(v, reader, document, node, matcher, captures).for_each(|x| join(&mut doc, document.0, x.0)),
             _ => {}
         }
     }
@@ -2798,6 +2887,7 @@ fn maps_in<'c>(v: &Version, rule: RuleRef<'_>, head: &[Vec<Bound>], every: bool,
                 }
             }
             L::Nearest { n: x, a: y, .. } => join(&mut doc, x.0, y.0),
+            L::Ast { document, node, matcher, captures } => ast_places(v, rule, document, node, matcher, captures).for_each(|x| join(&mut doc, document.0, x.0)),
             _ => {}
         }
     }
@@ -3022,19 +3112,26 @@ pub(super) struct Crossing {
     pub(super) projected: BTreeSet<String>,
 }
 
-/// Whether rule `r` reads a node's text or value by a function (`syntax::NODE_READS`, `t = @rr_node_text_any(v)`):
-/// a read of the long-text nodes' binding (`syntax::LONG_TEXT_NODES`), which holds the batch the node is read from.
+/// Whether rule `r` reads a node's text or value by a function (`syntax::NODE_READS`, `t = @rr_node_text_any(v)`), in
+/// its body or its head (`len(n, @text_len(n)) :- …`): a read of the long-text nodes' binding
+/// (`syntax::LONG_TEXT_NODES`), which holds the batch the node is read from. Read in the head alone, the binding was
+/// never made and the read answered nothing. A read of a node path's base text alone (`vtab::PATH_ATOM_READS`,
+/// `@path_file(p)`) reads no node: a function of the path's atom.
 pub fn reads_a_node(v: &Version, r: RuleRef<'_>) -> bool {
     fn calls(v: &Version, t: TermRef<'_>) -> bool {
         match t {
-            TermRef::Call(f, mut args) => crate::code_rule_dsl::facts::vtab::syntax::NODE_READS.contains(&v.text(f)) || args.any(|a| calls(v, a)),
+            TermRef::Call(f, mut args) => {
+                let f = v.text(f);
+                (crate::code_rule_dsl::facts::vtab::syntax::NODE_READS.contains(&f) && !crate::code_rule_dsl::facts::vtab::syntax::PATH_ATOM_READS.contains(&f)) || args.any(|a| calls(v, a))
+            }
             _ => false,
         }
     }
-    r.body().any(|l| match l.view() {
-        L::Cmp { l, r, .. } => calls(v, l) || calls(v, r),
-        _ => false,
-    })
+    r.head().args().any(|t| calls(v, t))
+        || r.body().any(|l| match l.view() {
+            L::Cmp { l, r, .. } => calls(v, l) || calls(v, r),
+            _ => false,
+        })
 }
 
 pub(super) fn crossing(v: &Version, f: Fields<'_>, local: &BTreeSet<String>, views: &BTreeSet<String>) -> Crossing {
@@ -3060,12 +3157,15 @@ pub(super) fn crossing(v: &Version, f: Fields<'_>, local: &BTreeSet<String>, vie
             && !f.lattice(rel)
             && rules.all(|r| {
                 let mut body = r.body();
-                // Not over a matcher's relation (`rr_ast_<k>`): its rows are made by a wave over each document's tape,
-                // which the chunks run already; read in the cross part, the corpus batch ran the wave again over every
-                // file and made every document's rows for it (`raw_all_name` on t50's product run, 24 s of CPU).
-                // Its projection is exported instead.
+                // Only a run constant's (an option, a setting, an earlier phase's export): a projection of a
+                // document's facts (`mod_doc(d, m) :- doc(d, _, m)`, a matcher's `rr_ast_<k>`) derived again there read
+                // the corpus batch, every file's rows (decision 0727: the cross part reads no base relation). It is
+                // exported from its files instead, as a load answers the cone of requests' reads (decision 0065 §2a).
                 match (body.next().map(|l| l.view()), body.next()) {
-                    (Some(L::Atom(a)), None) => !a.neg() && f.is_input(v.rel_name(a.rel())) && !v.rel_name(a.rel()).starts_with(crate::code_rule_dsl::facts::core::ast_matches::PREFIX),
+                    (Some(L::Atom(a)), None) => {
+                        let input = v.rel_name(a.rel());
+                        !a.neg() && f.is_input(input) && super::run_constant(v, input)
+                    }
                     _ => false,
                 }
             })
@@ -3096,7 +3196,15 @@ pub(super) fn crossing(v: &Version, f: Fields<'_>, local: &BTreeSet<String>, vie
         let reads = native_reads(rel);
         f.native(rel).is_some_and(|n| matches!(n.spec, ArchivedNativeSpec::MatchAll { .. } | ArchivedNativeSpec::Rank { .. })) && !reads.is_empty() && reads.iter().all(|r| views.contains(r))
     };
-    let view = |rel: &str| is_local(rel) && (views.contains(rel) || at_values(rel));
+    // Not one whose rules read a node (`pt_aclosed_l_0` over `kind`, `field`) or a base relation (`mod_doc(d, m) :-
+    // doc(d, _, m)`): derived in the cross part, it read every file's nodes or facts there (decision 0727: no node
+    // reaches the cross part, and the cross part reads no base relation). Its rows are its files', handed on as an
+    // export, through its located form. A run constant (an option, a setting, an earlier phase's export) is no file's.
+    let holds_node = |rel: &str| f.columns(rel).is_some_and(|c| c.iter().any(|(_, t)| super::node_crossings::NODE_TYPES.contains(t)));
+    let inputs: BTreeSet<&str> = f.inputs().collect();
+    let base = |rel: &str| inputs.contains(rel) && !(super::option_input(rel) || super::setting_input(rel) || crate::code_rule_dsl::logic::plan::phased::is_phased(rel));
+    let reads_nodes = |rel: &str| v.rel(rel).is_some_and(|id| v.heads(id).any(|r| r.reads().any(|a| holds_node(v.rel_name(a.rel())) || base(v.rel_name(a.rel())))));
+    let view = |rel: &str| is_local(rel) && (views.contains(rel) || at_values(rel)) && !reads_nodes(rel);
     let mut work: Vec<String> = cross_reads.iter().filter(|r| view(r)).cloned().collect();
     while let Some(x) = work.pop() {
         if !projected.insert(x.clone()) {
@@ -3115,12 +3223,9 @@ pub(super) fn crossing(v: &Version, f: Fields<'_>, local: &BTreeSet<String>, vie
     cross_reads.extend(local.iter().filter(|r| elsewhere(r)).cloned());
     let exports: Vec<String> = cross_reads.iter().filter(|r| is_local(r) && !projected.contains(*r)).cloned().collect();
     let base_read: Vec<String> = f.inputs().filter(|i| cross_reads.contains(*i)).map(str::to_owned).collect();
-    let mut base = base_read.clone();
-    for decode in ["node", "doc"] {
-        if f.is_input(decode) && !base.iter().any(|b| b == decode) {
-            base.push(decode.to_owned());
-        }
-    }
+    // What the cross part reads, and no more: a finding's place is made in its node's file (decision 0727), so `node`
+    // and `doc` are not bound to decode it.
+    let base = base_read.clone();
     Crossing { exports, base_read, base, projected }
 }
 
@@ -3387,7 +3492,9 @@ enum Lit {
     /// `bcgp_line("a.py", l, sp)`), each numbered among the rule's (`Form::paths`).
     /// `unset`: the arguments that are the empty value -1 (`unset(x)`).
     Read { neg: bool, plain: bool, rel: u32, args: Vec<Option<u32>>, consts: Vec<Option<u32>>, unset: Vec<bool>, binder: bool, tapes: Vector<u32> },
-    Ast,
+    /// An AST match (`ast(d, x, {...}, C: c)`): its document's, node's and captures' classes, one document's (the
+    /// matcher reads document `d`'s tape alone).
+    Ast(Vec<u32>),
     Nearest(u32, u32),
     Cmp,
     /// `@doc(a) = @doc(b)`, or `d = @doc(n)`: the two classes are of one document (decision 0652), as `docof` says.
@@ -3428,6 +3535,9 @@ struct Form {
     /// The classes the body tests set (`!unset(x)`, `x != -1`): a nullable location column's variable among them is a
     /// node of its row's document, so it places as a location column does (decision 0708).
     set: Vec<u32>,
+    /// `v = min o : { … }` or `max`, by class: (v's, o's). `v` is one of `o`'s values, so of `o`'s document (under tape
+    /// ids no `OrderNodes` helper reads it back with its row).
+    picked: Vec<(u32, u32)>,
 }
 
 /// The functions a document's name is built through (decision 0665): a named group of a whole-text pattern (`match`'s
@@ -3469,7 +3579,8 @@ impl Form {
                     named[x.0 as usize] = true;
                     named[y.0 as usize] = true;
                 }
-                _ => {}
+                // The match's document, node and captures, bound by the matcher's read of the document's tape.
+                L::Ast { document, node, captures, .. } => [document, node].into_iter().chain(captures.map(|(_, c)| c)).for_each(|s| named[s.0 as usize] = true),
             }
         }
         let mut root: Vector<u32> = (0..n as u32).collect();
@@ -3523,7 +3634,7 @@ impl Form {
                         tapes: stand,
                     }
                 }
-                L::Ast { .. } => Lit::Ast,
+                L::Ast { document, node, matcher, captures } => Lit::Ast(ast_places(v, rule, document, node, matcher, captures).map(|x| class[x.0 as usize]).collect()),
                 L::Nearest { n, a, .. } => Lit::Nearest(class[n.0 as usize], class[a.0 as usize]),
                 L::Cmp { l, op: CmpOp::Eq, r } => match (doc_side(v, l), doc_side(v, r)) {
                     (Some((a, x)), Some((b, y))) if x || y => Lit::Same(class[a.0 as usize], class[b.0 as usize]),
@@ -3552,7 +3663,14 @@ impl Form {
                 _ => None,
             })
             .collect();
-        Form { named, class, lits, splices, ids, binders, paths, built, set }
+        let picked = rule
+            .body()
+            .filter_map(|l| match l.view() {
+                L::Agg { var: x, op: crate::code_rule_dsl::logic::program_image::AggRef::Min | crate::code_rule_dsl::logic::program_image::AggRef::Max, over: Some(o), .. } => Some((class[x.0 as usize], class[o.0 as usize])),
+                _ => None,
+            })
+            .collect();
+        Form { named, class, lits, splices, ids, binders, paths, built, set, picked }
     }
 
     /// The slot a head argument is, when the body names it.
@@ -3599,6 +3717,12 @@ impl Form {
             if let Lit::Nearest(n, a) = l {
                 out.set(*n);
                 out.set(*a);
+                continue;
+            }
+            // `ast(d, x, {...}, C: c)`: the matched node and its captures are tree nodes of `d`'s tape, locations as
+            // `nearest`'s are.
+            if let Lit::Ast(classes) = l {
+                classes.iter().for_each(|&c| out.set(c));
                 continue;
             }
             if let Lit::Read { neg: false, rel, args, .. } = l {
@@ -3849,7 +3973,13 @@ impl Form {
                     }
                     firsts.push(first);
                 }
-                Lit::Ast => return false,
+                Lit::Ast(classes) => {
+                    let Some(&first) = classes.first() else { return false };
+                    for &c in &classes[1..] {
+                        join(&mut root, first, c);
+                    }
+                    firsts.push(first);
+                }
                 Lit::Nearest(n, a) => {
                     join(&mut root, *n, *a);
                     firsts.push(*n);
@@ -3857,6 +3987,9 @@ impl Form {
                 Lit::Cmp => {}
                 Lit::Same(a, b) => join(&mut root, *a, *b),
             }
+        }
+        for &(x, o) in &self.picked {
+            join(&mut root, x, o);
         }
         let mut roots: Vector<u32> = firsts.iter().map(|&f| find(&mut root, f)).collect();
         roots.sort_unstable();
@@ -3883,6 +4016,35 @@ fn dead(v: &Version, rule: RuleRef<'_>) -> bool {
         L::Cmp { l: TermRef::Str(a), op: CmpOp::Eq, r: TermRef::Str(b) } => v.text(a) != v.text(b),
         L::Cmp { l: TermRef::Str(a), op: CmpOp::Ne, r: TermRef::Str(b) } => v.text(a) == v.text(b),
         _ => false,
+    })
+}
+
+/// An AST match's places: its document, its node and each capture that is a node, all of document `d`'s tape (the
+/// matcher reads that tape alone). A capture is a node when the matcher names it as a metavariable (`$C`, `$$$C`), or
+/// when the rule reads it in a location column (`text(n, s)`: a capture a policy's utility binds, `matches: "u"`). A
+/// name only a regex group binds (`(?P<C>…)`) is that group's text, a symbol, and so no place: as in W, a metavariable
+/// of the name shadows the group.
+fn ast_places<'v>(v: &Version, rule: RuleRef<'_>, document: Slot, node: Slot, matcher: crate::code_rule_dsl::logic::program_image::AtomId, captures: impl Iterator<Item = (crate::code_rule_dsl::logic::program_image::AtomId, Slot)> + 'v) -> impl Iterator<Item = Slot> + 'v {
+    let json = v.text(matcher);
+    let read_as_location = |s: Slot| {
+        rule.body().any(|l| match l.view() {
+            L::Atom(a) if !a.neg() => v.columns_of(v.rel_name(a.rel())).is_some_and(|cols| {
+                a.args().zip(cols).any(|(t, (_, ty))| t.var() == Some(s) && matches!(ty.as_str(), "node" | "line" | "match" | "token" | "place"))
+            }),
+            _ => false,
+        })
+    };
+    let nodes: Vec<Slot> = captures.filter(|&(name, c)| metavariable(json, v.text(name)) || read_as_location(c)).map(|(_, c)| c).collect();
+    [document, node].into_iter().chain(nodes)
+}
+
+/// Whether `json` (an AST matcher) writes `name` as a metavariable: `$name` or `$$$name`, not followed by a name's
+/// character.
+fn metavariable(json: &str, name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    json.match_indices('$').any(|(i, _)| {
+        let rest = json[i + 1..].trim_start_matches('$');
+        rest.strip_prefix(name).is_some_and(|after| !after.starts_with(word)) && !json[..i].ends_with('$')
     })
 }
 
