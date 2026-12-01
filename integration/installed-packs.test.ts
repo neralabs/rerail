@@ -142,15 +142,15 @@ async function daemonGet<T>(path: string): Promise<T> {
 }
 
 /**
- * What set-up names as unusable among the listed packs this repository has never released, in the order it fetches
- * them. A new pack is listed when it merges and published by hand right after (docs/publishing-a-new-pack.md): until
- * then set-up names it as not published, and once published it carries the core range of the release that comes next
- * (`>=<next>-0`) where its rules need that core, which this build, the release before, is below: set-up names it as
- * needing a newer Rerail until that release. Never released is read from the repository alone: the Release pull
- * request's `changeset version` takes a pack off `0.1.0` (`npm run version:packs`) and
- * `scripts/release/release-version.mjs` writes its first `CHANGELOG.md` (`releasedPackChangelog`), so a pack still at
- * `0.1.0` with no `CHANGELOG.md` was never released. Any other pack set-up cannot use is not tolerated, and a
- * never-released pack whose range admits this build must load like the rest.
+ * What set-up names as unusable among the listed packs this repository has never released, in no particular order
+ * (set-up groups them by problem). A new pack is listed when it merges and published by hand right after
+ * (docs/publishing-a-new-pack.md): until then set-up names it as not published, and once published it carries the
+ * core range of the release that comes next (`>=<next>-0`) where its rules need that core, which this build, the
+ * release before, is below: set-up names it as needing a newer Rerail until that release. Never released is read from
+ * the repository alone: the Release pull request's `changeset version` takes a pack off `0.1.0` (`npm run
+ * version:packs`) and `scripts/release/release-version.mjs` writes its first `CHANGELOG.md` (`releasedPackChangelog`),
+ * so a pack still at `0.1.0` with no `CHANGELOG.md` was never released. Any other pack set-up cannot use is not
+ * tolerated, and a never-released pack whose range admits this build must load like the rest.
  */
 function neverReleasedUnusable(): unknown[] {
   return RULE_PACK_LIST.flatMap(pack => {
@@ -177,8 +177,8 @@ function publishedManifest(spec: string): Manifest | undefined {
 }
 
 /**
- * The packs set-up names under "Rule packs set-up could not use:", one line per pack in the order it fetched them, and
- * how many more its closing "…and N more." line counts when there were more than it shows.
+ * The packs set-up names under "Rule packs set-up could not use:", one line per pack, grouped by problem, and how many
+ * more its closing "…and N more." line counts when there were more than it shows.
  */
 function unusable(stdout: string): { shown: string[]; more: number } {
   const lines = stdout.split("\n");
@@ -229,8 +229,8 @@ describe.skipIf(!NPM)("rule packs installed from npm", { timeout: NPM_TIMEOUT_MS
     for (const id of ["javascript", "typescript", "complexity"]) expect(confirm.stdout).toMatch(new RegExp(`--packs \\S*\\b${id}@\\d+\\.\\d+\\.\\d+`, "u"));
     const expected = neverReleasedUnusable();
     const { shown, more } = unusable(confirm.stdout);
-    expect(shown).toEqual(expected.slice(0, shown.length));
     expect(shown.length + more).toBe(expected.length);
+    expect(expected).toEqual(expect.arrayContaining(shown));
     expect(confirm.stdout).toContain("eslint-eqeqeq starts on");
     expect(existsSync(join(home, "packs", "package.json"))).toBe(false);
 

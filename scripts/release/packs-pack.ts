@@ -31,9 +31,12 @@ function gate(ids: string[]): string[] {
   const report = join(scratch, "report.json");
   try {
     const vitest = join(ROOT, "node_modules", ".bin", "vitest");
+    // One file at a time: the packs-rerail/ files split the packs for CI's unit shards, and run side by side on one
+    // runner they share its cores, so the largest pack's validation (Python's, 317 rules) passed its check's 600 s
+    // timeout. In turn, each pack is validated as fast as packs.test.ts alone did it.
     const run = spawnSync(
       vitest,
-      ["run", "test/engine/catalog/packs.test.ts", "test/engine/catalog/packs-rerail/", "-t", `^pack (${ids.join("|")}) `, "--reporter=default", "--reporter=json", `--outputFile.json=${report}`],
+      ["run", "test/engine/catalog/packs.test.ts", "test/engine/catalog/packs-rerail/", "--no-file-parallelism", "-t", `^pack (${ids.join("|")}) `, "--reporter=default", "--reporter=json", `--outputFile.json=${report}`],
       { cwd: ROOT, stdio: "inherit" },
     );
     if (run.error !== undefined) return [`the pack validation did not run: ${run.error.message}`];
