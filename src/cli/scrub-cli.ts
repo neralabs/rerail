@@ -13,7 +13,7 @@ import {
 } from "../engine/storage/database.js";
 import { openLedgerFile, readLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
-import { storedList } from "../engine/storage/stored-list.js";
+import { isStoredItem, storedList } from "../engine/storage/stored-list.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { type HookHost, pendingPath, scrubbedPendingText, withPendingFileLock } from "../harness/hook-adapter.js";
 import { preUpdateSnapshotPath } from "./project-cli.js";
@@ -43,7 +43,7 @@ interface DatabaseReport {
   events: { scrubbed: number; read: number };
   audits: { scrubbed: number; read: number };
   auditPages: { scrubbed: number; read: number };
-  /** Each audit or result page whose stored findings list is no JSON array of objects, with the list and why. */
+  /** Each audit or result page whose stored findings list does not read (`UnreadList`), with the list and why. */
   unreadAudits: UnreadAudit[];
   errors: number;
   /** False when another connection's read kept the WAL from being emptied (`eraseFreedPages`). */
@@ -96,24 +96,60 @@ function scrubbedPayload(json: string, v8: Buffer | null): { json: string; v8: B
   return { json: stableJsonText(scrubbed) ?? JSON.stringify({ encoding: "node:v8" }), v8: v8 === null ? null : serialize(scrubbed) };
 }
 
-/** A stored findings list whose text is no JSON array of objects, which only a damaged file or a hand edit leaves. */
+/**
+ * A stored findings list that does not read: its text is no JSON array of objects, or an item lacks a text the audit
+ * store scrubs. Only a damaged file or a hand edit leaves one.
+ */
 interface UnreadList {
   readonly why: string;
-  /** Left as it is, rather than scrubbed as text: no text that is no JSON can be written where it is (`scrubbedFindings`). */
+  /** Left as it is, rather than scrubbed as text, which may leave no JSON where only JSON may be written (`scrubbedFindings`). */
   readonly left: boolean;
 }
 
+/** Why a stored item lacks a text its list's `store` scrubs, or null when it holds each one. */
+type MissingText = (item: Readonly<Record<string, unknown>>) => string | null;
+
+/** A failure's text, which `storedFailures` scrubs: its message. */
+const failureMissingText: MissingText = item => (typeof item.message === "string" ? null : "an item of it has no message text");
+
+/** A violation's texts, which `storedViolations` scrubs: its message, and its fix's text where it has a fix. */
+const violationMissingText: MissingText = item => {
+  const { fix } = item;
+  const fixText = isStoredItem(fix, "object") ? (fix as { text?: unknown }).text : undefined;
+  if (fix !== undefined && typeof fixText !== "string") return "an item of it has a fix with no text";
+  return failureMissingText(item);
+};
+
+/** How the audit store writes one findings list (`store`), and the texts of an item it scrubs (`missing`). */
+interface FindingsList<Item> {
+  readonly store: (items: readonly Item[]) => Item[];
+  readonly missing: MissingText;
+}
+
+/** An audit's or a result page's violations. */
+const VIOLATIONS = { store: storedViolations, missing: violationMissingText };
+/** An audit's or a result page's failures. */
+const FAILURES = { store: storedFailures, missing: failureMissingText };
+
+/** The items of the findings list `text` holds, or why it does not read (`UnreadList`). */
+function findingsItems(text: string, missing: MissingText): unknown[] | string {
+  const items = storedList(text, "object");
+  if (typeof items === "string") return items;
+  // Objects, as `storedList` checked.
+  return items.map(item => missing(item as Readonly<Record<string, unknown>>)).find(why => why !== null) ?? items;
+}
+
 /**
- * One stored findings list as the audit store now writes it (`store`), and, where its text holds no list, why: such a
+ * One stored findings list as the audit store now writes it (`list.store`), and, where it does not read, why: such a
  * text is scrubbed as text, as an event's payload is, unless `writable` is false, so a secret in it goes and the audits
  * after it are still read.
  */
-function scrubbedList<Item>(text: string, store: (items: readonly Item[]) => Item[], writable: boolean): { text: string; unread: UnreadList | null } {
-  const before = storedList(text, "object");
+function scrubbedList<Item>(text: string, list: FindingsList<Item>, writable: boolean): { text: string; unread: UnreadList | null } {
+  const before = findingsItems(text, list.missing);
   if (typeof before === "string") return { text: writable ? scrubSecrets(text) : text, unread: { why: before, left: !writable } };
-  // Objects, as `storedList` checked; the audit store wrote them as `Item`s, and `main` read them so unchecked.
+  // Objects holding each text `list.store` scrubs, as `findingsItems` checked; the audit store wrote them as `Item`s.
   const items = before as Item[];
-  const after = store(items);
+  const after = list.store(items);
   return { text: after.some((item, index) => item !== items[index]) ? JSON.stringify(after) : text, unread: null };
 }
 
@@ -121,38 +157,39 @@ function scrubbedList<Item>(text: string, store: (items: readonly Item[]) => Ite
 interface ScrubbedFindings {
   readonly violations: string;
   readonly failures: string;
-  /** Each list whose text holds no list. */
+  /** Each list that does not read. */
   readonly unread: readonly (UnreadList & { readonly list: string })[];
 }
 
 /**
  * `row`'s findings JSON as the audit store now writes it, each list alone, so one that does not read costs only itself.
- * An audit's own violations text that does not read is left as it is: the schema's history trigger reads every text
- * written there with `json_each`, which fails on one that is no JSON. A result page's has no such reader.
+ * An audit's own violations text that does not read is left as it is: where the schema's history trigger is, it reads
+ * every text written there with `json_each`, which fails on one that is no JSON, as a text scrubbed as text may be. A
+ * result page's has no such reader.
  */
 function scrubbedFindings(row: AuditRow): ScrubbedFindings {
-  const violations = scrubbedList(row.violations, storedViolations, row.pageIndex !== undefined);
-  const failures = scrubbedList(row.failures, storedFailures, true);
+  const violations = scrubbedList(row.violations, VIOLATIONS, row.pageIndex !== undefined);
+  const failures = scrubbedList(row.failures, FAILURES, true);
   const unread = ([["violations", violations.unread], ["failures", failures.unread]] as const)
     .flatMap(([list, read]) => (read === null ? [] : [{ list, ...read }]));
   return { violations: violations.text, failures: failures.text, unread };
 }
 
 /**
- * A findings list whose text holds no list: the line that names it and what `rerail scrub` did with it, and, where it
- * left the list, the audit whose deletion finishes the scrub (`auditDeletion`).
+ * A findings list that does not read: the line that names it and what `rerail scrub` did with it, and, where it left
+ * the list, the audit whose deletion finishes the scrub (`auditDeletion`).
  */
 interface UnreadAudit {
   readonly line: string;
   readonly leftAudit?: string;
 }
 
-/** `row`'s findings list whose text holds no list, as `printUnreadAudits` names it. */
+/** `row`'s findings list that does not read, as `printUnreadAudits` names it. */
 function unreadAudit(row: AuditRow, { list, why, left }: ScrubbedFindings["unread"][number]): UnreadAudit {
-  const line = `the stored ${list} of ${auditPlace(row)} are no JSON array of objects (${why}), which only a damaged file or a hand edit leaves`;
+  const line = `the stored ${list} of ${auditPlace(row)} do not read as a findings list (${why}), which only a damaged file or a hand edit leaves`;
   if (!left) return { line: `${line}; scrubbed as text` };
   return {
-    line: `${line}; left as they are, since Rerail's violation history reads every text written there as JSON, so a secret in them stays until that audit is deleted`,
+    line: `${line}; left as they are, since a text written there must be JSON where Rerail's violation history reads it, so a secret in them stays until that audit is deleted`,
     leftAudit: row.auditId,
   };
 }
@@ -239,9 +276,9 @@ type AuditRow = { auditId: string; pageIndex?: number; violations: string; failu
 
 /**
  * Rewrites the audits' findings and their result pages (`scrubbedFindings`), and names each row whose stored list does
- * not read (`unreadLine`), so a person knows which audit it is. The tables' CHECKs (`json_type(...) = 'array'`) are not
+ * not read (`unreadAudit`), so a person knows which audit it is. The tables' CHECKs (`json_type(...) = 'array'`) are not
  * applied to these writes: on a row whose text is no JSON they fail whatever is written, and the scrubber writes only
- * arrays it serialized or such a text with its secrets replaced.
+ * arrays it serialized or a text that does not read with its secrets replaced.
  */
 function scrubAudits(database: RerailDatabase): Pick<DatabaseReport, "audits" | "auditPages" | "unreadAudits"> {
   const unreadAudits: UnreadAudit[] = [];

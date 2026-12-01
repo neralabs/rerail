@@ -363,9 +363,9 @@ describe("rerail scrub alongside running sessions", () => {
       expect(databaseBytes(path).split(token)).toHaveLength(2);
       const lines = printed().split("\n").filter(line => line.startsWith(`In ${path}, `));
       expect(lines).toEqual([
-        expect.stringMatching(/^In .+, the stored violations of audit a2 are no JSON array of objects \(.+\), which only a damaged file or a hand edit leaves; left as they are, since Rerail's violation history reads every text written there as JSON, so a secret in them stays until that audit is deleted: delete it with sqlite3 ".+" ".+", then run rerail scrub again\.$/u),
-        expect.stringMatching(/^In .+, the stored failures of audit a3 are no JSON array of objects \(.+\), which only a damaged file or a hand edit leaves; scrubbed as text\.$/u),
-        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 are no JSON array of objects \(.+\), .+; scrubbed as text\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of audit a2 do not read as a findings list \(.+\), which only a damaged file or a hand edit leaves; left as they are, since a text written there must be JSON where Rerail's violation history reads it, so a secret in them stays until that audit is deleted: delete it with sqlite3 ".+" ".+", then run rerail scrub again\.$/u),
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(.+\), which only a damaged file or a hand edit leaves; scrubbed as text\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(.+\), .+; scrubbed as text\.$/u),
       ]);
       expect(await runScrubCommand([], () => "usage")).toBe(1);
 
@@ -394,8 +394,8 @@ describe("rerail scrub alongside running sessions", () => {
       expect(rows.map(row => row.includes(token))).toEqual([false, false, false, false]);
       expect(databaseBytes(path).split(token)).toHaveLength(1);
       expect(printed().split("\n").filter(line => line.startsWith(`In ${path}, `))).toEqual([
-        expect.stringMatching(/^In .+, the stored failures of audit a3 are no JSON array of objects \(.+\), .+; scrubbed as text\.$/u),
-        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 are no JSON array of objects \(.+\), .+; scrubbed as text\.$/u),
+        expect.stringMatching(/^In .+, the stored failures of audit a3 do not read as a findings list \(.+\), .+; scrubbed as text\.$/u),
+        expect.stringMatching(/^In .+, the stored violations of result page 0 of audit a1 do not read as a findings list \(.+\), .+; scrubbed as text\.$/u),
       ]);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
     } finally {
