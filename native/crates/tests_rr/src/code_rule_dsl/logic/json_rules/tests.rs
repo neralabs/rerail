@@ -183,7 +183,9 @@ fn json_rules_value_type_is_the_nodes_own() {
     // Followed, the type is the followed value's, the node's own: the int literal (`c` is a name, no literal).
     assert_eq!(lines(&followed), [2], "{followed}");
     // The text's type, as it was translated before: `value_type`'s key is the text, the batch's every node of it, so
-    // joined from a node's value it holds the rule's rows in the cross-file part. That is refused (decision 0677).
+    // joined from a node's value it holds the rule's rows in the cross-file part. That is refused: since 0729's split
+    // infers no placement (b5704d4ad7), as a per-file rule reading the run's relation of no document (RR323), where
+    // 0677's check named it before ("reads value_type with no location").
     let at = own.find("value_type_of(").unwrap() + "value_type_of(".len();
     let node = own[at..].split(',').next().unwrap();
     let read = own.find(&format!("value({node}, ")).unwrap() + format!("value({node}, ").len();
@@ -191,5 +193,5 @@ fn json_rules_value_type_is_the_nodes_own() {
     let by_text = own.replace(&format!("value_type_of({node}, "), &format!("value_type({var}, "));
     let refused = report(&by_text);
     let error = refused["runs"][0]["error"].as_str().unwrap_or_default();
-    assert!(refused["diagnostics"].as_array().is_some_and(Vec::is_empty) && error.contains("decision 0677") && error.contains("reads value_type with no location"), "{refused}");
+    assert!(refused["diagnostics"].as_array().is_some_and(Vec::is_empty) && error.contains("RR323") && error.contains("reads `value_type`") && error.contains("decision 0729 rule 3"), "{refused}");
 }
