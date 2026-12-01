@@ -20,15 +20,15 @@ UKL_INLINE uint64_t clif_t_wide(CLIF_VIEW_SPACE const uint32_t* v, uint32_t a) {
 UKL_INLINE uint64_t clif_tz_key(CLIF_VIEW_SPACE const uint32_t* v, uint32_t block) { return (clif_t_wide(v, CLIF_T_SIDE + 8u) << 22) | (uint64_t)block; }
 
 // A cache's u32 word at `a`, read and written by any thread.
-UKL_INLINE uint32_t clif_tc_load(UKL_GLOBAL const uint8_t* zc, uint64_t a) { return ukl_atomic_load_at(t, a); }
+UKL_INLINE uint32_t clif_tc_load(UKL_GLOBAL const uint8_t* zc, uint64_t a) { return ukl_atomic_load_at(zc, a); }
 // A word read where a stale copy would break the cache's protocol, or read again by a wait: a poll (decision 0540;
 // on Apple's GPUs a relaxed load may keep reading the core's copy, Q123). A lookup's first turn reads by loads: a
 // stale word there is caught by a compare-and-swap or a stamp, or makes a wait whose turns poll.
-UKL_INLINE uint32_t clif_tc_poll(UKL_GLOBAL const uint8_t* zc, uint64_t a) { return ukl_atomic_poll_at(t, a); }
+UKL_INLINE uint32_t clif_tc_poll(UKL_GLOBAL const uint8_t* zc, uint64_t a) { return ukl_atomic_poll_at(zc, a); }
 UKL_INLINE uint32_t clif_tc_read(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t fresh) { return fresh != 0u ? clif_tc_poll(zc, a) : clif_tc_load(zc, a); }
-UKL_INLINE void clif_tc_store(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t x) { ukl_atomic_store_at(t, a, x); }
-UKL_INLINE uint32_t clif_tc_add(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t x) { return ukl_atomic_add_at(t, a, x); }
-UKL_INLINE uint32_t clif_tc_cas(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t e, uint32_t n) { return ukl_atomic_cas_at(t, a, e, n); }
+UKL_INLINE void clif_tc_store(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t x) { ukl_atomic_store_at(zc, a, x); }
+UKL_INLINE uint32_t clif_tc_add(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t x) { return ukl_atomic_add_at(zc, a, x); }
+UKL_INLINE uint32_t clif_tc_cas(UKL_GLOBAL const uint8_t* zc, uint64_t a, uint32_t e, uint32_t n) { return ukl_atomic_cas_at(zc, a, e, n); }
 
 // The cache's dead entry: what a read with no entry of its own reads (its zeros).
 UKL_INLINE uint64_t clif_tc_dead(UKL_GLOBAL const uint8_t* zc) { return clif_tc_load(zc, CLIF_T_C_DEAD); }

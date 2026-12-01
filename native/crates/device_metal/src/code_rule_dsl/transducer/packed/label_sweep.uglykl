@@ -71,7 +71,7 @@ UKL_DEFINE_KERNEL(batch_runtime, label_sweep,
  UKL_GLOBAL const uint32_t* sweep=(UKL_GLOBAL const uint32_t*)tasks;
  uint32_t entryCount=sweep[0];UKL_GLOBAL const uint32_t* entries=sweep+1u;
  // The batch's documents' blocks (decision 0749), in registers.
- UklBlocks8 chunkBlocks=UKL_BLOCKS3_BOUND;TapeBlocks chunk=&chunkBlocks;
+ TapeBatch chunkBlocks=tape_batch(UKL_BLOCKS3_BOUND,files,header->fileCount);TapeBlocks chunk=&chunkBlocks;
  bool changed=false,failed=false;
  for(uint32_t file=tid;file<header->fileCount;file+=lanesCount){
   DocView doc=files[file];

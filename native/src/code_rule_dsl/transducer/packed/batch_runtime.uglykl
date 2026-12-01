@@ -293,7 +293,7 @@ UKL_DEFINE_KERNEL(batch_runtime, run_batch,
                   GID0, uint32_t, tid, )
 {
  // The batch's documents' blocks (decision 0749), in registers.
- UklBlocks8 chunkBlocks=UKL_BLOCKS3_BOUND;TapeBlocks chunk=&chunkBlocks;
+ TapeBatch chunkBlocks=tape_batch(UKL_BLOCKS3_BOUND,files,header->fileCount);TapeBlocks chunk=&chunkBlocks;
  // A lowered matcher's round already settled (`metal_label_passes`): the label prefix head says skip.
  if(header->supertypeCount!=0u&&(supertypes[0].node&0x80000000u)!=0u)return;
  UKL_GLOBAL GlobalArenas* globalArenas=(UKL_GLOBAL GlobalArenas*)schedulerStorage;

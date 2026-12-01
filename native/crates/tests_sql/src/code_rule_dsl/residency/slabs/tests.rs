@@ -198,11 +198,12 @@ fn a_batch_over_several_slabs_reads_each_document_where_it_lies() {
                 assert_eq!(blocks.blocks[k].0.device_address(), slab.device_buffer().device_address().map(|a| a + within), "{format:?}: the block's buffer, from its first byte in its slab");
             }
             assert!(row[2 * blocks.blocks.len()] == 0, "{format:?}: the used slots first, then none");
-            // Past the batch's numbering, and a 16z view's cache (its address, its entry size), set for the batch.
+            // Past the batch's numbering, and a 16z view's reads of the batch's cache (its entry size, shared), set for
+            // the batch. The view names no cache (decision 0749, step 3'd): its `side` is the document's.
             let rest_of = |view: &DocView| {
                 let mut view = DocView { node_base: 0, source_base: 0, line_base: 0, ..*view };
                 if view.format == rerail_clif::view::F16Z_FORMAT {
-                    (view.side[0], view.side[1], view.columns[3], view.columns[4]) = (0, 0, 0, 0);
+                    (view.columns[3], view.columns[4]) = (0, 0);
                 }
                 view
             };
@@ -231,8 +232,8 @@ fn the_device_reads_every_format_as_the_document_does() {
     // UKL, on the process's device through the lane (decision 0440 step C).
     const KERNEL: &str = r#"
 UKL_INLINE uint32_t tape_global(DocView d,uint32_t i){return i==TAPE_NONE?TAPE_NONE:d.node_base+i;}
-typedef struct Conformance { uint32_t count; uint32_t pad; } Conformance;
-UKL_REFLECT_STRUCT(Conformance, count, pad)
+typedef struct Conformance { uint32_t count; uint32_t documents; } Conformance;
+UKL_REFLECT_STRUCT(Conformance, count, documents)
 UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
                   ROBUFFER, DocView,  docs,    "[documents]",
                   ROBUFFER, uint32_t, nodeDoc, "[count]",
@@ -242,7 +243,7 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
                   GID0,     uint32_t, g,       )
 {
  if(g>=args.count)return;
- UklBlocks8 blocks=UKL_BLOCKS8_BOUND;TapeBlocks s=&blocks;
+ TapeBatch blocks=tape_batch(UKL_BLOCKS8_BOUND,docs,args.documents);TapeBlocks s=&blocks;
  DocView d=docs[nodeDoc[g]];
  uint32_t i=g-d.node_base;
  UKL_GLOBAL uint32_t* o=out+g*14u;
@@ -257,10 +258,10 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
     #[derive(Clone, Copy)]
     struct Conformance {
         count: u32,
-        pad: u32,
+        documents: u32,
     }
     // SAFETY: two u32s, no padding.
-    lane::pod_struct!(Conformance { count, pad });
+    lane::pod_struct!(Conformance { count, documents });
     let Ok(device) = lane::device() else { return };
     // A command is submitted within an evaluation's launch budget.
     let _evaluation = crate::code_rule_dsl::transducer::packed::metal_backend::evaluation_scope();
@@ -330,7 +331,7 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
         assert!(table.views.iter().all(|view| view.format == expected_format), "{format:?} placed as format {expected_format}");
         // The device reads the presence where the tape's home holds it (decision 0434 §4, step 6), 16 and 16z alike.
         assert!(table.views.iter().all(|view| view.presence != 0), "{format:?}: the views name the presence");
-        assert_eq!(table.cache.is_some(), format == Format::F16Z, "a cache for 16z tapes alone");
+        assert_eq!(table.cache_bytes != 0, format == Format::F16Z, "a cache in the batch's block for 16z tapes alone");
         if !split {
             // One code table a language in the block (decision 0336 §7): documents of a language read the same one.
             let mut tables = std::collections::HashMap::new();
@@ -343,30 +344,24 @@ UKL_DEFINE_KERNEL(slab_tests, tape_conformance,
             assert_eq!(distinct.len(), tables.len(), "a table a language");
         }
         let node_doc = table.views.iter().enumerate().flat_map(|(doc, view)| std::iter::repeat_n(doc as u32, view.nodes as usize)).collect::<Vec<_>>();
-        let views = lane::HostMapped::from_slice(&table.views).unwrap();
         let node_doc = lane::buffer_of(device, &node_doc);
         let out = lane::buffer_of(device, &vec![0_u32; table.nodes * FIELDS]);
         let kernel = lane::kernel(&format!("{tape}{KERNEL}"), "tape_conformance", None);
         let mut command = lane::Command::new("slab tape conformance");
         let mut launch = command
             .launch(&kernel, "tape_conformance")
-            .buffer("docs", views.buffer())
+            .buffer("docs", table.docs())
             .buffer("nodeDoc", &node_doc)
             .buffer("out", &out)
-            .value("args", &Conformance { count: table.nodes as u32, pad: 0 });
+            .value("args", &Conformance { count: table.nodes as u32, documents: table.views.len() as u32 });
         // The documents' blocks (decision 0749: `UKL_BLOCKS8`), then their row.
         launch = launch.blocks(&table.bind(8, &out).expect("a batch's blocks"));
         for slab in table.reads() {
             launch = launch.uses_read(slab.device_buffer());
         }
-        if let Some(cache) = table.cache() {
-            launch = launch.uses(cache);
-        }
         launch.threads(table.nodes as u64, 64);
         command.run().unwrap();
-        if let Some(cache) = table.cache() {
-            assert_eq!(rerail_metal::slabs::zcache_failed(cache), 0, "every 16z block found room");
-        }
+        assert_eq!(table.cache_failed(), 0, "every 16z block found room");
         // SAFETY: the kernel wrote `nodes * FIELDS` u32s, and the command finished.
         let read = unsafe { std::slice::from_raw_parts(out.contents().cast::<u32>(), table.nodes * FIELDS) };
         for (doc, (tape, view)) in docs.iter().zip(&table.views).enumerate() {

@@ -1009,7 +1009,7 @@ fn execute_on_device(
     let buffers = [
         ("tasks", task_buffer.buffer()),
         ("header", header_buffer.buffer()),
-        ("files", file_buffer.buffer()),
+        ("files", &file_buffer),
         ("blk0", blocks[0]),
         ("blk1", blocks[1]),
         ("blk2", blocks[2]),
@@ -1061,9 +1061,9 @@ fn resident_doc_table(files: &[TapeDoc]) -> Result<crate::code_rule_dsl::residen
     Ok(table)
 }
 
-/// The table's views and the batch's supertypes, on the device.
-fn upload_documents(table: &crate::code_rule_dsl::residency::slabs::DocTable, batch: &PackedBatch) -> Result<(HostMapped, HostMapped), Error> {
-    let file_buffer = HostMapped::from_slice(&table.views)?;
+/// The table's block (its views and 16z cache, `DocTable::docs`) and the batch's supertypes, on the device.
+fn upload_documents(table: &crate::code_rule_dsl::residency::slabs::DocTable, batch: &PackedBatch) -> Result<(lane::Buffer, HostMapped), Error> {
+    let file_buffer = table.docs().clone();
     // The derived classes alone (`has_supertype`): the classes are the codes', read on the tape.
     let supertypes = batch.metal_supertypes();
     let supertype_buffer = HostMapped::from_slice(&supertypes)?;
@@ -1131,13 +1131,10 @@ fn dispatch_batch(
     for (name, buffer) in buffers {
         launch = launch.buffer(name, buffer);
     }
-    // Every slab the batch's documents lie in, which its reads reach through the table of bases (decision 0740),
-    // and the 16z documents' cache.
+    // Every slab the batch's documents lie in, read through their blocks (decision 0749); the 16z cache is in
+    // `files`, the table's block.
     for slab in table.reads() {
         launch = launch.uses_read(slab.device_buffer());
-    }
-    if let Some(cache) = table.cache() {
-        launch = launch.uses(cache);
     }
     // A thread a lane, and no more: `run_batch` reads its lane by its thread.
     launch.threads_exact(lanes, 32);

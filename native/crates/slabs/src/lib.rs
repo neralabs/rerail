@@ -299,74 +299,68 @@ pub struct DocTable {
     pub nodes: usize,
     /// The documents, held for the batch's life.
     pub documents: Vec<Arc<Resident>>,
-    /// The cache the batch's 16z documents' reads decode their blocks into (decision 0353 step 4b, `view::cache`),
-    /// which each of their views names: none where no tape is 16z. A kernel that reads them makes it resident to
-    /// be read and written, and its batch is refused where its failures rose (`cache_failed`). The batch's own, for
-    /// its life alone: a lease of the pool (0487), held past the batch's drop only by work still queued that binds it,
-    /// then back in the pool.
-    pub cache: Option<rerail_accel::gpu::shared::Pooled>,
+    /// The batch's block (decision 0749, step 3'd): its views, then its 16z documents' cache (decision 0353 step 4b,
+    /// `view::cache`) at `cache_at(views.len())`, which its reads decode their blocks into. Every kernel binds it as
+    /// its documents (`docs`); no view names the cache, which is a region of the block. The batch's own, for its life
+    /// alone: a lease of the pool (0487), held past the batch's drop only by work still queued that binds it.
+    pub batch: rerail_accel::gpu::shared::Pooled,
+    /// The cache's size in the block: 0 where no tape is 16z.
+    pub cache_bytes: usize,
 }
 
 impl Drop for DocTable {
     /// Its cache's counts go to the profile (`zcache.*`), its batch done.
     fn drop(&mut self) {
-        if let Some(cache) = &self.cache {
-            zcache_report(cache.device_buffer());
+        if let Some(c) = self.cache_counts() {
+            for (name, n) in c.named() {
+                rerail_prof::count(name, n as usize);
+            }
         }
     }
 }
 
-/// A cache for `views`' 16z documents, made on the device, each view pointed at it: its address less the view's
-/// document's (`base` + its `at`: where a kernel's reads take the document), its entry size, its reads checked
-/// (shared). `Some(None)` where no view is 16z; `None` where there is no device to make it on, and then no view may
-/// be read (a 16z view's cache would be its tape's own bytes): OpenCL 1.2's kernels follow no address a buffer
-/// holds. Its shape goes to the profile (`zcache.*`).
-pub fn zcache_for(views: &mut [DocView], base: impl Fn(&DocView) -> Option<u64>) -> Option<Option<rerail_accel::gpu::shared::Pooled>> {
+/// Where a batch's 16z cache lies in its block: after its `n` views, 64-aligned (`device_tape.h`'s `tape_cache_at`).
+pub fn cache_at(n: usize) -> usize {
+    (n * size_of::<DocView>()).next_multiple_of(64)
+}
+
+/// The batch's block for `views` (decision 0749, step 3'd): the views, then their 16z documents' cache, each 16z view
+/// set to read it shared (its entry size, its reads checked). The cache's size (0 where no view is 16z). `None` where
+/// there is no device or the pool has no room. Its shape goes to the profile (`zcache.*`).
+pub fn batch_block(views: &mut [DocView]) -> Option<(rerail_accel::gpu::shared::Pooled, usize)> {
     use rerail_clif::view::{F16Z_BLOCK, F16Z_FORMAT};
     let z: Vec<usize> = (0..views.len()).filter(|&i| views[i].format == F16Z_FORMAT).collect();
-    if z.is_empty() {
-        return Some(None);
+    let spec = (!z.is_empty()).then(|| {
+        let blocks = z.iter().map(|&i| (views[i].nodes as usize).div_ceil(F16Z_BLOCK as usize)).sum();
+        let entry = z.iter().map(|&i| views[i].columns[3] as usize).max().unwrap_or(0);
+        (rerail_clif::view::cache::Spec::configured(blocks, entry), blocks)
+    });
+    if let Some((spec, _)) = &spec {
+        for &i in &z {
+            (views[i].columns[3], views[i].columns[4]) = (spec.entry_bytes() as u32, 1);
+        }
     }
-    let blocks = z.iter().map(|&i| (views[i].nodes as usize).div_ceil(F16Z_BLOCK as usize)).sum();
-    let entry = z.iter().map(|&i| views[i].columns[3] as usize).max().unwrap_or(0);
-    let spec = rerail_clif::view::cache::Spec::configured(blocks, entry);
+    let at = cache_at(views.len().max(1));
+    let cache_bytes = spec.as_ref().map_or(0, |(s, _)| s.bytes());
     crate::device().ok()?;
-    // A lease of the pool (0487): its own ledger, so a kernel that binds it holds it, and it goes back when the batch
-    // and that work are done. Its bytes are an earlier lease's; `init` writes every word the cache reads first.
-    let cache = rerail_accel::gpu::shared::lease(spec.bytes()).ok()?;
-    let address = cache.device_buffer().device_address()?;
-    // SAFETY: the lease's bytes (at least `spec.bytes()`), shared with the host, read by no kernel yet.
-    spec.init(unsafe { std::slice::from_raw_parts_mut(cache.host(), spec.bytes()) }).expect("a cache's buffer of its size");
-    for &i in &z {
-        let rel = address.wrapping_sub(base(&views[i])?) as i64;
-        let v = &mut views[i];
-        (v.side[0], v.side[1]) = (rel as u32, (rel >> 32) as u32);
-        (v.columns[3], v.columns[4]) = (spec.entry_bytes() as u32, 1);
+    // A lease of the pool (0487): its own ledger, so a kernel that binds it holds it. Its bytes are an earlier
+    // lease's: the views are written whole, and `init` writes every word the cache reads first.
+    let batch = rerail_accel::gpu::shared::lease(at + cache_bytes).ok()?;
+    let bytes = size_of_val(views);
+    // SAFETY: the lease's bytes (at least `at + cache_bytes`), shared with the host, read by no kernel yet.
+    unsafe {
+        std::ptr::write_bytes(batch.host(), 0, at);
+        std::ptr::copy_nonoverlapping(views.as_ptr().cast::<u8>(), batch.host(), bytes);
     }
-    rerail_prof::count("zcache.batches", 1);
-    rerail_prof::count("zcache.blocks", blocks);
-    rerail_prof::count("zcache.entries", spec.entries as usize);
-    rerail_prof::count("zcache.entry_kb", spec.entry_bytes() >> 10);
-    Some(Some(cache))
-}
-
-/// A cache's counts in the profile (`zcache.*`; the statistics mode's too, where it is on): when its batch is done.
-pub fn zcache_report(cache: &rerail_device::device::Buffer) {
-    let c = zcache_counts(cache);
-    for (name, n) in c.named() {
-        rerail_prof::count(name, n as usize);
+    if let Some((spec, blocks)) = spec {
+        // SAFETY: the cache's region of the lease.
+        spec.init(unsafe { std::slice::from_raw_parts_mut(batch.host().add(at), cache_bytes) }).expect("a cache's region of its size");
+        rerail_prof::count("zcache.batches", 1);
+        rerail_prof::count("zcache.blocks", blocks);
+        rerail_prof::count("zcache.entries", spec.entries as usize);
+        rerail_prof::count("zcache.entry_kb", spec.entry_bytes() >> 10);
     }
-}
-
-/// The failures a cache has counted (no room: a read of its dead entry).
-pub fn zcache_failed(cache: &rerail_device::device::Buffer) -> u32 {
-    zcache_counts(cache).failed
-}
-
-/// A cache's counts once its batch's kernels are done, the cache checked (`Spec::check`, decision 0463).
-fn zcache_counts(cache: &rerail_device::device::Buffer) -> rerail_clif::view::cache::Counts {
-    // SAFETY: the cache's shared buffer, all of it; its batch's kernels are done.
-    rerail_clif::view::cache::Counts::checked(unsafe { std::slice::from_raw_parts(cache.contents().cast::<u8>(), cache.length() as usize) })
+    Some((batch, cache_bytes))
 }
 
 /// The slabs a batch of sources binds (PIAT §20.4.5, Q-R3): block programs take this many slab
@@ -390,9 +384,24 @@ impl DocTable {
         }
     }
 
-    /// Its 16z documents' cache (`cache`), which its kernels make resident to be read and written.
-    pub fn cache(&self) -> Option<&rerail_device::device::Buffer> {
-        self.cache.as_ref().map(|c| c.device_buffer())
+    /// Its block (`batch`): what its kernels bind as their documents, read and written (its 16z cache).
+    pub fn docs(&self) -> &rerail_device::device::Buffer {
+        self.batch.device_buffer()
+    }
+
+    /// Its 16z cache's counts, the cache checked (`Spec::check`, decision 0463), once its kernels are done: none where
+    /// no tape is 16z.
+    pub fn cache_counts(&self) -> Option<rerail_clif::view::cache::Counts> {
+        (self.cache_bytes != 0).then(|| {
+            // SAFETY: the cache's region of the block, shared with the host; its kernels are done.
+            let cache = unsafe { std::slice::from_raw_parts(self.batch.host().add(cache_at(self.views.len().max(1))), self.cache_bytes) };
+            rerail_clif::view::cache::Counts::checked(cache)
+        })
+    }
+
+    /// The failures its 16z cache counted (no room: a read of its dead entry), which refuse its run.
+    pub fn cache_failed(&self) -> u32 {
+        self.cache_counts().map_or(0, |c| c.failed)
     }
 
     /// The format every view is in, or `None` for an empty or mixed batch: the label kernels are specialized to it
@@ -433,13 +442,8 @@ impl DocTable {
         u32::try_from(nodes).ok()?;
         u32::try_from(source).ok()?;
         let blocks = blocks_of(&documents)?;
-        // A document's first byte on the device, for the 16z cache's offset from it (`zcache_for`).
-        let at = |v: &DocView| -> Option<u64> {
-            let b = blocks.as_ref()?.blocks.iter().find(|b| b.1 == v.at_high)?;
-            Some(b.0.device_address()?.wrapping_add(u64::from(v.at)))
-        };
-        let cache = zcache_for(&mut views, at)?;
-        Some(Self { views, block, slabs, nodes, documents, cache, blocks })
+        let (batch, cache_bytes) = batch_block(&mut views)?;
+        Some(Self { views, block, slabs, nodes, documents, batch, cache_bytes, blocks })
     }
 }
 
