@@ -20,7 +20,8 @@ struct File {
     homes: Vec<(&'static str, Vec<u8>)>,
 }
 
-const FORMATS: [&str; 2] = ["16", "16z"];
+/// Format 17 and 17z (AD-001) are made here from each file's format 16 home (`z17_of`), before the clock starts.
+const FORMATS: [&str; 4] = ["16", "16z", "17", "17z"];
 
 fn load(dir: &Path, lang: &str) -> Vec<File> {
     let mut names: Vec<PathBuf> = std::fs::read_dir(dir.join(lang)).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "src")).collect()).unwrap_or_default();
@@ -29,7 +30,12 @@ fn load(dir: &Path, lang: &str) -> Vec<File> {
         .iter()
         .map(|p| {
             let stem = p.file_stem().unwrap().to_string_lossy().to_string();
-            let homes = FORMATS.iter().filter_map(|f| std::fs::read(dir.join(lang).join(f).join(format!("{stem}.home"))).ok().map(|h| (*f, h))).collect();
+            let mut homes: Vec<(&'static str, Vec<u8>)> = FORMATS[..2].iter().filter_map(|f| std::fs::read(dir.join(lang).join(f).join(format!("{stem}.home"))).ok().map(|h| (*f, h))).collect();
+            if let Some(h16) = homes.iter().find(|h| h.0 == "16").map(|h| h.1.clone()) {
+                let l = f16::lang(h16[f16::head::LANGUAGE]).expect("a language's table");
+                homes.push(("17", f16::z17_of(&h16, l, None).expect("format 17 of a format 16 home")));
+                homes.push(("17z", f16::z17_of(&h16, l, Some(&f16::lz4_greedy)).expect("format 17z of a format 16 home")));
+            }
             File { src: std::fs::read(p).unwrap(), homes }
         })
         .collect()
@@ -55,9 +61,9 @@ fn over(files: &[File], format: &str, accessor: &access::Accessor) -> (u64, u64,
                 let out = (accessor.r16)(&ctx);
                 add(out, t0.elapsed());
             }
-            "16z" => {
+            "16z" | "17" | "17z" => {
                 let t = Tape16Z::from_bytes(rerail_tape_format::Vector::from(&home[..])).unwrap();
-                let cache = ZCache::of(std::iter::once(&t));
+                let cache = cache_for(&t);
                 let r = t.reader(lang, Some(&cache)).unwrap();
                 let ctx = Ctx::new(&r, t.aux_bytes().expect("an index"), &home[t.lines_at()..], &file.src);
                 let t0 = Instant::now();
@@ -90,9 +96,9 @@ fn over_view(files: &[File], format: &str, accessor: &access::ViewAccessor) -> (
                 let out = (accessor.run)(&c);
                 (out, t0.elapsed())
             }
-            "16z" => {
+            "16z" | "17" | "17z" => {
                 let t = Tape16Z::from_bytes(bytes).unwrap();
-                let cache = ZCache::of(std::iter::once(&t));
+                let cache = cache_for(&t);
                 let tb: &[u8] = t.home();
                 let v = cache.view_for(&t.view(lang).unwrap(), tb.as_ptr());
                 let n = t.len() as u32;
@@ -111,6 +117,59 @@ fn over_view(files: &[File], format: &str, accessor: &access::ViewAccessor) -> (
     (sum, units, took)
 }
 
+/// The batch cache a 16z or 17 tape is read through: room for all its blocks, or for `TAPE_LAB_CACHE_BLOCKS` (a batch
+/// whose blocks outnumber its cache: reads miss and decode).
+fn cache_for(t: &Tape16Z) -> ZCache {
+    match std::env::var("TAPE_LAB_CACHE_BLOCKS").ok().and_then(|b| b.parse::<usize>().ok()) {
+        Some(blocks) => ZCache::host(blocks, t.entry_size()),
+        None => ZCache::of(std::iter::once(t)),
+    }
+}
+
+/// Each block decoded once into a fresh cache (a read of its first node): ns a block, by format (16 reads in place).
+fn decode_row(files: &[File]) {
+    let mut row = Vec::new();
+    for format in FORMATS {
+        let (mut sum, mut units, mut took) = (0u64, 0u64, Duration::ZERO);
+        for file in files {
+            let Some((_, home)) = file.homes.iter().find(|h| h.0 == format) else { continue };
+            let lang = f16::lang(home[f16::head::LANGUAGE]).expect("a language's table");
+            let bytes = rerail_tape_format::Vector::from(&home[..]);
+            use rerail_tape_format::tape::Tape;
+            if format == "16" {
+                let t = Tape16::from_bytes(bytes).unwrap();
+                let r = t.reader(lang).unwrap();
+                let t0 = Instant::now();
+                for b in 0..t.len().div_ceil(f16::Z) {
+                    sum = sum.wrapping_mul(31).wrapping_add(r.code_and_end(b * f16::Z).1 as u64);
+                    units += 1;
+                }
+                took += t0.elapsed();
+            } else {
+                let t = Tape16Z::from_bytes(bytes).unwrap();
+                let cache = ZCache::of(std::iter::once(&t));
+                let r = t.reader(lang, Some(&cache)).unwrap();
+                let t0 = Instant::now();
+                for b in 0..t.block_count() {
+                    sum = sum.wrapping_mul(31).wrapping_add(r.code_and_end(b * f16::Z).1 as u64);
+                    units += 1;
+                }
+                took += t0.elapsed();
+            }
+        }
+        row.push((sum, units, took));
+    }
+    print_row("block_decode", &row);
+}
+
+/// An accessor's row: ns a unit in each format (ns, not an answer, where a format's files are missing), and whether every
+/// format's answers agree.
+fn print_row(name: &str, row: &[(u64, u64, Duration)]) {
+    let same = row.iter().all(|r| r.0 == row[0].0);
+    let ns: Vec<f64> = row.iter().map(|r| r.2.as_nanos() as f64 / r.1.max(1) as f64).collect();
+    println!("{:<22} {:>9.2} {:>9.2} {:>9.2} {:>9.2}  {:>6.2}x {:>6.2}x  {}{}", name, ns[0], ns[1], ns[2], ns[3], ns[1] / ns[0], ns[3] / ns[1], row[0].1, if same { "" } else { "  ANSWERS DIFFER" });
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = PathBuf::from(args.first().expect("tape-lab DIR [LANG...]"));
@@ -123,16 +182,19 @@ fn main() {
         }
         let nodes: usize = files.iter().filter_map(|f| f.homes.iter().find(|h| h.0 == "16")).map(|h| Tape16::from_bytes(rerail_tape_format::Vector::from(&h.1[..])).unwrap().len()).sum();
         println!("== {lang}: {} files, {nodes} nodes", files.len());
-        println!("{:<22} {:>12} {:>12} {:>9}  {}", "accessor", "16 ns/unit", "16z ns/unit", "16z/16", "units");
+        let size = |f: &str| files.iter().filter_map(|x| x.homes.iter().find(|h| h.0 == f)).map(|h| h.1.len()).sum::<usize>();
+        println!("home bytes: 16 {}, 16z {}, 17 {}, 17z {}", size("16"), size("16z"), size("17"), size("17z"));
+        println!("{:<22} {:>9} {:>9} {:>9} {:>9}  {:>7} {:>7}  {}", "accessor", "16", "16z", "17", "17z", "16z/16", "17z/16z", "units");
+        if only.as_deref().is_none_or(|o| "block_decode".contains(o)) {
+            decode_row(&files);
+        }
         for a in ACCESSORS.iter().filter(|a| only.as_deref().is_none_or(|o| a.name.contains(o))) {
             let mut row = Vec::new();
             for format in FORMATS {
                 over(&files, format, a);
                 row.push(over(&files, format, a));
             }
-            let same = row.iter().all(|r| r.0 == row[0].0);
-            let ns: Vec<f64> = row.iter().map(|r| r.2.as_nanos() as f64 / r.1.max(1) as f64).collect();
-            println!("{:<22} {:>12.2} {:>12.2} {:>8.2}x  {}{}", a.name, ns[0], ns[1], ns[1] / ns[0], row[0].1, if same { "" } else { "  ANSWERS DIFFER" });
+            print_row(a.name, &row);
         }
         for a in VIEW_ACCESSORS.iter().filter(|a| only.as_deref().is_none_or(|o| a.name.contains(o))) {
             let mut row = Vec::new();
@@ -140,9 +202,7 @@ fn main() {
                 over_view(&files, format, a);
                 row.push(over_view(&files, format, a));
             }
-            let same = row.iter().all(|r| r.0 == row[0].0);
-            let ns: Vec<f64> = row.iter().map(|r| r.2.as_nanos() as f64 / r.1.max(1) as f64).collect();
-            println!("{:<22} {:>12.2} {:>12.2} {:>8.2}x  {}{}", a.name, ns[0], ns[1], ns[1] / ns[0], row[0].1, if same { "" } else { "  ANSWERS DIFFER" });
+            print_row(a.name, &row);
         }
     }
 }

@@ -250,6 +250,9 @@ mod tables {
 pub const MAGIC16: &[u8; 8] = b"TMPTAPB6";
 /// A stored 16z tape's magic.
 pub const MAGIC16Z: &[u8; 8] = b"TMPTAPBZ";
+/// A stored format 17 tape's magic (AD-001): 16z's container, each block's slots, gaps, lengths and checkpoints in its
+/// block form (`reads::f17`), its pieces raw (17) or LZ4 (17z) piece by piece.
+pub const MAGIC17: &[u8; 8] = b"TMPTAPB7";
 
 /// Where a stored format 16 or 16z tape's header holds each value. A 16z tape's header is the header of the format
 /// 16 tape it decodes to, but for its magic and its own fields (`Z`).
@@ -827,7 +830,7 @@ impl<'a> StoredPresence<'a> {
         let p = header(buf).ok()?;
         let end = if buf.starts_with(MAGIC16) {
             p.end
-        } else if buf.starts_with(MAGIC16Z) {
+        } else if buf.starts_with(MAGIC16Z) || buf.starts_with(MAGIC17) {
             u32_at(buf, head::Z + 4 * ZEND) as usize
         } else {
             return None;
@@ -1600,6 +1603,162 @@ pub fn z_of(t: &[u8], encode: &dyn Fn(&[u8]) -> Vec<u8>) -> Result<Vec<u8>, Stri
     Ok(out)
 }
 
+/// Format 16 home `home` (its tape, and its presence and auxiliary index after it where it has them) as a format 17
+/// home (AD-001, `MAGIC17`): each block's codes as 16z's piece, its slots, gaps, lengths and checkpoints in its block
+/// form (`reads::f17`: shape, lead gaps, lengths in close order, a frame record), each piece stored as `encode` gives
+/// its bytes where that saves a tenth (17z), else as they are (17, `encode` none). The tail is 16z's but for the
+/// checkpoints, which it does not store, and each piece's decoded length after the kinds. A converter (the tests' and
+/// the lab's): a writer's own comes with step 3's writer ops.
+pub fn z17_of(home: &[u8], lang: &Lang, encode: Option<&dyn Fn(&[u8]) -> Vec<u8>>) -> Result<Vec<u8>, String> {
+    if !home.starts_with(MAGIC16) {
+        return Err("not a format 16 tape".into());
+    }
+    let p = header(home)?;
+    let t = &home[..p.end];
+    let v = p.view(lang, 0)?;
+    let (n, count) = (p.n, p.block_count());
+    // The nodes' values as format 16 states them.
+    let (mut size, mut start, mut len) = (vec![0u32; n], vec![0u64; n], vec![0u64; n]);
+    let mut prev = 0;
+    for i in 0..n {
+        let x = i as u32;
+        prev = reads::start_next(t, &v, x, prev);
+        (size[i], start[i], len[i]) = (reads::size(t, &v, x), u64::from(prev), u64::from(reads::length(t, &v, x)));
+    }
+    // The encoder's walk: each node's closes, lead gap and lengths in close order, and each block's entry frames.
+    let mut closes = vec![0u32; n];
+    let mut lead = vec![0u64; n];
+    let mut boundary = vec![0u64; n];
+    let mut lens: Vec<Vec<u64>> = vec![Vec::new(); n];
+    let mut entry: Vec<Vec<(u32, u32, u32)>> = Vec::with_capacity(count);
+    // Open: (node, its end index, children so far, last child).
+    let mut stack: Vec<(u32, u32, u32, u32)> = Vec::new();
+    let mut b = 0u64;
+    for k in 0..n {
+        if k % Z == 0 {
+            entry.push(stack.iter().map(|f| (f.0, f.2, f.3)).collect());
+        }
+        if let Some(f) = stack.last_mut() {
+            f.2 += 1;
+            f.3 = k as u32;
+        }
+        boundary[k] = b;
+        lead[k] = start[k].checked_sub(b).ok_or_else(|| format!("node {k} starts before the node before it ends: no block form"))?;
+        if size[k] > 1 {
+            stack.push((k as u32, k as u32 + size[k], 0, 0));
+            b = start[k];
+            continue;
+        }
+        let mut end = start[k] + len[k];
+        lens[k].push(len[k]);
+        let mut c = 1;
+        while let Some(&(j, e, ..)) = stack.last() {
+            if e != k as u32 + 1 {
+                break;
+            }
+            stack.pop();
+            let ej = start[j as usize] + len[j as usize];
+            lens[k].push(ej.checked_sub(end).ok_or_else(|| format!("node {j} ends before its last child: no block form"))?);
+            end = ej;
+            c += 1;
+        }
+        closes[k] = c;
+        b = end;
+    }
+    fn varint(out: &mut Vec<u8>, mut v: u64) {
+        while v >= 0x80 {
+            out.push((v as u8) | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
+    fn cells(out: &mut Vec<u8>, vals: impl Iterator<Item = u64> + Clone) -> Result<(), String> {
+        for x in vals.clone() {
+            out.push(x.min(255) as u8);
+        }
+        for x in vals.filter(|&x| x >= 255) {
+            out.extend_from_slice(&u32::try_from(x).map_err(|_| "a block-form value past a u32")?.to_le_bytes());
+        }
+        Ok(())
+    }
+    let mut out = t[..HEAD16].to_vec();
+    out[..8].copy_from_slice(MAGIC17);
+    let (mut starts, mut stored, mut kinds, mut raw_lens) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut raw: Vec<u8> = Vec::new();
+    for blk in 0..count {
+        let (s, e) = (blk * Z, ((blk + 1) * Z).min(n));
+        for q in 0..PIECES {
+            raw.clear();
+            match q {
+                0 => {
+                    let fixed = p.column(blk, 0);
+                    let part = |j: usize| u32_at(t, p.parts[0] + 4 * j) as usize;
+                    raw.extend_from_slice(&t[fixed..fixed + p.rows(blk)]);
+                    raw.extend_from_slice(&t[p.side[0] + part(blk)..p.side[0] + part(blk + 1)]);
+                }
+                1 => {
+                    cells(&mut raw, closes[s..e].iter().map(|&c| u64::from(c)))?;
+                    varint(&mut raw, if s == 0 { 0 } else { start[s] - start[s - 1] });
+                    varint(&mut raw, boundary[s]);
+                    varint(&mut raw, entry[blk].len() as u64);
+                    for &(p, idx, last) in &entry[blk] {
+                        varint(&mut raw, u64::from(s as u32 - p));
+                        raw.push((idx % K as u32) as u8);
+                        varint(&mut raw, if idx == 0 { 0 } else { u64::from(s as u32 - last) });
+                    }
+                    let exits: Vec<usize> = (s..e).filter(|&j| size[j] > 1 && j + size[j] as usize > e).collect();
+                    varint(&mut raw, exits.len() as u64);
+                    for j in exits {
+                        varint(&mut raw, u64::from(size[j]));
+                        varint(&mut raw, len[j]);
+                    }
+                }
+                2 => cells(&mut raw, lead[s..e].iter().copied())?,
+                _ => cells(&mut raw, lens[s..e].iter().flatten().copied())?,
+            }
+            starts.push((out.len() - HEAD16) as u32);
+            let z = encode.filter(|_| raw.len() >= LZ4_MIN).map(|f| f(&raw)).filter(|z| z.len() * 10 <= raw.len() * 9);
+            let (kind, bytes) = match &z {
+                Some(z) => (LZ4, &z[..]),
+                None => (RAW, &raw[..]),
+            };
+            out.extend_from_slice(bytes);
+            stored.push(bytes.len() as u32);
+            kinds.push(kind);
+            raw_lens.push(raw.len() as u32);
+        }
+    }
+    let mut zat = [0usize; ZS];
+    out.resize(out.len().next_multiple_of(4), 0);
+    zat[ZPARTS] = out.len();
+    out.extend_from_slice(&t[p.parts[0]..p.lines]);
+    zat[ZCKPT] = out.len();
+    out.extend_from_slice(&[0; 8]);
+    zat[ZLINES] = out.len();
+    out.extend_from_slice(&t[p.lines..p.end - 8]);
+    out.extend_from_slice(&[0; 8]);
+    out.resize(out.len().next_multiple_of(4), 0);
+    zat[ZSTARTS] = out.len();
+    out.extend(starts.iter().flat_map(|v| v.to_le_bytes()));
+    zat[ZLENS] = out.len();
+    out.extend(stored.iter().flat_map(|v| v.to_le_bytes()));
+    zat[ZKINDS] = out.len();
+    out.extend_from_slice(&kinds);
+    out.resize(out.len().next_multiple_of(4), 0);
+    out.extend(raw_lens.iter().flat_map(|v| v.to_le_bytes()));
+    zat[ZEND] = out.len();
+    for (k, &v) in zat.iter().enumerate() {
+        out[head::Z + 4 * k..head::Z + 4 * k + 4].copy_from_slice(&(v as u32).to_le_bytes());
+    }
+    // The home's presence and index after the tape, as they lay after format 16's (`presence::at`).
+    let at16 = presence::at(p.end);
+    if home.len() > at16 {
+        out.resize(presence::at(out.len()), 0);
+        out.extend_from_slice(&home[at16..]);
+    }
+    Ok(out)
+}
+
 /// LZ4's fast parse as `ukl/lz4_encode.h` makes it, serially (decision 0726, S6): each position from the walk's looked
 /// up (the latest earlier one with its word's hash, 12 bits) and then put in the table, the first match taken and
 /// measured to LZ4's limits (no match in the last 12 bytes, the last 5 literals), the positions inside it skipped. The
@@ -1687,6 +1846,8 @@ pub struct Tape16Z {
     buf: crate::home::Home,
     /// Where its own regions lie (`ZPARTS` …).
     zat: [usize; ZS],
+    /// 16 for 16z's pieces, 17 for format 17's block form (`MAGIC17`).
+    form: u8,
     /// The cache entry its last read found (`F16Z::with`).
     hint: Hint,
 }
@@ -1761,9 +1922,11 @@ impl Tape16Z {
     /// and each piece against where it decodes to. No piece is decoded.
     pub fn from_bytes(buf: impl Into<crate::home::Home>) -> Result<Self, String> {
         let buf: crate::home::Home = buf.into();
-        if buf.len() < HEAD16 || &buf[..8] != MAGIC16Z {
-            return Err("not a 16z tape".into());
-        }
+        let form = match buf.get(..8) {
+            Some(m) if buf.len() >= HEAD16 && m == MAGIC16Z => 16,
+            Some(m) if buf.len() >= HEAD16 && m == MAGIC17 => 17,
+            _ => return Err("not a 16z tape".into()),
+        };
         let p = header(&buf)?;
         let zat: [usize; ZS] = std::array::from_fn(|t| u32_at(&buf, head::Z + 4 * t) as usize);
         let (count, n) = (p.block_count(), p.n);
@@ -1778,11 +1941,11 @@ impl Tape16Z {
         if at_parts < HEAD16
             || !at_parts.is_multiple_of(4)
             || zat[ZCKPT] != at_parts + 16 * (count + 1)
-            || zat[ZLINES] != zat[ZCKPT] + n.div_ceil(K) * p.cw + 8
+            || zat[ZLINES] != zat[ZCKPT] + if form == 17 { 0 } else { n.div_ceil(K) * p.cw } + 8
             || zat[ZSTARTS] != (zat[ZLINES] + lines + 8).next_multiple_of(4)
             || zat[ZLENS] != zat[ZSTARTS] + 4 * pieces
             || zat[ZKINDS] != zat[ZLENS] + 4 * pieces
-            || zat[ZEND] != zat[ZKINDS] + pieces
+            || zat[ZEND] != if form == 17 { (zat[ZKINDS] + pieces).next_multiple_of(4) + 4 * pieces } else { zat[ZKINDS] + pieces }
             || zat[ZEND] > buf.len()
         {
             return Err(bad());
@@ -1793,7 +1956,7 @@ impl Tape16Z {
         fits(&p, &buf, std::array::from_fn(|k| at_parts + 4 * k * (count + 1)))?;
         let source_len = u64_at(&buf, head::SOURCE_LEN)?;
         check_lines(&buf[zat[ZLINES]..zat[ZLINES] + lines], &p, source_len)?;
-        let mut t = Tape16Z { id: next_id(), entry: 0, mark: buf[head::MARK], p, source_len, buf, zat, hint: Hint::default() };
+        let mut t = Tape16Z { id: next_id(), entry: 0, mark: buf[head::MARK], p, source_len, buf, zat, form, hint: Hint::default() };
         let largest = (0..t.p.block_count()).map(|b| t.entry_bytes(b)).max().unwrap_or(0);
         t.entry = (rerail_clif::view::z::SLOT_BYTES as usize + largest + rerail_clif::view::z::SLACK).next_power_of_two();
         let payload = at_parts - HEAD16;
@@ -1854,10 +2017,34 @@ impl Tape16Z {
         (fixed..fixed + self.p.rows(b) * w, side + self.part_start(q, b)..side + self.part_start(q, b + 1))
     }
 
-    /// Piece `j`'s decoded length.
+    /// Piece `j`'s decoded length: format 17's block-form pieces' as stored after the kinds.
     fn decoded(&self, j: usize) -> usize {
+        if self.form == 17 && j % PIECES != 0 {
+            let raw = (self.zat[ZKINDS] + PIECES * self.p.block_count()).next_multiple_of(4);
+            return u32_at(&self.buf, raw + 4 * j) as usize;
+        }
         let (fixed, side) = self.dest(j / PIECES, j % PIECES);
         fixed.len() + side.len()
+    }
+
+    /// Whether it is format 17 (`MAGIC17`): its blocks in their block form.
+    pub fn is_17(&self) -> bool {
+        self.form == 17
+    }
+
+    /// Format 17's block `b` rebuilt into `dst` at `o` (`reads::f17::block`): its slots, gaps, lengths and checkpoints
+    /// as format 16's.
+    fn rebuild(&self, b: usize, dst: &mut [u8], o: &crate::reads::f17::Out) -> Result<(), String> {
+        let mut scratch: [Vec<u8>; 3] = Default::default();
+        let mut pieces: [&[u8]; 3] = [&[]; 3];
+        let [s1, s2, s3] = &mut scratch;
+        for (q, sc) in [(1, s1), (2, s2), (3, s3)] {
+            pieces[q - 1] = self.piece_bytes(PIECES * b + q, sc)?;
+        }
+        let p = &self.p;
+        let vw = [p.vw[1], p.vw[2], p.vw[3]];
+        crate::reads::f17::block(pieces[0], pieces[1], pieces[2], (b * Z) as u32, p.rows(b) as u32, p.n as u32, p.widths, p.cw, vw, dst, o)
+            .ok_or_else(|| format!("format 17's block {b} does not decode to a block"))
     }
 
     /// Piece `j`'s kind and its stored bytes.
@@ -1897,7 +2084,7 @@ impl Tape16Z {
         out[..8].copy_from_slice(MAGIC16);
         out[head::Z..HEAD16].fill(0);
         let ckpt = self.zat[ZCKPT];
-        for b in 0..p.block_count() {
+        for b in (0..p.block_count()).filter(|_| self.form != 17) {
             let (at, len) = (p.column(b, 4), p.rows(b).div_ceil(K) * p.cw);
             let from = ckpt + b * (Z / K) * p.cw;
             out[at..at + len].copy_from_slice(&self.buf[from..from + len]);
@@ -1924,12 +2111,22 @@ impl Tape16Z {
         if out.len() != self.decoded_len() || b >= self.p.block_count() {
             return Err(format!("block {b} into {} bytes, of a format 16 tape of {}", out.len(), self.decoded_len()));
         }
-        for q in 0..PIECES {
+        for q in 0..if self.form == 17 { 1 } else { PIECES } {
             let (fixed, side) = self.dest(b, q);
             let bytes = self.piece_bytes(PIECES * b + q, scratch)?;
             let (f, s) = bytes.split_at(fixed.len());
             out[fixed].copy_from_slice(f);
             out[side].copy_from_slice(s);
+        }
+        if self.form == 17 {
+            let dest: [_; 3] = std::array::from_fn(|a| self.dest(b, a + 1));
+            let o = crate::reads::f17::Out {
+                column: std::array::from_fn(|a| dest[a].0.start),
+                side: std::array::from_fn(|a| dest[a].1.start),
+                side_len: std::array::from_fn(|a| dest[a].1.len()),
+                ckpt: self.p.column(b, 4),
+            };
+            self.rebuild(b, out, &o)?;
         }
         Ok(())
     }
@@ -1986,7 +2183,8 @@ impl Tape16Z {
         view.stride = at(HEAD16)?;
         view.lines = at(self.zat[ZLINES])?;
         view.side = [0, 0, self.id as u32, (self.id >> 32) as u32];
-        view.parts = [0; 4];
+        // Its block form: 16z's pieces (0), or format 17's (`reads::f17`).
+        view.parts = [if self.form == 17 { 17 } else { 0 }, 0, 0, 0];
         Ok(view)
     }
 
@@ -2296,15 +2494,25 @@ impl F16Z<'_> {
         unsafe { entry.as_mut_ptr().add(z::SLOT_VIEW as usize).cast::<TapeView>().write_unaligned(view) };
         let dst = &mut entry[z::SLOT_BYTES as usize..];
         let mut scratch = Vec::new();
-        for q in 0..PIECES {
+        for q in 0..if t.form == 17 { 1 } else { PIECES } {
             let bytes = t.piece_bytes(PIECES * b + q, &mut scratch).expect("a 16z block decodes to its length");
             // To its side part's end, never past it (a raw piece longer than its place: a corrupt tape).
             let at = nb * c[q];
             let n = bytes.len().min(ends[q] + side[q] - at);
             dst[at..at + n].copy_from_slice(&bytes[..n]);
         }
-        let from = t.zat[ZCKPT] + b * (Z / K) * t.p.cw;
-        dst[ckpt_at..ckpt_at + ckpt_len].copy_from_slice(&t.buf[from..from + ckpt_len]);
+        if t.form == 17 {
+            let o = crate::reads::f17::Out {
+                column: std::array::from_fn(|a| nb * c[a + 1]),
+                side: std::array::from_fn(|a| ends[a + 1]),
+                side_len: std::array::from_fn(|a| side[a + 1]),
+                ckpt: ckpt_at,
+            };
+            t.rebuild(b, dst, &o).expect("a format 17 block decodes to a block");
+        } else {
+            let from = t.zat[ZCKPT] + b * (Z / K) * t.p.cw;
+            dst[ckpt_at..ckpt_at + ckpt_len].copy_from_slice(&t.buf[from..from + ckpt_len]);
+        }
         for (q, &len) in side.iter().enumerate() {
             let at = parts_at + 8 * q;
             dst[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
@@ -2888,6 +3096,94 @@ mod tests {
         // SAFETY: the Rust reads' cache, which no read uses now.
         assert_eq!(unsafe { cache::Counts::read(own_cache.as_ptr()) }.failed, 0, "no read without room");
         assert!(cache::Spec::check(own_cache).is_ok(), "the cache as its reads leave it");
+    }
+
+    /// A tree of `n` steps that goes deep first (frames open across many blocks, nodes left open at blocks' ends,
+    /// closes of many subtrees at once), then wide, with long leaves and tails among short ones (escaped cells).
+    fn deep_nodes(steps: usize) -> (Vec<(u32, u64, u64, usize)>, u64) {
+        let mut nodes: Vec<(u32, u64, u64, usize)> = vec![(599, 0, 0, 0)];
+        let mut open = vec![0usize];
+        let (mut pos, mut x) = (0u64, 0x2545_f491_4f6c_dd1du64);
+        let close = |nodes: &mut Vec<(u32, u64, u64, usize)>, j: usize, pos: &mut u64, tail: u64| {
+            *pos += tail;
+            nodes[j].2 = *pos;
+            nodes[j].3 = nodes.len() - j;
+        };
+        for step in 0..steps {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let r = x % 10;
+            let code = ((x >> 8) % 600) as u32;
+            if (step < steps / 3 && r < 6) || r < 2 {
+                nodes.push((code, pos, 0, 0));
+                open.push(nodes.len() - 1);
+                pos += (x >> 20) % 3;
+            } else if r < 8 || open.len() == 1 {
+                let len = if x % 97 == 0 { 300 } else { 2 };
+                nodes.push((code, pos, pos + len, 1));
+                pos += len + (x >> 24) % 2;
+            } else {
+                let j = open.pop().unwrap();
+                close(&mut nodes, j, &mut pos, if x % 89 == 0 { 700 } else { (x >> 30) % 2 });
+            }
+        }
+        while let Some(j) = open.pop() {
+            close(&mut nodes, j, &mut pos, 1);
+        }
+        (nodes, pos)
+    }
+
+    /// Format 17 (AD-001) of a format 16 tape, its pieces raw (17) and LZ4 (17z): each block decodes alone to the
+    /// format 16 tape's (its slots, gaps, lengths and checkpoints rebuilt from its block form byte for byte), and every
+    /// read of every node through its batch's cache, and through the views' reads, is format 16's.
+    #[test]
+    fn format_17_decodes_to_the_format_16_tape() {
+        use crate::reads::f16z::Z as ZReads;
+        use rerail_clif::view::cache;
+        let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: k, field: 0, flags: 0, alias: None, classes: Vec::new() }).collect();
+        let table = CodeTable::new(entries);
+        let lang = lang_of(&table);
+        for (name, (nodes, pos)) in [("escaped", escaped_nodes()), ("deep", deep_nodes(9_000)), ("small", deep_nodes(40))] {
+            let plain = Plain(&nodes, &table);
+            let Ok(Written::F16(t)) = write_from(&lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, false) else { panic!("16") };
+            let t16 = t.as_bytes().to_vec();
+            let r16 = t.reader(&lang).unwrap();
+            for (form, encode) in [("17", None), ("17z", Some(&lz4_greedy as &dyn Fn(&[u8]) -> Vec<u8>))] {
+                let bytes = z17_of(&t16, &lang, encode).unwrap();
+                let z = Tape16Z::from_bytes(crate::Vector::from(&bytes[..])).unwrap();
+                assert!(z.is_17(), "{name} {form}: its magic is 17's");
+                if encode.is_some() && name != "small" {
+                    assert!(z.buf[z.zat[ZKINDS]..z.zat[ZKINDS] + PIECES * z.p.block_count()].contains(&LZ4), "{name} {form}: some pieces are LZ4");
+                }
+                let whole = z.decoded_whole().unwrap();
+                assert!(whole == t16, "{name} {form}: decodes to the tape, differs at byte {:?} of {}", whole.iter().zip(&t16).position(|(a, b)| a != b), t16.len());
+                let held = ZCache::of([&z]);
+                let r = z.reader(&lang, Some(&held)).unwrap();
+                let mut view = z.view(&lang).unwrap();
+                let spec = cache::Spec::new(3, 2, view.columns[3] as usize);
+                let mut own = vec![0u64; (spec.bytes() + 64).div_ceil(8)];
+                let own_at = (64 - (own.as_ptr() as usize) % 64) % 64;
+                // SAFETY: the buffer's bytes past the alignment.
+                let own_cache = unsafe { std::slice::from_raw_parts_mut(own.as_mut_ptr().cast::<u8>().add(own_at), spec.bytes()) };
+                spec.init(own_cache).unwrap();
+                (view.columns[3], view.columns[4]) = (spec.entry_bytes() as u32, 1);
+                let views = ZReads { t: z.as_bytes(), v: &view, cache: own_cache.as_ptr() };
+                let n = r16.len();
+                for i in (0..n).chain((0..n).map(|i| (i * 977) % n)) {
+                    assert_eq!(r.code(i), r16.code(i), "{name} {form}: code of {i}");
+                    assert_eq!(r.subtree_end(i), r16.subtree_end(i), "{name} {form}: end of {i}'s subtree");
+                    assert_eq!(r.span(i), r16.span(i), "{name} {form}: span of {i}");
+                    assert_eq!(r.parent(i), r16.parent(i), "{name} {form}: parent of {i}");
+                    let x = i as u32;
+                    assert_eq!(views.size(x) as usize, r16.subtree_end(i) - i, "{name} {form}: the views' size of {i}");
+                    assert_eq!((u64::from(views.start(x)), u64::from(views.end(x))), r16.span(i), "{name} {form}: the views' span of {i}");
+                    assert_eq!(views.parent(x), r16.parent(i).map_or(crate::reads::NONE, |p| p as u32), "{name} {form}: the views' parent of {i}");
+                }
+                // SAFETY: the views' cache, which no read uses now.
+                assert_eq!(unsafe { cache::Counts::read(own_cache.as_ptr()) }.failed, 0, "{name} {form}: no read without room");
+            }
+        }
     }
 
     /// Rust and JIT readers of a 16z tape on 8 threads share one cache, as a batch's readers do, each in an order of
